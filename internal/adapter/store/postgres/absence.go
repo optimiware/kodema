@@ -18,6 +18,7 @@ import (
 
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/fault"
 )
 
 // advisoryLockSQL takes one transaction-scoped PostgreSQL advisory lock on a
@@ -224,6 +225,9 @@ func mapAbsenceInsertError(err error) error {
 func mapUniqueViolationError(err error, message string) error {
 	if err == nil {
 		return nil
+	}
+	if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
+		return err
 	}
 	var state sqlStateError
 	if errors.As(err, &state) && state.SQLState() == "23505" {

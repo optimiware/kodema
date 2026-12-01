@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"github.com/optimiware/kodema/internal/apps/kit/servicekit"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -84,12 +86,17 @@ type fakeWorktreeManager struct {
 	prepareCalls int
 	pushCalls    int
 	candidate    string
+	onPrepare    func(ctx context.Context, repository, taskID, baseRef string) (WorktreeCheckout, error)
 }
 
-func (f *fakeWorktreeManager) Prepare(_ context.Context, repository, taskID, _ string) (WorktreeCheckout, error) {
+func (f *fakeWorktreeManager) Prepare(ctx context.Context, repository, taskID, baseRef string) (WorktreeCheckout, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.prepareCalls++
+	fn := f.onPrepare
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, repository, taskID, baseRef)
+	}
 	return WorktreeCheckout{
 		Repository:   repository,
 		TaskID:       taskID,
@@ -1068,6 +1075,243 @@ func TestOpenCodeAdapterConcurrentTurnsRouteViaXOpenCodeSession(t *testing.T) {
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusForbidden {
 			t.Fatalf("ended session %q status = %d; want 403", sessID, resp.StatusCode)
+		}
+	}
+}
+
+func TestParseOpenCodeSubjectSessionPolicy(t *testing.T) {
+	t.Run("accepts reuse, fresh, and omitted", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			session string
+			want    OpenCodeSessionPolicy
+		}{
+			{"omitted", "", ""},
+			{"reuse", "reuse", OpenCodeSessionReuse},
+			{"fresh", "fresh", OpenCodeSessionFresh},
+		} {
+			fields := []api.SubjectField{
+				{Name: OpenCodeFieldMode, Kind: "string", Value: "implement"},
+				{Name: OpenCodeFieldRepository, Kind: "string", Value: "app"},
+			}
+			if tc.session != "" {
+				fields = append(fields, api.SubjectField{Name: OpenCodeFieldSession, Kind: "string", Value: tc.session})
+			}
+			got, err := ParseOpenCodeSubject(&api.Subject{Fields: fields})
+			if err != nil {
+				t.Fatalf("%s: ParseOpenCodeSubject: %v", tc.name, err)
+			}
+			if got.Session != tc.want {
+				t.Fatalf("%s: Session = %q; want %q", tc.name, got.Session, tc.want)
+			}
+		}
+	})
+
+	t.Run("rejects invalid session value and non-string kind", func(t *testing.T) {
+		if _, err := ParseOpenCodeSubject(&api.Subject{Fields: []api.SubjectField{
+			{Name: OpenCodeFieldMode, Kind: "string", Value: "plan"},
+			{Name: OpenCodeFieldSession, Kind: "string", Value: "reset"},
+		}}); err == nil || !strings.Contains(err.Error(), "unsupported") {
+			t.Fatalf("invalid session value err = %v; want unsupported error", err)
+		}
+		if _, err := ParseOpenCodeSubject(&api.Subject{Fields: []api.SubjectField{
+			{Name: OpenCodeFieldMode, Kind: "string", Value: "plan"},
+			{Name: OpenCodeFieldSession, Kind: "number", Value: "1"},
+		}}); err == nil || !strings.Contains(err.Error(), "must be a string") {
+			t.Fatalf("non-string session err = %v; want string error", err)
+		}
+	})
+}
+
+func TestOpenCodeAdapterFailsFastOnUnbornBaseRefAndLogs(t *testing.T) {
+	now := time.Date(2026, time.April, 20, 12, 0, 0, 0, time.UTC)
+	deadline := now.Add(10 * time.Minute)
+	store, err := NewFileOpenCodeStateStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileOpenCodeStateStore: %v", err)
+	}
+
+	var prepareCalls atomic.Int32
+	wt := &fakeWorktreeManager{
+		onPrepare: func(_ context.Context, repo, taskID, baseRef string) (WorktreeCheckout, error) {
+			prepareCalls.Add(1)
+			return WorktreeCheckout{}, fmt.Errorf("resolve base_ref %q: %w: repository has no commits yet", baseRef, ErrOpenCodeBaseRefUnborn)
+		},
+	}
+
+	handler := &fakeOpenCodeHandler{
+		inboxItems: []api.InboxItem{{
+			Kind:        "request",
+			ExecutionID: "exec-unborn-1",
+			ActionID:    "act-unborn-1",
+			TaskID:      "task-unborn-1",
+			Assignment:  "service/opencode-1",
+			Version:     1,
+			At:          deadline,
+			Subject:     makeImplementSubject("empty-repo"),
+		}},
+		executions: map[string]api.ExecutionInspectResult{
+			"exec-unborn-1": makeTestExecution("exec-unborn-1", "act-unborn-1", "task-unborn-1", 2, deadline, makeImplementSubject("empty-repo")),
+		},
+	}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	oc := &fakeOpenCodeClient{}
+
+	adapter, err := NewOpenCodeAdapter(OpenCodeAdapterConfig{
+		ServiceID: "opencode-1",
+		TenantID:  "tenant-1",
+		ProjectID: "project-1",
+		Handler:   handler,
+		OpenCode:  oc,
+		Store:     store,
+		Worktrees: wt,
+		Clock:     &fixedClock{now: now},
+		Logger:    logger,
+	})
+	if err != nil {
+		t.Fatalf("NewOpenCodeAdapter: %v", err)
+	}
+
+	if err := adapter.RunOnce(context.Background()); err != nil {
+		t.Fatalf("first RunOnce: %v", err)
+	}
+	if got := prepareCalls.Load(); got != 1 {
+		t.Fatalf("prepareCalls after first RunOnce = %d; want 1", got)
+	}
+	if len(handler.resolveCalls) != 1 || handler.resolveCalls[0].Decision != "fail" {
+		t.Fatalf("resolveCalls = %+v; want single fail resolution", handler.resolveCalls)
+	}
+	if !strings.Contains(handler.resolveCalls[0].Note, "worktree_base_ref_unborn") {
+		t.Fatalf("resolve note = %q; want worktree_base_ref_unborn", handler.resolveCalls[0].Note)
+	}
+
+	// Even if a stale inbox/inspect snapshot still shows the action running,
+	// the persisted resolved checkpoint prevents Prepare from retrying.
+	handler.executions["exec-unborn-1"] = makeTestExecution("exec-unborn-1", "act-unborn-1", "task-unborn-1", 2, deadline, makeImplementSubject("empty-repo"))
+	if err := adapter.RunOnce(context.Background()); err != nil {
+		t.Fatalf("second RunOnce: %v", err)
+	}
+	if got := prepareCalls.Load(); got != 1 {
+		t.Fatalf("prepareCalls after second RunOnce = %d; want 1 (terminal, no retry)", got)
+	}
+
+	logs := logBuf.String()
+	if !strings.Contains(logs, "opencode worktree base_ref is unborn or missing") {
+		t.Fatalf("logs missing unborn base_ref error:\n%s", logs)
+	}
+}
+
+func TestOpenCodeAdapterSessionPolicyAndLogging(t *testing.T) {
+	now := time.Date(2026, time.April, 20, 12, 0, 0, 0, time.UTC)
+	deadline := now.Add(10 * time.Minute)
+	store, err := NewFileOpenCodeStateStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileOpenCodeStateStore: %v", err)
+	}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	var sendBudgetErr atomic.Bool
+	var seenSessions []string
+
+	oc := &fakeOpenCodeClient{
+		onSend: func(_ context.Context, sessionID string, _ OpenCodeMessageRequest) (OpenCodeMessageResponse, error) {
+			seenSessions = append(seenSessions, sessionID)
+			if sendBudgetErr.Load() {
+				return OpenCodeMessageResponse{}, fmt.Errorf("proxy 429: %w", ErrOpenCodeBudgetExceeded)
+			}
+			return OpenCodeMessageResponse{Text: "ok", MessageID: "msg-1"}, nil
+		},
+	}
+
+	wt := &fakeWorktreeManager{}
+	handler := &fakeOpenCodeHandler{executions: map[string]api.ExecutionInspectResult{}}
+
+	adapter, err := NewOpenCodeAdapter(OpenCodeAdapterConfig{
+		ServiceID: "opencode-1",
+		TenantID:  "tenant-1",
+		ProjectID: "project-1",
+		Handler:   handler,
+		OpenCode:  oc,
+		Store:     store,
+		Worktrees: wt,
+		Clock:     &fixedClock{now: now},
+		Logger:    logger,
+	})
+	if err != nil {
+		t.Fatalf("NewOpenCodeAdapter: %v", err)
+	}
+
+	runTurn := func(execID, actionID string, mode OpenCodeMode, sessionPolicy string) {
+		t.Helper()
+		fields := []api.SubjectField{
+			{Name: OpenCodeFieldMode, Kind: "string", Value: string(mode)},
+			{Name: OpenCodeFieldRepository, Kind: "string", Value: "app"},
+		}
+		if sessionPolicy != "" {
+			fields = append(fields, api.SubjectField{Name: OpenCodeFieldSession, Kind: "string", Value: sessionPolicy})
+		}
+		subj := &api.Subject{Fields: fields}
+		handler.inboxItems = []api.InboxItem{{
+			Kind:        "request",
+			ExecutionID: execID,
+			ActionID:    actionID,
+			TaskID:      "task-sess-1",
+			Assignment:  "service/opencode-1",
+			Version:     1,
+			At:          deadline,
+			Subject:     subj,
+			Outputs:     []string{OpenCodeOutputSessionID},
+		}}
+		handler.executions[execID] = makeTestExecution(execID, actionID, "task-sess-1", 1, deadline, subj)
+		if err := adapter.RunOnce(context.Background()); err != nil {
+			t.Fatalf("RunOnce(%s): %v", execID, err)
+		}
+	}
+
+	// 1. First implement turn (session omitted) -> creates oc-sess-1.
+	runTurn("exec-s1", "act-s1", OpenCodeModeImplement, "")
+	// 2. Revise turn (session omitted) -> reuses oc-sess-1.
+	runTurn("exec-s2", "act-s2", OpenCodeModeRevise, "")
+	// 3. Implement turn with explicit session=fresh -> creates oc-sess-2.
+	runTurn("exec-s3", "act-s3", OpenCodeModeImplement, "fresh")
+	// 4. Fix turn (session omitted) -> auto-fresh, creates oc-sess-3.
+	runTurn("exec-s4", "act-s4", OpenCodeModeFix, "")
+	// 5. Fix turn with explicit session=reuse -> reuses oc-sess-3.
+	runTurn("exec-s5", "act-s5", OpenCodeModeFix, "reuse")
+	// 6. Implement turn hits budget_exceeded -> uses oc-sess-3, marks NeedsFreshSession=true.
+	sendBudgetErr.Store(true)
+	runTurn("exec-s6", "act-s6", OpenCodeModeImplement, "")
+	sendBudgetErr.Store(false)
+	// 7. Next implement turn (session omitted) after budget_exceeded -> auto-fresh, creates oc-sess-4.
+	runTurn("exec-s7", "act-s7", OpenCodeModeImplement, "")
+	// 8. Subsequent revise turn (session omitted) -> reuses oc-sess-4.
+	runTurn("exec-s8", "act-s8", OpenCodeModeRevise, "")
+
+	want := []string{"oc-sess-1", "oc-sess-1", "oc-sess-2", "oc-sess-3", "oc-sess-3", "oc-sess-3", "oc-sess-4", "oc-sess-4"}
+	if len(seenSessions) != len(want) {
+		t.Fatalf("seenSessions = %v; want %v", seenSessions, want)
+	}
+	for i := range want {
+		if seenSessions[i] != want[i] {
+			t.Fatalf("turn %d session = %q; want %q (all=%v)", i+1, seenSessions[i], want[i], seenSessions)
+		}
+	}
+
+	logs := logBuf.String()
+	for _, needle := range []string{
+		"opencode created session",
+		"opencode reusing session",
+		"reason=explicit_fresh",
+		"reason=mode_fix",
+		"reason=post_budget_exceeded",
+		"opencode turn exceeded LLM budget",
+		"opencode turn resolved",
+	} {
+		if !strings.Contains(logs, needle) {
+			t.Fatalf("structured logs missing %q:\n%s", needle, logs)
 		}
 	}
 }

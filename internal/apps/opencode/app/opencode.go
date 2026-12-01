@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -69,6 +70,10 @@ type OpenCodeConfig struct {
 	RoundTripper http.RoundTripper
 	// Clock is the injected time boundary. Defaults to SystemClock.
 	Clock servicekit.Clock
+	// Logger receives structured operational diagnostics (worktree prep,
+	// session lifecycle, retries, and upstream LLM/OpenCode errors).
+	// Defaults to a text slog.Logger writing to os.Stderr.
+	Logger *slog.Logger
 }
 
 // RunOpenCode composes and runs one strictly project-scoped OpenCode
@@ -117,6 +122,10 @@ func RunOpenCode(ctx context.Context, config OpenCodeConfig) error {
 	clock := config.Clock
 	if clock == nil {
 		clock = servicekit.SystemClock{}
+	}
+	logger := config.Logger
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 	}
 
 	var stateDir string
@@ -285,10 +294,20 @@ func RunOpenCode(ctx context.Context, config OpenCodeConfig) error {
 		MaxConcurrentTurns:  effectiveMaxConc,
 		Model:               config.Model,
 		Agent:               config.Agent,
+		Logger:              logger,
 	})
 	if err != nil {
 		return err
 	}
+	logger.Info("opencode service starting",
+		"service_id", string(config.ServiceID),
+		"tenant_id", string(config.TenantID),
+		"project_id", string(config.ProjectID),
+		"execution_mode", string(execMode),
+		"opencode_url", config.OpenCodeURL,
+		"proxy_listen", config.ProxyListen,
+		"max_concurrency", effectiveMaxConc,
+	)
 	return adapter.Run(ctx)
 }
 
