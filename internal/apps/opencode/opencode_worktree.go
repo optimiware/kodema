@@ -373,7 +373,18 @@ func (m *GitOpenCodeWorktreeManager) resolveMirrorRef(ctx context.Context, mirro
 			}
 		}
 	}
-	return "", fmt.Errorf("could not resolve ref %q in mirror", ref)
+	if m.mirrorHasNoRefs(ctx, mirrorPath) {
+		return "", fmt.Errorf("%w: repository has no commits yet (unborn branch %q); push an initial commit to %q before running opencode", ErrOpenCodeBaseRefUnborn, ref, ref)
+	}
+	return "", fmt.Errorf("%w: ref %q does not exist in remote repository; verify base_ref or push %q", ErrOpenCodeBaseRefUnborn, ref, ref)
+}
+
+func (m *GitOpenCodeWorktreeManager) mirrorHasNoRefs(ctx context.Context, mirrorPath string) bool {
+	res, err := m.command(ctx, mirrorPath, nil, nil, "for-each-ref", "--count=1", "refs/remotes/origin", "refs/heads")
+	if err != nil || res.ExitCode != 0 {
+		return false
+	}
+	return strings.TrimSpace(string(res.Stdout)) == ""
 }
 
 func (m *GitOpenCodeWorktreeManager) worktreeHealthy(ctx context.Context, worktreePath, mirrorPath, expectedBranch string) bool {

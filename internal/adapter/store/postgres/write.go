@@ -379,8 +379,11 @@ func applyWriteWith(ctx context.Context, tx store.Transaction, planned plannedWr
 		if planned.advisory != nil {
 			return mapAbsenceInsertError(err)
 		}
-		if planned.insert && planned.table == store.KVObjectsTable {
-			return mapUniqueViolationError(err, "kv object already exists")
+		if planned.insert {
+			if planned.table == store.KVObjectsTable {
+				return mapUniqueViolationError(err, "kv object already exists")
+			}
+			return mapUniqueViolationError(err, "an inserted row already exists")
 		}
 		return err
 	}

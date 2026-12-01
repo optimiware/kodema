@@ -2,10 +2,14 @@ package identity
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/fault"
 )
 
 // Compile-time pins: service administration and the service read seam are
@@ -51,7 +55,7 @@ func (a *Adapter) Create(ctx context.Context, unit service.CreateUnit) (service.
 	}
 	result, err := a.executor.Execute(ctx, unit.Owner, commit)
 	if err != nil {
-		return service.CreateResult{}, err
+		return service.CreateResult{}, a.mapServiceCreateConflict(ctx, err, unit.Owner, unit.Service.ID)
 	}
 	if replayed, ok, err := decodeReceiptResult[service.CreateResult](result); ok {
 		if err != nil {
@@ -61,6 +65,55 @@ func (a *Adapter) Create(ctx context.Context, unit service.CreateUnit) (service.
 		return replayed, nil
 	}
 	return service.CreateResult{ServiceID: unit.Service.ID, Version: unit.Service.Version}, nil
+}
+
+// mapServiceCreateConflict turns an opaque unique-constraint violation from a
+// services insert (such as services_pkey or an already-existing primary key)
+// into a clear 409 conflict naming the duplicate service ID (and owning scope
+// when visible in the caller's tenant). Non-unique conflicts such as authority
+// lock mismatches pass through unchanged.
+func (a *Adapter) mapServiceCreateConflict(
+	ctx context.Context,
+	err error,
+	owner tenancy.Scope,
+	serviceID service.ServiceID,
+) error {
+	if class, ok := fault.ClassOf(err); !ok || class != fault.VersionConflict {
+		return err
+	}
+	message, _ := fault.MessageOf(err)
+	if !strings.Contains(message, "services_pkey") &&
+		!strings.Contains(message, "an inserted row already exists") {
+		return err
+	}
+	if _, readErr := a.executor.Read(ctx, owner, "services", string(serviceID)); readErr == nil {
+		if owner.TenantScoped() {
+			return fault.Wrap(
+				fault.VersionConflict,
+				fmt.Sprintf("service %q already exists in this tenant", serviceID),
+				err,
+			)
+		}
+		return fault.Wrap(
+			fault.VersionConflict,
+			fmt.Sprintf("service %q already exists in project %q", serviceID, owner.ProjectID),
+			err,
+		)
+	}
+	if !owner.TenantScoped() {
+		if _, readErr := a.executor.Read(ctx, tenancy.Scope{TenantID: owner.TenantID}, "services", string(serviceID)); readErr == nil {
+			return fault.Wrap(
+				fault.VersionConflict,
+				fmt.Sprintf("service %q already exists as a tenant-scoped service", serviceID),
+				err,
+			)
+		}
+	}
+	return fault.Wrap(
+		fault.VersionConflict,
+		fmt.Sprintf("service %q already exists (service IDs are globally unique; choose a different service ID)", serviceID),
+		err,
+	)
 }
 
 // Update replaces one service's roles under its expected version and expected

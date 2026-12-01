@@ -294,6 +294,7 @@ func runMCPInstall(ctx context.Context, config Config, args []string, ports Port
 	if deps.ExplicitSessionFile && deps.ExplicitCredentialFile {
 		return usage(ports.Err, "mcp install accepts either --session or --credential-file, not both")
 	}
+	sessionStatus, sessionExpiresAt := inspectHumanSession(ctx, config.ServerURL, deps.Login.Store, ports.Now)
 	switch {
 	case sessionPath != "" && (credPath == "" || !deps.ExplicitCredentialFile):
 		// Preserve an explicit custom session path; prefer it over an ambient
@@ -303,19 +304,26 @@ func runMCPInstall(ctx context.Context, config Config, args []string, ports Port
 			return failure(ports.Err, fmt.Errorf("cannot resolve session file %q: %w", sessionPath, err))
 		}
 		mcpArgs = append(mcpArgs, "--session", absSessionPath)
-	case credPath != "" && !deps.ExplicitCredentialFile && hasUsableHumanSession(ctx, config.ServerURL, deps.Login.Store, ports.Now):
-		// Prefer an already-logged-in refreshing human session over an ambient
+	case credPath != "" && !deps.ExplicitCredentialFile && sessionStatus == humanSessionUsable:
+		// Prefer an already-logged-in unexpired human session over an ambient
 		// KODEMA_CREDENTIAL_FILE (such as env.sh's 24h admin token).
 		if ports.Err != nil {
 			fmt.Fprintf(ports.Err, "note: using existing human session instead of KODEMA_CREDENTIAL_FILE (%s); pass --credential-file explicitly to embed a static token file\n", credPath)
 		}
 	case credPath != "":
+		if !deps.ExplicitCredentialFile && sessionStatus == humanSessionExpired && ports.Err != nil {
+			fmt.Fprintf(ports.Err, "note: existing human session expired (%s); falling back to KODEMA_CREDENTIAL_FILE (%s) (run 'kodema login' to refresh your human session)\n", formatSessionTime(sessionExpiresAt), credPath)
+		}
 		absCredPath, err := filepath.Abs(credPath)
 		if err != nil {
 			return failure(ports.Err, fmt.Errorf("cannot resolve credential file %q: %w", credPath, err))
 		}
 		mcpArgs = append(mcpArgs, "--credential-file", absCredPath)
 		warnExpiringCredentialFile(ports.Err, absCredPath, ports.Files)
+	case sessionStatus == humanSessionExpired:
+		if ports.Err != nil {
+			fmt.Fprintf(ports.Err, "warning: existing human session expired (%s); run 'kodema login' before using the MCP server\n", formatSessionTime(sessionExpiresAt))
+		}
 	}
 	mcpArgs = append(mcpArgs, "mcp", "stdio")
 
@@ -378,30 +386,39 @@ func runMCPInstall(ctx context.Context, config Config, args []string, ports Port
 	return ExitSuccess
 }
 
-// hasUsableHumanSession reports whether store currently holds a refreshing or
-// non-expired version 2 human session bound to serverURL.
-func hasUsableHumanSession(ctx context.Context, serverURL string, store SessionRecordStore, now func() time.Time) bool {
+type humanSessionStatus int
+
+const (
+	humanSessionAbsent humanSessionStatus = iota
+	humanSessionUsable
+	humanSessionExpired
+)
+
+// inspectHumanSession reports whether store currently holds a non-expired
+// version 2 human session bound to serverURL, an expired session bound to
+// serverURL, or no matching session.
+func inspectHumanSession(ctx context.Context, serverURL string, store SessionRecordStore, now func() time.Time) (humanSessionStatus, time.Time) {
 	if store == nil {
-		return false
+		return humanSessionAbsent, time.Time{}
 	}
 	apiURL, err := normalizeAPIURL(serverURL)
 	if err != nil {
-		return false
+		return humanSessionAbsent, time.Time{}
 	}
 	record, err := store.LoadRecord(ctx)
 	if err != nil || record.Legacy() {
-		return false
+		return humanSessionAbsent, time.Time{}
 	}
 	if record.APIURL != apiURL {
-		return false
-	}
-	if record.RefreshToken != "" {
-		return true
+		return humanSessionAbsent, time.Time{}
 	}
 	if now == nil {
 		now = time.Now
 	}
-	return record.Usable(now())
+	if record.Usable(now()) {
+		return humanSessionUsable, record.ExpiresAt
+	}
+	return humanSessionExpired, record.ExpiresAt
 }
 
 // warnExpiringCredentialFile emits diagnostics on errOut when mcp install

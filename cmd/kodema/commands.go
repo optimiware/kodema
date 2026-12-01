@@ -525,6 +525,7 @@ func runServicesEntry(ctx context.Context, args []string, stdout, stderr io.Writ
 			RescanInterval:       *rescan,
 			MaxConcurrentTurns:   effectiveMaxConcurrency,
 			Transport:            transport,
+			Logger:               slog.New(slog.NewTextHandler(stderr, nil)),
 		}
 		if err := opencodeapp.RunOpenCode(ctx, config); err != nil {
 			fmt.Fprintf(stderr, "kodema: %v\n", err)

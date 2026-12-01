@@ -191,6 +191,9 @@ func ExecuteUnit(ctx context.Context, connector store.ScopedConnection, scope te
 		if hasKVObjectInsert(writes) {
 			return store.UnitResult{}, mapUniqueViolationError(err, "kv object already exists")
 		}
+		if hasInsert(writes) {
+			return store.UnitResult{}, mapUniqueViolationError(err, "an inserted row already exists")
+		}
 		return store.UnitResult{}, err
 	}
 	return store.UnitResult{Replayed: false, Receipt: record}, nil
@@ -214,6 +217,15 @@ func hasAbsenceInsert(writes []plannedWrite) bool {
 func hasKVObjectInsert(writes []plannedWrite) bool {
 	for _, write := range writes {
 		if write.insert && write.table == store.KVObjectsTable {
+			return true
+		}
+	}
+	return false
+}
+
+func hasInsert(writes []plannedWrite) bool {
+	for _, write := range writes {
+		if write.insert {
 			return true
 		}
 	}

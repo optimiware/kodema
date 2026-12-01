@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/optimiware/kodema/internal/apps/kit/servicekit"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -73,9 +74,24 @@ func (mode OpenCodeExecutionMode) Valid() bool {
 	return mode == OpenCodeExecutionModeWorktree || mode == OpenCodeExecutionModeSandbox
 }
 
+// OpenCodeSessionPolicy controls whether a turn reuses the task's stored
+// OpenCode session or starts a fresh session.
+type OpenCodeSessionPolicy string
+
+const (
+	OpenCodeSessionReuse OpenCodeSessionPolicy = "reuse"
+	OpenCodeSessionFresh OpenCodeSessionPolicy = "fresh"
+)
+
+// Valid reports whether policy is a declared OpenCode session policy.
+func (policy OpenCodeSessionPolicy) Valid() bool {
+	return policy == OpenCodeSessionReuse || policy == OpenCodeSessionFresh
+}
+
 // OpenCode subject field names.
 const (
 	OpenCodeFieldMode          = "mode"
+	OpenCodeFieldSession       = "session"
 	OpenCodeFieldRepository    = "repository"
 	OpenCodeFieldBaseRef       = "base_ref"
 	OpenCodeFieldPlanKey       = "plan_key"
@@ -121,9 +137,16 @@ var ErrOpenCodeBudgetExceeded = errors.New("opencode turn exceeded LLM budget")
 // was killed, or OOM-terminated mid-turn while the OpenCode service stayed healthy.
 var ErrOpenCodeSandboxTerminated = errors.New("opencode ephemeral sandbox terminated")
 
+// ErrOpenCodeBaseRefUnborn signals that a repository's requested base_ref does
+// not resolve to any commit (for example an empty repository with an unborn
+// default branch or a nonexistent ref). It is a terminal worktree preparation
+// error rather than a transient retryable failure.
+var ErrOpenCodeBaseRefUnborn = errors.New("opencode base_ref is unborn or missing")
+
 // OpenCodeSubject is the validated subject of an OpenCode service request.
 type OpenCodeSubject struct {
 	Mode          OpenCodeMode
+	Session       OpenCodeSessionPolicy
 	Repository    string
 	BaseRef       string
 	PlanKey       string
@@ -163,6 +186,17 @@ func ParseOpenCodeSubject(subject *api.Subject) (OpenCodeSubject, error) {
 				return OpenCodeSubject{}, fmt.Errorf("opencode request subject mode %q is unsupported", field.Value)
 			}
 			parsed.Mode = mode
+		case OpenCodeFieldSession:
+			if field.Kind != "string" {
+				return OpenCodeSubject{}, fmt.Errorf("opencode request subject session must be a string")
+			}
+			if field.Value != "" {
+				policy := OpenCodeSessionPolicy(field.Value)
+				if !policy.Valid() {
+					return OpenCodeSubject{}, fmt.Errorf("opencode request subject session %q is unsupported (want reuse or fresh)", field.Value)
+				}
+				parsed.Session = policy
+			}
 		case OpenCodeFieldRepository:
 			if field.Kind != "string" {
 				return OpenCodeSubject{}, fmt.Errorf("opencode request subject repository must be a string")
@@ -374,6 +408,7 @@ type OpenCodeTaskState struct {
 	ProjectID         id.ProjectID `json:"project_id"`
 	TaskID            string       `json:"task_id"`
 	OpenCodeSessionID string       `json:"opencode_session_id"`
+	NeedsFreshSession bool         `json:"needs_fresh_session,omitempty"`
 	Repository        string       `json:"repository,omitempty"`
 	WorktreePath      string       `json:"worktree_path,omitempty"`
 	Branch            string       `json:"branch,omitempty"`
@@ -580,4 +615,5 @@ type OpenCodeAdapterConfig struct {
 	MaxConcurrentTurns  int
 	Model               string
 	Agent               string
+	Logger              *slog.Logger
 }

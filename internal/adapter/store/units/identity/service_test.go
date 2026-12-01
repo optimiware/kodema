@@ -2,11 +2,14 @@ package identity_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
+	identityunits "github.com/optimiware/kodema/internal/adapter/store/units/identity"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/service"
+	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/fault"
 )
@@ -238,4 +241,94 @@ func TestReadServiceScopeIsolation(t *testing.T) {
 	h.seedService(scope, "service-a", 1, string(service.StateEnabled), nil, nil)
 	_, err := h.adapter.ReadService(context.Background(), service.ServiceReadRequest{Scope: other, ServiceID: "service-a"})
 	requireFaultClass(t, err, fault.NotFound)
+}
+
+type servicesPKeyExecutor struct {
+	store.Executor
+}
+
+func (e servicesPKeyExecutor) Execute(ctx context.Context, scope tenancy.Scope, unit store.Unit) (store.UnitResult, error) {
+	return store.UnitResult{}, fault.New(fault.VersionConflict, `unique constraint "services_pkey" violated`)
+}
+
+func TestCreateServiceDuplicateConflictMessages(t *testing.T) {
+	h := newHarness(t)
+	scopeA := projectScope("tenant-a", "project-a")
+	scopeB := projectScope("tenant-a", "project-b")
+	tScope := tenantScope("tenant-a")
+	h.seedMembership(scopeA, "membership-admin-a", "principal-admin", 1, tenancy.RoleAdmin)
+	h.seedMembership(scopeB, "membership-admin-b", "principal-admin", 1, tenancy.RoleAdmin)
+	h.seedMembership(tScope, "membership-admin-t", "principal-admin", 1, tenancy.RoleAdmin)
+
+	createUnit := func(scope tenancy.Scope, svcID service.ServiceID, callerKey string) service.CreateUnit {
+		return service.CreateUnit{
+			Owner: scope,
+			Service: service.Service{
+				ID:      svcID,
+				Scope:   scope,
+				State:   service.StateEnabled,
+				Version: 1,
+			},
+			Actor:     "principal-admin",
+			At:        testNow,
+			Receipt:   h.receipt(scope, "principal-admin", "service.create", callerKey, service.CreateResult{ServiceID: svcID, Version: 1}),
+			Audit:     []event.Audit{h.audit(scope, "principal-admin", "service.create")},
+			Events:    []event.Envelope{h.envelope(scope, "principal-admin", string(svcID), 1)},
+			Authority: []authorize.AuthorityRead{membershipRead(scope, "principal-admin")},
+		}
+	}
+
+	if _, err := h.adapter.Create(context.Background(), createUnit(scopeA, "opencode", "caller-1")); err != nil {
+		t.Fatalf("first Create: %v", err)
+	}
+
+	// 1. Duplicate in the same project.
+	_, err := h.adapter.Create(context.Background(), createUnit(scopeA, "opencode", "caller-2"))
+	requireFaultClass(t, err, fault.VersionConflict)
+	msg, _ := fault.MessageOf(err)
+	if !strings.Contains(msg, `service "opencode" already exists in project "project-a"`) {
+		t.Fatalf("same-project duplicate message = %q; want project name", msg)
+	}
+	if strings.Contains(msg, "services_pkey") {
+		t.Fatalf("same-project duplicate message leaked SQL constraint: %q", msg)
+	}
+
+	// 2. Duplicate in another project (e.g. project-local vs project-b).
+	_, err = h.adapter.Create(context.Background(), createUnit(scopeB, "opencode", "caller-3"))
+	requireFaultClass(t, err, fault.VersionConflict)
+	msg, _ = fault.MessageOf(err)
+	if !strings.Contains(msg, `service "opencode" already exists`) {
+		t.Fatalf("cross-project duplicate message = %q; want service id", msg)
+	}
+	if strings.Contains(msg, "services_pkey") {
+		t.Fatalf("cross-project duplicate message leaked SQL constraint: %q", msg)
+	}
+
+	// 3. Duplicate colliding with a tenant-scoped service.
+	if _, err := h.adapter.Create(context.Background(), createUnit(tScope, "tenant-svc", "caller-4")); err != nil {
+		t.Fatalf("tenant-scoped Create: %v", err)
+	}
+	_, err = h.adapter.Create(context.Background(), createUnit(scopeA, "tenant-svc", "caller-5"))
+	requireFaultClass(t, err, fault.VersionConflict)
+	msg, _ = fault.MessageOf(err)
+	if !strings.Contains(msg, `service "tenant-svc" already exists as a tenant-scoped service`) {
+		t.Fatalf("tenant-scoped duplicate message = %q; want tenant-scoped hint", msg)
+	}
+
+	// 4. Raw Postgres services_pkey unique violation is mapped cleanly.
+	pgAdapter, err := identityunits.New(identityunits.Config{
+		Executor: servicesPKeyExecutor{Executor: h.store},
+		Scanner:  h.store,
+		Clock:    h.clock,
+		IDs:      h.ids,
+	})
+	if err != nil {
+		t.Fatalf("New pgAdapter: %v", err)
+	}
+	_, err = pgAdapter.Create(context.Background(), createUnit(scopeB, "opencode", "caller-6"))
+	requireFaultClass(t, err, fault.VersionConflict)
+	msg, _ = fault.MessageOf(err)
+	if strings.Contains(msg, "services_pkey") || !strings.Contains(msg, `service "opencode" already exists`) {
+		t.Fatalf("services_pkey mapped message = %q; want clean conflict without services_pkey", msg)
+	}
 }
