@@ -387,7 +387,7 @@ func runTaskComment(ctx context.Context, config Config, args []string, ports Por
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	_ = resolveProject(projectFlag, config, deps)
+	_ = resolveProject(projectFlag, config, ports, deps)
 
 	var body string
 	if stdinFlag {
@@ -544,16 +544,6 @@ func resolveTaskOutputFormat(flagValue string, config Config) (OutputFormat, err
 	return resolveOutputFormat(flagValue, config)
 }
 
-func isVersionConflictError(err error) bool {
-	if public, ok := errors.AsType[*api.Error](err); ok && public.Code == api.CodeVersionConflict {
-		return true
-	}
-	if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
-		return true
-	}
-	return false
-}
-
 type kvRefFetchResult struct {
 	obj client.KVObject
 	err error
@@ -576,7 +566,7 @@ func (e *kvRefExpander) resolveProjectID() (string, error) {
 		return e.projectID, e.projectErr
 	}
 	e.projectResolved = true
-	if projectID := resolveProject(e.projectFlag, e.config, e.deps); projectID != "" {
+	if projectID := resolveProject(e.projectFlag, e.config, e.ports, e.deps); projectID != "" {
 		e.projectID = projectID
 		return projectID, nil
 	}
