@@ -1287,3 +1287,123 @@ func TestNestedSubdirectoryLocalTemplates(t *testing.T) {
 	_, err = pipeline.RenderPipelineYAML([]byte("actions:\n  - name: step\n    uses: ./sub/escape.yaml\n"), pipeline.RenderOptions{LocalBaseDir: dir})
 	requireFaultClass(t, err, fault.InvalidInput)
 }
+
+func TestMultiActionCallerReferenceOriginEdgeCases(t *testing.T) {
+	t.Run("scalar from param is not hijacked by sibling step name", func(t *testing.T) {
+		dir := t.TempDir()
+		macro := `kind: template
+params:
+  - name: upstream_ref
+    type: string
+    required: true
+actions:
+  - name: check
+    image: ` + testGoImage + `
+    outputs: [commit]
+    commands:
+      - echo internal-check
+  - name: gate
+    request: role/reviewer
+    timeout: 5m
+    subject:
+      caller_candidate:
+        from: "{{ params.upstream_ref }}"
+      internal_candidate:
+        from: check.outputs.commit
+`
+		if err := os.WriteFile(filepath.Join(dir, "macro.yaml"), []byte(macro), 0o600); err != nil {
+			t.Fatalf("write macro.yaml: %v", err)
+		}
+		doc := `actions:
+  - name: check
+    image: ` + testGoImage + `
+    outputs: [commit]
+    commands:
+      - echo caller-check
+  - name: backend
+    uses: ./macro.yaml
+    with:
+      upstream_ref: check.outputs.commit
+`
+		rendered, err := pipeline.RenderPipelineYAML([]byte(doc), pipeline.RenderOptions{LocalBaseDir: dir})
+		requireNoError(t, err, "render scalar from param macro")
+		decoded, err := pipeline.Decode(rendered, pipeline.DefaultLimits)
+		requireNoError(t, err, "decode scalar from param macro")
+		if len(decoded.Actions) != 3 {
+			t.Fatalf("actions len = %d; want 3", len(decoded.Actions))
+		}
+		fields := decoded.Actions[2].Request.Subject.Fields()
+		if fields["caller_candidate"].Reference.Action != "check" {
+			t.Fatalf("caller_candidate hijacked: got %+v; want action=check", fields["caller_candidate"].Reference)
+		}
+		if fields["internal_candidate"].Reference.Action != "backend-check" {
+			t.Fatalf("internal_candidate not rewired: got %+v; want action=backend-check", fields["internal_candidate"].Reference)
+		}
+	})
+
+	t.Run("map param unpacked via mergeMappingField keeps caller origin depth", func(t *testing.T) {
+		dir := t.TempDir()
+		inner := `kind: template
+params:
+  - name: extra_subject
+    type: map
+    required: true
+actions:
+  - name: check
+    image: ` + testGoImage + `
+    outputs: [commit]
+    commands:
+      - echo inner-check
+  - name: gate
+    uses: kodema/review-gate@v1
+    with:
+      resource: repo-1
+      candidate:
+        from: check.outputs.commit
+    subject: "{{ params.extra_subject }}"
+`
+		outer := `kind: template
+params:
+  - name: extra_subject
+    type: map
+    required: true
+actions:
+  - uses: ./inner.yaml
+    with:
+      extra_subject: "{{ params.extra_subject }}"
+`
+		if err := os.WriteFile(filepath.Join(dir, "inner.yaml"), []byte(inner), 0o600); err != nil {
+			t.Fatalf("write inner.yaml: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "outer.yaml"), []byte(outer), 0o600); err != nil {
+			t.Fatalf("write outer.yaml: %v", err)
+		}
+		doc := `actions:
+  - name: check
+    image: ` + testGoImage + `
+    outputs: [commit]
+    commands:
+      - echo caller-check
+  - name: app
+    uses: ./outer.yaml
+    with:
+      extra_subject:
+        caller_ref:
+          from: check.outputs.commit
+`
+		rendered, err := pipeline.RenderPipelineYAML([]byte(doc), pipeline.RenderOptions{LocalBaseDir: dir})
+		requireNoError(t, err, "render unpacked map param macro")
+		decoded, err := pipeline.Decode(rendered, pipeline.DefaultLimits)
+		requireNoError(t, err, "decode unpacked map param macro")
+		if len(decoded.Actions) != 3 {
+			t.Fatalf("actions len = %d; want 3", len(decoded.Actions))
+		}
+		fields := decoded.Actions[2].Request.Subject.Fields()
+		if fields["caller_ref"].Reference.Action != "check" {
+			t.Fatalf("caller_ref hijacked after mergeMappingField: got %+v; want action=check", fields["caller_ref"].Reference)
+		}
+		if fields["candidate"].Reference.Action != "app-check" {
+			t.Fatalf("internal candidate not rewired: got %+v; want action=app-check", fields["candidate"].Reference)
+		}
+	})
+}

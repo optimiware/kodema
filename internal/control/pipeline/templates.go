@@ -803,6 +803,9 @@ func rewriteSiblingReferences(node *yaml.Node, renamed map[string]string, origin
 		if len(node.Content) == 2 &&
 			node.Content[0].Kind == yaml.ScalarNode && node.Content[0].Value == "from" &&
 			node.Content[1].Kind == yaml.ScalarNode && node.Content[1].Tag == "!!str" {
+			if origDepth, ok := originDepths[node.Content[1]]; ok && origDepth < currentDepth {
+				return
+			}
 			if before, after, ok := strings.Cut(node.Content[1].Value, ".outputs."); ok {
 				if replacement, found := renamed[before]; found {
 					node.Content[1].Value = replacement + ".outputs." + after
@@ -1197,13 +1200,23 @@ func (c *templateCompiler) cloneParamNode(rp resolvedParam, templateDepth int) (
 		return nil, err
 	}
 	if rp.fromCaller && cloned != nil {
-		origin := templateDepth - 1
-		if prev, ok := c.nodeOriginDepth[cloned]; ok && prev < origin {
-			origin = prev
-		}
-		c.nodeOriginDepth[cloned] = origin
+		c.markOriginDepth(cloned, templateDepth-1)
 	}
 	return cloned, nil
+}
+
+func (c *templateCompiler) markOriginDepth(node *yaml.Node, origin int) {
+	if node == nil {
+		return
+	}
+	effective := origin
+	if prev, ok := c.nodeOriginDepth[node]; ok && prev < effective {
+		effective = prev
+	}
+	c.nodeOriginDepth[node] = effective
+	for _, child := range node.Content {
+		c.markOriginDepth(child, effective)
+	}
 }
 
 func (c *templateCompiler) substituteTemplateNode(node *yaml.Node, tpl *parsedTemplate, params map[string]resolvedParam, templateDepth int) (*yaml.Node, error) {
