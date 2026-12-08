@@ -156,7 +156,8 @@ func rootNode(document *yaml.Node) *yaml.Node {
 }
 
 // inspectYAML refuses every unsupported YAML construct before parsing: aliases,
-// anchors, explicit tags, merge keys and documents deeper than the bound.
+// anchors, explicit tags, merge keys, non-string or duplicate mapping keys,
+// and documents deeper than the bound.
 func inspectYAML(node *yaml.Node, limits Limits, depth int) error {
 	if node == nil {
 		return nil
@@ -175,6 +176,7 @@ func inspectYAML(node *yaml.Node, limits Limits, depth int) error {
 		if err := limits.CheckDepth(depth); err != nil {
 			return err
 		}
+		seen := make(map[string]bool, len(node.Content)/2)
 		for index := 0; index < len(node.Content); index += 2 {
 			key := node.Content[index]
 			value := node.Content[index+1]
@@ -184,6 +186,13 @@ func inspectYAML(node *yaml.Node, limits Limits, depth int) error {
 			if err := inspectYAML(key, limits, depth+1); err != nil {
 				return err
 			}
+			if key.Kind != yaml.ScalarNode || key.Tag != "!!str" {
+				return invalidInputf("yaml mapping has a non-string key")
+			}
+			if seen[key.Value] {
+				return invalidInputf("yaml mapping has duplicate key %q", key.Value)
+			}
+			seen[key.Value] = true
 			if err := inspectYAML(value, limits, depth+1); err != nil {
 				return err
 			}

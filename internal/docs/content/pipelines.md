@@ -126,7 +126,7 @@ actions:
 Actions may invoke reusable compile-time templates with `uses:` and `with:` plus action-level overrides (`timeout`, `env`, `secrets`, `caches`, `resources`, `budget`, `outputs`, `subject`). Templates expand strictly at compile/apply time into canonical flat Kodema YAML before storage or admission; there is no runtime template evaluation, no external network fetching, and expansion depth is bounded to 4 with cycle rejection.
 
 - **Built-in templates (`kodema/*@v1`):** `kodema/verify-go@v1`, `kodema/verify-node@v1`, `kodema/opencode@v1`, `kodema/review-gate@v1`, and `kodema/merge-main@v1`. Inspect offline with `kodema pipeline templates` and `kodema pipeline templates show <ref>`. Server-side `pipeline.apply` and `pipeline.update` expand built-ins into canonical flat YAML before storage.
-- **Local templates (`./<path>`):** Relative paths confined strictly to the pipeline file's directory (no `..`, absolute paths, or symlink escapes). Expand offline with `kodema pipeline render <file>` or pre-render automatically with `kodema pipeline apply <file|dir>`. Server-side APIs refuse local `./` paths with `invalid_input`.
+- **Local templates (`./<path>`):** Relative paths confined strictly to the pipeline file's directory (no `..`, absolute paths, or symlink escapes). Expand offline with `kodema pipeline render <file>` or pre-render automatically with `kodema pipeline apply <file|dir>` and `kodema run <file>`. Server-side APIs refuse local `./` paths with `invalid_input`.
 - **Interpolation:** `{{ params.<name> }}` performs scalar interpolation inside strings and native YAML node substitution (preserving lists, maps, booleans, and integers) when a scalar node's entire value is `{{ params.<name> }}`.
 
 ```yaml
@@ -169,5 +169,5 @@ actions:
 - Render compile-time templates offline to canonical flat YAML: `kodema pipeline render <file>`.
 - Store/update named pipelines: `kodema pipeline apply <file-or-dir>` (pre-renders `uses:` templates locally, then calls `pipeline.apply`; each pipeline's name is derived from its filename without `.yaml`/`.yml`, for example `build.yaml` applies as `build`).
 - List, inspect, and delete stored pipelines: `kodema pipeline list`, `kodema pipeline show <name|id> [--yaml]`, and `kodema pipeline delete <name|id>`.
-- Run a local YAML file inline without storing it: `kodema run <file> [--input k=v] [--detach]` (calls `pipeline.start`).
+- Run a local YAML file inline without storing it: `kodema run <file> [--input k=v] [--detach]` (pre-renders `uses:` templates locally, then calls `pipeline.start`).
 - Create and start a task on a stored pipeline: `kodema task run --title "..." --pipeline <name|id> [--input k=v] [--completes-task=false|--no-complete]`.

@@ -996,4 +996,54 @@ func TestRunPipelineRenderAndTemplates(t *testing.T) {
 			t.Fatalf("stderr = %q", errOut.String())
 		}
 	})
+
+	// 7. kodema run pre-renders templates before invoking pipeline.start.
+	t.Run("run pre-renders templates", func(t *testing.T) {
+		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"execution_id":"exec-run-tpl-1","version":1}`)}, nil
+		}}
+		ports, out, errOut := testPorts(transport)
+		ports.Files = fs
+		gotBaseDir = ""
+		tableCfg := testConfig()
+		tableCfg.Output = cli.OutputTable
+		code := cli.RunWithDeps(context.Background(), tableCfg, []string{"run", "--detach", "/repo/ci/verify.yaml"}, ports, deps)
+		if code != cli.ExitSuccess {
+			t.Fatalf("run exit = %d (stderr=%q, stdout=%q)", code, errOut.String(), out.String())
+		}
+		if gotBaseDir != "/repo/ci" {
+			t.Errorf("run localBaseDir = %q; want /repo/ci", gotBaseDir)
+		}
+		if strings.TrimSpace(out.String()) != "exec-run-tpl-1" {
+			t.Errorf("run stdout = %q; want exec-run-tpl-1", out.String())
+		}
+		recorded := transport.recorded()
+		if len(recorded) != 1 || recorded[0].Operation != "pipeline.start" {
+			t.Fatalf("invocations = %+v; want single pipeline.start", recorded)
+		}
+		var req api.PipelineStartRequest
+		if err := json.Unmarshal(recorded[0].Request.Input, &req); err != nil {
+			t.Fatalf("decode pipeline.start input: %v", err)
+		}
+		if strings.Contains(string(req.YAML), "uses:") || !strings.Contains(string(req.YAML), "go test ./...") {
+			t.Fatalf("run YAML was not pre-rendered: %q", string(req.YAML))
+		}
+	})
+
+	// 8. kodema run fails cleanly when pre-render fails without calling server.
+	t.Run("run pre-render failure skips server call", func(t *testing.T) {
+		transport := &scriptedTransport{}
+		ports, _, errOut := testPorts(transport)
+		ports.Files = fs
+		code := cli.RunWithDeps(context.Background(), testConfig(), []string{"run", "--detach", "/repo/ci/bad.yaml"}, ports, deps)
+		if code != cli.ExitFailure {
+			t.Fatalf("exit = %d; want 1", code)
+		}
+		if len(transport.recorded()) != 0 {
+			t.Fatalf("server was called despite run pre-render failure")
+		}
+		if !strings.Contains(errOut.String(), "unknown built-in pipeline template") {
+			t.Fatalf("stderr = %q", errOut.String())
+		}
+	})
 }

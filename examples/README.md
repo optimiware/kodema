@@ -75,8 +75,8 @@ flowchart LR
 
 | File | Purpose |
 |---|---|
-| [`templates/ci-templated.yaml`](templates/ci-templated.yaml) | SDLC pipeline composing built-in `kodema/*@v1` templates with `./local-lint.yaml` |
-| [`templates/local-lint.yaml`](templates/local-lint.yaml) | Reusable local single-action `go vet` template resolved relative to the pipeline file |
+| [`templates/ci-templated.yaml`](templates/ci-templated.yaml) | SDLC pipeline composing built-in `kodema/*@v1` templates with `./templates/local-lint.yaml` |
+| [`templates/templates/local-lint.yaml`](templates/templates/local-lint.yaml) | Reusable local single-action `go vet` template kept in a subdirectory so `kodema pipeline apply examples/templates/` applies only pipeline files |
 
 ### 5. Context-repository knowledge ([`knowledge/`](knowledge/README.md))
 

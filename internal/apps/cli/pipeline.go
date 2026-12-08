@@ -835,6 +835,16 @@ func runRun(ctx context.Context, config Config, args []string, ports Ports, deps
 	if len(data) == 0 {
 		return failure(ports.Err, fmt.Errorf("pipeline file %s is empty", positionals[0]))
 	}
+	if !utf8.Valid(data) {
+		return failure(ports.Err, fmt.Errorf("pipeline YAML is not valid UTF-8"))
+	}
+	if deps.RenderPipelineYAML != nil {
+		rendered, renderErr := deps.RenderPipelineYAML(data, filepath.Dir(positionals[0]))
+		if renderErr != nil {
+			return failure(ports.Err, renderErr)
+		}
+		data = rendered
+	}
 	request := api.PipelineStartRequest{ProjectID: projectID, YAML: data, Inputs: inputs}
 	if err := request.Validate(); err != nil {
 		return usage(ports.Err, publicMessage(err))

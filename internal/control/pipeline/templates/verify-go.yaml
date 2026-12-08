@@ -79,11 +79,13 @@ action:
       if [ -n "$STEP_COMMIT" ]; then set -- "$@" --commit "$STEP_COMMIT"; fi
       if [ -n "$STEP_REF" ]; then set -- "$@" --ref "$STEP_REF"; fi
       depth={{ params.depth }}
+      if [ "$depth" -lt 0 ]; then echo "depth must be >= 0" >&2; exit 1; fi
       if [ "$depth" -gt 0 ]; then set -- "$@" --depth "$depth"; fi
       "$@"
     - |
       set -- kodema step capture "$STEP_OUTPUT_KEY" --workdir "$STEP_WORKDIR"
       if [ -n "$STEP_CONTENT_TYPE" ]; then set -- "$@" --content-type "$STEP_CONTENT_TYPE"; fi
       max_bytes={{ params.max_bytes }}
+      if [ "$max_bytes" -lt 0 ]; then echo "max_bytes must be >= 0" >&2; exit 1; fi
       if [ "$max_bytes" -gt 0 ]; then set -- "$@" --max-bytes "$max_bytes"; fi
       "$@" -- /bin/sh -ec "$STEP_COMMAND"

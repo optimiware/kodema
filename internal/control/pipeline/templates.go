@@ -31,6 +31,9 @@ const (
 	// maxExpandedActions caps the total number of actions produced after
 	// expanding templates in a single pipeline.
 	maxExpandedActions = 256
+	// maxExpandedNodes caps the cumulative number of YAML nodes cloned or
+	// emitted during template expansion to prevent exponential node bombs.
+	maxExpandedNodes = 100000
 )
 
 // TemplateKind distinguishes single-action templates from multi-action macro
@@ -292,6 +295,7 @@ func compilePipelineYAML(data []byte, opts RenderOptions) ([]byte, bool, parsedD
 		limits:           limits,
 		maxDepth:         maxDepth,
 		canonicalBaseDir: canonicalBaseDir,
+		nodeOriginDepth:  make(map[*yaml.Node]int),
 	}
 
 	expandedActions, err := compiler.expandActionSequence(actionsNode, canonicalBaseDir, 0, nil)
@@ -399,6 +403,69 @@ type templateCompiler struct {
 	limits           Limits
 	maxDepth         int
 	canonicalBaseDir string
+	expandedBytes    int
+	expandedNodes    int
+	nodeOriginDepth  map[*yaml.Node]int
+}
+
+func (c *templateCompiler) chargeBytes(n int) error {
+	if n <= 0 {
+		return nil
+	}
+	maxBytes := c.limits.MaxYAMLBytes
+	if maxBytes < 0 {
+		maxBytes = 0
+	}
+	if n > maxBytes-c.expandedBytes {
+		return invalidInputf("expanded template content exceeds maximum of %d bytes", maxBytes)
+	}
+	c.expandedBytes += n
+	return nil
+}
+
+func (c *templateCompiler) chargeNodes(n int) error {
+	if n <= 0 {
+		return nil
+	}
+	if n > maxExpandedNodes-c.expandedNodes {
+		return invalidInputf("expanded template exceeds maximum of %d yaml nodes", maxExpandedNodes)
+	}
+	c.expandedNodes += n
+	return nil
+}
+
+func (c *templateCompiler) cloneNode(node *yaml.Node) (*yaml.Node, error) {
+	if node == nil {
+		return nil, nil
+	}
+	if err := c.chargeNodes(1); err != nil {
+		return nil, err
+	}
+	if node.Kind == yaml.ScalarNode {
+		if err := c.chargeBytes(len(node.Value)); err != nil {
+			return nil, err
+		}
+	}
+	cp := &yaml.Node{
+		Kind:  node.Kind,
+		Style: node.Style,
+		Tag:   node.Tag,
+		Value: node.Value,
+	}
+	if orig, ok := c.nodeOriginDepth[node]; ok {
+		c.nodeOriginDepth[cp] = orig
+	}
+	if len(node.Content) > 0 {
+		cp.Content = make([]*yaml.Node, len(node.Content))
+		for i, child := range node.Content {
+			clonedChild, err := c.cloneNode(child)
+			if err != nil {
+				return nil, err
+			}
+			cp.Content[i] = clonedChild
+		}
+	}
+	return cp, nil
 }
 
 func (c *templateCompiler) expandActionSequence(seqNode *yaml.Node, currentDir string, depth int, stack []string) ([]*yaml.Node, error) {
@@ -424,7 +491,11 @@ func (c *templateCompiler) expandActionSequence(seqNode *yaml.Node, currentDir s
 			}
 		}
 		if !hasUses {
-			expanded = append(expanded, cloneYAMLNode(item))
+			clonedItem, err := c.cloneNode(item)
+			if err != nil {
+				return nil, err
+			}
+			expanded = append(expanded, clonedItem)
 			if len(expanded) > maxExpandedActions {
 				return nil, invalidInputf("expanded pipeline exceeds maximum of %d actions", maxExpandedActions)
 			}
@@ -537,7 +608,7 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label, currentDir s
 	}
 
 	if tpl.kind == TemplateKindSingle {
-		subNode, err := substituteTemplateNode(tpl.actionNode, tpl, resolvedParams)
+		subNode, err := c.substituteTemplateNode(tpl.actionNode, tpl, resolvedParams, nextDepth)
 		if err != nil {
 			return nil, err
 		}
@@ -550,8 +621,9 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label, currentDir s
 			return nil, err
 		}
 		var expanded []*yaml.Node
+		propagatedName := false
 		if subHasUses {
-			// Propagate caller name down to nested single-action template if not set.
+			// Propagate caller name down to nested template if subNode has no name.
 			if overrides.hasName {
 				hasSubName, err := mappingHasKey(subNode, "name")
 				if err != nil {
@@ -559,6 +631,7 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label, currentDir s
 				}
 				if !hasSubName {
 					setMappingScalar(subNode, "name", overrides.name)
+					propagatedName = true
 				}
 			}
 			expanded, err = c.expandUsesAction(subNode, label, nextDir, nextDepth, nextStack)
@@ -569,9 +642,9 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label, currentDir s
 			expanded = []*yaml.Node{subNode}
 		}
 		if len(expanded) == 1 {
-			if overrides.hasName {
+			if overrides.hasName && !propagatedName {
 				setMappingScalar(expanded[0], "name", overrides.name)
-			} else {
+			} else if !overrides.hasName {
 				hasExpandedName, err := mappingHasKey(expanded[0], "name")
 				if err != nil {
 					return nil, err
@@ -580,25 +653,26 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label, currentDir s
 					return nil, invalidInputf("%s using template %q requires a name", label, ref)
 				}
 			}
-			if err := applyActionOverrides(expanded[0], overrides, false, label); err != nil {
+			if err := c.applyActionOverrides(expanded[0], overrides, false, label); err != nil {
 				return nil, err
 			}
 			return expanded, nil
 		}
 		// Single-action template delegated to a multi-action template.
-		if overrides.hasName {
-			if err := prefixAndRewireActions(expanded, overrides.name, label); err != nil {
+		// Skip prefixing if overrides.name was already propagated down to subNode.
+		if overrides.hasName && !propagatedName {
+			if _, err := prefixAndRewireActions(expanded, overrides.name, label, c.nodeOriginDepth, nextDepth); err != nil {
 				return nil, err
 			}
 		}
-		if err := applyMultiActionOverrides(expanded, overrides, label); err != nil {
+		if err := c.applyMultiActionOverrides(expanded, overrides, label); err != nil {
 			return nil, err
 		}
 		return expanded, nil
 	}
 
 	// Multi-action macro template (`actions: [...]`).
-	subSeq, err := substituteTemplateNode(tpl.actionsNode, tpl, resolvedParams)
+	subSeq, err := c.substituteTemplateNode(tpl.actionsNode, tpl, resolvedParams, nextDepth)
 	if err != nil {
 		return nil, err
 	}
@@ -619,7 +693,7 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label, currentDir s
 			return nil, invalidInputf("%s must be a mapping", stepLabel)
 		}
 		if len(renamedSteps) > 0 {
-			rewriteSiblingReferences(stepNode, renamedSteps)
+			rewriteSiblingReferences(stepNode, renamedSteps, c.nodeOriginDepth, nextDepth)
 		}
 		rawStepName, hasRawStepName, err := mappingStringValue(stepNode, "name")
 		if err != nil {
@@ -645,14 +719,27 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label, currentDir s
 				return nil, err
 			}
 			if overrides.hasName && !hasRawStepName {
-				if err := prefixAndRewireActions(nested, overrides.name, stepLabel); err != nil {
+				nestedRenamed, err := prefixAndRewireActions(nested, overrides.name, stepLabel, c.nodeOriginDepth, nextDepth+1)
+				if err != nil {
 					return nil, err
+				}
+				for orig, scoped := range nestedRenamed {
+					renamedSteps[orig] = scoped
+				}
+			} else if overrides.hasName && hasRawStepName {
+				for _, act := range nested {
+					actName, ok, err := mappingStringValue(act, "name")
+					if err != nil {
+						return nil, err
+					}
+					if ok {
+						if orig, trimmed := strings.CutPrefix(actName, overrides.name+"-"); trimmed && orig != "" {
+							renamedSteps[orig] = actName
+						}
+					}
 				}
 			}
 			expanded = append(expanded, nested...)
-			if hasRawStepName && overrides.hasName && len(nested) == 1 {
-				renamedSteps[rawStepName] = scopedStepName
-			}
 		} else {
 			if !hasRawStepName {
 				return nil, invalidInputf("%s has no name", stepLabel)
@@ -670,39 +757,45 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label, currentDir s
 		}
 	}
 
-	if err := applyMultiActionOverrides(expanded, overrides, label); err != nil {
+	if err := c.applyMultiActionOverrides(expanded, overrides, label); err != nil {
 		return nil, err
 	}
 	return expanded, nil
 }
 
-func prefixAndRewireActions(actions []*yaml.Node, prefix, label string) error {
+func prefixAndRewireActions(actions []*yaml.Node, prefix, label string, originDepths map[*yaml.Node]int, ownerDepth int) (map[string]string, error) {
 	renamed := make(map[string]string, len(actions))
 	for i, act := range actions {
 		if len(renamed) > 0 {
-			rewriteSiblingReferences(act, renamed)
+			rewriteSiblingReferences(act, renamed, originDepths, ownerDepth)
 		}
 		name, ok, err := mappingStringValue(act, "name")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !ok {
-			return invalidInputf("%s expanded action %d has no name", label, i)
+			return nil, invalidInputf("%s expanded action %d has no name", label, i)
 		}
 		scoped := prefix + "-" + name
 		if _, err := id.ParseActionName(scoped); err != nil {
-			return invalidInputWrap(fmt.Sprintf("%s scoped action name %q is invalid", label, scoped), err)
+			return nil, invalidInputWrap(fmt.Sprintf("%s scoped action name %q is invalid", label, scoped), err)
 		}
 		setMappingScalar(act, "name", scoped)
 		renamed[name] = scoped
 	}
-	return nil
+	return renamed, nil
 }
 
 // rewriteSiblingReferences rewrites `{from: <sibling>.outputs.<key>}` mappings
 // inside `subject` or `with` when a multi-action template's steps are prefixed.
-func rewriteSiblingReferences(node *yaml.Node, renamed map[string]string) {
+// Any node whose recorded origin depth is < currentDepth was supplied by an
+// enclosing caller via `with:` and is skipped so caller references are never
+// hijacked by an internal step of the same name.
+func rewriteSiblingReferences(node *yaml.Node, renamed map[string]string, originDepths map[*yaml.Node]int, currentDepth int) {
 	if node == nil || len(renamed) == 0 {
+		return
+	}
+	if origDepth, ok := originDepths[node]; ok && origDepth < currentDepth {
 		return
 	}
 	switch node.Kind {
@@ -718,11 +811,11 @@ func rewriteSiblingReferences(node *yaml.Node, renamed map[string]string) {
 			return
 		}
 		for i := 0; i < len(node.Content); i += 2 {
-			rewriteSiblingReferences(node.Content[i+1], renamed)
+			rewriteSiblingReferences(node.Content[i+1], renamed, originDepths, currentDepth)
 		}
 	case yaml.SequenceNode:
 		for _, child := range node.Content {
-			rewriteSiblingReferences(child, renamed)
+			rewriteSiblingReferences(child, renamed, originDepths, currentDepth)
 		}
 	}
 }
@@ -748,9 +841,28 @@ func (c *templateCompiler) resolveTemplate(ref, currentDir string) (*parsedTempl
 		if err != nil {
 			return nil, "", "", err
 		}
-		raw, err := os.ReadFile(realPath)
+		f, err := os.Open(realPath)
 		if err != nil {
 			return nil, "", "", invalidInputWrap(fmt.Sprintf("local pipeline template %q is unreadable", ref), err)
+		}
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil {
+			return nil, "", "", invalidInputWrap(fmt.Sprintf("local pipeline template %q is inaccessible", ref), err)
+		}
+		if !fi.Mode().IsRegular() {
+			return nil, "", "", invalidInputf("local pipeline template %q must be a regular file", ref)
+		}
+		maxBytes := c.limits.MaxYAMLBytes
+		if maxBytes < 0 {
+			maxBytes = 0
+		}
+		raw, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
+		if err != nil {
+			return nil, "", "", invalidInputWrap(fmt.Sprintf("local pipeline template %q is unreadable", ref), err)
+		}
+		if err := c.limits.CheckYAMLBytes(len(raw)); err != nil {
+			return nil, "", "", err
 		}
 		tpl, err := parseTemplateDocument(ref, raw, c.limits)
 		if err != nil {
@@ -759,6 +871,14 @@ func (c *templateCompiler) resolveTemplate(ref, currentDir string) (*parsedTempl
 		return tpl, realPath, filepath.Dir(realPath), nil
 	}
 	return nil, "", "", invalidInputf("unsupported pipeline template reference %q (must be a built-in kodema/<name>@v1 template or a local ./<path> file)", ref)
+}
+
+func isWithinDir(canonicalBaseDir, target string) bool {
+	rel, err := filepath.Rel(canonicalBaseDir, target)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
 }
 
 func resolveLocalTemplatePath(canonicalBaseDir, currentDir, ref string) (string, error) {
@@ -774,23 +894,37 @@ func resolveLocalTemplatePath(canonicalBaseDir, currentDir, ref string) (string,
 		}
 	}
 	candidate := filepath.Join(currentDir, filepath.FromSlash(ref))
-	info, err := os.Stat(candidate)
+	realTarget, err := filepath.EvalSymlinks(candidate)
 	if err != nil {
+		// If candidate is a symlink pointing outside canonicalBaseDir (even if
+		// dangling or unreadable), report the uniform confinement error rather
+		// than leaking host filesystem existence or permission details.
+		if linkTarget, rlErr := os.Readlink(candidate); rlErr == nil {
+			resolvedLink := linkTarget
+			if !filepath.IsAbs(resolvedLink) {
+				resolvedLink = filepath.Join(filepath.Dir(candidate), resolvedLink)
+			}
+			if !isWithinDir(canonicalBaseDir, filepath.Clean(resolvedLink)) {
+				return "", invalidInputf("local pipeline template %q escapes the allowed template directory", ref)
+			}
+		}
 		if os.IsNotExist(err) {
 			return "", invalidInputf("local pipeline template %q does not exist", ref)
 		}
-		return "", invalidInputWrap(fmt.Sprintf("local pipeline template %q is inaccessible", ref), err)
-	}
-	if info.IsDir() {
-		return "", invalidInputf("local pipeline template %q is a directory", ref)
-	}
-	realTarget, err := filepath.EvalSymlinks(candidate)
-	if err != nil {
 		return "", invalidInputWrap(fmt.Sprintf("local pipeline template %q cannot be resolved", ref), err)
 	}
-	rel, err := filepath.Rel(canonicalBaseDir, realTarget)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+	if !isWithinDir(canonicalBaseDir, realTarget) {
 		return "", invalidInputf("local pipeline template %q escapes the allowed template directory", ref)
+	}
+	info, err := os.Stat(realTarget)
+	if err != nil {
+		return "", invalidInputWrap(fmt.Sprintf("local pipeline template %q is inaccessible", ref), err)
+	}
+	if !info.Mode().IsRegular() {
+		if info.IsDir() {
+			return "", invalidInputf("local pipeline template %q is a directory", ref)
+		}
+		return "", invalidInputf("local pipeline template %q must be a regular file", ref)
 	}
 	return realTarget, nil
 }
@@ -812,7 +946,10 @@ func parseTemplateDocument(ref string, data []byte, limits Limits) (*parsedTempl
 		paramsByKey: make(map[string]parsedParamSpec),
 		rawYAML:     string(data),
 	}
-	var paramsNode *yaml.Node
+	var (
+		hasKind    bool
+		paramsNode *yaml.Node
+	)
 	for _, entry := range entries {
 		switch entry.key {
 		case "kind":
@@ -823,6 +960,7 @@ func parseTemplateDocument(ref string, data []byte, limits Limits) (*parsedTempl
 			if val != "template" {
 				return nil, invalidInputf("template %q has unsupported kind %q (want \"template\")", ref, val)
 			}
+			hasKind = true
 		case "name":
 			val, err := scalarValue(entry.value, fmt.Sprintf("template %q name", ref))
 			if err != nil {
@@ -844,6 +982,10 @@ func parseTemplateDocument(ref string, data []byte, limits Limits) (*parsedTempl
 		default:
 			return nil, invalidInputf("template %q has unknown field %q", ref, entry.key)
 		}
+	}
+
+	if !hasKind {
+		return nil, invalidInputf("template %q must declare kind: template", ref)
 	}
 
 	if tpl.actionNode != nil && tpl.actionsNode != nil {
@@ -956,8 +1098,13 @@ func parseTemplateParamSpec(ref string, index int, node *yaml.Node) (parsedParam
 	return spec, nil
 }
 
-func resolveTemplateParams(tpl *parsedTemplate, withNode *yaml.Node, label string) (map[string]*yaml.Node, error) {
-	provided := make(map[string]*yaml.Node)
+type resolvedParam struct {
+	node       *yaml.Node
+	fromCaller bool
+}
+
+func resolveTemplateParams(tpl *parsedTemplate, withNode *yaml.Node, label string) (map[string]resolvedParam, error) {
+	provided := make(map[string]resolvedParam)
 	if withNode != nil {
 		entries, err := mappingEntries(withNode, label+" with")
 		if err != nil {
@@ -972,17 +1119,17 @@ func resolveTemplateParams(tpl *parsedTemplate, withNode *yaml.Node, label strin
 				if spec.required {
 					return nil, invalidInputf("%s: template %q requires parameter %q", label, tpl.ref, spec.name)
 				}
-				provided[entry.key] = nil
+				provided[entry.key] = resolvedParam{node: nil, fromCaller: true}
 				continue
 			}
 			if err := validateParamValueType(tpl.ref, spec.name, spec.paramType, entry.value); err != nil {
 				return nil, err
 			}
-			provided[entry.key] = cloneYAMLNode(entry.value)
+			provided[entry.key] = resolvedParam{node: entry.value, fromCaller: true}
 		}
 	}
 
-	resolved := make(map[string]*yaml.Node, len(tpl.params))
+	resolved := make(map[string]resolvedParam, len(tpl.params))
 	for _, spec := range tpl.params {
 		if val, ok := provided[spec.name]; ok {
 			resolved[spec.name] = val
@@ -992,9 +1139,9 @@ func resolveTemplateParams(tpl *parsedTemplate, withNode *yaml.Node, label strin
 			return nil, invalidInputf("%s: template %q requires parameter %q", label, tpl.ref, spec.name)
 		}
 		if spec.hasDefault {
-			resolved[spec.name] = cloneYAMLNode(spec.defaultNode)
+			resolved[spec.name] = resolvedParam{node: spec.defaultNode, fromCaller: false}
 		} else {
-			resolved[spec.name] = nil
+			resolved[spec.name] = resolvedParam{node: nil, fromCaller: false}
 		}
 	}
 	return resolved, nil
@@ -1044,12 +1191,30 @@ var (
 	innerParamExprPattern  = regexp.MustCompile(`^\{\{\s*params\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}$`)
 )
 
-func substituteTemplateNode(node *yaml.Node, tpl *parsedTemplate, params map[string]*yaml.Node) (*yaml.Node, error) {
+func (c *templateCompiler) cloneParamNode(rp resolvedParam, templateDepth int) (*yaml.Node, error) {
+	cloned, err := c.cloneNode(rp.node)
+	if err != nil {
+		return nil, err
+	}
+	if rp.fromCaller && cloned != nil {
+		origin := templateDepth - 1
+		if prev, ok := c.nodeOriginDepth[cloned]; ok && prev < origin {
+			origin = prev
+		}
+		c.nodeOriginDepth[cloned] = origin
+	}
+	return cloned, nil
+}
+
+func (c *templateCompiler) substituteTemplateNode(node *yaml.Node, tpl *parsedTemplate, params map[string]resolvedParam, templateDepth int) (*yaml.Node, error) {
 	if node == nil {
 		return nil, nil
 	}
 	switch node.Kind {
 	case yaml.MappingNode:
+		if err := c.chargeNodes(1); err != nil {
+			return nil, err
+		}
 		out := &yaml.Node{
 			Kind:  yaml.MappingNode,
 			Tag:   "!!map",
@@ -1059,7 +1224,7 @@ func substituteTemplateNode(node *yaml.Node, tpl *parsedTemplate, params map[str
 			keyNode := node.Content[i]
 			valNode := node.Content[i+1]
 
-			newKey, err := substituteStringNode(keyNode, tpl, params)
+			newKey, err := c.substituteStringNode(keyNode, tpl, params)
 			if err != nil {
 				return nil, err
 			}
@@ -1069,16 +1234,20 @@ func substituteTemplateNode(node *yaml.Node, tpl *parsedTemplate, params map[str
 					if _, declared := tpl.paramsByKey[paramName]; !declared {
 						return nil, invalidInputf("template %q references undefined parameter %q", tpl.ref, paramName)
 					}
-					val := params[paramName]
-					if val == nil {
+					rp := params[paramName]
+					if rp.node == nil {
 						// Optional parameter with no value: omit this mapping key cleanly.
 						continue
 					}
-					out.Content = append(out.Content, newKey, cloneYAMLNode(val))
+					clonedVal, err := c.cloneParamNode(rp, templateDepth)
+					if err != nil {
+						return nil, err
+					}
+					out.Content = append(out.Content, newKey, clonedVal)
 					continue
 				}
 			}
-			newVal, err := substituteTemplateNode(valNode, tpl, params)
+			newVal, err := c.substituteTemplateNode(valNode, tpl, params, templateDepth)
 			if err != nil {
 				return nil, err
 			}
@@ -1087,6 +1256,9 @@ func substituteTemplateNode(node *yaml.Node, tpl *parsedTemplate, params map[str
 		return out, nil
 
 	case yaml.SequenceNode:
+		if err := c.chargeNodes(1); err != nil {
+			return nil, err
+		}
 		out := &yaml.Node{
 			Kind:  yaml.SequenceNode,
 			Tag:   "!!seq",
@@ -1099,15 +1271,19 @@ func substituteTemplateNode(node *yaml.Node, tpl *parsedTemplate, params map[str
 					if _, declared := tpl.paramsByKey[paramName]; !declared {
 						return nil, invalidInputf("template %q references undefined parameter %q", tpl.ref, paramName)
 					}
-					val := params[paramName]
-					if val == nil {
+					rp := params[paramName]
+					if rp.node == nil {
 						continue
 					}
-					out.Content = append(out.Content, cloneYAMLNode(val))
+					clonedItem, err := c.cloneParamNode(rp, templateDepth)
+					if err != nil {
+						return nil, err
+					}
+					out.Content = append(out.Content, clonedItem)
 					continue
 				}
 			}
-			newItem, err := substituteTemplateNode(item, tpl, params)
+			newItem, err := c.substituteTemplateNode(item, tpl, params, templateDepth)
 			if err != nil {
 				return nil, err
 			}
@@ -1117,39 +1293,48 @@ func substituteTemplateNode(node *yaml.Node, tpl *parsedTemplate, params map[str
 
 	case yaml.ScalarNode:
 		if node.Tag != "!!str" {
-			return cloneYAMLNode(node), nil
+			return c.cloneNode(node)
 		}
 		if match := exactParamExprPattern.FindStringSubmatch(node.Value); match != nil {
 			paramName := match[1]
 			if _, declared := tpl.paramsByKey[paramName]; !declared {
 				return nil, invalidInputf("template %q references undefined parameter %q", tpl.ref, paramName)
 			}
-			val := params[paramName]
-			if val == nil {
+			rp := params[paramName]
+			if rp.node == nil {
 				return nil, invalidInputf("template %q references unset optional parameter %q", tpl.ref, paramName)
 			}
-			return cloneYAMLNode(val), nil
+			return c.cloneParamNode(rp, templateDepth)
 		}
-		return substituteStringNode(node, tpl, params)
+		return c.substituteStringNode(node, tpl, params)
 
 	default:
-		return cloneYAMLNode(node), nil
+		return c.cloneNode(node)
 	}
 }
 
-func substituteStringNode(node *yaml.Node, tpl *parsedTemplate, params map[string]*yaml.Node) (*yaml.Node, error) {
-	cloned := cloneYAMLNode(node)
+func (c *templateCompiler) substituteStringNode(node *yaml.Node, tpl *parsedTemplate, params map[string]resolvedParam) (*yaml.Node, error) {
+	if node == nil {
+		return nil, nil
+	}
 	if node.Kind != yaml.ScalarNode || node.Tag != "!!str" {
-		return cloned, nil
+		return c.cloneNode(node)
 	}
 	matches := anyParamsBracesPattern.FindAllStringIndex(node.Value, -1)
 	if len(matches) == 0 {
-		return cloned, nil
+		return c.cloneNode(node)
+	}
+	if err := c.chargeNodes(1); err != nil {
+		return nil, err
 	}
 	var b strings.Builder
 	last := 0
 	for _, loc := range matches {
-		b.WriteString(node.Value[last:loc[0]])
+		seg := node.Value[last:loc[0]]
+		if err := c.chargeBytes(len(seg)); err != nil {
+			return nil, err
+		}
+		b.WriteString(seg)
 		expr := node.Value[loc[0]:loc[1]]
 		sub := innerParamExprPattern.FindStringSubmatch(expr)
 		if sub == nil {
@@ -1159,23 +1344,50 @@ func substituteStringNode(node *yaml.Node, tpl *parsedTemplate, params map[strin
 		if _, declared := tpl.paramsByKey[paramName]; !declared {
 			return nil, invalidInputf("template %q references undefined parameter %q", tpl.ref, paramName)
 		}
-		val := params[paramName]
+		val := params[paramName].node
 		if val == nil {
 			return nil, invalidInputf("template %q cannot interpolate unset optional parameter %q into string", tpl.ref, paramName)
 		}
 		if val.Kind != yaml.ScalarNode {
 			return nil, invalidInputf("template %q cannot interpolate non-scalar parameter %q into string", tpl.ref, paramName)
 		}
-		b.WriteString(val.Value)
+		var interp string
+		switch val.Tag {
+		case "!!bool":
+			var bv bool
+			if err := val.Decode(&bv); err != nil {
+				return nil, invalidInputWrap(fmt.Sprintf("template %q parameter %q is not a valid boolean", tpl.ref, paramName), err)
+			}
+			interp = strconv.FormatBool(bv)
+		case "!!int":
+			var iv int64
+			if err := val.Decode(&iv); err != nil {
+				return nil, invalidInputWrap(fmt.Sprintf("template %q parameter %q is not a valid integer", tpl.ref, paramName), err)
+			}
+			interp = strconv.FormatInt(iv, 10)
+		default:
+			interp = val.Value
+		}
+		if err := c.chargeBytes(len(interp)); err != nil {
+			return nil, err
+		}
+		b.WriteString(interp)
 		last = loc[1]
 	}
-	b.WriteString(node.Value[last:])
-	cloned.Value = b.String()
-	cloned.Tag = "!!str"
-	return cloned, nil
+	tail := node.Value[last:]
+	if err := c.chargeBytes(len(tail)); err != nil {
+		return nil, err
+	}
+	b.WriteString(tail)
+	return &yaml.Node{
+		Kind:  yaml.ScalarNode,
+		Style: node.Style,
+		Tag:   "!!str",
+		Value: b.String(),
+	}, nil
 }
 
-func applyMultiActionOverrides(actions []*yaml.Node, overrides actionOverrides, label string) error {
+func (c *templateCompiler) applyMultiActionOverrides(actions []*yaml.Node, overrides actionOverrides, label string) error {
 	if overrides.outputs != nil {
 		return invalidInputf("%s cannot override outputs on a multi-action template", label)
 	}
@@ -1203,36 +1415,44 @@ func applyMultiActionOverrides(actions []*yaml.Node, overrides actionOverrides, 
 		}
 		if isReq {
 			if overrides.timeout != nil {
-				setMappingNode(act, "timeout", cloneYAMLNode(overrides.timeout))
+				clonedTimeout, err := c.cloneNode(overrides.timeout)
+				if err != nil {
+					return err
+				}
+				setMappingNode(act, "timeout", clonedTimeout)
 			}
 			continue
 		}
-		if err := applyActionOverrides(act, overrides, true, label); err != nil {
+		if err := c.applyActionOverrides(act, overrides, true, label); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func applyActionOverrides(actionNode *yaml.Node, overrides actionOverrides, skipRequestOnly bool, label string) error {
+func (c *templateCompiler) applyActionOverrides(actionNode *yaml.Node, overrides actionOverrides, skipRequestOnly bool, label string) error {
 	isReq, err := isRequestActionNode(actionNode)
 	if err != nil {
 		return err
 	}
 	if overrides.timeout != nil {
-		setMappingNode(actionNode, "timeout", cloneYAMLNode(overrides.timeout))
+		clonedTimeout, err := c.cloneNode(overrides.timeout)
+		if err != nil {
+			return err
+		}
+		setMappingNode(actionNode, "timeout", clonedTimeout)
 	}
 	if isReq {
 		if overrides.env != nil || overrides.secrets != nil || overrides.caches != nil || overrides.resources != nil || overrides.budget != nil {
 			return invalidInputf("%s cannot apply container overrides to a request template", label)
 		}
 		if overrides.subject != nil && !skipRequestOnly {
-			if err := mergeMappingField(actionNode, "subject", overrides.subject, label+" subject"); err != nil {
+			if err := c.mergeMappingField(actionNode, "subject", overrides.subject, label+" subject"); err != nil {
 				return err
 			}
 		}
 		if overrides.outputs != nil && !skipRequestOnly {
-			if err := mergeUniqueStringSeqField(actionNode, "outputs", overrides.outputs, label+" outputs"); err != nil {
+			if err := c.mergeUniqueStringSeqField(actionNode, "outputs", overrides.outputs, label+" outputs"); err != nil {
 				return err
 			}
 		}
@@ -1243,32 +1463,32 @@ func applyActionOverrides(actionNode *yaml.Node, overrides actionOverrides, skip
 		return invalidInputf("%s cannot apply subject override to a container template", label)
 	}
 	if overrides.env != nil {
-		if err := mergeMappingField(actionNode, "env", overrides.env, label+" env"); err != nil {
+		if err := c.mergeMappingField(actionNode, "env", overrides.env, label+" env"); err != nil {
 			return err
 		}
 	}
 	if overrides.secrets != nil {
-		if err := mergeUniqueStringSeqField(actionNode, "secrets", overrides.secrets, label+" secrets"); err != nil {
+		if err := c.mergeUniqueStringSeqField(actionNode, "secrets", overrides.secrets, label+" secrets"); err != nil {
 			return err
 		}
 	}
 	if overrides.caches != nil {
-		if err := mergeUniqueStringSeqField(actionNode, "caches", overrides.caches, label+" caches"); err != nil {
+		if err := c.mergeUniqueStringSeqField(actionNode, "caches", overrides.caches, label+" caches"); err != nil {
 			return err
 		}
 	}
 	if overrides.resources != nil {
-		if err := mergeMappingField(actionNode, "resources", overrides.resources, label+" resources"); err != nil {
+		if err := c.mergeMappingField(actionNode, "resources", overrides.resources, label+" resources"); err != nil {
 			return err
 		}
 	}
 	if overrides.budget != nil {
-		if err := mergeMappingField(actionNode, "budget", overrides.budget, label+" budget"); err != nil {
+		if err := c.mergeMappingField(actionNode, "budget", overrides.budget, label+" budget"); err != nil {
 			return err
 		}
 	}
 	if overrides.outputs != nil && !skipRequestOnly {
-		if err := mergeUniqueStringSeqField(actionNode, "outputs", overrides.outputs, label+" outputs"); err != nil {
+		if err := c.mergeUniqueStringSeqField(actionNode, "outputs", overrides.outputs, label+" outputs"); err != nil {
 			return err
 		}
 	}
@@ -1279,33 +1499,45 @@ func isRequestActionNode(node *yaml.Node) (bool, error) {
 	return mappingHasKey(node, "request")
 }
 
-func mergeMappingField(target *yaml.Node, field string, override *yaml.Node, label string) error {
+func (c *templateCompiler) mergeMappingField(target *yaml.Node, field string, override *yaml.Node, label string) error {
 	overrideEntries, err := mappingEntries(override, label)
 	if err != nil {
 		return err
 	}
 	existing := findMappingValue(target, field)
 	if existing == nil {
-		setMappingNode(target, field, cloneYAMLNode(override))
+		clonedOverride, err := c.cloneNode(override)
+		if err != nil {
+			return err
+		}
+		setMappingNode(target, field, clonedOverride)
 		return nil
 	}
 	if existing.Kind != yaml.MappingNode {
 		return invalidInputf("%s must be a mapping", label)
 	}
 	for _, entry := range overrideEntries {
-		setMappingNode(existing, entry.key, cloneYAMLNode(entry.value))
+		clonedVal, err := c.cloneNode(entry.value)
+		if err != nil {
+			return err
+		}
+		setMappingNode(existing, entry.key, clonedVal)
 	}
 	return nil
 }
 
-func mergeUniqueStringSeqField(target *yaml.Node, field string, override *yaml.Node, label string) error {
+func (c *templateCompiler) mergeUniqueStringSeqField(target *yaml.Node, field string, override *yaml.Node, label string) error {
 	overrideItems, err := scalarStrings(override, label)
 	if err != nil {
 		return err
 	}
 	existing := findMappingValue(target, field)
 	if existing == nil {
-		setMappingNode(target, field, cloneYAMLNode(override))
+		clonedOverride, err := c.cloneNode(override)
+		if err != nil {
+			return err
+		}
+		setMappingNode(target, field, clonedOverride)
 		return nil
 	}
 	existingItems, err := scalarStrings(existing, label)
@@ -1321,6 +1553,12 @@ func mergeUniqueStringSeqField(target *yaml.Node, field string, override *yaml.N
 			continue
 		}
 		seen[item] = true
+		if err := c.chargeNodes(1); err != nil {
+			return err
+		}
+		if err := c.chargeBytes(len(item)); err != nil {
+			return err
+		}
 		existing.Content = append(existing.Content, &yaml.Node{
 			Kind:  yaml.ScalarNode,
 			Tag:   "!!str",

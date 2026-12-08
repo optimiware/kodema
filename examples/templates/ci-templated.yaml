@@ -1,10 +1,10 @@
 # Compile-Time Templated SDLC Pipeline
 #
-# Combines built-in kodema/*@v1 templates with a local ./local-lint.yaml
+# Combines built-in kodema/*@v1 templates with a local ./templates/local-lint.yaml
 # template. Render offline with:
 #   kodema pipeline render examples/templates/ci-templated.yaml
 # Apply (pre-rendered automatically by the CLI) with:
-#   kodema pipeline apply examples/templates/ci-templated.yaml
+#   kodema pipeline apply examples/templates/
 inputs:
   - repository
   - resource_id
@@ -38,7 +38,7 @@ actions:
       output_key: test_log
 
   - name: lint
-    uses: ./local-lint.yaml
+    uses: ./templates/local-lint.yaml
     with:
       image: registry.example.com/kodema/golang@sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b
       from: implement

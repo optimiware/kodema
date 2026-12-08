@@ -780,3 +780,510 @@ func envHasValue(env []definition.EnvVar, name id.EnvName, value string) bool {
 	}
 	return false
 }
+
+func TestCanonicalScalarInterpolationBoolAndInt(t *testing.T) {
+	boolCases := []struct {
+		raw  string
+		want string
+	}{
+		{raw: "true", want: "rebase=true"},
+		{raw: "True", want: "rebase=true"},
+		{raw: "TRUE", want: "rebase=true"},
+		{raw: "false", want: "rebase=false"},
+		{raw: "False", want: "rebase=false"},
+		{raw: "FALSE", want: "rebase=false"},
+	}
+	for _, tc := range boolCases {
+		t.Run("merge-main rebase "+tc.raw, func(t *testing.T) {
+			src := []byte("actions:\n  - name: merge\n    uses: kodema/merge-main@v1\n    with:\n      image: " + testGitImage + "\n      rebase: " + tc.raw + "\n")
+			rendered, err := pipeline.RenderPipelineYAML(src, pipeline.RenderOptions{})
+			requireNoError(t, err, "RenderPipelineYAML rebase "+tc.raw)
+			decoded, err := pipeline.Decode(rendered, pipeline.DefaultLimits)
+			requireNoError(t, err, "Decode rebase "+tc.raw)
+			if err := definition.Validate(decoded); err != nil {
+				t.Fatalf("definition.Validate(rebase=%s) = %v", tc.raw, err)
+			}
+			cmds := strings.Join(decoded.Actions[0].Container.Commands, "\n")
+			if !strings.Contains(cmds, tc.want) {
+				t.Fatalf("commands for rebase=%s missing %q:\n%s", tc.raw, tc.want, cmds)
+			}
+		})
+	}
+
+	t.Run("verify-go int canonicalization and negative guards", func(t *testing.T) {
+		src := []byte("actions:\n  - name: verify\n    uses: kodema/verify-go@v1\n    with:\n      image: " + testGoImage + "\n      depth: +2\n      max_bytes: +4096\n")
+		rendered, err := pipeline.RenderPipelineYAML(src, pipeline.RenderOptions{})
+		requireNoError(t, err, "RenderPipelineYAML verify-go int")
+		decoded, err := pipeline.Decode(rendered, pipeline.DefaultLimits)
+		requireNoError(t, err, "Decode verify-go int")
+		cmds := strings.Join(decoded.Actions[0].Container.Commands, "\n")
+		for _, want := range []string{"depth=2", "max_bytes=4096", "depth must be >= 0", "max_bytes must be >= 0"} {
+			if !strings.Contains(cmds, want) {
+				t.Fatalf("verify-go commands missing %q:\n%s", want, cmds)
+			}
+		}
+	})
+
+	t.Run("opencode and verify-node subshell cd", func(t *testing.T) {
+		src := []byte("actions:\n  - name: agent\n    uses: kodema/opencode@v1\n    with:\n      image: " + testOpenCodeImage + "\n      workdir: relative/repo\n  - name: node\n    uses: kodema/verify-node@v1\n    with:\n      image: " + testNodeImage + "\n")
+		rendered, err := pipeline.RenderPipelineYAML(src, pipeline.RenderOptions{})
+		requireNoError(t, err, "RenderPipelineYAML opencode+verify-node")
+		decoded, err := pipeline.Decode(rendered, pipeline.DefaultLimits)
+		requireNoError(t, err, "Decode opencode+verify-node")
+		opencodeCmd2 := decoded.Actions[0].Container.Commands[1]
+		if !strings.Contains(opencodeCmd2, "(\n") || !strings.Contains(opencodeCmd2, `cd -- "$STEP_WORKDIR"`) {
+			t.Fatalf("opencode command 2 should wrap cd -- in a subshell:\n%s", opencodeCmd2)
+		}
+		nodeCmds := strings.Join(decoded.Actions[1].Container.Commands, "\n")
+		for _, want := range []string{`cd -- "$STEP_WORKDIR"`, "depth must be >= 0", "max_bytes must be >= 0"} {
+			if !strings.Contains(nodeCmds, want) {
+				t.Fatalf("verify-node commands missing %q:\n%s", want, nodeCmds)
+			}
+		}
+	})
+}
+
+func TestLocalTemplateOversizedSymlinkEscapeAndExpansionBombs(t *testing.T) {
+	t.Run("oversized local template file rejected before parsing", func(t *testing.T) {
+		dir := t.TempDir()
+		// Create a file strictly larger than DefaultLimits.MaxYAMLBytes (1 MiB).
+		oversized := append([]byte("kind: template\naction:\n  image: "+testGoImage+"\n  commands:\n    - echo "), bytes.Repeat([]byte("a"), pipeline.DefaultLimits.MaxYAMLBytes+64)...)
+		if err := os.WriteFile(filepath.Join(dir, "huge.yaml"), oversized, 0o600); err != nil {
+			t.Fatalf("write huge.yaml: %v", err)
+		}
+		doc := []byte("actions:\n  - name: step\n    uses: ./huge.yaml\n")
+		_, err := pipeline.RenderPipelineYAML(doc, pipeline.RenderOptions{LocalBaseDir: dir})
+		requireFaultClass(t, err, fault.InvalidInput)
+
+		// Also verify custom tighter MaxYAMLBytes limit.
+		smallLimits := pipeline.Limits{MaxYAMLBytes: 256, MaxDepth: 64}
+		medium := append([]byte("kind: template\naction:\n  image: "+testGoImage+"\n  commands:\n    - echo "), bytes.Repeat([]byte("b"), 512)...)
+		if err := os.WriteFile(filepath.Join(dir, "medium.yaml"), medium, 0o600); err != nil {
+			t.Fatalf("write medium.yaml: %v", err)
+		}
+		_, err = pipeline.RenderPipelineYAML([]byte("actions:\n  - name: step\n    uses: ./medium.yaml\n"), pipeline.RenderOptions{
+			LocalBaseDir: dir,
+			Limits:       smallLimits,
+		})
+		requireFaultClass(t, err, fault.InvalidInput)
+	})
+
+	t.Run("symlink to out-of-tree directory reports consistent confinement error", func(t *testing.T) {
+		parent := t.TempDir()
+		baseDir := filepath.Join(parent, "project")
+		outsideDir := filepath.Join(parent, "outside-dir")
+		if err := os.MkdirAll(baseDir, 0o755); err != nil {
+			t.Fatalf("mkdir baseDir: %v", err)
+		}
+		if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+			t.Fatalf("mkdir outsideDir: %v", err)
+		}
+		if err := os.Symlink(outsideDir, filepath.Join(baseDir, "escape-dir.yaml")); err != nil {
+			t.Fatalf("symlink outsideDir: %v", err)
+		}
+		if err := os.Symlink("/etc", filepath.Join(baseDir, "escape-etc.yaml")); err != nil {
+			t.Fatalf("symlink /etc: %v", err)
+		}
+		if err := os.Symlink(filepath.Join(outsideDir, "missing.yaml"), filepath.Join(baseDir, "escape-dangling.yaml")); err != nil {
+			t.Fatalf("symlink dangling: %v", err)
+		}
+
+		for _, ref := range []string{"./escape-dir.yaml", "./escape-etc.yaml", "./escape-dangling.yaml"} {
+			doc := []byte("actions:\n  - name: step\n    uses: " + ref + "\n")
+			_, err := pipeline.RenderPipelineYAML(doc, pipeline.RenderOptions{LocalBaseDir: baseDir})
+			requireFaultClass(t, err, fault.InvalidInput)
+			if !strings.Contains(err.Error(), "escapes the allowed template directory") {
+				t.Fatalf("ref %s error = %q; want confinement error", ref, err.Error())
+			}
+		}
+	})
+
+	t.Run("depth 1 string repetition bomb fails fast", func(t *testing.T) {
+		dir := t.TempDir()
+		// 200 KiB payload repeated 10x in one template command -> 2 MiB > 1 MiB limit.
+		reps := strings.Repeat("{{ params.s }}", 10)
+		tpl := "kind: template\nparams:\n  - name: s\n    type: string\n    required: true\naction:\n  image: " + testGoImage + "\n  commands:\n    - \"" + reps + "\"\n"
+		if err := os.WriteFile(filepath.Join(dir, "repeat.yaml"), []byte(tpl), 0o600); err != nil {
+			t.Fatalf("write repeat.yaml: %v", err)
+		}
+		payload := strings.Repeat("A", 200*1024)
+		doc := []byte("actions:\n  - name: bomb\n    uses: ./repeat.yaml\n    with:\n      s: \"" + payload + "\"\n")
+		_, err := pipeline.RenderPipelineYAML(doc, pipeline.RenderOptions{LocalBaseDir: dir})
+		requireFaultClass(t, err, fault.InvalidInput)
+	})
+
+	t.Run("depth 4 multiplicative node expansion bomb fails fast", func(t *testing.T) {
+		dir := t.TempDir()
+		// 3 multiplicative delegation levels + leaf (depth 4): each level
+		// duplicates the list 40x -> 40^3 * 3 = 192,000+ nodes > maxExpandedNodes.
+		makeItems := func(expr string, count int) string {
+			var b strings.Builder
+			for range count {
+				b.WriteString("        - \"" + expr + "\"\n")
+			}
+			return b.String()
+		}
+		leaf := "kind: template\nparams:\n  - name: x\n    type: any\n    required: true\naction:\n  image: " + testGoImage + "\n  commands:\n    - echo leaf\n"
+		if err := os.WriteFile(filepath.Join(dir, "d4.yaml"), []byte(leaf), 0o600); err != nil {
+			t.Fatalf("write d4: %v", err)
+		}
+		for lvl, next := range map[string]string{"d3.yaml": "./d4.yaml", "d2.yaml": "./d3.yaml", "d1.yaml": "./d2.yaml"} {
+			body := "kind: template\nparams:\n  - name: x\n    type: any\n    required: true\naction:\n  uses: " + next + "\n  with:\n    x:\n" + makeItems("{{ params.x }}", 40)
+			if err := os.WriteFile(filepath.Join(dir, lvl), []byte(body), 0o600); err != nil {
+				t.Fatalf("write %s: %v", lvl, err)
+			}
+		}
+		doc := []byte("actions:\n  - name: bomb\n    uses: ./d1.yaml\n    with:\n      x: [a, b]\n")
+		_, err := pipeline.RenderPipelineYAML(doc, pipeline.RenderOptions{LocalBaseDir: dir})
+		requireFaultClass(t, err, fault.InvalidInput)
+	})
+
+	t.Run("depth 4 multiplicative string expansion bomb fails fast", func(t *testing.T) {
+		dir := t.TempDir()
+		// 4 levels each repeating a 1 KiB string 10x -> 10^4 * 1 KiB = 10 MiB > 1 MiB.
+		reps := strings.Repeat("{{ params.s }}", 10)
+		leaf := "kind: template\nparams:\n  - name: s\n    type: string\n    required: true\naction:\n  image: " + testGoImage + "\n  commands:\n    - \"echo " + reps + "\"\n"
+		if err := os.WriteFile(filepath.Join(dir, "s4.yaml"), []byte(leaf), 0o600); err != nil {
+			t.Fatalf("write s4: %v", err)
+		}
+		for lvl, next := range map[string]string{"s3.yaml": "./s4.yaml", "s2.yaml": "./s3.yaml", "s1.yaml": "./s2.yaml"} {
+			body := "kind: template\nparams:\n  - name: s\n    type: string\n    required: true\naction:\n  uses: " + next + "\n  with:\n    s: \"" + reps + "\"\n"
+			if err := os.WriteFile(filepath.Join(dir, lvl), []byte(body), 0o600); err != nil {
+				t.Fatalf("write %s: %v", lvl, err)
+			}
+		}
+		seed := strings.Repeat("x", 1024)
+		doc := []byte("actions:\n  - name: bomb\n    uses: ./s1.yaml\n    with:\n      s: \"" + seed + "\"\n")
+		_, err := pipeline.RenderPipelineYAML(doc, pipeline.RenderOptions{LocalBaseDir: dir})
+		requireFaultClass(t, err, fault.InvalidInput)
+	})
+}
+
+func TestDuplicateMappingKeysRejectedEverywhere(t *testing.T) {
+	t.Run("duplicate key in with map bypassed by subject override is rejected", func(t *testing.T) {
+		doc := []byte(`actions:
+  - name: review
+    uses: kodema/review-gate@v1
+    with:
+      resource:
+        dup: a
+        dup: b
+      candidate: abc123
+    subject:
+      resource: git-repo-1
+`)
+		_, err := pipeline.RenderPipelineYAML(doc, pipeline.RenderOptions{})
+		requireFaultClass(t, err, fault.InvalidInput)
+		if !strings.Contains(err.Error(), "duplicate key") {
+			t.Fatalf("error = %q; want duplicate key error", err.Error())
+		}
+	})
+
+	t.Run("duplicate key in template param default is rejected", func(t *testing.T) {
+		dir := t.TempDir()
+		tpl := `kind: template
+params:
+  - name: meta
+    type: map
+    default:
+      dup: first
+      dup: second
+action:
+  image: ` + testGoImage + `
+  commands:
+    - echo hi
+`
+		if err := os.WriteFile(filepath.Join(dir, "dup-default.yaml"), []byte(tpl), 0o600); err != nil {
+			t.Fatalf("write dup-default.yaml: %v", err)
+		}
+		doc := []byte("actions:\n  - name: step\n    uses: ./dup-default.yaml\n    with:\n      meta:\n        clean: ok\n")
+		_, err := pipeline.RenderPipelineYAML(doc, pipeline.RenderOptions{LocalBaseDir: dir})
+		requireFaultClass(t, err, fault.InvalidInput)
+		if !strings.Contains(err.Error(), "duplicate key") {
+			t.Fatalf("error = %q; want duplicate key error", err.Error())
+		}
+	})
+
+	t.Run("non-string mapping key in with map is rejected", func(t *testing.T) {
+		doc := []byte(`actions:
+  - name: review
+    uses: kodema/review-gate@v1
+    with:
+      resource:
+        123: value
+      candidate: abc123
+    subject:
+      resource: git-repo-1
+`)
+		_, err := pipeline.RenderPipelineYAML(doc, pipeline.RenderOptions{})
+		requireFaultClass(t, err, fault.InvalidInput)
+	})
+}
+
+func TestMultiActionMacroExpansionFixes(t *testing.T) {
+	t.Run("single-action wrapper around multi-action macro does not double-prefix", func(t *testing.T) {
+		dir := t.TempDir()
+		macro := `kind: template
+actions:
+  - name: a
+    image: ` + testGoImage + `
+    outputs: [out]
+    commands: [echo a]
+  - name: b
+    request: role/reviewer
+    subject:
+      operation: deploy.approve
+      resource: repo-1
+      candidate:
+        from: a.outputs.out
+    outputs: [approved]
+`
+		wrapperNoName := `kind: template
+action:
+  uses: ./macro.yaml
+`
+		wrapperWithName := `kind: template
+action:
+  name: inner
+  uses: ./macro.yaml
+`
+		for name, body := range map[string]string{
+			"macro.yaml":             macro,
+			"wrapper-no-name.yaml":   wrapperNoName,
+			"wrapper-with-name.yaml": wrapperWithName,
+		} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+				t.Fatalf("write %s: %v", name, err)
+			}
+		}
+
+		// Wrapper without subNode name: foo -> foo-a, foo-b (NOT foo-foo-a, foo-foo-b).
+		rendered, err := pipeline.RenderPipelineYAML([]byte("actions:\n  - name: foo\n    uses: ./wrapper-no-name.yaml\n"), pipeline.RenderOptions{LocalBaseDir: dir})
+		requireNoError(t, err, "render wrapper-no-name")
+		decoded, err := pipeline.Decode(rendered, pipeline.DefaultLimits)
+		requireNoError(t, err, "decode wrapper-no-name")
+		if len(decoded.Actions) != 2 || decoded.Actions[0].Name != "foo-a" || decoded.Actions[1].Name != "foo-b" {
+			t.Fatalf("wrapper-no-name action names = %v; want [foo-a foo-b]", []id.ActionName{decoded.Actions[0].Name, decoded.Actions[1].Name})
+		}
+		cand := decoded.Actions[1].Request.Subject.Fields()["candidate"]
+		if cand.Kind != definition.SubjectReference || cand.Reference.Action != "foo-a" || cand.Reference.Key != "out" {
+			t.Fatalf("wrapper-no-name candidate = %+v; want foo-a.outputs.out", cand)
+		}
+
+		// Wrapper with explicit inner name: foo -> foo-inner-a, foo-inner-b.
+		rendered2, err := pipeline.RenderPipelineYAML([]byte("actions:\n  - name: foo\n    uses: ./wrapper-with-name.yaml\n"), pipeline.RenderOptions{LocalBaseDir: dir})
+		requireNoError(t, err, "render wrapper-with-name")
+		decoded2, err := pipeline.Decode(rendered2, pipeline.DefaultLimits)
+		requireNoError(t, err, "decode wrapper-with-name")
+		if len(decoded2.Actions) != 2 || decoded2.Actions[0].Name != "foo-inner-a" || decoded2.Actions[1].Name != "foo-inner-b" {
+			t.Fatalf("wrapper-with-name action names = %v; want [foo-inner-a foo-inner-b]", []id.ActionName{decoded2.Actions[0].Name, decoded2.Actions[1].Name})
+		}
+		cand2 := decoded2.Actions[1].Request.Subject.Fields()["candidate"]
+		if cand2.Kind != definition.SubjectReference || cand2.Reference.Action != "foo-inner-a" || cand2.Reference.Key != "out" {
+			t.Fatalf("wrapper-with-name candidate = %+v; want foo-inner-a.outputs.out", cand2)
+		}
+	})
+
+	t.Run("caller output reference is not hijacked by macro internal sibling with same name", func(t *testing.T) {
+		dir := t.TempDir()
+		macro := `kind: template
+params:
+  - name: upstream
+    type: any
+    required: true
+actions:
+  - name: check
+    image: ` + testGoImage + `
+    outputs: [commit]
+    commands: [echo macro-check]
+  - name: gate
+    uses: kodema/review-gate@v1
+    with:
+      resource: git-repo-1
+      candidate: "{{ params.upstream }}"
+    subject:
+      internal_commit:
+        from: check.outputs.commit
+`
+		outer := `kind: template
+params:
+  - name: upstream
+    type: any
+    required: true
+actions:
+  - uses: ./macro.yaml
+    with:
+      upstream: "{{ params.upstream }}"
+`
+		if err := os.WriteFile(filepath.Join(dir, "macro.yaml"), []byte(macro), 0o600); err != nil {
+			t.Fatalf("write macro.yaml: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "outer.yaml"), []byte(outer), 0o600); err != nil {
+			t.Fatalf("write outer.yaml: %v", err)
+		}
+
+		for _, ref := range []string{"./macro.yaml", "./outer.yaml"} {
+			doc := []byte(`actions:
+  - name: check
+    image: ` + testGoImage + `
+    outputs: [commit]
+    commands: [echo caller-check]
+  - name: backend
+    uses: ` + ref + `
+    with:
+      upstream:
+        from: check.outputs.commit
+`)
+			rendered, err := pipeline.RenderPipelineYAML(doc, pipeline.RenderOptions{LocalBaseDir: dir})
+			requireNoError(t, err, "render "+ref)
+			decoded, err := pipeline.Decode(rendered, pipeline.DefaultLimits)
+			requireNoError(t, err, "decode "+ref)
+			if len(decoded.Actions) != 3 {
+				t.Fatalf("%s actions len = %d; want 3", ref, len(decoded.Actions))
+			}
+			gate := decoded.Actions[2]
+			if gate.Name != "backend-gate" {
+				t.Fatalf("%s gate name = %q; want backend-gate", ref, gate.Name)
+			}
+			fields := gate.Request.Subject.Fields()
+			// Caller-supplied reference MUST remain check.outputs.commit (NOT hijacked to backend-check).
+			if fields["candidate"].Kind != definition.SubjectReference || fields["candidate"].Reference.Action != "check" || fields["candidate"].Reference.Key != "commit" {
+				t.Fatalf("%s candidate hijacked: %+v; want check.outputs.commit", ref, fields["candidate"])
+			}
+			// Internal sibling reference MUST be rewired to backend-check.outputs.commit.
+			if fields["internal_commit"].Kind != definition.SubjectReference || fields["internal_commit"].Reference.Action != "backend-check" || fields["internal_commit"].Reference.Key != "commit" {
+				t.Fatalf("%s internal_commit not rewired: %+v; want backend-check.outputs.commit", ref, fields["internal_commit"])
+			}
+		}
+	})
+
+	t.Run("nested multi-action steps rewire subsequent outer sibling references (named and unnamed)", func(t *testing.T) {
+		dir := t.TempDir()
+		inner := `kind: template
+actions:
+  - name: build
+    image: ` + testGoImage + `
+    outputs: [artifact]
+    commands: [echo build]
+  - name: test
+    image: ` + testGoImage + `
+    outputs: [report]
+    commands: [echo test]
+`
+		outerNamed := `kind: template
+actions:
+  - name: sub
+    uses: ./inner.yaml
+  - name: gate
+    request: role/reviewer
+    subject:
+      operation: deploy.approve
+      resource: repo-1
+      artifact:
+        from: sub-build.outputs.artifact
+      report:
+        from: sub-test.outputs.report
+    outputs: [approved]
+`
+		outerUnnamed := `kind: template
+actions:
+  - uses: ./inner.yaml
+  - name: gate
+    request: role/reviewer
+    subject:
+      operation: deploy.approve
+      resource: repo-1
+      artifact:
+        from: build.outputs.artifact
+      report:
+        from: test.outputs.report
+    outputs: [approved]
+`
+		for name, body := range map[string]string{
+			"inner.yaml":         inner,
+			"outer-named.yaml":   outerNamed,
+			"outer-unnamed.yaml": outerUnnamed,
+		} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+				t.Fatalf("write %s: %v", name, err)
+			}
+		}
+
+		// Named nested multi-action step.
+		renderedNamed, err := pipeline.RenderPipelineYAML([]byte("actions:\n  - name: app\n    uses: ./outer-named.yaml\n"), pipeline.RenderOptions{LocalBaseDir: dir})
+		requireNoError(t, err, "render outer-named")
+		decodedNamed, err := pipeline.Decode(renderedNamed, pipeline.DefaultLimits)
+		requireNoError(t, err, "decode outer-named")
+		if len(decodedNamed.Actions) != 3 || decodedNamed.Actions[0].Name != "app-sub-build" || decodedNamed.Actions[1].Name != "app-sub-test" || decodedNamed.Actions[2].Name != "app-gate" {
+			t.Fatalf("outer-named actions = %+v", decodedNamed.Actions)
+		}
+		namedFields := decodedNamed.Actions[2].Request.Subject.Fields()
+		if namedFields["artifact"].Reference.Action != "app-sub-build" || namedFields["report"].Reference.Action != "app-sub-test" {
+			t.Fatalf("outer-named gate refs not rewired: artifact=%+v report=%+v", namedFields["artifact"], namedFields["report"])
+		}
+
+		// Unnamed nested multi-action step.
+		renderedUnnamed, err := pipeline.RenderPipelineYAML([]byte("actions:\n  - name: app\n    uses: ./outer-unnamed.yaml\n"), pipeline.RenderOptions{LocalBaseDir: dir})
+		requireNoError(t, err, "render outer-unnamed")
+		decodedUnnamed, err := pipeline.Decode(renderedUnnamed, pipeline.DefaultLimits)
+		requireNoError(t, err, "decode outer-unnamed")
+		if len(decodedUnnamed.Actions) != 3 || decodedUnnamed.Actions[0].Name != "app-build" || decodedUnnamed.Actions[1].Name != "app-test" || decodedUnnamed.Actions[2].Name != "app-gate" {
+			t.Fatalf("outer-unnamed actions = %+v", decodedUnnamed.Actions)
+		}
+		unnamedFields := decodedUnnamed.Actions[2].Request.Subject.Fields()
+		if unnamedFields["artifact"].Reference.Action != "app-build" || unnamedFields["report"].Reference.Action != "app-test" {
+			t.Fatalf("outer-unnamed gate refs not rewired: artifact=%+v report=%+v", unnamedFields["artifact"], unnamedFields["report"])
+		}
+	})
+}
+
+func TestTemplateRequiresKindTemplate(t *testing.T) {
+	dir := t.TempDir()
+	// Plain pipeline file without `kind: template`.
+	plainPipeline := "actions:\n  - name: build\n    image: " + testGoImage + "\n    commands: [echo hi]\n"
+	if err := os.WriteFile(filepath.Join(dir, "other-pipeline.yaml"), []byte(plainPipeline), 0o600); err != nil {
+		t.Fatalf("write other-pipeline.yaml: %v", err)
+	}
+	doc := []byte("actions:\n  - name: step\n    uses: ./other-pipeline.yaml\n")
+	_, err := pipeline.RenderPipelineYAML(doc, pipeline.RenderOptions{LocalBaseDir: dir})
+	requireFaultClass(t, err, fault.InvalidInput)
+	if !strings.Contains(err.Error(), "kind: template") {
+		t.Fatalf("error = %q; want message requiring kind: template", err.Error())
+	}
+}
+
+func TestNestedSubdirectoryLocalTemplates(t *testing.T) {
+	dir := t.TempDir()
+	subDir := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("mkdir sub: %v", err)
+	}
+	sibling := "kind: template\naction:\n  image: " + testGoImage + "\n  commands: [echo from-sibling]\n"
+	aTpl := "kind: template\naction:\n  uses: ./sibling.yaml\n"
+	escapeTpl := "kind: template\naction:\n  uses: ./../root.yaml\n"
+	rootTpl := "kind: template\naction:\n  image: " + testGoImage + "\n  commands: [echo root]\n"
+
+	for path, body := range map[string]string{
+		filepath.Join(subDir, "sibling.yaml"): sibling,
+		filepath.Join(subDir, "a.yaml"):       aTpl,
+		filepath.Join(subDir, "escape.yaml"):  escapeTpl,
+		filepath.Join(dir, "root.yaml"):       rootTpl,
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+
+	// ./sub/a.yaml -> ./sibling.yaml resolves relative to sub/ and succeeds.
+	rendered, err := pipeline.RenderPipelineYAML([]byte("actions:\n  - name: step\n    uses: ./sub/a.yaml\n"), pipeline.RenderOptions{LocalBaseDir: dir})
+	requireNoError(t, err, "render nested subdir sibling")
+	decoded, err := pipeline.Decode(rendered, pipeline.DefaultLimits)
+	requireNoError(t, err, "decode nested subdir sibling")
+	if decoded.Actions[0].Container.Commands[0] != "echo from-sibling" {
+		t.Fatalf("command = %q; want echo from-sibling", decoded.Actions[0].Container.Commands[0])
+	}
+
+	// ./sub/escape.yaml -> ./../root.yaml is refused (parent traversal disallowed).
+	_, err = pipeline.RenderPipelineYAML([]byte("actions:\n  - name: step\n    uses: ./sub/escape.yaml\n"), pipeline.RenderOptions{LocalBaseDir: dir})
+	requireFaultClass(t, err, fault.InvalidInput)
+}

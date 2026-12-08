@@ -25,7 +25,10 @@ Available v1 templates:
 ## Local templates (`./...`)
 
 [`ci-templated.yaml`](ci-templated.yaml) combines built-in `kodema/*@v1`
-templates with the local template [`local-lint.yaml`](local-lint.yaml).
+templates with the local template [`templates/local-lint.yaml`](templates/local-lint.yaml).
+Keeping local templates inside a `templates/` subdirectory lets
+`kodema pipeline apply examples/templates/` apply every top-level pipeline file
+cleanly without picking up template files.
 
 Preview the canonical expanded flat YAML offline:
 
@@ -37,5 +40,5 @@ Apply directly (the CLI pre-renders local `./` and built-in templates before
 calling `pipeline.apply`):
 
 ```sh
-kodema pipeline apply examples/templates/ci-templated.yaml
+kodema pipeline apply examples/templates/
 ```

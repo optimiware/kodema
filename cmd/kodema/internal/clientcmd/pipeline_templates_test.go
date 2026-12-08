@@ -156,4 +156,97 @@ action:
 	if _, err := pipeline.Decode(applyEnvelope.Input.YAML, pipeline.DefaultLimits); err != nil {
 		t.Fatalf("uploaded YAML did not decode: %v", err)
 	}
+
+	// 5. `kodema run <file> --detach` pre-renders local ./ templates before pipeline.start.
+	var runUploadedBody []byte
+	deps.httpTransport = templateTestRoundTripper(func(req *http.Request) (*http.Response, error) {
+		body, _ := io.ReadAll(req.Body)
+		runUploadedBody = body
+		respPayload, _ := json.Marshal(api.Result{
+			Operation: "pipeline.start",
+			Body:      json.RawMessage(`{"execution_id":"exec-tpl-1","version":1}`),
+		})
+		return &http.Response{
+			StatusCode: api.HTTPStatusSuccess,
+			Header:     http.Header{"Content-Type": []string{api.MediaType}},
+			Body:       io.NopCloser(bytes.NewReader(respPayload)),
+		}, nil
+	})
+	out.Reset()
+	errOut.Reset()
+	code = run(context.Background(), []string{
+		"--server", "https://kodema.example.com",
+		"--credential-file", credFile,
+		"--project", "shop",
+		"run", "--detach", pipelineFile,
+	}, &out, &errOut, deps)
+	if code != 0 {
+		t.Fatalf("kodema run exit = %d; stderr=%q", code, errOut.String())
+	}
+	var startEnvelope struct {
+		Input api.PipelineStartRequest `json:"input"`
+	}
+	if err := json.Unmarshal(runUploadedBody, &startEnvelope); err != nil {
+		t.Fatalf("decode run uploaded body: %v\n%s", err, string(runUploadedBody))
+	}
+	if len(startEnvelope.Input.YAML) == 0 || bytes.Contains(startEnvelope.Input.YAML, []byte("uses:")) {
+		t.Fatalf("kodema run uploaded unexpanded YAML:\n%s", startEnvelope.Input.YAML)
+	}
+	if _, err := pipeline.Decode(startEnvelope.Input.YAML, pipeline.DefaultLimits); err != nil {
+		t.Fatalf("kodema run uploaded YAML did not decode: %v", err)
+	}
+
+	// 6. Multi-file `kodema pipeline apply <dir>` applies both plain and templated
+	// pipelines cleanly while ignoring local templates stored in a subdirectory.
+	plainFile := filepath.Join(workDir, "plain.yaml")
+	plainSrc := "# plain pipeline\nactions:\n  - name: hello\n    image: registry.example.com/kodema/base@sha256:1111111111111111111111111111111111111111111111111111111111111111\n    commands:\n      - echo hello\n"
+	if err := os.WriteFile(plainFile, []byte(plainSrc), 0o600); err != nil {
+		t.Fatalf("write plain.yaml: %v", err)
+	}
+	applied := make(map[string][]byte)
+	deps.httpTransport = templateTestRoundTripper(func(req *http.Request) (*http.Response, error) {
+		body, _ := io.ReadAll(req.Body)
+		var env struct {
+			Input struct {
+				Name string `json:"name"`
+				YAML []byte `json:"yaml"`
+			} `json:"input"`
+		}
+		if err := json.Unmarshal(body, &env); err != nil {
+			t.Fatalf("decode multi-apply body: %v", err)
+		}
+		applied[env.Input.Name] = env.Input.YAML
+		respPayload, _ := json.Marshal(api.Result{
+			Operation: "pipeline.apply",
+			Body:      json.RawMessage(`{"pipeline_id":"pipe-dir","version":1}`),
+		})
+		return &http.Response{
+			StatusCode: api.HTTPStatusSuccess,
+			Header:     http.Header{"Content-Type": []string{api.MediaType}},
+			Body:       io.NopCloser(bytes.NewReader(respPayload)),
+		}, nil
+	})
+	out.Reset()
+	errOut.Reset()
+	code = run(context.Background(), []string{
+		"--server", "https://kodema.example.com",
+		"--credential-file", credFile,
+		"--project", "shop",
+		"pipeline", "apply", workDir,
+	}, &out, &errOut, deps)
+	if code != 0 {
+		t.Fatalf("kodema pipeline apply <dir> exit = %d; stderr=%q", code, errOut.String())
+	}
+	if len(applied) != 2 {
+		t.Fatalf("applied pipelines = %d (%v); want 2 (ci, plain)", len(applied), applied)
+	}
+	if string(applied["plain"]) != plainSrc {
+		t.Fatalf("plain pipeline bytes were altered:\ngot:  %q\nwant: %q", string(applied["plain"]), plainSrc)
+	}
+	if bytes.Contains(applied["ci"], []byte("uses:")) {
+		t.Fatalf("ci pipeline in dir apply still contains uses:\n%s", applied["ci"])
+	}
+	if _, err := pipeline.Decode(applied["ci"], pipeline.DefaultLimits); err != nil {
+		t.Fatalf("ci pipeline in dir apply failed Decode: %v", err)
+	}
 }

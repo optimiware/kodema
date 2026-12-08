@@ -73,14 +73,16 @@ action:
       if [ -n "$STEP_REF" ]; then set -- "$@" --ref "$STEP_REF"; fi
       "$@"
     - |
-      cd "$STEP_WORKDIR"
-      if [ -n "$STEP_COMMAND" ]; then
-        kodema harness exec -- /bin/sh -ec "$STEP_COMMAND"
-      elif [ -n "$STEP_MODEL" ]; then
-        kodema harness exec -- opencode run --model "$STEP_MODEL" "$STEP_PROMPT"
-      else
-        kodema harness exec -- opencode run "$STEP_PROMPT"
-      fi
+      (
+        cd -- "$STEP_WORKDIR" || exit 1
+        if [ -n "$STEP_COMMAND" ]; then
+          kodema harness exec -- /bin/sh -ec "$STEP_COMMAND"
+        elif [ -n "$STEP_MODEL" ]; then
+          kodema harness exec -- opencode run --model "$STEP_MODEL" "$STEP_PROMPT"
+        else
+          kodema harness exec -- opencode run "$STEP_PROMPT"
+        fi
+      )
     - |
       set -- kodema step push-work "$STEP_WORKDIR"
       if [ -n "$STEP_REPO" ]; then set -- "$@" --repo "$STEP_REPO"; fi
