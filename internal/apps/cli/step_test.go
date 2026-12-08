@@ -309,7 +309,61 @@ func TestStepOutLiteralFileStdinKVAndMutualExclusion(t *testing.T) {
 		t.Fatalf("content-type = %q; want text/markdown", rec.contentType[mdKey])
 	}
 
-	// 6. Mutual exclusion & missing source errors.
+	// 6. Leading-dash literal value after "--".
+	code = cli.RunWithDeps(context.Background(), cfg, []string{"step", "out", "--root", root, "dash_val", "--", "-value"}, ports, deps)
+	if code != cli.ExitSuccess {
+		t.Fatalf("step out key -- -value exit=%d err=%q", code, errOut.String())
+	}
+	if got := mustReadStepFile(t, filepath.Join(root, "outputs", "implement", "dash_val")); got != "-value" {
+		t.Fatalf("dash_val = %q; want -value", got)
+	}
+
+	// 7. --from-file --kv rejects oversized files and non-regular files (directories/symlinks) without invoking KV.
+	rec.mu.Lock()
+	putsBefore := rec.putCalls
+	rec.mu.Unlock()
+
+	oversizedPath := filepath.Join(t.TempDir(), "oversized.bin")
+	if err := os.WriteFile(oversizedPath, make([]byte, api.MaxKVValueBytes+10), 0o644); err != nil {
+		t.Fatalf("write oversized file: %v", err)
+	}
+	errOut.Reset()
+	if c := cli.RunWithDeps(context.Background(), cfg, []string{"step", "out", "too_big", "--from-file", oversizedPath, "--kv", "--root", root}, ports, deps); c != cli.ExitFailure {
+		t.Fatalf("oversized --from-file --kv exit=%d want %d (err=%q)", c, cli.ExitFailure, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "exceeds maximum allowed size") {
+		t.Fatalf("oversized error = %q; want size limit error", errOut.String())
+	}
+
+	dirPath := t.TempDir()
+	errOut.Reset()
+	if c := cli.RunWithDeps(context.Background(), cfg, []string{"step", "out", "dir_file", "--from-file", dirPath, "--kv", "--root", root}, ports, deps); c != cli.ExitFailure {
+		t.Fatalf("directory --from-file --kv exit=%d want %d (err=%q)", c, cli.ExitFailure, errOut.String())
+	}
+
+	linkPath := filepath.Join(t.TempDir(), "link.txt")
+	if err := os.Symlink(srcFile, linkPath); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	errOut.Reset()
+	if c := cli.RunWithDeps(context.Background(), cfg, []string{"step", "out", "link_file", "--from-file", linkPath, "--kv", "--root", root}, ports, deps); c != cli.ExitFailure {
+		t.Fatalf("symlink --from-file --kv exit=%d want %d (err=%q)", c, cli.ExitFailure, errOut.String())
+	}
+
+	// Control runes in --from-file are rejected with ExitUsage.
+	errOut.Reset()
+	if c := cli.RunWithDeps(context.Background(), cfg, []string{"step", "out", "ctrl_file", "--from-file", "bad\npath", "--root", root}, ports, deps); c != cli.ExitUsage {
+		t.Fatalf("control-rune --from-file exit=%d want %d (err=%q)", c, cli.ExitUsage, errOut.String())
+	}
+
+	rec.mu.Lock()
+	putsAfter := rec.putCalls
+	rec.mu.Unlock()
+	if putsAfter != putsBefore {
+		t.Fatalf("kv.put calls changed from %d to %d on rejected --from-file --kv", putsBefore, putsAfter)
+	}
+
+	// 8. Mutual exclusion & missing source errors.
 	badCases := [][]string{
 		{"step", "out", "k", "--root", root},
 		{"step", "out", "k", "lit", "--from-file", srcFile, "--root", root},
@@ -361,6 +415,26 @@ func TestStepCaptureFailsFastBeforeRunningChild(t *testing.T) {
 	code = cli.RunWithDeps(context.Background(), cfg, []string{"step", "capture", "test_log", "--max-bytes", "-5", "--root", root, "--", "echo", "hi"}, ports, deps)
 	if code != cli.ExitUsage || childRan {
 		t.Fatalf("negative max-bytes: code=%d childRan=%v err=%q", code, childRan, errOut.String())
+	}
+
+	// Control rune in --workdir fails fast.
+	code = cli.RunWithDeps(context.Background(), cfg, []string{"step", "capture", "test_log", "--workdir", "bad\ndir", "--root", root, "--", "echo", "hi"}, ports, deps)
+	if code != cli.ExitUsage || childRan {
+		t.Fatalf("control-rune workdir: code=%d childRan=%v err=%q", code, childRan, errOut.String())
+	}
+
+	// Missing project and KODEMA_EXECUTION fails fast before running child.
+	noProjCfg := cfg
+	noProjCfg.Project = ""
+	noProjDeps := deps
+	noProjDeps.Env = stepEnvMap(map[string]string{"KODEMA_ACTION": "test"})
+	errOut.Reset()
+	code = cli.RunWithDeps(context.Background(), noProjCfg, []string{"step", "capture", "test_log", "--root", root, "--", "echo", "hi"}, ports, noProjDeps)
+	if code != cli.ExitFailure || childRan {
+		t.Fatalf("missing project/execution: code=%d childRan=%v err=%q", code, childRan, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "KODEMA_EXECUTION") {
+		t.Fatalf("missing project error = %q; want project/KODEMA_EXECUTION hint", errOut.String())
 	}
 }
 
@@ -522,11 +596,32 @@ func TestStepCaptureTeeBoundedTruncationAndExactExitCodePreservation(t *testing.
 			t.Fatalf("exit code = %d; want %d", code, cli.ExitFailure)
 		}
 	})
+
+	t.Run("non-existent binary returns failure", func(t *testing.T) {
+		rec := &stepKVRecorder{}
+		transport := newStepKVTransport(t, rec)
+		var out, errOut bytes.Buffer
+		ports := cli.Ports{Files: userlandfs.FileSystem{}, Client: transport, Out: &out, Err: &errOut}
+		deps := cli.CommandDeps{
+			Env: stepEnvMap(map[string]string{"KODEMA_ACTION": "test", "KODEMA_EXECUTION": "exec-1"}),
+		}
+
+		code := cli.RunWithDeps(context.Background(), cfg, []string{
+			"step", "capture", "missing_bin_log", "--root", root, "--", "kodema-definitely-does-not-exist-binary-xyz",
+		}, ports, deps)
+		if code != cli.ExitFailure {
+			t.Fatalf("exit code = %d; want %d (stderr=%q)", code, cli.ExitFailure, errOut.String())
+		}
+		if !strings.Contains(errOut.String(), "failed to run") {
+			t.Fatalf("stderr = %q; want launch failure message", errOut.String())
+		}
+	})
 }
 
 func TestStepGitArgumentInjectionAndValidationRefusals(t *testing.T) {
 	root := t.TempDir()
 	mustWriteStepFile(t, filepath.Join(root, "inputs", "repository"), "shop/web\n")
+	mustWriteStepFile(t, filepath.Join(root, "inputs", "decision_id"), "dec-valid-1\n")
 	baseDeps := cli.CommandDeps{
 		Env: stepEnvMap(map[string]string{
 			"KODEMA_ACTION":  "work",
@@ -547,15 +642,30 @@ func TestStepGitArgumentInjectionAndValidationRefusals(t *testing.T) {
 		{"checkout leading-dash dir", []string{"step", "checkout", "--root", root, "--", "-evil"}, nil},
 		{"checkout traversal repo", []string{"step", "checkout", "/tmp/x", "--repo", "../secret", "--root", root}, nil},
 		{"checkout leading-dash branch", []string{"step", "checkout", "/tmp/x", "--branch", "-evil", "--root", root}, nil},
+		{"checkout refs/heads/--track branch", []string{"step", "checkout", "/tmp/x", "--branch", "refs/heads/--track", "--root", root}, nil},
+		{"checkout refs/heads/-evil branch", []string{"step", "checkout", "/tmp/x", "--branch", "refs/heads/-evil", "--root", root}, nil},
+		{"checkout plus refspec branch", []string{"step", "checkout", "/tmp/x", "--branch", "+refs/heads/main", "--root", root}, nil},
+		{"checkout trailing dot ref", []string{"step", "checkout", "/tmp/x", "--ref", "refs/heads/foo.", "--root", root}, nil},
+		{"checkout at-sign ref", []string{"step", "checkout", "/tmp/x", "--ref", "refs/heads/a@b", "--root", root}, nil},
 		{"checkout invalid commit", []string{"step", "checkout", "/tmp/x", "--commit", "not-a-sha!", "--root", root}, nil},
 		{"checkout negative depth", []string{"step", "checkout", "/tmp/x", "--depth", "-1", "--root", root}, nil},
 		{"checkout ext git url", []string{"step", "checkout", "/tmp/x", "--root", root}, map[string]string{"KODEMA_GIT_URL": "ext::sh -c evil"}},
 		{"push-work missing task without branch", []string{"step", "push-work", "/tmp/x", "--root", root}, map[string]string{"KODEMA_ACTION": "push", "KODEMA_GIT_URL": "https://git.example.com/git"}},
+		{"push-work slash in task", []string{"step", "push-work", "/tmp/x", "--root", root}, map[string]string{"KODEMA_ACTION": "push", "KODEMA_TASK": "a/b", "KODEMA_GIT_URL": "https://git.example.com/git"}},
+		{"push-work dotdot in task", []string{"step", "push-work", "/tmp/x", "--root", root}, map[string]string{"KODEMA_ACTION": "push", "KODEMA_TASK": "a..b", "KODEMA_GIT_URL": "https://git.example.com/git"}},
+		{"push-work leading-dash task", []string{"step", "push-work", "/tmp/x", "--root", root}, map[string]string{"KODEMA_ACTION": "push", "KODEMA_TASK": "-evil", "KODEMA_GIT_URL": "https://git.example.com/git"}},
+		{"push-work whitespace task", []string{"step", "push-work", "/tmp/x", "--root", root}, map[string]string{"KODEMA_ACTION": "push", "KODEMA_TASK": "task 1", "KODEMA_GIT_URL": "https://git.example.com/git"}},
 		{"push-work leading-dash branch", []string{"step", "push-work", "/tmp/x", "--branch", "-o=evil", "--root", root}, nil},
+		{"push-work refs/heads/--track branch", []string{"step", "push-work", "/tmp/x", "--branch", "refs/heads/--track", "--root", root}, nil},
 		{"merge leading-dash decision-id", []string{"step", "merge", "/tmp/x", "--branch", "work/1", "--decision-id", "-evil", "--root", root}, nil},
+		{"merge traversal decision-id", []string{"step", "merge", "/tmp/x", "--branch", "work/1", "--decision-id", "../evil", "--root", root}, nil},
+		{"merge equals decision-id", []string{"step", "merge", "/tmp/x", "--branch", "work/1", "--decision-id", "a=b", "--root", root}, nil},
+		{"merge explicit empty decision-id", []string{"step", "merge", "/tmp/x", "--branch", "work/1", "--decision-id", "", "--root", root}, nil},
 		{"merge whitespace decision-id", []string{"step", "merge", "/tmp/x", "--branch", "work/1", "--decision-id", "dec 1", "--root", root}, nil},
 		{"merge missing candidate", []string{"step", "merge", "/tmp/x", "--root", root}, nil},
 		{"merge leading-dash target-ref", []string{"step", "merge", "/tmp/x", "--branch", "work/1", "--target-ref", "-evil", "--root", root}, nil},
+		{"merge refs/heads/-evil target-ref", []string{"step", "merge", "/tmp/x", "--branch", "work/1", "--target-ref", "refs/heads/-evil", "--root", root}, nil},
+		{"merge plus target-ref", []string{"step", "merge", "/tmp/x", "--branch", "work/1", "--target-ref", "+refs/heads/main", "--root", root}, nil},
 	}
 
 	for _, tc := range cases {
@@ -845,9 +955,304 @@ func TestStepCheckoutPushWorkAndMergeRealGitIntegration(t *testing.T) {
 	if code != cli.ExitSuccess {
 		t.Fatalf("merge --no-outputs exit=%d err=%q", code, errOut)
 	}
+
+	// 9. Repeated step checkout into the SAME directory (shared /workspace multi-action pipeline):
+	//    Action 1: --branch main (full)
+	//    Action 2: --from implement --depth 1 (shallow into existing git dir)
+	//    Action 3: default branch (unshallow back to full history)
+	sharedDir := filepath.Join(t.TempDir(), "shared-workspace-repo")
+	code, _, errOut = runStep(map[string]string{"KODEMA_GIT_URL": gitBaseURL},
+		"checkout", sharedDir, "--branch", "main", "--root", root)
+	if code != cli.ExitSuccess {
+		t.Fatalf("shared Action 1 checkout exit=%d err=%q", code, errOut)
+	}
+	if got := strings.TrimSpace(runGitMust(t, sharedDir, "rev-parse", "HEAD")); got != rebasedMain {
+		t.Fatalf("shared Action 1 HEAD = %s; want %s", got, rebasedMain)
+	}
+	if shallow := strings.TrimSpace(runGitMust(t, sharedDir, "rev-parse", "--is-shallow-repository")); shallow != "false" {
+		t.Fatalf("shared Action 1 shallow = %q; want false", shallow)
+	}
+	// Leave a dirty tracked modification to verify subsequent checkout cleans cleanly.
+	mustWriteStepFile(t, filepath.Join(sharedDir, "a.txt"), "dirty local edit\n")
+
+	code, _, errOut = runStep(map[string]string{"KODEMA_GIT_URL": gitBaseURL},
+		"checkout", sharedDir, "--from", "implement", "--depth", "1", "--root", root)
+	if code != cli.ExitSuccess {
+		t.Fatalf("shared Action 2 checkout --from implement --depth 1 exit=%d err=%q", code, errOut)
+	}
+	if got := strings.TrimSpace(runGitMust(t, sharedDir, "rev-parse", "HEAD")); got != workCommit {
+		t.Fatalf("shared Action 2 HEAD = %s; want %s", got, workCommit)
+	}
+	if shallow := strings.TrimSpace(runGitMust(t, sharedDir, "rev-parse", "--is-shallow-repository")); shallow != "true" {
+		t.Fatalf("shared Action 2 shallow = %q; want true", shallow)
+	}
+	if count := strings.TrimSpace(runGitMust(t, sharedDir, "rev-list", "--count", "HEAD")); count != "1" {
+		t.Fatalf("shared Action 2 commit count = %s; want 1", count)
+	}
+
+	// Action 3: default branch (using cleanRoot without inputs/target_ref) restores full history.
+	code, _, errOut = runStep(map[string]string{"KODEMA_GIT_URL": gitBaseURL},
+		"checkout", sharedDir, "--root", cleanRoot)
+	if code != cli.ExitSuccess {
+		t.Fatalf("shared Action 3 default-branch checkout exit=%d err=%q", code, errOut)
+	}
+	if got := strings.TrimSpace(runGitMust(t, sharedDir, "rev-parse", "HEAD")); got != rebasedMain {
+		t.Fatalf("shared Action 3 HEAD = %s; want %s", got, rebasedMain)
+	}
+	if shallow := strings.TrimSpace(runGitMust(t, sharedDir, "rev-parse", "--is-shallow-repository")); shallow != "false" {
+		t.Fatalf("shared Action 3 shallow = %q; want false", shallow)
+	}
+	if count := strings.TrimSpace(runGitMust(t, sharedDir, "rev-list", "--count", "HEAD")); count == "1" {
+		t.Fatalf("shared Action 3 commit count = %s; want full history (>1)", count)
+	}
+
+	// 10. step checkout refuses existing non-empty non-Git directory without running git init.
+	nonGitDir := filepath.Join(t.TempDir(), "non-git-dir")
+	mustWriteStepFile(t, filepath.Join(nonGitDir, "existing.txt"), "keep me\n")
+	code, _, errOut = runStep(map[string]string{"KODEMA_GIT_URL": gitBaseURL},
+		"checkout", nonGitDir, "--branch", "main", "--root", root)
+	if code == cli.ExitSuccess {
+		t.Fatal("checkout into non-empty non-Git directory unexpectedly succeeded")
+	}
+	if _, statErr := os.Stat(filepath.Join(nonGitDir, ".git")); !os.IsNotExist(statErr) {
+		t.Fatalf("checkout must not initialize .git in non-empty non-Git dir (stat err=%v)", statErr)
+	}
+
+	// 11. step checkout --from <action> --ref <ref> honors explicit --ref instead of <from>.branch.
+	runGitMust(t, bareRepo, "tag", "v1.0", mainCommit)
+	mustWriteStepFile(t, filepath.Join(root, "outputs", "branch-only", "branch"), "refs/heads/work/task-42\n")
+	refOverrideDir := filepath.Join(t.TempDir(), "ref-override")
+	code, _, errOut = runStep(map[string]string{"KODEMA_GIT_URL": gitBaseURL},
+		"checkout", refOverrideDir, "--from", "branch-only", "--ref", "refs/tags/v1.0", "--root", root)
+	if code != cli.ExitSuccess {
+		t.Fatalf("checkout --from --ref exit=%d err=%q", code, errOut)
+	}
+	if got := strings.TrimSpace(runGitMust(t, refOverrideDir, "rev-parse", "HEAD")); got != mainCommit {
+		t.Fatalf("checkout --from --ref HEAD = %s; want tag commit %s", got, mainCommit)
+	}
+}
+
+func TestStepShallowMergeAndCommitFallbackRealGitIntegration(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available")
+	}
+
+	bareRoot := t.TempDir()
+	bareRepo := filepath.Join(bareRoot, "shop", "web")
+	if err := os.MkdirAll(filepath.Dir(bareRepo), 0o755); err != nil {
+		t.Fatalf("mkdir bare parent: %v", err)
+	}
+	runGitMust(t, "", "init", "--bare", "-b", "main", bareRepo)
+	// Disable allowAnySHA1InWant so commit-only fallback path is exercised.
+	runGitMust(t, bareRepo, "config", "uploadpack.allowAnySHA1InWant", "false")
+
+	gitBaseURL := "file://" + filepath.ToSlash(bareRoot)
+	repoURL := gitBaseURL + "/shop/web"
+
+	// Seed 3 commits on main: c1 -> c2 -> c3.
+	seedDir := filepath.Join(t.TempDir(), "seed")
+	runGitMust(t, "", "init", "-b", "main", seedDir)
+	var mainCommits []string
+	for i := 1; i <= 3; i++ {
+		mustWriteStepFile(t, filepath.Join(seedDir, "a.txt"), fmt.Sprintf("v%d\n", i))
+		runGitMust(t, seedDir, "add", "a.txt")
+		runGitMust(t, seedDir, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "commit", "-m", fmt.Sprintf("c%d", i))
+		mainCommits = append(mainCommits, strings.TrimSpace(runGitMust(t, seedDir, "rev-parse", "HEAD")))
+	}
+	runGitMust(t, seedDir, "push", "--", repoURL, "HEAD:refs/heads/main")
+
+	root := t.TempDir()
+	mustWriteStepFile(t, filepath.Join(root, "inputs", "repository"), "shop/web\n")
+	mustWriteStepFile(t, filepath.Join(root, "inputs", "target_ref"), "refs/heads/main\n")
+
+	runStep := func(env map[string]string, args ...string) (int, string, string) {
+		var out, errOut bytes.Buffer
+		ports := cli.Ports{Files: userlandfs.FileSystem{}, Out: &out, Err: &errOut}
+		deps := cli.CommandDeps{
+			Env: stepEnvMap(env),
+			Environ: func() []string {
+				return []string{
+					"PATH=" + os.Getenv("PATH"),
+					"HOME=" + filepath.Join(t.TempDir(), "empty-home"),
+					"GIT_CONFIG_NOSYSTEM=1",
+				}
+			},
+		}
+		code := cli.RunWithDeps(context.Background(), cli.Config{}, append([]string{"step"}, args...), ports, deps)
+		return code, out.String(), errOut.String()
+	}
+
+	// 1. step checkout --depth 1 --commit <older-sha> with allowAnySHA1InWant=false.
+	olderCommit := mainCommits[0]
+	fallbackDir := filepath.Join(t.TempDir(), "fallback-commit")
+	code, _, errOut := runStep(map[string]string{"KODEMA_GIT_URL": gitBaseURL},
+		"checkout", fallbackDir, "--depth", "1", "--commit", olderCommit, "--root", root)
+	if code != cli.ExitSuccess {
+		t.Fatalf("checkout --depth 1 --commit older exit=%d err=%q", code, errOut)
+	}
+	if got := strings.TrimSpace(runGitMust(t, fallbackDir, "rev-parse", "HEAD")); got != olderCommit {
+		t.Fatalf("fallback commit HEAD = %s; want %s", got, olderCommit)
+	}
+
+	// Also exercise fallback when repo is ALREADY shallow (--branch main --depth 1 --commit <older-sha>).
+	shallowFallbackDir := filepath.Join(t.TempDir(), "shallow-fallback-commit")
+	code, _, errOut = runStep(map[string]string{"KODEMA_GIT_URL": gitBaseURL},
+		"checkout", shallowFallbackDir, "--branch", "main", "--depth", "1", "--commit", olderCommit, "--root", root)
+	if code != cli.ExitSuccess {
+		t.Fatalf("checkout --branch main --depth 1 --commit older exit=%d err=%q", code, errOut)
+	}
+	if got := strings.TrimSpace(runGitMust(t, shallowFallbackDir, "rev-parse", "HEAD")); got != olderCommit {
+		t.Fatalf("shallow fallback commit HEAD = %s; want %s", got, olderCommit)
+	}
+
+	// 2. step checkout --depth 1 followed by step merge (fast-forward).
+	runGitMust(t, seedDir, "checkout", "-b", "work/shallow-ff")
+	mustWriteStepFile(t, filepath.Join(seedDir, "ff.txt"), "fast-forward work\n")
+	runGitMust(t, seedDir, "add", "ff.txt")
+	runGitMust(t, seedDir, "-c", "user.name=Agent", "-c", "user.email=agent@example.com", "commit", "-m", "ff commit")
+	ffCommit := strings.TrimSpace(runGitMust(t, seedDir, "rev-parse", "HEAD"))
+	runGitMust(t, seedDir, "push", "--", repoURL, "HEAD:refs/heads/work/shallow-ff")
+
+	shallowFFDir := filepath.Join(t.TempDir(), "shallow-ff")
+	code, _, errOut = runStep(map[string]string{"KODEMA_GIT_URL": gitBaseURL},
+		"checkout", shallowFFDir, "--branch", "work/shallow-ff", "--depth", "1", "--root", root)
+	if code != cli.ExitSuccess {
+		t.Fatalf("shallow checkout work/shallow-ff exit=%d err=%q", code, errOut)
+	}
+	if shallow := strings.TrimSpace(runGitMust(t, shallowFFDir, "rev-parse", "--is-shallow-repository")); shallow != "true" {
+		t.Fatalf("expected shallow repo before ff merge, got %q", shallow)
+	}
+	code, _, errOut = runStep(map[string]string{
+		"KODEMA_GIT_URL": gitBaseURL,
+		"KODEMA_ACTION":  "land-ff",
+	}, "merge", shallowFFDir, "--branch", "work/shallow-ff", "--root", root)
+	if code != cli.ExitSuccess {
+		t.Fatalf("merge ff from shallow repo exit=%d err=%q", code, errOut)
+	}
+	if got := strings.TrimSpace(runGitMust(t, bareRepo, "rev-parse", "refs/heads/main")); got != ffCommit {
+		t.Fatalf("main after shallow ff merge = %s; want %s", got, ffCommit)
+	}
+
+	// 3. step checkout --depth 1 followed by step merge --rebase (disjoint advance on main).
+	runGitMust(t, seedDir, "checkout", "-b", "work/shallow-rebase", ffCommit)
+	mustWriteStepFile(t, filepath.Join(seedDir, "rebase_work.txt"), "rebased work\n")
+	runGitMust(t, seedDir, "add", "rebase_work.txt")
+	runGitMust(t, seedDir, "-c", "user.name=Agent", "-c", "user.email=agent@example.com", "commit", "-m", "rebase work")
+	runGitMust(t, seedDir, "push", "--", repoURL, "HEAD:refs/heads/work/shallow-rebase")
+
+	// Advance main with a disjoint file.
+	runGitMust(t, seedDir, "checkout", "-B", "main", ffCommit)
+	mustWriteStepFile(t, filepath.Join(seedDir, "disjoint.txt"), "main disjoint advance\n")
+	runGitMust(t, seedDir, "add", "disjoint.txt")
+	runGitMust(t, seedDir, "-c", "user.name=Other", "-c", "user.email=other@example.com", "commit", "-m", "disjoint main")
+	disjointMain := strings.TrimSpace(runGitMust(t, seedDir, "rev-parse", "HEAD"))
+	runGitMust(t, seedDir, "push", "--", repoURL, "HEAD:refs/heads/main")
+
+	shallowRebaseDir := filepath.Join(t.TempDir(), "shallow-rebase")
+	code, _, errOut = runStep(map[string]string{"KODEMA_GIT_URL": gitBaseURL},
+		"checkout", shallowRebaseDir, "--branch", "work/shallow-rebase", "--depth", "1", "--root", root)
+	if code != cli.ExitSuccess {
+		t.Fatalf("shallow checkout work/shallow-rebase exit=%d err=%q", code, errOut)
+	}
+	if shallow := strings.TrimSpace(runGitMust(t, shallowRebaseDir, "rev-parse", "--is-shallow-repository")); shallow != "true" {
+		t.Fatalf("expected shallow repo before rebase merge, got %q", shallow)
+	}
+	code, _, errOut = runStep(map[string]string{
+		"KODEMA_GIT_URL": gitBaseURL,
+		"KODEMA_ACTION":  "land-rebase",
+	}, "merge", shallowRebaseDir, "--branch", "work/shallow-rebase", "--rebase", "--root", root)
+	if code != cli.ExitSuccess {
+		t.Fatalf("merge --rebase from shallow repo exit=%d err=%q", code, errOut)
+	}
+	rebasedMain := strings.TrimSpace(runGitMust(t, bareRepo, "rev-parse", "refs/heads/main"))
+	if parent := strings.TrimSpace(runGitMust(t, bareRepo, "rev-parse", rebasedMain+"^")); parent != disjointMain {
+		t.Fatalf("rebased parent = %s; want %s", parent, disjointMain)
+	}
+
+	// 4. step merge --rebase conflict path aborts cleanly and leaves no in-progress rebase state.
+	runGitMust(t, seedDir, "checkout", "-b", "work/conflict", ffCommit)
+	mustWriteStepFile(t, filepath.Join(seedDir, "a.txt"), "conflicting branch edit\n")
+	runGitMust(t, seedDir, "add", "a.txt")
+	runGitMust(t, seedDir, "-c", "user.name=Agent", "-c", "user.email=agent@example.com", "commit", "-m", "conflict branch")
+	runGitMust(t, seedDir, "push", "--", repoURL, "HEAD:refs/heads/work/conflict")
+
+	runGitMust(t, seedDir, "fetch", "--", repoURL, "+refs/heads/main:refs/remotes/origin/main")
+	runGitMust(t, seedDir, "checkout", "-B", "main", rebasedMain)
+	mustWriteStepFile(t, filepath.Join(seedDir, "a.txt"), "conflicting main edit\n")
+	runGitMust(t, seedDir, "add", "a.txt")
+	runGitMust(t, seedDir, "-c", "user.name=Other", "-c", "user.email=other@example.com", "commit", "-m", "conflict main")
+	runGitMust(t, seedDir, "push", "--", repoURL, "HEAD:refs/heads/main")
+
+	conflictDir := filepath.Join(t.TempDir(), "merge-conflict")
+	code, _, _ = runStep(map[string]string{
+		"KODEMA_GIT_URL": gitBaseURL,
+		"KODEMA_ACTION":  "land-conflict",
+	}, "merge", conflictDir, "--branch", "work/conflict", "--rebase", "--root", root)
+	if code == cli.ExitSuccess {
+		t.Fatal("expected conflicting merge --rebase to fail")
+	}
+	if _, err := os.Stat(filepath.Join(conflictDir, ".git", "rebase-merge")); !os.IsNotExist(err) {
+		t.Fatalf("rebase-merge directory remained after conflict abort (err=%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(conflictDir, ".git", "rebase-apply")); !os.IsNotExist(err) {
+		t.Fatalf("rebase-apply directory remained after conflict abort (err=%v)", err)
+	}
+	if status := strings.TrimSpace(runGitMust(t, conflictDir, "status", "--porcelain")); status != "" {
+		t.Fatalf("conflictDir git status not clean after rebase --abort: %q", status)
+	}
+
+	// 5. Parent-repo hijack protection: step merge into an empty subdirectory inside a parent Git repo
+	//    initializes its own repo without touching the parent repo, and refuses a non-empty non-Git subdir.
+	parentRepo := filepath.Join(t.TempDir(), "parent-repo")
+	runGitMust(t, "", "init", "-b", "parent-main", parentRepo)
+	mustWriteStepFile(t, filepath.Join(parentRepo, "parent.txt"), "parent content\n")
+	runGitMust(t, parentRepo, "add", "parent.txt")
+	runGitMust(t, parentRepo, "-c", "user.name=Parent", "-c", "user.email=parent@example.com", "commit", "-m", "parent init")
+	parentHead := strings.TrimSpace(runGitMust(t, parentRepo, "rev-parse", "HEAD"))
+
+	// Empty subdir inside parentRepo: must initialize as its own independent repo.
+	emptySubdir := filepath.Join(parentRepo, "merge-scratch")
+	if err := os.MkdirAll(emptySubdir, 0o755); err != nil {
+		t.Fatalf("mkdir emptySubdir: %v", err)
+	}
+	conflictMain := strings.TrimSpace(runGitMust(t, bareRepo, "rev-parse", "refs/heads/main"))
+	code, _, errOut = runStep(map[string]string{
+		"KODEMA_GIT_URL": gitBaseURL,
+		"KODEMA_ACTION":  "land-sub",
+	}, "merge", emptySubdir, "--commit", conflictMain, "--root", root)
+	if code != cli.ExitSuccess {
+		t.Fatalf("merge in empty subdir exit=%d err=%q", code, errOut)
+	}
+	if _, err := os.Stat(filepath.Join(emptySubdir, ".git")); err != nil {
+		t.Fatalf("expected emptySubdir/.git to be created: %v", err)
+	}
+	if got := strings.TrimSpace(runGitMust(t, parentRepo, "rev-parse", "HEAD")); got != parentHead {
+		t.Fatalf("parent repo HEAD was modified: got %s want %s", got, parentHead)
+	}
+	if got := strings.TrimSpace(runGitMust(t, parentRepo, "rev-parse", "--abbrev-ref", "HEAD")); got != "parent-main" {
+		t.Fatalf("parent repo branch was modified: got %q want parent-main", got)
+	}
+	if refs := strings.TrimSpace(runGitMust(t, parentRepo, "for-each-ref", "refs/kodema/")); refs != "" {
+		t.Fatalf("parent repo received kodema refs: %q", refs)
+	}
+
+	// Non-empty non-Git subdir inside parentRepo: must refuse cleanly.
+	nonEmptySubdir := filepath.Join(parentRepo, "non-empty-sub")
+	mustWriteStepFile(t, filepath.Join(nonEmptySubdir, "keep.txt"), "do not touch\n")
+	code, _, _ = runStep(map[string]string{
+		"KODEMA_GIT_URL": gitBaseURL,
+		"KODEMA_ACTION":  "land-sub-bad",
+	}, "merge", nonEmptySubdir, "--commit", conflictMain, "--root", root)
+	if code == cli.ExitSuccess {
+		t.Fatal("merge in non-empty non-Git subdir inside parent repo unexpectedly succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(nonEmptySubdir, ".git")); !os.IsNotExist(err) {
+		t.Fatalf("merge must not create .git in non-empty non-Git subdir (err=%v)", err)
+	}
 }
 
 func TestStepPushWorkAndMergeDefaultDirWithMockedGitRunner(t *testing.T) {
+	t.Chdir(t.TempDir())
 	root := t.TempDir()
 	mustWriteStepFile(t, filepath.Join(root, "inputs", "repository"), "acme/api\n")
 	const fakeSHA = "0123456789abcdef0123456789abcdef01234567"

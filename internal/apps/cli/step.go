@@ -235,10 +235,14 @@ func runStepOut(ctx context.Context, config Config, args []string, ports Ports, 
 	case hasLiteral:
 		data = []byte(positionals[1])
 	case hasFromFile:
-		if strings.TrimSpace(fromFile) == "" || strings.ContainsRune(fromFile, '\x00') {
+		if strings.TrimSpace(fromFile) == "" || strings.ContainsRune(fromFile, '\x00') || hasControlRune(fromFile) {
 			return usage(ports.Err, "--from-file requires a valid path")
 		}
-		data, err = stepReadFile(ports.Files, fromFile)
+		if useKV {
+			data, err = stepReadRegularFile(ports.Files, fromFile, api.MaxKVValueBytes+1)
+		} else {
+			data, err = stepReadFile(ports.Files, fromFile)
+		}
 		if err != nil {
 			return failure(ports.Err, fmt.Errorf("read %q: %w", fromFile, err))
 		}
@@ -325,7 +329,7 @@ func runStepCapture(ctx context.Context, config Config, args []string, ports Por
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	if seen["--workdir"] && (strings.TrimSpace(workdir) == "" || strings.ContainsRune(workdir, '\x00')) {
+	if seen["--workdir"] && (strings.TrimSpace(workdir) == "" || strings.ContainsRune(workdir, '\x00') || hasControlRune(workdir)) {
 		return usage(ports.Err, "--workdir requires a valid non-empty path")
 	}
 	if seen["--content-type"] && strings.TrimSpace(contentType) == "" {
@@ -352,6 +356,9 @@ func runStepCapture(ctx context.Context, config Config, args []string, ports Por
 		if cfgErr := config.Validate(); cfgErr != nil {
 			return usage(ports.Err, cfgErr.Error())
 		}
+	}
+	if resolveProject(projectFlag, config, ports, deps) == "" && strings.TrimSpace(resolveEnv(deps)("KODEMA_EXECUTION")) == "" {
+		return failure(ports.Err, fmt.Errorf("kv upload requires --project <id>, KODEMA_PROJECT, or an active Kodema execution (KODEMA_EXECUTION)"))
 	}
 
 	captureBuf := newBoundedCaptureBuffer(maxBytes)
@@ -615,6 +622,25 @@ func stepReadFile(files FileSystem, path string) ([]byte, error) {
 		return files.ReadFile(path)
 	}
 	return os.ReadFile(path)
+}
+
+func stepReadRegularFile(files FileSystem, path string, limit int64) ([]byte, error) {
+	if files != nil {
+		return files.ReadRegularFile(path, limit)
+	}
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	return io.ReadAll(io.LimitReader(file, limit))
 }
 
 func stepReadOptionalValue(files FileSystem, path string) (string, bool, error) {
