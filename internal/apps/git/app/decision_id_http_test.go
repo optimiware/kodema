@@ -140,8 +140,10 @@ func TestSmartHTTPDecisionIDExactDisjointAndMergeCoordinatorEndToEnd(t *testing.
 	tenantCfg.HookBinary = hookBin
 	mustProvisionTenant(t, tenantCfg)
 
+	initFalse := false
 	cfg := repositoryProvisionConfig(layout, "shop/web")
 	cfg.ResourceID = "res-shop-web"
+	cfg.Init = &initFalse
 	cfg.HookBinary = hookBin
 	mustProvisionRepository(t, cfg)
 

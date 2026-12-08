@@ -61,6 +61,13 @@ func ParseConfig(data []byte) (Config, error) {
 			if err != nil {
 				return Config{}, err
 			}
+			if isAdminRepositoryName(current) {
+				for _, principal := range rule.Principals {
+					if principal == "@service" {
+						return Config{}, fmt.Errorf("line %d: repository %q cannot grant access to @service", lineNumber, current)
+					}
+				}
+			}
 			policy := config.policies[current]
 			policy.Rules = append(policy.Rules, rule)
 			config.policies[current] = policy
@@ -290,11 +297,12 @@ func (policy RepositoryPolicy) Authorize(request AccessRequest) (Decision, error
 	if err := request.Validate(); err != nil {
 		return DecisionDeny, err
 	}
+	allowServiceClass := policy.allowsServiceClass()
 	for _, rule := range policy.Rules {
 		if !ruleMatchesRef(rule.Ref, request.Ref) {
 			continue
 		}
-		if !ruleMatchesIdentity(rule.Principals, request.Identity) {
+		if !ruleMatchesIdentity(rule.Principals, request.Identity, allowServiceClass) {
 			continue
 		}
 		if rule.Permission == PermissionDeny {
@@ -320,11 +328,12 @@ func (policy RepositoryPolicy) AuthorizeRead(request ReadRequest) (Decision, err
 	if err := request.Validate(); err != nil {
 		return DecisionDeny, err
 	}
+	allowServiceClass := policy.allowsServiceClass()
 	for _, rule := range policy.Rules {
 		if !ruleCoversRepository(rule.Ref) {
 			continue
 		}
-		if !ruleMatchesIdentity(rule.Principals, request.Identity) {
+		if !ruleMatchesIdentity(rule.Principals, request.Identity, allowServiceClass) {
 			continue
 		}
 		if rule.Permission == PermissionDeny {
@@ -335,6 +344,18 @@ func (policy RepositoryPolicy) AuthorizeRead(request ReadRequest) (Decision, err
 		}
 	}
 	return DecisionDeny, nil
+}
+
+// isAdminRepositoryName reports whether name is the trusted `admin` repository
+// (or a reserved path under `admin/`).
+func isAdminRepositoryName(name string) bool {
+	return name == "admin" || strings.HasPrefix(name, "admin/")
+}
+
+// allowsServiceClass reports whether `@service` rules may match on this
+// repository. The trusted `admin` repository never matches `@service`.
+func (policy RepositoryPolicy) allowsServiceClass() bool {
+	return !isAdminRepositoryName(policy.Name)
 }
 
 // ruleCoversRepository reports whether a rule ref covers the whole repository.
@@ -392,9 +413,9 @@ func ruleMatchesRef(ruleRef, ref string) bool {
 }
 
 // ruleMatchesIdentity reports whether any principal matches the identity.
-func ruleMatchesIdentity(principals []PrincipalRef, identity Identity) bool {
+func ruleMatchesIdentity(principals []PrincipalRef, identity Identity, allowServiceClass bool) bool {
 	for _, principal := range principals {
-		if principalMatches(principal, identity) {
+		if principalMatches(principal, identity, allowServiceClass) {
 			return true
 		}
 	}
@@ -402,13 +423,17 @@ func ruleMatchesIdentity(principals []PrincipalRef, identity Identity) bool {
 }
 
 // principalMatches reports whether one principal reference matches.
-func principalMatches(principal PrincipalRef, identity Identity) bool {
+// `@service` matches only an enabled service principal explicitly scoped to
+// the repository's owning project, and never matches the `admin` repository.
+func principalMatches(principal PrincipalRef, identity Identity, allowServiceClass bool) bool {
 	value := string(principal)
 	switch value {
 	case "@all":
 		return true
 	case "@execution":
 		return identity.Execution
+	case "@service":
+		return allowServiceClass && identity.ServiceID != "" && identity.ProjectScoped
 	}
 	if strings.HasPrefix(value, "@") {
 		if identity.Execution || identity.ServiceID != "" {

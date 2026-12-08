@@ -84,9 +84,9 @@ func (kind UpdateKind) Valid() bool {
 	return false
 }
 
-// PrincipalRef is one rule principal: `@all`, `@execution`, a current human role
-// (`@admin`, `@engineer`, `@reviewer`, `@operator`, `@viewer`) or an explicit
-// service ID.
+// PrincipalRef is one rule principal: `@all`, `@execution`, `@service`, a
+// current human role (`@admin`, `@engineer`, `@reviewer`, `@operator`,
+// `@viewer`) or an explicit service ID.
 type PrincipalRef string
 
 // roleNames is the role vocabulary behind `@<role>` principals.
@@ -103,7 +103,8 @@ func validHumanRoleName(value string) bool {
 }
 
 // Valid reports whether the principal reference is usable. A bare role word is
-// not a principal: roles need the `@` prefix and services are explicit IDs.
+// not a principal: roles need the `@` prefix and services are explicit IDs or
+// the `@service` class.
 func (principal PrincipalRef) Valid() bool {
 	value := string(principal)
 	if value == "" {
@@ -111,7 +112,7 @@ func (principal PrincipalRef) Valid() bool {
 	}
 	if strings.HasPrefix(value, "@") {
 		role := strings.TrimPrefix(value, "@")
-		return role == "all" || role == "execution" || validHumanRoleName(role)
+		return role == "all" || role == "execution" || role == "service" || validHumanRoleName(role)
 	}
 	if validHumanRoleName(value) {
 		return false
@@ -142,17 +143,21 @@ func validServiceRef(value string) bool {
 }
 
 // Identity is one current principal attempting a ref operation.
+// ProjectScoped is true only for an enabled service principal whose scope is
+// explicitly the repository's owning project (matching both tenant and
+// project), never for tenant-scoped services, humans, or executions.
 type Identity struct {
-	Roles     []string `json:"roles,omitempty"`
-	Execution bool     `json:"execution,omitempty"`
-	ServiceID string   `json:"service_id,omitempty"`
+	Roles         []string `json:"roles,omitempty"`
+	Execution     bool     `json:"execution,omitempty"`
+	ServiceID     string   `json:"service_id,omitempty"`
+	ProjectScoped bool     `json:"project_scoped,omitempty"`
 }
 
 // Validate checks that exactly one principal kind is present.
 func (identity Identity) Validate() error {
 	if identity.Execution {
-		if identity.ServiceID != "" || len(identity.Roles) > 0 {
-			return fmt.Errorf("execution identity must not carry roles or a service id")
+		if identity.ServiceID != "" || len(identity.Roles) > 0 || identity.ProjectScoped {
+			return fmt.Errorf("execution identity must not carry roles, a service id, or project_scoped")
 		}
 		return nil
 	}
@@ -164,6 +169,9 @@ func (identity Identity) Validate() error {
 			return fmt.Errorf("service id %q is invalid", identity.ServiceID)
 		}
 		return nil
+	}
+	if identity.ProjectScoped {
+		return fmt.Errorf("project_scoped is only valid for a service identity")
 	}
 	if len(identity.Roles) == 0 {
 		return fmt.Errorf("identity has no roles, service id or execution flag")

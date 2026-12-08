@@ -72,9 +72,14 @@ func DecodeVerifyRequest(data []byte) (VerifyRequest, error) {
 }
 
 // VerifiedPrincipal is the authenticated actor of one verification attempt.
+// ProjectScoped is true only when Kind is "service" and the verified service
+// principal is enabled and explicitly scoped to the exact tenant and project
+// owning the verified resource binding (never true for tenant-scoped services,
+// humans, or executions).
 type VerifiedPrincipal struct {
-	ID   string `json:"id"`
-	Kind string `json:"kind"`
+	ID            string `json:"id"`
+	Kind          string `json:"kind"`
+	ProjectScoped bool   `json:"project_scoped,omitempty"`
 }
 
 // principalKinds is the verified-principal vocabulary.
@@ -106,6 +111,9 @@ func (response VerifyResponse) Validate() error {
 	}
 	if !validPrincipalKind(response.Principal.Kind) {
 		return invalid("verified principal kind %q is unknown", response.Principal.Kind)
+	}
+	if response.Principal.ProjectScoped && response.Principal.Kind != "service" {
+		return invalid("project_scoped is only valid for service principals")
 	}
 	for _, role := range response.Roles {
 		if !validHumanRole(role) {

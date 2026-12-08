@@ -151,6 +151,7 @@ type verificationScript struct {
 	roles          []string
 	approval       bool
 	verificationID string
+	verifyErr      error
 }
 
 func humanScript(principalID string, roles ...string) verificationScript {
@@ -213,6 +214,9 @@ func (verifier *fakeVerifier) Verify(_ context.Context, request api.VerifyReques
 	}
 	if !ok {
 		return api.VerifyResponse{}, errors.New("fake verifier: unknown actor credential")
+	}
+	if script.verifyErr != nil {
+		return api.VerifyResponse{}, script.verifyErr
 	}
 	return api.VerifyResponse{
 		Principal:      script.principal,

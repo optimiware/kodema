@@ -5,7 +5,7 @@ import (
 	"github.com/optimiware/kodema/internal/fault"
 )
 
-// This file is the declared operation registry: 64 operations in 13 families.
+// This file is the declared operation registry: 66 operations in 13 families.
 // Schema names follow one convention so REST/MCP parity checks can enumerate
 // the registry without a second table:
 //
@@ -166,6 +166,12 @@ var registry = []Operation{
 	withAnyEnabledService(operation("repository.list", FamilyResource, ScopeProject,
 		allHumanRoles(), nil, ExecNone,
 		[]AuthorityCheck{CheckMembership}, ReceiptNone, readErrors())),
+	operation("repository.grant", FamilyResource, ScopeProject,
+		[]tenancy.Role{tenancy.RoleAdmin}, nil, ExecNone,
+		[]AuthorityCheck{CheckMembership, CheckResourceOwnership}, ReceiptNone, mutationErrors()),
+	operation("repository.protect", FamilyResource, ScopeProject,
+		[]tenancy.Role{tenancy.RoleAdmin}, nil, ExecNone,
+		[]AuthorityCheck{CheckMembership, CheckResourceOwnership}, ReceiptNone, mutationErrors()),
 
 	// API-posted pipelines and immutable execution start.
 	operation("pipeline.apply", FamilyPipeline, ScopeProject,

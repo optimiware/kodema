@@ -57,7 +57,19 @@ const DefaultSmartHTTPMaxBodyBytes int64 = 512 << 20
 // stanza (with `option resource = <resource-id>`) to `admin/conf/git.conf`.
 const ProvisionHTTPPath = "/_kodema/repositories"
 
-// maxProvisionHTTPBodyBytes bounds one JSON repository provisioning request.
+// GrantHTTPPath is the authenticated HTTP endpoint on `kodema git serve` that
+// declaratively adds a principal access rule to a repository stanza in
+// `admin/conf/git.conf`.
+const GrantHTTPPath = "/_kodema/repositories/grant"
+
+// ProtectHTTPPath is the authenticated HTTP endpoint on `kodema git serve`
+// that upgrades a repository branch in `admin/conf/git.conf` to governed
+// protection (`RW refs/heads/<branch> = @execution`, `option approve`, and
+// `option approve-rebase = disjoint`).
+const ProtectHTTPPath = "/_kodema/repositories/protect"
+
+// maxProvisionHTTPBodyBytes bounds one JSON repository provisioning or policy
+// mutation request.
 const maxProvisionHTTPBodyBytes int64 = 16 << 10
 
 // ProvisionHTTPRequest is the JSON payload accepted by POST /_kodema/repositories.
@@ -65,6 +77,8 @@ type ProvisionHTTPRequest struct {
 	Repository    string `json:"repository"`
 	ResourceID    string `json:"resource_id"`
 	DefaultBranch string `json:"default_branch,omitempty"`
+	Policy        string `json:"policy,omitempty"`
+	Init          *bool  `json:"init,omitempty"`
 }
 
 // ProvisionHTTPResponse is the JSON response returned by POST /_kodema/repositories.
@@ -72,12 +86,59 @@ type ProvisionHTTPResponse struct {
 	Repository    string `json:"repository"`
 	ResourceID    string `json:"resource_id"`
 	DefaultBranch string `json:"default_branch"`
+	Policy        string `json:"policy,omitempty"`
+	InitialCommit string `json:"initial_commit,omitempty"`
 	Created       bool   `json:"created"`
+}
+
+// GrantHTTPRequest is the JSON payload accepted by POST /_kodema/repositories/grant.
+type GrantHTTPRequest struct {
+	Repository string `json:"repository"`
+	ResourceID string `json:"resource_id,omitempty"`
+	Principal  string `json:"principal"`
+	Refs       string `json:"refs,omitempty"`
+	Permission string `json:"permission"`
+}
+
+// GrantHTTPResponse is the JSON response returned by POST /_kodema/repositories/grant.
+type GrantHTTPResponse struct {
+	Repository   string `json:"repository"`
+	Principal    string `json:"principal"`
+	Refs         string `json:"refs,omitempty"`
+	Permission   string `json:"permission"`
+	Changed      bool   `json:"changed"`
+	PolicyCommit string `json:"policy_commit,omitempty"`
+}
+
+// ProtectHTTPRequest is the JSON payload accepted by POST /_kodema/repositories/protect.
+type ProtectHTTPRequest struct {
+	Repository string `json:"repository"`
+	ResourceID string `json:"resource_id,omitempty"`
+	Branch     string `json:"branch,omitempty"`
+	Reviewer   string `json:"reviewer,omitempty"`
+}
+
+// ProtectHTTPResponse is the JSON response returned by POST /_kodema/repositories/protect.
+type ProtectHTTPResponse struct {
+	Repository    string `json:"repository"`
+	Branch        string `json:"branch"`
+	Reviewer      string `json:"reviewer"`
+	ApproveRebase string `json:"approve_rebase"`
+	Changed       bool   `json:"changed"`
+	PolicyCommit  string `json:"policy_commit,omitempty"`
 }
 
 // RepositoryProvisionFunc provisions one repository and its default policy on
 // behalf of an authenticated, authorized HTTP provisioning request.
 type RepositoryProvisionFunc func(ctx context.Context, request ProvisionHTTPRequest) (ProvisionHTTPResponse, error)
+
+// RepositoryGrantFunc grants one principal access rule on a repository stanza
+// in `admin/conf/git.conf`.
+type RepositoryGrantFunc func(ctx context.Context, request GrantHTTPRequest) (GrantHTTPResponse, error)
+
+// RepositoryProtectFunc upgrades one repository branch in `admin/conf/git.conf`
+// to governed execution-only + reviewer approval + disjoint rebase protection.
+type RepositoryProtectFunc func(ctx context.Context, request ProtectHTTPRequest) (ProtectHTTPResponse, error)
 
 // GitBackendRequest is one validated smart-HTTP backend invocation. It carries
 // only the resolved service, repository, path, allow-listed environment and
@@ -146,10 +207,14 @@ type SmartHTTPConfig struct {
 	// repository provisioning. When nil, requests to ProvisionHTTPPath refuse
 	// with 404.
 	Provisioner RepositoryProvisionFunc
+	// PolicyGranter optionally enables POST /_kodema/repositories/grant.
+	PolicyGranter RepositoryGrantFunc
+	// PolicyProtector optionally enables POST /_kodema/repositories/protect.
+	PolicyProtector RepositoryProtectFunc
 	// ProvisionToken optionally supplies the current shared bearer token that
-	// authorizes the control plane to call POST /_kodema/repositories. Direct
+	// authorizes the control plane to call POST /_kodema/repositories*. Direct
 	// human admin credentials verified against the `admin` repository are also
-	// accepted whenever Provisioner is configured.
+	// accepted whenever the corresponding handler is configured.
 	ProvisionToken func() (string, error)
 	MaxBodyBytes   int64
 	Timeout        time.Duration
@@ -167,6 +232,8 @@ type SmartHTTP struct {
 	resourceIDContext func(context.Context, string) (string, error)
 	sourceEvent       func() (string, error)
 	provisioner       RepositoryProvisionFunc
+	policyGranter     RepositoryGrantFunc
+	policyProtector   RepositoryProtectFunc
 	provisionToken    func() (string, error)
 	maxBody           int64
 	timeout           time.Duration
@@ -203,6 +270,8 @@ func NewSmartHTTP(config SmartHTTPConfig) (*SmartHTTP, error) {
 		resourceIDContext: config.ResourceIDContext,
 		sourceEvent:       config.SourceEvent,
 		provisioner:       config.Provisioner,
+		policyGranter:     config.PolicyGranter,
+		policyProtector:   config.PolicyProtector,
 		provisionToken:    config.ProvisionToken,
 		maxBody:           maxBody,
 		timeout:           config.Timeout,
@@ -243,9 +312,18 @@ func (handler *SmartHTTP) ServeHTTP(writer http.ResponseWriter, request *http.Re
 		return
 	}
 
-	if request.URL != nil && request.URL.Path == ProvisionHTTPPath {
-		handler.serveProvisionHTTP(ctx, writer, request)
-		return
+	if request.URL != nil {
+		switch request.URL.Path {
+		case ProvisionHTTPPath:
+			handler.serveProvisionHTTP(ctx, writer, request)
+			return
+		case GrantHTTPPath:
+			handler.serveGrantHTTP(ctx, writer, request)
+			return
+		case ProtectHTTPPath:
+			handler.serveProtectHTTP(ctx, writer, request)
+			return
+		}
 	}
 
 	route, err := parseSmartRoute(request)
@@ -405,9 +483,10 @@ func (service *Service) authorizeAny(ctx context.Context, repository string, ide
 	if err != nil {
 		return DecisionDeny, err
 	}
+	allowServiceClass := policy.allowsServiceClass()
 	var denies []Rule
 	for _, rule := range policy.Rules {
-		if !ruleMatchesIdentity(rule.Principals, identity) {
+		if !ruleMatchesIdentity(rule.Principals, identity, allowServiceClass) {
 			continue
 		}
 		if rule.Permission == PermissionDeny {
@@ -842,6 +921,136 @@ func statusForContext(err error) int {
 	return http.StatusRequestTimeout
 }
 
+// authorizeAdminHTTP validates the HTTP method, query/fragment constraints, and
+// caller authorization for admin repository endpoints (`/_kodema/repositories*`).
+// It authorizes either a configured control-plane provision token (constant-time
+// compared) or a verified human `@admin` actor permitted to update the tenant's
+// `admin` policy ref. Services and non-admin humans are always refused.
+func (handler *SmartHTTP) authorizeAdminHTTP(ctx context.Context, writer http.ResponseWriter, request *http.Request, action string) bool {
+	if request.Method != http.MethodPost {
+		writer.Header().Set("Allow", http.MethodPost)
+		writeJSONError(writer, http.StatusMethodNotAllowed, api.CodeInvalidInput, action+" requires POST")
+		return false
+	}
+	if request.URL.RawQuery != "" || request.URL.ForceQuery || request.URL.Fragment != "" {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "query strings and fragments are not allowed")
+		return false
+	}
+	credential, ok := smartCredential(request)
+	if !ok {
+		writer.Header().Set("WWW-Authenticate", `Bearer realm="kodema"`)
+		writeJSONError(writer, http.StatusUnauthorized, api.CodeUnauthenticated, "authentication is required")
+		return false
+	}
+	if handler.provisionToken != nil {
+		expected, err := handler.provisionToken()
+		if err == nil && expected != "" && subtle.ConstantTimeCompare([]byte(credential), []byte(expected)) == 1 {
+			return true
+		}
+	}
+	identity, err := handler.actors.VerifyReadActor(ctx, "admin", credential)
+	if err != nil {
+		status, retry := verificationStatus(err)
+		if retry {
+			writer.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
+		}
+		if status == http.StatusUnauthorized {
+			writer.Header().Set("WWW-Authenticate", `Bearer realm="kodema"`)
+			writeJSONError(writer, status, api.CodeUnauthenticated, "authentication failed")
+			return false
+		}
+		code := api.CodeInternalFailure
+		if status == http.StatusForbidden {
+			code = api.CodeForbidden
+		} else if status == http.StatusServiceUnavailable {
+			code = api.CodeDependencyUnavailable
+		}
+		writeJSONError(writer, status, code, http.StatusText(status))
+		return false
+	}
+	decision, err := handler.service.AuthorizeAdminProvision(ctx, identity)
+	if err != nil {
+		status, retry := refusalStatus(err)
+		if retry {
+			writer.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
+		}
+		writeJSONError(writer, status, api.CodeDependencyUnavailable, http.StatusText(status))
+		return false
+	}
+	if decision != DecisionAllow {
+		writeJSONError(writer, http.StatusForbidden, api.CodeForbidden, "admin role is required for "+action)
+		return false
+	}
+	return true
+}
+
+func decodeAdminHTTPJSON(writer http.ResponseWriter, request *http.Request, label string, target any) bool {
+	if request.Body == nil {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "request body is empty")
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(request.Body, maxProvisionHTTPBodyBytes+1))
+	if err != nil {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "request body is unreadable")
+		return false
+	}
+	if int64(len(raw)) > maxProvisionHTTPBodyBytes {
+		writeJSONError(writer, http.StatusRequestEntityTooLarge, api.CodeInvalidInput, "request body is too large")
+		return false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "invalid "+label+" payload")
+		return false
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "trailing data in "+label+" payload")
+		return false
+	}
+	return true
+}
+
+func writeAdminHTTPError(writer http.ResponseWriter, err error, fallbackMsg string) {
+	switch {
+	case errors.Is(err, ErrRepositoryUnknown):
+		writeJSONError(writer, http.StatusNotFound, api.CodeNotFound, "repository is not configured in policy")
+	case errors.Is(err, ErrResourceMismatch):
+		writeJSONError(writer, http.StatusConflict, api.CodeVersionConflict, "repository already exists with a different resource_id")
+	case errors.Is(err, ErrInvalidRepository):
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "repository name is invalid")
+	default:
+		if class, ok := fault.ClassOf(err); ok {
+			if code, ok := fault.CodeFor(class); ok {
+				status, statusOK := api.HTTPStatus(string(code))
+				if !statusOK {
+					status = http.StatusInternalServerError
+				}
+				msg, _ := fault.MessageOf(err)
+				if msg == "" {
+					msg = string(code)
+				}
+				writeJSONError(writer, status, string(code), msg)
+				return
+			}
+		}
+		writeJSONError(writer, http.StatusServiceUnavailable, api.CodeDependencyUnavailable, fallbackMsg)
+	}
+}
+
+func writeAdminHTTPResult(writer http.ResponseWriter, result any) {
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		writeJSONError(writer, http.StatusInternalServerError, api.CodeInternalFailure, "internal failure")
+		return
+	}
+	writer.Header().Set("Content-Type", api.MediaType)
+	writer.Header().Set("Cache-Control", "no-store")
+	writer.WriteHeader(http.StatusOK)
+	_, _ = writer.Write(encoded)
+}
+
 // serveProvisionHTTP handles authenticated, idempotent repository provisioning
 // over HTTP (`POST /_kodema/repositories`). It authorizes either a configured
 // control-plane provision token (constant-time compared) or a verified human
@@ -851,94 +1060,22 @@ func (handler *SmartHTTP) serveProvisionHTTP(ctx context.Context, writer http.Re
 		writeJSONError(writer, http.StatusNotFound, api.CodeNotFound, "repository provisioning is not enabled")
 		return
 	}
-	if request.Method != http.MethodPost {
-		writer.Header().Set("Allow", http.MethodPost)
-		writeJSONError(writer, http.StatusMethodNotAllowed, api.CodeInvalidInput, "repository provisioning requires POST")
-		return
-	}
-	if request.URL.RawQuery != "" || request.URL.ForceQuery || request.URL.Fragment != "" {
-		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "query strings and fragments are not allowed")
-		return
-	}
-	credential, ok := smartCredential(request)
-	if !ok {
-		writer.Header().Set("WWW-Authenticate", `Bearer realm="kodema"`)
-		writeJSONError(writer, http.StatusUnauthorized, api.CodeUnauthenticated, "authentication is required")
-		return
-	}
-	authorized := false
-	if handler.provisionToken != nil {
-		expected, err := handler.provisionToken()
-		if err == nil && expected != "" && subtle.ConstantTimeCompare([]byte(credential), []byte(expected)) == 1 {
-			authorized = true
-		}
-	}
-	if !authorized {
-		identity, err := handler.actors.VerifyReadActor(ctx, "admin", credential)
-		if err != nil {
-			status, retry := verificationStatus(err)
-			if retry {
-				writer.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
-			}
-			if status == http.StatusUnauthorized {
-				writer.Header().Set("WWW-Authenticate", `Bearer realm="kodema"`)
-				writeJSONError(writer, status, api.CodeUnauthenticated, "authentication failed")
-				return
-			}
-			code := api.CodeInternalFailure
-			if status == http.StatusForbidden {
-				code = api.CodeForbidden
-			} else if status == http.StatusServiceUnavailable {
-				code = api.CodeDependencyUnavailable
-			}
-			writeJSONError(writer, status, code, http.StatusText(status))
-			return
-		}
-		decision, err := handler.service.AuthorizeAdminProvision(ctx, identity)
-		if err != nil {
-			status, retry := refusalStatus(err)
-			if retry {
-				writer.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
-			}
-			writeJSONError(writer, status, api.CodeDependencyUnavailable, http.StatusText(status))
-			return
-		}
-		if decision != DecisionAllow {
-			writeJSONError(writer, http.StatusForbidden, api.CodeForbidden, "admin role is required to provision repositories")
-			return
-		}
-	}
-
-	if request.Body == nil {
-		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "request body is empty")
-		return
-	}
-	raw, err := io.ReadAll(io.LimitReader(request.Body, maxProvisionHTTPBodyBytes+1))
-	if err != nil {
-		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "request body is unreadable")
-		return
-	}
-	if int64(len(raw)) > maxProvisionHTTPBodyBytes {
-		writeJSONError(writer, http.StatusRequestEntityTooLarge, api.CodeInvalidInput, "request body is too large")
+	if !handler.authorizeAdminHTTP(ctx, writer, request, "repository provisioning") {
 		return
 	}
 	var payload ProvisionHTTPRequest
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&payload); err != nil {
-		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "invalid repository provisioning payload")
-		return
-	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "trailing data in repository provisioning payload")
+	if !decodeAdminHTTPJSON(writer, request, "repository provisioning", &payload) {
 		return
 	}
 	payload.Repository = strings.TrimSuffix(strings.TrimSpace(payload.Repository), ".git")
 	payload.ResourceID = strings.TrimSpace(payload.ResourceID)
 	payload.DefaultBranch = strings.TrimSpace(payload.DefaultBranch)
+	payload.Policy = strings.TrimSpace(payload.Policy)
 	if payload.DefaultBranch == "" {
 		payload.DefaultBranch = api.DefaultRepositoryBranch
+	}
+	if payload.Policy == "" {
+		payload.Policy = api.RepositoryPolicyGoverned
 	}
 	if !api.ValidRepositoryName(payload.Repository) || payload.Repository == "admin" || strings.HasPrefix(payload.Repository, "admin/") {
 		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "repository name is invalid or reserved")
@@ -952,31 +1089,14 @@ func (handler *SmartHTTP) serveProvisionHTTP(ctx context.Context, writer http.Re
 		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "default_branch is invalid")
 		return
 	}
+	if !api.ValidRepositoryPolicy(payload.Policy) {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "policy must be governed or open")
+		return
+	}
 
 	result, err := handler.provisioner(ctx, payload)
 	if err != nil {
-		switch {
-		case errors.Is(err, ErrResourceMismatch):
-			writeJSONError(writer, http.StatusConflict, api.CodeVersionConflict, "repository already exists with a different resource_id")
-		case errors.Is(err, ErrInvalidRepository):
-			writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "repository name is invalid")
-		default:
-			if class, ok := fault.ClassOf(err); ok {
-				if code, ok := fault.CodeFor(class); ok {
-					status, statusOK := api.HTTPStatus(string(code))
-					if !statusOK {
-						status = http.StatusInternalServerError
-					}
-					msg, _ := fault.MessageOf(err)
-					if msg == "" {
-						msg = string(code)
-					}
-					writeJSONError(writer, status, string(code), msg)
-					return
-				}
-			}
-			writeJSONError(writer, http.StatusServiceUnavailable, api.CodeDependencyUnavailable, "repository provisioning failed")
-		}
+		writeAdminHTTPError(writer, err, "repository provisioning failed")
 		return
 	}
 	if result.Repository == "" {
@@ -988,15 +1108,131 @@ func (handler *SmartHTTP) serveProvisionHTTP(ctx context.Context, writer http.Re
 	if result.DefaultBranch == "" {
 		result.DefaultBranch = payload.DefaultBranch
 	}
-	encoded, err := json.Marshal(result)
-	if err != nil {
-		writeJSONError(writer, http.StatusInternalServerError, api.CodeInternalFailure, "internal failure")
+	if result.Policy == "" {
+		result.Policy = payload.Policy
+	}
+	writeAdminHTTPResult(writer, result)
+}
+
+// serveGrantHTTP handles authenticated declarative Git policy grant mutations
+// (`POST /_kodema/repositories/grant`).
+func (handler *SmartHTTP) serveGrantHTTP(ctx context.Context, writer http.ResponseWriter, request *http.Request) {
+	if handler.policyGranter == nil {
+		writeJSONError(writer, http.StatusNotFound, api.CodeNotFound, "repository policy grants are not enabled")
 		return
 	}
-	writer.Header().Set("Content-Type", api.MediaType)
-	writer.Header().Set("Cache-Control", "no-store")
-	writer.WriteHeader(http.StatusOK)
-	_, _ = writer.Write(encoded)
+	if !handler.authorizeAdminHTTP(ctx, writer, request, "repository policy grant") {
+		return
+	}
+	var payload GrantHTTPRequest
+	if !decodeAdminHTTPJSON(writer, request, "repository grant", &payload) {
+		return
+	}
+	payload.Repository = strings.TrimSuffix(strings.TrimSpace(payload.Repository), ".git")
+	payload.ResourceID = strings.TrimSpace(payload.ResourceID)
+	payload.Principal = strings.TrimSpace(payload.Principal)
+	payload.Refs = strings.TrimSpace(payload.Refs)
+	payload.Permission = strings.TrimSpace(payload.Permission)
+	if !api.ValidRepositoryName(payload.Repository) || payload.Repository == "admin" || strings.HasPrefix(payload.Repository, "admin/") {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "repository name is invalid or reserved")
+		return
+	}
+	if payload.ResourceID != "" && !validJournalID(payload.ResourceID) {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "resource_id is invalid")
+		return
+	}
+	if !PrincipalRef(payload.Principal).Valid() {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "principal is invalid")
+		return
+	}
+	if payload.Refs != "" && !validRef(payload.Refs) {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "refs is invalid")
+		return
+	}
+	if !api.ValidGitGrantPermission(payload.Permission) {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "permission must be R, RW, or RW+")
+		return
+	}
+
+	result, err := handler.policyGranter(ctx, payload)
+	if err != nil {
+		writeAdminHTTPError(writer, err, "repository policy grant failed")
+		return
+	}
+	if result.Repository == "" {
+		result.Repository = payload.Repository
+	}
+	if result.Principal == "" {
+		result.Principal = payload.Principal
+	}
+	if result.Refs == "" {
+		result.Refs = payload.Refs
+	}
+	if result.Permission == "" {
+		result.Permission = payload.Permission
+	}
+	writeAdminHTTPResult(writer, result)
+}
+
+// serveProtectHTTP handles authenticated declarative Git branch protection
+// upgrades (`POST /_kodema/repositories/protect`).
+func (handler *SmartHTTP) serveProtectHTTP(ctx context.Context, writer http.ResponseWriter, request *http.Request) {
+	if handler.policyProtector == nil {
+		writeJSONError(writer, http.StatusNotFound, api.CodeNotFound, "repository branch protection is not enabled")
+		return
+	}
+	if !handler.authorizeAdminHTTP(ctx, writer, request, "repository branch protection") {
+		return
+	}
+	var payload ProtectHTTPRequest
+	if !decodeAdminHTTPJSON(writer, request, "repository protect", &payload) {
+		return
+	}
+	payload.Repository = strings.TrimSuffix(strings.TrimSpace(payload.Repository), ".git")
+	payload.ResourceID = strings.TrimSpace(payload.ResourceID)
+	payload.Branch = strings.TrimSpace(payload.Branch)
+	payload.Reviewer = strings.TrimSpace(payload.Reviewer)
+	if payload.Branch == "" {
+		payload.Branch = api.DefaultRepositoryBranch
+	}
+	if payload.Reviewer == "" {
+		payload.Reviewer = api.DefaultRepositoryReviewerRole
+	}
+	if !api.ValidRepositoryName(payload.Repository) || payload.Repository == "admin" || strings.HasPrefix(payload.Repository, "admin/") {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "repository name is invalid or reserved")
+		return
+	}
+	if payload.ResourceID != "" && !validJournalID(payload.ResourceID) {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "resource_id is invalid")
+		return
+	}
+	if !api.ValidBranchName(payload.Branch) {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "branch is invalid")
+		return
+	}
+	if !validHumanRoleName(payload.Reviewer) {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "reviewer role is invalid")
+		return
+	}
+
+	result, err := handler.policyProtector(ctx, payload)
+	if err != nil {
+		writeAdminHTTPError(writer, err, "repository branch protection failed")
+		return
+	}
+	if result.Repository == "" {
+		result.Repository = payload.Repository
+	}
+	if result.Branch == "" {
+		result.Branch = payload.Branch
+	}
+	if result.Reviewer == "" {
+		result.Reviewer = payload.Reviewer
+	}
+	if result.ApproveRebase == "" {
+		result.ApproveRebase = string(ApproveRebaseDisjoint)
+	}
+	writeAdminHTTPResult(writer, result)
 }
 
 func writeJSONError(writer http.ResponseWriter, status int, code, message string) {

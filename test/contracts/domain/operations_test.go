@@ -170,6 +170,12 @@ func expectedOperations() []expectedOperation {
 		anySvc(eop("repository.list", authorize.FamilyResource, authorize.ScopeProject,
 			allHumans, roles(), authorize.ExecNone,
 			checks(authorize.CheckMembership), authorize.ReceiptNone, readErrors())),
+		eop("repository.grant", authorize.FamilyResource, authorize.ScopeProject,
+			roles(admin), roles(), authorize.ExecNone,
+			checks(authorize.CheckMembership, authorize.CheckResourceOwnership), authorize.ReceiptNone, mutationErrors()),
+		eop("repository.protect", authorize.FamilyResource, authorize.ScopeProject,
+			roles(admin), roles(), authorize.ExecNone,
+			checks(authorize.CheckMembership, authorize.CheckResourceOwnership), authorize.ReceiptNone, mutationErrors()),
 
 		// API-posted pipelines and immutable execution start.
 		eop("pipeline.apply", authorize.FamilyPipeline, authorize.ScopeProject,

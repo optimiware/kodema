@@ -25,6 +25,14 @@ type RepositoryProvisionConfig struct {
 	// ResourceID is the optional registered resource id written as `option
 	// resource = <id>` when appending default rules.
 	ResourceID string
+	// DefaultBranch is the optional default branch name (defaults to "main").
+	DefaultBranch string
+	// Policy selects the repository policy preset ("governed" or "open").
+	// Empty defaults to "governed".
+	Policy string
+	// Init controls whether an initial empty root commit is seeded on the
+	// default branch when creating a new repository. Nil defaults to true.
+	Init *bool
 	// GitPath is the native git binary. It defaults to "git".
 	GitPath string
 	// Environment is the exact child environment. A nil slice selects the
@@ -43,6 +51,10 @@ type RepositoryProvisionResult struct {
 	RepositoryPath string
 	// Repository is the canonical tenant-relative repository name.
 	Repository string
+	// Policy is the resolved policy preset ("governed" or "open").
+	Policy string
+	// InitialCommit is the seeded empty root commit SHA when initialized.
+	InitialCommit string
 	// Created is true only when this attempt initialized the bare repository.
 	Created bool
 }
@@ -115,6 +127,9 @@ func ProvisionRepository(ctx context.Context, config RepositoryProvisionConfig) 
 		RepositoryPath:      repositoryPath,
 		AdminRepositoryPath: adminRepositoryPath,
 		ResourceID:          config.ResourceID,
+		DefaultBranch:       config.DefaultBranch,
+		Policy:              config.Policy,
+		Init:                config.Init,
 		HookBinaryPath:      hookBinary,
 		Executor:            executor,
 	})
@@ -122,12 +137,16 @@ func ProvisionRepository(ctx context.Context, config RepositoryProvisionConfig) 
 		return RepositoryProvisionResult{
 			RepositoryPath: result.RepositoryPath,
 			Repository:     result.Repository,
+			Policy:         result.Policy,
+			InitialCommit:  result.InitialCommit,
 			Created:        result.Created,
 		}, err
 	}
 	return RepositoryProvisionResult{
 		RepositoryPath: result.RepositoryPath,
 		Repository:     result.Repository,
+		Policy:         result.Policy,
+		InitialCommit:  result.InitialCommit,
 		Created:        result.Created,
 	}, nil
 }

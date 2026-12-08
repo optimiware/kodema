@@ -231,8 +231,10 @@ func TestSmartHTTPDisjointRebasePushOptionsEndToEnd(t *testing.T) {
 		{name: "shop/web", res: "res-shop-web"},
 		{name: "shop/strict", res: "res-shop-strict"},
 	} {
+		initFalse := false
 		cfg := repositoryProvisionConfig(layout, repo.name)
 		cfg.ResourceID = repo.res
+		cfg.Init = &initFalse
 		cfg.HookBinary = hookBin
 		mustProvisionRepository(t, cfg)
 	}

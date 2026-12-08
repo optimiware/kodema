@@ -1078,7 +1078,10 @@ func identityFromVerified(principal api.VerifiedPrincipal, roles []string) (Iden
 		}
 		identity = Identity{Execution: true}
 	case "service":
-		identity = Identity{ServiceID: principal.ID}
+		identity = Identity{
+			ServiceID:     principal.ID,
+			ProjectScoped: principal.ProjectScoped,
+		}
 	default:
 		return Identity{}, fmt.Errorf("verified principal kind %q is unknown", principal.Kind)
 	}

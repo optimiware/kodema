@@ -199,6 +199,8 @@ var wantRoutes = []wantRoute{
 	{"resource.binding.list", api.MethodGet, "/api/v1/projects/{project}/bindings"},
 	{"repository.create", api.MethodPost, "/api/v1/projects/{project}/repositories"},
 	{"repository.list", api.MethodGet, "/api/v1/projects/{project}/repositories"},
+	{"repository.grant", api.MethodPost, "/api/v1/projects/{project}/repositories/grant"},
+	{"repository.protect", api.MethodPost, "/api/v1/projects/{project}/repositories/protect"},
 
 	{"pipeline.apply", api.MethodPut, "/api/v1/projects/{project}/pipelines/{pipeline}"},
 	{"pipeline.read", api.MethodGet, "/api/v1/projects/{project}/pipelines/{pipeline}"},
@@ -280,8 +282,8 @@ var fixedRoutes = []fixedRoute{
 // invented operation, and the registry schema names.
 func TestRouteInventoryAndOperationParity(t *testing.T) {
 	operations := authorize.Operations()
-	if len(operations) != 64 {
-		t.Fatalf("the operation registry has %d operations; the public contract pins 64", len(operations))
+	if len(operations) != 66 {
+		t.Fatalf("the operation registry has %d operations; the public contract pins 66", len(operations))
 	}
 	if len(wantRoutes) != len(operations) {
 		t.Fatalf("pinned route table has %d rows; the registry has %d operations", len(wantRoutes), len(operations))

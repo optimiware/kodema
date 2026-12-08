@@ -276,25 +276,75 @@ type RepositoryProvisionRequest struct {
 	Repository    string
 	ResourceID    string
 	DefaultBranch string
+	Policy        string
+	Init          *bool
 }
 
 // RepositoryProvisionResult reports the Git companion's provisioning outcome.
 type RepositoryProvisionResult struct {
 	Repository    string
 	DefaultBranch string
+	Policy        string
+	InitialCommit string
 	CloneURL      string
 	Created       bool
 }
 
+// RepositoryGrantRequest asks the independent Userland Git companion to grant
+// one principal access rule on a project repository in `admin/conf/git.conf`.
+type RepositoryGrantRequest struct {
+	TenantID   id.TenantID
+	ProjectID  id.ProjectID
+	Repository string
+	ResourceID string
+	Principal  string
+	Refs       string
+	Permission string
+}
+
+// RepositoryGrantResult reports the outcome of a declarative policy grant.
+type RepositoryGrantResult struct {
+	Repository   string
+	Principal    string
+	Refs         string
+	Permission   string
+	Changed      bool
+	PolicyCommit string
+}
+
+// RepositoryProtectRequest asks the independent Userland Git companion to
+// upgrade one repository branch to governed protection.
+type RepositoryProtectRequest struct {
+	TenantID   id.TenantID
+	ProjectID  id.ProjectID
+	Repository string
+	ResourceID string
+	Branch     string
+	Reviewer   string
+}
+
+// RepositoryProtectResult reports the outcome of a declarative branch
+// protection upgrade.
+type RepositoryProtectResult struct {
+	Repository    string
+	Branch        string
+	Reviewer      string
+	ApproveRebase string
+	Changed       bool
+	PolicyCommit  string
+}
+
 // RepositoryProvisioner is the optional HTTP boundary to the independent
 // Userland Git service. Shell keeps Git storage and access-rule ownership in
-// Userland and coordinates only provisioning and the corresponding resource
-// binding.
+// Userland and coordinates only provisioning, declarative policy mutations,
+// and the corresponding resource bindings.
 type RepositoryProvisioner interface {
 	DefaultServiceID(tenantID id.TenantID) string
 	DefaultTrustedOrigins(tenantID id.TenantID) []string
 	CloneURL(tenantID id.TenantID, repository string) string
 	ProvisionRepository(context.Context, RepositoryProvisionRequest) (RepositoryProvisionResult, error)
+	GrantRepository(context.Context, RepositoryGrantRequest) (RepositoryGrantResult, error)
+	ProtectRepository(context.Context, RepositoryProtectRequest) (RepositoryProtectResult, error)
 }
 
 // IdentitySource mints the handler-owned identities.

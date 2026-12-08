@@ -424,6 +424,8 @@ func newServer(ctx context.Context, config Config) (*Server, error) {
 		ResourceIDContext: server.prepareServedRepository,
 		SourceEvent:       sourceEvent,
 		Provisioner:       server.provisionRepositoryHTTP,
+		PolicyGranter:     server.grantRepositoryHTTP,
+		PolicyProtector:   server.protectRepositoryHTTP,
 		ProvisionToken:    provisionToken,
 		MaxBodyBytes:      config.MaxBodyBytes,
 		Timeout:           config.Timeout,
@@ -498,6 +500,8 @@ func (server *Server) provisionRepositoryHTTP(ctx context.Context, req git.Provi
 		AdminRepositoryPath: adminPath,
 		ResourceID:          req.ResourceID,
 		DefaultBranch:       req.DefaultBranch,
+		Policy:              req.Policy,
+		Init:                req.Init,
 		HookBinaryPath:      server.hookBinary,
 		Executor:            server.executor,
 	})
@@ -509,7 +513,81 @@ func (server *Server) provisionRepositoryHTTP(ctx context.Context, req git.Provi
 		Repository:    result.Repository,
 		ResourceID:    req.ResourceID,
 		DefaultBranch: req.DefaultBranch,
+		Policy:        result.Policy,
+		InitialCommit: result.InitialCommit,
 		Created:       result.Created,
+	}, nil
+}
+
+// grantRepositoryHTTP handles an authorized POST /_kodema/repositories/grant
+// request by safely updating `admin/conf/git.conf` under the tenant lock.
+func (server *Server) grantRepositoryHTTP(ctx context.Context, req git.GrantHTTPRequest) (git.GrantHTTPResponse, error) {
+	adminPath, err := server.storage.RepositoryPath(server.tenant, native.AdminRepository)
+	if err != nil {
+		return git.GrantHTTPResponse{}, err
+	}
+	lock := server.repositoryProvisionLock(req.Repository)
+	lock.Lock()
+	defer lock.Unlock()
+
+	result, err := native.GrantRepositoryPolicy(ctx, native.PolicyGrantConfig{
+		TenantID:            server.tenant,
+		TenantDirectory:     filepath.Join(server.storageRoot, string(server.tenant)),
+		AdminRepositoryPath: adminPath,
+		Repository:          req.Repository,
+		ResourceID:          req.ResourceID,
+		Principal:           req.Principal,
+		Refs:                req.Refs,
+		Permission:          req.Permission,
+		StaticResourceIDs:   server.staticResourceIDs,
+		Executor:            server.executor,
+	})
+	if err != nil {
+		return git.GrantHTTPResponse{}, err
+	}
+	return git.GrantHTTPResponse{
+		Repository:   result.Repository,
+		Principal:    result.Principal,
+		Refs:         result.Refs,
+		Permission:   result.Permission,
+		Changed:      result.Changed,
+		PolicyCommit: result.PolicyCommit,
+	}, nil
+}
+
+// protectRepositoryHTTP handles an authorized POST /_kodema/repositories/protect
+// request by upgrading the repository branch to governed protection under the
+// tenant lock.
+func (server *Server) protectRepositoryHTTP(ctx context.Context, req git.ProtectHTTPRequest) (git.ProtectHTTPResponse, error) {
+	adminPath, err := server.storage.RepositoryPath(server.tenant, native.AdminRepository)
+	if err != nil {
+		return git.ProtectHTTPResponse{}, err
+	}
+	lock := server.repositoryProvisionLock(req.Repository)
+	lock.Lock()
+	defer lock.Unlock()
+
+	result, err := native.ProtectRepositoryPolicy(ctx, native.PolicyProtectConfig{
+		TenantID:            server.tenant,
+		TenantDirectory:     filepath.Join(server.storageRoot, string(server.tenant)),
+		AdminRepositoryPath: adminPath,
+		Repository:          req.Repository,
+		ResourceID:          req.ResourceID,
+		Branch:              req.Branch,
+		Reviewer:            req.Reviewer,
+		StaticResourceIDs:   server.staticResourceIDs,
+		Executor:            server.executor,
+	})
+	if err != nil {
+		return git.ProtectHTTPResponse{}, err
+	}
+	return git.ProtectHTTPResponse{
+		Repository:    result.Repository,
+		Branch:        result.Branch,
+		Reviewer:      result.Reviewer,
+		ApproveRebase: result.ApproveRebase,
+		Changed:       result.Changed,
+		PolicyCommit:  result.PolicyCommit,
 	}, nil
 }
 

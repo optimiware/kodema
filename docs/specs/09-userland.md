@@ -34,7 +34,7 @@ Decision 31(a) records the multi-role limit of the initial `RW = @admin` policy:
 
 ### Rule evaluator
 
-Rules live in tenant `admin/conf/git.conf`. Repository names are tenant-relative. Principals are current scoped roles, `@execution`, `@all`, or explicit service IDs.
+Rules live in tenant `admin/conf/git.conf`. Repository names are tenant-relative. Principals are current scoped roles, `@execution`, `@service` (matching only enabled service principals explicitly scoped to the repository's owning tenant and project; never matching disabled services, tenant-scoped services, other projects/tenants, or the `admin` repository), `@all`, or explicit service IDs.
 
 | Permission | Effect |
 |---|---|
@@ -47,7 +47,7 @@ Evaluate in order: first ref/principal match whose permission covers the attempt
 
 `option resource = <resource-id>` binds the repository stanza to its registered Kodema resource identity (required for every non-`admin` stanza without a static `--resource` pin, refusing duplicate `option resource` lines in the same stanza and refusing any mismatch against a static `--resource` pin). `option approve.<ref> = <role>` additionally requires same-execution passed human-role request matching `git.ref.update`, resource, exact `ref`, `expected_base` (treating `""` and Git's all-zero null OID equivalently for unborn ref creation), and `candidate`. Humans/services cannot directly update approval-guarded refs. Rule changes apply after accepting the `admin` push, affecting the next attempt.
 
-Provision defaults follow KODEMA.md: append-only Admin `admin` history; repository read for `@all`, work-branch `RW+` for Engineer/execution, default-branch `RW` for execution with Reviewer approval.
+Provision defaults follow KODEMA.md: append-only Admin `admin` history; repository provisioning seeds an initial empty root commit on the default branch by default (opt out via `init: false` / `--empty`) and commits `option resource = <resource-id>`, repository read for `@all`, work-branch `RW+` for `@admin`, `@engineer`, `@execution`, and `@service`, and default-branch `RW` for `@execution` with `reviewer` approval and `disjoint` rebase (`policy: "governed"`). The optional `policy: "open"` (`--open`) preset grants `@admin`, `@engineer`, and `@execution` default-branch `RW` without approval gates for rapid prototyping; Admins can upgrade branches to governed protection via `repository.protect` (`POST /_kodema/repositories/protect`) or add declarative per-ref grants via `repository.grant` (`POST /_kodema/repositories/grant`) atomically under the tenant lock.
 
 ### Receive/recovery sequence
 

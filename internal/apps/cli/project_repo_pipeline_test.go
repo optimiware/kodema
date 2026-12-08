@@ -366,6 +366,8 @@ func TestPipelineShowDeleteAndApplyHelpCLI(t *testing.T) {
 		{"repo", "--help"},
 		{"repo", "create", "--help"},
 		{"repo", "list", "--help"},
+		{"repo", "grant", "--help"},
+		{"repo", "protect", "--help"},
 	} {
 		out.Reset()
 		errOut.Reset()
@@ -377,5 +379,164 @@ func TestPipelineShowDeleteAndApplyHelpCLI(t *testing.T) {
 				t.Fatalf("help %v should document filename-derived pipeline name: %q", helpArgs, out.String())
 			}
 		}
+	}
+}
+
+func TestCLIRepoCreatePresetsGrantAndProtect(t *testing.T) {
+	var (
+		gotCreate  api.RepositoryCreateRequest
+		gotGrants  []api.RepositoryGrantRequest
+		gotProtect api.RepositoryProtectRequest
+	)
+	transport := prpFakeTransport{invoke: func(_ context.Context, inv api.Invocation) (api.Result, error) {
+		switch inv.Operation {
+		case "repository.create":
+			if err := json.Unmarshal(inv.Request.Input, &gotCreate); err != nil {
+				t.Fatalf("decode repository.create: %v", err)
+			}
+			body, _ := json.Marshal(api.RepositoryCreateResult{
+				Name:             gotCreate.Name,
+				ResourceID:       "git-proto-app",
+				BindingID:        "git-proto-app",
+				EnforcingService: "git",
+				DefaultBranch:    "main",
+				Policy:           gotCreate.Policy,
+				CloneURL:         "https://git.example.test/proto/app.git",
+				TrustedOrigins:   []string{"https://git.example.test"},
+				Version:          1,
+				Created:          true,
+			})
+			return api.Result{Operation: "repository.create", Body: body}, nil
+		case "repository.grant":
+			var req api.RepositoryGrantRequest
+			if err := json.Unmarshal(inv.Request.Input, &req); err != nil {
+				t.Fatalf("decode repository.grant: %v", err)
+			}
+			gotGrants = append(gotGrants, req)
+			principal := req.ServiceID
+			if principal == "" {
+				principal = "@" + req.Role
+			}
+			body, _ := json.Marshal(api.RepositoryGrantResult{
+				Repository:   req.Repository,
+				Principal:    principal,
+				Refs:         req.Refs,
+				Permission:   req.Permission,
+				Changed:      true,
+				PolicyCommit: strings.Repeat("a", 40),
+			})
+			return api.Result{Operation: "repository.grant", Body: body}, nil
+		case "repository.protect":
+			if err := json.Unmarshal(inv.Request.Input, &gotProtect); err != nil {
+				t.Fatalf("decode repository.protect: %v", err)
+			}
+			branch := gotProtect.Branch
+			if branch == "" {
+				branch = "main"
+			}
+			reviewer := gotProtect.Reviewer
+			if reviewer == "" {
+				reviewer = "reviewer"
+			}
+			body, _ := json.Marshal(api.RepositoryProtectResult{
+				Repository:    gotProtect.Repository,
+				Branch:        branch,
+				Reviewer:      reviewer,
+				ApproveRebase: "disjoint",
+				Changed:       true,
+				PolicyCommit:  strings.Repeat("b", 40),
+			})
+			return api.Result{Operation: "repository.protect", Body: body}, nil
+		default:
+			t.Fatalf("unexpected operation %q", inv.Operation)
+			return api.Result{}, nil
+		}
+	}}
+
+	cfg := cli.Config{ServerURL: "https://kodema.example.test", Project: "proj-1", Output: cli.OutputTable}
+
+	// 1. repo create --open --empty
+	var out, errOut bytes.Buffer
+	if code := cli.Run(context.Background(), cfg,
+		[]string{"repo", "create", "proto/app", "--open", "--empty"},
+		cli.Ports{Client: transport, Out: &out, Err: &errOut}); code != cli.ExitSuccess {
+		t.Fatalf("repo create --open --empty exit=%d stderr=%s", code, errOut.String())
+	}
+	if gotCreate.Policy != "open" || gotCreate.Init == nil || *gotCreate.Init {
+		t.Fatalf("gotCreate = %+v; want policy=open init=false", gotCreate)
+	}
+	if !strings.Contains(out.String(), "policy\topen") {
+		t.Fatalf("stdout = %q; want policy open", out.String())
+	}
+
+	// Conflicting --open and --policy governed is rejected as usage error.
+	out.Reset()
+	errOut.Reset()
+	if code := cli.Run(context.Background(), cfg,
+		[]string{"repo", "create", "proto/app", "--open", "--policy", "governed"},
+		cli.Ports{Client: transport, Out: &out, Err: &errOut}); code != cli.ExitUsage {
+		t.Fatalf("conflicting --open --policy exit=%d; want ExitUsage", code)
+	}
+
+	// 2. repo grant with --service, --role @engineer, --service @service, and ref-less R.
+	for _, tc := range []struct {
+		args []string
+		want api.RepositoryGrantRequest
+	}{
+		{
+			args: []string{"repo", "grant", "proto/app", "--service", "ci-bot", "--refs", "refs/heads/work/", "--perm", "RW+"},
+			want: api.RepositoryGrantRequest{ProjectID: "proj-1", Repository: "proto/app", ServiceID: "ci-bot", Refs: "refs/heads/work/", Permission: "RW+"},
+		},
+		{
+			args: []string{"repo", "grant", "proto/app", "--role", "@engineer", "--refs", "refs/heads/releases/", "--perm", "RW"},
+			want: api.RepositoryGrantRequest{ProjectID: "proj-1", Repository: "proto/app", Role: "engineer", Refs: "refs/heads/releases/", Permission: "RW"},
+		},
+		{
+			args: []string{"repo", "grant", "proto/app", "--service", "@service", "--refs", "refs/heads/work/", "--perm", "RW+"},
+			want: api.RepositoryGrantRequest{ProjectID: "proj-1", Repository: "proto/app", Role: "service", Refs: "refs/heads/work/", Permission: "RW+"},
+		},
+		{
+			args: []string{"repo", "grant", "proto/app", "--role", "viewer", "--perm", "R"},
+			want: api.RepositoryGrantRequest{ProjectID: "proj-1", Repository: "proto/app", Role: "viewer", Refs: "", Permission: "R"},
+		},
+	} {
+		out.Reset()
+		errOut.Reset()
+		before := len(gotGrants)
+		if code := cli.Run(context.Background(), cfg, tc.args, cli.Ports{Client: transport, Out: &out, Err: &errOut}); code != cli.ExitSuccess {
+			t.Fatalf("args %v exit=%d stderr=%s", tc.args, code, errOut.String())
+		}
+		if len(gotGrants) != before+1 || gotGrants[before] != tc.want {
+			t.Fatalf("args %v sent %+v; want %+v", tc.args, gotGrants[before], tc.want)
+		}
+	}
+
+	// Grant usage refusals: missing --perm, missing --refs on RW+, both --service & --role, neither.
+	for _, badArgs := range [][]string{
+		{"repo", "grant", "proto/app", "--service", "ci-bot", "--refs", "refs/heads/work/"},
+		{"repo", "grant", "proto/app", "--service", "ci-bot", "--perm", "RW+"},
+		{"repo", "grant", "proto/app", "--service", "ci-bot", "--role", "engineer", "--refs", "refs/heads/work/", "--perm", "RW"},
+		{"repo", "grant", "proto/app", "--refs", "refs/heads/work/", "--perm", "RW"},
+	} {
+		out.Reset()
+		errOut.Reset()
+		if code := cli.Run(context.Background(), cfg, badArgs, cli.Ports{Client: transport, Out: &out, Err: &errOut}); code != cli.ExitUsage {
+			t.Fatalf("bad grant args %v exit=%d; want ExitUsage", badArgs, code)
+		}
+	}
+
+	// 3. repo protect with explicit --branch and --reviewer.
+	out.Reset()
+	errOut.Reset()
+	if code := cli.Run(context.Background(), cfg,
+		[]string{"repo", "protect", "proto/app", "--branch", "release", "--reviewer", "operator"},
+		cli.Ports{Client: transport, Out: &out, Err: &errOut}); code != cli.ExitSuccess {
+		t.Fatalf("repo protect exit=%d stderr=%s", code, errOut.String())
+	}
+	if gotProtect.Repository != "proto/app" || gotProtect.Branch != "release" || gotProtect.Reviewer != "operator" {
+		t.Fatalf("gotProtect = %+v", gotProtect)
+	}
+	if !strings.Contains(out.String(), "approve_rebase\tdisjoint") {
+		t.Fatalf("repo protect stdout = %q; want approve_rebase disjoint", out.String())
 	}
 }

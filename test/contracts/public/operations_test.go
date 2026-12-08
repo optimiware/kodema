@@ -94,8 +94,10 @@ var operationCases = []operationCase{
 	{operation: "resource.binding.delete", request: api.ResourceBindingDeleteRequest{}, result: api.ResourceBindingDeleteResult{}},
 	{operation: "resource.binding.read", request: api.ResourceBindingReadRequest{}, result: api.ResourceBindingReadResult{}},
 	{operation: "resource.binding.list", request: api.ResourceBindingListRequest{}, result: api.ResourceBindingListResult{}, identifiers: []string{"kind"}},
-	{operation: "repository.create", request: api.RepositoryCreateRequest{}, result: api.RepositoryCreateResult{}, identifiers: []string{"resource_id", "binding_id", "enforcing_service"}},
+	{operation: "repository.create", request: api.RepositoryCreateRequest{}, result: api.RepositoryCreateResult{}, identifiers: []string{"resource_id", "binding_id", "enforcing_service"}, enums: []enumProbe{{"policy", `"unprotected"`}}},
 	{operation: "repository.list", request: api.RepositoryListRequest{}, result: api.RepositoryListResult{}},
+	{operation: "repository.grant", request: api.RepositoryGrantRequest{}, result: api.RepositoryGrantResult{}, identifiers: []string{"service_id"}, enums: []enumProbe{{"permission", `"RWX"`}}},
+	{operation: "repository.protect", request: api.RepositoryProtectRequest{}, result: api.RepositoryProtectResult{}, enums: []enumProbe{{"reviewer", `"root"`}}},
 
 	// Pipelines and immutable execution start.
 	{operation: "pipeline.apply", request: api.PipelineApplyRequest{}, result: api.PipelineApplyResult{}},
@@ -185,6 +187,7 @@ var zeroValidResultFields = map[string]bool{
 	"bindings":            true,
 	"repositories":        true,
 	"created":             true,
+	"changed":             true,
 	"pipelines":           true,
 	"secrets":             true,
 	"services":            true,

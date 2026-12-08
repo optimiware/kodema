@@ -21,9 +21,13 @@ type fakeRepositoryProvisioner struct {
 	trustedOrigins []string
 	publicGitURL   string
 	calls          []opsapp.RepositoryProvisionRequest
+	grantCalls     []opsapp.RepositoryGrantRequest
+	protectCalls   []opsapp.RepositoryProtectRequest
 	created        map[string]bool
 	failErr        error
 	omitCloneURL   bool
+	initialCommit  string
+	policyCommit   string
 }
 
 func (f *fakeRepositoryProvisioner) DefaultServiceID(tenantID id.TenantID) string {
@@ -65,8 +69,40 @@ func (f *fakeRepositoryProvisioner) ProvisionRepository(_ context.Context, req o
 	return opsapp.RepositoryProvisionResult{
 		Repository:    req.Repository,
 		DefaultBranch: req.DefaultBranch,
+		Policy:        req.Policy,
+		InitialCommit: f.initialCommit,
 		CloneURL:      cloneURL,
 		Created:       wasCreated,
+	}, nil
+}
+
+func (f *fakeRepositoryProvisioner) GrantRepository(_ context.Context, req opsapp.RepositoryGrantRequest) (opsapp.RepositoryGrantResult, error) {
+	f.grantCalls = append(f.grantCalls, req)
+	if f.failErr != nil {
+		return opsapp.RepositoryGrantResult{}, f.failErr
+	}
+	return opsapp.RepositoryGrantResult{
+		Repository:   req.Repository,
+		Principal:    req.Principal,
+		Refs:         req.Refs,
+		Permission:   req.Permission,
+		Changed:      true,
+		PolicyCommit: f.policyCommit,
+	}, nil
+}
+
+func (f *fakeRepositoryProvisioner) ProtectRepository(_ context.Context, req opsapp.RepositoryProtectRequest) (opsapp.RepositoryProtectResult, error) {
+	f.protectCalls = append(f.protectCalls, req)
+	if f.failErr != nil {
+		return opsapp.RepositoryProtectResult{}, f.failErr
+	}
+	return opsapp.RepositoryProtectResult{
+		Repository:    req.Repository,
+		Branch:        req.Branch,
+		Reviewer:      req.Reviewer,
+		ApproveRebase: api.DefaultRepositoryApproveRebaseMode,
+		Changed:       true,
+		PolicyCommit:  f.policyCommit,
 	}, nil
 }
 

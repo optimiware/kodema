@@ -41,6 +41,8 @@ var toolDescriptions = map[string]string{
 	"resource.binding.list":     "List resource bindings in a project, optionally filtered by kind.",
 	"repository.create":         "Provision a Git repository on the configured Git service and register its project resource binding.",
 	"repository.list":           "List registered Git repositories in a project with resource IDs, clone URLs and binding metadata.",
+	"repository.grant":          "Grant a service account or role/principal class Git access (R, RW, or RW+) on a ref or ref prefix in a project repository's policy.",
+	"repository.protect":        "Upgrade a project repository branch to governed protection (execution-only RW, human reviewer approval, and disjoint rebase).",
 
 	// Pipelines and immutable execution start.
 	"pipeline.apply":  "Create or replace a named pipeline definition from YAML in a project.",
