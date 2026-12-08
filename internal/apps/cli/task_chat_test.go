@@ -96,6 +96,9 @@ func TestTaskPromptExplicitServiceAndLiveTailing(t *testing.T) {
 						LifecycleVersion: lifecycleV,
 					})
 					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "pipeline.list":
+					body, _ := json.Marshal(api.PipelineListResult{})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
 				case "pipeline.apply":
 					_ = json.Unmarshal(inv.Request.Input, &applyReq)
 					applyKey = inv.Request.IdempotencyKey
@@ -300,6 +303,9 @@ func TestTaskPromptExplicitServiceAndLiveTailing(t *testing.T) {
 				case "task.comment":
 					body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: 2, LifecycleVersion: 1})
 					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "pipeline.list":
+					body, _ := json.Marshal(api.PipelineListResult{})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
 				case "pipeline.apply":
 					body, _ := json.Marshal(api.PipelineApplyResult{PipelineID: "pipe-turn", Version: 1})
 					return api.Result{Operation: inv.Operation, Body: body}, nil
@@ -375,6 +381,9 @@ func TestTaskPromptAutoServiceSelection(t *testing.T) {
 					},
 				})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "pipeline.list":
+				body, _ := json.Marshal(api.PipelineListResult{})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
 			case "pipeline.apply":
 				var req api.PipelineApplyRequest
 				_ = json.Unmarshal(inv.Request.Input, &req)
@@ -407,7 +416,8 @@ func TestTaskPromptAutoServiceSelection(t *testing.T) {
 		}
 	})
 
-	t.Run("error_when_zero_enabled_services", func(t *testing.T) {
+	t.Run("error_when_zero_enabled_services_makes_zero_task_comment_calls", func(t *testing.T) {
+		var commentCalls int
 		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 			switch inv.Operation {
 			case "task.read":
@@ -416,8 +426,9 @@ func TestTaskPromptAutoServiceSelection(t *testing.T) {
 				})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
 			case "task.comment":
-				body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: 2, LifecycleVersion: 1})
-				return api.Result{Operation: inv.Operation, Body: body}, nil
+				commentCalls++
+				t.Fatalf("task.comment must not be called when service resolution fails")
+				return api.Result{}, nil
 			case "service.list":
 				body, _ := json.Marshal(api.ServiceListResult{
 					Services: []api.ServiceSummaryView{
@@ -439,6 +450,9 @@ func TestTaskPromptAutoServiceSelection(t *testing.T) {
 		if code != cli.ExitFailure {
 			t.Fatalf("exit = %d; want %d", code, cli.ExitFailure)
 		}
+		if commentCalls != 0 {
+			t.Fatalf("task.comment calls = %d; want 0", commentCalls)
+		}
 		for _, want := range []string{"no enabled services", "opencode-off", "--service <name>"} {
 			if !strings.Contains(errOut.String(), want) {
 				t.Fatalf("stderr missing %q:\n%s", want, errOut.String())
@@ -446,7 +460,8 @@ func TestTaskPromptAutoServiceSelection(t *testing.T) {
 		}
 	})
 
-	t.Run("error_when_multiple_enabled_services", func(t *testing.T) {
+	t.Run("error_when_multiple_enabled_services_makes_zero_task_comment_calls", func(t *testing.T) {
+		var commentCalls int
 		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 			switch inv.Operation {
 			case "task.read":
@@ -455,8 +470,9 @@ func TestTaskPromptAutoServiceSelection(t *testing.T) {
 				})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
 			case "task.comment":
-				body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: 2, LifecycleVersion: 1})
-				return api.Result{Operation: inv.Operation, Body: body}, nil
+				commentCalls++
+				t.Fatalf("task.comment must not be called when multiple enabled services exist")
+				return api.Result{}, nil
 			case "service.list":
 				body, _ := json.Marshal(api.ServiceListResult{
 					Services: []api.ServiceSummaryView{
@@ -478,6 +494,9 @@ func TestTaskPromptAutoServiceSelection(t *testing.T) {
 		}, ports)
 		if code != cli.ExitFailure {
 			t.Fatalf("exit = %d; want %d", code, cli.ExitFailure)
+		}
+		if commentCalls != 0 {
+			t.Fatalf("task.comment calls = %d; want 0", commentCalls)
 		}
 		for _, want := range []string{"multiple enabled services", "opencode-a, opencode-b", "--service <name>"} {
 			if !strings.Contains(errOut.String(), want) {
@@ -620,6 +639,9 @@ func TestTaskPromptCommentVersionConflictRetry(t *testing.T) {
 				contentVer++
 				body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: contentVer, LifecycleVersion: 2})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "pipeline.list":
+				body, _ := json.Marshal(api.PipelineListResult{})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
 			case "pipeline.apply":
 				body, _ := json.Marshal(api.PipelineApplyResult{PipelineID: "pipe-turn", Version: 1})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
@@ -662,6 +684,12 @@ func TestTaskPromptCommentVersionConflictRetry(t *testing.T) {
 					ContentVersion: uint64(attempts + 1), LifecycleVersion: 1, Initiator: "human-1",
 				})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "pipeline.list":
+				body, _ := json.Marshal(api.PipelineListResult{})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "pipeline.apply":
+				body, _ := json.Marshal(api.PipelineApplyResult{PipelineID: "pipe-turn", Version: 1})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
 			case "task.comment":
 				attempts++
 				return api.Result{}, fault.New(fault.VersionConflict, "conflict")
@@ -689,70 +717,188 @@ func TestTaskPromptCommentVersionConflictRetry(t *testing.T) {
 	})
 }
 
-func TestEnsureTurnPipelineIdempotent(t *testing.T) {
-	var (
-		applyKeys  []string
-		applyYAMLs []string
-		applyNames []string
-	)
-	transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
-		switch inv.Operation {
-		case "task.read":
-			body, _ := json.Marshal(api.TaskReadResult{
-				TaskID: "task-idem", Title: "Idem", State: "open",
-				ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-1",
-			})
-			return api.Result{Operation: inv.Operation, Body: body}, nil
-		case "task.comment":
-			body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: 2, LifecycleVersion: 1})
-			return api.Result{Operation: inv.Operation, Body: body}, nil
-		case "pipeline.apply":
-			var req api.PipelineApplyRequest
-			if err := json.Unmarshal(inv.Request.Input, &req); err != nil {
-				t.Fatalf("unmarshal pipeline.apply: %v", err)
+func TestEnsureTurnPipelineReuseDeleteAndConflictConvergence(t *testing.T) {
+	t.Run("reuses_matching_pipeline_and_recreates_with_fresh_key_after_delete", func(t *testing.T) {
+		var (
+			mu          sync.Mutex
+			storedID    string
+			storedYAML  []byte
+			applyKeys   []string
+			applyNames  []string
+			readCalls   int
+			startPipes  []string
+			applySerial int
+		)
+		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch inv.Operation {
+			case "task.read":
+				body, _ := json.Marshal(api.TaskReadResult{
+					TaskID: "task-idem", Title: "Idem", State: "open",
+					ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-1",
+				})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "task.comment":
+				body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: 2, LifecycleVersion: 1})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "pipeline.list":
+				var list []api.PipelineSummaryView
+				if storedID != "" {
+					list = append(list, api.PipelineSummaryView{
+						PipelineID: storedID, Name: "_kodema-turn-opencode-dev", Version: 1,
+					})
+				}
+				body, _ := json.Marshal(api.PipelineListResult{Pipelines: list})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "pipeline.read":
+				readCalls++
+				body, _ := json.Marshal(api.PipelineReadResult{
+					PipelineID: storedID,
+					Name:       "_kodema-turn-opencode-dev",
+					Version:    1,
+					YAML:       storedYAML,
+				})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "pipeline.apply":
+				var req api.PipelineApplyRequest
+				if err := json.Unmarshal(inv.Request.Input, &req); err != nil {
+					t.Fatalf("unmarshal pipeline.apply: %v", err)
+				}
+				applySerial++
+				applyKeys = append(applyKeys, inv.Request.IdempotencyKey)
+				applyNames = append(applyNames, req.Name)
+				storedID = fmt.Sprintf("pipe-turn-%d", applySerial)
+				storedYAML = append([]byte(nil), req.YAML...)
+				body, _ := json.Marshal(api.PipelineApplyResult{PipelineID: storedID, Version: 1})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "task.start":
+				var req api.TaskStartRequest
+				_ = json.Unmarshal(inv.Request.Input, &req)
+				startPipes = append(startPipes, req.PipelineID)
+				body, _ := json.Marshal(api.TaskStartResult{ExecutionID: "exec-1", LifecycleVersion: 2})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			default:
+				t.Fatalf("unexpected op %s", inv.Operation)
+				return api.Result{}, nil
 			}
-			applyKeys = append(applyKeys, inv.Request.IdempotencyKey)
-			applyYAMLs = append(applyYAMLs, string(req.YAML))
-			applyNames = append(applyNames, req.Name)
-			body, _ := json.Marshal(api.PipelineApplyResult{PipelineID: "pipe-turn-svc", Version: 1})
-			return api.Result{Operation: inv.Operation, Body: body}, nil
-		case "task.start":
-			body, _ := json.Marshal(api.TaskStartResult{ExecutionID: "exec-1", LifecycleVersion: 2})
-			return api.Result{Operation: inv.Operation, Body: body}, nil
-		default:
-			t.Fatalf("unexpected op %s", inv.Operation)
-			return api.Result{}, nil
-		}
-	}}
+		}}
 
-	cfg := testConfig()
-	for i := 0; i < 2; i++ {
+		cfg := testConfig()
+		runOnce := func(msg string) {
+			ports, _, errOut := testPorts(transport)
+			code := cli.Run(context.Background(), cfg, []string{
+				"task", "prompt", "task-idem", msg,
+				"--service", "opencode-dev",
+				"--no-watch",
+			}, ports)
+			if code != cli.ExitSuccess {
+				t.Fatalf("%s exit = %d; stderr=%q", msg, code, errOut.String())
+			}
+		}
+
+		// 1. Missing -> creates pipeline via pipeline.apply.
+		runOnce("turn 1")
+		if len(applyKeys) != 1 {
+			t.Fatalf("after run 1: pipeline.apply calls = %d; want 1", len(applyKeys))
+		}
+
+		// 2. Existing & matching YAML -> reuses pipeline without calling pipeline.apply!
+		runOnce("turn 2")
+		if len(applyKeys) != 1 {
+			t.Fatalf("after run 2: pipeline.apply calls = %d; want 1 (should reuse existing pipeline)", len(applyKeys))
+		}
+		if readCalls != 1 {
+			t.Fatalf("pipeline.read calls = %d; want 1", readCalls)
+		}
+
+		// 3. Delete pipeline -> recreates with a NEW fresh random idempotency key!
+		mu.Lock()
+		storedID = ""
+		storedYAML = nil
+		mu.Unlock()
+		runOnce("turn 3")
+		if len(applyKeys) != 2 {
+			t.Fatalf("after delete + run 3: pipeline.apply calls = %d; want 2", len(applyKeys))
+		}
+		if applyKeys[0] == "" || applyKeys[1] == "" || applyKeys[0] == applyKeys[1] {
+			t.Fatalf("recreated pipeline did not use a fresh random idempotency key: %q vs %q", applyKeys[0], applyKeys[1])
+		}
+		if applyNames[0] != "_kodema-turn-opencode-dev" || applyNames[1] != "_kodema-turn-opencode-dev" {
+			t.Fatalf("pipeline names = %v", applyNames)
+		}
+		if fmt.Sprint(startPipes) != "[pipe-turn-1 pipe-turn-1 pipe-turn-2]" {
+			t.Fatalf("start pipeline IDs = %v; want [pipe-turn-1 pipe-turn-1 pipe-turn-2]", startPipes)
+		}
+	})
+
+	t.Run("converges_on_concurrent_version_conflict", func(t *testing.T) {
+		var (
+			listCalls   int
+			appliedYAML []byte
+			startedPipe string
+		)
+		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			switch inv.Operation {
+			case "task.read":
+				body, _ := json.Marshal(api.TaskReadResult{
+					TaskID: "task-race-pipe", Title: "Race", State: "open",
+					ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-1",
+				})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "task.comment":
+				body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: 2, LifecycleVersion: 1})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "pipeline.list":
+				listCalls++
+				if listCalls == 1 {
+					body, _ := json.Marshal(api.PipelineListResult{})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				}
+				body, _ := json.Marshal(api.PipelineListResult{
+					Pipelines: []api.PipelineSummaryView{
+						{PipelineID: "pipe-concurrent-winner", Name: "_kodema-turn-opencode-dev", Version: 1},
+					},
+				})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "pipeline.apply":
+				var req api.PipelineApplyRequest
+				_ = json.Unmarshal(inv.Request.Input, &req)
+				appliedYAML = append([]byte(nil), req.YAML...)
+				return api.Result{}, &api.Error{Code: api.CodeVersionConflict, Message: "concurrent create"}
+			case "pipeline.read":
+				body, _ := json.Marshal(api.PipelineReadResult{
+					PipelineID: "pipe-concurrent-winner",
+					Name:       "_kodema-turn-opencode-dev",
+					Version:    1,
+					YAML:       appliedYAML,
+				})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "task.start":
+				var req api.TaskStartRequest
+				_ = json.Unmarshal(inv.Request.Input, &req)
+				startedPipe = req.PipelineID
+				body, _ := json.Marshal(api.TaskStartResult{ExecutionID: "exec-1", LifecycleVersion: 2})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			default:
+				t.Fatalf("unexpected op %s", inv.Operation)
+				return api.Result{}, nil
+			}
+		}}
+
 		ports, _, errOut := testPorts(transport)
-		code := cli.Run(context.Background(), cfg, []string{
-			"task", "prompt", "task-idem", fmt.Sprintf("turn %d", i+1),
+		code := cli.Run(context.Background(), testConfig(), []string{
+			"task", "prompt", "task-race-pipe", "Hello",
 			"--service", "opencode-dev",
 			"--no-watch",
 		}, ports)
 		if code != cli.ExitSuccess {
-			t.Fatalf("run %d exit = %d; stderr=%q", i+1, code, errOut.String())
+			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
 		}
-	}
-
-	if len(applyKeys) != 2 {
-		t.Fatalf("pipeline.apply calls = %d; want 2", len(applyKeys))
-	}
-	if applyNames[0] != "_kodema-turn-opencode-dev" || applyNames[0] != applyNames[1] {
-		t.Fatalf("pipeline names = %v", applyNames)
-	}
-	if applyKeys[0] != applyKeys[1] {
-		t.Fatalf("idempotency keys differ across runs: %q vs %q", applyKeys[0], applyKeys[1])
-	}
-	if applyYAMLs[0] != applyYAMLs[1] {
-		t.Fatalf("generated YAML differs across runs")
-	}
-	if !strings.Contains(applyYAMLs[0], "completes_task: false") || !strings.Contains(applyYAMLs[0], "request: service/opencode-dev") {
-		t.Fatalf("generated YAML missing required fields:\n%s", applyYAMLs[0])
-	}
+		if startedPipe != "pipe-concurrent-winner" {
+			t.Fatalf("started pipeline = %q; want pipe-concurrent-winner", startedPipe)
+		}
+	})
 }
 
 func TestTaskChatInteractiveCommands(t *testing.T) {
@@ -1192,5 +1338,955 @@ func TestTaskPromptAndChatHelp(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTaskChatContextCancellationLivePipe(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	stream := newTrackedEventStream()
+	tr := &streamingScriptedTransport{
+		scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			if inv.Operation != "task.read" {
+				t.Fatalf("unexpected op %s", inv.Operation)
+			}
+			body, _ := json.Marshal(api.TaskReadResult{
+				TaskID: "task-cancel-pipe", Title: "Cancel live pipe", State: "open",
+				ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-1",
+			})
+			return api.Result{Operation: inv.Operation, Body: body}, nil
+		}},
+		streamFn: func(_ context.Context, _ client.EventStreamRequest) (client.EventStream, error) {
+			return stream, nil
+		},
+	}
+
+	pr, pw := io.Pipe()
+	defer pw.Close()
+
+	ports, _, errOut := testPorts(tr)
+	ports.In = pr
+
+	done := make(chan int, 1)
+	go func() {
+		done <- cli.Run(ctx, testConfig(), []string{"task", "chat", "task-cancel-pipe"}, ports)
+	}()
+
+	// Give the REPL a brief moment to block on scanner.Scan() over the live pipe,
+	// then cancel the context WITHOUT closing pw.
+	time.Sleep(25 * time.Millisecond)
+	cancel()
+
+	select {
+	case code := <-done:
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("task chat hung on ctx cancellation while blocked on live io.Pipe")
+	}
+
+	if !stream.closedFlag.Load() {
+		t.Fatal("SSE stream was not closed on ctx cancellation")
+	}
+	if active := stream.inNext.Load(); active != 0 {
+		t.Fatalf("SSE reader goroutines still active = %d; want 0", active)
+	}
+}
+
+func TestTaskChatStreamEndedBeforePromptNoDeadlock(t *testing.T) {
+	t.Run("stream_eof_before_prompt_warns_and_does_not_deadlock", func(t *testing.T) {
+		stream := newTrackedEventStream()
+		tr := &streamingScriptedTransport{
+			scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				switch inv.Operation {
+				case "task.read":
+					body, _ := json.Marshal(api.TaskReadResult{
+						TaskID: "task-eof-turn", Title: "Drop test", State: "open",
+						ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-1",
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "pipeline.list":
+					body, _ := json.Marshal(api.PipelineListResult{})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "pipeline.apply":
+					body, _ := json.Marshal(api.PipelineApplyResult{PipelineID: "pipe-turn", Version: 1})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "task.comment":
+					body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: 2, LifecycleVersion: 1})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "task.start":
+					body, _ := json.Marshal(api.TaskStartResult{ExecutionID: "exec-still-running", LifecycleVersion: 2})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "execution.inspect":
+					body, _ := json.Marshal(api.ExecutionInspectResult{
+						ExecutionID: "exec-still-running", State: "running", Version: 1,
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				default:
+					t.Fatalf("unexpected op %s", inv.Operation)
+					return api.Result{}, nil
+				}
+			}},
+			streamFn: func(_ context.Context, _ client.EventStreamRequest) (client.EventStream, error) {
+				return stream, nil
+			},
+		}
+
+		pr, pw := io.Pipe()
+		ports, _, errOut := testPorts(tr)
+		ports.In = pr
+
+		done := make(chan int, 1)
+		go func() {
+			done <- cli.Run(context.Background(), testConfig(), []string{
+				"task", "chat", "task-eof-turn", "--service", "opencode-shop",
+			}, ports)
+		}()
+
+		// Drop the SSE stream BEFORE sending any prompt.
+		time.Sleep(15 * time.Millisecond)
+		_ = stream.Close()
+		time.Sleep(25 * time.Millisecond)
+
+		_, _ = fmt.Fprintln(pw, "Run turn after stream dropped")
+		_, _ = fmt.Fprintln(pw, "/quit")
+		_ = pw.Close()
+
+		select {
+		case code := <-done:
+			if code != cli.ExitSuccess {
+				t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("awaitChatTurn deadlocked after SSE stream ended before beginTurnWait")
+		}
+
+		stderr := errOut.String()
+		if !strings.Contains(stderr, "warning: live event stream") {
+			t.Fatalf("stderr missing unexpected stream drop warning:\n%s", stderr)
+		}
+		if !strings.Contains(stderr, "event stream closed before execution exec-still-running reached a terminal state") {
+			t.Fatalf("stderr missing turn EOF error:\n%s", stderr)
+		}
+	})
+}
+
+func TestTaskPromptPreflightRejectsBeforeMutation(t *testing.T) {
+	cases := []struct {
+		name      string
+		taskView  api.TaskReadResult
+		args      []string
+		wantError string
+	}{
+		{
+			name: "cancelled_task",
+			taskView: api.TaskReadResult{
+				TaskID: "task-cancelled", Title: "Cancelled", State: "cancelled",
+				ContentVersion: 1, LifecycleVersion: 2, Initiator: "human-1",
+			},
+			args:      []string{"task", "prompt", "task-cancelled", "Hello", "--service", "opencode-shop", "--no-watch"},
+			wantError: "is cancelled",
+		},
+		{
+			name: "waiting_task",
+			taskView: api.TaskReadResult{
+				TaskID: "task-waiting", Title: "Waiting", State: "waiting",
+				ContentVersion: 1, LifecycleVersion: 2, Initiator: "human-1",
+				Question: &api.TaskQuestion{QuestionID: "q-42", Body: "Approve?", Assignment: "role/admin", Version: 1},
+			},
+			args:      []string{"task", "prompt", "task-waiting", "Hello", "--service", "opencode-shop", "--no-watch"},
+			wantError: "waiting for a reply to question \"q-42\"",
+		},
+		{
+			name: "done_task_same_pipeline",
+			taskView: api.TaskReadResult{
+				TaskID: "task-done", Title: "Done", State: "done",
+				SelectedPipeline: "pipe-same",
+				ContentVersion:   1, LifecycleVersion: 3, Initiator: "human-1",
+			},
+			args:      []string{"task", "prompt", "task-done", "Hello", "--pipeline", "pipe-same", "--no-watch"},
+			wantError: "already done on pipeline \"pipe-same\"",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var commentCalls int
+			tr := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				switch inv.Operation {
+				case "task.read":
+					body, _ := json.Marshal(tc.taskView)
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "task.comment":
+					commentCalls++
+					t.Fatalf("task.comment must not be called when preflight fails")
+					return api.Result{}, nil
+				default:
+					t.Fatalf("unexpected op %s", inv.Operation)
+					return api.Result{}, nil
+				}
+			}}
+
+			ports, _, errOut := testPorts(tr)
+			code := cli.Run(context.Background(), testConfig(), tc.args, ports)
+			if code != cli.ExitFailure {
+				t.Fatalf("exit = %d; want %d (stderr=%q)", code, cli.ExitFailure, errOut.String())
+			}
+			if commentCalls != 0 {
+				t.Fatalf("task.comment calls = %d; want 0", commentCalls)
+			}
+			if !strings.Contains(errOut.String(), tc.wantError) {
+				t.Fatalf("stderr = %q; want substring %q", errOut.String(), tc.wantError)
+			}
+		})
+	}
+
+	t.Run("task_chat_preflight_rejects_cancelled_with_zero_comments", func(t *testing.T) {
+		var commentCalls int
+		stream := newTrackedEventStream()
+		tr := &streamingScriptedTransport{
+			scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				switch inv.Operation {
+				case "task.read":
+					body, _ := json.Marshal(api.TaskReadResult{
+						TaskID: "task-c", Title: "Cancelled", State: "cancelled",
+						ContentVersion: 1, LifecycleVersion: 2, Initiator: "human-1",
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "task.comment":
+					commentCalls++
+					t.Fatalf("task.comment must not be called on cancelled task in chat")
+					return api.Result{}, nil
+				default:
+					t.Fatalf("unexpected op %s", inv.Operation)
+					return api.Result{}, nil
+				}
+			}},
+			streamFn: func(_ context.Context, _ client.EventStreamRequest) (client.EventStream, error) {
+				return stream, nil
+			},
+		}
+
+		ports, _, errOut := testPorts(tr)
+		ports.In = strings.NewReader("Try running a turn\n/quit\n")
+		code := cli.Run(context.Background(), testConfig(), []string{"task", "chat", "task-c", "--service", "opencode-shop"}, ports)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
+		}
+		if commentCalls != 0 {
+			t.Fatalf("task.comment calls = %d; want 0", commentCalls)
+		}
+		if !strings.Contains(errOut.String(), "is cancelled") {
+			t.Fatalf("stderr missing cancelled error:\n%s", errOut.String())
+		}
+	})
+}
+
+func TestTaskPromptLifecycleVersionDriftRereadsConsistentSnapshot(t *testing.T) {
+	t.Run("rereads_and_switches_to_restart_when_lifecycle_drifts", func(t *testing.T) {
+		var (
+			readCalls      int
+			restartVersion uint64
+			restartCalls   int
+		)
+		tr := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			switch inv.Operation {
+			case "task.read":
+				readCalls++
+				if readCalls == 1 {
+					// Initial preflight snapshot: no CurrentExecution, LifecycleVersion 1.
+					body, _ := json.Marshal(api.TaskReadResult{
+						TaskID: "task-drift", Title: "Drift", State: "open",
+						ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-1",
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				}
+				// Re-read after drift: external caller started exec-other, LifecycleVersion 2.
+				body, _ := json.Marshal(api.TaskReadResult{
+					TaskID: "task-drift", Title: "Drift", State: "open",
+					ContentVersion: 2, LifecycleVersion: 2,
+					CurrentExecution: "exec-other", Initiator: "human-1",
+				})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "pipeline.list":
+				body, _ := json.Marshal(api.PipelineListResult{})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "pipeline.apply":
+				body, _ := json.Marshal(api.PipelineApplyResult{PipelineID: "pipe-turn", Version: 1})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "task.comment":
+				// LifecycleVersion returned is 2 (drifted from preflight's 1).
+				body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: 2, LifecycleVersion: 2})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "task.restart":
+				restartCalls++
+				if inv.Request.ExpectedVersion != nil {
+					restartVersion = *inv.Request.ExpectedVersion
+				}
+				body, _ := json.Marshal(api.TaskRestartResult{
+					ExecutionID: "exec-new", SupersededExecution: "exec-other", LifecycleVersion: 3,
+				})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "task.start":
+				t.Fatalf("must use task.restart after re-reading drifted snapshot with CurrentExecution")
+				return api.Result{}, nil
+			default:
+				t.Fatalf("unexpected op %s", inv.Operation)
+				return api.Result{}, nil
+			}
+		}}
+
+		ports, _, errOut := testPorts(tr)
+		code := cli.Run(context.Background(), testConfig(), []string{
+			"task", "prompt", "task-drift", "Proceed", "--service", "opencode-shop", "--no-watch",
+		}, ports)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
+		}
+		if readCalls != 2 {
+			t.Fatalf("task.read calls = %d; want 2 (preflight + drift re-read)", readCalls)
+		}
+		if restartCalls != 1 || restartVersion != 2 {
+			t.Fatalf("restartCalls=%d restartVersion=%d; want 1, 2", restartCalls, restartVersion)
+		}
+	})
+
+	t.Run("rereads_and_rejects_when_task_became_cancelled_during_comment", func(t *testing.T) {
+		var readCalls int
+		tr := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			switch inv.Operation {
+			case "task.read":
+				readCalls++
+				state := "open"
+				lv := uint64(1)
+				if readCalls > 1 {
+					state = "cancelled"
+					lv = 2
+				}
+				body, _ := json.Marshal(api.TaskReadResult{
+					TaskID: "task-drift-c", Title: "Drift", State: state,
+					ContentVersion: 1, LifecycleVersion: lv, Initiator: "human-1",
+				})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "pipeline.list":
+				body, _ := json.Marshal(api.PipelineListResult{})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "pipeline.apply":
+				body, _ := json.Marshal(api.PipelineApplyResult{PipelineID: "pipe-turn", Version: 1})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "task.comment":
+				body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: 2, LifecycleVersion: 2})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			default:
+				t.Fatalf("unexpected op %s (must not call task.start/restart)", inv.Operation)
+				return api.Result{}, nil
+			}
+		}}
+
+		ports, _, errOut := testPorts(tr)
+		code := cli.Run(context.Background(), testConfig(), []string{
+			"task", "prompt", "task-drift-c", "Proceed", "--service", "opencode-shop", "--no-watch",
+		}, ports)
+		if code != cli.ExitFailure {
+			t.Fatalf("exit = %d; want %d", code, cli.ExitFailure)
+		}
+		if !strings.Contains(errOut.String(), "is cancelled") {
+			t.Fatalf("stderr = %q; want cancelled error", errOut.String())
+		}
+	})
+}
+
+func TestTaskPromptAndChatFastQuestionTurnReportsWaiting(t *testing.T) {
+	now := time.Date(2026, 12, 8, 15, 0, 0, 0, time.UTC)
+
+	t.Run("task_prompt_json_reports_waiting_and_question_even_when_execution_cancelled_arrives_first", func(t *testing.T) {
+		stream := newTrackedEventStream()
+		var reads int
+		tr := &streamingScriptedTransport{
+			scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				switch inv.Operation {
+				case "task.read":
+					reads++
+					if reads == 1 {
+						body, _ := json.Marshal(api.TaskReadResult{
+							TaskID: "task-q", Title: "Q", State: "open",
+							ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-1",
+						})
+						return api.Result{Operation: inv.Operation, Body: body}, nil
+					}
+					body, _ := json.Marshal(api.TaskReadResult{
+						TaskID: "task-q", Title: "Q", State: "waiting",
+						ContentVersion: 2, LifecycleVersion: 3, Initiator: "human-1",
+						Messages: []api.TaskMessage{
+							{Author: "human-1", At: now, Body: "Deploy now?"},
+						},
+						Question: &api.TaskQuestion{
+							QuestionID: "q-9",
+							Body:       "Confirm production region?",
+							Assignment: "role/admin",
+							Version:    1,
+						},
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "pipeline.list":
+					body, _ := json.Marshal(api.PipelineListResult{})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "pipeline.apply":
+					body, _ := json.Marshal(api.PipelineApplyResult{PipelineID: "pipe-turn", Version: 1})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "task.comment":
+					body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: 2, LifecycleVersion: 1})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "task.start":
+					// Emit real Kodema SSE envelopes where execution.cancelled arrives first.
+					stream.ch <- api.StreamEvent{
+						ID: "ev-c", Sequence: 1, Type: "execution.cancelled",
+						At: now, SubjectID: "exec-q1",
+						Data: json.RawMessage(`{"execution_id":"exec-q1","previous_state":"running","state":"cancelled","version":2}`),
+					}
+					stream.ch <- api.StreamEvent{
+						ID: "ev-q", Sequence: 2, Type: "task.question",
+						At: now, SubjectID: "task-q",
+						Source: api.EventSource{Kind: "shell", PrincipalID: "opencode-shop"},
+					}
+					body, _ := json.Marshal(api.TaskStartResult{ExecutionID: "exec-q1", LifecycleVersion: 2})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "execution.inspect":
+					body, _ := json.Marshal(api.ExecutionInspectResult{
+						ExecutionID: "exec-q1", State: "cancelled", Version: 2,
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				default:
+					t.Fatalf("unexpected op %s", inv.Operation)
+					return api.Result{}, nil
+				}
+			}},
+			streamFn: func(_ context.Context, _ client.EventStreamRequest) (client.EventStream, error) {
+				return stream, nil
+			},
+		}
+
+		ports, out, errOut := testPorts(tr)
+		code := cli.Run(context.Background(), testConfig(), []string{
+			"task", "prompt", "task-q", "Deploy now?", "--service", "opencode-shop", "--output", "json",
+		}, ports)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; want %d (stderr=%q)", code, cli.ExitSuccess, errOut.String())
+		}
+		var parsed struct {
+			State    string            `json:"state"`
+			Question *api.TaskQuestion `json:"question"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+			t.Fatalf("invalid json: %v\nraw=%q", err, out.String())
+		}
+		if parsed.State != "waiting" {
+			t.Fatalf("state = %q; want waiting", parsed.State)
+		}
+		if parsed.Question == nil || parsed.Question.QuestionID != "q-9" || parsed.Question.Body != "Confirm production region?" {
+			t.Fatalf("question = %+v", parsed.Question)
+		}
+	})
+
+	t.Run("task_chat_fast_question_plus_cancelled_reports_waiting_not_cancelled", func(t *testing.T) {
+		stream := newTrackedEventStream()
+		var (
+			mu    sync.Mutex
+			state = "open"
+			q     *api.TaskQuestion
+		)
+		tr := &streamingScriptedTransport{
+			scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch inv.Operation {
+				case "task.read":
+					body, _ := json.Marshal(api.TaskReadResult{
+						TaskID: "task-chat-q", Title: "Chat Q", State: state,
+						ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-1",
+						Question: q,
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "pipeline.list":
+					body, _ := json.Marshal(api.PipelineListResult{})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "pipeline.apply":
+					body, _ := json.Marshal(api.PipelineApplyResult{PipelineID: "pipe-turn", Version: 1})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "task.comment":
+					body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: 2, LifecycleVersion: 1})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "task.start":
+					state = "waiting"
+					q = &api.TaskQuestion{QuestionID: "q-fast", Body: "Need confirmation", Assignment: "role/admin", Version: 1}
+					// Send both events BEFORE task.start even returns (fast turn!).
+					stream.ch <- api.StreamEvent{
+						ID: "fq-1", Sequence: 1, Type: "task.question",
+						At: now, SubjectID: "task-chat-q",
+						Source: api.EventSource{Kind: "shell", PrincipalID: "opencode-shop"},
+					}
+					stream.ch <- api.StreamEvent{
+						ID: "fq-2", Sequence: 2, Type: "execution.cancelled",
+						At: now, SubjectID: "exec-fast-q",
+						Data: json.RawMessage(`{"execution_id":"exec-fast-q","previous_state":"running","state":"cancelled","version":2}`),
+					}
+					time.Sleep(15 * time.Millisecond)
+					body, _ := json.Marshal(api.TaskStartResult{ExecutionID: "exec-fast-q", LifecycleVersion: 2})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "execution.inspect":
+					body, _ := json.Marshal(api.ExecutionInspectResult{
+						ExecutionID: "exec-fast-q", State: "cancelled", Version: 2,
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				default:
+					t.Fatalf("unexpected op %s", inv.Operation)
+					return api.Result{}, nil
+				}
+			}},
+			streamFn: func(_ context.Context, _ client.EventStreamRequest) (client.EventStream, error) {
+				return stream, nil
+			},
+		}
+
+		ports, out, errOut := testPorts(tr)
+		ports.In = strings.NewReader("Ask me a question\n/quit\n")
+		code := cli.Run(context.Background(), testConfig(), []string{
+			"task", "chat", "task-chat-q", "--service", "opencode-shop",
+		}, ports)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
+		}
+		stdout := out.String()
+		if strings.Contains(stdout, "turn cancelled") {
+			t.Fatalf("fast question turn misclassified as cancelled:\n%s", stdout)
+		}
+		if !strings.Contains(stdout, "waiting for reply (q-fast -> role/admin): Need confirmation") {
+			t.Fatalf("stdout missing waiting question summary:\n%s", stdout)
+		}
+	})
+}
+
+func TestTaskPromptPipelineFlagRejectsTurnFlagsAndOmitsMode(t *testing.T) {
+	t.Run("rejects_turn_only_flags_when_pipeline_is_set", func(t *testing.T) {
+		cases := []struct {
+			name string
+			argv []string
+		}{
+			{"mode", []string{"task", "prompt", "task-1", "hi", "--pipeline", "p1", "--mode", "plan", "--no-watch"}},
+			{"repo", []string{"task", "prompt", "task-1", "hi", "--pipeline", "p1", "--repo", "shop/web", "--no-watch"}},
+			{"repository_alias", []string{"task", "prompt", "task-1", "hi", "--pipeline", "p1", "--repository", "shop/web", "--no-watch"}},
+			{"base_ref", []string{"task", "prompt", "task-1", "hi", "--pipeline", "p1", "--base-ref", "refs/heads/main", "--no-watch"}},
+			{"session", []string{"task", "prompt", "task-1", "hi", "--pipeline", "p1", "--session", "fresh", "--no-watch"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				tr := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+					t.Fatalf("unexpected RPC %s when invalid flag combination passed", inv.Operation)
+					return api.Result{}, nil
+				}}
+				ports, _, errOut := testPorts(tr)
+				code := cli.Run(context.Background(), testConfig(), tc.argv, ports)
+				if code != cli.ExitUsage {
+					t.Fatalf("exit = %d; want %d (stderr=%q)", code, cli.ExitUsage, errOut.String())
+				}
+				if !strings.Contains(errOut.String(), "cannot be combined with --pipeline") {
+					t.Fatalf("stderr = %q; want cannot be combined with --pipeline", errOut.String())
+				}
+			})
+		}
+	})
+
+	t.Run("omits_mode_in_json_output_when_pipeline_is_used", func(t *testing.T) {
+		tr := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			switch inv.Operation {
+			case "task.read":
+				body, _ := json.Marshal(api.TaskReadResult{
+					TaskID: "task-p", Title: "P", State: "open",
+					ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-1",
+				})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "task.comment":
+				body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: 2, LifecycleVersion: 1})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "task.start":
+				body, _ := json.Marshal(api.TaskStartResult{ExecutionID: "exec-p1", LifecycleVersion: 2})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			default:
+				t.Fatalf("unexpected op %s", inv.Operation)
+				return api.Result{}, nil
+			}
+		}}
+
+		ports, out, errOut := testPorts(tr)
+		code := cli.Run(context.Background(), testConfig(), []string{
+			"task", "prompt", "task-p", "Run stage", "--pipeline", "pipe-custom", "--no-watch", "--output", "json",
+		}, ports)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
+			t.Fatalf("invalid json: %v\nraw=%q", err, out.String())
+		}
+		if _, hasMode := raw["mode"]; hasMode {
+			t.Fatalf("JSON output must omit mode when --pipeline is used, got: %s", out.String())
+		}
+	})
+}
+
+func TestTaskPromptJSONDiagnosticsFailure(t *testing.T) {
+	now := time.Date(2026, 12, 8, 16, 0, 0, 0, time.UTC)
+	stream := newTrackedEventStream(
+		api.StreamEvent{
+			ID: "ef-1", Sequence: 1, Type: "execution.failed",
+			At: now, SubjectID: "exec-fail-1",
+			Data: json.RawMessage(`{"execution_id":"exec-fail-1","previous_state":"running","state":"failed","version":2,"failure_kind":"action_failed","reason":"tests failed"}`),
+		},
+	)
+	tr := &streamingScriptedTransport{
+		scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			switch inv.Operation {
+			case "task.read":
+				body, _ := json.Marshal(api.TaskReadResult{
+					TaskID: "task-fail-json", Title: "Fail", State: "open",
+					ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-1",
+				})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "pipeline.list":
+				body, _ := json.Marshal(api.PipelineListResult{})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "pipeline.apply":
+				body, _ := json.Marshal(api.PipelineApplyResult{PipelineID: "pipe-turn", Version: 1})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "task.comment":
+				body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: 2, LifecycleVersion: 1})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "task.start":
+				body, _ := json.Marshal(api.TaskStartResult{ExecutionID: "exec-fail-1", LifecycleVersion: 2})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "execution.inspect":
+				body, _ := json.Marshal(api.ExecutionInspectResult{
+					ExecutionID: "exec-fail-1", State: "failed", Version: 2,
+					Failure: &api.ExecutionFailure{
+						Kind:   "action_failed",
+						Reason: "tests failed",
+						Detail: "exit status 1",
+					},
+				})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			default:
+				t.Fatalf("unexpected op %s", inv.Operation)
+				return api.Result{}, nil
+			}
+		}},
+		streamFn: func(_ context.Context, _ client.EventStreamRequest) (client.EventStream, error) {
+			return stream, nil
+		},
+	}
+
+	ports, out, errOut := testPorts(tr)
+	code := cli.Run(context.Background(), testConfig(), []string{
+		"task", "prompt", "task-fail-json", "Run tests", "--service", "opencode-shop", "--output", "json",
+	}, ports)
+	if code != cli.ExitFailure {
+		t.Fatalf("exit = %d; want %d (stderr=%q)", code, cli.ExitFailure, errOut.String())
+	}
+	var parsed struct {
+		State   string                `json:"state"`
+		Failure *api.ExecutionFailure `json:"failure"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+		t.Fatalf("invalid json: %v\nraw=%q", err, out.String())
+	}
+	if parsed.State != "failed" {
+		t.Fatalf("state = %q; want failed", parsed.State)
+	}
+	if parsed.Failure == nil || parsed.Failure.Kind != "action_failed" || parsed.Failure.Reason != "tests failed" || parsed.Failure.Detail != "exit status 1" {
+		t.Fatalf("failure = %+v", parsed.Failure)
+	}
+}
+
+func TestTaskPromptMessageOffsetAndPostTurnReadError(t *testing.T) {
+	now := time.Date(2026, 12, 8, 16, 30, 0, 0, time.UTC)
+
+	t.Run("concurrent_message_does_not_shift_user_prompt_into_responses", func(t *testing.T) {
+		stream := newTrackedEventStream(
+			api.StreamEvent{
+				ID: "ok-1", Sequence: 1, Type: "execution.succeeded",
+				At: now, SubjectID: "exec-off-1",
+				Data: json.RawMessage(`{"execution_id":"exec-off-1","previous_state":"running","state":"succeeded","version":2}`),
+			},
+		)
+		var reads int
+		tr := &streamingScriptedTransport{
+			scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				switch inv.Operation {
+				case "task.read":
+					reads++
+					if reads == 1 {
+						body, _ := json.Marshal(api.TaskReadResult{
+							TaskID: "task-off", Title: "Offset", State: "open",
+							ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-1",
+							Messages: []api.TaskMessage{
+								{Author: "human-1", At: now, Body: "Initial"},
+							},
+						})
+						return api.Result{Operation: inv.Operation, Body: body}, nil
+					}
+					// Simulate a concurrent message inserted BEFORE the user's prompt.
+					body, _ := json.Marshal(api.TaskReadResult{
+						TaskID: "task-off", Title: "Offset", State: "open",
+						ContentVersion: 2, LifecycleVersion: 2, Initiator: "human-1",
+						Messages: []api.TaskMessage{
+							{Author: "human-1", At: now, Body: "Initial"},
+							{Author: "teammate", At: now.Add(time.Second), Body: "Concurrent task.reply"},
+							{Author: "human-1", At: now.Add(2 * time.Second), Body: "My own prompt"},
+							{Author: "opencode-shop", At: now.Add(3 * time.Second), Body: "Agent answer"},
+						},
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "pipeline.list":
+					body, _ := json.Marshal(api.PipelineListResult{})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "pipeline.apply":
+					body, _ := json.Marshal(api.PipelineApplyResult{PipelineID: "pipe-turn", Version: 1})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "task.comment":
+					body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: 2, LifecycleVersion: 1})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "task.start":
+					body, _ := json.Marshal(api.TaskStartResult{ExecutionID: "exec-off-1", LifecycleVersion: 2})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "execution.inspect":
+					body, _ := json.Marshal(api.ExecutionInspectResult{
+						ExecutionID: "exec-off-1", State: "succeeded", Version: 2,
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				default:
+					t.Fatalf("unexpected op %s", inv.Operation)
+					return api.Result{}, nil
+				}
+			}},
+			streamFn: func(_ context.Context, _ client.EventStreamRequest) (client.EventStream, error) {
+				return stream, nil
+			},
+		}
+
+		ports, out, errOut := testPorts(tr)
+		code := cli.Run(context.Background(), testConfig(), []string{
+			"task", "prompt", "task-off", "My own prompt", "--service", "opencode-shop", "--output", "json",
+		}, ports)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
+		}
+		var parsed struct {
+			Messages []api.TaskMessage `json:"messages"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+			t.Fatalf("invalid json: %v\nraw=%q", err, out.String())
+		}
+		if len(parsed.Messages) != 1 || parsed.Messages[0].Body != "Agent answer" {
+			t.Fatalf("messages = %+v; want only [Agent answer]", parsed.Messages)
+		}
+	})
+
+	t.Run("post_turn_task_read_error_is_surfaced_not_swallowed", func(t *testing.T) {
+		stream := newTrackedEventStream(
+			api.StreamEvent{
+				ID: "ok-2", Sequence: 1, Type: "execution.succeeded",
+				At: now, SubjectID: "exec-rerr",
+				Data: json.RawMessage(`{"execution_id":"exec-rerr","previous_state":"running","state":"succeeded","version":2}`),
+			},
+		)
+		var reads int
+		tr := &streamingScriptedTransport{
+			scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				switch inv.Operation {
+				case "task.read":
+					reads++
+					if reads == 1 {
+						body, _ := json.Marshal(api.TaskReadResult{
+							TaskID: "task-rerr", Title: "ReadErr", State: "open",
+							ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-1",
+						})
+						return api.Result{Operation: inv.Operation, Body: body}, nil
+					}
+					return api.Result{}, errors.New("backend read timeout")
+				case "pipeline.list":
+					body, _ := json.Marshal(api.PipelineListResult{})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "pipeline.apply":
+					body, _ := json.Marshal(api.PipelineApplyResult{PipelineID: "pipe-turn", Version: 1})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "task.comment":
+					body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: 2, LifecycleVersion: 1})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "task.start":
+					body, _ := json.Marshal(api.TaskStartResult{ExecutionID: "exec-rerr", LifecycleVersion: 2})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "execution.inspect":
+					body, _ := json.Marshal(api.ExecutionInspectResult{
+						ExecutionID: "exec-rerr", State: "succeeded", Version: 2,
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				default:
+					t.Fatalf("unexpected op %s", inv.Operation)
+					return api.Result{}, nil
+				}
+			}},
+			streamFn: func(_ context.Context, _ client.EventStreamRequest) (client.EventStream, error) {
+				return stream, nil
+			},
+		}
+
+		ports, _, errOut := testPorts(tr)
+		code := cli.Run(context.Background(), testConfig(), []string{
+			"task", "prompt", "task-rerr", "Hi", "--service", "opencode-shop", "--output", "text",
+		}, ports)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
+		}
+		if !strings.Contains(errOut.String(), "warning: failed to read updated task task-rerr") || !strings.Contains(errOut.String(), "backend read timeout") {
+			t.Fatalf("stderr missing post-turn task.read warning:\n%s", errOut.String())
+		}
+	})
+}
+
+func TestTaskChatRealServerEnvelopesAndTaskReadSync(t *testing.T) {
+	now := time.Date(2026, 12, 8, 17, 0, 0, 0, time.UTC)
+
+	var (
+		mu          sync.Mutex
+		currentExec string
+		contentVer  uint64 = 1
+		msgs               = []api.TaskMessage{
+			{Author: "human-1", At: now, Body: "Opening message"},
+		}
+		stream = newTrackedEventStream()
+	)
+
+	tr := &streamingScriptedTransport{
+		scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch inv.Operation {
+			case "task.read":
+				body, _ := json.Marshal(api.TaskReadResult{
+					TaskID: "task-sync", Title: "Sync thread", State: "open",
+					ContentVersion: contentVer, LifecycleVersion: 1,
+					CurrentExecution: currentExec, Initiator: "human-1",
+					Messages: append([]api.TaskMessage(nil), msgs...),
+				})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "task.comment":
+				var req api.TaskCommentRequest
+				_ = json.Unmarshal(inv.Request.Input, &req)
+				contentVer++
+				msgs = append(msgs, api.TaskMessage{
+					Author: "human-1", At: now.Add(time.Second), Body: req.Body,
+				})
+				body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: contentVer, LifecycleVersion: 1})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			default:
+				t.Fatalf("unexpected op %s", inv.Operation)
+				return api.Result{}, nil
+			}
+		}},
+		streamFn: func(_ context.Context, _ client.EventStreamRequest) (client.EventStream, error) {
+			return stream, nil
+		},
+	}
+
+	pr, pw := io.Pipe()
+	ports, out, errOut := testPorts(tr)
+	ports.In = pr
+
+	done := make(chan int, 1)
+	go func() {
+		done <- cli.RunWithDeps(context.Background(), testConfig(), []string{
+			"task", "chat", "task-sync",
+		}, ports, cli.CommandDeps{ChatSyncInterval: 15 * time.Millisecond})
+	}()
+
+	// 1. Local /note must NOT be duplicated when periodic sync sees it in task.read.
+	_, _ = fmt.Fprintln(pw, "/note My local note")
+	time.Sleep(35 * time.Millisecond)
+
+	// 2. Teammate comments via real EditUnit (which emits NO SSE event).
+	mu.Lock()
+	contentVer++
+	msgs = append(msgs, api.TaskMessage{
+		Author: "teammate-alice", At: now.Add(2 * time.Second), Body: "I am taking a look!",
+	})
+	mu.Unlock()
+	time.Sleep(45 * time.Millisecond)
+
+	// 3. External execution starts on this task with real Kodema SSE envelopes
+	// (SubjectID = execID, Data = nil or without task_id).
+	mu.Lock()
+	currentExec = "exec-ext-9"
+	mu.Unlock()
+
+	stream.ch <- api.StreamEvent{
+		ID: "re-1", Sequence: 1, Type: "execution.queued",
+		At: now.Add(3 * time.Second), SubjectID: "exec-ext-9",
+	}
+	stream.ch <- api.StreamEvent{
+		ID: "re-2", Sequence: 2, Type: "execution.started",
+		At: now.Add(4 * time.Second), SubjectID: "exec-ext-9",
+		Data: json.RawMessage(`{"execution_id":"exec-ext-9","previous_state":"queued","state":"running","version":2}`),
+	}
+	stream.ch <- api.StreamEvent{
+		ID: "re-3", Sequence: 3, Type: "action.requested",
+		At: now.Add(5 * time.Second), SubjectID: "exec-ext-9",
+	}
+	mu.Lock()
+	contentVer++
+	msgs = append(msgs, api.TaskMessage{
+		Author: "opencode-shop", At: now.Add(6 * time.Second), Body: "External turn finished cleanly.",
+	})
+	mu.Unlock()
+	stream.ch <- api.StreamEvent{
+		ID: "re-4", Sequence: 4, Type: "execution.succeeded",
+		At: now.Add(7 * time.Second), SubjectID: "exec-ext-9",
+		Data: json.RawMessage(`{"execution_id":"exec-ext-9","previous_state":"running","state":"succeeded","version":3}`),
+	}
+
+	time.Sleep(50 * time.Millisecond)
+	_, _ = fmt.Fprintln(pw, "/quit")
+	_ = pw.Close()
+
+	select {
+	case code := <-done:
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("task chat sync test timed out")
+	}
+
+	stdout := out.String()
+	for _, want := range []string{
+		"I am taking a look!",
+		"[execution] exec-ext-9 queued",
+		"[execution] exec-ext-9 started",
+		"[action] requested exec-ext-9",
+		"[execution] exec-ext-9 succeeded",
+		"External turn finished cleanly.",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("stdout missing %q:\n%s", want, stdout)
+		}
+	}
+	if strings.Count(stdout, "I am taking a look!") != 1 {
+		t.Fatalf("teammate message duplicated:\n%s", stdout)
+	}
+	if strings.Count(stdout, "External turn finished cleanly.") != 1 {
+		t.Fatalf("external reply duplicated:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "My local note") {
+		t.Fatalf("locally posted /note should not be re-printed by sync:\n%s", stdout)
 	}
 }

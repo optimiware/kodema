@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/optimiware/kodema/api"
@@ -33,6 +35,15 @@ const (
 
 	// maxChatScannerLineBytes bounds a single interactive chat input line.
 	maxChatScannerLineBytes = 1 << 20
+
+	// maxRecentTerminalEntries caps the cached project-wide terminal execution
+	// map in long-running `task chat` / `--watch` sessions.
+	maxRecentTerminalEntries = 1024
+
+	// defaultChatSyncInterval is the periodic task.read sync cadence used by
+	// `task chat` and `--watch` to discover teammate messages and external
+	// executions that do not carry task_id in SSE envelopes.
+	defaultChatSyncInterval = 3 * time.Second
 )
 
 var validTurnModes = []string{"chat", "plan", "implement", "fix"}
@@ -85,8 +96,9 @@ func resolvePromptOutputFormat(flagValue string, config Config) (string, error) 
 }
 
 // postTaskCommentWithRetry posts one conversation comment to taskID using
-// optimistic concurrency: it reads the current ContentVersion via task.read and
-// retries up to taskCommentMaxRetries times on version_conflict with the same
+// optimistic concurrency: it uses initialTask on the first attempt when
+// provided (falling back to task.read), and re-reads ContentVersion via
+// task.read on version_conflict up to taskCommentMaxRetries times with the same
 // idempotency key. Returns the committed comment result and the pre-comment
 // task snapshot observed on the winning attempt.
 func postTaskCommentWithRetry(
@@ -96,6 +108,7 @@ func postTaskCommentWithRetry(
 	taskID string,
 	body string,
 	references []string,
+	initialTask *api.TaskReadResult,
 ) (api.TaskCommentResult, api.TaskReadResult, error) {
 	req := api.TaskCommentRequest{
 		TaskID:     taskID,
@@ -116,9 +129,15 @@ func postTaskCommentWithRetry(
 
 	var lastErr error
 	for attempt := 0; attempt <= taskCommentMaxRetries; attempt++ {
-		_, taskView, readErr := fetchTaskRead(ctx, ports, taskID)
-		if readErr != nil {
-			return api.TaskCommentResult{}, api.TaskReadResult{}, readErr
+		var taskView api.TaskReadResult
+		if attempt == 0 && initialTask != nil && initialTask.TaskID == taskID {
+			taskView = *initialTask
+		} else {
+			_, fetched, readErr := fetchTaskRead(ctx, ports, taskID)
+			if readErr != nil {
+				return api.TaskCommentResult{}, api.TaskReadResult{}, readErr
+			}
+			taskView = fetched
 		}
 		var expectedVer *uint64
 		if taskView.ContentVersion > 0 {
@@ -248,15 +267,65 @@ actions:
 `, serviceID))
 }
 
-// ensureTurnPipeline idempotently applies the deterministic single-turn harness
-// pipeline `_kodema-turn-<service>` via pipeline.apply and returns its stored
-// pipeline ID.
-func ensureTurnPipeline(ctx context.Context, ports Ports, projectID, serviceID string) (string, error) {
+func fetchPipelineRead(ctx context.Context, ports Ports, projectID, pipelineID string) (api.PipelineReadResult, error) {
+	req := api.PipelineReadRequest{
+		ProjectID:  projectID,
+		PipelineID: pipelineID,
+	}
+	if err := req.Validate(); err != nil {
+		return api.PipelineReadResult{}, err
+	}
+	input, err := json.Marshal(req)
+	if err != nil {
+		return api.PipelineReadResult{}, err
+	}
+	inv := api.Invocation{
+		Operation: "pipeline.read",
+		Request:   api.Request{Input: input},
+	}
+	if err := inv.Validate(); err != nil {
+		return api.PipelineReadResult{}, err
+	}
+	res, err := ports.Client.Invoke(ctx, inv)
+	if err != nil {
+		return api.PipelineReadResult{}, err
+	}
+	var out api.PipelineReadResult
+	if len(res.Body) > 0 {
+		if err := json.Unmarshal(res.Body, &out); err != nil {
+			return api.PipelineReadResult{}, fmt.Errorf("invalid pipeline.read response: %w", err)
+		}
+	}
+	return out, nil
+}
+
+// ensureTurnPipeline ensures the deterministic single-turn harness pipeline
+// `_kodema-turn-<service>` exists with the expected YAML and returns its stored
+// pipeline ID. It checks pipeline.list + pipeline.read first to reuse an
+// existing matching pipeline without calling pipeline.apply, and uses a fresh
+// random idempotency key when creating or updating so deleting the pipeline
+// never bricks the principal via stale deterministic receipt replay.
+func ensureTurnPipeline(ctx context.Context, ports Ports, deps CommandDeps, projectID, serviceID string) (string, error) {
 	if !id.Valid(serviceID) {
 		return "", fmt.Errorf("invalid service id %q", serviceID)
 	}
 	name := turnPipelineName(serviceID)
 	yamlBytes := buildTurnPipelineYAML(serviceID)
+
+	// 1. Check whether the pipeline already exists with matching YAML.
+	if existingID, found, err := resolvePipelineIDByName(ctx, ports, projectID, name); err != nil {
+		return "", err
+	} else if found && existingID != "" {
+		existing, readErr := fetchPipelineRead(ctx, ports, projectID, existingID)
+		if readErr == nil && bytes.Equal(bytes.TrimSpace(existing.YAML), bytes.TrimSpace(yamlBytes)) {
+			return existingID, nil
+		}
+		if readErr != nil && !isNotFoundError(readErr) {
+			return "", readErr
+		}
+	}
+
+	// 2. Missing or drifted: apply with a fresh random idempotency key.
 	req := api.PipelineApplyRequest{
 		ProjectID: projectID,
 		Name:      name,
@@ -269,11 +338,15 @@ func ensureTurnPipeline(ctx context.Context, ports Ports, projectID, serviceID s
 	if err != nil {
 		return "", err
 	}
+	key, err := makeIdempotencyKey("", "pipeline.apply", deps.Login.Random)
+	if err != nil {
+		return "", err
+	}
 	inv := api.Invocation{
 		Operation: "pipeline.apply",
 		Request: api.Request{
 			Input:          input,
-			IdempotencyKey: pipelineKey(projectID, name, yamlBytes),
+			IdempotencyKey: key,
 		},
 	}
 	if err := inv.Validate(); err != nil {
@@ -281,6 +354,15 @@ func ensureTurnPipeline(ctx context.Context, ports Ports, projectID, serviceID s
 	}
 	result, err := ports.Client.Invoke(ctx, inv)
 	if err != nil {
+		// On concurrent creation/update conflict, re-query pipeline.list and
+		// verify YAML to converge cleanly.
+		if isVersionConflictError(err) {
+			if existingID, found, listErr := resolvePipelineIDByName(ctx, ports, projectID, name); listErr == nil && found && existingID != "" {
+				if existing, readErr := fetchPipelineRead(ctx, ports, projectID, existingID); readErr == nil && bytes.Equal(bytes.TrimSpace(existing.YAML), bytes.TrimSpace(yamlBytes)) {
+					return existingID, nil
+				}
+			}
+		}
 		return "", err
 	}
 	var applied api.PipelineApplyResult
@@ -293,6 +375,31 @@ func ensureTurnPipeline(ctx context.Context, ports Ports, projectID, serviceID s
 		return applied.PipelineID, nil
 	}
 	return name, nil
+}
+
+func validateTaskStateForTurn(taskView api.TaskReadResult) error {
+	taskID := taskView.TaskID
+	switch taskView.State {
+	case "cancelled":
+		return fmt.Errorf("task %q is cancelled and cannot run a turn", taskID)
+	case "waiting":
+		if taskView.Question != nil && taskView.Question.QuestionID != "" {
+			return fmt.Errorf("task %q is waiting for a reply to question %q; answer via 'kodema task reply %s --answer <text>'",
+				taskID, taskView.Question.QuestionID, taskID)
+		}
+		return fmt.Errorf("task %q is waiting for a reply; answer via 'kodema task reply %s --answer <text>'", taskID, taskID)
+	}
+	return nil
+}
+
+func validateTaskPipelineEligibility(taskView api.TaskReadResult, resolvedPipeline string) error {
+	if err := validateTaskStateForTurn(taskView); err != nil {
+		return err
+	}
+	if taskView.State == "done" && resolvedPipeline != "" && taskView.SelectedPipeline != "" && resolvedPipeline == taskView.SelectedPipeline {
+		return fmt.Errorf("task %q is already done on pipeline %q; specify a different pipeline to run a next stage", taskView.TaskID, resolvedPipeline)
+	}
+	return nil
 }
 
 type turnStartResult struct {
@@ -322,15 +429,8 @@ func startTurnExecution(
 	completesTask *bool,
 ) (turnStartResult, error) {
 	taskID := taskView.TaskID
-	switch taskView.State {
-	case "cancelled":
-		return turnStartResult{}, fmt.Errorf("task %q is cancelled and cannot run a turn", taskID)
-	case "waiting":
-		if taskView.Question != nil && taskView.Question.QuestionID != "" {
-			return turnStartResult{}, fmt.Errorf("task %q is waiting for a reply to question %q; answer via 'kodema task reply %s --answer <text>'",
-				taskID, taskView.Question.QuestionID, taskID)
-		}
-		return turnStartResult{}, fmt.Errorf("task %q is waiting for a reply; answer via 'kodema task reply %s --answer <text>'", taskID, taskID)
+	if err := validateTaskPipelineEligibility(taskView, pipelineTarget); err != nil {
+		return turnStartResult{}, err
 	}
 
 	useRestart := taskView.State == "open" && taskView.CurrentExecution != ""
@@ -683,7 +783,11 @@ func formatTaskEventLine(evt api.StreamEvent, data map[string]any) string {
 		author := evt.Source.PrincipalID
 		body := dataStringField(data, "question", "body")
 		if body == "" {
-			body = summarizeEventData(evt)
+			if len(evt.Data) > 0 {
+				body = summarizeEventData(evt)
+			} else {
+				body = "waiting for reply"
+			}
 		}
 		return fmt.Sprintf("[question] %s: %s", orDash(author), singleLine(body, 200))
 
@@ -691,7 +795,11 @@ func formatTaskEventLine(evt api.StreamEvent, data map[string]any) string {
 		author := evt.Source.PrincipalID
 		body := dataStringField(data, "answer", "body")
 		if body == "" {
-			body = summarizeEventData(evt)
+			if len(evt.Data) > 0 {
+				body = summarizeEventData(evt)
+			} else {
+				body = "replied"
+			}
 		}
 		return fmt.Sprintf("[reply] %s: %s", orDash(author), singleLine(body, 200))
 
@@ -749,7 +857,7 @@ func formatTaskEventLine(evt api.StreamEvent, data map[string]any) string {
 		if execID == "" {
 			execID = evt.SubjectID
 		}
-		detail := dataStringField(data, "detail", "reason")
+		detail := dataStringField(data, "detail", "reason", "failure_kind")
 		if detail != "" {
 			return fmt.Sprintf("[execution] %s %s: %s", orDash(execID), state, singleLine(detail, 140))
 		}
@@ -790,7 +898,35 @@ func formatTaskMessageBlock(msg api.TaskMessage) string {
 	return b.String()
 }
 
-func renderTurnOutcomeText(out *lockedWriter, state string, newMessages []api.TaskMessage, outputs map[string]string, notes []string, failureInfo *api.ExecutionFailure) {
+// sliceTurnResponseMessages extracts messages added after the user's posted
+// prompt. When anchoredAfterComment is false, it scans forward from preCount
+// for postedBody so concurrent task.ask/task.reply messages cannot shift the
+// user's own prompt into the returned slice.
+func sliceTurnResponseMessages(messages []api.TaskMessage, preCount int, postedBody string, anchoredAfterComment bool) []api.TaskMessage {
+	if preCount < 0 {
+		preCount = 0
+	}
+	start := preCount
+	if postedBody != "" && !anchoredAfterComment {
+		found := false
+		for i := preCount; i < len(messages); i++ {
+			if messages[i].Body == postedBody {
+				start = i + 1
+				found = true
+				break
+			}
+		}
+		if !found {
+			start = preCount + 1
+		}
+	}
+	if start >= len(messages) {
+		return nil
+	}
+	return messages[start:]
+}
+
+func renderTurnOutcomeText(out *lockedWriter, state string, newMessages []api.TaskMessage, outputs map[string]string, notes []string, failureInfo *api.ExecutionFailure, questionInfo *api.TaskQuestion) {
 	var b strings.Builder
 	if len(newMessages) > 0 {
 		for _, msg := range newMessages {
@@ -823,6 +959,10 @@ func renderTurnOutcomeText(out *lockedWriter, state string, newMessages []api.Ta
 			fmt.Fprintf(&b, "failure: %s\n", strings.Join(parts, ": "))
 		}
 	}
+	if questionInfo != nil {
+		fmt.Fprintf(&b, "waiting for reply (%s -> %s): %s\n",
+			questionInfo.QuestionID, questionInfo.Assignment, singleLine(questionInfo.Body, 200))
+	}
 	if state == "failed" || state == "cancelled" {
 		fmt.Fprintf(&b, "turn %s\n", state)
 	}
@@ -832,18 +972,20 @@ func renderTurnOutcomeText(out *lockedWriter, state string, newMessages []api.Ta
 }
 
 type taskPromptJSONResult struct {
-	TaskID           string            `json:"task_id"`
-	ExecutionID      string            `json:"execution_id"`
-	PipelineID       string            `json:"pipeline_id,omitempty"`
-	Service          string            `json:"service,omitempty"`
-	Mode             string            `json:"mode,omitempty"`
-	Operation        string            `json:"operation"`
-	State            string            `json:"state"`
-	ContentVersion   uint64            `json:"content_version,omitempty"`
-	LifecycleVersion uint64            `json:"lifecycle_version,omitempty"`
-	Messages         []api.TaskMessage `json:"messages,omitempty"`
-	Outputs          map[string]string `json:"outputs,omitempty"`
-	Notes            []string          `json:"notes,omitempty"`
+	TaskID           string                `json:"task_id"`
+	ExecutionID      string                `json:"execution_id"`
+	PipelineID       string                `json:"pipeline_id,omitempty"`
+	Service          string                `json:"service,omitempty"`
+	Mode             string                `json:"mode,omitempty"`
+	Operation        string                `json:"operation"`
+	State            string                `json:"state"`
+	ContentVersion   uint64                `json:"content_version,omitempty"`
+	LifecycleVersion uint64                `json:"lifecycle_version,omitempty"`
+	Messages         []api.TaskMessage     `json:"messages,omitempty"`
+	Outputs          map[string]string     `json:"outputs,omitempty"`
+	Notes            []string              `json:"notes,omitempty"`
+	Failure          *api.ExecutionFailure `json:"failure,omitempty"`
+	Question         *api.TaskQuestion     `json:"question,omitempty"`
 }
 
 // runTaskPrompt implements `kodema task prompt <task-id> [message]`.
@@ -874,7 +1016,7 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 	spec.boolFlag(&noWatchFlag, "--no-watch")
 	spec.stringFlag(&projectFlag, "--project", "-p")
 	spec.stringFlag(&outputFlag, "--output")
-	positionals, _, err := spec.parse(args)
+	positionals, seen, err := spec.parse(args)
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
@@ -892,21 +1034,32 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 		return usage(ports.Err, "task prompt requires a message argument or --stdin")
 	}
 
-	mode := strings.TrimSpace(modeFlag)
-	if mode == "" {
-		mode = defaultTurnMode
-	}
-	if !isValidTurnMode(mode) {
-		return usage(ports.Err, fmt.Sprintf("unknown --mode %q; want chat, plan, implement, or fix", mode))
-	}
-	sessionPolicy := strings.TrimSpace(sessionFlag)
-	if !isValidTurnSession(sessionPolicy) {
-		return usage(ports.Err, fmt.Sprintf("unknown --session %q; want fresh or reuse", sessionPolicy))
-	}
 	pipelineTarget := strings.TrimSpace(pipelineFlag)
 	serviceID := strings.TrimSpace(serviceFlag)
 	if pipelineTarget != "" && serviceID != "" {
 		return usage(ports.Err, "specify only one of --pipeline or --service")
+	}
+	if pipelineTarget != "" {
+		for _, flagName := range []string{"--mode", "--repo", "--base-ref", "--session"} {
+			if seen[flagName] {
+				return usage(ports.Err, fmt.Sprintf("%s cannot be combined with --pipeline", flagName))
+			}
+		}
+	}
+	mode := strings.TrimSpace(modeFlag)
+	if pipelineTarget == "" {
+		if mode == "" {
+			mode = defaultTurnMode
+		}
+		if !isValidTurnMode(mode) {
+			return usage(ports.Err, fmt.Sprintf("unknown --mode %q; want chat, plan, implement, or fix", mode))
+		}
+	} else {
+		mode = ""
+	}
+	sessionPolicy := strings.TrimSpace(sessionFlag)
+	if !isValidTurnSession(sessionPolicy) {
+		return usage(ports.Err, fmt.Sprintf("unknown --session %q; want fresh or reuse", sessionPolicy))
 	}
 	if serviceID != "" && !id.Valid(serviceID) {
 		return usage(ports.Err, fmt.Sprintf("invalid --service %q", serviceID))
@@ -945,17 +1098,16 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 		return failure(ports.Err, fmt.Errorf("no public client is configured"))
 	}
 
-	// 1. Post the prompt message via task.comment with optimistic-concurrency retry.
-	commentRes, beforeTask, err := postTaskCommentWithRetry(ctx, ports, deps, taskID, message, nil)
+	// 1. Read-only preflight: validate task state, resolve pipeline/service,
+	// and open SSE stream before mutating the task with task.comment.
+	_, beforeTask, err := fetchTaskRead(ctx, ports, taskID)
 	if err != nil {
 		return failure(ports.Err, err)
 	}
-	preMsgCount := len(beforeTask.Messages) + 1
-	if commentRes.LifecycleVersion > 0 {
-		beforeTask.LifecycleVersion = commentRes.LifecycleVersion
+	if err := validateTaskStateForTurn(beforeTask); err != nil {
+		return failure(ports.Err, err)
 	}
 
-	// 2. Resolve how to run the turn: explicit --pipeline or harness --service.
 	var (
 		resolvedPipeline string
 		resolvedByName   bool
@@ -967,12 +1119,18 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 		if err != nil {
 			return failure(ports.Err, err)
 		}
+		if beforeTask.State == "done" && !resolvedByName && projectID != "" && beforeTask.SelectedPipeline != "" && resolvedPipeline != beforeTask.SelectedPipeline {
+			if byName, found, lookupErr := resolvePipelineIDByName(ctx, ports, projectID, resolvedPipeline); lookupErr == nil && found {
+				resolvedPipeline = byName
+				resolvedByName = true
+			}
+		}
 	} else {
 		serviceID, err = resolveTurnService(ctx, ports, projectID, serviceID)
 		if err != nil {
 			return failure(ports.Err, err)
 		}
-		resolvedPipeline, err = ensureTurnPipeline(ctx, ports, projectID, serviceID)
+		resolvedPipeline, err = ensureTurnPipeline(ctx, ports, deps, projectID, serviceID)
 		if err != nil {
 			return failure(ports.Err, err)
 		}
@@ -986,9 +1144,10 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 		completes := false
 		completesTaskPtr = &completes
 	}
+	if err := validateTaskPipelineEligibility(beforeTask, resolvedPipeline); err != nil {
+		return failure(ports.Err, err)
+	}
 
-	// 3. Open the SSE event stream before starting the turn so no fast events
-	// are missed between admission and subscription.
 	var pump *eventStreamPump
 	if !noWatchFlag {
 		pump, err = startEventStreamPump(ctx, ports.Client, client.EventStreamRequest{
@@ -1002,6 +1161,31 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 			return failure(ports.Err, err)
 		}
 		defer pump.Close()
+	}
+
+	// 2. Post the prompt message via task.comment with optimistic-concurrency retry.
+	commentRes, beforeTask, err := postTaskCommentWithRetry(ctx, ports, deps, taskID, message, nil, &beforeTask)
+	if err != nil {
+		return failure(ports.Err, err)
+	}
+	preMsgCount := len(beforeTask.Messages)
+	anchoredAfterComment := false
+
+	// 3. If lifecycle version drifted concurrently, re-read a single consistent
+	// task snapshot and re-validate eligibility before starting the turn.
+	if commentRes.LifecycleVersion > 0 && commentRes.LifecycleVersion != beforeTask.LifecycleVersion {
+		_, freshTask, readErr := fetchTaskRead(ctx, ports, taskID)
+		if readErr != nil {
+			return failure(ports.Err, readErr)
+		}
+		beforeTask = freshTask
+		if len(beforeTask.Messages) > preMsgCount {
+			preMsgCount = len(beforeTask.Messages)
+			anchoredAfterComment = true
+		}
+	}
+	if err := validateTaskPipelineEligibility(beforeTask, resolvedPipeline); err != nil {
+		return failure(ports.Err, err)
 	}
 
 	// 4. Start or restart the task on the resolved pipeline.
@@ -1108,9 +1292,10 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 
 	// 6. Inspect final execution state & newly added messages.
 	var (
-		outputs     map[string]string
-		notes       []string
-		failureInfo *api.ExecutionFailure
+		outputs      map[string]string
+		notes        []string
+		failureInfo  *api.ExecutionFailure
+		questionInfo *api.TaskQuestion
 	)
 	if started.ExecutionID != "" {
 		if inspected, inspectErr := fetchExecutionInspect(ctx, ports, started.ExecutionID); inspectErr == nil {
@@ -1123,23 +1308,34 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 			failureInfo = inspected.Failure
 		}
 	}
-	if finalState == "eof" {
-		return failure(ports.Err, fmt.Errorf("event stream closed before execution %s reached a terminal state", started.ExecutionID))
-	}
 
 	var newMessages []api.TaskMessage
 	finalContentVer := commentRes.ContentVersion
 	finalLifecycleVer := started.LifecycleVersion
-	if _, afterTask, readErr := fetchTaskRead(ctx, ports, taskID); readErr == nil {
+	_, afterTask, readErr := fetchTaskRead(ctx, ports, taskID)
+	if readErr != nil {
+		if finalState == "eof" {
+			return failure(ports.Err, fmt.Errorf("event stream closed before execution %s reached a terminal state", started.ExecutionID))
+		}
+		if outputFormat == "json" {
+			return failure(ports.Err, fmt.Errorf("failed to read updated task %s after turn: %w", taskID, readErr))
+		}
+		fmt.Fprintf(ports.Err, "warning: failed to read updated task %s after turn: %v\n", taskID, readErr)
+	} else {
 		if afterTask.ContentVersion > 0 {
 			finalContentVer = afterTask.ContentVersion
 		}
 		if afterTask.LifecycleVersion > 0 {
 			finalLifecycleVer = afterTask.LifecycleVersion
 		}
-		if len(afterTask.Messages) > preMsgCount {
-			newMessages = afterTask.Messages[preMsgCount:]
+		questionInfo = afterTask.Question
+		if afterTask.State == "waiting" && (finalState == "cancelled" || finalState == "eof" || finalState == "") {
+			finalState = "waiting"
 		}
+		newMessages = sliceTurnResponseMessages(afterTask.Messages, preMsgCount, message, anchoredAfterComment)
+	}
+	if finalState == "eof" {
+		return failure(ports.Err, fmt.Errorf("event stream closed before execution %s reached a terminal state", started.ExecutionID))
 	}
 
 	if outputFormat == "json" {
@@ -1156,12 +1352,14 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 			Messages:         newMessages,
 			Outputs:          outputs,
 			Notes:            notes,
+			Failure:          failureInfo,
+			Question:         questionInfo,
 		}
 		if err := json.NewEncoder(out).Encode(payload); err != nil {
 			return failure(ports.Err, err)
 		}
 	} else {
-		renderTurnOutcomeText(out, finalState, newMessages, outputs, notes, failureInfo)
+		renderTurnOutcomeText(out, finalState, newMessages, outputs, notes, failureInfo, questionInfo)
 	}
 
 	if finalState == "failed" || finalState == "cancelled" {
@@ -1176,17 +1374,24 @@ type chatSession struct {
 	taskID    string
 	projectID string
 
-	mu             sync.Mutex
-	mode           string
-	serviceID      string
-	repo           string
-	baseRef        string
-	sessionPolicy  string
-	knownExecs     map[string]bool
-	recentTerminal map[string]string
-	activeExec     string
-	turnDone       chan string
-	streamErr      error
+	mu                  sync.Mutex
+	mode                string
+	serviceID           string
+	repo                string
+	baseRef             string
+	sessionPolicy       string
+	knownExecs          map[string]bool
+	recentTerminal      map[string]string
+	recentTerminalOrder []string
+	recentQuestion      bool
+	activeExec          string
+	turnDone            chan string
+	streamEnded         bool
+	streamErr           error
+	renderedMsgCount    int
+	localTurnActive     bool
+	localPosts          map[string]int
+	sseComments         map[string]int
 }
 
 func newChatSession(taskID, projectID, serviceID, mode, repo, baseRef, sessionPolicy string, initial api.TaskReadResult) *chatSession {
@@ -1200,15 +1405,18 @@ func newChatSession(taskID, projectID, serviceID, mode, repo, baseRef, sessionPo
 		known[initial.CurrentExecution] = true
 	}
 	return &chatSession{
-		taskID:         taskID,
-		projectID:      projectID,
-		mode:           mode,
-		serviceID:      serviceID,
-		repo:           repo,
-		baseRef:        baseRef,
-		sessionPolicy:  sessionPolicy,
-		knownExecs:     known,
-		recentTerminal: make(map[string]string),
+		taskID:           taskID,
+		projectID:        projectID,
+		mode:             mode,
+		serviceID:        serviceID,
+		repo:             repo,
+		baseRef:          baseRef,
+		sessionPolicy:    sessionPolicy,
+		knownExecs:       known,
+		recentTerminal:   make(map[string]string),
+		renderedMsgCount: len(initial.Messages),
+		localPosts:       make(map[string]int),
+		sseComments:      make(map[string]int),
 	}
 }
 
@@ -1227,16 +1435,149 @@ func (s *chatSession) registerExec(execID string) {
 	s.mu.Unlock()
 }
 
+func (s *chatSession) setLocalTurnActive(active bool) {
+	s.mu.Lock()
+	s.localTurnActive = active
+	s.mu.Unlock()
+}
+
+func (s *chatSession) isLocalTurnActive() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.localTurnActive
+}
+
+func (s *chatSession) clearRecentQuestion() {
+	s.mu.Lock()
+	s.recentQuestion = false
+	s.mu.Unlock()
+}
+
+func (s *chatSession) markLocalPost(body string) {
+	if body == "" {
+		return
+	}
+	s.mu.Lock()
+	s.localPosts[body]++
+	s.mu.Unlock()
+}
+
+func (s *chatSession) consumeLocalPostLocked(body string) bool {
+	if n := s.localPosts[body]; n > 0 {
+		if n == 1 {
+			delete(s.localPosts, body)
+		} else {
+			s.localPosts[body] = n - 1
+		}
+		return true
+	}
+	return false
+}
+
+func (s *chatSession) recordSSEComment(author, body string) {
+	if body == "" {
+		return
+	}
+	key := author + "\x00" + body
+	s.mu.Lock()
+	if len(s.sseComments) >= maxRecentTerminalEntries {
+		clear(s.sseComments)
+	}
+	s.sseComments[key]++
+	s.mu.Unlock()
+}
+
+func (s *chatSession) consumeSSECommentLocked(author, body string) bool {
+	for _, key := range []string{author + "\x00" + body, "\x00" + body} {
+		if n := s.sseComments[key]; n > 0 {
+			if n == 1 {
+				delete(s.sseComments, key)
+			} else {
+				s.sseComments[key] = n - 1
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func (s *chatSession) advanceRenderedMessages(count int, postedBody string) {
+	s.mu.Lock()
+	if count > s.renderedMsgCount {
+		s.renderedMsgCount = count
+	}
+	if postedBody != "" {
+		s.consumeLocalPostLocked(postedBody)
+	}
+	s.mu.Unlock()
+}
+
+func (s *chatSession) applyTaskSync(taskView api.TaskReadResult) []api.TaskMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, execID := range taskView.ExecutionHistory {
+		if execID != "" {
+			s.knownExecs[execID] = true
+		}
+	}
+	if taskView.CurrentExecution != "" {
+		s.knownExecs[taskView.CurrentExecution] = true
+	}
+
+	if s.localTurnActive || len(taskView.Messages) <= s.renderedMsgCount {
+		return nil
+	}
+	candidates := taskView.Messages[s.renderedMsgCount:]
+	s.renderedMsgCount = len(taskView.Messages)
+
+	var toPrint []api.TaskMessage
+	for _, msg := range candidates {
+		if s.consumeLocalPostLocked(msg.Body) {
+			continue
+		}
+		if s.consumeSSECommentLocked(msg.Author, msg.Body) {
+			continue
+		}
+		toPrint = append(toPrint, msg)
+	}
+	return toPrint
+}
+
+func (s *chatSession) recordTerminalLocked(execID, state string) {
+	if execID == "" {
+		return
+	}
+	if _, exists := s.recentTerminal[execID]; !exists {
+		if len(s.recentTerminalOrder) >= maxRecentTerminalEntries {
+			oldest := s.recentTerminalOrder[0]
+			delete(s.recentTerminal, oldest)
+			copy(s.recentTerminalOrder, s.recentTerminalOrder[1:])
+			s.recentTerminalOrder[len(s.recentTerminalOrder)-1] = execID
+		} else {
+			s.recentTerminalOrder = append(s.recentTerminalOrder, execID)
+		}
+	}
+	s.recentTerminal[execID] = state
+}
+
 // beginTurnWait atomically registers execID and either returns an already-seen
-// terminal state or installs a notification channel for the SSE listener.
+// terminal state (or "eof" if the SSE stream already ended) or installs a
+// notification channel for the SSE listener.
 func (s *chatSession) beginTurnWait(execID string) (string, <-chan string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if execID != "" {
 		s.knownExecs[execID] = true
 		if term, ok := s.recentTerminal[execID]; ok {
+			if term == "cancelled" && s.recentQuestion {
+				return "waiting", nil
+			}
 			return term, nil
 		}
+	}
+	if s.streamEnded {
+		return "eof", nil
 	}
 	ch := make(chan string, 1)
 	s.activeExec = execID
@@ -1255,6 +1596,16 @@ func (s *chatSession) recordEvent(evt api.StreamEvent, data map[string]any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	isTask := evt.SubjectID == s.taskID || dataStringField(data, "task_id") == s.taskID
+	if isTask {
+		switch evt.Type {
+		case "task.question":
+			s.recentQuestion = true
+		case "task.reply":
+			s.recentQuestion = false
+		}
+	}
+
 	if dataStringField(data, "task_id") == s.taskID {
 		if execID := dataStringField(data, "execution_id"); execID != "" {
 			s.knownExecs[execID] = true
@@ -1271,22 +1622,19 @@ func (s *chatSession) recordEvent(evt api.StreamEvent, data map[string]any) {
 		}
 		switch evt.Type {
 		case "execution.succeeded":
-			if execID != "" {
-				s.recentTerminal[execID] = "succeeded"
-			}
+			s.recordTerminalLocked(execID, "succeeded")
 		case "execution.failed":
-			if execID != "" {
-				s.recentTerminal[execID] = "failed"
-			}
+			s.recordTerminalLocked(execID, "failed")
 		case "execution.cancelled":
-			if execID != "" {
-				s.recentTerminal[execID] = "cancelled"
-			}
+			s.recordTerminalLocked(execID, "cancelled")
 		}
 	}
 
 	if s.turnDone != nil {
 		if state, done := terminalStateFromEvent(evt, data, s.taskID, s.activeExec); done {
+			if state == "cancelled" && s.recentQuestion {
+				state = "waiting"
+			}
 			select {
 			case s.turnDone <- state:
 			default:
@@ -1298,6 +1646,7 @@ func (s *chatSession) recordEvent(evt api.StreamEvent, data map[string]any) {
 func (s *chatSession) notifyStreamEnded(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.streamEnded = true
 	s.streamErr = err
 	if s.turnDone != nil {
 		select {
@@ -1335,6 +1684,26 @@ func (s *chatSession) setServiceID(serviceID string) {
 	s.mu.Lock()
 	s.serviceID = serviceID
 	s.mu.Unlock()
+}
+
+type chatInputLine struct {
+	text string
+	err  error
+	eof  bool
+}
+
+func syncTaskState(ctx context.Context, ports Ports, session *chatSession, out *lockedWriter) {
+	if ctx.Err() != nil {
+		return
+	}
+	_, taskView, err := fetchTaskRead(ctx, ports, session.taskID)
+	if err != nil {
+		return
+	}
+	newMsgs := session.applyTaskSync(taskView)
+	for _, msg := range newMsgs {
+		_, _ = out.Write([]byte(formatTaskMessageBlock(msg)))
+	}
 }
 
 func renderChatHeaderAndThread(out *lockedWriter, taskView api.TaskReadResult, mode, serviceID, repo string) {
@@ -1451,33 +1820,88 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 		return failure(errOut, err)
 	}
 
+	syncInterval := deps.ChatSyncInterval
+	if syncInterval <= 0 {
+		syncInterval = defaultChatSyncInterval
+	}
+	syncCtx, syncCancel := context.WithCancel(ctx)
+	var shuttingDown atomic.Bool
+
 	listenerDone := make(chan struct{})
 	var listenerWG sync.WaitGroup
 	listenerWG.Add(1)
 	go func() {
 		defer listenerWG.Done()
 		defer close(listenerDone)
-		deduper := newEventDeduper()
-		for item := range pump.Events() {
-			if item.err != nil {
-				session.notifyStreamEnded(item.err)
-				return
+
+		ticker := time.NewTicker(syncInterval)
+		defer ticker.Stop()
+
+		handleStreamEnd := func(endErr error) {
+			session.notifyStreamEnded(endErr)
+			if !watchFlag && !shuttingDown.Load() && ctx.Err() == nil {
+				if endErr != nil && !errors.Is(endErr, io.EOF) {
+					errOut.Printf("warning: live event stream disconnected unexpectedly: %v\n", endErr)
+				} else {
+					errOut.Println("warning: live event stream closed unexpectedly")
+				}
 			}
-			evt := item.event
-			if !deduper.Accept(evt) {
-				continue
-			}
-			data := parseEventDataMap(evt.Data)
-			session.recordEvent(evt, data)
-			if !isEventForTaskOrExec(evt, data, taskID, session.matchExec) {
-				continue
-			}
-			out.Println(formatTaskEventLine(evt, data))
 		}
-		session.notifyStreamEnded(io.EOF)
+
+		deduper := newEventDeduper()
+		for {
+			select {
+			case <-ticker.C:
+				syncTaskState(syncCtx, ports, session, out)
+			case item, ok := <-pump.Events():
+				if !ok {
+					handleStreamEnd(io.EOF)
+					return
+				}
+				if item.err != nil {
+					handleStreamEnd(item.err)
+					return
+				}
+				evt := item.event
+				if !deduper.Accept(evt) {
+					continue
+				}
+				data := parseEventDataMap(evt.Data)
+				if evt.Type == "execution.queued" {
+					execID := dataStringField(data, "execution_id")
+					if execID == "" {
+						execID = evt.SubjectID
+					}
+					if execID != "" && !session.matchExec(execID) {
+						syncTaskState(syncCtx, ports, session, out)
+					}
+				}
+				session.recordEvent(evt, data)
+				if !isEventForTaskOrExec(evt, data, taskID, session.matchExec) {
+					continue
+				}
+				if evt.Type == "task.comment" || evt.Type == "task.commented" {
+					author := dataStringField(data, "author")
+					if author == "" {
+						author = evt.Source.PrincipalID
+					}
+					body := dataStringField(data, "body", "message", "text")
+					session.recordSSEComment(author, body)
+				}
+				out.Println(formatTaskEventLine(evt, data))
+				if !session.isLocalTurnActive() {
+					switch evt.Type {
+					case "execution.succeeded", "execution.failed", "execution.cancelled", "task.reply":
+						syncTaskState(syncCtx, ports, session, out)
+					}
+				}
+			}
+		}
 	}()
 
 	cleanup := func() {
+		shuttingDown.Store(true)
+		syncCancel()
 		pump.Close()
 		listenerWG.Wait()
 	}
@@ -1498,27 +1922,55 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 		}
 	}
 
-	// 4. Interactive REPL reading lines from ports.In.
+	// 4. Interactive REPL reading lines from ports.In via a dedicated reader
+	// goroutine so ctx cancellation exits immediately without hanging in Scan().
 	if ports.In == nil {
 		return ExitSuccess
 	}
 
 	out.Println("Commands: /note <msg>, /mode <chat|plan|implement|fix>, /run <pipeline> [k=v...], /status, /quit")
 
-	scanner := bufio.NewScanner(ports.In)
-	scanner.Buffer(make([]byte, 0, 8192), maxChatScannerLineBytes)
+	inputCh := make(chan chatInputLine)
+	inputStop := make(chan struct{})
+	defer close(inputStop)
+
+	go func() {
+		scanner := bufio.NewScanner(ports.In)
+		scanner.Buffer(make([]byte, 0, 8192), maxChatScannerLineBytes)
+		for scanner.Scan() {
+			select {
+			case inputCh <- chatInputLine{text: scanner.Text()}:
+			case <-inputStop:
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+		res := chatInputLine{err: scanner.Err(), eof: true}
+		select {
+		case inputCh <- res:
+		case <-inputStop:
+		case <-ctx.Done():
+		}
+	}()
 
 	for {
 		if ctx.Err() != nil {
 			return ExitSuccess
 		}
-		if !scanner.Scan() {
-			if scanErr := scanner.Err(); scanErr != nil && ctx.Err() == nil {
-				return failure(errOut, scanErr)
+		var inputItem chatInputLine
+		select {
+		case <-ctx.Done():
+			return ExitSuccess
+		case inputItem = <-inputCh:
+		}
+		if inputItem.eof {
+			if inputItem.err != nil && ctx.Err() == nil {
+				return failure(errOut, inputItem.err)
 			}
 			return ExitSuccess
 		}
-		line := strings.TrimSpace(scanner.Text())
+		line := strings.TrimSpace(inputItem.text)
 		if line == "" {
 			continue
 		}
@@ -1538,11 +1990,12 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 				errOut.Println("usage: /note <message>")
 				continue
 			}
-			res, _, noteErr := postTaskCommentWithRetry(ctx, ports, deps, taskID, noteMsg, nil)
+			res, _, noteErr := postTaskCommentWithRetry(ctx, ports, deps, taskID, noteMsg, nil, nil)
 			if noteErr != nil {
 				errOut.Printf("error: %v\n", noteErr)
 				continue
 			}
+			session.markLocalPost(noteMsg)
 			out.Printf("note posted (content_version=%d)\n", res.ContentVersion)
 			continue
 		}
@@ -1580,7 +2033,7 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 				errOut.Printf("error: %v\n", kvErr)
 				continue
 			}
-			handleChatPipelineRun(ctx, ports, deps, session, pipelineArg, runInputs, out, errOut)
+			handleChatPipelineRun(ctx, ports, deps, session, pipelineArg, runInputs, listenerDone, out, errOut)
 			continue
 		}
 
@@ -1603,7 +2056,7 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 				continue
 			}
 		}
-		handleChatPromptTurn(ctx, ports, deps, session, promptMsg, out, errOut)
+		handleChatPromptTurn(ctx, ports, deps, session, promptMsg, listenerDone, out, errOut)
 	}
 }
 
@@ -1683,10 +2136,18 @@ func handleChatPipelineRun(
 	session *chatSession,
 	pipelineArg string,
 	inputs map[string]string,
+	listenerDone <-chan struct{},
 	out, errOut *lockedWriter,
 ) {
+	session.setLocalTurnActive(true)
+	defer session.setLocalTurnActive(false)
+
 	_, taskView, err := fetchTaskRead(ctx, ports, session.taskID)
 	if err != nil {
+		errOut.Printf("error: %v\n", err)
+		return
+	}
+	if err := validateTaskStateForTurn(taskView); err != nil {
 		errOut.Printf("error: %v\n", err)
 		return
 	}
@@ -1696,13 +2157,25 @@ func handleChatPipelineRun(
 		errOut.Printf("error: %v\n", err)
 		return
 	}
+	if taskView.State == "done" && !resolvedByName && session.projectID != "" && taskView.SelectedPipeline != "" && resolvedPipeline != taskView.SelectedPipeline {
+		if byName, found, lookupErr := resolvePipelineIDByName(ctx, ports, session.projectID, resolvedPipeline); lookupErr == nil && found {
+			resolvedPipeline = byName
+			resolvedByName = true
+		}
+	}
+	if err := validateTaskPipelineEligibility(taskView, resolvedPipeline); err != nil {
+		errOut.Printf("error: %v\n", err)
+		return
+	}
+	session.clearRecentQuestion()
 	started, err := startTurnExecution(ctx, ports, deps, session.projectID, taskView, resolvedPipeline, resolvedByName, inputs, nil)
 	if err != nil {
 		errOut.Printf("error: %v\n", err)
 		return
 	}
+	session.registerExec(started.ExecutionID)
 	out.Printf("running pipeline %s (execution=%s)\n", pipelineArg, started.ExecutionID)
-	awaitChatTurn(ctx, ports, session, started.ExecutionID, preMsgCount, out, errOut)
+	awaitChatTurn(ctx, ports, session, started.ExecutionID, preMsgCount, "", false, listenerDone, out, errOut)
 }
 
 func handleChatPromptTurn(
@@ -1711,16 +2184,23 @@ func handleChatPromptTurn(
 	deps CommandDeps,
 	session *chatSession,
 	promptMsg string,
+	listenerDone <-chan struct{},
 	out, errOut *lockedWriter,
 ) {
-	commentRes, beforeTask, err := postTaskCommentWithRetry(ctx, ports, deps, session.taskID, promptMsg, nil)
+	// 1. Read-only preflight before mutating the task with task.comment.
+	_, beforeTask, err := fetchTaskRead(ctx, ports, session.taskID)
 	if err != nil {
 		errOut.Printf("error: %v\n", err)
 		return
 	}
-	preMsgCount := len(beforeTask.Messages) + 1
-	if commentRes.LifecycleVersion > 0 {
-		beforeTask.LifecycleVersion = commentRes.LifecycleVersion
+	for _, msg := range session.applyTaskSync(beforeTask) {
+		_, _ = out.Write([]byte(formatTaskMessageBlock(msg)))
+	}
+	session.setLocalTurnActive(true)
+	defer session.setLocalTurnActive(false)
+	if err := validateTaskStateForTurn(beforeTask); err != nil {
+		errOut.Printf("error: %v\n", err)
+		return
 	}
 
 	svcID, err := resolveTurnService(ctx, ports, session.projectID, session.getServiceID())
@@ -1730,8 +2210,41 @@ func handleChatPromptTurn(
 	}
 	session.setServiceID(svcID)
 
-	pipelineID, err := ensureTurnPipeline(ctx, ports, session.projectID, svcID)
+	pipelineID, err := ensureTurnPipeline(ctx, ports, deps, session.projectID, svcID)
 	if err != nil {
+		errOut.Printf("error: %v\n", err)
+		return
+	}
+	if err := validateTaskPipelineEligibility(beforeTask, pipelineID); err != nil {
+		errOut.Printf("error: %v\n", err)
+		return
+	}
+
+	// 2. Post the prompt comment after preflight passes.
+	commentRes, beforeTask, err := postTaskCommentWithRetry(ctx, ports, deps, session.taskID, promptMsg, nil, &beforeTask)
+	if err != nil {
+		errOut.Printf("error: %v\n", err)
+		return
+	}
+	session.markLocalPost(promptMsg)
+	preMsgCount := len(beforeTask.Messages)
+	anchoredAfterComment := false
+
+	// 3. If lifecycle version drifted concurrently, re-read a single consistent
+	// task snapshot and re-validate eligibility before starting the turn.
+	if commentRes.LifecycleVersion > 0 && commentRes.LifecycleVersion != beforeTask.LifecycleVersion {
+		_, freshTask, readErr := fetchTaskRead(ctx, ports, session.taskID)
+		if readErr != nil {
+			errOut.Printf("error: %v\n", readErr)
+			return
+		}
+		beforeTask = freshTask
+		if len(beforeTask.Messages) > preMsgCount {
+			preMsgCount = len(beforeTask.Messages)
+			anchoredAfterComment = true
+		}
+	}
+	if err := validateTaskPipelineEligibility(beforeTask, pipelineID); err != nil {
 		errOut.Printf("error: %v\n", err)
 		return
 	}
@@ -1744,13 +2257,15 @@ func handleChatPromptTurn(
 		"session":    session.sessionPolicy,
 	}
 	completes := false
+	session.clearRecentQuestion()
 	started, err := startTurnExecution(ctx, ports, deps, session.projectID, beforeTask, pipelineID, true, inputs, &completes)
 	if err != nil {
 		errOut.Printf("error: %v\n", err)
 		return
 	}
+	session.registerExec(started.ExecutionID)
 	out.Printf("turn started (execution=%s service=%s mode=%s)\n", started.ExecutionID, svcID, mode)
-	awaitChatTurn(ctx, ports, session, started.ExecutionID, preMsgCount, out, errOut)
+	awaitChatTurn(ctx, ports, session, started.ExecutionID, preMsgCount, promptMsg, anchoredAfterComment, listenerDone, out, errOut)
 }
 
 func awaitChatTurn(
@@ -1759,6 +2274,9 @@ func awaitChatTurn(
 	session *chatSession,
 	execID string,
 	preMsgCount int,
+	postedBody string,
+	anchoredAfterComment bool,
+	listenerDone <-chan struct{},
 	out, errOut *lockedWriter,
 ) {
 	finalState, waitCh := session.beginTurnWait(execID)
@@ -1768,13 +2286,20 @@ func awaitChatTurn(
 		case <-ctx.Done():
 			return
 		case finalState = <-waitCh:
+		case <-listenerDone:
+			select {
+			case finalState = <-waitCh:
+			default:
+				finalState = "eof"
+			}
 		}
 	}
 
 	var (
-		outputs     map[string]string
-		notes       []string
-		failureInfo *api.ExecutionFailure
+		outputs      map[string]string
+		notes        []string
+		failureInfo  *api.ExecutionFailure
+		questionInfo *api.TaskQuestion
 	)
 	if execID != "" {
 		if inspected, inspectErr := fetchExecutionInspect(ctx, ports, execID); inspectErr == nil {
@@ -1787,16 +2312,26 @@ func awaitChatTurn(
 			failureInfo = inspected.Failure
 		}
 	}
+
+	var newMessages []api.TaskMessage
+	_, afterTask, readErr := fetchTaskRead(ctx, ports, session.taskID)
+	if readErr != nil {
+		if finalState == "eof" {
+			errOut.Printf("error: event stream closed before execution %s reached a terminal state\n", execID)
+			return
+		}
+		errOut.Printf("warning: failed to read updated task %s after turn: %v\n", session.taskID, readErr)
+	} else {
+		questionInfo = afterTask.Question
+		if afterTask.State == "waiting" && (finalState == "cancelled" || finalState == "eof" || finalState == "") {
+			finalState = "waiting"
+		}
+		newMessages = sliceTurnResponseMessages(afterTask.Messages, preMsgCount, postedBody, anchoredAfterComment)
+		session.advanceRenderedMessages(len(afterTask.Messages), postedBody)
+	}
 	if finalState == "eof" {
 		errOut.Printf("error: event stream closed before execution %s reached a terminal state\n", execID)
 		return
 	}
-
-	var newMessages []api.TaskMessage
-	if _, afterTask, readErr := fetchTaskRead(ctx, ports, session.taskID); readErr == nil {
-		if len(afterTask.Messages) > preMsgCount {
-			newMessages = afterTask.Messages[preMsgCount:]
-		}
-	}
-	renderTurnOutcomeText(out, finalState, newMessages, outputs, notes, failureInfo)
+	renderTurnOutcomeText(out, finalState, newMessages, outputs, notes, failureInfo, questionInfo)
 }
