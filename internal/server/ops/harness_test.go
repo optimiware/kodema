@@ -435,9 +435,18 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatalf("pipeline.NewManagement: %v", err)
 	}
+	refHeadReader, err := readers.NewRefHeadReader(instance)
+	if err != nil {
+		t.Fatalf("readers.NewRefHeadReader: %v", err)
+	}
+	admissionRefHeads, err := readers.NewAdmissionRefHeadResolver(instance, refHeadReader)
+	if err != nil {
+		t.Fatalf("readers.NewAdmissionRefHeadResolver: %v", err)
+	}
 	admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
 		Resolver: imageResolver{},
 		Reader:   pipes,
+		RefHeads: admissionRefHeads,
 	})
 	if err != nil {
 		t.Fatalf("pipeline.NewAdmissionService: %v", err)
@@ -553,10 +562,6 @@ func newHarness(t *testing.T) *harness {
 	})
 	if err != nil {
 		t.Fatalf("inbox.NewService: %v", err)
-	}
-	refHeadReader, err := readers.NewRefHeadReader(instance)
-	if err != nil {
-		t.Fatalf("readers.NewRefHeadReader: %v", err)
 	}
 	requestService, err := shellrequest.NewService(shellrequest.Config{
 		Clock:       clock,

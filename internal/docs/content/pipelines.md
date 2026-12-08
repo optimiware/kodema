@@ -68,7 +68,7 @@ actions:
 ## Top-level fields
 
 - `actions` (required): ordered non-empty list of container or request actions.
-- `inputs` (optional): declared admission input keys (string names or `{key, kind, required}` specs).
+- `inputs` (optional): declared admission inputs. Each item is either a legacy required string name (for example `repository`) or a structured mapping `{key, kind?, required?, default?}` (mutually exclusive aliases `name` for `key` and `optional` for `!required`), where `kind` is `string` (default), `number`, or `boolean`, `required` defaults to `false`, and `default` provides a typed fallback when omitted. Omitted optional inputs without a `default` stay absent from `/kodema/inputs/` and are cleanly omitted from resolved request `subject` maps rather than failing or emitting empty strings. Setting `expected_base` to `auto` or `auto:<ref>` (directly, via a pipeline input `default: auto`, or via CLI `--expected-base-from-ref <ref>`) resolves the target ref HEAD on the project's registered Git repository at admission time and snapshots that exact commit SHA into the admitted execution inputs so approvals stay strictly SHA-pinned (failing closed if the ref is unborn/deleted or the repository is unregistered/out of scope).
 - `env` (optional): pipeline-level literal string environment variables inherited by container actions.
 - `completes_task` (optional boolean, default `true`): when `false`, succeeding leaves an associated open task `open` so later stages can run on the same task before explicit `task.complete`.
 - `budget` (optional): execution-level active LLM budget with at least one of `max_tokens` (positive integer, up to `1000000000`) or `max_cost_usd` (positive finite number, up to `1000000.0`). Combined with installation defaults (stricter limit wins) and enforced live by the LLM proxy before upstream calls (`429` / `budget_exceeded`). Cost budgets match pricing rates from `budgets.pricing` in `models.json` by exact model, `provider/*`, or `*`; `kodema up` (and `deploy/k3s/values.yaml`) seeds conservative local estimate rates by default (while preserving explicit `--models-file` verbatim), whereas production fails closed (`501` / `unsupported_capability`) until explicit pricing is configured.
@@ -93,7 +93,7 @@ actions:
 - Required: `name`, `request` (`role/<role>` or `service/<id>`), `subject`.
 - Optional: `timeout` (defaults to the installation default), `outputs` (declared response keys provided by the responder). Request actions cannot declare `caches`, `budget`, `commands`, `env`, `secrets`, or `resources`.
 - Runs **no container** and revokes the execution credential while waiting, while retaining `/workspace` for subsequent actions.
-- `subject` values must be literals or direct lookups only: `{from: inputs.<key>}` or `{from: <earlier-action>.outputs.<key>}`. No string interpolation, self-references, or forward references.
+- `subject` values must be literals or direct lookups only: `{from: inputs.<key>}` or `{from: <earlier-action>.outputs.<key>}`. No string interpolation, self-references, or forward references. When `{from: inputs.<key>}` references an optional input without a default that was omitted at admission, that field is omitted cleanly from the resolved subject map (while missing required inputs or earlier outputs still fail closed).
 - Resolution accepts three decisions: `pass`, `revise`, and `fail`:
   - `pass` succeeds the action, advances the execution, and mints an immutable `decision_id` (returned by `execution.request.resolve` and visible on `execution.inspect`) that can authorize cross-execution merges (`-o kodema.decision_id=<id>` or `service/merge-coordinator`).
   - `revise` fails the action with domain revision feedback (`needs_revision`), appends the reviewer note to the task conversation, and keeps the task open **without** escalating to the `role/operator` failure inbox.
@@ -169,5 +169,5 @@ actions:
 - Render compile-time templates offline to canonical flat YAML: `kodema pipeline render <file>`.
 - Store/update named pipelines: `kodema pipeline apply <file-or-dir>` (pre-renders `uses:` templates locally, then calls `pipeline.apply`; each pipeline's name is derived from its filename without `.yaml`/`.yml`, for example `build.yaml` applies as `build`).
 - List, inspect, and delete stored pipelines: `kodema pipeline list`, `kodema pipeline show <name|id> [--yaml]`, and `kodema pipeline delete <name|id>`.
-- Run a local YAML file inline without storing it: `kodema run <file> [--input k=v] [--detach]` (pre-renders `uses:` templates locally, then calls `pipeline.start`).
-- Create and start a task on a stored pipeline: `kodema task run --title "..." --pipeline <name|id> [--input k=v] [--completes-task=false|--no-complete]`.
+- Run a local YAML file inline without storing it: `kodema run <file> [--input k=v] [--expected-base-from-ref <ref>] [--detach]` (pre-renders `uses:` templates locally, then calls `pipeline.start`).
+- Create and start a task on a stored pipeline: `kodema task run --title "..." --pipeline <name|id> [--input k=v] [--expected-base-from-ref <ref>] [--completes-task=false|--no-complete]`.

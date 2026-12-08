@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/optimiware/kodema/internal/control/event"
+	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/request"
+	"github.com/optimiware/kodema/internal/control/resource"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/fault"
@@ -180,4 +185,186 @@ func (reader *RefHeadReader) LatestRefHeads(ctx context.Context, scope tenancy.S
 		}
 		query.After = page.Next
 	}
+}
+
+const defaultAutoExpectedBaseRef = "refs/heads/main"
+
+// AdmissionRefHeadResolver implements pipeline.RefHeadResolver over the
+// project-scoped resource_bindings and committed verified git.ref.updated
+// events tables. It enforces strict tenant + project scoping and never crosses
+// tenant or project boundaries or calls Git directly from the Control Plane.
+type AdmissionRefHeadResolver struct {
+	scanner  store.Scanner
+	refHeads *RefHeadReader
+}
+
+// NewAdmissionRefHeadResolver builds the store-backed admission ref-head
+// resolver used to snapshot `expected_base: auto` to an exact commit SHA.
+func NewAdmissionRefHeadResolver(scanner store.Scanner, refHeads *RefHeadReader) (*AdmissionRefHeadResolver, error) {
+	if scanner == nil {
+		return nil, fault.New(fault.InvalidInput, "admission ref head resolver requires a scanner")
+	}
+	if refHeads == nil {
+		return nil, fault.New(fault.InvalidInput, "admission ref head resolver requires a ref head reader")
+	}
+	return &AdmissionRefHeadResolver{scanner: scanner, refHeads: refHeads}, nil
+}
+
+var _ pipeline.RefHeadResolver = (*AdmissionRefHeadResolver)(nil)
+
+// ResolveRefHead resolves the repository binding strictly within req.Scope and
+// returns the latest verified non-zero commit SHA of the requested (or default)
+// ref. Unborn, deleted, unregistered, or cross-scope repositories fail closed
+// with actionable errors.
+func (resolver *AdmissionRefHeadResolver) ResolveRefHead(
+	ctx context.Context,
+	req pipeline.RefHeadResolveRequest,
+) (pipeline.RefHeadResolveResult, error) {
+	if err := ctx.Err(); err != nil {
+		return pipeline.RefHeadResolveResult{}, err
+	}
+	if err := req.Scope.Validate(); err != nil {
+		return pipeline.RefHeadResolveResult{}, err
+	}
+	if !req.Scope.ProjectScoped() {
+		return pipeline.RefHeadResolveResult{}, fault.New(fault.InvalidInput, "expected_base: auto requires a project scope")
+	}
+	repo := strings.TrimSpace(req.Repository)
+	if repo == "" {
+		return pipeline.RefHeadResolveResult{}, fault.New(fault.InvalidInput, "expected_base: auto requires a repository or resource_id")
+	}
+
+	binding, err := resolver.findGitBinding(ctx, req.Scope, repo)
+	if err != nil {
+		return pipeline.RefHeadResolveResult{}, err
+	}
+	if binding.Scope != req.Scope {
+		return pipeline.RefHeadResolveResult{}, fault.New(fault.NotFound,
+			fmt.Sprintf("repository %q is not registered in project %q", repo, req.Scope.ProjectID))
+	}
+
+	targetRef := strings.TrimSpace(req.Ref)
+	if targetRef == "" {
+		if defaultBranch := strings.TrimSpace(binding.Metadata["default_branch"]); defaultBranch != "" {
+			targetRef = defaultBranch
+		} else {
+			targetRef = defaultAutoExpectedBaseRef
+		}
+	}
+	normalizedRef, err := pipeline.NormalizeGitRef(targetRef)
+	if err != nil {
+		return pipeline.RefHeadResolveResult{}, err
+	}
+
+	head, err := resolver.refHeads.LatestRefHead(ctx, req.Scope, string(binding.ResourceID), normalizedRef)
+	if err != nil {
+		return pipeline.RefHeadResolveResult{}, err
+	}
+	if !head.Found {
+		return pipeline.RefHeadResolveResult{}, fault.New(fault.NotFound,
+			fmt.Sprintf("ref %q on repository %q (%s) does not exist (unborn or never pushed); push an initial commit or pass an explicit expected_base",
+				normalizedRef, repo, binding.ResourceID))
+	}
+	if head.Deleted || head.Commit == "" || request.IsUnbornGitOID(head.Commit) {
+		return pipeline.RefHeadResolveResult{}, fault.New(fault.NotFound,
+			fmt.Sprintf("ref %q on repository %q (%s) does not exist (deleted or unborn); push a commit or pass an explicit expected_base",
+				normalizedRef, repo, binding.ResourceID))
+	}
+	if !pipeline.IsValidGitCommitSHA(head.Commit) {
+		return pipeline.RefHeadResolveResult{}, fault.New(fault.InternalFailure,
+			fmt.Sprintf("verified HEAD %q for ref %q on repository %q (%s) is not a valid commit SHA",
+				head.Commit, normalizedRef, repo, binding.ResourceID))
+	}
+	return pipeline.RefHeadResolveResult{
+		ResourceID: binding.ResourceID,
+		Ref:        normalizedRef,
+		Commit:     head.Commit,
+	}, nil
+}
+
+func (resolver *AdmissionRefHeadResolver) findGitBinding(
+	ctx context.Context,
+	scope tenancy.Scope,
+	repo string,
+) (resource.Binding, error) {
+	// Fast path: exact match on resource_id within scope.
+	page, err := resolver.scanner.Query(ctx, scope, store.ScanQuery{
+		Table:   "resource_bindings",
+		Equals:  map[string]any{"resource_id": repo},
+		OrderBy: []store.Order{{Column: "id"}},
+		Limit:   store.MaxQueryLimit,
+	})
+	if err != nil {
+		return resource.Binding{}, err
+	}
+	if len(page.Rows) > 0 {
+		for _, row := range page.Rows {
+			binding, err := bindingFromRow(row)
+			if err != nil {
+				return resource.Binding{}, err
+			}
+			if binding.Scope != scope || string(binding.ResourceID) != repo {
+				continue
+			}
+			if isGitResourceBinding(binding) {
+				return binding, nil
+			}
+		}
+		return resource.Binding{}, fault.New(fault.InvalidInput,
+			fmt.Sprintf("resource %q in project %q is not a git repository binding", repo, scope.ProjectID))
+	}
+
+	// Fallback: match by repository name stored in binding metadata["repository"].
+	query := store.ScanQuery{
+		Table:   "resource_bindings",
+		OrderBy: []store.Order{{Column: "id"}},
+		Limit:   store.MaxQueryLimit,
+	}
+	var (
+		matched     resource.Binding
+		matchedOnce bool
+	)
+	for {
+		page, err := resolver.scanner.Query(ctx, scope, query)
+		if err != nil {
+			return resource.Binding{}, err
+		}
+		for _, row := range page.Rows {
+			binding, err := bindingFromRow(row)
+			if err != nil {
+				return resource.Binding{}, err
+			}
+			if binding.Scope != scope || !isGitResourceBinding(binding) {
+				continue
+			}
+			if strings.TrimSpace(binding.Metadata["repository"]) != repo {
+				continue
+			}
+			if matchedOnce && matched.ResourceID != binding.ResourceID {
+				return resource.Binding{}, fault.New(fault.InvalidInput,
+					fmt.Sprintf("repository %q matches multiple resource bindings in project %q; pass resource_id explicitly", repo, scope.ProjectID))
+			}
+			matched = binding
+			matchedOnce = true
+		}
+		if !page.HasMore || page.Next == "" {
+			break
+		}
+		query.After = page.Next
+	}
+	if !matchedOnce {
+		return resource.Binding{}, fault.New(fault.NotFound,
+			fmt.Sprintf("repository %q is not registered in project %q", repo, scope.ProjectID))
+	}
+	return matched, nil
+}
+
+func isGitResourceBinding(binding resource.Binding) bool {
+	if strings.EqualFold(strings.TrimSpace(binding.Metadata["kind"]), "git") {
+		return true
+	}
+	if slices.Contains(binding.Operations, resource.OperationGitRefUpdate) || slices.Contains(binding.Operations, resource.OperationGitRead) {
+		return true
+	}
+	return slices.Contains(binding.ReportableEvents, gitRefUpdatedReportType)
 }

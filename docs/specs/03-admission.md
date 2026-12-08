@@ -10,9 +10,11 @@ The Shell decodes YAML into the Kernel's typed definition. Kernel validates stru
 
 | Location | Supported fields |
 |---|---|
-| Pipeline | `inputs`, literal `env`, optional `scripts`, optional `budget`, ordered `actions`; optional `repository`, `service`, `on.push`, `completes_task` |
+| Pipeline | `inputs` (string keys or `{key|name, kind?, required?|optional?, default?}` specs), literal `env`, optional `scripts`, optional `budget`, ordered `actions`; optional `repository`, `service`, `on.push`, `completes_task` |
 | Container action | `name`, `image`, `commands`, literal `env`, `secrets`, `timeout`, optional `outputs`, optional `caches`, optional `scripts`, optional bounded `resources` (`memory`, `cpu`), optional `budget` |
 | Request action | `name`, `request`, `subject`, `timeout`, optional response `outputs` |
+
+Legacy string-only `inputs` entries remain required string inputs with no default. Structured input items declare `{key, kind?, required?, default?}` (with mutually exclusive aliases `name` for `key` and `optional` for `!required`); `kind` defaults to `string`, `required` defaults to `false`, and `default` must match `kind` and be non-null. Required inputs without a default fail admission if omitted; inputs with a default fill in their default value when omitted (explicit caller values, including empty string `""`, override defaults); optional inputs without a default remain absent from the admitted snapshot when omitted.
 
 Exactly one action kind is present. Actions are nonempty and uniquely named; no condition, parallel action, dependency declaration, loop, join, skipped state, or dynamic request insertion is supported. Runtime requirements from the admitted model must be supported by the selected adapter; C01 records their exact supported encoding rather than inventing ad hoc YAML extensions.
 
@@ -30,18 +32,19 @@ candidate: {from: build.outputs.candidate}
 
 The reference object contains exactly `from`. Supported paths are `inputs.<declared-key>` and `<earlier-action>.outputs.<declared-key>`. Unknown, self, forward, malformed, and mixed literal/reference forms are refused. There is no interpolation, transformation, template expansion, or arbitrary JSON-path evaluation.
 
-Admission verifies declarations and order. Activation resolves from immutable inputs and earlier **succeeded** outputs. Declaring an output does not prove it was submitted; missing runtime values fail the request before it is answerable. Resolution persists the immutable subject once and never rebinds it after a pipeline edit.
+Admission verifies declarations and order. Activation resolves from immutable inputs and earlier **succeeded** outputs. Declaring an output does not prove it was submitted; missing required inputs or missing earlier outputs fail the request before it is answerable. When a subject field references an optional input with no default that was omitted at admission, resolution omits that field cleanly from the resolved subject rather than failing or emitting an empty string (failing closed if no subject fields remain). Resolution persists the immutable subject once and never rebinds it after a pipeline edit.
 
 ## 3. Admission sequence
 
 1. Authenticate and authorize the start operation in the owning project.
 2. Select an existing pipeline's exact current YAML, or authorized inline YAML for a task-free run.
-3. Decode and validate declaration/input/reference/schema/runtime constraints.
-4. Resolve image references to immutable digests through the registry port; reject unsupported/unresolvable images.
-5. When a pipeline or container action declares `scripts:` (shorthand `repo`, `repo@ref`, `repo@<40-hex-sha>`, or `{repository, ref, path}`; merged pipeline-then-action and deduplicated up to 4 mounts per container), authorize read (`R`) permission for the caller against the tenant's committed `admin/conf/git.conf` through the `ScriptResolver` port, pin every mount to an exact lowercase 40-hex commit SHA (and discovered path), and refuse unconfigured resolvers (`dependency_unavailable`), unauthorized repositories (`forbidden`), missing refs/paths (`not_found`), symlinks/gitlinks/`.git`/`kodema` names, path collisions, or aggregate bounds above 64 files or 512 KiB before execution starts.
-6. Resolve timeout durations from declarations or the configured default; all are finite and within 1 minute–30 days.
-7. Construct a snapshot with exact YAML bytes, SHA-256 of those **bytes**, pinned images, pinned script mounts, input values, declared secret **names**, runtime requirements, and task conversation/references/metadata if present.
-8. In the admission transaction, recheck current authority and relevant selection/task/resource versions; write queued execution/actions, task changes if any, receipt, audit, and events atomically.
+3. Decode and validate declaration/input/reference/schema/runtime constraints, applying declared input defaults for omitted inputs while leaving omitted optional inputs without defaults absent.
+4. When the resolved `expected_base` input is `auto` or `auto:<ref>` (whether supplied directly, via CLI `--expected-base-from-ref <ref>`, or via a pipeline input default), resolve the target ref HEAD on the project's registered Git repository binding strictly within `(tenant_id, project_id)` to its exact non-zero 40- or 64-char commit SHA and snapshot that pinned SHA into the admitted inputs (replacing `"auto"`). Unborn, deleted, unregistered, or cross-scope repositories fail closed at admission.
+5. Resolve image references to immutable digests through the registry port; reject unsupported/unresolvable images.
+6. When a pipeline or container action declares `scripts:` (shorthand `repo`, `repo@ref`, `repo@<40-hex-sha>`, or `{repository, ref, path}`; merged pipeline-then-action and deduplicated up to 4 mounts per container), authorize read (`R`) permission for the caller against the tenant's committed `admin/conf/git.conf` through the `ScriptResolver` port, pin every mount to an exact lowercase 40-hex commit SHA (and discovered path), and refuse unconfigured resolvers (`dependency_unavailable`), unauthorized repositories (`forbidden`), missing refs/paths (`not_found`), symlinks/gitlinks/`.git`/`kodema` names, path collisions, or aggregate bounds above 64 files or 512 KiB before execution starts.
+7. Resolve timeout durations from declarations or the configured default; all are finite and within 1 minute–30 days.
+8. Construct a snapshot with exact YAML bytes, SHA-256 of those **bytes**, pinned images, pinned script mounts, resolved input values (including any snapshotted `expected_base` SHA), declared secret **names**, runtime requirements, and task conversation/references/metadata if present.
+9. In the admission transaction, recheck current authority and relevant selection/task/resource versions; write queued execution/actions, task changes if any, receipt, audit, and events atomically.
 
 Registry and other network calls run before the transaction. If versions changed, rebuild/revalidate rather than commit a mismatched definition. Action deadlines remain unset until activation. Secret values are never resolved or stored in the admission snapshot.
 

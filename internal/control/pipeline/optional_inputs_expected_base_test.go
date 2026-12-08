@@ -1,0 +1,557 @@
+package pipeline_test
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/control/pipeline"
+	"github.com/optimiware/kodema/internal/control/resource"
+	"github.com/optimiware/kodema/internal/engine/definition"
+	"github.com/optimiware/kodema/internal/fault"
+	"github.com/optimiware/kodema/internal/id"
+)
+
+type fakeRefHeadResolver struct {
+	calls  []pipeline.RefHeadResolveRequest
+	result pipeline.RefHeadResolveResult
+	err    error
+}
+
+func (f *fakeRefHeadResolver) ResolveRefHead(_ context.Context, req pipeline.RefHeadResolveRequest) (pipeline.RefHeadResolveResult, error) {
+	f.calls = append(f.calls, req)
+	if f.err != nil {
+		return pipeline.RefHeadResolveResult{}, f.err
+	}
+	return f.result, nil
+}
+
+func TestDecodeOptionalAndDefaultedInputsYAMLAndJSONRoundtrip(t *testing.T) {
+	doc := []byte(`inputs:
+  - repository
+  - key: target_ref
+    default: refs/heads/main
+  - key: expected_base
+    default: auto
+  - name: work_branch
+    optional: true
+  - name: retries
+    kind: number
+    optional: true
+    default: 3
+  - key: dry_run
+    kind: boolean
+    default: false
+  - key: note
+    default: ""
+actions:
+  - name: work
+    image: registry.example.com/agent:1
+    commands: [run-agent]
+    outputs: [candidate]
+  - name: review
+    request: role/reviewer
+    subject:
+      operation: git.ref.update
+      resource: {from: inputs.repository}
+      ref: {from: inputs.target_ref}
+      expected_base: {from: inputs.expected_base}
+      candidate: {from: work.outputs.candidate}
+      work_branch: {from: inputs.work_branch}
+      note: {from: inputs.note}
+`)
+
+	decoded, err := pipeline.Decode(doc, pipeline.DefaultLimits)
+	requireNoError(t, err, "Decode mixed required/optional/defaulted inputs")
+
+	wantKeys := []id.InputKey{"repository", "target_ref", "expected_base", "work_branch", "retries", "dry_run", "note"}
+	if !reflect.DeepEqual(decoded.Inputs, wantKeys) {
+		t.Fatalf("Inputs = %v; want %v", decoded.Inputs, wantKeys)
+	}
+	if len(decoded.InputSpecs) != len(wantKeys) {
+		t.Fatalf("InputSpecs len = %d; want %d", len(decoded.InputSpecs), len(wantKeys))
+	}
+
+	specByKey := make(map[id.InputKey]definition.InputSpec, len(decoded.InputSpecs))
+	for _, spec := range decoded.InputSpecs {
+		specByKey[spec.Key] = spec
+	}
+	if !specByKey["repository"].Required || specByKey["repository"].Default != nil {
+		t.Fatalf("repository spec = %+v; want required with no default", specByKey["repository"])
+	}
+	if specByKey["target_ref"].Required || specByKey["target_ref"].Default == nil || *specByKey["target_ref"].Default != "refs/heads/main" {
+		t.Fatalf("target_ref spec = %+v; want optional default refs/heads/main", specByKey["target_ref"])
+	}
+	if specByKey["expected_base"].Required || specByKey["expected_base"].Default == nil || *specByKey["expected_base"].Default != "auto" {
+		t.Fatalf("expected_base spec = %+v; want optional default auto", specByKey["expected_base"])
+	}
+	if specByKey["work_branch"].Required || specByKey["work_branch"].Default != nil {
+		t.Fatalf("work_branch spec = %+v; want optional with no default", specByKey["work_branch"])
+	}
+	if specByKey["retries"].Required || specByKey["retries"].Default == nil || *specByKey["retries"].Default != "3" {
+		t.Fatalf("retries spec = %+v; want optional default 3", specByKey["retries"])
+	}
+	if specByKey["dry_run"].Required || specByKey["dry_run"].Default == nil || *specByKey["dry_run"].Default != "false" {
+		t.Fatalf("dry_run spec = %+v; want optional default false", specByKey["dry_run"])
+	}
+	if specByKey["note"].Required || specByKey["note"].Default == nil || *specByKey["note"].Default != "" {
+		t.Fatalf("note spec = %+v; want optional default empty string", specByKey["note"])
+	}
+
+	// Only optional inputs without defaults get Reference.Optional=true.
+	fields := decoded.Actions[1].Request.Subject.Fields()
+	if !fields["work_branch"].Reference.Optional {
+		t.Fatalf("work_branch reference should be optional: %+v", fields["work_branch"])
+	}
+	for _, strictField := range []string{"resource", "ref", "expected_base", "candidate", "note"} {
+		if fields[strictField].Reference.Optional {
+			t.Fatalf("subject field %q should not be optional: %+v", strictField, fields[strictField])
+		}
+	}
+
+	// JSON roundtrip of decoded definition.Pipeline preserves everything.
+	raw, err := json.Marshal(decoded)
+	requireNoError(t, err, "json.Marshal(decoded)")
+	var restored definition.Pipeline
+	requireNoError(t, json.Unmarshal(raw, &restored), "json.Unmarshal(decoded)")
+	if !reflect.DeepEqual(restored.InputSpecs, decoded.InputSpecs) {
+		t.Fatalf("JSON roundtrip InputSpecs = %+v; want %+v", restored.InputSpecs, decoded.InputSpecs)
+	}
+	if !restored.Actions[1].Request.Subject.Fields()["work_branch"].Reference.Optional {
+		t.Fatalf("JSON roundtrip lost Reference.Optional")
+	}
+}
+
+func TestDecodeRefusesMalformedInputDefaultsAndAliases(t *testing.T) {
+	cases := map[string]string{
+		"both key and name": `inputs:
+  - key: repo
+    name: repo
+actions:
+  - name: build
+    image: registry.example.com/build:1
+    commands: [make]
+`,
+		"both required and optional": `inputs:
+  - key: repo
+    required: true
+    optional: false
+actions:
+  - name: build
+    image: registry.example.com/build:1
+    commands: [make]
+`,
+		"null default": `inputs:
+  - key: branch
+    default: null
+actions:
+  - name: build
+    image: registry.example.com/build:1
+    commands: [make]
+`,
+		"empty null default": `inputs:
+  - key: branch
+    default:
+actions:
+  - name: build
+    image: registry.example.com/build:1
+    commands: [make]
+`,
+		"non-string default for string kind": `inputs:
+  - key: branch
+    default: 42
+actions:
+  - name: build
+    image: registry.example.com/build:1
+    commands: [make]
+`,
+		"non-number default for number kind": `inputs:
+  - key: retries
+    kind: number
+    default: many
+actions:
+  - name: build
+    image: registry.example.com/build:1
+    commands: [make]
+`,
+		"invalid boolean default": `inputs:
+  - key: dry_run
+    kind: boolean
+    default: "maybe"
+actions:
+  - name: build
+    image: registry.example.com/build:1
+    commands: [make]
+`,
+		"sequence default": `inputs:
+  - key: items
+    default: [a, b]
+actions:
+  - name: build
+    image: registry.example.com/build:1
+    commands: [make]
+`,
+	}
+
+	for name, doc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := pipeline.Decode([]byte(doc), pipeline.DefaultLimits)
+			requireFaultClass(t, err, fault.InvalidInput)
+		})
+	}
+}
+
+func TestAdmissionAppliesDefaultsOmitsOptionalInputsAndSnapshotsExpectedBaseAuto(t *testing.T) {
+	const pinnedSHA = "1234567890abcdef1234567890abcdef12345678"
+
+	doc := []byte(`inputs:
+  - repository
+  - key: target_ref
+    default: refs/heads/main
+  - key: expected_base
+    default: auto
+  - key: work_branch
+    required: false
+actions:
+  - name: work
+    image: registry.example.com/agent:1
+    commands: [run-agent]
+    outputs: [candidate]
+  - name: review
+    request: role/reviewer
+    subject:
+      operation: git.ref.update
+      resource: {from: inputs.repository}
+      ref: {from: inputs.target_ref}
+      expected_base: {from: inputs.expected_base}
+      candidate: {from: work.outputs.candidate}
+      work_branch: {from: inputs.work_branch}
+`)
+
+	refResolver := &fakeRefHeadResolver{
+		result: pipeline.RefHeadResolveResult{
+			ResourceID: resource.ResourceID("git-shop-web"),
+			Ref:        "refs/heads/main",
+			Commit:     pinnedSHA,
+		},
+	}
+	admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
+		Resolver: &fakeResolver{},
+		RefHeads: refResolver,
+	})
+	requireNoError(t, err, "NewAdmissionService")
+
+	callerInputs := map[id.InputKey]string{"repository": "git-shop-web"}
+	result, err := admission.Admit(t.Context(), pipeline.AdmitRequest{
+		Scope:          projectScope("tenant-a", "project-a"),
+		Definition:     pipeline.Definition{Name: "deliver", YAML: doc},
+		Inputs:         callerInputs,
+		DefaultTimeout: 5 * time.Minute,
+	})
+	requireNoError(t, err, "Admit unified pipeline with defaults + expected_base auto")
+
+	// Caller map was never mutated.
+	if len(callerInputs) != 1 || callerInputs["repository"] != "git-shop-web" {
+		t.Fatalf("callerInputs mutated: %v", callerInputs)
+	}
+
+	// RefHeadResolver received exact scope, repo, and defaulted ref.
+	if len(refResolver.calls) != 1 {
+		t.Fatalf("refResolver calls = %d; want 1", len(refResolver.calls))
+	}
+	call := refResolver.calls[0]
+	if call.Scope != projectScope("tenant-a", "project-a") || call.Repository != "git-shop-web" || call.Ref != "refs/heads/main" {
+		t.Fatalf("refResolver call = %+v", call)
+	}
+
+	// Snapshot inputs record the pinned SHA (NEVER "auto"), defaulted target_ref,
+	// and omit the absent optional work_branch input.
+	wantInputs := map[id.InputKey]string{
+		"repository":    "git-shop-web",
+		"target_ref":    "refs/heads/main",
+		"expected_base": pinnedSHA,
+	}
+	if !reflect.DeepEqual(result.Snapshot.Inputs, wantInputs) {
+		t.Fatalf("Snapshot.Inputs = %v; want %v", result.Snapshot.Inputs, wantInputs)
+	}
+	if _, present := result.Snapshot.Inputs["work_branch"]; present {
+		t.Fatalf("omitted optional input work_branch unexpectedly materialized in Snapshot.Inputs")
+	}
+
+	// Downstream subject resolution resolves expected_base to the pinned SHA and
+	// cleanly omits work_branch without failing or emitting "".
+	admittedInputs := make(map[string]string, len(result.Snapshot.Inputs))
+	for k, v := range result.Snapshot.Inputs {
+		admittedInputs[string(k)] = v
+	}
+	resolvedSubject, err := definition.ResolveSubject(
+		result.Actions[1].Request.Subject,
+		admittedInputs,
+		map[id.ActionName]map[id.OutputKey]string{
+			"work": {"candidate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		},
+	)
+	requireNoError(t, err, "ResolveSubject")
+	fields := resolvedSubject.Fields()
+	if fields["expected_base"].Literal != pinnedSHA {
+		t.Fatalf("resolved subject expected_base = %q; want %q", fields["expected_base"].Literal, pinnedSHA)
+	}
+	if _, exists := fields["work_branch"]; exists {
+		t.Fatalf("resolved subject unexpectedly included omitted optional field work_branch: %+v", fields["work_branch"])
+	}
+}
+
+func TestAdmissionExpectedBaseAutoVariantsAndErrors(t *testing.T) {
+	const shaMain = "1111111111111111111111111111111111111111"
+	const shaRelease = "2222222222222222222222222222222222222222"
+
+	legacyDoc := []byte(`inputs: [repository, expected_base]
+actions:
+  - name: review
+    request: role/reviewer
+    subject:
+      operation: git.ref.update
+      resource: {from: inputs.repository}
+      expected_base: {from: inputs.expected_base}
+`)
+
+	t.Run("explicit auto:<branch> normalizes short branch name", func(t *testing.T) {
+		refResolver := &fakeRefHeadResolver{
+			result: pipeline.RefHeadResolveResult{
+				ResourceID: "git-app",
+				Ref:        "refs/heads/release/v1",
+				Commit:     shaRelease,
+			},
+		}
+		admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
+			Resolver: &fakeResolver{},
+			RefHeads: refResolver,
+		})
+		requireNoError(t, err, "NewAdmissionService")
+
+		res, err := admission.Admit(t.Context(), pipeline.AdmitRequest{
+			Scope:      projectScope("tenant-a", "project-a"),
+			Definition: pipeline.Definition{Name: "deliver", YAML: legacyDoc},
+			Inputs: map[id.InputKey]string{
+				"repository":    "git-app",
+				"expected_base": api.ExpectedBaseAutoPrefix + "release/v1",
+			},
+			DefaultTimeout: 5 * time.Minute,
+		})
+		requireNoError(t, err, "Admit auto:release/v1")
+		if len(refResolver.calls) != 1 || refResolver.calls[0].Ref != "refs/heads/release/v1" {
+			t.Fatalf("refResolver calls = %+v; want Ref=refs/heads/release/v1", refResolver.calls)
+		}
+		if res.Snapshot.Inputs["expected_base"] != shaRelease {
+			t.Fatalf("expected_base = %q; want %q", res.Snapshot.Inputs["expected_base"], shaRelease)
+		}
+	})
+
+	t.Run("explicit empty expected_base overrides default auto for unborn ref creation", func(t *testing.T) {
+		docWithDefault := []byte(`inputs:
+  - repository
+  - key: expected_base
+    default: auto
+actions:
+  - name: review
+    request: role/reviewer
+    subject:
+      operation: git.ref.update
+      resource: {from: inputs.repository}
+      expected_base: {from: inputs.expected_base}
+`)
+		refResolver := &fakeRefHeadResolver{
+			err: fault.New(fault.InternalFailure, "must not be called when caller overrides expected_base"),
+		}
+		admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
+			Resolver: &fakeResolver{},
+			RefHeads: refResolver,
+		})
+		requireNoError(t, err, "NewAdmissionService")
+
+		res, err := admission.Admit(t.Context(), pipeline.AdmitRequest{
+			Scope:      projectScope("tenant-a", "project-a"),
+			Definition: pipeline.Definition{Name: "seed", YAML: docWithDefault},
+			Inputs: map[id.InputKey]string{
+				"repository":    "git-app",
+				"expected_base": "",
+			},
+			DefaultTimeout: 5 * time.Minute,
+		})
+		requireNoError(t, err, "Admit explicit empty expected_base")
+		if len(refResolver.calls) != 0 {
+			t.Fatalf("refResolver called %d times; want 0", len(refResolver.calls))
+		}
+		if got, ok := res.Snapshot.Inputs["expected_base"]; !ok || got != "" {
+			t.Fatalf("expected_base = (%q, %v); want (\"\", true)", got, ok)
+		}
+	})
+
+	t.Run("unconfigured ref-head resolver refuses expected_base auto", func(t *testing.T) {
+		admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
+			Resolver: &fakeResolver{},
+		})
+		requireNoError(t, err, "NewAdmissionService")
+
+		_, err = admission.Admit(t.Context(), pipeline.AdmitRequest{
+			Scope:      projectScope("tenant-a", "project-a"),
+			Definition: pipeline.Definition{Name: "deliver", YAML: legacyDoc},
+			Inputs: map[id.InputKey]string{
+				"repository":    "git-app",
+				"expected_base": api.ExpectedBaseAuto,
+			},
+			DefaultTimeout: 5 * time.Minute,
+		})
+		requireFaultClass(t, err, fault.UnsupportedCapability)
+	})
+
+	t.Run("missing repository input refuses expected_base auto", func(t *testing.T) {
+		noRepoDoc := []byte(`inputs: [expected_base]
+actions:
+  - name: review
+    request: role/reviewer
+    subject:
+      expected_base: {from: inputs.expected_base}
+`)
+		admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
+			Resolver: &fakeResolver{},
+			RefHeads: &fakeRefHeadResolver{result: pipeline.RefHeadResolveResult{Commit: shaMain}},
+		})
+		requireNoError(t, err, "NewAdmissionService")
+
+		_, err = admission.Admit(t.Context(), pipeline.AdmitRequest{
+			Scope:          projectScope("tenant-a", "project-a"),
+			Definition:     pipeline.Definition{Name: "deliver", YAML: noRepoDoc},
+			Inputs:         map[id.InputKey]string{"expected_base": api.ExpectedBaseAuto},
+			DefaultTimeout: 5 * time.Minute,
+		})
+		requireFaultClass(t, err, fault.InvalidInput)
+	})
+
+	t.Run("malformed auto ref is refused", func(t *testing.T) {
+		admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
+			Resolver: &fakeResolver{},
+			RefHeads: &fakeRefHeadResolver{result: pipeline.RefHeadResolveResult{Commit: shaMain}},
+		})
+		requireNoError(t, err, "NewAdmissionService")
+
+		for _, bad := range []string{"auto:", "auto:refs/heads/bad..ref", "auto:bad ref", "auto:/leading"} {
+			_, err := admission.Admit(t.Context(), pipeline.AdmitRequest{
+				Scope:      projectScope("tenant-a", "project-a"),
+				Definition: pipeline.Definition{Name: "deliver", YAML: legacyDoc},
+				Inputs: map[id.InputKey]string{
+					"repository":    "git-app",
+					"expected_base": bad,
+				},
+				DefaultTimeout: 5 * time.Minute,
+			})
+			requireFaultClass(t, err, fault.InvalidInput)
+		}
+	})
+
+	t.Run("unborn or missing ref propagates NotFound", func(t *testing.T) {
+		admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
+			Resolver: &fakeResolver{},
+			RefHeads: &fakeRefHeadResolver{
+				err: fault.New(fault.NotFound, `ref "refs/heads/main" on repository "git-app" does not exist (unborn)`),
+			},
+		})
+		requireNoError(t, err, "NewAdmissionService")
+
+		_, err = admission.Admit(t.Context(), pipeline.AdmitRequest{
+			Scope:      projectScope("tenant-a", "project-a"),
+			Definition: pipeline.Definition{Name: "deliver", YAML: legacyDoc},
+			Inputs: map[id.InputKey]string{
+				"repository":    "git-app",
+				"expected_base": api.ExpectedBaseAuto,
+			},
+			DefaultTimeout: 5 * time.Minute,
+		})
+		requireFaultClass(t, err, fault.NotFound)
+	})
+
+	t.Run("non-SHA or null OID from resolver is rejected as internal failure", func(t *testing.T) {
+		for _, badCommit := range []string{"", "auto", "not-a-sha", strings.Repeat("0", 40), strings.Repeat("A", 40)} {
+			admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
+				Resolver: &fakeResolver{},
+				RefHeads: &fakeRefHeadResolver{
+					result: pipeline.RefHeadResolveResult{ResourceID: "git-app", Ref: "refs/heads/main", Commit: badCommit},
+				},
+			})
+			requireNoError(t, err, "NewAdmissionService")
+
+			_, err = admission.Admit(t.Context(), pipeline.AdmitRequest{
+				Scope:      projectScope("tenant-a", "project-a"),
+				Definition: pipeline.Definition{Name: "deliver", YAML: legacyDoc},
+				Inputs: map[id.InputKey]string{
+					"repository":    "git-app",
+					"expected_base": api.ExpectedBaseAuto,
+				},
+				DefaultTimeout: 5 * time.Minute,
+			})
+			requireFaultClass(t, err, fault.InternalFailure)
+		}
+	})
+
+	t.Run("request subject with only omitted optional inputs is refused at admission", func(t *testing.T) {
+		allOptionalDoc := []byte(`inputs:
+  - key: note
+    required: false
+actions:
+  - name: review
+    request: role/reviewer
+    subject:
+      note: {from: inputs.note}
+`)
+		admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
+			Resolver: &fakeResolver{},
+		})
+		requireNoError(t, err, "NewAdmissionService")
+
+		_, err = admission.Admit(t.Context(), pipeline.AdmitRequest{
+			Scope:          projectScope("tenant-a", "project-a"),
+			Definition:     pipeline.Definition{Name: "all-opt", YAML: allOptionalDoc},
+			Inputs:         nil,
+			DefaultTimeout: 5 * time.Minute,
+		})
+		requireFaultClass(t, err, fault.InvalidInput)
+	})
+}
+
+func TestNormalizeGitRefAndCommitSHAValidation(t *testing.T) {
+	validRefs := map[string]string{
+		"main":               "refs/heads/main",
+		"release/v1.2":       "refs/heads/release/v1.2",
+		"refs/heads/main":    "refs/heads/main",
+		"refs/tags/v1.0.0":   "refs/tags/v1.0.0",
+		"refs/heads/feat/42": "refs/heads/feat/42",
+	}
+	for input, want := range validRefs {
+		got, err := pipeline.NormalizeGitRef(input)
+		requireNoError(t, err, "NormalizeGitRef("+input+")")
+		if got != want {
+			t.Fatalf("NormalizeGitRef(%q) = %q; want %q", input, got, want)
+		}
+	}
+	for _, bad := range []string{"", " ", "/main", "refs/", "refs/heads/", "refs/heads/a..b", "refs/heads/a@{b}", "refs/heads/a b", "refs/heads/.hidden", "refs/heads/main.lock", "refs/heads/main."} {
+		if got, err := pipeline.NormalizeGitRef(bad); err == nil {
+			t.Fatalf("NormalizeGitRef(%q) = %q; want error", bad, got)
+		}
+	}
+
+	if !pipeline.IsValidGitCommitSHA(strings.Repeat("a", 40)) {
+		t.Fatal("expected valid 40-char SHA-1")
+	}
+	if !pipeline.IsValidGitCommitSHA(strings.Repeat("b", 64)) {
+		t.Fatal("expected valid 64-char SHA-256")
+	}
+	for _, bad := range []string{"", "auto", strings.Repeat("0", 40), strings.Repeat("0", 64), strings.Repeat("A", 40), strings.Repeat("g", 40), strings.Repeat("a", 39)} {
+		if pipeline.IsValidGitCommitSHA(bad) {
+			t.Fatalf("IsValidGitCommitSHA(%q) = true; want false", bad)
+		}
+	}
+}

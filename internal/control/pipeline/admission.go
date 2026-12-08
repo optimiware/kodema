@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/engine/definition"
@@ -116,23 +117,27 @@ type AdmissionResult struct {
 }
 
 // AdmissionConfig supplies the pre-admission registry resolver, optional Git
-// script resolver, and the scoped definition reader. The reader is required
-// only for stored definitions; Scripts is required only when a pipeline
-// declares `scripts:`.
+// script resolver, scoped definition reader, and optional project-scoped Git
+// ref-head resolver for `expected_base: auto`. The reader is required only for
+// stored definitions; Scripts is required only when a pipeline declares
+// `scripts:`.
 type AdmissionConfig struct {
 	Resolver Resolver
 	Reader   Reader
 	Scripts  ScriptResolver
+	RefHeads RefHeadResolver
 }
 
 // AdmissionService orchestrates strict decode, input/reference validation,
-// registry digest pinning, Git script authorization/pinning, and immutable
-// snapshot construction. External resolver calls stay outside every commit;
-// this service never owns a commit port.
+// `expected_base: auto` commit SHA snapshotting, registry digest pinning, Git
+// script authorization/pinning, and immutable snapshot construction. External
+// resolver calls stay outside every commit; this service never owns a commit
+// port.
 type AdmissionService struct {
 	resolver Resolver
 	reader   Reader
 	scripts  ScriptResolver
+	refHeads RefHeadResolver
 }
 
 // NewAdmissionService validates the admission boundary dependencies.
@@ -140,7 +145,12 @@ func NewAdmissionService(config AdmissionConfig) (*AdmissionService, error) {
 	if config.Resolver == nil {
 		return nil, fault.New(fault.InternalFailure, "admission requires a registry resolver")
 	}
-	return &AdmissionService{resolver: config.Resolver, reader: config.Reader, scripts: config.Scripts}, nil
+	return &AdmissionService{
+		resolver: config.Resolver,
+		reader:   config.Reader,
+		scripts:  config.Scripts,
+		refHeads: config.RefHeads,
+	}, nil
 }
 
 // Admit selects one definition, validates its declarations and inputs, pins
@@ -165,7 +175,12 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 		return AdmissionResult{}, err
 	}
 	selected.YAML = canonicalYAML
-	if err := ValidateInputs(parsed.inputs, request.Inputs); err != nil {
+	resolvedInputs, err := ResolveInputs(parsed.inputs, request.Inputs)
+	if err != nil {
+		return AdmissionResult{}, err
+	}
+	resolvedInputs, err = service.resolveAutoExpectedBase(ctx, request.Scope, parsed, resolvedInputs)
+	if err != nil {
 		return AdmissionResult{}, err
 	}
 	metadata, err := validateTaskContext(request.Task)
@@ -186,7 +201,7 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 		description = request.Task.Description
 		conversation = request.Task.Conversation
 	}
-	actions, images, secretNames, err := service.admitActions(ctx, request.Scope, request.Actor, parsed.pipeline, request.DefaultTimeout)
+	actions, images, secretNames, err := service.admitActions(ctx, request.Scope, request.Actor, parsed.pipeline, resolvedInputs, request.DefaultTimeout)
 	if err != nil {
 		return AdmissionResult{}, err
 	}
@@ -199,7 +214,7 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 	}
 	snapshot, err := NewSnapshot(SnapshotInput{
 		YAML:          selected.YAML,
-		Inputs:        request.Inputs,
+		Inputs:        resolvedInputs,
 		Env:           parsed.pipeline.Env,
 		Budget:        parsed.pipeline.Budget,
 		Images:        images,
@@ -259,7 +274,103 @@ func (service *AdmissionService) selectDefinition(ctx context.Context, request A
 	return Definition{}, fault.New(fault.InvalidInput, "admission requires a stored or inline definition")
 }
 
-func (service *AdmissionService) admitActions(ctx context.Context, scope tenancy.Scope, actor authorize.Principal, pipeline definition.Pipeline, defaultTimeout time.Duration) ([]AdmittedAction, []PinnedImage, []id.SecretName, error) {
+func (service *AdmissionService) resolveAutoExpectedBase(
+	ctx context.Context,
+	scope tenancy.Scope,
+	parsed parsedDocument,
+	inputs map[id.InputKey]string,
+) (map[id.InputKey]string, error) {
+	raw, present := inputs["expected_base"]
+	if !present {
+		return inputs, nil
+	}
+	isAuto, explicitRef, err := parseAutoExpectedBase(raw)
+	if err != nil {
+		return nil, err
+	}
+	if !isAuto {
+		return inputs, nil
+	}
+	if service.refHeads == nil {
+		return nil, fault.New(fault.UnsupportedCapability, "expected_base: auto is not configured on this server")
+	}
+
+	repoCandidate := firstNonEmptyInput(inputs, "resource_id", "repository", "resource", "repo_path")
+	if repoCandidate == "" {
+		repoCandidate = strings.TrimSpace(string(parsed.repository))
+	}
+	if repoCandidate == "" {
+		return nil, fault.New(fault.InvalidInput, "expected_base: auto requires a repository or resource_id input")
+	}
+
+	targetRef := explicitRef
+	if targetRef == "" {
+		rawRef := firstNonEmptyInput(inputs, "target_ref", "base_ref", "ref", "target_branch", "base_branch")
+		if rawRef != "" {
+			normalized, err := NormalizeGitRef(rawRef)
+			if err != nil {
+				return nil, fault.Wrap(fault.InvalidInput, "expected_base: auto target ref is invalid", err)
+			}
+			targetRef = normalized
+		}
+	}
+
+	resolved, err := service.refHeads.ResolveRefHead(ctx, RefHeadResolveRequest{
+		Scope:      scope,
+		Repository: repoCandidate,
+		Ref:        targetRef,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !IsValidGitCommitSHA(resolved.Commit) {
+		return nil, fault.New(fault.InternalFailure, fmt.Sprintf("resolved expected_base %q for %q is not a pinned commit SHA", resolved.Commit, repoCandidate))
+	}
+
+	pinned := cloneInputs(inputs)
+	pinned["expected_base"] = resolved.Commit
+	return pinned, nil
+}
+
+func parseAutoExpectedBase(raw string) (bool, string, error) {
+	if raw == api.ExpectedBaseAuto {
+		return true, "", nil
+	}
+	if after, ok := strings.CutPrefix(raw, api.ExpectedBaseAutoPrefix); ok {
+		if after == "" {
+			return false, "", fault.New(fault.InvalidInput, "expected_base auto:<ref> requires a non-empty ref")
+		}
+		normalized, err := NormalizeGitRef(after)
+		if err != nil {
+			return false, "", fault.Wrap(fault.InvalidInput, "expected_base auto ref is invalid", err)
+		}
+		return true, normalized, nil
+	}
+	return false, "", nil
+}
+
+func firstNonEmptyInput(inputs map[id.InputKey]string, keys ...id.InputKey) string {
+	for _, key := range keys {
+		if value := strings.TrimSpace(inputs[key]); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func subjectHasRemainingFields(subject definition.Subject, inputs map[id.InputKey]string) bool {
+	for _, value := range subject.Fields() {
+		if value.Kind != definition.SubjectReference || !value.Reference.Input || !value.Reference.Optional {
+			return true
+		}
+		if _, present := inputs[id.InputKey(value.Reference.Key)]; present {
+			return true
+		}
+	}
+	return false
+}
+
+func (service *AdmissionService) admitActions(ctx context.Context, scope tenancy.Scope, actor authorize.Principal, pipeline definition.Pipeline, inputs map[id.InputKey]string, defaultTimeout time.Duration) ([]AdmittedAction, []PinnedImage, []id.SecretName, error) {
 	actions := make([]AdmittedAction, 0, len(pipeline.Actions))
 	images := make([]PinnedImage, 0)
 	secretNames := make([]id.SecretName, 0)
@@ -377,6 +488,9 @@ func (service *AdmissionService) admitActions(ctx context.Context, scope tenancy
 			}
 			if request.Subject.Len() == 0 {
 				return nil, nil, nil, fault.New(fault.InvalidInput, fmt.Sprintf("action %q request has no subject", action.Name))
+			}
+			if !subjectHasRemainingFields(request.Subject, inputs) {
+				return nil, nil, nil, fault.New(fault.InvalidInput, fmt.Sprintf("action %q request subject has no remaining fields after omitting absent optional inputs", action.Name))
 			}
 			admitted.Kind = definition.ActionKindRequest
 			admitted.Request = &request

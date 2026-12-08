@@ -113,11 +113,12 @@ func Decode(data []byte, limits Limits) (definition.Pipeline, error) {
 }
 
 // parsedDocument is the full decode result: the Kernel definition plus the
-// admission-only declaration detail (typed input specifications and the
-// optional push trigger).
+// admission-only declaration detail (typed input specifications, optional
+// top-level repository resource id, optional push trigger, and completes_task).
 type parsedDocument struct {
 	pipeline      definition.Pipeline
 	inputs        []InputSpec
+	repository    resource.ResourceID
 	push          *PushTrigger
 	completesTask *bool
 }
@@ -318,7 +319,7 @@ func parsePipeline(root *yaml.Node) (parsedDocument, error) {
 		return parsedDocument{}, invalidInputf("pipeline declares no actions")
 	}
 
-	inputs, specs, err := parseInputs(inputsNode)
+	inputs, specs, defSpecs, err := parseInputs(inputsNode)
 	if err != nil {
 		return parsedDocument{}, err
 	}
@@ -344,6 +345,7 @@ func parsePipeline(root *yaml.Node) (parsedDocument, error) {
 	if err != nil {
 		return parsedDocument{}, err
 	}
+	annotateOptionalSubjectReferences(actions, specs)
 
 	var repositoryID resource.ResourceID
 	if repositoryNode != nil {
@@ -401,8 +403,16 @@ func parsePipeline(root *yaml.Node) (parsedDocument, error) {
 	}
 
 	parsed := parsedDocument{
-		pipeline:      definition.Pipeline{Inputs: inputs, Env: env, Scripts: scripts, Budget: budget, Actions: actions},
+		pipeline: definition.Pipeline{
+			Inputs:     inputs,
+			InputSpecs: defSpecs,
+			Env:        env,
+			Scripts:    scripts,
+			Budget:     budget,
+			Actions:    actions,
+		},
 		inputs:        specs,
+		repository:    repositoryID,
 		push:          push,
 		completesTask: completesTask,
 	}
@@ -412,16 +422,52 @@ func parsePipeline(root *yaml.Node) (parsedDocument, error) {
 	return parsed, nil
 }
 
-func parseInputs(node *yaml.Node) ([]id.InputKey, []InputSpec, error) {
+// annotateOptionalSubjectReferences marks subject input references whose
+// declared input is optional with no default so ResolveSubject omits them
+// cleanly when omitted at admission rather than failing or emitting "".
+func annotateOptionalSubjectReferences(actions []definition.Action, specs []InputSpec) {
+	if len(specs) == 0 {
+		return
+	}
+	optionalNoDefault := make(map[string]bool, len(specs))
+	for _, spec := range specs {
+		if !spec.Required && spec.Default == nil {
+			optionalNoDefault[string(spec.Key)] = true
+		}
+	}
+	if len(optionalNoDefault) == 0 {
+		return
+	}
+	for index := range actions {
+		if actions[index].Request == nil || actions[index].Request.Subject.Len() == 0 {
+			continue
+		}
+		fields := actions[index].Request.Subject.Fields()
+		changed := false
+		for name, value := range fields {
+			if value.Kind == definition.SubjectReference && value.Reference.Input && optionalNoDefault[value.Reference.Key] {
+				value.Reference.Optional = true
+				fields[name] = value
+				changed = true
+			}
+		}
+		if changed {
+			actions[index].Request.Subject = definition.NewSubject(fields)
+		}
+	}
+}
+
+func parseInputs(node *yaml.Node) ([]id.InputKey, []InputSpec, []definition.InputSpec, error) {
 	if node == nil {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	items, err := sequenceNodes(node, "inputs")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	keys := make([]id.InputKey, 0, len(items))
 	specs := make([]InputSpec, 0, len(items))
+	defSpecs := make([]definition.InputSpec, 0, len(items))
 	seen := make(map[id.InputKey]bool, len(items))
 	for index, item := range items {
 		var spec InputSpec
@@ -429,66 +475,149 @@ func parseInputs(node *yaml.Node) ([]id.InputKey, []InputSpec, error) {
 		case yaml.ScalarNode:
 			text, err := scalarValue(item, fmt.Sprintf("input %d", index))
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			key, err := id.ParseInputKey(text)
 			if err != nil {
-				return nil, nil, invalidInputWrap(fmt.Sprintf("input %d is invalid", index), err)
+				return nil, nil, nil, invalidInputWrap(fmt.Sprintf("input %d is invalid", index), err)
 			}
 			spec = InputSpec{Key: key, Kind: InputString, Required: true}
 		case yaml.MappingNode:
 			entries, err := mappingEntries(item, fmt.Sprintf("input %d", index))
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
-			var keyNode *yaml.Node
+			var (
+				keyNode     *yaml.Node
+				nameNode    *yaml.Node
+				defaultNode *yaml.Node
+				hasRequired bool
+				hasOptional bool
+			)
 			spec = InputSpec{Kind: InputString, Required: false}
 			for _, entry := range entries {
 				switch entry.key {
 				case "key":
 					keyNode = entry.value
+				case "name":
+					nameNode = entry.value
 				case "kind":
 					value, err := scalarValue(entry.value, "input kind")
 					if err != nil {
-						return nil, nil, err
+						return nil, nil, nil, err
 					}
 					spec.Kind = InputKind(value)
 					if !spec.Kind.Valid() {
-						return nil, nil, invalidInputf("input %d has unknown kind %q", index, value)
+						return nil, nil, nil, invalidInputf("input %d has unknown kind %q", index, value)
 					}
 				case "required":
 					value, err := boolValue(entry.value, "input required")
 					if err != nil {
-						return nil, nil, err
+						return nil, nil, nil, err
 					}
+					hasRequired = true
 					spec.Required = value
+				case "optional":
+					value, err := boolValue(entry.value, "input optional")
+					if err != nil {
+						return nil, nil, nil, err
+					}
+					hasOptional = true
+					spec.Required = !value
+				case "default":
+					defaultNode = entry.value
 				default:
-					return nil, nil, invalidInputf("input %d has unknown field %q", index, entry.key)
+					return nil, nil, nil, invalidInputf("input %d has unknown field %q", index, entry.key)
 				}
 			}
-			if keyNode == nil {
-				return nil, nil, invalidInputf("input %d has no key", index)
+			if keyNode != nil && nameNode != nil {
+				return nil, nil, nil, invalidInputf("input %d cannot declare both key and name", index)
 			}
-			value, err := scalarValue(keyNode, "input key")
+			if hasRequired && hasOptional {
+				return nil, nil, nil, invalidInputf("input %d cannot declare both required and optional", index)
+			}
+			idNode := keyNode
+			if idNode == nil {
+				idNode = nameNode
+			}
+			if idNode == nil {
+				return nil, nil, nil, invalidInputf("input %d has no key", index)
+			}
+			value, err := scalarValue(idNode, "input key")
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			key, err := id.ParseInputKey(value)
 			if err != nil {
-				return nil, nil, invalidInputWrap(fmt.Sprintf("input %d key is invalid", index), err)
+				return nil, nil, nil, invalidInputWrap(fmt.Sprintf("input %d key is invalid", index), err)
 			}
 			spec.Key = key
+			if defaultNode != nil {
+				defaultVal, err := parseInputDefault(defaultNode, spec, fmt.Sprintf("input %q default", spec.Key))
+				if err != nil {
+					return nil, nil, nil, err
+				}
+				spec.Default = &defaultVal
+			}
 		default:
-			return nil, nil, invalidInputf("input %d must be a string or a mapping", index)
+			return nil, nil, nil, invalidInputf("input %d must be a string or a mapping", index)
 		}
 		if seen[spec.Key] {
-			return nil, nil, invalidInputf("duplicate input key %q", spec.Key)
+			return nil, nil, nil, invalidInputf("duplicate input key %q", spec.Key)
 		}
 		seen[spec.Key] = true
 		keys = append(keys, spec.Key)
 		specs = append(specs, spec)
+		var defDefault *string
+		if spec.Default != nil {
+			copied := *spec.Default
+			defDefault = &copied
+		}
+		defSpecs = append(defSpecs, definition.InputSpec{
+			Key:      spec.Key,
+			Required: spec.Required,
+			Default:  defDefault,
+		})
 	}
-	return keys, specs, nil
+	return keys, specs, defSpecs, nil
+}
+
+func parseInputDefault(node *yaml.Node, spec InputSpec, label string) (string, error) {
+	if node == nil || node.Kind != yaml.ScalarNode || node.Tag == "!!null" {
+		return "", invalidInputf("%s must be a non-null scalar value", label)
+	}
+	switch spec.Kind {
+	case InputString:
+		if node.Tag != "!!str" {
+			return "", invalidInputf("%s must be a string value", label)
+		}
+		return node.Value, nil
+	case InputNumber:
+		if node.Tag != "!!str" && node.Tag != "!!int" && node.Tag != "!!float" {
+			return "", invalidInputf("%s must be a finite number", label)
+		}
+		if err := validateInputValue(spec, node.Value); err != nil {
+			return "", err
+		}
+		return node.Value, nil
+	case InputBoolean:
+		if node.Tag == "!!bool" {
+			value, err := boolValue(node, label)
+			if err != nil {
+				return "", err
+			}
+			return strconv.FormatBool(value), nil
+		}
+		if node.Tag != "!!str" {
+			return "", invalidInputf("%s must be a boolean", label)
+		}
+		if err := validateInputValue(spec, node.Value); err != nil {
+			return "", err
+		}
+		return node.Value, nil
+	default:
+		return "", invalidInputf("%s has unknown kind %q", label, spec.Kind)
+	}
 }
 
 func parseEnv(node *yaml.Node, label string) ([]definition.EnvVar, error) {

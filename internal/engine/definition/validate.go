@@ -44,6 +44,9 @@ func Validate(p Pipeline) error {
 	if err := validateInputKeys(p.Inputs); err != nil {
 		return err
 	}
+	if err := validateInputSpecs(p.Inputs, p.InputSpecs); err != nil {
+		return err
+	}
 	if err := validateEnv("pipeline env", p.Env); err != nil {
 		return err
 	}
@@ -71,7 +74,7 @@ func Validate(p Pipeline) error {
 		if action.Request == nil {
 			continue
 		}
-		if err := validateSubject(action.Request.Subject, p.Inputs, indices, outputs, index); err != nil {
+		if err := validateSubject(action.Request.Subject, p.Inputs, p.InputSpecs, indices, outputs, index); err != nil {
 			return err
 		}
 	}
@@ -89,6 +92,36 @@ func validateInputKeys(keys []id.InputKey) error {
 			return invalidInput("duplicate pipeline input key %q", key)
 		}
 		seen[key] = true
+	}
+	return nil
+}
+
+// validateInputSpecs checks structured input declarations and verifies they
+// match p.Inputs whenever both are populated.
+func validateInputSpecs(keys []id.InputKey, specs []InputSpec) error {
+	if len(specs) == 0 {
+		return nil
+	}
+	seen := make(map[id.InputKey]bool, len(specs))
+	for _, spec := range specs {
+		if _, err := id.ParseInputKey(string(spec.Key)); err != nil {
+			return fault.Wrap(fault.InvalidInput, fmt.Sprintf("invalid pipeline input key %q", spec.Key), err)
+		}
+		if seen[spec.Key] {
+			return invalidInput("duplicate pipeline input key %q", spec.Key)
+		}
+		seen[spec.Key] = true
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	if len(keys) != len(specs) {
+		return invalidInput("pipeline input_specs count (%d) does not match inputs count (%d)", len(specs), len(keys))
+	}
+	for _, key := range keys {
+		if !seen[key] {
+			return invalidInput("pipeline input %q is missing from input_specs", key)
+		}
 	}
 	return nil
 }
@@ -241,10 +274,17 @@ func declaredOutputs(action Action) map[id.OutputKey]bool {
 // validateSubject checks every subject value structurally and then verifies
 // that each direct reference names a declared input or an output declared by an
 // earlier action. Self and forward references are refused.
-func validateSubject(subject Subject, inputs []id.InputKey, indices map[id.ActionName]int, outputs map[id.ActionName]map[id.OutputKey]bool, self int) error {
-	declaredInputs := make(map[string]bool, len(inputs))
+func validateSubject(subject Subject, inputs []id.InputKey, specs []InputSpec, indices map[id.ActionName]int, outputs map[id.ActionName]map[id.OutputKey]bool, self int) error {
+	declaredInputs := make(map[string]bool, len(inputs)+len(specs))
 	for _, key := range inputs {
 		declaredInputs[string(key)] = true
+	}
+	optionalInputs := make(map[string]bool, len(specs))
+	for _, spec := range specs {
+		declaredInputs[string(spec.Key)] = true
+		if !spec.Required {
+			optionalInputs[string(spec.Key)] = true
+		}
 	}
 
 	fields := subject.Fields()
@@ -269,6 +309,9 @@ func validateSubject(subject Subject, inputs []id.InputKey, indices map[id.Actio
 			}
 			if !declaredInputs[reference.Key] {
 				return invalidInput("subject field %q references undeclared input %q", name, reference.Key)
+			}
+			if reference.Optional && !optionalInputs[reference.Key] {
+				return invalidInput("subject field %q marks required input %q as optional", name, reference.Key)
 			}
 			continue
 		}
@@ -320,8 +363,9 @@ func ParseReference(from string) (Reference, error) {
 // input values and the supplied map of outputs of actions that already
 // succeeded. Failed, pending and staged outputs are structurally unreachable:
 // they simply have no entry in the supplied map. Resolution never mutates the
-// admitted subject or the supplied maps, and a missing value is refused rather
-// than coerced from an empty one.
+// admitted subject or the supplied maps. Required missing values are refused
+// rather than coerced from an empty string; optional input references whose
+// input was omitted at admission are omitted cleanly from the resolved subject.
 func ResolveSubject(subject Subject, inputs map[string]string, succeeded map[id.ActionName]map[id.OutputKey]string) (Subject, error) {
 	fields := subject.Fields()
 	names := make([]string, 0, len(fields))
@@ -340,9 +384,12 @@ func ResolveSubject(subject Subject, inputs map[string]string, succeeded map[id.
 			resolved[name] = value
 			continue
 		}
-		literal, err := resolveReference(name, value.Reference, inputs, succeeded)
+		literal, present, err := resolveReference(name, value.Reference, inputs, succeeded)
 		if err != nil {
 			return Subject{}, err
+		}
+		if !present {
+			continue
 		}
 		resolved[name] = SubjectValue{Kind: SubjectLiteral, Literal: literal}
 	}
@@ -350,31 +397,36 @@ func ResolveSubject(subject Subject, inputs map[string]string, succeeded map[id.
 }
 
 // resolveReference resolves one direct lookup against the supplied values.
-func resolveReference(name string, reference Reference, inputs map[string]string, succeeded map[id.ActionName]map[id.OutputKey]string) (string, error) {
+// It returns present=false only when an optional input reference is absent from
+// inputs, instructing ResolveSubject to omit that subject field cleanly.
+func resolveReference(name string, reference Reference, inputs map[string]string, succeeded map[id.ActionName]map[id.OutputKey]string) (string, bool, error) {
 	if reference.Input {
 		if _, err := id.ParseInputKey(reference.Key); err != nil {
-			return "", fault.Wrap(fault.InvalidInput, fmt.Sprintf("subject field %q: invalid input reference key %q", name, reference.Key), err)
+			return "", false, fault.Wrap(fault.InvalidInput, fmt.Sprintf("subject field %q: invalid input reference key %q", name, reference.Key), err)
 		}
 		value, ok := inputs[reference.Key]
 		if !ok {
-			return "", invalidInput("subject field %q references unavailable input %q", name, reference.Key)
+			if reference.Optional {
+				return "", false, nil
+			}
+			return "", false, invalidInput("subject field %q references unavailable input %q", name, reference.Key)
 		}
-		return value, nil
+		return value, true, nil
 	}
 
 	if _, err := id.ParseActionName(reference.Action); err != nil {
-		return "", fault.Wrap(fault.InvalidInput, fmt.Sprintf("subject field %q: invalid reference action %q", name, reference.Action), err)
+		return "", false, fault.Wrap(fault.InvalidInput, fmt.Sprintf("subject field %q: invalid reference action %q", name, reference.Action), err)
 	}
 	if _, err := id.ParseOutputKey(reference.Key); err != nil {
-		return "", fault.Wrap(fault.InvalidInput, fmt.Sprintf("subject field %q: invalid reference output key %q", name, reference.Key), err)
+		return "", false, fault.Wrap(fault.InvalidInput, fmt.Sprintf("subject field %q: invalid reference output key %q", name, reference.Key), err)
 	}
 	outputs, ok := succeeded[id.ActionName(reference.Action)]
 	if !ok {
-		return "", invalidInput("subject field %q references action %q without succeeded outputs", name, reference.Action)
+		return "", false, invalidInput("subject field %q references action %q without succeeded outputs", name, reference.Action)
 	}
 	value, ok := outputs[id.OutputKey(reference.Key)]
 	if !ok {
-		return "", invalidInput("subject field %q references unavailable output %q of action %q", name, reference.Key, reference.Action)
+		return "", false, invalidInput("subject field %q references unavailable output %q of action %q", name, reference.Key, reference.Action)
 	}
-	return value, nil
+	return value, true, nil
 }

@@ -53,7 +53,7 @@ func TestAdmitActionsRefusesEmptyRequestDeclaration(t *testing.T) {
 					Name:    id.ActionName("review"),
 					Request: &refusal.request,
 				}},
-			}, 5*time.Minute)
+			}, nil, 5*time.Minute)
 			requireFaultClassInternal(t, err, fault.InvalidInput)
 			message, ok := fault.MessageOf(err)
 			if !ok || !strings.Contains(message, `"review"`) || !strings.Contains(message, refusal.message) {

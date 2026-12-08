@@ -224,10 +224,15 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		scriptResolver = provisioner
 		scriptExporter = provisioner
 	}
+	admissionRefHeads, err := readers.NewAdmissionRefHeadResolver(environment.scanner, refHeadReader)
+	if err != nil {
+		return nil, err
+	}
 	admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
 		Resolver: environment.registry,
 		Reader:   pipelinesAdapter,
 		Scripts:  scriptResolver,
+		RefHeads: admissionRefHeads,
 	})
 	if err != nil {
 		return nil, err
