@@ -134,7 +134,7 @@ Flags:
 	},
 	"task": {
 		usage:   "kodema task <subcommand> [arguments]",
-		summary: "Create, run, list, inspect, comment on, start, restart, ask, reply to, complete, and cancel tasks",
+		summary: "Create, run, list, inspect, comment on, start, restart, prompt, chat, ask, reply to, complete, and cancel tasks",
 		description: `Subcommands:
   create    kodema task create --project <id> --title <t> [--parent <task-id>] [--description <d>] [--pipeline <name|id>] [--input <k=v>] [--meta|--metadata <k=v>]
   run       kodema task run --project <id> --title <t> --pipeline <name|id> [--parent <task-id>] [--description <d>] [--input <k=v>] [--meta|--metadata <k=v>] [--completes-task=false|--no-complete]
@@ -143,6 +143,8 @@ Flags:
   comment   kodema task comment <task-id> [<body> | --stdin] [--ref <uri>...] [--project <id>] [--output <text|json>]
   start     kodema task start <task-id> [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--completes-task=false|--no-complete] [--expected-version <v>]
   restart   kodema task restart <task-id> [--reason <text>] [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--completes-task=false|--no-complete] [--expected-version <v>]
+  prompt    kodema task prompt <task-id> [message] [--stdin] [--service <svc>] [--mode chat|plan|implement|fix] [--pipeline <name>] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--no-watch]
+  chat      kodema task chat <task-id> [--service <svc>] [--mode chat|plan|implement|fix] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--watch]
   ask       kodema task ask [<task-id>] --question <text> --to <assignment> [--ref <ref>...]
   reply     kodema task reply <task-id> --answer <text>
   complete  kodema task complete <task-id> [--version <v>] [--reason <text>]
@@ -283,6 +285,51 @@ Flags:
   --reason <text>                    Optional completion summary/reason
   --idempotency-key <key>            Explicit idempotency key
   --output <table|json>              Output format`,
+	},
+	"task prompt": {
+		usage:   "kodema task prompt <task-id> [message] [--stdin] [--service <svc>] [--mode chat|plan|implement|fix] [--pipeline <name>] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--no-watch] [-p|--project <id>] [--output json|text]",
+		summary: "Post a prompt message to a task, run one agent or pipeline turn, and tail live progress",
+		description: `Posts [message] (or stdin with --stdin) to <task-id> via task.comment with
+optimistic-concurrency retry, ensures a single-turn harness pipeline for --service
+(auto-selecting when a single enabled project service exists) or starts --pipeline,
+and tails live project SSE events until the turn reaches a terminal state unless
+--no-watch is set.
+
+Flags:
+  --stdin                     Read prompt message from standard input
+  --service <svc>             Target harness service ID (auto-selected when 1 enabled service exists)
+  --mode <mode>               Turn mode: chat (default), plan, implement, or fix
+  --pipeline <name|id>        Run a specific stored pipeline instead of the single-turn harness pipeline
+  --repo <repo>               Optional repository input for the turn
+  --base-ref <ref>            Optional base Git ref input for the turn
+  --session <fresh|reuse>     Optional harness session policy
+  --no-watch                  Return immediately after starting the turn without tailing SSE events
+  -p, --project <id>          Project ID (defaults to global --project or KODEMA_PROJECT)
+  --output <text|json>        Output format (default: text)`,
+	},
+	"task chat": {
+		usage:   "kodema task chat <task-id> [--service <svc>] [--mode chat|plan|implement|fix] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--watch] [-p|--project <id>]",
+		summary: "Open an interactive or watch-only live conversation loop on a task thread",
+		description: `Displays the task header and existing conversation messages, subscribes to live
+project SSE events for incoming teammate comments and agent turn progress, and
+enters an interactive prompt loop (or read-only watch stream with --watch).
+
+Interactive commands:
+  <message> or @agent <msg>   Post comment and run a turn in the active mode
+  /note <msg>                 Post a human comment only (no agent turn)
+  /mode <chat|plan|implement|fix>  Update active turn mode
+  /run <pipeline> [k=v...]    Run a stored pipeline on the task and tail progress
+  /status                     Refresh and print task, execution, and branch status
+  /quit                       Exit cleanly and close the live event stream
+
+Flags:
+  --service <svc>             Target harness service ID (auto-selected when 1 enabled service exists)
+  --mode <mode>               Initial turn mode: chat (default), plan, implement, or fix
+  --repo <repo>               Optional repository input for turns
+  --base-ref <ref>            Optional base Git ref input for turns
+  --session <fresh|reuse>     Optional harness session policy
+  --watch                     Stream live task events without reading interactive input
+  -p, --project <id>          Project ID (defaults to global --project or KODEMA_PROJECT)`,
 	},
 	"member": {
 		usage:   "kodema member <subcommand> [arguments]",

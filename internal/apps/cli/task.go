@@ -30,7 +30,7 @@ const (
 // runTask dispatches the ergonomic `kodema task` subcommands.
 func runTask(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
 	if len(args) == 0 {
-		return usage(ports.Err, "task requires a subcommand (create|run|list|show|comment|start|restart|ask|reply|cancel|complete)")
+		return usage(ports.Err, "task requires a subcommand (create|run|list|show|comment|start|restart|prompt|chat|ask|reply|cancel|complete)")
 	}
 	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		return runHelp(ports.Out, ports.Err, append([]string{"task"}, args[1:]...))
@@ -48,6 +48,10 @@ func runTask(ctx context.Context, config Config, args []string, ports Ports, dep
 		return runTaskStartOrRestart(ctx, config, args[1:], ports, deps, false)
 	case "restart":
 		return runTaskStartOrRestart(ctx, config, args[1:], ports, deps, true)
+	case "prompt":
+		return runTaskPrompt(ctx, config, args[1:], ports, deps)
+	case "chat":
+		return runTaskChat(ctx, config, args[1:], ports, deps)
 	case "ask":
 		return runTaskAsk(ctx, config, args[1:], ports, deps)
 	case "reply":
