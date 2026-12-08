@@ -141,6 +141,9 @@ func runUse(_ context.Context, config Config, args []string, ports Ports, deps C
 	if hasHelpFlag(args) {
 		return runHelp(ports.Out, ports.Err, []string{"use"})
 	}
+	if deps.ExplicitProject {
+		return usage(ports.Err, "--project cannot be used with 'kodema use'; pass the project as a positional argument (e.g. 'kodema use <project>')")
+	}
 	var (
 		clearFlag  bool
 		outputFlag string
@@ -164,7 +167,7 @@ func runUse(_ context.Context, config Config, args []string, ports Ports, deps C
 	}
 
 	// Clear mode: `kodema use --clear` or `kodema use -`.
-	if clearFlag || (len(positionals) == 1 && positionals[0] == "-") {
+	if clearFlag || (len(positionals) == 1 && strings.TrimSpace(positionals[0]) == "-") {
 		if _, err := clearActiveProject(ports.Files, deps); err != nil {
 			return failure(ports.Err, err)
 		}

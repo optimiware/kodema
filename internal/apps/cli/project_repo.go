@@ -57,11 +57,40 @@ func isVersionConflictError(err error) bool {
 	return false
 }
 
+func isUnsupportedOpenPolicyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(publicMessage(err)), `unknown field "policy"`)
+}
+
+func annotateRepositoryCreateError(err error, openPolicy bool) error {
+	if !openPolicy || !isUnsupportedOpenPolicyError(err) {
+		return err
+	}
+	return &hintedError{
+		err:  fmt.Errorf("the server does not yet support --open repository policy: %w", err),
+		hint: "upgrade the Kodema server or re-run without --open to create the repository with the default policy",
+	}
+}
+
+func formatInitRepoRecoveryCmd(repoName, defaultBranch string, openFlag bool) string {
+	parts := []string{"kodema", "repo", "create", repoName}
+	if defaultBranch != "" && defaultBranch != api.DefaultRepositoryBranch {
+		parts = append(parts, "--default-branch", defaultBranch)
+	}
+	if openFlag {
+		parts = append(parts, "--open")
+	}
+	return strings.Join(parts, " ")
+}
+
 type initResult struct {
 	ProjectID     string                      `json:"project_id"`
 	Name          string                      `json:"name"`
 	Version       uint64                      `json:"version"`
 	ActiveProject string                      `json:"active_project"`
+	EnvOverride   string                      `json:"env_override,omitempty"`
 	Policy        string                      `json:"policy,omitempty"`
 	Repository    *api.RepositoryCreateResult `json:"repository,omitempty"`
 }
@@ -214,7 +243,15 @@ func runInit(ctx context.Context, config Config, args []string, ports Ports, dep
 		}
 		repoRes, err := ports.Client.Invoke(ctx, repoInvocation)
 		if err != nil {
-			hint := fmt.Sprintf("project %q was created; run 'kodema use %s' and 'kodema repo create %s' once ready", createdProject.ProjectID, createdProject.ProjectID, projectID)
+			if openFlag && isUnsupportedOpenPolicyError(err) {
+				retryCmd := formatInitRepoRecoveryCmd(projectID, defaultBranch, false)
+				return failure(ports.Err, &hintedError{
+					err:  fmt.Errorf("created project %q, but the server does not yet support --open repository policy for default repository %q: %w", createdProject.ProjectID, projectID, err),
+					hint: fmt.Sprintf("project %q was created; upgrade the Kodema server, or run 'kodema use %s' and '%s' to create the repository with the default policy", createdProject.ProjectID, createdProject.ProjectID, retryCmd),
+				})
+			}
+			retryCmd := formatInitRepoRecoveryCmd(projectID, defaultBranch, openFlag)
+			hint := fmt.Sprintf("project %q was created; run 'kodema use %s' and '%s' once ready", createdProject.ProjectID, createdProject.ProjectID, retryCmd)
 			if isVersionConflictError(err) {
 				hint = fmt.Sprintf("project %q was created, but repository %q already exists; run 'kodema use %s' to select the project", createdProject.ProjectID, projectID, createdProject.ProjectID)
 			}
@@ -236,15 +273,22 @@ func runInit(ctx context.Context, config Config, args []string, ports Ports, dep
 
 	// Step 3: Persist active project context.
 	if _, err := saveActiveProject(ports.Files, deps, createdProject.ProjectID); err != nil {
+		if createdRepo != nil {
+			return failure(ports.Err, fmt.Errorf("created project %q and repository %q, but failed to save active project context: %w", createdProject.ProjectID, createdRepo.Name, err))
+		}
 		return failure(ports.Err, fmt.Errorf("created project %q, but failed to save active project context: %w", createdProject.ProjectID, err))
 	}
 
+	envOverride := strings.TrimSpace(resolveEnv(deps)("KODEMA_PROJECT"))
 	out := initResult{
 		ProjectID:     createdProject.ProjectID,
 		Name:          displayName,
 		Version:       createdProject.Version,
 		ActiveProject: createdProject.ProjectID,
 		Repository:    createdRepo,
+	}
+	if envOverride != "" && envOverride != createdProject.ProjectID {
+		out.EnvOverride = envOverride
 	}
 	if openFlag {
 		out.Policy = "open"
@@ -258,6 +302,9 @@ func runInit(ctx context.Context, config Config, args []string, ports Ports, dep
 
 	fmt.Fprintf(ports.Out, "project_id\t%s\nname\t%s\nversion\t%d\nactive_project\t%s\n",
 		out.ProjectID, out.Name, out.Version, out.ActiveProject)
+	if out.EnvOverride != "" {
+		fmt.Fprintf(ports.Out, "env_override\t%s (KODEMA_PROJECT)\n", out.EnvOverride)
+	}
 	if out.Repository != nil {
 		fmt.Fprintf(ports.Out, "repository\t%s\nresource_id\t%s\ndefault_branch\t%s\n",
 			orDash(out.Repository.Name),
@@ -522,6 +569,9 @@ func runRepoCreate(ctx context.Context, config Config, args []string, ports Port
 	if len(positionals) > 1 {
 		return usage(ports.Err, fmt.Sprintf("unexpected argument %q", positionals[1]))
 	}
+	if seen["--path"] && len(positionals) > 0 {
+		return usage(ports.Err, "--path cannot be combined with a positional repository <name>")
+	}
 	if len(positionals) == 0 && !seen["--path"] {
 		return usage(ports.Err, "repo create requires <name> (or --path <explicit>)")
 	}
@@ -608,7 +658,7 @@ func runRepoCreate(ctx context.Context, config Config, args []string, ports Port
 	}
 	result, err := ports.Client.Invoke(ctx, invocation)
 	if err != nil {
-		return failure(ports.Err, err)
+		return failure(ports.Err, annotateRepositoryCreateError(err, openFlag))
 	}
 	if format == OutputJSON {
 		if err := renderResult(ports.Out, OutputJSON, result); err != nil {

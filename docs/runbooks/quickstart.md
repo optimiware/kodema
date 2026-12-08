@@ -218,6 +218,7 @@ CLI context using `kodema init`, switch projects with `kodema use`, or add
 additional project-namespaced repositories with `kodema repo create`:
 
 ```sh
+unset KODEMA_PROJECT                     # env.sh exports KODEMA_PROJECT=project-local, which overrides 'kodema use' (or pass -p pomodoro)
 kodema init pomodoro                     # creates project + repo "pomodoro" and sets active project
 kodema repo create api                   # creates "pomodoro/api" (resource git-pomodoro-api)
 kodema repo create --path shared-utils   # escape hatch for an explicit un-namespaced path

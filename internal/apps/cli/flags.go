@@ -186,8 +186,9 @@ func resolveExplicitProject(flagValue string, seenFlag bool, config Config, deps
 //  1. explicit subcommand -p/--project flag
 //  2. explicit global --project flag (deps.ExplicitProject)
 //  3. KODEMA_PROJECT environment variable
-//  4. active project persisted by `kodema use`
-//  5. ambient config.Project fallback (config file or `kodema up` default)
+//  4. explicit --config / KODEMA_CONFIG file "project" (deps.ExplicitConfigProject)
+//  5. active project persisted by `kodema use`
+//  6. ambient config.Project fallback (default config file or `kodema up` discovery)
 func resolveProject(flagValue string, config Config, ports Ports, deps CommandDeps) string {
 	if trimmed := strings.TrimSpace(flagValue); trimmed != "" {
 		return trimmed
@@ -199,6 +200,11 @@ func resolveProject(flagValue string, config Config, ports Ports, deps CommandDe
 	}
 	if envProj := strings.TrimSpace(resolveEnv(deps)("KODEMA_PROJECT")); envProj != "" {
 		return envProj
+	}
+	if deps.ExplicitConfigProject {
+		if cfgProj := strings.TrimSpace(config.Project); cfgProj != "" {
+			return cfgProj
+		}
 	}
 	if ctxProj := readActiveProject(ports.Files, deps); ctxProj != "" {
 		return ctxProj

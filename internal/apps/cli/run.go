@@ -250,7 +250,7 @@ func runCall(ctx context.Context, config Config, args []string, ports Ports, dep
 
 	if field := operationRouteParamField(operation, "project"); field != "" {
 		var projectID string
-		if isTenantScopedMembershipOp(operation) {
+		if isTenantScopedProjectParamOp(operation) {
 			var projErr error
 			projectID, projErr = resolveExplicitProject(projectFlag, seen["--project"], config, deps)
 			if projErr != nil {
@@ -359,9 +359,13 @@ func runCallSchema(ports Ports, operation string) int {
 	return ExitSuccess
 }
 
-func isTenantScopedMembershipOp(operation string) bool {
+// isTenantScopedProjectParamOp reports whether operation is tenant-scoped
+// (ScopeTenant) while still carrying a {project} route parameter. Such
+// operations must never implicitly inherit KODEMA_PROJECT, `kodema use`, or
+// ambient config defaults.
+func isTenantScopedProjectParamOp(operation string) bool {
 	switch operation {
-	case "membership.grant", "membership.revoke", "membership.list":
+	case "project.update", "membership.grant", "membership.revoke", "membership.list":
 		return true
 	default:
 		return false

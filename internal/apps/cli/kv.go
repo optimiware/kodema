@@ -89,7 +89,7 @@ func runKVPut(ctx context.Context, config Config, args []string, ports Ports, de
 		return failure(ports.Err, err)
 	}
 	if projectID == "" {
-		return usage(ports.Err, "kv put requires --project <id> (or KODEMA_PROJECT)")
+		return usage(ports.Err, "kv put requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
 	}
 
 	result, err := client.KVPut(ctx, ports.Client, projectID, data, strings.TrimSpace(contentTypeFlag))
@@ -145,7 +145,7 @@ func runKVGet(ctx context.Context, config Config, args []string, ports Ports, de
 		return failure(ports.Err, err)
 	}
 	if projectID == "" {
-		return usage(ports.Err, "kv get requires --project <id> (or KODEMA_PROJECT)")
+		return usage(ports.Err, "kv get requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
 	}
 
 	obj, err := client.KVGet(ctx, ports.Client, projectID, key)
@@ -178,9 +178,9 @@ func runKVGet(ctx context.Context, config Config, args []string, ports Ports, de
 	return ExitSuccess
 }
 
-// resolveKVProject resolves the target project from --project, config,
-// KODEMA_PROJECT, or (inside a workload container where KODEMA_EXECUTION is
-// set) automatically from principal.whoami.
+// resolveKVProject resolves the target project from --project, KODEMA_PROJECT,
+// 'kodema use', config, or (inside a workload container where KODEMA_EXECUTION
+// is set) automatically from principal.whoami.
 func resolveKVProject(ctx context.Context, flagValue string, config Config, ports Ports, deps CommandDeps) (string, error) {
 	if projectID := resolveProject(flagValue, config, ports, deps); projectID != "" {
 		return projectID, nil

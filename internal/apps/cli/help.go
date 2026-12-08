@@ -72,7 +72,7 @@ over the authorized HTTP Server-Sent Events endpoint (GET /api/v1/projects/{proj
 Automatically decodes base64 event data JSON into readable summaries or raw JSON objects.
 
 Flags:
-  --project, -p <id>     Project ID (defaults to global --project or KODEMA_PROJECT)
+  --project, -p <id>     Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
   --type, -t <type>      Filter by lifecycle event type (repeatable or comma-separated)
   --since, --after <cur> Opaque event cursor to resume after
   --limit, -n <n>        Maximum events to read (or emit before stopping in --follow)
@@ -82,13 +82,13 @@ Flags:
 	"inbox": {
 		usage:   "kodema inbox [--project <id>] [--kind <kind>] [--wide] [--wait] [--output <table|json>]",
 		summary: "List or wait for pending request approvals, waiting tasks, and failed tasks",
-		description: `Queries task.inbox for the project (defaulting to --project or KODEMA_PROJECT)
+		description: `Queries task.inbox for the project (defaulting to --project, KODEMA_PROJECT, or 'kodema use')
 and renders a table of actionable items (KIND, TASK, EXECUTION, ACTION, VERSION, PROMPT/SUMMARY).
 Stale git.ref.update requests whose target ref has moved are marked with a STALE badge.
 With --wait, blocks on the project live event stream until at least one actionable item appears.
 
 Flags:
-  --project <id>         Project ID (defaults to global --project or KODEMA_PROJECT)
+  --project <id>         Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
   --kind <kind>          Filter by inbox kind (request, waiting_task, failed_task; repeatable)
   -w, --wide             Do not truncate long subject values or question text
   --wait                 Block until an actionable inbox item is present or arrives
@@ -153,7 +153,7 @@ Flags:
 		description: `Invokes task.create with an auto-generated idempotency key.
 
 Flags:
-  --project <id>              Project ID (defaults to global --project or KODEMA_PROJECT)
+  --project <id>              Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
   --parent <task-id>          Optional parent task ID in the same project
   --title <text>              Task title (required)
   --description <text>        Optional task description
@@ -168,7 +168,7 @@ Flags:
 Accepts either a stored pipeline ID (pipeline-...) or a pipeline name (resolved via pipeline.list).
 
 Flags:
-  --project <id>              Project ID (defaults to global --project or KODEMA_PROJECT)
+  --project <id>              Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
   --parent <task-id>          Optional parent task ID in the same project
   --title <text>              Task title (required)
   --pipeline <name|id>        Pipeline name or ID to run (required)
@@ -181,7 +181,7 @@ Flags:
 	"task list": {
 		usage:       "kodema task list [--project <id>] [--state <state>] [--parent <task-id>]",
 		summary:     "List tasks in a project",
-		description: `Lists tasks for --project (or KODEMA_PROJECT), optionally filtered by --state and/or --parent.`,
+		description: `Lists tasks for --project (or KODEMA_PROJECT / 'kodema use'), optionally filtered by --state and/or --parent.`,
 	},
 	"task show": {
 		usage:       "kodema task show <task-id>",
@@ -197,7 +197,7 @@ completed stage to a new pipeline stage). Passing --input or --input-from-output
 atomically in the same transaction.
 
 Flags:
-  --project, -p <id>                      Project ID for resolving --pipeline by name (defaults to KODEMA_PROJECT)
+  --project, -p <id>                      Project ID for resolving --pipeline by name (defaults to KODEMA_PROJECT or 'kodema use')
   --pipeline <name|id>                    Optional pipeline name or ID to switch to atomically
   --input <k=v>                           Pipeline input key=value pair (repeatable)
   --input-from-output <k=action.output>   Read input value from the task's latest succeeded execution (repeatable)
@@ -215,7 +215,7 @@ for confirmed stop of its predecessor before activating.
 
 Flags:
   --reason <text>                         Optional reason recorded for superseding the active execution
-  --project, -p <id>                      Project ID for resolving --pipeline by name (defaults to KODEMA_PROJECT)
+  --project, -p <id>                      Project ID for resolving --pipeline by name (defaults to KODEMA_PROJECT or 'kodema use')
   --pipeline <name|id>                    Optional pipeline name or ID to switch to atomically
   --input <k=v>                           Pipeline input key=value pair (repeatable)
   --input-from-output <k=action.output>   Read input value from the task's latest succeeded execution (repeatable)
@@ -324,7 +324,9 @@ or the user config directory alongside config.json and session.json).
 Project-scoped commands resolve the project in precedence order:
   1. Explicit -p / --project flag
   2. KODEMA_PROJECT environment variable
-  3. Active project set by 'kodema use'
+  3. Explicit --config / KODEMA_CONFIG file "project"
+  4. Active project set by 'kodema use'
+  5. Ambient default (default config file or 'kodema up' discovery)
 
 Tenant-scoped commands (such as 'kodema member' and 'kodema project') never
 inherit the active project implicitly.
@@ -375,13 +377,13 @@ Flags:
 		usage:   "kodema repo <create|list|grant|protect> [arguments]",
 		summary: "Provision, list, and configure policy for managed Git repositories",
 		description: `Subcommands:
-  create   kodema repo create [<name>] [--path <explicit>] [--project <id>] [--default-branch <branch>] [--open] [--empty] [--output <table|json>]
+  create   kodema repo create (<name> | --path <explicit>) [--project <id>] [--default-branch <branch>] [--open] [--empty] [--output <table|json>]
   list     kodema repo list [--project <id>] [--output <table|json>]
   grant    kodema repo grant <repo> --service <svc>|--role <role> --refs <ref-or-prefix> --perm <R|RW|RW+> [--project <id>]
   protect  kodema repo protect <repo> [--branch main] [--reviewer reviewer] [--project <id>]`,
 	},
 	"repo create": {
-		usage:   "kodema repo create [<name>] [--path <explicit>] [--project <id>] [--default-branch <branch>] [--open|--policy <governed|open>] [--empty] [--resource-id <id>] [--binding-id <id>] [--service-id <id>] [--trusted-origin <url>...] [--output <table|json>]",
+		usage:   "kodema repo create (<name> | --path <explicit>) [--project <id>] [--default-branch <branch>] [--open|--policy <governed|open>] [--empty] [--resource-id <id>] [--binding-id <id>] [--service-id <id>] [--trusted-origin <url>...] [--output <table|json>]",
 		summary: "Provision a Git repository and register its project resource binding",
 		description: `Onboards a Git repository in one step via repository.create: registers the
 project's Git resource binding (with instance-derived trusted_origins, enforcing
@@ -406,7 +408,7 @@ Repository naming:
 
 Flags:
   --project, -p <id>         Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
-  --path <explicit>          Exact tenant-relative repository path (escape hatch; skips auto-namespacing)
+  --path <explicit>          Exact tenant-relative repository path (escape hatch; skips auto-namespacing; cannot be combined with <name>)
   --default-branch <branch>  Initial default branch name (default: main)
   --open                     Use the open/prototype policy preset (no approval gate on default branch)
   --policy <governed|open>   Policy preset (default: governed)
@@ -606,7 +608,7 @@ without its .yaml or .yml extension (for example, ci/build.yaml is stored as pip
 	"pipeline list": {
 		usage:       "kodema pipeline list [--project <id>] [--output <table|json>]",
 		summary:     "List stored pipelines in a project",
-		description: `Lists stored pipelines for --project (or KODEMA_PROJECT) via pipeline.list.`,
+		description: `Lists stored pipelines for --project (or KODEMA_PROJECT / 'kodema use') via pipeline.list.`,
 	},
 	"pipeline show": {
 		usage:   "kodema pipeline show <name|id> [--project <id>] [--yaml] [--output <table|json>]",
@@ -615,7 +617,7 @@ without its .yaml or .yml extension (for example, ci/build.yaml is stored as pip
 stored pipeline name (resolved via pipeline.list).
 
 Flags:
-  --project <id>         Project ID (defaults to global --project or KODEMA_PROJECT)
+  --project <id>         Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
   --yaml                 Print only the raw pipeline YAML bytes to stdout
   --output <table|json>  Output format`,
 	},
@@ -627,7 +629,7 @@ a stored pipeline name. When --expected-version is omitted, looks up the current
 pipeline version via pipeline.list automatically.
 
 Flags:
-  --project <id>          Project ID (defaults to global --project or KODEMA_PROJECT)
+  --project <id>          Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
   --expected-version <v>  Expected pipeline version (auto-fetched when omitted)
   --idempotency-key <k>   Explicit idempotency key
   --output <table|json>   Output format`,
@@ -644,10 +646,10 @@ Flags:
 	"execution list": {
 		usage:   "kodema execution list [--project <id>] [--task <id>] [--pipeline <name|id>] [--state <state>] [--output <table|json>]",
 		summary: "List executions in a project",
-		description: `Lists executions for --project (or KODEMA_PROJECT) via execution.list.
+		description: `Lists executions for --project (or KODEMA_PROJECT / 'kodema use') via execution.list.
 
 Flags:
-  --project <id>         Project ID (defaults to global --project or KODEMA_PROJECT)
+  --project <id>         Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
   --task <id>            Filter by task ID
   --pipeline <name|id>   Filter by pipeline name or ID
   --state <state>        Filter by execution state (queued, running, succeeded, failed, cancelled)
@@ -678,7 +680,7 @@ inspects the execution to read its current version and generates an idempotency 
 	"service list": {
 		usage:       "kodema service list [--project <id> | --tenant-wide] [--output <table|json>]",
 		summary:     "List project or tenant-wide service accounts",
-		description: `Lists service accounts for --project (or KODEMA_PROJECT), or tenant-wide service accounts with --tenant-wide, via service.list.`,
+		description: `Lists service accounts for --project (or KODEMA_PROJECT / 'kodema use'), or tenant-wide service accounts with --tenant-wide, via service.list.`,
 	},
 	"service update": {
 		usage:       "kodema service update <service-id> [--project <id>] [--role <r>[,<r>...]] [--expected-version <v>]",
@@ -745,7 +747,7 @@ Looks up the service version via service.list when --expected-version is omitted
 	"secret list": {
 		usage:       "kodema secret list [--project <id>] [--output <table|json>]",
 		summary:     "List project secret metadata (names and versions, never values)",
-		description: `Lists secret metadata for --project (or KODEMA_PROJECT) via secret.metadata.list.`,
+		description: `Lists secret metadata for --project (or KODEMA_PROJECT / 'kodema use') via secret.metadata.list.`,
 	},
 	"secret delete": {
 		usage:   "kodema secret delete <name> [--project <id>] [--expected-version <v>] [--output <table|json>]",
@@ -774,7 +776,7 @@ stdout (or structured metadata JSON with --output json). Re-putting identical
 bytes in the same project is idempotent and returns the same key.
 
 Flags:
-  --project, -p <id>       Project ID (auto-resolved inside workload containers)
+  --project, -p <id>       Project ID (defaults to global --project, KODEMA_PROJECT, 'kodema use', or workload identity)
   --content-type <mime>    Optional MIME content type (default: application/octet-stream)
   --output <table|json>    Output format`,
 	},
@@ -785,7 +787,7 @@ Flags:
 bytes to stdout (or to --out <file>), or JSON metadata+content with --output json.
 
 Flags:
-  --project, -p <id>       Project ID (auto-resolved inside workload containers)
+  --project, -p <id>       Project ID (defaults to global --project, KODEMA_PROJECT, 'kodema use', or workload identity)
   --out <file>             Write exact retrieved bytes to <file> instead of stdout
   --output <table|json>    Output format`,
 	},
@@ -807,7 +809,7 @@ Exit codes:
   2   Usage or validation error
 
 Flags:
-  --project <id>   Project ID (defaults to global --project or KODEMA_PROJECT)
+  --project <id>   Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
   --input <k=v>    Pipeline input key=value pair (repeatable)
   -d, --detach     Print the execution ID and exit 0 immediately without waiting`,
 	},
@@ -1061,8 +1063,16 @@ func runHelp(out, errOut io.Writer, args []string) int {
 		writeCommandSummary(out)
 		return ExitSuccess
 	}
+<<<<<<< HEAD
 	if filtered[0] == "membership" {
 		filtered[0] = "member"
+=======
+	switch filtered[0] {
+	case "membership":
+		filtered[0] = "member"
+	case "repository":
+		filtered[0] = "repo"
+>>>>>>> ccc110d (fix(cli): address PR #129 review findings for use, init, and repo create)
 	}
 	if len(filtered) == 3 {
 		compound := filtered[0] + " " + filtered[1] + " " + filtered[2]

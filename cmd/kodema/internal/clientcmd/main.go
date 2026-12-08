@@ -60,9 +60,8 @@ type cliDeps struct {
 
 func defaultCLIDeps() cliDeps {
 	return cliDeps{
-		runCLI:  cli.RunWithDeps,
-		stdin:   os.Stdin,
-		homeDir: os.UserHomeDir,
+		runCLI: cli.RunWithDeps,
+		stdin:  os.Stdin,
 	}
 }
 
@@ -134,8 +133,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps cliD
 			Err: stderr,
 		}, cli.CommandDeps{Env: deps.environment})
 	}
-	if isOfflineDocsOrContextCommand(flags.Args()) && !flagSet(flags, "ca-file") && !flagSet(flags, "config") {
+	if isOfflineCommand(flags.Args()) && !flagSet(flags, "ca-file") && !flagSet(flags, "config") {
+		environment := deps.environment
+		if environment == nil {
+			environment = os.Getenv
+		}
+		homeDir := deps.homeDir
+		if homeDir == nil {
+			homeDir = os.UserHomeDir
+		}
 		offlineConfig := cli.Config{Output: cli.OutputFormat(*output)}
+		if flagSet(flags, "project") {
+			offlineConfig.Project = *project
+		}
 		if offlineConfig.Output == "" && !flagSet(flags, "output") && !envSet("KODEMA_OUTPUT") {
 			if cfgPath := strings.TrimSpace(*configFile); cfgPath != "" {
 				if data, err := os.ReadFile(cfgPath); err == nil {
@@ -149,7 +159,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps cliD
 			Files: userlandfs.FileSystem{},
 			Out:   stdout,
 			Err:   stderr,
-		}, cli.CommandDeps{HomeDir: deps.homeDir})
+		}, cli.CommandDeps{
+			HomeDir:         homeDir,
+			Env:             environment,
+			ExplicitProject: flagSet(flags, "project"),
+			ContextFile:     defaultContextFile(environment, deps.homeDir),
+		})
 	}
 
 	homeDir := deps.homeDir
@@ -157,10 +172,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps cliD
 		homeDir = os.UserHomeDir
 	}
 
-	config, rootCAs, serverExplicit, code := loadConfig(flags, *configFile, serverURL, *caFile, *credentialFile, sessionFile, *output, *project, trustedOrigins, homeDir, stderr)
+	loadedCfg, code := loadConfig(flags, *configFile, serverURL, *caFile, *credentialFile, sessionFile, *output, *project, trustedOrigins, homeDir, stderr)
 	if code != 0 {
 		return code
 	}
+	config := loadedCfg.config
+	rootCAs := loadedCfg.rootCAs
+	serverExplicit := loadedCfg.serverExplicit
+	explicitConfigProject := loadedCfg.explicitConfigProject
 	if strings.TrimSpace(config.SessionFile) != "" {
 		sessionFile = config.SessionFile
 	}
@@ -260,18 +279,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps cliD
 		ExplicitCredentialFile: flagSet(flags, "credential-file"),
 		ExplicitSessionFile:    flagSet(flags, "session") || flagSet(flags, "session-file"),
 		ExplicitProject:        flagSet(flags, "project"),
-		ContextFile:            defaultContextFile(environment),
+		ExplicitConfigProject:  explicitConfigProject,
+		ContextFile:            defaultContextFile(environment, deps.homeDir),
 		GitConfig:              runSystemGitConfig,
 		GitRun:                 runSystemGit,
 		Env:                    environment,
 	})
 }
 
-func isOfflineDocsOrContextCommand(args []string) bool {
+func isOfflineCommand(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
-	if args[0] == "docs" {
+	if args[0] == "docs" || args[0] == "use" {
 		return true
 	}
 	return args[0] == "context" && len(args) >= 2 && (args[1] == "list" || args[1] == "show")
@@ -750,6 +770,13 @@ func validateBrowserTarget(raw string) error {
 	}
 }
 
+type loadedConfig struct {
+	config                cli.Config
+	rootCAs               *x509.CertPool
+	serverExplicit        bool
+	explicitConfigProject bool
+}
+
 // loadConfig merges the configuration file with the explicit flags and
 // environment values. Explicit flags and environment values win over the file.
 // When no server is configured and a local default `kodema up` instance is
@@ -758,22 +785,24 @@ func validateBrowserTarget(raw string) error {
 // variables. A missing default file is not an error; an explicitly requested
 // unreadable file, an unreadable/invalid --ca-file and an invalid configuration
 // are usage refusals.
-func loadConfig(flags *flag.FlagSet, configFile, serverURL, caFile, credentialFile, sessionFile, output, project string, trustedOrigins stringList, homeDir func() (string, error), stderr io.Writer) (cli.Config, *x509.CertPool, bool, int) {
+func loadConfig(flags *flag.FlagSet, configFile, serverURL, caFile, credentialFile, sessionFile, output, project string, trustedOrigins stringList, homeDir func() (string, error), stderr io.Writer) (loadedConfig, int) {
 	explicitConfig := flagSet(flags, "config") || envSet("KODEMA_CONFIG")
 	config := cli.Config{}
+	explicitConfigProject := false
 	if configPath := strings.TrimSpace(configFile); configPath != "" {
 		data, err := os.ReadFile(configPath)
 		switch {
 		case err == nil:
 			loaded, parseErr := cli.ParseConfig(data)
 			if parseErr != nil {
-				return cli.Config{}, nil, false, usage(stderr, parseErr.Error())
+				return loadedConfig{}, usage(stderr, parseErr.Error())
 			}
 			config = loaded
+			explicitConfigProject = explicitConfig && strings.TrimSpace(loaded.Project) != ""
 		case errors.Is(err, fs.ErrNotExist) && !explicitConfig:
 			// No default configuration file is a normal workstation state.
 		default:
-			return cli.Config{}, nil, false, usage(stderr, fmt.Sprintf("config %q is unreadable", configPath))
+			return loadedConfig{}, usage(stderr, fmt.Sprintf("config %q is unreadable", configPath))
 		}
 	}
 	serverFlag := flagSet(flags, "server") || flagSet(flags, "server-url") || flagSet(flags, "url")
@@ -784,7 +813,7 @@ func loadConfig(flags *flag.FlagSet, configFile, serverURL, caFile, credentialFi
 	if caExplicit {
 		trimmedCA := strings.TrimSpace(caFile)
 		if trimmedCA == "" && flagSet(flags, "ca-file") {
-			return cli.Config{}, nil, false, usage(stderr, "--ca-file requires a path")
+			return loadedConfig{}, usage(stderr, "--ca-file requires a path")
 		}
 		config.CAFile = trimmedCA
 	}
@@ -796,7 +825,7 @@ func loadConfig(flags *flag.FlagSet, configFile, serverURL, caFile, credentialFi
 	if sessionFlag || sessionEnvVal != "" {
 		trimmedSession := strings.TrimSpace(sessionFile)
 		if trimmedSession == "" && sessionFlag {
-			return cli.Config{}, nil, false, usage(stderr, "--session requires a path")
+			return loadedConfig{}, usage(stderr, "--session requires a path")
 		}
 		config.SessionFile = trimmedSession
 	}
@@ -818,6 +847,7 @@ func loadConfig(flags *flag.FlagSet, configFile, serverURL, caFile, credentialFi
 	projectExplicit := flagSet(flags, "project") || envSet("KODEMA_PROJECT")
 	if projectExplicit {
 		config.Project = project
+		explicitConfigProject = false
 	}
 	serverExplicit := strings.TrimSpace(config.ServerURL) != ""
 	if !mounted && !serverExplicit {
@@ -843,11 +873,16 @@ func loadConfig(flags *flag.FlagSet, configFile, serverURL, caFile, credentialFi
 	if caPath := strings.TrimSpace(config.CAFile); caPath != "" {
 		pool, err := loadCABundleFile(caPath)
 		if err != nil {
-			return cli.Config{}, nil, serverExplicit, usage(stderr, err.Error())
+			return loadedConfig{serverExplicit: serverExplicit}, usage(stderr, err.Error())
 		}
 		rootCAs = pool
 	}
-	return config, rootCAs, serverExplicit, 0
+	return loadedConfig{
+		config:                config,
+		rootCAs:               rootCAs,
+		serverExplicit:        serverExplicit,
+		explicitConfigProject: explicitConfigProject,
+	}, 0
 }
 
 // isGitCredentialArgs reports whether the positional arguments dispatch the
@@ -1018,9 +1053,10 @@ func defaultConfigFile() string {
 }
 
 // defaultContextFile returns the CLI active-project context path, honoring
-// KODEMA_CONTEXT_FILE, KODEMA_CONFIG_DIR, XDG_CONFIG_HOME, and finally the user
-// config directory alongside config.json and session.json.
-func defaultContextFile(getenv func(string) string) string {
+// KODEMA_CONTEXT_FILE, KODEMA_CONFIG_DIR, XDG_CONFIG_HOME, an injected custom
+// homeDir (when non-nil), and finally the user config directory alongside
+// config.json and session.json.
+func defaultContextFile(getenv func(string) string, customHomeDir func() (string, error)) string {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
@@ -1032,6 +1068,12 @@ func defaultContextFile(getenv func(string) string) string {
 	}
 	if xdg := strings.TrimSpace(getenv("XDG_CONFIG_HOME")); xdg != "" {
 		return filepath.Join(xdg, "kodema", "context.json")
+	}
+	if customHomeDir != nil {
+		if home, err := customHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+			return filepath.Join(strings.TrimSpace(home), ".config", "kodema", "context.json")
+		}
+		return ""
 	}
 	directory, err := os.UserConfigDir()
 	if err != nil {

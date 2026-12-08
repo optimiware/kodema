@@ -3,6 +3,7 @@ package cli_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -157,10 +158,62 @@ func TestUseActiveProjectContext(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects invalid project ids and conflicting flags", func(t *testing.T) {
+	t.Run("padded dash clears active project", func(t *testing.T) {
+		fs := newFakeFS()
+		ports, out, errOut := testPorts(nil)
+		ports.Files = fs
+		deps := cli.CommandDeps{Env: envMap(map[string]string{"KODEMA_CONFIG_DIR": "/tmp/pad-cfg"})}
+		if code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"use", "pomodoro"}, ports, deps); code != cli.ExitSuccess {
+			t.Fatalf("use pomodoro exit=%d stderr=%q", code, errOut.String())
+		}
+		out.Reset()
+		errOut.Reset()
+		if code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"use", " - "}, ports, deps); code != cli.ExitSuccess {
+			t.Fatalf("use ' - ' exit=%d stderr=%q", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), "cleared active project") {
+			t.Fatalf("use ' - ' stdout=%q; want cleared", out.String())
+		}
+		ctxPath := filepath.Join("/tmp/pad-cfg", "context.json")
+		if _, exists := fs.files[ctxPath]; exists {
+			t.Fatalf("context file should be removed by 'use \" - \"', still has %q", string(fs.files[ctxPath]))
+		}
+	})
+
+	t.Run("ignores corrupt, oversized, and invalid context files", func(t *testing.T) {
+		cases := []struct {
+			name string
+			data []byte
+		}{
+			{name: "corrupt_json", data: []byte(`{"project":`)},
+			{name: "oversized_gt_16kib", data: []byte(`{"project":"pomodoro","pad":"` + strings.Repeat("a", 16*1024+64) + `"}`)},
+			{name: "invalid_project_id", data: []byte(`{"project":"bad/slash"}`)},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				fs := newFakeFS()
+				ctxPath := filepath.Join("/tmp/bad-ctx", "context.json")
+				fs.files[ctxPath] = tc.data
+				ports, out, errOut := testPorts(nil)
+				ports.Files = fs
+				deps := cli.CommandDeps{Env: envMap(map[string]string{"KODEMA_CONFIG_DIR": "/tmp/bad-ctx"})}
+				if code := cli.RunWithDeps(context.Background(), cli.Config{Output: cli.OutputTable}, []string{"use"}, ports, deps); code != cli.ExitSuccess {
+					t.Fatalf("use exit=%d stderr=%q", code, errOut.String())
+				}
+				if !strings.Contains(out.String(), "no active project set") {
+					t.Fatalf("use stdout=%q; want 'no active project set'", out.String())
+				}
+			})
+		}
+	})
+
+	t.Run("rejects invalid project ids, empty args, and conflicting flags", func(t *testing.T) {
 		for _, args := range [][]string{
+			{"use", ""},
+			{"use", "   "},
 			{"use", "bad/slash"},
 			{"use", "has space"},
+			{"use", "--project", "foo"},
 			{"use", "--clear", "pomodoro"},
 			{"use", "a", "b"},
 		} {
@@ -169,6 +222,19 @@ func TestUseActiveProjectContext(t *testing.T) {
 			if code := cli.RunWithDeps(context.Background(), cli.Config{}, args, ports, deps); code != cli.ExitUsage {
 				t.Fatalf("args %v exit=%d stderr=%q; want ExitUsage", args, code, errOut.String())
 			}
+		}
+
+		// Also refuses hoisted global --project (deps.ExplicitProject = true).
+		ports, _, errOut := testPorts(nil)
+		deps := cli.CommandDeps{
+			Env:             envMap(map[string]string{"KODEMA_CONFIG_DIR": "/tmp/cfg"}),
+			ExplicitProject: true,
+		}
+		if code := cli.RunWithDeps(context.Background(), cli.Config{Project: "foo"}, []string{"use"}, ports, deps); code != cli.ExitUsage {
+			t.Fatalf("use with ExplicitProject exit=%d stderr=%q; want ExitUsage", code, errOut.String())
+		}
+		if !strings.Contains(errOut.String(), "--project cannot be used with 'kodema use'") {
+			t.Fatalf("stderr = %q; want clear --project refusal", errOut.String())
 		}
 	})
 }
@@ -244,13 +310,23 @@ func TestProjectResolutionPrecedence(t *testing.T) {
 		t.Fatalf("global --project precedence = %q; want from-global-flag", got)
 	}
 
-	// 3. KODEMA_PROJECT beats kodema use and ambient config.
-	if got := runAndCaptureProject(t, cfgWithAmbient, []string{"repo", "list"},
-		baseDeps(map[string]string{"KODEMA_PROJECT": "from-env"}, false)); got != "from-env" {
+	// 3. KODEMA_PROJECT beats explicit --config project, kodema use, and ambient config.
+	explicitCfgDeps := baseDeps(map[string]string{"KODEMA_PROJECT": "from-env"}, false)
+	explicitCfgDeps.ExplicitConfigProject = true
+	cfgExplicitFile := cfgWithAmbient
+	cfgExplicitFile.Project = "from-explicit-config"
+	if got := runAndCaptureProject(t, cfgExplicitFile, []string{"repo", "list"}, explicitCfgDeps); got != "from-env" {
 		t.Fatalf("KODEMA_PROJECT precedence = %q; want from-env", got)
 	}
 
-	// 4. kodema use beats ambient config (such as kodema up project-local) across project-scoped commands.
+	// 4. Explicit --config / KODEMA_CONFIG "project" beats kodema use and ambient config.
+	explicitCfgOnlyDeps := baseDeps(nil, false)
+	explicitCfgOnlyDeps.ExplicitConfigProject = true
+	if got := runAndCaptureProject(t, cfgExplicitFile, []string{"repo", "list"}, explicitCfgOnlyDeps); got != "from-explicit-config" {
+		t.Fatalf("explicit config precedence = %q; want from-explicit-config", got)
+	}
+
+	// 5. kodema use beats ambient config (such as kodema up project-local) across project-scoped commands.
 	for _, args := range [][]string{
 		{"repo", "list"},
 		{"task", "list"},
@@ -263,7 +339,7 @@ func TestProjectResolutionPrecedence(t *testing.T) {
 		}
 	}
 
-	// 5. After clearing kodema use, falls back to ambient config.Project.
+	// 6. After clearing kodema use, falls back to ambient config.Project.
 	if code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"use", "--clear"}, usePorts, baseDeps(nil, false)); code != cli.ExitSuccess {
 		t.Fatalf("use --clear exit=%d", code)
 	}
@@ -358,31 +434,50 @@ func TestTenantScopedCommandsNeverInheritActiveProject(t *testing.T) {
 		}
 	})
 
-	// 3. `kodema call membership.*` must not inject active project unless -p/--project was explicitly passed.
-	for _, op := range []string{"membership.list", "membership.grant", "membership.revoke"} {
+	// 3. `kodema call project.update` and `kodema call membership.*` must not inject active project,
+	// KODEMA_PROJECT, or config project unless -p/--project was explicitly passed.
+	for _, op := range []string{"project.update", "membership.list", "membership.grant", "membership.revoke"} {
 		t.Run("call_"+op+"_does_not_inherit_active_project", func(t *testing.T) {
 			var captured map[string]any
 			transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				captured = nil
 				_ = json.Unmarshal(inv.Request.Input, &captured)
 				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{}`)}, nil
 			}}
 			ports, _, stderr := testPorts(transport)
 			ports.Files = fs
 			input := `{}`
-			if op == "membership.grant" {
+			switch op {
+			case "project.update":
+				input = `{"name":"Renamed Project"}`
+			case "membership.grant":
 				input = `{"principal_id":"oidc-alice","roles":["engineer"]}`
-			} else if op == "membership.revoke" {
+			case "membership.revoke":
 				input = `{"principal_id":"oidc-alice"}`
 			}
 			args := []string{"call", op, "--input", input}
 			if op != "membership.list" {
 				args = append(args, "--idempotency-key", "k-1")
 			}
-			if code := cli.RunWithDeps(context.Background(), cfg, args, ports, deps); code != cli.ExitSuccess {
+			if op == "project.update" || op == "membership.revoke" {
+				args = append(args, "--expected-version", "1")
+			}
+			depsWithCfgProj := deps
+			depsWithCfgProj.ExplicitConfigProject = true
+			if code := cli.RunWithDeps(context.Background(), cfg, args, ports, depsWithCfgProj); code != cli.ExitSuccess {
 				t.Fatalf("call %s exit=%d stderr=%q", op, code, stderr.String())
 			}
 			if _, hasProject := captured["project_id"]; hasProject {
 				t.Fatalf("call %s unexpectedly inherited project_id=%v", op, captured["project_id"])
+			}
+
+			// Explicit -p IS injected.
+			argsExplicit := append(append([]string(nil), args...), "-p", "explicit-target")
+			if code := cli.RunWithDeps(context.Background(), cfg, argsExplicit, ports, depsWithCfgProj); code != cli.ExitSuccess {
+				t.Fatalf("call %s -p exit=%d stderr=%q", op, code, stderr.String())
+			}
+			if captured["project_id"] != "explicit-target" {
+				t.Fatalf("call %s -p project_id=%v; want explicit-target", op, captured["project_id"])
 			}
 		})
 	}
@@ -638,7 +733,45 @@ func TestInitCommand(t *testing.T) {
 		}
 	})
 
-	t.Run("repo failure after project creation reports clear recovery hint and preserves active context", func(t *testing.T) {
+	t.Run("reports KODEMA_PROJECT env_override in table and json outputs", func(t *testing.T) {
+		for _, format := range []cli.OutputFormat{cli.OutputTable, cli.OutputJSON} {
+			fs := newFakeFS()
+			deps := cli.CommandDeps{Env: envMap(map[string]string{
+				"KODEMA_CONFIG_DIR": "/tmp/init-env-override",
+				"KODEMA_PROJECT":    "project-local",
+			})}
+			transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				if inv.Operation == "project.create" {
+					return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"project_id":"pomodoro","version":1}`)}, nil
+				}
+				return api.Result{
+					Operation: inv.Operation,
+					Body:      json.RawMessage(`{"name":"pomodoro","resource_id":"git-pomodoro","binding_id":"git-pomodoro","enforcing_service":"git","default_branch":"main","clone_url":"https://127.0.0.1:8443/git/pomodoro.git","trusted_origins":["https://127.0.0.1:8443"],"version":1,"created":true}`),
+				}, nil
+			}}
+			ports, out, errOut := testPorts(transport)
+			ports.Files = fs
+			cfg := cli.Config{ServerURL: "https://kodema.example.com", Output: format}
+			if code := cli.RunWithDeps(context.Background(), cfg, []string{"init", "pomodoro"}, ports, deps); code != cli.ExitSuccess {
+				t.Fatalf("init (%s) exit=%d stderr=%q", format, code, errOut.String())
+			}
+			if format == cli.OutputTable {
+				if !strings.Contains(out.String(), "env_override\tproject-local (KODEMA_PROJECT)") {
+					t.Fatalf("table stdout missing env_override:\n%s", out.String())
+				}
+			} else {
+				var decoded map[string]any
+				if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+					t.Fatalf("decode json %q: %v", out.String(), err)
+				}
+				if decoded["env_override"] != "project-local" {
+					t.Fatalf("json env_override = %v; want project-local", decoded["env_override"])
+				}
+			}
+		}
+	})
+
+	t.Run("repo failure after project creation reports clear recovery hint with flags and preserves active context", func(t *testing.T) {
 		fs := newFakeFS()
 		deps := cli.CommandDeps{Env: envMap(map[string]string{"KODEMA_CONFIG_DIR": "/tmp/init-repofail-cfg"})}
 		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
@@ -651,12 +784,76 @@ func TestInitCommand(t *testing.T) {
 		ports.Files = fs
 		cfg := cli.Config{ServerURL: "https://kodema.example.com", Output: cli.OutputTable}
 
-		code := cli.RunWithDeps(context.Background(), cfg, []string{"init", "pomodoro"}, ports, deps)
+		code := cli.RunWithDeps(context.Background(), cfg, []string{"init", "pomodoro", "--default-branch", "trunk", "--open"}, ports, deps)
 		if code != cli.ExitFailure {
 			t.Fatalf("init repo fail exit=%d; want ExitFailure", code)
 		}
-		if !strings.Contains(errOut.String(), `created project "pomodoro"`) || !strings.Contains(errOut.String(), "kodema use pomodoro") {
-			t.Fatalf("stderr = %q; want project-created diagnostic + recovery hint", errOut.String())
+		for _, want := range []string{
+			`created project "pomodoro"`,
+			"kodema use pomodoro",
+			"kodema repo create pomodoro --default-branch trunk --open",
+		} {
+			if !strings.Contains(errOut.String(), want) {
+				t.Fatalf("stderr = %q; missing %q", errOut.String(), want)
+			}
+		}
+	})
+
+	t.Run("init --open annotates unknown field policy server incompatibility clearly", func(t *testing.T) {
+		fs := newFakeFS()
+		deps := cli.CommandDeps{Env: envMap(map[string]string{"KODEMA_CONFIG_DIR": "/tmp/init-open-compat"})}
+		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			if inv.Operation == "project.create" {
+				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"project_id":"pomodoro","version":1}`)}, nil
+			}
+			return api.Result{}, &api.Error{Code: api.CodeInvalidInput, Message: `invalid JSON body: json: unknown field "policy"`}
+		}}
+		ports, _, errOut := testPorts(transport)
+		ports.Files = fs
+		cfg := cli.Config{ServerURL: "https://kodema.example.com", Output: cli.OutputTable}
+
+		code := cli.RunWithDeps(context.Background(), cfg, []string{"init", "pomodoro", "--default-branch", "trunk", "--open"}, ports, deps)
+		if code != cli.ExitFailure {
+			t.Fatalf("init --open incompat exit=%d; want ExitFailure", code)
+		}
+		for _, want := range []string{
+			"does not yet support --open repository policy",
+			"kodema use pomodoro",
+			"kodema repo create pomodoro --default-branch trunk",
+		} {
+			if !strings.Contains(errOut.String(), want) {
+				t.Fatalf("stderr = %q; missing %q", errOut.String(), want)
+			}
+		}
+		if strings.Contains(errOut.String(), "kodema repo create pomodoro --default-branch trunk --open") {
+			t.Fatalf("stderr hint should omit --open when server rejects policy:\n%s", errOut.String())
+		}
+	})
+
+	t.Run("context save failure after project and repo creation mentions the created repository", func(t *testing.T) {
+		fs := newFakeFS()
+		ctxPath := filepath.Join("/tmp/init-savefail-cfg", "context.json")
+		fs.replaceErr[ctxPath] = errors.New("disk full")
+		deps := cli.CommandDeps{Env: envMap(map[string]string{"KODEMA_CONFIG_DIR": "/tmp/init-savefail-cfg"})}
+		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			if inv.Operation == "project.create" {
+				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"project_id":"pomodoro","version":1}`)}, nil
+			}
+			return api.Result{
+				Operation: inv.Operation,
+				Body:      json.RawMessage(`{"name":"pomodoro","resource_id":"git-pomodoro","binding_id":"git-pomodoro","enforcing_service":"git","default_branch":"main","version":1,"created":true}`),
+			}, nil
+		}}
+		ports, _, errOut := testPorts(transport)
+		ports.Files = fs
+		cfg := cli.Config{ServerURL: "https://kodema.example.com", Output: cli.OutputTable}
+
+		code := cli.RunWithDeps(context.Background(), cfg, []string{"init", "pomodoro"}, ports, deps)
+		if code != cli.ExitFailure {
+			t.Fatalf("init save fail exit=%d; want ExitFailure", code)
+		}
+		if !strings.Contains(errOut.String(), `created project "pomodoro" and repository "pomodoro"`) {
+			t.Fatalf("stderr = %q; want mention of created project and repository", errOut.String())
 		}
 	})
 
@@ -761,9 +958,9 @@ func TestRepoCreateAutoNamespacingAndEscapeHatches(t *testing.T) {
 			wantResourceID: "git-web",
 		},
 		{
-			name:           "path_escape_hatch_overrides_positional_and_trims_dot_git",
+			name:           "path_escape_hatch_trims_dot_git",
 			activeProject:  "pomodoro",
-			args:           []string{"repo", "create", "api", "--path", "shared-api.git"},
+			args:           []string{"repo", "create", "--path", "shared-api.git"},
 			wantProject:    "pomodoro",
 			wantRepoName:   "shared-api",
 			wantResourceID: "git-shared-api",
@@ -851,17 +1048,37 @@ func TestRepoCreateAutoNamespacingAndEscapeHatches(t *testing.T) {
 		})
 	}
 
-	t.Run("rejects missing name and empty --path", func(t *testing.T) {
+	t.Run("rejects invalid names, missing name, empty --path, and positional with --path", func(t *testing.T) {
 		for _, args := range [][]string{
 			{"repo", "create"},
 			{"repo", "create", "--path", ""},
 			{"repo", "create", "--path", "admin"},
+			{"repo", "create", "/api"},
+			{"repo", "create", "api/"},
+			{"repo", "create", "a//b"},
+			{"repo", "create", ".git"},
+			{"repo", "create", "--path", ".git"},
+			{"repo", "create", "api", "--path", "shared-api"},
 		} {
 			ports, _, errOut := testPorts(&scriptedTransport{})
 			cfg := cli.Config{ServerURL: "https://kodema.example.com", Project: "pomodoro"}
 			if code := cli.Run(context.Background(), cfg, args, ports); code != cli.ExitUsage {
 				t.Fatalf("args %v exit=%d stderr=%q; want ExitUsage", args, code, errOut.String())
 			}
+		}
+	})
+
+	t.Run("repo create --open annotates unknown field policy server incompatibility clearly", func(t *testing.T) {
+		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			return api.Result{}, &api.Error{Code: api.CodeInvalidInput, Message: `invalid JSON body: json: unknown field "policy"`}
+		}}
+		ports, _, errOut := testPorts(transport)
+		cfg := cli.Config{ServerURL: "https://kodema.example.com", Project: "pomodoro"}
+		if code := cli.Run(context.Background(), cfg, []string{"repo", "create", "api", "--open"}, ports); code != cli.ExitFailure {
+			t.Fatalf("repo create --open incompat exit=%d; want ExitFailure", code)
+		}
+		if !strings.Contains(errOut.String(), "does not yet support --open repository policy") || !strings.Contains(errOut.String(), "re-run without --open") {
+			t.Fatalf("stderr = %q; want clear --open incompatibility message and hint", errOut.String())
 		}
 	})
 }
@@ -877,7 +1094,10 @@ func TestHelpDocumentsInitUseAndRepoNaming(t *testing.T) {
 		{args: []string{"help", "use"}, contains: []string{"--clear", "KODEMA_PROJECT", "kodema member"}},
 		{args: []string{"use", "--help"}, contains: []string{"--clear", "KODEMA_PROJECT"}},
 		{args: []string{"help", "repo", "create"}, contains: []string{"--path", "--open", "<project>/<name>"}},
+		{args: []string{"help", "repository", "create"}, contains: []string{"--path", "--open", "<project>/<name>"}},
 		{args: []string{"help", "member"}, contains: []string{"never inherit", "kodema use"}},
+		{args: []string{"help", "membership"}, contains: []string{"never inherit", "kodema use"}},
+		{args: []string{"help", "membership", "list"}, contains: []string{"--project", "kodema use"}},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, "_"), func(t *testing.T) {

@@ -170,3 +170,162 @@ func TestUseInitAndRepoNamingEndToEndWiring(t *testing.T) {
 		t.Fatalf("-p member list path = %q", got)
 	}
 }
+
+func TestUseOfflineFastPathWithBrokenCAFileAndCustomHomeDir(t *testing.T) {
+	isolateUserConfig(t)
+
+	// Write a default config.json referencing a missing/stale CA bundle.
+	cfgDir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "kodema")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(cfgDir, "config.json")
+	cfgBody := `{"server_url":"https://127.0.0.1:8443","ca_file":"/nonexistent/stale/ca.crt","output":"json"}`
+	if err := os.WriteFile(cfgPath, []byte(cfgBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runCmd := func(t *testing.T, deps cliDeps, args ...string) (int, string, string) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		code := run(context.Background(), args, &out, &errOut, deps)
+		return code, out.String(), errOut.String()
+	}
+
+	// 1. `kodema use pomodoro` succeeds offline despite broken ca_file in config.json and honors output=json.
+	code, out, errOut := runCmd(t, defaultCLIDeps(), "use", "pomodoro")
+	if code != 0 {
+		t.Fatalf("use pomodoro with broken ca_file exit=%d stderr=%q", code, errOut)
+	}
+	var view map[string]any
+	if err := json.Unmarshal([]byte(out), &view); err != nil || view["project"] != "pomodoro" {
+		t.Fatalf("use pomodoro json=%q err=%v; want project=pomodoro", out, err)
+	}
+
+	// 2. `kodema use --clear` succeeds offline despite broken ca_file in config.json.
+	code, out, errOut = runCmd(t, defaultCLIDeps(), "use", "--clear")
+	if code != 0 {
+		t.Fatalf("use --clear with broken ca_file exit=%d stderr=%q", code, errOut)
+	}
+	view = nil
+	if err := json.Unmarshal([]byte(out), &view); err != nil || view["cleared"] != true {
+		t.Fatalf("use --clear json=%q err=%v; want cleared=true", out, err)
+	}
+
+	// 3. `kodema use --project foo` (hoisted) is refused with exit code 2.
+	code, _, errOut = runCmd(t, defaultCLIDeps(), "use", "--project", "foo")
+	if code != 2 || !strings.Contains(errOut, "--project cannot be used with 'kodema use'") {
+		t.Fatalf("use --project foo exit=%d stderr=%q; want exit 2 with refusal", code, errOut)
+	}
+
+	// 4. Custom injected deps.homeDir is honored when context env vars are unset.
+	customHome := t.TempDir()
+	deps := defaultCLIDeps()
+	deps.environment = func(string) string { return "" }
+	deps.homeDir = func() (string, error) { return customHome, nil }
+	code, _, errOut = runCmd(t, deps, "use", "custom-home-proj")
+	if code != 0 {
+		t.Fatalf("use with custom homeDir exit=%d stderr=%q", code, errOut)
+	}
+	wantCustomPath := filepath.Join(customHome, ".config", "kodema", "context.json")
+	data, err := os.ReadFile(wantCustomPath)
+	if err != nil {
+		t.Fatalf("expected context file under custom homeDir %s: %v", wantCustomPath, err)
+	}
+	if !strings.Contains(string(data), `"custom-home-proj"`) {
+		t.Fatalf("context file content = %q; want custom-home-proj", string(data))
+	}
+}
+
+func TestExplicitConfigProjectBeatsUseWhileUseBeatsAmbientConfig(t *testing.T) {
+	isolateUserConfig(t)
+
+	credFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(credFile, []byte("kodex.test-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu          sync.Mutex
+		requestPath []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requestPath = append(requestPath, r.URL.Path)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"operation":"repository.list","body":{"repositories":[]}}`))
+	}))
+	defer server.Close()
+
+	// Write ambient default config.json with project="ambient-default".
+	defaultCfgDir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "kodema")
+	if err := os.MkdirAll(defaultCfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	defaultCfgBody, _ := json.Marshal(map[string]string{
+		"server_url":      server.URL,
+		"credential_file": credFile,
+		"project":         "ambient-default",
+	})
+	if err := os.WriteFile(filepath.Join(defaultCfgDir, "config.json"), defaultCfgBody, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write an explicit config file with project="explicit-config-proj".
+	explicitCfgPath := filepath.Join(t.TempDir(), "explicit-config.json")
+	explicitCfgBody, _ := json.Marshal(map[string]string{
+		"server_url":      server.URL,
+		"credential_file": credFile,
+		"project":         "explicit-config-proj",
+	})
+	if err := os.WriteFile(explicitCfgPath, explicitCfgBody, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runCmd := func(t *testing.T, args ...string) (int, string, string) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		deps := defaultCLIDeps()
+		deps.httpTransport = server.Client().Transport
+		code := run(context.Background(), args, &out, &errOut, deps)
+		return code, out.String(), errOut.String()
+	}
+
+	// Set active project via `kodema use`.
+	if code, _, errOut := runCmd(t, "use", "from-use"); code != 0 {
+		t.Fatalf("use from-use exit=%d stderr=%q", code, errOut)
+	}
+
+	// 1. `kodema use` beats ambient default config.json "project".
+	if code, _, errOut := runCmd(t, "repo", "list"); code != 0 {
+		t.Fatalf("repo list (use > ambient) exit=%d stderr=%q", code, errOut)
+	}
+
+	// 2. Explicit `--config <file>` "project" beats `kodema use`.
+	if code, _, errOut := runCmd(t, "--config", explicitCfgPath, "repo", "list"); code != 0 {
+		t.Fatalf("repo list (--config > use) exit=%d stderr=%q", code, errOut)
+	}
+
+	// 3. `KODEMA_PROJECT` beats explicit `--config <file>` "project".
+	t.Setenv("KODEMA_PROJECT", "from-env")
+	if code, _, errOut := runCmd(t, "--config", explicitCfgPath, "repo", "list"); code != 0 {
+		t.Fatalf("repo list (KODEMA_PROJECT > --config) exit=%d stderr=%q", code, errOut)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{
+		"/api/v1/projects/from-use/repositories",
+		"/api/v1/projects/explicit-config-proj/repositories",
+		"/api/v1/projects/from-env/repositories",
+	}
+	if len(requestPath) != len(want) {
+		t.Fatalf("request paths = %v; want %v", requestPath, want)
+	}
+	for i := range want {
+		if requestPath[i] != want[i] {
+			t.Fatalf("requestPath[%d] = %q; want %q", i, requestPath[i], want[i])
+		}
+	}
+}

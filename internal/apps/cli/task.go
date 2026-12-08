@@ -518,7 +518,7 @@ func resolveTaskPipelineTarget(ctx context.Context, ports Ports, projectID, targ
 		return target, false, nil
 	}
 	if projectID == "" {
-		return "", false, fmt.Errorf("resolving pipeline name %q requires --project <id> or KODEMA_PROJECT", target)
+		return "", false, fmt.Errorf("resolving pipeline name %q requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'", target)
 	}
 	resolved, found, err := resolvePipelineIDByName(ctx, ports, projectID, target)
 	if err != nil {
