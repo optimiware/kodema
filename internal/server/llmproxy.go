@@ -3,9 +3,10 @@ package server
 // Streaming credential-injecting LLM proxy for external coding agents.
 //
 // Workloads running inside container actions authenticate with their mounted
-// Kodema execution credential (either `Authorization: Bearer kodex...` or
-// `x-api-key: kodex...`) against `/llm/{provider}/{upstream_path...}` (such as
-// `POST /llm/anthropic/v1/messages` or `POST /llm/openai/v1/responses`).
+// Kodema execution credential (`Authorization: Bearer kodex...`,
+// `x-api-key: kodex...`, or `x-goog-api-key: kodex...`) against
+// `/llm/{provider}/{upstream_path...}` (such as `POST /llm/anthropic/v1/messages`,
+// `POST /llm/openai/v1/responses`, or `POST /llm/google/v1beta/models/gemini-2.5-flash:generateContent`).
 //
 // Before any upstream connection is opened or any secret is resolved, the proxy
 // authenticates the caller, requires an active workload execution principal,
@@ -93,6 +94,7 @@ type resolvedProvider struct {
 	baseURL            *url.URL
 	secretName         id.SecretName
 	useXAPIKey         bool
+	useXGoogAPIKey     bool
 	explicitAuthHeader bool
 	anthropicVersion   string
 	maxRequestBytes    int
@@ -199,6 +201,7 @@ func newLLMProxyHandler(deps llmProxyDependencies) (http.Handler, func(context.C
 			return nil, nil, err
 		}
 		useXAPIKey := providerUsesXAPIKey(entry, baseURL)
+		useXGoogAPIKey := providerUsesXGoogAPIKey(entry, baseURL)
 		explicitAuthHeader := strings.TrimSpace(entry.AuthHeader) != ""
 		anthropicVersion := strings.TrimSpace(entry.AnthropicVersion)
 		if anthropicVersion == "" && entry.Name == "anthropic" {
@@ -213,6 +216,7 @@ func newLLMProxyHandler(deps llmProxyDependencies) (http.Handler, func(context.C
 			baseURL:            baseURL,
 			secretName:         entry.SecretName,
 			useXAPIKey:         useXAPIKey,
+			useXGoogAPIKey:     useXGoogAPIKey,
 			explicitAuthHeader: explicitAuthHeader,
 			anthropicVersion:   anthropicVersion,
 			maxRequestBytes:    maxReq,
@@ -266,7 +270,7 @@ func providerUsesXAPIKey(entry ModelProviderConfig, baseURL *url.URL) bool {
 	switch strings.ToLower(strings.TrimSpace(entry.AuthHeader)) {
 	case "x-api-key":
 		return true
-	case "authorization":
+	case "authorization", "x-goog-api-key":
 		return false
 	}
 	if entry.Name == "anthropic" {
@@ -276,11 +280,40 @@ func providerUsesXAPIKey(entry ModelProviderConfig, baseURL *url.URL) bool {
 	return host == "api.anthropic.com" || strings.HasSuffix(host, ".anthropic.com")
 }
 
+func providerUsesXGoogAPIKey(entry ModelProviderConfig, baseURL *url.URL) bool {
+	switch strings.ToLower(strings.TrimSpace(entry.AuthHeader)) {
+	case "x-goog-api-key":
+		return true
+	case "authorization", "x-api-key":
+		return false
+	}
+	if entry.Name == "google" || entry.Name == "gemini" {
+		return true
+	}
+	host := strings.ToLower(baseURL.Hostname())
+	return host == "generativelanguage.googleapis.com"
+}
+
 func isAnthropicMessagesPath(upstreamPath string) bool {
 	return upstreamPath == "/messages" ||
 		upstreamPath == "/v1/messages" ||
 		upstreamPath == "/messages/count_tokens" ||
 		upstreamPath == "/v1/messages/count_tokens"
+}
+
+func isGeminiActionPath(upstreamPath string) bool {
+	trimmed := upstreamPath
+	for _, prefix := range []string{"/v1beta/", "/v1alpha/", "/v1/"} {
+		if strings.HasPrefix(trimmed, prefix) {
+			trimmed = "/" + strings.TrimPrefix(trimmed, prefix)
+			break
+		}
+	}
+	if !strings.HasPrefix(trimmed, "/models/") {
+		return false
+	}
+	rest := strings.TrimPrefix(trimmed, "/models/")
+	return strings.Contains(rest, ":")
 }
 
 func (handler *llmProxyHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -438,15 +471,26 @@ func (handler *llmProxyHandler) ServeHTTP(writer http.ResponseWriter, request *h
 	}
 
 	copySafeOutboundHeaders(outbound.Header, request.Header, credential)
+	inboundGoogOnly := hasNonEmptyHeaderValue(request.Header, "X-Goog-Api-Key") &&
+		!hasNonEmptyHeaderValue(request.Header, "Authorization") &&
+		!hasNonEmptyHeaderValue(request.Header, "X-Api-Key")
 	// Multi-protocol gateways such as OpenCode Zen (/zen/v1) serve Anthropic
-	// Messages (/messages) alongside OpenAI endpoints under one base URL, and
-	// require x-api-key + anthropic-version on /messages while accepting Bearer
-	// auth on /chat/completions and /responses. Unless the operator explicitly
-	// pinned AuthHeader, send both headers on Anthropic Messages paths.
-	dualAnthropicMessages := !provider.useXAPIKey && !provider.explicitAuthHeader && isAnthropicMessagesPath(upstreamPath)
-	if provider.useXAPIKey {
+	// Messages (/messages) alongside OpenAI and Gemini endpoints under one base
+	// URL, requiring x-api-key + anthropic-version on /messages, x-goog-api-key
+	// on Gemini calls (including calls arriving via loopback proxies with
+	// Authorization: Bearer), and Bearer auth on /chat/completions and
+	// /responses. Respect an explicit AuthHeader when pinned by the operator.
+	autoGemini := !provider.useXAPIKey && !provider.useXGoogAPIKey && !provider.explicitAuthHeader &&
+		(inboundGoogOnly || isGeminiActionPath(upstreamPath))
+	dualAnthropicMessages := !provider.useXAPIKey && !provider.useXGoogAPIKey && !provider.explicitAuthHeader && !autoGemini && isAnthropicMessagesPath(upstreamPath)
+	switch {
+	case provider.useXGoogAPIKey:
+		outbound.Header.Set("x-goog-api-key", providerSecret)
+	case provider.useXAPIKey:
 		outbound.Header.Set("x-api-key", providerSecret)
-	} else {
+	case autoGemini:
+		outbound.Header.Set("x-goog-api-key", providerSecret)
+	default:
 		outbound.Header.Set("Authorization", "Bearer "+providerSecret)
 		if dualAnthropicMessages {
 			outbound.Header.Set("x-api-key", providerSecret)
@@ -1314,6 +1358,15 @@ func parseLLMProxyPath(rawPath string) (string, string, error) {
 	return provider, "/" + upstreamRel, nil
 }
 
+func hasNonEmptyHeaderValue(header http.Header, name string) bool {
+	for _, value := range header.Values(name) {
+		if strings.TrimSpace(value) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func extractLLMProxyCredential(header http.Header) (string, error) {
 	var bearer string
 	for _, value := range header.Values("Authorization") {
@@ -1343,14 +1396,30 @@ func extractLLMProxyCredential(header http.Header) (string, error) {
 		apiKey = trimmed
 	}
 
-	if bearer != "" && apiKey != "" && bearer != apiKey {
-		return "", fault.New(fault.Unauthenticated, "conflicting credentials were presented")
+	var googHeader string
+	for _, value := range header.Values("X-Goog-Api-Key") {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			continue
+		}
+		if googHeader != "" && googHeader != trimmed {
+			return "", fault.New(fault.Unauthenticated, "conflicting credentials were presented")
+		}
+		googHeader = trimmed
 	}
-	if bearer != "" {
-		return bearer, nil
+
+	var credential string
+	for _, candidate := range []string{bearer, apiKey, googHeader} {
+		if candidate == "" {
+			continue
+		}
+		if credential != "" && credential != candidate {
+			return "", fault.New(fault.Unauthenticated, "conflicting credentials were presented")
+		}
+		credential = candidate
 	}
-	if apiKey != "" {
-		return apiKey, nil
+	if credential != "" {
+		return credential, nil
 	}
 	return "", fault.New(fault.Unauthenticated, "no credential was presented")
 }
@@ -1378,6 +1447,7 @@ var strippedOutboundHeaders = map[string]bool{
 	"Accept-Encoding":     true,
 	"Authorization":       true,
 	"X-Api-Key":           true,
+	"X-Goog-Api-Key":      true,
 	"X-Kodema-Execution":  true,
 	"X-Kodema-Action":     true,
 	"Proxy-Authorization": true,

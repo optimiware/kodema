@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/optimiware/kodema/internal/apps/kit/servicekit"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strconv"
@@ -67,6 +68,7 @@ type OpenCodeAdapter struct {
 	maxConcurrency      int
 	model               string
 	agent               string
+	logger              *slog.Logger
 
 	turnSlots chan struct{}
 
@@ -212,6 +214,10 @@ func NewOpenCodeAdapter(config OpenCodeAdapterConfig) (*OpenCodeAdapter, error) 
 	} else if maxConc <= 0 {
 		maxConc = defaultOpenCodeMaxConcurrency
 	}
+	logger := config.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &OpenCodeAdapter{
 		serviceID:           config.ServiceID,
 		tenant:              config.TenantID,
@@ -233,6 +239,7 @@ func NewOpenCodeAdapter(config OpenCodeAdapterConfig) (*OpenCodeAdapter, error) 
 		maxConcurrency:      maxConc,
 		model:               strings.TrimSpace(config.Model),
 		agent:               strings.TrimSpace(config.Agent),
+		logger:              logger,
 		turnSlots:           make(chan struct{}, maxConc),
 		active:              make(map[string]*activeOpenCodeTurn),
 		taskLocks:           make(map[string]*openCodeTaskLockEntry),
@@ -286,9 +293,13 @@ func (a *OpenCodeAdapter) Run(ctx context.Context) error {
 		case <-runCtx.Done():
 			return nil
 		case <-a.scanSignal:
-			_ = a.reconcileAsync(runCtx)
+			if err := a.reconcileAsync(runCtx); err != nil && runCtx.Err() == nil {
+				a.logger.Warn("opencode inbox reconcile failed", "error", err)
+			}
 		case <-ticker.C:
-			_ = a.reconcileAsync(runCtx)
+			if err := a.reconcileAsync(runCtx); err != nil && runCtx.Err() == nil {
+				a.logger.Warn("opencode periodic inbox reconcile failed", "error", err)
+			}
 		}
 	}
 }
@@ -371,7 +382,14 @@ func (a *OpenCodeAdapter) dispatchTurnAsync(ctx context.Context, item api.InboxI
 			return
 		}
 
-		_ = a.executeRegisteredTurn(turnCtx, turn, item)
+		if err := a.executeRegisteredTurn(turnCtx, turn, item); err != nil && turnCtx.Err() == nil {
+			a.logger.Error("opencode turn failed; will retry on next reconcile if request remains active",
+				"execution_id", item.ExecutionID,
+				"action_id", item.ActionID,
+				"task_id", turn.taskID,
+				"error", err,
+			)
+		}
 	}()
 }
 
@@ -404,6 +422,11 @@ func (a *OpenCodeAdapter) runEventStreamLoop(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
+			a.logger.Warn("opencode event stream connect failed; retrying",
+				"project_id", string(a.project),
+				"backoff", backoff.String(),
+				"error", err,
+			)
 			timer := time.NewTimer(backoff)
 			select {
 			case <-ctx.Done():
@@ -422,6 +445,12 @@ func (a *OpenCodeAdapter) runEventStreamLoop(ctx context.Context) {
 		for {
 			evt, nextErr := stream.Next(ctx)
 			if nextErr != nil {
+				if ctx.Err() == nil {
+					a.logger.Warn("opencode event stream disconnected; reconnecting",
+						"project_id", string(a.project),
+						"error", nextErr,
+					)
+				}
 				_ = stream.Close()
 				break
 			}
@@ -807,13 +836,64 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 		if a.worktrees == nil {
 			return fmt.Errorf("opencode request names repository %q but no worktree manager is configured", subject.Repository)
 		}
+		a.logger.Info("opencode preparing task worktree",
+			"execution_id", scanned.ExecutionID,
+			"action_id", scanned.ActionID,
+			"task_id", taskID,
+			"repository", subject.Repository,
+			"base_ref", subject.BaseRef,
+		)
 		checkout, err = a.worktrees.Prepare(turnRunCtx, subject.Repository, taskID, subject.BaseRef)
 		if err != nil {
 			if callCtx.Err() != nil {
 				return nil
 			}
+			if errors.Is(err, ErrOpenCodeBaseRefUnborn) {
+				a.logger.Error("opencode worktree base_ref is unborn or missing; failing request terminally",
+					"execution_id", scanned.ExecutionID,
+					"action_id", scanned.ActionID,
+					"task_id", taskID,
+					"repository", subject.Repository,
+					"base_ref", subject.BaseRef,
+					"error", err,
+				)
+				a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, "", string(subject.Mode), "worktree_failed", err.Error())
+				note := truncateString("worktree_base_ref_unborn: "+err.Error(), maxOpenCodeResolveNoteBytes)
+				if resolveErr := a.resolveRequest(callCtx, scanned, current, action, "fail", nil, note); resolveErr == nil {
+					if saveErr := a.store.SaveAction(context.WithoutCancel(callCtx), OpenCodeActionRecord{
+						TenantID:    a.tenant,
+						ProjectID:   a.project,
+						ExecutionID: scanned.ExecutionID,
+						ActionID:    scanned.ActionID,
+						TaskID:      taskID,
+						Stage:       OpenCodeActionStageResolved,
+						Resolved:    true,
+						UpdatedAt:   a.clock.Now(),
+					}); saveErr != nil {
+						return fmt.Errorf("persist opencode worktree-failed checkpoint: %w", saveErr)
+					}
+					return nil
+				}
+				return fmt.Errorf("prepare task worktree: %w", err)
+			}
+			a.logger.Error("opencode worktree preparation failed",
+				"execution_id", scanned.ExecutionID,
+				"action_id", scanned.ActionID,
+				"task_id", taskID,
+				"repository", subject.Repository,
+				"base_ref", subject.BaseRef,
+				"error", err,
+			)
 			return fmt.Errorf("prepare task worktree: %w", err)
 		}
+		a.logger.Info("opencode task worktree ready",
+			"execution_id", scanned.ExecutionID,
+			"action_id", scanned.ActionID,
+			"task_id", taskID,
+			"repository", subject.Repository,
+			"branch", checkout.Branch,
+			"base_commit", checkout.BaseCommit,
+		)
 	}
 
 	// 8. Reuse existing persistent OpenCode session for this task_id, or create
@@ -910,6 +990,15 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 			return nil
 		}
 		if errors.Is(err, ErrOpenCodeBudgetExceeded) {
+			a.logger.Warn("opencode turn exceeded LLM budget; marking task for fresh session and failing request",
+				"execution_id", scanned.ExecutionID,
+				"action_id", scanned.ActionID,
+				"task_id", taskID,
+				"session_id", sessionID,
+				"mode", string(subject.Mode),
+				"error", err,
+			)
+			a.markTaskNeedsFreshSession(context.WithoutCancel(callCtx), taskID, sessionID, subject, checkout)
 			a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, sessionID, string(subject.Mode), "budget_exceeded", err.Error())
 			note := truncateString("budget_exceeded: "+err.Error(), maxOpenCodeResolveNoteBytes)
 			if resolveErr := a.resolveRequest(callCtx, scanned, current, action, "fail", nil, note); resolveErr == nil {
@@ -930,6 +1019,14 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 			}
 			return err
 		}
+		a.logger.Error("opencode send message failed",
+			"execution_id", scanned.ExecutionID,
+			"action_id", scanned.ActionID,
+			"task_id", taskID,
+			"session_id", sessionID,
+			"mode", string(subject.Mode),
+			"error", err,
+		)
 		a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, sessionID, string(subject.Mode), "failed", err.Error())
 		return err
 	}
@@ -1171,6 +1268,14 @@ func (a *OpenCodeAdapter) finishTurnAfterPush(
 	if err := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionPass, outputs, ""); err != nil {
 		return err
 	}
+	a.logger.Info("opencode turn resolved",
+		"execution_id", scanned.ExecutionID,
+		"action_id", scanned.ActionID,
+		"task_id", taskID,
+		"session_id", sessionID,
+		"mode", string(subject.Mode),
+		"decision", servicekit.DecisionPass,
+	)
 	actionRecord.Stage = OpenCodeActionStageResolved
 	actionRecord.Resolved = true
 	actionRecord.UpdatedAt = a.clock.Now()
@@ -1178,6 +1283,35 @@ func (a *OpenCodeAdapter) finishTurnAfterPush(
 		return fmt.Errorf("persist opencode resolved checkpoint: %w", err)
 	}
 	return nil
+}
+
+func (a *OpenCodeAdapter) markTaskNeedsFreshSession(
+	ctx context.Context,
+	taskID, sessionID string,
+	subject OpenCodeSubject,
+	checkout WorktreeCheckout,
+) {
+	state, found, err := a.store.LoadTask(ctx, a.tenant, a.project, taskID)
+	if err != nil {
+		return
+	}
+	if !found {
+		if strings.TrimSpace(sessionID) == "" {
+			return
+		}
+		state = OpenCodeTaskState{
+			TenantID:          a.tenant,
+			ProjectID:         a.project,
+			TaskID:            taskID,
+			OpenCodeSessionID: sessionID,
+			Repository:        subject.Repository,
+			WorktreePath:      checkout.WorktreePath,
+			Branch:            checkout.Branch,
+		}
+	}
+	state.NeedsFreshSession = true
+	state.UpdatedAt = a.clock.Now()
+	_ = a.store.SaveTask(ctx, state)
 }
 
 func (a *OpenCodeAdapter) ensureTaskSession(
@@ -1191,16 +1325,51 @@ func (a *OpenCodeAdapter) ensureTaskSession(
 	if err != nil {
 		return "", fmt.Errorf("load opencode task state: %w", err)
 	}
-	if found && strings.TrimSpace(existing.OpenCodeSessionID) != "" {
-		if (checkout.WorktreePath != "" && existing.WorktreePath != checkout.WorktreePath) ||
+
+	hasExisting := found && strings.TrimSpace(existing.OpenCodeSessionID) != ""
+	freshReason := ""
+	switch subject.Session {
+	case OpenCodeSessionFresh:
+		freshReason = "explicit_fresh"
+	case OpenCodeSessionReuse:
+		if !hasExisting {
+			freshReason = "new"
+		}
+	default:
+		switch {
+		case !hasExisting:
+			freshReason = "new"
+		case subject.Mode == OpenCodeModeFix:
+			freshReason = "mode_fix"
+		case existing.NeedsFreshSession:
+			freshReason = "post_budget_exceeded"
+		}
+	}
+
+	if freshReason == "" && hasExisting {
+		needsSave := existing.NeedsFreshSession ||
+			(checkout.WorktreePath != "" && existing.WorktreePath != checkout.WorktreePath) ||
 			(checkout.Branch != "" && existing.Branch != checkout.Branch) ||
-			(subject.Repository != "" && existing.Repository != subject.Repository) {
-			existing.Repository = subject.Repository
-			existing.WorktreePath = checkout.WorktreePath
-			existing.Branch = checkout.Branch
+			(subject.Repository != "" && existing.Repository != subject.Repository)
+		if needsSave {
+			existing.NeedsFreshSession = false
+			if subject.Repository != "" {
+				existing.Repository = subject.Repository
+			}
+			if checkout.WorktreePath != "" {
+				existing.WorktreePath = checkout.WorktreePath
+			}
+			if checkout.Branch != "" {
+				existing.Branch = checkout.Branch
+			}
 			existing.UpdatedAt = a.clock.Now()
 			_ = a.store.SaveTask(context.WithoutCancel(ctx), existing)
 		}
+		a.logger.Info("opencode reusing session",
+			"task_id", taskID,
+			"session_id", existing.OpenCodeSessionID,
+			"mode", string(subject.Mode),
+		)
 		return existing.OpenCodeSessionID, nil
 	}
 
@@ -1210,21 +1379,46 @@ func (a *OpenCodeAdapter) ensureTaskSession(
 	}
 	created, err := a.opencode.CreateSession(ctx, checkout.WorktreePath, title)
 	if err != nil {
+		a.logger.Error("opencode create session failed",
+			"task_id", taskID,
+			"mode", string(subject.Mode),
+			"reason", freshReason,
+			"error", err,
+		)
 		return "", fmt.Errorf("create opencode session: %w", err)
+	}
+	repo := subject.Repository
+	if repo == "" && found {
+		repo = existing.Repository
+	}
+	worktreePath := checkout.WorktreePath
+	if worktreePath == "" && found {
+		worktreePath = existing.WorktreePath
+	}
+	branch := checkout.Branch
+	if branch == "" && found {
+		branch = existing.Branch
 	}
 	state := OpenCodeTaskState{
 		TenantID:          a.tenant,
 		ProjectID:         a.project,
 		TaskID:            taskID,
 		OpenCodeSessionID: created.ID,
-		Repository:        subject.Repository,
-		WorktreePath:      checkout.WorktreePath,
-		Branch:            checkout.Branch,
+		NeedsFreshSession: false,
+		Repository:        repo,
+		WorktreePath:      worktreePath,
+		Branch:            branch,
 		UpdatedAt:         a.clock.Now(),
 	}
 	if err := a.store.SaveTask(context.WithoutCancel(ctx), state); err != nil {
 		return "", fmt.Errorf("persist opencode task state: %w", err)
 	}
+	a.logger.Info("opencode created session",
+		"task_id", taskID,
+		"session_id", created.ID,
+		"mode", string(subject.Mode),
+		"reason", freshReason,
+	)
 	return created.ID, nil
 }
 

@@ -133,7 +133,7 @@ func DefaultLocalModelPricing() []LocalModelPricing {
 
 // ParseLLMProviderSpec parses a CLI `--llm-provider` value of the form:
 //
-//	<name>=<base_url>[,secret=<SECRET_NAME>][,auth=<Authorization|x-api-key>]
+//	<name>=<base_url>[,secret=<SECRET_NAME>][,auth=<Authorization|x-api-key|x-goog-api-key>]
 //
 // When `secret=...` is omitted, the secret name defaults to
 // `<NORMALIZED_NAME>_API_KEY` (for example `openrouter` -> `OPENROUTER_API_KEY`).
@@ -145,7 +145,7 @@ func ParseLLMProviderSpec(raw string) (LLMProviderSpec, error) {
 	parts := strings.Split(trimmed, ",")
 	name, baseURL, ok := strings.Cut(parts[0], "=")
 	if !ok {
-		return LLMProviderSpec{}, fmt.Errorf("invalid --llm-provider %q: expected <name>=<base_url>[,secret=<NAME>][,auth=<Authorization|x-api-key>]", raw)
+		return LLMProviderSpec{}, fmt.Errorf("invalid --llm-provider %q: expected <name>=<base_url>[,secret=<NAME>][,auth=<Authorization|x-api-key|x-goog-api-key>]", raw)
 	}
 	spec := LLMProviderSpec{
 		Name:    strings.TrimSpace(name),
@@ -208,8 +208,10 @@ func validateLLMProviderSpec(spec LLMProviderSpec) (LLMProviderSpec, error) {
 		authHeader = "Authorization"
 	case "x-api-key":
 		authHeader = "x-api-key"
+	case "x-goog-api-key":
+		authHeader = "x-goog-api-key"
 	default:
-		return LLMProviderSpec{}, fmt.Errorf("auth header %q must be empty, Authorization, or x-api-key", authHeader)
+		return LLMProviderSpec{}, fmt.Errorf("auth header %q must be empty, Authorization, x-api-key, or x-goog-api-key", authHeader)
 	}
 	return LLMProviderSpec{
 		Name:       name,

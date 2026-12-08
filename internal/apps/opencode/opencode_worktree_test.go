@@ -466,3 +466,100 @@ func TestGitOpenCodeWorktreeManagerCAFileValidationAndOriginScope(t *testing.T) 
 		}
 	})
 }
+
+func TestGitOpenCodeWorktreeManagerUnbornAndMissingBaseRef(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available")
+	}
+
+	ctx := context.Background()
+	remotesRoot := t.TempDir()
+	stateDir := t.TempDir()
+
+	// 1. Empty bare repo (unborn refs/heads/main).
+	emptyRemote := filepath.Join(remotesRoot, "empty-repo")
+	if err := os.MkdirAll(emptyRemote, 0o755); err != nil {
+		t.Fatalf("mkdir empty-repo: %v", err)
+	}
+	runSeedGit(t, emptyRemote, "init", "--bare", "--initial-branch=main")
+
+	// 2. Populated bare repo with refs/heads/main, but missing refs/heads/does-not-exist.
+	initBareRemoteRepo(t, remotesRoot, "populated-repo")
+
+	mgr, err := NewGitOpenCodeWorktreeManager(GitOpenCodeWorktreeConfig{
+		RemoteBaseURL:  "file://" + remotesRoot,
+		StateDirectory: stateDir,
+		Executor:       &realTestGitExecutor{},
+	})
+	if err != nil {
+		t.Fatalf("NewGitOpenCodeWorktreeManager: %v", err)
+	}
+
+	t.Run("unborn default branch fails fast with ErrOpenCodeBaseRefUnborn", func(t *testing.T) {
+		_, err := mgr.Prepare(ctx, "empty-repo", "task-unborn-1", "refs/heads/main")
+		if err == nil {
+			t.Fatal("Prepare on empty repo succeeded; want ErrOpenCodeBaseRefUnborn")
+		}
+		if !errors.Is(err, ErrOpenCodeBaseRefUnborn) {
+			t.Fatalf("Prepare error = %v; want errors.Is(_, ErrOpenCodeBaseRefUnborn)", err)
+		}
+		if !strings.Contains(err.Error(), "no commits yet") || !strings.Contains(err.Error(), "refs/heads/main") {
+			t.Fatalf("Prepare error = %q; want actionable unborn branch message", err.Error())
+		}
+	})
+
+	t.Run("missing ref in non-empty repo fails fast with ErrOpenCodeBaseRefUnborn", func(t *testing.T) {
+		_, err := mgr.Prepare(ctx, "populated-repo", "task-missing-1", "refs/heads/does-not-exist")
+		if err == nil {
+			t.Fatal("Prepare on missing ref succeeded; want ErrOpenCodeBaseRefUnborn")
+		}
+		if !errors.Is(err, ErrOpenCodeBaseRefUnborn) {
+			t.Fatalf("Prepare error = %v; want errors.Is(_, ErrOpenCodeBaseRefUnborn)", err)
+		}
+		if !strings.Contains(err.Error(), "does not exist") || !strings.Contains(err.Error(), "refs/heads/does-not-exist") {
+			t.Fatalf("Prepare error = %q; want actionable missing ref message", err.Error())
+		}
+	})
+
+	t.Run("transient git executor error during rev-parse does not return ErrOpenCodeBaseRefUnborn", func(t *testing.T) {
+		transientErr := errors.New("fork/exec git: resource temporarily unavailable")
+		flakyExec := &failOnGitSubcommandExecutor{
+			inner:      &realTestGitExecutor{},
+			subcommand: "rev-parse",
+			err:        transientErr,
+		}
+		flakyMgr, err := NewGitOpenCodeWorktreeManager(GitOpenCodeWorktreeConfig{
+			RemoteBaseURL:  "file://" + remotesRoot,
+			StateDirectory: t.TempDir(),
+			Executor:       flakyExec,
+		})
+		if err != nil {
+			t.Fatalf("NewGitOpenCodeWorktreeManager: %v", err)
+		}
+		_, err = flakyMgr.Prepare(ctx, "populated-repo", "task-transient-1", "refs/heads/main")
+		if err == nil {
+			t.Fatal("Prepare succeeded; want transient executor error")
+		}
+		if errors.Is(err, ErrOpenCodeBaseRefUnborn) {
+			t.Fatalf("transient executor error was misclassified as ErrOpenCodeBaseRefUnborn: %v", err)
+		}
+		if !errors.Is(err, transientErr) {
+			t.Fatalf("Prepare error = %v; want wrapped %v", err, transientErr)
+		}
+	})
+}
+
+type failOnGitSubcommandExecutor struct {
+	inner      servicekit.GitCommandExecutor
+	subcommand string
+	err        error
+}
+
+func (f *failOnGitSubcommandExecutor) Run(ctx context.Context, cmd servicekit.GitCommand) (servicekit.GitCommandResult, error) {
+	for _, arg := range cmd.Args {
+		if arg == f.subcommand {
+			return servicekit.GitCommandResult{}, f.err
+		}
+	}
+	return f.inner.Run(ctx, cmd)
+}

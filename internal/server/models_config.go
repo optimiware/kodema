@@ -60,9 +60,12 @@ type ModelProviderConfig struct {
 	// gateway secret policy in the execution's project scope.
 	SecretName id.SecretName
 	// AuthHeader optionally selects the outbound credential header:
-	// "Authorization" ("Bearer <secret>") or "x-api-key" ("<secret>"). When
-	// empty, "anthropic" (or an *.anthropic.com host) uses "x-api-key" and all
-	// other providers use "Authorization".
+	// "Authorization" ("Bearer <secret>"), "x-api-key" ("<secret>"), or
+	// "x-goog-api-key" ("<secret>"). When empty, "anthropic" (or an
+	// *.anthropic.com host) uses "x-api-key", "google"/"gemini" (or
+	// generativelanguage.googleapis.com) uses "x-goog-api-key", and all other
+	// providers default to "Authorization" (or "x-goog-api-key" when the caller
+	// authenticated with "x-goog-api-key").
 	AuthHeader string
 	// AnthropicVersion optionally sets the default anthropic-version header
 	// when the caller omits one.
@@ -268,13 +271,14 @@ func normalizeProviderEnvSegment(raw string) string {
 }
 
 // proxyBaseURLForProvider returns the container-facing base URL exposed in
-// KODEMA_LLM_<PROVIDER>_BASE_URL. Anthropic-style providers (x-api-key) omit
-// /v1 because Anthropic SDKs append /v1/messages; OpenAI-compatible providers
-// include /v1 because OpenAI SDKs append /chat/completions or /responses.
+// KODEMA_LLM_<PROVIDER>_BASE_URL. Anthropic-style (x-api-key) and Google
+// Gemini-style (x-goog-api-key) providers omit /v1 because their SDKs append
+// /v1/messages or /v1beta/models/...; OpenAI-compatible providers include /v1
+// because OpenAI SDKs append /chat/completions or /responses.
 func proxyBaseURLForProvider(workloadBaseURL string, provider ModelProviderConfig) string {
 	base := strings.TrimRight(strings.TrimSpace(workloadBaseURL), "/")
 	parsed, err := deriveProviderBaseURL(provider.BaseURL, provider.Endpoint)
-	if err == nil && providerUsesXAPIKey(provider, parsed) {
+	if err == nil && (providerUsesXAPIKey(provider, parsed) || providerUsesXGoogAPIKey(provider, parsed)) {
 		return base + "/llm/" + provider.Name
 	}
 	return base + "/llm/" + provider.Name + "/v1"
@@ -395,10 +399,10 @@ func (provider ModelProviderConfig) validate(index int) error {
 		return fault.Wrap(fault.InvalidInput, position+" secret reference is invalid", err)
 	}
 	switch strings.ToLower(strings.TrimSpace(provider.AuthHeader)) {
-	case "", "authorization", "x-api-key":
+	case "", "authorization", "x-api-key", "x-goog-api-key":
 	default:
 		return fault.New(fault.InvalidInput,
-			position+` auth_header must be empty, "Authorization" or "x-api-key"`)
+			position+` auth_header must be empty, "Authorization", "x-api-key" or "x-goog-api-key"`)
 	}
 	if strings.ContainsAny(provider.AnthropicVersion, "\r\n\x00") {
 		return fault.New(fault.InvalidInput, position+" anthropic_version contains control characters")

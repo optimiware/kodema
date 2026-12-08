@@ -1685,6 +1685,142 @@ func TestMCPStdioAndInstall(t *testing.T) {
 			t.Fatalf("stderr = %q; want note about preferring existing human session", errOut.String())
 		}
 
+		// 4b. Expired human session (even with refresh_token) falls back to ambient KODEMA_CREDENTIAL_FILE with a clear diagnostic note.
+		expiredFS := newFakeFS()
+		expiredFS.dirs["/home"] = 0o700
+		expiredFS.dirs["/home/dev"] = 0o700
+		expiredRecord, err := json.Marshal(cli.SessionRecord{
+			Version:            2,
+			Kind:               string(client.KindSession),
+			Issuer:             "https://auth.example.com",
+			ClientID:           "kodema-cli",
+			Audience:           "kodema-api",
+			APIURL:             "https://127.0.0.1:8443",
+			TokenEndpoint:      "https://auth.example.com/token",
+			RevocationEndpoint: "https://auth.example.com/revoke",
+			Token:              "expired-human-access-token",
+			RefreshToken:       "stale-human-refresh-token",
+			ExpiresAt:          testNow().Add(-time.Hour),
+		})
+		if err != nil {
+			t.Fatalf("marshal expired session: %v", err)
+		}
+		expiredFS.files["/home/dev/session.json"] = expiredRecord
+		expiredStore := cli.FileSessionStore{Path: "/home/dev/session.json", Files: expiredFS, Now: testNow}
+
+		ports, out, errOut = testPorts(nil)
+		ports.Files = expiredFS
+		if code := cli.RunWithDeps(context.Background(), adminCfg, []string{"mcp", "install", "claude", "--print"}, ports, cli.CommandDeps{
+			Login:                  cli.LoginRuntime{Store: expiredStore},
+			ExplicitCredentialFile: false,
+		}); code != cli.ExitSuccess {
+			t.Fatalf("expired human session fallback exit = %d; stderr=%q", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), "--credential-file") || !strings.Contains(out.String(), "admin-token") {
+			t.Fatalf("expected fallback to KODEMA_CREDENTIAL_FILE when human session is expired:\n%s", out.String())
+		}
+		if !strings.Contains(errOut.String(), "existing human session expired") || !strings.Contains(errOut.String(), "falling back to KODEMA_CREDENTIAL_FILE") {
+			t.Fatalf("stderr = %q; want diagnostic note about expired human session fallback", errOut.String())
+		}
+
+		// 4c. Expired human session without KODEMA_CREDENTIAL_FILE warns instead of silently configuring an expired session.
+		noCredCfg := cli.Config{
+			ServerURL: "https://127.0.0.1:8443",
+			Output:    cli.OutputTable,
+		}
+		ports, out, errOut = testPorts(nil)
+		ports.Files = expiredFS
+		if code := cli.RunWithDeps(context.Background(), noCredCfg, []string{"mcp", "install", "claude", "--print"}, ports, cli.CommandDeps{
+			Login: cli.LoginRuntime{Store: expiredStore},
+		}); code != cli.ExitSuccess {
+			t.Fatalf("expired human session without cred exit = %d; stderr=%q", code, errOut.String())
+		}
+		if strings.Contains(out.String(), "--credential-file") {
+			t.Fatalf("unexpected --credential-file without KODEMA_CREDENTIAL_FILE:\n%s", out.String())
+		}
+		if !strings.Contains(errOut.String(), "warning: existing human session expired") {
+			t.Fatalf("stderr = %q; want warning about expired human session", errOut.String())
+		}
+
+		// 4d. Expired access token with a live refresh token + OIDC/lock runtime refreshes cleanly and stays preferred over KODEMA_CREDENTIAL_FILE.
+		refreshFS := newFakeFS()
+		refreshFS.dirs["/home"] = 0o700
+		refreshFS.dirs["/home/dev"] = 0o700
+		refreshFS.files["/home/dev/session.json"] = append([]byte(nil), expiredRecord...)
+		refreshStore := cli.FileSessionStore{Path: "/home/dev/session.json", Files: refreshFS, Now: testNow}
+		liveOIDC := &commandOIDC{
+			document: api.DiscoveryDocument{
+				Issuer:                      "https://auth.example.com",
+				ClientID:                    "kodema-cli",
+				Audience:                    "kodema-api",
+				APIURL:                      "https://127.0.0.1:8443",
+				AuthorizationEndpoint:       "https://auth.example.com/authorize",
+				TokenEndpoint:               "https://auth.example.com/token",
+				DeviceAuthorizationEndpoint: "https://auth.example.com/device",
+				RevocationEndpoint:          "https://auth.example.com/revoke",
+				Scopes:                      []string{"openid", "profile"},
+			},
+			tokenFn: func(req cli.TokenRequest) (cli.TokenResponse, error) {
+				if req.GrantType != "refresh_token" || req.RefreshToken != "stale-human-refresh-token" {
+					return cli.TokenResponse{}, errors.New("unexpected token request")
+				}
+				return cli.TokenResponse{
+					AccessToken:  "refreshed-human-access-token",
+					RefreshToken: "refreshed-human-refresh-token",
+					ExpiresIn:    time.Hour,
+				}, nil
+			},
+		}
+		ports, out, errOut = testPorts(nil)
+		ports.Files = refreshFS
+		if code := cli.RunWithDeps(context.Background(), adminCfg, []string{"mcp", "install", "claude", "--print"}, ports, cli.CommandDeps{
+			Login: cli.LoginRuntime{
+				Store: refreshStore,
+				OIDC:  liveOIDC,
+				Lock:  &commandLock{},
+			},
+			ExplicitCredentialFile: false,
+		}); code != cli.ExitSuccess {
+			t.Fatalf("refreshable human session exit = %d; stderr=%q", code, errOut.String())
+		}
+		if strings.Contains(out.String(), "--credential-file") {
+			t.Fatalf("expected refreshed human session to be preferred over KODEMA_CREDENTIAL_FILE:\n%s", out.String())
+		}
+		if !strings.Contains(errOut.String(), "using existing human session") {
+			t.Fatalf("stderr = %q; want note about preferring existing human session", errOut.String())
+		}
+
+		// 4e. Expired access token whose refresh token is rejected by OIDC falls back to KODEMA_CREDENTIAL_FILE with a diagnostic note.
+		revokedFS := newFakeFS()
+		revokedFS.dirs["/home"] = 0o700
+		revokedFS.dirs["/home/dev"] = 0o700
+		revokedFS.files["/home/dev/session.json"] = append([]byte(nil), expiredRecord...)
+		revokedStore := cli.FileSessionStore{Path: "/home/dev/session.json", Files: revokedFS, Now: testNow}
+		revokedOIDC := &commandOIDC{
+			document: liveOIDC.document,
+			tokenFn: func(cli.TokenRequest) (cli.TokenResponse, error) {
+				return cli.TokenResponse{}, &cli.OAuthError{Code: "invalid_grant", Description: "refresh token expired"}
+			},
+		}
+		ports, out, errOut = testPorts(nil)
+		ports.Files = revokedFS
+		if code := cli.RunWithDeps(context.Background(), adminCfg, []string{"mcp", "install", "claude", "--print"}, ports, cli.CommandDeps{
+			Login: cli.LoginRuntime{
+				Store: revokedStore,
+				OIDC:  revokedOIDC,
+				Lock:  &commandLock{},
+			},
+			ExplicitCredentialFile: false,
+		}); code != cli.ExitSuccess {
+			t.Fatalf("revoked refresh token fallback exit = %d; stderr=%q", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), "--credential-file") || !strings.Contains(out.String(), "admin-token") {
+			t.Fatalf("expected fallback to KODEMA_CREDENTIAL_FILE when refresh token is rejected:\n%s", out.String())
+		}
+		if !strings.Contains(errOut.String(), "existing human session expired") || !strings.Contains(errOut.String(), "falling back to KODEMA_CREDENTIAL_FILE") {
+			t.Fatalf("stderr = %q; want diagnostic note about expired human session fallback", errOut.String())
+		}
+
 		// 5. Expiring JWT in a custom credential file warns without leaking token bytes; kodsvc.* does not warn.
 		header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
 		payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"admin","exp":1800000000}`))

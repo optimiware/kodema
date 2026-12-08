@@ -882,6 +882,7 @@ func TestInjectModelProxyEnvBuiltinsCustomAndNoShadowing(t *testing.T) {
 	providers := []ModelProviderConfig{
 		{Name: "anthropic", BaseURL: "https://api.anthropic.com", AuthHeader: "x-api-key"},
 		{Name: "my-claude", BaseURL: "https://claude.internal", AuthHeader: "x-api-key"},
+		{Name: "google", BaseURL: "https://generativelanguage.googleapis.com"},
 		{Name: "openai", BaseURL: "https://api.openai.com"},
 		{Name: "opencode", BaseURL: "https://opencode.ai/zen/v1"},
 		{Name: "openrouter-eu", BaseURL: "https://openrouter.ai/api/v1"},
@@ -906,6 +907,7 @@ func TestInjectModelProxyEnvBuiltinsCustomAndNoShadowing(t *testing.T) {
 		"APP_MODE":                          "batch",
 		EnvLLMAnthropicBaseURL:              "https://kodema.local:8443/llm/anthropic",
 		"KODEMA_LLM_MY_CLAUDE_BASE_URL":     "https://kodema.local:8443/llm/my-claude",
+		"KODEMA_LLM_GOOGLE_BASE_URL":        "https://kodema.local:8443/llm/google",
 		EnvLLMOpenAIBaseURL:                 "https://kodema.local:8443/llm/openai/v1",
 		EnvLLMOpenCodeBaseURL:               "https://kodema.local:8443/llm/opencode/v1",
 		"KODEMA_LLM_OPENROUTER_EU_BASE_URL": "https://kodema.local:8443/llm/openrouter-eu/v1",
@@ -1668,6 +1670,250 @@ func TestStreamSecretRedactor(t *testing.T) {
 		out.Write(r.Flush())
 		if got, want := out.String(), "prefix ab[REDACTED] mid abab"; got != want {
 			t.Fatalf("got %q; want %q", got, want)
+		}
+	})
+}
+
+func TestLLMProxyXGoogAPIKey(t *testing.T) {
+	clock := newFakeClock()
+	scope := modelTestScope("project-1")
+	ctrl := modelTestExecutionContext("running", "container", "running", clock.Now().Add(time.Hour))
+	principals := map[string]identity.Principal{
+		llmProxyTestWorkloadToken: modelTestExecutionPrincipal(),
+	}
+
+	t.Run("google provider extracts x-goog-api-key, scrubs workload token, and forwards provider secret", func(t *testing.T) {
+		var seenHeaders http.Header
+		var seenPath string
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seenHeaders = r.Header.Clone()
+			seenPath = r.URL.Path
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}`))
+		}))
+		defer upstream.Close()
+
+		cfg := &ModelsConfig{
+			Providers: []ModelProviderConfig{{
+				Scope:      scope,
+				Name:       "google",
+				BaseURL:    upstream.URL,
+				SecretName: llmProxyTestOpenAISecretName,
+			}},
+			SecretRules: []secret.NameRule{{
+				Scope: scope,
+				Names: []id.SecretName{llmProxyTestOpenAISecretName},
+			}},
+			Transport: upstream.Client().Transport,
+		}
+		h := newLLMProxyTestHandler(t, cfg, principals, ctrl, nil, allowAllToolAuthority{}, clock, 50*time.Millisecond)
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/llm/google/v1beta/models/gemini-2.5-flash:generateContent", strings.NewReader(`{"contents":[]}`))
+		req.Header.Set("x-goog-api-key", llmProxyTestWorkloadToken)
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d; body = %s", rec.Code, rec.Body.String())
+		}
+		if seenPath != "/v1beta/models/gemini-2.5-flash:generateContent" {
+			t.Fatalf("upstream path = %q", seenPath)
+		}
+		if got := seenHeaders.Get("x-goog-api-key"); got != llmProxyTestOpenAISecret {
+			t.Fatalf("upstream x-goog-api-key = %q; want %q", got, llmProxyTestOpenAISecret)
+		}
+		if got := seenHeaders.Get("Authorization"); got != "" {
+			t.Fatalf("upstream Authorization = %q; want empty for x-goog-api-key provider", got)
+		}
+		if got := seenHeaders.Get("x-api-key"); got != "" {
+			t.Fatalf("upstream x-api-key = %q; want empty", got)
+		}
+	})
+
+	t.Run("unpinned multi-protocol provider forwards x-goog-api-key when caller authenticates with x-goog-api-key", func(t *testing.T) {
+		var seenHeaders http.Header
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seenHeaders = r.Header.Clone()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer upstream.Close()
+
+		cfg := &ModelsConfig{
+			Providers: []ModelProviderConfig{{
+				Scope:      scope,
+				Name:       "opencode",
+				BaseURL:    upstream.URL + "/zen/v1",
+				SecretName: llmProxyTestOpenAISecretName,
+			}},
+			SecretRules: []secret.NameRule{{
+				Scope: scope,
+				Names: []id.SecretName{llmProxyTestOpenAISecretName},
+			}},
+			Transport: upstream.Client().Transport,
+		}
+		h := newLLMProxyTestHandler(t, cfg, principals, ctrl, nil, allowAllToolAuthority{}, clock, 50*time.Millisecond)
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/llm/opencode/v1/models/gemini-2.5-pro:generateContent", strings.NewReader(`{}`))
+		req.Header.Set("x-goog-api-key", llmProxyTestWorkloadToken)
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d; body = %s", rec.Code, rec.Body.String())
+		}
+		if got := seenHeaders.Get("x-goog-api-key"); got != llmProxyTestOpenAISecret {
+			t.Fatalf("upstream x-goog-api-key = %q; want %q", got, llmProxyTestOpenAISecret)
+		}
+		if got := seenHeaders.Get("Authorization"); got != "" {
+			t.Fatalf("upstream Authorization = %q; want empty", got)
+		}
+	})
+
+	t.Run("explicit AuthHeader x-goog-api-key forwards x-goog-api-key even from Bearer caller", func(t *testing.T) {
+		var seenHeaders http.Header
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seenHeaders = r.Header.Clone()
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer upstream.Close()
+
+		cfg := &ModelsConfig{
+			Providers: []ModelProviderConfig{{
+				Scope:      scope,
+				Name:       "custom-gem",
+				BaseURL:    upstream.URL,
+				SecretName: llmProxyTestOpenAISecretName,
+				AuthHeader: "x-goog-api-key",
+			}},
+			SecretRules: []secret.NameRule{{
+				Scope: scope,
+				Names: []id.SecretName{llmProxyTestOpenAISecretName},
+			}},
+			Transport: upstream.Client().Transport,
+		}
+		h := newLLMProxyTestHandler(t, cfg, principals, ctrl, nil, allowAllToolAuthority{}, clock, 50*time.Millisecond)
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/llm/custom-gem/v1beta/models/gemini:generateContent", strings.NewReader(`{}`))
+		req.Header.Set("Authorization", "Bearer "+llmProxyTestWorkloadToken)
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d; body = %s", rec.Code, rec.Body.String())
+		}
+		if got := seenHeaders.Get("x-goog-api-key"); got != llmProxyTestOpenAISecret {
+			t.Fatalf("upstream x-goog-api-key = %q; want %q", got, llmProxyTestOpenAISecret)
+		}
+		if got := seenHeaders.Get("Authorization"); got != "" {
+			t.Fatalf("upstream Authorization = %q; want empty", got)
+		}
+	})
+
+	t.Run("explicit AuthHeader Authorization scrubs inbound x-goog-api-key and sends Bearer", func(t *testing.T) {
+		var seenHeaders http.Header
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seenHeaders = r.Header.Clone()
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer upstream.Close()
+
+		cfg := &ModelsConfig{
+			Providers: []ModelProviderConfig{{
+				Scope:      scope,
+				Name:       "bearer-only",
+				BaseURL:    upstream.URL,
+				SecretName: llmProxyTestOpenAISecretName,
+				AuthHeader: "Authorization",
+			}},
+			SecretRules: []secret.NameRule{{
+				Scope: scope,
+				Names: []id.SecretName{llmProxyTestOpenAISecretName},
+			}},
+			Transport: upstream.Client().Transport,
+		}
+		h := newLLMProxyTestHandler(t, cfg, principals, ctrl, nil, allowAllToolAuthority{}, clock, 50*time.Millisecond)
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/llm/bearer-only/v1/chat/completions", strings.NewReader(`{}`))
+		req.Header.Set("x-goog-api-key", llmProxyTestWorkloadToken)
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d; body = %s", rec.Code, rec.Body.String())
+		}
+		if got := seenHeaders.Get("Authorization"); got != "Bearer "+llmProxyTestOpenAISecret {
+			t.Fatalf("upstream Authorization = %q; want Bearer secret", got)
+		}
+		if got := seenHeaders.Get("x-goog-api-key"); got != "" {
+			t.Fatalf("upstream x-goog-api-key = %q; want scrubbed", got)
+		}
+	})
+
+	t.Run("unpinned multi-protocol provider forwards x-goog-api-key on Gemini action path even from Bearer caller (loopback proxy)", func(t *testing.T) {
+		var seenHeaders http.Header
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seenHeaders = r.Header.Clone()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer upstream.Close()
+
+		cfg := &ModelsConfig{
+			Providers: []ModelProviderConfig{{
+				Scope:      scope,
+				Name:       "opencode",
+				BaseURL:    upstream.URL + "/zen/v1",
+				SecretName: llmProxyTestOpenAISecretName,
+			}},
+			SecretRules: []secret.NameRule{{
+				Scope: scope,
+				Names: []id.SecretName{llmProxyTestOpenAISecretName},
+			}},
+			Transport: upstream.Client().Transport,
+		}
+		h := newLLMProxyTestHandler(t, cfg, principals, ctrl, nil, allowAllToolAuthority{}, clock, 50*time.Millisecond)
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/llm/opencode/v1/models/gemini-2.5-pro:streamGenerateContent", strings.NewReader(`{}`))
+		req.Header.Set("Authorization", "Bearer "+llmProxyTestWorkloadToken)
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d; body = %s", rec.Code, rec.Body.String())
+		}
+		if got := seenHeaders.Get("x-goog-api-key"); got != llmProxyTestOpenAISecret {
+			t.Fatalf("upstream x-goog-api-key = %q; want %q", got, llmProxyTestOpenAISecret)
+		}
+		if got := seenHeaders.Get("Authorization"); got != "" {
+			t.Fatalf("upstream Authorization = %q; want empty", got)
+		}
+	})
+
+	t.Run("conflicting x-goog-api-key and Authorization fails with 401", func(t *testing.T) {
+		cfg := &ModelsConfig{
+			Providers: []ModelProviderConfig{{
+				Scope:      scope,
+				Name:       "google",
+				BaseURL:    "https://generativelanguage.googleapis.com",
+				SecretName: llmProxyTestOpenAISecretName,
+			}},
+			SecretRules: []secret.NameRule{{
+				Scope: scope,
+				Names: []id.SecretName{llmProxyTestOpenAISecretName},
+			}},
+			Transport: http.DefaultTransport,
+		}
+		h := newLLMProxyTestHandler(t, cfg, principals, ctrl, nil, allowAllToolAuthority{}, clock, 50*time.Millisecond)
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/llm/google/v1beta/models/gemini:generateContent", strings.NewReader(`{}`))
+		req.Header.Set("Authorization", "Bearer "+llmProxyTestWorkloadToken)
+		req.Header.Set("x-goog-api-key", "kodex.other.token")
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d; want 401; body = %s", rec.Code, rec.Body.String())
 		}
 	})
 }

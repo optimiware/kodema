@@ -606,6 +606,45 @@ func TestOpenCodeLLMProxyAuthenticateLocalCallerDiagnostics(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("matching Authorization + X-Api-Key status = %d; want 200", resp.StatusCode)
 	}
+
+	// Valid X-Goog-Api-Key equal to configuredKey must succeed and be stripped upstream.
+	var googUpstreamHeaders http.Header
+	googUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		googUpstreamHeaders = r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer googUpstream.Close()
+	googProxy, googProxyURL := newTestProxy(t, googUpstream.URL, configuredKey, googUpstream.Client().Transport)
+	unregGoog := googProxy.RegisterTurn(context.Background(), "exec-g", "act-g")
+	defer unregGoog()
+
+	reqGoog, _ := http.NewRequest(http.MethodPost, googProxyURL+"/llm/google/v1beta/models/gemini-2.5-flash:generateContent", strings.NewReader(`{}`))
+	reqGoog.Header.Set("X-Goog-Api-Key", configuredKey)
+	respGoog, err := clientHTTP.Do(reqGoog)
+	if err != nil {
+		t.Fatalf("Do x-goog-api-key: %v", err)
+	}
+	_ = respGoog.Body.Close()
+	if respGoog.StatusCode != http.StatusOK {
+		t.Fatalf("valid X-Goog-Api-Key status = %d; want 200", respGoog.StatusCode)
+	}
+	if got := googUpstreamHeaders.Get("X-Goog-Api-Key"); got != "" {
+		t.Fatalf("upstream leaked X-Goog-Api-Key = %q; want stripped", got)
+	}
+
+	// Conflicting X-Goog-Api-Key and Authorization must fail closed with 401.
+	reqConflictGoog, _ := http.NewRequest(http.MethodPost, googProxyURL+"/llm/google/v1beta/models/gemini-2.5-flash:generateContent", strings.NewReader(`{}`))
+	reqConflictGoog.Header.Set("Authorization", "Bearer "+configuredKey)
+	reqConflictGoog.Header.Set("X-Goog-Api-Key", otherKey)
+	respConflictGoog, err := clientHTTP.Do(reqConflictGoog)
+	if err != nil {
+		t.Fatalf("Do conflicting x-goog-api-key: %v", err)
+	}
+	_ = respConflictGoog.Body.Close()
+	if respConflictGoog.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("conflicting Authorization + X-Goog-Api-Key status = %d; want 401", respConflictGoog.StatusCode)
+	}
 }
 
 func TestOpenCodeLLMProxySessionHeaderRoutingStrippingAndFailClosed(t *testing.T) {
