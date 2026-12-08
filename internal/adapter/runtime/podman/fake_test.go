@@ -460,6 +460,22 @@ func (f *fakeFiles) Rename(ctx context.Context, source, destination string) erro
 	return f.afterErr("Rename", destination)
 }
 
+func (f *fakeFiles) Chmod(ctx context.Context, path string, mode os.FileMode) error {
+	gate, before := f.begin("Chmod", path)
+	if err := waitGate(ctx, gate); err != nil {
+		return err
+	}
+	if before != nil {
+		return before
+	}
+	f.io.Lock()
+	defer f.io.Unlock()
+	if err := os.Chmod(path, mode); err != nil {
+		return err
+	}
+	return f.afterErr("Chmod", path)
+}
+
 func (f *fakeFiles) RemoveAll(ctx context.Context, path string) error {
 	gate, before := f.begin("RemoveAll", path)
 	if err := waitGate(ctx, gate); err != nil {
@@ -475,10 +491,33 @@ func (f *fakeFiles) RemoveAll(ctx context.Context, path string) error {
 	}
 	f.io.Lock()
 	defer f.io.Unlock()
+	restoreWritableTree(path)
 	if err := os.RemoveAll(path); err != nil {
 		return err
 	}
 	return f.afterErr("RemoveAll", path)
+}
+
+func restoreWritableTree(root string) {
+	info, err := os.Lstat(root)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return
+	}
+	if info.Mode().Perm()&0o200 == 0 {
+		_ = os.Chmod(root, info.Mode().Perm()|0o700)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		if entry.IsDir() {
+			restoreWritableTree(filepath.Join(root, entry.Name()))
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1178,6 +1217,7 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	root := t.TempDir()
+	t.Cleanup(func() { restoreWritableTree(root) })
 	files := newFakeFiles()
 	libpod := newFakeLibpod()
 	clock := newFakeClock()

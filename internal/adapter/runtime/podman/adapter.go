@@ -221,6 +221,154 @@ func (a *Adapter) ensureToolbox(ctx context.Context) error {
 	return nil
 }
 
+// fileChmodder is optionally implemented by Files boundaries to apply
+// read-only modes to staged script directories after files are written.
+type fileChmodder interface {
+	Chmod(context.Context, string, os.FileMode) error
+}
+
+// ensureScripts materializes the immutable script bundle once into a
+// content-addressed read-only host directory <root>/.scripts/<digest> (files
+// 0555 if executable else 0444, directories 0555). Staging into a temporary
+// directory and atomically renaming ensures no workload ever mounts a partial
+// script tree.
+func (a *Adapter) ensureScripts(ctx context.Context, targetDir string, scripts []reconcile.ScriptFile) error {
+	if targetDir == "" || len(scripts) == 0 {
+		return nil
+	}
+	a.scriptsMu.Lock()
+	defer a.scriptsMu.Unlock()
+
+	if err := a.ensureDirectory(ctx, filepath.Dir(targetDir)); err != nil {
+		return err
+	}
+
+	// Fast path: verify existing content-addressed directory is intact.
+	info, err := a.files.Lstat(ctx, targetDir)
+	switch {
+	case err == nil:
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fault.New(fault.Forbidden, "installed script bundle path is not a directory")
+		}
+		if err := a.verifyScriptsDir(ctx, targetDir, scripts); err == nil {
+			return nil
+		}
+		// Incomplete or corrupt directory at this digest: remove and recreate.
+		if rmErr := a.files.RemoveAll(ctx, targetDir); rmErr != nil {
+			return fault.Wrap(fault.DependencyUnavailable, "stale script bundle could not be cleaned up", rmErr)
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return fault.Wrap(fault.DependencyUnavailable, "installed script bundle is unreachable", err)
+	}
+
+	stageDir := fmt.Sprintf("%s.stage-%d", targetDir, tempSequence.Add(1))
+	committed := false
+	defer func() {
+		if !committed {
+			_ = a.files.RemoveAll(ctx, stageDir)
+		}
+	}()
+
+	if err := a.ensureDirectory(ctx, stageDir); err != nil {
+		return err
+	}
+	subdirs := make(map[string]bool)
+	for _, scriptFile := range scripts {
+		dest := filepath.Join(stageDir, filepath.FromSlash(scriptFile.Path))
+		rel, err := filepath.Rel(stageDir, dest)
+		if err != nil || strings.HasPrefix(rel, "..") || rel == "." {
+			return fault.New(fault.InvalidInput, "script file path escapes script bundle directory")
+		}
+		parent := filepath.Dir(dest)
+		if parent != stageDir {
+			parentRel, err := filepath.Rel(stageDir, parent)
+			if err != nil || strings.HasPrefix(parentRel, "..") {
+				return fault.New(fault.InvalidInput, "script directory escapes script bundle directory")
+			}
+			current := stageDir
+			for segment := range strings.SplitSeq(parentRel, string(filepath.Separator)) {
+				current = filepath.Join(current, segment)
+				if !subdirs[current] {
+					if err := a.ensureDirectory(ctx, current); err != nil {
+						return err
+					}
+					subdirs[current] = true
+				}
+			}
+		}
+		mode := readOnlyMode
+		if scriptFile.Executable {
+			mode = workspace.ScriptFileMode
+		}
+		if err := a.files.WriteFile(ctx, dest, scriptFile.Data, mode); err != nil {
+			return fault.Wrap(fault.DependencyUnavailable, "script file write outcome is unknown", err)
+		}
+	}
+
+	// Apply 0555 read-only permissions bottom-up (deepest subdirectories first,
+	// then stageDir itself) so files cannot be modified through the host tree.
+	if chmodder, ok := a.files.(fileChmodder); ok {
+		orderedDirs := make([]string, 0, len(subdirs))
+		for dir := range subdirs {
+			orderedDirs = append(orderedDirs, dir)
+		}
+		sort.Slice(orderedDirs, func(i, j int) bool {
+			di := strings.Count(orderedDirs[i], string(filepath.Separator))
+			dj := strings.Count(orderedDirs[j], string(filepath.Separator))
+			if di != dj {
+				return di > dj
+			}
+			return orderedDirs[i] > orderedDirs[j]
+		})
+		for _, dir := range orderedDirs {
+			if err := chmodder.Chmod(ctx, dir, executableMode); err != nil {
+				return fault.Wrap(fault.DependencyUnavailable, "script directory mode could not be applied", err)
+			}
+		}
+		if err := chmodder.Chmod(ctx, stageDir, executableMode); err != nil {
+			return fault.Wrap(fault.DependencyUnavailable, "script root directory mode could not be applied", err)
+		}
+	}
+
+	if err := a.files.Rename(ctx, stageDir, targetDir); err != nil {
+		// Another process may have materialized the same digest concurrently.
+		if verifyErr := a.verifyScriptsDir(ctx, targetDir, scripts); verifyErr == nil {
+			return nil
+		}
+		return fault.Wrap(fault.DependencyUnavailable, "script bundle installation rename failed", err)
+	}
+	committed = true
+	return nil
+}
+
+func (a *Adapter) verifyScriptsDir(ctx context.Context, dir string, scripts []reconcile.ScriptFile) error {
+	for _, scriptFile := range scripts {
+		target := filepath.Join(dir, filepath.FromSlash(scriptFile.Path))
+		info, err := a.files.Lstat(ctx, target)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return fault.New(fault.Forbidden, "installed script file is not a regular file")
+		}
+		wantMode := readOnlyMode
+		if scriptFile.Executable {
+			wantMode = workspace.ScriptFileMode
+		}
+		if info.Mode().Perm() != wantMode {
+			return fmt.Errorf("script file %q mode = %o; want %o", scriptFile.Path, info.Mode().Perm(), wantMode)
+		}
+		existing, err := a.files.ReadFile(ctx, target)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(existing, scriptFile.Data) {
+			return fmt.Errorf("script file %q content mismatch", scriptFile.Path)
+		}
+	}
+	return nil
+}
+
 // replaceFile atomically replaces one host file: write a temporary sibling, then
 // rename it over the target. A failure leaves the previous bytes intact.
 func (a *Adapter) replaceFile(ctx context.Context, target string, data []byte) error {
@@ -299,6 +447,15 @@ func (a *Adapter) verifyPreparedFiles(ctx context.Context, workload id.WorkloadI
 			return fault.New(fault.Forbidden, "prepared secret file is not a regular file")
 		}
 	}
+	if prepared.hasScripts && prepared.scriptsDir != "" {
+		info, err := a.files.Lstat(ctx, prepared.scriptsDir)
+		if err != nil {
+			return fault.Wrap(fault.DependencyUnavailable, "prepared scripts directory is missing", err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fault.New(fault.Forbidden, "prepared scripts path is not a directory")
+		}
+	}
 	return nil
 }
 
@@ -361,6 +518,9 @@ func (a *Adapter) Prepare(ctx context.Context, request reconcile.PrepareRequest)
 		return reconcile.Preparation{}, err
 	}
 	if err := workspace.ValidateCacheMounts(request.Container.Caches, request.Caches); err != nil {
+		return reconcile.Preparation{}, err
+	}
+	if err := workspace.ValidateScriptMountsMatch(request.Container.Scripts, request.Scripts); err != nil {
 		return reconcile.Preparation{}, err
 	}
 	if err := container.ValidatePinnedImage(request.Container.Image); err != nil {
@@ -488,6 +648,10 @@ func (a *Adapter) Prepare(ctx context.Context, request reconcile.PrepareRequest)
 				caches[index] = preparedCache{name: cache.Name, key: cache.Key}
 			}
 		}
+		var scriptsDir string
+		if len(request.Scripts) > 0 {
+			scriptsDir = filepath.Join(a.root, scriptsDirectory, container.ScriptsDigest(request.Scripts)[:24])
+		}
 		prepared = preparedWorkload{
 			identity:        request.Identity,
 			workspace:       request.WorkspaceID,
@@ -503,9 +667,11 @@ func (a *Adapter) Prepare(ctx context.Context, request reconcile.PrepareRequest)
 			memoryBytes:     resolved.MemoryBytes,
 			cpuMillicores:   resolved.CPUMillicores,
 			hasToolbox:      a.toolboxDir != "",
+			hasScripts:      len(request.Scripts) > 0,
 			hasCA:           a.caDir != "",
 			caDir:           a.caDir,
 			toolboxDir:      a.toolboxDir,
+			scriptsDir:      scriptsDir,
 			gitURL:          a.gitURL,
 			activationPaths: activationPaths,
 			secretNames:     secretNames,
@@ -519,6 +685,11 @@ func (a *Adapter) Prepare(ctx context.Context, request reconcile.PrepareRequest)
 	}
 	if prepared.hasToolbox {
 		if err := a.ensureToolbox(ctx); err != nil {
+			return reconcile.Preparation{}, err
+		}
+	}
+	if prepared.hasScripts {
+		if err := a.ensureScripts(ctx, prepared.scriptsDir, request.Scripts); err != nil {
 			return reconcile.Preparation{}, err
 		}
 	}

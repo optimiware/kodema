@@ -211,10 +211,14 @@ type SmartHTTPConfig struct {
 	PolicyGranter RepositoryGrantFunc
 	// PolicyProtector optionally enables POST /_kodema/repositories/protect.
 	PolicyProtector RepositoryProtectFunc
+	// ScriptExporter optionally enables POST /_kodema/repositories/export-scripts
+	// for authorized script resolution and export. When nil, requests to
+	// ExportScriptsHTTPPath refuse with 404.
+	ScriptExporter ScriptExportFunc
 	// ProvisionToken optionally supplies the current shared bearer token that
 	// authorizes the control plane to call POST /_kodema/repositories*. Direct
 	// human admin credentials verified against the `admin` repository are also
-	// accepted whenever the corresponding handler is configured.
+	// accepted whenever the corresponding admin handler is configured.
 	ProvisionToken func() (string, error)
 	MaxBodyBytes   int64
 	Timeout        time.Duration
@@ -234,6 +238,7 @@ type SmartHTTP struct {
 	provisioner       RepositoryProvisionFunc
 	policyGranter     RepositoryGrantFunc
 	policyProtector   RepositoryProtectFunc
+	scriptExporter    ScriptExportFunc
 	provisionToken    func() (string, error)
 	maxBody           int64
 	timeout           time.Duration
@@ -272,6 +277,7 @@ func NewSmartHTTP(config SmartHTTPConfig) (*SmartHTTP, error) {
 		provisioner:       config.Provisioner,
 		policyGranter:     config.PolicyGranter,
 		policyProtector:   config.PolicyProtector,
+		scriptExporter:    config.ScriptExporter,
 		provisionToken:    config.ProvisionToken,
 		maxBody:           maxBody,
 		timeout:           config.Timeout,
@@ -322,6 +328,9 @@ func (handler *SmartHTTP) ServeHTTP(writer http.ResponseWriter, request *http.Re
 			return
 		case ProtectHTTPPath:
 			handler.serveProtectHTTP(ctx, writer, request)
+			return
+		case ExportScriptsHTTPPath:
+			handler.serveExportScriptsHTTP(ctx, writer, request)
 			return
 		}
 	}
@@ -1244,5 +1253,97 @@ func writeJSONError(writer http.ResponseWriter, status int, code, message string
 	writer.Header().Set("Content-Type", api.MediaType)
 	writer.Header().Set("Cache-Control", "no-store")
 	writer.WriteHeader(status)
+	_, _ = writer.Write(encoded)
+}
+
+// serveExportScriptsHTTP handles authenticated script resolution and export
+// over HTTP (`POST /_kodema/repositories/export-scripts`). It uses the exact
+// same constant-time provisionToken boundary as POST /_kodema/repositories.
+func (handler *SmartHTTP) serveExportScriptsHTTP(ctx context.Context, writer http.ResponseWriter, request *http.Request) {
+	if handler.scriptExporter == nil {
+		writeJSONError(writer, http.StatusNotFound, api.CodeNotFound, "script export is not enabled")
+		return
+	}
+	if request.Method != http.MethodPost {
+		writer.Header().Set("Allow", http.MethodPost)
+		writeJSONError(writer, http.StatusMethodNotAllowed, api.CodeInvalidInput, "script export requires POST")
+		return
+	}
+	if request.URL.RawQuery != "" || request.URL.ForceQuery || request.URL.Fragment != "" {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "query strings and fragments are not allowed")
+		return
+	}
+	credential, ok := smartCredential(request)
+	if !ok {
+		writer.Header().Set("WWW-Authenticate", `Bearer realm="kodema"`)
+		writeJSONError(writer, http.StatusUnauthorized, api.CodeUnauthenticated, "authentication is required")
+		return
+	}
+	authorized := false
+	if handler.provisionToken != nil {
+		expected, err := handler.provisionToken()
+		if err == nil && expected != "" && subtle.ConstantTimeCompare([]byte(credential), []byte(expected)) == 1 {
+			authorized = true
+		}
+	}
+	if !authorized {
+		writer.Header().Set("WWW-Authenticate", `Bearer realm="kodema"`)
+		writeJSONError(writer, http.StatusUnauthorized, api.CodeUnauthenticated, "authentication failed")
+		return
+	}
+
+	if request.Body == nil {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "request body is empty")
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(request.Body, maxProvisionHTTPBodyBytes+1))
+	if err != nil {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "request body is unreadable")
+		return
+	}
+	if int64(len(raw)) > maxProvisionHTTPBodyBytes {
+		writeJSONError(writer, http.StatusRequestEntityTooLarge, api.CodeInvalidInput, "request body is too large")
+		return
+	}
+	var payload ExportScriptsHTTPRequest
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&payload); err != nil {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "invalid script export payload")
+		return
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "trailing data in script export payload")
+		return
+	}
+
+	result, err := handler.scriptExporter(ctx, payload)
+	if err != nil {
+		if class, ok := fault.ClassOf(err); ok {
+			if code, ok := fault.CodeFor(class); ok {
+				status, statusOK := api.HTTPStatus(string(code))
+				if !statusOK {
+					status = http.StatusInternalServerError
+				}
+				msg, _ := fault.MessageOf(err)
+				if msg == "" {
+					msg = string(code)
+				}
+				writeJSONError(writer, status, string(code), msg)
+				return
+			}
+		}
+		writeJSONError(writer, http.StatusServiceUnavailable, api.CodeDependencyUnavailable, "script export failed")
+		return
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		writeJSONError(writer, http.StatusInternalServerError, api.CodeInternalFailure, "internal failure")
+		return
+	}
+	writer.Header().Set("Content-Type", api.MediaType)
+	writer.Header().Set("Cache-Control", "no-store")
+	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write(encoded)
 }

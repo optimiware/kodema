@@ -102,7 +102,8 @@ func (service *Service) Create(ctx context.Context, command CreateCommand) (Crea
 	if err := service.authorize(ctx, command.Actor, operation, command.Scope); err != nil {
 		return CreateResult{}, err
 	}
-	if _, err := service.confirmActor(ctx, command.Actor, operation, command.Scope); err != nil {
+	actor, err := service.confirmActor(ctx, command.Actor, operation, command.Scope)
+	if err != nil {
 		return CreateResult{}, err
 	}
 	if command.ParentID != "" {
@@ -194,6 +195,7 @@ func (service *Service) Create(ctx context.Context, command CreateCommand) (Crea
 		}
 		admitted, err := service.admission.Admit(ctx, pipeline.AdmitRequest{
 			Scope:      command.Scope,
+			Actor:      actor,
 			Definition: pipeline.Definition{ID: command.PipelineID},
 			Inputs:     cloneInputs(command.Inputs),
 			Task: pipeline.TaskContext{
@@ -440,6 +442,7 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 	}
 	admitted, err := service.admission.Admit(ctx, pipeline.AdmitRequest{
 		Scope:      command.Scope,
+		Actor:      actor,
 		Definition: pipeline.Definition{ID: targetPipeline},
 		Inputs:     cloneInputs(targetInputs),
 		Task: pipeline.TaskContext{
@@ -554,7 +557,8 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 	if err := service.authorize(ctx, command.Actor, startOperation, command.Scope); err != nil {
 		return RestartResult{}, err
 	}
-	if _, err := service.confirmActor(ctx, command.Actor, startOperation, command.Scope); err != nil {
+	actor, err := service.confirmActor(ctx, command.Actor, startOperation, command.Scope)
+	if err != nil {
 		return RestartResult{}, err
 	}
 	current, err := service.reader.Get(ctx, command.Scope, command.TaskID)
@@ -658,6 +662,7 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 	}
 	admitted, err := service.admission.Admit(ctx, pipeline.AdmitRequest{
 		Scope:      command.Scope,
+		Actor:      actor,
 		Definition: pipeline.Definition{ID: targetPipeline},
 		Inputs:     cloneInputs(targetInputs),
 		Task: pipeline.TaskContext{
@@ -945,6 +950,7 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 	}
 	admitted, err := service.admission.Admit(ctx, pipeline.AdmitRequest{
 		Scope:      command.Scope,
+		Actor:      actor,
 		Definition: pipeline.Definition{ID: current.SelectedPipeline},
 		Inputs:     cloneInputs(current.Inputs),
 		Task: pipeline.TaskContext{

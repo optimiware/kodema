@@ -187,6 +187,7 @@ func pipelineHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			// action rows. No effect happens before it.
 			admitted, err := deps.Admission.Admit(ctx, pipeline.AdmitRequest{
 				Scope:          call.Scope,
+				Actor:          call.Principal,
 				Definition:     definition,
 				Inputs:         inputsOf(request.Inputs),
 				DefaultTimeout: deps.ActionTimeout,

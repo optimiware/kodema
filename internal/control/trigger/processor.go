@@ -9,6 +9,7 @@ import (
 
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
+	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/service"
@@ -343,6 +344,12 @@ func (processor *Processor) start(ctx context.Context, envelope event.Envelope, 
 	// re-read a definition that may have been edited since the first selection.
 	admitted, err := processor.admission.Admit(ctx, pipeline.AdmitRequest{
 		Scope: envelope.Scope,
+		Actor: authorize.Principal{
+			ID:      id.PrincipalID(selection.ServiceID),
+			Kind:    identity.KindService,
+			Scope:   envelope.Scope,
+			Enabled: true,
+		},
 		Definition: pipeline.Definition{
 			ID:           selection.PipelineID,
 			Name:         candidate.Definition.Name,

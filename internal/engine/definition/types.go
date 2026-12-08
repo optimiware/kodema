@@ -73,6 +73,7 @@ type Container struct {
 	Secrets   []id.SecretName `json:"secrets"`
 	Outputs   []id.OutputKey  `json:"outputs"`
 	Caches    []string        `json:"caches,omitempty"`
+	Scripts   []ScriptMount   `json:"scripts,omitempty"`
 	Resources *Resources      `json:"resources,omitempty"`
 	Budget    *Budget         `json:"budget,omitempty"`
 }
@@ -99,6 +100,7 @@ type Action struct {
 type Pipeline struct {
 	Inputs  []id.InputKey `json:"inputs"`
 	Env     []EnvVar      `json:"env"`
+	Scripts []ScriptMount `json:"scripts,omitempty"`
 	Budget  *Budget       `json:"budget,omitempty"`
 	Actions []Action      `json:"actions"`
 }
@@ -113,6 +115,7 @@ func (p Pipeline) clone() Pipeline {
 	out := Pipeline{
 		Inputs:  append([]id.InputKey(nil), p.Inputs...),
 		Env:     append([]EnvVar(nil), p.Env...),
+		Scripts: append([]ScriptMount(nil), p.Scripts...),
 		Budget:  budget,
 		Actions: make([]Action, len(p.Actions)),
 	}
@@ -131,6 +134,7 @@ func (a Action) clone() Action {
 		container.Secrets = append([]id.SecretName(nil), a.Container.Secrets...)
 		container.Outputs = append([]id.OutputKey(nil), a.Container.Outputs...)
 		container.Caches = append([]string(nil), a.Container.Caches...)
+		container.Scripts = append([]ScriptMount(nil), a.Container.Scripts...)
 		if a.Container.Resources != nil {
 			resources := *a.Container.Resources
 			container.Resources = &resources

@@ -307,13 +307,15 @@ func parsePipeline(root *yaml.Node) (parsedDocument, error) {
 	if err != nil {
 		return parsedDocument{}, err
 	}
-	var inputsNode, envNode, actionsNode, onNode, repositoryNode, serviceNode, budgetNode, completesTaskNode *yaml.Node
+	var inputsNode, envNode, scriptsNode, actionsNode, onNode, repositoryNode, serviceNode, budgetNode, completesTaskNode *yaml.Node
 	for _, entry := range entries {
 		switch entry.key {
 		case "inputs":
 			inputsNode = entry.value
 		case "env":
 			envNode = entry.value
+		case "scripts":
+			scriptsNode = entry.value
 		case "actions":
 			actionsNode = entry.value
 		case "repository":
@@ -341,6 +343,13 @@ func parsePipeline(root *yaml.Node) (parsedDocument, error) {
 	env, err := parseEnv(envNode, "pipeline env")
 	if err != nil {
 		return parsedDocument{}, err
+	}
+	var scripts []definition.ScriptMount
+	if scriptsNode != nil {
+		scripts, err = parseScripts(scriptsNode, "pipeline")
+		if err != nil {
+			return parsedDocument{}, err
+		}
 	}
 	var budget *definition.Budget
 	if budgetNode != nil {
@@ -410,7 +419,7 @@ func parsePipeline(root *yaml.Node) (parsedDocument, error) {
 	}
 
 	parsed := parsedDocument{
-		pipeline:      definition.Pipeline{Inputs: inputs, Env: env, Budget: budget, Actions: actions},
+		pipeline:      definition.Pipeline{Inputs: inputs, Env: env, Scripts: scripts, Budget: budget, Actions: actions},
 		inputs:        specs,
 		push:          push,
 		completesTask: completesTask,
@@ -548,7 +557,7 @@ func parseAction(index int, node *yaml.Node) (definition.Action, error) {
 	if err != nil {
 		return definition.Action{}, err
 	}
-	var nameNode, imageNode, requestNode, subjectNode, commandsNode, envNode, secretsNode, timeoutNode, outputsNode, resourcesNode, cachesNode, budgetNode *yaml.Node
+	var nameNode, imageNode, requestNode, subjectNode, commandsNode, envNode, secretsNode, timeoutNode, outputsNode, resourcesNode, cachesNode, scriptsNode, budgetNode *yaml.Node
 	for _, entry := range entries {
 		switch entry.key {
 		case "name":
@@ -573,6 +582,8 @@ func parseAction(index int, node *yaml.Node) (definition.Action, error) {
 			resourcesNode = entry.value
 		case "caches":
 			cachesNode = entry.value
+		case "scripts":
+			scriptsNode = entry.value
 		case "budget":
 			budgetNode = entry.value
 		default:
@@ -652,6 +663,13 @@ func parseAction(index int, node *yaml.Node) (definition.Action, error) {
 				return definition.Action{}, err
 			}
 		}
+		var scripts []definition.ScriptMount
+		if scriptsNode != nil {
+			scripts, err = parseScripts(scriptsNode, label)
+			if err != nil {
+				return definition.Action{}, err
+			}
+		}
 		var budget *definition.Budget
 		if budgetNode != nil {
 			budget, err = parseBudget(budgetNode, label)
@@ -666,12 +684,16 @@ func parseAction(index int, node *yaml.Node) (definition.Action, error) {
 			Secrets:   secrets,
 			Outputs:   outputs,
 			Caches:    caches,
+			Scripts:   scripts,
 			Resources: resources,
 			Budget:    budget,
 		}
 	} else {
 		if cachesNode != nil {
 			return definition.Action{}, invalidInputf("%s request action cannot declare caches", label)
+		}
+		if scriptsNode != nil {
+			return definition.Action{}, invalidInputf("%s request action cannot declare scripts", label)
 		}
 		if budgetNode != nil {
 			return definition.Action{}, invalidInputf("%s request action cannot declare budget", label)
@@ -775,6 +797,133 @@ func parseCaches(node *yaml.Node, label string) ([]string, error) {
 		return nil, err
 	}
 	return caches, nil
+}
+
+func parseScripts(node *yaml.Node, label string) ([]definition.ScriptMount, error) {
+	items, err := sequenceNodes(node, label+" scripts")
+	if err != nil {
+		return nil, err
+	}
+	mounts := make([]definition.ScriptMount, 0, len(items))
+	for index, item := range items {
+		itemLabel := fmt.Sprintf("%s script %d", label, index)
+		var mount definition.ScriptMount
+		switch item.Kind {
+		case yaml.ScalarNode:
+			text, err := scalarValue(item, itemLabel)
+			if err != nil {
+				return nil, err
+			}
+			mount, err = parseScriptShorthand(text, itemLabel)
+			if err != nil {
+				return nil, err
+			}
+		case yaml.MappingNode:
+			entries, err := mappingEntries(item, itemLabel)
+			if err != nil {
+				return nil, err
+			}
+			var repoNode, refNode, pathNode *yaml.Node
+			for _, entry := range entries {
+				switch entry.key {
+				case "repository":
+					repoNode = entry.value
+				case "ref":
+					refNode = entry.value
+				case "path":
+					pathNode = entry.value
+				default:
+					return nil, invalidInputf("%s has unknown field %q", itemLabel, entry.key)
+				}
+			}
+			if repoNode == nil {
+				return nil, invalidInputf("%s has no repository", itemLabel)
+			}
+			repo, err := scalarValue(repoNode, itemLabel+" repository")
+			if err != nil {
+				return nil, err
+			}
+			ref := definition.DefaultScriptRef
+			if refNode != nil {
+				rawRef, err := scalarValue(refNode, itemLabel+" ref")
+				if err != nil {
+					return nil, err
+				}
+				ref, err = normalizeScriptRef(rawRef, itemLabel)
+				if err != nil {
+					return nil, err
+				}
+			}
+			var path string
+			if pathNode != nil {
+				path, err = scalarValue(pathNode, itemLabel+" path")
+				if err != nil {
+					return nil, err
+				}
+			}
+			mount = definition.ScriptMount{
+				Repository: repo,
+				Ref:        ref,
+				Path:       path,
+			}
+		default:
+			return nil, invalidInputf("%s must be a string or a mapping", itemLabel)
+		}
+		if err := definition.ValidateScriptMount(mount); err != nil {
+			return nil, err
+		}
+		mounts = append(mounts, mount)
+	}
+	if err := definition.ValidateScriptMounts(mounts); err != nil {
+		return nil, err
+	}
+	return mounts, nil
+}
+
+func parseScriptShorthand(text, label string) (definition.ScriptMount, error) {
+	if text == "" {
+		return definition.ScriptMount{}, invalidInputf("%s is empty", label)
+	}
+	if strings.Count(text, "@") > 1 {
+		return definition.ScriptMount{}, invalidInputf("%s %q must contain at most one '@'", label, text)
+	}
+	repo := text
+	ref := definition.DefaultScriptRef
+	if before, after, ok := strings.Cut(text, "@"); ok {
+		if before == "" || after == "" {
+			return definition.ScriptMount{}, invalidInputf("%s %q must specify both repository and ref around '@'", label, text)
+		}
+		repo = before
+		var err error
+		ref, err = normalizeScriptRef(after, label)
+		if err != nil {
+			return definition.ScriptMount{}, err
+		}
+	}
+	return definition.ScriptMount{
+		Repository: repo,
+		Ref:        ref,
+	}, nil
+}
+
+func normalizeScriptRef(raw, label string) (string, error) {
+	if raw == "" {
+		return "", invalidInputf("%s ref is empty", label)
+	}
+	if definition.IsHexCommit(raw) {
+		return raw, nil
+	}
+	if strings.HasPrefix(raw, "refs/") {
+		if err := definition.ValidateScriptRef(raw); err != nil {
+			return "", err
+		}
+		return raw, nil
+	}
+	candidate := "refs/heads/" + raw
+	if err := definition.ValidateScriptRef(candidate); err != nil {
+		return "", err
+	}
+	return candidate, nil
 }
 
 func parseBudget(node *yaml.Node, label string) (*definition.Budget, error) {

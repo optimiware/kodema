@@ -286,6 +286,7 @@ type Adapter struct {
 	toolboxFile string
 	toolboxDir  string
 	toolboxMu   sync.Mutex
+	scriptsMu   sync.Mutex
 
 	mu       sync.Mutex
 	prepared map[id.WorkloadID]preparedWorkload

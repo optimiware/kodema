@@ -41,6 +41,9 @@ func (a *Adapter) Prepare(ctx context.Context, request reconcile.PrepareRequest)
 	if err := workspace.ValidateCacheMounts(request.Container.Caches, request.Caches); err != nil {
 		return reconcile.Preparation{}, err
 	}
+	if err := workspace.ValidateScriptMountsMatch(request.Container.Scripts, request.Scripts); err != nil {
+		return reconcile.Preparation{}, err
+	}
 	var caches []CacheMount
 	if len(request.Caches) > 0 {
 		caches = make([]CacheMount, len(request.Caches))
@@ -118,7 +121,7 @@ func (a *Adapter) Prepare(ctx context.Context, request reconcile.PrepareRequest)
 		}, nil
 	}
 
-	if err := a.materialize(ctx, resourceRoot, materialization, renderedScript); err != nil {
+	if err := a.materialize(ctx, resourceRoot, materialization, request.Scripts, renderedScript); err != nil {
 		return reconcile.Preparation{}, err
 	}
 	for _, cache := range caches {
@@ -131,6 +134,10 @@ func (a *Adapter) Prepare(ctx context.Context, request reconcile.PrepareRequest)
 	for _, secret := range materialization.Secrets {
 		secretNames = append(secretNames, secret.Name)
 	}
+	scriptsDir := ""
+	if len(request.Scripts) > 0 {
+		scriptsDir = hostPath(resourceRoot, workspace.ScriptsRoot)
+	}
 	loaded := manifest{
 		Version:     1,
 		Identity:    request.Identity,
@@ -142,6 +149,7 @@ func (a *Adapter) Prepare(ctx context.Context, request reconcile.PrepareRequest)
 		Env:         env,
 		SecretNames: secretNames,
 		Caches:      caches,
+		ScriptsDir:  scriptsDir,
 		Digest:      digest,
 	}
 	if err := a.writeManifest(ctx, resourceRoot, loaded); err != nil {
@@ -153,9 +161,10 @@ func (a *Adapter) Prepare(ctx context.Context, request reconcile.PrepareRequest)
 	}, nil
 }
 
-// materialize writes every prepared file, the generated script and the mutable
-// credential. The caller writes the completion manifest last.
-func (a *Adapter) materialize(ctx context.Context, resourceRoot string, materialization workspace.Materialization, renderedScript string) error {
+// materialize writes every prepared file, any admitted script files, the
+// generated script and the mutable credential. The caller writes the
+// completion manifest last.
+func (a *Adapter) materialize(ctx context.Context, resourceRoot string, materialization workspace.Materialization, scripts []reconcile.ScriptFile, renderedScript string) error {
 	for _, file := range materialization.Files {
 		path := hostPath(resourceRoot, file.Path)
 		if err := a.ensureConfinedDir(ctx, filepath.Dir(path)); err != nil {
@@ -163,6 +172,19 @@ func (a *Adapter) materialize(ctx context.Context, resourceRoot string, material
 		}
 		if err := a.files.WriteFile(ctx, path, file.Data, readOnlyMode); err != nil {
 			return fault.Wrap(fault.DependencyUnavailable, "activation file write failed", err)
+		}
+	}
+	for _, s := range scripts {
+		path := hostPath(resourceRoot, workspace.ScriptsRoot+"/"+s.Path)
+		if err := a.ensureConfinedDir(ctx, filepath.Dir(path)); err != nil {
+			return err
+		}
+		mode := readOnlyMode
+		if s.Executable {
+			mode = workspace.ScriptFileMode
+		}
+		if err := a.files.WriteFile(ctx, path, s.Data, mode); err != nil {
+			return fault.Wrap(fault.DependencyUnavailable, "script file write failed", err)
 		}
 	}
 	for _, secret := range materialization.Secrets {
@@ -337,10 +359,21 @@ func (a *Adapter) Start(ctx context.Context, request reconcile.StartRequest) (re
 		}
 	}
 
+	command := []string{script.ShellPath, scriptPath(resourceRoot)}
+	if loaded.ScriptsDir != "" {
+		command = []string{
+			script.ShellPath,
+			"-c",
+			`export PATH="${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}:$1"; exec ` + script.ShellPath + ` "$2"`,
+			"_",
+			loaded.ScriptsDir,
+			scriptPath(resourceRoot),
+		}
+	}
 	result, spawnErr := a.executor.Spawn(ctx, SpawnRequest{
 		Identity:   request.Identity,
 		Group:      group,
-		Command:    []string{script.ShellPath, scriptPath(resourceRoot)},
+		Command:    command,
 		Env:        append([]string(nil), loaded.Env...),
 		Dir:        workspaceDir,
 		Root:       resourceRoot,

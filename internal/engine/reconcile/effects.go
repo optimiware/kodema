@@ -362,6 +362,7 @@ func (e *Engine) prepareRequest(execution engine.Execution, index int) PrepareRe
 		container = action.Container.Definition
 	}
 	container.Env = mergeEnv(pipeline.Env, container.Env)
+	container.Scripts = definition.MergeScriptMounts(pipeline.Scripts, container.Scripts)
 	var caches []CacheMount
 	if len(container.Caches) > 0 {
 		caches = make([]CacheMount, len(container.Caches))

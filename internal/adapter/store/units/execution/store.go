@@ -431,6 +431,7 @@ func cloneContainer(value *definition.Container) definition.Container {
 	clone.Secrets = append([]id.SecretName(nil), value.Secrets...)
 	clone.Outputs = append([]id.OutputKey(nil), value.Outputs...)
 	clone.Caches = append([]string(nil), value.Caches...)
+	clone.Scripts = append([]definition.ScriptMount(nil), value.Scripts...)
 	if value.Resources != nil {
 		resources := *value.Resources
 		clone.Resources = &resources

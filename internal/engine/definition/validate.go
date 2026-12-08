@@ -47,6 +47,9 @@ func Validate(p Pipeline) error {
 	if err := validateEnv("pipeline env", p.Env); err != nil {
 		return err
 	}
+	if err := ValidateScriptMounts(p.Scripts); err != nil {
+		return err
+	}
 	if err := ValidateBudget(p.Budget); err != nil {
 		return err
 	}
@@ -54,7 +57,7 @@ func Validate(p Pipeline) error {
 	indices := make(map[id.ActionName]int, len(p.Actions))
 	outputs := make(map[id.ActionName]map[id.OutputKey]bool, len(p.Actions))
 	for index, action := range p.Actions {
-		if err := validateAction(index, action); err != nil {
+		if err := validateAction(index, action, p.Scripts); err != nil {
 			return err
 		}
 		if _, duplicate := indices[action.Name]; duplicate {
@@ -138,7 +141,7 @@ func validateOutputKeys(action id.ActionName, keys []id.OutputKey) error {
 }
 
 // validateAction checks one ordered declaration independently of its peers.
-func validateAction(index int, action Action) error {
+func validateAction(index int, action Action, pipelineScripts []ScriptMount) error {
 	if _, err := id.ParseActionName(string(action.Name)); err != nil {
 		return fault.Wrap(fault.InvalidInput,
 			fmt.Sprintf("action %d name %q is invalid (must match %s, lowercase kebab-case without consecutive or trailing hyphens, max %d bytes)",
@@ -151,7 +154,7 @@ func validateAction(index int, action Action) error {
 	case action.Container != nil && action.Request != nil:
 		return invalidInput("action %q declares both container and request kinds", action.Name)
 	case action.Container != nil:
-		return validateContainer(action)
+		return validateContainer(action, pipelineScripts)
 	case action.Request != nil:
 		return validateRequest(action)
 	default:
@@ -160,7 +163,7 @@ func validateAction(index int, action Action) error {
 }
 
 // validateContainer checks the supported container fields.
-func validateContainer(action Action) error {
+func validateContainer(action Action, pipelineScripts []ScriptMount) error {
 	container := action.Container
 	if container.Image == "" {
 		return invalidInput("action %q: container image is empty", action.Name)
@@ -183,6 +186,9 @@ func validateContainer(action Action) error {
 		return err
 	}
 	if err := validateContainerCaches(action.Name, container.Caches); err != nil {
+		return err
+	}
+	if err := validateContainerScripts(action.Name, pipelineScripts, container.Scripts); err != nil {
 		return err
 	}
 	if err := validateContainerBudget(action.Name, container.Budget); err != nil {
