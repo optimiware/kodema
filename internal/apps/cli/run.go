@@ -152,6 +152,8 @@ func RunWithDeps(ctx context.Context, config Config, args []string, ports Ports,
 		return runGit(ctx, config, args[1:], ports, deps)
 	case "output":
 		return runOutput(ctx, config, args[1:], ports, deps)
+	case "step":
+		return runStep(ctx, config, args[1:], ports, deps)
 	case "harness":
 		return runHarness(ctx, config, args[1:], ports, deps)
 	case "sandbox":

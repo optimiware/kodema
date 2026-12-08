@@ -923,6 +923,106 @@ Flags:
   --execution <id>     Execution ID (default: $KODEMA_EXECUTION)
   --action <name>      Action name (default: $KODEMA_ACTION)`,
 	},
+	"step": {
+		usage:   "kodema step <in|out|checkout|capture|push-work|merge> [arguments]",
+		summary: "Built-in in-container runtime helpers for inputs, outputs, capture, and Git steps",
+		description: `Subcommands:
+  in         kodema step in <key|action.key> [--default <val>] [--root <dir>]
+  out        kodema step out <key> [value] [--from-file <path>] [--stdin] [--kv] [--content-type <type>] [--root <dir>]
+  checkout   kodema step checkout <dir> [--repo <name>] [--from <action>] [--branch <ref>] [--commit <sha>] [--ref <ref>] [--depth <n>] [--root <dir>]
+  capture    kodema step capture <output-key> [--workdir <dir>] [--content-type <type>] [--max-bytes <n>] [--root <dir>] -- <cmd...>
+  push-work  kodema step push-work [dir] [--repo <name>] [--branch <ref>] [--no-outputs] [--root <dir>]
+  merge      kodema step merge [dir] [--repo <name>] [--target-ref <ref>] [--from <action>] [--branch <ref>] [--commit <sha>] [--decision-id <id>] [--rebase] [--no-outputs] [--root <dir>]`,
+	},
+	"step in": {
+		usage:   "kodema step in <key|action.key> [--default <val>] [--root <dir>]",
+		summary: "Read a materialized input or earlier action output cleanly",
+		description: `Reads <root>/inputs/<key> or <root>/outputs/<action>/<key> (default <root>: /kodema),
+strips at most one trailing newline (\n or \r\n), and prints the value to stdout.
+
+Flags:
+  --default <val>   Fallback value when the file does not exist (including empty "")
+  --root <dir>      Materialized runtime root directory (default: /kodema)`,
+	},
+	"step out": {
+		usage:   "kodema step out <key> [value] [--from-file <path>] [--stdin] [--kv] [--content-type <type>] [--root <dir>]",
+		summary: "Write one output for the current action, optionally storing bytes in KV",
+		description: `Writes <root>/outputs/$KODEMA_ACTION/<key> from a literal [value], --from-file,
+or --stdin (mutually exclusive). With --kv, uploads the bytes via kv.put and writes
+the returned kv:sha256:<hex> key to the action output file.
+
+Flags:
+  --from-file <path>      Read output bytes from <path>
+  --stdin                 Read output bytes from standard input
+  --kv                    Upload bytes via kv.put and write the returned KV key
+  --content-type <type>   KV content type when --kv is set (default: text/plain; charset=utf-8)
+  --project, -p <id>      Optional project ID for --kv (auto-resolved inside executions)
+  --root <dir>            Materialized runtime root directory (default: /kodema)`,
+	},
+	"step checkout": {
+		usage:   "kodema step checkout <dir> [--repo <name>] [--from <action>] [--branch <ref>] [--commit <sha>] [--ref <ref>] [--depth <n>] [--root <dir>]",
+		summary: "Clone, fetch, and check out a repository from $KODEMA_GIT_URL into <dir>",
+		description: `Resolves the repository from --repo or <root>/inputs/repository against $KODEMA_GIT_URL,
+resolves target branch/commit/ref from explicit flags, --from <action> outputs (branch,
+commit/candidate), or <root>/inputs/{ref,target_ref}, and checks out into <dir>.
+
+Flags:
+  --repo <name>       Repository path under $KODEMA_GIT_URL (default: <root>/inputs/repository)
+  --from <action>     Read branch and commit (or candidate) from <root>/outputs/<action>/
+  --branch <ref>      Branch name or refs/heads/<name> to fetch and check out
+  --commit <sha>      Exact commit SHA to check out (detached HEAD)
+  --ref <ref>         Git ref to fetch and check out
+  --depth <n>         Shallow clone/fetch depth (0 for full history)
+  --root <dir>        Materialized runtime root directory (default: /kodema)`,
+	},
+	"step capture": {
+		usage:   "kodema step capture <output-key> [--workdir <dir>] [--content-type <type>] [--max-bytes <n>] [--root <dir>] -- <cmd...>",
+		summary: "Run a command, tee live output, upload bounded output to KV, and preserve exit code",
+		description: `Runs <cmd...> (in --workdir when set), streams stdout and stderr live while capturing
+combined output up to --max-bytes (default: 4194304), uploads the captured bytes via
+kv.put, and writes the returned KV key to <root>/outputs/$KODEMA_ACTION/<output-key>
+even when <cmd...> exits non-zero. Preserves the child command's exact exit code.
+
+Flags:
+  --workdir <dir>         Working directory for <cmd...>
+  --content-type <type>   KV content type (default: text/plain; charset=utf-8)
+  --max-bytes <n>         Maximum captured bytes before truncation notice (default: 4194304)
+  --project, -p <id>      Optional project ID for KV upload (auto-resolved inside executions)
+  --root <dir>            Materialized runtime root directory (default: /kodema)`,
+	},
+	"step push-work": {
+		usage:   "kodema step push-work [dir] [--repo <name>] [--branch <ref>] [--no-outputs] [--root <dir>]",
+		summary: "Push HEAD to a work branch and emit branch and commit outputs",
+		description: `Validates HEAD in [dir] (default: .), pushes HEAD:<branch-ref> to $KODEMA_GIT_URL/<repo>
+(defaulting branch to refs/heads/work/$KODEMA_TASK), and writes branch and commit to
+<root>/outputs/$KODEMA_ACTION/{branch,commit} unless --no-outputs is set.
+
+Flags:
+  --repo <name>     Repository path under $KODEMA_GIT_URL (default: <root>/inputs/repository)
+  --branch <ref>    Target branch (default: refs/heads/work/$KODEMA_TASK)
+  --no-outputs      Do not write branch and commit output files
+  --root <dir>      Materialized runtime root directory (default: /kodema)`,
+	},
+	"step merge": {
+		usage:   "kodema step merge [dir] [--repo <name>] [--target-ref <ref>] [--from <action>] [--branch <ref>] [--commit <sha>] [--decision-id <id>] [--rebase] [--no-outputs] [--root <dir>]",
+		summary: "Fast-forward merge or rebase a candidate onto target_ref and push with decision_id",
+		description: `Fetches target_ref (default: <root>/inputs/target_ref or refs/heads/main) and the
+candidate from --branch/--commit/--from <action>, performs a fast-forward merge (or
+rebases candidate onto target_ref with --rebase), pushes to target_ref with
+-o kodema.decision_id=<id> when a decision ID is resolved, and writes the resulting
+commit SHA to <root>/outputs/$KODEMA_ACTION/commit unless --no-outputs is set.
+
+Flags:
+  --repo <name>         Repository path under $KODEMA_GIT_URL (default: <root>/inputs/repository)
+  --target-ref <ref>    Target branch ref (default: <root>/inputs/target_ref or refs/heads/main)
+  --from <action>       Read candidate branch/commit (and fallback decision_id) from <action>
+  --branch <ref>        Candidate branch ref
+  --commit <sha>        Candidate commit SHA
+  --decision-id <id>    Decision ID pushed via -o kodema.decision_id=<id>
+  --rebase              Rebase candidate onto target_ref instead of fast-forward merge
+  --no-outputs          Do not write the resulting commit output file
+  --root <dir>          Materialized runtime root directory (default: /kodema)`,
+	},
 	"harness": {
 		usage:   "kodema harness exec [flags] -- <cmd...>",
 		summary: "Run a coding-agent harness behind a loopback LLM proxy",
@@ -1030,6 +1130,7 @@ Commands:
   call        Invoke any registered public API operation (or --list / --schema)
   git         Configure Git credentials, credential helper, or Git service
   output      Submit the outputs of the running container action
+  step        Run in-container step helpers (in, out, checkout, capture, push-work, merge)
   harness     Run a coding-agent harness behind a loopback LLM proxy
   sandbox     Run the /workspace-jailed MCP server inside an ephemeral sandbox
   version     Print version and source revision

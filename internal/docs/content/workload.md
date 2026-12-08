@@ -79,6 +79,13 @@ When any active limit is reached or exceeded, the LLM proxy rejects the call wit
 
 `kodema` automatically detects `/kodema/secrets/KODEMA_TOKEN`, `$KODEMA_CA_FILE`, and `$KODEMA_URL` inside a container action:
 
+- **Use built-in step helpers** (`in`, `out`, `checkout`, `capture`, `push-work`, `merge`) for common pipeline boilerplate without hand-rolled shell scripts:
+  ```sh
+  kodema step checkout /workspace/repo --from implement --depth 1
+  kodema step capture test_log --workdir /workspace/repo -- go test -race ./...
+  kodema step push-work /workspace/repo
+  kodema step merge /workspace/repo --from implement --rebase
+  ```
 - **Run a coding harness behind the rotation-safe loopback LLM proxy:**
   ```sh
   kodema harness exec -- opencode run "..."

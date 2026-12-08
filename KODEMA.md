@@ -171,7 +171,7 @@ At container action activation, one `Prepare(action)` call materializes database
 | `/kodema/task/spec.json` | Task specification at admission (`{"id","title","description","metadata"}`); absent for a task-free execution |
 | `/kodema/secrets/<NAME>` | Declared secrets resolved after the resolver's policy check |
 | `/kodema/cache/<name>` | Writable tenant/project-scoped non-authoritative cache volume for each declared entry in `caches: [...]` |
-| `/kodema/bin/kodema` | The toolbox: the control plane's own `kodema` binary (`harness exec`, `kv`, `sandbox serve`, `docs`, `context`, `output push`, `git credential`) |
+| `/kodema/bin/kodema` | The toolbox: the control plane's own `kodema` binary (`step`, `harness exec`, `kv`, `sandbox serve`, `docs`, `context`, `output push`, `git credential`) |
 | `/kodema/scripts/<path>` | Read-only admitted Git-backed scripts (max 4 repos, 64 files, 512 KiB total; `0555` if executable else `0444`), appended to `PATH` after `/kodema/bin` |
 
 `Prepare(action)` also supplies writable `/workspace` and, for an action that declares outputs, the writable and initially empty `/kodema/outputs/<its own name>`; read-only files stay outside both and remain fixed for that workload. Subject lookups and files share one source: `<action>.outputs.<key>` maps to `/kodema/outputs/<action>/<key>`, the path the action wrote and later actions read. Preparation failure prevents workload start. Reads use activation-time files; output values reach the Control Plane over HTTP for identity and serialization with settlement. The runtime never inspects container filesystems.
