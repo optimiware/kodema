@@ -91,7 +91,7 @@ var secretRedactionPatterns = []struct {
 	{regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^\s:/@]*:)[^\s/]*@`), `${1}[REDACTED]@`},
 	{regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^\s:/@]+@`), `${1}[REDACTED]@`},
 	// Authorization, Proxy-Authorization, and X-Api-Key headers (plain, JSON, and escaped JSON).
-	{regexp.MustCompile(`(?i)\b((?:proxy-)?authorization|x-api-key)(?:\\?["'])?[ \t]*[=:][ \t]*(?:(?:bearer|basic|token|apikey)[ \t]+)?(` + redactAnyQuoted + `|[^\s,;'"]+)`), `${1}: [REDACTED]`},
+	{regexp.MustCompile(`(?i)\b((?:proxy-)?authorization|x-api-key)(?:\\?["'])?[ \t]*[=:][ \t]*(?:(?:bearer|basic|token|apikey|api[-_]key|oauth|digest)[ \t]+)?(` + redactAnyQuoted + `|[^\s,;'"]+)`), `${1}: [REDACTED]`},
 	// Cookie and Set-Cookie headers.
 	{regexp.MustCompile(`(?i)\b((?:set-)?cookie)(?:\\?["'])?[ \t]*[=:][ \t]*(?:` + redactAnyQuoted + `|[^\r\n]+)`), `${1}: [REDACTED]`},
 	// Unlabelled auth schemes ("Bearer <tok>", "ApiKey <tok>"). Unlabelled
@@ -116,7 +116,7 @@ var secretRedactionPatterns = []struct {
 	{regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_])(?:[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|signing[_-]?key|client[_-]?secret|secret|password|passwd|passphrase|credential)[A-Za-z0-9_-]*|[A-Za-z0-9_-]*token)(?:\\?["'])?[ \t]*[=:][ \t]*)(` + redactAnyQuoted + `|[^\s,;]+)`), `${1}[REDACTED]`},
 }
 
-var unlabelledBasicAuthPattern = regexp.MustCompile(`(?i)\b(basic)([ \t]+)([A-Za-z0-9+/=]{8,})\b`)
+var unlabelledBasicAuthPattern = regexp.MustCompile(`(?i)\b(basic)([ \t]+)([A-Za-z0-9+/=]{8,})`)
 
 // redactSecrets sanitizes secrets, bearer tokens, API keys, authorization
 // headers, private keys, and URL credentials from text while preserving

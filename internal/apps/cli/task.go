@@ -744,15 +744,15 @@ func isBinaryMediaType(contentType string) bool {
 		strings.HasPrefix(mediaType, "video/")
 }
 
-// sanitizeExpandedKVText escapes C0 control characters (other than \t, \n, \r),
+// sanitizeExpandedKVText escapes C0 control characters (other than \t and \n),
 // DEL (0x7f), and C1 control characters (U+0080..U+009F) so terminal escape
-// sequences such as ANSI CSI (\x1b[...) cannot inject control codes into stdout.
+// sequences such as ANSI CSI (\x1b[...) or bare \r cannot manipulate stdout.
 func sanitizeExpandedKVText(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
 		switch {
-		case r < 0x20 && r != '\t' && r != '\n' && r != '\r':
+		case r < 0x20 && r != '\t' && r != '\n':
 			fmt.Fprintf(&b, `\x%02x`, r)
 		case r == 0x7f:
 			b.WriteString(`\x7f`)

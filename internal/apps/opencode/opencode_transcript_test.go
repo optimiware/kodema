@@ -725,17 +725,22 @@ func TestRedactSecretsEdgeCasesAndNegatives(t *testing.T) {
 		}
 
 		for _, tc := range []struct {
-			input  string
-			secret string
+			input string
+			want  string
 		}{
-			{"Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"},
-			{"Authorization: Basic plainsecret", "plainsecret"},
-			{"Sent Basic dXNlcjpwYXNzd29yZA== to upstream", "dXNlcjpwYXNzd29yZA=="},
-			{"Sent Basic dGVzdDp0ZXN0 to upstream", "dGVzdDp0ZXN0"},
+			{"Authorization: Basic dXNlcjpwYXNz", "Authorization: [REDACTED]"},
+			{"Authorization: Basic plainsecret", "Authorization: [REDACTED]"},
+			{"Authorization: Api-Key raw-api-key-val", "Authorization: [REDACTED]"},
+			{"Authorization: OAuth raw-oauth-token", "Authorization: [REDACTED]"},
+			{"Sent Basic dXNlcjpwYXNzd29yZA== to upstream", "Sent Basic [REDACTED] to upstream"},
+			{"Sent Basic dGVzdDp0ZXN0 to upstream", "Sent Basic [REDACTED] to upstream"},
+			{"Sent Basic YTpiY2Q= to upstream", "Sent Basic [REDACTED] to upstream"},
+			{"Sent Basic YTpiYw== to upstream", "Sent Basic [REDACTED] to upstream"},
+			{"Sent Basic dXNlcjo/ to upstream", "Sent Basic [REDACTED] to upstream"},
 		} {
 			got := redactSecrets(tc.input)
-			if strings.Contains(got, tc.secret) {
-				t.Errorf("Basic credential leaked in redactSecrets(%q) = %q", tc.input, got)
+			if got != tc.want {
+				t.Errorf("redactSecrets(%q) = %q; want %q", tc.input, got, tc.want)
 			}
 		}
 	})
