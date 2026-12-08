@@ -32,13 +32,16 @@ type TenantKeyRotationCommand struct {
 	Content         receipt.Content     `json:"content"`
 }
 
-// ProjectCreateCommand asks to create one project in the actor's tenant.
+// ProjectCreateCommand asks to create one project in the actor's tenant. When
+// RequireAdmin is true, the commit-boundary membership check requires Admin
+// even though project.create otherwise admits Engineer.
 type ProjectCreateCommand struct {
-	Actor     authorize.Principal `json:"actor"`
-	ProjectID id.ProjectID        `json:"project_id"`
-	Name      string              `json:"name"`
-	CallerKey string              `json:"caller_key"`
-	Content   receipt.Content     `json:"content"`
+	Actor        authorize.Principal `json:"actor"`
+	ProjectID    id.ProjectID        `json:"project_id"`
+	Name         string              `json:"name"`
+	RequireAdmin bool                `json:"require_admin,omitempty"`
+	CallerKey    string              `json:"caller_key"`
+	Content      receipt.Content     `json:"content"`
 }
 
 // ProjectUpdateCommand asks to rename one project at an expected version.

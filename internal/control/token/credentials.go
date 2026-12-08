@@ -2,12 +2,13 @@
 //
 // service.credential.issue, service.credential.rotate and
 // service.credential.revoke are public registry operations, not raw Manager
-// calls. CredentialAdmin authorizes the human Admin against the declared
-// matrix, re-reads the current principal and the target service/credential
-// state, builds the receipt, audit, event and authority-read intent, and
-// delegates the atomic nonce/expiry mutation to the existing token.Manager. The
-// Manager keeps the TTL, nonce, derivation, delivery and replay rules
-// unchanged.
+// calls. CredentialAdmin authorizes the human caller against the declared
+// matrix (Admin for rotate, revoke and tenant-scoped issue; Admin or Engineer
+// for project-scoped issue), re-reads the current principal and the target
+// service/credential state, builds the receipt, audit, event and
+// authority-read intent, and delegates the atomic nonce/expiry mutation to the
+// existing token.Manager. The Manager keeps the TTL, nonce, derivation,
+// delivery and replay rules unchanged.
 //
 // Authorization, current-principal confirmation and the disabled-service
 // refusal run before any mutation port call. The durable receipt is then

@@ -1504,6 +1504,180 @@ func TestWhoamiAndMemberZeroHashMagic(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("call membership.{list,grant,revoke} ignores ambient KODEMA_PROJECT and honors explicit --project/-p", func(t *testing.T) {
+		t.Setenv("KODEMA_PROJECT", "ambient-env-proj")
+		ambientEnv := func(key string) string {
+			if key == "KODEMA_PROJECT" {
+				return "ambient-env-proj"
+			}
+			return ""
+		}
+
+		// 1. Ambient KODEMA_PROJECT / cfg.Project is NEVER silently injected into
+		// membership.list, membership.grant, or membership.revoke.
+		for _, tc := range []struct {
+			op   string
+			args []string
+			resp any
+		}{
+			{
+				op:   "membership.list",
+				args: []string{"call", "membership.list"},
+				resp: api.MembershipListResult{},
+			},
+			{
+				op:   "membership.grant",
+				args: []string{"call", "membership.grant", "--idempotency-key", "k-grant-1", "--input", `{"principal_id":"oidc-direct123456","roles":["engineer"]}`},
+				resp: api.MembershipGrantResult{Version: 1},
+			},
+			{
+				op:   "membership.revoke",
+				args: []string{"call", "membership.revoke", "--idempotency-key", "k-revoke-1", "--expected-version", "1", "--input", `{"principal_id":"oidc-direct123456"}`},
+				resp: api.MembershipRevokeResult{Version: 2},
+			},
+		} {
+			var gotInput map[string]any
+			transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				if inv.Operation != tc.op {
+					t.Fatalf("op = %s; want %s", inv.Operation, tc.op)
+				}
+				if len(inv.Request.Input) > 0 {
+					if err := json.Unmarshal(inv.Request.Input, &gotInput); err != nil {
+						t.Fatalf("unmarshal %s input %q: %v", tc.op, string(inv.Request.Input), err)
+					}
+				}
+				body, _ := json.Marshal(tc.resp)
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			}}
+			ports, _, errOut := testPorts(transport)
+			cfg := testConfig()
+			cfg.Project = "ambient-cfg-proj"
+			code := cli.RunWithDeps(context.Background(), cfg, tc.args, ports, cli.CommandDeps{
+				Env: ambientEnv, ExplicitProject: false,
+			})
+			if code != cli.ExitSuccess {
+				t.Fatalf("%v exit = %d; stderr=%q", tc.args, code, errOut.String())
+			}
+			if proj, exists := gotInput["project_id"]; exists && proj != "" {
+				t.Fatalf("%s silently inherited project_id = %v; want absent/empty (tenant scope)", tc.op, proj)
+			}
+		}
+
+		// 2. Explicit -p / --project injects project_id for membership.{list,grant,revoke}.
+		for _, tc := range []struct {
+			op   string
+			args []string
+			resp any
+		}{
+			{
+				op:   "membership.list",
+				args: []string{"call", "membership.list", "-p", "explicit-proj"},
+				resp: api.MembershipListResult{},
+			},
+			{
+				op:   "membership.grant",
+				args: []string{"call", "membership.grant", "--project", "explicit-proj", "--idempotency-key", "k-grant-2", "--input", `{"principal_id":"oidc-direct123456","roles":["engineer"]}`},
+				resp: api.MembershipGrantResult{Version: 1},
+			},
+			{
+				op:   "membership.revoke",
+				args: []string{"call", "membership.revoke", "-p", "explicit-proj", "--idempotency-key", "k-revoke-2", "--expected-version", "1", "--input", `{"principal_id":"oidc-direct123456"}`},
+				resp: api.MembershipRevokeResult{Version: 2},
+			},
+		} {
+			var gotInput map[string]any
+			transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				if err := json.Unmarshal(inv.Request.Input, &gotInput); err != nil {
+					t.Fatalf("unmarshal %s input: %v", tc.op, err)
+				}
+				body, _ := json.Marshal(tc.resp)
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			}}
+			ports, _, errOut := testPorts(transport)
+			cfg := testConfig()
+			cfg.Project = "ambient-cfg-proj"
+			code := cli.RunWithDeps(context.Background(), cfg, tc.args, ports, cli.CommandDeps{
+				Env: ambientEnv, ExplicitProject: false,
+			})
+			if code != cli.ExitSuccess {
+				t.Fatalf("%v exit = %d; stderr=%q", tc.args, code, errOut.String())
+			}
+			if gotInput["project_id"] != "explicit-proj" {
+				t.Fatalf("%s project_id = %v; want explicit-proj", tc.op, gotInput["project_id"])
+			}
+		}
+
+		// 3. Global --project (ExplicitProject: true) injects config.Project.
+		for _, tc := range []struct {
+			op   string
+			args []string
+			resp any
+		}{
+			{
+				op:   "membership.list",
+				args: []string{"call", "membership.list"},
+				resp: api.MembershipListResult{},
+			},
+			{
+				op:   "membership.grant",
+				args: []string{"call", "membership.grant", "--idempotency-key", "k-grant-3", "--input", `{"principal_id":"oidc-direct123456","roles":["engineer"]}`},
+				resp: api.MembershipGrantResult{Version: 1},
+			},
+			{
+				op:   "membership.revoke",
+				args: []string{"call", "membership.revoke", "--idempotency-key", "k-revoke-3", "--expected-version", "1", "--input", `{"principal_id":"oidc-direct123456"}`},
+				resp: api.MembershipRevokeResult{Version: 2},
+			},
+		} {
+			var gotInput map[string]any
+			transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				if err := json.Unmarshal(inv.Request.Input, &gotInput); err != nil {
+					t.Fatalf("unmarshal %s input: %v", tc.op, err)
+				}
+				body, _ := json.Marshal(tc.resp)
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			}}
+			ports, _, errOut := testPorts(transport)
+			cfg := testConfig()
+			cfg.Project = "global-flag-proj"
+			code := cli.RunWithDeps(context.Background(), cfg, tc.args, ports, cli.CommandDeps{
+				Env: ambientEnv, ExplicitProject: true,
+			})
+			if code != cli.ExitSuccess {
+				t.Fatalf("global --project %v exit = %d; stderr=%q", tc.args, code, errOut.String())
+			}
+			if gotInput["project_id"] != "global-flag-proj" {
+				t.Fatalf("global --project %s project_id = %v; want global-flag-proj", tc.op, gotInput["project_id"])
+			}
+		}
+
+		// 4. Explicit empty --project fails with a usage error.
+		{
+			ports, _, errOut := testPorts(&scriptedTransport{})
+			code := cli.RunWithDeps(context.Background(), testConfig(), []string{"call", "membership.list", "--project", ""}, ports, cli.CommandDeps{})
+			if code != cli.ExitUsage {
+				t.Fatalf("empty --project exit = %d; want ExitUsage (%d); stderr=%q", code, cli.ExitUsage, errOut.String())
+			}
+		}
+	})
+
+	t.Run("help membership alias resolves to member help", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"help", "membership"},
+			{"help", "membership", "grant"},
+			{"help", "membership", "list"},
+			{"help", "membership", "revoke"},
+		} {
+			ports, out, errOut := testPorts(&scriptedTransport{})
+			if code := cli.Run(context.Background(), testConfig(), args, ports); code != cli.ExitSuccess {
+				t.Fatalf("%v exit = %d; stderr=%q", args, code, errOut.String())
+			}
+			if !strings.Contains(out.String(), "kodema member") {
+				t.Fatalf("%v stdout = %q; want member usage", args, out.String())
+			}
+		}
+	})
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

@@ -290,6 +290,27 @@ func TestTenantScopedMembershipsAndAllHumanList(t *testing.T) {
 		}
 	}
 
+	// Project-scoped principals (even holding all roles including admin in
+	// their project) cannot list, grant, or revoke tenant-wide memberships.
+	for _, tc := range []struct {
+		op    string
+		input string
+		route map[string]string
+	}{
+		{"membership.list", `{}`, nil},
+		{"membership.grant", `{"roles":["viewer"]}`, map[string]string{"principal": "proj-scope-target"}},
+		{"membership.revoke", `{}`, map[string]string{"principal": "alice-eng"}},
+	} {
+		if _, err := h.invokeVersion(t, testToken, tc.op, tc.input, 1, tc.route); err == nil {
+			t.Fatalf("project-scoped principal unexpectedly succeeded on tenant %s", tc.op)
+		} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+			t.Fatalf("project-scoped principal tenant %s = %v; want forbidden", tc.op, err)
+		}
+	}
+	if rows := membershipRows(t, h, tenantScope, "proj-scope-target"); len(rows) != 0 {
+		t.Fatalf("project-scoped grant leaked tenant row: %+v", rows)
+	}
+
 	// Tenant-wide admin revokes alice-eng's tenant membership (no project).
 	revoked, err := h.invokeVersion(t, "token-admin", "membership.revoke", `{}`, 1, map[string]string{"principal": "alice-eng"})
 	if err != nil {

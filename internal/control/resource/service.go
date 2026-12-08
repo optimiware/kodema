@@ -277,6 +277,14 @@ func (s *Service) RegisterBinding(ctx context.Context, command RegisterBindingCo
 	if err != nil {
 		return BindingResult{}, err
 	}
+	authority := authorityReads(op, scope, command.Actor.ID, string(binding.ResourceID), 0)
+	if command.RequireAdmin {
+		for index := range authority {
+			if authority[index].Check == authorize.CheckMembership {
+				authority[index].Required.HumanRoles = []tenancy.Role{tenancy.RoleAdmin}
+			}
+		}
+	}
 	unit := BindingUnit{
 		Owner:           scope,
 		BindingID:       binding.ID,
@@ -285,7 +293,7 @@ func (s *Service) RegisterBinding(ctx context.Context, command RegisterBindingCo
 		Receipt:         record,
 		Audit:           []event.Audit{audit},
 		Events:          []event.Envelope{envelope},
-		Authority:       authorityReads(op, scope, command.Actor.ID, string(binding.ResourceID), 0),
+		Authority:       authority,
 		PostCommit:      []event.PostCommitEffect{publishEffect()},
 	}
 	committed, err := s.bindings.Apply(ctx, unit)

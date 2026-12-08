@@ -28,9 +28,9 @@ var toolDescriptions = map[string]string{
 	"project.create":    "Create a new project inside the caller's tenant and initialize creator or copied project memberships.",
 	"project.update":    "Rename an existing project at an expected version.",
 	"project.list":      "List visible projects inside the caller's tenant (tenant_id optional) with optional pagination.",
-	"membership.grant":  "Create or replace a human principal's role set in a project.",
-	"membership.revoke": "Revoke a human principal's membership in a project.",
-	"membership.list":   "List human principal memberships and roles in a project.",
+	"membership.grant":  "Create or replace a human principal's role set at tenant scope (when project_id is omitted) or in a specific project.",
+	"membership.revoke": "Revoke a human principal's membership at tenant scope (when project_id is omitted) or in a specific project.",
+	"membership.list":   "List human principal memberships and roles at tenant scope (when project_id is omitted) or in a specific project.",
 	"principal.whoami":  "Inspect the authenticated principal ID, kind, tenant/project scope, roles and visible project memberships.",
 
 	// Resource bindings and managed Git repositories.

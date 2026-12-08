@@ -873,3 +873,130 @@ func TestEngineerSelfServeProjectAndRepositoryCreate(t *testing.T) {
 		t.Fatalf("reviewer repository.create err = %v; want forbidden", err)
 	}
 }
+
+// TestAdminOverrideCommitBoundaryDemotion verifies that when a caller's cached
+// principal still claims [admin, engineer] after concurrent demotion to
+// [engineer] in the store, commit-boundary authority checks still reject
+// admin-only overrides on repository.create (enforcing_service, trusted_origins)
+// and admin-only options on project.create (copy_members_from, creator_roles)
+// atomically without leaving a committed binding or empty project behind.
+func TestAdminOverrideCommitBoundaryDemotion(t *testing.T) {
+	provisioner := &fakeRepositoryProvisioner{
+		serviceID:      testService,
+		trustedOrigins: []string{"https://127.0.0.1:8443"},
+		publicGitURL:   "https://127.0.0.1:8443/git",
+	}
+	h := newHarnessWithProvisioner(t, provisioner)
+	if _, err := h.invokeKey(t, "token-admin", "tenant.create",
+		`{"tenant_id":"`+testTenant+`","name":"Tenant A"}`, "demote-tenant", nil); err != nil {
+		t.Fatalf("tenant.create: %v", err)
+	}
+	if _, err := h.invokeKey(t, "token-admin", "project.create",
+		`{"project_id":"`+testProject+`","name":"Project A"}`, "demote-proj-a", nil); err != nil {
+		t.Fatalf("project.create: %v", err)
+	}
+
+	tenantScope := tenancy.Scope{TenantID: testTenant}
+	projectScope := tenancy.Scope{TenantID: testTenant, ProjectID: testProject}
+
+	// Grant [admin, engineer] at project scope, cache that principal on the token,
+	// then demote the committed membership row to [engineer] before invoking.
+	if _, err := h.invokeKey(t, "token-admin", "membership.grant",
+		`{"roles":["admin","engineer"]}`, "grant-demote-proj",
+		map[string]string{"project": testProject, "principal": "demoted-proj"}); err != nil {
+		t.Fatalf("grant demoted-proj: %v", err)
+	}
+	h.principals.principals["token-demoted-proj"] = identity.Principal{
+		ID:      "demoted-proj",
+		Kind:    identity.KindHuman,
+		Scope:   projectScope,
+		Roles:   []tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer},
+		Enabled: true,
+		Version: 1,
+	}
+	if _, err := h.invokeVersion(t, "token-admin", "membership.grant",
+		`{"roles":["engineer"]}`, 1,
+		map[string]string{"project": testProject, "principal": "demoted-proj"}); err != nil {
+		t.Fatalf("demote demoted-proj: %v", err)
+	}
+
+	for _, tc := range []struct {
+		key  string
+		body string
+	}{
+		{"demote-repo-svc", `{"project_id":"` + testProject + `","name":"demote/bad-svc","enforcing_service":"rogue-svc"}`},
+		{"demote-repo-orig", `{"project_id":"` + testProject + `","name":"demote/bad-orig","trusted_origins":["https://evil.example"]}`},
+	} {
+		if _, err := h.invokeKey(t, "token-demoted-proj", "repository.create", tc.body, tc.key, nil); err == nil {
+			t.Fatalf("demoted principal repository.create (%s) unexpectedly succeeded", tc.key)
+		} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+			t.Fatalf("demoted principal repository.create (%s) err = %v; want forbidden", tc.key, err)
+		}
+	}
+	if len(provisioner.calls) != 0 {
+		t.Fatalf("provisioner calls after rejected demoted repository.create = %d; want 0", len(provisioner.calls))
+	}
+	listReposRaw, err := h.invoke(t, "token-admin", "repository.list", `{}`, map[string]string{"project": testProject})
+	if err != nil {
+		t.Fatalf("repository.list: %v", err)
+	}
+	var listRepos api.RepositoryListResult
+	decodeResult(t, listReposRaw, &listRepos)
+	if len(listRepos.Repositories) != 0 {
+		t.Fatalf("rejected repository.create committed bindings: %+v", listRepos.Repositories)
+	}
+
+	// Plain repository.create (using server defaults) still succeeds for the demoted engineer.
+	if _, err := h.invokeKey(t, "token-demoted-proj", "repository.create",
+		`{"project_id":"`+testProject+`","name":"demote/default-ok"}`, "demote-repo-ok", nil); err != nil {
+		t.Fatalf("demoted engineer default repository.create: %v", err)
+	}
+
+	// Same concurrent demotion check for project.create with admin-only options.
+	if _, err := h.invokeKey(t, "token-admin", "membership.grant",
+		`{"roles":["admin","engineer"]}`, "grant-demote-tenant",
+		map[string]string{"principal": "demoted-tenant"}); err != nil {
+		t.Fatalf("grant demoted-tenant: %v", err)
+	}
+	h.principals.principals["token-demoted-tenant"] = identity.Principal{
+		ID:      "demoted-tenant",
+		Kind:    identity.KindHuman,
+		Scope:   tenantScope,
+		Roles:   []tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer},
+		Enabled: true,
+		Version: 1,
+	}
+	if _, err := h.invokeVersion(t, "token-admin", "membership.grant",
+		`{"roles":["engineer"]}`, 1,
+		map[string]string{"principal": "demoted-tenant"}); err != nil {
+		t.Fatalf("demote demoted-tenant: %v", err)
+	}
+
+	for _, tc := range []struct {
+		key       string
+		projectID string
+		body      string
+	}{
+		{"demote-proj-copy", "demote-copy-proj", `{"project_id":"demote-copy-proj","name":"Copy","copy_members_from":"` + testProject + `"}`},
+		{"demote-proj-roles", "demote-roles-proj", `{"project_id":"demote-roles-proj","name":"Roles","creator_roles":["admin"]}`},
+	} {
+		if _, err := h.invokeKey(t, "token-demoted-tenant", "project.create", tc.body, tc.key, nil); err == nil {
+			t.Fatalf("demoted principal project.create (%s) unexpectedly succeeded", tc.key)
+		} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+			t.Fatalf("demoted principal project.create (%s) err = %v; want forbidden", tc.key, err)
+		}
+	}
+
+	// Confirm neither rejected project.create committed an empty project.
+	listProjRaw, err := h.invoke(t, "token-admin", "project.list", `{}`, nil)
+	if err != nil {
+		t.Fatalf("project.list: %v", err)
+	}
+	var listProj api.ProjectListResult
+	decodeResult(t, listProjRaw, &listProj)
+	for _, p := range listProj.Projects {
+		if p.ProjectID == "demote-copy-proj" || p.ProjectID == "demote-roles-proj" {
+			t.Fatalf("rejected project.create committed empty project %q", p.ProjectID)
+		}
+	}
+}

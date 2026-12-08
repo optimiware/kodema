@@ -47,8 +47,8 @@ func repositoryHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			// Non-admin engineers may self-serve repositories only against the
 			// server's configured default Git enforcing service and trusted
 			// origins so they cannot bind an arbitrary service or spoof origins.
-			if !call.Principal.HasRole(tenancy.RoleAdmin) &&
-				(strings.TrimSpace(request.EnforcingService) != "" || request.TrustedOrigins != nil) {
+			requireAdmin := strings.TrimSpace(request.EnforcingService) != "" || request.TrustedOrigins != nil
+			if !call.Principal.HasRole(tenancy.RoleAdmin) && requireAdmin {
 				return api.Result{}, fault.New(fault.Forbidden,
 					"custom enforcing_service or trusted_origins require the admin role")
 			}
@@ -115,6 +115,7 @@ func repositoryHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				Operations:       append([]resource.Operation(nil), defaultGitBindingOperations...),
 				ReportableEvents: append([]string(nil), defaultGitReportableEvents...),
 				Metadata:         cloneMetadata(metadata),
+				RequireAdmin:     requireAdmin,
 				CallerKey:        call.Request.IdempotencyKey,
 				Content:          receiptContent(call, canonical),
 			})

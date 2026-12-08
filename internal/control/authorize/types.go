@@ -176,12 +176,12 @@ const (
 	// CheckFailedTaskOperatorStart reads the task's current lifecycle state and
 	// its current execution state for an operator-only task.start. It is
 	// conditional: it is evaluated only when the caller's task.start grant
-	// comes from the operator role and not from the engineer grant. The
-	// operator grant holds only while the task is open and its current
+	// comes from the operator role and not from the admin or engineer grant.
+	// The operator grant holds only while the task is open and its current
 	// execution is failed; waiting, done, cancelled, a task with no execution
-	// and a non-failed current execution all refuse forbidden. Engineers are
-	// unaffected. The read is part of the start commit, so the operator
-	// decision and the queued retry commit atomically.
+	// and a non-failed current execution all refuse forbidden. Admins and
+	// engineers are unaffected. The read is part of the start commit, so the
+	// operator decision and the queued retry commit atomically.
 	CheckFailedTaskOperatorStart AuthorityCheck = "failed_task_operator_start"
 	// CheckResourceOwnership reads the resource's relational ownership scope.
 	CheckResourceOwnership AuthorityCheck = "resource_ownership"

@@ -245,7 +245,18 @@ func runCall(ctx context.Context, config Config, args []string, ports Ports, dep
 	}
 
 	if field := operationRouteParamField(operation, "project"); field != "" {
-		if projectID := resolveProject(projectFlag, config, deps); projectID != "" {
+		var projectID string
+		switch operation {
+		case "membership.grant", "membership.revoke", "membership.list":
+			var projErr error
+			projectID, projErr = resolveExplicitProject(projectFlag, seen["--project"], config, deps)
+			if projErr != nil {
+				return usage(ports.Err, projErr.Error())
+			}
+		default:
+			projectID = resolveProject(projectFlag, config, deps)
+		}
+		if projectID != "" {
 			if updated, ok := injectDefaultStringField(request.Input, field, projectID); ok {
 				request.Input = updated
 			}

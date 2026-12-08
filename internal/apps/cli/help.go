@@ -963,6 +963,9 @@ func runHelp(out, errOut io.Writer, args []string) int {
 		writeCommandSummary(out)
 		return ExitSuccess
 	}
+	if filtered[0] == "membership" {
+		filtered[0] = "member"
+	}
 	if len(filtered) == 3 {
 		compound := filtered[0] + " " + filtered[1] + " " + filtered[2]
 		if topic, ok := helpTopics[compound]; ok {

@@ -90,7 +90,8 @@ func tenancyHandlers(deps Dependencies) map[authorize.OperationName]ops.Handler 
 				request.CreatorRoles = &empty
 			}
 			isAdmin := call.Principal.HasRole(tenancy.RoleAdmin)
-			if !isAdmin && (request.CopyMembersFrom != "" || request.CreatorRoles != nil) {
+			requireAdmin := request.CopyMembersFrom != "" || request.CreatorRoles != nil
+			if !isAdmin && requireAdmin {
 				return api.Result{}, fault.New(fault.Forbidden,
 					"project membership initialization options require the admin role")
 			}
@@ -140,11 +141,12 @@ func tenancyHandlers(deps Dependencies) map[authorize.OperationName]ops.Handler 
 				}
 			}
 			committed, err := deps.Tenancy.CreateProject(ctx, tenancyadmin.ProjectCreateCommand{
-				Actor:     call.Principal,
-				ProjectID: id.ProjectID(request.ProjectID),
-				Name:      request.Name,
-				CallerKey: call.Request.IdempotencyKey,
-				Content:   content,
+				Actor:        call.Principal,
+				ProjectID:    id.ProjectID(request.ProjectID),
+				Name:         request.Name,
+				RequireAdmin: requireAdmin,
+				CallerKey:    call.Request.IdempotencyKey,
+				Content:      content,
 			})
 			if err != nil {
 				return api.Result{}, err
@@ -349,14 +351,13 @@ func tenancyHandlers(deps Dependencies) map[authorize.OperationName]ops.Handler 
 }
 
 // membershipScope builds the membership row scope from the tenant the caller is
-// authorized in and the project named by the route (or project_id for MCP). The
-// registry scope of the membership family is tenant, so the resolver hands the
-// handler a tenant-only scope; using it as the row scope would silently create,
-// read or revoke tenant-wide memberships instead of project ones.
+// authorized in and the optional project named by the route or request
+// project_id. When projectID is empty, the returned scope is tenant-wide; when
+// non-empty, it targets that project within the caller's tenant.
 //
-// A project-scoped principal can never address another project: the refusal is
-// the same uniform not_found the scope resolver uses, so no lookup reveals that
-// the foreign project exists.
+// A project-scoped principal can only address its own project (never tenant-wide
+// or another project): the refusal is the same uniform not_found the scope
+// resolver uses, so no lookup reveals whether another project exists.
 func membershipScope(call ops.AuthorizedCall, projectID string) (tenancy.Scope, error) {
 	scope := tenancy.Scope{TenantID: call.Scope.TenantID, ProjectID: id.ProjectID(projectID)}
 	if err := scope.Validate(); err != nil {

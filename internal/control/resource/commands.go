@@ -11,7 +11,9 @@ import (
 // RegisterBindingCommand asks to register one new binding at version 1.
 // Operation optionally overrides the authorizing registry operation (defaults
 // to resource.binding.register; only repository.create is additionally
-// accepted for high-level Git repository onboarding).
+// accepted for high-level Git repository onboarding). When RequireAdmin is
+// true, the commit-boundary membership check requires Admin even when the
+// registry operation otherwise admits Engineer.
 type RegisterBindingCommand struct {
 	Operation        authorize.OperationName `json:"operation,omitempty"`
 	Actor            authorize.Principal     `json:"actor"`
@@ -23,6 +25,7 @@ type RegisterBindingCommand struct {
 	Operations       []Operation             `json:"operations,omitempty"`
 	ReportableEvents []string                `json:"reportable_events,omitempty"`
 	Metadata         map[string]string       `json:"metadata,omitempty"`
+	RequireAdmin     bool                    `json:"require_admin,omitempty"`
 	CallerKey        string                  `json:"caller_key"`
 	Content          receipt.Content         `json:"content"`
 }
