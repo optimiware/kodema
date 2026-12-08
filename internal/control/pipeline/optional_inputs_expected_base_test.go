@@ -555,3 +555,141 @@ func TestNormalizeGitRefAndCommitSHAValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeRejectsMalformedAutoExpectedBaseDefaults(t *testing.T) {
+	badDefaults := []string{
+		"auto:",
+		"auto:refs/heads/a..b",
+		"auto:bad ref",
+		"auto:/leading-slash",
+	}
+	for _, bad := range badDefaults {
+		t.Run(bad, func(t *testing.T) {
+			doc := []byte("inputs:\n  - key: expected_base\n    default: " + bad + "\nactions:\n  - name: build\n    image: registry.example.com/build:1\n    commands: [make]\n")
+			_, err := pipeline.Decode(doc, pipeline.DefaultLimits)
+			requireFaultClass(t, err, fault.InvalidInput)
+		})
+	}
+	for _, good := range []string{"auto", "auto:main", "auto:refs/heads/release/v1", "1111111111111111111111111111111111111111"} {
+		t.Run("valid_"+good, func(t *testing.T) {
+			doc := []byte("inputs:\n  - key: expected_base\n    default: \"" + good + "\"\nactions:\n  - name: build\n    image: registry.example.com/build:1\n    commands: [make]\n")
+			_, err := pipeline.Decode(doc, pipeline.DefaultLimits)
+			requireNoError(t, err, "Decode valid expected_base default "+good)
+		})
+	}
+}
+
+func TestDecodeJSONStructuredInputsAndPipelineLevelRepositoryAutoFallback(t *testing.T) {
+	const sha256Commit = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	t.Run("JSON-formatted pipeline decodes structured inputs cleanly", func(t *testing.T) {
+		jsonDoc := []byte(`{
+  "inputs": [
+    "repository",
+    {"name": "work_branch", "optional": true},
+    {"key": "target_ref", "default": "refs/heads/main"},
+    {"key": "expected_base", "default": "auto"}
+  ],
+  "actions": [
+    {
+      "name": "work",
+      "image": "registry.example.com/agent:1",
+      "commands": ["run-agent"],
+      "outputs": ["candidate"]
+    },
+    {
+      "name": "review",
+      "request": "role/reviewer",
+      "subject": {
+        "operation": "git.ref.update",
+        "resource": {"from": "inputs.repository"},
+        "ref": {"from": "inputs.target_ref"},
+        "expected_base": {"from": "inputs.expected_base"},
+        "candidate": {"from": "work.outputs.candidate"},
+        "work_branch": {"from": "inputs.work_branch"}
+      }
+    }
+  ]
+}`)
+		decoded, err := pipeline.Decode(jsonDoc, pipeline.DefaultLimits)
+		requireNoError(t, err, "Decode JSON pipeline")
+
+		wantKeys := []id.InputKey{"repository", "work_branch", "target_ref", "expected_base"}
+		if !reflect.DeepEqual(decoded.Inputs, wantKeys) {
+			t.Fatalf("JSON Inputs = %v; want %v", decoded.Inputs, wantKeys)
+		}
+		fields := decoded.Actions[1].Request.Subject.Fields()
+		if !fields["work_branch"].Reference.Optional {
+			t.Fatalf("work_branch reference should be optional: %+v", fields["work_branch"])
+		}
+		if fields["target_ref"].Reference.Optional || fields["expected_base"].Reference.Optional {
+			t.Fatalf("defaulted references must not be optional: %+v", fields)
+		}
+
+		// Admit with 64-char SHA-256 commit OID resolved for expected_base: auto.
+		refHeads := &fakeRefHeadResolver{
+			result: pipeline.RefHeadResolveResult{
+				ResourceID: resource.ResourceID("git-json-app"),
+				Ref:        "refs/heads/main",
+				Commit:     sha256Commit,
+			},
+		}
+		admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
+			Resolver: &fakeResolver{},
+			RefHeads: refHeads,
+		})
+		requireNoError(t, err, "NewAdmissionService")
+
+		admitted, err := admission.Admit(t.Context(), pipeline.AdmitRequest{
+			Scope:          projectScope("tenant-a", "project-a"),
+			Definition:     pipeline.Definition{Name: "json-pipe", YAML: jsonDoc},
+			Inputs:         map[id.InputKey]string{"repository": "git-json-app"},
+			DefaultTimeout: 5 * time.Minute,
+		})
+		requireNoError(t, err, "Admit JSON pipeline")
+		if admitted.Snapshot.Inputs["expected_base"] != sha256Commit {
+			t.Fatalf("admitted expected_base = %q; want %q", admitted.Snapshot.Inputs["expected_base"], sha256Commit)
+		}
+		if _, present := admitted.Snapshot.Inputs["work_branch"]; present {
+			t.Fatalf("omitted optional work_branch should stay absent: %+v", admitted.Snapshot.Inputs)
+		}
+	})
+
+	t.Run("expected_base auto falls back to pipeline-level repository when no repository input is declared", func(t *testing.T) {
+		doc := []byte(`repository: git-shop-web
+inputs:
+  - key: expected_base
+    default: auto
+actions:
+  - name: build
+    image: registry.example.com/build:1
+    commands: [make]
+`)
+		refHeads := &fakeRefHeadResolver{
+			result: pipeline.RefHeadResolveResult{
+				ResourceID: resource.ResourceID("git-shop-web"),
+				Ref:        "refs/heads/main",
+				Commit:     sha256Commit,
+			},
+		}
+		admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
+			Resolver: &fakeResolver{},
+			RefHeads: refHeads,
+		})
+		requireNoError(t, err, "NewAdmissionService")
+
+		admitted, err := admission.Admit(t.Context(), pipeline.AdmitRequest{
+			Scope:          projectScope("tenant-a", "project-a"),
+			Definition:     pipeline.Definition{Name: "repo-level", YAML: doc},
+			Inputs:         nil,
+			DefaultTimeout: 5 * time.Minute,
+		})
+		requireNoError(t, err, "Admit pipeline-level repository fallback")
+		if len(refHeads.calls) != 1 || refHeads.calls[0].Repository != "git-shop-web" {
+			t.Fatalf("refHeads.calls = %+v; want single call for repository=git-shop-web", refHeads.calls)
+		}
+		if admitted.Snapshot.Inputs["expected_base"] != sha256Commit {
+			t.Fatalf("admitted expected_base = %q; want %q", admitted.Snapshot.Inputs["expected_base"], sha256Commit)
+		}
+	})
+}

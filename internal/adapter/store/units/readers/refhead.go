@@ -16,6 +16,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/fault"
+	"github.com/optimiware/kodema/internal/id"
 )
 
 const (
@@ -187,35 +188,60 @@ func (reader *RefHeadReader) LatestRefHeads(ctx context.Context, scope tenancy.S
 	}
 }
 
-const defaultAutoExpectedBaseRef = "refs/heads/main"
+const (
+	defaultAutoExpectedBaseRef = "refs/heads/main"
+	gitAdminResourceID         = resource.ResourceID("git-admin")
+	gitAdminRepositoryName     = "admin"
+)
+
+// LiveRefHeadQuery resolves the live commit SHA of one exact anchored ref on a
+// repository whose binding has already been validated in the owning project
+// scope (for example via the Git companion HTTP endpoint). Found=false with a
+// nil error reports that the ref is currently unborn or deleted.
+type LiveRefHeadQuery interface {
+	QueryRefHead(ctx context.Context, tenantID id.TenantID, repository string, resourceID resource.ResourceID, ref string) (commit string, found bool, err error)
+}
 
 // AdmissionRefHeadResolver implements pipeline.RefHeadResolver over the
-// project-scoped resource_bindings and committed verified git.ref.updated
-// events tables. It enforces strict tenant + project scoping and never crosses
-// tenant or project boundaries or calls Git directly from the Control Plane.
+// project-scoped resource_bindings table and either a live Git companion query
+// (when configured) or committed verified git.ref.updated events in the durable
+// events table (only when no live Git companion is configured). It enforces
+// strict tenant + project scoping and never falls back to potentially stale
+// events when a live Git companion reports a ref is unborn or deleted.
 type AdmissionRefHeadResolver struct {
 	scanner  store.Scanner
 	refHeads *RefHeadReader
+	live     LiveRefHeadQuery
 }
 
 // NewAdmissionRefHeadResolver builds the store-backed admission ref-head
-// resolver used to snapshot `expected_base: auto` to an exact commit SHA.
+// resolver used when no live Git companion is configured.
 func NewAdmissionRefHeadResolver(scanner store.Scanner, refHeads *RefHeadReader) (*AdmissionRefHeadResolver, error) {
+	return NewAdmissionRefHeadResolverWithLive(scanner, refHeads, nil)
+}
+
+// NewAdmissionRefHeadResolverWithLive builds an admission ref-head resolver
+// that queries live (e.g., the Git companion over HTTP) whenever live is
+// non-nil, and falls back to refHeads (the durable git.ref.updated event
+// projection) only when live is nil.
+func NewAdmissionRefHeadResolverWithLive(scanner store.Scanner, refHeads *RefHeadReader, live LiveRefHeadQuery) (*AdmissionRefHeadResolver, error) {
 	if scanner == nil {
 		return nil, fault.New(fault.InvalidInput, "admission ref head resolver requires a scanner")
 	}
-	if refHeads == nil {
-		return nil, fault.New(fault.InvalidInput, "admission ref head resolver requires a ref head reader")
+	if live == nil && refHeads == nil {
+		return nil, fault.New(fault.InvalidInput, "admission ref head resolver requires a ref head reader or live query")
 	}
-	return &AdmissionRefHeadResolver{scanner: scanner, refHeads: refHeads}, nil
+	return &AdmissionRefHeadResolver{scanner: scanner, refHeads: refHeads, live: live}, nil
 }
 
 var _ pipeline.RefHeadResolver = (*AdmissionRefHeadResolver)(nil)
 
 // ResolveRefHead resolves the repository binding strictly within req.Scope and
-// returns the latest verified non-zero commit SHA of the requested (or default)
-// ref. Unborn, deleted, unregistered, or cross-scope repositories fail closed
-// with actionable errors.
+// returns the exact non-zero commit SHA of the requested (or default) ref. When
+// a live Git companion query is configured, it queries live Git state directly
+// and never falls back to potentially stale git.ref.updated events. Unborn,
+// deleted, unregistered, or cross-scope repositories fail closed with
+// actionable errors.
 func (resolver *AdmissionRefHeadResolver) ResolveRefHead(
 	ctx context.Context,
 	req pipeline.RefHeadResolveRequest,
@@ -256,6 +282,34 @@ func (resolver *AdmissionRefHeadResolver) ResolveRefHead(
 		return pipeline.RefHeadResolveResult{}, err
 	}
 
+	if resolver.live != nil {
+		repoName := bindingRepositoryName(binding)
+		if repoName == "" {
+			return pipeline.RefHeadResolveResult{}, fault.New(fault.InvalidInput,
+				fmt.Sprintf("git binding %q in project %q is missing metadata[\"repository\"] for live ref-head resolution",
+					binding.ResourceID, req.Scope.ProjectID))
+		}
+		commit, found, err := resolver.live.QueryRefHead(ctx, req.Scope.TenantID, repoName, binding.ResourceID, normalizedRef)
+		if err != nil {
+			return pipeline.RefHeadResolveResult{}, err
+		}
+		if !found || commit == "" || request.IsUnbornGitOID(commit) {
+			return pipeline.RefHeadResolveResult{}, fault.New(fault.NotFound,
+				fmt.Sprintf("ref %q on repository %q (%s) does not exist (unborn or deleted); push a commit or pass an explicit expected_base",
+					normalizedRef, repo, binding.ResourceID))
+		}
+		if !pipeline.IsValidGitCommitSHA(commit) {
+			return pipeline.RefHeadResolveResult{}, fault.New(fault.InternalFailure,
+				fmt.Sprintf("live HEAD %q for ref %q on repository %q (%s) is not a valid commit SHA",
+					commit, normalizedRef, repo, binding.ResourceID))
+		}
+		return pipeline.RefHeadResolveResult{
+			ResourceID: binding.ResourceID,
+			Ref:        normalizedRef,
+			Commit:     commit,
+		}, nil
+	}
+
 	head, err := resolver.refHeads.LatestRefHead(ctx, req.Scope, string(binding.ResourceID), normalizedRef)
 	if err != nil {
 		return pipeline.RefHeadResolveResult{}, err
@@ -287,17 +341,19 @@ func (resolver *AdmissionRefHeadResolver) findGitBinding(
 	scope tenancy.Scope,
 	repo string,
 ) (resource.Binding, error) {
-	// Fast path: exact match on resource_id within scope.
-	page, err := resolver.scanner.Query(ctx, scope, store.ScanQuery{
+	// Fast path: exact match on resource_id within scope (paginated).
+	fastQuery := store.ScanQuery{
 		Table:   "resource_bindings",
 		Equals:  map[string]any{"resource_id": repo},
 		OrderBy: []store.Order{{Column: "id"}},
 		Limit:   store.MaxQueryLimit,
-	})
-	if err != nil {
-		return resource.Binding{}, err
 	}
-	if len(page.Rows) > 0 {
+	sawResourceRow := false
+	for {
+		page, err := resolver.scanner.Query(ctx, scope, fastQuery)
+		if err != nil {
+			return resource.Binding{}, err
+		}
 		for _, row := range page.Rows {
 			binding, err := bindingFromRow(row)
 			if err != nil {
@@ -306,15 +362,25 @@ func (resolver *AdmissionRefHeadResolver) findGitBinding(
 			if binding.Scope != scope || string(binding.ResourceID) != repo {
 				continue
 			}
+			sawResourceRow = true
 			if isGitResourceBinding(binding) {
 				return binding, nil
 			}
 		}
+		if !page.HasMore || page.Next == "" {
+			break
+		}
+		fastQuery.After = page.Next
+	}
+	if sawResourceRow {
 		return resource.Binding{}, fault.New(fault.InvalidInput,
 			fmt.Sprintf("resource %q in project %q is not a git repository binding", repo, scope.ProjectID))
 	}
 
-	// Fallback: match by repository name stored in binding metadata["repository"].
+	// Fallback: match by repository name stored in binding metadata["repository"]
+	// (trimming an optional ".git" suffix, and matching "admin" for git-admin
+	// when metadata["repository"] is empty).
+	wantRepo := strings.TrimSuffix(repo, ".git")
 	query := store.ScanQuery{
 		Table:   "resource_bindings",
 		OrderBy: []store.Order{{Column: "id"}},
@@ -337,7 +403,8 @@ func (resolver *AdmissionRefHeadResolver) findGitBinding(
 			if binding.Scope != scope || !isGitResourceBinding(binding) {
 				continue
 			}
-			if strings.TrimSpace(binding.Metadata["repository"]) != repo {
+			bindingRepo := bindingRepositoryName(binding)
+			if bindingRepo == "" || bindingRepo != wantRepo {
 				continue
 			}
 			if matchedOnce && matched.ResourceID != binding.ResourceID {
@@ -357,6 +424,17 @@ func (resolver *AdmissionRefHeadResolver) findGitBinding(
 			fmt.Sprintf("repository %q is not registered in project %q", repo, scope.ProjectID))
 	}
 	return matched, nil
+}
+
+func bindingRepositoryName(binding resource.Binding) string {
+	metaRepo := strings.TrimSuffix(strings.TrimSpace(binding.Metadata["repository"]), ".git")
+	if metaRepo != "" {
+		return metaRepo
+	}
+	if binding.ResourceID == gitAdminResourceID {
+		return gitAdminRepositoryName
+	}
+	return ""
 }
 
 func isGitResourceBinding(binding resource.Binding) bool {

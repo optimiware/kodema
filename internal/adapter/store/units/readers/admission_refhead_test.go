@@ -187,3 +187,279 @@ func TestAdmissionRefHeadResolverResolvesByResourceIDAndRepoNameWithStrictScopin
 		t.Fatalf("tenant-wide scope error = %v; want InvalidInput", err)
 	}
 }
+
+type fakeLiveRefHeadQuery struct {
+	calls []struct {
+		tenantID   id.TenantID
+		repository string
+		resourceID resource.ResourceID
+		ref        string
+	}
+	commit string
+	found  bool
+	err    error
+}
+
+func (f *fakeLiveRefHeadQuery) QueryRefHead(
+	_ context.Context,
+	tenantID id.TenantID,
+	repository string,
+	resourceID resource.ResourceID,
+	ref string,
+) (string, bool, error) {
+	f.calls = append(f.calls, struct {
+		tenantID   id.TenantID
+		repository string
+		resourceID resource.ResourceID
+		ref        string
+	}{tenantID, repository, resourceID, ref})
+	if f.err != nil {
+		return "", false, f.err
+	}
+	return f.commit, f.found, nil
+}
+
+type paginatedFastPathScanner struct {
+	inner store.Scanner
+	pages []store.QueryPage
+	calls int
+}
+
+func (s *paginatedFastPathScanner) Query(ctx context.Context, scope tenancy.Scope, query store.ScanQuery) (store.QueryPage, error) {
+	if query.Table == "resource_bindings" && query.Equals["resource_id"] != nil {
+		idx := s.calls
+		s.calls++
+		if idx < len(s.pages) {
+			return s.pages[idx], nil
+		}
+		return store.QueryPage{}, nil
+	}
+	return s.inner.Query(ctx, scope, query)
+}
+
+func TestAdmissionRefHeadResolverCompositeLiveCompanionAndEdgeCases(t *testing.T) {
+	const (
+		sha1   = "1111111111111111111111111111111111111111"
+		sha256 = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	)
+
+	t.Run("uses live Git companion when configured and never falls back to stale event when unborn", func(t *testing.T) {
+		backend := newStore()
+		scopeA := testScope()
+		refReader, err := readers.NewRefHeadReader(backend)
+		if err != nil {
+			t.Fatalf("NewRefHeadReader: %v", err)
+		}
+		seedGitBindingWithMetadata(t, backend, scopeA, "bind-web", "git-shop-web", "git",
+			[]string{string(resource.OperationGitRead), string(resource.OperationGitRefUpdate)},
+			[]string{"git.ref.updated"},
+			map[string]string{"kind": "git", "repository": "shop/web.git", "default_branch": "main"},
+		)
+		// Seed a stale git.ref.updated event in the store.
+		commitVerifiedGitRefUpdated(t, backend, scopeA, "evt-stale", "git-shop-web", "refs/heads/main", "", sha1, false, "corr-stale")
+
+		// 1. Live companion returns a 64-char SHA-256 commit (different from the stale event).
+		liveFound := &fakeLiveRefHeadQuery{commit: sha256, found: true}
+		resolver, err := readers.NewAdmissionRefHeadResolverWithLive(backend, refReader, liveFound)
+		if err != nil {
+			t.Fatalf("NewAdmissionRefHeadResolverWithLive: %v", err)
+		}
+		got, err := resolver.ResolveRefHead(context.Background(), pipeline.RefHeadResolveRequest{
+			Scope:      scopeA,
+			Repository: "shop/web",
+		})
+		if err != nil {
+			t.Fatalf("ResolveRefHead(live found): %v", err)
+		}
+		if got.Commit != sha256 || got.ResourceID != "git-shop-web" || got.Ref != "refs/heads/main" {
+			t.Fatalf("got = %+v; want commit=%s resource=git-shop-web ref=refs/heads/main", got, sha256)
+		}
+		if len(liveFound.calls) != 1 || liveFound.calls[0].repository != "shop/web" || liveFound.calls[0].resourceID != "git-shop-web" {
+			t.Fatalf("live calls = %+v; want repo=shop/web resource_id=git-shop-web", liveFound.calls)
+		}
+
+		// 2. Live companion reports ref is unborn/deleted -> MUST NOT fall back to the stale sha1 event!
+		liveUnborn := &fakeLiveRefHeadQuery{found: false}
+		resolverUnborn, err := readers.NewAdmissionRefHeadResolverWithLive(backend, refReader, liveUnborn)
+		if err != nil {
+			t.Fatalf("NewAdmissionRefHeadResolverWithLive(unborn): %v", err)
+		}
+		_, err = resolverUnborn.ResolveRefHead(context.Background(), pipeline.RefHeadResolveRequest{
+			Scope:      scopeA,
+			Repository: "git-shop-web",
+			Ref:        "refs/heads/main",
+		})
+		if class, ok := fault.ClassOf(err); !ok || class != fault.NotFound {
+			t.Fatalf("live unborn with stale store event err = %v; want NotFound (must not fall back to stale event)", err)
+		}
+
+		// 3. When live companion is nil, falls back to RefHeadReader (events store).
+		resolverStoreOnly, err := readers.NewAdmissionRefHeadResolverWithLive(backend, refReader, nil)
+		if err != nil {
+			t.Fatalf("NewAdmissionRefHeadResolverWithLive(nil): %v", err)
+		}
+		gotStore, err := resolverStoreOnly.ResolveRefHead(context.Background(), pipeline.RefHeadResolveRequest{
+			Scope:      scopeA,
+			Repository: "shop/web.git",
+			Ref:        "main",
+		})
+		if err != nil {
+			t.Fatalf("store-only ResolveRefHead: %v", err)
+		}
+		if gotStore.Commit != sha1 {
+			t.Fatalf("store-only commit = %q; want %q", gotStore.Commit, sha1)
+		}
+	})
+
+	t.Run("ambiguous metadata repository fails with InvalidInput while explicit resource_id succeeds", func(t *testing.T) {
+		backend := newStore()
+		scopeA := testScope()
+		refReader, err := readers.NewRefHeadReader(backend)
+		if err != nil {
+			t.Fatalf("NewRefHeadReader: %v", err)
+		}
+		seedGitBindingWithMetadata(t, backend, scopeA, "bind-a", "git-web-a", "git",
+			[]string{string(resource.OperationGitRefUpdate)}, []string{"git.ref.updated"},
+			map[string]string{"kind": "git", "repository": "shop/web"},
+		)
+		seedGitBindingWithMetadata(t, backend, scopeA, "bind-b", "git-web-b", "git",
+			[]string{string(resource.OperationGitRefUpdate)}, []string{"git.ref.updated"},
+			map[string]string{"kind": "git", "repository": "shop/web.git"},
+		)
+		commitVerifiedGitRefUpdated(t, backend, scopeA, "evt-a", "git-web-a", "refs/heads/main", "", sha256, false, "corr-a")
+
+		resolver, err := readers.NewAdmissionRefHeadResolver(backend, refReader)
+		if err != nil {
+			t.Fatalf("NewAdmissionRefHeadResolver: %v", err)
+		}
+		_, err = resolver.ResolveRefHead(context.Background(), pipeline.RefHeadResolveRequest{
+			Scope:      scopeA,
+			Repository: "shop/web",
+			Ref:        "refs/heads/main",
+		})
+		if class, ok := fault.ClassOf(err); !ok || class != fault.InvalidInput {
+			t.Fatalf("ambiguous repo err = %v; want InvalidInput", err)
+		}
+
+		// Explicit resource_id disambiguates cleanly and supports 64-char SHA-256 OIDs.
+		got, err := resolver.ResolveRefHead(context.Background(), pipeline.RefHeadResolveRequest{
+			Scope:      scopeA,
+			Repository: "git-web-a",
+			Ref:        "refs/heads/main",
+		})
+		if err != nil {
+			t.Fatalf("explicit resource_id ResolveRefHead: %v", err)
+		}
+		if got.ResourceID != "git-web-a" || got.Commit != sha256 {
+			t.Fatalf("got = %+v; want resource=git-web-a commit=%s", got, sha256)
+		}
+	})
+
+	t.Run("git-admin matches admin when metadata repository is empty", func(t *testing.T) {
+		backend := newStore()
+		scopeA := testScope()
+		refReader, err := readers.NewRefHeadReader(backend)
+		if err != nil {
+			t.Fatalf("NewRefHeadReader: %v", err)
+		}
+		seedGitBindingWithMetadata(t, backend, scopeA, "bind-admin", "git-admin", "git",
+			[]string{string(resource.OperationGitRead), string(resource.OperationGitRefUpdate)},
+			[]string{"git.ref.updated"},
+			map[string]string{"kind": "git"},
+		)
+		live := &fakeLiveRefHeadQuery{commit: sha1, found: true}
+		resolver, err := readers.NewAdmissionRefHeadResolverWithLive(backend, refReader, live)
+		if err != nil {
+			t.Fatalf("NewAdmissionRefHeadResolverWithLive: %v", err)
+		}
+		got, err := resolver.ResolveRefHead(context.Background(), pipeline.RefHeadResolveRequest{
+			Scope:      scopeA,
+			Repository: "admin",
+		})
+		if err != nil {
+			t.Fatalf("ResolveRefHead(admin): %v", err)
+		}
+		if got.ResourceID != "git-admin" || got.Commit != sha1 {
+			t.Fatalf("got = %+v; want resource=git-admin commit=%s", got, sha1)
+		}
+		if len(live.calls) != 1 || live.calls[0].repository != "admin" || live.calls[0].resourceID != "git-admin" {
+			t.Fatalf("live calls = %+v; want repo=admin resource_id=git-admin", live.calls)
+		}
+	})
+
+	t.Run("fast path paginates when page.HasMore is true", func(t *testing.T) {
+		backend := newStore()
+		scopeA := testScope()
+		refReader, err := readers.NewRefHeadReader(backend)
+		if err != nil {
+			t.Fatalf("NewRefHeadReader: %v", err)
+		}
+		nonGitOps, _ := jsonMarshal([]string{"artifact.publish"})
+		gitOps, _ := jsonMarshal([]string{string(resource.OperationGitRefUpdate)})
+		origins, _ := jsonMarshal([]string{"https://git.example.test"})
+		emptyArr, _ := jsonMarshal([]string{})
+		reportable, _ := jsonMarshal([]string{"git.ref.updated"})
+		nonGitMeta, _ := jsonMarshal(map[string]string{"kind": "artifact"})
+		gitMeta, _ := jsonMarshal(map[string]string{"kind": "git", "repository": "shop/web"})
+
+		scanner := &paginatedFastPathScanner{
+			inner: backend,
+			pages: []store.QueryPage{
+				{
+					Rows: []store.Row{{
+						Table: "resource_bindings",
+						Values: map[string]any{
+							"id":                "bind-1",
+							"tenant_id":         string(scopeA.TenantID),
+							"project_id":        string(scopeA.ProjectID),
+							"resource_id":       "git-shop-web",
+							"service_id":        "other-svc",
+							"origins":           origins,
+							"operations":        nonGitOps,
+							"reportable_events": emptyArr,
+							"metadata":          nonGitMeta,
+							"version":           int64(1),
+							"created_at":        testNow,
+						},
+					}},
+					HasMore: true,
+					Next:    "cursor-2",
+				},
+				{
+					Rows: []store.Row{{
+						Table: "resource_bindings",
+						Values: map[string]any{
+							"id":                "bind-2",
+							"tenant_id":         string(scopeA.TenantID),
+							"project_id":        string(scopeA.ProjectID),
+							"resource_id":       "git-shop-web",
+							"service_id":        "git",
+							"origins":           origins,
+							"operations":        gitOps,
+							"reportable_events": reportable,
+							"metadata":          gitMeta,
+							"version":           int64(1),
+							"created_at":        testNow,
+						},
+					}},
+					HasMore: false,
+				},
+			},
+		}
+		live := &fakeLiveRefHeadQuery{commit: sha1, found: true}
+		resolver, err := readers.NewAdmissionRefHeadResolverWithLive(scanner, refReader, live)
+		if err != nil {
+			t.Fatalf("NewAdmissionRefHeadResolverWithLive: %v", err)
+		}
+		got, err := resolver.ResolveRefHead(context.Background(), pipeline.RefHeadResolveRequest{
+			Scope:      scopeA,
+			Repository: "git-shop-web",
+		})
+		if err != nil {
+			t.Fatalf("paginated fast-path ResolveRefHead: %v", err)
+		}
+		if got.ResourceID != "git-shop-web" || got.Commit != sha1 || scanner.calls != 2 {
+			t.Fatalf("got = %+v, scanner.calls = %d; want commit=%s calls=2", got, scanner.calls, sha1)
+		}
+	})
+}

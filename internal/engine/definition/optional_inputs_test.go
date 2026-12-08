@@ -155,6 +155,27 @@ func TestValidateRefusesInvalidInputSpecsAndOptionalReferences(t *testing.T) {
 			},
 		},
 		{
+			name: "optional flag on defaulted input",
+			pipeline: Pipeline{
+				Inputs: []id.InputKey{"target_ref"},
+				InputSpecs: []InputSpec{
+					{Key: "target_ref", Required: false, Default: strPtr("refs/heads/main")},
+				},
+				Actions: []Action{
+					{
+						Name:    "review",
+						Timeout: time.Hour,
+						Request: &Request{
+							Assignment: "role/reviewer",
+							Subject: NewSubject(map[string]SubjectValue{
+								"ref": {Kind: SubjectReference, Reference: Reference{Input: true, Key: "target_ref", Optional: true}},
+							}),
+						},
+					},
+				},
+			},
+		},
+		{
 			name: "input_specs count mismatch",
 			pipeline: Pipeline{
 				Inputs: []id.InputKey{"repository", "branch"},

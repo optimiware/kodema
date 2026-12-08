@@ -282,7 +282,7 @@ func validateSubject(subject Subject, inputs []id.InputKey, specs []InputSpec, i
 	optionalInputs := make(map[string]bool, len(specs))
 	for _, spec := range specs {
 		declaredInputs[string(spec.Key)] = true
-		if !spec.Required {
+		if !spec.Required && spec.Default == nil {
 			optionalInputs[string(spec.Key)] = true
 		}
 	}
@@ -311,7 +311,7 @@ func validateSubject(subject Subject, inputs []id.InputKey, specs []InputSpec, i
 				return invalidInput("subject field %q references undeclared input %q", name, reference.Key)
 			}
 			if reference.Optional && !optionalInputs[reference.Key] {
-				return invalidInput("subject field %q marks required input %q as optional", name, reference.Key)
+				return invalidInput("subject field %q marks required or defaulted input %q as optional", name, reference.Key)
 			}
 			continue
 		}

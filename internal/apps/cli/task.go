@@ -896,7 +896,7 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 	}
 
 	var readView api.TaskReadResult
-	if expectedVer == nil || len(outputRefs) > 0 || seen["--expected-base-from-ref"] {
+	if expectedVer == nil || len(outputRefs) > 0 || (seen["--expected-base-from-ref"] && len(inputPairs) == 0) {
 		_, fetched, readErr := fetchTaskRead(ctx, ports, taskID)
 		if readErr != nil {
 			return failure(ports.Err, readErr)

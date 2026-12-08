@@ -68,8 +68,13 @@ const GrantHTTPPath = "/_kodema/repositories/grant"
 // `option approve-rebase = disjoint`).
 const ProtectHTTPPath = "/_kodema/repositories/protect"
 
-// maxProvisionHTTPBodyBytes bounds one JSON repository provisioning or policy
-// mutation request.
+// RefHeadHTTPPath is the authenticated HTTP endpoint on `kodema git serve`
+// that resolves the live commit SHA of one anchored ref in a repository after
+// verifying its resource_id against the tenant's trusted policy.
+const RefHeadHTTPPath = "/_kodema/ref-head"
+
+// maxProvisionHTTPBodyBytes bounds one JSON repository provisioning, policy
+// mutation, or ref-head query request.
 const maxProvisionHTTPBodyBytes int64 = 16 << 10
 
 // ProvisionHTTPRequest is the JSON payload accepted by POST /_kodema/repositories.
@@ -139,6 +144,31 @@ type RepositoryGrantFunc func(ctx context.Context, request GrantHTTPRequest) (Gr
 // RepositoryProtectFunc upgrades one repository branch in `admin/conf/git.conf`
 // to governed execution-only + reviewer approval + disjoint rebase protection.
 type RepositoryProtectFunc func(ctx context.Context, request ProtectHTTPRequest) (ProtectHTTPResponse, error)
+
+// RefHeadHTTPRequest is the JSON payload accepted by POST /_kodema/ref-head.
+type RefHeadHTTPRequest struct {
+	Repository string `json:"repository"`
+	ResourceID string `json:"resource_id"`
+	Ref        string `json:"ref"`
+}
+
+// RefHeadHTTPResponse is the JSON response returned by POST /_kodema/ref-head.
+// When Found is false, the endpoint returns HTTP 404 with Code/Message set so
+// callers can inspect either the HTTP status or the structured Found flag.
+type RefHeadHTTPResponse struct {
+	Code       string `json:"code,omitempty"`
+	Message    string `json:"message,omitempty"`
+	Repository string `json:"repository"`
+	ResourceID string `json:"resource_id"`
+	Ref        string `json:"ref"`
+	Found      bool   `json:"found"`
+	Commit     string `json:"commit,omitempty"`
+}
+
+// RefHeadQueryFunc resolves the live HEAD commit of one ref for an
+// authenticated control-plane query after verifying the repository's
+// authoritative resource_id binding.
+type RefHeadQueryFunc func(ctx context.Context, request RefHeadHTTPRequest) (RefHeadHTTPResponse, error)
 
 // GitBackendRequest is one validated smart-HTTP backend invocation. It carries
 // only the resolved service, repository, path, allow-listed environment and
@@ -215,10 +245,15 @@ type SmartHTTPConfig struct {
 	// for authorized script resolution and export. When nil, requests to
 	// ExportScriptsHTTPPath refuse with 404.
 	ScriptExporter ScriptExportFunc
+	// RefHead optionally enables POST /_kodema/ref-head for authenticated
+	// control-plane live ref-HEAD queries. When nil, requests to
+	// RefHeadHTTPPath refuse with 404.
+	RefHead RefHeadQueryFunc
 	// ProvisionToken optionally supplies the current shared bearer token that
-	// authorizes the control plane to call POST /_kodema/repositories*. Direct
-	// human admin credentials verified against the `admin` repository are also
-	// accepted whenever the corresponding admin handler is configured.
+	// authorizes the control plane to call POST /_kodema/repositories* and
+	// POST /_kodema/ref-head. Direct human admin credentials verified against
+	// the `admin` repository are also accepted whenever the corresponding admin
+	// handler is configured.
 	ProvisionToken func() (string, error)
 	MaxBodyBytes   int64
 	Timeout        time.Duration
@@ -239,6 +274,7 @@ type SmartHTTP struct {
 	policyGranter     RepositoryGrantFunc
 	policyProtector   RepositoryProtectFunc
 	scriptExporter    ScriptExportFunc
+	refHead           RefHeadQueryFunc
 	provisionToken    func() (string, error)
 	maxBody           int64
 	timeout           time.Duration
@@ -278,6 +314,7 @@ func NewSmartHTTP(config SmartHTTPConfig) (*SmartHTTP, error) {
 		policyGranter:     config.PolicyGranter,
 		policyProtector:   config.PolicyProtector,
 		scriptExporter:    config.ScriptExporter,
+		refHead:           config.RefHead,
 		provisionToken:    config.ProvisionToken,
 		maxBody:           maxBody,
 		timeout:           config.Timeout,
@@ -331,6 +368,9 @@ func (handler *SmartHTTP) ServeHTTP(writer http.ResponseWriter, request *http.Re
 			return
 		case ExportScriptsHTTPPath:
 			handler.serveExportScriptsHTTP(ctx, writer, request)
+			return
+		case RefHeadHTTPPath:
+			handler.serveRefHeadHTTP(ctx, writer, request)
 			return
 		}
 	}
@@ -1345,5 +1385,143 @@ func (handler *SmartHTTP) serveExportScriptsHTTP(ctx context.Context, writer htt
 	writer.Header().Set("Content-Type", api.MediaType)
 	writer.Header().Set("Cache-Control", "no-store")
 	writer.WriteHeader(http.StatusOK)
+	_, _ = writer.Write(encoded)
+}
+
+// serveRefHeadHTTP handles authenticated control-plane live ref-HEAD queries
+// (`POST /_kodema/ref-head`). Only the configured shared provision token is
+// accepted (constant-time compared), and the handler always verifies that
+// resource_id matches the repository's authoritative policy binding before
+// inspecting the repository ref.
+func (handler *SmartHTTP) serveRefHeadHTTP(ctx context.Context, writer http.ResponseWriter, request *http.Request) {
+	if handler.refHead == nil {
+		writeJSONError(writer, http.StatusNotFound, api.CodeNotFound, "ref-head query is not enabled")
+		return
+	}
+	if request.Method != http.MethodPost {
+		writer.Header().Set("Allow", http.MethodPost)
+		writeJSONError(writer, http.StatusMethodNotAllowed, api.CodeInvalidInput, "ref-head query requires POST")
+		return
+	}
+	if request.URL.RawQuery != "" || request.URL.ForceQuery || request.URL.Fragment != "" {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "query strings and fragments are not allowed")
+		return
+	}
+	credential, ok := smartCredential(request)
+	if !ok {
+		writer.Header().Set("WWW-Authenticate", `Bearer realm="kodema"`)
+		writeJSONError(writer, http.StatusUnauthorized, api.CodeUnauthenticated, "authentication is required")
+		return
+	}
+	if handler.provisionToken == nil {
+		writer.Header().Set("WWW-Authenticate", `Bearer realm="kodema"`)
+		writeJSONError(writer, http.StatusUnauthorized, api.CodeUnauthenticated, "authentication failed")
+		return
+	}
+	expected, err := handler.provisionToken()
+	if err != nil {
+		writeJSONError(writer, http.StatusServiceUnavailable, api.CodeDependencyUnavailable, "provision credential is unavailable")
+		return
+	}
+	if expected == "" || subtle.ConstantTimeCompare([]byte(credential), []byte(expected)) != 1 {
+		writer.Header().Set("WWW-Authenticate", `Bearer realm="kodema"`)
+		writeJSONError(writer, http.StatusUnauthorized, api.CodeUnauthenticated, "authentication failed")
+		return
+	}
+
+	if request.Body == nil {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "request body is empty")
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(request.Body, maxProvisionHTTPBodyBytes+1))
+	if err != nil {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "request body is unreadable")
+		return
+	}
+	if int64(len(raw)) > maxProvisionHTTPBodyBytes {
+		writeJSONError(writer, http.StatusRequestEntityTooLarge, api.CodeInvalidInput, "request body is too large")
+		return
+	}
+	var payload RefHeadHTTPRequest
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&payload); err != nil {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "invalid ref-head query payload")
+		return
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "trailing data in ref-head query payload")
+		return
+	}
+	payload.Repository = strings.TrimSuffix(strings.TrimSpace(payload.Repository), ".git")
+	payload.ResourceID = strings.TrimSpace(payload.ResourceID)
+	payload.Ref = strings.TrimSpace(payload.Ref)
+	if err := validateRepositoryName(payload.Repository); err != nil {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "repository name is invalid")
+		return
+	}
+	if !validJournalID(payload.ResourceID) {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "resource_id is invalid")
+		return
+	}
+	if !validExactRef(payload.Ref) {
+		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "ref is invalid")
+		return
+	}
+
+	result, err := handler.refHead(ctx, payload)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrResourceMismatch):
+			writeJSONError(writer, http.StatusForbidden, api.CodeForbidden, "repository resource_id does not match authoritative policy binding")
+		case errors.Is(err, ErrRepositoryUnregistered):
+			writeJSONError(writer, http.StatusNotFound, api.CodeNotFound, "repository is not registered")
+		case errors.Is(err, ErrInvalidRepository):
+			writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "repository name is invalid")
+		default:
+			if class, ok := fault.ClassOf(err); ok {
+				if code, ok := fault.CodeFor(class); ok {
+					status, statusOK := api.HTTPStatus(string(code))
+					if !statusOK {
+						status = http.StatusInternalServerError
+					}
+					msg, _ := fault.MessageOf(err)
+					if msg == "" {
+						msg = string(code)
+					}
+					writeJSONError(writer, status, string(code), msg)
+					return
+				}
+			}
+			writeJSONError(writer, http.StatusServiceUnavailable, api.CodeDependencyUnavailable, "ref-head resolution failed")
+		}
+		return
+	}
+	if result.Repository == "" {
+		result.Repository = payload.Repository
+	}
+	if result.ResourceID == "" {
+		result.ResourceID = payload.ResourceID
+	}
+	if result.Ref == "" {
+		result.Ref = payload.Ref
+	}
+	status := http.StatusOK
+	if !result.Found || result.Commit == "" || isNullObjectID(result.Commit) {
+		result.Found = false
+		result.Commit = ""
+		result.Code = api.CodeNotFound
+		result.Message = fmt.Sprintf("ref %q on repository %q does not exist (unborn or deleted)", result.Ref, result.Repository)
+		status = http.StatusNotFound
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		writeJSONError(writer, http.StatusInternalServerError, api.CodeInternalFailure, "internal failure")
+		return
+	}
+	writer.Header().Set("Content-Type", api.MediaType)
+	writer.Header().Set("Cache-Control", "no-store")
+	writer.WriteHeader(status)
 	_, _ = writer.Write(encoded)
 }

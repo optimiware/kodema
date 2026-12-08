@@ -153,6 +153,45 @@ func TestCLIExpectedBaseFromRefAcrossRunAndTaskCommands(t *testing.T) {
 				}
 			})
 		}
+
+		t.Run("task start skips redundant task.read when --expected-version and --input are both provided", func(t *testing.T) {
+			taskReadCalls := 0
+			var gotInputs map[string]string
+			transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				switch inv.Operation {
+				case "task.read":
+					taskReadCalls++
+					return api.Result{Operation: inv.Operation}, nil
+				case "task.start":
+					var req api.TaskStartRequest
+					if err := json.Unmarshal(inv.Request.Input, &req); err != nil {
+						t.Fatalf("unmarshal task.start: %v", err)
+					}
+					gotInputs = req.Inputs
+					return api.Result{Operation: inv.Operation, Body: []byte(`{"execution_id":"exec-9","lifecycle_version":4}`)}, nil
+				default:
+					t.Fatalf("unexpected operation %q", inv.Operation)
+					return api.Result{}, nil
+				}
+			}}
+			ports, _, errOut := testPorts(transport)
+			cfg := testConfig()
+			code := cli.Run(context.Background(), cfg, []string{
+				"task", "start", "task-42",
+				"--expected-version", "3",
+				"--input", "repository=git-shop-web",
+				"--expected-base-from-ref", "main",
+			}, ports)
+			if code != cli.ExitSuccess {
+				t.Fatalf("exit = %d; stderr = %q", code, errOut.String())
+			}
+			if taskReadCalls != 0 {
+				t.Fatalf("task.read called %d times; want 0 when --expected-version and --input are both provided", taskReadCalls)
+			}
+			if gotInputs["repository"] != "git-shop-web" || gotInputs["expected_base"] != "auto:refs/heads/main" {
+				t.Fatalf("gotInputs = %+v; want repository=git-shop-web and expected_base=auto:refs/heads/main", gotInputs)
+			}
+		})
 	})
 
 	t.Run("conflicts and invalid refs fail with ExitUsage", func(t *testing.T) {

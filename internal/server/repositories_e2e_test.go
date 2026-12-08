@@ -1076,3 +1076,272 @@ func TestMultiProjectTenantScopedGitServeEndToEnd(t *testing.T) {
 		t.Fatalf("eng-b unexpectedly read project-a repo:\n%s", out)
 	}
 }
+
+// TestExpectedBaseAutoLiveGitCompanionAndCrossProjectSpoofingDefense wires a
+// real Shell composition with GitCompanion to a real Userland Git companion
+// server and verifies:
+//  1. A locally seeded commit (with NO git.ref.updated event in the store) is
+//     resolved live via POST /_kodema/ref-head and snapshotted into admitted
+//     execution inputs for `expected_base: auto`.
+//  2. An unborn ref fails closed with 404 NotFound without falling back to any
+//     stale event.
+//  3. A malicious admin in Project B who creates a fake resource_binding with
+//     metadata["repository"] pointing at Project A's repository in the same
+//     tenant is rejected with 403 Forbidden by the Git companion's conf/git.conf
+//     resource_id check.
+func TestExpectedBaseAutoLiveGitCompanionAndCrossProjectSpoofingDefense(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	const (
+		tenantID      = "tenant-auto-e2e"
+		projectA      = "project-a"
+		projectB      = "project-b"
+		adminToken    = "dev-admin-auto-token"
+		provSecret    = "auto-e2e-provision-secret"
+		pinnedImgHash = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	)
+
+	storageRoot := filepath.Join(tmp, "git-repos")
+	journalDir := filepath.Join(tmp, "git-journal")
+	tokenFile := filepath.Join(tmp, "git-provision-token")
+	if err := os.WriteFile(tokenFile, []byte(provSecret+"\n"), 0o600); err != nil {
+		t.Fatalf("write provision token: %v", err)
+	}
+	hookBinary := filepath.Join(tmp, "kodema-hook")
+	if err := os.WriteFile(hookBinary, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write hook binary: %v", err)
+	}
+
+	if _, err := gitapp.ProvisionTenant(ctx, gitapp.ProvisionConfig{
+		TenantID:         id.TenantID(tenantID),
+		StorageRoot:      storageRoot,
+		JournalDirectory: journalDir,
+		HookBinary:       hookBinary,
+	}); err != nil {
+		t.Fatalf("gitapp.ProvisionTenant: %v", err)
+	}
+	registry, err := actors.NewRegistry(actors.Config{TenantID: id.TenantID(tenantID)})
+	if err != nil {
+		t.Fatalf("actors.NewRegistry: %v", err)
+	}
+	defer func() { _ = registry.Close() }()
+
+	gitServer, err := gitapp.New(gitapp.Config{
+		TenantID:           id.TenantID(tenantID),
+		StorageRoot:        storageRoot,
+		JournalDirectory:   journalDir,
+		HookBinary:         hookBinary,
+		ProvisionTokenFile: tokenFile,
+		ResourceIDs:        map[string]string{"admin": "git-admin"},
+		Verify:             noopGitVerifier{},
+		Actors:             noopGitReadVerifier{},
+		ActorHandles:       registry,
+		HookActors:         registry,
+	})
+	if err != nil {
+		t.Fatalf("gitapp.New: %v", err)
+	}
+	defer func() { _ = gitServer.Close() }()
+	gitHTTP := httptest.NewServer(gitServer.Handler())
+	defer gitHTTP.Close()
+
+	expiry := time.Now().Add(time.Hour)
+	app, err := shellapp.New(ctx, shellapp.Config{
+		Profile:        shellapp.ProfileDevelopment,
+		InstallationID: "inst-auto-e2e",
+		DataDir:        filepath.Join(tmp, "shell-data"),
+		Installation: installation.Config{
+			Environment: installation.EnvironmentDevelopment,
+			State:       installation.StateMemory,
+			Messaging:   installation.MessagingMemory,
+			Runtime:     installation.RuntimeProcess,
+			Keys:        installation.KeyEphemeral,
+			PublicURL:   "https://kodema.local",
+		},
+		Dev: &shellapp.DevelopmentConfig{
+			Bootstrap: &shellapp.Bootstrap{
+				TenantID:       tenantID,
+				TenantName:     "Tenant Auto E2E",
+				ProjectID:      projectA,
+				ProjectName:    "Project A",
+				AdminPrincipal: "user-admin",
+				AdminRoles:     []string{"admin", "engineer", "reviewer", "operator", "viewer"},
+			},
+			Tokens: []shellapp.DevToken{
+				{
+					Credential: adminToken,
+					Principal: identity.Principal{
+						ID:      "user-admin",
+						Kind:    identity.KindHuman,
+						Scope:   tenancy.Scope{TenantID: id.TenantID(tenantID)},
+						Roles:   []tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer, tenancy.RoleReviewer, tenancy.RoleOperator, tenancy.RoleViewer},
+						Enabled: true,
+						Version: 1,
+					},
+					ExpiresAt: expiry,
+				},
+			},
+		},
+		GitCompanion: &shellapp.GitCompanionConfig{
+			AdminURL:       gitHTTP.URL,
+			PublicGitURL:   "https://kodema.local/git",
+			ServiceID:      "git",
+			TrustedOrigins: []string{"https://kodema.local"},
+			TokenFile:      tokenFile,
+		},
+	})
+	if err != nil {
+		t.Fatalf("shellapp.New: %v", err)
+	}
+	defer func() { _ = app.Close(ctx) }()
+
+	shellHTTP := httptest.NewServer(app.Handler())
+	defer shellHTTP.Close()
+
+	restDo := func(method, path, body string) (int, []byte) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, method, shellHTTP.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+		req.Header.Set("Content-Type", api.MediaType)
+		req.Header.Set("Accept", api.MediaType)
+		resp, err := shellHTTP.Client().Do(req)
+		if err != nil {
+			t.Fatalf("do request %s %s: %v", method, path, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(resp.Body)
+		return resp.StatusCode, buf.Bytes()
+	}
+
+	// Create Project B (Project A was bootstrapped).
+	status, raw := restDo(http.MethodPost, "/api/v1/projects",
+		`{"idempotency_key":"proj-`+projectB+`","input":{"project_id":"`+projectB+`","name":"`+projectB+`"}}`)
+	if status != http.StatusOK {
+		t.Fatalf("project.create %s status=%d body=%s", projectB, status, raw)
+	}
+
+	// Create repository shop/web in Project A (which provisions it on gitServer and binds git-shop-web; init=false so we seed main explicitly below).
+	status, raw = restDo(http.MethodPost, "/api/v1/projects/"+projectA+"/repositories",
+		`{"idempotency_key":"repo-shop-web","input":{"name":"shop/web","default_branch":"main","init":false}}`)
+	if status != http.StatusOK {
+		t.Fatalf("repository.create status=%d body=%s", status, raw)
+	}
+
+	// Seed a local commit directly in the bare repo (NO git.ref.updated event in Shell store).
+	bareDir := filepath.Join(storageRoot, tenantID, "shop", "web")
+	workDir := filepath.Join(tmp, "seed-work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatalf("mkdir workDir: %v", err)
+	}
+	runLocalGit := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = dir
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"),
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_AUTHOR_NAME=Kodema Test",
+			"GIT_AUTHOR_EMAIL=test@kodema.local",
+			"GIT_COMMITTER_NAME=Kodema Test",
+			"GIT_COMMITTER_EMAIL=test@kodema.local",
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runLocalGit(workDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(workDir, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	runLocalGit(workDir, "add", "README.md")
+	runLocalGit(workDir, "commit", "-m", "seeded root commit")
+	seededSHA := runLocalGit(workDir, "rev-parse", "HEAD")
+	runLocalGit(bareDir, "fetch", workDir, "refs/heads/main:refs/heads/main")
+
+	pipelineYAML := "inputs:\n" +
+		"  - repository\n" +
+		"  - key: expected_base\n" +
+		"    default: auto\n" +
+		"actions:\n" +
+		"  - name: build\n" +
+		"    image: registry.example.com/build@" + pinnedImgHash + "\n" +
+		"    commands: [echo ok]\n"
+	inlinePayload, err := json.Marshal(map[string]any{
+		"idempotency_key": "exec-auto-live-1",
+		"input": map[string]any{
+			"yaml":   []byte(pipelineYAML),
+			"inputs": map[string]string{"repository": "git-shop-web"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal execution.start: %v", err)
+	}
+
+	// 1. Live resolution succeeds even with ZERO git.ref.updated events in store.
+	status, raw = restDo(http.MethodPost, "/api/v1/projects/"+projectA+"/executions", string(inlinePayload))
+	if status != http.StatusOK {
+		t.Fatalf("execution.start (live seeded commit) status=%d body=%s", status, raw)
+	}
+	var started struct {
+		Body struct {
+			ExecutionID string `json:"execution_id"`
+		} `json:"body"`
+	}
+	if err := json.Unmarshal(raw, &started); err != nil || started.Body.ExecutionID == "" {
+		t.Fatalf("decode execution.start = %+v, err=%v (body=%s)", started, err, raw)
+	}
+
+	// Inspect execution snapshot to confirm expected_base was pinned to seededSHA.
+	status, raw = restDo(http.MethodGet, "/api/v1/executions/"+started.Body.ExecutionID, "")
+	if status != http.StatusOK {
+		t.Fatalf("execution.inspect status=%d body=%s", status, raw)
+	}
+	if !strings.Contains(string(raw), `"expected_base":"`+seededSHA+`"`) {
+		t.Fatalf("execution.inspect missing pinned expected_base=%s:\n%s", seededSHA, raw)
+	}
+
+	// 2. Unborn ref fails closed with 404 NotFound.
+	unbornPayload, err := json.Marshal(map[string]any{
+		"idempotency_key": "exec-auto-unborn-1",
+		"input": map[string]any{
+			"yaml":   []byte(pipelineYAML),
+			"inputs": map[string]string{"repository": "git-shop-web", "expected_base": "auto:refs/heads/nonexistent"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal unborn: %v", err)
+	}
+	status, raw = restDo(http.MethodPost, "/api/v1/projects/"+projectA+"/executions", string(unbornPayload))
+	if status != http.StatusNotFound {
+		t.Fatalf("execution.start (unborn ref) status=%d body=%s; want 404", status, raw)
+	}
+
+	// 3. Cross-project spoofing defense: Project B creates a fake git resource_binding
+	// pointing metadata["repository"] at Project A's "shop/web" with a different resource_id.
+	status, raw = restDo(http.MethodPost, "/api/v1/projects/"+projectB+"/bindings",
+		`{"idempotency_key":"spoof-binding-b","input":{"binding_id":"binding-spoof-b","resource_id":"git-spoof-b","enforcing_service":"git","trusted_origins":["https://kodema.local"],"operations":["git.read","git.ref.update"],"reportable_events":["git.ref.updated"],"metadata":{"kind":"git","repository":"shop/web"}}}`)
+	if status != http.StatusOK {
+		t.Fatalf("resource.binding.register (spoof in project B) status=%d body=%s", status, raw)
+	}
+	spoofPayload, err := json.Marshal(map[string]any{
+		"idempotency_key": "exec-auto-spoof-b",
+		"input": map[string]any{
+			"yaml":   []byte(pipelineYAML),
+			"inputs": map[string]string{"repository": "git-spoof-b"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal spoof: %v", err)
+	}
+	status, raw = restDo(http.MethodPost, "/api/v1/projects/"+projectB+"/executions", string(spoofPayload))
+	if status != http.StatusForbidden {
+		t.Fatalf("cross-project spoof execution.start status=%d body=%s; want 403 Forbidden", status, raw)
+	}
+}

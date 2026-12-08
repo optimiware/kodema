@@ -301,6 +301,102 @@ func (service *Service) VerifyResourceBinding(repository, resourceID string, pol
 	return nil
 }
 
+// VerifyRefHeadResource verifies that repository is registered in the tenant's
+// trusted policy (or static ResourceIDs pin) and that its authoritative
+// resource_id exactly equals resourceID. For the tenant's trusted admin
+// repository, resourceID == "git-admin" is also accepted when neither static
+// ResourceIDs nor conf/git.conf overrides its resource binding.
+func (service *Service) VerifyRefHeadResource(ctx context.Context, repository, resourceID string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validateRepositoryName(repository); err != nil {
+		return err
+	}
+	if !validJournalID(resourceID) {
+		return fault.New(fault.InvalidInput, "resource_id is invalid")
+	}
+	expectedID, err := service.ResolveResourceID(ctx, repository)
+	if err != nil {
+		if errors.Is(err, ErrRepositoryUnregistered) && repository == "admin" {
+			if resourceID == "git-admin" {
+				return nil
+			}
+			return fault.Wrap(fault.Forbidden,
+				fmt.Sprintf("repository %q resource_id does not match authoritative binding", repository),
+				ErrResourceMismatch)
+		}
+		return err
+	}
+	if expectedID != resourceID {
+		return fault.Wrap(fault.Forbidden,
+			fmt.Sprintf("repository %q resource_id does not match authoritative binding", repository),
+			ErrResourceMismatch)
+	}
+	return nil
+}
+
+// ResolveRefHead verifies repository's authoritative resource_id binding and
+// returns the live observed state of one exact anchored ref. An unborn or
+// missing ref returns RefState{Ref: ref, Commit: ""} with a nil error.
+func (service *Service) ResolveRefHead(ctx context.Context, repository, resourceID, ref string) (RefState, error) {
+	if !validExactRef(ref) {
+		return RefState{}, fault.New(fault.InvalidInput, fmt.Sprintf("ref %q is invalid", ref))
+	}
+	if err := service.VerifyRefHeadResource(ctx, repository, resourceID); err != nil {
+		return RefState{}, err
+	}
+	state, err := service.observer.Observe(ctx, repository, ref)
+	if err != nil {
+		return RefState{}, err
+	}
+	if isNullObjectID(state.Commit) {
+		state.Commit = ""
+	}
+	return RefState{Ref: ref, Commit: state.Commit}, nil
+}
+
+// validExactRef reports whether value is an exact anchored ref safe to pass to
+// Git ref inspection commands (no wildcards, traversal, control characters,
+// trailing slash/dot, lock suffix, or internal kodema keep-ref namespace).
+func validExactRef(value string) bool {
+	if value == "" || len(value) > 512 {
+		return false
+	}
+	if !strings.HasPrefix(value, "refs/") {
+		return false
+	}
+	if value == KeepRefNamespace || strings.HasPrefix(value, KeepRefNamespace+"/") {
+		return false
+	}
+	if strings.HasSuffix(value, "/") || strings.HasSuffix(value, ".") {
+		return false
+	}
+	if strings.Contains(value, "..") || strings.Contains(value, "@{") || strings.Count(value, "/") < 2 {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		ch := value[index]
+		switch ch {
+		case '*', '?', '[', ']', '\\', '^', '~', ':', ' ', '\t', '\r', '\n', 0x7f:
+			return false
+		default:
+			if ch < 0x20 {
+				return false
+			}
+		}
+	}
+	for _, segment := range strings.Split(value, "/") {
+		if segment == "" || segment == "." || strings.HasPrefix(segment, ".") || strings.HasSuffix(segment, ".lock") {
+			return false
+		}
+	}
+	return true
+}
+
 // KeepRefs reconciles this tenant's managed retained-commit refs for one
 // repository against the authoritative retained set. The set comes from the
 // caller's retention source; this service never applies a retention window of

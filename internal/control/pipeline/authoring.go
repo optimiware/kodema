@@ -557,6 +557,11 @@ func parseInputs(node *yaml.Node) ([]id.InputKey, []InputSpec, []definition.Inpu
 				if err != nil {
 					return nil, nil, nil, err
 				}
+				if spec.Key == "expected_base" {
+					if _, _, err := parseAutoExpectedBase(defaultVal); err != nil {
+						return nil, nil, nil, err
+					}
+				}
 				spec.Default = &defaultVal
 			}
 		default:
