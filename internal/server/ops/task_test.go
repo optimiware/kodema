@@ -395,3 +395,144 @@ func TestTaskCommentRoleMatrix(t *testing.T) {
 		}
 	}
 }
+
+// TestTaskCommentServiceAuthorization verifies ops-level least-privilege
+// authorization for project-scoped services on task.comment:
+//   - enabled roleless service (roles: []) in the task's own project succeeds
+//   - disabled service in the same project is refused with forbidden
+//   - enabled service in a foreign project is refused with not_found (cross-project isolation)
+//   - enabled roleless service remains refused on task.edit, task.start,
+//     task.cancel, and service.create
+func TestTaskCommentServiceAuthorization(t *testing.T) {
+	h := newHarness(t)
+	pipelineID := applyPipeline(t, h)
+
+	createdRaw, err := h.invoke(t, testToken, "task.create", jsonBody(t, map[string]any{
+		"title":       "Service comment task",
+		"description": "verify service task.comment authz",
+		"pipeline_id": pipelineID,
+		"inputs":      map[string]string{},
+	}), map[string]string{"project": testProject})
+	if err != nil {
+		t.Fatalf("task.create: %v", err)
+	}
+	var created api.TaskCreateResult
+	decodeResult(t, createdRaw, &created)
+
+	// Create foreign project for cross-project isolation test.
+	if _, err := h.invokeKey(t, "token-admin", "project.create",
+		`{"project_id":"project-foreign","name":"Foreign Project"}`,
+		"key-proj-foreign", map[string]string{"tenant": testTenant}); err != nil {
+		t.Fatalf("project.create foreign: %v", err)
+	}
+
+	// Create enabled roleless service, disabled service, and foreign-project service.
+	if _, err := h.invokeKey(t, testToken, "service.create",
+		`{"service_id":"svc-comment-ok","roles":[]}`,
+		"key-svc-comment-ok", map[string]string{"project": testProject}); err != nil {
+		t.Fatalf("service.create ok: %v", err)
+	}
+	if _, err := h.invokeKey(t, testToken, "service.create",
+		`{"service_id":"svc-comment-disabled","roles":[]}`,
+		"key-svc-comment-disabled", map[string]string{"project": testProject}); err != nil {
+		t.Fatalf("service.create disabled: %v", err)
+	}
+	if _, err := h.invokeVersion(t, testToken, "service.disable", `{}`, 1,
+		map[string]string{"service": "svc-comment-disabled"}); err != nil {
+		t.Fatalf("service.disable: %v", err)
+	}
+	if _, err := h.invokeKey(t, "token-admin", "service.create",
+		`{"service_id":"svc-comment-foreign","roles":[]}`,
+		"key-svc-comment-foreign", map[string]string{"project": "project-foreign"}); err != nil {
+		t.Fatalf("service.create foreign: %v", err)
+	}
+
+	ownScope := tenancy.Scope{TenantID: testTenant, ProjectID: testProject}
+	foreignScope := tenancy.Scope{TenantID: testTenant, ProjectID: "project-foreign"}
+	h.principals.principals["tok-svc-ok"] = identity.Principal{
+		ID: "svc-comment-ok", Kind: identity.KindService, Scope: ownScope,
+		Roles: nil, Enabled: true, Version: 1,
+	}
+	h.principals.principals["tok-svc-disabled"] = identity.Principal{
+		ID: "svc-comment-disabled", Kind: identity.KindService, Scope: ownScope,
+		Roles: nil, Enabled: false, Version: 2,
+	}
+	h.principals.principals["tok-svc-foreign"] = identity.Principal{
+		ID: "svc-comment-foreign", Kind: identity.KindService, Scope: foreignScope,
+		Roles: nil, Enabled: true, Version: 1,
+	}
+
+	// 1. Enabled roleless service in own project succeeds on task.comment.
+	const kvRef = "kv://kv:sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	resRaw, err := h.invokeVersion(t, "tok-svc-ok", "task.comment", jsonBody(t, map[string]any{
+		"body":       "turn completed cleanly",
+		"references": []string{kvRef},
+	}), created.ContentVersion, map[string]string{"task": created.TaskID})
+	if err != nil {
+		t.Fatalf("enabled roleless service task.comment failed: %v", err)
+	}
+	var commented api.TaskCommentResult
+	decodeResult(t, resRaw, &commented)
+	if commented.ContentVersion != created.ContentVersion+1 {
+		t.Fatalf("content_version = %d; want %d", commented.ContentVersion, created.ContentVersion+1)
+	}
+
+	readRaw, err := h.invoke(t, "tok-svc-ok", "task.read", `{}`, map[string]string{"task": created.TaskID})
+	if err != nil {
+		t.Fatalf("task.read as service: %v", err)
+	}
+	var readTask api.TaskReadResult
+	decodeResult(t, readRaw, &readTask)
+	if len(readTask.Messages) != 1 || readTask.Messages[0].Author != "svc-comment-ok" ||
+		readTask.Messages[0].Body != "turn completed cleanly" ||
+		!slices.Equal(readTask.Messages[0].References, []string{kvRef}) {
+		t.Fatalf("recorded message = %+v", readTask.Messages)
+	}
+
+	// 2. Disabled service is refused on task.comment.
+	if _, err := h.invokeVersion(t, "tok-svc-disabled", "task.comment",
+		jsonBody(t, map[string]any{"body": "disabled attempt"}),
+		commented.ContentVersion, map[string]string{"task": created.TaskID}); err == nil {
+		t.Fatal("disabled service unexpectedly succeeded on task.comment")
+	} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+		t.Fatalf("disabled service task.comment err = %v; want forbidden", err)
+	}
+
+	// 3. Foreign-project service is refused on task.comment (uniformly not_found
+	// so cross-project lookups never reveal task existence).
+	if _, err := h.invokeVersion(t, "tok-svc-foreign", "task.comment",
+		jsonBody(t, map[string]any{"body": "foreign attempt"}),
+		commented.ContentVersion, map[string]string{"task": created.TaskID}); err == nil {
+		t.Fatal("foreign-project service unexpectedly succeeded on task.comment")
+	} else if class, ok := fault.ClassOf(err); !ok || class != fault.NotFound {
+		t.Fatalf("foreign-project service task.comment err = %v; want not_found", err)
+	}
+
+	// 4. Roleless service stays barred from task.edit, task.start, task.cancel,
+	// and service.create.
+	for _, tc := range []struct {
+		op      string
+		body    string
+		version uint64
+		params  map[string]string
+	}{
+		{"task.edit", jsonBody(t, map[string]any{"title": "hijacked"}), commented.ContentVersion, map[string]string{"task": created.TaskID}},
+		{"task.start", `{}`, commented.LifecycleVersion, map[string]string{"task": created.TaskID}},
+		{"task.cancel", `{}`, commented.LifecycleVersion, map[string]string{"task": created.TaskID}},
+		{"service.create", `{"service_id":"svc-evil","roles":[]}`, 0, map[string]string{"project": testProject}},
+	} {
+		var opErr error
+		if tc.version > 0 {
+			_, opErr = h.invokeVersion(t, "tok-svc-ok", tc.op, tc.body, tc.version, tc.params)
+		} else {
+			_, opErr = h.invokeKey(t, "tok-svc-ok", tc.op, tc.body, "key-denied-"+tc.op, tc.params)
+		}
+		if opErr == nil {
+			t.Errorf("roleless service unexpectedly succeeded on %s", tc.op)
+			continue
+		}
+		if class, ok := fault.ClassOf(opErr); !ok || class != fault.Forbidden {
+			t.Errorf("roleless service %s err = %v; want forbidden", tc.op, opErr)
+		}
+	}
+}

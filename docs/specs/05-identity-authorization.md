@@ -15,7 +15,7 @@ One `Authorize(principal, operation, resource)` implementation serves Shell capa
 | Human Reviewer | Project and team read visibility (`membership.list`), task comments, KV writes, and current assigned human-role decisions in scope |
 | Human Operator | Project and team read visibility (`membership.list`), task comments, operational inbox, and authorized runtime follow-up/retry/cancel |
 | Human Viewer | Read-only membership (project reads and `membership.list`) holding no mutation or approval role |
-| Service | Project read visibility for any enabled service (including `roles: []`); mutation authority only from current scoped roles excluding Admin; never creates services or issues credentials; answers only explicit `service/<id>` assignments |
+| Service | Project read visibility, project `kv.put`, and project `task.comment` for any enabled service (including `roles: []`); other mutation authority only from current scoped roles excluding Admin; never creates services or issues credentials; answers only explicit `service/<id>` assignments |
 | Execution | Current running container's admitted permissions: task content/metadata, project task creation, own-task ask, own outputs/events, configured models/tools |
 
 Execution authority excludes request resolution, assigned task replies, membership/pipeline/binding administration, and plaintext secret-management reads. Enforcing services decide their own resource access using returned facts.

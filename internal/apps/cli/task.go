@@ -5,17 +5,30 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"sort"
 	"strings"
 	"text/tabwriter"
+	"time"
+	"unicode/utf8"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/client"
 	"github.com/optimiware/kodema/internal/fault"
+)
+
+const (
+	// maxTaskCommentConflictRetries bounds optimistic-concurrency retries when
+	// task.comment encounters version_conflict on an auto-fetched ContentVersion.
+	maxTaskCommentConflictRetries = 3
+	// maxExpandedKVRefBytes caps inline KV body output for `task show --expand-refs`.
+	maxExpandedKVRefBytes = 64 << 10
 )
 
 // runTask dispatches the ergonomic `kodema task` subcommands.
 func runTask(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
 	if len(args) == 0 {
-		return usage(ports.Err, "task requires a subcommand (create|run|list|show|start|restart|ask|reply|cancel|complete)")
+		return usage(ports.Err, "task requires a subcommand (create|run|list|show|comment|start|restart|ask|reply|cancel|complete)")
 	}
 	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		return runHelp(ports.Out, ports.Err, append([]string{"task"}, args[1:]...))
@@ -26,7 +39,9 @@ func runTask(ctx context.Context, config Config, args []string, ports Ports, dep
 	case "run":
 		return runTaskCreate(ctx, config, args[1:], ports, deps, true)
 	case "show", "read":
-		return runTaskShow(ctx, config, args[1:], ports)
+		return runTaskShow(ctx, config, args[1:], ports, deps)
+	case "comment":
+		return runTaskComment(ctx, config, args[1:], ports, deps)
 	case "start":
 		return runTaskStartOrRestart(ctx, config, args[1:], ports, deps, false)
 	case "restart":
@@ -240,13 +255,19 @@ func runTaskCreate(ctx context.Context, config Config, args []string, ports Port
 	return ExitSuccess
 }
 
-func runTaskShow(ctx context.Context, config Config, args []string, ports Ports) int {
+func runTaskShow(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
 	if hasHelpFlag(args) {
 		return runHelp(ports.Out, ports.Err, []string{"task", "show"})
 	}
-	var outputFlag string
+	var (
+		outputFlag     string
+		projectFlag    string
+		expandRefsFlag bool
+	)
 	spec := newArgSpec()
 	spec.stringFlag(&outputFlag, "--output")
+	spec.stringFlag(&projectFlag, "--project", "-p")
+	spec.boolFlag(&expandRefsFlag, "--expand-refs")
 	positionals, _, err := spec.parse(args)
 	if err != nil {
 		return usage(ports.Err, err.Error())
@@ -255,7 +276,7 @@ func runTaskShow(ctx context.Context, config Config, args []string, ports Ports)
 		return usage(ports.Err, "task show requires <task-id>")
 	}
 	taskID := strings.TrimSpace(positionals[0])
-	format, err := resolveOutputFormat(outputFlag, config)
+	format, err := resolveTaskOutputFormat(outputFlag, config)
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
@@ -303,7 +324,370 @@ func runTaskShow(ctx context.Context, config Config, args []string, ports Ports)
 			fmt.Fprintf(ports.Out, "question_references\t%s\n", refs)
 		}
 	}
+	if len(readView.Messages) > 0 {
+		var expander *kvRefExpander
+		if expandRefsFlag {
+			expander = &kvRefExpander{
+				ctx:         ctx,
+				ports:       ports,
+				projectFlag: projectFlag,
+				config:      config,
+				deps:        deps,
+				cache:       make(map[string]kvRefFetchResult),
+			}
+		}
+		renderTaskThread(ports.Out, readView.Messages, expander)
+	}
 	return ExitSuccess
+}
+
+func runTaskComment(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
+	if hasHelpFlag(args) {
+		return runHelp(ports.Out, ports.Err, []string{"task", "comment"})
+	}
+	var (
+		refFlags           []string
+		stdinFlag          bool
+		projectFlag        string
+		expectedVerRaw     string
+		idempotencyKeyFlag string
+		outputFlag         string
+	)
+	spec := newArgSpec()
+	spec.listFlag(&refFlags, "--ref", "--reference")
+	spec.boolFlag(&stdinFlag, "--stdin")
+	spec.stringFlag(&projectFlag, "--project", "-p")
+	spec.stringFlag(&expectedVerRaw, "--expected-version")
+	spec.stringFlag(&idempotencyKeyFlag, "--idempotency-key")
+	spec.stringFlag(&outputFlag, "--output")
+	positionals, _, err := spec.parse(args)
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	if len(positionals) < 1 || len(positionals) > 2 || strings.TrimSpace(positionals[0]) == "" {
+		return usage(ports.Err, "task comment requires <task-id> [<body> | --stdin]")
+	}
+	taskID := strings.TrimSpace(positionals[0])
+	if len(positionals) == 2 && stdinFlag {
+		return usage(ports.Err, "specify only one of positional <body> or --stdin")
+	}
+	if len(positionals) == 1 && !stdinFlag {
+		return usage(ports.Err, "task comment requires <body> or --stdin")
+	}
+	expectedVer, err := parsePositiveVersion(expectedVerRaw, "--expected-version")
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	format, err := resolveTaskOutputFormat(outputFlag, config)
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	if err := config.Validate(); err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	_ = resolveProject(projectFlag, config, deps)
+
+	var body string
+	if stdinFlag {
+		if ports.In == nil {
+			return failure(ports.Err, fmt.Errorf("stdin is not configured"))
+		}
+		data, readErr := io.ReadAll(io.LimitReader(ports.In, int64(api.MaxRequestBytes)+2))
+		if readErr != nil {
+			return failure(ports.Err, fmt.Errorf("cannot read comment body from stdin: %w", readErr))
+		}
+		if len(data) > api.MaxRequestBytes {
+			return usage(ports.Err, fmt.Sprintf("task comment body exceeds maximum allowed size of %d bytes", api.MaxRequestBytes))
+		}
+		body = trimSingleTrailingNewline(string(data))
+	} else {
+		body = positionals[1]
+	}
+	if strings.TrimSpace(body) == "" {
+		return usage(ports.Err, "task comment body is empty")
+	}
+	req := api.TaskCommentRequest{
+		TaskID:     taskID,
+		Body:       body,
+		References: refFlags,
+	}
+	if err := req.Validate(); err != nil {
+		return usage(ports.Err, publicMessage(err))
+	}
+	if ports.Client == nil {
+		return failure(ports.Err, fmt.Errorf("no public client is configured"))
+	}
+
+	result, commented, err := postTaskComment(ctx, ports, deps, taskID, body, refFlags, expectedVer, idempotencyKeyFlag)
+	if err != nil {
+		return failure(ports.Err, err)
+	}
+	if format == OutputJSON {
+		if err := renderResult(ports.Out, OutputJSON, result); err != nil {
+			return failure(ports.Err, err)
+		}
+		return ExitSuccess
+	}
+	if commented.ContentVersion == 0 {
+		fmt.Fprintf(ports.Out, "commented on task %s\n", taskID)
+		return ExitSuccess
+	}
+	fmt.Fprintf(ports.Out, "task_id\t%s\ncontent_version\t%d\nlifecycle_version\t%d\n",
+		taskID, commented.ContentVersion, commented.LifecycleVersion)
+	return ExitSuccess
+}
+
+// postTaskComment appends a comment (with optional durable references) to taskID.
+// When expectedVersion is nil, it reads the task's current ContentVersion via
+// task.read and retries up to maxTaskCommentConflictRetries times on version_conflict.
+func postTaskComment(
+	ctx context.Context,
+	ports Ports,
+	deps CommandDeps,
+	taskID string,
+	body string,
+	references []string,
+	expectedVersion *uint64,
+	idempotencyKey string,
+) (api.Result, api.TaskCommentResult, error) {
+	req := api.TaskCommentRequest{
+		TaskID:     taskID,
+		Body:       body,
+		References: append([]string(nil), references...),
+	}
+	if err := req.Validate(); err != nil {
+		return api.Result{}, api.TaskCommentResult{}, err
+	}
+	input, err := json.Marshal(req)
+	if err != nil {
+		return api.Result{}, api.TaskCommentResult{}, err
+	}
+	key, err := makeIdempotencyKey(idempotencyKey, "task.comment", deps.Login.Random)
+	if err != nil {
+		return api.Result{}, api.TaskCommentResult{}, err
+	}
+
+	maxAttempts := 1
+	if expectedVersion == nil {
+		maxAttempts = 1 + maxTaskCommentConflictRetries
+	}
+
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		ver := expectedVersion
+		if ver == nil {
+			_, readView, readErr := fetchTaskRead(ctx, ports, taskID)
+			if readErr != nil {
+				return api.Result{}, api.TaskCommentResult{}, readErr
+			}
+			if readView.ContentVersion > 0 {
+				v := readView.ContentVersion
+				ver = &v
+			}
+		}
+		invocation := api.Invocation{
+			Operation: "task.comment",
+			Request: api.Request{
+				Input:           input,
+				ExpectedVersion: ver,
+				IdempotencyKey:  key,
+			},
+		}
+		if err := invocation.Validate(); err != nil {
+			return api.Result{}, api.TaskCommentResult{}, err
+		}
+		result, invokeErr := ports.Client.Invoke(ctx, invocation)
+		if invokeErr == nil {
+			var commented api.TaskCommentResult
+			if len(result.Body) > 0 {
+				_ = json.Unmarshal(result.Body, &commented)
+			}
+			return result, commented, nil
+		}
+		lastErr = invokeErr
+		if expectedVersion == nil && isVersionConflictError(invokeErr) && attempt+1 < maxAttempts {
+			continue
+		}
+		return api.Result{}, api.TaskCommentResult{}, invokeErr
+	}
+	return api.Result{}, api.TaskCommentResult{}, lastErr
+}
+
+func resolveTaskOutputFormat(flagValue string, config Config) (OutputFormat, error) {
+	if strings.EqualFold(strings.TrimSpace(flagValue), "text") {
+		flagValue = string(OutputTable)
+	}
+	return resolveOutputFormat(flagValue, config)
+}
+
+func isVersionConflictError(err error) bool {
+	if public, ok := errors.AsType[*api.Error](err); ok && public.Code == api.CodeVersionConflict {
+		return true
+	}
+	if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
+		return true
+	}
+	return false
+}
+
+type kvRefFetchResult struct {
+	obj client.KVObject
+	err error
+}
+
+type kvRefExpander struct {
+	ctx             context.Context
+	ports           Ports
+	projectFlag     string
+	config          Config
+	deps            CommandDeps
+	projectResolved bool
+	projectID       string
+	projectErr      error
+	cache           map[string]kvRefFetchResult
+}
+
+func (e *kvRefExpander) resolveProjectID() (string, error) {
+	if e.projectResolved {
+		return e.projectID, e.projectErr
+	}
+	e.projectResolved = true
+	if projectID := resolveProject(e.projectFlag, e.config, e.deps); projectID != "" {
+		e.projectID = projectID
+		return projectID, nil
+	}
+	if e.ports.Client == nil {
+		e.projectErr = fmt.Errorf("project required to expand KV refs; pass --project <id> or set KODEMA_PROJECT")
+		return "", e.projectErr
+	}
+	res, err := e.ports.Client.Invoke(e.ctx, api.Invocation{
+		Operation: "principal.whoami",
+		Request:   api.Request{Input: json.RawMessage(`{}`)},
+	})
+	if err == nil && len(res.Body) > 0 {
+		var whoami api.PrincipalWhoamiResult
+		if json.Unmarshal(res.Body, &whoami) == nil && strings.TrimSpace(whoami.ProjectID) != "" {
+			e.projectID = strings.TrimSpace(whoami.ProjectID)
+			return e.projectID, nil
+		}
+	}
+	e.projectErr = fmt.Errorf("project required to expand KV refs; pass --project <id> or set KODEMA_PROJECT")
+	return "", e.projectErr
+}
+
+func (e *kvRefExpander) fetch(key string) (client.KVObject, error) {
+	if cached, ok := e.cache[key]; ok {
+		return cached.obj, cached.err
+	}
+	projectID, err := e.resolveProjectID()
+	if err != nil {
+		e.cache[key] = kvRefFetchResult{err: err}
+		return client.KVObject{}, err
+	}
+	obj, err := client.KVGet(e.ctx, e.ports.Client, projectID, key)
+	e.cache[key] = kvRefFetchResult{obj: obj, err: err}
+	return obj, err
+}
+
+// parseKVReference extracts a canonical kv:sha256:<hex> key from a kv:// URI
+// (accepting both kv://kv:sha256:<hex> and kv://sha256:<hex>) or a bare KV key.
+// The second return value reports whether ref had a kv:// prefix (even if malformed).
+func parseKVReference(ref string) (key string, isKVURI bool, ok bool) {
+	trimmed := strings.TrimSpace(ref)
+	if after, hasPrefix := strings.CutPrefix(trimmed, "kv://"); hasPrefix {
+		if api.ValidKVKey(after) {
+			return after, true, true
+		}
+		if api.ValidKVKey("kv:" + after) {
+			return "kv:" + after, true, true
+		}
+		return "", true, false
+	}
+	if api.ValidKVKey(trimmed) {
+		return trimmed, false, true
+	}
+	return "", false, false
+}
+
+func renderTaskThread(out io.Writer, messages []api.TaskMessage, expander *kvRefExpander) {
+	ordered := append([]api.TaskMessage(nil), messages...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return ordered[i].At.Before(ordered[j].At)
+	})
+	fmt.Fprintln(out, "\nmessages:")
+	for _, msg := range ordered {
+		ts := "-"
+		if !msg.At.IsZero() {
+			ts = msg.At.UTC().Format(time.RFC3339)
+		}
+		author := msg.Author
+		if author == "" {
+			author = "unknown"
+		}
+		bodyLines := strings.Split(strings.TrimRight(msg.Body, "\n"), "\n")
+		fmt.Fprintf(out, "[%s] %s: %s\n", ts, author, bodyLines[0])
+		for _, line := range bodyLines[1:] {
+			fmt.Fprintf(out, "  %s\n", line)
+		}
+		if len(msg.References) > 0 {
+			fmt.Fprintln(out, "  refs:")
+			for _, ref := range msg.References {
+				fmt.Fprintf(out, "    %s\n", ref)
+				if expander == nil {
+					continue
+				}
+				key, isKVURI, valid := parseKVReference(ref)
+				if !valid {
+					if isKVURI {
+						fmt.Fprintln(out, "      [unavailable: invalid KV reference]")
+					}
+					continue
+				}
+				obj, err := expander.fetch(key)
+				if err != nil {
+					fmt.Fprintf(out, "      [unavailable: %s]\n", publicMessage(err))
+					continue
+				}
+				renderExpandedKVObject(out, obj)
+			}
+		}
+	}
+}
+
+func renderExpandedKVObject(out io.Writer, obj client.KVObject) {
+	header := obj.Key
+	if obj.ContentType != "" {
+		header = fmt.Sprintf("%s (%s, %d bytes)", obj.Key, obj.ContentType, len(obj.Data))
+	} else {
+		header = fmt.Sprintf("%s (%d bytes)", obj.Key, len(obj.Data))
+	}
+	fmt.Fprintf(out, "      --- %s ---\n", header)
+	if !utf8.Valid(obj.Data) {
+		fmt.Fprintf(out, "      [binary content: %d bytes]\n", len(obj.Data))
+		fmt.Fprintln(out, "      ---")
+		return
+	}
+	content := string(obj.Data)
+	truncated := false
+	if len(content) > maxExpandedKVRefBytes {
+		content = content[:maxExpandedKVRefBytes]
+		for !utf8.ValidString(content) && len(content) > 0 {
+			content = content[:len(content)-1]
+		}
+		truncated = true
+	}
+	trimmed := strings.TrimRight(content, "\n")
+	if trimmed == "" {
+		fmt.Fprintln(out, "      (empty)")
+	} else {
+		for _, line := range strings.Split(trimmed, "\n") {
+			fmt.Fprintf(out, "      %s\n", line)
+		}
+	}
+	if truncated {
+		fmt.Fprintf(out, "      ... (truncated, %d bytes total)\n", len(obj.Data))
+	}
+	fmt.Fprintln(out, "      ---")
 }
 
 func runTaskStartOrRestart(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps, restart bool) int {

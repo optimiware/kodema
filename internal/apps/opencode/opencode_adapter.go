@@ -648,11 +648,13 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 	}
 
 	// Update turn.taskID from authoritative execution.inspect so task.cancelled
-	// matches even if inbox omitted TaskID.
-	taskID := current.TaskID
-	if taskID == "" {
-		taskID = scanned.TaskID
+	// matches even if inbox omitted TaskID. commentTaskID stays empty for
+	// task-free executions so we never post task.comment to a synthetic ID.
+	commentTaskID := current.TaskID
+	if commentTaskID == "" {
+		commentTaskID = scanned.TaskID
 	}
+	taskID := commentTaskID
 	if taskID == "" {
 		taskID = "exec-" + scanned.ExecutionID
 	}
@@ -711,8 +713,8 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 		case OpenCodeActionStagePushed:
 			return a.finishTurnAfterPush(
 				callCtx, scanned, current, action, subject,
-				taskID, existing.SessionID, existing.Branch, existing.Candidate,
-				existing.ResponseText, existing.Pushed,
+				taskID, commentTaskID, existing.SessionID, existing.Branch, existing.Candidate,
+				existing.Prompt, existing.ResponseText, existing.ToolSummary, existing.Pushed,
 			)
 		}
 	}
@@ -858,6 +860,14 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 					"error", err,
 				)
 				a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, "", string(subject.Mode), "worktree_failed", err.Error())
+				a.recordTurnTranscriptAndComment(callCtx, openCodeTranscriptInput{
+					ExecutionID: scanned.ExecutionID,
+					ActionID:    scanned.ActionID,
+					TaskID:      commentTaskID,
+					Mode:        subject.Mode,
+					Status:      OpenCodeTurnStatusFailed,
+					ErrorText:   err.Error(),
+				})
 				note := truncateString("worktree_base_ref_unborn: "+err.Error(), maxOpenCodeResolveNoteBytes)
 				if resolveErr := a.resolveRequest(callCtx, scanned, current, action, "fail", nil, note); resolveErr == nil {
 					if saveErr := a.store.SaveAction(context.WithoutCancel(callCtx), OpenCodeActionRecord{
@@ -901,7 +911,7 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 	sessionID, err := a.ensureTaskSession(turnRunCtx, taskID, taskInfo, subject, checkout)
 	if err != nil {
 		if deathErr := getSandboxDeath(); deathErr != nil && callCtx.Err() == nil {
-			return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, "", deathErr)
+			return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, commentTaskID, "", "", deathErr)
 		}
 		if callCtx.Err() != nil {
 			return nil
@@ -913,7 +923,7 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 	defer unbindSession()
 	if deathErr := getSandboxDeath(); deathErr != nil && callCtx.Err() == nil {
 		turn.abortSession(a.opencode)
-		return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, sessionID, deathErr)
+		return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, commentTaskID, sessionID, "", deathErr)
 	}
 	if callCtx.Err() != nil {
 		turn.cancelAndAbort(a.opencode)
@@ -937,7 +947,7 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 			if attachErr := mcpClient.AttachMCPServer(turnRunCtx, sessionID, mcpCfg); attachErr != nil {
 				if deathErr := getSandboxDeath(); deathErr != nil && callCtx.Err() == nil {
 					turn.abortSession(a.opencode)
-					return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, sessionID, deathErr)
+					return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, commentTaskID, sessionID, "", deathErr)
 				}
 				if callCtx.Err() != nil {
 					turn.cancelAndAbort(a.opencode)
@@ -983,7 +993,7 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 	if err != nil {
 		if deathErr := getSandboxDeath(); deathErr != nil && callCtx.Err() == nil {
 			turn.abortSession(a.opencode)
-			return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, sessionID, deathErr)
+			return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, commentTaskID, sessionID, prompt, deathErr)
 		}
 		if callCtx.Err() != nil {
 			turn.cancelAndAbort(a.opencode)
@@ -1000,6 +1010,16 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 			)
 			a.markTaskNeedsFreshSession(context.WithoutCancel(callCtx), taskID, sessionID, subject, checkout)
 			a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, sessionID, string(subject.Mode), "budget_exceeded", err.Error())
+			a.recordTurnTranscriptAndComment(callCtx, openCodeTranscriptInput{
+				ExecutionID: scanned.ExecutionID,
+				ActionID:    scanned.ActionID,
+				TaskID:      commentTaskID,
+				Mode:        subject.Mode,
+				SessionID:   sessionID,
+				Prompt:      prompt,
+				Status:      OpenCodeTurnStatusBudgetExceeded,
+				ErrorText:   err.Error(),
+			})
 			note := truncateString("budget_exceeded: "+err.Error(), maxOpenCodeResolveNoteBytes)
 			if resolveErr := a.resolveRequest(callCtx, scanned, current, action, "fail", nil, note); resolveErr == nil {
 				if saveErr := a.store.SaveAction(context.WithoutCancel(callCtx), OpenCodeActionRecord{
@@ -1028,11 +1048,21 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 			"error", err,
 		)
 		a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, sessionID, string(subject.Mode), "failed", err.Error())
+		a.recordTurnTranscriptAndComment(callCtx, openCodeTranscriptInput{
+			ExecutionID: scanned.ExecutionID,
+			ActionID:    scanned.ActionID,
+			TaskID:      commentTaskID,
+			Mode:        subject.Mode,
+			SessionID:   sessionID,
+			Prompt:      prompt,
+			Status:      OpenCodeTurnStatusFailed,
+			ErrorText:   err.Error(),
+		})
 		return err
 	}
 	if deathErr := getSandboxDeath(); deathErr != nil && callCtx.Err() == nil {
 		turn.abortSession(a.opencode)
-		return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, sessionID, deathErr)
+		return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, commentTaskID, sessionID, prompt, deathErr)
 	}
 	if callCtx.Err() != nil {
 		turn.cancelAndAbort(a.opencode)
@@ -1057,12 +1087,24 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 		if pushErr != nil {
 			if deathErr := getSandboxDeath(); deathErr != nil && callCtx.Err() == nil {
 				turn.abortSession(a.opencode)
-				return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, sessionID, deathErr)
+				return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, commentTaskID, sessionID, prompt, deathErr)
 			}
 			if callCtx.Err() != nil {
 				turn.cancelAndAbort(a.opencode)
 				return nil
 			}
+			a.recordTurnTranscriptAndComment(callCtx, openCodeTranscriptInput{
+				ExecutionID: scanned.ExecutionID,
+				ActionID:    scanned.ActionID,
+				TaskID:      commentTaskID,
+				Mode:        subject.Mode,
+				SessionID:   sessionID,
+				Prompt:      prompt,
+				Response:    resp.Text,
+				ToolSummary: resp.ToolSummary,
+				Status:      OpenCodeTurnStatusFailed,
+				ErrorText:   pushErr.Error(),
+			})
 			return fmt.Errorf("commit and push task branch from sandbox: %w", pushErr)
 		}
 		branch = pushRes.Branch
@@ -1077,7 +1119,9 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 			TaskID:       taskID,
 			SessionID:    sessionID,
 			Stage:        OpenCodeActionStagePushed,
+			Prompt:       prompt,
 			ResponseText: resp.Text,
+			ToolSummary:  resp.ToolSummary,
 			Branch:       branch,
 			Candidate:    candidate,
 			Pushed:       true,
@@ -1096,6 +1140,18 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 				turn.cancelAndAbort(a.opencode)
 				return nil
 			}
+			a.recordTurnTranscriptAndComment(callCtx, openCodeTranscriptInput{
+				ExecutionID: scanned.ExecutionID,
+				ActionID:    scanned.ActionID,
+				TaskID:      commentTaskID,
+				Mode:        subject.Mode,
+				SessionID:   sessionID,
+				Prompt:      prompt,
+				Response:    resp.Text,
+				ToolSummary: resp.ToolSummary,
+				Status:      OpenCodeTurnStatusFailed,
+				ErrorText:   pushErr.Error(),
+			})
 			return fmt.Errorf("commit and push task branch: %w", pushErr)
 		}
 		branch = pushRes.Branch
@@ -1112,7 +1168,9 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 			TaskID:       taskID,
 			SessionID:    sessionID,
 			Stage:        OpenCodeActionStagePushed,
+			Prompt:       prompt,
 			ResponseText: resp.Text,
+			ToolSummary:  resp.ToolSummary,
 			Branch:       branch,
 			Candidate:    candidate,
 			Pushed:       true,
@@ -1120,11 +1178,11 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 		}); err != nil {
 			return fmt.Errorf("persist opencode pushed checkpoint: %w", err)
 		}
-	} else if checkout.Branch != "" {
+	} else if checkout.Branch != "" && subject.Mode != OpenCodeModeChat {
 		branch = checkout.Branch
 	}
 
-	return a.finishTurnAfterPush(callCtx, scanned, current, action, subject, taskID, sessionID, branch, candidate, resp.Text, pushed)
+	return a.finishTurnAfterPush(callCtx, scanned, current, action, subject, taskID, commentTaskID, sessionID, branch, candidate, prompt, resp.Text, resp.ToolSummary, pushed)
 }
 
 func (a *OpenCodeAdapter) needsSandbox(subject OpenCodeSubject) bool {
@@ -1187,10 +1245,20 @@ func (a *OpenCodeAdapter) handleSandboxFailure(
 	current api.ExecutionInspectResult,
 	action api.ExecutionAction,
 	subject OpenCodeSubject,
-	taskID, sessionID string,
+	taskID, commentTaskID, sessionID, prompt string,
 	deathErr error,
 ) error {
 	a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, sessionID, string(subject.Mode), "sandbox_failed", deathErr.Error())
+	a.recordTurnTranscriptAndComment(callCtx, openCodeTranscriptInput{
+		ExecutionID: scanned.ExecutionID,
+		ActionID:    scanned.ActionID,
+		TaskID:      commentTaskID,
+		Mode:        subject.Mode,
+		SessionID:   sessionID,
+		Prompt:      prompt,
+		Status:      OpenCodeTurnStatusFailed,
+		ErrorText:   deathErr.Error(),
+	})
 	note := truncateString("sandbox_terminated: "+deathErr.Error(), maxOpenCodeResolveNoteBytes)
 	if resolveErr := a.resolveRequest(callCtx, scanned, current, action, "fail", nil, note); resolveErr == nil {
 		if saveErr := a.store.SaveAction(context.WithoutCancel(callCtx), OpenCodeActionRecord{
@@ -1217,13 +1285,14 @@ func (a *OpenCodeAdapter) finishTurnAfterPush(
 	current api.ExecutionInspectResult,
 	action api.ExecutionAction,
 	subject OpenCodeSubject,
-	taskID, sessionID, branch, candidate, responseText string,
+	taskID, commentTaskID, sessionID, branch, candidate, prompt, responseText string,
+	toolSummary []string,
 	pushed bool,
 ) error {
-	// 12. Write Markdown summary/plan/review to Kodema KV.
-	markdown := formatOpenCodeMarkdown(subject.Mode, taskID, sessionID, branch, candidate, responseText)
+	// 12. Write redacted Markdown summary/plan/review to Kodema KV when declared.
 	var kvKey string
-	if needsKVOutput(scanned.Outputs) || strings.TrimSpace(responseText) != "" {
+	if needsKVOutput(scanned.Outputs) {
+		markdown := redactSecrets(formatOpenCodeMarkdown(subject.Mode, taskID, sessionID, branch, candidate, responseText))
 		kvRes, kvErr := a.kvPut(callCtx, []byte(markdown), "text/markdown; charset=utf-8")
 		if kvErr != nil {
 			if callCtx.Err() != nil {
@@ -1234,25 +1303,44 @@ func (a *OpenCodeAdapter) finishTurnAfterPush(
 		kvKey = kvRes.Key
 	}
 
+	// 12b. Store secret-redacted structured transcript in KV and best-effort post
+	// a concise task.comment referencing kv://<transcript_key> (+ branch/commit).
+	transcriptKey := a.recordTurnTranscriptAndComment(callCtx, openCodeTranscriptInput{
+		ExecutionID: scanned.ExecutionID,
+		ActionID:    scanned.ActionID,
+		TaskID:      commentTaskID,
+		Mode:        subject.Mode,
+		SessionID:   sessionID,
+		Prompt:      prompt,
+		Response:    responseText,
+		ToolSummary: toolSummary,
+		Branch:      branch,
+		Candidate:   candidate,
+		Status:      OpenCodeTurnStatusCompleted,
+	})
+
 	// 13. Map outputs strictly to the request's declared outputs.
-	outputs := buildOpenCodeOutputs(scanned.Outputs, subject, sessionID, branch, candidate, kvKey)
+	outputs := buildOpenCodeOutputs(scanned.Outputs, subject, sessionID, branch, candidate, kvKey, transcriptKey)
 
 	actionRecord := OpenCodeActionRecord{
-		TenantID:     a.tenant,
-		ProjectID:    a.project,
-		ExecutionID:  scanned.ExecutionID,
-		ActionID:     scanned.ActionID,
-		TaskID:       taskID,
-		SessionID:    sessionID,
-		Stage:        OpenCodeActionStageOutputsReady,
-		ResponseText: responseText,
-		Branch:       branch,
-		Candidate:    candidate,
-		SummaryKey:   kvKey,
-		PlanKey:      subject.PlanKey,
-		Outputs:      outputs,
-		Pushed:       pushed,
-		UpdatedAt:    a.clock.Now(),
+		TenantID:      a.tenant,
+		ProjectID:     a.project,
+		ExecutionID:   scanned.ExecutionID,
+		ActionID:      scanned.ActionID,
+		TaskID:        taskID,
+		SessionID:     sessionID,
+		Stage:         OpenCodeActionStageOutputsReady,
+		Prompt:        prompt,
+		ResponseText:  responseText,
+		ToolSummary:   toolSummary,
+		Branch:        branch,
+		Candidate:     candidate,
+		SummaryKey:    kvKey,
+		PlanKey:       subject.PlanKey,
+		TranscriptKey: transcriptKey,
+		Outputs:       outputs,
+		Pushed:        pushed,
+		UpdatedAt:     a.clock.Now(),
 	}
 	if subject.Mode == OpenCodeModePlan && kvKey != "" {
 		actionRecord.PlanKey = kvKey
@@ -1729,7 +1817,7 @@ func needsKVOutput(declared []string) bool {
 	return false
 }
 
-func buildOpenCodeOutputs(declared []string, subject OpenCodeSubject, sessionID, branch, candidate, kvKey string) map[string]string {
+func buildOpenCodeOutputs(declared []string, subject OpenCodeSubject, sessionID, branch, candidate, kvKey, transcriptKey string) map[string]string {
 	if len(declared) == 0 {
 		return nil
 	}
@@ -1759,6 +1847,10 @@ func buildOpenCodeOutputs(declared []string, subject OpenCodeSubject, sessionID,
 		case OpenCodeOutputReviewKey:
 			if kvKey != "" {
 				outputs[name] = kvKey
+			}
+		case OpenCodeOutputTranscriptKey:
+			if transcriptKey != "" {
+				outputs[name] = transcriptKey
 			}
 		case OpenCodeOutputSessionID:
 			if sessionID != "" {
@@ -1805,7 +1897,11 @@ func buildOpenCodePrompt(
 		if len(task.Messages) > 0 {
 			fmt.Fprintf(&b, "\n### Conversation\n")
 			for _, msg := range task.Messages {
-				fmt.Fprintf(&b, "- **%s** (%s): %s\n", msg.Author, msg.At.UTC().Format(time.RFC3339), msg.Body)
+				if len(msg.References) > 0 {
+					fmt.Fprintf(&b, "- **%s** (%s): %s [refs: %s]\n", msg.Author, msg.At.UTC().Format(time.RFC3339), msg.Body, strings.Join(msg.References, ", "))
+				} else {
+					fmt.Fprintf(&b, "- **%s** (%s): %s\n", msg.Author, msg.At.UTC().Format(time.RFC3339), msg.Body)
+				}
 			}
 		}
 	}
@@ -1830,6 +1926,8 @@ func buildOpenCodePrompt(
 
 	fmt.Fprintf(&b, "\n## Mode Instructions\n")
 	switch subject.Mode {
+	case OpenCodeModeChat:
+		b.WriteString("Answer the user's request conversationally using the task specification, conversation history, and repository context (if available). Do not push branches or require code diffs; return a concise Markdown response.\n")
 	case OpenCodeModePlan:
 		b.WriteString("Produce a clear, structured implementation plan in Markdown without pushing code.\n")
 	case OpenCodeModeImplement:

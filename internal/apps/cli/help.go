@@ -134,12 +134,13 @@ Flags:
 	},
 	"task": {
 		usage:   "kodema task <subcommand> [arguments]",
-		summary: "Create, run, list, inspect, start, restart, ask, reply to, complete, and cancel tasks",
+		summary: "Create, run, list, inspect, comment on, start, restart, ask, reply to, complete, and cancel tasks",
 		description: `Subcommands:
   create    kodema task create --project <id> --title <t> [--parent <task-id>] [--description <d>] [--pipeline <name|id>] [--input <k=v>] [--meta|--metadata <k=v>]
   run       kodema task run --project <id> --title <t> --pipeline <name|id> [--parent <task-id>] [--description <d>] [--input <k=v>] [--meta|--metadata <k=v>] [--completes-task=false|--no-complete]
   list      kodema task list --project <id> [--state <state>] [--parent <task-id>]
-  show      kodema task show <task-id>
+  show      kodema task show <task-id> [--expand-refs] [--project <id>] [--output <text|table|json>]
+  comment   kodema task comment <task-id> [<body> | --stdin] [--ref <uri>...] [--project <id>] [--output <text|json>]
   start     kodema task start <task-id> [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--completes-task=false|--no-complete] [--expected-version <v>]
   restart   kodema task restart <task-id> [--reason <text>] [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--completes-task=false|--no-complete] [--expected-version <v>]
   ask       kodema task ask [<task-id>] --question <text> --to <assignment> [--ref <ref>...]
@@ -184,9 +185,33 @@ Flags:
 		description: `Lists tasks for --project (or KODEMA_PROJECT / 'kodema use'), optionally filtered by --state and/or --parent.`,
 	},
 	"task show": {
-		usage:       "kodema task show <task-id>",
-		summary:     "Read a task's state, versions, and outstanding question",
-		description: `Invokes task.read for <task-id>. --output json prints the full task, including its messages.`,
+		usage:   "kodema task show <task-id> [--expand-refs] [--project <id>] [--output <text|table|json>]",
+		summary: "Read a task's state, versions, outstanding question, and chronological message thread",
+		description: `Invokes task.read for <task-id> and renders the task metadata alongside its
+chronological conversation thread ([timestamp] <author>: <body> plus indented
+refs: lines). Pass --expand-refs to fetch and display referenced kv:// bodies
+inline (missing or unreadable refs are reported inline without failing).
+--output json prints the full task.read payload.
+
+Flags:
+  --expand-refs             Fetch and print referenced kv:// payloads inline
+  --project, -p <id>        Project ID for --expand-refs KV lookups (defaults to KODEMA_PROJECT)
+  --output <text|table|json> Output format`,
+	},
+	"task comment": {
+		usage:   "kodema task comment <task-id> [<body> | --stdin] [--ref <uri>...] [-p|--project <id>] [--expected-version <v>] [--output <text|json>]",
+		summary: "Append a durable comment and optional references to a task thread",
+		description: `Posts a comment to <task-id> via task.comment with an auto-generated
+idempotency key. When --expected-version is omitted, reads the current
+content_version via task.read and retries up to 3 times on version_conflict.
+
+Flags:
+  --ref, --reference <uri>  Durable reference URI (repeatable, e.g. kv://kv:sha256:...)
+  --stdin                   Read comment body from standard input
+  --project, -p <id>        Optional project ID
+  --expected-version <v>    Explicit task content version (auto-fetched with retry when omitted)
+  --idempotency-key <key>   Explicit idempotency key
+  --output <text|json>      Output format`,
 	},
 	"task start": {
 		usage:   "kodema task start <task-id> [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-version <v>]",
