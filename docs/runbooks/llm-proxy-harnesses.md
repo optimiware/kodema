@@ -277,7 +277,7 @@ Configure `$XDG_CONFIG_HOME/opencode/opencode.json` with the OpenCode v2 schema 
 
 How Option 1 works:
 
-- **Minimal service-account role:** Option 1 worktree mode requires **no `engineer` role** (`roles: []` can read project state/KV, call the attributed LLM proxy, and settle `service/<id>` requests). Grant the service ID `RW+ refs/heads/work/` in `admin/conf/git.conf`.
+- **Minimal service-account role:** Option 1 worktree mode requires **no `engineer` role** (`roles: []` can read project state/KV, write KV objects via `kv.put`, post task thread comments via `task.comment`, call the attributed LLM proxy, and settle `service/<id>` requests). Grant the service ID `RW+ refs/heads/work/` in `admin/conf/git.conf`.
 - **Durable task-to-session mapping:** Persists `task_id -> opencode_session_id` and per-action checkpoints under `--state-dir` so `plan`, `implement`, `fix`, `revise`, and `ai_review` turns share session continuity across retries and stages without double-pushing.
 - **Hardened per-task Git worktrees:** Prepares an isolated worktree per task checked out on `refs/heads/work/<task-id>` from `base_ref` (default `refs/heads/main`), commits changes, pushes to Git, stores long outputs in KV (`summary_key`, `plan_key`, `review_key`), and settles the request action with declared outputs (`branch`, `candidate`, `summary_key`, `plan_key`, `review_key`, `session_id`).
 - **Live SSE cancellation:** Subscribes to the project event stream and invokes OpenCode `AbortSession` immediately when an execution is cancelled.

@@ -737,8 +737,8 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 
 	// 6. Fetch task spec/conversation and referenced KV blobs.
 	var taskInfo *api.TaskReadResult
-	if current.TaskID != "" {
-		readTask, taskErr := a.readTask(turnRunCtx, current.TaskID)
+	if commentTaskID != "" {
+		readTask, taskErr := a.readTask(turnRunCtx, commentTaskID)
 		if taskErr == nil {
 			taskInfo = &readTask
 		}
@@ -752,6 +752,29 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 	if subject.FeedbackKey != "" {
 		if obj, kvErr := a.kvGet(turnRunCtx, subject.FeedbackKey); kvErr == nil {
 			feedbackContent = truncateString(string(obj.Data), maxOpenCodePromptBlobBytes)
+		}
+	}
+
+	recordFailedTurn := func(sessionID, prompt, response string, toolSummary []string, errText string) {
+		a.recordTurnTranscriptAndComment(callCtx, openCodeTranscriptInput{
+			ExecutionID: scanned.ExecutionID,
+			ActionID:    scanned.ActionID,
+			TaskID:      commentTaskID,
+			Mode:        subject.Mode,
+			SessionID:   sessionID,
+			Prompt:      prompt,
+			Response:    response,
+			ToolSummary: toolSummary,
+			Status:      OpenCodeTurnStatusFailed,
+			ErrorText:   errText,
+		})
+	}
+	isTurnDeadlineTimeout := func() bool {
+		return errors.Is(callCtx.Err(), context.DeadlineExceeded) && turnCtx.Err() == nil
+	}
+	recordTimeoutIfDeadlineExceeded := func(sessionID, prompt, response string, toolSummary []string, detail string) {
+		if isTurnDeadlineTimeout() {
+			recordFailedTurn(sessionID, prompt, response, toolSummary, detail)
 		}
 	}
 
@@ -788,14 +811,18 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 		if a.needsSandbox(subject) {
 			sandboxReq, reqErr := a.buildSandboxRequest(scanned, subject, taskID, remaining)
 			if reqErr != nil {
+				recordFailedTurn("", "", "", nil, reqErr.Error())
 				return reqErr
 			}
 			lease, acqErr := a.sandboxes.Acquire(turnRunCtx, sandboxReq)
 			if acqErr != nil {
 				if callCtx.Err() != nil {
+					recordTimeoutIfDeadlineExceeded("", "", "", nil, fmt.Sprintf("turn timed out while acquiring sandbox: %v", acqErr))
 					return nil
 				}
-				return fmt.Errorf("acquire ephemeral sandbox: %w", acqErr)
+				wrapped := fmt.Errorf("acquire ephemeral sandbox: %w", acqErr)
+				recordFailedTurn("", "", "", nil, wrapped.Error())
+				return wrapped
 			}
 			sandboxLease = lease
 			hasSandbox = true
@@ -836,7 +863,9 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 		}
 	} else if subject.Repository != "" {
 		if a.worktrees == nil {
-			return fmt.Errorf("opencode request names repository %q but no worktree manager is configured", subject.Repository)
+			wtErr := fmt.Errorf("opencode request names repository %q but no worktree manager is configured", subject.Repository)
+			recordFailedTurn("", "", "", nil, wtErr.Error())
+			return wtErr
 		}
 		a.logger.Info("opencode preparing task worktree",
 			"execution_id", scanned.ExecutionID,
@@ -848,6 +877,7 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 		checkout, err = a.worktrees.Prepare(turnRunCtx, subject.Repository, taskID, subject.BaseRef)
 		if err != nil {
 			if callCtx.Err() != nil {
+				recordTimeoutIfDeadlineExceeded("", "", "", nil, fmt.Sprintf("turn timed out while preparing task worktree: %v", err))
 				return nil
 			}
 			if errors.Is(err, ErrOpenCodeBaseRefUnborn) {
@@ -859,16 +889,10 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 					"base_ref", subject.BaseRef,
 					"error", err,
 				)
-				a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, "", string(subject.Mode), "worktree_failed", err.Error())
-				a.recordTurnTranscriptAndComment(callCtx, openCodeTranscriptInput{
-					ExecutionID: scanned.ExecutionID,
-					ActionID:    scanned.ActionID,
-					TaskID:      commentTaskID,
-					Mode:        subject.Mode,
-					Status:      OpenCodeTurnStatusFailed,
-					ErrorText:   err.Error(),
-				})
-				note := truncateString("worktree_base_ref_unborn: "+err.Error(), maxOpenCodeResolveNoteBytes)
+				redactedErr := redactSecrets(err.Error())
+				a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, "", string(subject.Mode), "worktree_failed", redactedErr)
+				recordFailedTurn("", "", "", nil, err.Error())
+				note := truncateString("worktree_base_ref_unborn: "+redactedErr, maxOpenCodeResolveNoteBytes)
 				if resolveErr := a.resolveRequest(callCtx, scanned, current, action, "fail", nil, note); resolveErr == nil {
 					if saveErr := a.store.SaveAction(context.WithoutCancel(callCtx), OpenCodeActionRecord{
 						TenantID:    a.tenant,
@@ -894,7 +918,9 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 				"base_ref", subject.BaseRef,
 				"error", err,
 			)
-			return fmt.Errorf("prepare task worktree: %w", err)
+			wrapped := fmt.Errorf("prepare task worktree: %w", err)
+			recordFailedTurn("", "", "", nil, wrapped.Error())
+			return wrapped
 		}
 		a.logger.Info("opencode task worktree ready",
 			"execution_id", scanned.ExecutionID,
@@ -914,8 +940,10 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 			return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, commentTaskID, "", "", deathErr)
 		}
 		if callCtx.Err() != nil {
+			recordTimeoutIfDeadlineExceeded("", "", "", nil, fmt.Sprintf("turn timed out while preparing OpenCode session: %v", err))
 			return nil
 		}
+		recordFailedTurn("", "", "", nil, err.Error())
 		return err
 	}
 	turn.setSessionID(sessionID)
@@ -926,7 +954,11 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 		return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, commentTaskID, sessionID, "", deathErr)
 	}
 	if callCtx.Err() != nil {
+		timedOut := isTurnDeadlineTimeout()
 		turn.cancelAndAbort(a.opencode)
+		if timedOut {
+			recordFailedTurn(sessionID, "", "", nil, "turn timed out before dispatching OpenCode prompt")
+		}
 		return nil
 	}
 
@@ -950,10 +982,16 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 					return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, commentTaskID, sessionID, "", deathErr)
 				}
 				if callCtx.Err() != nil {
+					timedOut := isTurnDeadlineTimeout()
 					turn.cancelAndAbort(a.opencode)
+					if timedOut {
+						recordFailedTurn(sessionID, "", "", nil, fmt.Sprintf("turn timed out while attaching sandbox MCP server: %v", attachErr))
+					}
 					return nil
 				}
-				return fmt.Errorf("attach sandbox MCP server: %w", attachErr)
+				wrapped := fmt.Errorf("attach sandbox MCP server: %w", attachErr)
+				recordFailedTurn(sessionID, "", "", nil, wrapped.Error())
+				return wrapped
 			}
 			defer func() {
 				a.detachMCPServerWithRetry(context.WithoutCancel(callCtx), mcpClient, sessionID, mcpCfg.Name)
@@ -996,7 +1034,11 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 			return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, commentTaskID, sessionID, prompt, deathErr)
 		}
 		if callCtx.Err() != nil {
+			timedOut := isTurnDeadlineTimeout()
 			turn.cancelAndAbort(a.opencode)
+			if timedOut {
+				recordFailedTurn(sessionID, prompt, "", nil, fmt.Sprintf("turn timed out during OpenCode execution: %v", err))
+			}
 			return nil
 		}
 		if errors.Is(err, ErrOpenCodeBudgetExceeded) {
@@ -1008,8 +1050,9 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 				"mode", string(subject.Mode),
 				"error", err,
 			)
+			redactedErr := redactSecrets(err.Error())
 			a.markTaskNeedsFreshSession(context.WithoutCancel(callCtx), taskID, sessionID, subject, checkout)
-			a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, sessionID, string(subject.Mode), "budget_exceeded", err.Error())
+			a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, sessionID, string(subject.Mode), "budget_exceeded", redactedErr)
 			a.recordTurnTranscriptAndComment(callCtx, openCodeTranscriptInput{
 				ExecutionID: scanned.ExecutionID,
 				ActionID:    scanned.ActionID,
@@ -1020,7 +1063,7 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 				Status:      OpenCodeTurnStatusBudgetExceeded,
 				ErrorText:   err.Error(),
 			})
-			note := truncateString("budget_exceeded: "+err.Error(), maxOpenCodeResolveNoteBytes)
+			note := truncateString("budget_exceeded: "+redactedErr, maxOpenCodeResolveNoteBytes)
 			if resolveErr := a.resolveRequest(callCtx, scanned, current, action, "fail", nil, note); resolveErr == nil {
 				if saveErr := a.store.SaveAction(context.WithoutCancel(callCtx), OpenCodeActionRecord{
 					TenantID:    a.tenant,
@@ -1047,17 +1090,8 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 			"mode", string(subject.Mode),
 			"error", err,
 		)
-		a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, sessionID, string(subject.Mode), "failed", err.Error())
-		a.recordTurnTranscriptAndComment(callCtx, openCodeTranscriptInput{
-			ExecutionID: scanned.ExecutionID,
-			ActionID:    scanned.ActionID,
-			TaskID:      commentTaskID,
-			Mode:        subject.Mode,
-			SessionID:   sessionID,
-			Prompt:      prompt,
-			Status:      OpenCodeTurnStatusFailed,
-			ErrorText:   err.Error(),
-		})
+		a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, sessionID, string(subject.Mode), "failed", redactSecrets(err.Error()))
+		recordFailedTurn(sessionID, prompt, "", nil, err.Error())
 		return err
 	}
 	if deathErr := getSandboxDeath(); deathErr != nil && callCtx.Err() == nil {
@@ -1065,7 +1099,11 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 		return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, commentTaskID, sessionID, prompt, deathErr)
 	}
 	if callCtx.Err() != nil {
+		timedOut := isTurnDeadlineTimeout()
 		turn.cancelAndAbort(a.opencode)
+		if timedOut {
+			recordFailedTurn(sessionID, prompt, resp.Text, resp.ToolSummary, "turn timed out after OpenCode response before finalizing")
+		}
 		return nil
 	}
 
@@ -1090,21 +1128,14 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 				return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, commentTaskID, sessionID, prompt, deathErr)
 			}
 			if callCtx.Err() != nil {
+				timedOut := isTurnDeadlineTimeout()
 				turn.cancelAndAbort(a.opencode)
+				if timedOut {
+					recordFailedTurn(sessionID, prompt, resp.Text, resp.ToolSummary, fmt.Sprintf("turn timed out while pushing task branch from sandbox: %v", pushErr))
+				}
 				return nil
 			}
-			a.recordTurnTranscriptAndComment(callCtx, openCodeTranscriptInput{
-				ExecutionID: scanned.ExecutionID,
-				ActionID:    scanned.ActionID,
-				TaskID:      commentTaskID,
-				Mode:        subject.Mode,
-				SessionID:   sessionID,
-				Prompt:      prompt,
-				Response:    resp.Text,
-				ToolSummary: resp.ToolSummary,
-				Status:      OpenCodeTurnStatusFailed,
-				ErrorText:   pushErr.Error(),
-			})
+			recordFailedTurn(sessionID, prompt, resp.Text, resp.ToolSummary, pushErr.Error())
 			return fmt.Errorf("commit and push task branch from sandbox: %w", pushErr)
 		}
 		branch = pushRes.Branch
@@ -1119,9 +1150,9 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 			TaskID:       taskID,
 			SessionID:    sessionID,
 			Stage:        OpenCodeActionStagePushed,
-			Prompt:       prompt,
-			ResponseText: resp.Text,
-			ToolSummary:  resp.ToolSummary,
+			Prompt:       redactSecrets(prompt),
+			ResponseText: redactSecrets(resp.Text),
+			ToolSummary:  redactSlice(resp.ToolSummary),
 			Branch:       branch,
 			Candidate:    candidate,
 			Pushed:       true,
@@ -1137,21 +1168,14 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 		pushRes, pushErr := a.worktrees.CommitAndPush(turnRunCtx, checkout, commitMsg)
 		if pushErr != nil {
 			if callCtx.Err() != nil {
+				timedOut := isTurnDeadlineTimeout()
 				turn.cancelAndAbort(a.opencode)
+				if timedOut {
+					recordFailedTurn(sessionID, prompt, resp.Text, resp.ToolSummary, fmt.Sprintf("turn timed out while pushing task branch: %v", pushErr))
+				}
 				return nil
 			}
-			a.recordTurnTranscriptAndComment(callCtx, openCodeTranscriptInput{
-				ExecutionID: scanned.ExecutionID,
-				ActionID:    scanned.ActionID,
-				TaskID:      commentTaskID,
-				Mode:        subject.Mode,
-				SessionID:   sessionID,
-				Prompt:      prompt,
-				Response:    resp.Text,
-				ToolSummary: resp.ToolSummary,
-				Status:      OpenCodeTurnStatusFailed,
-				ErrorText:   pushErr.Error(),
-			})
+			recordFailedTurn(sessionID, prompt, resp.Text, resp.ToolSummary, pushErr.Error())
 			return fmt.Errorf("commit and push task branch: %w", pushErr)
 		}
 		branch = pushRes.Branch
@@ -1168,9 +1192,9 @@ func (a *OpenCodeAdapter) executeRegisteredTurn(turnCtx context.Context, turn *a
 			TaskID:       taskID,
 			SessionID:    sessionID,
 			Stage:        OpenCodeActionStagePushed,
-			Prompt:       prompt,
-			ResponseText: resp.Text,
-			ToolSummary:  resp.ToolSummary,
+			Prompt:       redactSecrets(prompt),
+			ResponseText: redactSecrets(resp.Text),
+			ToolSummary:  redactSlice(resp.ToolSummary),
 			Branch:       branch,
 			Candidate:    candidate,
 			Pushed:       true,
@@ -1248,7 +1272,8 @@ func (a *OpenCodeAdapter) handleSandboxFailure(
 	taskID, commentTaskID, sessionID, prompt string,
 	deathErr error,
 ) error {
-	a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, sessionID, string(subject.Mode), "sandbox_failed", deathErr.Error())
+	redactedErr := redactSecrets(deathErr.Error())
+	a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, sessionID, string(subject.Mode), "sandbox_failed", redactedErr)
 	a.recordTurnTranscriptAndComment(callCtx, openCodeTranscriptInput{
 		ExecutionID: scanned.ExecutionID,
 		ActionID:    scanned.ActionID,
@@ -1259,7 +1284,7 @@ func (a *OpenCodeAdapter) handleSandboxFailure(
 		Status:      OpenCodeTurnStatusFailed,
 		ErrorText:   deathErr.Error(),
 	})
-	note := truncateString("sandbox_terminated: "+deathErr.Error(), maxOpenCodeResolveNoteBytes)
+	note := truncateString("sandbox_terminated: "+redactedErr, maxOpenCodeResolveNoteBytes)
 	if resolveErr := a.resolveRequest(callCtx, scanned, current, action, "fail", nil, note); resolveErr == nil {
 		if saveErr := a.store.SaveAction(context.WithoutCancel(callCtx), OpenCodeActionRecord{
 			TenantID:    a.tenant,
@@ -1330,9 +1355,9 @@ func (a *OpenCodeAdapter) finishTurnAfterPush(
 		TaskID:        taskID,
 		SessionID:     sessionID,
 		Stage:         OpenCodeActionStageOutputsReady,
-		Prompt:        prompt,
-		ResponseText:  responseText,
-		ToolSummary:   toolSummary,
+		Prompt:        redactSecrets(prompt),
+		ResponseText:  redactSecrets(responseText),
+		ToolSummary:   redactSlice(toolSummary),
 		Branch:        branch,
 		Candidate:     candidate,
 		SummaryKey:    kvKey,
@@ -1705,7 +1730,7 @@ func (a *OpenCodeAdapter) publishProgress(ctx context.Context, executionID, acti
 		SessionID:   sessionID,
 		Mode:        mode,
 		Phase:       phase,
-		Detail:      truncateString(detail, 512),
+		Detail:      truncateString(redactSecrets(detail), 512),
 	})
 	if err != nil {
 		return
@@ -1773,7 +1798,7 @@ func (a *OpenCodeAdapter) resolveRequestAttempt(
 		ExpectedActionVersion: action.Version,
 		Decision:              decision,
 		Outputs:               outputs,
-		Note:                  note,
+		Note:                  redactSecrets(note),
 	}
 	_, err := servicekit.InvokePublicOperation(ctx, a.handler, servicekit.OperationResolve, req, &expected, a.resolveIdempotencyKey(scanned, current, action))
 	if err == nil {

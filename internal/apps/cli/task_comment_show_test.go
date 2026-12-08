@@ -214,13 +214,16 @@ func TestCLITaskComment(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects ambiguous or empty body usage", func(t *testing.T) {
+	t.Run("rejects ambiguous, empty, or client-invalid comment usage with ExitUsage", func(t *testing.T) {
 		cfg := testConfig()
+		oversizedBody := strings.Repeat("a", api.MaxRequestBytes+10)
 		for _, args := range [][]string{
 			{"task", "comment"},
 			{"task", "comment", "task-1"},
 			{"task", "comment", "task-1", "inline", "--stdin"},
 			{"task", "comment", "task-1", "   "},
+			{"task", "comment", "task-1", "hello", "--idempotency-key", "invalid key with spaces"},
+			{"task", "comment", "task-1", oversizedBody},
 		} {
 			ports, _, _ := testPorts(nil)
 			if code := cli.Run(context.Background(), cfg, args, ports); code != cli.ExitUsage {
@@ -366,6 +369,106 @@ func TestCLITaskShowThreadAndExpandRefs(t *testing.T) {
 			if !strings.Contains(rendered, want) {
 				t.Errorf("expanded task show missing %q:\n%s", want, rendered)
 			}
+		}
+	})
+
+	t.Run("binary guard, ANSI sanitization, and CRLF thread lines", func(t *testing.T) {
+		nulData := []byte("prefix\x00suffix")
+		nulSum := sha256.Sum256(nulData)
+		nulKey := api.KVKeyPrefix + hex.EncodeToString(nulSum[:])
+
+		octetData := []byte("looks-like-utf8-but-octet-stream")
+		octetSum := sha256.Sum256(octetData)
+		octetKey := api.KVKeyPrefix + hex.EncodeToString(octetSum[:])
+
+		ansiData := []byte("status: \x1b[31mRED\x1b[0m\x07\tindented\r\nsecond line\r\n")
+		ansiSum := sha256.Sum256(ansiData)
+		ansiKey := api.KVKeyPrefix + hex.EncodeToString(ansiSum[:])
+
+		crlfTaskBody, _ := json.Marshal(api.TaskReadResult{
+			TaskID:           "task-guard-1",
+			Title:            "Guard checks",
+			State:            "open",
+			ContentVersion:   2,
+			LifecycleVersion: 1,
+			Initiator:        "oidc-alice",
+			Messages: []api.TaskMessage{{
+				Author: "oidc-alice",
+				At:     t1,
+				Body:   "first CRLF line\r\nsecond CRLF line\r\n",
+				References: []string{
+					"kv://" + nulKey,
+					"kv://" + octetKey,
+					"kv://" + ansiKey,
+				},
+			}},
+		})
+
+		kvResponses := map[string]api.KVGetResult{
+			nulKey: {
+				Key: nulKey, ProjectID: "demo", SizeBytes: int64(len(nulData)),
+				ContentType: "text/plain", CreatedBy: "oidc-alice",
+				DataBase64: base64.StdEncoding.EncodeToString(nulData), CreatedAt: t1,
+			},
+			octetKey: {
+				Key: octetKey, ProjectID: "demo", SizeBytes: int64(len(octetData)),
+				ContentType: "application/octet-stream", CreatedBy: "oidc-alice",
+				DataBase64: base64.StdEncoding.EncodeToString(octetData), CreatedAt: t1,
+			},
+			ansiKey: {
+				Key: ansiKey, ProjectID: "demo", SizeBytes: int64(len(ansiData)),
+				ContentType: "text/plain; charset=utf-8", CreatedBy: "oidc-alice",
+				DataBase64: base64.StdEncoding.EncodeToString(ansiData), CreatedAt: t1,
+			},
+		}
+
+		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			switch inv.Operation {
+			case "task.read":
+				return api.Result{Operation: inv.Operation, Body: crlfTaskBody}, nil
+			case "kv.get":
+				var req api.KVGetRequest
+				_ = json.Unmarshal(inv.Request.Input, &req)
+				res, ok := kvResponses[req.Key]
+				if !ok {
+					return api.Result{}, &api.Error{Code: api.CodeNotFound, Message: "missing"}
+				}
+				b, _ := json.Marshal(res)
+				return api.Result{Operation: inv.Operation, Body: b}, nil
+			default:
+				t.Fatalf("unexpected operation %s", inv.Operation)
+				return api.Result{}, nil
+			}
+		}}
+
+		cfg := testConfig()
+		cfg.Output = cli.OutputTable
+		ports, out, errOut := testPorts(transport)
+		code := cli.Run(context.Background(), cfg, []string{
+			"task", "show", "task-guard-1", "--expand-refs", "-p", "demo",
+		}, ports)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
+		}
+		rendered := out.String()
+
+		if strings.Contains(rendered, "\r") {
+			t.Errorf("rendered output still contains raw CR bytes:\n%q", rendered)
+		}
+		if !strings.Contains(rendered, "oidc-alice: first CRLF line\n  second CRLF line\n") {
+			t.Errorf("CRLF thread body not cleanly rendered:\n%q", rendered)
+		}
+		if strings.Contains(rendered, "prefix\x00suffix") || !strings.Contains(rendered, "[binary content: 13 bytes]") {
+			t.Errorf("NUL-byte KV payload was not treated as binary:\n%s", rendered)
+		}
+		if strings.Contains(rendered, "looks-like-utf8-but-octet-stream") || !strings.Contains(rendered, "[binary content: 32 bytes]") {
+			t.Errorf("application/octet-stream KV payload was not treated as binary:\n%s", rendered)
+		}
+		if strings.Contains(rendered, "\x1b") || strings.Contains(rendered, "\x07") {
+			t.Errorf("ANSI/C0 control bytes leaked unsanitized to stdout:\n%q", rendered)
+		}
+		if !strings.Contains(rendered, `status: \x1b[31mRED\x1b[0m\x07`+"\tindented") {
+			t.Errorf("ANSI/C0 sanitization did not escape controls while preserving tab:\n%q", rendered)
 		}
 	})
 

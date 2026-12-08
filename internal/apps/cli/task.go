@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -414,11 +416,33 @@ func runTaskComment(ctx context.Context, config Config, args []string, ports Por
 	if err := req.Validate(); err != nil {
 		return usage(ports.Err, publicMessage(err))
 	}
+	input, err := json.Marshal(req)
+	if err != nil {
+		return failure(ports.Err, err)
+	}
+	if len(input) > api.MaxRequestBytes {
+		return usage(ports.Err, fmt.Sprintf("task comment request is %d bytes; at most %d are allowed", len(input), api.MaxRequestBytes))
+	}
+	key, err := makeIdempotencyKey(idempotencyKeyFlag, "task.comment", deps.Login.Random)
+	if err != nil {
+		return failure(ports.Err, err)
+	}
+	checkInvocation := api.Invocation{
+		Operation: "task.comment",
+		Request: api.Request{
+			Input:           input,
+			ExpectedVersion: expectedVer,
+			IdempotencyKey:  key,
+		},
+	}
+	if err := checkInvocation.Validate(); err != nil {
+		return usage(ports.Err, publicMessage(err))
+	}
 	if ports.Client == nil {
 		return failure(ports.Err, fmt.Errorf("no public client is configured"))
 	}
 
-	result, commented, err := postTaskComment(ctx, ports, deps, taskID, body, refFlags, expectedVer, idempotencyKeyFlag)
+	result, commented, err := postTaskComment(ctx, ports, deps, taskID, body, refFlags, expectedVer, key)
 	if err != nil {
 		return failure(ports.Err, err)
 	}
@@ -624,7 +648,8 @@ func renderTaskThread(out io.Writer, messages []api.TaskMessage, expander *kvRef
 		if author == "" {
 			author = "unknown"
 		}
-		bodyLines := strings.Split(strings.TrimRight(msg.Body, "\n"), "\n")
+		normalizedBody := strings.ReplaceAll(msg.Body, "\r\n", "\n")
+		bodyLines := strings.Split(strings.TrimRight(normalizedBody, "\n"), "\n")
 		fmt.Fprintf(out, "[%s] %s: %s\n", ts, author, bodyLines[0])
 		for _, line := range bodyLines[1:] {
 			fmt.Fprintf(out, "  %s\n", line)
@@ -662,7 +687,7 @@ func renderExpandedKVObject(out io.Writer, obj client.KVObject) {
 		header = fmt.Sprintf("%s (%d bytes)", obj.Key, len(obj.Data))
 	}
 	fmt.Fprintf(out, "      --- %s ---\n", header)
-	if !utf8.Valid(obj.Data) {
+	if isBinaryKVObject(obj) {
 		fmt.Fprintf(out, "      [binary content: %d bytes]\n", len(obj.Data))
 		fmt.Fprintln(out, "      ---")
 		return
@@ -676,6 +701,7 @@ func renderExpandedKVObject(out io.Writer, obj client.KVObject) {
 		}
 		truncated = true
 	}
+	content = sanitizeExpandedKVText(strings.ReplaceAll(content, "\r\n", "\n"))
 	trimmed := strings.TrimRight(content, "\n")
 	if trimmed == "" {
 		fmt.Fprintln(out, "      (empty)")
@@ -688,6 +714,55 @@ func renderExpandedKVObject(out io.Writer, obj client.KVObject) {
 		fmt.Fprintf(out, "      ... (truncated, %d bytes total)\n", len(obj.Data))
 	}
 	fmt.Fprintln(out, "      ---")
+}
+
+func isBinaryKVObject(obj client.KVObject) bool {
+	if !utf8.Valid(obj.Data) || bytes.IndexByte(obj.Data, 0) >= 0 {
+		return true
+	}
+	return isBinaryMediaType(obj.ContentType)
+}
+
+func isBinaryMediaType(contentType string) bool {
+	ct := strings.TrimSpace(contentType)
+	if ct == "" {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		if idx := strings.IndexByte(ct, ';'); idx >= 0 {
+			ct = ct[:idx]
+		}
+		mediaType = strings.ToLower(strings.TrimSpace(ct))
+	}
+	switch mediaType {
+	case "application/octet-stream", "application/pdf", "application/zip", "application/gzip":
+		return true
+	}
+	return strings.HasPrefix(mediaType, "image/") ||
+		strings.HasPrefix(mediaType, "audio/") ||
+		strings.HasPrefix(mediaType, "video/")
+}
+
+// sanitizeExpandedKVText escapes C0 control characters (other than \t, \n, \r),
+// DEL (0x7f), and C1 control characters (U+0080..U+009F) so terminal escape
+// sequences such as ANSI CSI (\x1b[...) cannot inject control codes into stdout.
+func sanitizeExpandedKVText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r < 0x20 && r != '\t' && r != '\n' && r != '\r':
+			fmt.Fprintf(&b, `\x%02x`, r)
+		case r == 0x7f:
+			b.WriteString(`\x7f`)
+		case r >= 0x80 && r <= 0x9f:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func runTaskStartOrRestart(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps, restart bool) int {

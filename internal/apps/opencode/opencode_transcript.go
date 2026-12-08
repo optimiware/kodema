@@ -3,6 +3,7 @@ package opencode
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -10,14 +11,17 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/apps/kit/servicekit"
+	"github.com/optimiware/kodema/internal/fault"
 )
 
 const (
-	defaultOpenCodeWriteBackTimeout = 15 * time.Second
-	maxOpenCodeCommentBodyBytes     = 4096
+	defaultOpenCodeWriteBackTimeout   = 15 * time.Second
+	maxOpenCodeCommentBodyBytes       = 4096
+	maxOpenCodeCommentConflictRetries = 3
 
 	// Turn status values recorded in OpenCodeTurnTranscript.
 	OpenCodeTurnStatusCompleted      = "completed"
@@ -58,6 +62,17 @@ type openCodeTranscriptInput struct {
 	ErrorText   string
 }
 
+const (
+	// Quoted-value sub-patterns for secret redaction, supporting both standard
+	// JSON/shell quotes ("...", '...') and backslash-escaped JSON strings
+	// (\"...\", \'...\") including escaped quotes inside values.
+	redactEscapedDoubleQuoted = `\\"(?:[^"\\\r\n]|\\\\\\\\|\\\\\\"|\\\\[^"\\\r\n]|\\[^"\\\r\n])*\\"`
+	redactDoubleQuoted        = `"(?:[^"\\\r\n]|\\.)*"`
+	redactEscapedSingleQuoted = `\\'(?:[^'\\\r\n]|\\\\\\\\|\\\\\\'|\\\\[^'\\\r\n]|\\[^'\\\r\n])*\\'`
+	redactSingleQuoted        = `'(?:[^'\\\r\n]|\\.|'')*'`
+	redactAnyQuoted           = redactEscapedDoubleQuoted + `|` + redactDoubleQuoted + `|` + redactEscapedSingleQuoted + `|` + redactSingleQuoted
+)
+
 // secretRedactionPatterns removes credentials, API keys, bearer tokens, private
 // keys, JWTs, URL userinfo, and secret assignments before writing transcripts
 // to KV or posting task comments.
@@ -70,15 +85,19 @@ var secretRedactionPatterns = []struct {
 	// Kodema derived execution and service tokens.
 	{regexp.MustCompile(`\b(?:kodex|kodsvc)\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b`), `[REDACTED]`},
 	// URL userinfo credentials (https://user:pass@host, https://token:@host, https://token@host).
+	// Password match is greedy up to the last '@' before '/' or whitespace so
+	// passwords containing '@' do not leak their tail.
 	{regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^\s:/@]+:@`), `${1}[REDACTED]@`},
-	{regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^\s:/@]*:)[^\s@]*@`), `${1}[REDACTED]@`},
+	{regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^\s:/@]*:)[^\s/]*@`), `${1}[REDACTED]@`},
 	{regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^\s:/@]+@`), `${1}[REDACTED]@`},
-	// Authorization, Proxy-Authorization, and X-Api-Key headers.
-	{regexp.MustCompile(`(?i)\b((?:proxy-)?authorization|x-api-key)["']?[ \t]*[=:](?:["'][ \t]+|[ \t]*)(?:(?:bearer|basic|token|apikey)[ \t]+)?("[^"\r\n]*"|'[^'\r\n]*'|[^\s,;'"]+)`), `${1}: [REDACTED]`},
+	// Authorization, Proxy-Authorization, and X-Api-Key headers (plain, JSON, and escaped JSON).
+	{regexp.MustCompile(`(?i)\b((?:proxy-)?authorization|x-api-key)(?:\\?["'])?[ \t]*[=:][ \t]*(?:(?:bearer|basic|token|apikey)[ \t]+)?(` + redactAnyQuoted + `|[^\s,;'"]+)`), `${1}: [REDACTED]`},
 	// Cookie and Set-Cookie headers.
-	{regexp.MustCompile(`(?i)\b((?:set-)?cookie)["']?[ \t]*[=:][ \t]*[^\r\n]+`), `${1}: [REDACTED]`},
-	// Unlabelled auth schemes ("Bearer <tok>", "Basic <tok>", "ApiKey <tok>").
-	{regexp.MustCompile(`(?i)\b(bearer|basic|apikey|api[_-]key)[ \t]+[A-Za-z0-9._~+/=-]{8,}`), `${1} [REDACTED]`},
+	{regexp.MustCompile(`(?i)\b((?:set-)?cookie)(?:\\?["'])?[ \t]*[=:][ \t]*(?:` + redactAnyQuoted + `|[^\r\n]+)`), `${1}: [REDACTED]`},
+	// Unlabelled auth schemes ("Bearer <tok>", "ApiKey <tok>"). Unlabelled
+	// "Basic <base64>" is handled by redactUnlabelledBasicAuth below so
+	// ordinary English prose like "Basic authentication" stays intact.
+	{regexp.MustCompile(`(?i)\b(bearer|apikey|api[_-]key)[ \t]+[A-Za-z0-9._~+/=-]{8,}`), `${1} [REDACTED]`},
 	// Common provider API key and PAT prefixes.
 	{regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}\b`), `[REDACTED]`},
 	{regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b`), `[REDACTED]`},
@@ -88,10 +107,16 @@ var secretRedactionPatterns = []struct {
 	{regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`), `[REDACTED]`},
 	// Compact JWTs.
 	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b`), `[REDACTED_JWT]`},
-	// Labelled secret/token/password/api_key assignments (carefully scoped so
-	// ordinary metadata keys like plan_key, summary_key, transcript_key survive).
-	{regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_])(?:[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|signing[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|bearer[_-]?token|session[_-]?token|id[_-]?token|client[_-]?secret|secret|password|passwd|passphrase|credential)[A-Za-z0-9_-]*)["']?[ \t]*[=:][ \t]*)("(?:[^"\r\n]|"")*"|'(?:[^'\r\n]|'')*'|[^\s,;]+)`), `${1}[REDACTED]`},
+	// Labelled secret/token/password/api_key assignments (including generic
+	// singular `token` and `*_token` / `*-token` keys, plus JSON and escaped JSON
+	// quotes). Carefully scoped so ordinary metadata/counter keys like `tokens`,
+	// `prompt_tokens`, `completion_tokens`, `total_tokens`, `token_count`,
+	// `token_limit`, `token_budget`, `token_usage`, `token_type`, `plan_key`,
+	// `summary_key`, and `transcript_key` survive.
+	{regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_])(?:[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|signing[_-]?key|client[_-]?secret|secret|password|passwd|passphrase|credential)[A-Za-z0-9_-]*|[A-Za-z0-9_-]*token)(?:\\?["'])?[ \t]*[=:][ \t]*)(` + redactAnyQuoted + `|[^\s,;]+)`), `${1}[REDACTED]`},
 }
+
+var unlabelledBasicAuthPattern = regexp.MustCompile(`(?i)\b(basic)([ \t]+)([A-Za-z0-9+/=]{8,})\b`)
 
 // redactSecrets sanitizes secrets, bearer tokens, API keys, authorization
 // headers, private keys, and URL credentials from text while preserving
@@ -103,7 +128,50 @@ func redactSecrets(text string) string {
 	for _, rule := range secretRedactionPatterns {
 		text = rule.pattern.ReplaceAllString(text, rule.replacement)
 	}
+	text = redactUnlabelledBasicAuth(text)
 	return text
+}
+
+func redactUnlabelledBasicAuth(text string) string {
+	return unlabelledBasicAuthPattern.ReplaceAllStringFunc(text, func(match string) string {
+		parts := unlabelledBasicAuthPattern.FindStringSubmatch(match)
+		if len(parts) != 4 {
+			return match
+		}
+		if looksLikeBase64BasicToken(parts[3]) {
+			return parts[1] + parts[2] + "[REDACTED]"
+		}
+		return match
+	})
+}
+
+func looksLikeBase64BasicToken(tok string) bool {
+	if eq := strings.IndexByte(tok, '='); eq >= 0 {
+		if eq < len(tok)-2 || strings.Trim(tok[eq:], "=") != "" {
+			return false
+		}
+	}
+	if decoded, err := base64.StdEncoding.DecodeString(tok); err == nil && isBasicCredentialPayload(decoded) {
+		return true
+	}
+	if !strings.Contains(tok, "=") {
+		if decoded, err := base64.RawStdEncoding.DecodeString(tok); err == nil && isBasicCredentialPayload(decoded) {
+			return true
+		}
+	}
+	return strings.ContainsAny(tok, "0123456789+/=")
+}
+
+func isBasicCredentialPayload(b []byte) bool {
+	if !utf8.Valid(b) || !strings.ContainsRune(string(b), ':') {
+		return false
+	}
+	for _, r := range string(b) {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 func redactSlice(items []string) []string {
@@ -220,8 +288,8 @@ func formatOpenCodeTurnComment(mode OpenCodeMode, status, redactedResponse, reda
 }
 
 // postTaskCommentBestEffort reads the task's current ContentVersion and posts a
-// task.comment, retrying once on version_conflict. Failures are logged and never
-// fail the caller's turn.
+// task.comment, retrying on version_conflict up to maxOpenCodeCommentConflictRetries
+// times. Failures are logged and never fail the caller's turn.
 func (a *OpenCodeAdapter) postTaskCommentBestEffort(
 	ctx context.Context,
 	taskID, executionID, actionID, status, body string,
@@ -233,7 +301,7 @@ func (a *OpenCodeAdapter) postTaskCommentBestEffort(
 	sum := sha256.Sum256([]byte(fmt.Sprintf("opencode-comment:%s:%s:%s", executionID, actionID, status)))
 	idemKey := "opencode-comment:" + hex.EncodeToString(sum[:])[:32]
 
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt <= maxOpenCodeCommentConflictRetries; attempt++ {
 		taskView, readErr := a.readTask(ctx, taskID)
 		if readErr != nil {
 			a.logger.Warn("opencode best-effort task.read for comment failed",
@@ -258,8 +326,7 @@ func (a *OpenCodeAdapter) postTaskCommentBestEffort(
 		if commentErr == nil {
 			return
 		}
-		var publicErr *api.Error
-		if attempt == 0 && errors.As(commentErr, &publicErr) && publicErr.Code == api.CodeVersionConflict {
+		if attempt < maxOpenCodeCommentConflictRetries && isOpenCodeVersionConflict(commentErr) {
 			continue
 		}
 		a.logger.Warn("opencode best-effort task.comment failed",
@@ -271,4 +338,15 @@ func (a *OpenCodeAdapter) postTaskCommentBestEffort(
 		)
 		return
 	}
+}
+
+func isOpenCodeVersionConflict(err error) bool {
+	var publicErr *api.Error
+	if errors.As(err, &publicErr) && publicErr.Code == api.CodeVersionConflict {
+		return true
+	}
+	if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
+		return true
+	}
+	return false
 }
