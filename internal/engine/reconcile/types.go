@@ -86,6 +86,15 @@ type CacheMount struct {
 	Key  string
 }
 
+// ScriptFile is one materialized read-only script file projected under
+// /kodema/scripts/<Path>. Files are exported at activation from the exact
+// commit SHA pinned at admission time; the Kernel never reads Git repositories.
+type ScriptFile struct {
+	Path       string
+	Data       []byte
+	Executable bool
+}
+
 // PrepareRequest materializes activation data once per workload and attaches
 // the execution's existing workspace. Preparation failure prevents start.
 type PrepareRequest struct {
@@ -104,6 +113,10 @@ type PrepareRequest struct {
 	// Caches are the declared non-authoritative container caches. The Kernel
 	// copies declared names; the Shell activation layer assigns each scoped Key.
 	Caches []CacheMount
+	// Scripts are the materialized read-only script files projected under
+	// /kodema/scripts. Populated by the Shell activation layer from the
+	// admission-pinned Container.Scripts commits.
+	Scripts []ScriptFile
 	// Secrets are resolved activation-time values for the declared names.
 	Secrets []SecretValue
 	// Inputs are the admitted input values.

@@ -6,7 +6,10 @@
 package kube
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"maps"
+	"sort"
 	"strings"
 
 	"github.com/optimiware/kodema/internal/adapter/runtime/container"
@@ -103,6 +106,18 @@ func activationConfigMapName(workload id.WorkloadID) string {
 	return "kodema-activation-" + container.StableDigest(string(workload))
 }
 
+// scriptsConfigMapName returns the stable read-only scripts ConfigMap name.
+func scriptsConfigMapName(workload id.WorkloadID) string {
+	return "kodema-scripts-" + container.StableDigest(string(workload))
+}
+
+// scriptConfigMapKey maps one clean relative script path to a deterministic,
+// valid Kubernetes ConfigMap key (matching ^[-._a-zA-Z0-9]+$, 34 chars, no '/').
+func scriptConfigMapKey(relPath string) string {
+	sum := sha256.Sum256([]byte("kodema:script:v1\x00" + relPath))
+	return "s-" + hex.EncodeToString(sum[:16])
+}
+
 // credentialSecretName returns the stable credential Secret name.
 func credentialSecretName(workload id.WorkloadID) string {
 	return "kodema-credential-" + container.StableDigest(string(workload))
@@ -164,6 +179,37 @@ func (a *Adapter) activationConfigMap(identity reconcile.EffectIdentity, workspa
 		Data:      data,
 		Immutable: true,
 	}
+}
+
+// scriptsConfigMap builds the dedicated immutable scripts ConfigMap and its
+// ordered projected VolumeItem descriptors.
+func (a *Adapter) scriptsConfigMap(identity reconcile.EffectIdentity, workspaceID id.WorkspaceID, scripts []reconcile.ScriptFile, digest string) (ConfigMap, []preparedScript) {
+	sorted := append([]reconcile.ScriptFile(nil), scripts...)
+	sort.Slice(sorted, func(left, right int) bool { return sorted[left].Path < sorted[right].Path })
+	data := make(map[string][]byte, len(sorted))
+	items := make([]preparedScript, 0, len(sorted))
+	for _, file := range sorted {
+		key := scriptConfigMapKey(file.Path)
+		data[key] = append([]byte(nil), file.Data...)
+		mode := container.ReadOnlyFileMode
+		if file.Executable {
+			mode = workspace.ScriptFileMode
+		}
+		items = append(items, preparedScript{
+			key:  key,
+			path: workspace.ScriptsRoot + "/" + file.Path,
+			mode: mode,
+		})
+	}
+	labels := a.labels(identity, workspaceID)
+	labels[LabelPreparation] = digest
+	return ConfigMap{
+		Name:      scriptsConfigMapName(identity.WorkloadID),
+		Namespace: a.namespace,
+		Labels:    labels,
+		Data:      data,
+		Immutable: true,
+	}, items
 }
 
 // credentialSecret builds the mutable credential and declared-secret mount.
@@ -313,6 +359,23 @@ func (a *Adapter) jobManifest(prepared preparedWorkload, identity reconcile.Effe
 	if prepared.toolboxImage != "" {
 		volumes = append(volumes, Volume{Name: "toolbox", MountPath: workspace.ToolboxRoot, ReadOnly: true, EmptyDir: true})
 	}
+	if prepared.scriptsConfigMap != "" && len(prepared.scripts) > 0 {
+		scriptItems := make([]VolumeItem, len(prepared.scripts))
+		for index, item := range prepared.scripts {
+			scriptItems[index] = VolumeItem{
+				Key:  item.key,
+				Path: item.path,
+				Mode: item.mode,
+			}
+		}
+		volumes = append(volumes, Volume{
+			Name:          "scripts",
+			MountPath:     workspace.ScriptsRoot,
+			ConfigMapName: prepared.scriptsConfigMap,
+			ReadOnly:      true,
+			Items:         scriptItems,
+		})
+	}
 	if prepared.outputDir != "" {
 		if len(previousOutputs) != 0 {
 			volumes = append(volumes, Volume{Name: "previous-outputs", MountPath: workspace.OutputRoot, ConfigMapName: prepared.configMap, ReadOnly: true, Items: previousOutputs})
@@ -341,6 +404,7 @@ func (a *Adapter) jobManifest(prepared preparedWorkload, identity reconcile.Effe
 	}
 	command := workspace.Entrypoint(container.WorkloadScriptPath, workspace.Launch{
 		Toolbox:      prepared.toolboxImage != "",
+		Scripts:      prepared.scriptsConfigMap != "" && len(prepared.scripts) > 0,
 		Outputs:      prepared.outputDir != "",
 		FrameStreams: prepared.toolboxImage != "",
 	})

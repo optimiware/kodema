@@ -10,8 +10,8 @@ The Shell decodes YAML into the Kernel's typed definition. Kernel validates stru
 
 | Location | Supported fields |
 |---|---|
-| Pipeline | `inputs`, literal `env`, ordered `actions`; optional `repository`, `service`, `on.push` |
-| Container action | `name`, `image`, `commands`, literal `env`, `secrets`, `timeout`, optional `outputs`, optional bounded `resources` (`memory`, `cpu`) |
+| Pipeline | `inputs`, literal `env`, optional `scripts`, optional `budget`, ordered `actions`; optional `repository`, `service`, `on.push`, `completes_task` |
+| Container action | `name`, `image`, `commands`, literal `env`, `secrets`, `timeout`, optional `outputs`, optional `caches`, optional `scripts`, optional bounded `resources` (`memory`, `cpu`), optional `budget` |
 | Request action | `name`, `request`, `subject`, `timeout`, optional response `outputs` |
 
 Exactly one action kind is present. Actions are nonempty and uniquely named; no condition, parallel action, dependency declaration, loop, join, skipped state, or dynamic request insertion is supported. Runtime requirements from the admitted model must be supported by the selected adapter; C01 records their exact supported encoding rather than inventing ad hoc YAML extensions.
@@ -38,9 +38,10 @@ Admission verifies declarations and order. Activation resolves from immutable in
 2. Select an existing pipeline's exact current YAML, or authorized inline YAML for a task-free run.
 3. Decode and validate declaration/input/reference/schema/runtime constraints.
 4. Resolve image references to immutable digests through the registry port; reject unsupported/unresolvable images.
-5. Resolve timeout durations from declarations or the configured default; all are finite and within 1 minute–30 days.
-6. Construct a snapshot with exact YAML bytes, SHA-256 of those **bytes**, pinned images, input values, declared secret **names**, runtime requirements, and task conversation/references/metadata if present.
-7. In the admission transaction, recheck current authority and relevant selection/task/resource versions; write queued execution/actions, task changes if any, receipt, audit, and events atomically.
+5. When a pipeline or container action declares `scripts:` (shorthand `repo`, `repo@ref`, `repo@<40-hex-sha>`, or `{repository, ref, path}`; merged pipeline-then-action and deduplicated up to 4 mounts per container), authorize read (`R`) permission for the caller against the tenant's committed `admin/conf/git.conf` through the `ScriptResolver` port, pin every mount to an exact lowercase 40-hex commit SHA (and discovered path), and refuse unconfigured resolvers (`dependency_unavailable`), unauthorized repositories (`forbidden`), missing refs/paths (`not_found`), symlinks/gitlinks/`.git`/`kodema` names, path collisions, or aggregate bounds above 64 files or 512 KiB before execution starts.
+6. Resolve timeout durations from declarations or the configured default; all are finite and within 1 minute–30 days.
+7. Construct a snapshot with exact YAML bytes, SHA-256 of those **bytes**, pinned images, pinned script mounts, input values, declared secret **names**, runtime requirements, and task conversation/references/metadata if present.
+8. In the admission transaction, recheck current authority and relevant selection/task/resource versions; write queued execution/actions, task changes if any, receipt, audit, and events atomically.
 
 Registry and other network calls run before the transaction. If versions changed, rebuild/revalidate rather than commit a mismatched definition. Action deadlines remain unset until activation. Secret values are never resolved or stored in the admission snapshot.
 

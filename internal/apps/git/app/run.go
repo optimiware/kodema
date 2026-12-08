@@ -426,6 +426,7 @@ func newServer(ctx context.Context, config Config) (*Server, error) {
 		Provisioner:       server.provisionRepositoryHTTP,
 		PolicyGranter:     server.grantRepositoryHTTP,
 		PolicyProtector:   server.protectRepositoryHTTP,
+		ScriptExporter:    server.exportScriptsHTTP,
 		ProvisionToken:    provisionToken,
 		MaxBodyBytes:      config.MaxBodyBytes,
 		Timeout:           config.Timeout,
@@ -463,6 +464,12 @@ func (server *Server) prepareServedRepository(ctx context.Context, repository st
 		return "", err
 	}
 	return resourceID, nil
+}
+
+// exportScriptsHTTP handles an authorized POST /_kodema/repositories/export-scripts
+// request using bare-repository git plumbing without creating any working tree.
+func (server *Server) exportScriptsHTTP(ctx context.Context, req git.ExportScriptsHTTPRequest) (git.ExportScriptsHTTPResponse, error) {
+	return server.service.ExportScripts(ctx, req)
 }
 
 // provisionRepositoryHTTP handles an authorized POST /_kodema/repositories

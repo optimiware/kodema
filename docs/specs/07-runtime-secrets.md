@@ -18,6 +18,7 @@ One `Prepare(action)` materializes an activation snapshot and attaches the execu
 | `/kodema/secrets/<NAME>` | Declared activation-time values after policy check |
 | `/kodema/secrets/KODEMA_TOKEN` | Current execution credential; only mutable mounted file |
 | `/kodema/bin/kodema` | The toolbox: the control plane's own static `kodema` binary, read-only and executable (Podman and Kubernetes) |
+| `/kodema/scripts/<path>` | Admitted Git-backed script files (max 64 files, 512 KiB total; `0555` if executable else `0444`), mounted read-only from a content-addressed `0555` host directory on Podman or a dedicated immutable ConfigMap on Kubernetes, and appended to `PATH` strictly after `/kodema/bin` |
 | `/kodema/outputs/<this action>/` | Writable and initially empty, only when the action declares outputs; never read by the Control Plane |
 | `$KODEMA_CA_FILE` | Optional installation CA bundle mounted read-only at `/etc/kodema/ca/ca.crt` on both Podman and Kubernetes |
 
@@ -31,7 +32,7 @@ Replace the container entrypoint with a fail-fast script using the image's shell
 
 The container runtimes start the script through one shared launcher owned by the workspace contract (`workspace.Entrypoint`), identical on Podman and Kubernetes, with `WorkingDir` always set to `/workspace`. The image's shell is the container's first process and runs, in order:
 
-1. the Engine's script, in `/workspace`, with `/kodema/bin` appended to the image's own `PATH` (never replacing it, and never leading with an empty element);
+1. the Engine's script, in `/workspace`, with `/kodema/bin` (when the toolbox is mounted) and `/kodema/scripts` (only when admitted `scripts:` are mounted, always strictly after `/kodema/bin`) appended to the image's own `PATH` (never replacing it, and never leading with an empty element);
 2. only when the action declares outputs and the script exited zero, `/kodema/bin/kodema output push`, replacing the shell.
 
 The exit status is the script's when it failed and the push's otherwise, so a refused submission fails the action through the ordinary exit-status rule. An action that declares no outputs runs step 1 alone. The Process adapter mounts no toolbox and runs the script as before.

@@ -49,6 +49,11 @@ const (
 type Launch struct {
 	// Toolbox reports that the toolbox is mounted at ToolboxRoot.
 	Toolbox bool
+	// Scripts reports that admitted Git-backed scripts are mounted read-only at
+	// ScriptsRoot. When true, ScriptsRoot is appended to PATH after ToolboxRoot
+	// (and after the image's PATH) so mounted scripts can never shadow system
+	// commands or /kodema/bin/kodema.
+	Scripts bool
 	// Outputs reports that the action declares outputs, so its output
 	// directory is mounted writable.
 	Outputs bool
@@ -60,25 +65,36 @@ type Launch struct {
 }
 
 // Entrypoint returns the entrypoint that runs the Kernel's script at
-// scriptPath. Without a toolbox it is the image's shell on the script and
-// nothing else. With one, the shell appends ToolboxRoot to the image's own
-// PATH, never replacing it and never leading with an empty element, and runs
-// the script; when the action also declares outputs and the script exited
-// zero, the shell is replaced by `kodema output push`. When FrameStreams is
-// also set, the toolbox's stateless stream-framing wrapper runs the shell and
-// tags stdout/stderr lines while forwarding signals and preserving exit status.
+// scriptPath. Without a toolbox or scripts mount it is the image's shell on
+// the script and nothing else. With a toolbox and/or scripts mount, the shell
+// appends ToolboxRoot and/or ScriptsRoot (always in that order, after the
+// image's own PATH, never replacing it and never leading with an empty
+// element) and runs the script; when the action also has a toolbox and
+// declares outputs and the script exited zero, the shell is replaced by
+// `kodema output push`. When FrameStreams is also set with a toolbox, the
+// toolbox's stateless stream-framing wrapper runs the shell and tags
+// stdout/stderr lines while forwarding signals and preserving exit status.
 // The exit status is the script's when it failed and the push's otherwise.
 func Entrypoint(scriptPath string, launch Launch) []string {
-	if !launch.Toolbox {
+	if !launch.Toolbox && !launch.Scripts {
 		return []string{script.ShellPath, scriptPath}
 	}
-	command := `export PATH="${PATH:+$PATH:}` + ToolboxRoot + `"; `
-	if launch.Outputs {
+	var pathSuffix string
+	switch {
+	case launch.Toolbox && launch.Scripts:
+		pathSuffix = ToolboxRoot + ":" + ScriptsRoot
+	case launch.Toolbox:
+		pathSuffix = ToolboxRoot
+	default:
+		pathSuffix = ScriptsRoot
+	}
+	command := `export PATH="${PATH:+$PATH:}` + pathSuffix + `"; `
+	if launch.Toolbox && launch.Outputs {
 		command += script.ShellPath + " " + scriptPath + " && exec " + ToolboxPath + " output push"
 	} else {
 		command += "exec " + script.ShellPath + " " + scriptPath
 	}
-	if launch.FrameStreams {
+	if launch.Toolbox && launch.FrameStreams {
 		return []string{ToolboxPath, "_frame", "--", script.ShellPath, "-c", command}
 	}
 	return []string{script.ShellPath, "-c", command}

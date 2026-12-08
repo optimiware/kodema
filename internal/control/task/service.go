@@ -102,7 +102,8 @@ func (service *Service) Create(ctx context.Context, command CreateCommand) (Crea
 	if err := service.authorize(ctx, command.Actor, operation, command.Scope); err != nil {
 		return CreateResult{}, err
 	}
-	if _, err := service.confirmActor(ctx, command.Actor, operation, command.Scope); err != nil {
+	actor, err := service.confirmActor(ctx, command.Actor, operation, command.Scope)
+	if err != nil {
 		return CreateResult{}, err
 	}
 	if command.ParentID != "" {
@@ -194,6 +195,7 @@ func (service *Service) Create(ctx context.Context, command CreateCommand) (Crea
 		}
 		admitted, err := service.admission.Admit(ctx, pipeline.AdmitRequest{
 			Scope:      command.Scope,
+			Actor:      actor,
 			Definition: pipeline.Definition{ID: command.PipelineID},
 			Inputs:     cloneInputs(command.Inputs),
 			Task: pipeline.TaskContext{
@@ -440,6 +442,7 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 	}
 	admitted, err := service.admission.Admit(ctx, pipeline.AdmitRequest{
 		Scope:      command.Scope,
+		Actor:      actor,
 		Definition: pipeline.Definition{ID: targetPipeline},
 		Inputs:     cloneInputs(targetInputs),
 		Task: pipeline.TaskContext{
@@ -554,7 +557,8 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 	if err := service.authorize(ctx, command.Actor, startOperation, command.Scope); err != nil {
 		return RestartResult{}, err
 	}
-	if _, err := service.confirmActor(ctx, command.Actor, startOperation, command.Scope); err != nil {
+	actor, err := service.confirmActor(ctx, command.Actor, startOperation, command.Scope)
+	if err != nil {
 		return RestartResult{}, err
 	}
 	current, err := service.reader.Get(ctx, command.Scope, command.TaskID)
@@ -658,6 +662,7 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 	}
 	admitted, err := service.admission.Admit(ctx, pipeline.AdmitRequest{
 		Scope:      command.Scope,
+		Actor:      actor,
 		Definition: pipeline.Definition{ID: targetPipeline},
 		Inputs:     cloneInputs(targetInputs),
 		Task: pipeline.TaskContext{
@@ -905,7 +910,7 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 	if err != nil {
 		return ReplyResult{}, err
 	}
-	startRead, err := service.initiatorStartRead(ctx, command.Scope, current.Initiator)
+	startRead, initiatorPrincipal, err := service.initiatorStartRead(ctx, command.Scope, current.Initiator)
 	if err != nil {
 		return ReplyResult{}, err
 	}
@@ -945,6 +950,7 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 	}
 	admitted, err := service.admission.Admit(ctx, pipeline.AdmitRequest{
 		Scope:      command.Scope,
+		Actor:      initiatorPrincipal,
 		Definition: pipeline.Definition{ID: current.SelectedPipeline},
 		Inputs:     cloneInputs(current.Inputs),
 		Task: pipeline.TaskContext{
@@ -1489,24 +1495,24 @@ func confirmExecutionBinding(principal identity.Principal, current Task) error {
 // read would let an initiator demoted from engineer to operator-only between
 // this check and the commit pass the in-transaction re-evaluation. Service roles
 // and the execution permission are unchanged.
-func (service *Service) initiatorStartRead(ctx context.Context, scope tenancy.Scope, initiator id.PrincipalID) (authorize.AuthorityRead, error) {
+func (service *Service) initiatorStartRead(ctx context.Context, scope tenancy.Scope, initiator id.PrincipalID) (authorize.AuthorityRead, identity.Principal, error) {
 	registered, ok := authorize.LookupOperation("task.start")
 	if !ok {
-		return authorize.AuthorityRead{}, fault.New(fault.InternalFailure, "operation \"task.start\" is not registered")
+		return authorize.AuthorityRead{}, identity.Principal{}, fault.New(fault.InternalFailure, "operation \"task.start\" is not registered")
 	}
 	requires := registered.Requires
 	read := newAuthorityRead("task.start", unconditionalStartRequires(requires), authorize.CheckMembership, scope, initiator, "", 0)
 	principal, err := service.principals.ReadPrincipal(ctx, identity.PrincipalRequest{Scope: scope, PrincipalID: initiator})
 	if err != nil {
-		return authorize.AuthorityRead{}, err
+		return authorize.AuthorityRead{}, identity.Principal{}, err
 	}
 	if principal.Scope != scope || !principal.Enabled || !requires.Allows(principal) {
-		return authorize.AuthorityRead{}, fault.New(fault.Forbidden, "task initiator no longer holds start authority")
+		return authorize.AuthorityRead{}, identity.Principal{}, fault.New(fault.Forbidden, "task initiator no longer holds start authority")
 	}
 	if len(authorize.ConditionalGrantChecks(registered, principal)) > 0 {
-		return authorize.AuthorityRead{}, fault.New(fault.Forbidden, "task initiator holds only a conditional start grant")
+		return authorize.AuthorityRead{}, identity.Principal{}, fault.New(fault.Forbidden, "task initiator holds only a conditional start grant")
 	}
-	return read, nil
+	return read, principal, nil
 }
 
 // unconditionalStartRequires returns the task.start grant set without the

@@ -2,9 +2,11 @@ package server
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,12 +14,20 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/control/authorize"
+	"github.com/optimiware/kodema/internal/control/identity"
+	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/resource"
 	"github.com/optimiware/kodema/internal/control/service"
+	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/engine/definition"
+	"github.com/optimiware/kodema/internal/engine/reconcile"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 	opsapp "github.com/optimiware/kodema/internal/server/ops"
@@ -27,9 +37,11 @@ const (
 	gitCompanionProvisionPath         = "/_kodema/repositories"
 	gitCompanionGrantPath             = "/_kodema/repositories/grant"
 	gitCompanionProtectPath           = "/_kodema/repositories/protect"
+	gitCompanionExportScriptsPath     = "/_kodema/repositories/export-scripts"
 	gitCompanionTenantPlaceholder     = "{tenant}"
 	gitCompanionTenantCheckValue      = "tenant-check"
 	gitCompanionMaxResponseBytes      = 64 << 10
+	gitCompanionMaxExportResponse     = 2 << 20
 	gitCompanionDefaultTimeout        = 30 * time.Second
 	gitCompanionDefaultServiceID      = "git"
 	gitCompanionDialTimeout           = 30 * time.Second
@@ -38,6 +50,8 @@ const (
 	gitCompanionIdleConnTimeout       = 90 * time.Second
 	gitCompanionTLSHandshakeTimeout   = 10 * time.Second
 	gitCompanionExpectContinueTimeout = 1 * time.Second
+	maxScriptCacheEntries             = 64
+	maxScriptCacheBytes               = 16 << 20
 )
 
 // GitCompanionConfig configures the Shell composition's optional HTTP boundary
@@ -146,9 +160,14 @@ type httpRepositoryProvisioner struct {
 	tokenFile      string
 	client         *http.Client
 	ownedTransport *http.Transport
+	scriptCache    *scriptExportCache
 }
 
-var _ opsapp.RepositoryProvisioner = (*httpRepositoryProvisioner)(nil)
+var (
+	_ opsapp.RepositoryProvisioner = (*httpRepositoryProvisioner)(nil)
+	_ pipeline.ScriptResolver      = (*httpRepositoryProvisioner)(nil)
+	_ ScriptExporter               = (*httpRepositoryProvisioner)(nil)
+)
 
 func newGitCompanionTransport() *http.Transport {
 	return &http.Transport{
@@ -209,6 +228,7 @@ func newHTTPRepositoryProvisioner(cfg Config) (*httpRepositoryProvisioner, error
 		trustedOrigins: origins,
 		tokenFile:      strings.TrimSpace(cfg.GitCompanion.TokenFile),
 		ownedTransport: ownedTransport,
+		scriptCache:    newScriptExportCache(maxScriptCacheEntries, maxScriptCacheBytes),
 		client: &http.Client{
 			Transport: rt,
 			Timeout:   gitCompanionDefaultTimeout,
@@ -536,12 +556,475 @@ func mapGitCompanionError(status int, body []byte) error {
 	case http.StatusBadRequest:
 		return fault.New(fault.InvalidInput, "git companion refused the repository request")
 	case http.StatusForbidden:
-		return fault.New(fault.Forbidden, "git companion refused repository provisioning")
+		return fault.New(fault.Forbidden, "git companion refused repository access")
+	case http.StatusNotFound:
+		return fault.New(fault.NotFound, "git companion resource was not found")
 	case http.StatusConflict:
 		return fault.New(fault.VersionConflict, "repository already exists with a conflicting resource binding")
 	case http.StatusServiceUnavailable, http.StatusGatewayTimeout, http.StatusBadGateway:
 		return fault.New(fault.DependencyUnavailable, "git companion service is temporarily unavailable")
 	default:
 		return fault.New(fault.DependencyUnavailable, fmt.Sprintf("git companion returned status %d", status))
+	}
+}
+
+type gitCompanionActor struct {
+	Roles     []string `json:"roles,omitempty"`
+	Execution bool     `json:"execution,omitempty"`
+	ServiceID string   `json:"service_id,omitempty"`
+}
+
+type gitCompanionExportScriptsRequest struct {
+	TenantID    string             `json:"tenant_id,omitempty"`
+	Repository  string             `json:"repository"`
+	Ref         string             `json:"ref,omitempty"`
+	Commit      string             `json:"commit,omitempty"`
+	Path        string             `json:"path,omitempty"`
+	ResolveOnly bool               `json:"resolve_only,omitempty"`
+	Actor       *gitCompanionActor `json:"actor,omitempty"`
+}
+
+type gitCompanionExportedScriptFile struct {
+	Path       string `json:"path"`
+	Size       int64  `json:"size"`
+	Executable bool   `json:"executable"`
+	DataBase64 string `json:"data_base64,omitempty"`
+}
+
+type gitCompanionExportScriptsResponse struct {
+	Repository   string                           `json:"repository"`
+	Commit       string                           `json:"commit"`
+	ResolvedPath string                           `json:"resolved_path,omitempty"`
+	Files        []gitCompanionExportedScriptFile `json:"files"`
+}
+
+func gitActorFromPrincipal(scope tenancy.Scope, actor authorize.Principal) (*gitCompanionActor, error) {
+	if !actor.Enabled {
+		return nil, fault.New(fault.Forbidden, "actor is disabled")
+	}
+	if actor.Scope.TenantID == "" || !actor.Scope.Contains(scope) {
+		return nil, fault.New(fault.Forbidden, "actor scope does not match admission scope")
+	}
+	switch actor.Kind {
+	case identity.KindHuman:
+		if len(actor.Roles) == 0 {
+			return nil, fault.New(fault.Forbidden, "actor holds no roles to read script repositories")
+		}
+		roles := make([]string, len(actor.Roles))
+		for index, role := range actor.Roles {
+			roles[index] = string(role)
+		}
+		return &gitCompanionActor{Roles: roles}, nil
+	case identity.KindService:
+		if actor.ID == "" {
+			return nil, fault.New(fault.Forbidden, "service actor identity is empty")
+		}
+		return &gitCompanionActor{ServiceID: string(actor.ID)}, nil
+	case identity.KindExecution:
+		return &gitCompanionActor{Execution: true}, nil
+	default:
+		return nil, fault.New(fault.Forbidden, "actor identity is required to authorize script repositories")
+	}
+}
+
+// ResolveScripts authorizes every declared script mount against the tenant's
+// Git companion (committed admin/conf/git.conf), pins each mount to its exact
+// 40-hex commit SHA and resolved path, and enforces aggregate file-count,
+// total-byte, and cross-repository path-collision bounds before admission
+// commits.
+func (p *httpRepositoryProvisioner) ResolveScripts(
+	ctx context.Context,
+	scope tenancy.Scope,
+	actor authorize.Principal,
+	mounts []definition.ScriptMount,
+) ([]definition.ScriptMount, error) {
+	if len(mounts) == 0 {
+		return nil, nil
+	}
+	if err := scope.Validate(); err != nil {
+		return nil, err
+	}
+	if err := definition.ValidateScriptMounts(mounts); err != nil {
+		return nil, err
+	}
+	gitActor, err := gitActorFromPrincipal(scope, actor)
+	if err != nil {
+		return nil, err
+	}
+
+	pinned := make([]definition.ScriptMount, 0, len(mounts))
+	seenPaths := make(map[string]string)
+	var (
+		totalFiles int
+		totalBytes int64
+	)
+	for _, mount := range mounts {
+		resp, err := p.callExportScripts(ctx, scope.TenantID, gitCompanionExportScriptsRequest{
+			TenantID:    string(scope.TenantID),
+			Repository:  mount.Repository,
+			Ref:         mount.Ref,
+			Commit:      mount.Commit,
+			Path:        mount.Path,
+			ResolveOnly: true,
+			Actor:       gitActor,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if !definition.IsHexCommit(resp.Commit) {
+			return nil, fault.New(fault.DependencyUnavailable,
+				fmt.Sprintf("git companion returned an invalid commit for script repository %q", mount.Repository))
+		}
+		if resp.ResolvedPath != "" {
+			if err := definition.ValidateScriptPath(resp.ResolvedPath); err != nil {
+				return nil, fault.Wrap(fault.DependencyUnavailable,
+					fmt.Sprintf("git companion returned an invalid resolved script path for %q", mount.Repository), err)
+			}
+		}
+		if len(resp.Files) == 0 {
+			return nil, fault.New(fault.NotFound,
+				fmt.Sprintf("script repository %q contains no files", mount.Repository))
+		}
+		for _, file := range resp.Files {
+			if err := definition.ValidateScriptFilePath(file.Path); err != nil {
+				return nil, err
+			}
+			if file.Size < 0 {
+				return nil, fault.New(fault.DependencyUnavailable, "git companion returned a negative script file size")
+			}
+			if prevRepo, dup := seenPaths[file.Path]; dup {
+				return nil, fault.New(fault.InvalidInput,
+					fmt.Sprintf("script path %q collides between repositories %q and %q", file.Path, prevRepo, mount.Repository))
+			}
+			for existingPath, existingRepo := range seenPaths {
+				if scriptPathsCollide(existingPath, file.Path) {
+					return nil, fault.New(fault.InvalidInput,
+						fmt.Sprintf("script path %q from %q collides with %q from %q", file.Path, mount.Repository, existingPath, existingRepo))
+				}
+			}
+			seenPaths[file.Path] = mount.Repository
+			totalFiles++
+			if totalFiles > definition.MaxScriptFiles {
+				return nil, fault.New(fault.InvalidInput,
+					fmt.Sprintf("merged script mounts exceed maximum of %d files", definition.MaxScriptFiles))
+			}
+			totalBytes += file.Size
+			if totalBytes > definition.MaxScriptTotalBytes {
+				return nil, fault.New(fault.InvalidInput,
+					fmt.Sprintf("merged script mounts exceed maximum total size of %d bytes", definition.MaxScriptTotalBytes))
+			}
+		}
+		resolvedMount := mount
+		resolvedMount.Commit = resp.Commit
+		resolvedMount.Path = resp.ResolvedPath
+		pinned = append(pinned, resolvedMount)
+	}
+	return pinned, nil
+}
+
+// ExportScripts materializes the read-only script files for a container's
+// admission-pinned script mounts, consulting the bounded in-memory cache keyed
+// by immutable (tenantID, repository, commit, path) before calling the Git
+// companion.
+func (p *httpRepositoryProvisioner) ExportScripts(
+	ctx context.Context,
+	tenantID id.TenantID,
+	mounts []definition.ScriptMount,
+) ([]reconcile.ScriptFile, error) {
+	if len(mounts) == 0 {
+		return nil, nil
+	}
+	if _, err := id.ParseTenantID(string(tenantID)); err != nil {
+		return nil, fault.Wrap(fault.InvalidInput, "script export tenant ID is invalid", err)
+	}
+	if err := definition.ValidateScriptMounts(mounts); err != nil {
+		return nil, err
+	}
+
+	merged := make([]reconcile.ScriptFile, 0)
+	seenPaths := make(map[string]string)
+	var totalBytes int64
+	for _, mount := range mounts {
+		if !definition.IsHexCommit(mount.Commit) {
+			return nil, fault.New(fault.InvalidInput,
+				fmt.Sprintf("script mount %q is not pinned to a 40-hex commit", mount.Repository))
+		}
+		files, err := p.exportOnePinnedMount(ctx, tenantID, mount)
+		if err != nil {
+			return nil, err
+		}
+		for _, file := range files {
+			if err := definition.ValidateScriptFilePath(file.Path); err != nil {
+				return nil, err
+			}
+			if prevRepo, dup := seenPaths[file.Path]; dup {
+				return nil, fault.New(fault.InvalidInput,
+					fmt.Sprintf("script path %q collides between repositories %q and %q", file.Path, prevRepo, mount.Repository))
+			}
+			for existingPath, existingRepo := range seenPaths {
+				if scriptPathsCollide(existingPath, file.Path) {
+					return nil, fault.New(fault.InvalidInput,
+						fmt.Sprintf("script path %q from %q collides with %q from %q", file.Path, mount.Repository, existingPath, existingRepo))
+				}
+			}
+			seenPaths[file.Path] = mount.Repository
+			if len(merged)+1 > definition.MaxScriptFiles {
+				return nil, fault.New(fault.InvalidInput,
+					fmt.Sprintf("merged script mounts exceed maximum of %d files", definition.MaxScriptFiles))
+			}
+			totalBytes += int64(len(file.Data))
+			if totalBytes > definition.MaxScriptTotalBytes {
+				return nil, fault.New(fault.InvalidInput,
+					fmt.Sprintf("merged script mounts exceed maximum total size of %d bytes", definition.MaxScriptTotalBytes))
+			}
+			merged = append(merged, file)
+		}
+	}
+	sort.Slice(merged, func(i, j int) bool { return merged[i].Path < merged[j].Path })
+	return merged, nil
+}
+
+func (p *httpRepositoryProvisioner) exportOnePinnedMount(
+	ctx context.Context,
+	tenantID id.TenantID,
+	mount definition.ScriptMount,
+) ([]reconcile.ScriptFile, error) {
+	key := scriptCacheKey{
+		tenantID:   tenantID,
+		repository: mount.Repository,
+		commit:     mount.Commit,
+		path:       mount.Path,
+	}
+	if p.scriptCache != nil {
+		if cached, ok := p.scriptCache.get(key); ok {
+			return cached, nil
+		}
+	}
+	resp, err := p.callExportScripts(ctx, tenantID, gitCompanionExportScriptsRequest{
+		TenantID:    string(tenantID),
+		Repository:  mount.Repository,
+		Commit:      mount.Commit,
+		Path:        mount.Path,
+		ResolveOnly: false,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if resp.Commit != mount.Commit {
+		return nil, fault.New(fault.DependencyUnavailable,
+			fmt.Sprintf("git companion returned commit %q; expected pinned %q", resp.Commit, mount.Commit))
+	}
+	if len(resp.Files) == 0 {
+		return nil, fault.New(fault.NotFound,
+			fmt.Sprintf("script repository %q contains no files at pinned commit %q", mount.Repository, mount.Commit))
+	}
+	if len(resp.Files) > definition.MaxScriptFiles {
+		return nil, fault.New(fault.InvalidInput,
+			fmt.Sprintf("script repository %q exceeds maximum of %d files", mount.Repository, definition.MaxScriptFiles))
+	}
+	files := make([]reconcile.ScriptFile, 0, len(resp.Files))
+	var mountBytes int64
+	for _, item := range resp.Files {
+		if err := definition.ValidateScriptFilePath(item.Path); err != nil {
+			return nil, err
+		}
+		data, err := base64.StdEncoding.DecodeString(item.DataBase64)
+		if err != nil {
+			return nil, fault.Wrap(fault.DependencyUnavailable,
+				fmt.Sprintf("git companion returned malformed base64 for script %q", item.Path), err)
+		}
+		if item.Size < 0 || int64(len(data)) != item.Size {
+			return nil, fault.New(fault.DependencyUnavailable,
+				fmt.Sprintf("git companion returned size mismatch for script %q", item.Path))
+		}
+		mountBytes += int64(len(data))
+		if mountBytes > definition.MaxScriptTotalBytes {
+			return nil, fault.New(fault.InvalidInput,
+				fmt.Sprintf("script repository %q exceeds maximum total size of %d bytes", mount.Repository, definition.MaxScriptTotalBytes))
+		}
+		files = append(files, reconcile.ScriptFile{
+			Path:       item.Path,
+			Data:       data,
+			Executable: item.Executable,
+		})
+	}
+	if p.scriptCache != nil {
+		p.scriptCache.put(key, files)
+	}
+	return cloneScriptFiles(files), nil
+}
+
+func (p *httpRepositoryProvisioner) callExportScripts(
+	ctx context.Context,
+	tenantID id.TenantID,
+	req gitCompanionExportScriptsRequest,
+) (gitCompanionExportScriptsResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tenant := tenantID
+	if strings.Contains(p.tokenFile, gitCompanionTenantPlaceholder) || strings.Contains(p.adminURL, gitCompanionTenantPlaceholder) {
+		parsed, err := id.ParseTenantID(string(tenantID))
+		if err != nil {
+			return gitCompanionExportScriptsResponse{}, fault.Wrap(fault.InvalidInput,
+				"git companion tenant ID is invalid", err)
+		}
+		tenant = parsed
+	}
+	tokenFile := expandGitCompanionTenant(p.tokenFile, tenant)
+	tokenBytes, err := os.ReadFile(tokenFile)
+	if err != nil {
+		return gitCompanionExportScriptsResponse{}, fault.Wrap(fault.DependencyUnavailable,
+			"git companion provision credential is unavailable", err)
+	}
+	token := strings.TrimSpace(string(tokenBytes))
+	if token == "" {
+		return gitCompanionExportScriptsResponse{}, fault.New(fault.DependencyUnavailable,
+			"git companion provision credential is empty")
+	}
+
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return gitCompanionExportScriptsResponse{}, fault.Wrap(fault.InternalFailure,
+			"encode git script export request", err)
+	}
+	baseURL := expandGitCompanionTenant(p.adminURL, tenant)
+	targetURL := strings.TrimRight(baseURL, "/") + gitCompanionExportScriptsPath
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(payload))
+	if err != nil {
+		return gitCompanionExportScriptsResponse{}, fault.Wrap(fault.InternalFailure,
+			"build git script export request", err)
+	}
+	httpReq.Header.Set("Content-Type", api.MediaType)
+	httpReq.Header.Set("Accept", api.MediaType)
+	httpReq.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := p.client.Do(httpReq)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return gitCompanionExportScriptsResponse{}, ctxErr
+		}
+		return gitCompanionExportScriptsResponse{}, fault.Wrap(fault.DependencyUnavailable,
+			"git companion service is unavailable", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, gitCompanionMaxExportResponse+1))
+	if err != nil || len(body) > gitCompanionMaxExportResponse {
+		return gitCompanionExportScriptsResponse{}, fault.New(fault.DependencyUnavailable,
+			"git companion returned an unreadable script export response")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return gitCompanionExportScriptsResponse{}, mapGitCompanionError(resp.StatusCode, body)
+	}
+	var decoded gitCompanionExportScriptsResponse
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decoded); err != nil {
+		return gitCompanionExportScriptsResponse{}, fault.Wrap(fault.DependencyUnavailable,
+			"git companion returned a malformed script export response", err)
+	}
+	return decoded, nil
+}
+
+func scriptPathsCollide(left, right string) bool {
+	if left == right {
+		return true
+	}
+	return strings.HasPrefix(left, right+"/") || strings.HasPrefix(right, left+"/")
+}
+
+func cloneScriptFiles(files []reconcile.ScriptFile) []reconcile.ScriptFile {
+	if len(files) == 0 {
+		return nil
+	}
+	out := make([]reconcile.ScriptFile, len(files))
+	for i, f := range files {
+		out[i] = reconcile.ScriptFile{
+			Path:       f.Path,
+			Data:       append([]byte(nil), f.Data...),
+			Executable: f.Executable,
+		}
+	}
+	return out
+}
+
+type scriptCacheKey struct {
+	tenantID   id.TenantID
+	repository string
+	commit     string
+	path       string
+}
+
+type scriptCacheEntry struct {
+	key   scriptCacheKey
+	files []reconcile.ScriptFile
+	bytes int64
+}
+
+type scriptExportCache struct {
+	mu         sync.Mutex
+	maxEntries int
+	maxBytes   int64
+	totalBytes int64
+	items      map[scriptCacheKey]*list.Element
+	order      *list.List
+}
+
+func newScriptExportCache(maxEntries int, maxBytes int64) *scriptExportCache {
+	return &scriptExportCache{
+		maxEntries: maxEntries,
+		maxBytes:   maxBytes,
+		items:      make(map[scriptCacheKey]*list.Element),
+		order:      list.New(),
+	}
+}
+
+func (c *scriptExportCache) get(key scriptCacheKey) ([]reconcile.ScriptFile, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	elem, ok := c.items[key]
+	if !ok {
+		return nil, false
+	}
+	c.order.MoveToFront(elem)
+	entry := elem.Value.(*scriptCacheEntry)
+	return cloneScriptFiles(entry.files), true
+}
+
+func (c *scriptExportCache) put(key scriptCacheKey, files []reconcile.ScriptFile) {
+	var size int64
+	for _, f := range files {
+		size += int64(len(f.Data))
+	}
+	if size > c.maxBytes || c.maxEntries <= 0 {
+		return
+	}
+	copied := cloneScriptFiles(files)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if elem, ok := c.items[key]; ok {
+		entry := elem.Value.(*scriptCacheEntry)
+		c.totalBytes -= entry.bytes
+		entry.files = copied
+		entry.bytes = size
+		c.totalBytes += size
+		c.order.MoveToFront(elem)
+	} else {
+		entry := &scriptCacheEntry{key: key, files: copied, bytes: size}
+		elem := c.order.PushFront(entry)
+		c.items[key] = elem
+		c.totalBytes += size
+	}
+	for c.order.Len() > c.maxEntries || c.totalBytes > c.maxBytes {
+		oldest := c.order.Back()
+		if oldest == nil {
+			break
+		}
+		entry := oldest.Value.(*scriptCacheEntry)
+		delete(c.items, entry.key)
+		c.totalBytes -= entry.bytes
+		c.order.Remove(oldest)
 	}
 }

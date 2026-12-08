@@ -127,6 +127,7 @@ func (p *podmanConformanceFixture) InspectLaunched(t *testing.T, identity reconc
 		Labels:          spec.Labels,
 		ActivationFiles: activationFiles,
 		SecretFiles:     secretFiles,
+		ScriptFiles:     map[string]containertest.ScriptFileInfo{},
 		CacheMounts:     map[string]string{},
 	}
 	for _, m := range spec.Mounts {
@@ -136,6 +137,32 @@ func (p *podmanConformanceFixture) InspectLaunched(t *testing.T, identity reconc
 			out.CAMountPath = WorkloadCAPath
 		case m.Destination == workspace.ToolboxRoot && m.ReadOnly:
 			out.HasToolboxMount = true
+		case m.Destination == workspace.ScriptsRoot:
+			out.HasScriptsMount = true
+			out.ScriptsMountReadOnly = m.ReadOnly
+			out.ScriptsMountPath = m.Destination
+			_ = filepath.WalkDir(m.Source, func(path string, d fs.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return nil
+				}
+				rel, relErr := filepath.Rel(m.Source, path)
+				if relErr != nil {
+					return nil
+				}
+				info, statErr := os.Lstat(path)
+				if statErr != nil {
+					t.Fatalf("stat script file %q: %v", path, statErr)
+				}
+				data, readErr := os.ReadFile(path)
+				if readErr != nil {
+					t.Fatalf("read script file %q: %v", path, readErr)
+				}
+				out.ScriptFiles[filepath.ToSlash(rel)] = containertest.ScriptFileInfo{
+					Data: data,
+					Mode: info.Mode(),
+				}
+				return nil
+			})
 		case strings.HasPrefix(m.Destination, workspace.OutputRoot+"/") && !m.ReadOnly:
 			out.HasOutputDir = true
 			out.OutputDirPath = m.Destination

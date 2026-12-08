@@ -214,6 +214,9 @@ func TestReplyQueuesOneFreshExecutionWithUpdatedConversation(t *testing.T) {
 		t.Fatalf("admission calls = %d; want exactly one", env.admission.callCount())
 	}
 	admitted := env.admission.requestsSnapshot()[0]
+	if admitted.Actor.ID != engineerPrincipal {
+		t.Fatalf("admitted actor = %q; want initiator %q (not replier %q)", admitted.Actor.ID, engineerPrincipal, reviewerPrincipal)
+	}
 	if admitted.Definition.ID != pipelineID {
 		t.Fatalf("admitted pipeline = %q; want %q", admitted.Definition.ID, pipelineID)
 	}

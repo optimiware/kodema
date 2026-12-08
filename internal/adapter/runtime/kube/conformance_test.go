@@ -118,6 +118,7 @@ func (k *kubeConformanceFixture) InspectLaunched(t *testing.T, identity reconcil
 		Labels:          job.Labels,
 		ActivationFiles: activationFiles,
 		SecretFiles:     secretFiles,
+		ScriptFiles:     map[string]containertest.ScriptFileInfo{},
 		CacheMounts:     map[string]string{},
 	}
 	for _, v := range spec.Volumes {
@@ -127,6 +128,19 @@ func (k *kubeConformanceFixture) InspectLaunched(t *testing.T, identity reconcil
 			out.CAMountPath = v.Items[0].Path
 		case v.MountPath == workspace.ToolboxRoot && v.ReadOnly:
 			out.HasToolboxMount = true
+		case v.MountPath == workspace.ScriptsRoot:
+			out.HasScriptsMount = true
+			out.ScriptsMountReadOnly = v.ReadOnly
+			out.ScriptsMountPath = v.MountPath
+			if cm, err := k.fake.GetConfigMap(context.Background(), testNamespace, v.ConfigMapName); err == nil {
+				for _, item := range v.Items {
+					rel := strings.TrimPrefix(item.Path, workspace.ScriptsRoot+"/")
+					out.ScriptFiles[rel] = containertest.ScriptFileInfo{
+						Data: append([]byte(nil), cm.Data[item.Key]...),
+						Mode: item.Mode,
+					}
+				}
+			}
 		case strings.HasPrefix(v.MountPath, workspace.OutputRoot+"/") && !v.ReadOnly:
 			out.HasOutputDir = true
 			out.OutputDirPath = v.MountPath

@@ -2,6 +2,7 @@ package executionstore
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/execution"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/engine"
+	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
@@ -251,5 +253,47 @@ func TestStartConcurrentDuplicateReceiptCommitsOnce(t *testing.T) {
 	}
 	if _, err := adapter.Load(context.Background(), scope, loser); err == nil {
 		t.Fatal("the losing duplicate receipt must not commit a second execution")
+	}
+}
+
+func TestStartRoundTripPersistsPinnedContainerScripts(t *testing.T) {
+	adapter, backend := newStore(t)
+	scope := projectScope()
+	seedPipeline(t, backend, scope, 3)
+
+	action := containerAction()
+	pinned := []definition.ScriptMount{
+		{
+			Repository: "platform/toolkit",
+			Ref:        "refs/heads/main",
+			Commit:     strings.Repeat("a", 40),
+			Path:       "bin",
+		},
+		{
+			Repository: "team/helpers",
+			Ref:        "refs/tags/v1.0",
+			Commit:     strings.Repeat("b", 40),
+			Path:       "",
+		},
+	}
+	action.Container.Scripts = pinned
+
+	unit := startUnit(scope, "exec-scripts-1", "start-scripts-1", action)
+	if _, err := adapter.Start(context.Background(), unit); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	aggregate := loadExecution(t, adapter, scope, "exec-scripts-1")
+	if len(aggregate.Actions) != 1 || aggregate.Actions[0].Container == nil {
+		t.Fatalf("actions = %+v; want 1 container action", aggregate.Actions)
+	}
+	got := aggregate.Actions[0].Container.Definition.Scripts
+	if len(got) != len(pinned) {
+		t.Fatalf("persisted Container.Scripts = %+v; want %+v", got, pinned)
+	}
+	for i := range pinned {
+		if got[i] != pinned[i] {
+			t.Fatalf("persisted Container.Scripts[%d] = %+v; want %+v", i, got[i], pinned[i])
+		}
 	}
 }

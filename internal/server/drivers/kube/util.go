@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"encoding/base64"
 	"maps"
+	"strings"
 )
 
 // encodeConfigMapKey encodes one absolute activation path as a Kubernetes-safe
-// ConfigMap key. Kubernetes keys may only contain [-._a-zA-Z0-9], so the path
-// travels as unpadded base64url.
+// ConfigMap key. Kubernetes keys may only contain [-._a-zA-Z0-9], so paths
+// starting with '/' travel as unpadded base64url; already-valid non-path keys
+// (such as deterministic "s-<hex>" script keys) travel verbatim.
 func encodeConfigMapKey(value string) string {
+	if !strings.HasPrefix(value, "/") {
+		return value
+	}
 	return base64.RawURLEncoding.EncodeToString([]byte(value))
 }
 

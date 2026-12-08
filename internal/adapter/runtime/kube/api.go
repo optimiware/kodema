@@ -397,27 +397,35 @@ type preparedCache struct {
 	subPath   string
 }
 
+type preparedScript struct {
+	key  string
+	path string
+	mode os.FileMode
+}
+
 type preparedWorkload struct {
-	identity        reconcile.EffectIdentity
-	digest          string
-	workspace       id.WorkspaceID
-	project         id.ProjectID
-	role            string
-	actionName      id.ActionName
-	taskID          id.TaskID
-	container       containerDeclaration
-	claimName       string
-	configMap       string
-	secret          string
-	job             string
-	activationPaths []string
-	secretNames     []id.SecretName
-	toolboxImage    string
-	caSecret        string
-	gitURL          string
-	outputDir       string
-	caches          []preparedCache
-	resources       Resources
+	identity         reconcile.EffectIdentity
+	digest           string
+	workspace        id.WorkspaceID
+	project          id.ProjectID
+	role             string
+	actionName       id.ActionName
+	taskID           id.TaskID
+	container        containerDeclaration
+	claimName        string
+	configMap        string
+	scriptsConfigMap string
+	secret           string
+	job              string
+	activationPaths  []string
+	scripts          []preparedScript
+	secretNames      []id.SecretName
+	toolboxImage     string
+	caSecret         string
+	gitURL           string
+	outputDir        string
+	caches           []preparedCache
+	resources        Resources
 }
 
 // containerDeclaration is the subset of the admitted container declaration the

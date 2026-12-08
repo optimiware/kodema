@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/engine/script"
@@ -63,6 +64,9 @@ func (action AdmittedAction) Validate() error {
 		if err := definition.ValidateCaches(action.Container.Caches); err != nil {
 			return err
 		}
+		if err := definition.ValidateScriptMounts(action.Container.Scripts); err != nil {
+			return err
+		}
 		if err := definition.ValidateBudget(action.Container.Budget); err != nil {
 			return err
 		}
@@ -94,6 +98,7 @@ type TaskContext struct {
 // (defaulting to true when neither specifies it).
 type AdmitRequest struct {
 	Scope          tenancy.Scope
+	Actor          authorize.Principal
 	Definition     Definition
 	Inputs         map[id.InputKey]string
 	Requirements   []string
@@ -110,19 +115,24 @@ type AdmissionResult struct {
 	Actions         []AdmittedAction
 }
 
-// AdmissionConfig supplies the pre-admission registry resolver and the scoped
-// definition reader. The reader is required only for stored definitions.
+// AdmissionConfig supplies the pre-admission registry resolver, optional Git
+// script resolver, and the scoped definition reader. The reader is required
+// only for stored definitions; Scripts is required only when a pipeline
+// declares `scripts:`.
 type AdmissionConfig struct {
 	Resolver Resolver
 	Reader   Reader
+	Scripts  ScriptResolver
 }
 
 // AdmissionService orchestrates strict decode, input/reference validation,
-// registry digest pinning and immutable snapshot construction. Registry calls
-// stay outside every commit; this service never owns a commit port.
+// registry digest pinning, Git script authorization/pinning, and immutable
+// snapshot construction. External resolver calls stay outside every commit;
+// this service never owns a commit port.
 type AdmissionService struct {
 	resolver Resolver
 	reader   Reader
+	scripts  ScriptResolver
 }
 
 // NewAdmissionService validates the admission boundary dependencies.
@@ -130,7 +140,7 @@ func NewAdmissionService(config AdmissionConfig) (*AdmissionService, error) {
 	if config.Resolver == nil {
 		return nil, fault.New(fault.InternalFailure, "admission requires a registry resolver")
 	}
-	return &AdmissionService{resolver: config.Resolver, reader: config.Reader}, nil
+	return &AdmissionService{resolver: config.Resolver, reader: config.Reader, scripts: config.Scripts}, nil
 }
 
 // Admit selects one definition, validates its declarations and inputs, pins
@@ -175,7 +185,7 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 		description = request.Task.Description
 		conversation = request.Task.Conversation
 	}
-	actions, images, secretNames, err := service.admitActions(ctx, parsed.pipeline, request.DefaultTimeout)
+	actions, images, secretNames, err := service.admitActions(ctx, request.Scope, request.Actor, parsed.pipeline, request.DefaultTimeout)
 	if err != nil {
 		return AdmissionResult{}, err
 	}
@@ -248,11 +258,16 @@ func (service *AdmissionService) selectDefinition(ctx context.Context, request A
 	return Definition{}, fault.New(fault.InvalidInput, "admission requires a stored or inline definition")
 }
 
-func (service *AdmissionService) admitActions(ctx context.Context, pipeline definition.Pipeline, defaultTimeout time.Duration) ([]AdmittedAction, []PinnedImage, []id.SecretName, error) {
+func (service *AdmissionService) admitActions(ctx context.Context, scope tenancy.Scope, actor authorize.Principal, pipeline definition.Pipeline, defaultTimeout time.Duration) ([]AdmittedAction, []PinnedImage, []id.SecretName, error) {
 	actions := make([]AdmittedAction, 0, len(pipeline.Actions))
 	images := make([]PinnedImage, 0)
 	secretNames := make([]id.SecretName, 0)
 	secretSeen := make(map[id.SecretName]bool)
+	type resolvedRefKey struct {
+		repository string
+		ref        string
+	}
+	pinnedCommits := make(map[resolvedRefKey]string)
 	for index, action := range pipeline.Actions {
 		timeout, err := resolveActionTimeout(action.Timeout, defaultTimeout)
 		if err != nil {
@@ -273,6 +288,63 @@ func (service *AdmissionService) admitActions(ctx context.Context, pipeline defi
 			}
 			if err := definition.ValidateBudget(container.Budget); err != nil {
 				return nil, nil, nil, err
+			}
+			mergedScripts := definition.MergeScriptMounts(pipeline.Scripts, container.Scripts)
+			if len(mergedScripts) > 0 {
+				if err := definition.ValidateScriptMounts(mergedScripts); err != nil {
+					return nil, nil, nil, err
+				}
+				if service.scripts == nil {
+					return nil, nil, nil, fault.New(fault.DependencyUnavailable,
+						fmt.Sprintf("action %q declares scripts but no Git script resolver is configured", action.Name))
+				}
+				toResolve := make([]definition.ScriptMount, len(mergedScripts))
+				for i, mount := range mergedScripts {
+					key := resolvedRefKey{
+						repository: mount.Repository,
+						ref:        mount.EffectiveRef(),
+					}
+					if prevCommit, ok := pinnedCommits[key]; ok && mount.Commit == "" {
+						mount.Commit = prevCommit
+					}
+					toResolve[i] = mount
+				}
+				resolvedScripts, err := service.scripts.ResolveScripts(ctx, scope, actor, toResolve)
+				if err != nil {
+					return nil, nil, nil, scriptResolverFault(action.Name, err)
+				}
+				if len(resolvedScripts) != len(mergedScripts) {
+					return nil, nil, nil, fault.New(fault.DependencyUnavailable,
+						fmt.Sprintf("action %q script resolver returned %d mounts; want %d", action.Name, len(resolvedScripts), len(mergedScripts)))
+				}
+				if err := definition.ValidateScriptMounts(resolvedScripts); err != nil {
+					return nil, nil, nil, fault.Wrap(fault.DependencyUnavailable,
+						fmt.Sprintf("action %q script resolver returned invalid script mount", action.Name), err)
+				}
+				for i, pinned := range resolvedScripts {
+					if !definition.IsHexCommit(pinned.Commit) {
+						return nil, nil, nil, fault.New(fault.DependencyUnavailable,
+							fmt.Sprintf("action %q script mount %q did not pin to an immutable 40-hex commit", action.Name, pinned.Repository))
+					}
+					if pinned.Repository != mergedScripts[i].Repository {
+						return nil, nil, nil, fault.New(fault.DependencyUnavailable,
+							fmt.Sprintf("action %q script resolver changed repository %q to %q", action.Name, mergedScripts[i].Repository, pinned.Repository))
+					}
+					if toResolve[i].Commit != "" && pinned.Commit != toResolve[i].Commit {
+						return nil, nil, nil, fault.New(fault.DependencyUnavailable,
+							fmt.Sprintf("action %q script resolver changed pinned commit %q to %q", action.Name, toResolve[i].Commit, pinned.Commit))
+					}
+					if mergedScripts[i].Path != "" && pinned.Path != mergedScripts[i].Path {
+						return nil, nil, nil, fault.New(fault.DependencyUnavailable,
+							fmt.Sprintf("action %q script resolver changed explicit path %q to %q", action.Name, mergedScripts[i].Path, pinned.Path))
+					}
+					key := resolvedRefKey{
+						repository: mergedScripts[i].Repository,
+						ref:        mergedScripts[i].EffectiveRef(),
+					}
+					pinnedCommits[key] = pinned.Commit
+				}
+				container.Scripts = resolvedScripts
 			}
 			image := container.Image
 			resolved, err := service.resolver.Resolve(ctx, ResolveRequest{Reference: image})
@@ -316,6 +388,23 @@ func (service *AdmissionService) admitActions(ctx context.Context, pipeline defi
 		actions = append(actions, admitted)
 	}
 	return actions, images, secretNames, nil
+}
+
+// scriptResolverFault preserves typed authorization, validation, not-found and
+// deadline faults from ScriptResolver while failing closed on unclassified
+// errors as dependency_unavailable.
+func scriptResolverFault(action id.ActionName, err error) error {
+	if class, ok := fault.ClassOf(err); ok {
+		detail, hasDetail := fault.MessageOf(err)
+		switch class {
+		case fault.Forbidden, fault.NotFound, fault.InvalidInput, fault.DependencyUnavailable, fault.DeadlineExpired:
+			if hasDetail && strings.TrimSpace(detail) != "" {
+				return fault.Wrap(class, fmt.Sprintf("action %q: %s", action, detail), err)
+			}
+			return err
+		}
+	}
+	return fault.Wrap(fault.DependencyUnavailable, fmt.Sprintf("action %q: script repository resolver is unavailable", action), err)
 }
 
 func resolveActionTimeout(explicit, fallback time.Duration) (time.Duration, error) {
@@ -383,6 +472,7 @@ func cloneContainer(container definition.Container) definition.Container {
 	cloned.Secrets = append([]id.SecretName(nil), container.Secrets...)
 	cloned.Outputs = append([]id.OutputKey(nil), container.Outputs...)
 	cloned.Caches = append([]string(nil), container.Caches...)
+	cloned.Scripts = append([]definition.ScriptMount(nil), container.Scripts...)
 	if container.Resources != nil {
 		resources := *container.Resources
 		cloned.Resources = &resources

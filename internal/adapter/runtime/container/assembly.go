@@ -229,6 +229,21 @@ func PreparationDigest(request reconcile.PrepareRequest, materialization workspa
 			writeDigestString(digest, cache.Key)
 		}
 	}
+	if len(request.Scripts) > 0 {
+		writeDigestString(digest, "scripts:present")
+		scripts := append([]reconcile.ScriptFile(nil), request.Scripts...)
+		sort.Slice(scripts, func(left, right int) bool { return scripts[left].Path < scripts[right].Path })
+		writeDigestCount(digest, len(scripts))
+		for _, scriptFile := range scripts {
+			writeDigestString(digest, scriptFile.Path)
+			if scriptFile.Executable {
+				writeDigestString(digest, "x")
+			} else {
+				writeDigestString(digest, "r")
+			}
+			writeDigestBytes(digest, scriptFile.Data)
+		}
+	}
 	writeDigestString(digest, kodemaURL)
 	writeDigestCount(digest, len(materialization.Files))
 	for _, file := range materialization.Files {
@@ -263,6 +278,25 @@ func writeDigestString(digest hash.Hash, value string) {
 func writeDigestBytes(digest hash.Hash, value []byte) {
 	fmt.Fprintf(digest, "%d:", len(value))
 	digest.Write(value)
+}
+
+// ScriptsDigest returns a deterministic lowercase SHA-256 hex digest over the
+// sorted materialized script file paths, executable bits, and contents.
+func ScriptsDigest(files []reconcile.ScriptFile) string {
+	sorted := append([]reconcile.ScriptFile(nil), files...)
+	sort.Slice(sorted, func(left, right int) bool { return sorted[left].Path < sorted[right].Path })
+	digest := sha256.New()
+	writeDigestCount(digest, len(sorted))
+	for _, file := range sorted {
+		writeDigestString(digest, file.Path)
+		if file.Executable {
+			writeDigestString(digest, "x")
+		} else {
+			writeDigestString(digest, "r")
+		}
+		writeDigestBytes(digest, file.Data)
+	}
+	return hex.EncodeToString(digest.Sum(nil))
 }
 
 // WorkloadRole returns the optional kodema.dev/role label value for a prepared

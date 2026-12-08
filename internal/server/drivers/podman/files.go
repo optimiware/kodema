@@ -243,7 +243,33 @@ func (f *Files) Rename(ctx context.Context, from, to string) error {
 	return nil
 }
 
-// RemoveAll removes one confined tree. An absent path is clean.
+// Chmod sets the permission bits on one confined regular file or directory
+// without following symlinks.
+func (f *Files) Chmod(ctx context.Context, path string, mode os.FileMode) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	confined, err := f.confine(path)
+	if err != nil {
+		return err
+	}
+	info, err := os.Lstat(confined)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fault.New(fault.Forbidden, "podman chmod target is a symlink")
+	}
+	if err := os.Chmod(confined, mode); err != nil {
+		return fault.Wrap(fault.DependencyUnavailable, "podman chmod failed", err)
+	}
+	return nil
+}
+
+// RemoveAll removes one confined tree. An absent path is clean. Read-only
+// directories inside the confined tree are restored to owner-writable before
+// unlinking so read-only host mounts (such as 0555 script directories) clean
+// up reliably.
 func (f *Files) RemoveAll(ctx context.Context, path string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -252,8 +278,31 @@ func (f *Files) RemoveAll(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
+	makeTreeRemovable(confined)
 	if err := os.RemoveAll(confined); err != nil {
 		return fault.Wrap(fault.DependencyUnavailable, "podman removal failed", err)
 	}
 	return nil
+}
+
+func makeTreeRemovable(root string) {
+	info, err := os.Lstat(root)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return
+	}
+	if info.Mode().Perm()&0o200 == 0 {
+		_ = os.Chmod(root, info.Mode().Perm()|0o700)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		if entry.IsDir() {
+			makeTreeRemovable(filepath.Join(root, entry.Name()))
+		}
+	}
 }

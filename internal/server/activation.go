@@ -59,10 +59,17 @@ const (
 	EnvLLMOpenCodeBaseURL  = "KODEMA_LLM_OPENCODE_BASE_URL"
 )
 
+// ScriptExporter exports materialized read-only script files for a container's
+// admission-pinned script mounts.
+type ScriptExporter interface {
+	ExportScripts(ctx context.Context, tenantID id.TenantID, mounts []kerneldefinition.ScriptMount) ([]kernelengine.ScriptFile, error)
+}
+
 // activationMaterializer builds the secret values and the current execution
 // credential of one committed activation.
 type activationMaterializer struct {
 	resolver    secret.Resolver
+	scripts     ScriptExporter
 	lookup      store.CredentialLookup
 	credentials token.CredentialReader
 	tenantKeys  token.TenantKeyReader
@@ -107,6 +114,7 @@ func newActivationMaterializer(config activationMaterializerConfig) (*activation
 	}
 	return &activationMaterializer{
 		resolver:       config.Resolver,
+		scripts:        config.Scripts,
 		lookup:         config.Lookup,
 		credentials:    config.Credentials,
 		tenantKeys:     config.TenantKeys,
@@ -124,6 +132,7 @@ func newActivationMaterializer(config activationMaterializerConfig) (*activation
 // activationMaterializerConfig binds every activation dependency.
 type activationMaterializerConfig struct {
 	Resolver    secret.Resolver
+	Scripts     ScriptExporter
 	Lookup      store.CredentialLookup
 	Credentials token.CredentialReader
 	TenantKeys  token.TenantKeyReader
@@ -189,6 +198,20 @@ func (materializer *activationMaterializer) prepare(ctx context.Context, request
 			return request, "", err
 		}
 		request.Caches = caches
+	}
+	if len(request.Container.Scripts) > 0 {
+		if materializer.scripts == nil {
+			return request, "", fault.New(fault.DependencyUnavailable,
+				"container declares script mounts but no Git script exporter is configured")
+		}
+		exported, err := materializer.scripts.ExportScripts(ctx, scope.TenantID, request.Container.Scripts)
+		if err != nil {
+			return request, "", err
+		}
+		if err := workspace.ValidateScriptMountsMatch(request.Container.Scripts, exported); err != nil {
+			return request, "", err
+		}
+		request.Scripts = exported
 	}
 	if materializer.models != nil && materializer.models.enabledForScope(scope) && materializer.workloadURL != "" {
 		request.Container.Env = injectModelProxyEnv(

@@ -76,6 +76,9 @@ func (a *Adapter) Prepare(ctx context.Context, request reconcile.PrepareRequest)
 	if err := workspace.ValidateCacheMounts(request.Container.Caches, request.Caches); err != nil {
 		return reconcile.Preparation{}, err
 	}
+	if err := workspace.ValidateScriptMountsMatch(request.Container.Scripts, request.Scripts); err != nil {
+		return reconcile.Preparation{}, err
+	}
 	if err := container.ValidatePinnedImage(request.Container.Image); err != nil {
 		return reconcile.Preparation{}, err
 	}
@@ -152,6 +155,26 @@ func (a *Adapter) Prepare(ctx context.Context, request reconcile.PrepareRequest)
 	}
 	if err := checkStoredActivationConfigMap(storedConfigMap, request.Identity, request.WorkspaceID, string(a.tenant), digest); err != nil {
 		return reconcile.Preparation{}, err
+	}
+	var scriptsCMName string
+	var preparedScripts []preparedScript
+	if len(request.Scripts) > 0 {
+		scriptsCM, items := a.scriptsConfigMap(request.Identity, request.WorkspaceID, request.Scripts, digest)
+		storedScriptsCM, err := a.cluster.PutConfigMap(ctx, scriptsCM)
+		if err != nil {
+			if errors.Is(err, ErrConflict) {
+				return reconcile.Preparation{}, fault.New(fault.ChangedIdempotencyContent, "scripts snapshot content changed for the same workload identity")
+			}
+			return reconcile.Preparation{}, fault.Wrap(fault.DependencyUnavailable, "scripts snapshot write outcome is unknown", err)
+		}
+		if !storedScriptsCM.Immutable {
+			return reconcile.Preparation{}, fault.New(fault.Forbidden, "scripts snapshot is not immutable")
+		}
+		if err := checkStoredActivationConfigMap(storedScriptsCM, request.Identity, request.WorkspaceID, string(a.tenant), digest); err != nil {
+			return reconcile.Preparation{}, err
+		}
+		scriptsCMName = scriptsCM.Name
+		preparedScripts = items
 	}
 	caFile := ""
 	if plan.CASecret != "" {
@@ -248,18 +271,20 @@ func (a *Adapter) Prepare(ctx context.Context, request reconcile.PrepareRequest)
 			image: request.Container.Image,
 			env:   append([]definition.EnvVar(nil), request.Container.Env...),
 		},
-		claimName:       claimName,
-		configMap:       configMap.Name,
-		secret:          secret.Name,
-		job:             workloadJobName(request.Identity.WorkloadID),
-		activationPaths: activationPaths,
-		toolboxImage:    plan.Image,
-		caSecret:        plan.CASecret,
-		gitURL:          plan.GitURL,
-		outputDir:       outputDir,
-		caches:          caches,
-		secretNames:     secretNames,
-		resources:       resources,
+		claimName:        claimName,
+		configMap:        configMap.Name,
+		scriptsConfigMap: scriptsCMName,
+		secret:           secret.Name,
+		job:              workloadJobName(request.Identity.WorkloadID),
+		activationPaths:  activationPaths,
+		scripts:          preparedScripts,
+		toolboxImage:     plan.Image,
+		caSecret:         plan.CASecret,
+		gitURL:           plan.GitURL,
+		outputDir:        outputDir,
+		caches:           caches,
+		secretNames:      secretNames,
+		resources:        resources,
 	}
 	a.mu.Lock()
 	a.prepared[request.Identity.WorkloadID] = prepared
@@ -448,6 +473,11 @@ func (a *Adapter) Start(ctx context.Context, request reconcile.StartRequest) (re
 	}
 	if _, err := a.cluster.GetConfigMap(ctx, a.namespace, prepared.configMap); err != nil {
 		return unknown("activation snapshot is unavailable", fault.Wrap(fault.DependencyUnavailable, "activation snapshot is unavailable", err))
+	}
+	if prepared.scriptsConfigMap != "" {
+		if _, err := a.cluster.GetConfigMap(ctx, a.namespace, prepared.scriptsConfigMap); err != nil {
+			return unknown("scripts snapshot is unavailable", fault.Wrap(fault.DependencyUnavailable, "scripts snapshot is unavailable", err))
+		}
 	}
 	if _, err := a.cluster.GetSecret(ctx, a.namespace, prepared.secret); err != nil {
 		return unknown("credential secret is unavailable", fault.Wrap(fault.DependencyUnavailable, "credential secret is unavailable", err))
@@ -833,6 +863,11 @@ func (a *Adapter) Remove(ctx context.Context, request reconcile.RemoveRequest) (
 		return a.cluster.DeleteConfigMap(ctx, a.namespace, activationConfigMapName(request.Identity.WorkloadID))
 	}); err != nil {
 		return reconcile.Removal{Detail: retainedDetail(claimName, "activation snapshot deletion failed: "+err.Error())}, nil
+	}
+	if err := deleteResource(func(ctx context.Context) error {
+		return a.cluster.DeleteConfigMap(ctx, a.namespace, scriptsConfigMapName(request.Identity.WorkloadID))
+	}); err != nil {
+		return reconcile.Removal{Detail: retainedDetail(claimName, "scripts snapshot deletion failed: "+err.Error())}, nil
 	}
 	if err := deleteResource(func(ctx context.Context) error {
 		return a.cluster.DeleteSecret(ctx, a.namespace, credentialSecretName(request.Identity.WorkloadID))

@@ -41,23 +41,34 @@ type Options struct {
 	WithCacheClaim bool
 }
 
+// ScriptFileInfo holds the materialized bytes and file mode of one projected
+// script file under /kodema/scripts.
+type ScriptFileInfo struct {
+	Data []byte
+	Mode os.FileMode
+}
+
 // LaunchedWorkload is the normalized view of a launched container/Job spec and
 // its materialized activation & secret files.
 type LaunchedWorkload struct {
-	WorkingDir      string
-	Command         []string
-	FrameStreams    bool
-	Env             map[string]string
-	EnvList         []string
-	Labels          map[string]string
-	ActivationFiles map[string][]byte
-	SecretFiles     map[string][]byte
-	HasCAMount      bool
-	CAMountPath     string
-	HasToolboxMount bool
-	HasOutputDir    bool
-	OutputDirPath   string
-	CacheMounts     map[string]string
+	WorkingDir           string
+	Command              []string
+	FrameStreams         bool
+	Env                  map[string]string
+	EnvList              []string
+	Labels               map[string]string
+	ActivationFiles      map[string][]byte
+	SecretFiles          map[string][]byte
+	HasCAMount           bool
+	CAMountPath          string
+	HasToolboxMount      bool
+	HasScriptsMount      bool
+	ScriptsMountReadOnly bool
+	ScriptsMountPath     string
+	ScriptFiles          map[string]ScriptFileInfo
+	HasOutputDir         bool
+	OutputDirPath        string
+	CacheMounts          map[string]string
 }
 
 // Fixture adapts one concrete container runtime adapter and its deterministic
@@ -108,6 +119,9 @@ func Run(t *testing.T, factory Factory) {
 	})
 	t.Run("NamedCacheMounts", func(t *testing.T) {
 		runCacheTests(t, factory)
+	})
+	t.Run("ScriptMounts", func(t *testing.T) {
+		runScriptTests(t, factory)
 	})
 	t.Run("WorkspacePort", func(t *testing.T) {
 		runWorkspacePortTests(t, factory)
@@ -1381,6 +1395,139 @@ func runCacheTests(t *testing.T, factory Factory) {
 }
 
 // ---------------------------------------------------------------------------
+// 8b. Git-backed script mounts (/kodema/scripts on PATH)
+// ---------------------------------------------------------------------------
+
+func runScriptTests(t *testing.T, factory Factory) {
+	pinnedCommit := strings.Repeat("a", 40)
+	sampleMount := definition.ScriptMount{
+		Repository: "platform/toolkit",
+		Ref:        "refs/heads/main",
+		Commit:     pinnedCommit,
+		Path:       "bin",
+	}
+	sampleScripts := []reconcile.ScriptFile{
+		{Path: "deploy", Data: []byte("#!/bin/sh\necho deploy\n"), Executable: true},
+		{Path: "lib/helper.sh", Data: []byte("helper() { echo hi; }\n"), Executable: false},
+		{Path: "sub/run-check", Data: []byte("#!/bin/sh\necho check\n"), Executable: true},
+	}
+
+	t.Run("mounts /kodema/scripts read-only with PATH after /kodema/bin and preserves subdirs and modes", func(t *testing.T) {
+		fx := factory(t, Options{WithToolbox: true})
+		req := fx.Request()
+		req.Container.Scripts = []definition.ScriptMount{sampleMount}
+		req.Scripts = sampleScripts
+
+		mustPrepare(t, fx, context.Background(), req)
+		mustStart(t, fx, context.Background(), req)
+		w := fx.InspectLaunched(t, req.Identity)
+
+		if !w.HasScriptsMount || !w.ScriptsMountReadOnly || w.ScriptsMountPath != workspace.ScriptsRoot {
+			t.Fatalf("scripts mount = (present=%v, ro=%v, path=%q); want (true, true, %q)",
+				w.HasScriptsMount, w.ScriptsMountReadOnly, w.ScriptsMountPath, workspace.ScriptsRoot)
+		}
+		wantCmd := workspace.Entrypoint(container.WorkloadScriptPath, workspace.Launch{
+			Toolbox:      true,
+			Scripts:      true,
+			Outputs:      len(req.Container.Outputs) > 0,
+			FrameStreams: w.FrameStreams,
+		})
+		if !slices.Equal(w.Command, wantCmd) {
+			t.Fatalf("Command = %q; want %q", w.Command, wantCmd)
+		}
+		joined := strings.Join(w.Command, " ")
+		binIdx := strings.Index(joined, workspace.ToolboxRoot)
+		scriptsIdx := strings.Index(joined, workspace.ScriptsRoot)
+		if binIdx < 0 || scriptsIdx <= binIdx {
+			t.Fatalf("PATH must append %s after %s: %q", workspace.ScriptsRoot, workspace.ToolboxRoot, joined)
+		}
+		if len(w.ScriptFiles) != len(sampleScripts) {
+			t.Fatalf("script files = %d (%v); want %d", len(w.ScriptFiles), mapKeys(w.ScriptFiles), len(sampleScripts))
+		}
+		for _, want := range sampleScripts {
+			got, ok := w.ScriptFiles[want.Path]
+			if !ok {
+				t.Fatalf("missing materialized script %q", want.Path)
+			}
+			if !bytes.Equal(got.Data, want.Data) {
+				t.Errorf("script %q data = %q; want %q", want.Path, got.Data, want.Data)
+			}
+			wantMode := container.ReadOnlyFileMode
+			if want.Executable {
+				wantMode = workspace.ScriptFileMode
+			}
+			if got.Mode.Perm() != wantMode {
+				t.Errorf("script %q mode = %o; want %o", want.Path, got.Mode.Perm(), wantMode)
+			}
+		}
+	})
+
+	t.Run("works without toolbox and leaves PATH untouched when scripts absent", func(t *testing.T) {
+		fx := factory(t, Options{WithToolbox: false})
+		req := fx.Request()
+		req.Container.Scripts = []definition.ScriptMount{sampleMount}
+		req.Scripts = sampleScripts
+
+		mustPrepare(t, fx, context.Background(), req)
+		mustStart(t, fx, context.Background(), req)
+		w := fx.InspectLaunched(t, req.Identity)
+
+		if !w.HasScriptsMount || !w.ScriptsMountReadOnly {
+			t.Fatalf("expected read-only scripts mount without toolbox: present=%v ro=%v", w.HasScriptsMount, w.ScriptsMountReadOnly)
+		}
+		wantCmd := workspace.Entrypoint(container.WorkloadScriptPath, workspace.Launch{Scripts: true})
+		if !slices.Equal(w.Command, wantCmd) {
+			t.Fatalf("Command = %q; want %q", w.Command, wantCmd)
+		}
+	})
+
+	t.Run("mutating scripts on retry returns ChangedIdempotencyContent", func(t *testing.T) {
+		fx := factory(t, Options{})
+		req := fx.Request()
+		req.Container.Scripts = []definition.ScriptMount{sampleMount}
+		req.Scripts = sampleScripts
+		mustPrepare(t, fx, context.Background(), req)
+
+		mutated := clonePrepareRequest(req)
+		mutated.Scripts[0].Data = []byte("#!/bin/sh\necho changed\n")
+		_, err := fx.Client().Prepare(context.Background(), mutated)
+		requireFault(t, err, fault.ChangedIdempotencyContent, "mutated script content")
+
+		mutatedMode := clonePrepareRequest(req)
+		mutatedMode.Scripts[0].Executable = false
+		_, err = fx.Client().Prepare(context.Background(), mutatedMode)
+		requireFault(t, err, fault.ChangedIdempotencyContent, "mutated script executable bit")
+	})
+
+	t.Run("refuses invalid script sets before launch", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			declared []definition.ScriptMount
+			files    []reconcile.ScriptFile
+		}{
+			{"declared without files", []definition.ScriptMount{sampleMount}, nil},
+			{"traversal path", []definition.ScriptMount{sampleMount}, []reconcile.ScriptFile{{Path: "../escape", Data: []byte("x"), Executable: true}}},
+			{"reserved kodema name", []definition.ScriptMount{sampleMount}, []reconcile.ScriptFile{{Path: "kodema", Data: []byte("x"), Executable: true}}},
+			{"dot-git path", []definition.ScriptMount{sampleMount}, []reconcile.ScriptFile{{Path: ".git/config", Data: []byte("x")}}},
+			{"file dir collision", []definition.ScriptMount{sampleMount}, []reconcile.ScriptFile{{Path: "a", Data: []byte("x")}, {Path: "a/b", Data: []byte("y")}}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				fx := factory(t, Options{})
+				req := fx.Request()
+				req.Container.Scripts = tc.declared
+				req.Scripts = tc.files
+				_, err := fx.Client().Prepare(context.Background(), req)
+				requireFault(t, err, fault.InvalidInput, tc.name)
+				if fx.LaunchCount() != 0 {
+					t.Fatalf("refused script request launched %d workloads", fx.LaunchCount())
+				}
+			})
+		}
+	})
+}
+
+// ---------------------------------------------------------------------------
 // 9. Shared reconcile.Workspace port invariants
 // ---------------------------------------------------------------------------
 
@@ -1473,7 +1620,18 @@ func clonePrepareRequest(req reconcile.PrepareRequest) reconcile.PrepareRequest 
 	cp.Container.Secrets = append([]id.SecretName(nil), req.Container.Secrets...)
 	cp.Container.Outputs = append([]id.OutputKey(nil), req.Container.Outputs...)
 	cp.Container.Caches = append([]string(nil), req.Container.Caches...)
+	cp.Container.Scripts = append([]definition.ScriptMount(nil), req.Container.Scripts...)
 	cp.Caches = append([]reconcile.CacheMount(nil), req.Caches...)
+	if req.Scripts != nil {
+		cp.Scripts = make([]reconcile.ScriptFile, len(req.Scripts))
+		for i, s := range req.Scripts {
+			cp.Scripts[i] = reconcile.ScriptFile{
+				Path:       s.Path,
+				Data:       append([]byte(nil), s.Data...),
+				Executable: s.Executable,
+			}
+		}
+	}
 	cp.Secrets = append([]reconcile.SecretValue(nil), req.Secrets...)
 	if req.Inputs != nil {
 		cp.Inputs = make(map[id.InputKey]string, len(req.Inputs))

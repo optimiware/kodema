@@ -46,7 +46,11 @@ const (
 	// toolboxDirectory holds shared installation copies of the toolbox, keyed
 	// by binary digest, bind-mounted read-only at /kodema/bin.
 	toolboxDirectory = ".toolbox"
-	// executableMode is the mode of the installed toolbox binary.
+	// scriptsDirectory holds shared content-addressed read-only script bundles
+	// keyed by digest, bind-mounted read-only at /kodema/scripts.
+	scriptsDirectory = ".scripts"
+	// executableMode is the mode of the installed toolbox binary and executable
+	// script files and read-only script directories.
 	executableMode = os.FileMode(0o555)
 )
 
@@ -75,9 +79,11 @@ type preparedWorkload struct {
 	memoryBytes     int64
 	cpuMillicores   int64
 	hasToolbox      bool
+	hasScripts      bool
 	hasCA           bool
 	caDir           string
 	toolboxDir      string
+	scriptsDir      string
 	gitURL          string
 	activationPaths []string
 	secretNames     []id.SecretName
@@ -200,13 +206,21 @@ func (a *Adapter) containerSpec(prepared preparedWorkload, identity reconcile.Ef
 			ReadOnly:    true,
 		})
 	}
-	// Toolbox, outputs, and caches nest inside the read-only activation bind on
-	// empty mount points created by Prepare.
+	// Toolbox, scripts, outputs, and caches nest inside the read-only activation
+	// bind on empty mount points created by Prepare.
 	if prepared.hasToolbox && prepared.toolboxDir != "" {
 		mounts = append(mounts, Mount{
 			Type:        "bind",
 			Source:      prepared.toolboxDir,
 			Destination: workspace.ToolboxRoot,
+			ReadOnly:    true,
+		})
+	}
+	if prepared.hasScripts && prepared.scriptsDir != "" {
+		mounts = append(mounts, Mount{
+			Type:        "bind",
+			Source:      prepared.scriptsDir,
+			Destination: workspace.ScriptsRoot,
 			ReadOnly:    true,
 		})
 	}
@@ -250,6 +264,7 @@ func (a *Adapter) containerSpec(prepared preparedWorkload, identity reconcile.Ef
 		Image: prepared.image,
 		Entrypoint: workspace.Entrypoint(entrypointScriptPath, workspace.Launch{
 			Toolbox: prepared.hasToolbox,
+			Scripts: prepared.hasScripts,
 			Outputs: prepared.outputs,
 		}),
 		Env:           env,
@@ -272,6 +287,9 @@ func mountPoints(prepared preparedWorkload) ([]string, error) {
 	points := []string{workspace.SecretRoot}
 	if prepared.hasToolbox {
 		points = append(points, workspace.ToolboxRoot)
+	}
+	if prepared.hasScripts {
+		points = append(points, workspace.ScriptsRoot)
 	}
 	if prepared.outputs {
 		outputs, err := workspace.OutputDirectory(prepared.actionName)

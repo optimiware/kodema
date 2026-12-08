@@ -81,6 +81,7 @@ type manifest struct {
 	Env         []string                 `json:"env"`
 	SecretNames []id.SecretName          `json:"secret_names,omitempty"`
 	Caches      []CacheMount             `json:"caches,omitempty"`
+	ScriptsDir  string                   `json:"scripts_dir,omitempty"`
 	Digest      string                   `json:"digest"`
 }
 
@@ -333,6 +334,20 @@ func snapshotDigest(request reconcile.PrepareRequest, env []string, materializat
 		for _, cache := range request.Caches {
 			writeDigestString(digest, cache.Name)
 			writeDigestString(digest, cache.Key)
+		}
+	}
+	if len(request.Scripts) > 0 {
+		writeDigestString(digest, "scripts")
+		scripts := append([]reconcile.ScriptFile(nil), request.Scripts...)
+		sort.Slice(scripts, func(left, right int) bool { return scripts[left].Path < scripts[right].Path })
+		for _, s := range scripts {
+			writeDigestString(digest, s.Path)
+			if s.Executable {
+				writeDigestString(digest, "x")
+			} else {
+				writeDigestString(digest, "r")
+			}
+			writeDigestString(digest, string(s.Data))
 		}
 	}
 	return hex.EncodeToString(digest.Sum(nil))

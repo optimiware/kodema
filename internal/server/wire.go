@@ -209,9 +209,25 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	if err != nil {
 		return nil, err
 	}
+	var (
+		repositoryProvisioner opsapp.RepositoryProvisioner
+		scriptResolver        pipeline.ScriptResolver
+		scriptExporter        ScriptExporter
+	)
+	if cfg.GitCompanion != nil {
+		provisioner, err := newHTTPRepositoryProvisioner(cfg)
+		if err != nil {
+			return nil, err
+		}
+		builder.addStop("git-companion-transport", provisioner.Close)
+		repositoryProvisioner = provisioner
+		scriptResolver = provisioner
+		scriptExporter = provisioner
+	}
 	admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
 		Resolver: environment.registry,
 		Reader:   pipelinesAdapter,
+		Scripts:  scriptResolver,
 	})
 	if err != nil {
 		return nil, err
@@ -402,6 +418,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	}
 	activation, err := newActivationMaterializer(activationMaterializerConfig{
 		Resolver:    activationSecrets,
+		Scripts:     scriptExporter,
 		Lookup:      environment.credentials,
 		Credentials: identityAdapter,
 		TenantKeys:  identityAdapter,
@@ -619,15 +636,6 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		cipher:     environment.cipher,
 		keyVersion: environment.keyVersion,
 		associated: tenantDerivationAssociated(cfg.InstallationID, environment.keyVersion),
-	}
-	var repositoryProvisioner opsapp.RepositoryProvisioner
-	if cfg.GitCompanion != nil {
-		provisioner, err := newHTTPRepositoryProvisioner(cfg)
-		if err != nil {
-			return nil, err
-		}
-		builder.addStop("git-companion-transport", provisioner.Close)
-		repositoryProvisioner = provisioner
 	}
 	bindings, err := opsapp.Bindings(opsapp.Dependencies{
 		Tenancy:        tenancyAdmin,

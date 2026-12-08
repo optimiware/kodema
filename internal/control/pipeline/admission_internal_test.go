@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/optimiware/kodema/internal/control/authorize"
+	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
@@ -46,7 +48,7 @@ func TestAdmitActionsRefusesEmptyRequestDeclaration(t *testing.T) {
 	}
 	for _, refusal := range refusals {
 		t.Run(refusal.name, func(t *testing.T) {
-			_, _, _, err := service.admitActions(context.Background(), definition.Pipeline{
+			_, _, _, err := service.admitActions(context.Background(), tenancy.Scope{TenantID: "t-1", ProjectID: "p-1"}, authorize.Principal{}, definition.Pipeline{
 				Actions: []definition.Action{{
 					Name:    id.ActionName("review"),
 					Request: &refusal.request,
