@@ -163,7 +163,13 @@ func (bootstrap *Bootstrap) validate() error {
 func (bootstrap *Bootstrap) roles() ([]tenancy.Role, error) {
 	names := bootstrap.AdminRoles
 	if len(names) == 0 {
-		names = []string{string(tenancy.RoleAdmin)}
+		names = []string{
+			string(tenancy.RoleAdmin),
+			string(tenancy.RoleEngineer),
+			string(tenancy.RoleReviewer),
+			string(tenancy.RoleOperator),
+			string(tenancy.RoleViewer),
+		}
 	}
 	roles := make([]tenancy.Role, len(names))
 	for index, name := range names {

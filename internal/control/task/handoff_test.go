@@ -331,8 +331,8 @@ func TestReplyQueuesOneFreshExecutionWithUpdatedConversation(t *testing.T) {
 			t.Fatalf("reply initiator start read requires the conditional operator role: %+v", startAuthority.Required)
 		}
 	}
-	if !reflect.DeepEqual(startAuthority.Required.HumanRoles, []tenancy.Role{tenancy.RoleEngineer}) {
-		t.Fatalf("reply initiator start read human roles = %v; want engineer only", startAuthority.Required.HumanRoles)
+	if !reflect.DeepEqual(startAuthority.Required.HumanRoles, []tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}) {
+		t.Fatalf("reply initiator start read human roles = %v; want [admin engineer]", startAuthority.Required.HumanRoles)
 	}
 	if !reflect.DeepEqual(startAuthority.Required.ServiceRoles, []tenancy.Role{tenancy.RoleEngineer}) {
 		t.Fatalf("reply initiator start read service roles = %v; want the registry engineer grant unchanged", startAuthority.Required.ServiceRoles)

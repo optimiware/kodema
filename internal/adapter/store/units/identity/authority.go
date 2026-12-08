@@ -461,12 +461,12 @@ func (a *Adapter) readFact(ctx context.Context, read authorize.AuthorityRead) (a
 		}
 		row, err := a.executor.Read(ctx, read.Scope, resourcesTable, read.TargetID)
 		if err != nil {
-			// resource.binding.register's ownership read is satisfied by
-			// ABSENCE because the register decision rule replaces the
-			// executor read and creates the row at commit. update, delete,
-			// read and report keep the existing-row rule and report
+			// resource.binding.register and repository.create ownership reads
+			// are satisfied by ABSENCE because the register decision rule
+			// replaces the executor read and creates the row at commit. update,
+			// delete, read and report keep the existing-row rule and report
 			// not_found for an absent row.
-			if read.Operation == registerBindingOperation {
+			if read.Operation == registerBindingOperation || read.Operation == "repository.create" {
 				if class, ok := fault.ClassOf(err); ok && class == fault.NotFound {
 					fact.Allowed = true
 					fact.Version = 0

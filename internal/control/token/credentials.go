@@ -2,12 +2,13 @@
 //
 // service.credential.issue, service.credential.rotate and
 // service.credential.revoke are public registry operations, not raw Manager
-// calls. CredentialAdmin authorizes the human Admin against the declared
-// matrix, re-reads the current principal and the target service/credential
-// state, builds the receipt, audit, event and authority-read intent, and
-// delegates the atomic nonce/expiry mutation to the existing token.Manager. The
-// Manager keeps the TTL, nonce, derivation, delivery and replay rules
-// unchanged.
+// calls. CredentialAdmin authorizes the human caller against the declared
+// matrix (Admin for rotate, revoke and tenant-scoped issue; Admin or Engineer
+// for project-scoped issue), re-reads the current principal and the target
+// service/credential state, builds the receipt, audit, event and
+// authority-read intent, and delegates the atomic nonce/expiry mutation to the
+// existing token.Manager. The Manager keeps the TTL, nonce, derivation,
+// delivery and replay rules unchanged.
 //
 // Authorization, current-principal confirmation and the disabled-service
 // refusal run before any mutation port call. The durable receipt is then
@@ -323,18 +324,19 @@ func (admin *CredentialAdmin) confirmActor(ctx context.Context, actor authorize.
 	if principal.Kind != actor.Kind {
 		return fault.New(fault.Forbidden, "current principal kind does not match the authenticated actor")
 	}
-	if !op.Requires.Allows(principal) {
+	if !op.RequiresForScope(scope).Allows(principal) {
 		return fault.New(fault.Forbidden, fmt.Sprintf("principal does not currently hold the grant for %q", op.Name))
 	}
 	return nil
 }
 
 func credentialAuthorityReads(op authorize.Operation, scope tenancy.Scope, principal id.PrincipalID, serviceID service.ServiceID) []authorize.AuthorityRead {
+	required := op.RequiresForScope(scope)
 	reads := make([]authorize.AuthorityRead, 0, len(op.Authority))
 	for _, check := range op.Authority {
 		read := authorize.AuthorityRead{
 			Operation:   op.Name,
-			Required:    op.Requires,
+			Required:    required,
 			Check:       check,
 			Scope:       scope,
 			PrincipalID: principal,

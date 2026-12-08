@@ -795,8 +795,9 @@ func TestMultiProjectTenantScopedIDAddressedOperations(t *testing.T) {
 		}
 	}
 
-	// Tenant-admin can read secretTask (tenant-wide RoleAdmin allows task.read)
-	// but is forbidden on task.start in secret-project (no engineer role there).
+	// Tenant-admin can read and start secretTask in secret-project via
+	// tenant-wide RoleAdmin (operational superset); secretTask has no selected
+	// pipeline so the authorized call reaches input validation (invalid_input).
 	if _, err := invoke("jwt-tenant-admin", "task.read", `{}`, "", nil,
 		map[string]string{"task": secretTask.TaskID}); err != nil {
 		t.Fatalf("tenant-admin task.read in secret-project: %v", err)
@@ -804,9 +805,9 @@ func TestMultiProjectTenantScopedIDAddressedOperations(t *testing.T) {
 	sv1 := secretTask.LifecycleVersion
 	if _, err := invoke("jwt-tenant-admin", "task.start", `{}`, "id92-ta-start-secret", &sv1,
 		map[string]string{"task": secretTask.TaskID}); err == nil {
-		t.Fatal("tenant-admin task.start in secret-project unexpectedly succeeded")
-	} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
-		t.Fatalf("tenant-admin task.start in secret-project = %v; want forbidden", err)
+		t.Fatal("tenant-admin task.start in secret-project unexpectedly succeeded without a selected pipeline")
+	} else if class, ok := fault.ClassOf(err); !ok || class != fault.InvalidInput {
+		t.Fatalf("tenant-admin task.start in secret-project = %v; want invalid_input", err)
 	}
 
 	// 5. Zero-membership OIDC user gets uniform unauthenticated for both

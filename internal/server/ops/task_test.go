@@ -5,6 +5,10 @@ import (
 	"testing"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/control/identity"
+	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/fault"
+	"github.com/optimiware/kodema/internal/id"
 )
 
 // TestTaskFamily drives the real task service through its full conversation
@@ -326,5 +330,68 @@ func TestTaskInboxWaitingItemCarriesQuestionProjection(t *testing.T) {
 	}
 	if _, err := codec.EncodeResult(inbox); err != nil {
 		t.Fatalf("encoded task.inbox result refused: %v", err)
+	}
+}
+
+// TestTaskCommentRoleMatrix verifies ops-level authorization for task.comment:
+// admin, engineer, reviewer and operator are allowed to comment on a task,
+// while viewer is denied with forbidden.
+func TestTaskCommentRoleMatrix(t *testing.T) {
+	h := newHarness(t)
+	pipelineID := applyPipeline(t, h)
+
+	createdRaw, err := h.invoke(t, testToken, "task.create", jsonBody(t, map[string]any{
+		"title":       "Role matrix task",
+		"description": "verify task.comment role matrix",
+		"pipeline_id": pipelineID,
+		"inputs":      map[string]string{},
+	}), map[string]string{"project": testProject})
+	if err != nil {
+		t.Fatalf("task.create: %v", err)
+	}
+	var created api.TaskCreateResult
+	decodeResult(t, createdRaw, &created)
+
+	projectScope := tenancy.Scope{TenantID: testTenant, ProjectID: testProject}
+	version := created.ContentVersion
+
+	for _, tc := range []struct {
+		tok   string
+		id    id.PrincipalID
+		role  tenancy.Role
+		allow bool
+	}{
+		{"tok-comment-admin", "comment-admin", tenancy.RoleAdmin, true},
+		{"tok-comment-eng", "comment-eng", tenancy.RoleEngineer, true},
+		{"tok-comment-rev", "comment-rev", tenancy.RoleReviewer, true},
+		{"tok-comment-op", "comment-op", tenancy.RoleOperator, true},
+		{"tok-comment-view", "comment-view", tenancy.RoleViewer, false},
+	} {
+		h.seedMembership(t, projectScope, "m-"+string(tc.id), tc.id, 1, tc.role)
+		h.principals.principals[tc.tok] = identity.Principal{
+			ID: tc.id, Kind: identity.KindHuman, Scope: projectScope,
+			Roles: []tenancy.Role{tc.role}, Enabled: true, Version: 1,
+		}
+		resRaw, err := h.invokeVersion(t, tc.tok, "task.comment",
+			jsonBody(t, map[string]any{"body": "comment from " + string(tc.role)}),
+			version, map[string]string{"task": created.TaskID})
+		if tc.allow {
+			if err != nil {
+				t.Fatalf("task.comment as %s: %v", tc.role, err)
+			}
+			var commentRes api.TaskCommentResult
+			decodeResult(t, resRaw, &commentRes)
+			if commentRes.ContentVersion != version+1 {
+				t.Fatalf("task.comment as %s content_version = %d; want %d", tc.role, commentRes.ContentVersion, version+1)
+			}
+			version = commentRes.ContentVersion
+		} else {
+			if err == nil {
+				t.Fatalf("task.comment as %s unexpectedly succeeded", tc.role)
+			}
+			if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+				t.Fatalf("task.comment as %s err = %v; want forbidden", tc.role, err)
+			}
+		}
 	}
 }

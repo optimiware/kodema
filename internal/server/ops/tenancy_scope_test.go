@@ -5,9 +5,11 @@ import (
 	"testing"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/fault"
+	"github.com/optimiware/kodema/internal/id"
 )
 
 // membershipRows returns the committed membership rows of one principal in one
@@ -220,5 +222,106 @@ func TestMembershipListAndResourceBindingReadConfirmCurrentAuthority(t *testing.
 		t.Fatal("membership.list succeeded after tenant-admin membership deletion")
 	} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
 		t.Fatalf("membership.list after revocation = %v; want forbidden", err)
+	}
+}
+
+// TestTenantScopedMembershipsAndAllHumanList verifies tenant-wide
+// membership.grant/list/revoke (omitting project_id) and that all tenant-wide
+// human roles can list memberships while only admins can grant or revoke.
+func TestTenantScopedMembershipsAndAllHumanList(t *testing.T) {
+	h := newHarness(t)
+	tenantScope := tenancy.Scope{TenantID: testTenant}
+
+	// Tenant-wide admin grants a tenant-wide engineer membership (no project).
+	granted, err := h.invokeKey(t, "token-admin", "membership.grant",
+		`{"roles":["engineer"]}`, "tenant-grant-alice",
+		map[string]string{"principal": "alice-eng"})
+	if err != nil {
+		t.Fatalf("tenant membership.grant: %v", err)
+	}
+	var grantRes api.MembershipGrantResult
+	decodeResult(t, granted, &grantRes)
+	if grantRes.Version != 1 {
+		t.Fatalf("grant version = %d; want 1", grantRes.Version)
+	}
+	if rows := membershipRows(t, h, tenantScope, "alice-eng"); len(rows) != 1 {
+		t.Fatalf("tenant membership rows = %d; want 1", len(rows))
+	}
+
+	// Register tenant-wide engineer, reviewer, operator, viewer and verify all can call membership.list.
+	for _, tc := range []struct {
+		tok  string
+		id   id.PrincipalID
+		role tenancy.Role
+	}{
+		{"tok-t-eng", "alice-eng", tenancy.RoleEngineer},
+		{"tok-t-rev", "bob-rev", tenancy.RoleReviewer},
+		{"tok-t-op", "carol-op", tenancy.RoleOperator},
+		{"tok-t-view", "dave-view", tenancy.RoleViewer},
+	} {
+		if tc.id != "alice-eng" {
+			h.seedMembership(t, tenantScope, "m-t-"+string(tc.id), tc.id, 1, tc.role)
+		}
+		h.principals.principals[tc.tok] = identity.Principal{
+			ID: tc.id, Kind: identity.KindHuman, Scope: tenantScope,
+			Roles: []tenancy.Role{tc.role}, Enabled: true, Version: 1,
+		}
+		listed, err := h.invoke(t, tc.tok, "membership.list", `{}`, nil)
+		if err != nil {
+			t.Fatalf("%s tenant membership.list: %v", tc.role, err)
+		}
+		var listRes api.MembershipListResult
+		decodeResult(t, listed, &listRes)
+		foundAlice := false
+		for _, m := range listRes.Memberships {
+			if m.PrincipalID == "alice-eng" {
+				foundAlice = true
+				break
+			}
+		}
+		if !foundAlice {
+			t.Fatalf("%s tenant membership.list did not include alice-eng: %+v", tc.role, listRes.Memberships)
+		}
+		// Non-admin roles remain forbidden on membership.grant.
+		if _, err := h.invokeKey(t, tc.tok, "membership.grant", `{"roles":["viewer"]}`, "deny-grant-"+string(tc.id), map[string]string{"principal": "other-user"}); err == nil {
+			t.Fatalf("%s unexpectedly succeeded on membership.grant", tc.role)
+		} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+			t.Fatalf("%s membership.grant = %v; want forbidden", tc.role, err)
+		}
+	}
+
+	// Project-scoped principals (even holding all roles including admin in
+	// their project) cannot list, grant, or revoke tenant-wide memberships.
+	for _, tc := range []struct {
+		op    string
+		input string
+		route map[string]string
+	}{
+		{"membership.list", `{}`, nil},
+		{"membership.grant", `{"roles":["viewer"]}`, map[string]string{"principal": "proj-scope-target"}},
+		{"membership.revoke", `{}`, map[string]string{"principal": "alice-eng"}},
+	} {
+		if _, err := h.invokeVersion(t, testToken, tc.op, tc.input, 1, tc.route); err == nil {
+			t.Fatalf("project-scoped principal unexpectedly succeeded on tenant %s", tc.op)
+		} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+			t.Fatalf("project-scoped principal tenant %s = %v; want forbidden", tc.op, err)
+		}
+	}
+	if rows := membershipRows(t, h, tenantScope, "proj-scope-target"); len(rows) != 0 {
+		t.Fatalf("project-scoped grant leaked tenant row: %+v", rows)
+	}
+
+	// Tenant-wide admin revokes alice-eng's tenant membership (no project).
+	revoked, err := h.invokeVersion(t, "token-admin", "membership.revoke", `{}`, 1, map[string]string{"principal": "alice-eng"})
+	if err != nil {
+		t.Fatalf("tenant membership.revoke: %v", err)
+	}
+	var revRes api.MembershipRevokeResult
+	decodeResult(t, revoked, &revRes)
+	if revRes.Version != 2 {
+		t.Fatalf("revoke version = %d; want 2", revRes.Version)
+	}
+	if rows := membershipRows(t, h, tenantScope, "alice-eng"); len(rows) != 0 {
+		t.Fatalf("revoked tenant membership still exists: %+v", rows)
 	}
 }

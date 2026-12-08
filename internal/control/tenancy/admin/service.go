@@ -375,13 +375,21 @@ func (s *Service) CreateProject(ctx context.Context, command ProjectCreateComman
 	if err != nil {
 		return ProjectCreateResult{}, err
 	}
+	authority := authorityReads(op, scope, command.Actor.ID)
+	if command.RequireAdmin {
+		for index := range authority {
+			if authority[index].Check == authorize.CheckMembership {
+				authority[index].Required.HumanRoles = []tenancy.Role{tenancy.RoleAdmin}
+			}
+		}
+	}
 	unit := ProjectCreateUnit{
 		Project:    project,
 		At:         at,
 		Receipt:    record,
 		Audit:      []event.Audit{audit},
 		Events:     []event.Envelope{envelope},
-		Authority:  authorityReads(op, scope, command.Actor.ID),
+		Authority:  authority,
 		PostCommit: []event.PostCommitEffect{publishEffect()},
 	}
 	committed, err := s.projectCreate.CreateProject(ctx, unit)

@@ -110,7 +110,7 @@ func RunWithDeps(ctx context.Context, config Config, args []string, ports Ports,
 		return runKV(ctx, config, args[1:], ports, deps)
 	case "whoami":
 		return runWhoami(ctx, config, args[1:], ports, deps)
-	case "member":
+	case "member", "membership":
 		return runMember(ctx, config, args[1:], ports, deps)
 	case "project":
 		return runProject(ctx, config, args[1:], ports, deps)
@@ -245,7 +245,18 @@ func runCall(ctx context.Context, config Config, args []string, ports Ports, dep
 	}
 
 	if field := operationRouteParamField(operation, "project"); field != "" {
-		if projectID := resolveProject(projectFlag, config, deps); projectID != "" {
+		var projectID string
+		switch operation {
+		case "membership.grant", "membership.revoke", "membership.list":
+			var projErr error
+			projectID, projErr = resolveExplicitProject(projectFlag, seen["--project"], config, deps)
+			if projErr != nil {
+				return usage(ports.Err, projErr.Error())
+			}
+		default:
+			projectID = resolveProject(projectFlag, config, deps)
+		}
+		if projectID != "" {
 			if updated, ok := injectDefaultStringField(request.Input, field, projectID); ok {
 				request.Input = updated
 			}

@@ -191,8 +191,8 @@ func TestPipelineStartAlternateRouteInventory(t *testing.T) {
 	}
 
 	alternates := api.AlternateRoutes()
-	if len(alternates) != 5 {
-		t.Fatalf("api.AlternateRoutes() has %d rows; want 5", len(alternates))
+	if len(alternates) != 8 {
+		t.Fatalf("api.AlternateRoutes() has %d rows; want 8", len(alternates))
 	}
 	alternate := alternates[0]
 	if alternate.Operation != "pipeline.start" ||
@@ -835,17 +835,22 @@ func TestPipelineStartRegistryAuthority(t *testing.T) {
 	for _, role := range operation.Requires.ServiceRoles {
 		service = append(service, string(role))
 	}
-	if !reflect.DeepEqual(human, []string{"engineer"}) {
-		t.Errorf("pipeline.start human roles = %v; want [engineer]", human)
+	if !reflect.DeepEqual(human, []string{"admin", "engineer"}) {
+		t.Errorf("pipeline.start human roles = %v; want [admin engineer]", human)
 	}
 	if !reflect.DeepEqual(service, []string{"engineer"}) {
 		t.Errorf("pipeline.start service roles = %v; want [engineer]", service)
 	}
-	for _, denied := range []string{"operator", "reviewer", "viewer", "admin"} {
+	for _, denied := range []string{"operator", "reviewer", "viewer"} {
 		for _, granted := range append(append([]string(nil), human...), service...) {
 			if granted == denied {
-				t.Errorf("pipeline.start grants the %s role; only engineer is granted", denied)
+				t.Errorf("pipeline.start grants the %s role; not permitted", denied)
 			}
+		}
+	}
+	for _, granted := range service {
+		if granted == "admin" {
+			t.Errorf("pipeline.start grants admin to a service; services never hold admin")
 		}
 	}
 

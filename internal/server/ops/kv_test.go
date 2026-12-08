@@ -179,9 +179,9 @@ func TestKVPutGetAuthorizationIsolationAndMCPParity(t *testing.T) {
 	h.principals.principals["tok-exec-expired"] = execExpired
 	h.buildRouter(t)
 
-	// Allowed kv.put actors: engineer, operator, reviewer, roleless service, active execution.
+	// Allowed kv.put actors: admin, engineer, operator, reviewer, roleless service, active execution.
 	var storedKey string
-	for _, tok := range []string{"tok-eng", "tok-op", "tok-rev", "tok-svc-roleless", "tok-exec-active"} {
+	for _, tok := range []string{"tok-admin-only", "tok-eng", "tok-op", "tok-rev", "tok-svc-roleless", "tok-exec-active"} {
 		res, err := h.invoke(t, tok, "kv.put", jsonBody(t, map[string]any{
 			"text": "written by " + tok,
 		}), map[string]string{"project": testProject})
@@ -212,8 +212,8 @@ func TestKVPutGetAuthorizationIsolationAndMCPParity(t *testing.T) {
 		t.Fatalf("idempotent kv.put = %+v; want existed=true key=%s", reputOut, storedKey)
 	}
 
-	// Denied kv.put actors: viewer, pure admin, disabled service, finished execution, expired execution.
-	for _, tok := range []string{"tok-viewer", "tok-admin-only", "tok-svc-disabled", "tok-exec-done", "tok-exec-expired"} {
+	// Denied kv.put actors: viewer, disabled service, finished execution, expired execution.
+	for _, tok := range []string{"tok-viewer", "tok-svc-disabled", "tok-exec-done", "tok-exec-expired"} {
 		assertForbidden(t, h, tok, "kv.put", `{"text":"nope"}`, map[string]string{"project": testProject})
 	}
 

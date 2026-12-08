@@ -8,10 +8,12 @@ import (
 	"strings"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/resource"
 	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 	"github.com/optimiware/kodema/internal/transport/ops"
@@ -41,6 +43,14 @@ func repositoryHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if deps.Repositories == nil {
 				return api.Result{}, fault.New(fault.DependencyUnavailable,
 					"git repository provisioning is not configured on this server")
+			}
+			// Non-admin engineers may self-serve repositories only against the
+			// server's configured default Git enforcing service and trusted
+			// origins so they cannot bind an arbitrary service or spoof origins.
+			requireAdmin := strings.TrimSpace(request.EnforcingService) != "" || request.TrustedOrigins != nil
+			if !call.Principal.HasRole(tenancy.RoleAdmin) && requireAdmin {
+				return api.Result{}, fault.New(fault.Forbidden,
+					"custom enforcing_service or trusted_origins require the admin role")
 			}
 
 			defaultBranch := strings.TrimSpace(request.DefaultBranch)
@@ -95,6 +105,7 @@ func repositoryHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			}
 
 			committed, err := deps.Bindings.RegisterBinding(ctx, resource.RegisterBindingCommand{
+				Operation:        authorize.OperationName("repository.create"),
 				Actor:            call.Principal,
 				Scope:            call.Scope,
 				BindingID:        resource.BindingID(bindingID),
@@ -104,6 +115,7 @@ func repositoryHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				Operations:       append([]resource.Operation(nil), defaultGitBindingOperations...),
 				ReportableEvents: append([]string(nil), defaultGitReportableEvents...),
 				Metadata:         cloneMetadata(metadata),
+				RequireAdmin:     requireAdmin,
 				CallerKey:        call.Request.IdempotencyKey,
 				Content:          receiptContent(call, canonical),
 			})
@@ -237,6 +249,7 @@ func compensateFailedRepositoryBinding(
 		encoded = []byte(`{"request":null}`)
 	}
 	_, _ = bindings.DeleteBinding(ctx, resource.DeleteBindingCommand{
+		Operation:       authorize.OperationName("repository.create"),
 		Actor:           call.Principal,
 		Scope:           call.Scope,
 		BindingID:       bindingID,

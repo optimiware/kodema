@@ -324,14 +324,16 @@ func TestManagementAuthorizationMatrix(t *testing.T) {
 	}
 	cases := []testCase{
 		{"apply engineer", "pipeline.apply", identity.KindHuman, []tenancy.Role{tenancy.RoleEngineer}, true},
-		{"apply admin", "pipeline.apply", identity.KindHuman, []tenancy.Role{tenancy.RoleAdmin}, false},
+		{"apply admin", "pipeline.apply", identity.KindHuman, []tenancy.Role{tenancy.RoleAdmin}, true},
 		{"apply reviewer", "pipeline.apply", identity.KindHuman, []tenancy.Role{tenancy.RoleReviewer}, false},
 		{"apply viewer", "pipeline.apply", identity.KindHuman, []tenancy.Role{tenancy.RoleViewer}, false},
 		{"apply service engineer", "pipeline.apply", identity.KindService, []tenancy.Role{tenancy.RoleEngineer}, true},
 		{"apply service viewer", "pipeline.apply", identity.KindService, []tenancy.Role{tenancy.RoleViewer}, false},
 		{"update engineer", "pipeline.update", identity.KindHuman, []tenancy.Role{tenancy.RoleEngineer}, true},
+		{"update admin", "pipeline.update", identity.KindHuman, []tenancy.Role{tenancy.RoleAdmin}, true},
 		{"update viewer", "pipeline.update", identity.KindHuman, []tenancy.Role{tenancy.RoleViewer}, false},
 		{"delete engineer", "pipeline.delete", identity.KindHuman, []tenancy.Role{tenancy.RoleEngineer}, true},
+		{"delete admin", "pipeline.delete", identity.KindHuman, []tenancy.Role{tenancy.RoleAdmin}, true},
 		{"delete reviewer", "pipeline.delete", identity.KindHuman, []tenancy.Role{tenancy.RoleReviewer}, false},
 		{"read engineer", "pipeline.read", identity.KindHuman, []tenancy.Role{tenancy.RoleEngineer}, true},
 		{"read viewer", "pipeline.read", identity.KindHuman, []tenancy.Role{tenancy.RoleViewer}, true},

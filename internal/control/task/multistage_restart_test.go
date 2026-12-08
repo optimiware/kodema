@@ -206,8 +206,8 @@ func TestRestartSupersedesWaitingRequestWithoutFailVerdict(t *testing.T) {
 	foundUnconditionalStart := false
 	for _, read := range unit.Authority {
 		if read.Operation == "task.start" && read.Check == authorize.CheckMembership {
-			if len(read.Required.HumanRoles) != 1 || read.Required.HumanRoles[0] != tenancy.RoleEngineer {
-				t.Fatalf("task.start membership read in restart = %+v; want engineer-only unconditional start", read.Required)
+			if len(read.Required.HumanRoles) != 2 || read.Required.HumanRoles[0] != tenancy.RoleAdmin || read.Required.HumanRoles[1] != tenancy.RoleEngineer {
+				t.Fatalf("task.start membership read in restart = %+v; want [admin engineer] unconditional start", read.Required)
 			}
 			foundUnconditionalStart = true
 		}
@@ -316,12 +316,11 @@ func TestRestartRefusesTerminalWaitingUnauthorizedAndOversizedReason(t *testing.
 		}
 	})
 
-	t.Run("refuses non-engineer principals", func(t *testing.T) {
+	t.Run("refuses unauthorized principals", func(t *testing.T) {
 		for name, actor := range map[string]authorize.Principal{
 			"operator":  humanActor(operatorPrincipal, tenancy.RoleOperator),
 			"reviewer":  humanActor(reviewerPrincipal, tenancy.RoleReviewer),
 			"viewer":    humanActor(id.PrincipalID("human-viewer"), tenancy.RoleViewer),
-			"admin":     humanActor(id.PrincipalID("human-admin"), tenancy.RoleAdmin),
 			"execution": executionActor(id.PrincipalID("exec-principal-1"), executionOne),
 		} {
 			t.Run(name, func(t *testing.T) {

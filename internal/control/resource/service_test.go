@@ -73,6 +73,52 @@ func TestBindingRegistrationDoesNotTrustStaleActorRoles(t *testing.T) {
 	}
 }
 
+func TestRegisterBindingRequireAdminNarrowsMembershipAuthority(t *testing.T) {
+	ports := &fakeBindingPorts{}
+	var captured resource.BindingUnit
+	ports.apply = func(_ context.Context, unit resource.BindingUnit) (resource.BindingResult, error) {
+		captured = unit
+		return resource.BindingResult{Version: unit.Binding.Version}, nil
+	}
+	service := newBindingService(t, ports)
+
+	command := validRegisterCommand()
+	command.Operation = authorize.OperationName("repository.create")
+	command.RequireAdmin = true
+
+	if _, err := service.RegisterBinding(context.Background(), command); err != nil {
+		t.Fatalf("RegisterBinding(repository.create, RequireAdmin=true): %v", err)
+	}
+	if captured.Receipt.Key.Operation != "repository.create" {
+		t.Fatalf("receipt operation = %q; want repository.create", captured.Receipt.Key.Operation)
+	}
+	if len(captured.Audit) != 1 || captured.Audit[0].Operation != "repository.create" {
+		t.Fatalf("audit = %+v; want repository.create", captured.Audit)
+	}
+	read := findAuthority(t, captured.Authority, authorize.CheckMembership)
+	if read.Operation != "repository.create" || read.Scope != command.Scope || read.PrincipalID != command.Actor.ID {
+		t.Fatalf("CheckMembership read = %+v; want op=repository.create scope=%+v principal=%q", read, command.Scope, command.Actor.ID)
+	}
+	wantRoles := []tenancy.Role{tenancy.RoleAdmin}
+	if !slices.Equal(read.Required.HumanRoles, wantRoles) {
+		t.Fatalf("CheckMembership HumanRoles = %v; want %v", read.Required.HumanRoles, wantRoles)
+	}
+	ownership := findAuthority(t, captured.Authority, authorize.CheckResourceOwnership)
+	if ownership.Operation != "repository.create" || ownership.TargetID != string(command.ResourceID) {
+		t.Fatalf("CheckResourceOwnership = %+v; want op=repository.create target=%q", ownership, command.ResourceID)
+	}
+	// Verify registry operation was not mutated by verifying a subsequent call
+	// without RequireAdmin still admits Engineer alongside Admin.
+	command.RequireAdmin = false
+	if _, err := service.RegisterBinding(context.Background(), command); err != nil {
+		t.Fatalf("RegisterBinding(repository.create, RequireAdmin=false): %v", err)
+	}
+	read = requireBindingAuthority(t, captured.Authority, "repository.create", authorize.CheckMembership, command.Scope, command.Actor.ID)
+	if !containsRole(read.Required.HumanRoles, tenancy.RoleEngineer) || !containsRole(read.Required.HumanRoles, tenancy.RoleAdmin) {
+		t.Fatalf("default repository.create HumanRoles = %v; want admin and engineer", read.Required.HumanRoles)
+	}
+}
+
 func TestInjectedBindingFailureLeavesNoCommit(t *testing.T) {
 	ports := &fakeBindingPorts{}
 	calls := 0

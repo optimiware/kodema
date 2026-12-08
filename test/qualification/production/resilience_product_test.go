@@ -454,11 +454,11 @@ func TestHarnessIdentityCredentialMatrix(t *testing.T) {
 	if got := decision(t, human("admin", tenancy.RoleAdmin, project, true), "task.inbox", project); got != authorize.DecisionAllow {
 		t.Fatalf("Admin task.inbox = %s; want allow (project read boundary)", got)
 	}
-	if got := decision(t, human("admin", tenancy.RoleAdmin, project, true), "pipeline.apply", project); got != authorize.DecisionDeny {
-		t.Fatalf("Admin pipeline.apply = %s; Admin must not imply Engineer", got)
+	if got := decision(t, human("admin", tenancy.RoleAdmin, project, true), "pipeline.apply", project); got != authorize.DecisionAllow {
+		t.Fatalf("Admin pipeline.apply = %s; want allow (Admin operational superset)", got)
 	}
-	if got := decision(t, human("admin", tenancy.RoleAdmin, project, true), "task.edit", project); got != authorize.DecisionDeny {
-		t.Fatalf("Admin task.edit = %s; Admin must not imply Engineer", got)
+	if got := decision(t, human("admin", tenancy.RoleAdmin, project, true), "task.edit", project); got != authorize.DecisionAllow {
+		t.Fatalf("Admin task.edit = %s; want allow (Admin operational superset)", got)
 	}
 	if got := decision(t, human("admin", tenancy.RoleAdmin, tenant, true), "membership.grant", tenant); got != authorize.DecisionAllow {
 		t.Fatalf("Admin membership.grant = %s; want allow", got)

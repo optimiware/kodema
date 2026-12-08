@@ -123,7 +123,11 @@ func EvaluateMembership(read AuthorityRead, service bool, rows MembershipRows) (
 // of that rule in an adapter cannot drift from the union's own definition: a
 // human must hold Admin in the effective membership set, a service can never
 // hold it, and no execution permission satisfies it whatever the operation
-// itself grants an execution. Every other read keeps its own grant.
+// itself grants an execution. Tenant-scoped service administration mutations
+// (service.create and service.credential.issue) likewise narrow to RoleAdmin at
+// tenant scope so non-admin engineers can never create or issue credentials for
+// tenant-wide services even if a caller passes the project-scoped Requires.
+// Every other read keeps its own grant.
 func MembershipRead(read AuthorityRead) AuthorityRead {
 	evaluated := read
 	evaluated.Check = CheckMembership
@@ -133,6 +137,12 @@ func MembershipRead(read AuthorityRead) AuthorityRead {
 			ServiceRoles: []tenancy.Role{tenancy.RoleAdmin},
 			Execution:    ExecNone,
 		}
+		return evaluated
+	}
+	if !read.Scope.ProjectScoped() &&
+		(read.Operation == "service.create" || read.Operation == "service.credential.issue") &&
+		len(evaluated.Required.HumanRoles) > 0 {
+		evaluated.Required.HumanRoles = []tenancy.Role{tenancy.RoleAdmin}
 	}
 	return evaluated
 }

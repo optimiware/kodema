@@ -81,11 +81,12 @@ func NewService(config Config) (*Service, error) {
 // rather than duplicated so the grant, checks and receipt policy always come
 // from the single operation matrix.
 const (
-	operationBindingRegister authorize.OperationName = "resource.binding.register"
-	operationBindingUpdate   authorize.OperationName = "resource.binding.update"
-	operationBindingDelete   authorize.OperationName = "resource.binding.delete"
-	operationBindingRead     authorize.OperationName = "resource.binding.read"
-	operationBindingList     authorize.OperationName = "resource.binding.list"
+	operationBindingRegister  authorize.OperationName = "resource.binding.register"
+	operationBindingUpdate    authorize.OperationName = "resource.binding.update"
+	operationBindingDelete    authorize.OperationName = "resource.binding.delete"
+	operationBindingRead      authorize.OperationName = "resource.binding.read"
+	operationBindingList      authorize.OperationName = "resource.binding.list"
+	operationRepositoryCreate authorize.OperationName = "repository.create"
 )
 
 // authorityReads builds the current-authority reads for one registry operation.
@@ -233,7 +234,14 @@ func publishEffect() event.PostCommitEffect {
 // RegisterBinding commits one new binding at version 1. It never provisions
 // resource bytes or stores access rules.
 func (s *Service) RegisterBinding(ctx context.Context, command RegisterBindingCommand) (BindingResult, error) {
-	op, err := authorize.AdmitPrincipalKind(command.Actor, operationBindingRegister)
+	opName := command.Operation
+	if opName == "" {
+		opName = operationBindingRegister
+	}
+	if opName != operationBindingRegister && opName != operationRepositoryCreate {
+		return BindingResult{}, fault.New(fault.InvalidInput, "unsupported binding registration operation")
+	}
+	op, err := authorize.AdmitPrincipalKind(command.Actor, opName)
 	if err != nil {
 		return BindingResult{}, err
 	}
@@ -257,17 +265,25 @@ func (s *Service) RegisterBinding(ctx context.Context, command RegisterBindingCo
 	scope := binding.Scope
 	at := s.clock.Now()
 	result := BindingResult{Version: binding.Version}
-	record, err := s.buildReceipt(scope, command.Actor.ID, string(operationBindingRegister), command.CallerKey, command.Content, at, result)
+	record, err := s.buildReceipt(scope, command.Actor.ID, string(opName), command.CallerKey, command.Content, at, result)
 	if err != nil {
 		return BindingResult{}, err
 	}
-	audit, err := s.buildAudit(scope, command.Actor.ID, string(operationBindingRegister), at)
+	audit, err := s.buildAudit(scope, command.Actor.ID, string(opName), at)
 	if err != nil {
 		return BindingResult{}, err
 	}
 	envelope, err := s.buildConfigEvent(scope, string(binding.ID), binding.Version, command.Actor.ID, at)
 	if err != nil {
 		return BindingResult{}, err
+	}
+	authority := authorityReads(op, scope, command.Actor.ID, string(binding.ResourceID), 0)
+	if command.RequireAdmin {
+		for index := range authority {
+			if authority[index].Check == authorize.CheckMembership {
+				authority[index].Required.HumanRoles = []tenancy.Role{tenancy.RoleAdmin}
+			}
+		}
 	}
 	unit := BindingUnit{
 		Owner:           scope,
@@ -277,7 +293,7 @@ func (s *Service) RegisterBinding(ctx context.Context, command RegisterBindingCo
 		Receipt:         record,
 		Audit:           []event.Audit{audit},
 		Events:          []event.Envelope{envelope},
-		Authority:       authorityReads(op, scope, command.Actor.ID, string(binding.ResourceID), 0),
+		Authority:       authority,
 		PostCommit:      []event.PostCommitEffect{publishEffect()},
 	}
 	committed, err := s.bindings.Apply(ctx, unit)
@@ -348,7 +364,14 @@ func (s *Service) UpdateBinding(ctx context.Context, command UpdateBindingComman
 
 // DeleteBinding commits one versioned binding removal.
 func (s *Service) DeleteBinding(ctx context.Context, command DeleteBindingCommand) (BindingDeleteResult, error) {
-	op, err := authorize.AdmitPrincipalKind(command.Actor, operationBindingDelete)
+	opName := command.Operation
+	if opName == "" {
+		opName = operationBindingDelete
+	}
+	if opName != operationBindingDelete && opName != operationRepositoryCreate {
+		return BindingDeleteResult{}, fault.New(fault.InvalidInput, "unsupported binding deletion operation")
+	}
+	op, err := authorize.AdmitPrincipalKind(command.Actor, opName)
 	if err != nil {
 		return BindingDeleteResult{}, err
 	}
@@ -377,6 +400,31 @@ func (s *Service) DeleteBinding(ctx context.Context, command DeleteBindingComman
 	if err != nil {
 		return BindingDeleteResult{}, err
 	}
+	var reads []authorize.AuthorityRead
+	if opName == operationRepositoryCreate {
+		// Compensating rollback for a failed repository.create uses the
+		// repository.create membership grant alongside the binding version guard.
+		reads = []authorize.AuthorityRead{
+			{
+				Operation:   op.Name,
+				Required:    op.Requires,
+				Check:       authorize.CheckMembership,
+				Scope:       scope,
+				PrincipalID: command.Actor.ID,
+			},
+			{
+				Operation:       operationBindingDelete,
+				Required:        op.Requires,
+				Check:           authorize.CheckBindingVersion,
+				Scope:           scope,
+				PrincipalID:     command.Actor.ID,
+				TargetID:        string(command.BindingID),
+				ExpectedVersion: command.ExpectedVersion,
+			},
+		}
+	} else {
+		reads = authorityReads(op, scope, command.Actor.ID, string(command.BindingID), command.ExpectedVersion)
+	}
 	unit := BindingDeleteUnit{
 		Owner:           scope,
 		BindingID:       command.BindingID,
@@ -385,7 +433,7 @@ func (s *Service) DeleteBinding(ctx context.Context, command DeleteBindingComman
 		Receipt:         record,
 		Audit:           []event.Audit{audit},
 		Events:          []event.Envelope{envelope},
-		Authority:       authorityReads(op, scope, command.Actor.ID, string(command.BindingID), command.ExpectedVersion),
+		Authority:       reads,
 		PostCommit:      []event.PostCommitEffect{publishEffect()},
 	}
 	committed, err := s.deletes.DeleteBinding(ctx, unit)

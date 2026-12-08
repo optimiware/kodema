@@ -175,8 +175,9 @@ func (result ProjectUpdateResult) Validate() error {
 }
 
 // MembershipGrantRequest is the membership.grant input. It carries the complete
-// replacement role set; the project and target principal are carried explicitly
-// for MCP callers and are optional for REST callers whose route supplies them.
+// replacement role set; project_id is optional (omitting it targets tenant-wide
+// membership, and REST routes may supply it in the path), and principal_id is
+// carried explicitly for MCP callers or supplied by the REST route.
 type MembershipGrantRequest struct {
 	ProjectID   string   `json:"project_id,omitempty" schema:"id"`
 	PrincipalID string   `json:"principal_id,omitempty" schema:"id"`
@@ -216,9 +217,10 @@ func (result MembershipGrantResult) Validate() error {
 	return nil
 }
 
-// MembershipRevokeRequest is the membership.revoke input. The project and
-// principal are carried explicitly for MCP callers and are optional for REST
-// callers whose route supplies them.
+// MembershipRevokeRequest is the membership.revoke input. project_id is
+// optional (omitting it targets tenant-wide membership, and REST routes may
+// supply it in the path), and principal_id is carried explicitly for MCP
+// callers or supplied by the REST route.
 type MembershipRevokeRequest struct {
 	ProjectID   string `json:"project_id,omitempty" schema:"id"`
 	PrincipalID string `json:"principal_id,omitempty" schema:"id"`
@@ -248,9 +250,9 @@ func (result MembershipRevokeResult) Validate() error {
 	return nil
 }
 
-// MembershipListRequest is the membership.list input. The project is carried
-// explicitly for MCP callers and is optional for REST callers whose route
-// supplies it.
+// MembershipListRequest is the membership.list input. project_id is optional
+// (omitting it lists tenant-wide memberships, and REST routes may supply it in
+// the path).
 type MembershipListRequest struct {
 	ProjectID string `json:"project_id,omitempty" schema:"id"`
 	Page      *Page  `json:"page,omitempty"`

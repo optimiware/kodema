@@ -27,6 +27,7 @@ func TestConditionalGrantChecksOperatorRetry(t *testing.T) {
 	reviewer := humanPrincipal(tenancy.RoleReviewer, projectScope())
 	viewer := humanPrincipal(tenancy.RoleViewer, projectScope())
 	admin := humanPrincipal(tenancy.RoleAdmin, projectScope())
+	adminAndOperator := humanPrincipalWithRoles([]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleOperator}, projectScope())
 	service := servicePrincipal([]tenancy.Role{tenancy.RoleEngineer}, projectScope())
 	disabledOperator := humanPrincipal(tenancy.RoleOperator, projectScope())
 	disabledOperator.Enabled = false
@@ -42,6 +43,7 @@ func TestConditionalGrantChecksOperatorRetry(t *testing.T) {
 		{name: "reviewer", principal: reviewer},
 		{name: "viewer", principal: viewer},
 		{name: "admin", principal: admin},
+		{name: "admin and operator", principal: adminAndOperator},
 		{name: "service engineer", principal: service},
 		{name: "disabled operator", principal: disabledOperator},
 	}

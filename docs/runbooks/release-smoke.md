@@ -206,8 +206,8 @@ not printed.
    tenant-scoped `membership.list`; the committed grants are verified at
    install time on the tenant-wide setup server;
 2. a role-absent mutation is refused with the public `forbidden` code: an
-   engineer cannot call `service.create`, a reviewer cannot call `task.create`
-   and an operator cannot call `secret.write`;
+   engineer cannot call `resource.binding.register`, a reviewer cannot call
+   `task.create` and an operator cannot call `secret.write`;
 3. the host reads the served Git repository over authenticated HTTPS;
 4. one tools-image workload materializes the installation's **public** CA
    certificate at `/workspace/w49-ca.crt` and proves verified HTTPS access to

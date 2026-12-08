@@ -496,8 +496,16 @@ func TestE2E_AC07Identity(t *testing.T) {
 		api.ExecutionListRequest{ProjectID: instance.projectID})
 	instance.requireAllowed(t, harness.PersonaOperator, api.MethodGet, "execution.list",
 		api.ExecutionListRequest{ProjectID: instance.projectID})
-	instance.requireForbidden(t, harness.PersonaEngineer, api.MethodPost, "service.create",
-		api.ServiceCreateRequest{ProjectID: instance.projectID, ServiceID: "ac07-refused-service", Roles: []string{"viewer"}})
+	instance.requireForbidden(t, harness.PersonaEngineer, api.MethodPost, "resource.binding.register",
+		api.ResourceBindingRegisterRequest{
+			ProjectID:        instance.projectID,
+			BindingID:        "ac07-refused-binding",
+			ResourceID:       "ac07-refused-res",
+			EnforcingService: "git",
+			TrustedOrigins:   []string{},
+			Operations:       []string{"git.read"},
+			ReportableEvents: []string{"git.ref.updated"},
+		})
 	instance.requireForbidden(t, harness.PersonaReviewer, api.MethodPost, "task.create",
 		api.TaskCreateRequest{ProjectID: instance.projectID, Title: "ac07-refused-task"})
 	instance.requireForbidden(t, harness.PersonaOperator, api.MethodPut, "secret.write",
@@ -787,8 +795,16 @@ func TestE2E_AC19AuthorizationVerification(t *testing.T) {
 		api.TaskCreateRequest{ProjectID: instance.projectID, Title: "ac19-refused-task"})
 	instance.requireForbidden(t, harness.PersonaOperator, api.MethodPut, "secret.write",
 		api.SecretWriteRequest{ProjectID: instance.projectID, SecretID: "AC19_REFUSED_SECRET", Value: "refused"})
-	instance.requireForbidden(t, harness.PersonaEngineer, api.MethodPost, "service.create",
-		api.ServiceCreateRequest{ProjectID: instance.projectID, ServiceID: "ac19-refused-service", Roles: []string{"viewer"}})
+	instance.requireForbidden(t, harness.PersonaEngineer, api.MethodPost, "resource.binding.register",
+		api.ResourceBindingRegisterRequest{
+			ProjectID:        instance.projectID,
+			BindingID:        "ac19-refused-binding",
+			ResourceID:       "ac19-refused-res",
+			EnforcingService: "git",
+			TrustedOrigins:   []string{},
+			Operations:       []string{"git.read"},
+			ReportableEvents: []string{"git.ref.updated"},
+		})
 
 	operator := instance.smokeToken(t, harness.PersonaOperator)
 	engineer := instance.smokeToken(t, harness.PersonaEngineer)

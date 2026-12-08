@@ -2,10 +2,12 @@ package tenancyadmin_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/receipt"
+	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/tenancy/admin"
 	"github.com/optimiware/kodema/internal/fault"
 )
@@ -54,6 +56,52 @@ func TestCreateProjectDerivesTenantFromActorScope(t *testing.T) {
 	requireConfigEvent(t, captured.Events, tenantScope("tenant-a"), "project-a", 1, actor.ID, testNow)
 	requireAuthority(t, captured.Authority, "project.create", authorize.CheckMembership, tenantScope("tenant-a"), actor.ID)
 	requirePublishPostCommit(t, captured.PostCommit)
+}
+
+func TestCreateProjectRequireAdminNarrowsMembershipAuthority(t *testing.T) {
+	ports := &fakeAdminPorts{}
+	var captured tenancyadmin.ProjectCreateUnit
+	ports.createProject = func(_ context.Context, unit tenancyadmin.ProjectCreateUnit) (tenancyadmin.ProjectCreateResult, error) {
+		captured = unit
+		return tenancyadmin.ProjectCreateResult{ProjectID: unit.Project.ID, Version: unit.Project.Version}, nil
+	}
+	service := newAdminService(t, ports)
+
+	actor := adminActor("tenant-a", "", "principal-admin")
+	content := receipt.Content{MediaType: "application/json", Bytes: []byte(`{"name":"Project A"}`)}
+	if _, err := service.CreateProject(context.Background(), tenancyadmin.ProjectCreateCommand{
+		Actor:        actor,
+		ProjectID:    "project-a",
+		Name:         "Project A",
+		RequireAdmin: true,
+		CallerKey:    "caller-admin-opt",
+		Content:      content,
+	}); err != nil {
+		t.Fatalf("CreateProject(RequireAdmin=true): %v", err)
+	}
+	membershipRead := findAuthority(t, captured.Authority, authorize.CheckMembership)
+	if membershipRead.Operation != "project.create" || membershipRead.Scope != tenantScope("tenant-a") || membershipRead.PrincipalID != actor.ID {
+		t.Fatalf("CheckMembership read = %+v; want op=project.create scope=%+v principal=%q", membershipRead, tenantScope("tenant-a"), actor.ID)
+	}
+	wantRoles := []tenancy.Role{tenancy.RoleAdmin}
+	if !slices.Equal(membershipRead.Required.HumanRoles, wantRoles) {
+		t.Fatalf("RequireAdmin HumanRoles = %v; want %v", membershipRead.Required.HumanRoles, wantRoles)
+	}
+
+	// Ensure default CreateProject still admits Engineer alongside Admin.
+	if _, err := service.CreateProject(context.Background(), tenancyadmin.ProjectCreateCommand{
+		Actor:     actor,
+		ProjectID: "project-b",
+		Name:      "Project B",
+		CallerKey: "caller-default",
+		Content:   content,
+	}); err != nil {
+		t.Fatalf("CreateProject(RequireAdmin=false): %v", err)
+	}
+	defaultRead := requireAuthority(t, captured.Authority, "project.create", authorize.CheckMembership, tenantScope("tenant-a"), actor.ID)
+	if !slices.Contains(defaultRead.Required.HumanRoles, tenancy.RoleEngineer) || !slices.Contains(defaultRead.Required.HumanRoles, tenancy.RoleAdmin) {
+		t.Fatalf("default project.create HumanRoles = %v; want admin and engineer", defaultRead.Required.HumanRoles)
+	}
 }
 
 func TestCreateProjectRefusesProjectScopedActor(t *testing.T) {

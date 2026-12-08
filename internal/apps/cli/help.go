@@ -261,11 +261,15 @@ Flags:
 	},
 	"member": {
 		usage:   "kodema member <subcommand> [arguments]",
-		summary: "List, grant, and revoke project memberships",
+		summary: "List, grant, and revoke tenant or project memberships",
 		description: `Subcommands:
-  list     kodema member list --project <id>
-  grant    kodema member grant <principal-or-subject> --project <id> --role <role>[,<role>...]
-  revoke   kodema member revoke <principal-or-subject> --project <id> [--expected-version <v>]
+  list     kodema member list [--project <id>]
+  grant    kodema member grant <principal-or-subject> [--project <id>] --role <role>[,<role>...]
+  revoke   kodema member revoke <principal-or-subject> [--project <id>] [--expected-version <v>]
+
+Scope:
+  Defaults to tenant scope unless --project / -p is explicitly passed on the CLI
+  (ambient KODEMA_PROJECT is never inherited).
 
 Zero-hash principal derivation:
   Targets starting with "oidc-" are used directly. Otherwise, pass a subject,
@@ -273,21 +277,25 @@ Zero-hash principal derivation:
   and kodema automatically discovers the OIDC issuer and derives oidc-<hash>.`,
 	},
 	"member list": {
-		usage:       "kodema member list [--project <id>]",
-		summary:     "List project memberships and versions",
-		description: `Invokes membership.list for --project (or KODEMA_PROJECT).`,
+		usage:   "kodema member list [--project <id>]",
+		summary: "List tenant or project memberships and versions",
+		description: `Invokes membership.list at tenant scope by default, or for --project <id> when
+--project / -p is explicitly passed (does not inherit KODEMA_PROJECT).`,
 	},
 	"member grant": {
 		usage:   "kodema member grant [<principal-or-subject>] [--subject <sub> | --github <login>] [--project <id>] --role <role>[,<role>...]",
-		summary: "Grant project roles to a principal or OIDC subject",
+		summary: "Grant tenant or project roles to a principal or OIDC subject",
 		description: `Grants the complete role set (admin, engineer, reviewer, operator, viewer) via membership.grant.
+Defaults to tenant scope unless --project / -p is explicitly passed (does not inherit KODEMA_PROJECT).
 Automatically derives oidc-<hash> when given an OIDC subject or --github <login>.`,
 	},
 	"member revoke": {
 		usage:   "kodema member revoke [<principal-or-subject>] [--subject <sub> | --github <login>] [--project <id>] [--expected-version <v>]",
-		summary: "Revoke a principal's project membership",
-		description: `Revokes a project membership via membership.revoke. Looks up the current
-membership version via membership.list automatically when --expected-version is omitted.`,
+		summary: "Revoke a principal's tenant or project membership",
+		description: `Revokes a tenant membership by default (or a project membership when --project / -p
+is explicitly passed; does not inherit KODEMA_PROJECT) via membership.revoke.
+Looks up the current membership version via membership.list automatically when
+--expected-version is omitted.`,
 	},
 	"project": {
 		usage:   "kodema project <create|list> [arguments]",
@@ -914,7 +922,7 @@ Commands:
   service     Manage project service accounts and credentials
   secret      Set, list, and delete project secrets
   kv          Store and retrieve project-scoped content-addressed KV objects
-  member      List, grant, and revoke project memberships
+  member      List, grant, and revoke tenant or project memberships
   mcp         Run the MCP stdio bridge or install editor configuration
   docs        Read or install embedded Kodema documentation offline
   context     Pull, validate, and inspect shared Git context repos and skills
@@ -954,6 +962,9 @@ func runHelp(out, errOut io.Writer, args []string) int {
 	if len(filtered) == 0 {
 		writeCommandSummary(out)
 		return ExitSuccess
+	}
+	if filtered[0] == "membership" {
+		filtered[0] = "member"
 	}
 	if len(filtered) == 3 {
 		compound := filtered[0] + " " + filtered[1] + " " + filtered[2]
