@@ -25,6 +25,8 @@ import (
 
 const (
 	gitCompanionProvisionPath         = "/_kodema/repositories"
+	gitCompanionGrantPath             = "/_kodema/repositories/grant"
+	gitCompanionProtectPath           = "/_kodema/repositories/protect"
 	gitCompanionTenantPlaceholder     = "{tenant}"
 	gitCompanionTenantCheckValue      = "tenant-check"
 	gitCompanionMaxResponseBytes      = 64 << 10
@@ -292,24 +294,61 @@ type gitCompanionProvisionRequest struct {
 	Repository    string `json:"repository"`
 	ResourceID    string `json:"resource_id"`
 	DefaultBranch string `json:"default_branch,omitempty"`
+	Policy        string `json:"policy,omitempty"`
+	Init          *bool  `json:"init,omitempty"`
 }
 
 type gitCompanionProvisionResponse struct {
 	Repository    string `json:"repository"`
 	ResourceID    string `json:"resource_id"`
 	DefaultBranch string `json:"default_branch"`
+	Policy        string `json:"policy,omitempty"`
+	InitialCommit string `json:"initial_commit,omitempty"`
 	Created       bool   `json:"created"`
 }
 
-func (p *httpRepositoryProvisioner) ProvisionRepository(ctx context.Context, req opsapp.RepositoryProvisionRequest) (opsapp.RepositoryProvisionResult, error) {
+type gitCompanionGrantRequest struct {
+	Repository string `json:"repository"`
+	ResourceID string `json:"resource_id,omitempty"`
+	Principal  string `json:"principal"`
+	Refs       string `json:"refs,omitempty"`
+	Permission string `json:"permission"`
+}
+
+type gitCompanionGrantResponse struct {
+	Repository   string `json:"repository"`
+	Principal    string `json:"principal"`
+	Refs         string `json:"refs,omitempty"`
+	Permission   string `json:"permission"`
+	Changed      bool   `json:"changed"`
+	PolicyCommit string `json:"policy_commit,omitempty"`
+}
+
+type gitCompanionProtectRequest struct {
+	Repository string `json:"repository"`
+	ResourceID string `json:"resource_id,omitempty"`
+	Branch     string `json:"branch,omitempty"`
+	Reviewer   string `json:"reviewer,omitempty"`
+}
+
+type gitCompanionProtectResponse struct {
+	Repository    string `json:"repository"`
+	Branch        string `json:"branch"`
+	Reviewer      string `json:"reviewer"`
+	ApproveRebase string `json:"approve_rebase"`
+	Changed       bool   `json:"changed"`
+	PolicyCommit  string `json:"policy_commit,omitempty"`
+}
+
+func (p *httpRepositoryProvisioner) doGitCompanionJSON(ctx context.Context, tenantID id.TenantID, path string, reqPayload any, respTarget any) (id.TenantID, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	tenant := req.TenantID
+	tenant := tenantID
 	if strings.Contains(p.tokenFile, gitCompanionTenantPlaceholder) || strings.Contains(p.adminURL, gitCompanionTenantPlaceholder) {
-		parsed, err := id.ParseTenantID(string(req.TenantID))
+		parsed, err := id.ParseTenantID(string(tenantID))
 		if err != nil {
-			return opsapp.RepositoryProvisionResult{}, fault.Wrap(fault.InvalidInput,
+			return "", fault.Wrap(fault.InvalidInput,
 				"git companion provision tenant ID is invalid", err)
 		}
 		tenant = parsed
@@ -317,30 +356,26 @@ func (p *httpRepositoryProvisioner) ProvisionRepository(ctx context.Context, req
 	tokenFile := expandGitCompanionTenant(p.tokenFile, tenant)
 	tokenBytes, err := os.ReadFile(tokenFile)
 	if err != nil {
-		return opsapp.RepositoryProvisionResult{}, fault.Wrap(fault.DependencyUnavailable,
+		return "", fault.Wrap(fault.DependencyUnavailable,
 			"git companion provision credential is unavailable", err)
 	}
 	token := strings.TrimSpace(string(tokenBytes))
 	if token == "" {
-		return opsapp.RepositoryProvisionResult{}, fault.New(fault.DependencyUnavailable,
+		return "", fault.New(fault.DependencyUnavailable,
 			"git companion provision credential is empty")
 	}
 
-	payload, err := json.Marshal(gitCompanionProvisionRequest{
-		Repository:    req.Repository,
-		ResourceID:    req.ResourceID,
-		DefaultBranch: req.DefaultBranch,
-	})
+	payload, err := json.Marshal(reqPayload)
 	if err != nil {
-		return opsapp.RepositoryProvisionResult{}, fault.Wrap(fault.InternalFailure,
-			"encode git repository provision request", err)
+		return "", fault.Wrap(fault.InternalFailure,
+			"encode git companion request", err)
 	}
 	baseURL := expandGitCompanionTenant(p.adminURL, tenant)
-	targetURL := strings.TrimRight(baseURL, "/") + gitCompanionProvisionPath
+	targetURL := strings.TrimRight(baseURL, "/") + path
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(payload))
 	if err != nil {
-		return opsapp.RepositoryProvisionResult{}, fault.Wrap(fault.InternalFailure,
-			"build git repository provision request", err)
+		return "", fault.Wrap(fault.InternalFailure,
+			"build git companion request", err)
 	}
 	httpReq.Header.Set("Content-Type", api.MediaType)
 	httpReq.Header.Set("Accept", api.MediaType)
@@ -349,27 +384,41 @@ func (p *httpRepositoryProvisioner) ProvisionRepository(ctx context.Context, req
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return opsapp.RepositoryProvisionResult{}, ctxErr
+			return "", ctxErr
 		}
-		return opsapp.RepositoryProvisionResult{}, fault.Wrap(fault.DependencyUnavailable,
+		return "", fault.Wrap(fault.DependencyUnavailable,
 			"git companion service is unavailable", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, gitCompanionMaxResponseBytes+1))
 	if err != nil || len(body) > gitCompanionMaxResponseBytes {
-		return opsapp.RepositoryProvisionResult{}, fault.New(fault.DependencyUnavailable,
+		return "", fault.New(fault.DependencyUnavailable,
 			"git companion returned an unreadable response")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return opsapp.RepositoryProvisionResult{}, mapGitCompanionError(resp.StatusCode, body)
+		return "", mapGitCompanionError(resp.StatusCode, body)
 	}
-	var decoded gitCompanionProvisionResponse
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&decoded); err != nil {
-		return opsapp.RepositoryProvisionResult{}, fault.Wrap(fault.DependencyUnavailable,
-			"git companion returned a malformed provision response", err)
+	if err := decoder.Decode(respTarget); err != nil {
+		return "", fault.Wrap(fault.DependencyUnavailable,
+			"git companion returned a malformed response", err)
+	}
+	return tenant, nil
+}
+
+func (p *httpRepositoryProvisioner) ProvisionRepository(ctx context.Context, req opsapp.RepositoryProvisionRequest) (opsapp.RepositoryProvisionResult, error) {
+	var decoded gitCompanionProvisionResponse
+	tenant, err := p.doGitCompanionJSON(ctx, req.TenantID, gitCompanionProvisionPath, gitCompanionProvisionRequest{
+		Repository:    req.Repository,
+		ResourceID:    req.ResourceID,
+		DefaultBranch: req.DefaultBranch,
+		Policy:        req.Policy,
+		Init:          req.Init,
+	}, &decoded)
+	if err != nil {
+		return opsapp.RepositoryProvisionResult{}, err
 	}
 	repoName := decoded.Repository
 	if repoName == "" {
@@ -379,11 +428,90 @@ func (p *httpRepositoryProvisioner) ProvisionRepository(ctx context.Context, req
 	if branch == "" {
 		branch = req.DefaultBranch
 	}
+	policy := decoded.Policy
+	if policy == "" {
+		policy = req.Policy
+	}
 	return opsapp.RepositoryProvisionResult{
 		Repository:    repoName,
 		DefaultBranch: branch,
+		Policy:        policy,
+		InitialCommit: decoded.InitialCommit,
 		CloneURL:      p.CloneURL(tenant, repoName),
 		Created:       decoded.Created,
+	}, nil
+}
+
+func (p *httpRepositoryProvisioner) GrantRepository(ctx context.Context, req opsapp.RepositoryGrantRequest) (opsapp.RepositoryGrantResult, error) {
+	var decoded gitCompanionGrantResponse
+	if _, err := p.doGitCompanionJSON(ctx, req.TenantID, gitCompanionGrantPath, gitCompanionGrantRequest{
+		Repository: req.Repository,
+		ResourceID: req.ResourceID,
+		Principal:  req.Principal,
+		Refs:       req.Refs,
+		Permission: req.Permission,
+	}, &decoded); err != nil {
+		return opsapp.RepositoryGrantResult{}, err
+	}
+	repoName := decoded.Repository
+	if repoName == "" {
+		repoName = req.Repository
+	}
+	principal := decoded.Principal
+	if principal == "" {
+		principal = req.Principal
+	}
+	refs := decoded.Refs
+	if refs == "" {
+		refs = req.Refs
+	}
+	perm := decoded.Permission
+	if perm == "" {
+		perm = req.Permission
+	}
+	return opsapp.RepositoryGrantResult{
+		Repository:   repoName,
+		Principal:    principal,
+		Refs:         refs,
+		Permission:   perm,
+		Changed:      decoded.Changed,
+		PolicyCommit: decoded.PolicyCommit,
+	}, nil
+}
+
+func (p *httpRepositoryProvisioner) ProtectRepository(ctx context.Context, req opsapp.RepositoryProtectRequest) (opsapp.RepositoryProtectResult, error) {
+	var decoded gitCompanionProtectResponse
+	if _, err := p.doGitCompanionJSON(ctx, req.TenantID, gitCompanionProtectPath, gitCompanionProtectRequest{
+		Repository: req.Repository,
+		ResourceID: req.ResourceID,
+		Branch:     req.Branch,
+		Reviewer:   req.Reviewer,
+	}, &decoded); err != nil {
+		return opsapp.RepositoryProtectResult{}, err
+	}
+	repoName := decoded.Repository
+	if repoName == "" {
+		repoName = req.Repository
+	}
+	branch := decoded.Branch
+	if branch == "" {
+		branch = req.Branch
+	}
+	reviewer := decoded.Reviewer
+	if reviewer == "" {
+		reviewer = req.Reviewer
+	}
+	approveRebase := decoded.ApproveRebase
+	if approveRebase == "" {
+		approveRebase = api.DefaultRepositoryApproveRebaseMode
+	}
+	return opsapp.RepositoryProtectResult{
+		Repository:    repoName,
+		Branch:        branch,
+		Reviewer:      reviewer,
+		ApproveRebase: approveRebase,
+		Changed:       decoded.Changed,
+		PolicyCommit:  decoded.PolicyCommit,
 	}, nil
 }
 

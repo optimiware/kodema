@@ -84,13 +84,14 @@ func TestRepositoryProvisionCLIDefaultRulesGovernAPush(t *testing.T) {
 	}
 
 	// The default rules give the engineer role no rule for the default branch,
-	// so the push is refused and the ref stays absent.
+	// so the push is refused and main stays at its initial seeded commit.
+	initialMain := harness.RemoteRef(t, nativefix.Repository, "refs/heads/main")
 	refused := harness.Commit(t, directory, "refused default branch")
 	pushStderr, pushCode = harness.Push(t, directory, harness.HumanToken, "origin", "HEAD:refs/heads/main")
 	requireFailure(t, pushStderr, pushCode)
 	requireRejectionMessage(t, pushStderr)
-	if observed := harness.RemoteRef(t, nativefix.Repository, "refs/heads/main"); observed != "" {
-		t.Fatalf("refused push moved main to %q; want it absent (candidate %q)", observed, refused)
+	if observed := harness.RemoteRef(t, nativefix.Repository, "refs/heads/main"); observed != initialMain {
+		t.Fatalf("refused push moved main to %q; want it unchanged at %q (candidate %q)", observed, initialMain, refused)
 	}
 	if refused == allowed {
 		t.Fatal("fixture commits are identical")

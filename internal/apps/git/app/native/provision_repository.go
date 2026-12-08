@@ -11,6 +11,7 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/apps/git"
+	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
 
@@ -48,6 +49,14 @@ type RepositoryProvisionConfig struct {
 	// DefaultBranch is the initial branch name (for example "main"). Empty
 	// defaults to "main".
 	DefaultBranch string
+	// Policy selects the repository policy preset ("governed" or "open"). Empty
+	// defaults to "governed".
+	Policy string
+	// Init controls whether an initial empty root commit is seeded on
+	// DefaultBranch when creating a new repository. Nil defaults to true;
+	// false leaves the repository unborn. Existing repositories are never
+	// mutated.
+	Init *bool
 	// HookBinaryPath is the absolute executable the installed hooks run.
 	HookBinaryPath string
 	// Executor is the exact native git command boundary.
@@ -76,6 +85,12 @@ type RepositoryProvisionResult struct {
 	RepositoryPath string
 	// Repository is the canonical tenant-relative repository name.
 	Repository string
+	// Policy is the resolved policy preset ("governed" or "open").
+	Policy string
+	// InitialCommit is the seeded empty root commit SHA when a new repository
+	// was initialized with Init enabled. Empty when Init was false or an
+	// existing repository was adopted.
+	InitialCommit string
 	// Created is true only when this attempt initialized the bare repository.
 	Created bool
 }
@@ -86,36 +101,58 @@ func repositoryPolicyCommitMessage(repository string) string {
 }
 
 // defaultRepositoryPolicyWithResourceAndBranch is the exact `conf/git.conf`
-// block KODEMA.md defines for a provisioned repository: read for every
-// principal in scope, forced writes below refs/heads/work/ for engineers and
-// executions, fast-forward writes to the default branch for executions, and
-// reviewer approval for every update of the default branch. The default branch
-// is the same `main` the provisioned admin repository and every bare repository
-// use.
+// block KODEMA.md defines for a provisioned governed repository: read for every
+// principal in scope, forced writes below refs/heads/work/ for admins,
+// engineers, executions and project-scoped services, fast-forward writes to the
+// default branch for executions, reviewer approval for every update of the
+// default branch, and disjoint rebase approval.
 func defaultRepositoryPolicyWithResourceAndBranch(repository, resourceID, branch string) string {
+	return repositoryPolicyWithResourceBranchAndPreset(repository, resourceID, branch, api.RepositoryPolicyGoverned)
+}
+
+// repositoryPolicyWithResourceBranchAndPreset renders the initial
+// `conf/git.conf` stanza for one provisioned repository under the chosen preset
+// ("governed" or "open").
+func repositoryPolicyWithResourceBranchAndPreset(repository, resourceID, branch, preset string) string {
 	if strings.TrimSpace(branch) == "" {
 		branch = provisioningInitialBranch
+	}
+	if strings.TrimSpace(preset) == "" {
+		preset = api.RepositoryPolicyGoverned
 	}
 	var optionResource string
 	if strings.TrimSpace(resourceID) != "" {
 		optionResource = "    option resource = " + strings.TrimSpace(resourceID) + "\n"
 	}
-	return "repo " + repository + "\n" +
+	base := "repo " + repository + "\n" +
 		optionResource +
 		"    R = @all\n" +
-		"    RW+ refs/heads/work/ = @engineer @execution\n" +
+		"    RW+ refs/heads/work/ = @admin @engineer @execution @service\n"
+	if preset == api.RepositoryPolicyOpen {
+		return base +
+			"    RW refs/heads/" + branch + " = @admin @engineer @execution\n"
+	}
+	return base +
 		"    RW refs/heads/" + branch + " = @execution\n" +
-		"    option approve.refs/heads/" + branch + " = reviewer\n"
+		"    option approve.refs/heads/" + branch + " = reviewer\n" +
+		"    option approve-rebase.refs/heads/" + branch + " = disjoint\n"
 }
 
-// requireDefaultRepositoryPolicyForBranch proves the compile-time default block
-// parses, grants exactly the documented access and never widens it, before any
-// of it can become durable state.
-func requireDefaultRepositoryPolicyForBranch(repository, resourceID, branch string) error {
+// requireDefaultRepositoryPolicyForBranch proves the compile-time repository
+// policy block for the chosen preset parses, grants exactly the documented
+// access and never widens it, before any of it can become durable state.
+func requireDefaultRepositoryPolicyForBranch(repository, resourceID, branch, preset string) error {
 	if strings.TrimSpace(branch) == "" {
 		branch = provisioningInitialBranch
 	}
-	config, err := git.ParseConfig([]byte(defaultRepositoryPolicyWithResourceAndBranch(repository, resourceID, branch)))
+	if strings.TrimSpace(preset) == "" {
+		preset = api.RepositoryPolicyGoverned
+	}
+	if !api.ValidRepositoryPolicy(preset) {
+		return fault.New(fault.InvalidInput, fmt.Sprintf("repository provisioning policy %q must be %q or %q",
+			preset, api.RepositoryPolicyGoverned, api.RepositoryPolicyOpen))
+	}
+	config, err := git.ParseConfig([]byte(repositoryPolicyWithResourceBranchAndPreset(repository, resourceID, branch, preset)))
 	if err != nil {
 		return fmt.Errorf("default repository policy does not parse: %w", err)
 	}
@@ -128,8 +165,11 @@ func requireDefaultRepositoryPolicyForBranch(repository, resourceID, branch stri
 	if policy.ResourceID != strings.TrimSpace(resourceID) {
 		return fmt.Errorf("repository provisioning resource id %q is invalid", resourceID)
 	}
+	admin := git.Identity{Roles: []string{"admin"}}
 	engineer := git.Identity{Roles: []string{"engineer"}}
 	execution := git.Identity{Execution: true}
+	projectService := git.Identity{ServiceID: "project-svc", ProjectScoped: true}
+	tenantService := git.Identity{ServiceID: "tenant-svc", ProjectScoped: false}
 	readDecision, err := policy.AuthorizeRead(git.ReadRequest{Identity: engineer})
 	if err != nil {
 		return fmt.Errorf("default repository policy read check: %w", err)
@@ -142,6 +182,14 @@ func requireDefaultRepositoryPolicyForBranch(repository, resourceID, branch stri
 		request git.AccessRequest
 	}{
 		{
+			name: "admin work branch",
+			request: git.AccessRequest{
+				Identity: admin,
+				Ref:      "refs/heads/work/feature",
+				Update:   git.UpdateCreate,
+			},
+		},
+		{
 			name: "engineer work branch",
 			request: git.AccessRequest{
 				Identity: engineer,
@@ -153,6 +201,14 @@ func requireDefaultRepositoryPolicyForBranch(repository, resourceID, branch stri
 			name: "execution work branch",
 			request: git.AccessRequest{
 				Identity: execution,
+				Ref:      "refs/heads/work/feature",
+				Update:   git.UpdateCreate,
+			},
+		},
+		{
+			name: "project service work branch",
+			request: git.AccessRequest{
+				Identity: projectService,
 				Ref:      "refs/heads/work/feature",
 				Update:   git.UpdateCreate,
 			},
@@ -174,20 +230,55 @@ func requireDefaultRepositoryPolicyForBranch(repository, resourceID, branch stri
 			return fmt.Errorf("default repository policy does not allow the %s", check.name)
 		}
 	}
-	denied, err := policy.Authorize(git.AccessRequest{
-		Identity: engineer,
-		Ref:      "refs/heads/" + branch,
+	if denied, err := policy.Authorize(git.AccessRequest{
+		Identity: tenantService,
+		Ref:      "refs/heads/work/feature",
 		Update:   git.UpdateCreate,
-	})
-	if err != nil {
-		return fmt.Errorf("default repository policy engineer default-branch check: %w", err)
+	}); err != nil || denied != git.DecisionDeny {
+		return fmt.Errorf("default repository policy widens work branches to tenant-scoped services")
 	}
-	if denied != git.DecisionDeny {
-		return fmt.Errorf("default repository policy widens the default branch to engineers")
+	if denied, err := policy.Authorize(git.AccessRequest{
+		Identity: projectService,
+		Ref:      "refs/heads/" + branch,
+		Update:   git.UpdateFastForward,
+	}); err != nil || denied != git.DecisionDeny {
+		return fmt.Errorf("default repository policy widens the default branch to @service")
+	}
+	if preset == api.RepositoryPolicyOpen {
+		for _, id := range []git.Identity{admin, engineer} {
+			if decision, err := policy.Authorize(git.AccessRequest{
+				Identity: id,
+				Ref:      "refs/heads/" + branch,
+				Update:   git.UpdateFastForward,
+			}); err != nil || decision != git.DecisionAllow {
+				return fmt.Errorf("open repository policy does not allow %+v fast-forward on default branch", id)
+			}
+		}
+		if _, guarded := policy.ApprovalFor("refs/heads/" + branch); guarded {
+			return fmt.Errorf("open repository policy must not require approval on the default branch")
+		}
+		return nil
+	}
+	for _, id := range []git.Identity{admin, engineer} {
+		denied, err := policy.Authorize(git.AccessRequest{
+			Identity: id,
+			Ref:      "refs/heads/" + branch,
+			Update:   git.UpdateCreate,
+		})
+		if err != nil {
+			return fmt.Errorf("default repository policy default-branch denial check: %w", err)
+		}
+		if denied != git.DecisionDeny {
+			return fmt.Errorf("default repository policy widens the default branch to humans")
+		}
 	}
 	role, guarded := policy.ApprovalFor("refs/heads/" + branch)
 	if !guarded || role != "reviewer" {
 		return fmt.Errorf("default repository policy does not require reviewer approval on the default branch")
+	}
+	mode, hasRebase := policy.ApproveRebaseFor("refs/heads/" + branch)
+	if !hasRebase || mode != git.ApproveRebaseDisjoint {
+		return fmt.Errorf("default repository policy does not enable disjoint approve-rebase on the default branch")
 	}
 	return nil
 }
@@ -222,6 +313,19 @@ func ProvisionRepository(ctx context.Context, config RepositoryProvisionConfig) 
 	}
 	if !api.ValidBranchName(defaultBranch) {
 		return RepositoryProvisionResult{}, fmt.Errorf("repository provisioning default branch %q is invalid", defaultBranch)
+	}
+	preset := strings.TrimSpace(config.Policy)
+	if preset == "" {
+		preset = api.RepositoryPolicyGoverned
+	}
+	if !api.ValidRepositoryPolicy(preset) {
+		return RepositoryProvisionResult{}, fault.New(fault.InvalidInput,
+			fmt.Sprintf("repository provisioning policy %q must be %q or %q",
+				preset, api.RepositoryPolicyGoverned, api.RepositoryPolicyOpen))
+	}
+	initCommit := true
+	if config.Init != nil {
+		initCommit = *config.Init
 	}
 	if _, err := id.ParseTenantID(string(config.TenantID)); err != nil {
 		return RepositoryProvisionResult{}, err
@@ -306,24 +410,42 @@ func ProvisionRepository(ctx context.Context, config RepositoryProvisionConfig) 
 		}
 	}
 	if !hasPolicy {
-		if err := requireDefaultRepositoryPolicyForBranch(repository, config.ResourceID, defaultBranch); err != nil {
+		if err := requireDefaultRepositoryPolicyForBranch(repository, config.ResourceID, defaultBranch, preset); err != nil {
 			return RepositoryProvisionResult{}, err
 		}
 	}
-	created, err := ensureProvisionedRepositoryWithBranch(ctx, tenantDirectory, repositoryPath, config.HookBinaryPath, defaultBranch, config.Executor)
+	created, initialCommit, err := ensureProvisionedRepositoryWithBranch(ctx, tenantDirectory, repositoryPath, config.HookBinaryPath, defaultBranch, initCommit, config.Executor)
 	if err != nil {
 		return RepositoryProvisionResult{}, err
 	}
 	if hasPolicy {
 		// The repository already has rules. Converge without appending a
 		// duplicate block or adding the defaults over an Admin's restriction.
-		return RepositoryProvisionResult{RepositoryPath: repositoryPath, Repository: repository, Created: created}, nil
+		return RepositoryProvisionResult{
+			RepositoryPath: repositoryPath,
+			Repository:     repository,
+			Policy:         preset,
+			InitialCommit:  initialCommit,
+			Created:        created,
+		}, nil
 	}
-	candidate := appendRepositoryPolicyWithResourceAndBranch(accepted, repository, config.ResourceID, defaultBranch)
+	candidate := appendRepositoryPolicyWithResourceBranchAndPreset(accepted, repository, config.ResourceID, defaultBranch, preset)
 	if _, err := policy.installCommittedPolicy(ctx, parent, candidate, repository); err != nil {
-		return RepositoryProvisionResult{RepositoryPath: repositoryPath, Repository: repository, Created: created}, err
+		return RepositoryProvisionResult{
+			RepositoryPath: repositoryPath,
+			Repository:     repository,
+			Policy:         preset,
+			InitialCommit:  initialCommit,
+			Created:        created,
+		}, err
 	}
-	return RepositoryProvisionResult{RepositoryPath: repositoryPath, Repository: repository, Created: created}, nil
+	return RepositoryProvisionResult{
+		RepositoryPath: repositoryPath,
+		Repository:     repository,
+		Policy:         preset,
+		InitialCommit:  initialCommit,
+		Created:        created,
+	}, nil
 }
 
 // EnsureBareRepository idempotently initializes one bare tenant repository
@@ -481,66 +603,70 @@ func validateRepositoryProvisionAdmin(ctx context.Context, adminRepositoryPath s
 // and refuses every other existing destination. It returns whether this attempt
 // initialized the repository.
 func ensureProvisionedRepository(ctx context.Context, tenantDirectory, repositoryPath, hookBinary string, executor git.CommandExecutor) (bool, error) {
-	return ensureProvisionedRepositoryWithBranch(ctx, tenantDirectory, repositoryPath, hookBinary, provisioningInitialBranch, executor)
+	created, _, err := ensureProvisionedRepositoryWithBranch(ctx, tenantDirectory, repositoryPath, hookBinary, provisioningInitialBranch, false, executor)
+	return created, err
 }
 
-func ensureProvisionedRepositoryWithBranch(ctx context.Context, tenantDirectory, repositoryPath, hookBinary, defaultBranch string, executor git.CommandExecutor) (bool, error) {
+func ensureProvisionedRepositoryWithBranch(ctx context.Context, tenantDirectory, repositoryPath, hookBinary, defaultBranch string, initCommit bool, executor git.CommandExecutor) (bool, string, error) {
 	info, err := os.Lstat(repositoryPath)
 	switch {
 	case os.IsNotExist(err):
-		if err := publishProvisionedRepositoryWithBranch(ctx, tenantDirectory, repositoryPath, hookBinary, defaultBranch, executor); err != nil {
-			return false, err
+		commit, err := publishProvisionedRepositoryWithBranch(ctx, tenantDirectory, repositoryPath, hookBinary, defaultBranch, initCommit, executor)
+		if err != nil {
+			return false, "", err
 		}
-		return true, nil
+		return true, commit, nil
 	case err != nil:
-		return false, fmt.Errorf("inspect repository destination %q: %w", repositoryPath, err)
+		return false, "", fmt.Errorf("inspect repository destination %q: %w", repositoryPath, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return false, fmt.Errorf("%w: repository destination %q is a symbolic link",
+		return false, "", fmt.Errorf("%w: repository destination %q is a symbolic link",
 			ErrRepositoryProvisionContainment, repositoryPath)
 	}
 	if !info.IsDir() {
-		return false, fmt.Errorf("%w: repository destination %q is not a directory",
+		return false, "", fmt.Errorf("%w: repository destination %q is not a directory",
 			ErrRepositoryProvisionDestination, repositoryPath)
 	}
 	entries, err := os.ReadDir(repositoryPath)
 	if err != nil {
-		return false, fmt.Errorf("inspect repository destination %q: %w", repositoryPath, err)
+		return false, "", fmt.Errorf("inspect repository destination %q: %w", repositoryPath, err)
 	}
 	if len(entries) == 0 {
-		if err := publishProvisionedRepositoryWithBranch(ctx, tenantDirectory, repositoryPath, hookBinary, defaultBranch, executor); err != nil {
-			return false, err
+		commit, err := publishProvisionedRepositoryWithBranch(ctx, tenantDirectory, repositoryPath, hookBinary, defaultBranch, initCommit, executor)
+		if err != nil {
+			return false, "", err
 		}
-		return true, nil
+		return true, commit, nil
 	}
 	if err := validateProvisionedRepositoryWithBranch(ctx, repositoryPath, defaultBranch, executor); err != nil {
-		return false, err
+		return false, "", err
 	}
 	// An established repository is adopted as it is, but the managed hooks are
 	// the only enforcement point and must be present before the next push.
 	// InstallHooks preserves a matching hook and refuses a foreign one.
 	if _, err := InstallHooks(HooksConfig{RepositoryPath: repositoryPath, BinaryPath: hookBinary}); err != nil {
-		return false, fmt.Errorf("install managed repository hooks: %w", err)
+		return false, "", fmt.Errorf("install managed repository hooks: %w", err)
 	}
 	if err := normalizeProvisionedTree(repositoryPath); err != nil {
-		return false, fmt.Errorf("normalize provisioned repository: %w", err)
+		return false, "", fmt.Errorf("normalize provisioned repository: %w", err)
 	}
-	return false, nil
+	return false, "", nil
 }
 
-// publishProvisionedRepository builds the complete repository, including its
-// managed hooks and private modes, in a private sibling staging directory and
-// publishes it with one same-filesystem rename. A concurrently running service
-// therefore either sees no repository or sees one whose hooks are already
-// installed, never a reachable hookless window.
-func publishProvisionedRepositoryWithBranch(ctx context.Context, tenantDirectory, repositoryPath, hookBinary, defaultBranch string, executor git.CommandExecutor) error {
+// publishProvisionedRepositoryWithBranch builds the complete repository,
+// including its optional initial empty root commit, managed hooks and private
+// modes, in a private sibling staging directory and publishes it with one
+// same-filesystem rename. A concurrently running service therefore either sees
+// no repository or sees one whose hooks and initial commit are already in
+// place, never a reachable hookless window.
+func publishProvisionedRepositoryWithBranch(ctx context.Context, tenantDirectory, repositoryPath, hookBinary, defaultBranch string, initCommit bool, executor git.CommandExecutor) (string, error) {
 	if strings.TrimSpace(defaultBranch) == "" {
 		defaultBranch = provisioningInitialBranch
 	}
 	expectedHead := "refs/heads/" + defaultBranch
 	staging, err := os.MkdirTemp(tenantDirectory, provisioningRepositoryStagingPrefix)
 	if err != nil {
-		return fmt.Errorf("create private repository staging directory: %w", err)
+		return "", fmt.Errorf("create private repository staging directory: %w", err)
 	}
 	published := false
 	defer func() {
@@ -549,27 +675,34 @@ func publishProvisionedRepositoryWithBranch(ctx context.Context, tenantDirectory
 		}
 	}()
 	if err := os.Chmod(staging, 0o700); err != nil {
-		return fmt.Errorf("set repository staging directory mode: %w", err)
+		return "", fmt.Errorf("set repository staging directory mode: %w", err)
 	}
 	if err := initializeBareRepositoryWithBranch(ctx, staging, defaultBranch, executor); err != nil {
-		return err
+		return "", err
 	}
 	format, err := runRequiredCommand(ctx, executor, "--git-dir="+staging, "rev-parse", "--show-ref-format")
 	if err != nil || format != refStorageFiles {
-		return fmt.Errorf("repository staging directory has ref storage %q; want %s", format, refStorageFiles)
+		return "", fmt.Errorf("repository staging directory has ref storage %q; want %s", format, refStorageFiles)
 	}
 	head, err := runRequiredCommand(ctx, executor, "--git-dir="+staging, "symbolic-ref", "HEAD")
 	if err != nil || head != expectedHead {
-		return fmt.Errorf("repository staging directory HEAD is %q; want %s", head, expectedHead)
+		return "", fmt.Errorf("repository staging directory HEAD is %q; want %s", head, expectedHead)
+	}
+	var initialCommit string
+	if initCommit {
+		initialCommit, err = seedInitialEmptyCommit(ctx, staging, defaultBranch, executor)
+		if err != nil {
+			return "", err
+		}
 	}
 	if _, err := InstallHooks(HooksConfig{RepositoryPath: staging, BinaryPath: hookBinary}); err != nil {
-		return fmt.Errorf("install managed repository hooks: %w", err)
+		return "", fmt.Errorf("install managed repository hooks: %w", err)
 	}
 	if err := normalizeProvisionedTree(staging); err != nil {
-		return fmt.Errorf("normalize provisioned repository: %w", err)
+		return "", fmt.Errorf("normalize provisioned repository: %w", err)
 	}
 	if err := syncProvisionedTree(staging); err != nil {
-		return err
+		return "", err
 	}
 	// Publication is one rename. The destination is absent or an empty
 	// directory under the tenant lock. os.Rename refuses to replace an existing
@@ -577,36 +710,86 @@ func publishProvisionedRepositoryWithBranch(ctx context.Context, tenantDirectory
 	// before publishing; a concurrent creator makes that remove or the rename
 	// fail instead of merging trees.
 	if err := os.MkdirAll(filepath.Dir(repositoryPath), 0o750); err != nil {
-		return fmt.Errorf("create repository parent: %w", err)
+		return "", fmt.Errorf("create repository parent: %w", err)
 	}
 	if info, err := os.Lstat(repositoryPath); err == nil {
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: repository destination %q is not an empty directory",
+			return "", fmt.Errorf("%w: repository destination %q is not an empty directory",
 				ErrRepositoryProvisionDestination, repositoryPath)
 		}
 		entries, err := os.ReadDir(repositoryPath)
 		if err != nil || len(entries) != 0 {
-			return fmt.Errorf("%w: repository destination %q is not empty",
+			return "", fmt.Errorf("%w: repository destination %q is not empty",
 				ErrRepositoryProvisionDestination, repositoryPath)
 		}
 		if err := os.Remove(repositoryPath); err != nil {
-			return fmt.Errorf("%w: remove empty repository destination %q: %v",
+			return "", fmt.Errorf("%w: remove empty repository destination %q: %v",
 				ErrRepositoryProvisionDestination, repositoryPath, err)
 		}
 	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("inspect repository destination %q: %w", repositoryPath, err)
+		return "", fmt.Errorf("inspect repository destination %q: %w", repositoryPath, err)
 	}
 	if err := os.Rename(staging, repositoryPath); err != nil {
-		return fmt.Errorf("publish repository: %w", err)
+		return "", fmt.Errorf("publish repository: %w", err)
 	}
 	published = true
 	if err := syncDirectory(tenantDirectory); err != nil {
-		return fmt.Errorf("repository published but the tenant directory was not flushed: %w", err)
+		return "", fmt.Errorf("repository published but the tenant directory was not flushed: %w", err)
 	}
 	if err := syncDirectory(filepath.Dir(tenantDirectory)); err != nil {
-		return fmt.Errorf("repository published but the storage root was not flushed: %w", err)
+		return "", fmt.Errorf("repository published but the storage root was not flushed: %w", err)
 	}
-	return nil
+	return initialCommit, nil
+}
+
+// seedInitialEmptyCommit writes one parentless empty root commit on
+// refs/heads/<defaultBranch> inside a newly staged bare repository so `git
+// clone`, `git worktree add` and pipelines work immediately without a bootstrap
+// push. It uses compare-and-swap creation (empty old value) so it can never
+// overwrite an existing ref.
+func seedInitialEmptyCommit(ctx context.Context, repositoryPath, defaultBranch string, executor git.CommandExecutor) (string, error) {
+	workDir, err := os.MkdirTemp(filepath.Dir(repositoryPath), ".seed-initial-")
+	if err != nil {
+		return "", fmt.Errorf("create initial commit staging directory: %w", err)
+	}
+	defer os.RemoveAll(workDir)
+	if err := os.Chmod(workDir, 0o700); err != nil {
+		return "", fmt.Errorf("set initial commit staging directory mode: %w", err)
+	}
+	emptyIndex := filepath.Join(workDir, "index")
+	indexContext := WithCommandEnvironment(ctx, []string{"GIT_INDEX_FILE=" + emptyIndex})
+	tree, err := runRequiredCommand(indexContext, executor, "--git-dir="+repositoryPath, "write-tree")
+	if err != nil {
+		return "", fmt.Errorf("write initial empty tree: %w", err)
+	}
+	if !validPolicyCommit(tree) {
+		return "", fmt.Errorf("initial empty tree id %q is not an object id", tree)
+	}
+	date := time.Now().UTC().Format(time.RFC3339)
+	identityContext := WithCommandEnvironment(ctx, []string{
+		"GIT_AUTHOR_NAME=" + provisioningAgentName,
+		"GIT_AUTHOR_EMAIL=" + provisioningAgentEmail,
+		"GIT_COMMITTER_NAME=" + provisioningAgentName,
+		"GIT_COMMITTER_EMAIL=" + provisioningAgentEmail,
+		"GIT_AUTHOR_DATE=" + date,
+		"GIT_COMMITTER_DATE=" + date,
+	})
+	commit, err := runRequiredCommand(identityContext, executor, "--git-dir="+repositoryPath,
+		"-c", "user.name="+provisioningAgentName,
+		"-c", "user.email="+provisioningAgentEmail,
+		"commit-tree", tree, "-m", "Initial commit")
+	if err != nil {
+		return "", fmt.Errorf("create initial empty root commit: %w", err)
+	}
+	if !validPolicyCommit(commit) {
+		return "", fmt.Errorf("initial commit id %q is not an object id", commit)
+	}
+	ref := "refs/heads/" + defaultBranch
+	if _, err := runRequiredCommand(ctx, executor, "--git-dir="+repositoryPath,
+		"update-ref", ref, commit, ""); err != nil {
+		return "", fmt.Errorf("point %s at initial commit: %w", ref, err)
+	}
+	return commit, nil
 }
 
 // refuseNestedRepositoryDestination refuses a destination below an existing
@@ -723,10 +906,10 @@ func validateProvisionedRepositoryWithBranch(ctx context.Context, repositoryPath
 	return nil
 }
 
-// appendRepositoryPolicyWithResourceAndBranch appends one default block to the
-// accepted policy bytes, keeping a blank separator and never altering the
-// existing text.
-func appendRepositoryPolicyWithResourceAndBranch(accepted []byte, repository, resourceID, defaultBranch string) []byte {
+// appendRepositoryPolicyWithResourceBranchAndPreset appends one repository
+// stanza under the selected preset to the accepted policy bytes, keeping a
+// blank separator and never altering the existing text.
+func appendRepositoryPolicyWithResourceBranchAndPreset(accepted []byte, repository, resourceID, defaultBranch, preset string) []byte {
 	var builder strings.Builder
 	builder.Write(accepted)
 	if len(accepted) > 0 {
@@ -735,7 +918,7 @@ func appendRepositoryPolicyWithResourceAndBranch(accepted []byte, repository, re
 		}
 		builder.WriteString("\n")
 	}
-	builder.WriteString(defaultRepositoryPolicyWithResourceAndBranch(repository, resourceID, defaultBranch))
+	builder.WriteString(repositoryPolicyWithResourceBranchAndPreset(repository, resourceID, defaultBranch, preset))
 	return []byte(builder.String())
 }
 
@@ -744,6 +927,10 @@ func appendRepositoryPolicyWithResourceAndBranch(accepted []byte, repository, re
 // uses the same bounded plumbing and explicit service identity tenant
 // provisioning uses, and proves the committed blob before reporting success.
 func (policy *CommittedPolicy) installCommittedPolicy(ctx context.Context, parent string, candidate []byte, repository string) (string, error) {
+	return policy.installCommittedPolicyWithMessage(ctx, parent, candidate, repositoryPolicyCommitMessage(repository))
+}
+
+func (policy *CommittedPolicy) installCommittedPolicyWithMessage(ctx context.Context, parent string, candidate []byte, message string) (string, error) {
 	// The candidate is checked before anything becomes durable, and in
 	// particular before the trusted ref moves: a policy that is too large or
 	// does not parse, or that would lock the admin role out of its own policy
@@ -806,7 +993,7 @@ func (policy *CommittedPolicy) installCommittedPolicy(ctx context.Context, paren
 	commit, err := runRequiredCommand(identityContext, policy.executor, "--git-dir="+repositoryPath,
 		"-c", "user.name="+provisioningAgentName,
 		"-c", "user.email="+provisioningAgentEmail,
-		"commit-tree", tree, "-p", parent, "-m", repositoryPolicyCommitMessage(repository))
+		"commit-tree", tree, "-p", parent, "-m", message)
 	if err != nil {
 		return "", fmt.Errorf("commit repository policy: %w", err)
 	}

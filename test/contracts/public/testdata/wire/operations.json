@@ -1060,6 +1060,41 @@
       }
     },
     {
+      "operation": "repository.grant",
+      "request": {
+        "project_id": "prj-1",
+        "repository": "shop/web",
+        "service_id": "ci-bot",
+        "refs": "refs/heads/work/",
+        "permission": "RW+"
+      },
+      "result": {
+        "repository": "shop/web",
+        "principal": "ci-bot",
+        "refs": "refs/heads/work/",
+        "permission": "RW+",
+        "changed": true,
+        "policy_commit": "0123456789abcdef0123456789abcdef01234567"
+      }
+    },
+    {
+      "operation": "repository.protect",
+      "request": {
+        "project_id": "prj-1",
+        "repository": "shop/web",
+        "branch": "main",
+        "reviewer": "reviewer"
+      },
+      "result": {
+        "repository": "shop/web",
+        "branch": "main",
+        "reviewer": "reviewer",
+        "approve_rebase": "disjoint",
+        "changed": true,
+        "policy_commit": "0123456789abcdef0123456789abcdef01234567"
+      }
+    },
+    {
       "operation": "pipeline.list",
       "request": {
         "project_id": "prj-1",

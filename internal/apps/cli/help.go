@@ -331,24 +331,36 @@ Flags:
   --output <table|json>  Output format`,
 	},
 	"repo": {
-		usage:   "kodema repo <create|list> [arguments]",
-		summary: "Provision and list managed Git repositories in a project",
+		usage:   "kodema repo <create|list|grant|protect> [arguments]",
+		summary: "Provision, list, and configure policy for managed Git repositories",
 		description: `Subcommands:
-  create   kodema repo create <name> [--project <id>] [--default-branch <branch>] [--resource-id <id>] [--service-id <id>] [--output <table|json>]
-  list     kodema repo list [--project <id>] [--output <table|json>]`,
+  create   kodema repo create <name> [--project <id>] [--default-branch <branch>] [--open] [--empty] [--output <table|json>]
+  list     kodema repo list [--project <id>] [--output <table|json>]
+  grant    kodema repo grant <repo> --service <svc>|--role <role> --refs <ref-or-prefix> --perm <R|RW|RW+> [--project <id>]
+  protect  kodema repo protect <repo> [--branch main] [--reviewer reviewer] [--project <id>]`,
 	},
 	"repo create": {
-		usage:   "kodema repo create <name> [--project <id>] [--default-branch <branch>] [--resource-id <id>] [--binding-id <id>] [--service-id <id>] [--trusted-origin <url>...] [--output <table|json>]",
+		usage:   "kodema repo create <name> [--project <id>] [--default-branch <branch>] [--open|--policy <governed|open>] [--empty] [--resource-id <id>] [--binding-id <id>] [--service-id <id>] [--trusted-origin <url>...] [--output <table|json>]",
 		summary: "Provision a Git repository and register its project resource binding",
 		description: `Onboards a Git repository in one step via repository.create: registers the
 project's Git resource binding (with instance-derived trusted_origins, enforcing
-service, operations and reportable_events) and provisions the bare repository
-and default admin/conf/git.conf stanza (with option resource = <resource-id>) on
+service, operations and reportable_events), initializes the bare repository with
+an initial empty root commit on the default branch (unless --empty is set), and
+commits its admin/conf/git.conf stanza (with option resource = <resource-id>) on
 the configured Git companion over HTTP.
+
+By default (--policy governed), the default branch requires verified execution,
+human reviewer approval, and disjoint rebase, while refs/heads/work/ allows
+@admin, @engineer, @execution, and project-scoped @service principals. Pass
+--open (or --policy open) for a prototype preset without approval gates on the
+default branch, and upgrade later with 'kodema repo protect <repo>'.
 
 Flags:
   --project <id>             Project ID (defaults to global --project or KODEMA_PROJECT)
   --default-branch <branch>  Initial default branch name (default: main)
+  --open                     Use the open/prototype policy preset (no approval gate on default branch)
+  --policy <governed|open>   Policy preset (default: governed)
+  --empty                    Skip seeding the initial empty root commit on the default branch
   --resource-id <id>         Registered resource ID (defaults to git-<normalized-name>)
   --binding-id <id>          Resource binding ID (defaults to resource ID)
   --service-id <id>          Enforcing Git service account ID (defaults to server config, usually "git")
@@ -364,6 +376,40 @@ repository.list, including resource IDs, enforcing service, branch and clone URL
 
 Flags:
   --project <id>         Project ID (defaults to global --project or KODEMA_PROJECT)
+  --output <table|json>  Output format`,
+	},
+	"repo grant": {
+		usage:   "kodema repo grant <repo> --service <svc>|--role <role> --refs <ref-or-prefix> --perm <R|RW|RW+> [--project <id>] [--output <table|json>]",
+		summary: "Declaratively grant a service or role Git access on a project repository",
+		description: `Atomically updates the repository's stanza in admin/conf/git.conf via
+repository.grant (admin-only) without manually cloning or editing admin.git.
+Other repository stanzas and comments are preserved, and the updated policy is
+validated before committing.
+
+Flags:
+  --project <id>             Project ID (defaults to global --project or KODEMA_PROJECT)
+  --service <id>             Explicit service account ID to grant (mutually exclusive with --role)
+  --role <role>              Role or principal class: admin, engineer, reviewer, operator, viewer, execution, service, or all
+  --refs <ref-or-prefix>     Anchored ref or trailing-slash prefix (for example refs/heads/work/ or refs/heads/main; optional for R)
+  --perm <R|RW|RW+>          Permission to grant: R (read), RW (create/fast-forward), or RW+ (rewind/delete)
+  --output <table|json>      Output format`,
+	},
+	"repo protect": {
+		usage:   "kodema repo protect <repo> [--branch main] [--reviewer reviewer] [--project <id>] [--output <table|json>]",
+		summary: "Upgrade a repository branch to governed execution + reviewer protection",
+		description: `Atomically upgrades a repository branch in admin/conf/git.conf via
+repository.protect (admin-only) to governed protection:
+  RW refs/heads/<branch> = @execution
+  option approve.refs/heads/<branch> = <reviewer>
+  option approve-rebase.refs/heads/<branch> = disjoint
+
+Use this to graduate an --open prototype repository or protect an additional
+release branch without manually editing admin.git.
+
+Flags:
+  --project <id>         Project ID (defaults to global --project or KODEMA_PROJECT)
+  --branch <branch>      Branch name to protect (default: main)
+  --reviewer <role>      Human role required to approve updates (default: reviewer)
   --output <table|json>  Output format`,
 	},
 	"mcp": {

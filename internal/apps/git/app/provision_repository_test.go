@@ -17,14 +17,15 @@ const repositoryProvisionName = "shop/web"
 
 // repositoryProvisionDefaultRules is the exact block KODEMA.md defines for a
 // provisioned repository: read for every principal, work-branch writes for
-// engineers and executions, execution writes to the default branch, and review
-// approval for the default branch.
+// admins, engineers, executions and project-scoped services, execution writes
+// to the default branch, reviewer approval, and disjoint rebase approval.
 const repositoryProvisionDefaultRules = "\n" +
 	"repo shop/web\n" +
 	"    R = @all\n" +
-	"    RW+ refs/heads/work/ = @engineer @execution\n" +
+	"    RW+ refs/heads/work/ = @admin @engineer @execution @service\n" +
 	"    RW refs/heads/main = @execution\n" +
-	"    option approve.refs/heads/main = reviewer\n"
+	"    option approve.refs/heads/main = reviewer\n" +
+	"    option approve-rebase.refs/heads/main = disjoint\n"
 
 func repositoryProvisionConfig(layout provisionLayout, repository string) RepositoryProvisionConfig {
 	return RepositoryProvisionConfig{

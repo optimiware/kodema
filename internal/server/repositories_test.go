@@ -656,3 +656,99 @@ func TestHTTPRepositoryProvisionerRejectsInvalidTenantIDForTemplates(t *testing.
 		t.Fatalf("HTTP transport called %d times on invalid admin-template tenant IDs; want 0", got)
 	}
 }
+
+func TestHTTPRepositoryProvisionerPolicyGrantAndProtect(t *testing.T) {
+	var seenPaths []string
+	var seenBodies []string
+	companion := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer companion-tok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		seenPaths = append(seenPaths, r.URL.Path)
+		seenBodies = append(seenBodies, string(raw))
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case gitCompanionProvisionPath:
+			_, _ = w.Write([]byte(`{"repository":"proto/app","resource_id":"git-proto-app","default_branch":"main","policy":"open","initial_commit":"` + strings.Repeat("a", 40) + `","created":true}`))
+		case gitCompanionGrantPath:
+			_, _ = w.Write([]byte(`{"repository":"proto/app","principal":"ci-bot","refs":"refs/heads/work/","permission":"RW+","changed":true,"policy_commit":"` + strings.Repeat("b", 40) + `"}`))
+		case gitCompanionProtectPath:
+			_, _ = w.Write([]byte(`{"repository":"proto/app","branch":"main","reviewer":"reviewer","approve_rebase":"disjoint","changed":true,"policy_commit":"` + strings.Repeat("c", 40) + `"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer companion.Close()
+
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("companion-tok\n"), 0o600); err != nil {
+		t.Fatalf("write token: %v", err)
+	}
+	p, err := newHTTPRepositoryProvisioner(Config{
+		GitCompanion: &GitCompanionConfig{
+			AdminURL:  companion.URL,
+			TokenFile: tokenFile,
+		},
+	})
+	if err != nil {
+		t.Fatalf("newHTTPRepositoryProvisioner: %v", err)
+	}
+	defer func() { _ = p.Close(context.Background()) }()
+
+	initFalse := false
+	prov, err := p.ProvisionRepository(context.Background(), opsapp.RepositoryProvisionRequest{
+		TenantID:      "tenant-a",
+		ProjectID:     "proj-a",
+		Repository:    "proto/app",
+		ResourceID:    "git-proto-app",
+		DefaultBranch: "main",
+		Policy:        "open",
+		Init:          &initFalse,
+	})
+	if err != nil {
+		t.Fatalf("ProvisionRepository: %v", err)
+	}
+	if prov.Policy != "open" || prov.InitialCommit != strings.Repeat("a", 40) {
+		t.Fatalf("prov = %+v", prov)
+	}
+
+	granted, err := p.GrantRepository(context.Background(), opsapp.RepositoryGrantRequest{
+		TenantID:   "tenant-a",
+		ProjectID:  "proj-a",
+		Repository: "proto/app",
+		ResourceID: "git-proto-app",
+		Principal:  "ci-bot",
+		Refs:       "refs/heads/work/",
+		Permission: "RW+",
+	})
+	if err != nil {
+		t.Fatalf("GrantRepository: %v", err)
+	}
+	if !granted.Changed || granted.Principal != "ci-bot" || granted.PolicyCommit != strings.Repeat("b", 40) {
+		t.Fatalf("granted = %+v", granted)
+	}
+
+	protected, err := p.ProtectRepository(context.Background(), opsapp.RepositoryProtectRequest{
+		TenantID:   "tenant-a",
+		ProjectID:  "proj-a",
+		Repository: "proto/app",
+		ResourceID: "git-proto-app",
+		Branch:     "main",
+		Reviewer:   "reviewer",
+	})
+	if err != nil {
+		t.Fatalf("ProtectRepository: %v", err)
+	}
+	if !protected.Changed || protected.ApproveRebase != "disjoint" || protected.PolicyCommit != strings.Repeat("c", 40) {
+		t.Fatalf("protected = %+v", protected)
+	}
+
+	if len(seenPaths) != 3 || seenPaths[0] != "/_kodema/repositories" || seenPaths[1] != "/_kodema/repositories/grant" || seenPaths[2] != "/_kodema/repositories/protect" {
+		t.Fatalf("seenPaths = %v", seenPaths)
+	}
+	if !strings.Contains(seenBodies[0], `"policy":"open"`) || !strings.Contains(seenBodies[0], `"init":false`) {
+		t.Fatalf("provision body = %s", seenBodies[0])
+	}
+}

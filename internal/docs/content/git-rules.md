@@ -27,11 +27,12 @@ repo admin
     RW                              = @admin
 
 repo shop/web
-    option resource                 = git-shop-web
-    R                               = @all
-    RW+  refs/heads/work/           = @engineer @execution
-    RW   refs/heads/main            = @execution
-    option approve.refs/heads/main  = reviewer
+    option resource                        = git-shop-web
+    R                                      = @all
+    RW+  refs/heads/work/                  = @admin @engineer @execution @service
+    RW   refs/heads/main                   = @execution
+    option approve.refs/heads/main         = reviewer
+    option approve-rebase.refs/heads/main  = disjoint
 
 repo shop/deploy
     option resource                 = git-shop-deploy
@@ -50,7 +51,7 @@ repo shop/deploy
   - `-` — explicit deny
 - **First-match wins** in declaration order: the first rule whose ref and principal match and whose permission covers the attempt allows; a matching `-` denies; no match refuses.
 - Refs match **exact** names, or by **prefix** when ending in `/` (for example `refs/heads/work/`). No regular expressions. Omitting a ref covers all refs.
-- Principals: `@admin`, `@engineer`, `@reviewer`, `@operator`, `@viewer`, `@execution` (running execution in scope), `@all` (every principal in scope), or explicit service-account IDs (for example `merge-coordinator` or `opencode-shop`). There is no implicit Admin bypass.
+- Principals: `@admin`, `@engineer`, `@reviewer`, `@operator`, `@viewer`, `@execution` (running execution in scope), `@service` (enabled service principal explicitly scoped to the repository's owning project—never matching disabled services, tenant-scoped services, other projects/tenants, or `admin`), `@all` (every principal in scope), or explicit service-account IDs (for example `merge-coordinator` or `opencode-shop`). There is no implicit Admin bypass.
 - `option resource = <resource-id>` binds the repository stanza to its registered Kodema resource ID. Always preserve it when editing `conf/git.conf`.
 
 ### Approval-guarded refs (`option approve.<ref> = <role>`)
@@ -104,14 +105,18 @@ Rules and security invariants:
 
 ## Onboarding a repository
 
-Create a bare repository, commit its default `conf/git.conf` stanza (including `option resource = <resource-id>`), and register its project resource binding in one command:
+Create a bare repository (seeded with an initial empty root commit on the default branch unless `--empty` is passed), commit its default `conf/git.conf` stanza (including `option resource = <resource-id>`, `@service` on `refs/heads/work/`, and `option approve-rebase = disjoint` on the default branch), and register its project resource binding in one command:
 
 ```sh
-kodema repo create <name> [--project <id>] [--default-branch main]
+kodema repo create <name> [--project <id>] [--default-branch main] [--open] [--empty]
 kodema repo list [--project <id>]
+kodema repo grant <repo> --service <svc>|--role <role> --refs <ref-or-prefix> --perm <R|RW|RW+> [--project <id>]
+kodema repo protect <repo> [--branch main] [--reviewer reviewer] [--project <id>]
 ```
 
-The same operations are exposed over REST and MCP as `repository.create` (`repository_create`) and `repository.list` (`repository_list`).
+Use `--open` (`policy: "open"`) for prototype repositories without default-branch approval gates, and upgrade them to governed protection at any time with `kodema repo protect <repo>`.
+
+The same operations are exposed over REST and MCP as `repository.create` (`repository_create`), `repository.list` (`repository_list`), `repository.grant` (`repository_grant`), and `repository.protect` (`repository_protect`).
 
 ## Workstation Git setup
 

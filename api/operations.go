@@ -85,6 +85,8 @@ var operationCodecSpecs = map[string]operationCodecSpec{
 	"resource.binding.list":     newOperationSpec[ResourceBindingListRequest, ResourceBindingListResult](false),
 	"repository.create":         newOperationSpec[RepositoryCreateRequest, RepositoryCreateResult](true),
 	"repository.list":           newOperationSpec[RepositoryListRequest, RepositoryListResult](false),
+	"repository.grant":          newOperationSpec[RepositoryGrantRequest, RepositoryGrantResult](false),
+	"repository.protect":        newOperationSpec[RepositoryProtectRequest, RepositoryProtectResult](false),
 
 	// Pipelines and immutable execution start.
 	"pipeline.apply":  newOperationSpec[PipelineApplyRequest, PipelineApplyResult](true),

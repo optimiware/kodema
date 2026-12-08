@@ -14,7 +14,7 @@ type routeSpec struct {
 	path      string
 }
 
-// routeSpecs is the route inventory: exactly the 64 registered operations,
+// routeSpecs is the route inventory: exactly the 66 registered operations,
 // one method/path and one MCP tool each. The six product-fixed S08 endpoints
 // appear verbatim.
 var routeSpecs = []routeSpec{
@@ -37,6 +37,8 @@ var routeSpecs = []routeSpec{
 	{"resource.binding.list", MethodGet, "/api/v1/projects/{project}/bindings"},
 	{"repository.create", MethodPost, "/api/v1/projects/{project}/repositories"},
 	{"repository.list", MethodGet, "/api/v1/projects/{project}/repositories"},
+	{"repository.grant", MethodPost, "/api/v1/projects/{project}/repositories/grant"},
+	{"repository.protect", MethodPost, "/api/v1/projects/{project}/repositories/protect"},
 
 	// Pipelines and immutable execution start.
 	{"pipeline.apply", MethodPut, "/api/v1/projects/{project}/pipelines/{pipeline}"},
@@ -108,7 +110,7 @@ var routeSpecs = []routeSpec{
 // alternateRouteSpecs is the additive second REST binding of an operation. An
 // alternate is a second binding, never a second operation: it keeps the
 // operation name, MCP tool and schema names, and api.Routes() stays exactly the
-// 64 canonical operations.
+// 66 canonical operations.
 var alternateRouteSpecs = []routeSpec{
 	// pipeline.start accepts inline YAML on a task-free executions route; the
 	// canonical stored-pipeline route is unchanged.

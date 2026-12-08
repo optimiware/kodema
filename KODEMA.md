@@ -473,24 +473,25 @@ In the spirit of gitolite, access rules live in the tenant's `admin` repository.
 # <tenant>/admin → conf/git.conf
 
 repo admin
-    RW                              = @admin
+    RW                                     = @admin
 
 repo shop/web
-    option resource                 = git-shop-web
-    R                               = @all
-    RW+  refs/heads/work/           = @engineer @execution
-    RW   refs/heads/main            = @execution
-    option approve.refs/heads/main  = reviewer
+    option resource                        = git-shop-web
+    R                                      = @all
+    RW+  refs/heads/work/                  = @admin @engineer @execution @service
+    RW   refs/heads/main                   = @execution
+    option approve.refs/heads/main         = reviewer
+    option approve-rebase.refs/heads/main  = disjoint
 
 repo shop/deploy
-    option resource                 = git-shop-deploy
-    R                               = @operator @execution
-    RW+  refs/heads/release/        = @execution
-    RW   refs/heads/main            = @execution
-    option approve.refs/heads/main  = operator
+    option resource                        = git-shop-deploy
+    R                                      = @operator @execution
+    RW+  refs/heads/release/               = @execution
+    RW   refs/heads/main                   = @execution
+    option approve.refs/heads/main         = operator
 ```
 
-Repository names are relative to the tenant. `R` reads the repository, `RW` creates or fast-forwards a ref, `RW+` also rewinds or deletes it, and `-` denies. Rules apply in order: the first rule whose ref and principal match and whose permission covers the attempt allows, a matching `-` rule denies, and no match refuses. A rule without a ref covers every ref; otherwise refs match exactly, or by prefix when ending in `/`, with no regular expressions. Principals are Kodema roles held in the repository's scope (`@admin`, `@engineer`, `@reviewer`, `@operator`, `@viewer`), `@execution` for running executions in scope, `@all` for every principal in scope, or service-account IDs.
+Repository names are relative to the tenant. `R` reads the repository, `RW` creates or fast-forwards a ref, `RW+` also rewinds or deletes it, and `-` denies. Rules apply in order: the first rule whose ref and principal match and whose permission covers the attempt allows, a matching `-` rule denies, and no match refuses. A rule without a ref covers every ref; otherwise refs match exactly, or by prefix when ending in `/`, with no regular expressions. Principals are Kodema roles held in the repository's scope (`@admin`, `@engineer`, `@reviewer`, `@operator`, `@viewer`), `@execution` for running executions in scope, `@service` for enabled service principals explicitly scoped to the repository's owning project (matching both tenant and project, never matching tenant-scoped services, disabled services, other projects/tenants, or the `admin` repository), `@all` for every principal in scope, or explicit service-account IDs.
 
 `option resource = <resource-id>` binds a repository stanza to its registered Kodema resource ID so the Git service can verify actors against that resource binding without a static startup `--resource` pin. Preserve `option resource` when editing a repository's stanza in `conf/git.conf`: omitting it on a repository without a static pin leaves it unmapped (refusing access as unauthorized), declaring it twice in one stanza is rejected, and a value that disagrees with a static pin is refused.
 
@@ -506,7 +507,7 @@ Strict exact `(expected_base, candidate)` matching is always the default. Reposi
 
 Any violation refuses the push and requires a fresh review. Accepted disjoint rebases still verify and report `git.ref.updated` with the actual pushed commit OID.
 
-Provisioning a tenant creates `admin` with `RW` for `@admin`, keeping rule history append-only. Provisioning a repository adds default rules: `option resource = <resource-id>`, `R` for `@all`, `RW+` on `refs/heads/work/` for `@engineer` and `@execution`, and `RW` on the default branch for `@execution` with `reviewer` approval. Engineers import history into empty repositories under rules Admins grant. Admins have no bypass beyond a recorded rule change in `admin`, which may itself require approval.
+Provisioning a tenant creates `admin` with `RW` for `@admin`, keeping rule history append-only. Provisioning a repository seeds an initial empty root commit on the default branch by default (opt out with `init: false` / `--empty`) so `git clone`, `git worktree add`, and pipelines work immediately, and adds default governed rules: `option resource = <resource-id>`, `R` for `@all`, `RW+` on `refs/heads/work/` for `@admin`, `@engineer`, `@execution`, and `@service`, and `RW` on the default branch for `@execution` with `reviewer` approval and `disjoint` rebase. Teams prototyping may opt into the `open` preset (`policy: "open"` / `--open`, granting `@admin @engineer @execution` fast-forward writes on the default branch without approval gates) and graduate later with `repository.protect` (`kodema repo protect`). Admins can also add declarative per-ref grants via `repository.grant` (`kodema repo grant`) without manually editing `admin.git`. Engineers import history into empty repositories under rules Admins grant. Admins have no bypass beyond a recorded rule change in `admin`, which may itself require approval.
 
 Git applies each accepted update atomically: fast-forward ancestry unless the rule grants `RW+`, and only if the ref still equals the expected base. A moved target fails integration; a changed candidate needs fresh review. Before mutation, journal intent, stable source event ID, and verification ID. Confirm the outcome from Git and durably record acceptance before reporting `git.ref.updated` through [verified ingress](#events-and-operations); the Control Plane then records and distributes it on NATS. Reconcile uncertain entries against repository evidence before retrying; retry interrupted reporting, not the push. Verified causation keeps execution-originated pushes out of push triggers even when reported after the execution ends.
 

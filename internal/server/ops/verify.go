@@ -6,6 +6,7 @@ import (
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
+	"github.com/optimiware/kodema/internal/control/identity"
 	shellrequest "github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/resource"
 	"github.com/optimiware/kodema/internal/control/verify"
@@ -51,10 +52,15 @@ func verifyHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
+			projectScoped := record.Actor.Kind == identity.KindService &&
+				record.Actor.Enabled &&
+				record.Actor.Scope.ProjectScoped() &&
+				record.Actor.Scope == record.Scope
 			return respond(call, api.VerifyResponse{
 				Principal: api.VerifiedPrincipal{
-					ID:   string(record.Actor.ID),
-					Kind: string(record.Actor.Kind),
+					ID:            string(record.Actor.ID),
+					Kind:          string(record.Actor.Kind),
+					ProjectScoped: projectScoped,
 				},
 				Roles:          roleNames(record.Actor.Roles),
 				Approval:       record.Approved,

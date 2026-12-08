@@ -341,10 +341,11 @@ type harness struct {
 	eventRead    *event.Reader
 	subscribe    *event.Subscriber
 
-	principals staticPrincipals
-	facts      *executionFacts
-	models     *modelRecorder
-	tools      *toolRecorder
+	principals         staticPrincipals
+	verifierPrincipals staticPrincipals
+	facts              *executionFacts
+	models             *modelRecorder
+	tools              *toolRecorder
 
 	ingressConfig event.IngressConfig
 
@@ -697,6 +698,7 @@ func newHarness(t *testing.T) *harness {
 		eventRead:     eventReader,
 		subscribe:     subscriber,
 
+		verifierPrincipals: verifierPrincipals,
 		principals: staticPrincipals{principals: map[string]identity.Principal{
 			testToken:          engineer,
 			"token-admin":      admin,

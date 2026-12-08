@@ -8,7 +8,7 @@ Every application operation has one typed schema, authorization rule, shared han
 
 C01/C03 freeze the complete 61-operation inventory and 1:1 REST/MCP parity before builders start. Required families:
 
-- Tenant/project/membership, authenticated `principal.whoami` discovery, project listing (defaulting `tenant_id` from the caller's tenant), resource binding administration/listing, and managed Git repository onboarding/listing (`repository.create`, `repository.list`).
+- Tenant/project/membership, authenticated `principal.whoami` discovery, project listing (defaulting `tenant_id` from the caller's tenant), resource binding administration/listing, and managed Git repository onboarding/listing/policy management (`repository.create`, `repository.list`, `repository.grant`, `repository.protect`).
 - Pipeline apply/read/list/update/delete and immutable execution start.
 - Secret metadata read/list, write and delete; service account create/list/update/enable/disable and credential lifecycle.
 - Task create/read/list/edit/comment/select/start/restart/create-and-start/ask/reply/cancel/history/inbox.

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/optimiware/kodema/api"
@@ -44,18 +45,28 @@ func repositoryHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				return api.Result{}, fault.New(fault.DependencyUnavailable,
 					"git repository provisioning is not configured on this server")
 			}
-			// Non-admin engineers may self-serve repositories only against the
-			// server's configured default Git enforcing service and trusted
-			// origins so they cannot bind an arbitrary service or spoof origins.
-			requireAdmin := strings.TrimSpace(request.EnforcingService) != "" || request.TrustedOrigins != nil
-			if !call.Principal.HasRole(tenancy.RoleAdmin) && requireAdmin {
-				return api.Result{}, fault.New(fault.Forbidden,
-					"custom enforcing_service or trusted_origins require the admin role")
-			}
-
 			defaultBranch := strings.TrimSpace(request.DefaultBranch)
 			if defaultBranch == "" {
 				defaultBranch = api.DefaultRepositoryBranch
+			}
+			policyPreset := strings.TrimSpace(request.Policy)
+			if policyPreset == "" {
+				policyPreset = api.RepositoryPolicyGoverned
+			}
+			// Non-admin engineers may self-serve governed repositories only against
+			// the server's configured default Git enforcing service and trusted
+			// origins so they cannot bind an arbitrary service, spoof origins, or
+			// bypass branch approval governance with the open policy preset.
+			requireAdmin := strings.TrimSpace(request.EnforcingService) != "" ||
+				request.TrustedOrigins != nil ||
+				policyPreset == api.RepositoryPolicyOpen
+			if !call.Principal.HasRole(tenancy.RoleAdmin) && requireAdmin {
+				return api.Result{}, fault.New(fault.Forbidden,
+					"custom enforcing_service, trusted_origins, or the open policy preset require the admin role")
+			}
+			initCommit := true
+			if request.Init != nil {
+				initCommit = *request.Init
 			}
 			resourceID := strings.TrimSpace(request.ResourceID)
 			if resourceID == "" {
@@ -97,6 +108,8 @@ func repositoryHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				ProjectID:        string(call.Scope.ProjectID),
 				Name:             request.Name,
 				DefaultBranch:    defaultBranch,
+				Policy:           policyPreset,
+				Init:             &initCommit,
 				ResourceID:       resourceID,
 				BindingID:        bindingID,
 				EnforcingService: enforcingService,
@@ -129,6 +142,8 @@ func repositoryHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				Repository:    request.Name,
 				ResourceID:    resourceID,
 				DefaultBranch: defaultBranch,
+				Policy:        policyPreset,
+				Init:          &initCommit,
 			})
 			if err != nil {
 				if !committed.Replayed && committed.Version == 1 && isPermanentRepositoryProvisionFailure(err) {
@@ -140,12 +155,18 @@ func repositoryHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if cloneURL == "" {
 				cloneURL = deps.Repositories.CloneURL(call.Scope.TenantID, request.Name)
 			}
+			resolvedPolicy := strings.TrimSpace(provisioned.Policy)
+			if resolvedPolicy == "" {
+				resolvedPolicy = policyPreset
+			}
 			return respond(call, api.RepositoryCreateResult{
 				Name:             request.Name,
 				ResourceID:       resourceID,
 				BindingID:        bindingID,
 				EnforcingService: enforcingService,
 				DefaultBranch:    defaultBranch,
+				Policy:           resolvedPolicy,
+				InitialCommit:    strings.TrimSpace(provisioned.InitialCommit),
 				CloneURL:         cloneURL,
 				TrustedOrigins:   trustedOrigins,
 				Version:          committed.Version,
@@ -186,6 +207,227 @@ func repositoryHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				NextCursor:   nextCursor,
 			})
 		}),
+		"repository.grant": handlerFunc(func(ctx context.Context, call ops.AuthorizedCall) (api.Result, error) {
+			request, err := decodeRequest[api.RepositoryGrantRequest](call)
+			if err != nil {
+				return api.Result{}, err
+			}
+			if deps.Repositories == nil {
+				return api.Result{}, fault.New(fault.DependencyUnavailable,
+					"git repository policy management is not configured on this server")
+			}
+			if err := confirmRepositoryMembership(ctx, deps, call, call.Scope); err != nil {
+				return api.Result{}, err
+			}
+			scanner, err := requireScanner(deps)
+			if err != nil {
+				return api.Result{}, err
+			}
+			binding, found, err := findProjectRepositoryBinding(ctx, scanner, call.Scope, request.Repository)
+			if err != nil {
+				return api.Result{}, err
+			}
+			if !found {
+				return api.Result{}, fault.New(fault.NotFound,
+					fmt.Sprintf("repository %q is not registered in this project", request.Repository))
+			}
+			if err := confirmRepositoryAuthority(ctx, deps, call, call.Scope, binding.ResourceID); err != nil {
+				return api.Result{}, err
+			}
+			principal := request.ServiceID
+			if principal == "" {
+				principal = "@" + request.Role
+			}
+			granted, err := deps.Repositories.GrantRepository(ctx, RepositoryGrantRequest{
+				TenantID:   call.Scope.TenantID,
+				ProjectID:  call.Scope.ProjectID,
+				Repository: request.Repository,
+				ResourceID: binding.ResourceID,
+				Principal:  principal,
+				Refs:       request.Refs,
+				Permission: request.Permission,
+			})
+			if err != nil {
+				return api.Result{}, err
+			}
+			repoName := granted.Repository
+			if repoName == "" {
+				repoName = request.Repository
+			}
+			outPrincipal := granted.Principal
+			if outPrincipal == "" {
+				outPrincipal = principal
+			}
+			outRefs := granted.Refs
+			if outRefs == "" {
+				outRefs = request.Refs
+			}
+			outPerm := granted.Permission
+			if outPerm == "" {
+				outPerm = request.Permission
+			}
+			return respond(call, api.RepositoryGrantResult{
+				Repository:   repoName,
+				Principal:    outPrincipal,
+				Refs:         outRefs,
+				Permission:   outPerm,
+				Changed:      granted.Changed,
+				PolicyCommit: strings.TrimSpace(granted.PolicyCommit),
+			})
+		}),
+		"repository.protect": handlerFunc(func(ctx context.Context, call ops.AuthorizedCall) (api.Result, error) {
+			request, err := decodeRequest[api.RepositoryProtectRequest](call)
+			if err != nil {
+				return api.Result{}, err
+			}
+			if deps.Repositories == nil {
+				return api.Result{}, fault.New(fault.DependencyUnavailable,
+					"git repository policy management is not configured on this server")
+			}
+			if err := confirmRepositoryMembership(ctx, deps, call, call.Scope); err != nil {
+				return api.Result{}, err
+			}
+			scanner, err := requireScanner(deps)
+			if err != nil {
+				return api.Result{}, err
+			}
+			binding, found, err := findProjectRepositoryBinding(ctx, scanner, call.Scope, request.Repository)
+			if err != nil {
+				return api.Result{}, err
+			}
+			if !found {
+				return api.Result{}, fault.New(fault.NotFound,
+					fmt.Sprintf("repository %q is not registered in this project", request.Repository))
+			}
+			if err := confirmRepositoryAuthority(ctx, deps, call, call.Scope, binding.ResourceID); err != nil {
+				return api.Result{}, err
+			}
+			branch := strings.TrimSpace(request.Branch)
+			if branch == "" {
+				branch = api.DefaultRepositoryBranch
+			}
+			reviewer := strings.TrimSpace(request.Reviewer)
+			if reviewer == "" {
+				reviewer = api.DefaultRepositoryReviewerRole
+			}
+			protected, err := deps.Repositories.ProtectRepository(ctx, RepositoryProtectRequest{
+				TenantID:   call.Scope.TenantID,
+				ProjectID:  call.Scope.ProjectID,
+				Repository: request.Repository,
+				ResourceID: binding.ResourceID,
+				Branch:     branch,
+				Reviewer:   reviewer,
+			})
+			if err != nil {
+				return api.Result{}, err
+			}
+			repoName := protected.Repository
+			if repoName == "" {
+				repoName = request.Repository
+			}
+			outBranch := protected.Branch
+			if outBranch == "" {
+				outBranch = branch
+			}
+			outReviewer := protected.Reviewer
+			if outReviewer == "" {
+				outReviewer = reviewer
+			}
+			outRebase := protected.ApproveRebase
+			if outRebase == "" {
+				outRebase = api.DefaultRepositoryApproveRebaseMode
+			}
+			return respond(call, api.RepositoryProtectResult{
+				Repository:    repoName,
+				Branch:        outBranch,
+				Reviewer:      outReviewer,
+				ApproveRebase: outRebase,
+				Changed:       protected.Changed,
+				PolicyCommit:  strings.TrimSpace(protected.PolicyCommit),
+			})
+		}),
+	}
+}
+
+// confirmRepositoryMembership confirms the caller's live membership before any
+// project repository scan so a revoked admin cannot probe repository names.
+func confirmRepositoryMembership(ctx context.Context, deps Dependencies, call ops.AuthorizedCall, scope tenancy.Scope) error {
+	if deps.Authority == nil {
+		return nil
+	}
+	reads := []authorize.AuthorityRead{{
+		Operation:   call.Operation.Name,
+		Required:    call.Operation.Requires,
+		Check:       authorize.CheckMembership,
+		Scope:       scope,
+		PrincipalID: call.Principal.ID,
+	}}
+	facts, err := deps.Authority.Read(ctx, reads)
+	if err != nil {
+		return err
+	}
+	return authorize.Confirm(reads, facts)
+}
+
+// confirmRepositoryAuthority confirms all declared authority checks for a
+// repository policy mutation, binding CheckResourceOwnership to the project's
+// registered Git resource ID.
+func confirmRepositoryAuthority(ctx context.Context, deps Dependencies, call ops.AuthorizedCall, scope tenancy.Scope, resourceID string) error {
+	if deps.Authority == nil || len(call.Operation.Authority) == 0 {
+		return nil
+	}
+	reads := make([]authorize.AuthorityRead, 0, len(call.Operation.Authority))
+	for _, check := range call.Operation.Authority {
+		read := authorize.AuthorityRead{
+			Operation:   call.Operation.Name,
+			Required:    call.Operation.Requires,
+			Check:       check,
+			Scope:       scope,
+			PrincipalID: call.Principal.ID,
+		}
+		if check == authorize.CheckResourceOwnership {
+			read.TargetID = resourceID
+		}
+		reads = append(reads, read)
+	}
+	facts, err := deps.Authority.Read(ctx, reads)
+	if err != nil {
+		return err
+	}
+	return authorize.Confirm(reads, facts)
+}
+
+// findProjectRepositoryBinding scans the owning project's resource_bindings to
+// prove repository is registered in scope (strict tenant + project isolation).
+func findProjectRepositoryBinding(ctx context.Context, scanner store.Scanner, scope tenancy.Scope, repository string) (api.ResourceBindingView, bool, error) {
+	after := ""
+	for {
+		committed, err := scanner.Query(ctx, scope, store.ScanQuery{
+			Table:   "resource_bindings",
+			OrderBy: []store.Order{{Column: "id"}},
+			After:   after,
+			Limit:   store.MaxQueryLimit,
+		})
+		if err != nil {
+			return api.ResourceBindingView{}, false, err
+		}
+		for _, row := range committed.Rows {
+			binding, err := decodeBindingRow(row)
+			if err != nil {
+				return api.ResourceBindingView{}, false, err
+			}
+			if !bindingMatchesKind(binding, "git") {
+				continue
+			}
+			view := repositoryViewFromBinding(scope.TenantID, binding, nil)
+			if view.Name == repository {
+				return binding, true, nil
+			}
+		}
+		if !committed.HasMore || committed.Next == "" {
+			return api.ResourceBindingView{}, false, nil
+		}
+		after = committed.Next
 	}
 }
 

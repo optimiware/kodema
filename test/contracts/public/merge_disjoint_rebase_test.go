@@ -267,10 +267,12 @@ func TestMergeCoordinatorParallelWaveAgainstRealGitServeDisjointRebase(t *testin
 	}); err != nil {
 		t.Fatalf("ProvisionTenant: %v", err)
 	}
+	initFalse := false
 	if _, err := gitapp.ProvisionRepository(context.Background(), gitapp.RepositoryProvisionConfig{
 		TenantID:    tenantID,
 		Repository:  "shop/web",
 		ResourceID:  "res-shop-web",
+		Init:        &initFalse,
 		StorageRoot: storageRoot,
 		HookBinary:  kodemaBin,
 	}); err != nil {

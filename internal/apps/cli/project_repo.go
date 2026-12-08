@@ -198,10 +198,10 @@ func fetchAllProjects(ctx context.Context, ports Ports, tenantID string) ([]api.
 	)
 }
 
-// runRepo dispatches `kodema repo <create|list>`.
+// runRepo dispatches `kodema repo <create|list|grant|protect>`.
 func runRepo(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
 	if len(args) == 0 {
-		return usage(ports.Err, "repo requires a subcommand (create|list)")
+		return usage(ports.Err, "repo requires a subcommand (create|list|grant|protect)")
 	}
 	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		return runHelp(ports.Out, ports.Err, append([]string{"repo"}, args[1:]...))
@@ -211,8 +211,12 @@ func runRepo(ctx context.Context, config Config, args []string, ports Ports, dep
 		return runRepoCreate(ctx, config, args[1:], ports, deps)
 	case "list", "ls":
 		return runRepoList(ctx, config, args[1:], ports, deps)
+	case "grant":
+		return runRepoGrant(ctx, config, args[1:], ports, deps)
+	case "protect":
+		return runRepoProtect(ctx, config, args[1:], ports, deps)
 	default:
-		return usage(ports.Err, fmt.Sprintf("unknown repo subcommand %q (want create or list)", args[0]))
+		return usage(ports.Err, fmt.Sprintf("unknown repo subcommand %q (want create, list, grant, or protect)", args[0]))
 	}
 }
 
@@ -223,6 +227,9 @@ func runRepoCreate(ctx context.Context, config Config, args []string, ports Port
 	var (
 		projectFlag        string
 		defaultBranchFlag  string
+		policyFlag         string
+		openFlag           bool
+		emptyFlag          bool
 		resourceIDFlag     string
 		bindingIDFlag      string
 		serviceIDFlag      string
@@ -233,6 +240,9 @@ func runRepoCreate(ctx context.Context, config Config, args []string, ports Port
 	spec := newArgSpec()
 	spec.stringFlag(&projectFlag, "--project", "-p")
 	spec.stringFlag(&defaultBranchFlag, "--default-branch", "--branch")
+	spec.stringFlag(&policyFlag, "--policy")
+	spec.boolFlag(&openFlag, "--open")
+	spec.boolFlag(&emptyFlag, "--empty")
 	spec.stringFlag(&resourceIDFlag, "--resource-id")
 	spec.stringFlag(&bindingIDFlag, "--binding-id")
 	spec.stringFlag(&serviceIDFlag, "--service-id", "--enforcing-service")
@@ -258,13 +268,26 @@ func runRepoCreate(ctx context.Context, config Config, args []string, ports Port
 		return usage(ports.Err, "repo create requires --project <id> or KODEMA_PROJECT")
 	}
 
+	policy := strings.TrimSpace(policyFlag)
+	if openFlag {
+		if policy != "" && policy != api.RepositoryPolicyOpen {
+			return usage(ports.Err, "cannot combine --open with --policy "+policy)
+		}
+		policy = api.RepositoryPolicyOpen
+	}
+
 	req := api.RepositoryCreateRequest{
 		ProjectID:        projectID,
 		Name:             strings.TrimSuffix(strings.TrimSpace(positionals[0]), ".git"),
 		DefaultBranch:    strings.TrimSpace(defaultBranchFlag),
+		Policy:           policy,
 		ResourceID:       strings.TrimSpace(resourceIDFlag),
 		BindingID:        strings.TrimSpace(bindingIDFlag),
 		EnforcingService: strings.TrimSpace(serviceIDFlag),
+	}
+	if emptyFlag {
+		initFalse := false
+		req.Init = &initFalse
 	}
 	if seen["--trusted-origin"] {
 		origins := make([]string, 0, len(trustedOriginFlags))
@@ -319,6 +342,12 @@ func runRepoCreate(ctx context.Context, config Config, args []string, ports Port
 		orDash(created.EnforcingService),
 		orDash(created.DefaultBranch),
 	)
+	if created.Policy != "" {
+		fmt.Fprintf(ports.Out, "policy\t%s\n", created.Policy)
+	}
+	if created.InitialCommit != "" {
+		fmt.Fprintf(ports.Out, "initial_commit\t%s\n", created.InitialCommit)
+	}
 	if created.CloneURL != "" {
 		fmt.Fprintf(ports.Out, "clone_url\t%s\n", created.CloneURL)
 	}
@@ -326,6 +355,195 @@ func runRepoCreate(ctx context.Context, config Config, args []string, ports Port
 		fmt.Fprintf(ports.Out, "trusted_origins\t%s\n", strings.Join(created.TrustedOrigins, ","))
 	}
 	fmt.Fprintf(ports.Out, "version\t%d\ncreated\t%t\n", created.Version, created.Created)
+	return ExitSuccess
+}
+
+func runRepoGrant(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
+	if hasHelpFlag(args) {
+		return runHelp(ports.Out, ports.Err, []string{"repo", "grant"})
+	}
+	var (
+		projectFlag string
+		serviceFlag string
+		roleFlag    string
+		refsFlag    string
+		permFlag    string
+		outputFlag  string
+	)
+	spec := newArgSpec()
+	spec.stringFlag(&projectFlag, "--project", "-p")
+	spec.stringFlag(&serviceFlag, "--service")
+	spec.stringFlag(&roleFlag, "--role")
+	spec.stringFlag(&refsFlag, "--refs", "--ref")
+	spec.stringFlag(&permFlag, "--perm", "--permission")
+	spec.stringFlag(&outputFlag, "--output")
+	positionals, _, err := spec.parse(args)
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
+		return usage(ports.Err, "repo grant requires <repo>")
+	}
+	format, err := resolveOutputFormat(outputFlag, config)
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	if err := config.Validate(); err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	projectID := resolveProject(projectFlag, config, deps)
+	if projectID == "" {
+		return usage(ports.Err, "repo grant requires --project <id> or KODEMA_PROJECT")
+	}
+
+	svc := strings.TrimSpace(serviceFlag)
+	role := strings.TrimPrefix(strings.TrimSpace(roleFlag), "@")
+	if svc == "@service" && role == "" {
+		svc = ""
+		role = "service"
+	}
+	refs := strings.TrimSpace(refsFlag)
+	perm := strings.TrimSpace(permFlag)
+	if perm == "" {
+		return usage(ports.Err, "repo grant requires --perm <R|RW|RW+>")
+	}
+	if refs == "" && perm != "R" {
+		return usage(ports.Err, "repo grant requires --refs <ref-or-prefix> for "+perm)
+	}
+
+	req := api.RepositoryGrantRequest{
+		ProjectID:  projectID,
+		Repository: strings.TrimSuffix(strings.TrimSpace(positionals[0]), ".git"),
+		ServiceID:  svc,
+		Role:       role,
+		Refs:       refs,
+		Permission: perm,
+	}
+	if err := req.Validate(); err != nil {
+		return usage(ports.Err, publicMessage(err))
+	}
+	if ports.Client == nil {
+		return failure(ports.Err, fmt.Errorf("no public client is configured"))
+	}
+
+	input, err := json.Marshal(req)
+	if err != nil {
+		return failure(ports.Err, err)
+	}
+	invocation := api.Invocation{
+		Operation: "repository.grant",
+		Request:   api.Request{Input: input},
+	}
+	if err := invocation.Validate(); err != nil {
+		return usage(ports.Err, publicMessage(err))
+	}
+	result, err := ports.Client.Invoke(ctx, invocation)
+	if err != nil {
+		return failure(ports.Err, err)
+	}
+	if format == OutputJSON {
+		if err := renderResult(ports.Out, OutputJSON, result); err != nil {
+			return failure(ports.Err, err)
+		}
+		return ExitSuccess
+	}
+	var granted api.RepositoryGrantResult
+	_ = json.Unmarshal(result.Body, &granted)
+	fmt.Fprintf(ports.Out, "repository\t%s\nprincipal\t%s\npermission\t%s\n",
+		orDash(granted.Repository),
+		orDash(granted.Principal),
+		orDash(granted.Permission),
+	)
+	if granted.Refs != "" {
+		fmt.Fprintf(ports.Out, "refs\t%s\n", granted.Refs)
+	}
+	fmt.Fprintf(ports.Out, "changed\t%t\n", granted.Changed)
+	if granted.PolicyCommit != "" {
+		fmt.Fprintf(ports.Out, "policy_commit\t%s\n", granted.PolicyCommit)
+	}
+	return ExitSuccess
+}
+
+func runRepoProtect(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
+	if hasHelpFlag(args) {
+		return runHelp(ports.Out, ports.Err, []string{"repo", "protect"})
+	}
+	var (
+		projectFlag  string
+		branchFlag   string
+		reviewerFlag string
+		outputFlag   string
+	)
+	spec := newArgSpec()
+	spec.stringFlag(&projectFlag, "--project", "-p")
+	spec.stringFlag(&branchFlag, "--branch")
+	spec.stringFlag(&reviewerFlag, "--reviewer")
+	spec.stringFlag(&outputFlag, "--output")
+	positionals, _, err := spec.parse(args)
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
+		return usage(ports.Err, "repo protect requires <repo>")
+	}
+	format, err := resolveOutputFormat(outputFlag, config)
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	if err := config.Validate(); err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	projectID := resolveProject(projectFlag, config, deps)
+	if projectID == "" {
+		return usage(ports.Err, "repo protect requires --project <id> or KODEMA_PROJECT")
+	}
+
+	req := api.RepositoryProtectRequest{
+		ProjectID:  projectID,
+		Repository: strings.TrimSuffix(strings.TrimSpace(positionals[0]), ".git"),
+		Branch:     strings.TrimSpace(branchFlag),
+		Reviewer:   strings.TrimPrefix(strings.TrimSpace(reviewerFlag), "@"),
+	}
+	if err := req.Validate(); err != nil {
+		return usage(ports.Err, publicMessage(err))
+	}
+	if ports.Client == nil {
+		return failure(ports.Err, fmt.Errorf("no public client is configured"))
+	}
+
+	input, err := json.Marshal(req)
+	if err != nil {
+		return failure(ports.Err, err)
+	}
+	invocation := api.Invocation{
+		Operation: "repository.protect",
+		Request:   api.Request{Input: input},
+	}
+	if err := invocation.Validate(); err != nil {
+		return usage(ports.Err, publicMessage(err))
+	}
+	result, err := ports.Client.Invoke(ctx, invocation)
+	if err != nil {
+		return failure(ports.Err, err)
+	}
+	if format == OutputJSON {
+		if err := renderResult(ports.Out, OutputJSON, result); err != nil {
+			return failure(ports.Err, err)
+		}
+		return ExitSuccess
+	}
+	var protected api.RepositoryProtectResult
+	_ = json.Unmarshal(result.Body, &protected)
+	fmt.Fprintf(ports.Out, "repository\t%s\nbranch\t%s\nreviewer\t%s\napprove_rebase\t%s\nchanged\t%t\n",
+		orDash(protected.Repository),
+		orDash(protected.Branch),
+		orDash(protected.Reviewer),
+		orDash(protected.ApproveRebase),
+		protected.Changed,
+	)
+	if protected.PolicyCommit != "" {
+		fmt.Fprintf(ports.Out, "policy_commit\t%s\n", protected.PolicyCommit)
+	}
 	return ExitSuccess
 }
 

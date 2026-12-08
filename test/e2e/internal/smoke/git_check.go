@@ -91,9 +91,10 @@ func CheckSubjectExact(subject *api.Subject, want map[string]string) error {
 }
 
 // CheckRepositoryPolicy requires the committed admin policy to carry the
-// exact default block for one repository: read for @all, forced work-ref writes
-// for engineers and executions, execution-only default-branch writes and
-// reviewer approval for the default branch. A weakened or missing rule is
+// exact default governed block for one repository: read for @all, forced
+// work-ref writes for admins, engineers, executions and project-scoped
+// services, execution-only default-branch writes, reviewer approval and
+// disjoint rebase for the default branch. A weakened or missing rule is
 // refused; comments and blank lines are ignored.
 func CheckRepositoryPolicy(policy []byte, repository, resourceID string) error {
 	if strings.TrimSpace(repository) == "" {
@@ -102,9 +103,10 @@ func CheckRepositoryPolicy(policy []byte, repository, resourceID string) error {
 	want := []string{
 		"repo " + repository,
 		"R = @all",
-		"RW+ refs/heads/work/ = @engineer @execution",
+		"RW+ refs/heads/work/ = @admin @engineer @execution @service",
 		"RW refs/heads/main = @execution",
 		"option approve.refs/heads/main = reviewer",
+		"option approve-rebase.refs/heads/main = disjoint",
 	}
 	var block []string
 	found := false
