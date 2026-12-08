@@ -132,15 +132,16 @@ func TestUseInitAndRepoNamingEndToEndWiring(t *testing.T) {
 		t.Fatalf("repo create api stdout = %q", out)
 	}
 
-	// 4. `kodema member list` MUST NOT inherit `kodema use` or `KODEMA_PROJECT`, even with both set.
+	// 4. `kodema member list` defaults to tenant scope (/api/v1/memberships) and
+	// MUST NOT inherit `kodema use` or `KODEMA_PROJECT`, even with both set.
 	t.Setenv("KODEMA_PROJECT", "env-proj")
 	code, _, errOut = runCmd(t,
 		"--server", server.URL,
 		"--credential-file", credFile,
 		"member", "list",
 	)
-	if code != 2 {
-		t.Fatalf("member list without explicit --project exit=%d stderr=%q; want 2", code, errOut)
+	if code != 0 {
+		t.Fatalf("member list without explicit --project exit=%d stderr=%q; want 0 (tenant scope)", code, errOut)
 	}
 
 	// 5. Explicit --project (hoisted) and -p work on `kodema member list`.
@@ -163,6 +164,9 @@ func TestUseInitAndRepoNamingEndToEndWiring(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
+	if got := requests[len(requests)-3].Path; got != "/api/v1/memberships" {
+		t.Fatalf("tenant-scoped member list path = %q; want /api/v1/memberships", got)
+	}
 	if got := requests[len(requests)-2].Path; got != "/api/v1/projects/explicit-hoisted/memberships" {
 		t.Fatalf("hoisted member list path = %q", got)
 	}

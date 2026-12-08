@@ -298,7 +298,7 @@ Looks up the current membership version via membership.list automatically when
 --expected-version is omitted.`,
 	},
 	"init": {
-		usage:   "kodema init <name> [--name <display-name>] [--default-branch <branch>] [--no-repo] [--open] [--copy-members-from <project>] [--creator-role <role>...] [--tenant <id>] [--output <table|json>]",
+		usage:   "kodema init <name> [--name <display-name>] [--default-branch <branch>] [--no-repo] [--open] [--empty] [--copy-members-from <project>] [--creator-role <role>...] [--tenant <id>] [--output <table|json>]",
 		summary: "Bootstrap a new project, its default repository, and active project context",
 		description: `Creates project <name> in the caller's tenant, provisions its default 1-to-1
 Git repository <name> (default branch "main") unless --no-repo is passed, and
@@ -309,6 +309,7 @@ Flags:
   --default-branch, --branch <ref> Initial default branch for the default repo (default: main)
   --no-repo                        Create only the project without provisioning a default repo
   --open                           Provision the default repo with policy "open"
+  --empty                          Skip seeding the initial empty root commit on the default branch
   --copy-members-from <project>    Copy human project memberships from an existing project
   --creator-role <role>[,<role>..] Override roles granted to the creator (repeatable)
   --tenant <id>                    Optional tenant ID (defaults to caller's tenant)
@@ -439,7 +440,7 @@ Other repository stanzas and comments are preserved, and the updated policy is
 validated before committing.
 
 Flags:
-  --project <id>             Project ID (defaults to global --project or KODEMA_PROJECT)
+  --project, -p <id>         Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
   --service <id>             Explicit service account ID to grant (mutually exclusive with --role)
   --role <role>              Role or principal class: admin, engineer, reviewer, operator, viewer, execution, service, or all
   --refs <ref-or-prefix>     Anchored ref or trailing-slash prefix (for example refs/heads/work/ or refs/heads/main; optional for R)
@@ -459,7 +460,7 @@ Use this to graduate an --open prototype repository or protect an additional
 release branch without manually editing admin.git.
 
 Flags:
-  --project <id>         Project ID (defaults to global --project or KODEMA_PROJECT)
+  --project, -p <id>     Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
   --branch <branch>      Branch name to protect (default: main)
   --reviewer <role>      Human role required to approve updates (default: reviewer)
   --output <table|json>  Output format`,
@@ -1018,7 +1019,7 @@ Commands:
   init        Bootstrap a new project, its default repository, and active context
   use         Show, set, or clear the active default project context
   project     Create and list projects in the caller's tenant
-  repo        Provision and list managed Git repositories in a project
+  repo        Provision, list, and configure policy for managed Git repositories
   service     Manage project service accounts and credentials
   secret      Set, list, and delete project secrets
   kv          Store and retrieve project-scoped content-addressed KV objects
@@ -1063,16 +1064,11 @@ func runHelp(out, errOut io.Writer, args []string) int {
 		writeCommandSummary(out)
 		return ExitSuccess
 	}
-<<<<<<< HEAD
-	if filtered[0] == "membership" {
-		filtered[0] = "member"
-=======
 	switch filtered[0] {
 	case "membership":
 		filtered[0] = "member"
 	case "repository":
 		filtered[0] = "repo"
->>>>>>> ccc110d (fix(cli): address PR #129 review findings for use, init, and repo create)
 	}
 	if len(filtered) == 3 {
 		compound := filtered[0] + " " + filtered[1] + " " + filtered[2]

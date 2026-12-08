@@ -237,6 +237,32 @@ func TestUseActiveProjectContext(t *testing.T) {
 			t.Fatalf("stderr = %q; want clear --project refusal", errOut.String())
 		}
 	})
+
+	t.Run("injected HomeDir error or empty does not fall back to os.UserConfigDir", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			homeDir func() (string, error)
+		}{
+			{name: "error", homeDir: func() (string, error) { return "", errors.New("no home") }},
+			{name: "empty", homeDir: func() (string, error) { return "   ", nil }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				fs := newFakeFS()
+				ports, _, errOut := testPorts(nil)
+				ports.Files = fs
+				deps := cli.CommandDeps{
+					Env:     envMap(map[string]string{}),
+					HomeDir: tc.homeDir,
+				}
+				if code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"use", "pomodoro"}, ports, deps); code != cli.ExitFailure {
+					t.Fatalf("use with broken HomeDir exit=%d stderr=%q; want ExitFailure", code, errOut.String())
+				}
+				if len(fs.files) != 0 {
+					t.Fatalf("unexpected files written when HomeDir failed: %v", fs.files)
+				}
+			})
+		}
+	})
 }
 
 func TestProjectResolutionPrecedence(t *testing.T) {
@@ -271,6 +297,10 @@ func TestProjectResolutionPrecedence(t *testing.T) {
 			switch inv.Operation {
 			case "repository.list":
 				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"repositories":[]}`)}, nil
+			case "repository.grant":
+				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"repository":"app","principal":"@engineer","permission":"R","changed":true}`)}, nil
+			case "repository.protect":
+				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"repository":"app","branch":"main","reviewer":"reviewer","approve_rebase":"disjoint","changed":true}`)}, nil
 			case "task.list":
 				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"tasks":[]}`)}, nil
 			case "task.inbox":
@@ -329,6 +359,8 @@ func TestProjectResolutionPrecedence(t *testing.T) {
 	// 5. kodema use beats ambient config (such as kodema up project-local) across project-scoped commands.
 	for _, args := range [][]string{
 		{"repo", "list"},
+		{"repo", "grant", "app", "--role", "engineer", "--perm", "R"},
+		{"repo", "protect", "app"},
 		{"task", "list"},
 		{"inbox"},
 		{"pipeline", "list"},
@@ -370,8 +402,9 @@ func TestTenantScopedCommandsNeverInheritActiveProject(t *testing.T) {
 		Output:    cli.OutputJSON,
 	}
 
-	// 1. member / membership commands MUST NOT inherit kodema use, KODEMA_PROJECT, or ambient config.Project.
-	refusedMemberCases := [][]string{
+	// 1. member / membership commands default to tenant scope (project_id == "") and
+	// MUST NOT inherit kodema use, KODEMA_PROJECT, or ambient config.Project.
+	tenantMemberCases := [][]string{
 		{"member", "list"},
 		{"member", "grant", "oidc-alice", "--role", "engineer"},
 		{"member", "revoke", "oidc-alice", "--expected-version", "1"},
@@ -379,24 +412,46 @@ func TestTenantScopedCommandsNeverInheritActiveProject(t *testing.T) {
 		{"membership", "grant", "oidc-alice", "--role", "engineer"},
 		{"membership", "revoke", "oidc-alice", "--expected-version", "1"},
 	}
-	for _, args := range refusedMemberCases {
-		t.Run("refuses_implicit_"+strings.Join(args[:2], "_"), func(t *testing.T) {
+	for _, args := range tenantMemberCases {
+		t.Run("tenant_scoped_default_"+strings.Join(args[:2], "_"), func(t *testing.T) {
+			var captured map[string]any
 			called := false
 			transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 				called = true
-				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{}`)}, nil
+				_ = json.Unmarshal(inv.Request.Input, &captured)
+				switch inv.Operation {
+				case "membership.list":
+					return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"memberships":[]}`)}, nil
+				case "membership.grant", "membership.revoke":
+					return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"version":1}`)}, nil
+				default:
+					t.Fatalf("unexpected op %s", inv.Operation)
+					return api.Result{}, nil
+				}
 			}}
 			ports, _, stderr := testPorts(transport)
 			ports.Files = fs
 			code := cli.RunWithDeps(context.Background(), cfg, args, ports, deps)
-			if code != cli.ExitUsage {
-				t.Fatalf("%v exit=%d stderr=%q; want ExitUsage", args, code, stderr.String())
+			if code != cli.ExitSuccess {
+				t.Fatalf("%v exit=%d stderr=%q; want ExitSuccess (tenant scope)", args, code, stderr.String())
 			}
-			if called {
-				t.Fatalf("%v invoked transport despite missing explicit --project", args)
+			if !called {
+				t.Fatalf("%v did not invoke transport", args)
+			}
+			if pid, hasProject := captured["project_id"]; hasProject && pid != "" {
+				t.Fatalf("%v unexpectedly inherited project_id=%v; want tenant scope", args, pid)
 			}
 		})
 	}
+
+	// Explicit empty --project "" is rejected as usage error rather than silently narrowing or falling back.
+	t.Run("member_list_rejects_empty_explicit_project", func(t *testing.T) {
+		ports, _, stderr := testPorts(&scriptedTransport{})
+		ports.Files = fs
+		if code := cli.RunWithDeps(context.Background(), cfg, []string{"member", "list", "--project", ""}, ports, deps); code != cli.ExitUsage {
+			t.Fatalf("member list --project '' exit=%d stderr=%q; want ExitUsage", code, stderr.String())
+		}
+	})
 
 	// 2. Explicit -p / --project works on member commands even when kodema use & KODEMA_PROJECT are set.
 	t.Run("member_list_and_grant_accept_explicit_project", func(t *testing.T) {
@@ -612,17 +667,19 @@ func TestInitCommand(t *testing.T) {
 		}
 	})
 
-	t.Run("json output and --open forwards policy open", func(t *testing.T) {
+	t.Run("json output and --open --empty forwards policy open and init false", func(t *testing.T) {
 		fs := newFakeFS()
 		deps := cli.CommandDeps{Env: envMap(map[string]string{"KODEMA_CONFIG_DIR": "/tmp/init-open-cfg"})}
 
 		var repoRaw map[string]any
+		var repoReq api.RepositoryCreateRequest
 		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 			switch inv.Operation {
 			case "project.create":
 				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"project_id":"demo","version":1}`)}, nil
 			case "repository.create":
 				_ = json.Unmarshal(inv.Request.Input, &repoRaw)
+				_ = json.Unmarshal(inv.Request.Input, &repoReq)
 				return api.Result{
 					Operation: inv.Operation,
 					Body: json.RawMessage(`{
@@ -631,6 +688,7 @@ func TestInitCommand(t *testing.T) {
 						"binding_id":"git-demo",
 						"enforcing_service":"git",
 						"default_branch":"trunk",
+						"policy":"open",
 						"clone_url":"https://127.0.0.1:8443/git/demo.git",
 						"trusted_origins":["https://127.0.0.1:8443"],
 						"version":1,
@@ -647,13 +705,13 @@ func TestInitCommand(t *testing.T) {
 		cfg := cli.Config{ServerURL: "https://kodema.example.com", Output: cli.OutputTable}
 
 		code := cli.RunWithDeps(context.Background(), cfg, []string{
-			"init", "demo", "--name", "Demo App", "--default-branch", "trunk", "--open", "--output", "json",
+			"init", "demo", "--name", "Demo App", "--default-branch", "trunk", "--open", "--empty", "--output", "json",
 		}, ports, deps)
 		if code != cli.ExitSuccess {
-			t.Fatalf("init --open exit=%d stderr=%q", code, errOut.String())
+			t.Fatalf("init --open --empty exit=%d stderr=%q", code, errOut.String())
 		}
-		if repoRaw["policy"] != "open" || repoRaw["default_branch"] != "trunk" {
-			t.Fatalf("repository.create wire payload = %v; want policy=open default_branch=trunk", repoRaw)
+		if repoRaw["policy"] != "open" || repoRaw["default_branch"] != "trunk" || repoReq.Policy != api.RepositoryPolicyOpen || repoReq.Init == nil || *repoReq.Init {
+			t.Fatalf("repository.create wire payload = %v (req=%+v); want policy=open default_branch=trunk init=false", repoRaw, repoReq)
 		}
 		var decoded struct {
 			ProjectID     string                     `json:"project_id"`
@@ -862,6 +920,7 @@ func TestInitCommand(t *testing.T) {
 			{"init", "admin"},
 			{"init", "UpperCase"},
 			{"init", "pomodoro", "--no-repo", "--open"},
+			{"init", "pomodoro", "--no-repo", "--empty"},
 			{"init", "pomodoro", "--no-repo", "--default-branch", "trunk"},
 			{"init"},
 		} {
@@ -1089,14 +1148,16 @@ func TestHelpDocumentsInitUseAndRepoNaming(t *testing.T) {
 		contains []string
 	}{
 		{args: []string{"help"}, contains: []string{"init", "use", "kodema use"}},
-		{args: []string{"help", "init"}, contains: []string{"--no-repo", "--open", "kodema use"}},
-		{args: []string{"init", "--help"}, contains: []string{"--no-repo", "--open"}},
+		{args: []string{"help", "init"}, contains: []string{"--no-repo", "--open", "--empty", "kodema use"}},
+		{args: []string{"init", "--help"}, contains: []string{"--no-repo", "--open", "--empty"}},
 		{args: []string{"help", "use"}, contains: []string{"--clear", "KODEMA_PROJECT", "kodema member"}},
 		{args: []string{"use", "--help"}, contains: []string{"--clear", "KODEMA_PROJECT"}},
-		{args: []string{"help", "repo", "create"}, contains: []string{"--path", "--open", "<project>/<name>"}},
-		{args: []string{"help", "repository", "create"}, contains: []string{"--path", "--open", "<project>/<name>"}},
-		{args: []string{"help", "member"}, contains: []string{"never inherit", "kodema use"}},
-		{args: []string{"help", "membership"}, contains: []string{"never inherit", "kodema use"}},
+		{args: []string{"help", "repo", "create"}, contains: []string{"--path", "--open", "--empty", "<project>/<name>"}},
+		{args: []string{"help", "repository", "create"}, contains: []string{"--path", "--open", "--empty", "<project>/<name>"}},
+		{args: []string{"help", "repo", "grant"}, contains: []string{"kodema use", "--perm"}},
+		{args: []string{"help", "repo", "protect"}, contains: []string{"kodema use", "--branch"}},
+		{args: []string{"help", "member"}, contains: []string{"never inherits", "kodema use"}},
+		{args: []string{"help", "membership"}, contains: []string{"never inherits", "kodema use"}},
 		{args: []string{"help", "membership", "list"}, contains: []string{"--project", "kodema use"}},
 	}
 	for _, tc := range cases {

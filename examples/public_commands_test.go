@@ -414,10 +414,13 @@ func exampleOperationCodec(t *testing.T, operation string) api.OperationCodec {
 // repository names ("pomodoro/api") decode through both the served MCP and REST
 // repository.create codecs and derive deterministic resource IDs.
 func TestRepositoryNamingConventionsUseServedCodecs(t *testing.T) {
+	initFalse := false
 	cases := []struct {
 		name           string
 		projectID      string
 		repoName       string
+		policy         string
+		init           *bool
 		wantResourceID string
 	}{
 		{
@@ -427,9 +430,18 @@ func TestRepositoryNamingConventionsUseServedCodecs(t *testing.T) {
 			wantResourceID: "git-pomodoro",
 		},
 		{
+			name:           "1_to_1_open_empty_repo",
+			projectID:      "pomodoro",
+			repoName:       "pomodoro",
+			policy:         api.RepositoryPolicyOpen,
+			init:           &initFalse,
+			wantResourceID: "git-pomodoro",
+		},
+		{
 			name:           "project_namespaced_multi_repo",
 			projectID:      "pomodoro",
 			repoName:       "pomodoro/api",
+			policy:         api.RepositoryPolicyGoverned,
 			wantResourceID: "git-pomodoro-api",
 		},
 	}
@@ -443,6 +455,8 @@ func TestRepositoryNamingConventionsUseServedCodecs(t *testing.T) {
 				ProjectID:     tc.projectID,
 				Name:          tc.repoName,
 				DefaultBranch: api.DefaultRepositoryBranch,
+				Policy:        tc.policy,
+				Init:          tc.init,
 			})
 			if err != nil {
 				t.Fatalf("marshal repository.create: %v", err)

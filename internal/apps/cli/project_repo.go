@@ -12,25 +12,6 @@ import (
 	"github.com/optimiware/kodema/internal/fault"
 )
 
-// repositoryCreateWireRequest extends api.RepositoryCreateRequest with the
-// optional policy field ("open") supported by zero-config Git provisioning
-// servers. When Policy is empty, omitempty keeps the wire payload identical to
-// api.RepositoryCreateRequest.
-type repositoryCreateWireRequest struct {
-	api.RepositoryCreateRequest
-	Policy string `json:"policy,omitempty"`
-}
-
-func marshalRepositoryCreateInput(req api.RepositoryCreateRequest, openPolicy bool) (json.RawMessage, error) {
-	if !openPolicy {
-		return json.Marshal(req)
-	}
-	return json.Marshal(repositoryCreateWireRequest{
-		RepositoryCreateRequest: req,
-		Policy:                  "open",
-	})
-}
-
 // resolveRepositoryName applies collision-free project namespacing for
 // `kodema repo create <name>`:
 //   - Names that already contain "/" (e.g. "org/repo" or "pomodoro/api") are kept verbatim.
@@ -74,13 +55,16 @@ func annotateRepositoryCreateError(err error, openPolicy bool) error {
 	}
 }
 
-func formatInitRepoRecoveryCmd(repoName, defaultBranch string, openFlag bool) string {
+func formatInitRepoRecoveryCmd(repoName, defaultBranch string, openFlag, emptyFlag bool) string {
 	parts := []string{"kodema", "repo", "create", repoName}
 	if defaultBranch != "" && defaultBranch != api.DefaultRepositoryBranch {
 		parts = append(parts, "--default-branch", defaultBranch)
 	}
 	if openFlag {
 		parts = append(parts, "--open")
+	}
+	if emptyFlag {
+		parts = append(parts, "--empty")
 	}
 	return strings.Join(parts, " ")
 }
@@ -107,6 +91,7 @@ func runInit(ctx context.Context, config Config, args []string, ports Ports, dep
 		defaultBranchFlag string
 		noRepoFlag        bool
 		openFlag          bool
+		emptyFlag         bool
 		copyMembersFlag   string
 		tenantFlag        string
 		creatorRolesFlags []string
@@ -117,6 +102,7 @@ func runInit(ctx context.Context, config Config, args []string, ports Ports, dep
 	spec.stringFlag(&defaultBranchFlag, "--default-branch", "--branch")
 	spec.boolFlag(&noRepoFlag, "--no-repo")
 	spec.boolFlag(&openFlag, "--open")
+	spec.boolFlag(&emptyFlag, "--empty")
 	spec.stringFlag(&copyMembersFlag, "--copy-members-from")
 	spec.stringFlag(&tenantFlag, "--tenant")
 	spec.listFlag(&creatorRolesFlags, "--creator-role", "--creator-roles")
@@ -130,6 +116,9 @@ func runInit(ctx context.Context, config Config, args []string, ports Ports, dep
 	}
 	if noRepoFlag && openFlag {
 		return usage(ports.Err, "--open cannot be combined with --no-repo")
+	}
+	if noRepoFlag && emptyFlag {
+		return usage(ports.Err, "--empty cannot be combined with --no-repo")
 	}
 	if noRepoFlag && seen["--default-branch"] {
 		return usage(ports.Err, "--default-branch cannot be combined with --no-repo")
@@ -172,6 +161,13 @@ func runInit(ctx context.Context, config Config, args []string, ports Ports, dep
 		ProjectID:     projectID,
 		Name:          projectID,
 		DefaultBranch: defaultBranch,
+	}
+	if openFlag {
+		repoReq.Policy = api.RepositoryPolicyOpen
+	}
+	if emptyFlag {
+		initFalse := false
+		repoReq.Init = &initFalse
 	}
 	if !noRepoFlag {
 		if err := repoReq.Validate(); err != nil {
@@ -223,7 +219,7 @@ func runInit(ctx context.Context, config Config, args []string, ports Ports, dep
 	// Step 2: Provision the default 1-to-1 repository (unless --no-repo).
 	var createdRepo *api.RepositoryCreateResult
 	if !noRepoFlag {
-		repoInput, err := marshalRepositoryCreateInput(repoReq, openFlag)
+		repoInput, err := json.Marshal(repoReq)
 		if err != nil {
 			return failure(ports.Err, err)
 		}
@@ -244,13 +240,13 @@ func runInit(ctx context.Context, config Config, args []string, ports Ports, dep
 		repoRes, err := ports.Client.Invoke(ctx, repoInvocation)
 		if err != nil {
 			if openFlag && isUnsupportedOpenPolicyError(err) {
-				retryCmd := formatInitRepoRecoveryCmd(projectID, defaultBranch, false)
+				retryCmd := formatInitRepoRecoveryCmd(projectID, defaultBranch, false, emptyFlag)
 				return failure(ports.Err, &hintedError{
 					err:  fmt.Errorf("created project %q, but the server does not yet support --open repository policy for default repository %q: %w", createdProject.ProjectID, projectID, err),
 					hint: fmt.Sprintf("project %q was created; upgrade the Kodema server, or run 'kodema use %s' and '%s' to create the repository with the default policy", createdProject.ProjectID, createdProject.ProjectID, retryCmd),
 				})
 			}
-			retryCmd := formatInitRepoRecoveryCmd(projectID, defaultBranch, openFlag)
+			retryCmd := formatInitRepoRecoveryCmd(projectID, defaultBranch, openFlag, emptyFlag)
 			hint := fmt.Sprintf("project %q was created; run 'kodema use %s' and '%s' once ready", createdProject.ProjectID, createdProject.ProjectID, retryCmd)
 			if isVersionConflictError(err) {
 				hint = fmt.Sprintf("project %q was created, but repository %q already exists; run 'kodema use %s' to select the project", createdProject.ProjectID, projectID, createdProject.ProjectID)
@@ -313,6 +309,9 @@ func runInit(ctx context.Context, config Config, args []string, ports Ports, dep
 		)
 		if out.Policy != "" {
 			fmt.Fprintf(ports.Out, "policy\t%s\n", out.Policy)
+		}
+		if out.Repository.InitialCommit != "" {
+			fmt.Fprintf(ports.Out, "initial_commit\t%s\n", out.Repository.InitialCommit)
 		}
 		if out.Repository.CloneURL != "" {
 			fmt.Fprintf(ports.Out, "clone_url\t%s\n", out.Repository.CloneURL)
@@ -638,7 +637,7 @@ func runRepoCreate(ctx context.Context, config Config, args []string, ports Port
 		return failure(ports.Err, fmt.Errorf("no public client is configured"))
 	}
 
-	input, err := marshalRepositoryCreateInput(req, openFlag)
+	input, err := json.Marshal(req)
 	if err != nil {
 		return failure(ports.Err, err)
 	}
@@ -658,7 +657,7 @@ func runRepoCreate(ctx context.Context, config Config, args []string, ports Port
 	}
 	result, err := ports.Client.Invoke(ctx, invocation)
 	if err != nil {
-		return failure(ports.Err, annotateRepositoryCreateError(err, openFlag))
+		return failure(ports.Err, annotateRepositoryCreateError(err, policy == api.RepositoryPolicyOpen))
 	}
 	if format == OutputJSON {
 		if err := renderResult(ports.Out, OutputJSON, result); err != nil {

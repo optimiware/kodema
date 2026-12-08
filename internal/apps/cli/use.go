@@ -48,6 +48,7 @@ func resolveContextFilePath(deps CommandDeps) string {
 		if home, err := deps.HomeDir(); err == nil && strings.TrimSpace(home) != "" {
 			return filepath.Join(strings.TrimSpace(home), ".config", "kodema", "context.json")
 		}
+		return ""
 	}
 	if dir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(dir) != "" {
 		return filepath.Join(dir, "kodema", "context.json")
