@@ -80,9 +80,9 @@ func runServiceCreate(ctx context.Context, config Config, args []string, ports P
 	}
 	var projectID string
 	if !tenantWideFlag {
-		projectID = resolveProject(projectFlag, config, deps)
+		projectID = resolveProject(projectFlag, config, ports, deps)
 		if projectID == "" {
-			return usage(ports.Err, "service create requires --project <id>, KODEMA_PROJECT, or --tenant-wide")
+			return usage(ports.Err, "service create requires --project <id>, KODEMA_PROJECT, 'kodema use <project>', or --tenant-wide")
 		}
 	}
 	roles := parseCommaSeparatedList(roleFlags)
@@ -168,9 +168,9 @@ func runServiceList(ctx context.Context, config Config, args []string, ports Por
 	}
 	var projectID string
 	if !tenantWideFlag {
-		projectID = resolveProject(projectFlag, config, deps)
+		projectID = resolveProject(projectFlag, config, ports, deps)
 		if projectID == "" {
-			return usage(ports.Err, "service list requires --project <id>, KODEMA_PROJECT, or --tenant-wide")
+			return usage(ports.Err, "service list requires --project <id>, KODEMA_PROJECT, 'kodema use <project>', or --tenant-wide")
 		}
 	}
 	if err := (api.ServiceListRequest{ProjectID: projectID}).Validate(); err != nil {
@@ -767,9 +767,9 @@ func fetchAllServices(ctx context.Context, ports Ports, projectID string) ([]api
 func lookupServiceVersion(ctx context.Context, config Config, ports Ports, deps CommandDeps, projectFlag string, tenantWide bool, serviceID, label string) (uint64, int) {
 	var projectID string
 	if !tenantWide {
-		projectID = resolveProject(projectFlag, config, deps)
+		projectID = resolveProject(projectFlag, config, ports, deps)
 		if projectID == "" {
-			return 0, usage(ports.Err, fmt.Sprintf("%s requires --expected-version <n>, --project <id> / KODEMA_PROJECT, or --tenant-wide to look up version", label))
+			return 0, usage(ports.Err, fmt.Sprintf("%s requires --expected-version <n>, --project <id> / KODEMA_PROJECT / 'kodema use', or --tenant-wide to look up version", label))
 		}
 	}
 	services, _, _, err := fetchAllServices(ctx, ports, projectID)
@@ -869,9 +869,9 @@ func runSecretSet(ctx context.Context, config Config, args []string, ports Ports
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
+	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
-		return usage(ports.Err, "secret set requires --project <id> or KODEMA_PROJECT")
+		return usage(ports.Err, "secret set requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
 	}
 
 	var secretValue string
@@ -973,9 +973,9 @@ func runSecretList(ctx context.Context, config Config, args []string, ports Port
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
+	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
-		return usage(ports.Err, "secret list requires --project <id> or KODEMA_PROJECT")
+		return usage(ports.Err, "secret list requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
 	}
 	if err := (api.SecretMetadataListRequest{ProjectID: projectID}).Validate(); err != nil {
 		return usage(ports.Err, publicMessage(err))
@@ -1056,9 +1056,9 @@ func runSecretDelete(ctx context.Context, config Config, args []string, ports Po
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
+	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
-		return usage(ports.Err, "secret delete requires --project <id> or KODEMA_PROJECT")
+		return usage(ports.Err, "secret delete requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
 	}
 	req := api.SecretDeleteRequest{
 		ProjectID: projectID,

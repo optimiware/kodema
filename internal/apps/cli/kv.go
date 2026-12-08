@@ -182,7 +182,7 @@ func runKVGet(ctx context.Context, config Config, args []string, ports Ports, de
 // KODEMA_PROJECT, or (inside a workload container where KODEMA_EXECUTION is
 // set) automatically from principal.whoami.
 func resolveKVProject(ctx context.Context, flagValue string, config Config, ports Ports, deps CommandDeps) (string, error) {
-	if projectID := resolveProject(flagValue, config, deps); projectID != "" {
+	if projectID := resolveProject(flagValue, config, ports, deps); projectID != "" {
 		return projectID, nil
 	}
 	if strings.TrimSpace(resolveEnv(deps)("KODEMA_EXECUTION")) == "" {

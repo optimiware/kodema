@@ -178,10 +178,11 @@ this machine only.
 Because `env.sh` already exports the tenant-scoped `admin` token
 (`KODEMA_CREDENTIAL_FILE` points to `tenant-admin-token`, matching
 `kodema login` as `admin`), project and membership administration work out of
-the box:
+the box (pass `--project` explicitly to `kodema member` commands; they never
+inherit `KODEMA_PROJECT` or `kodema use`):
 
 ```sh
-kodema member list
+kodema member list --project project-local
 ```
 
 `KODEMA_TENANT_ADMIN_CREDENTIAL_FILE` and `admin-token` remain available for
@@ -212,10 +213,21 @@ three settings; remove them with `git config --global --unset-all`.
 
 ## Add a repository
 
-A repository is created in the Git service and registered with Kodema as a
-resource of the project. The default rules let everyone in the project read
-it, let engineers and executions write below `refs/heads/work/`, and let only
-an execution update `main`, after a reviewer approved that exact update:
+Bootstrap a new project together with its default 1-to-1 repository and active
+CLI context using `kodema init`, switch projects with `kodema use`, or add
+additional project-namespaced repositories with `kodema repo create`:
+
+```sh
+kodema init pomodoro                     # creates project + repo "pomodoro" and sets active project
+kodema repo create api                   # creates "pomodoro/api" (resource git-pomodoro-api)
+kodema repo create --path shared-utils   # escape hatch for an explicit un-namespaced path
+kodema use project-local                 # switch active project context
+```
+
+You can also provision a repository directly in the Git service and register its
+binding manually. The default rules let everyone in the project read it, let
+engineers and executions write below `refs/heads/work/`, and let only an
+execution update `main`, after a reviewer approved that exact update:
 
 ```sh
 podman exec kodema-default-git kodema git provision-repository \

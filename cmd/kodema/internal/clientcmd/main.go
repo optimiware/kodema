@@ -260,6 +260,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps cliD
 		ExplicitCredentialFile: flagSet(flags, "credential-file"),
 		ExplicitSessionFile:    flagSet(flags, "session") || flagSet(flags, "session-file"),
 		ExplicitProject:        flagSet(flags, "project"),
+		ContextFile:            defaultContextFile(environment),
 		GitConfig:              runSystemGitConfig,
 		GitRun:                 runSystemGit,
 		Env:                    environment,
@@ -1014,4 +1015,27 @@ func defaultConfigFile() string {
 		return ""
 	}
 	return filepath.Join(directory, "kodema", "config.json")
+}
+
+// defaultContextFile returns the CLI active-project context path, honoring
+// KODEMA_CONTEXT_FILE, KODEMA_CONFIG_DIR, XDG_CONFIG_HOME, and finally the user
+// config directory alongside config.json and session.json.
+func defaultContextFile(getenv func(string) string) string {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if v := strings.TrimSpace(getenv("KODEMA_CONTEXT_FILE")); v != "" {
+		return v
+	}
+	if dir := strings.TrimSpace(getenv("KODEMA_CONFIG_DIR")); dir != "" {
+		return filepath.Join(dir, "context.json")
+	}
+	if xdg := strings.TrimSpace(getenv("XDG_CONFIG_HOME")); xdg != "" {
+		return filepath.Join(xdg, "kodema", "context.json")
+	}
+	directory, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(directory, "kodema", "context.json")
 }

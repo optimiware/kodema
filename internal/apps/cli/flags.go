@@ -158,16 +158,52 @@ func resolveEnv(deps CommandDeps) func(string) string {
 	return os.Getenv
 }
 
-// resolveProject resolves the active project from an explicit subcommand flag,
-// the loaded configuration, or the KODEMA_PROJECT environment variable.
-func resolveProject(flagValue string, config Config, deps CommandDeps) string {
+// resolveExplicitProject returns the project ID only when --project/-p was
+// explicitly passed on the CLI (either on the subcommand or via the global
+// --project flag). It deliberately ignores ambient KODEMA_PROJECT, the active
+// project from `kodema use`, and config defaults so tenant-scoped commands
+// never silently narrow to a project.
+func resolveExplicitProject(flagValue string, seenFlag bool, config Config, deps CommandDeps) (string, error) {
+	if seenFlag {
+		trimmed := strings.TrimSpace(flagValue)
+		if trimmed == "" {
+			return "", fmt.Errorf("--project requires a non-empty project ID")
+		}
+		return trimmed, nil
+	}
+	if deps.ExplicitProject {
+		trimmed := strings.TrimSpace(config.Project)
+		if trimmed == "" {
+			return "", fmt.Errorf("--project requires a non-empty project ID")
+		}
+		return trimmed, nil
+	}
+	return "", nil
+}
+
+// resolveProject resolves the active project for project-scoped commands in
+// precedence order:
+//  1. explicit subcommand -p/--project flag
+//  2. explicit global --project flag (deps.ExplicitProject)
+//  3. KODEMA_PROJECT environment variable
+//  4. active project persisted by `kodema use`
+//  5. ambient config.Project fallback (config file or `kodema up` default)
+func resolveProject(flagValue string, config Config, ports Ports, deps CommandDeps) string {
 	if trimmed := strings.TrimSpace(flagValue); trimmed != "" {
 		return trimmed
 	}
-	if trimmed := strings.TrimSpace(config.Project); trimmed != "" {
-		return trimmed
+	if deps.ExplicitProject {
+		if trimmed := strings.TrimSpace(config.Project); trimmed != "" {
+			return trimmed
+		}
 	}
-	return strings.TrimSpace(resolveEnv(deps)("KODEMA_PROJECT"))
+	if envProj := strings.TrimSpace(resolveEnv(deps)("KODEMA_PROJECT")); envProj != "" {
+		return envProj
+	}
+	if ctxProj := readActiveProject(ports.Files, deps); ctxProj != "" {
+		return ctxProj
+	}
+	return strings.TrimSpace(config.Project)
 }
 
 // resolveOutputFormat resolves an optional per-command --output flag or falls

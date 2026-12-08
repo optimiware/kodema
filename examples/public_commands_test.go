@@ -408,3 +408,51 @@ func exampleOperationCodec(t *testing.T, operation string) api.OperationCodec {
 	t.Fatalf("operation %q has no served codec", operation)
 	return api.OperationCodec{}
 }
+
+// TestRepositoryNamingConventionsUseServedCodecs pins that the 1-to-1 project
+// default repository name ("pomodoro") and collision-free project-namespaced
+// repository names ("pomodoro/api") decode through both the served MCP and REST
+// repository.create codecs and derive deterministic resource IDs.
+func TestRepositoryNamingConventionsUseServedCodecs(t *testing.T) {
+	cases := []struct {
+		name           string
+		projectID      string
+		repoName       string
+		wantResourceID string
+	}{
+		{
+			name:           "1_to_1_default_repo",
+			projectID:      "pomodoro",
+			repoName:       "pomodoro",
+			wantResourceID: "git-pomodoro",
+		},
+		{
+			name:           "project_namespaced_multi_repo",
+			projectID:      "pomodoro",
+			repoName:       "pomodoro/api",
+			wantResourceID: "git-pomodoro-api",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := api.DeriveRepositoryResourceID(tc.repoName); got != tc.wantResourceID {
+				t.Fatalf("DeriveRepositoryResourceID(%q) = %q; want %q", tc.repoName, got, tc.wantResourceID)
+			}
+			body, err := json.Marshal(api.RepositoryCreateRequest{
+				ProjectID:     tc.projectID,
+				Name:          tc.repoName,
+				DefaultBranch: api.DefaultRepositoryBranch,
+			})
+			if err != nil {
+				t.Fatalf("marshal repository.create: %v", err)
+			}
+			if _, err := api.DecodeMCPOperationRequest("repository.create", body); err != nil {
+				t.Fatalf("DecodeMCPOperationRequest(%s): %v", tc.repoName, err)
+			}
+			if _, err := api.DecodeRESTRequest("repository.create", body, map[string]string{"project": tc.projectID}); err != nil {
+				t.Fatalf("DecodeRESTRequest(%s): %v", tc.repoName, err)
+			}
+		})
+	}
+}

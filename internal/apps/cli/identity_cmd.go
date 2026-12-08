@@ -74,7 +74,7 @@ func runWhoami(ctx context.Context, config Config, args []string, ports Ports, d
 		}
 		inputPayload := json.RawMessage(`{}`)
 		if operationRequiresRouteParam("principal.whoami", "project") {
-			if proj := resolveProject("", config, deps); proj != "" {
+			if proj, err := resolveExplicitProject("", false, config, deps); err == nil && proj != "" {
 				encoded, marshalErr := json.Marshal(map[string]string{"project_id": proj})
 				if marshalErr == nil {
 					inputPayload = encoded
@@ -401,29 +401,6 @@ func runMember(ctx context.Context, config Config, args []string, ports Ports, d
 	default:
 		return usage(ports.Err, fmt.Sprintf("unknown member subcommand %q", args[0]))
 	}
-}
-
-// resolveExplicitProject returns the project ID only when --project/-p was
-// explicitly passed on the CLI (either on the subcommand or via the global
-// --project flag). It deliberately ignores ambient KODEMA_PROJECT and context
-// defaults so tenant-scoped membership commands never silently narrow to a
-// project.
-func resolveExplicitProject(flagValue string, seenFlag bool, config Config, deps CommandDeps) (string, error) {
-	if seenFlag {
-		trimmed := strings.TrimSpace(flagValue)
-		if trimmed == "" {
-			return "", fmt.Errorf("--project requires a non-empty project ID")
-		}
-		return trimmed, nil
-	}
-	if deps.ExplicitProject {
-		trimmed := strings.TrimSpace(config.Project)
-		if trimmed == "" {
-			return "", fmt.Errorf("--project requires a non-empty project ID")
-		}
-		return trimmed, nil
-	}
-	return "", nil
 }
 
 func runMemberList(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {

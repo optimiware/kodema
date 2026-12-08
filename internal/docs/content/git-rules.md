@@ -105,14 +105,19 @@ Rules and security invariants:
 
 ## Onboarding a repository
 
-Create a bare repository (seeded with an initial empty root commit on the default branch unless `--empty` is passed), commit its default `conf/git.conf` stanza (including `option resource = <resource-id>`, `@service` on `refs/heads/work/`, and `option approve-rebase = disjoint` on the default branch), and register its project resource binding in one command:
+Bootstrap a project and its 1-to-1 default repository (`<name>` on `main`) in one command, or add collision-free repositories inside the active project:
 
 ```sh
-kodema repo create <name> [--project <id>] [--default-branch main] [--open] [--empty]
+kodema init pomodoro [--no-repo] [--open]
+kodema use pomodoro
+kodema repo create api [--default-branch main] [--open] [--empty]   # auto-namespaced as pomodoro/api (resource git-pomodoro-api)
+kodema repo create --path custom/repo                               # explicit path escape hatch (no auto-namespacing)
 kodema repo list [--project <id>]
 kodema repo grant <repo> --service <svc>|--role <role> --refs <ref-or-prefix> --perm <R|RW|RW+> [--project <id>]
 kodema repo protect <repo> [--branch main] [--reviewer reviewer] [--project <id>]
 ```
+
+`kodema repo create` initializes the bare repository (seeded with an initial empty root commit on the default branch unless `--empty` is passed), commits its default `conf/git.conf` stanza (including `option resource = <resource-id>`, `@service` on `refs/heads/work/`, and `option approve-rebase = disjoint` on the default branch), and registers its project resource binding in one step. Bare names other than `<project>` without `/` are auto-namespaced as `<project>/<name>` so different projects can each have `web` or `api` without colliding; `<name> == <project>`, explicit slash paths, and `--path <explicit>` use the exact repository path.
 
 Use `--open` (`policy: "open"`) for prototype repositories without default-branch approval gates, and upgrade them to governed protection at any time with `kodema repo protect <repo>`.
 

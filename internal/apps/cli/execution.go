@@ -163,9 +163,9 @@ func runExecutionList(ctx context.Context, config Config, args []string, ports P
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
+	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
-		return usage(ports.Err, "execution list requires --project <id> or KODEMA_PROJECT")
+		return usage(ports.Err, "execution list requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
 	}
 	if ports.Client == nil {
 		return failure(ports.Err, fmt.Errorf("no public client is configured"))

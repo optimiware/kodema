@@ -47,9 +47,9 @@ func runInbox(ctx context.Context, config Config, args []string, ports Ports, de
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
+	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
-		return usage(ports.Err, "inbox requires --project <id> or KODEMA_PROJECT")
+		return usage(ports.Err, "inbox requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
 	}
 	var kinds []string
 	for _, raw := range kindFlags {

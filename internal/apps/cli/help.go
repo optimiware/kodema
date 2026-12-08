@@ -269,7 +269,7 @@ Flags:
 
 Scope:
   Defaults to tenant scope unless --project / -p is explicitly passed on the CLI
-  (ambient KODEMA_PROJECT is never inherited).
+  (never inherits KODEMA_PROJECT or the active project from 'kodema use').
 
 Zero-hash principal derivation:
   Targets starting with "oidc-" are used directly. Otherwise, pass a subject,
@@ -280,22 +280,63 @@ Zero-hash principal derivation:
 		usage:   "kodema member list [--project <id>]",
 		summary: "List tenant or project memberships and versions",
 		description: `Invokes membership.list at tenant scope by default, or for --project <id> when
---project / -p is explicitly passed (does not inherit KODEMA_PROJECT).`,
+--project / -p is explicitly passed (never inherits KODEMA_PROJECT or 'kodema use').`,
 	},
 	"member grant": {
 		usage:   "kodema member grant [<principal-or-subject>] [--subject <sub> | --github <login>] [--project <id>] --role <role>[,<role>...]",
 		summary: "Grant tenant or project roles to a principal or OIDC subject",
 		description: `Grants the complete role set (admin, engineer, reviewer, operator, viewer) via membership.grant.
-Defaults to tenant scope unless --project / -p is explicitly passed (does not inherit KODEMA_PROJECT).
+Defaults to tenant scope unless --project / -p is explicitly passed (never inherits KODEMA_PROJECT or 'kodema use').
 Automatically derives oidc-<hash> when given an OIDC subject or --github <login>.`,
 	},
 	"member revoke": {
 		usage:   "kodema member revoke [<principal-or-subject>] [--subject <sub> | --github <login>] [--project <id>] [--expected-version <v>]",
 		summary: "Revoke a principal's tenant or project membership",
 		description: `Revokes a tenant membership by default (or a project membership when --project / -p
-is explicitly passed; does not inherit KODEMA_PROJECT) via membership.revoke.
+is explicitly passed; never inherits KODEMA_PROJECT or 'kodema use') via membership.revoke.
 Looks up the current membership version via membership.list automatically when
 --expected-version is omitted.`,
+	},
+	"init": {
+		usage:   "kodema init <name> [--name <display-name>] [--default-branch <branch>] [--no-repo] [--open] [--copy-members-from <project>] [--creator-role <role>...] [--tenant <id>] [--output <table|json>]",
+		summary: "Bootstrap a new project, its default repository, and active project context",
+		description: `Creates project <name> in the caller's tenant, provisions its default 1-to-1
+Git repository <name> (default branch "main") unless --no-repo is passed, and
+sets <name> as the active project context (equivalent to 'kodema use <name>').
+
+Flags:
+  --name <display-name>            Display name, unique within the tenant (defaults to <name>)
+  --default-branch, --branch <ref> Initial default branch for the default repo (default: main)
+  --no-repo                        Create only the project without provisioning a default repo
+  --open                           Provision the default repo with policy "open"
+  --copy-members-from <project>    Copy human project memberships from an existing project
+  --creator-role <role>[,<role>..] Override roles granted to the creator (repeatable)
+  --tenant <id>                    Optional tenant ID (defaults to caller's tenant)
+  --output <table|json>            Output format`,
+	},
+	"use": {
+		usage:   "kodema use [<project> | - | --clear] [--output <table|json>]",
+		summary: "Show, set, or clear the active default project context",
+		description: `Persists the active default project in the workstation CLI context file
+(under $KODEMA_CONFIG_DIR/context.json, $XDG_CONFIG_HOME/kodema/context.json,
+or the user config directory alongside config.json and session.json).
+
+Project-scoped commands resolve the project in precedence order:
+  1. Explicit -p / --project flag
+  2. KODEMA_PROJECT environment variable
+  3. Active project set by 'kodema use'
+
+Tenant-scoped commands (such as 'kodema member' and 'kodema project') never
+inherit the active project implicitly.
+
+Usage:
+  kodema use <project>   Set the active default project
+  kodema use             Show the current active default project
+  kodema use --clear     Clear the active default project (alias: 'kodema use -')
+
+Flags:
+  --clear                Clear the persisted active project
+  --output <table|json>  Output format`,
 	},
 	"project": {
 		usage:   "kodema project <create|list> [arguments]",
@@ -334,13 +375,13 @@ Flags:
 		usage:   "kodema repo <create|list|grant|protect> [arguments]",
 		summary: "Provision, list, and configure policy for managed Git repositories",
 		description: `Subcommands:
-  create   kodema repo create <name> [--project <id>] [--default-branch <branch>] [--open] [--empty] [--output <table|json>]
+  create   kodema repo create [<name>] [--path <explicit>] [--project <id>] [--default-branch <branch>] [--open] [--empty] [--output <table|json>]
   list     kodema repo list [--project <id>] [--output <table|json>]
   grant    kodema repo grant <repo> --service <svc>|--role <role> --refs <ref-or-prefix> --perm <R|RW|RW+> [--project <id>]
   protect  kodema repo protect <repo> [--branch main] [--reviewer reviewer] [--project <id>]`,
 	},
 	"repo create": {
-		usage:   "kodema repo create <name> [--project <id>] [--default-branch <branch>] [--open|--policy <governed|open>] [--empty] [--resource-id <id>] [--binding-id <id>] [--service-id <id>] [--trusted-origin <url>...] [--output <table|json>]",
+		usage:   "kodema repo create [<name>] [--path <explicit>] [--project <id>] [--default-branch <branch>] [--open|--policy <governed|open>] [--empty] [--resource-id <id>] [--binding-id <id>] [--service-id <id>] [--trusted-origin <url>...] [--output <table|json>]",
 		summary: "Provision a Git repository and register its project resource binding",
 		description: `Onboards a Git repository in one step via repository.create: registers the
 project's Git resource binding (with instance-derived trusted_origins, enforcing
@@ -355,8 +396,17 @@ human reviewer approval, and disjoint rebase, while refs/heads/work/ allows
 --open (or --policy open) for a prototype preset without approval gates on the
 default branch, and upgrade later with 'kodema repo protect <repo>'.
 
+Repository naming:
+  - In project <project>, a bare name <name> != <project> without "/" is
+    auto-namespaced as "<project>/<name>" (for example "api" in project
+    "pomodoro" creates "pomodoro/api" with resource "git-pomodoro-api").
+  - When <name> == <project>, the 1-to-1 repo "<project>" is created directly.
+  - Explicit slash paths (such as "org/repo" or "pomodoro/api") and --path
+    <explicit> bypass auto-namespacing and use the exact repository path.
+
 Flags:
-  --project <id>             Project ID (defaults to global --project or KODEMA_PROJECT)
+  --project, -p <id>         Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
+  --path <explicit>          Exact tenant-relative repository path (escape hatch; skips auto-namespacing)
   --default-branch <branch>  Initial default branch name (default: main)
   --open                     Use the open/prototype policy preset (no approval gate on default branch)
   --policy <governed|open>   Policy preset (default: governed)
@@ -371,11 +421,11 @@ Flags:
 	"repo list": {
 		usage:   "kodema repo list [--project <id>] [--output <table|json>]",
 		summary: "List registered Git repositories in a project",
-		description: `Lists registered Git repositories for --project (or KODEMA_PROJECT) via
-repository.list, including resource IDs, enforcing service, branch and clone URL.
+		description: `Lists registered Git repositories for --project (or KODEMA_PROJECT / 'kodema use')
+via repository.list, including resource IDs, enforcing service, branch and clone URL.
 
 Flags:
-  --project <id>         Project ID (defaults to global --project or KODEMA_PROJECT)
+  --project, -p <id>     Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
   --output <table|json>  Output format`,
 	},
 	"repo grant": {
@@ -963,6 +1013,8 @@ Commands:
   execution   List, inspect, watch, and cancel executions
   task        Create, run, list, show, start, ask, reply to, and cancel tasks
   pipeline    Apply, list, show, and delete stored pipelines
+  init        Bootstrap a new project, its default repository, and active context
+  use         Show, set, or clear the active default project context
   project     Create and list projects in the caller's tenant
   repo        Provision and list managed Git repositories in a project
   service     Manage project service accounts and credentials
@@ -983,7 +1035,7 @@ Commands:
 Global Flags:
   --server, --server-url, --url <url>   Kodema server URL ($KODEMA_SERVER / $KODEMA_URL)
   --ca-file <path>                      PEM CA bundle for TLS trust ($KODEMA_CA_FILE)
-  --project <id>                        Default project ID ($KODEMA_PROJECT)
+  --project <id>                        Default project ID ($KODEMA_PROJECT or 'kodema use')
   --output <table|json>                 Output format ($KODEMA_OUTPUT)
   --session, --session-file <path>      Human session file ($KODEMA_SESSION)
   --credential-file <path>              Mounted execution token file ($KODEMA_CREDENTIAL_FILE)

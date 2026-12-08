@@ -112,6 +112,10 @@ func RunWithDeps(ctx context.Context, config Config, args []string, ports Ports,
 		return runWhoami(ctx, config, args[1:], ports, deps)
 	case "member", "membership":
 		return runMember(ctx, config, args[1:], ports, deps)
+	case "init":
+		return runInit(ctx, config, args[1:], ports, deps)
+	case "use":
+		return runUse(ctx, config, args[1:], ports, deps)
 	case "project":
 		return runProject(ctx, config, args[1:], ports, deps)
 	case "repo", "repository":
@@ -246,15 +250,14 @@ func runCall(ctx context.Context, config Config, args []string, ports Ports, dep
 
 	if field := operationRouteParamField(operation, "project"); field != "" {
 		var projectID string
-		switch operation {
-		case "membership.grant", "membership.revoke", "membership.list":
+		if isTenantScopedMembershipOp(operation) {
 			var projErr error
 			projectID, projErr = resolveExplicitProject(projectFlag, seen["--project"], config, deps)
 			if projErr != nil {
 				return usage(ports.Err, projErr.Error())
 			}
-		default:
-			projectID = resolveProject(projectFlag, config, deps)
+		} else {
+			projectID = resolveProject(projectFlag, config, ports, deps)
 		}
 		if projectID != "" {
 			if updated, ok := injectDefaultStringField(request.Input, field, projectID); ok {
@@ -354,6 +357,15 @@ func runCallSchema(ports Ports, operation string) int {
 		return failure(ports.Err, err)
 	}
 	return ExitSuccess
+}
+
+func isTenantScopedMembershipOp(operation string) bool {
+	switch operation {
+	case "membership.grant", "membership.revoke", "membership.list":
+		return true
+	default:
+		return false
+	}
 }
 
 func operationRouteParamField(operation, paramName string) string {
@@ -494,9 +506,9 @@ func runWatch(ctx context.Context, config Config, args []string, ports Ports, de
 		if !explicitProject && !seen["--until"] {
 			return usage(ports.Err, "watch requires exactly one execution or --project <id>")
 		}
-		projectID := resolveProject(projectFlag, config, deps)
+		projectID := resolveProject(projectFlag, config, ports, deps)
 		if projectID == "" {
-			return usage(ports.Err, "watch --project requires a project ID (or KODEMA_PROJECT)")
+			return usage(ports.Err, "watch --project requires a project ID (or KODEMA_PROJECT / 'kodema use')")
 		}
 		if ports.Client == nil {
 			return failure(ports.Err, fmt.Errorf("no public client is configured"))
