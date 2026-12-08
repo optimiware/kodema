@@ -83,6 +83,9 @@ func (a *Adapter) mapServiceCreateConflict(
 	}
 	message, _ := fault.MessageOf(err)
 	if !strings.Contains(message, "services_pkey") &&
+		!strings.Contains(message, "services_scope_name") &&
+		!strings.Contains(message, "services_tenant_id") &&
+		!strings.Contains(message, "unique constraint violated") &&
 		!strings.Contains(message, "an inserted row already exists") {
 		return err
 	}

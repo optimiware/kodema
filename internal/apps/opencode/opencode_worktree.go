@@ -366,25 +366,35 @@ func (m *GitOpenCodeWorktreeManager) resolveMirrorRef(ctx context.Context, mirro
 	}
 	for _, candidate := range candidates {
 		res, err := m.command(ctx, mirrorPath, nil, nil, "rev-parse", "--verify", candidate+"^{commit}")
-		if err == nil && res.ExitCode == 0 {
+		if err != nil {
+			return "", err
+		}
+		if res.ExitCode == 0 {
 			sha := strings.TrimSpace(string(res.Stdout))
 			if sha != "" {
 				return sha, nil
 			}
 		}
 	}
-	if m.mirrorHasNoRefs(ctx, mirrorPath) {
+	noRefs, err := m.mirrorHasNoRefs(ctx, mirrorPath)
+	if err != nil {
+		return "", err
+	}
+	if noRefs {
 		return "", fmt.Errorf("%w: repository has no commits yet (unborn branch %q); push an initial commit to %q before running opencode", ErrOpenCodeBaseRefUnborn, ref, ref)
 	}
 	return "", fmt.Errorf("%w: ref %q does not exist in remote repository; verify base_ref or push %q", ErrOpenCodeBaseRefUnborn, ref, ref)
 }
 
-func (m *GitOpenCodeWorktreeManager) mirrorHasNoRefs(ctx context.Context, mirrorPath string) bool {
+func (m *GitOpenCodeWorktreeManager) mirrorHasNoRefs(ctx context.Context, mirrorPath string) (bool, error) {
 	res, err := m.command(ctx, mirrorPath, nil, nil, "for-each-ref", "--count=1", "refs/remotes/origin", "refs/heads")
-	if err != nil || res.ExitCode != 0 {
-		return false
+	if err != nil {
+		return false, err
 	}
-	return strings.TrimSpace(string(res.Stdout)) == ""
+	if res.ExitCode != 0 {
+		return false, fmt.Errorf("git for-each-ref exited %d: %s", res.ExitCode, servicekit.CommandDetail(res))
+	}
+	return strings.TrimSpace(string(res.Stdout)) == "", nil
 }
 
 func (m *GitOpenCodeWorktreeManager) worktreeHealthy(ctx context.Context, worktreePath, mirrorPath, expectedBranch string) bool {

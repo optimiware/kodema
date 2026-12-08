@@ -81,7 +81,7 @@ func runUpEntry(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	llmProxy := flags.Bool("llm-proxy", defaultLLMProxy, "enable the built-in credential-injecting LLM proxy for openai, anthropic, and opencode (env KODEMA_UP_LLM_PROXY)")
 	modelsFile := flags.String("models-file", envOr("KODEMA_UP_MODELS_FILE", ""), "custom models.json file for the local LLM proxy (env KODEMA_UP_MODELS_FILE)")
 	var llmProvidersRaw stringList
-	flags.Var(&llmProvidersRaw, "llm-provider", "add or override an LLM proxy provider: <name>=<base_url>[,secret=<NAME>][,auth=<Authorization|x-api-key>] (repeatable)")
+	flags.Var(&llmProvidersRaw, "llm-provider", "add or override an LLM proxy provider: <name>=<base_url>[,secret=<NAME>][,auth=<Authorization|x-api-key|x-goog-api-key>] (repeatable)")
 	defaultMergeCoordinator, mergeCoordinatorEnvErr := envBoolStrict("KODEMA_UP_MERGE_COORDINATOR", false)
 	mergeCoordinator := flags.Bool("merge-coordinator", defaultMergeCoordinator, "start a local merge_coordinator service container (env KODEMA_UP_MERGE_COORDINATOR)")
 	configureDoubleDashUsage(flags, args, stdout, stderr, "kodema up [flags]", "Start a local Kodema installation on Podman")

@@ -796,6 +796,54 @@ func TestExecuteUnitKVObjectsImmutabilityAndUniqueConflict(t *testing.T) {
 			t.Fatalf("non-23505 error = %v; want %v", err, rawErr)
 		}
 	})
+
+	serviceInsert := store.Write{
+		Table:  "services",
+		ID:     "opencode",
+		Insert: true,
+		Values: map[string]any{
+			"name":       "opencode",
+			"state":      "enabled",
+			"roles":      []byte(`["executor"]`),
+			"version":    int64(1),
+			"created_at": testTime(),
+		},
+	}
+
+	t.Run("general insert 23505 maps to version_conflict", func(t *testing.T) {
+		db := newFakeDB()
+		db.script.setExec(func(sql string, args []any) (store.Result, error) {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(sql)), "insert into services") {
+				return store.Result{}, sqlStateTestError("23505")
+			}
+			return store.Result{RowsAffected: 1}, nil
+		})
+		_, err := ExecuteUnit(context.Background(), New(db), testProjectScope(), store.Unit{
+			Writes: []store.Write{serviceInsert},
+		})
+		assertFaultClass(t, err, fault.VersionConflict)
+		if msg, _ := fault.MessageOf(err); msg != "an inserted row already exists" {
+			t.Fatalf("general insert 23505 message = %q; want %q", msg, "an inserted row already exists")
+		}
+	})
+
+	t.Run("already-classified version_conflict preserves driver constraint message", func(t *testing.T) {
+		classified := fault.Wrap(fault.VersionConflict, `unique constraint "services_pkey" violated`, sqlStateTestError("23505"))
+		db := newFakeDB()
+		db.script.setExec(func(sql string, args []any) (store.Result, error) {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(sql)), "insert into services") {
+				return store.Result{}, classified
+			}
+			return store.Result{RowsAffected: 1}, nil
+		})
+		_, err := ExecuteUnit(context.Background(), New(db), testProjectScope(), store.Unit{
+			Writes: []store.Write{serviceInsert},
+		})
+		assertFaultClass(t, err, fault.VersionConflict)
+		if msg, _ := fault.MessageOf(err); msg != `unique constraint "services_pkey" violated` {
+			t.Fatalf("classified conflict message = %q; want preserved constraint message", msg)
+		}
+	})
 }
 
 func TestWriteRowRefusesReservedColumnsAndBadVersions(t *testing.T) {

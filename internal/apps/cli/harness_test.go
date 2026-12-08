@@ -342,6 +342,25 @@ func runHarnessHelperProxyChecks() {
 		os.Exit(33)
 	}
 
+	// 7b. Gemini-style x-goog-api-key call through loopback harness proxy (scrubbed upstream).
+	reqOCGoog, _ := http.NewRequest(http.MethodPost, openCodeBase+"/models/gemini-2.5-pro:generateContent", strings.NewReader(`{"contents":[]}`))
+	reqOCGoog.Header.Set("x-goog-api-key", openCodeKey)
+	reqOCGoog.Header.Set("Content-Type", "application/json")
+	respOCGoog, err := httpClient.Do(reqOCGoog)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "opencode gemini request error: %v\n", err)
+		os.Exit(34)
+	}
+	bodyOCGoog, _ := io.ReadAll(respOCGoog.Body)
+	_ = respOCGoog.Body.Close()
+	if respOCGoog.StatusCode != http.StatusOK ||
+		!strings.Contains(string(bodyOCGoog), `"provider":"opencode"`) ||
+		!strings.Contains(string(bodyOCGoog), `"path":"/llm/opencode/v1/models/gemini-2.5-pro:generateContent"`) ||
+		!strings.Contains(string(bodyOCGoog), `"token_gen":"v2"`) {
+		fmt.Fprintf(os.Stderr, "opencode gemini status=%d body=%s\n", respOCGoog.StatusCode, string(bodyOCGoog))
+		os.Exit(35)
+	}
+
 	// 8. Custom provider call after token rotation.
 	reqCustom, _ := http.NewRequest(http.MethodPost, customBase+"/chat/completions?foo=bar", strings.NewReader(`{"model":"vllm-local"}`))
 	reqCustom.Header.Set("Authorization", "Bearer "+openAIKey)
@@ -455,6 +474,11 @@ func TestHarnessExec_TLSStreamingAndLiveTokenRotation(t *testing.T) {
 			_, _ = w.Write([]byte(`{"code":"invalid_input","message":"unexpected x-api-key header"}`))
 			return
 		}
+		if r.Header.Get("X-Goog-Api-Key") != "" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":"invalid_input","message":"unexpected x-goog-api-key header"}`))
+			return
+		}
 
 		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/llm/"), "/")
 		provider := parts[0]
@@ -555,8 +579,8 @@ func TestHarnessExec_TLSStreamingAndLiveTokenRotation(t *testing.T) {
 	if got := unauthorizedCt.Load(); got != 0 {
 		t.Fatalf("upstream saw %d unauthorized requests; want 0 (zero 401s across live token rotation)", got)
 	}
-	if got := upstreamCalls.Load(); got != 5 {
-		t.Fatalf("upstream calls = %d; want 5 (openai, anthropic, opencode chat, opencode messages, custom; rejected local requests must not hit upstream)", got)
+	if got := upstreamCalls.Load(); got != 6 {
+		t.Fatalf("upstream calls = %d; want 6 (openai, anthropic, opencode chat, opencode messages, opencode gemini, custom; rejected local requests must not hit upstream)", got)
 	}
 }
 

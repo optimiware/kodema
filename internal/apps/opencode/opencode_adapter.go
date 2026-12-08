@@ -1387,15 +1387,27 @@ func (a *OpenCodeAdapter) ensureTaskSession(
 		)
 		return "", fmt.Errorf("create opencode session: %w", err)
 	}
+	repo := subject.Repository
+	if repo == "" && found {
+		repo = existing.Repository
+	}
+	worktreePath := checkout.WorktreePath
+	if worktreePath == "" && found {
+		worktreePath = existing.WorktreePath
+	}
+	branch := checkout.Branch
+	if branch == "" && found {
+		branch = existing.Branch
+	}
 	state := OpenCodeTaskState{
 		TenantID:          a.tenant,
 		ProjectID:         a.project,
 		TaskID:            taskID,
 		OpenCodeSessionID: created.ID,
 		NeedsFreshSession: false,
-		Repository:        subject.Repository,
-		WorktreePath:      checkout.WorktreePath,
-		Branch:            checkout.Branch,
+		Repository:        repo,
+		WorktreePath:      worktreePath,
+		Branch:            branch,
 		UpdatedAt:         a.clock.Now(),
 	}
 	if err := a.store.SaveTask(context.WithoutCancel(ctx), state); err != nil {

@@ -492,7 +492,7 @@ func parseServerOptions(args []string, stderr io.Writer) (serverOptions, int) {
 	flags.StringVar(&options.GitStorageRoot, "git-storage-root", options.GitStorageRoot, "mounted tenant Git storage root for retained-commit keep refs")
 	flags.StringVar(&options.ModelsFile, "models-file", options.ModelsFile, "trusted JSON file configuring model gateway and LLM proxy providers")
 	var llmProviders stringList
-	flags.Var(&llmProviders, "llm-provider", "streaming LLM proxy provider: <name>=<base_url>[,secret=<NAME>][,auth=<Authorization|x-api-key>][,tenant=<TENANT>][,project=<PROJECT>] (repeatable)")
+	flags.Var(&llmProviders, "llm-provider", "streaming LLM proxy provider: <name>=<base_url>[,secret=<NAME>][,auth=<Authorization|x-api-key|x-goog-api-key>][,tenant=<TENANT>][,project=<PROJECT>] (repeatable)")
 	flags.StringVar(&options.ToolProxyFile, "tool-proxy-file", options.ToolProxyFile, "trusted JSON file configuring external MCP tool proxy servers")
 	flags.StringVar(&options.SecretRulesFile, "secret-rules-file", options.SecretRulesFile, "trusted JSON file configuring workload secret-name allow-list rules")
 	flags.Var(&tokens, "dev-token", "development bearer token (repeatable)")

@@ -694,6 +694,13 @@ func (p *harnessLoopbackProxy) verifyLocalKey(header http.Header) bool {
 		}
 		presented = append(presented, trimmed)
 	}
+	for _, raw := range header.Values("X-Goog-Api-Key") {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		presented = append(presented, trimmed)
+	}
 	if len(presented) == 0 {
 		return false
 	}
@@ -775,7 +782,7 @@ func copyHarnessHeaders(dst, src http.Header, stripAuth bool) {
 			continue
 		}
 		if stripAuth {
-			if canonical == "Authorization" || canonical == "X-Api-Key" || canonical == "Host" || canonical == "Content-Length" {
+			if canonical == "Authorization" || canonical == "X-Api-Key" || canonical == "X-Goog-Api-Key" || canonical == "Host" || canonical == "Content-Length" {
 				continue
 			}
 		}

@@ -2666,6 +2666,13 @@ func TestUpLLMProxyConfiguration(t *testing.T) {
 		if spec2.Name != "my-claude" || spec2.SecretName != "CLAUDE_KEY" || spec2.AuthHeader != "x-api-key" {
 			t.Fatalf("parsed spec2 = %+v", spec2)
 		}
+		spec3, err := ParseLLMProviderSpec("my-gemini=https://generativelanguage.googleapis.com,secret=GEMINI_API_KEY,auth=x-goog-api-key")
+		if err != nil {
+			t.Fatalf("ParseLLMProviderSpec x-goog-api-key: %v", err)
+		}
+		if spec3.Name != "my-gemini" || spec3.SecretName != "GEMINI_API_KEY" || spec3.AuthHeader != "x-goog-api-key" {
+			t.Fatalf("parsed spec3 = %+v", spec3)
+		}
 		for _, bad := range []string{
 			"",
 			"no-equals",

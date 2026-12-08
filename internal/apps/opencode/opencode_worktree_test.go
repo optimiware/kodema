@@ -520,4 +520,46 @@ func TestGitOpenCodeWorktreeManagerUnbornAndMissingBaseRef(t *testing.T) {
 			t.Fatalf("Prepare error = %q; want actionable missing ref message", err.Error())
 		}
 	})
+
+	t.Run("transient git executor error during rev-parse does not return ErrOpenCodeBaseRefUnborn", func(t *testing.T) {
+		transientErr := errors.New("fork/exec git: resource temporarily unavailable")
+		flakyExec := &failOnGitSubcommandExecutor{
+			inner:      &realTestGitExecutor{},
+			subcommand: "rev-parse",
+			err:        transientErr,
+		}
+		flakyMgr, err := NewGitOpenCodeWorktreeManager(GitOpenCodeWorktreeConfig{
+			RemoteBaseURL:  "file://" + remotesRoot,
+			StateDirectory: t.TempDir(),
+			Executor:       flakyExec,
+		})
+		if err != nil {
+			t.Fatalf("NewGitOpenCodeWorktreeManager: %v", err)
+		}
+		_, err = flakyMgr.Prepare(ctx, "populated-repo", "task-transient-1", "refs/heads/main")
+		if err == nil {
+			t.Fatal("Prepare succeeded; want transient executor error")
+		}
+		if errors.Is(err, ErrOpenCodeBaseRefUnborn) {
+			t.Fatalf("transient executor error was misclassified as ErrOpenCodeBaseRefUnborn: %v", err)
+		}
+		if !errors.Is(err, transientErr) {
+			t.Fatalf("Prepare error = %v; want wrapped %v", err, transientErr)
+		}
+	})
+}
+
+type failOnGitSubcommandExecutor struct {
+	inner      servicekit.GitCommandExecutor
+	subcommand string
+	err        error
+}
+
+func (f *failOnGitSubcommandExecutor) Run(ctx context.Context, cmd servicekit.GitCommand) (servicekit.GitCommandResult, error) {
+	for _, arg := range cmd.Args {
+		if arg == f.subcommand {
+			return servicekit.GitCommandResult{}, f.err
+		}
+	}
+	return f.inner.Run(ctx, cmd)
 }

@@ -243,12 +243,13 @@ func TestReadServiceScopeIsolation(t *testing.T) {
 	requireFaultClass(t, err, fault.NotFound)
 }
 
-type servicesPKeyExecutor struct {
+type servicesConflictExecutor struct {
 	store.Executor
+	msg string
 }
 
-func (e servicesPKeyExecutor) Execute(ctx context.Context, scope tenancy.Scope, unit store.Unit) (store.UnitResult, error) {
-	return store.UnitResult{}, fault.New(fault.VersionConflict, `unique constraint "services_pkey" violated`)
+func (e servicesConflictExecutor) Execute(ctx context.Context, scope tenancy.Scope, unit store.Unit) (store.UnitResult, error) {
+	return store.UnitResult{}, fault.New(fault.VersionConflict, e.msg)
 }
 
 func TestCreateServiceDuplicateConflictMessages(t *testing.T) {
@@ -315,20 +316,30 @@ func TestCreateServiceDuplicateConflictMessages(t *testing.T) {
 		t.Fatalf("tenant-scoped duplicate message = %q; want tenant-scoped hint", msg)
 	}
 
-	// 4. Raw Postgres services_pkey unique violation is mapped cleanly.
-	pgAdapter, err := identityunits.New(identityunits.Config{
-		Executor: servicesPKeyExecutor{Executor: h.store},
-		Scanner:  h.store,
-		Clock:    h.clock,
-		IDs:      h.ids,
-	})
-	if err != nil {
-		t.Fatalf("New pgAdapter: %v", err)
-	}
-	_, err = pgAdapter.Create(context.Background(), createUnit(scopeB, "opencode", "caller-6"))
-	requireFaultClass(t, err, fault.VersionConflict)
-	msg, _ = fault.MessageOf(err)
-	if strings.Contains(msg, "services_pkey") || !strings.Contains(msg, `service "opencode" already exists`) {
-		t.Fatalf("services_pkey mapped message = %q; want clean conflict without services_pkey", msg)
+	// 4. Raw Postgres unique-constraint violations on services are mapped cleanly.
+	for _, rawMsg := range []string{
+		`unique constraint "services_pkey" violated`,
+		`unique constraint "services_scope_name" violated`,
+		`unique constraint "services_tenant_id" violated`,
+		`unique constraint violated`,
+	} {
+		pgAdapter, err := identityunits.New(identityunits.Config{
+			Executor: servicesConflictExecutor{Executor: h.store, msg: rawMsg},
+			Scanner:  h.store,
+			Clock:    h.clock,
+			IDs:      h.ids,
+		})
+		if err != nil {
+			t.Fatalf("New pgAdapter (%s): %v", rawMsg, err)
+		}
+		_, err = pgAdapter.Create(context.Background(), createUnit(scopeB, "opencode", "caller-6"))
+		requireFaultClass(t, err, fault.VersionConflict)
+		msg, _ = fault.MessageOf(err)
+		if strings.Contains(msg, "services_pkey") ||
+			strings.Contains(msg, "services_scope_name") ||
+			strings.Contains(msg, "services_tenant_id") ||
+			!strings.Contains(msg, `service "opencode" already exists`) {
+			t.Fatalf("%s mapped message = %q; want clean conflict without SQL constraint name", rawMsg, msg)
+		}
 	}
 }

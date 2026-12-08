@@ -129,7 +129,7 @@ func NewOpenCodeLLMProxy(config OpenCodeLLMProxyConfig) (*OpenCodeLLMProxy, erro
 }
 
 // LocalAPIKey returns the shared secret required on inbound loopback requests
-// via `Authorization: Bearer <key>` or `x-api-key: <key>`.
+// via `Authorization: Bearer <key>`, `x-api-key: <key>`, or `x-goog-api-key: <key>`.
 func (p *OpenCodeLLMProxy) LocalAPIKey() string {
 	if p == nil {
 		return ""
@@ -400,19 +400,34 @@ func (p *OpenCodeLLMProxy) authenticateLocalCaller(header http.Header) error {
 		apiKey = trimmed
 	}
 
-	var presented string
-	switch {
-	case bearer != "" && apiKey != "":
-		if subtle.ConstantTimeCompare([]byte(bearer), []byte(apiKey)) != 1 {
-			return errors.New("conflicting Authorization and X-Api-Key headers presented to local LLM proxy (check isolated XDG_DATA_HOME / opencode.db credentials)")
+	var googHeader string
+	for _, value := range header.Values("X-Goog-Api-Key") {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			continue
 		}
-		presented = bearer
-	case bearer != "":
-		presented = bearer
-	case apiKey != "":
-		presented = apiKey
-	default:
-		return errors.New("missing local LLM proxy API key: supply Authorization: Bearer or X-Api-Key")
+		if googHeader != "" && subtle.ConstantTimeCompare([]byte(googHeader), []byte(trimmed)) != 1 {
+			return errors.New("conflicting X-Goog-Api-Key headers presented to local LLM proxy")
+		}
+		googHeader = trimmed
+	}
+
+	if bearer != "" && apiKey != "" && subtle.ConstantTimeCompare([]byte(bearer), []byte(apiKey)) != 1 {
+		return errors.New("conflicting Authorization and X-Api-Key headers presented to local LLM proxy (check isolated XDG_DATA_HOME / opencode.db credentials)")
+	}
+
+	var presented string
+	for _, candidate := range []string{bearer, apiKey, googHeader} {
+		if candidate == "" {
+			continue
+		}
+		if presented != "" && subtle.ConstantTimeCompare([]byte(presented), []byte(candidate)) != 1 {
+			return errors.New("conflicting credential headers presented to local LLM proxy (check isolated XDG_DATA_HOME / opencode.db credentials)")
+		}
+		presented = candidate
+	}
+	if presented == "" {
+		return errors.New("missing local LLM proxy API key: supply Authorization: Bearer, X-Api-Key, or X-Goog-Api-Key")
 	}
 	if subtle.ConstantTimeCompare([]byte(presented), []byte(p.localAPIKey)) != 1 {
 		return errors.New("mismatched local LLM proxy API key")
@@ -626,6 +641,7 @@ func isStrippedProxyRequestHeader(lower string) bool {
 	switch lower {
 	case "authorization",
 		"x-api-key",
+		"x-goog-api-key",
 		"x-kodema-execution",
 		"x-kodema-action",
 		"x-opencode-session",

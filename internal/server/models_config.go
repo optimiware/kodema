@@ -271,13 +271,14 @@ func normalizeProviderEnvSegment(raw string) string {
 }
 
 // proxyBaseURLForProvider returns the container-facing base URL exposed in
-// KODEMA_LLM_<PROVIDER>_BASE_URL. Anthropic-style providers (x-api-key) omit
-// /v1 because Anthropic SDKs append /v1/messages; OpenAI-compatible providers
-// include /v1 because OpenAI SDKs append /chat/completions or /responses.
+// KODEMA_LLM_<PROVIDER>_BASE_URL. Anthropic-style (x-api-key) and Google
+// Gemini-style (x-goog-api-key) providers omit /v1 because their SDKs append
+// /v1/messages or /v1beta/models/...; OpenAI-compatible providers include /v1
+// because OpenAI SDKs append /chat/completions or /responses.
 func proxyBaseURLForProvider(workloadBaseURL string, provider ModelProviderConfig) string {
 	base := strings.TrimRight(strings.TrimSpace(workloadBaseURL), "/")
 	parsed, err := deriveProviderBaseURL(provider.BaseURL, provider.Endpoint)
-	if err == nil && providerUsesXAPIKey(provider, parsed) {
+	if err == nil && (providerUsesXAPIKey(provider, parsed) || providerUsesXGoogAPIKey(provider, parsed)) {
 		return base + "/llm/" + provider.Name
 	}
 	return base + "/llm/" + provider.Name + "/v1"

@@ -294,9 +294,14 @@ func runMCPInstall(ctx context.Context, config Config, args []string, ports Port
 	if deps.ExplicitSessionFile && deps.ExplicitCredentialFile {
 		return usage(ports.Err, "mcp install accepts either --session or --credential-file, not both")
 	}
-	sessionStatus, sessionExpiresAt := inspectHumanSession(ctx, config.ServerURL, deps.Login.Store, ports.Now)
+	explicitSession := sessionPath != "" && (credPath == "" || !deps.ExplicitCredentialFile)
+	var sessionStatus humanSessionStatus
+	var sessionExpiresAt time.Time
+	if !explicitSession && !deps.ExplicitCredentialFile {
+		sessionStatus, sessionExpiresAt = inspectHumanSession(ctx, config.ServerURL, deps.Login, ports.Now)
+	}
 	switch {
-	case sessionPath != "" && (credPath == "" || !deps.ExplicitCredentialFile):
+	case explicitSession:
 		// Preserve an explicit custom session path; prefer it over an ambient
 		// KODEMA_CREDENTIAL_FILE when --credential-file was not explicitly set.
 		absSessionPath, err := filepath.Abs(sessionPath)
@@ -394,18 +399,31 @@ const (
 	humanSessionExpired
 )
 
-// inspectHumanSession reports whether store currently holds a non-expired
-// version 2 human session bound to serverURL, an expired session bound to
-// serverURL, or no matching session.
-func inspectHumanSession(ctx context.Context, serverURL string, store SessionRecordStore, now func() time.Time) (humanSessionStatus, time.Time) {
-	if store == nil {
+type nowClock struct {
+	now func() time.Time
+}
+
+func (c nowClock) Now() time.Time { return c.now() }
+
+func (c nowClock) Sleep(ctx context.Context, duration time.Duration) error {
+	return systemClock{}.Sleep(ctx, duration)
+}
+
+// inspectHumanSession reports whether runtime.Store currently holds a usable
+// version 2 human session bound to serverURL, an expired/unrefreshable session
+// bound to serverURL, or no matching session. When the access token has expired
+// but a refresh token and OIDC/lock runtime are available, it attempts one live
+// refresh so valid refreshing OIDC sessions stay preferred while stale or
+// revoked sessions fall back cleanly.
+func inspectHumanSession(ctx context.Context, serverURL string, runtime LoginRuntime, now func() time.Time) (humanSessionStatus, time.Time) {
+	if runtime.Store == nil {
 		return humanSessionAbsent, time.Time{}
 	}
 	apiURL, err := normalizeAPIURL(serverURL)
 	if err != nil {
 		return humanSessionAbsent, time.Time{}
 	}
-	record, err := store.LoadRecord(ctx)
+	record, err := runtime.Store.LoadRecord(ctx)
 	if err != nil || record.Legacy() {
 		return humanSessionAbsent, time.Time{}
 	}
@@ -417,6 +435,29 @@ func inspectHumanSession(ctx context.Context, serverURL string, store SessionRec
 	}
 	if record.Usable(now()) {
 		return humanSessionUsable, record.ExpiresAt
+	}
+	if record.RefreshToken != "" && runtime.OIDC != nil && runtime.Lock != nil {
+		issuer, clientID, audience, bindErr := trustedBinding(ctx, runtime.OIDC, apiURL,
+			runtime.Issuer, runtime.ClientID, runtime.Audience)
+		if bindErr == nil {
+			clock := runtime.Clock
+			if clock == nil {
+				clock = nowClock{now: now}
+			}
+			updated, refreshErr := Refresh(ctx, RefreshDeps{
+				APIURL:   apiURL,
+				Issuer:   issuer,
+				ClientID: clientID,
+				Audience: audience,
+				OIDC:     runtime.OIDC,
+				Clock:    clock,
+				Lock:     runtime.Lock,
+				Store:    runtime.Store,
+			})
+			if refreshErr == nil && updated.Usable(clock.Now()) {
+				return humanSessionUsable, updated.ExpiresAt
+			}
+		}
 	}
 	return humanSessionExpired, record.ExpiresAt
 }
