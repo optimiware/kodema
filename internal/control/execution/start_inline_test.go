@@ -205,7 +205,7 @@ func TestStartInlineAuthorityMatrix(t *testing.T) {
 		{name: "human viewer", actor: humanActor("tenant-1", "project-1", "principal-viewer", tenancy.RoleViewer)},
 		{name: "human reviewer", actor: humanActor("tenant-1", "project-1", "principal-reviewer", tenancy.RoleReviewer)},
 		{name: "human operator", actor: humanActor("tenant-1", "project-1", "principal-operator", tenancy.RoleOperator)},
-		{name: "human admin", actor: humanActor("tenant-1", "project-1", "principal-admin", tenancy.RoleAdmin)},
+		{name: "human admin", actor: humanActor("tenant-1", "project-1", "principal-admin", tenancy.RoleAdmin), allowed: true},
 		{name: "disabled human engineer", actor: disabled},
 		{name: "execution principal", actor: executionActor("tenant-1", "project-1", "principal-execution", "execution-1")},
 		{name: "foreign project engineer", actor: humanActor("tenant-1", "project-2", "principal-foreign", tenancy.RoleEngineer)},

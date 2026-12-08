@@ -338,3 +338,136 @@ func TestTenantScopedServiceCredentialLifecycle(t *testing.T) {
 		t.Fatalf("service.credential.revoke = %+v", revRes)
 	}
 }
+
+// TestEngineerProjectServiceSelfServeAndTenantIsolation verifies that
+// RoleEngineer can create project-scoped services and issue their initial
+// credentials, while remaining strictly barred from creating or issuing
+// credentials for tenant-scoped services, granting RoleAdmin, or invoking
+// admin-only service lifecycle operations.
+func TestEngineerProjectServiceSelfServeAndTenantIsolation(t *testing.T) {
+	h := newHarness(t)
+	if _, err := h.invokeKey(t, "token-admin", "tenant.create", `{"tenant_id":"tenant-a","name":"Tenant A"}`, "eng-svc-tenant", nil); err != nil {
+		t.Fatalf("tenant.create: %v", err)
+	}
+	if _, err := h.invokeKey(t, "token-admin", "project.create", `{"project_id":"`+testProject+`","name":"Project A"}`, "eng-svc-project", nil); err != nil {
+		t.Fatalf("project.create: %v", err)
+	}
+	// Seed a tenant-scoped enforcing service owned by admin.
+	if _, err := h.invokeKey(t, "token-admin", "service.create", `{"service_id":"tenant-git","roles":["viewer"]}`, "eng-svc-git", nil); err != nil {
+		t.Fatalf("admin tenant service.create: %v", err)
+	}
+
+	tenantScope := tenancy.Scope{TenantID: testTenant}
+	projectScope := tenancy.Scope{TenantID: testTenant, ProjectID: testProject}
+
+	// Register a tenant-wide engineer and a project-scoped engineer with real committed memberships.
+	h.principals.principals["token-tenant-eng"] = identity.Principal{
+		ID: "tenant-eng", Kind: identity.KindHuman, Scope: tenantScope,
+		Roles: []tenancy.Role{tenancy.RoleEngineer}, Enabled: true, Version: 1,
+	}
+	h.seedMembership(t, tenantScope, "m-tenant-eng", "tenant-eng", 1, tenancy.RoleEngineer)
+
+	h.principals.principals["token-proj-eng"] = identity.Principal{
+		ID: "proj-eng", Kind: identity.KindHuman, Scope: projectScope,
+		Roles: []tenancy.Role{tenancy.RoleEngineer}, Enabled: true, Version: 1,
+	}
+	h.seedMembership(t, projectScope, "m-proj-eng", "proj-eng", 1, tenancy.RoleEngineer)
+
+	// 1. Project-scoped engineer creates a project-scoped service and issues its initial token.
+	created, err := h.invokeKey(t, "token-proj-eng", "service.create", `{"service_id":"eng-agent","roles":["engineer"]}`, "eng-create-agent", map[string]string{"project": testProject})
+	if err != nil {
+		t.Fatalf("project engineer service.create: %v", err)
+	}
+	var createRes api.ServiceCreateResult
+	decodeResult(t, created, &createRes)
+	if createRes.ServiceID != "eng-agent" || createRes.Version != 1 {
+		t.Fatalf("service.create = %+v", createRes)
+	}
+	issued, err := h.invokeVersion(t, "token-proj-eng", "service.credential.issue", `{"ttl_seconds":3600}`, 1, map[string]string{"service": "eng-agent"})
+	if err != nil {
+		t.Fatalf("project engineer service.credential.issue: %v", err)
+	}
+	var issRes api.ServiceCredentialIssueResult
+	decodeResult(t, issued, &issRes)
+	if issRes.Token == nil || *issRes.Token == "" || issRes.Version != 2 {
+		t.Fatalf("service.credential.issue = %+v", issRes)
+	}
+
+	// 2. Tenant-wide engineer can also create and issue for a project-scoped service.
+	created2, err := h.invokeKey(t, "token-tenant-eng", "service.create", `{"service_id":"eng-agent-2","roles":[]}`, "eng-create-agent-2", map[string]string{"project": testProject})
+	if err != nil {
+		t.Fatalf("tenant engineer project service.create: %v", err)
+	}
+	var createRes2 api.ServiceCreateResult
+	decodeResult(t, created2, &createRes2)
+	if _, err := h.invokeVersion(t, "token-tenant-eng", "service.credential.issue", `{"ttl_seconds":3600}`, createRes2.Version, map[string]string{"service": "eng-agent-2"}); err != nil {
+		t.Fatalf("tenant engineer project service.credential.issue: %v", err)
+	}
+
+	// 3. Tenant-wide engineer MUST be refused tenant-scoped service.create and
+	// tenant-scoped service.credential.issue (403 forbidden).
+	if _, err := h.invokeKey(t, "token-tenant-eng", "service.create", `{"service_id":"rogue-tenant-svc","roles":["viewer"]}`, "eng-tenant-create-deny", nil); err == nil {
+		t.Fatal("tenant engineer created a tenant-scoped service")
+	} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+		t.Fatalf("tenant engineer tenant service.create = %v; want forbidden", err)
+	}
+	if _, err := h.invokeVersion(t, "token-tenant-eng", "service.credential.issue", `{"ttl_seconds":3600}`, 1, map[string]string{"service": "tenant-git"}); err == nil {
+		t.Fatal("tenant engineer issued credential for tenant-scoped service")
+	} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+		t.Fatalf("tenant engineer tenant service.credential.issue = %v; want forbidden", err)
+	}
+
+	// 4. Project-scoped engineer MUST be refused tenant-scoped service.create (403)
+	// and cannot reach tenant-scoped service for credential issuance (404).
+	if _, err := h.invokeKey(t, "token-proj-eng", "service.create", `{"service_id":"rogue-proj-tenant-svc","roles":["viewer"]}`, "proj-eng-tenant-create-deny", nil); err == nil {
+		t.Fatal("project engineer created a tenant-scoped service")
+	} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+		t.Fatalf("project engineer tenant service.create = %v; want forbidden", err)
+	}
+	if _, err := h.invokeVersion(t, "token-proj-eng", "service.credential.issue", `{"ttl_seconds":3600}`, 1, map[string]string{"service": "tenant-git"}); err == nil {
+		t.Fatal("project engineer issued credential for tenant-scoped service")
+	} else if class, ok := fault.ClassOf(err); !ok || class != fault.NotFound {
+		t.Fatalf("project engineer tenant service.credential.issue = %v; want not_found", err)
+	}
+
+	// 5. Engineer cannot grant RoleAdmin to a service (400 invalid_input).
+	if _, err := h.invokeKey(t, "token-proj-eng", "service.create", `{"service_id":"rogue-admin-svc","roles":["admin"]}`, "eng-admin-role-deny", map[string]string{"project": testProject}); err == nil {
+		t.Fatal("engineer created a service with admin role")
+	} else if class, ok := fault.ClassOf(err); !ok || class != fault.InvalidInput {
+		t.Fatalf("engineer service.create roles=[admin] = %v; want invalid_input", err)
+	}
+
+	// 6. Engineer cannot call admin-only service lifecycle mutations.
+	for _, tc := range []struct {
+		op    string
+		input string
+	}{
+		{"service.update", `{"roles":["viewer"]}`},
+		{"service.disable", `{}`},
+		{"service.enable", `{}`},
+		{"service.credential.rotate", `{"ttl_seconds":3600}`},
+		{"service.credential.revoke", `{}`},
+	} {
+		if _, err := h.invokeVersion(t, "token-proj-eng", tc.op, tc.input, 2, map[string]string{"service": "eng-agent"}); err == nil {
+			t.Fatalf("engineer unexpectedly succeeded on %s", tc.op)
+		} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+			t.Fatalf("engineer %s = %v; want forbidden", tc.op, err)
+		}
+	}
+
+	// 7. A service account itself cannot create services or issue credentials.
+	h.principals.principals["token-svc-eng"] = identity.Principal{
+		ID: "eng-agent", Kind: identity.KindService, Scope: projectScope,
+		Roles: []tenancy.Role{tenancy.RoleEngineer}, Enabled: true, Version: 2,
+	}
+	if _, err := h.invokeKey(t, "token-svc-eng", "service.create", `{"service_id":"svc-spawns-svc","roles":[]}`, "svc-create-deny", map[string]string{"project": testProject}); err == nil {
+		t.Fatal("service created another service")
+	} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+		t.Fatalf("service service.create = %v; want forbidden", err)
+	}
+	if _, err := h.invokeVersion(t, "token-svc-eng", "service.credential.issue", `{"ttl_seconds":3600}`, 1, map[string]string{"service": "eng-agent-2"}); err == nil {
+		t.Fatal("service issued a credential")
+	} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+		t.Fatalf("service service.credential.issue = %v; want forbidden", err)
+	}
+}

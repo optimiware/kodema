@@ -121,7 +121,7 @@ var registry = []Operation{
 		[]tenancy.Role{tenancy.RoleAdmin}, nil, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckPrincipalEnabled}, ReceiptRequired, receiptErrors()),
 	operation("project.create", FamilyTenancy, ScopeTenant,
-		[]tenancy.Role{tenancy.RoleAdmin}, nil, ExecNone,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, nil, ExecNone,
 		[]AuthorityCheck{CheckMembership}, ReceiptRequired, receiptErrors()),
 	operation("project.update", FamilyTenancy, ScopeTenant,
 		[]tenancy.Role{tenancy.RoleAdmin}, nil, ExecNone,
@@ -137,7 +137,7 @@ var registry = []Operation{
 		[]tenancy.Role{tenancy.RoleAdmin}, nil, ExecNone,
 		[]AuthorityCheck{CheckMembership}, ReceiptRequired, receiptErrors()),
 	operation("membership.list", FamilyTenancy, ScopeTenant,
-		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleViewer}, []tenancy.Role{tenancy.RoleViewer}, ExecNone,
+		allHumanRoles(), []tenancy.Role{tenancy.RoleViewer}, ExecNone,
 		[]AuthorityCheck{CheckMembership}, ReceiptNone, readErrors()),
 	operation("principal.whoami", FamilyTenancy, ScopeTenant,
 		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer, tenancy.RoleReviewer, tenancy.RoleOperator, tenancy.RoleViewer},
@@ -161,7 +161,7 @@ var registry = []Operation{
 		allHumanRoles(), nil, ExecNone,
 		[]AuthorityCheck{CheckMembership}, ReceiptNone, readErrors())),
 	operation("repository.create", FamilyResource, ScopeProject,
-		[]tenancy.Role{tenancy.RoleAdmin}, nil, ExecNone,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, nil, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckResourceOwnership}, ReceiptRequired, receiptErrors()),
 	withAnyEnabledService(operation("repository.list", FamilyResource, ScopeProject,
 		allHumanRoles(), nil, ExecNone,
@@ -169,7 +169,7 @@ var registry = []Operation{
 
 	// API-posted pipelines and immutable execution start.
 	operation("pipeline.apply", FamilyPipeline, ScopeProject,
-		[]tenancy.Role{tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckPipelineVersion, CheckPushServiceAdmin}, ReceiptRequired, receiptErrors()),
 	withAnyEnabledService(operation("pipeline.read", FamilyPipeline, ScopeProject,
 		allHumanRoles(), nil, ExecNone,
@@ -178,13 +178,13 @@ var registry = []Operation{
 		allHumanRoles(), nil, ExecNone,
 		[]AuthorityCheck{CheckMembership}, ReceiptNone, readErrors())),
 	operation("pipeline.update", FamilyPipeline, ScopeProject,
-		[]tenancy.Role{tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckPipelineVersion, CheckPushServiceAdmin}, ReceiptRequired, receiptErrors()),
 	operation("pipeline.delete", FamilyPipeline, ScopeProject,
-		[]tenancy.Role{tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckPipelineVersion, CheckPushServiceAdmin}, ReceiptRequired, receiptErrors()),
 	operation("pipeline.start", FamilyPipeline, ScopeProject,
-		[]tenancy.Role{tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckPipelineVersion}, ReceiptRequired, admissionErrors()),
 
 	// Secret metadata and writes.
@@ -202,8 +202,11 @@ var registry = []Operation{
 		[]AuthorityCheck{CheckMembership}, ReceiptRequired, receiptErrors()),
 
 	// Service accounts and credential lifecycle.
+	// service.create and service.credential.issue admit RoleEngineer ONLY at
+	// project scope; tenant-scoped service administration remains strictly
+	// RoleAdmin-only (enforced by Operation.RequiresForScope and MembershipRead).
 	operation("service.create", FamilyService, ScopeProject,
-		[]tenancy.Role{tenancy.RoleAdmin}, nil, ExecNone,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, nil, ExecNone,
 		[]AuthorityCheck{CheckMembership}, ReceiptRequired, receiptErrors()),
 	withAnyEnabledService(operation("service.list", FamilyService, ScopeProject,
 		allHumanRoles(), nil, ExecNone,
@@ -218,7 +221,7 @@ var registry = []Operation{
 		[]tenancy.Role{tenancy.RoleAdmin}, nil, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckServiceEnabled}, ReceiptRequired, receiptErrors()),
 	operation("service.credential.issue", FamilyService, ScopeProject,
-		[]tenancy.Role{tenancy.RoleAdmin}, nil, ExecNone,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, nil, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckServiceEnabled}, ReceiptRequired, receiptErrors()),
 	operation("service.credential.rotate", FamilyService, ScopeProject,
 		[]tenancy.Role{tenancy.RoleAdmin}, nil, ExecNone,
@@ -229,7 +232,7 @@ var registry = []Operation{
 
 	// Tasks and conversation handoffs.
 	operation("task.create", FamilyTask, ScopeProject,
-		[]tenancy.Role{tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecProjectTaskCreate,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecProjectTaskCreate,
 		[]AuthorityCheck{CheckMembership}, ReceiptRequired, receiptErrors()),
 	withAnyEnabledService(operation("task.read", FamilyTask, ScopeProject,
 		allHumanRoles(), nil, ExecOwnTaskContent,
@@ -238,31 +241,31 @@ var registry = []Operation{
 		allHumanRoles(), nil, ExecNone,
 		[]AuthorityCheck{CheckMembership}, ReceiptNone, readErrors())),
 	operation("task.edit", FamilyTask, ScopeProject,
-		[]tenancy.Role{tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecOwnTaskContent,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecOwnTaskContent,
 		[]AuthorityCheck{CheckMembership, CheckTaskVersion}, ReceiptRequired, receiptErrors()),
 	operation("task.comment", FamilyTask, ScopeProject,
-		[]tenancy.Role{tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecOwnTaskContent,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer, tenancy.RoleReviewer, tenancy.RoleOperator}, []tenancy.Role{tenancy.RoleEngineer}, ExecOwnTaskContent,
 		[]AuthorityCheck{CheckMembership, CheckTaskVersion}, ReceiptRequired, receiptErrors()),
 	operation("task.select_pipeline", FamilyTask, ScopeProject,
-		[]tenancy.Role{tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckTaskVersion, CheckPipelineVersion}, ReceiptRequired, receiptErrors()),
-	// task.start grants engineers an ordinary start. The operator role is
-	// granted only as a failed-task retry: the conditional
+	// task.start grants admins and engineers an ordinary start. The operator
+	// role is granted only as a failed-task retry: the conditional
 	// failed_task_operator_start check holds only for an open task whose
 	// current execution is failed, re-read atomically with the start commit.
 	// The operator gets no pipeline selection beyond the task's existing
-	// pipeline, and engineers are unchanged.
+	// pipeline, and admins/engineers are unchanged.
 	operation("task.start", FamilyTask, ScopeProject,
-		[]tenancy.Role{tenancy.RoleEngineer, tenancy.RoleOperator}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer, tenancy.RoleOperator}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckTaskVersion, CheckPipelineVersion, CheckFailedTaskOperatorStart}, ReceiptRequired, admissionErrors()),
 	operation("task.restart", FamilyTask, ScopeProject,
-		[]tenancy.Role{tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckTaskVersion, CheckPipelineVersion, CheckExecutionVersion}, ReceiptRequired, admissionErrors()),
 	operation("task.create_and_start", FamilyTask, ScopeProject,
-		[]tenancy.Role{tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckPipelineVersion}, ReceiptRequired, admissionErrors()),
 	operation("task.ask", FamilyTask, ScopeProject,
-		[]tenancy.Role{tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecOwnTaskAsk,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecOwnTaskAsk,
 		[]AuthorityCheck{CheckMembership, CheckTaskVersion, CheckExecutionVersion}, ReceiptRequired, receiptErrors()),
 	// A reply is answered by the exact outstanding assignee, so the grant stage
 	// admits every human membership role and every enabled service. The
@@ -272,10 +275,10 @@ var registry = []Operation{
 		allHumanRoles(), nil, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckTaskVersion, CheckPipelineVersion, CheckExecutionVersion}, ReceiptRequired, admissionErrors())),
 	operation("task.cancel", FamilyTask, ScopeProject,
-		[]tenancy.Role{tenancy.RoleEngineer, tenancy.RoleOperator}, []tenancy.Role{tenancy.RoleEngineer, tenancy.RoleOperator}, ExecNone,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer, tenancy.RoleOperator}, []tenancy.Role{tenancy.RoleEngineer, tenancy.RoleOperator}, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckTaskVersion, CheckExecutionVersion}, ReceiptRequired, receiptErrors()),
 	operation("task.complete", FamilyTask, ScopeProject,
-		[]tenancy.Role{tenancy.RoleEngineer, tenancy.RoleOperator}, []tenancy.Role{tenancy.RoleEngineer, tenancy.RoleOperator}, ExecNone,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer, tenancy.RoleOperator}, []tenancy.Role{tenancy.RoleEngineer, tenancy.RoleOperator}, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckTaskVersion, CheckExecutionVersion}, ReceiptRequired, receiptErrors()),
 	withAnyEnabledService(operation("task.history", FamilyTask, ScopeProject,
 		allHumanRoles(), nil, ExecOwnTaskContent,
@@ -294,7 +297,7 @@ var registry = []Operation{
 		allHumanRoles(), nil, ExecNone,
 		[]AuthorityCheck{CheckMembership}, ReceiptNone, readErrors())),
 	operation("execution.cancel", FamilyExecution, ScopeProject,
-		[]tenancy.Role{tenancy.RoleEngineer, tenancy.RoleOperator}, []tenancy.Role{tenancy.RoleEngineer, tenancy.RoleOperator}, ExecNone,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer, tenancy.RoleOperator}, []tenancy.Role{tenancy.RoleEngineer, tenancy.RoleOperator}, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckExecutionVersion}, ReceiptRequired, receiptErrors()),
 	operation("execution.action.outputs", FamilyExecution, ScopeProject,
 		nil, nil, ExecOwnOutputs,
@@ -324,7 +327,7 @@ var registry = []Operation{
 
 	// Custom events and authorized event reads/subscriptions.
 	operation("event.publish", FamilyEvent, ScopeProject,
-		[]tenancy.Role{tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecOwnEvents,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecOwnEvents,
 		[]AuthorityCheck{CheckMembership, CheckExecutionRunning}, ReceiptRequired, receiptErrors()),
 	withAnyEnabledService(operation("event.read", FamilyEvent, ScopeProject,
 		allHumanRoles(), nil, ExecNone,
@@ -335,15 +338,15 @@ var registry = []Operation{
 
 	// Optional model/tool surfaces use the same authorizer.
 	operation("model.invoke", FamilyModel, ScopeProject,
-		[]tenancy.Role{tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecConfiguredModels,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecConfiguredModels,
 		[]AuthorityCheck{CheckMembership, CheckExecutionRunning, CheckActionDeadline}, ReceiptNone, invokeErrors()),
 	operation("tool.invoke", FamilyTool, ScopeProject,
-		[]tenancy.Role{tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecConfiguredTools,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecConfiguredTools,
 		[]AuthorityCheck{CheckMembership, CheckExecutionRunning, CheckActionDeadline}, ReceiptNone, invokeErrors()),
 
 	// Project-scoped, content-addressed immutable KV store.
 	withAnyEnabledService(operation("kv.put", FamilyKV, ScopeProject,
-		[]tenancy.Role{tenancy.RoleEngineer, tenancy.RoleOperator, tenancy.RoleReviewer}, nil, ExecProjectKV,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer, tenancy.RoleOperator, tenancy.RoleReviewer}, nil, ExecProjectKV,
 		[]AuthorityCheck{CheckMembership, CheckExecutionRunning, CheckActionDeadline}, ReceiptNone, withClasses(mutationErrors(), fault.DeadlineExpired))),
 	withAnyEnabledService(operation("kv.get", FamilyKV, ScopeProject,
 		allHumanRoles(), nil, ExecProjectKV,

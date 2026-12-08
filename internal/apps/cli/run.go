@@ -110,7 +110,7 @@ func RunWithDeps(ctx context.Context, config Config, args []string, ports Ports,
 		return runKV(ctx, config, args[1:], ports, deps)
 	case "whoami":
 		return runWhoami(ctx, config, args[1:], ports, deps)
-	case "member":
+	case "member", "membership":
 		return runMember(ctx, config, args[1:], ports, deps)
 	case "project":
 		return runProject(ctx, config, args[1:], ports, deps)

@@ -671,19 +671,17 @@ func TestPipelineStartSelectionAuthority(t *testing.T) {
 				Roles: []tenancy.Role{tenancy.RoleViewer}, Enabled: true, Version: 1,
 			},
 		},
-		{
-			name:       "admin",
-			credential: "token-admin-only",
-			principal: identity.Principal{
-				ID: "admin-only-1", Kind: identity.KindHuman, Scope: scope,
-				Roles: []tenancy.Role{tenancy.RoleAdmin}, Enabled: true, Version: 1,
-			},
-		},
 	}
 	for _, refusal := range refused {
 		h.principals.principals[refusal.credential] = refusal.principal
 		h.seedMembership(t, scope, "membership-refused-"+refusal.name, refusal.principal.ID, 1, refusal.principal.Roles...)
 	}
+	adminOnlyPrincipal := identity.Principal{
+		ID: "admin-only-1", Kind: identity.KindHuman, Scope: scope,
+		Roles: []tenancy.Role{tenancy.RoleAdmin}, Enabled: true, Version: 1,
+	}
+	h.principals.principals["token-admin-only"] = adminOnlyPrincipal
+	h.seedMembership(t, scope, "membership-allowed-admin", adminOnlyPrincipal.ID, 1, tenancy.RoleAdmin)
 	executionPrincipal := identity.Principal{
 		ID: "execution-actor", Kind: identity.KindExecution, Scope: scope,
 		Enabled: true, Version: 1, ExecutionID: "execution-actor",
@@ -700,6 +698,7 @@ func TestPipelineStartSelectionAuthority(t *testing.T) {
 	pipelineID := applyPipelineWithKey(t, h, "build.one", "apply-one")
 
 	allowed := map[string]string{
+		"admin":    "token-admin-only",
 		"engineer": testToken,
 		"service":  "token-service",
 	}

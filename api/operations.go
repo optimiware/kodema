@@ -239,14 +239,18 @@ func newOperationCodec(route Route, spec operationCodecSpec) OperationCodec {
 // operation whose input can default a route field from caller scope or select
 // an alternate binding. A stored pipeline selection still needs pipeline_id,
 // enforced by the DTO's exclusive-selection validation; project creation and
-// listing default tenant_id from the authenticated caller's tenant; service
-// creation and listing omit project_id for tenant-scoped service accounts.
+// listing default tenant_id from the authenticated caller's tenant; membership
+// grant/revoke/list and service creation/listing omit project_id for
+// tenant-wide scope.
 var mcpRouteParamOverrides = map[string][]string{
-	"pipeline.start": {"project"},
-	"project.create": {},
-	"project.list":   {},
-	"service.create": {},
-	"service.list":   {},
+	"pipeline.start":    {"project"},
+	"project.create":    {},
+	"project.list":      {},
+	"membership.grant":  {"principal"},
+	"membership.revoke": {"principal"},
+	"membership.list":   {},
+	"service.create":    {},
+	"service.list":      {},
 }
 
 // mcpRouteParamsFor returns the route fields an MCP caller must supply for one

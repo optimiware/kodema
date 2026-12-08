@@ -309,11 +309,11 @@ Trusted enforcing services verify immediately before the exact effect, enforce l
 
 Humans authenticate through external OAuth/OIDC with RBAC. Tenant and project memberships compose five roles:
 
-- **Admin:** configuration and membership administration.
-- **Engineer:** repositories, pipelines, tasks, and execution.
-- **Reviewer:** assigned review decisions.
-- **Operator:** runtime operations.
-- **Viewer:** read-only project membership holding no mutation or approval role.
+- **Admin:** configuration and membership administration plus full operational superset of Engineer, Operator, and Viewer (no implicit Reviewer authority).
+- **Engineer:** self-serve projects, project repositories, project-scoped services/initial credentials, pipelines, tasks, and execution.
+- **Reviewer:** assigned review decisions, task comments, and team/project read visibility.
+- **Operator:** runtime operations, task comments, and team/project read visibility.
+- **Viewer:** read-only membership holding no mutation or approval role.
 
 The Project is the read/visibility boundary for non-secret project operational state: every authenticated human member of a project (holding any membership role in scope) and every enabled service account in that project (including services with no assigned roles) can read project-scoped operational state (`execution.*`, `task.*`, `pipeline.*`, `kv.get`, `resource.binding.*`, `secret.metadata.*`, `service.list`, `event.read`, `event.subscribe`), while roles enforce mutation, approval, and administration authority. The Admin role grants no review authority, and access to service-owned resources follows each owning service's rules.
 
@@ -323,7 +323,7 @@ Tenant isolation applies to database records, execution, networking, credentials
 
 ### Service accounts
 
-**Independent services authenticate as service accounts:** tenant/project-scoped software principals outside executions, unrelated to Kubernetes ServiceAccounts. `services` records scope, enabled state, roles, and the credential fields below. Admins create/disable accounts and issue/rotate/revoke credentials through the API; ordinary management reads expose metadata only.
+**Independent services authenticate as service accounts:** tenant/project-scoped software principals outside executions, unrelated to Kubernetes ServiceAccounts. `services` records scope, enabled state, roles, and the credential fields below. Admins administer tenant- and project-scoped accounts and lifecycle (update/enable/disable/rotate/revoke), while Engineers can self-serve project-scoped service creation and initial credential issuance; ordinary management reads expose metadata only.
 
 Services have scoped human-style roles excluding Admin; enabled services without mutation roles (`roles: []`) still have project-scoped operational read visibility and can poll their inbox and answer explicit `service/<id>` assignments. Requests and conversation replies require explicit service-ID assignment, never human-role membership. Broker access derives from scope/roles: subscribe to authorized events/logs and publish custom observations under the authenticated source. Admin-managed resource bindings permit verification calls and specified event reports, not arbitrary impersonation or approval.
 

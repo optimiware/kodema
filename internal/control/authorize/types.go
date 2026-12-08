@@ -364,6 +364,20 @@ type Operation struct {
 	Errors       []fault.Class    `json:"errors"`
 }
 
+// RequiresForScope returns the effective principal grant set for this
+// operation in scope. Most operations use their declared Requires verbatim.
+// Service administration mutations that admit RoleEngineer at project scope
+// (service.create and service.credential.issue) restrict tenant-wide scope
+// strictly to RoleAdmin so engineers can self-serve project-scoped services
+// without ever creating or issuing credentials for tenant-wide services.
+func (operation Operation) RequiresForScope(scope tenancy.Scope) Requires {
+	requires := operation.Requires
+	if operation.Family == FamilyService && !scope.ProjectScoped() && operation.Name != "service.list" && len(requires.HumanRoles) > 0 {
+		requires.HumanRoles = []tenancy.Role{tenancy.RoleAdmin}
+	}
+	return requires
+}
+
 // Decision is the authorizer's answer for one principal/operation/scope.
 type Decision string
 

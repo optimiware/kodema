@@ -230,7 +230,10 @@ func TestExecutionCannotSatisfyHumanOrServiceGrants(t *testing.T) {
 	}
 }
 
-// TestAdminAndReviewerRemainDistinct pins the explicit authority split.
+// TestAdminAndReviewerRemainDistinct pins the explicit authority split: Admin
+// is an operational superset of Engineer/Operator/Viewer, while Reviewer stays
+// distinct from Admin (Reviewers cannot administer or mutate pipelines/tasks,
+// and Admin grants no Reviewer assignment authority).
 func TestAdminAndReviewerRemainDistinct(t *testing.T) {
 	matrix := authorize.NewMatrix()
 	ctx := context.Background()
@@ -243,13 +246,21 @@ func TestAdminAndReviewerRemainDistinct(t *testing.T) {
 		{"membership.grant", tenancy.RoleAdmin, true},
 		{"membership.grant", tenancy.RoleReviewer, false},
 		{"membership.list", tenancy.RoleAdmin, true},
-		{"membership.list", tenancy.RoleReviewer, false},
-		{"pipeline.apply", tenancy.RoleAdmin, false},
+		{"membership.list", tenancy.RoleReviewer, true},
+		{"membership.list", tenancy.RoleEngineer, true},
+		{"membership.list", tenancy.RoleOperator, true},
+		{"membership.list", tenancy.RoleViewer, true},
+		{"pipeline.apply", tenancy.RoleAdmin, true},
 		{"pipeline.apply", tenancy.RoleReviewer, false},
 		{"pipeline.apply", tenancy.RoleEngineer, true},
-		{"task.edit", tenancy.RoleAdmin, false},
+		{"task.edit", tenancy.RoleAdmin, true},
 		{"task.edit", tenancy.RoleReviewer, false},
 		{"task.edit", tenancy.RoleEngineer, true},
+		{"task.comment", tenancy.RoleAdmin, true},
+		{"task.comment", tenancy.RoleEngineer, true},
+		{"task.comment", tenancy.RoleReviewer, true},
+		{"task.comment", tenancy.RoleOperator, true},
+		{"task.comment", tenancy.RoleViewer, false},
 		{"task.inbox", tenancy.RoleReviewer, true},
 		{"task.inbox", tenancy.RoleAdmin, true},
 		{"execution.inspect", tenancy.RoleReviewer, true},
@@ -267,6 +278,71 @@ func TestAdminAndReviewerRemainDistinct(t *testing.T) {
 		}
 		if got := decision == authorize.DecisionAllow; got != testCase.want {
 			t.Errorf("%s for human %s: allow = %v, want %v", testCase.operation, testCase.role, got, testCase.want)
+		}
+	}
+}
+
+// TestEngineerSelfServeScopeBoundaries pins that RoleEngineer can self-serve
+// projects, project repositories, and project-scoped services/credentials,
+// while remaining strictly barred from tenant-scoped service creation and
+// credential issuance as well as service lifecycle admin operations.
+func TestEngineerSelfServeScopeBoundaries(t *testing.T) {
+	matrix := authorize.NewMatrix()
+	ctx := context.Background()
+
+	tenantEngineer := humanPrincipal(tenancy.RoleEngineer, tenantScope())
+	projectEngineer := humanPrincipal(tenancy.RoleEngineer, projectScope())
+
+	// Allowed: tenant-scoped project.create; project-scoped repository.create,
+	// service.create, service.credential.issue.
+	allowedCases := []struct {
+		name      string
+		principal authorize.Principal
+		op        authorize.OperationName
+		scope     tenancy.Scope
+	}{
+		{"tenant engineer project.create", tenantEngineer, "project.create", tenantScope()},
+		{"project engineer repository.create", projectEngineer, "repository.create", projectScope()},
+		{"tenant engineer repository.create in project", tenantEngineer, "repository.create", projectScope()},
+		{"project engineer project service.create", projectEngineer, "service.create", projectScope()},
+		{"tenant engineer project service.create", tenantEngineer, "service.create", projectScope()},
+		{"project engineer project service.credential.issue", projectEngineer, "service.credential.issue", projectScope()},
+		{"tenant engineer project service.credential.issue", tenantEngineer, "service.credential.issue", projectScope()},
+	}
+	for _, tc := range allowedCases {
+		decision, err := matrix.Authorize(ctx, tc.principal, tc.op, tc.scope)
+		if err != nil || decision != authorize.DecisionAllow {
+			t.Errorf("%s: got (%q, %v); want allow", tc.name, decision, err)
+		}
+	}
+
+	// Denied: tenant-scoped service.create & service.credential.issue;
+	// project-scoped engineer attempting project.create; admin-only service ops.
+	deniedCases := []struct {
+		name      string
+		principal authorize.Principal
+		op        authorize.OperationName
+		scope     tenancy.Scope
+	}{
+		{"tenant engineer tenant service.create", tenantEngineer, "service.create", tenantScope()},
+		{"tenant engineer tenant service.credential.issue", tenantEngineer, "service.credential.issue", tenantScope()},
+		{"project engineer tenant service.create", projectEngineer, "service.create", tenantScope()},
+		{"project engineer tenant service.credential.issue", projectEngineer, "service.credential.issue", tenantScope()},
+		{"project engineer project.create", projectEngineer, "project.create", tenantScope()},
+		{"project engineer service.update", projectEngineer, "service.update", projectScope()},
+		{"project engineer service.disable", projectEngineer, "service.disable", projectScope()},
+		{"project engineer service.credential.rotate", projectEngineer, "service.credential.rotate", projectScope()},
+		{"project engineer service.credential.revoke", projectEngineer, "service.credential.revoke", projectScope()},
+		{"project engineer resource.binding.register", projectEngineer, "resource.binding.register", projectScope()},
+		{"tenant engineer membership.grant", tenantEngineer, "membership.grant", tenantScope()},
+	}
+	for _, tc := range deniedCases {
+		decision, err := matrix.Authorize(ctx, tc.principal, tc.op, tc.scope)
+		if err != nil {
+			t.Errorf("%s: unexpected error: %v", tc.name, err)
+		}
+		if decision != authorize.DecisionDeny {
+			t.Errorf("%s: got %q; want deny", tc.name, decision)
 		}
 	}
 }

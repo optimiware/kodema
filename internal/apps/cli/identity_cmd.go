@@ -403,6 +403,29 @@ func runMember(ctx context.Context, config Config, args []string, ports Ports, d
 	}
 }
 
+// resolveExplicitProject returns the project ID only when --project/-p was
+// explicitly passed on the CLI (either on the subcommand or via the global
+// --project flag). It deliberately ignores ambient KODEMA_PROJECT and context
+// defaults so tenant-scoped membership commands never silently narrow to a
+// project.
+func resolveExplicitProject(flagValue string, seenFlag bool, config Config, deps CommandDeps) (string, error) {
+	if seenFlag {
+		trimmed := strings.TrimSpace(flagValue)
+		if trimmed == "" {
+			return "", fmt.Errorf("--project requires a non-empty project ID")
+		}
+		return trimmed, nil
+	}
+	if deps.ExplicitProject {
+		trimmed := strings.TrimSpace(config.Project)
+		if trimmed == "" {
+			return "", fmt.Errorf("--project requires a non-empty project ID")
+		}
+		return trimmed, nil
+	}
+	return "", nil
+}
+
 func runMemberList(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
 	if hasHelpFlag(args) {
 		return runHelp(ports.Out, ports.Err, []string{"member", "list"})
@@ -414,7 +437,7 @@ func runMemberList(ctx context.Context, config Config, args []string, ports Port
 	spec := newArgSpec()
 	spec.stringFlag(&projectFlag, "--project", "-p")
 	spec.stringFlag(&outputFlag, "--output")
-	positionals, _, err := spec.parse(args)
+	positionals, seen, err := spec.parse(args)
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
@@ -428,9 +451,9 @@ func runMemberList(ctx context.Context, config Config, args []string, ports Port
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
-	if projectID == "" {
-		return usage(ports.Err, "member list requires --project <id> or KODEMA_PROJECT")
+	projectID, err := resolveExplicitProject(projectFlag, seen["--project"], config, deps)
+	if err != nil {
+		return usage(ports.Err, err.Error())
 	}
 	if err := (api.MembershipListRequest{ProjectID: projectID}).Validate(); err != nil {
 		return usage(ports.Err, publicMessage(err))
@@ -521,9 +544,9 @@ func runMemberGrant(ctx context.Context, config Config, args []string, ports Por
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
-	if projectID == "" {
-		return usage(ports.Err, "member grant requires --project <id> or KODEMA_PROJECT")
+	projectID, err := resolveExplicitProject(projectFlag, seen["--project"], config, deps)
+	if err != nil {
+		return usage(ports.Err, err.Error())
 	}
 	roles := parseCommaSeparatedList(roleFlags)
 	if len(roles) == 0 {
@@ -582,9 +605,13 @@ func runMemberGrant(ctx context.Context, config Config, args []string, ports Por
 	if format == OutputJSON {
 		out := map[string]any{
 			"principal_id": resolved.principalID,
-			"project_id":   projectID,
 			"roles":        roles,
 			"version":      grantRes.Version,
+		}
+		if projectID != "" {
+			out["project_id"] = projectID
+		} else {
+			out["scope"] = "tenant"
 		}
 		if resolved.derived {
 			out["issuer"] = resolved.issuer
@@ -602,8 +629,13 @@ func runMemberGrant(ctx context.Context, config Config, args []string, ports Por
 	} else {
 		fmt.Fprintf(ports.Out, "principal_id\t%s\n", resolved.principalID)
 	}
-	fmt.Fprintf(ports.Out, "project_id\t%s\nroles\t%s\nversion\t%d\n",
-		projectID, strings.Join(roles, ","), grantRes.Version)
+	if projectID != "" {
+		fmt.Fprintf(ports.Out, "project_id\t%s\nroles\t%s\nversion\t%d\n",
+			projectID, strings.Join(roles, ","), grantRes.Version)
+	} else {
+		fmt.Fprintf(ports.Out, "scope\ttenant\nroles\t%s\nversion\t%d\n",
+			strings.Join(roles, ","), grantRes.Version)
+	}
 	return ExitSuccess
 }
 
@@ -646,9 +678,9 @@ func runMemberRevoke(ctx context.Context, config Config, args []string, ports Po
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
-	if projectID == "" {
-		return usage(ports.Err, "member revoke requires --project <id> or KODEMA_PROJECT")
+	projectID, err := resolveExplicitProject(projectFlag, seen["--project"], config, deps)
+	if err != nil {
+		return usage(ports.Err, err.Error())
 	}
 
 	positionalTarget := ""
@@ -686,7 +718,10 @@ func runMemberRevoke(ctx context.Context, config Config, args []string, ports Po
 			}
 		}
 		if found == 0 {
-			return failure(ports.Err, fmt.Errorf("principal %q is not a member of project %q", resolved.principalID, projectID))
+			if projectID != "" {
+				return failure(ports.Err, fmt.Errorf("principal %q is not a member of project %q", resolved.principalID, projectID))
+			}
+			return failure(ports.Err, fmt.Errorf("principal %q has no tenant membership", resolved.principalID))
 		}
 		expectedVer = &found
 	}
@@ -720,8 +755,12 @@ func runMemberRevoke(ctx context.Context, config Config, args []string, ports Po
 	if format == OutputJSON {
 		out := map[string]any{
 			"principal_id": resolved.principalID,
-			"project_id":   projectID,
 			"version":      revokeRes.Version,
+		}
+		if projectID != "" {
+			out["project_id"] = projectID
+		} else {
+			out["scope"] = "tenant"
 		}
 		if resolved.derived {
 			out["issuer"] = resolved.issuer
@@ -736,8 +775,13 @@ func runMemberRevoke(ctx context.Context, config Config, args []string, ports Po
 	if resolved.derived {
 		fmt.Fprintf(ports.Out, "derived principal_id\t%s\n", resolved.principalID)
 	}
-	fmt.Fprintf(ports.Out, "revoked %s from project %s (version=%d)\n",
-		resolved.principalID, projectID, revokeRes.Version)
+	if projectID != "" {
+		fmt.Fprintf(ports.Out, "revoked %s from project %s (version=%d)\n",
+			resolved.principalID, projectID, revokeRes.Version)
+	} else {
+		fmt.Fprintf(ports.Out, "revoked %s from tenant (version=%d)\n",
+			resolved.principalID, revokeRes.Version)
+	}
 	return ExitSuccess
 }
 

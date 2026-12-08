@@ -327,11 +327,49 @@ func TestCredentialAdminRefusesWithoutMutation(t *testing.T) {
 			want: fault.Forbidden,
 		},
 		{
-			name: "human without admin",
+			name: "human without admin or engineer",
+			mutate: func(fixture *credentialFixture) {
+				principal := credentialActor(fixture.env.scope)
+				principal.Roles = []tenancy.Role{tenancy.RoleReviewer}
+				fixture.env.principals.principal = principal
+			},
+			want: fault.Forbidden,
+		},
+		{
+			name: "tenant engineer on tenant-scoped service.credential.issue",
+			mutate: func(fixture *credentialFixture) {
+				tenant := tenancy.Scope{TenantID: fixture.env.scope.TenantID}
+				principal := credentialActor(tenant)
+				principal.Roles = []tenancy.Role{tenancy.RoleEngineer}
+				fixture.env.principals.principal = principal
+				fixture.env.services.service.Scope = tenant
+				fixture.env.creds.fact.Scope = tenant
+			},
+			call: func(fixture *credentialFixture) error {
+				tenant := tenancy.Scope{TenantID: fixture.env.scope.TenantID}
+				command := credentialCommand(fixture.env)
+				command.Scope = tenant
+				command.Actor = credentialActor(tenant)
+				command.Actor.Roles = []tenancy.Role{tenancy.RoleEngineer}
+				_, err := fixture.admin.Issue(context.Background(), command)
+				return err
+			},
+			want: fault.Forbidden,
+		},
+		{
+			name: "engineer cannot rotate project service credential",
 			mutate: func(fixture *credentialFixture) {
 				principal := credentialActor(fixture.env.scope)
 				principal.Roles = []tenancy.Role{tenancy.RoleEngineer}
 				fixture.env.principals.principal = principal
+				fixture.env.creds.fact = serviceCredentialFact(fixture.env, true)
+			},
+			call: func(fixture *credentialFixture) error {
+				command := credentialCommand(fixture.env)
+				command.Actor = credentialActor(fixture.env.scope)
+				command.Actor.Roles = []tenancy.Role{tenancy.RoleEngineer}
+				_, err := fixture.admin.Rotate(context.Background(), command)
+				return err
 			},
 			want: fault.Forbidden,
 		},

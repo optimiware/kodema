@@ -89,11 +89,22 @@ func tenancyHandlers(deps Dependencies) map[authorize.OperationName]ops.Handler 
 				empty := []string{}
 				request.CreatorRoles = &empty
 			}
+			isAdmin := call.Principal.HasRole(tenancy.RoleAdmin)
+			if !isAdmin && (request.CopyMembersFrom != "" || request.CreatorRoles != nil) {
+				return api.Result{}, fault.New(fault.Forbidden,
+					"project membership initialization options require the admin role")
+			}
 			content := receiptContent(call, request)
 			var (
 				copiedMembers []tenancy.Membership
 				skipInitCopy  bool
 			)
+			if !isAdmin {
+				// Non-admin engineers already hold tenant-wide roles that apply
+				// to the new project via the membership union; skip admin-only
+				// project membership initialization.
+				skipInitCopy = true
+			}
 			if request.CopyMembersFrom != "" {
 				if err := confirmReadAuthority(ctx, deps, call, call.Scope); err != nil {
 					return api.Result{}, err

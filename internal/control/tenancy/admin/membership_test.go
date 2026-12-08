@@ -416,14 +416,19 @@ func TestListMembershipsEnforcesActorGrant(t *testing.T) {
 			allowed: true,
 		},
 		{
-			name:    "human engineer refused",
+			name:    "human engineer allowed",
 			actor:   authorize.Principal{ID: "p-eng", Kind: identity.KindHuman, Scope: scope, Roles: []tenancy.Role{tenancy.RoleEngineer}, Enabled: true, Version: 1},
-			allowed: false,
+			allowed: true,
 		},
 		{
-			name:    "human reviewer refused",
+			name:    "human reviewer allowed",
 			actor:   authorize.Principal{ID: "p-rev", Kind: identity.KindHuman, Scope: scope, Roles: []tenancy.Role{tenancy.RoleReviewer}, Enabled: true, Version: 1},
-			allowed: false,
+			allowed: true,
+		},
+		{
+			name:    "human operator allowed",
+			actor:   authorize.Principal{ID: "p-op", Kind: identity.KindHuman, Scope: scope, Roles: []tenancy.Role{tenancy.RoleOperator}, Enabled: true, Version: 1},
+			allowed: true,
 		},
 		{
 			name:    "human without roles refused",

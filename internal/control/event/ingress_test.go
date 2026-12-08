@@ -256,14 +256,15 @@ func TestIngressAllowsEngineerHumanAndService(t *testing.T) {
 }
 
 // TestIngressRefusesUnauthorizedPrincipals asserts the event.publish grant is
-// the registry row: humans and services must currently hold engineer, a
-// disabled principal is refused, and an execution without its execution id is
-// refused. Every refusal happens before any authority read or commit.
+// the registry row: humans must currently hold admin or engineer, services must
+// hold engineer, a disabled principal is refused, and an execution without its
+// execution id is refused. Every refusal happens before any authority read or
+// commit.
 func TestIngressRefusesUnauthorizedPrincipals(t *testing.T) {
 	viewerHuman := humanPrincipal()
 	viewerHuman.Roles = []tenancy.Role{tenancy.RoleViewer}
-	adminHuman := humanPrincipal()
-	adminHuman.Roles = []tenancy.Role{tenancy.RoleAdmin}
+	reviewerHuman := humanPrincipal()
+	reviewerHuman.Roles = []tenancy.Role{tenancy.RoleReviewer}
 	viewerService := servicePrincipal()
 	viewerService.Roles = []tenancy.Role{tenancy.RoleViewer}
 	disabledEngineer := humanPrincipal()
@@ -277,7 +278,7 @@ func TestIngressRefusesUnauthorizedPrincipals(t *testing.T) {
 		wantClass fault.Class
 	}{
 		{"viewer human", viewerHuman, fault.Forbidden},
-		{"admin human", adminHuman, fault.Forbidden},
+		{"reviewer human", reviewerHuman, fault.Forbidden},
 		{"viewer service", viewerService, fault.Forbidden},
 		{"disabled engineer", disabledEngineer, fault.Forbidden},
 		{"execution without id", executionWithoutID, fault.Unauthenticated},

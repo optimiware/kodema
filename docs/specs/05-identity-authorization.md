@@ -10,12 +10,12 @@ One `Authorize(principal, operation, resource)` implementation serves Shell capa
 
 | Principal | Authority |
 |---|---|
-| Human Admin | Configuration/membership administration and project read visibility; no implicit Reviewer authority |
-| Human Engineer | Authorized project pipelines, tasks, execution mutations, and project read visibility |
-| Human Reviewer | Project read visibility and current assigned human-role decisions in scope |
-| Human Operator | Project read visibility, operational inbox, and authorized runtime follow-up/retry/cancel |
-| Human Viewer | Read-only project membership holding no mutation or approval role |
-| Service | Project read visibility for any enabled service (including `roles: []`); mutation authority only from current scoped roles excluding Admin; answers only explicit `service/<id>` assignments |
+| Human Admin | Configuration/membership administration plus operational superset of Engineer, Operator, and Viewer; no implicit Reviewer authority |
+| Human Engineer | Authorized project pipelines, tasks, execution mutations, self-serve project/repository/project-service creation (and initial project-service credential issuance), and read visibility (including `membership.list`) |
+| Human Reviewer | Project and team read visibility (`membership.list`), task comments, KV writes, and current assigned human-role decisions in scope |
+| Human Operator | Project and team read visibility (`membership.list`), task comments, operational inbox, and authorized runtime follow-up/retry/cancel |
+| Human Viewer | Read-only membership (project reads and `membership.list`) holding no mutation or approval role |
+| Service | Project read visibility for any enabled service (including `roles: []`); mutation authority only from current scoped roles excluding Admin; never creates services or issues credentials; answers only explicit `service/<id>` assignments |
 | Execution | Current running container's admitted permissions: task content/metadata, project task creation, own-task ask, own outputs/events, configured models/tools |
 
 Execution authority excludes request resolution, assigned task replies, membership/pipeline/binding administration, and plaintext secret-management reads. Enforcing services decide their own resource access using returned facts.
@@ -79,7 +79,7 @@ Tokens use HTTPS Bearer. Git helper supplies a current token as password for use
 ## 6. Unit test obligations
 
 - Golden MAC vectors; tampering, wrong kind/tenant, absent fields, expired token, deterministic replacement/rotation.
-- Every operation's allow/deny matrix and cross-scope combinations; Admin is not Reviewer; project-scoped operational reads admit all human project roles and any enabled service (`roles: []`), while mutations remain role-gated and roleless enabled services answer only explicit `service/<id>` assignments.
+- Every operation's allow/deny matrix and cross-scope combinations; Admin is an operational superset of Engineer/Operator/Viewer but is never Reviewer; Engineers can self-serve projects, project repositories, and project-scoped services/initial credentials while remaining strictly barred from tenant-scoped service administration, service lifecycle mutations, and RoleAdmin; project-scoped operational reads admit all human project roles and any enabled service (`roles: []`), `membership.list` admits all human tenant roles, and roleless enabled services answer only explicit `service/<id>` assignments.
 - Concurrent revocation/renewal and request-wait/terminal lifecycle preconditions through fake atomic state.
 - Separate service and actor identities; unknown binding/operation; no service impersonation.
 - Prior/foreign execution, wrong role/service assignment, failed/expired/cancelled request, wrong resource/operation/candidate/base, forged output strings, display-field handling.

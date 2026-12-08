@@ -373,8 +373,8 @@ func TestAdminCreateCommitsCompleteUnit(t *testing.T) {
 	if !ok {
 		t.Fatalf("authority reads = %+v; want membership", captured.Authority)
 	}
-	if len(read.Required.HumanRoles) != 1 || read.Required.HumanRoles[0] != tenancy.RoleAdmin {
-		t.Fatalf("authority grant = %+v; want Admin", read.Required)
+	if len(read.Required.HumanRoles) != 2 || read.Required.HumanRoles[0] != tenancy.RoleAdmin || read.Required.HumanRoles[1] != tenancy.RoleEngineer {
+		t.Fatalf("authority grant = %+v; want [admin engineer]", read.Required)
 	}
 	if len(captured.PostCommit) != 1 || captured.PostCommit[0].Kind != event.PostPublishEvent {
 		t.Fatalf("post-commit = %+v; want publish_event", captured.PostCommit)
@@ -442,9 +442,25 @@ func TestAdminRefusesWithoutCommit(t *testing.T) {
 			want: fault.Forbidden,
 		},
 		{
-			name: "human without admin",
+			name: "human without admin or engineer",
 			mutate: func(fixture *adminFixture) {
-				fixture.principals.principal = adminPrincipal(testScope(), tenancy.RoleEngineer)
+				fixture.principals.principal = adminPrincipal(testScope(), tenancy.RoleReviewer)
+			},
+			want: fault.Forbidden,
+		},
+		{
+			name: "tenant engineer on tenant-scoped service.create",
+			mutate: func(fixture *adminFixture) {
+				tenant := tenancy.Scope{TenantID: id.TenantID("tenant-a")}
+				fixture.principals.principal = adminPrincipal(tenant, tenancy.RoleEngineer)
+			},
+			call: func(fixture *adminFixture) error {
+				tenant := tenancy.Scope{TenantID: id.TenantID("tenant-a")}
+				command := createCommand()
+				command.Scope = tenant
+				command.Actor = adminPrincipal(tenant, tenancy.RoleEngineer)
+				_, err := fixture.admin.Create(context.Background(), command)
+				return err
 			},
 			want: fault.Forbidden,
 		},

@@ -11,11 +11,11 @@ package domaincontract
 //
 //   - the grant stage admits every listed human role, including operator;
 //   - the commit-time check is the authority;
-//   - an engineer is unaffected (the condition is not evaluated for an
-//     engineer grant);
+//   - admins and engineers are unaffected (the condition is not evaluated for
+//     an admin or engineer grant);
 //   - an operator gets no pipeline selection beyond the task's existing
 //     pipeline;
-//   - reviewer/viewer/admin without engineer or operator are refused;
+//   - reviewer/viewer without admin, engineer or operator are refused;
 //   - there is no unrestricted operator start and no separate retry operation.
 
 import (
@@ -35,7 +35,7 @@ func TestTaskStartOperatorRegistryRow(t *testing.T) {
 	if !ok {
 		t.Fatal("task.start is not registered")
 	}
-	wantHuman := []tenancy.Role{tenancy.RoleEngineer, tenancy.RoleOperator}
+	wantHuman := []tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer, tenancy.RoleOperator}
 	if !sameRolesInOrder(op.Requires.HumanRoles, wantHuman) {
 		t.Errorf("task.start human roles = %v; want %v", op.Requires.HumanRoles, wantHuman)
 	}
@@ -60,16 +60,16 @@ func TestTaskStartOperatorRegistryRow(t *testing.T) {
 }
 
 // TestOperatorGetsNoPipelineSelection proves the retry grant adds no
-// selection privilege: task.select_pipeline stays engineer-only and
-// task.create_and_start stays engineer-only.
+// selection privilege: task.select_pipeline stays admin/engineer-only and
+// task.create_and_start stays admin/engineer-only.
 func TestOperatorGetsNoPipelineSelection(t *testing.T) {
 	for _, name := range []authorize.OperationName{"task.select_pipeline", "task.create_and_start"} {
 		op, ok := authorize.LookupOperation(name)
 		if !ok {
 			t.Fatalf("%s is not registered", name)
 		}
-		if !sameRolesInOrder(op.Requires.HumanRoles, []tenancy.Role{tenancy.RoleEngineer}) {
-			t.Errorf("%s human roles = %v; want engineer only", name, op.Requires.HumanRoles)
+		if !sameRolesInOrder(op.Requires.HumanRoles, []tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}) {
+			t.Errorf("%s human roles = %v; want [admin engineer]", name, op.Requires.HumanRoles)
 		}
 		if hasCheck(op.Authority, authorize.CheckFailedTaskOperatorStart) {
 			t.Errorf("%s carries the operator retry check; only task.start may", name)
@@ -190,7 +190,7 @@ func startGrantAllows(roles []tenancy.Role, state task.State, execution executio
 	if state != task.StateOpen {
 		return false
 	}
-	if hasRole(roles, tenancy.RoleEngineer) {
+	if hasRole(roles, tenancy.RoleAdmin) || hasRole(roles, tenancy.RoleEngineer) {
 		return true
 	}
 	if hasRole(roles, tenancy.RoleOperator) {
@@ -205,7 +205,7 @@ func startGrantAllows(roles []tenancy.Role, state task.State, execution executio
 // wantStartGrant states the expected matrix directly, independently of the
 // registry helper above.
 func wantStartGrant(roles []tenancy.Role, state task.State, execution executionCase) bool {
-	if hasRole(roles, tenancy.RoleEngineer) {
+	if hasRole(roles, tenancy.RoleAdmin) || hasRole(roles, tenancy.RoleEngineer) {
 		return state == task.StateOpen
 	}
 	if hasRole(roles, tenancy.RoleOperator) {

@@ -750,3 +750,126 @@ func TestRepositoryCreateAndListPassTenantIDToProvisionerTemplates(t *testing.T)
 		t.Fatalf("listed repo = %+v; want service=%q clone_url=%q origins=[%q]", repo, wantServiceID, wantCloneURL, wantOrigin)
 	}
 }
+
+// TestEngineerSelfServeProjectAndRepositoryCreate verifies that a tenant-wide
+// RoleEngineer can create projects and project repositories using server
+// defaults without privilege escalation, while non-engineers and admin-only
+// override fields remain forbidden.
+func TestEngineerSelfServeProjectAndRepositoryCreate(t *testing.T) {
+	provisioner := &fakeRepositoryProvisioner{
+		serviceID:      testService,
+		trustedOrigins: []string{"https://127.0.0.1:8443"},
+		publicGitURL:   "https://127.0.0.1:8443/git",
+	}
+	h := newHarnessWithProvisioner(t, provisioner)
+	if _, err := h.invokeKey(t, "token-admin", "tenant.create",
+		`{"tenant_id":"`+testTenant+`","name":"Tenant A"}`, "eng-self-tenant", nil); err != nil {
+		t.Fatalf("tenant.create: %v", err)
+	}
+	if _, err := h.invokeKey(t, "token-admin", "project.create",
+		`{"project_id":"`+testProject+`","name":"Project A"}`, "eng-self-proj-a", nil); err != nil {
+		t.Fatalf("project.create: %v", err)
+	}
+
+	tenantScope := tenancy.Scope{TenantID: testTenant}
+	projectScope := tenancy.Scope{TenantID: testTenant, ProjectID: testProject}
+
+	// Seed a tenant-wide engineer, a project-scoped engineer, and a reviewer.
+	h.principals.principals["token-tenant-eng"] = identity.Principal{
+		ID: "tenant-eng", Kind: identity.KindHuman, Scope: tenantScope,
+		Roles: []tenancy.Role{tenancy.RoleEngineer}, Enabled: true, Version: 1,
+	}
+	h.seedMembership(t, tenantScope, "m-eng-self-tenant", "tenant-eng", 1, tenancy.RoleEngineer)
+
+	h.principals.principals["token-proj-eng"] = identity.Principal{
+		ID: "proj-eng", Kind: identity.KindHuman, Scope: projectScope,
+		Roles: []tenancy.Role{tenancy.RoleEngineer}, Enabled: true, Version: 1,
+	}
+	h.seedMembership(t, projectScope, "m-eng-self-proj", "proj-eng", 1, tenancy.RoleEngineer)
+
+	h.principals.principals["token-reviewer"] = identity.Principal{
+		ID: "rev-user", Kind: identity.KindHuman, Scope: projectScope,
+		Roles: []tenancy.Role{tenancy.RoleReviewer}, Enabled: true, Version: 1,
+	}
+	h.seedMembership(t, projectScope, "m-eng-self-rev", "rev-user", 1, tenancy.RoleReviewer)
+
+	// 1. Tenant-wide engineer creates a new project cleanly without privilege escalation.
+	projRaw, err := h.invokeKey(t, "token-tenant-eng", "project.create",
+		`{"project_id":"eng-app","name":"Engineer App"}`, "eng-create-proj", nil)
+	if err != nil {
+		t.Fatalf("tenant engineer project.create: %v", err)
+	}
+	var projRes api.ProjectCreateResult
+	decodeResult(t, projRaw, &projRes)
+	if projRes.ProjectID != "eng-app" || projRes.Version != 1 {
+		t.Fatalf("project.create result = %+v", projRes)
+	}
+	// No admin/reviewer project membership row was escalated onto the engineer.
+	listedRaw, err := h.invoke(t, "token-admin", "membership.list", `{"project_id":"eng-app"}`, nil)
+	if err != nil {
+		t.Fatalf("membership.list eng-app: %v", err)
+	}
+	var members api.MembershipListResult
+	decodeResult(t, listedRaw, &members)
+	if len(members.Memberships) != 0 {
+		t.Fatalf("engineer project.create unexpectedly created project memberships: %+v", members.Memberships)
+	}
+
+	// 2. Tenant-wide engineer cannot use admin-only membership options on project.create.
+	for _, tc := range []struct {
+		key  string
+		body string
+	}{
+		{"eng-esc-creator-roles", `{"project_id":"eng-esc-1","name":"Esc 1","creator_roles":["admin","reviewer"]}`},
+		{"eng-esc-copy-members", `{"project_id":"eng-esc-2","name":"Esc 2","copy_members_from":"` + testProject + `"}`},
+	} {
+		if _, err := h.invokeKey(t, "token-tenant-eng", "project.create", tc.body, tc.key, nil); err == nil {
+			t.Fatalf("engineer project.create (%s) unexpectedly succeeded", tc.key)
+		} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+			t.Fatalf("engineer project.create escalation (%s) err = %v; want forbidden", tc.key, err)
+		}
+	}
+
+	// 3. Project-scoped engineer cannot call project.create (tenant-scoped).
+	if _, err := h.invokeKey(t, "token-proj-eng", "project.create",
+		`{"project_id":"proj-eng-nope","name":"Nope"}`, "proj-eng-create-proj", nil); err == nil {
+		t.Fatal("project-scoped engineer created a project")
+	} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+		t.Fatalf("project-scoped engineer project.create err = %v; want forbidden", err)
+	}
+
+	// 4. Project-scoped engineer creates a repository using server defaults.
+	repoRaw, err := h.invokeKey(t, "token-proj-eng", "repository.create",
+		`{"project_id":"`+testProject+`","name":"eng/service"}`, "eng-create-repo", nil)
+	if err != nil {
+		t.Fatalf("project engineer repository.create: %v", err)
+	}
+	var repoRes api.RepositoryCreateResult
+	decodeResult(t, repoRaw, &repoRes)
+	if repoRes.Name != "eng/service" || repoRes.EnforcingService != testService || !repoRes.Created {
+		t.Fatalf("engineer repository.create = %+v", repoRes)
+	}
+
+	// 5. Engineer cannot override enforcing_service or trusted_origins on repository.create.
+	for _, tc := range []struct {
+		key  string
+		body string
+	}{
+		{"eng-repo-svc", `{"project_id":"` + testProject + `","name":"eng/bad1","enforcing_service":"rogue-svc"}`},
+		{"eng-repo-orig", `{"project_id":"` + testProject + `","name":"eng/bad2","trusted_origins":["https://evil.example"]}`},
+	} {
+		if _, err := h.invokeKey(t, "token-proj-eng", "repository.create", tc.body, tc.key, nil); err == nil {
+			t.Fatalf("engineer repository.create (%s) unexpectedly succeeded", tc.key)
+		} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+			t.Fatalf("engineer repository.create (%s) err = %v; want forbidden", tc.key, err)
+		}
+	}
+
+	// 6. Reviewer is still refused repository.create.
+	if _, err := h.invokeKey(t, "token-reviewer", "repository.create",
+		`{"project_id":"`+testProject+`","name":"rev/denied"}`, "rev-create-repo", nil); err == nil {
+		t.Fatal("reviewer created a repository")
+	} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+		t.Fatalf("reviewer repository.create err = %v; want forbidden", err)
+	}
+}

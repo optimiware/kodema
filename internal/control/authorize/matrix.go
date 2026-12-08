@@ -56,7 +56,7 @@ func (matrix) Authorize(_ context.Context, principal Principal, name OperationNa
 	}
 	switch principal.Kind {
 	case identity.KindHuman, identity.KindService:
-		if operation.Name == "principal.whoami" || operation.Requires.Allows(principal) {
+		if operation.Name == "principal.whoami" || operation.RequiresForScope(scope).Allows(principal) {
 			return DecisionAllow, nil
 		}
 	}

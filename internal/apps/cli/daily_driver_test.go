@@ -1356,6 +1356,154 @@ func TestWhoamiAndMemberZeroHashMagic(t *testing.T) {
 			t.Fatalf("stdout = %q; want %s", out.String(), wantOIDCID)
 		}
 	})
+
+	t.Run("member and membership grant/revoke/list default to tenant scope even when KODEMA_PROJECT is set", func(t *testing.T) {
+		t.Setenv("KODEMA_PROJECT", "ambient-env-proj")
+		ambientEnv := func(key string) string {
+			if key == "KODEMA_PROJECT" {
+				return "ambient-env-proj"
+			}
+			return ""
+		}
+
+		// 1. Grant without --project defaults to tenant scope (empty project_id)
+		// for both `member` and `membership` aliases even with KODEMA_PROJECT and cfg.Project set.
+		for _, cmdName := range []string{"member", "membership"} {
+			var gotReq api.MembershipGrantRequest
+			transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				if inv.Operation != "membership.grant" {
+					t.Fatalf("op = %s; want membership.grant", inv.Operation)
+				}
+				_ = json.Unmarshal(inv.Request.Input, &gotReq)
+				body, _ := json.Marshal(api.MembershipGrantResult{Version: 1})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			}}
+			ports, out, errOut := testPorts(transport)
+			cfg := testConfig()
+			cfg.Project = "ambient-cfg-proj"
+			cfg.Output = cli.OutputTable
+			code := cli.RunWithDeps(context.Background(), cfg, []string{
+				cmdName, "grant", "oidc-direct123456", "--role", "engineer",
+			}, ports, cli.CommandDeps{Env: ambientEnv, ExplicitProject: false})
+			if code != cli.ExitSuccess {
+				t.Fatalf("%s grant exit = %d; stderr=%q", cmdName, code, errOut.String())
+			}
+			if gotReq.ProjectID != "" {
+				t.Fatalf("%s grant inherited project_id = %q; want empty (tenant scope)", cmdName, gotReq.ProjectID)
+			}
+			if !strings.Contains(out.String(), "scope\ttenant") {
+				t.Fatalf("%s grant output = %q; want scope\\ttenant", cmdName, out.String())
+			}
+		}
+
+		// 2. List without --project defaults to tenant scope.
+		{
+			var gotReq api.MembershipListRequest
+			transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				if inv.Operation != "membership.list" {
+					t.Fatalf("op = %s; want membership.list", inv.Operation)
+				}
+				_ = json.Unmarshal(inv.Request.Input, &gotReq)
+				body, _ := json.Marshal(api.MembershipListResult{
+					Memberships: []api.MembershipView{{PrincipalID: "oidc-direct123456", Roles: []string{"engineer"}, Version: 1}},
+				})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			}}
+			ports, _, errOut := testPorts(transport)
+			cfg := testConfig()
+			cfg.Project = "ambient-cfg-proj"
+			code := cli.RunWithDeps(context.Background(), cfg, []string{"membership", "list"}, ports, cli.CommandDeps{
+				Env: ambientEnv, ExplicitProject: false,
+			})
+			if code != cli.ExitSuccess {
+				t.Fatalf("membership list exit = %d; stderr=%q", code, errOut.String())
+			}
+			if gotReq.ProjectID != "" {
+				t.Fatalf("membership list inherited project_id = %q; want empty (tenant scope)", gotReq.ProjectID)
+			}
+		}
+
+		// 3. Revoke without --project looks up and revokes at tenant scope.
+		{
+			var listReq api.MembershipListRequest
+			var revokeReq api.MembershipRevokeRequest
+			transport := &scriptedTransport{respond: func(_ context.Context, idx int, inv api.Invocation) (api.Result, error) {
+				if idx == 0 {
+					_ = json.Unmarshal(inv.Request.Input, &listReq)
+					body, _ := json.Marshal(api.MembershipListResult{
+						Memberships: []api.MembershipView{{PrincipalID: "oidc-direct123456", Roles: []string{"engineer"}, Version: 3}},
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				}
+				_ = json.Unmarshal(inv.Request.Input, &revokeReq)
+				body, _ := json.Marshal(api.MembershipRevokeResult{Version: 4})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			}}
+			ports, out, errOut := testPorts(transport)
+			cfg := testConfig()
+			cfg.Project = "ambient-cfg-proj"
+			cfg.Output = cli.OutputTable
+			code := cli.RunWithDeps(context.Background(), cfg, []string{"membership", "revoke", "oidc-direct123456"}, ports, cli.CommandDeps{
+				Env: ambientEnv, ExplicitProject: false,
+			})
+			if code != cli.ExitSuccess {
+				t.Fatalf("membership revoke exit = %d; stderr=%q", code, errOut.String())
+			}
+			if listReq.ProjectID != "" || revokeReq.ProjectID != "" {
+				t.Fatalf("membership revoke inherited project_id (list=%q revoke=%q); want empty (tenant scope)", listReq.ProjectID, revokeReq.ProjectID)
+			}
+			if !strings.Contains(out.String(), "revoked oidc-direct123456 from tenant") {
+				t.Fatalf("membership revoke output = %q; want tenant message", out.String())
+			}
+		}
+
+		// 4. Explicit -p / --project scopes to that project even when KODEMA_PROJECT differs.
+		for _, args := range [][]string{
+			{"member", "grant", "oidc-direct123456", "-p", "explicit-proj", "--role", "engineer"},
+			{"membership", "grant", "oidc-direct123456", "--project", "explicit-proj", "--role", "engineer"},
+		} {
+			var gotReq api.MembershipGrantRequest
+			transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				_ = json.Unmarshal(inv.Request.Input, &gotReq)
+				body, _ := json.Marshal(api.MembershipGrantResult{Version: 1})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			}}
+			ports, _, errOut := testPorts(transport)
+			cfg := testConfig()
+			cfg.Project = "ambient-cfg-proj"
+			code := cli.RunWithDeps(context.Background(), cfg, args, ports, cli.CommandDeps{
+				Env: ambientEnv, ExplicitProject: false,
+			})
+			if code != cli.ExitSuccess {
+				t.Fatalf("%v exit = %d; stderr=%q", args, code, errOut.String())
+			}
+			if gotReq.ProjectID != "explicit-proj" {
+				t.Fatalf("%v project_id = %q; want explicit-proj", args, gotReq.ProjectID)
+			}
+		}
+
+		// 5. Global --project flag (deps.ExplicitProject == true) scopes to config.Project.
+		{
+			var gotReq api.MembershipListRequest
+			transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				_ = json.Unmarshal(inv.Request.Input, &gotReq)
+				body, _ := json.Marshal(api.MembershipListResult{})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			}}
+			ports, _, errOut := testPorts(transport)
+			cfg := testConfig()
+			cfg.Project = "global-flag-proj"
+			code := cli.RunWithDeps(context.Background(), cfg, []string{"member", "list"}, ports, cli.CommandDeps{
+				Env: ambientEnv, ExplicitProject: true,
+			})
+			if code != cli.ExitSuccess {
+				t.Fatalf("global --project member list exit = %d; stderr=%q", code, errOut.String())
+			}
+			if gotReq.ProjectID != "global-flag-proj" {
+				t.Fatalf("global --project member list project_id = %q; want global-flag-proj", gotReq.ProjectID)
+			}
+		}
+	})
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

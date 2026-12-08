@@ -62,8 +62,16 @@ func TestE2E_InstallationAccess(t *testing.T) {
 		api.ExecutionListRequest{ProjectID: instance.projectID})
 	instance.requireAllowed(t, harness.PersonaOperator, api.MethodGet, "execution.list",
 		api.ExecutionListRequest{ProjectID: instance.projectID})
-	instance.requireForbidden(t, harness.PersonaEngineer, api.MethodPost, "service.create",
-		api.ServiceCreateRequest{ProjectID: instance.projectID, ServiceID: "w49-preflight-refused-svc", Roles: []string{"viewer"}})
+	instance.requireForbidden(t, harness.PersonaEngineer, api.MethodPost, "resource.binding.register",
+		api.ResourceBindingRegisterRequest{
+			ProjectID:        instance.projectID,
+			BindingID:        "w49-preflight-refused-binding",
+			ResourceID:       "w49-preflight-refused-res",
+			EnforcingService: "git",
+			TrustedOrigins:   []string{},
+			Operations:       []string{"git.read"},
+			ReportableEvents: []string{"git.ref.updated"},
+		})
 	instance.requireForbidden(t, harness.PersonaReviewer, api.MethodPost, "task.create",
 		api.TaskCreateRequest{ProjectID: instance.projectID, Title: "w49-preflight-refused-task"})
 	instance.requireForbidden(t, harness.PersonaOperator, api.MethodPut, "secret.write",

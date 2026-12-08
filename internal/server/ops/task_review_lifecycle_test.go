@@ -237,7 +237,7 @@ func TestCompletesTaskFalseAndExplicitTaskCompleteLifecycle(t *testing.T) {
 		Principal:   execPrincipal,
 		ExecutionID: id.ExecutionID(cs.ExecutionID),
 	})
-	for _, tok := range []string{"token-viewer", "token-reviewer", "token-admin", "token-execution"} {
+	for _, tok := range []string{"token-viewer", "token-reviewer", "token-execution"} {
 		_, err := h.invokeVersion(t, tok, "task.complete", `{}`, read.LifecycleVersion, map[string]string{"task": cs.TaskID})
 		if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
 			t.Fatalf("task.complete with %s err = %v; want forbidden", tok, err)

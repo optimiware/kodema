@@ -83,20 +83,21 @@ func TestBobUnionAllowsEngineerAndReviewerWork(t *testing.T) {
 		t.Fatalf("Bob effective roles = %v; want engineer and reviewer (the project row must not hide the tenant row)", roles)
 	}
 
-	for _, allowed := range []authorize.OperationName{"task.create", "execution.request.resolve"} {
+	for _, allowed := range []authorize.OperationName{"task.create", "execution.request.resolve", "service.create"} {
 		if !humanGranted(t, roles, allowed, scope) {
 			t.Errorf("Bob was denied %s; the union must allow both his Engineer and Reviewer work", allowed)
 		}
 	}
-	if humanGranted(t, roles, "service.create", scope) {
-		t.Error("Bob was allowed service.create; the union must not invent Admin")
+	if humanGranted(t, roles, "resource.binding.register", scope) {
+		t.Error("Bob was allowed resource.binding.register; the union must not invent Admin")
 	}
 }
 
 // TestCarolUnionKeepsAdminInTheProject pins the no-narrowing decision. Carol's
 // project Viewer row ADDS Viewer; it does not remove the tenant-wide Admin
-// grant, so project administration stays allowed and Viewer-only reads stay
-// allowed. It also pins that the union does not invent Engineer.
+// grant, so project administration and operational superset work stay allowed
+// and Viewer-only reads stay allowed. It also pins that the union does not
+// invent Reviewer.
 func TestCarolUnionKeepsAdminInTheProject(t *testing.T) {
 	scope := projectScope()
 	roles := effectiveRolesFor(t, scope,
@@ -107,13 +108,13 @@ func TestCarolUnionKeepsAdminInTheProject(t *testing.T) {
 		t.Fatalf("Carol effective roles = %v; want admin and viewer (the project row must not narrow away admin)", roles)
 	}
 
-	for _, allowed := range []authorize.OperationName{"service.create", "resource.binding.update", "task.read"} {
+	for _, allowed := range []authorize.OperationName{"service.create", "resource.binding.update", "pipeline.apply", "task.read"} {
 		if !humanGranted(t, roles, allowed, scope) {
 			t.Errorf("Carol was denied %s; the project row must not narrow away her tenant-wide Admin grant", allowed)
 		}
 	}
-	if humanGranted(t, roles, "pipeline.apply", scope) {
-		t.Error("Carol was allowed pipeline.apply; the union must not invent Engineer")
+	if hasRole(roles, tenancy.RoleReviewer) {
+		t.Error("Carol gained Reviewer; the union must not invent Reviewer")
 	}
 }
 

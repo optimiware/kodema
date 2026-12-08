@@ -506,6 +506,7 @@ func TestAuthorizationMatrix(t *testing.T) {
 		name  string
 		actor identity.Principal
 	}{
+		{"admin", admin},
 		{"engineer", eng},
 		{"operator", op},
 		{"reviewer", rev},
@@ -531,7 +532,6 @@ func TestAuthorizationMatrix(t *testing.T) {
 		wantClass fault.Class
 	}{
 		{"viewer", viewer, fault.Forbidden},
-		{"pure admin", admin, fault.Forbidden},
 		{"non-member", nonMember, fault.Forbidden},
 		{"disabled service", svcDisabled, fault.Forbidden},
 		{"finished execution", execFinished, fault.Forbidden},

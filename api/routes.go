@@ -117,6 +117,11 @@ var alternateRouteSpecs = []routeSpec{
 	// caller when invoked without a tenant path segment.
 	{"project.create", MethodPost, "/api/v1/projects"},
 	{"project.list", MethodGet, "/api/v1/projects"},
+	// membership.grant, membership.revoke and membership.list omit the project
+	// path segment when administering or listing tenant-wide memberships.
+	{"membership.grant", MethodPut, "/api/v1/memberships/{principal}"},
+	{"membership.revoke", MethodDelete, "/api/v1/memberships/{principal}"},
+	{"membership.list", MethodGet, "/api/v1/memberships"},
 	// service.create and service.list omit the project path segment when
 	// creating or listing tenant-scoped service accounts.
 	{"service.create", MethodPost, "/api/v1/services"},

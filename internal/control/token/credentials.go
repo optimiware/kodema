@@ -323,18 +323,19 @@ func (admin *CredentialAdmin) confirmActor(ctx context.Context, actor authorize.
 	if principal.Kind != actor.Kind {
 		return fault.New(fault.Forbidden, "current principal kind does not match the authenticated actor")
 	}
-	if !op.Requires.Allows(principal) {
+	if !op.RequiresForScope(scope).Allows(principal) {
 		return fault.New(fault.Forbidden, fmt.Sprintf("principal does not currently hold the grant for %q", op.Name))
 	}
 	return nil
 }
 
 func credentialAuthorityReads(op authorize.Operation, scope tenancy.Scope, principal id.PrincipalID, serviceID service.ServiceID) []authorize.AuthorityRead {
+	required := op.RequiresForScope(scope)
 	reads := make([]authorize.AuthorityRead, 0, len(op.Authority))
 	for _, check := range op.Authority {
 		read := authorize.AuthorityRead{
 			Operation:   op.Name,
-			Required:    op.Requires,
+			Required:    required,
 			Check:       check,
 			Scope:       scope,
 			PrincipalID: principal,

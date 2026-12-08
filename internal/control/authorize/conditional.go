@@ -16,15 +16,15 @@ import (
 //
 // There is one such grant: task.start admits the operator role only as a
 // failed-task retry. The condition is evaluated only when the grant comes from
-// the operator role and not from the engineer grant, so an engineer (or an
-// engineer-and-operator) principal returns no conditional check. The operator
-// gets no pipeline-selection privilege and no other operation carries this
-// condition.
+// the operator role and not from the admin or engineer grant, so an admin or
+// engineer (even when also holding operator) returns no conditional check. The
+// operator gets no pipeline-selection privilege and no other operation carries
+// this condition.
 func ConditionalGrantChecks(operation Operation, principal Principal) []AuthorityCheck {
 	if principal.Kind != identity.KindHuman || !principal.Enabled {
 		return nil
 	}
-	if principal.HasRole(tenancy.RoleEngineer) {
+	if principal.HasRole(tenancy.RoleAdmin) || principal.HasRole(tenancy.RoleEngineer) {
 		return nil
 	}
 	if !principal.HasRole(tenancy.RoleOperator) {

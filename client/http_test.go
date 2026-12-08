@@ -389,7 +389,7 @@ func TestHTTPTransportRefusesInvalidCanonicalRouteFields(t *testing.T) {
 		for _, param := range codec.RouteParams {
 			t.Run(codec.Operation+"/"+param.Name, func(t *testing.T) {
 				optionalRouteParam := ((codec.Operation == "project.create" || codec.Operation == "project.list") && param.Name == "tenant") ||
-					((codec.Operation == "service.create" || codec.Operation == "service.list") && param.Name == "project")
+					((codec.Operation == "membership.grant" || codec.Operation == "membership.revoke" || codec.Operation == "membership.list" || codec.Operation == "service.create" || codec.Operation == "service.list") && param.Name == "project")
 				cases := []struct {
 					name  string
 					input func() json.RawMessage
@@ -444,11 +444,11 @@ func TestHTTPTransportRefusesInvalidCanonicalRouteFields(t *testing.T) {
 // refuses before any request.
 func TestHTTPTransportRefusesRouteNameInsteadOfCanonicalField(t *testing.T) {
 	roundTripper := &recordingRoundTripper{respond: func(_ *http.Request, _ int) (*http.Response, error) {
-		return resultResponse("membership.list", `{}`), nil
+		return resultResponse("task.list", `{}`), nil
 	}}
 	transport := newTransport(roundTripper, &fakeSource{credentials: []client.Credential{validCredential()}})
 	_, err := transport.Invoke(context.Background(), api.Invocation{
-		Operation: "membership.list",
+		Operation: "task.list",
 		Request:   api.Request{Input: json.RawMessage(`{"project":"project-1"}`)},
 	})
 	if err == nil {
@@ -459,6 +459,80 @@ func TestHTTPTransportRefusesRouteNameInsteadOfCanonicalField(t *testing.T) {
 	}
 	if got := len(roundTripper.recorded()); got != 0 {
 		t.Fatalf("requests = %d; want 0", got)
+	}
+}
+
+func TestHTTPTransportMembershipOptionalProjectRoutes(t *testing.T) {
+	cases := []struct {
+		name      string
+		operation string
+		input     string
+		wantMeth  string
+		wantPath  string
+	}{
+		{
+			name:      "tenant-scoped membership.grant",
+			operation: "membership.grant",
+			input:     `{"principal_id":"oidc-alice","roles":["engineer"]}`,
+			wantMeth:  http.MethodPut,
+			wantPath:  "/api/v1/memberships/oidc-alice",
+		},
+		{
+			name:      "project-scoped membership.grant",
+			operation: "membership.grant",
+			input:     `{"project_id":"shop","principal_id":"oidc-alice","roles":["engineer"]}`,
+			wantMeth:  http.MethodPut,
+			wantPath:  "/api/v1/projects/shop/memberships/oidc-alice",
+		},
+		{
+			name:      "tenant-scoped membership.revoke",
+			operation: "membership.revoke",
+			input:     `{"principal_id":"oidc-alice"}`,
+			wantMeth:  http.MethodDelete,
+			wantPath:  "/api/v1/memberships/oidc-alice",
+		},
+		{
+			name:      "project-scoped membership.revoke",
+			operation: "membership.revoke",
+			input:     `{"project_id":"shop","principal_id":"oidc-alice"}`,
+			wantMeth:  http.MethodDelete,
+			wantPath:  "/api/v1/projects/shop/memberships/oidc-alice",
+		},
+		{
+			name:      "tenant-scoped membership.list",
+			operation: "membership.list",
+			input:     `{}`,
+			wantMeth:  http.MethodGet,
+			wantPath:  "/api/v1/memberships",
+		},
+		{
+			name:      "project-scoped membership.list",
+			operation: "membership.list",
+			input:     `{"project_id":"shop"}`,
+			wantMeth:  http.MethodGet,
+			wantPath:  "/api/v1/projects/shop/memberships",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotMethod, gotPath string
+			roundTripper := &recordingRoundTripper{respond: func(req *http.Request, _ int) (*http.Response, error) {
+				gotMethod = req.Method
+				gotPath = req.URL.Path
+				return resultResponse(tc.operation, `{}`), nil
+			}}
+			transport := newTransport(roundTripper, &fakeSource{credentials: []client.Credential{validCredential()}})
+			_, err := transport.Invoke(context.Background(), api.Invocation{
+				Operation: tc.operation,
+				Request:   api.Request{Input: json.RawMessage(tc.input)},
+			})
+			if err != nil {
+				t.Fatalf("Invoke(%s): %v", tc.operation, err)
+			}
+			if gotMethod != tc.wantMeth || gotPath != tc.wantPath {
+				t.Fatalf("request = %s %s; want %s %s", gotMethod, gotPath, tc.wantMeth, tc.wantPath)
+			}
+		})
 	}
 }
 

@@ -214,21 +214,22 @@ func (admin *Admin) confirmActor(ctx context.Context, actor authorize.Principal,
 	if principal.Kind != actor.Kind {
 		return fault.New(fault.Forbidden, "current principal kind does not match the authenticated actor")
 	}
-	if !op.Requires.Allows(principal) {
+	if !op.RequiresForScope(scope).Allows(principal) {
 		return fault.New(fault.Forbidden, fmt.Sprintf("principal does not currently hold the grant for %q", op.Name))
 	}
 	return nil
 }
 
 // authorityReads builds the current-authority reads for one registry operation.
-// Every read names the operation and its required grant so the adapter can
-// re-evaluate the exact grant inside the transaction.
+// Every read names the operation and its required grant for scope so the
+// adapter can re-evaluate the exact grant inside the transaction.
 func authorityReads(op authorize.Operation, scope tenancy.Scope, principal id.PrincipalID) []authorize.AuthorityRead {
+	required := op.RequiresForScope(scope)
 	reads := make([]authorize.AuthorityRead, 0, len(op.Authority))
 	for _, check := range op.Authority {
 		reads = append(reads, authorize.AuthorityRead{
 			Operation:   op.Name,
-			Required:    op.Requires,
+			Required:    required,
 			Check:       check,
 			Scope:       scope,
 			PrincipalID: principal,

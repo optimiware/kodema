@@ -9,18 +9,22 @@ import (
 )
 
 // RegisterBindingCommand asks to register one new binding at version 1.
+// Operation optionally overrides the authorizing registry operation (defaults
+// to resource.binding.register; only repository.create is additionally
+// accepted for high-level Git repository onboarding).
 type RegisterBindingCommand struct {
-	Actor            authorize.Principal `json:"actor"`
-	Scope            tenancy.Scope       `json:"scope"`
-	BindingID        BindingID           `json:"binding_id"`
-	ResourceID       ResourceID          `json:"resource_id"`
-	EnforcingService service.ServiceID   `json:"enforcing_service"`
-	TrustedOrigins   []string            `json:"trusted_origins,omitempty"`
-	Operations       []Operation         `json:"operations,omitempty"`
-	ReportableEvents []string            `json:"reportable_events,omitempty"`
-	Metadata         map[string]string   `json:"metadata,omitempty"`
-	CallerKey        string              `json:"caller_key"`
-	Content          receipt.Content     `json:"content"`
+	Operation        authorize.OperationName `json:"operation,omitempty"`
+	Actor            authorize.Principal     `json:"actor"`
+	Scope            tenancy.Scope           `json:"scope"`
+	BindingID        BindingID               `json:"binding_id"`
+	ResourceID       ResourceID              `json:"resource_id"`
+	EnforcingService service.ServiceID       `json:"enforcing_service"`
+	TrustedOrigins   []string                `json:"trusted_origins,omitempty"`
+	Operations       []Operation             `json:"operations,omitempty"`
+	ReportableEvents []string                `json:"reportable_events,omitempty"`
+	Metadata         map[string]string       `json:"metadata,omitempty"`
+	CallerKey        string                  `json:"caller_key"`
+	Content          receipt.Content         `json:"content"`
 }
 
 // UpdateBindingCommand asks to replace one binding value at an expected
@@ -41,13 +45,17 @@ type UpdateBindingCommand struct {
 }
 
 // DeleteBindingCommand asks to remove one binding at an expected version.
+// Operation optionally overrides the authorizing registry operation (defaults
+// to resource.binding.delete; only repository.create is additionally accepted
+// for compensating rollback of a failed repository provisioning).
 type DeleteBindingCommand struct {
-	Actor           authorize.Principal `json:"actor"`
-	Scope           tenancy.Scope       `json:"scope"`
-	BindingID       BindingID           `json:"binding_id"`
-	ExpectedVersion uint64              `json:"expected_version"`
-	CallerKey       string              `json:"caller_key"`
-	Content         receipt.Content     `json:"content"`
+	Operation       authorize.OperationName `json:"operation,omitempty"`
+	Actor           authorize.Principal     `json:"actor"`
+	Scope           tenancy.Scope           `json:"scope"`
+	BindingID       BindingID               `json:"binding_id"`
+	ExpectedVersion uint64                  `json:"expected_version"`
+	CallerKey       string                  `json:"caller_key"`
+	Content         receipt.Content         `json:"content"`
 }
 
 // ReadBindingCommand asks for one binding by its stable identity inside the
