@@ -160,10 +160,11 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 	if err != nil {
 		return AdmissionResult{}, err
 	}
-	parsed, err := decodeDocument(selected.YAML, DefaultLimits)
+	canonicalYAML, parsed, err := compileServerDocument(selected.YAML, DefaultLimits)
 	if err != nil {
 		return AdmissionResult{}, err
 	}
+	selected.YAML = canonicalYAML
 	if err := ValidateInputs(parsed.inputs, request.Inputs); err != nil {
 		return AdmissionResult{}, err
 	}

@@ -1,10 +1,8 @@
 package pipeline
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"math"
 	"strconv"
 	"strings"
@@ -133,36 +131,11 @@ func invalidInputWrap(message string, cause error) error {
 }
 
 func decodeDocument(data []byte, limits Limits) (parsedDocument, error) {
-	if err := limits.CheckYAMLBytes(len(data)); err != nil {
+	_, parsed, err := compileServerDocument(data, limits)
+	if err != nil {
 		return parsedDocument{}, err
 	}
-	decoder := yaml.NewDecoder(bytes.NewReader(data))
-	var document yaml.Node
-	if err := decoder.Decode(&document); err != nil {
-		if err == io.EOF {
-			return parsedDocument{}, invalidInputf("pipeline yaml is empty")
-		}
-		return parsedDocument{}, invalidInputWrap("pipeline yaml is malformed", err)
-	}
-	// The snapshot stores and hashes the whole byte sequence, so a second
-	// document would be persisted without ever being inspected. Exactly one
-	// document is admitted; any trailing document, empty or malformed, is
-	// refused rather than silently ignored.
-	var extra yaml.Node
-	if err := decoder.Decode(&extra); err != io.EOF {
-		if err != nil {
-			return parsedDocument{}, invalidInputWrap("pipeline yaml has a malformed trailing document", err)
-		}
-		return parsedDocument{}, invalidInputf("pipeline yaml must contain exactly one document")
-	}
-	root := rootNode(&document)
-	if root == nil {
-		return parsedDocument{}, invalidInputf("pipeline yaml is empty")
-	}
-	if err := inspectYAML(root, limits, 1); err != nil {
-		return parsedDocument{}, err
-	}
-	return parsePipeline(root)
+	return parsed, nil
 }
 
 func rootNode(document *yaml.Node) *yaml.Node {

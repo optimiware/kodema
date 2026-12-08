@@ -586,25 +586,61 @@ Flags:
   --output <table|json>   Output format`,
 	},
 	"pipeline": {
-		usage:   "kodema pipeline <apply|list|show|delete> [arguments]",
-		summary: "Apply, list, inspect, and delete stored pipelines",
+		usage:   "kodema pipeline <apply|render|templates|list|show|delete> [arguments]",
+		summary: "Apply, render, list templates, inspect, and delete pipelines",
 		description: `Subcommands:
-  apply    kodema pipeline apply <directory|file> [--project <id>] [--output <table|json>]
-  list     kodema pipeline list [--project <id>] [--output <table|json>]
-  show     kodema pipeline show <name|id> [--project <id>] [--yaml] [--output <table|json>]
-  delete   kodema pipeline delete <name|id> [--project <id>] [--expected-version <v>] [--output <table|json>]
+  apply      kodema pipeline apply <directory|file> [--project <id>] [--output <table|json>]
+  render     kodema pipeline render <file>
+  templates  kodema pipeline templates [show <ref>] [--yaml] [--output <table|json>]
+  list       kodema pipeline list [--project <id>] [--output <table|json>]
+  show       kodema pipeline show <name|id> [--project <id>] [--yaml] [--output <table|json>]
+  delete     kodema pipeline delete <name|id> [--project <id>] [--expected-version <v>] [--output <table|json>]
 
 Note:
   'kodema pipeline apply' derives each pipeline's name from its filename without the
-  .yaml/.yml extension (for example, build.yaml applies as pipeline "build").`,
+  .yaml/.yml extension (for example, build.yaml applies as pipeline "build") and
+  pre-renders compile-time 'uses:' templates (built-in kodema/*@v1 and local ./ files)
+  into canonical flat Kodema YAML before applying.`,
 	},
 	"pipeline apply": {
 		usage:   "kodema pipeline apply <directory|file> [--project <id>] [--output <table|json>]",
 		summary: "Apply the .yaml/.yml pipeline definitions in a directory, or one file",
 		description: `Applies every non-hidden .yaml/.yml file in <directory>, or the one .yaml/.yml <file>, to the
-configured project via pipeline.apply. The pipeline name is derived from each filename
-without its .yaml or .yml extension (for example, ci/build.yaml is stored as pipeline
-"build"). With --output json, emits structured JSON containing pipeline_id and version.`,
+configured project via pipeline.apply. Files using compile-time 'uses:' templates
+(built-in kodema/*@v1 or local ./ relative templates) are expanded locally into
+canonical flat Kodema YAML before applying; plain files without 'uses:' are sent
+unchanged. The pipeline name is derived from each filename without its .yaml or .yml
+extension (for example, ci/build.yaml is stored as pipeline "build"). With --output json,
+emits structured JSON containing pipeline_id and version.`,
+	},
+	"pipeline render": {
+		usage:   "kodema pipeline render <file>",
+		summary: "Expand compile-time pipeline templates offline and print canonical flat YAML",
+		description: `Expands built-in kodema/*@v1 templates and local ./ relative templates (confined to
+<file>'s directory) into canonical flat Kodema YAML, validates the result against
+the pipeline decoder, and writes the expanded YAML to stdout without contacting a server.`,
+	},
+	"pipeline templates": {
+		usage:   "kodema pipeline templates [show <ref>] [--output <table|json>]",
+		summary: "List or inspect embedded built-in pipeline templates offline",
+		description: `Lists the embedded built-in kodema/*@v1 pipeline templates offline, or inspects
+one template's parameters and raw YAML with 'kodema pipeline templates show <ref>'.
+
+Subcommands:
+  show   kodema pipeline templates show <ref> [--yaml] [--output <table|json>]
+
+Flags:
+  --output <table|json>  Output format`,
+	},
+	"pipeline templates show": {
+		usage:   "kodema pipeline templates show <ref> [--yaml] [--output <table|json>]",
+		summary: "Inspect parameters and template YAML for one built-in pipeline template",
+		description: `Displays metadata, declared parameters, defaults, and raw YAML for one embedded
+built-in pipeline template (for example, kodema/verify-go@v1) offline.
+
+Flags:
+  --yaml                 Print only the raw template YAML to stdout
+  --output <table|json>  Output format`,
 	},
 	"pipeline list": {
 		usage:       "kodema pipeline list [--project <id>] [--output <table|json>]",
@@ -1115,7 +1151,7 @@ Commands:
   watch       Watch an execution or live-stream project activity
   execution   List, inspect, watch, and cancel executions
   task        Create, run, list, show, start, ask, reply to, and cancel tasks
-  pipeline    Apply, list, show, and delete stored pipelines
+  pipeline    Apply, render, list templates, inspect, and delete pipelines
   init        Bootstrap a new project, its default repository, and active context
   use         Show, set, or clear the active default project context
   project     Create and list projects in the caller's tenant

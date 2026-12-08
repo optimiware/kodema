@@ -1,0 +1,71 @@
+# Compile-Time Templated SDLC Pipeline
+#
+# Combines built-in kodema/*@v1 templates with a local ./local-lint.yaml
+# template. Render offline with:
+#   kodema pipeline render examples/templates/ci-templated.yaml
+# Apply (pre-rendered automatically by the CLI) with:
+#   kodema pipeline apply examples/templates/ci-templated.yaml
+inputs:
+  - repository
+  - resource_id
+  - target_ref
+  - expected_base
+budget:
+  max_tokens: 250000
+  max_cost_usd: 5.0
+actions:
+  - name: implement
+    uses: kodema/opencode@v1
+    with:
+      image: registry.example.com/kodema/opencode@sha256:49f756463ad9dcfb9b6ade54d7d6f15476e7214f46a65b4b0c55d46845b12f70
+      prompt: "Implement the task described in /kodema/task/spec.json and verify unit tests pass."
+    caches:
+      - go-mod
+      - go-build
+    budget:
+      max_tokens: 200000
+      max_cost_usd: 4.0
+    resources:
+      memory: 4Gi
+      cpu: "2"
+
+  - name: verify
+    uses: kodema/verify-go@v1
+    with:
+      image: registry.example.com/kodema/golang@sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b
+      from: implement
+      command: "go test -race ./..."
+      output_key: test_log
+
+  - name: lint
+    uses: ./local-lint.yaml
+    with:
+      image: registry.example.com/kodema/golang@sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b
+      from: implement
+
+  - name: review
+    uses: kodema/review-gate@v1
+    with:
+      assignment: role/reviewer
+      operation: git.ref.update
+      resource:
+        from: inputs.resource_id
+      ref:
+        from: inputs.target_ref
+      expected_base:
+        from: inputs.expected_base
+      candidate:
+        from: implement.outputs.commit
+    subject:
+      test_log:
+        from: verify.outputs.test_log
+      lint_log:
+        from: lint.outputs.lint_log
+
+  - name: merge
+    uses: kodema/merge-main@v1
+    with:
+      image: registry.example.com/kodema/git-tools@sha256:d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35
+      from: implement
+      target_ref: refs/heads/main
+      rebase: true

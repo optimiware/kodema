@@ -1,0 +1,96 @@
+kind: template
+name: kodema/verify-node@v1
+description: Check out a repository and run Node.js install and verification commands via kodema step capture.
+params:
+  - name: image
+    type: string
+    required: true
+    description: Digest-pinned container image containing Node.js and git (e.g. registry.example.com/node@sha256:...).
+  - name: workdir
+    type: string
+    default: /workspace/repo
+    description: Directory to check out the repository into.
+  - name: repo
+    type: string
+    default: ""
+    description: Optional repository name or path passed to kodema step checkout --repo.
+  - name: from
+    type: string
+    default: ""
+    description: Optional earlier action name passed to kodema step checkout --from.
+  - name: branch
+    type: string
+    default: ""
+    description: Optional branch ref passed to kodema step checkout --branch.
+  - name: commit
+    type: string
+    default: ""
+    description: Optional commit SHA passed to kodema step checkout --commit.
+  - name: ref
+    type: string
+    default: ""
+    description: Optional Git ref passed to kodema step checkout --ref.
+  - name: depth
+    type: int
+    default: 0
+    description: Optional shallow clone depth (> 0 passes --depth).
+  - name: install_command
+    type: string
+    default: npm ci
+    description: Optional dependency installation command run before verification (empty skips install).
+  - name: command
+    type: string
+    default: npm test
+    description: Node.js verification command executed via kodema step capture.
+  - name: output_key
+    type: string
+    default: test_log
+    description: Declared action output key written by kodema step capture.
+  - name: content_type
+    type: string
+    default: text/plain
+    description: MIME content type passed to kodema step capture --content-type.
+  - name: max_bytes
+    type: int
+    default: 0
+    description: Optional maximum captured bytes (> 0 passes --max-bytes).
+action:
+  image: "{{ params.image }}"
+  timeout: 20m
+  caches:
+    - npm
+  outputs:
+    - "{{ params.output_key }}"
+  env:
+    NPM_CONFIG_CACHE: /kodema/cache/npm
+    STEP_WORKDIR: "{{ params.workdir }}"
+    STEP_REPO: "{{ params.repo }}"
+    STEP_FROM: "{{ params.from }}"
+    STEP_BRANCH: "{{ params.branch }}"
+    STEP_COMMIT: "{{ params.commit }}"
+    STEP_REF: "{{ params.ref }}"
+    STEP_INSTALL_COMMAND: "{{ params.install_command }}"
+    STEP_COMMAND: "{{ params.command }}"
+    STEP_OUTPUT_KEY: "{{ params.output_key }}"
+    STEP_CONTENT_TYPE: "{{ params.content_type }}"
+  commands:
+    - |
+      set -- kodema step checkout "$STEP_WORKDIR"
+      if [ -n "$STEP_REPO" ]; then set -- "$@" --repo "$STEP_REPO"; fi
+      if [ -n "$STEP_FROM" ]; then set -- "$@" --from "$STEP_FROM"; fi
+      if [ -n "$STEP_BRANCH" ]; then set -- "$@" --branch "$STEP_BRANCH"; fi
+      if [ -n "$STEP_COMMIT" ]; then set -- "$@" --commit "$STEP_COMMIT"; fi
+      if [ -n "$STEP_REF" ]; then set -- "$@" --ref "$STEP_REF"; fi
+      depth={{ params.depth }}
+      if [ "$depth" -gt 0 ]; then set -- "$@" --depth "$depth"; fi
+      "$@"
+    - |
+      if [ -n "$STEP_INSTALL_COMMAND" ]; then
+        (cd "$STEP_WORKDIR" && /bin/sh -ec "$STEP_INSTALL_COMMAND")
+      fi
+    - |
+      set -- kodema step capture "$STEP_OUTPUT_KEY" --workdir "$STEP_WORKDIR"
+      if [ -n "$STEP_CONTENT_TYPE" ]; then set -- "$@" --content-type "$STEP_CONTENT_TYPE"; fi
+      max_bytes={{ params.max_bytes }}
+      if [ "$max_bytes" -gt 0 ]; then set -- "$@" --max-bytes "$max_bytes"; fi
+      "$@" -- /bin/sh -ec "$STEP_COMMAND"
