@@ -221,4 +221,48 @@ func TestHTTPRepositoryProvisioner_ScriptsCachingAndCollisions(t *testing.T) {
 	if class, ok := fault.ClassOf(err); !ok || class != fault.InvalidInput {
 		t.Fatalf("unpinned ExportScripts = (%v, %q); want invalid_input", err, class)
 	}
+
+	// 8. ResolveScripts fails closed on disabled, unscoped, or cross-project actors.
+	badActors := []struct {
+		name  string
+		actor authorize.Principal
+	}{
+		{
+			name: "disabled",
+			actor: authorize.Principal{
+				ID:      "prn-disabled",
+				Kind:    identity.KindHuman,
+				Scope:   scope,
+				Roles:   []tenancy.Role{tenancy.RoleEngineer},
+				Enabled: false,
+			},
+		},
+		{
+			name: "empty-tenant",
+			actor: authorize.Principal{
+				ID:      "prn-unscoped",
+				Kind:    identity.KindHuman,
+				Roles:   []tenancy.Role{tenancy.RoleEngineer},
+				Enabled: true,
+			},
+		},
+		{
+			name: "other-project",
+			actor: authorize.Principal{
+				ID:      "prn-other-proj",
+				Kind:    identity.KindHuman,
+				Scope:   tenancy.Scope{TenantID: scope.TenantID, ProjectID: "p-other"},
+				Roles:   []tenancy.Role{tenancy.RoleEngineer},
+				Enabled: true,
+			},
+		},
+	}
+	for _, tc := range badActors {
+		_, err = provisioner.ResolveScripts(ctx, scope, tc.actor, []definition.ScriptMount{
+			{Repository: "org/repo-a", Ref: "refs/heads/main"},
+		})
+		if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+			t.Fatalf("ResolveScripts(%s actor) = (%v, %q); want forbidden", tc.name, err, class)
+		}
+	}
 }

@@ -263,12 +263,11 @@ func (service *AdmissionService) admitActions(ctx context.Context, scope tenancy
 	images := make([]PinnedImage, 0)
 	secretNames := make([]id.SecretName, 0)
 	secretSeen := make(map[id.SecretName]bool)
-	type resolvedMountKey struct {
+	type resolvedRefKey struct {
 		repository string
 		ref        string
-		path       string
 	}
-	pinnedMounts := make(map[resolvedMountKey]definition.ScriptMount)
+	pinnedCommits := make(map[resolvedRefKey]string)
 	for index, action := range pipeline.Actions {
 		timeout, err := resolveActionTimeout(action.Timeout, defaultTimeout)
 		if err != nil {
@@ -301,13 +300,12 @@ func (service *AdmissionService) admitActions(ctx context.Context, scope tenancy
 				}
 				toResolve := make([]definition.ScriptMount, len(mergedScripts))
 				for i, mount := range mergedScripts {
-					key := resolvedMountKey{
+					key := resolvedRefKey{
 						repository: mount.Repository,
 						ref:        mount.EffectiveRef(),
-						path:       mount.Path,
 					}
-					if prev, ok := pinnedMounts[key]; ok {
-						mount.Commit = prev.Commit
+					if prevCommit, ok := pinnedCommits[key]; ok && mount.Commit == "" {
+						mount.Commit = prevCommit
 					}
 					toResolve[i] = mount
 				}
@@ -332,12 +330,19 @@ func (service *AdmissionService) admitActions(ctx context.Context, scope tenancy
 						return nil, nil, nil, fault.New(fault.DependencyUnavailable,
 							fmt.Sprintf("action %q script resolver changed repository %q to %q", action.Name, mergedScripts[i].Repository, pinned.Repository))
 					}
-					key := resolvedMountKey{
+					if toResolve[i].Commit != "" && pinned.Commit != toResolve[i].Commit {
+						return nil, nil, nil, fault.New(fault.DependencyUnavailable,
+							fmt.Sprintf("action %q script resolver changed pinned commit %q to %q", action.Name, toResolve[i].Commit, pinned.Commit))
+					}
+					if mergedScripts[i].Path != "" && pinned.Path != mergedScripts[i].Path {
+						return nil, nil, nil, fault.New(fault.DependencyUnavailable,
+							fmt.Sprintf("action %q script resolver changed explicit path %q to %q", action.Name, mergedScripts[i].Path, pinned.Path))
+					}
+					key := resolvedRefKey{
 						repository: mergedScripts[i].Repository,
 						ref:        mergedScripts[i].EffectiveRef(),
-						path:       mergedScripts[i].Path,
 					}
-					pinnedMounts[key] = pinned
+					pinnedCommits[key] = pinned.Commit
 				}
 				container.Scripts = resolvedScripts
 			}

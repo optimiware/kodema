@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/fault"
@@ -245,9 +246,34 @@ func errWithClass(class fault.Class, err error) error {
 }
 
 func (service *Service) resolveScriptCommit(ctx context.Context, repoPath, spec string) (string, error) {
+	target := spec
+	explicitCommit := !strings.HasPrefix(spec, "refs/")
+	if !explicitCommit {
+		// Exact full-ref lookup with no DWIM fallback so a branch named
+		// refs/heads/refs/tags/v1.0 can never hijack a missing refs/tags/v1.0.
+		refResult, err := service.executor.Run(ctx, Command{
+			Name: "git",
+			Args: []string{"-C", repoPath, "show-ref", "--verify", "--hash", "--", spec},
+		})
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return "", ctxErr
+			}
+			return "", fault.Wrap(fault.DependencyUnavailable, "git show-ref failed", err)
+		}
+		if refResult.ExitCode != 0 {
+			return "", fault.New(fault.NotFound, fmt.Sprintf("script ref %q was not found", spec))
+		}
+		oid := strings.TrimSpace(string(refResult.Stdout))
+		if !isLowerHexCommit(oid) {
+			return "", fault.New(fault.DependencyUnavailable, "git show-ref returned an invalid object hash")
+		}
+		target = oid
+	}
+
 	result, err := service.executor.Run(ctx, Command{
 		Name: "git",
-		Args: []string{"-C", repoPath, "rev-parse", "--verify", "--quiet", spec + "^{commit}"},
+		Args: []string{"-C", repoPath, "rev-parse", "--verify", "--quiet", "--end-of-options", target + "^{commit}"},
 	})
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -261,6 +287,9 @@ func (service *Service) resolveScriptCommit(ctx context.Context, repoPath, spec 
 	commit := strings.TrimSpace(string(result.Stdout))
 	if !isLowerHexCommit(commit) {
 		return "", fault.New(fault.DependencyUnavailable, "git rev-parse returned an invalid commit hash")
+	}
+	if explicitCommit && commit != spec {
+		return "", fault.New(fault.NotFound, fmt.Sprintf("script commit %q is not a commit object", spec))
 	}
 	return commit, nil
 }
@@ -463,6 +492,7 @@ func (service *Service) listRootExecutableScripts(ctx context.Context, repoPath,
 	}
 	records := bytes.Split(raw, []byte{0})
 	entries := make([]scriptTreeEntry, 0)
+	seen := make(map[string]bool)
 	var totalBytes int64
 	for _, rec := range records {
 		if len(rec) == 0 {
@@ -481,6 +511,10 @@ func (service *Service) listRootExecutableScripts(ctx context.Context, repoPath,
 		if err := validateExportRelPath(entry.path, true); err != nil {
 			return nil, err
 		}
+		if seen[entry.path] {
+			return nil, fault.New(fault.InvalidInput, fmt.Sprintf("duplicate script file %q", entry.path))
+		}
+		seen[entry.path] = true
 		if len(entries)+1 > MaxExportScriptFiles {
 			return nil, fault.New(fault.InvalidInput,
 				fmt.Sprintf("script bundle exceeds maximum of %d files", MaxExportScriptFiles))
@@ -622,6 +656,9 @@ func validateExportRelPath(rel string, forbidKodemaTop bool) error {
 	if rel == "" || len(rel) > maxScriptPathLength {
 		return fault.New(fault.InvalidInput, "script path is invalid")
 	}
+	if !utf8.ValidString(rel) {
+		return fault.New(fault.InvalidInput, "script path must be valid UTF-8")
+	}
 	if strings.HasPrefix(rel, "/") || strings.HasSuffix(rel, "/") || strings.Contains(rel, "\\") {
 		return fault.New(fault.InvalidInput, fmt.Sprintf("script path %q is invalid", rel))
 	}
@@ -635,7 +672,7 @@ func validateExportRelPath(rel string, forbidKodemaTop bool) error {
 		if segment == "" || segment == "." || segment == ".." || strings.HasPrefix(segment, "..") {
 			return fault.New(fault.InvalidInput, fmt.Sprintf("script path %q has an invalid segment", rel))
 		}
-		if segment == ".git" {
+		if strings.EqualFold(segment, ".git") {
 			return fault.New(fault.InvalidInput, fmt.Sprintf("script path %q must not reference '.git'", rel))
 		}
 		if first && forbidKodemaTop && segment == "kodema" {

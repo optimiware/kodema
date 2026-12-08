@@ -73,5 +73,8 @@ func ValidateScriptMountsMatch(declared []definition.ScriptMount, files []reconc
 	if len(declared) > 0 && len(files) == 0 {
 		return fault.New(fault.InvalidInput, "declared container script mounts require materialized script files")
 	}
+	if len(declared) == 0 && len(files) > 0 {
+		return fault.New(fault.InvalidInput, "materialized script files require declared container script mounts")
+	}
 	return ValidateScriptFiles(files)
 }

@@ -134,14 +134,24 @@ repo platform/bad-repo
 		return bare
 	}
 
-	// 1. bin/ priority over scripts/, with nested subdir and non-exec helper.
+	// 1. bin/ priority over scripts/, with nested subdir, non-exec helper,
+	// non-UTF-8 binary payload, annotated tag, and DWIM hijack branch.
+	binaryData := []byte{0x7f, 'E', 'L', 'F', 0x00, 0xff, 0xfe, 0x80, '\n'}
 	binBare := initBareRepo("platform/bin-repo")
 	binSHA := commitTreeToBare(t, binBare, "main", func(dir string) {
 		writeTestFile(t, dir, "bin/deploy", "#!/bin/sh\necho deploy\n", 0o755)
 		writeTestFile(t, dir, "bin/lib/common.sh", "LIB=1\n", 0o644)
+		writeTestFile(t, dir, "bin/lib/blob.dat", string(binaryData), 0o644)
 		writeTestFile(t, dir, "scripts/ignored", "#!/bin/sh\necho ignored\n", 0o755)
 		writeTestFile(t, dir, "custom/tool", "#!/bin/sh\necho custom\n", 0o755)
 	})
+	// Create an annotated tag refs/tags/v1.0 pointing at binSHA and a malicious
+	// branch refs/heads/refs/tags/v2.0 to verify exact ref lookup (no DWIM).
+	runGitCmd(t, binBare, "tag", "-a", "v1.0", "-m", "release v1.0", binSHA)
+	annotatedTagOID := runGitCmd(t, binBare, "show-ref", "--verify", "--hash", "refs/tags/v1.0")
+	binTreeOID := runGitCmd(t, binBare, "rev-parse", binSHA+"^{tree}")
+	binBlobOID := runGitCmd(t, binBare, "rev-parse", binSHA+":bin/deploy")
+	runGitCmd(t, binBare, "update-ref", "refs/heads/refs/tags/v2.0", binSHA)
 
 	// 2. scripts/ discovery when bin/ absent.
 	scriptsBare := initBareRepo("platform/scripts-repo")
@@ -326,8 +336,8 @@ repo platform/bad-repo
 	if rec.Code != http.StatusOK {
 		t.Fatalf("bin-repo resolve_only status = %d (%s); want 200", rec.Code, rec.Body.String())
 	}
-	if resp.Commit != binSHA || resp.ResolvedPath != "bin" || len(resp.Files) != 2 {
-		t.Fatalf("bin-repo resolve_only = %+v; want commit=%s path=bin 2 files", resp, binSHA)
+	if resp.Commit != binSHA || resp.ResolvedPath != "bin" || len(resp.Files) != 3 {
+		t.Fatalf("bin-repo resolve_only = %+v; want commit=%s path=bin 3 files", resp, binSHA)
 	}
 	for _, f := range resp.Files {
 		if f.DataBase64 != "" {
@@ -356,6 +366,52 @@ repo platform/bad-repo
 	libData, err := base64.StdEncoding.DecodeString(gotFiles["lib/common.sh"].DataBase64)
 	if err != nil || string(libData) != "LIB=1\n" || gotFiles["lib/common.sh"].Executable {
 		t.Fatalf("lib/common.sh = %+v (data=%q, err=%v)", gotFiles["lib/common.sh"], libData, err)
+	}
+	gotBinary, err := base64.StdEncoding.DecodeString(gotFiles["lib/blob.dat"].DataBase64)
+	if err != nil || !bytes.Equal(gotBinary, binaryData) || gotFiles["lib/blob.dat"].Executable {
+		t.Fatalf("lib/blob.dat = %+v (data=%x, err=%v)", gotFiles["lib/blob.dat"], gotBinary, err)
+	}
+
+	// Annotated tag peels to the underlying commit SHA.
+	rec, resp, _ = callExport(provisionSecret, git.ExportScriptsHTTPRequest{
+		Repository:  "platform/bin-repo",
+		Ref:         "refs/tags/v1.0",
+		ResolveOnly: true,
+		Actor:       eng,
+	})
+	if rec.Code != http.StatusOK || resp.Commit != binSHA {
+		t.Fatalf("annotated tag refs/tags/v1.0 = (%d, %+v); want 200 commit=%s", rec.Code, resp, binSHA)
+	}
+
+	// Missing refs/tags/v2.0 must NOT resolve via DWIM to refs/heads/refs/tags/v2.0.
+	rec, _, _ = callExport(provisionSecret, git.ExportScriptsHTTPRequest{
+		Repository:  "platform/bin-repo",
+		Ref:         "refs/tags/v2.0",
+		ResolveOnly: true,
+		Actor:       eng,
+	})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("DWIM hijack refs/tags/v2.0 status = %d (%s); want 404", rec.Code, rec.Body.String())
+	}
+
+	// Non-commit 40-hex OIDs (tree, blob, and annotated tag object SHA) rejected with 404.
+	for _, tc := range []struct {
+		name string
+		oid  string
+	}{
+		{"tree", binTreeOID},
+		{"blob", binBlobOID},
+		{"annotated-tag-object", annotatedTagOID},
+	} {
+		rec, _, _ = callExport(provisionSecret, git.ExportScriptsHTTPRequest{
+			Repository:  "platform/bin-repo",
+			Commit:      tc.oid,
+			ResolveOnly: true,
+			Actor:       eng,
+		})
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("non-commit OID %s (%s) status = %d (%s); want 404", tc.name, tc.oid, rec.Code, rec.Body.String())
+		}
 	}
 
 	// Explicit path override selects custom/ instead of bin/.

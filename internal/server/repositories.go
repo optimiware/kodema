@@ -599,8 +599,11 @@ type gitCompanionExportScriptsResponse struct {
 }
 
 func gitActorFromPrincipal(scope tenancy.Scope, actor authorize.Principal) (*gitCompanionActor, error) {
-	if actor.Scope.TenantID != "" && actor.Scope.TenantID != scope.TenantID {
-		return nil, fault.New(fault.Forbidden, "actor tenant does not match admission scope")
+	if !actor.Enabled {
+		return nil, fault.New(fault.Forbidden, "actor is disabled")
+	}
+	if actor.Scope.TenantID == "" || !actor.Scope.Contains(scope) {
+		return nil, fault.New(fault.Forbidden, "actor scope does not match admission scope")
 	}
 	switch actor.Kind {
 	case identity.KindHuman:
@@ -830,7 +833,7 @@ func (p *httpRepositoryProvisioner) exportOnePinnedMount(
 			return nil, fault.Wrap(fault.DependencyUnavailable,
 				fmt.Sprintf("git companion returned malformed base64 for script %q", item.Path), err)
 		}
-		if item.Size >= 0 && int64(len(data)) != item.Size {
+		if item.Size < 0 || int64(len(data)) != item.Size {
 			return nil, fault.New(fault.DependencyUnavailable,
 				fmt.Sprintf("git companion returned size mismatch for script %q", item.Path))
 		}

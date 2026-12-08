@@ -86,3 +86,43 @@ func TestKubeAdapter_DedicatedScriptsConfigMapKeysModesAndCleanup(t *testing.T) 
 		t.Fatalf("scripts ConfigMap still present after Remove: err=%v", err)
 	}
 }
+
+func TestKubeAdapter_RefusesMutableScriptsConfigMapOnRetry(t *testing.T) {
+	ctx := context.Background()
+	cluster := newFakeCluster()
+	addTestNamespace(cluster)
+	addTestClaim(t, cluster, testWorkspaceID())
+	adapter := newTestAdapter(t, cluster, newFakeClock())
+
+	req := testPrepareRequest()
+	req.Container.Scripts = []definition.ScriptMount{{
+		Repository: "platform/toolkit",
+		Ref:        "refs/heads/main",
+		Commit:     strings.Repeat("d", 40),
+		Path:       "bin",
+	}}
+	req.Scripts = []reconcile.ScriptFile{
+		{Path: "deploy", Data: []byte("#!/bin/sh\necho deploy\n"), Executable: true},
+	}
+
+	// First prepare succeeds and records the immutable scripts ConfigMap.
+	if _, err := adapter.Prepare(ctx, req); err != nil {
+		t.Fatalf("first Prepare: %v", err)
+	}
+	cmName := scriptsConfigMapName(req.Identity.WorkloadID)
+	stored, err := cluster.GetConfigMap(ctx, testNamespace, cmName)
+	if err != nil {
+		t.Fatalf("GetConfigMap: %v", err)
+	}
+	// Replace with a mutable ConfigMap carrying the same labels & bytes to
+	// simulate a pre-existing mutable object encountered on retry.
+	stored.Immutable = false
+	cluster.configMaps[testNamespace+"/"+cmName] = stored
+
+	// Fresh adapter (cold in-memory map) retries Prepare and must fail closed.
+	retryAdapter := newTestAdapter(t, cluster, newFakeClock())
+	_, err = retryAdapter.Prepare(ctx, req)
+	if err == nil || !strings.Contains(err.Error(), "not immutable") {
+		t.Fatalf("Prepare with mutable scripts ConfigMap = %v; want forbidden not immutable", err)
+	}
+}

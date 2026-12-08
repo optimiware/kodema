@@ -10,7 +10,9 @@ package podman
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -33,6 +35,12 @@ import (
 
 // tempSequence makes each atomic replacement use a distinct temporary name.
 var tempSequence atomic.Uint64
+
+func uniqueStageDir(targetDir string) string {
+	var nonce [8]byte
+	_, _ = rand.Read(nonce[:])
+	return fmt.Sprintf("%s.stage-%d-%d-%s", targetDir, os.Getpid(), tempSequence.Add(1), hex.EncodeToString(nonce[:]))
+}
 
 // checkPreparedWorkspace refuses a request that names a different workspace
 // than the one prepared in this process.
@@ -261,7 +269,7 @@ func (a *Adapter) ensureScripts(ctx context.Context, targetDir string, scripts [
 		return fault.Wrap(fault.DependencyUnavailable, "installed script bundle is unreachable", err)
 	}
 
-	stageDir := fmt.Sprintf("%s.stage-%d", targetDir, tempSequence.Add(1))
+	stageDir := uniqueStageDir(targetDir)
 	committed := false
 	defer func() {
 		if !committed {
@@ -650,7 +658,7 @@ func (a *Adapter) Prepare(ctx context.Context, request reconcile.PrepareRequest)
 		}
 		var scriptsDir string
 		if len(request.Scripts) > 0 {
-			scriptsDir = filepath.Join(a.root, scriptsDirectory, container.ScriptsDigest(request.Scripts)[:24])
+			scriptsDir = filepath.Join(a.root, scriptsDirectory, container.ScriptsDigest(request.Scripts)[:32])
 		}
 		prepared = preparedWorkload{
 			identity:        request.Identity,

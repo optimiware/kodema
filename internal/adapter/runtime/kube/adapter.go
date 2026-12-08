@@ -167,6 +167,9 @@ func (a *Adapter) Prepare(ctx context.Context, request reconcile.PrepareRequest)
 			}
 			return reconcile.Preparation{}, fault.Wrap(fault.DependencyUnavailable, "scripts snapshot write outcome is unknown", err)
 		}
+		if !storedScriptsCM.Immutable {
+			return reconcile.Preparation{}, fault.New(fault.Forbidden, "scripts snapshot is not immutable")
+		}
 		if err := checkStoredActivationConfigMap(storedScriptsCM, request.Identity, request.WorkspaceID, string(a.tenant), digest); err != nil {
 			return reconcile.Preparation{}, err
 		}

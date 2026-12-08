@@ -2,14 +2,18 @@ package podman
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/optimiware/kodema/internal/control/workspace"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/engine/reconcile"
+	"github.com/optimiware/kodema/internal/id"
 )
 
 func TestPodmanScriptsContentAddressedReadOnlyAndReuse(t *testing.T) {
@@ -99,5 +103,67 @@ func TestPodmanScriptsContentAddressedReadOnlyAndReuse(t *testing.T) {
 	}
 	if hostFileExists(t, m.Source) {
 		t.Fatal("RemoveAll did not remove scripts directory")
+	}
+}
+
+func TestPodmanScriptsConcurrentPrepareAcrossAdapters(t *testing.T) {
+	fx := newFixture(t)
+	// Second Adapter instance sharing the same host root simulates concurrent
+	// controller processes materializing the exact same script digest.
+	peerAdapter, err := New(Config{
+		Libpod:    fx.libpod,
+		Files:     fx.files,
+		Root:      fx.root,
+		KodemaURL: testKodemaURL,
+		Cleanup:   CleanupPolicy{Attempts: 3, Backoff: time.Second},
+		Clock:     fx.clock,
+	})
+	if err != nil {
+		t.Fatalf("New peer adapter: %v", err)
+	}
+
+	mount := definition.ScriptMount{
+		Repository: "platform/toolkit",
+		Ref:        "refs/heads/main",
+		Commit:     strings.Repeat("e", 40),
+		Path:       "bin",
+	}
+	scripts := []reconcile.ScriptFile{
+		{Path: "deploy", Data: []byte("#!/bin/sh\necho concurrent\n"), Executable: true},
+		{Path: "lib/util.sh", Data: []byte("UTIL=concurrent\n"), Executable: false},
+	}
+
+	const workers = 8
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			req := fx.request
+			req.Identity = reconcile.EffectIdentity{
+				ExecutionID:    id.ExecutionID(fmt.Sprintf("exec-%d", idx)),
+				ActionID:       id.ActionID(fmt.Sprintf("action-%d", idx)),
+				WorkloadID:     id.WorkloadID(fmt.Sprintf("workload-%d", idx)),
+				IdempotencyKey: fmt.Sprintf("idem-%d", idx),
+			}
+			req.Container.Scripts = []definition.ScriptMount{mount}
+			req.Scripts = scripts
+			adapter := fx.adapter
+			if idx%2 == 1 {
+				adapter = peerAdapter
+			}
+			<-start
+			_, errs[idx] = adapter.Prepare(context.Background(), req)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i, prepareErr := range errs {
+		if prepareErr != nil {
+			t.Fatalf("concurrent Prepare[%d] failed: %v", i, prepareErr)
+		}
 	}
 }

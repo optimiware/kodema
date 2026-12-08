@@ -2,6 +2,7 @@ package definition
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/optimiware/kodema/internal/id"
 )
@@ -175,6 +176,9 @@ func validateRelativeScriptPath(label, path string, forbidKodemaTop bool) error 
 	if len(path) > MaxScriptPathLength {
 		return invalidInput("%s %q exceeds %d bytes", label, path, MaxScriptPathLength)
 	}
+	if !utf8.ValidString(path) {
+		return invalidInput("%s must be valid UTF-8", label)
+	}
 	if strings.HasPrefix(path, "/") || strings.HasSuffix(path, "/") {
 		return invalidInput("%s %q must be a clean relative path without leading or trailing '/'", label, path)
 	}
@@ -191,7 +195,7 @@ func validateRelativeScriptPath(label, path string, forbidKodemaTop bool) error 
 		if segment == "" || segment == "." || segment == ".." || strings.HasPrefix(segment, "..") {
 			return invalidInput("%s %q has an invalid path segment %q", label, path, segment)
 		}
-		if segment == ".git" {
+		if strings.EqualFold(segment, ".git") {
 			return invalidInput("%s %q must not reference '.git'", label, path)
 		}
 		if first && forbidKodemaTop && segment == "kodema" {

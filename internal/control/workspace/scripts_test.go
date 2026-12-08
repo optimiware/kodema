@@ -91,4 +91,18 @@ func TestValidateScriptFilesAndMountsMatch(t *testing.T) {
 	if class, ok := fault.ClassOf(err); !ok || class != fault.InvalidInput {
 		t.Fatalf("ValidateScriptMountsMatch(declared, nil) = (%v, %q); want invalid_input", err, class)
 	}
+
+	// Materialized files without declared mounts refused symmetrically.
+	err = workspace.ValidateScriptMountsMatch(nil, []reconcile.ScriptFile{{Path: "deploy", Data: []byte("x"), Executable: true}})
+	if class, ok := fault.ClassOf(err); !ok || class != fault.InvalidInput {
+		t.Fatalf("ValidateScriptMountsMatch(nil, files) = (%v, %q); want invalid_input", err, class)
+	}
+
+	// Non-UTF-8 and case-variant .GIT paths refused.
+	if err := workspace.ValidateScriptFiles([]reconcile.ScriptFile{{Path: "bad-\x80", Data: []byte("x")}}); err == nil {
+		t.Fatal("ValidateScriptFiles accepted non-UTF-8 filename")
+	}
+	if err := workspace.ValidateScriptFiles([]reconcile.ScriptFile{{Path: ".GIT/config", Data: []byte("x")}}); err == nil {
+		t.Fatal("ValidateScriptFiles accepted .GIT segment")
+	}
 }

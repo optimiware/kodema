@@ -14,9 +14,10 @@ import (
 func TestScriptsConfigMapAndJobProjectionRESTWire(t *testing.T) {
 	scriptKeyDeploy := "s-0123456789abcdef0123456789abcdef"
 	scriptKeyHelper := "s-fedcba9876543210fedcba9876543210"
+	binaryPayload := []byte{0x7f, 'E', 'L', 'F', 0x00, 0xff, 0xfe, 0x80, '\n'}
 	data := map[string][]byte{
 		scriptKeyDeploy: []byte("#!/bin/sh\necho hi\n"),
-		scriptKeyHelper: []byte("HELPER=1\n"),
+		scriptKeyHelper: binaryPayload,
 	}
 
 	var sentCM map[string]any
@@ -79,6 +80,9 @@ func TestScriptsConfigMapAndJobProjectionRESTWire(t *testing.T) {
 	}
 	if string(created.Data[scriptKeyDeploy]) != string(data[scriptKeyDeploy]) {
 		t.Fatalf("decoded data mismatch: %q", created.Data[scriptKeyDeploy])
+	}
+	if string(created.Data[scriptKeyHelper]) != string(binaryPayload) {
+		t.Fatalf("decoded binaryData mismatch: got %x; want %x", created.Data[scriptKeyHelper], binaryPayload)
 	}
 
 	// Idempotent retry on 409 Conflict succeeds because keys round-trip identically.
