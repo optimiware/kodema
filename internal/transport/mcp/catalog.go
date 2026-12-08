@@ -13,7 +13,7 @@ import (
 type Tool = api.MCPTool
 
 // toolCatalog is the deterministic declaration built once from the declared
-// route inventory: exactly the 64 registry operations in registry order, each
+// route inventory: exactly the 66 registry operations in registry order, each
 // with the field-level api.OperationInputSchema of its operation. A
 // construction failure is retained so the edge refuses instead of advertising a
 // placeholder.

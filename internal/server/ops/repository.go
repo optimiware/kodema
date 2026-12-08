@@ -45,15 +45,6 @@ func repositoryHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				return api.Result{}, fault.New(fault.DependencyUnavailable,
 					"git repository provisioning is not configured on this server")
 			}
-			// Non-admin engineers may self-serve repositories only against the
-			// server's configured default Git enforcing service and trusted
-			// origins so they cannot bind an arbitrary service or spoof origins.
-			requireAdmin := strings.TrimSpace(request.EnforcingService) != "" || request.TrustedOrigins != nil
-			if !call.Principal.HasRole(tenancy.RoleAdmin) && requireAdmin {
-				return api.Result{}, fault.New(fault.Forbidden,
-					"custom enforcing_service or trusted_origins require the admin role")
-			}
-
 			defaultBranch := strings.TrimSpace(request.DefaultBranch)
 			if defaultBranch == "" {
 				defaultBranch = api.DefaultRepositoryBranch
@@ -61,6 +52,17 @@ func repositoryHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			policyPreset := strings.TrimSpace(request.Policy)
 			if policyPreset == "" {
 				policyPreset = api.RepositoryPolicyGoverned
+			}
+			// Non-admin engineers may self-serve governed repositories only against
+			// the server's configured default Git enforcing service and trusted
+			// origins so they cannot bind an arbitrary service, spoof origins, or
+			// bypass branch approval governance with the open policy preset.
+			requireAdmin := strings.TrimSpace(request.EnforcingService) != "" ||
+				request.TrustedOrigins != nil ||
+				policyPreset == api.RepositoryPolicyOpen
+			if !call.Principal.HasRole(tenancy.RoleAdmin) && requireAdmin {
+				return api.Result{}, fault.New(fault.Forbidden,
+					"custom enforcing_service, trusted_origins, or the open policy preset require the admin role")
 			}
 			initCommit := true
 			if request.Init != nil {

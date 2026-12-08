@@ -221,7 +221,7 @@ func TestTransportParityAcrossOperationFamilies(t *testing.T) {
 
 // TestMCPToolsListEqualsTheRegistry proves tools/list requires authentication
 // on POST /mcp (returning 401 with WWW-Authenticate: Bearer when unauthenticated)
-// and advertises exactly the 58 declared routes in registry order with their
+// and advertises exactly the 66 declared routes in registry order with their
 // declared schema titles when authenticated.
 func TestMCPToolsListEqualsTheRegistry(t *testing.T) {
 	harness := newHarness(t)
@@ -257,8 +257,8 @@ func TestMCPToolsListEqualsTheRegistry(t *testing.T) {
 		t.Fatalf("decode tools/list: %v", err)
 	}
 	routes := api.Routes()
-	if len(catalog.Tools) != 64 || len(catalog.Tools) != len(routes) {
-		t.Fatalf("tools/list returned %d tools; want 64 declared routes", len(catalog.Tools))
+	if len(catalog.Tools) != 66 || len(catalog.Tools) != len(routes) {
+		t.Fatalf("tools/list returned %d tools; want 66 declared routes", len(catalog.Tools))
 	}
 	for index, route := range routes {
 		tool := catalog.Tools[index]

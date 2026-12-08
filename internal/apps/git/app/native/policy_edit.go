@@ -332,7 +332,7 @@ func verifyPolicyResourceOwnership(accepted []byte, repository, wantResource str
 	if bound == "" && staticResourceIDs != nil {
 		bound = strings.TrimSpace(staticResourceIDs[repository])
 	}
-	if bound != "" && bound != wantResource {
+	if bound != wantResource {
 		return fmt.Errorf("%w: repository %q is bound to resource %q, not %q",
 			git.ErrResourceMismatch, repository, bound, wantResource)
 	}
@@ -395,7 +395,10 @@ func EditPolicyGrant(accepted []byte, repository, principal, refs, perm string) 
 	stanza := append([]string(nil), lines[start:end]...)
 	indent := detectStanzaIndent(stanza)
 
-	// Look for an existing rule line with the exact same (permission, ref).
+	// Look for existing rule lines with the exact same (permission, ref).
+	// Scan all matching lines so a principal already granted on a later
+	// duplicate rule is recognized as an idempotent no-op instead of being
+	// double-appended to the first matching line.
 	matchedIdx := -1
 	for i := 1; i < len(stanza); i++ {
 		rPerm, rRef, principals, isRule := parsePolicyRuleLine(stanza[i])
@@ -408,13 +411,19 @@ func EditPolicyGrant(accepted []byte, repository, principal, refs, perm string) 
 					return accepted, false, nil
 				}
 			}
-			matchedIdx = i
-			break
+			if matchedIdx < 0 {
+				matchedIdx = i
+			}
 		}
 	}
 
 	if matchedIdx >= 0 {
-		stanza[matchedIdx] = strings.TrimRight(stanza[matchedIdx], " \t") + " " + principal
+		line := stanza[matchedIdx]
+		suffix := ""
+		if strings.HasSuffix(line, "\r") {
+			suffix = "\r"
+		}
+		stanza[matchedIdx] = strings.TrimRight(line, " \t\r") + " " + principal + suffix
 	} else {
 		newLine := formatRuleLine(indent, perm, refs, principal)
 		insertAt := stanzaRuleInsertIndex(stanza)
@@ -426,7 +435,7 @@ func EditPolicyGrant(accepted []byte, repository, principal, refs, perm string) 
 		return accepted, false, nil
 	}
 	if _, err := git.ParseConfig(out); err != nil {
-		return nil, false, fmt.Errorf("updated policy failed validation: %w", err)
+		return nil, false, fault.Wrap(fault.InvalidInput, "updated policy failed validation", err)
 	}
 	return out, true, nil
 }
@@ -551,7 +560,7 @@ func EditPolicyProtect(accepted []byte, repository, branch, reviewer string) ([]
 	}
 	recheck, err := git.ParseConfig(out)
 	if err != nil {
-		return nil, false, fmt.Errorf("protected policy failed validation: %w", err)
+		return nil, false, fault.Wrap(fault.InvalidInput, "protected policy failed validation", err)
 	}
 	repoPolicy, ok := recheck.Policy(repository)
 	if !ok {

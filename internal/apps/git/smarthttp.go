@@ -1017,7 +1017,7 @@ func writeAdminHTTPError(writer http.ResponseWriter, err error, fallbackMsg stri
 	case errors.Is(err, ErrRepositoryUnknown):
 		writeJSONError(writer, http.StatusNotFound, api.CodeNotFound, "repository is not configured in policy")
 	case errors.Is(err, ErrResourceMismatch):
-		writeJSONError(writer, http.StatusConflict, api.CodeVersionConflict, "repository already exists with a different resource_id")
+		writeJSONError(writer, http.StatusConflict, api.CodeVersionConflict, "repository is bound to a different resource_id")
 	case errors.Is(err, ErrInvalidRepository):
 		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "repository name is invalid")
 	default:
@@ -1145,7 +1145,7 @@ func (handler *SmartHTTP) serveGrantHTTP(ctx context.Context, writer http.Respon
 		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "principal is invalid")
 		return
 	}
-	if payload.Refs != "" && !validRef(payload.Refs) {
+	if payload.Refs != "" && !api.ValidGitRef(payload.Refs) {
 		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "refs is invalid")
 		return
 	}

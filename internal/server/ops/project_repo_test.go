@@ -874,7 +874,8 @@ func TestEngineerSelfServeProjectAndRepositoryCreate(t *testing.T) {
 		t.Fatalf("project-scoped engineer project.create err = %v; want forbidden", err)
 	}
 
-	// 4. Project-scoped engineer creates a repository using server defaults.
+	// 4. Project-scoped engineer creates governed repositories using server
+	// defaults (including with init: false).
 	repoRaw, err := h.invokeKey(t, "token-proj-eng", "repository.create",
 		`{"project_id":"`+testProject+`","name":"eng/service"}`, "eng-create-repo", nil)
 	if err != nil {
@@ -882,23 +883,55 @@ func TestEngineerSelfServeProjectAndRepositoryCreate(t *testing.T) {
 	}
 	var repoRes api.RepositoryCreateResult
 	decodeResult(t, repoRaw, &repoRes)
-	if repoRes.Name != "eng/service" || repoRes.EnforcingService != testService || !repoRes.Created {
+	if repoRes.Name != "eng/service" || repoRes.EnforcingService != testService || repoRes.Policy != api.RepositoryPolicyGoverned || !repoRes.Created {
 		t.Fatalf("engineer repository.create = %+v", repoRes)
 	}
 
-	// 5. Engineer cannot override enforcing_service or trusted_origins on repository.create.
+	emptyRepoRaw, err := h.invokeKey(t, "token-proj-eng", "repository.create",
+		`{"project_id":"`+testProject+`","name":"eng/empty","init":false}`, "eng-create-repo-empty", nil)
+	if err != nil {
+		t.Fatalf("project engineer repository.create(init=false): %v", err)
+	}
+	var emptyRepoRes api.RepositoryCreateResult
+	decodeResult(t, emptyRepoRaw, &emptyRepoRes)
+	if emptyRepoRes.Name != "eng/empty" || emptyRepoRes.Policy != api.RepositoryPolicyGoverned || !emptyRepoRes.Created {
+		t.Fatalf("engineer repository.create(init=false) = %+v", emptyRepoRes)
+	}
+	if lastCall := provisioner.calls[len(provisioner.calls)-1]; lastCall.Init == nil || *lastCall.Init {
+		t.Fatalf("engineer repository.create(init=false) provisioner call = %+v; want init=false", lastCall)
+	}
+
+	// 5. Engineer cannot override enforcing_service, trusted_origins, or use
+	// the open policy preset on repository.create.
+	callsBeforeDenied := len(provisioner.calls)
 	for _, tc := range []struct {
 		key  string
 		body string
 	}{
 		{"eng-repo-svc", `{"project_id":"` + testProject + `","name":"eng/bad1","enforcing_service":"rogue-svc"}`},
 		{"eng-repo-orig", `{"project_id":"` + testProject + `","name":"eng/bad2","trusted_origins":["https://evil.example"]}`},
+		{"eng-repo-open", `{"project_id":"` + testProject + `","name":"eng/bad3","policy":"open"}`},
 	} {
 		if _, err := h.invokeKey(t, "token-proj-eng", "repository.create", tc.body, tc.key, nil); err == nil {
 			t.Fatalf("engineer repository.create (%s) unexpectedly succeeded", tc.key)
 		} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
 			t.Fatalf("engineer repository.create (%s) err = %v; want forbidden", tc.key, err)
 		}
+	}
+	if len(provisioner.calls) != callsBeforeDenied {
+		t.Fatalf("provisioner called %d extra times on forbidden engineer repository.create; want 0", len(provisioner.calls)-callsBeforeDenied)
+	}
+
+	// 5b. Admin CAN create a repository with policy: "open".
+	openRepoRaw, err := h.invokeKey(t, "token-admin", "repository.create",
+		`{"project_id":"`+testProject+`","name":"proto/open-app","policy":"open"}`, "admin-create-repo-open", nil)
+	if err != nil {
+		t.Fatalf("admin repository.create(policy=open): %v", err)
+	}
+	var openRepoRes api.RepositoryCreateResult
+	decodeResult(t, openRepoRaw, &openRepoRes)
+	if openRepoRes.Name != "proto/open-app" || openRepoRes.Policy != api.RepositoryPolicyOpen || !openRepoRes.Created {
+		t.Fatalf("admin repository.create(policy=open) = %+v", openRepoRes)
 	}
 
 	// 6. Reviewer is still refused repository.create.
@@ -962,6 +995,7 @@ func TestAdminOverrideCommitBoundaryDemotion(t *testing.T) {
 	}{
 		{"demote-repo-svc", `{"project_id":"` + testProject + `","name":"demote/bad-svc","enforcing_service":"rogue-svc"}`},
 		{"demote-repo-orig", `{"project_id":"` + testProject + `","name":"demote/bad-orig","trusted_origins":["https://evil.example"]}`},
+		{"demote-repo-open", `{"project_id":"` + testProject + `","name":"demote/bad-open","policy":"open"}`},
 	} {
 		if _, err := h.invokeKey(t, "token-demoted-proj", "repository.create", tc.body, tc.key, nil); err == nil {
 			t.Fatalf("demoted principal repository.create (%s) unexpectedly succeeded", tc.key)

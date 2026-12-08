@@ -308,6 +308,47 @@ func TestGitServeHTTPGrantAndProtectEndpoints(t *testing.T) {
 	if r.StatusCode != http.StatusConflict {
 		t.Fatalf("grant with wrong resource_id status=%d body=%s; want 409", r.StatusCode, raw)
 	}
+	var conflictErr api.Error
+	if err := json.Unmarshal(raw, &conflictErr); err != nil {
+		t.Fatalf("decode 409 error: %v", err)
+	}
+	if conflictErr.Code != api.CodeVersionConflict || conflictErr.Message != "repository is bound to a different resource_id" {
+		t.Fatalf("409 error = %+v; want code=%q message=%q", conflictErr, api.CodeVersionConflict, "repository is bound to a different resource_id")
+	}
+
+	// Malformed refs (including rule separator '=', control chars, Unicode whitespace,
+	// Git revision metacharacters, and .lock) fail fast with 400 invalid_input.
+	for _, badRef := range []string{
+		"refs/heads/a=b",
+		"refs/heads/a\u00a0b",
+		"refs/heads/a~1",
+		"refs/heads/a^2",
+		"refs/heads/a:b",
+		"refs/heads/a@{0}",
+		"refs/heads/main.lock",
+	} {
+		payload, err := json.Marshal(git.GrantHTTPRequest{
+			Repository: "proto/app",
+			ResourceID: "git-proto-app",
+			Principal:  "ci-bot",
+			Refs:       badRef,
+			Permission: "RW+",
+		})
+		if err != nil {
+			t.Fatalf("marshal badRef %q: %v", badRef, err)
+		}
+		badResp, badBody := post(git.GrantHTTPPath, provisionSecret, string(payload))
+		if badResp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("grant with invalid ref %q status=%d body=%s; want 400", badRef, badResp.StatusCode, badBody)
+		}
+		var apiErr api.Error
+		if err := json.Unmarshal(badBody, &apiErr); err != nil {
+			t.Fatalf("decode 400 error for %q: %v", badRef, err)
+		}
+		if apiErr.Code != api.CodeInvalidInput {
+			t.Fatalf("grant with invalid ref %q code=%q; want %q", badRef, apiErr.Code, api.CodeInvalidInput)
+		}
+	}
 
 	// Concurrent grant on shop/web and protect on proto/app must both succeed cleanly!
 	var wg sync.WaitGroup

@@ -48,9 +48,10 @@ func TestSmokeGitChecks(t *testing.T) {
 	t.Run("committed repository policy", func(t *testing.T) {
 		policy := "repo admin\n    RW = @admin\n\nrepo smoke/abc\n" +
 			"    R = @all\n" +
-			"    RW+ refs/heads/work/ = @engineer @execution\n" +
+			"    RW+ refs/heads/work/ = @admin @engineer @execution @service\n" +
 			"    RW refs/heads/main = @execution\n" +
-			"    option approve.refs/heads/main = reviewer\n"
+			"    option approve.refs/heads/main = reviewer\n" +
+			"    option approve-rebase.refs/heads/main = disjoint\n"
 		if err := smoke.CheckRepositoryPolicy([]byte(policy), "smoke/abc", "res-abc"); err != nil {
 			t.Fatalf("the exact default policy was refused: %v", err)
 		}
@@ -63,8 +64,9 @@ func TestSmokeGitChecks(t *testing.T) {
 			"engineer may write main": strings.Replace(policy, "RW refs/heads/main = @execution", "RW refs/heads/main = @engineer @execution", 1),
 			"approval removed":        strings.Replace(policy, "    option approve.refs/heads/main = reviewer\n", "", 1),
 			"approval widened":        strings.Replace(policy, "= reviewer", "= operator", 1),
+			"disjoint rebase removed": strings.Replace(policy, "    option approve-rebase.refs/heads/main = disjoint\n", "", 1),
 			"read removed":            strings.Replace(policy, "    R = @all\n", "", 1),
-			"work write narrowed":     strings.Replace(policy, "@engineer @execution", "@engineer", 1),
+			"work write narrowed":     strings.Replace(policy, "@admin @engineer @execution @service", "@engineer @execution", 1),
 		} {
 			if err := smoke.CheckRepositoryPolicy([]byte(changed), "smoke/abc", "res-abc"); err == nil {
 				t.Fatalf("a weakened policy (%s) was accepted", name)

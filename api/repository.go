@@ -431,16 +431,23 @@ func ValidRepositoryPolicy(value string) bool {
 }
 
 // ValidGitRef reports whether value is an anchored, non-glob Git ref or
-// trailing-slash prefix under refs/.
+// trailing-slash prefix under refs/. It restricts characters to strict
+// printable ASCII ref characters so rule separators (`=`), control characters,
+// ASCII/Unicode whitespace, and Git revision/glob metacharacters are rejected.
 func ValidGitRef(value string) bool {
 	if value == "" || len(value) > maxIDLength || !strings.HasPrefix(value, "refs/") {
 		return false
 	}
-	if strings.ContainsAny(value, "*?[]\\ \t\r\n") || strings.Contains(value, "..") {
+	if strings.Contains(value, "..") || strings.Contains(value, "@{") || strings.HasSuffix(value, ".") {
 		return false
 	}
 	for index := 0; index < len(value); index++ {
-		if value[index] < 0x20 || value[index] == 0x7f {
+		b := value[index]
+		if b <= 0x20 || b >= 0x7f {
+			return false
+		}
+		switch b {
+		case '=', '~', '^', ':', '?', '*', '[', ']', '\\':
 			return false
 		}
 	}
@@ -449,7 +456,7 @@ func ValidGitRef(value string) bool {
 		return true
 	}
 	for _, segment := range strings.Split(trimmed, "/") {
-		if segment == "" || segment == "." || segment == ".." {
+		if segment == "" || segment == "." || segment == ".." || strings.HasSuffix(segment, ".lock") {
 			return false
 		}
 	}
