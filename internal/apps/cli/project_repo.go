@@ -3,12 +3,322 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"text/tabwriter"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/fault"
 )
+
+// resolveRepositoryName applies collision-free project namespacing for
+// `kodema repo create <name>`:
+//   - Names that already contain "/" (e.g. "org/repo" or "pomodoro/api") are kept verbatim.
+//   - Names matching the project ID (1-to-1 convention, e.g. "pomodoro" in project "pomodoro") are kept verbatim.
+//   - Any other bare name (e.g. "api" in project "pomodoro") is auto-namespaced as "<project>/<name>".
+func resolveRepositoryName(projectID, name string) string {
+	if strings.Contains(name, "/") {
+		return name
+	}
+	projectPrefix := strings.ToLower(strings.TrimSpace(projectID))
+	if projectPrefix == "" || name == projectID || name == projectPrefix {
+		return name
+	}
+	return projectPrefix + "/" + name
+}
+
+func isVersionConflictError(err error) bool {
+	if public, ok := errors.AsType[*api.Error](err); ok && public.Code == api.CodeVersionConflict {
+		return true
+	}
+	if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
+		return true
+	}
+	return false
+}
+
+func isUnsupportedOpenPolicyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(publicMessage(err)), `unknown field "policy"`)
+}
+
+func annotateRepositoryCreateError(err error, openPolicy bool) error {
+	if !openPolicy || !isUnsupportedOpenPolicyError(err) {
+		return err
+	}
+	return &hintedError{
+		err:  fmt.Errorf("the server does not yet support --open repository policy: %w", err),
+		hint: "upgrade the Kodema server or re-run without --open to create the repository with the default policy",
+	}
+}
+
+func formatInitRepoRecoveryCmd(repoName, defaultBranch string, openFlag, emptyFlag bool) string {
+	parts := []string{"kodema", "repo", "create", repoName}
+	if defaultBranch != "" && defaultBranch != api.DefaultRepositoryBranch {
+		parts = append(parts, "--default-branch", defaultBranch)
+	}
+	if openFlag {
+		parts = append(parts, "--open")
+	}
+	if emptyFlag {
+		parts = append(parts, "--empty")
+	}
+	return strings.Join(parts, " ")
+}
+
+type initResult struct {
+	ProjectID     string                      `json:"project_id"`
+	Name          string                      `json:"name"`
+	Version       uint64                      `json:"version"`
+	ActiveProject string                      `json:"active_project"`
+	EnvOverride   string                      `json:"env_override,omitempty"`
+	Policy        string                      `json:"policy,omitempty"`
+	Repository    *api.RepositoryCreateResult `json:"repository,omitempty"`
+}
+
+// runInit implements `kodema init <name>`: creates project <name>, provisions
+// its default 1-to-1 repository <name> (unless --no-repo), and sets the active
+// project context to <name>.
+func runInit(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
+	if hasHelpFlag(args) {
+		return runHelp(ports.Out, ports.Err, []string{"init"})
+	}
+	var (
+		nameFlag          string
+		defaultBranchFlag string
+		noRepoFlag        bool
+		openFlag          bool
+		emptyFlag         bool
+		copyMembersFlag   string
+		tenantFlag        string
+		creatorRolesFlags []string
+		outputFlag        string
+	)
+	spec := newArgSpec()
+	spec.stringFlag(&nameFlag, "--name")
+	spec.stringFlag(&defaultBranchFlag, "--default-branch", "--branch")
+	spec.boolFlag(&noRepoFlag, "--no-repo")
+	spec.boolFlag(&openFlag, "--open")
+	spec.boolFlag(&emptyFlag, "--empty")
+	spec.stringFlag(&copyMembersFlag, "--copy-members-from")
+	spec.stringFlag(&tenantFlag, "--tenant")
+	spec.listFlag(&creatorRolesFlags, "--creator-role", "--creator-roles")
+	spec.stringFlag(&outputFlag, "--output")
+	positionals, seen, err := spec.parse(args)
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
+		return usage(ports.Err, "init requires <name>")
+	}
+	if noRepoFlag && openFlag {
+		return usage(ports.Err, "--open cannot be combined with --no-repo")
+	}
+	if noRepoFlag && emptyFlag {
+		return usage(ports.Err, "--empty cannot be combined with --no-repo")
+	}
+	if noRepoFlag && seen["--default-branch"] {
+		return usage(ports.Err, "--default-branch cannot be combined with --no-repo")
+	}
+	format, err := resolveOutputFormat(outputFlag, config)
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	if err := config.Validate(); err != nil {
+		return usage(ports.Err, err.Error())
+	}
+
+	projectID := strings.TrimSpace(positionals[0])
+	displayName := strings.TrimSpace(nameFlag)
+	if displayName == "" {
+		displayName = projectID
+	}
+	projectReq := api.ProjectCreateRequest{
+		TenantID:        strings.TrimSpace(tenantFlag),
+		ProjectID:       projectID,
+		Name:            displayName,
+		CopyMembersFrom: strings.TrimSpace(copyMembersFlag),
+	}
+	if seen["--creator-role"] {
+		roles := parseCommaSeparatedList(creatorRolesFlags)
+		if roles == nil {
+			roles = []string{}
+		}
+		projectReq.CreatorRoles = &roles
+	}
+	if err := projectReq.Validate(); err != nil {
+		return usage(ports.Err, publicMessage(err))
+	}
+
+	defaultBranch := strings.TrimSpace(defaultBranchFlag)
+	if defaultBranch == "" {
+		defaultBranch = api.DefaultRepositoryBranch
+	}
+	repoReq := api.RepositoryCreateRequest{
+		ProjectID:     projectID,
+		Name:          projectID,
+		DefaultBranch: defaultBranch,
+	}
+	if openFlag {
+		repoReq.Policy = api.RepositoryPolicyOpen
+	}
+	if emptyFlag {
+		initFalse := false
+		repoReq.Init = &initFalse
+	}
+	if !noRepoFlag {
+		if err := repoReq.Validate(); err != nil {
+			return usage(ports.Err, publicMessage(err))
+		}
+	}
+	if ports.Client == nil {
+		return failure(ports.Err, fmt.Errorf("no public client is configured"))
+	}
+	if ports.Files == nil {
+		return failure(ports.Err, fmt.Errorf("no filesystem is configured"))
+	}
+
+	// Step 1: Create the project.
+	projectInput, err := json.Marshal(projectReq)
+	if err != nil {
+		return failure(ports.Err, err)
+	}
+	projectKey, err := makeIdempotencyKey("", "project.create", deps.Login.Random)
+	if err != nil {
+		return failure(ports.Err, err)
+	}
+	projectInvocation := api.Invocation{
+		Operation: "project.create",
+		Request: api.Request{
+			Input:          projectInput,
+			IdempotencyKey: projectKey,
+		},
+	}
+	if err := projectInvocation.Validate(); err != nil {
+		return usage(ports.Err, publicMessage(err))
+	}
+	projectRes, err := ports.Client.Invoke(ctx, projectInvocation)
+	if err != nil {
+		if isVersionConflictError(err) {
+			return failure(ports.Err, &hintedError{
+				err:  err,
+				hint: fmt.Sprintf("project %q already exists; run 'kodema use %s' to select it or 'kodema repo create <name>' to add repositories", projectID, projectID),
+			})
+		}
+		return failure(ports.Err, err)
+	}
+	var createdProject api.ProjectCreateResult
+	_ = json.Unmarshal(projectRes.Body, &createdProject)
+	if createdProject.ProjectID == "" {
+		createdProject.ProjectID = projectID
+	}
+
+	// Step 2: Provision the default 1-to-1 repository (unless --no-repo).
+	var createdRepo *api.RepositoryCreateResult
+	if !noRepoFlag {
+		repoInput, err := json.Marshal(repoReq)
+		if err != nil {
+			return failure(ports.Err, err)
+		}
+		repoKey, err := makeIdempotencyKey("", "repository.create", deps.Login.Random)
+		if err != nil {
+			return failure(ports.Err, err)
+		}
+		repoInvocation := api.Invocation{
+			Operation: "repository.create",
+			Request: api.Request{
+				Input:          repoInput,
+				IdempotencyKey: repoKey,
+			},
+		}
+		if err := repoInvocation.Validate(); err != nil {
+			return usage(ports.Err, publicMessage(err))
+		}
+		repoRes, err := ports.Client.Invoke(ctx, repoInvocation)
+		if err != nil {
+			if openFlag && isUnsupportedOpenPolicyError(err) {
+				retryCmd := formatInitRepoRecoveryCmd(projectID, defaultBranch, false, emptyFlag)
+				return failure(ports.Err, &hintedError{
+					err:  fmt.Errorf("created project %q, but the server does not yet support --open repository policy for default repository %q: %w", createdProject.ProjectID, projectID, err),
+					hint: fmt.Sprintf("project %q was created; upgrade the Kodema server, or run 'kodema use %s' and '%s' to create the repository with the default policy", createdProject.ProjectID, createdProject.ProjectID, retryCmd),
+				})
+			}
+			retryCmd := formatInitRepoRecoveryCmd(projectID, defaultBranch, openFlag, emptyFlag)
+			hint := fmt.Sprintf("project %q was created; run 'kodema use %s' and '%s' once ready", createdProject.ProjectID, createdProject.ProjectID, retryCmd)
+			if isVersionConflictError(err) {
+				hint = fmt.Sprintf("project %q was created, but repository %q already exists; run 'kodema use %s' to select the project", createdProject.ProjectID, projectID, createdProject.ProjectID)
+			}
+			return failure(ports.Err, &hintedError{
+				err:  fmt.Errorf("created project %q, but failed to create default repository %q: %w", createdProject.ProjectID, projectID, err),
+				hint: hint,
+			})
+		}
+		var repo api.RepositoryCreateResult
+		_ = json.Unmarshal(repoRes.Body, &repo)
+		if repo.Name == "" {
+			repo.Name = projectID
+		}
+		if repo.DefaultBranch == "" {
+			repo.DefaultBranch = defaultBranch
+		}
+		createdRepo = &repo
+	}
+
+	// Step 3: Persist active project context.
+	if _, err := saveActiveProject(ports.Files, deps, createdProject.ProjectID); err != nil {
+		if createdRepo != nil {
+			return failure(ports.Err, fmt.Errorf("created project %q and repository %q, but failed to save active project context: %w", createdProject.ProjectID, createdRepo.Name, err))
+		}
+		return failure(ports.Err, fmt.Errorf("created project %q, but failed to save active project context: %w", createdProject.ProjectID, err))
+	}
+
+	envOverride := strings.TrimSpace(resolveEnv(deps)("KODEMA_PROJECT"))
+	out := initResult{
+		ProjectID:     createdProject.ProjectID,
+		Name:          displayName,
+		Version:       createdProject.Version,
+		ActiveProject: createdProject.ProjectID,
+		Repository:    createdRepo,
+	}
+	if envOverride != "" && envOverride != createdProject.ProjectID {
+		out.EnvOverride = envOverride
+	}
+	if openFlag {
+		out.Policy = "open"
+	}
+	if format == OutputJSON {
+		if err := json.NewEncoder(ports.Out).Encode(out); err != nil {
+			return failure(ports.Err, err)
+		}
+		return ExitSuccess
+	}
+
+	fmt.Fprintf(ports.Out, "project_id\t%s\nname\t%s\nversion\t%d\nactive_project\t%s\n",
+		out.ProjectID, out.Name, out.Version, out.ActiveProject)
+	if out.EnvOverride != "" {
+		fmt.Fprintf(ports.Out, "env_override\t%s (KODEMA_PROJECT)\n", out.EnvOverride)
+	}
+	if out.Repository != nil {
+		fmt.Fprintf(ports.Out, "repository\t%s\nresource_id\t%s\ndefault_branch\t%s\n",
+			orDash(out.Repository.Name),
+			orDash(out.Repository.ResourceID),
+			orDash(out.Repository.DefaultBranch),
+		)
+		if out.Policy != "" {
+			fmt.Fprintf(ports.Out, "policy\t%s\n", out.Policy)
+		}
+		if out.Repository.InitialCommit != "" {
+			fmt.Fprintf(ports.Out, "initial_commit\t%s\n", out.Repository.InitialCommit)
+		}
+		if out.Repository.CloneURL != "" {
+			fmt.Fprintf(ports.Out, "clone_url\t%s\n", out.Repository.CloneURL)
+		}
+	}
+	return ExitSuccess
+}
 
 // runProject dispatches `kodema project <create|list>`.
 func runProject(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
@@ -226,6 +536,7 @@ func runRepoCreate(ctx context.Context, config Config, args []string, ports Port
 	}
 	var (
 		projectFlag        string
+		pathFlag           string
 		defaultBranchFlag  string
 		policyFlag         string
 		openFlag           bool
@@ -239,6 +550,7 @@ func runRepoCreate(ctx context.Context, config Config, args []string, ports Port
 	)
 	spec := newArgSpec()
 	spec.stringFlag(&projectFlag, "--project", "-p")
+	spec.stringFlag(&pathFlag, "--path")
 	spec.stringFlag(&defaultBranchFlag, "--default-branch", "--branch")
 	spec.stringFlag(&policyFlag, "--policy")
 	spec.boolFlag(&openFlag, "--open")
@@ -253,8 +565,14 @@ func runRepoCreate(ctx context.Context, config Config, args []string, ports Port
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
-		return usage(ports.Err, "repo create requires <name>")
+	if len(positionals) > 1 {
+		return usage(ports.Err, fmt.Sprintf("unexpected argument %q", positionals[1]))
+	}
+	if seen["--path"] && len(positionals) > 0 {
+		return usage(ports.Err, "--path cannot be combined with a positional repository <name>")
+	}
+	if len(positionals) == 0 && !seen["--path"] {
+		return usage(ports.Err, "repo create requires <name> (or --path <explicit>)")
 	}
 	format, err := resolveOutputFormat(outputFlag, config)
 	if err != nil {
@@ -263,9 +581,23 @@ func runRepoCreate(ctx context.Context, config Config, args []string, ports Port
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
+	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
-		return usage(ports.Err, "repo create requires --project <id> or KODEMA_PROJECT")
+		return usage(ports.Err, "repo create requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
+	}
+
+	var repoName string
+	if seen["--path"] {
+		repoName = strings.TrimSuffix(strings.TrimSpace(pathFlag), ".git")
+		if repoName == "" {
+			return usage(ports.Err, "--path requires a non-empty repository path")
+		}
+	} else {
+		rawName := strings.TrimSuffix(strings.TrimSpace(positionals[0]), ".git")
+		if rawName == "" {
+			return usage(ports.Err, "repo create requires <name> (or --path <explicit>)")
+		}
+		repoName = resolveRepositoryName(projectID, rawName)
 	}
 
 	policy := strings.TrimSpace(policyFlag)
@@ -278,7 +610,7 @@ func runRepoCreate(ctx context.Context, config Config, args []string, ports Port
 
 	req := api.RepositoryCreateRequest{
 		ProjectID:        projectID,
-		Name:             strings.TrimSuffix(strings.TrimSpace(positionals[0]), ".git"),
+		Name:             repoName,
 		DefaultBranch:    strings.TrimSpace(defaultBranchFlag),
 		Policy:           policy,
 		ResourceID:       strings.TrimSpace(resourceIDFlag),
@@ -325,7 +657,7 @@ func runRepoCreate(ctx context.Context, config Config, args []string, ports Port
 	}
 	result, err := ports.Client.Invoke(ctx, invocation)
 	if err != nil {
-		return failure(ports.Err, err)
+		return failure(ports.Err, annotateRepositoryCreateError(err, policy == api.RepositoryPolicyOpen))
 	}
 	if format == OutputJSON {
 		if err := renderResult(ports.Out, OutputJSON, result); err != nil {
@@ -391,9 +723,9 @@ func runRepoGrant(ctx context.Context, config Config, args []string, ports Ports
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
+	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
-		return usage(ports.Err, "repo grant requires --project <id> or KODEMA_PROJECT")
+		return usage(ports.Err, "repo grant requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
 	}
 
 	svc := strings.TrimSpace(serviceFlag)
@@ -493,9 +825,9 @@ func runRepoProtect(ctx context.Context, config Config, args []string, ports Por
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
+	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
-		return usage(ports.Err, "repo protect requires --project <id> or KODEMA_PROJECT")
+		return usage(ports.Err, "repo protect requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
 	}
 
 	req := api.RepositoryProtectRequest{
@@ -572,9 +904,9 @@ func runRepoList(ctx context.Context, config Config, args []string, ports Ports,
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
+	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
-		return usage(ports.Err, "repo list requires --project <id> or KODEMA_PROJECT")
+		return usage(ports.Err, "repo list requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
 	}
 	if err := (api.RepositoryListRequest{ProjectID: projectID}).Validate(); err != nil {
 		return usage(ports.Err, publicMessage(err))

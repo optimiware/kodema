@@ -89,9 +89,9 @@ func runPipelineApply(ctx context.Context, config Config, args []string, ports P
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
+	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
-		return usage(ports.Err, "pipeline apply requires a configured project")
+		return usage(ports.Err, "pipeline apply requires a configured project (--project <id>, KODEMA_PROJECT, or 'kodema use <project>')")
 	}
 	directory := positionals[0]
 	if ports.Files == nil {
@@ -239,9 +239,9 @@ func runPipelineList(ctx context.Context, config Config, args []string, ports Po
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
+	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
-		return usage(ports.Err, "pipeline list requires --project <id> or KODEMA_PROJECT")
+		return usage(ports.Err, "pipeline list requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
 	}
 	if err := (api.PipelineListRequest{ProjectID: projectID}).Validate(); err != nil {
 		return usage(ports.Err, publicMessage(err))
@@ -353,9 +353,9 @@ func runPipelineShow(ctx context.Context, config Config, args []string, ports Po
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
+	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
-		return usage(ports.Err, "pipeline show requires --project <id> or KODEMA_PROJECT")
+		return usage(ports.Err, "pipeline show requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
 	}
 	if ports.Client == nil {
 		return failure(ports.Err, fmt.Errorf("no public client is configured"))
@@ -481,9 +481,9 @@ func runPipelineDelete(ctx context.Context, config Config, args []string, ports 
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
+	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
-		return usage(ports.Err, "pipeline delete requires --project <id> or KODEMA_PROJECT")
+		return usage(ports.Err, "pipeline delete requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
 	}
 	if ports.Client == nil {
 		return failure(ports.Err, fmt.Errorf("no public client is configured"))
@@ -621,9 +621,9 @@ func runRun(ctx context.Context, config Config, args []string, ports Ports, deps
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
+	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
-		return usage(ports.Err, "run requires --project <id> or KODEMA_PROJECT")
+		return usage(ports.Err, "run requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
 	}
 	if ports.Files == nil {
 		return failure(ports.Err, fmt.Errorf("no filesystem is configured"))

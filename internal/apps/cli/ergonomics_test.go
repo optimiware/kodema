@@ -800,7 +800,7 @@ func TestWhoamiAndMemberListShowHumanLabels(t *testing.T) {
 	}
 
 	ports, out, errOut = testPorts(transport)
-	code = cli.RunWithDeps(context.Background(), cfg, []string{"member", "list"}, ports, cli.CommandDeps{
+	code = cli.RunWithDeps(context.Background(), cfg, []string{"member", "list", "--project", "shop"}, ports, cli.CommandDeps{
 		Login: cli.LoginRuntime{Store: store},
 	})
 	if code != cli.ExitSuccess {

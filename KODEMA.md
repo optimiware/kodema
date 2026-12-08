@@ -459,8 +459,9 @@ Container Git commands clone/fetch/push and verify commits named by inputs or ou
 ```text
 <tenant>/admin
 <tenant>/context
+<tenant>/<project>                 # default 1-to-1 repository (created by `kodema init <project>`)
 <tenant>/<project>/context
-<tenant>/<project>/<component>
+<tenant>/<project>/<component>     # auto-namespaced by `kodema repo create <component>` inside <project>
 <tenant>/<project>/deploy
 ```
 
@@ -558,7 +559,7 @@ Recipes own readiness checks and reconciliation: successful command exit alone d
 
 Use one Go module structured around the hexagonal Control Plane and isolated first-party apps: `api` and `client` at the public contract waist; `internal/engine` (pure execution state machine), `internal/control` (pure domain capabilities), `internal/adapter` (concrete persistence, runtime, and infrastructure integrations), `internal/transport` (shared router, REST, MCP), and `internal/server` (one explicit Control Plane composition) on the inside; and `internal/apps` (independent first-party programs sharing no server internals and isolated from each other) on the outside. Prefer standard-library facilities, ordinary SQL, and small consumer-owned interfaces; native Git stays in its independent app. Colocate explicit business transitions and domain invariants with their owning capability/service. Add abstractions only for concrete boundaries or demonstrated reuse. Request answers enter through authorized Control Plane operations, not a second workflow engine.
 
-The single entrypoint is `kodema`, one static binary in three places. It is the control plane and its independent apps: `serve` for the Control Plane (including Engine); `git serve`, `git hook`, `git provision-tenant`, and `git provision-repository` for the Git app; `agent`; `services`; `sandbox serve`; `migrate`; and `bootstrap-admin`. It is the client on a workstation: `login`, `run`, `inbox`, `approve`, `logs`, `task`, `pipeline`, `call`, and the other commands over the public API. It is the toolbox mounted into every container action. A command starts only what it names: a client command opens no store and starts no server. App and client code keep their import boundary—the public `api` and `client`—whatever binary links them. Other workload tools remain ordinary image dependencies.
+The single entrypoint is `kodema`, one static binary in three places. It is the control plane and its independent apps: `serve` for the Control Plane (including Engine); `git serve`, `git hook`, `git provision-tenant`, and `git provision-repository` for the Git app; `agent`; `services`; `sandbox serve`; `migrate`; and `bootstrap-admin`. It is the client on a workstation: `login`, `init`, `use`, `run`, `inbox`, `approve`, `logs`, `task`, `pipeline`, `project`, `repo`, `member`, `call`, and the other commands over the public API. Project-scoped client commands resolve the target project from explicit `-p`/`--project`, then `KODEMA_PROJECT`, then the active project persisted by `kodema use`; tenant-scoped commands such as `kodema member` never inherit an active project implicitly. It is the toolbox mounted into every container action. A command starts only what it names: a client command opens no store and starts no server. App and client code keep their import boundary—the public `api` and `client`—whatever binary links them. Other workload tools remain ordinary image dependencies.
 
 ### Execution environments
 

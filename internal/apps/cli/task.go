@@ -99,9 +99,9 @@ func runTaskCreate(ctx context.Context, config Config, args []string, ports Port
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
+	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
-		return usage(ports.Err, fmt.Sprintf("task %s requires --project <id> or KODEMA_PROJECT", subcmd))
+		return usage(ports.Err, fmt.Sprintf("task %s requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'", subcmd))
 	}
 	if strings.TrimSpace(titleFlag) == "" {
 		return usage(ports.Err, fmt.Sprintf("task %s requires --title <text>", subcmd))
@@ -382,7 +382,7 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 		return failure(ports.Err, fmt.Errorf("no public client is configured"))
 	}
 
-	projectID := resolveProject(projectFlag, config, deps)
+	projectID := resolveProject(projectFlag, config, ports, deps)
 	pipelineTarget, resolvedByName, resolveErr := resolveTaskPipelineTarget(ctx, ports, projectID, strings.TrimSpace(pipelineFlag))
 	if resolveErr != nil {
 		return failure(ports.Err, resolveErr)
@@ -518,7 +518,7 @@ func resolveTaskPipelineTarget(ctx context.Context, ports Ports, projectID, targ
 		return target, false, nil
 	}
 	if projectID == "" {
-		return "", false, fmt.Errorf("resolving pipeline name %q requires --project <id> or KODEMA_PROJECT", target)
+		return "", false, fmt.Errorf("resolving pipeline name %q requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'", target)
 	}
 	resolved, found, err := resolvePipelineIDByName(ctx, ports, projectID, target)
 	if err != nil {
@@ -1117,9 +1117,9 @@ func runTaskList(ctx context.Context, config Config, args []string, ports Ports,
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
+	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
-		return usage(ports.Err, "task list requires --project <id> or KODEMA_PROJECT")
+		return usage(ports.Err, "task list requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
 	}
 	if ports.Client == nil {
 		return failure(ports.Err, fmt.Errorf("no public client is configured"))
