@@ -400,7 +400,7 @@ func hoistGlobalFlags(args []string) []string {
 		return args
 	}
 	subcmd := args[subcmdIdx]
-	if subcmd == "help" || subcmd == "version" || subcmd == "harness" || subcmd == "sandbox" {
+	if subcmd == "help" || subcmd == "version" || subcmd == "harness" || subcmd == "sandbox" || subcmd == "step" {
 		return args
 	}
 	isGitConfigure := subcmd == "git" && subcmdIdx+1 < len(args) && args[subcmdIdx+1] == "configure"

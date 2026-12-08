@@ -33,6 +33,7 @@ type CommandDeps struct {
 	ContextFile            string
 	GitConfig              func(ctx context.Context, args []string) error
 	GitRun                 func(ctx context.Context, dir string, args []string) (string, error)
+	StepExec               func(ctx context.Context, dir string, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error)
 	Env                    func(string) string
 	Environ                func() []string
 }

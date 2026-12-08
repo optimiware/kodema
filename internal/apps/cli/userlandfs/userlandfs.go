@@ -49,6 +49,11 @@ func (FileSystem) WriteFile(name string, data []byte, perm fs.FileMode) error {
 	return os.WriteFile(name, data, perm)
 }
 
+// MkdirAll creates a directory path and any missing parents with perm.
+func (FileSystem) MkdirAll(name string, perm fs.FileMode) error {
+	return os.MkdirAll(name, perm)
+}
+
 // ReplaceFile atomically replaces one file with data and the final mode perm.
 //
 // Missing parent directories are created with mode 0700; an existing directory
