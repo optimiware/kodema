@@ -18,15 +18,10 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/client"
-	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
 
 const (
-	// taskCommentMaxRetries bounds optimistic-concurrency retries on task.comment
-	// when the server returns version_conflict.
-	taskCommentMaxRetries = 3
-
 	// defaultTurnMode is the default interactive harness turn mode.
 	defaultTurnMode = "chat"
 
@@ -61,16 +56,6 @@ func isValidTurnSession(session string) bool {
 	return session == "" || session == "fresh" || session == "reuse"
 }
 
-func isVersionConflictError(err error) bool {
-	if public, ok := errors.AsType[*api.Error](err); ok && public.Code == api.CodeVersionConflict {
-		return true
-	}
-	if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
-		return true
-	}
-	return false
-}
-
 // resolvePromptOutputFormat resolves --output json|text (also accepting table
 // as text) for `kodema task prompt`.
 func resolvePromptOutputFormat(flagValue string, config Config) (string, error) {
@@ -95,12 +80,8 @@ func resolvePromptOutputFormat(flagValue string, config Config) (string, error) 
 	return "text", nil
 }
 
-// postTaskCommentWithRetry posts one conversation comment to taskID using
-// optimistic concurrency: it uses initialTask on the first attempt when
-// provided (falling back to task.read), and re-reads ContentVersion via
-// task.read on version_conflict up to taskCommentMaxRetries times with the same
-// idempotency key. Returns the committed comment result and the pre-comment
-// task snapshot observed on the winning attempt.
+// postTaskCommentWithRetry posts one conversation comment to taskID via the
+// shared optimistic-concurrency helper in task.go.
 func postTaskCommentWithRetry(
 	ctx context.Context,
 	ports Ports,
@@ -110,67 +91,10 @@ func postTaskCommentWithRetry(
 	references []string,
 	initialTask *api.TaskReadResult,
 ) (api.TaskCommentResult, api.TaskReadResult, error) {
-	req := api.TaskCommentRequest{
-		TaskID:     taskID,
-		Body:       body,
-		References: references,
-	}
-	if err := req.Validate(); err != nil {
-		return api.TaskCommentResult{}, api.TaskReadResult{}, err
-	}
-	rawInput, err := json.Marshal(req)
-	if err != nil {
-		return api.TaskCommentResult{}, api.TaskReadResult{}, err
-	}
-	key, err := makeIdempotencyKey("", "task.comment", deps.Login.Random)
-	if err != nil {
-		return api.TaskCommentResult{}, api.TaskReadResult{}, err
-	}
-
-	var lastErr error
-	for attempt := 0; attempt <= taskCommentMaxRetries; attempt++ {
-		var taskView api.TaskReadResult
-		if attempt == 0 && initialTask != nil && initialTask.TaskID == taskID {
-			taskView = *initialTask
-		} else {
-			_, fetched, readErr := fetchTaskRead(ctx, ports, taskID)
-			if readErr != nil {
-				return api.TaskCommentResult{}, api.TaskReadResult{}, readErr
-			}
-			taskView = fetched
-		}
-		var expectedVer *uint64
-		if taskView.ContentVersion > 0 {
-			v := taskView.ContentVersion
-			expectedVer = &v
-		}
-		inv := api.Invocation{
-			Operation: "task.comment",
-			Request: api.Request{
-				Input:           rawInput,
-				ExpectedVersion: expectedVer,
-				IdempotencyKey:  key,
-			},
-		}
-		if err := inv.Validate(); err != nil {
-			return api.TaskCommentResult{}, api.TaskReadResult{}, err
-		}
-		res, callErr := ports.Client.Invoke(ctx, inv)
-		if callErr == nil {
-			var committed api.TaskCommentResult
-			if len(res.Body) > 0 {
-				if err := json.Unmarshal(res.Body, &committed); err != nil {
-					return api.TaskCommentResult{}, taskView, fmt.Errorf("invalid task.comment response: %w", err)
-				}
-			}
-			return committed, taskView, nil
-		}
-		lastErr = callErr
-		if !isVersionConflictError(callErr) || attempt == taskCommentMaxRetries {
-			break
-		}
-	}
-	return api.TaskCommentResult{}, api.TaskReadResult{}, lastErr
+	_, committed, taskView, err := postTaskCommentWithSnapshot(
+		ctx, ports, deps, taskID, body, references, nil, "", initialTask,
+	)
+	return committed, taskView, err
 }
 
 // resolveTurnService returns explicit when provided; otherwise it queries
@@ -1073,7 +997,7 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 		return usage(ports.Err, err.Error())
 	}
 
-	projectID := resolveProject(projectFlag, config, deps)
+	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" && (pipelineTarget == "" || !noWatchFlag || strings.Contains(pipelineTarget, ".")) {
 		return usage(ports.Err, "task prompt requires --project <id> or KODEMA_PROJECT")
 	}
@@ -1601,7 +1525,7 @@ func (s *chatSession) recordEvent(evt api.StreamEvent, data map[string]any) {
 		switch evt.Type {
 		case "task.question":
 			s.recentQuestion = true
-		case "task.reply":
+		case "task.reply", "task.cancelled", "task.completed":
 			s.recentQuestion = false
 		}
 	}
@@ -1786,7 +1710,7 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, deps)
+	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
 		return usage(ports.Err, "task chat requires --project <id> or KODEMA_PROJECT")
 	}
@@ -1990,12 +1914,15 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 				errOut.Println("usage: /note <message>")
 				continue
 			}
+			session.setLocalTurnActive(true)
 			res, _, noteErr := postTaskCommentWithRetry(ctx, ports, deps, taskID, noteMsg, nil, nil)
 			if noteErr != nil {
+				session.setLocalTurnActive(false)
 				errOut.Printf("error: %v\n", noteErr)
 				continue
 			}
 			session.markLocalPost(noteMsg)
+			session.setLocalTurnActive(false)
 			out.Printf("note posted (content_version=%d)\n", res.ContentVersion)
 			continue
 		}
@@ -2139,14 +2066,16 @@ func handleChatPipelineRun(
 	listenerDone <-chan struct{},
 	out, errOut *lockedWriter,
 ) {
-	session.setLocalTurnActive(true)
-	defer session.setLocalTurnActive(false)
-
 	_, taskView, err := fetchTaskRead(ctx, ports, session.taskID)
 	if err != nil {
 		errOut.Printf("error: %v\n", err)
 		return
 	}
+	for _, msg := range session.applyTaskSync(taskView) {
+		_, _ = out.Write([]byte(formatTaskMessageBlock(msg)))
+	}
+	session.setLocalTurnActive(true)
+	defer session.setLocalTurnActive(false)
 	if err := validateTaskStateForTurn(taskView); err != nil {
 		errOut.Printf("error: %v\n", err)
 		return
@@ -2316,6 +2245,9 @@ func awaitChatTurn(
 	var newMessages []api.TaskMessage
 	_, afterTask, readErr := fetchTaskRead(ctx, ports, session.taskID)
 	if readErr != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		if finalState == "eof" {
 			errOut.Printf("error: event stream closed before execution %s reached a terminal state\n", execID)
 			return
@@ -2330,6 +2262,9 @@ func awaitChatTurn(
 		session.advanceRenderedMessages(len(afterTask.Messages), postedBody)
 	}
 	if finalState == "eof" {
+		if ctx.Err() != nil {
+			return
+		}
 		errOut.Printf("error: event stream closed before execution %s reached a terminal state\n", execID)
 		return
 	}
