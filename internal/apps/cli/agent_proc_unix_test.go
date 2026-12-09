@@ -106,7 +106,11 @@ func TestCheckAgentProxyReadyAndAllocPort(t *testing.T) {
 
 func TestMatchProcessArgsTokenBoundaries(t *testing.T) {
 	ocMarker := opencodeProcessMarker(4096)
-	svcMarker := serviceProcessMarker("opencode-app")
+	svcMarker := serviceProcessMarker("opencode", "opencode-app")
+	claudeMarker := serviceProcessMarker("claude", "claude-app")
+	codexMarker := serviceProcessMarker("codex", "codex-app")
+	piMarker := serviceProcessMarker("pi", "pi-app")
+	emptyKindMarker := serviceProcessMarker("", "opencode-app")
 
 	cases := []struct {
 		name   string
@@ -142,6 +146,36 @@ func TestMatchProcessArgsTokenBoundaries(t *testing.T) {
 			name:   "service exact match with intervening flags",
 			argv:   []string{"/usr/local/bin/kodema", "services", "--kind", "opencode", "--mode", "worktree", "--service", "opencode-app"},
 			marker: svcMarker,
+			want:   true,
+		},
+		{
+			name:   "v1 empty kind defaults to opencode marker",
+			argv:   []string{"/usr/local/bin/kodema", "services", "--kind", "opencode", "--service", "opencode-app"},
+			marker: emptyKindMarker,
+			want:   true,
+		},
+		{
+			name:   "claude service marker matches claude process",
+			argv:   []string{"/usr/local/bin/kodema", "services", "--kind", "claude", "--service", "claude-app"},
+			marker: claudeMarker,
+			want:   true,
+		},
+		{
+			name:   "claude service marker does NOT match codex process",
+			argv:   []string{"/usr/local/bin/kodema", "services", "--kind", "codex", "--service", "claude-app"},
+			marker: claudeMarker,
+			want:   false,
+		},
+		{
+			name:   "codex service marker matches codex process",
+			argv:   []string{"/usr/local/bin/kodema", "services", "--kind", "codex", "--service", "codex-app"},
+			marker: codexMarker,
+			want:   true,
+		},
+		{
+			name:   "pi service marker matches pi process",
+			argv:   []string{"/usr/local/bin/kodema", "services", "--kind", "pi", "--service", "pi-app"},
+			marker: piMarker,
 			want:   true,
 		},
 		{

@@ -16,21 +16,30 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/fault"
 )
 
 const (
-	defaultAgentKind              = "opencode"
+	agentKindOpenCode             = "opencode"
+	agentKindClaude               = "claude"
+	agentKindCodex                = "codex"
+	agentKindPi                   = "pi"
+	defaultAgentKind              = agentKindOpenCode
 	defaultAgentOpenCodeBin       = "opencode"
 	defaultAgentReadyAttempts     = 50
 	defaultAgentReadyInterval     = 200 * time.Millisecond
+	defaultAgentCLIStartupChecks  = 5
+	defaultAgentEarlyExitLogLines = 20
+	maxAgentEarlyExitLogBytes     = 4096
 	defaultAgentLogLines          = 100
 	defaultAgentLogFollowInterval = 200 * time.Millisecond
 	agentStateFileVersion         = 1
@@ -63,33 +72,38 @@ type AgentRuntime struct {
 	ReadLog            func(path string) ([]byte, error)
 	ReadyAttempts      int
 	ReadyInterval      time.Duration
+	StartupChecks      int
 }
 
 // agentState is the non-secret runtime metadata persisted at
 // <agents-root>/<name>/state.json (mode 0600). It NEVER contains tokens,
 // passwords, or proxy API keys.
 type agentState struct {
-	Version      int        `json:"version"`
-	Name         string     `json:"name"`
-	Kind         string     `json:"kind"`
-	TenantID     string     `json:"tenant_id"`
-	ProjectID    string     `json:"project_id"`
-	Repo         string     `json:"repo"`
-	Model        string     `json:"model,omitempty"`
-	Agent        string     `json:"agent,omitempty"`
-	ServerURL    string     `json:"server_url"`
-	GitURL       string     `json:"git_url"`
-	StateDir     string     `json:"state_dir"`
-	OpenCodeURL  string     `json:"opencode_url"`
-	OpenCodePort int        `json:"opencode_port"`
-	ProxyAddr    string     `json:"proxy_addr"`
-	ProxyPort    int        `json:"proxy_port"`
-	OpenCodePID  int        `json:"opencode_pid"`
-	ServicePID   int        `json:"service_pid"`
-	OpenCodeLog  string     `json:"opencode_log"`
-	ServiceLog   string     `json:"service_log"`
-	StartedAt    time.Time  `json:"started_at"`
-	StoppedAt    *time.Time `json:"stopped_at,omitempty"`
+	Version        int        `json:"version"`
+	Name           string     `json:"name"`
+	Kind           string     `json:"kind"`
+	TenantID       string     `json:"tenant_id"`
+	ProjectID      string     `json:"project_id"`
+	Repo           string     `json:"repo"`
+	Model          string     `json:"model,omitempty"`
+	Agent          string     `json:"agent,omitempty"`
+	Provider       string     `json:"provider,omitempty"`
+	HarnessBin     string     `json:"harness_bin,omitempty"`
+	HarnessArgs    []string   `json:"harness_args,omitempty"`
+	MaxConcurrency int        `json:"max_concurrency,omitempty"`
+	ServerURL      string     `json:"server_url"`
+	GitURL         string     `json:"git_url"`
+	StateDir       string     `json:"state_dir"`
+	OpenCodeURL    string     `json:"opencode_url,omitempty"`
+	OpenCodePort   int        `json:"opencode_port,omitempty"`
+	ProxyAddr      string     `json:"proxy_addr,omitempty"`
+	ProxyPort      int        `json:"proxy_port,omitempty"`
+	OpenCodePID    int        `json:"opencode_pid,omitempty"`
+	ServicePID     int        `json:"service_pid"`
+	OpenCodeLog    string     `json:"opencode_log,omitempty"`
+	ServiceLog     string     `json:"service_log"`
+	StartedAt      time.Time  `json:"started_at"`
+	StoppedAt      *time.Time `json:"stopped_at,omitempty"`
 }
 
 type agentStatusView struct {
@@ -100,10 +114,13 @@ type agentStatusView struct {
 	Repo           string     `json:"repo"`
 	Model          string     `json:"model,omitempty"`
 	Agent          string     `json:"agent,omitempty"`
+	Provider       string     `json:"provider,omitempty"`
+	HarnessBin     string     `json:"harness_bin,omitempty"`
+	MaxConcurrency int        `json:"max_concurrency,omitempty"`
 	Status         string     `json:"status"`
 	AlreadyRunning bool       `json:"already_running,omitempty"`
 	ServiceCreated bool       `json:"service_created,omitempty"`
-	OpenCodeAlive  bool       `json:"opencode_alive"`
+	OpenCodeAlive  *bool      `json:"opencode_alive,omitempty"`
 	ServiceAlive   bool       `json:"service_alive"`
 	OpenCodePID    int        `json:"opencode_pid,omitempty"`
 	ServicePID     int        `json:"service_pid,omitempty"`
@@ -122,6 +139,7 @@ type agentListStatusView struct {
 
 type agentDownView struct {
 	Service         string `json:"service"`
+	Kind            string `json:"kind,omitempty"`
 	Project         string `json:"project,omitempty"`
 	Status          string `json:"status"`
 	AlreadyStopped  bool   `json:"already_stopped,omitempty"`
@@ -194,6 +212,9 @@ func resolveAgentRuntime(ports Ports, deps CommandDeps) AgentRuntime {
 	if rt.ReadyInterval <= 0 {
 		rt.ReadyInterval = defaultAgentReadyInterval
 	}
+	if rt.StartupChecks <= 0 {
+		rt.StartupChecks = defaultAgentCLIStartupChecks
+	}
 	return rt
 }
 
@@ -254,8 +275,47 @@ func validTenantID(tenantID string) bool {
 	return (api.TenantCreateRequest{TenantID: trimmed, Name: "tenant"}).Validate() == nil
 }
 
+func normalizeAgentKind(raw string) string {
+	k := strings.ToLower(strings.TrimSpace(raw))
+	if k == "" {
+		return defaultAgentKind
+	}
+	return k
+}
+
+func isValidAgentKind(kind string) bool {
+	switch kind {
+	case agentKindOpenCode, agentKindClaude, agentKindCodex, agentKindPi:
+		return true
+	default:
+		return false
+	}
+}
+
+func isCLIAgentKind(kind string) bool {
+	switch kind {
+	case agentKindClaude, agentKindCodex, agentKindPi:
+		return true
+	default:
+		return false
+	}
+}
+
+func effectiveAgentKind(st agentState) string {
+	return normalizeAgentKind(st.Kind)
+}
+
+func defaultHarnessBinForKind(kind string) string {
+	switch kind {
+	case agentKindClaude, agentKindCodex, agentKindPi:
+		return kind
+	default:
+		return defaultAgentOpenCodeBin
+	}
+}
+
 func defaultAgentServiceName(kind, projectID string) string {
-	return kind + "-" + projectID
+	return normalizeAgentKind(kind) + "-" + projectID
 }
 
 func validateAgentName(name string) error {
@@ -284,6 +344,37 @@ func validateAgentModel(model string) error {
 	for i := 0; i < len(model); i++ {
 		if model[i] < 0x20 || model[i] == 0x7f {
 			return fmt.Errorf("model %q contains invalid control characters", model)
+		}
+	}
+	return nil
+}
+
+func validateAgentCLIFlagValue(label, value string) error {
+	if value == "" {
+		return nil
+	}
+	if strings.HasPrefix(value, "-") {
+		return fmt.Errorf("%s %q must not start with '-'", label, value)
+	}
+	for _, r := range value {
+		if r <= 0x20 || r == 0x7f || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return fmt.Errorf("%s %q contains invalid whitespace or control characters", label, value)
+		}
+	}
+	return nil
+}
+
+func validateAgentHarnessBin(bin string) error {
+	if strings.ContainsAny(bin, "\x00\r\n") {
+		return fmt.Errorf("harness binary path %q contains invalid control characters", bin)
+	}
+	return nil
+}
+
+func validateAgentHarnessArgs(args []string) error {
+	for _, arg := range args {
+		if strings.ContainsRune(arg, '\x00') {
+			return errors.New("--harness-arg must not contain NUL bytes")
 		}
 	}
 	return nil
@@ -672,7 +763,7 @@ func shouldStripAgentServiceEnvKey(key string) bool {
 		"KODEMA_GIT_URL", "KODEMA_PROJECT", "KODEMA_TENANT":
 		return true
 	}
-	for _, prefix := range []string{"KODEMA_SERVICE_", "KODEMA_OPENCODE_", "KODEMA_EMAIL_"} {
+	for _, prefix := range []string{"KODEMA_SERVICE_", "KODEMA_OPENCODE_", "KODEMA_HARNESS_", "KODEMA_EMAIL_"} {
 		if strings.HasPrefix(key, prefix) {
 			return true
 		}
@@ -692,7 +783,9 @@ func buildAgentServiceEnv(parentEnv []string, proxyKey string) []string {
 		}
 		filtered = append(filtered, entry)
 	}
-	filtered = append(filtered, "KODEMA_OPENCODE_LLM_PROXY_API_KEY="+proxyKey)
+	if proxyKey != "" {
+		filtered = append(filtered, "KODEMA_OPENCODE_LLM_PROXY_API_KEY="+proxyKey)
+	}
 	return filtered
 }
 
@@ -743,41 +836,55 @@ func opencodeProcessMarker(port int) string {
 	return "opencode serve"
 }
 
-func serviceProcessMarker(serviceID string) string {
+func serviceProcessMarker(kind, serviceID string) string {
+	k := normalizeAgentKind(kind)
 	if serviceID != "" {
-		return fmt.Sprintf("--kind opencode --service %s", serviceID)
+		return fmt.Sprintf("--kind %s --service %s", k, serviceID)
 	}
-	return "services --kind opencode"
+	return fmt.Sprintf("services --kind %s", k)
 }
 
 func evaluateAgentStatus(st agentState, rt AgentRuntime) agentStatusView {
-	opencodeAlive := st.OpenCodePID > 0 && rt.ProcessAlive(st.OpenCodePID, opencodeProcessMarker(st.OpenCodePort))
-	serviceAlive := st.ServicePID > 0 && rt.ProcessAlive(st.ServicePID, serviceProcessMarker(st.Name))
-	status := "stopped"
-	switch {
-	case opencodeAlive && serviceAlive:
+	kind := effectiveAgentKind(st)
+	serviceAlive := st.ServicePID > 0 && rt.ProcessAlive(st.ServicePID, serviceProcessMarker(kind, st.Name))
+	var (
+		opencodeAlive bool
+		opencodePtr   *bool
+		status        = "stopped"
+	)
+	if kind == agentKindOpenCode {
+		opencodeAlive = st.OpenCodePID > 0 && rt.ProcessAlive(st.OpenCodePID, opencodeProcessMarker(st.OpenCodePort))
+		opencodePtr = &opencodeAlive
+		switch {
+		case opencodeAlive && serviceAlive:
+			status = "running"
+		case opencodeAlive || serviceAlive:
+			status = "degraded"
+		}
+	} else if serviceAlive {
 		status = "running"
-	case opencodeAlive || serviceAlive:
-		status = "degraded"
 	}
 	view := agentStatusView{
-		Service:       st.Name,
-		Kind:          st.Kind,
-		TenantID:      st.TenantID,
-		Project:       st.ProjectID,
-		Repo:          st.Repo,
-		Model:         st.Model,
-		Agent:         st.Agent,
-		Status:        status,
-		OpenCodeAlive: opencodeAlive,
-		ServiceAlive:  serviceAlive,
-		OpenCodeURL:   st.OpenCodeURL,
-		ProxyAddr:     st.ProxyAddr,
-		StateDir:      st.StateDir,
-		OpenCodeLog:   st.OpenCodeLog,
-		ServiceLog:    st.ServiceLog,
-		StartedAt:     st.StartedAt,
-		StoppedAt:     st.StoppedAt,
+		Service:        st.Name,
+		Kind:           kind,
+		TenantID:       st.TenantID,
+		Project:        st.ProjectID,
+		Repo:           st.Repo,
+		Model:          st.Model,
+		Agent:          st.Agent,
+		Provider:       st.Provider,
+		HarnessBin:     st.HarnessBin,
+		MaxConcurrency: st.MaxConcurrency,
+		Status:         status,
+		OpenCodeAlive:  opencodePtr,
+		ServiceAlive:   serviceAlive,
+		OpenCodeURL:    st.OpenCodeURL,
+		ProxyAddr:      st.ProxyAddr,
+		StateDir:       st.StateDir,
+		OpenCodeLog:    st.OpenCodeLog,
+		ServiceLog:     st.ServiceLog,
+		StartedAt:      st.StartedAt,
+		StoppedAt:      st.StoppedAt,
 	}
 	if opencodeAlive {
 		view.OpenCodePID = st.OpenCodePID
@@ -819,11 +926,11 @@ func fetchCallerTenantID(ctx context.Context, ports Ports) (string, error) {
 	return tenantID, nil
 }
 
-func ensureProjectOpenCodeService(
+func ensureProjectAgentService(
 	ctx context.Context,
 	ports Ports,
 	deps CommandDeps,
-	projectID, serviceID string,
+	projectID, serviceID, kind string,
 ) (version uint64, created bool, err error) {
 	services, _, _, err := fetchAllServices(ctx, ports, projectID)
 	if err != nil {
@@ -892,7 +999,7 @@ func ensureProjectOpenCodeService(
 			}
 			return 0, false, &hintedError{
 				err:  fmt.Errorf("service %q already exists in another scope: %w", serviceID, err),
-				hint: fmt.Sprintf("choose a distinct agent name (for example 'kodema agent up opencode-%s')", projectID),
+				hint: fmt.Sprintf("choose a distinct agent name (for example 'kodema agent up %s')", defaultAgentServiceName(kind, projectID)),
 			}
 		}
 		return 0, false, err
@@ -1045,25 +1152,55 @@ func waitUntilReady(
 	return errors.New("timed out waiting for readiness")
 }
 
+func readAgentLogTail(readLog func(string) ([]byte, error), logPath string, lines, maxBytes int) string {
+	if readLog == nil || strings.TrimSpace(logPath) == "" {
+		return ""
+	}
+	data, err := readLog(logPath)
+	if err != nil || len(data) == 0 {
+		return ""
+	}
+	tail := bytes.TrimSpace(tailLinesBytes(data, lines))
+	if len(tail) == 0 {
+		return ""
+	}
+	if maxBytes > 0 && len(tail) > maxBytes {
+		tail = tail[len(tail)-maxBytes:]
+	}
+	return string(tail)
+}
+
+func formatAgentEarlyExitError(kind string, pid int, logPath string, readLog func(string) ([]byte, error)) error {
+	base := fmt.Sprintf("kodema %s service (pid %d) exited before becoming ready (see %s)", kind, pid, logPath)
+	if tail := readAgentLogTail(readLog, logPath, defaultAgentEarlyExitLogLines, maxAgentEarlyExitLogBytes); tail != "" {
+		return fmt.Errorf("%s:\n%s", base, tail)
+	}
+	return errors.New(base)
+}
+
 // runAgentUp implements `kodema agent up [name]`.
 func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
 	if hasHelpFlag(args) {
 		return runHelp(ports.Out, ports.Err, []string{"agent", "up"})
 	}
 	var (
-		projectFlag      string
-		repoFlag         string
-		modelFlag        string
-		agentFlag        string
-		kindFlag         string
-		tenantFlag       string
-		gitURLFlag       string
-		ttlFlag          string
-		opencodePortFlag string
-		proxyPortFlag    string
-		opencodeBinFlag  string
-		stateDirFlag     string
-		outputFlag       string
+		projectFlag        string
+		repoFlag           string
+		modelFlag          string
+		agentFlag          string
+		kindFlag           string
+		providerFlag       string
+		harnessBinFlag     string
+		harnessArgFlags    []string
+		maxConcurrencyFlag string
+		tenantFlag         string
+		gitURLFlag         string
+		ttlFlag            string
+		opencodePortFlag   string
+		proxyPortFlag      string
+		opencodeBinFlag    string
+		stateDirFlag       string
+		outputFlag         string
 	)
 	spec := newArgSpec()
 	spec.stringFlag(&projectFlag, "--project", "-p")
@@ -1071,6 +1208,10 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 	spec.stringFlag(&modelFlag, "--model", "-m")
 	spec.stringFlag(&agentFlag, "--agent")
 	spec.stringFlag(&kindFlag, "--kind")
+	spec.stringFlag(&providerFlag, "--provider")
+	spec.stringFlag(&harnessBinFlag, "--harness-bin")
+	spec.listFlag(&harnessArgFlags, "--harness-arg")
+	spec.stringFlag(&maxConcurrencyFlag, "--max-concurrency")
 	spec.stringFlag(&tenantFlag, "--tenant")
 	spec.stringFlag(&gitURLFlag, "--git-url")
 	spec.stringFlag(&ttlFlag, "--ttl")
@@ -1079,7 +1220,7 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 	spec.stringFlag(&opencodeBinFlag, "--opencode-bin")
 	spec.stringFlag(&stateDirFlag, "--state-dir")
 	spec.stringFlag(&outputFlag, "--output")
-	positionals, _, err := spec.parse(args)
+	positionals, seen, err := spec.parse(args)
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
@@ -1093,12 +1234,32 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	kind := strings.TrimSpace(kindFlag)
-	if kind == "" {
-		kind = defaultAgentKind
+	kind := normalizeAgentKind(kindFlag)
+	if !isValidAgentKind(kind) {
+		return usage(ports.Err, fmt.Sprintf("unsupported agent kind %q (supported: opencode, claude, codex, pi)", kind))
 	}
-	if kind != defaultAgentKind {
-		return usage(ports.Err, fmt.Sprintf("unsupported agent kind %q (supported: opencode)", kind))
+
+	// Enforce kind-specific flag compatibility up front.
+	if kind == agentKindOpenCode {
+		if seen["--provider"] {
+			return usage(ports.Err, "--provider is only supported with CLI harness kinds (claude, codex, pi)")
+		}
+		if seen["--harness-bin"] {
+			return usage(ports.Err, "--harness-bin is only supported with CLI harness kinds (claude, codex, pi); use --opencode-bin for opencode")
+		}
+		if seen["--harness-arg"] {
+			return usage(ports.Err, "--harness-arg is only supported with CLI harness kinds (claude, codex, pi)")
+		}
+	} else {
+		if seen["--opencode-port"] {
+			return usage(ports.Err, fmt.Sprintf("--opencode-port is only supported with --kind opencode (got --kind %s)", kind))
+		}
+		if seen["--opencode-bin"] {
+			return usage(ports.Err, fmt.Sprintf("--opencode-bin is only supported with --kind opencode (got --kind %s); use --harness-bin instead", kind))
+		}
+		if seen["--agent"] {
+			return usage(ports.Err, fmt.Sprintf("--agent is only supported with --kind opencode (got --kind %s)", kind))
+		}
 	}
 
 	projectID := resolveProject(projectFlag, config, ports, deps)
@@ -1129,12 +1290,51 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 	}
 
 	model := strings.TrimSpace(modelFlag)
-	if err := validateAgentModel(model); err != nil {
-		return usage(ports.Err, err.Error())
+	if kind == agentKindOpenCode {
+		if err := validateAgentModel(model); err != nil {
+			return usage(ports.Err, err.Error())
+		}
+	} else {
+		if err := validateAgentCLIFlagValue("--model", model); err != nil {
+			return usage(ports.Err, err.Error())
+		}
 	}
 	agentName := strings.TrimSpace(agentFlag)
 	if err := validateAgentModel(agentName); err != nil {
 		return usage(ports.Err, err.Error())
+	}
+
+	provider := strings.TrimSpace(providerFlag)
+	if seen["--provider"] && provider == "" {
+		return usage(ports.Err, "--provider requires a non-empty value")
+	}
+	if err := validateAgentCLIFlagValue("--provider", provider); err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	if kind == agentKindPi && provider != "" && model == "" {
+		return usage(ports.Err, "--provider requires --model when using --kind pi")
+	}
+
+	if seen["--harness-bin"] && strings.TrimSpace(harnessBinFlag) == "" {
+		return usage(ports.Err, "--harness-bin requires a non-empty path")
+	}
+	if err := validateAgentHarnessBin(harnessBinFlag); err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	if err := validateAgentHarnessArgs(harnessArgFlags); err != nil {
+		return usage(ports.Err, err.Error())
+	}
+
+	maxConcurrency := 0
+	if seen["--max-concurrency"] {
+		parsed, parseErr := strconv.Atoi(strings.TrimSpace(maxConcurrencyFlag))
+		if parseErr != nil || parsed <= 0 {
+			return usage(ports.Err, fmt.Sprintf("--max-concurrency %q must be a positive integer", maxConcurrencyFlag))
+		}
+		if kind == agentKindOpenCode && parsed > 1 {
+			return usage(ports.Err, "--max-concurrency greater than 1 is not supported with --kind opencode (stock opencode proxy requires 1)")
+		}
+		maxConcurrency = parsed
 	}
 
 	tenantID := strings.TrimSpace(tenantFlag)
@@ -1196,23 +1396,54 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 	}
 	rt := resolveAgentRuntime(ports, deps)
 
-	opencodeBinName := strings.TrimSpace(opencodeBinFlag)
-	if opencodeBinName == "" {
-		opencodeBinName = strings.TrimSpace(env("KODEMA_OPENCODE_BIN"))
-	}
-	if opencodeBinName == "" {
-		opencodeBinName = defaultAgentOpenCodeBin
-	}
-	opencodeBin, err := rt.LookPath(opencodeBinName)
-	if err != nil {
-		return failure(ports.Err, &hintedError{
-			err:  fmt.Errorf("opencode binary %q not found: %w", opencodeBinName, err),
-			hint: "install OpenCode (opencode serve) and ensure it is on PATH, or pass --opencode-bin <path>",
-		})
-	}
-	opencodeBin, err = resolveAbsBinaryPath(opencodeBin)
-	if err != nil {
-		return failure(ports.Err, err)
+	var (
+		opencodeBin        string
+		harnessBin         string
+		explicitHarnessBin bool
+	)
+	if kind == agentKindOpenCode {
+		opencodeBinName := strings.TrimSpace(opencodeBinFlag)
+		if opencodeBinName == "" {
+			opencodeBinName = strings.TrimSpace(env("KODEMA_OPENCODE_BIN"))
+		}
+		if opencodeBinName == "" {
+			opencodeBinName = defaultAgentOpenCodeBin
+		}
+		opencodeBin, err = rt.LookPath(opencodeBinName)
+		if err != nil {
+			return failure(ports.Err, &hintedError{
+				err:  fmt.Errorf("opencode binary %q not found: %w", opencodeBinName, err),
+				hint: "install OpenCode (opencode serve) and ensure it is on PATH, or pass --opencode-bin <path>",
+			})
+		}
+		opencodeBin, err = resolveAbsBinaryPath(opencodeBin)
+		if err != nil {
+			return failure(ports.Err, err)
+		}
+	} else {
+		harnessBinName := strings.TrimSpace(harnessBinFlag)
+		if harnessBinName != "" {
+			explicitHarnessBin = true
+		} else if envBin := strings.TrimSpace(env("KODEMA_HARNESS_BIN")); envBin != "" {
+			harnessBinName = envBin
+			explicitHarnessBin = true
+		} else {
+			harnessBinName = defaultHarnessBinForKind(kind)
+		}
+		if err := validateAgentHarnessBin(harnessBinName); err != nil {
+			return usage(ports.Err, err.Error())
+		}
+		harnessBin, err = rt.LookPath(harnessBinName)
+		if err != nil {
+			return failure(ports.Err, &hintedError{
+				err:  fmt.Errorf("%s binary %q not found: %w", kind, harnessBinName, err),
+				hint: fmt.Sprintf("install %s and ensure it is on PATH, or pass --harness-bin <path>", harnessBinName),
+			})
+		}
+		harnessBin, err = resolveAbsBinaryPath(harnessBin)
+		if err != nil {
+			return failure(ports.Err, err)
+		}
 	}
 
 	kodemaBin := strings.TrimSpace(deps.CommandPath)
@@ -1235,8 +1466,13 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 	// Check existing local state for already-running or half-running instances.
 	if existing, found, loadErr := readAgentState(ports.Files, statePath); loadErr == nil && found {
 		cur := evaluateAgentStatus(existing, rt)
+		existingKind := effectiveAgentKind(existing)
 		switch cur.Status {
 		case "running":
+			if existingKind != kind {
+				return failure(ports.Err, fmt.Errorf("agent %q is already running with kind %q (requested %q); stop it first with 'kodema agent down %s' or choose a different agent name",
+					serviceID, existingKind, kind, serviceID))
+			}
 			if existing.ProjectID != projectID {
 				return failure(ports.Err, fmt.Errorf("agent %q is already running for project %q; stop it first with 'kodema agent down %s'",
 					serviceID, existing.ProjectID, serviceID))
@@ -1266,6 +1502,18 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 			if strings.TrimSpace(agentFlag) != "" && existing.Agent != agentName {
 				drifted = append(drifted, fmt.Sprintf("agent (%s != %s)", existing.Agent, agentName))
 			}
+			if seen["--provider"] && existing.Provider != provider {
+				drifted = append(drifted, fmt.Sprintf("provider (%s != %s)", existing.Provider, provider))
+			}
+			if (seen["--harness-bin"] || explicitHarnessBin) && existing.HarnessBin != harnessBin {
+				drifted = append(drifted, fmt.Sprintf("harness_bin (%s != %s)", existing.HarnessBin, harnessBin))
+			}
+			if seen["--harness-arg"] && !slices.Equal(existing.HarnessArgs, harnessArgFlags) {
+				drifted = append(drifted, fmt.Sprintf("harness_arg (%v != %v)", existing.HarnessArgs, harnessArgFlags))
+			}
+			if seen["--max-concurrency"] && existing.MaxConcurrency != maxConcurrency {
+				drifted = append(drifted, fmt.Sprintf("max_concurrency (%d != %d)", existing.MaxConcurrency, maxConcurrency))
+			}
 			if len(drifted) > 0 {
 				return failure(ports.Err, fmt.Errorf("agent %q is already running with different settings (%s); stop it first with 'kodema agent down %s'",
 					serviceID, strings.Join(drifted, ", "), serviceID))
@@ -1276,11 +1524,11 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 			// Clean up any surviving orphan before doing a fresh start.
 			var stopErrs []error
 			if cur.ServiceAlive {
-				if stopErr := rt.StopProcess(ctx, existing.ServicePID, serviceProcessMarker(existing.Name)); stopErr != nil {
+				if stopErr := rt.StopProcess(ctx, existing.ServicePID, serviceProcessMarker(existingKind, existing.Name)); stopErr != nil {
 					stopErrs = append(stopErrs, fmt.Errorf("stop surviving kodema service (pid %d): %w", existing.ServicePID, stopErr))
 				}
 			}
-			if cur.OpenCodeAlive {
+			if cur.OpenCodeAlive != nil && *cur.OpenCodeAlive {
 				if stopErr := rt.StopProcess(ctx, existing.OpenCodePID, opencodeProcessMarker(existing.OpenCodePort)); stopErr != nil {
 					stopErrs = append(stopErrs, fmt.Errorf("stop surviving opencode serve (pid %d): %w", existing.OpenCodePID, stopErr))
 				}
@@ -1304,7 +1552,7 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 	}
 
 	// 1. Create or reuse project-scoped service (minimal roles: [], never admin).
-	serviceVer, serviceCreated, err := ensureProjectOpenCodeService(ctx, ports, deps, projectID, serviceID)
+	serviceVer, serviceCreated, err := ensureProjectAgentService(ctx, ports, deps, projectID, serviceID, kind)
 	if err != nil {
 		return failure(ports.Err, err)
 	}
@@ -1315,14 +1563,162 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 		return failure(ports.Err, err)
 	}
 
-	// 3. Prepare isolated 0700 directory tree.
 	serviceStateDir := filepath.Join(agentDir, "service-state")
+	logsDir := filepath.Join(agentDir, "logs")
+	serviceLogPath := filepath.Join(logsDir, "service.log")
+	parentEnv := collectAgentParentEnv(deps)
+	svcMarker := serviceProcessMarker(kind, serviceID)
+
+	if isCLIAgentKind(kind) {
+		// 3. Prepare minimal isolated 0700 directory tree (NO XDG/OpenCode dirs or files).
+		for _, dir := range []string{agentsRoot, agentDir, serviceStateDir, logsDir} {
+			if err := rt.EnsureDir(dir); err != nil {
+				return failure(ports.Err, err)
+			}
+		}
+
+		// 4. Write 0600 service token file atomically (no OpenCode password or opencode.json).
+		if err := ports.Files.ReplaceFile(tokenPath, []byte(serviceToken+"\n"), 0o600); err != nil {
+			return failure(ports.Err, fmt.Errorf("write service token file: %w", err))
+		}
+
+		// 5. Launch ONLY `kodema services --kind <kind>` (no secrets in argv!).
+		serviceArgs := []string{
+			"services",
+			"--kind", kind,
+			"--service", serviceID,
+			"--tenant", tenantID,
+			"--project", projectID,
+			"--base-url", serverURL,
+		}
+		if caFile != "" {
+			serviceArgs = append(serviceArgs, "--ca-file", caFile)
+		}
+		serviceArgs = append(serviceArgs,
+			"--credential-file", tokenPath,
+			"--state-dir", serviceStateDir,
+		)
+		if gitURL != "" {
+			serviceArgs = append(serviceArgs, "--git-url", gitURL)
+		}
+		proxyAddr := ""
+		if proxyPort > 0 {
+			proxyAddr = fmt.Sprintf("127.0.0.1:%d", proxyPort)
+			serviceArgs = append(serviceArgs, "--llm-proxy-listen", proxyAddr)
+		}
+		if model != "" {
+			serviceArgs = append(serviceArgs, "--model", model)
+		}
+		if provider != "" {
+			serviceArgs = append(serviceArgs, "--provider", provider)
+		}
+		if explicitHarnessBin {
+			serviceArgs = append(serviceArgs, "--harness-bin", harnessBin)
+		}
+		for _, extraArg := range harnessArgFlags {
+			serviceArgs = append(serviceArgs, "--harness-arg", extraArg)
+		}
+		if maxConcurrency > 0 {
+			serviceArgs = append(serviceArgs, "--max-concurrency", strconv.Itoa(maxConcurrency))
+		}
+
+		serviceSpec := AgentProcessSpec{
+			Name:    "service",
+			Binary:  kodemaBin,
+			Args:    serviceArgs,
+			Env:     buildAgentServiceEnv(parentEnv, ""),
+			WorkDir: agentDir,
+			LogPath: serviceLogPath,
+		}
+		servicePID, err := rt.StartProcess(ctx, serviceSpec)
+		if err != nil {
+			return failure(ports.Err, fmt.Errorf("start kodema %s service: %w", kind, err))
+		}
+
+		cleanupCLI := func() {
+			if servicePID > 0 {
+				_ = rt.StopProcess(context.Background(), servicePID, svcMarker)
+			}
+		}
+
+		// 6. Wait for CLI harness service readiness (explicit proxy probe when
+		// --proxy-port is set, or startup grace window liveness polling otherwise).
+		if proxyAddr != "" {
+			var lastProxyErr error
+			if err := waitUntilReady(ctx, rt.ReadyAttempts, rt.ReadyInterval, ports.Sleep, func() (bool, error) {
+				if !rt.ProcessAlive(servicePID, svcMarker) {
+					return false, formatAgentEarlyExitError(kind, servicePID, serviceLogPath, rt.ReadLog)
+				}
+				if probeErr := rt.CheckProxyReady(ctx, proxyAddr); probeErr != nil {
+					lastProxyErr = probeErr
+					return false, nil
+				}
+				if !rt.ProcessAlive(servicePID, svcMarker) {
+					return false, formatAgentEarlyExitError(kind, servicePID, serviceLogPath, rt.ReadLog)
+				}
+				return true, nil
+			}); err != nil {
+				cleanupCLI()
+				if lastProxyErr != nil && !strings.Contains(err.Error(), "exited") {
+					return failure(ports.Err, fmt.Errorf("kodema %s service did not become ready on %s (%v; see %s)", kind, proxyAddr, lastProxyErr, serviceLogPath))
+				}
+				return failure(ports.Err, err)
+			}
+		} else {
+			for i := 0; i < rt.StartupChecks; i++ {
+				if err := ctx.Err(); err != nil {
+					cleanupCLI()
+					return failure(ports.Err, err)
+				}
+				if !rt.ProcessAlive(servicePID, svcMarker) {
+					cleanupCLI()
+					return failure(ports.Err, formatAgentEarlyExitError(kind, servicePID, serviceLogPath, rt.ReadLog))
+				}
+				if i+1 < rt.StartupChecks {
+					ports.Sleep(rt.ReadyInterval)
+				}
+			}
+		}
+
+		// 7. Persist non-secret agent state atomically (0600).
+		now := ports.Now().UTC()
+		st := agentState{
+			Version:        agentStateFileVersion,
+			Name:           serviceID,
+			Kind:           kind,
+			TenantID:       tenantID,
+			ProjectID:      projectID,
+			Repo:           repo,
+			Model:          model,
+			Provider:       provider,
+			HarnessBin:     harnessBin,
+			HarnessArgs:    append([]string(nil), harnessArgFlags...),
+			MaxConcurrency: maxConcurrency,
+			ServerURL:      serverURL,
+			GitURL:         gitURL,
+			StateDir:       agentDir,
+			ProxyAddr:      proxyAddr,
+			ProxyPort:      proxyPort,
+			ServicePID:     servicePID,
+			ServiceLog:     serviceLogPath,
+			StartedAt:      now,
+		}
+		if err := writeAgentState(ports.Files, statePath, st); err != nil {
+			cleanupCLI()
+			return failure(ports.Err, err)
+		}
+
+		view := evaluateAgentStatus(st, rt)
+		view.ServiceCreated = serviceCreated
+		return writeAgentStatusOutput(ports, format, view)
+	}
+
+	// 3. Prepare isolated 0700 directory tree for OpenCode.
 	xdgConfigDir := filepath.Join(agentDir, "xdg-config")
 	xdgOpenCodeConfigDir := filepath.Join(xdgConfigDir, "opencode")
 	xdgDataDir := filepath.Join(agentDir, "xdg-data")
 	xdgStateDir := filepath.Join(agentDir, "xdg-state")
 	xdgCacheDir := filepath.Join(agentDir, "xdg-cache")
-	logsDir := filepath.Join(agentDir, "logs")
 	for _, dir := range []string{
 		agentsRoot,
 		agentDir,
@@ -1381,7 +1777,6 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 	passwordPath := filepath.Join(agentDir, "opencode.password")
 	opencodeConfigPath := filepath.Join(xdgOpenCodeConfigDir, "opencode.json")
 	opencodeLogPath := filepath.Join(logsDir, "opencode.log")
-	serviceLogPath := filepath.Join(logsDir, "service.log")
 
 	if err := ports.Files.ReplaceFile(tokenPath, []byte(serviceToken+"\n"), 0o600); err != nil {
 		return failure(ports.Err, fmt.Errorf("write service token file: %w", err))
@@ -1398,7 +1793,6 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 	}
 
 	// 7. Launch `opencode serve` strictly on 127.0.0.1 (no secrets in argv!).
-	parentEnv := collectAgentParentEnv(deps)
 	opencodeSpec := AgentProcessSpec{
 		Name:   "opencode",
 		Binary: opencodeBin,
@@ -1417,7 +1811,6 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 	}
 
 	ocMarker := opencodeProcessMarker(opencodePort)
-	svcMarker := serviceProcessMarker(serviceID)
 
 	cleanupOnFail := func(svcPID int) {
 		if svcPID > 0 {
@@ -1493,7 +1886,7 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 	var lastProxyErr error
 	if err := waitUntilReady(ctx, rt.ReadyAttempts, rt.ReadyInterval, ports.Sleep, func() (bool, error) {
 		if !rt.ProcessAlive(servicePID, svcMarker) {
-			return false, fmt.Errorf("kodema opencode service (pid %d) exited before becoming ready (see %s)", servicePID, serviceLogPath)
+			return false, formatAgentEarlyExitError(kind, servicePID, serviceLogPath, rt.ReadLog)
 		}
 		if !rt.ProcessAlive(opencodePID, ocMarker) {
 			return false, fmt.Errorf("opencode serve (pid %d) exited during service startup (see %s)", opencodePID, opencodeLogPath)
@@ -1503,7 +1896,7 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 			return false, nil
 		}
 		if !rt.ProcessAlive(servicePID, svcMarker) {
-			return false, fmt.Errorf("kodema opencode service (pid %d) exited during readiness check (see %s)", servicePID, serviceLogPath)
+			return false, formatAgentEarlyExitError(kind, servicePID, serviceLogPath, rt.ReadLog)
 		}
 		return true, nil
 	}); err != nil {
@@ -1517,26 +1910,27 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 	// 11. Persist non-secret agent state atomically (0600).
 	now := ports.Now().UTC()
 	st := agentState{
-		Version:      agentStateFileVersion,
-		Name:         serviceID,
-		Kind:         kind,
-		TenantID:     tenantID,
-		ProjectID:    projectID,
-		Repo:         repo,
-		Model:        model,
-		Agent:        agentName,
-		ServerURL:    serverURL,
-		GitURL:       gitURL,
-		StateDir:     agentDir,
-		OpenCodeURL:  opencodeURL,
-		OpenCodePort: opencodePort,
-		ProxyAddr:    proxyAddr,
-		ProxyPort:    proxyPort,
-		OpenCodePID:  opencodePID,
-		ServicePID:   servicePID,
-		OpenCodeLog:  opencodeLogPath,
-		ServiceLog:   serviceLogPath,
-		StartedAt:    now,
+		Version:        agentStateFileVersion,
+		Name:           serviceID,
+		Kind:           kind,
+		TenantID:       tenantID,
+		ProjectID:      projectID,
+		Repo:           repo,
+		Model:          model,
+		Agent:          agentName,
+		MaxConcurrency: maxConcurrency,
+		ServerURL:      serverURL,
+		GitURL:         gitURL,
+		StateDir:       agentDir,
+		OpenCodeURL:    opencodeURL,
+		OpenCodePort:   opencodePort,
+		ProxyAddr:      proxyAddr,
+		ProxyPort:      proxyPort,
+		OpenCodePID:    opencodePID,
+		ServicePID:     servicePID,
+		OpenCodeLog:    opencodeLogPath,
+		ServiceLog:     serviceLogPath,
+		StartedAt:      now,
 	}
 	if err := writeAgentState(ports.Files, statePath, st); err != nil {
 		cleanupOnFail(servicePID)
@@ -1556,15 +1950,25 @@ func writeAgentStatusOutput(ports Ports, format OutputFormat, view agentStatusVi
 		return ExitSuccess
 	}
 	fmt.Fprintf(ports.Out, "service\t%s\n", view.Service)
+	fmt.Fprintf(ports.Out, "kind\t%s\n", view.Kind)
 	fmt.Fprintf(ports.Out, "project\t%s\n", view.Project)
 	if view.Repo != "" {
 		fmt.Fprintf(ports.Out, "repo\t%s\n", view.Repo)
+	}
+	if view.Provider != "" {
+		fmt.Fprintf(ports.Out, "provider\t%s\n", view.Provider)
 	}
 	if view.Model != "" {
 		fmt.Fprintf(ports.Out, "model\t%s\n", view.Model)
 	}
 	if view.Agent != "" {
 		fmt.Fprintf(ports.Out, "agent\t%s\n", view.Agent)
+	}
+	if view.HarnessBin != "" {
+		fmt.Fprintf(ports.Out, "harness_bin\t%s\n", view.HarnessBin)
+	}
+	if view.MaxConcurrency > 0 {
+		fmt.Fprintf(ports.Out, "max_concurrency\t%d\n", view.MaxConcurrency)
 	}
 	statusText := view.Status
 	if view.AlreadyRunning {
@@ -1618,6 +2022,49 @@ func loadAllAgentStates(files FileSystem, agentsRoot string) ([]agentState, erro
 	return states, nil
 }
 
+func resolveAgentTargetFromProject(
+	projectID string,
+	explicitKind string,
+	agentsRoot string,
+	ports Ports,
+) (string, int) {
+	if !validProjectID(projectID) {
+		return "", usage(ports.Err, fmt.Sprintf("project_id %q is invalid", projectID))
+	}
+	if explicitKind != "" {
+		name := defaultAgentServiceName(explicitKind, projectID)
+		if err := validateAgentName(name); err != nil {
+			return "", usage(ports.Err, err.Error())
+		}
+		return name, ExitSuccess
+	}
+	defaultName := defaultAgentServiceName(defaultAgentKind, projectID)
+	if err := validateAgentName(defaultName); err != nil {
+		return "", usage(ports.Err, err.Error())
+	}
+	if _, found, err := readAgentState(ports.Files, agentStatePath(agentsRoot, defaultName)); err == nil && found {
+		return defaultName, ExitSuccess
+	}
+	states, err := loadAllAgentStates(ports.Files, agentsRoot)
+	if err != nil {
+		return "", failure(ports.Err, err)
+	}
+	var matches []string
+	for _, st := range states {
+		if st.ProjectID == projectID {
+			matches = append(matches, st.Name)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], ExitSuccess
+	}
+	if len(matches) > 1 {
+		return "", failure(ports.Err, fmt.Errorf("multiple local agents exist for project %q (%s); specify [name] or --kind <opencode|claude|codex|pi>",
+			projectID, strings.Join(matches, ", ")))
+	}
+	return defaultName, ExitSuccess
+}
+
 // runAgentStatus implements `kodema agent status [name]` (offline).
 func runAgentStatus(_ context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
 	if hasHelpFlag(args) {
@@ -1625,16 +2072,18 @@ func runAgentStatus(_ context.Context, config Config, args []string, ports Ports
 	}
 	var (
 		projectFlag  string
+		kindFlag     string
 		allFlag      bool
 		stateDirFlag string
 		outputFlag   string
 	)
 	spec := newArgSpec()
 	spec.stringFlag(&projectFlag, "--project", "-p")
+	spec.stringFlag(&kindFlag, "--kind")
 	spec.boolFlag(&allFlag, "--all", "-a")
 	spec.stringFlag(&stateDirFlag, "--state-dir")
 	spec.stringFlag(&outputFlag, "--output")
-	positionals, _, err := spec.parse(args)
+	positionals, seen, err := spec.parse(args)
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
@@ -1643,6 +2092,20 @@ func runAgentStatus(_ context.Context, config Config, args []string, ports Ports
 	}
 	if allFlag && len(positionals) > 0 {
 		return usage(ports.Err, "--all cannot be combined with a positional agent name")
+	}
+	explicitKind := ""
+	if seen["--kind"] {
+		if len(positionals) > 0 {
+			return usage(ports.Err, "--kind cannot be combined with a positional agent name")
+		}
+		if allFlag {
+			return usage(ports.Err, "--all cannot be combined with --kind")
+		}
+		k := strings.ToLower(strings.TrimSpace(kindFlag))
+		if !isValidAgentKind(k) {
+			return usage(ports.Err, fmt.Sprintf("unsupported agent kind %q (supported: opencode, claude, codex, pi)", kindFlag))
+		}
+		explicitKind = k
 	}
 	format, err := resolveOutputFormat(outputFlag, config)
 	if err != nil {
@@ -1665,11 +2128,16 @@ func runAgentStatus(_ context.Context, config Config, args []string, ports Ports
 			return usage(ports.Err, err.Error())
 		}
 	} else if !allFlag {
-		if projectID := resolveProject(projectFlag, config, ports, deps); projectID != "" {
-			if !validProjectID(projectID) {
-				return usage(ports.Err, fmt.Sprintf("project_id %q is invalid", projectID))
+		projectID := resolveProject(projectFlag, config, ports, deps)
+		if projectID == "" && explicitKind != "" {
+			return usage(ports.Err, "agent status --kind requires an active project (--project <id>, KODEMA_PROJECT, or 'kodema use <project>')")
+		}
+		if projectID != "" {
+			var code int
+			targetName, code = resolveAgentTargetFromProject(projectID, explicitKind, agentsRoot, ports)
+			if code != ExitSuccess {
+				return code
 			}
-			targetName = defaultAgentServiceName(defaultAgentKind, projectID)
 		}
 	}
 
@@ -1706,7 +2174,7 @@ func runAgentStatus(_ context.Context, config Config, args []string, ports Ports
 		return ExitSuccess
 	}
 	tw := tabwriter.NewWriter(ports.Out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "SERVICE\tPROJECT\tREPO\tMODEL\tSTATUS\tOPENCODE_PID\tSERVICE_PID")
+	fmt.Fprintln(tw, "SERVICE\tKIND\tPROJECT\tREPO\tMODEL\tSTATUS\tOPENCODE_PID\tSERVICE_PID")
 	for _, v := range views {
 		ocPID := "-"
 		if v.OpenCodePID > 0 {
@@ -1716,8 +2184,8 @@ func runAgentStatus(_ context.Context, config Config, args []string, ports Ports
 		if v.ServicePID > 0 {
 			svcPID = strconv.Itoa(v.ServicePID)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			v.Service, orDash(v.Project), orDash(v.Repo), orDash(v.Model), v.Status, ocPID, svcPID)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			v.Service, orDash(v.Kind), orDash(v.Project), orDash(v.Repo), orDash(v.Model), v.Status, ocPID, svcPID)
 	}
 	if err := tw.Flush(); err != nil {
 		return failure(ports.Err, err)
@@ -1725,7 +2193,7 @@ func runAgentStatus(_ context.Context, config Config, args []string, ports Ports
 	return ExitSuccess
 }
 
-func resolveAgentTargetName(positionals []string, projectFlag string, config Config, ports Ports, deps CommandDeps, cmdName string) (string, int) {
+func resolveAgentTargetName(positionals []string, projectFlag, explicitKind, agentsRoot string, config Config, ports Ports, deps CommandDeps, cmdName string) (string, int) {
 	if len(positionals) == 1 {
 		name := strings.TrimSpace(positionals[0])
 		if err := validateAgentName(name); err != nil {
@@ -1737,14 +2205,7 @@ func resolveAgentTargetName(positionals []string, projectFlag string, config Con
 	if projectID == "" {
 		return "", usage(ports.Err, fmt.Sprintf("agent %s requires [name] or an active project (--project <id>, KODEMA_PROJECT, or 'kodema use <project>')", cmdName))
 	}
-	if !validProjectID(projectID) {
-		return "", usage(ports.Err, fmt.Sprintf("project_id %q is invalid", projectID))
-	}
-	name := defaultAgentServiceName(defaultAgentKind, projectID)
-	if err := validateAgentName(name); err != nil {
-		return "", usage(ports.Err, err.Error())
-	}
-	return name, ExitSuccess
+	return resolveAgentTargetFromProject(projectID, explicitKind, agentsRoot, ports)
 }
 
 func tailLinesBytes(data []byte, lines int) []byte {
@@ -1772,26 +2233,46 @@ func runAgentLogs(ctx context.Context, config Config, args []string, ports Ports
 	}
 	var (
 		projectFlag   string
+		kindFlag      string
 		componentFlag string
+		opencodeFlag  bool
 		linesFlag     string
 		followFlag    bool
 		stateDirFlag  string
 	)
 	spec := newArgSpec()
 	spec.stringFlag(&projectFlag, "--project", "-p")
+	spec.stringFlag(&kindFlag, "--kind")
 	spec.stringFlag(&componentFlag, "--component", "-c")
+	spec.boolFlag(&opencodeFlag, "--opencode")
 	spec.stringFlag(&linesFlag, "--lines", "--tail", "-n")
 	spec.boolFlag(&followFlag, "--follow", "-f")
 	spec.stringFlag(&stateDirFlag, "--state-dir")
-	positionals, _, err := spec.parse(args)
+	positionals, seen, err := spec.parse(args)
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
 	if len(positionals) > 1 {
 		return usage(ports.Err, fmt.Sprintf("unexpected argument %q", positionals[1]))
 	}
+	explicitKind := ""
+	if seen["--kind"] {
+		if len(positionals) > 0 {
+			return usage(ports.Err, "--kind cannot be combined with a positional agent name")
+		}
+		k := strings.ToLower(strings.TrimSpace(kindFlag))
+		if !isValidAgentKind(k) {
+			return usage(ports.Err, fmt.Sprintf("unsupported agent kind %q (supported: opencode, claude, codex, pi)", kindFlag))
+		}
+		explicitKind = k
+	}
+	if opencodeFlag && seen["--component"] {
+		return usage(ports.Err, "--opencode cannot be combined with --component")
+	}
 	component := strings.TrimSpace(componentFlag)
-	if component == "" {
+	if opencodeFlag {
+		component = "opencode"
+	} else if component == "" {
 		component = "all"
 	}
 	switch component {
@@ -1810,13 +2291,13 @@ func runAgentLogs(ctx context.Context, config Config, args []string, ports Ports
 	if ports.Files == nil {
 		return failure(ports.Err, errors.New("no filesystem is configured"))
 	}
-	targetName, code := resolveAgentTargetName(positionals, projectFlag, config, ports, deps, "logs")
-	if code != ExitSuccess {
-		return code
-	}
 	agentsRoot, err := resolveAgentRootDir(stateDirFlag, deps)
 	if err != nil {
 		return failure(ports.Err, err)
+	}
+	targetName, code := resolveAgentTargetName(positionals, projectFlag, explicitKind, agentsRoot, config, ports, deps, "logs")
+	if code != ExitSuccess {
+		return code
 	}
 	st, found, err := readAgentState(ports.Files, agentStatePath(agentsRoot, targetName))
 	if err != nil {
@@ -1826,6 +2307,7 @@ func runAgentLogs(ctx context.Context, config Config, args []string, ports Ports
 		return failure(ports.Err, fmt.Errorf("agent %q not found (run 'kodema agent up' first)", targetName))
 	}
 	rt := resolveAgentRuntime(ports, deps)
+	kind := effectiveAgentKind(st)
 
 	type logSource struct {
 		name   string
@@ -1835,13 +2317,20 @@ func runAgentLogs(ctx context.Context, config Config, args []string, ports Ports
 	var sources []logSource
 	switch component {
 	case "opencode":
+		if kind != agentKindOpenCode {
+			return failure(ports.Err, fmt.Errorf("agent %q has kind %q and does not run opencode serve; omit --opencode or use --component service", targetName, kind))
+		}
 		sources = []logSource{{name: "opencode", path: st.OpenCodeLog}}
 	case "service":
 		sources = []logSource{{name: "service", path: st.ServiceLog}}
 	default:
-		sources = []logSource{
-			{name: "opencode", path: st.OpenCodeLog},
-			{name: "service", path: st.ServiceLog},
+		if kind == agentKindOpenCode {
+			sources = []logSource{
+				{name: "opencode", path: st.OpenCodeLog},
+				{name: "service", path: st.ServiceLog},
+			}
+		} else {
+			sources = []logSource{{name: "service", path: st.ServiceLog}}
 		}
 	}
 
@@ -1955,19 +2444,32 @@ func runAgentDown(ctx context.Context, config Config, args []string, ports Ports
 	}
 	var (
 		projectFlag  string
+		kindFlag     string
 		stateDirFlag string
 		outputFlag   string
 	)
 	spec := newArgSpec()
 	spec.stringFlag(&projectFlag, "--project", "-p")
+	spec.stringFlag(&kindFlag, "--kind")
 	spec.stringFlag(&stateDirFlag, "--state-dir")
 	spec.stringFlag(&outputFlag, "--output")
-	positionals, _, err := spec.parse(args)
+	positionals, seen, err := spec.parse(args)
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
 	if len(positionals) > 1 {
 		return usage(ports.Err, fmt.Sprintf("unexpected argument %q", positionals[1]))
+	}
+	explicitKind := ""
+	if seen["--kind"] {
+		if len(positionals) > 0 {
+			return usage(ports.Err, "--kind cannot be combined with a positional agent name")
+		}
+		k := strings.ToLower(strings.TrimSpace(kindFlag))
+		if !isValidAgentKind(k) {
+			return usage(ports.Err, fmt.Sprintf("unsupported agent kind %q (supported: opencode, claude, codex, pi)", kindFlag))
+		}
+		explicitKind = k
 	}
 	format, err := resolveOutputFormat(outputFlag, config)
 	if err != nil {
@@ -1976,13 +2478,13 @@ func runAgentDown(ctx context.Context, config Config, args []string, ports Ports
 	if ports.Files == nil {
 		return failure(ports.Err, errors.New("no filesystem is configured"))
 	}
-	targetName, code := resolveAgentTargetName(positionals, projectFlag, config, ports, deps, "down")
-	if code != ExitSuccess {
-		return code
-	}
 	agentsRoot, err := resolveAgentRootDir(stateDirFlag, deps)
 	if err != nil {
 		return failure(ports.Err, err)
+	}
+	targetName, code := resolveAgentTargetName(positionals, projectFlag, explicitKind, agentsRoot, config, ports, deps, "down")
+	if code != ExitSuccess {
+		return code
 	}
 	statePath := agentStatePath(agentsRoot, targetName)
 	st, found, err := readAgentState(ports.Files, statePath)
@@ -1992,6 +2494,7 @@ func runAgentDown(ctx context.Context, config Config, args []string, ports Ports
 	if !found {
 		view := agentDownView{
 			Service:        targetName,
+			Kind:           explicitKind,
 			Status:         "stopped",
 			AlreadyStopped: true,
 		}
@@ -1999,13 +2502,18 @@ func runAgentDown(ctx context.Context, config Config, args []string, ports Ports
 	}
 
 	rt := resolveAgentRuntime(ports, deps)
-	svcMarker := serviceProcessMarker(st.Name)
-	ocMarker := opencodeProcessMarker(st.OpenCodePort)
+	kind := effectiveAgentKind(st)
+	svcMarker := serviceProcessMarker(kind, st.Name)
 	serviceWasAlive := st.ServicePID > 0 && rt.ProcessAlive(st.ServicePID, svcMarker)
-	opencodeWasAlive := st.OpenCodePID > 0 && rt.ProcessAlive(st.OpenCodePID, ocMarker)
+	opencodeWasAlive := false
+	ocMarker := ""
+	if kind == agentKindOpenCode && st.OpenCodePID > 0 {
+		ocMarker = opencodeProcessMarker(st.OpenCodePort)
+		opencodeWasAlive = rt.ProcessAlive(st.OpenCodePID, ocMarker)
+	}
 
 	// Stop the Kodema service adapter first so it drains/closes its proxy before
-	// opencode serve shuts down.
+	// opencode serve shuts down (when applicable).
 	var stopErrs []error
 	if serviceWasAlive {
 		if err := rt.StopProcess(ctx, st.ServicePID, svcMarker); err != nil {
@@ -2031,6 +2539,7 @@ func runAgentDown(ctx context.Context, config Config, args []string, ports Ports
 
 	view := agentDownView{
 		Service:         st.Name,
+		Kind:            kind,
 		Project:         st.ProjectID,
 		Status:          "stopped",
 		AlreadyStopped:  !serviceWasAlive && !opencodeWasAlive,
@@ -2048,6 +2557,9 @@ func writeAgentDownOutput(ports Ports, format OutputFormat, view agentDownView) 
 		return ExitSuccess
 	}
 	fmt.Fprintf(ports.Out, "service\t%s\n", view.Service)
+	if view.Kind != "" {
+		fmt.Fprintf(ports.Out, "kind\t%s\n", view.Kind)
+	}
 	if view.Project != "" {
 		fmt.Fprintf(ports.Out, "project\t%s\n", view.Project)
 	}

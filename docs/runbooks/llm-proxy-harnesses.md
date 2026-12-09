@@ -221,10 +221,13 @@ Option 1 runs a persistent per-project OpenCode service (`kodema services --kind
 
 ### One-command local bootstrap (`kodema agent up`)
 
-On a workstation with `opencode` installed, `kodema agent up` automates the entire Option 1 setup in one command — creating or reusing the project-scoped `opencode-<project>` service (`roles: []`, relying on the default `@service` grant on `refs/heads/work/`), issuing a `0600` credential, isolating `XDG_*` state and `opencode.json`, and launching both `opencode serve` and `kodema services --kind opencode` strictly on `127.0.0.1`:
+On a workstation with `opencode`, `claude`, `codex`, or `pi` installed, `kodema agent up` automates local bootstrap in one command — creating or reusing the project-scoped `<kind>-<project>` service (`roles: []`, relying on the default `@service` grant on `refs/heads/work/`) and issuing a `0600` credential. For the default `--kind opencode`, it also isolates `XDG_*` state and `opencode.json` and launches both `opencode serve` and `kodema services --kind opencode` strictly on `127.0.0.1`; for `--kind claude|codex|pi`, it launches only `kodema services --kind <kind>` (accepting `--provider`, `--harness-bin`, repeatable `--harness-arg`, and `--max-concurrency`):
 
 ```sh
 kodema agent up --project project-local --model openai/gpt-5
+kodema agent up --kind claude --project project-local --model claude-sonnet-4-6
+kodema agent up --kind codex --project project-local --model gpt-5
+kodema agent up --kind pi --project project-local --provider anthropic --model claude-sonnet-4-6
 kodema agent status --project project-local
 kodema agent logs --project project-local --follow
 kodema agent down --project project-local
