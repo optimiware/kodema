@@ -211,24 +211,44 @@ as a persona instead of the administrator, sign in with `kodema login` and
 leave `--credential-file` out. `kodema down --purge` does not remove these
 three settings; remove them with `git config --global --unset-all`.
 
-## Add a repository
+## Add a project and repository (zero-config)
 
-Bootstrap a new project together with its default 1-to-1 repository and active
-CLI context using `kodema init`, switch projects with `kodema use`, or add
-additional project-namespaced repositories with `kodema repo create`:
+Bootstrap a new project together with its governed default 1-to-1 Git
+repository (seeded with an initial root commit on `main`, automatic `@service`
+access on `refs/heads/work/`, and disjoint-rebase protection on `main`) and
+active CLI context using `kodema init`, then manage repositories declaratively
+with `kodema repo`:
 
 ```sh
 unset KODEMA_PROJECT                     # env.sh exports KODEMA_PROJECT=project-local, which overrides 'kodema use' (or pass -p pomodoro)
-kodema init pomodoro                     # creates project + repo "pomodoro" and sets active project
+kodema init pomodoro                     # creates project + governed repo "pomodoro" and sets active project
 kodema repo create api                   # creates "pomodoro/api" (resource git-pomodoro-api)
+kodema repo create proto --open          # prototype repo without a default-branch approval gate
+kodema repo protect pomodoro/proto --branch main --reviewer reviewer
+kodema repo grant pomodoro/api --service merge-coordinator --refs refs/heads/main --perm RW
 kodema repo create --path shared-utils   # escape hatch for an explicit un-namespaced path
-kodema use project-local                 # switch active project context
+# kodema use project-local               # switch active project context at any time
 ```
 
-You can also provision a repository directly in the Git service and register its
-binding manually. The default rules let everyone in the project read it, let
-engineers and executions write below `refs/heads/work/`, and let only an
-execution update `main`, after a reviewer approved that exact update:
+`kodema repo create` initializes the bare repository, commits its
+`admin/conf/git.conf` stanza (with `option resource = <resource-id>`,
+`RW+ refs/heads/work/ = @admin @engineer @execution @service`, and
+`option approve-rebase.refs/heads/main = disjoint`), and registers the project
+resource binding in one HTTP call. Push a branch and work with it right away:
+
+```sh
+git clone https://127.0.0.1:8443/git/pomodoro
+git -C pomodoro commit --allow-empty -m "first commit"
+git -C pomodoro push origin HEAD:refs/heads/work/first
+```
+
+<details>
+<summary>Advanced: manual repository provisioning inside the Git container</summary>
+
+For low-level recovery or custom bootstrapping without the HTTP companion
+endpoint, you can still provision a bare repository inside the Git container
+and register its binding manually (the local Git service discovers newly
+provisioned repositories without restarting):
 
 ```sh
 podman exec kodema-default-git kodema git provision-repository \
@@ -240,22 +260,48 @@ kodema call resource.binding.register --idempotency-key=bind-git-demo --input='{
   "enforcing_service": "git",
   "trusted_origins": ["https://127.0.0.1:8443", "https://host.containers.internal:8443"],
   "operations": ["git.read", "git.ref.update"], "reportable_events": ["git.ref.updated"]}'
-
-git clone https://127.0.0.1:8443/git/demo
-git -C demo commit --allow-empty -m "first commit"
-git -C demo push origin HEAD:refs/heads/work/first
 ```
 
-The first command says to restart `kodema git serve`; a local Kodema needs no
-restart, because its Git service finds a registered repository by itself.
+</details>
 
-## Use Git and outputs in a pipeline
+## Compose pipelines with compile-time templates (`uses:`)
 
-Every container action has the `kodema` binary at `/kodema/bin`, on its
-`PATH`, and Git already configured for this installation: a clone or a push to
-`$KODEMA_GIT_URL` authenticates as the execution, with no credential in the
-pipeline. An action that declares outputs writes each one to a file named for
-its key in `/kodema/outputs/<its name>`; later actions read the same path.
+Instead of repeating checkout, capture, review, and merge boilerplate in every
+pipeline, compose actions with compile-time `uses:` templates:
+
+- **Built-in templates (`kodema/*@v1`):** `kodema/opencode@v1`,
+  `kodema/verify-go@v1`, `kodema/verify-node@v1`, `kodema/review-gate@v1`, and
+  `kodema/merge-main@v1`.
+- **Local templates (`./<path>`):** relative template files confined to the
+  pipeline's directory.
+- **Tenant Git templates (`git://<repo>/<path>@<ref>`):** shared plugin
+  templates stored in tenant Git repositories (with multi-segment
+  `git://<repo>//<path>@<ref>` syntax and optional auto-pinned template
+  `scripts:`).
+
+Inspect built-in templates offline and preview the canonical flat YAML before
+applying:
+
+```sh
+kodema pipeline templates
+kodema pipeline templates show kodema/verify-go@v1
+kodema pipeline render examples/templates/ci-templated.yaml
+kodema pipeline apply examples/templates/
+```
+
+See [examples/templates/README.md](../../examples/templates/README.md) for a
+complete local and `git://` template walkthrough.
+
+## Use Git, step helpers, and outputs in a pipeline
+
+Every container action has the `kodema` binary at `/kodema/bin` on its `PATH`
+(including `kodema step in|out|checkout|capture|push-work|merge`), plus any
+Git-backed `scripts:` mounts at `/kodema/scripts`, and Git already configured
+for this installation: a clone or push to `$KODEMA_GIT_URL` authenticates as
+the execution with no credential in the pipeline. An action that declares
+outputs writes each one to a file named for its key in
+`/kodema/outputs/<its name>` (or via `kodema step out`); later actions read the
+same path (or `kodema step in`).
 
 ```sh
 cat > outputs.yaml <<'EOF'
@@ -266,13 +312,13 @@ actions:
     outputs: [commit]
     commands:
       - apk add --no-cache git >/dev/null
-      - git clone --quiet --branch work/first "$KODEMA_GIT_URL/demo" demo
-      - git -C demo rev-parse HEAD > /kodema/outputs/source/commit
+      - kodema step checkout /workspace/repo --repo pomodoro --branch work/first
+      - kodema step out commit "$(git -C /workspace/repo rev-parse HEAD)"
   - name: report
     image: docker.io/library/alpine:3.24
     timeout: 2m
     commands:
-      - echo "work/first is at $(cat /kodema/outputs/source/commit)"
+      - echo "work/first is at $(kodema step in source.commit)"
 EOF
 
 kodema run outputs.yaml
@@ -284,11 +330,10 @@ trailing newline removed from each value. A refused value fails the action;
 its message is in `kodema logs <execution-id> --action source --stream stderr`.
 Commands start in `/workspace`, which the actions of one execution share.
 
-## Onboard your AI harness as PM & Orchestrator (zero local app builds)
+## Zero-config agent & interactive task threads
 
-The fastest way to build software on Kodema is to connect your everyday user
-harness (**Claude Code**, **Codex**, **OpenCode**, or **Cursor**) to your local
-`kodema up` instance and collaborate with it as your **PM & Orchestrator**:
+Start a local project agent in one command, converse with it on a shared task
+thread, and approve its proposed changes from the inbox:
 
 1. **Store LLM provider key(s) in Kodema's control plane** so workload
    containers and agentic services call Kodema's LLM proxy without ever holding
@@ -299,7 +344,42 @@ harness (**Claude Code**, **Codex**, **OpenCode**, or **Cursor**) to your local
    # or OPENAI_API_KEY / OPENCODE_API_KEY, or --value-file <path>
    ```
 
-2. **Connect your harness via MCP and install Kodema's embedded docs skill:**
+2. **Bootstrap a local project agent (`opencode`, `claude`, `codex`, or `pi`):**
+   `kodema agent up` creates or reuses the project-scoped `<kind>-<project>`
+   service account (`roles: []`, relying on the default `@service` grant on
+   `refs/heads/work/`), writes a `0600` credential, and launches the agent
+   strictly on `127.0.0.1`:
+
+   ```sh
+   kodema use pomodoro
+   kodema agent up --kind claude --model claude-sonnet-4-6   # or --kind opencode|codex|pi
+   kodema agent status --all                                 # offline status (table or --output json)
+   kodema agent logs --kind claude -f                        # offline log tail/follow
+   ```
+
+3. **Prompt or chat interactively on a shared task thread:**
+   ```sh
+   kodema task create --title "Add Pomodoro timer endpoint"
+   kodema task prompt <task-id> "Outline the API and tests" --mode plan --repo pomodoro
+   kodema task chat <task-id> --mode implement --repo pomodoro
+   ```
+   Every turn persists a secret-redacted transcript in project KV and appends a
+   concise comment to the task thread (`kodema task show <task-id> --expand-refs`).
+   When a pipeline waits at a human gate, review and approve it from the inbox:
+
+   ```sh
+   kodema inbox
+   kodema approve <execution-id>      # or: kodema revise / kodema reject
+   kodema agent down --kind claude    # offline clean shutdown when done
+   ```
+
+## Onboard your AI harness as PM & Orchestrator (zero local app builds)
+
+You can also connect your everyday user harness (**Claude Code**, **Codex**,
+**OpenCode**, or **Cursor**) to your local `kodema up` instance over MCP and
+collaborate with it as your **PM & Orchestrator**:
+
+1. **Connect your harness via MCP and install Kodema's embedded docs skill:**
 
    ```sh
    kodema mcp install claude              # or cursor, codex, opencode (--print to preview)
@@ -311,7 +391,7 @@ harness (**Claude Code**, **Codex**, **OpenCode**, or **Cursor**) to your local
    resources (`kodema://docs/*`) and prompts (`kodema-docs`, `kodema-workload`,
    `kodema-pipelines`, `kodema-agentic-services`, ...).
 
-3. **Collaborate with your harness without local app builds:**
+2. **Collaborate with your harness without local app builds:**
    Instead of writing application code on your laptop or running local builds,
    work with your harness to clarify requirements and orchestrate delivery
    through Kodema MCP tools:
@@ -325,20 +405,11 @@ harness (**Claude Code**, **Codex**, **OpenCode**, or **Cursor**) to your local
      review gates (`execution_request_resolve` with `pass`, `revise`, or
      `fail`), and close finished work (`task_complete`).
 
-4. **Graduate smoothly to 24/7 automation:**
+3. **Graduate smoothly to 24/7 automation:**
    The exact same tasks, KV keys, and pipelines transition directly from
-   interactive harness orchestration to always-on `kodsvc.` services:
-   - One-command local OpenCode agent bootstrap (creates/reuses `opencode-<project>`,
-     issues a `0600` credential, isolates `XDG_*` state, and launches loopback-only
-     `opencode serve` + `kodema services --kind opencode`):
-     ```sh
-     kodema agent up --model openai/gpt-5   # defaults to active project from 'kodema use'
-     kodema agent status                    # offline status (table or --output json)
-     kodema agent logs -f                   # offline log tail/follow
-     kodema agent down                      # offline clean shutdown
-     ```
-   - Per-project OpenCode service (Option 1 — isolated Git worktrees):
-     `kodema services --kind opencode --mode worktree`
+   interactive orchestration to always-on `kodsvc.` services:
+   - Per-project harness services (Option 1 — isolated Git worktrees):
+     `kodema services --kind opencode --mode worktree` (or `--kind claude|codex|pi`)
    - Sandbox mode (Option 2 — ephemeral stock-image MCP sandboxes):
      `kodema services --kind opencode --mode sandbox` + `kodema sandbox serve`
    - Serialized merge coordinator with cross-execution Decision IDs:
@@ -377,7 +448,7 @@ kodema down --purge    # removes the containers, volumes and state
 ```
 
 - The administrator token in `env.sh` lasts 24 hours and the Git service
-  credential 8 hours. Run `kodema up` again to renew both.
+  credential 30 days. Run `kodema up` again to renew both.
 - `kodema up --name <name>` runs a second installation; give it another
   `--listen` port.
 - `kodema up` finds the Podman socket itself: your user's on Linux, the

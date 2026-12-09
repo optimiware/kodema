@@ -22,23 +22,24 @@ Kodema includes a streaming, credential-injecting LLM proxy (`/llm/{provider}/*`
    | `openai` | `KODEMA_LLM_OPENAI_BASE_URL` | `${KODEMA_URL}/llm/openai/v1` | `https://api.openai.com` | `OPENAI_API_KEY` |
    | `anthropic` | `KODEMA_LLM_ANTHROPIC_BASE_URL` | `${KODEMA_URL}/llm/anthropic` | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` |
    | `opencode` | `KODEMA_LLM_OPENCODE_BASE_URL` | `${KODEMA_URL}/llm/opencode/v1` | `https://opencode.ai/zen/v1` | `OPENCODE_API_KEY` |
-   | Custom (`<slug>`) | `KODEMA_LLM_<SLUG>_BASE_URL` | `${KODEMA_URL}/llm/<slug>/v1` (or `/llm/<slug>` for `x-api-key`) | Configured `base_url` | Configured `secret_name` |
+   | Custom (`<slug>`) | `KODEMA_LLM_<SLUG>_BASE_URL` | `${KODEMA_URL}/llm/<slug>/v1` (or `/llm/<slug>` for `x-api-key` / `x-goog-api-key`) | Configured `base_url` | Configured `secret_name` |
 
-5. Inside container actions, wrap your harness command with **`kodema harness exec -- <cmd>`** (recommended) so Kodema handles TLS CA trust and live `KODEMA_TOKEN` rotation automatically. Kodema verifies the active execution and action deadline, enforces active LLM budgets, strips the caller credential, injects the provider secret inside the Shell, streams SSE responses chunk-by-chunk, and records per-execution token usage in `model_usage`.
+5. Inside container actions, wrap your harness command with **`kodema harness exec -- <cmd>`** (recommended) so Kodema handles TLS CA trust and live `KODEMA_TOKEN` rotation automatically. On `/llm/<provider>/*`, Kodema accepts caller authentication via `Authorization: Bearer <token>`, `x-api-key: <token>`, or `x-goog-api-key: <token>` (rejecting conflicting auth headers with HTTP `401`). Kodema verifies the active execution and action deadline, enforces active LLM budgets, strips all inbound caller credentials, injects the configured upstream provider secret (`Authorization`, `x-api-key`, or `x-goog-api-key`—auto-selected for Gemini `generativelanguage.googleapis.com` upstreams, `x-goog-api-key` callers, or Gemini action paths), streams SSE responses chunk-by-chunk, and records per-execution token usage in `model_usage`.
 
-## Custom OpenAI-compatible providers
+## Custom OpenAI-, Anthropic-, and Gemini-compatible providers
 
-Add custom providers (OpenRouter, LiteLLM, vLLM, Ollama, corporate gateways) or override a built-in provider directly with `--llm-provider`:
+Add custom providers (OpenRouter, Gemini, LiteLLM, vLLM, Ollama, corporate gateways) or override a built-in provider directly with `--llm-provider`:
 
 ```sh
 kodema up \
   --llm-provider openrouter=https://openrouter.ai/api/v1 \
+  --llm-provider gemini=https://generativelanguage.googleapis.com,secret=GEMINI_API_KEY,auth=x-goog-api-key \
   --llm-provider local-vllm=http://host.containers.internal:8000/v1,secret=VLLM_API_KEY
 ```
 
-Store the matching project secret (for example `printf '%s' "$OPENROUTER_API_KEY" | kodema secret set OPENROUTER_API_KEY --stdin`, `printf '%s' "$VLLM_API_KEY" | kodema secret set VLLM_API_KEY --stdin`, or `--value-file <path>`), and workloads automatically receive `KODEMA_LLM_OPENROUTER_BASE_URL` and `KODEMA_LLM_LOCAL_VLLM_BASE_URL`.
+Store the matching project secret (for example `printf '%s' "$OPENROUTER_API_KEY" | kodema secret set OPENROUTER_API_KEY --stdin`, `printf '%s' "$GEMINI_API_KEY" | kodema secret set GEMINI_API_KEY --stdin`, `printf '%s' "$VLLM_API_KEY" | kodema secret set VLLM_API_KEY --stdin`, or `--value-file <path>`), and workloads automatically receive `KODEMA_LLM_OPENROUTER_BASE_URL`, `KODEMA_LLM_GEMINI_BASE_URL`, and `KODEMA_LLM_LOCAL_VLLM_BASE_URL`.
 
-For `kodema serve`, pass `--models-file /path/to/models.json` (or `KODEMA_MODELS_FILE`) or repeatable `--llm-provider <name>=<base_url>[,secret=<NAME>][,auth=<Authorization|x-api-key>][,tenant=<TENANT>][,project=<PROJECT>]`.
+For `kodema serve`, pass `--models-file /path/to/models.json` (or `KODEMA_MODELS_FILE`) or repeatable `--llm-provider <name>=<base_url>[,secret=<NAME>][,auth=<Authorization|x-api-key|x-goog-api-key>][,tenant=<TENANT>][,project=<PROJECT>]`.
 
 ### Enabling on Kubernetes (Helm)
 
@@ -221,16 +222,22 @@ Option 1 runs a persistent per-project OpenCode service (`kodema services --kind
 
 ### One-command local bootstrap (`kodema agent up`)
 
-On a workstation with `opencode`, `claude`, `codex`, or `pi` installed, `kodema agent up` automates local bootstrap in one command — creating or reusing the project-scoped `<kind>-<project>` service (`roles: []`, relying on the default `@service` grant on `refs/heads/work/`) and issuing a `0600` credential. For the default `--kind opencode`, it also isolates `XDG_*` state and `opencode.json` and launches both `opencode serve` and `kodema services --kind opencode` strictly on `127.0.0.1`; for `--kind claude|codex|pi`, it launches only `kodema services --kind <kind>` (accepting `--provider`, `--harness-bin`, repeatable `--harness-arg`, and `--max-concurrency`):
+On a workstation with `opencode`, `claude`, `codex`, or `pi` installed, `kodema agent up` automates local bootstrap in one command — creating or reusing the project-scoped `<kind>-<project>` service (`roles: []`, relying on the default `@service` grant on `refs/heads/work/`) and issuing a `0600` credential:
+
+- **`--kind opencode` (default):** isolates `0700` `XDG_*` state and `opencode.json`, and launches both `opencode serve` and `kodema services --kind opencode` strictly on `127.0.0.1` (accepting `--model`, `--agent`, `--opencode-port`, `--proxy-port`, `--opencode-bin`).
+- **`--kind claude|codex|pi`:** verifies the harness binary on `PATH` (or `--harness-bin`) and launches a single `kodema services --kind <kind>` process directly with per-turn loopback LLM proxy isolation (accepting `--model`, `--provider`, `--harness-bin`, repeatable `--harness-arg`, and `--max-concurrency`; `--provider` requires `--model` for `pi`).
 
 ```sh
 kodema agent up --project project-local --model openai/gpt-5
-kodema agent up --kind claude --project project-local --model claude-sonnet-4-6
-kodema agent up --kind codex --project project-local --model gpt-5
-kodema agent up --kind pi --project project-local --provider anthropic --model claude-sonnet-4-6
-kodema agent status --project project-local
-kodema agent logs --project project-local --follow
-kodema agent down --project project-local
+kodema agent up --kind claude --project project-local --model claude-sonnet-4-6 --max-concurrency 4
+kodema agent up --kind codex --project project-local --model gpt-5 --harness-bin /usr/local/bin/codex
+kodema agent up --kind pi --project project-local --provider anthropic --model claude-sonnet-4-6 --harness-arg --verbose
+
+# Offline lifecycle inspection, log tailing, and shutdown:
+kodema agent status --all
+kodema agent status --project project-local --kind claude
+kodema agent logs --project project-local --kind claude --follow
+kodema agent down --project project-local --kind claude
 ```
 
 ### Manual / server deployment setup
@@ -293,7 +300,7 @@ Configure `$XDG_CONFIG_HOME/opencode/opencode.json` with the OpenCode v2 schema 
 
 How Option 1 works:
 
-- **Minimal service-account role:** Option 1 worktree mode requires **no `engineer` role** (`roles: []` can read project state/KV, write KV objects via `kv.put`, post task thread comments via `task.comment`, call the attributed LLM proxy, and settle `service/<id>` requests). Grant the service ID `RW+ refs/heads/work/` in `admin/conf/git.conf`.
+- **Minimal service-account role & zero-config Git access:** Option 1 worktree mode requires **no `engineer` role** (`roles: []` can read project state/KV, write KV objects via `kv.put`, post task thread comments via `task.comment`, call the attributed LLM proxy, and settle `service/<id>` requests). Provisioned repositories (`kodema init` / `kodema repo create`) automatically grant project-scoped `@service` principals `RW+` on `refs/heads/work/`, so no manual `admin/conf/git.conf` edit is needed. Use `kodema repo grant <repo> --service <id> --refs <ref-or-prefix> --perm <R|RW|RW+>` only when a service needs access to custom refs outside `refs/heads/work/`.
 - **Durable task-to-session mapping:** Persists `task_id -> opencode_session_id` and per-action checkpoints under `--state-dir` so `plan`, `implement`, `fix`, `revise`, and `ai_review` turns share session continuity across retries and stages without double-pushing.
 - **Hardened per-task Git worktrees:** Prepares an isolated worktree per task checked out on `refs/heads/work/<task-id>` from `base_ref` (default `refs/heads/main`), commits changes, pushes to Git, stores long outputs in KV (`summary_key`, `plan_key`, `review_key`), and settles the request action with declared outputs (`branch`, `candidate`, `summary_key`, `plan_key`, `review_key`, `session_id`).
 - **Live SSE cancellation:** Subscribes to the project event stream and invokes OpenCode `AbortSession` immediately when an execution is cancelled.
@@ -359,6 +366,67 @@ Key Option 2 characteristics:
 - **Polyglot toolchains & OpenCode v2 concurrency constraint:** Each stage or task can specify its own stock upstream image and caches (for example `sandbox_image: docker.io/library/golang:1.24` with `sandbox_caches: go-mod,go-build` for a Go backend stage and `sandbox_image: docker.io/library/node:22` with `sandbox_caches: npm` for a Node frontend stage). Because OpenCode v2 runtime MCP attachment (`/api/experimental/mcp/{server}`) is location-scoped rather than session-scoped, sandbox mode against an OpenCode v2 server enforces `--max-concurrency 1` per OpenCode v2 server instance (defaulting to `1`); run separate OpenCode v2 server instances for parallel sandbox-mode turns.
 - **Fault containment & cancellation teardown:** If a sandbox container crashes or is OOM-killed mid-turn, the OpenCode service pod stays healthy, aborts only that turn (`ErrOpenCodeSandboxTerminated`), cancels the sandbox execution, and deletes the ephemeral token secret. Cancelling the parent execution tears down both the OpenCode session and the sandbox.
 - **Kubernetes NetworkPolicies (Helm):** Enable `opencodeSandbox` in `deploy/charts/kodema/values.yaml` (rendered by `deploy/charts/kodema/templates/workloads-opencode-sandbox.yaml`) to isolate OpenCode service and sandbox pods strictly by `(tenant, project)`: OpenCode service pods deny all ingress and egress only to DNS, the Kodema API, and matching `kodema.dev/role: sandbox` pods on `sandboxPort`; sandbox pods accept ingress only from that exact project's OpenCode service pod and cannot reach each other or session storage. See [`examples/agentic-sdlc/opencode-sandbox-values.yaml`](../../examples/agentic-sdlc/opencode-sandbox-values.yaml).
+
+## Multi-harness CLI services (`--kind claude|codex|pi`) & interactive task threads
+
+Kodema's universal harness runtime drives headless CLI coding agents (**Claude Code**, **Codex**, and **Pi**) using the exact same `request: service/<id>` subject contract (`chat`, `plan`, `implement`, `fix`, `revise`, `ai_review`), durable `task_id -> session_id` state, isolated per-task Git worktrees (`refs/heads/work/<task-id>`), live `event.publish` tool progress, and automatic secret-redacted KV transcript + `task.comment` write-back:
+
+```sh
+# Claude Code headless service (no engineer role required; --git-url optional for chat/plan-only)
+kodema services --kind claude \
+  --service claude-shop \
+  --tenant tenant-local \
+  --project project-local \
+  --base-url "$KODEMA_URL" \
+  --ca-file "$KODEMA_CA_FILE" \
+  --credential-file /path/to/claude-shop.token \
+  --state-dir /var/lib/kodema/claude-shop \
+  --git-url "${KODEMA_GIT_URL:-${KODEMA_URL}/git}" \
+  --model claude-sonnet-4-6 \
+  --max-concurrency 4
+
+# Codex headless service
+kodema services --kind codex \
+  --service codex-shop \
+  --tenant tenant-local \
+  --project project-local \
+  --base-url "$KODEMA_URL" \
+  --ca-file "$KODEMA_CA_FILE" \
+  --credential-file /path/to/codex-shop.token \
+  --state-dir /var/lib/kodema/codex-shop \
+  --git-url "${KODEMA_GIT_URL:-${KODEMA_URL}/git}" \
+  --model gpt-5
+
+# Pi headless service
+kodema services --kind pi \
+  --service pi-shop \
+  --tenant tenant-local \
+  --project project-local \
+  --base-url "$KODEMA_URL" \
+  --ca-file "$KODEMA_CA_FILE" \
+  --credential-file /path/to/pi-shop.token \
+  --state-dir /var/lib/kodema/pi-shop \
+  --git-url "${KODEMA_GIT_URL:-${KODEMA_URL}/git}" \
+  --provider anthropic \
+  --model claude-sonnet-4-6
+```
+
+- **Per-turn loopback LLM proxy isolation:** Every turn gets a unique ephemeral 256-bit proxy token and turn-scoped loopback base URL (`/turn/{exec}/{action}/llm/{provider}/*`). Ambient upstream API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, etc.) and proxy env vars are stripped from child environments, enabling safe concurrent turns (`--max-concurrency 4` by default) with live budget enforcement and process-group (`-pgid`) cleanup on timeout or cancellation.
+- **Overrides:** Pass `--harness-bin` (`KODEMA_HARNESS_BIN`) for a custom binary path, repeatable `--harness-arg` for extra CLI arguments, `--model` (`KODEMA_HARNESS_MODEL`), and `--provider` (`KODEMA_HARNESS_PROVIDER`).
+
+### Interactive task threads (`kodema task prompt` & `kodema task chat`)
+
+Converse with any running harness service (`opencode`, `claude`, `codex`, or `pi`) directly on a shared, team-visible task thread:
+
+```sh
+kodema task create --title "Harden checkout retry loop"
+kodema task prompt <task-id> "Outline the design" --mode plan --repo shop/web
+kodema task comment <task-id> "Keep retries bounded to 3 attempts"
+kodema task chat <task-id> --mode implement --repo shop/web   # live interactive loop (--watch for read-only)
+kodema task show <task-id> --expand-refs                      # inspect thread + inline kv:// transcripts
+```
+
+`kodema task prompt` posts the prompt via `task.comment`, ensures a single-turn `completes_task: false` pipeline for `--service` (auto-selecting when one enabled project service exists), and tails live SSE tool/turn events until completion (or returns immediately with `--no-watch`). `kodema task chat` keeps the live thread open for multi-turn collaboration (`/note`, `/mode chat|plan|implement|fix`, `/run <pipeline> [k=v...]`, `/status`, `/quit`).
 
 ## Inspecting per-execution token usage
 

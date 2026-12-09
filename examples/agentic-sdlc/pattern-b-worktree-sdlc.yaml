@@ -1,22 +1,27 @@
-# Pattern B: Option 1 Per-Project OpenCode Service (`--mode worktree`)
+# Pattern B: Option 1 Per-Project Worktree Harness Service (`--mode worktree`)
 #
 # Dispatches `plan`, `implement`, and `ai_review` turns to a persistent
-# per-project OpenCode service (`kodema services --kind opencode --mode worktree`),
-# which maintains durable `task_id -> opencode_session_id` mappings, isolated
-# per-task Git worktrees (`refs/heads/work/<task-id>`), KV handoffs, and
-# attributed `kodsvc.` LLM proxy calls (requiring no `engineer` role).
+# per-project harness service (bootstrapped locally with `kodema agent up`, or
+# run via `kodema services --kind opencode|claude|codex|pi`), which maintains
+# durable per-task sessions, isolated per-task Git worktrees
+# (`refs/heads/work/<task-id>`), KV handoffs, automatic transcript write-back,
+# and attributed `kodsvc.` LLM proxy calls (requiring no `engineer` role and
+# relying on the default `@service` grant on `refs/heads/work/`).
 #
-# Deterministic tests run in an ordinary container action with named caches,
-# followed by a 3-way human `role/reviewer` gate that mints an immutable
-# `decision_id` for cross-execution merge via `pattern-a-merge.yaml`.
+# Deterministic tests run in an ordinary container action using `kodema step`
+# helpers and named caches, followed by a 3-way human `role/reviewer` gate
+# using `expected_base: auto` that mints an immutable `decision_id` for
+# cross-execution merge via `pattern-a-merge.yaml`.
 #
-# Flow: plan (opencode) -> implement (opencode) -> verify (container)
-#       -> ai-review (opencode) -> review (role/reviewer)
+# Flow: plan (service) -> implement (service) -> verify (container)
+#       -> ai-review (service) -> review (role/reviewer)
 inputs:
   - repository
   - resource_id
-  - target_ref
-  - expected_base
+  - key: target_ref
+    default: refs/heads/main
+  - key: expected_base
+    default: auto
 completes_task: false
 budget:
   max_tokens: 400000
@@ -64,11 +69,8 @@ actions:
     outputs:
       - report_key
     commands:
-      - git clone "$KODEMA_GIT_URL/$(cat /kodema/inputs/repository)" /workspace/repo
-      - git -C /workspace/repo fetch origin "$(cat /kodema/outputs/implement/branch)"
-      - git -C /workspace/repo checkout --detach "$(cat /kodema/outputs/implement/candidate)"
-      - cd /workspace/repo && go test -race ./... | tee /workspace/test-report.txt
-      - kodema kv put /workspace/test-report.txt --content-type text/plain > /kodema/outputs/verify/report_key
+      - kodema step checkout /workspace/repo --from implement
+      - kodema step capture report_key --workdir /workspace/repo --content-type text/plain -- go test -race ./...
 
   - name: ai-review
     request: service/opencode-shop

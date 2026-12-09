@@ -19,6 +19,7 @@ Every container action receives the same filesystem layout, environment variable
 | `/kodema/secrets/<NAME>` | Read-only | Declared project secrets resolved at container activation. |
 | `/kodema/secrets/KODEMA_TOKEN` | Read-only | Live execution credential (`kodex.*`), automatically renewed by the controller during long actions and revoked during request waits or terminal transitions. |
 | `/kodema/bin/kodema` | Read-only | Control-plane-matched `kodema` CLI toolbox, automatically added to `PATH`. |
+| `/kodema/scripts` | Read-only | Present when `scripts:` mounts are declared (up to 4 repos, 64 files, 512 KiB total, SHA-pinned at admission). Appended to `PATH` strictly after `/kodema/bin`. |
 
 ## Standard environment variables
 

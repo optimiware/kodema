@@ -25,11 +25,12 @@ flowchart LR
 |---|---|---|
 | Understand the simplest task-free run | [`pipelines/plain.yaml`](pipelines/plain.yaml) | Ordinary container action with zero inputs or tasks. |
 | Run a coding agent in an ephemeral container | [`pipelines/external-harness.yaml`](pipelines/external-harness.yaml) | Uses `kodema harness exec -- <cmd>` (rotation-safe loopback LLM proxy, zero CA boilerplate, active budgets). |
+| Mount reusable Git helper scripts on `PATH` | [`pipelines/scripts-mount.yaml`](pipelines/scripts-mount.yaml) | Top-level & action-level `scripts:` mounts at `/kodema/scripts`, `expected_base: auto`, and `kodema step` helpers. |
 | Pause for human sign-off (keep `/workspace`) | [`pipelines/planned-review.yaml`](pipelines/planned-review.yaml) | Planned `request: role/reviewer` gate with immutable subject bindings. |
 | Ask a human an unplanned question mid-run | [`pipelines/task-handoff.yaml`](pipelines/task-handoff.yaml) | Persists durable context, calls `task.ask` (cancelling the run), resumes in a fresh execution after `task.reply`. |
-| Run a full multi-stage Agentic SDLC | [`agentic-sdlc/README.md`](agentic-sdlc/README.md) | End-to-end Patterns A (in-container), B (OpenCode worktree service), and C (polyglot MCP sandboxes). |
+| Run a full multi-stage Agentic SDLC | [`agentic-sdlc/README.md`](agentic-sdlc/README.md) | End-to-end Patterns A (in-container), B (worktree harness services + `kodema agent up` / `task chat`), and C (polyglot MCP sandboxes). |
 | Build, test, promote, and roll back OCI images | [`delivery/README.md`](delivery/README.md) | Digest-pinned external-registry delivery without rebuilding on promote, retry, or rollback. |
-| Compose pipelines from reusable templates | [`templates/README.md`](templates/README.md) | Compile-time `uses:` templates (built-in `kodema/*@v1` + local `./` files) expanded via `kodema pipeline render` / `apply`. |
+| Compose pipelines from reusable templates | [`templates/README.md`](templates/README.md) | Compile-time `uses:` templates (built-in `kodema/*@v1`, local `./`, and tenant Git `git://<repo>/<path>@<ref>` with auto-pinned `scripts:`). |
 | Share company/project rules and skills with agents | [`knowledge/README.md`](knowledge/README.md) | Markdown conventions and slug-named skills pulled via `kodema context pull`. |
 
 ---
@@ -46,6 +47,7 @@ flowchart LR
 | [`task-handoff.yaml`](pipelines/task-handoff.yaml) | Unplanned conversation ask (`task.read` + `task.ask`) with durable commit/digest refs | `persist` → `ask` |
 | [`service-response.yaml`](pipelines/service-response.yaml) | Delegating a request action to an explicit `service/<id>` with declared outputs | `respond` |
 | [`external-harness.yaml`](pipelines/external-harness.yaml) | In-container coding agent wrapped with `kodema harness exec`, caches, and LLM budgets | `prepare` → `harness` |
+| [`scripts-mount.yaml`](pipelines/scripts-mount.yaml) | Git-backed `scripts:` mounts (`/kodema/scripts` on `PATH`), `expected_base: auto`, and `kodema step` helpers | `check` → `review` |
 
 ### 2. Multi-stage & Agentic SDLC workflows ([`agentic-sdlc/`](agentic-sdlc/README.md))
 
@@ -56,7 +58,7 @@ flowchart LR
 | [`pattern-a-implement.yaml`](agentic-sdlc/pattern-a-implement.yaml) | Pattern A (Stage 1 of 3) | In-container `kodema harness exec`, KV spec/summary, caches, budgets |
 | [`pattern-a-verify-review.yaml`](agentic-sdlc/pattern-a-verify-review.yaml) | Pattern A (Stage 2 of 3) | Deterministic `go test -race`, KV test report, 3-way `role/reviewer` gate |
 | [`pattern-a-merge.yaml`](agentic-sdlc/pattern-a-merge.yaml) | Pattern A (Stage 3 of 3) | Cross-execution `decision_id` handoff to `service/merge-coordinator` |
-| [`pattern-b-worktree-sdlc.yaml`](agentic-sdlc/pattern-b-worktree-sdlc.yaml) | Pattern B (Option 1) | Persistent per-project OpenCode service (`--mode worktree`, no `engineer` role) |
+| [`pattern-b-worktree-sdlc.yaml`](agentic-sdlc/pattern-b-worktree-sdlc.yaml) | Pattern B (Option 1) | Persistent per-project worktree service (`kodema agent up`, `kodema step`, `expected_base: auto`, no `engineer` role) |
 | [`pattern-c-sandbox-polyglot.yaml`](agentic-sdlc/pattern-c-sandbox-polyglot.yaml) | Pattern C (Option 2) | OpenCode service (`--mode sandbox`) + ephemeral Go & Node `kodema sandbox serve` pods |
 | [`opencode-sandbox-values.yaml`](agentic-sdlc/opencode-sandbox-values.yaml) | Kubernetes isolation | Helm values overlay for tenant/project-scoped OpenCode + sandbox NetworkPolicies |
 
@@ -75,6 +77,7 @@ flowchart LR
 
 | File | Purpose |
 |---|---|
+| [`templates/README.md`](templates/README.md) | Built-in `kodema/*@v1`, local `./`, and tenant Git `git://<repo>/<path>@<ref>` + auto-pinned `scripts:` guide |
 | [`templates/ci-templated.yaml`](templates/ci-templated.yaml) | SDLC pipeline composing built-in `kodema/*@v1` templates with `./templates/local-lint.yaml` |
 | [`templates/templates/local-lint.yaml`](templates/templates/local-lint.yaml) | Reusable local single-action `go vet` template kept in a subdirectory so `kodema pipeline apply examples/templates/` applies only pipeline files |
 
