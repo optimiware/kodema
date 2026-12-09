@@ -257,6 +257,13 @@ func TestProductionStartupAppliesConfiguredStreamLimits(t *testing.T) {
 			MaxBytes:        64 << 20,
 			DuplicateWindow: 10 * time.Minute,
 		},
+		Threads: StreamRetention{
+			MaxAge:            7 * 24 * time.Hour,
+			MaxBytes:          1 << 30,
+			DuplicateWindow:   20 * time.Minute,
+			MaxMsgsPerSubject: 1500,
+			MaxMsgSize:        32 << 10,
+		},
 		Replicas: 3,
 	}
 
@@ -270,6 +277,10 @@ func TestProductionStartupAppliesConfiguredStreamLimits(t *testing.T) {
 	}
 	if got.Invalidations.MaxAge != 2*time.Hour || got.Invalidations.MaxBytes != 64<<20 || got.Invalidations.DuplicateWindow != 10*time.Minute {
 		t.Fatalf("invalidations retention = %+v; want the configured values", got.Invalidations)
+	}
+	if got.Threads.MaxAge != 7*24*time.Hour || got.Threads.MaxBytes != 1<<30 || got.Threads.DuplicateWindow != 20*time.Minute ||
+		got.Threads.MaxMsgsPerSubject != 1500 || got.Threads.MaxMsgSize != 32<<10 {
+		t.Fatalf("threads retention = %+v; want the configured values", got.Threads)
 	}
 	if got.Replicas != 3 {
 		t.Fatalf("replicas = %d; want 3", got.Replicas)
@@ -514,6 +525,7 @@ func TestStreamConfigValidation(t *testing.T) {
 		{"custom limits accepted", &StreamConfig{
 			Events:        StreamRetention{MaxAge: 48 * time.Hour, MaxBytes: 1 << 30, DuplicateWindow: 30 * time.Minute},
 			Invalidations: StreamRetention{MaxAge: 2 * time.Hour, MaxBytes: 64 << 20, DuplicateWindow: 10 * time.Minute},
+			Threads:       StreamRetention{MaxAge: 7 * 24 * time.Hour, MaxBytes: 1 << 30, DuplicateWindow: 20 * time.Minute, MaxMsgsPerSubject: 1000, MaxMsgSize: 32 << 10},
 			Replicas:      3,
 		}, ""},
 		{"negative events max age", &StreamConfig{Events: StreamRetention{MaxAge: -time.Hour}}, "max age"},
@@ -521,10 +533,18 @@ func TestStreamConfigValidation(t *testing.T) {
 		{"negative events duplicate window", &StreamConfig{Events: StreamRetention{DuplicateWindow: -time.Second}}, "duplicate window"},
 		{"events duplicate window below minimum", &StreamConfig{Events: StreamRetention{DuplicateWindow: 50 * time.Millisecond}}, "minimum"},
 		{"events duplicate window exceeds age", &StreamConfig{Events: StreamRetention{MaxAge: time.Hour, DuplicateWindow: 2 * time.Hour}}, "exceeds"},
+		{"events per-subject message limit refused", &StreamConfig{Events: StreamRetention{MaxMsgsPerSubject: 100}}, "per-subject"},
+		{"events message size limit refused", &StreamConfig{Events: StreamRetention{MaxMsgSize: 1024}}, "size"},
 		{"negative invalidations max age", &StreamConfig{Invalidations: StreamRetention{MaxAge: -time.Hour}}, "max age"},
 		{"negative invalidations max bytes", &StreamConfig{Invalidations: StreamRetention{MaxBytes: -1}}, "max bytes"},
 		{"negative invalidations duplicate window", &StreamConfig{Invalidations: StreamRetention{DuplicateWindow: -time.Second}}, "duplicate window"},
 		{"invalidations duplicate window exceeds age", &StreamConfig{Invalidations: StreamRetention{MaxAge: time.Hour, DuplicateWindow: 2 * time.Hour}}, "exceeds"},
+		{"invalidations per-subject message limit refused", &StreamConfig{Invalidations: StreamRetention{MaxMsgsPerSubject: 100}}, "per-subject"},
+		{"negative threads max age", &StreamConfig{Threads: StreamRetention{MaxAge: -time.Hour}}, "max age"},
+		{"negative threads max bytes", &StreamConfig{Threads: StreamRetention{MaxBytes: -1}}, "max bytes"},
+		{"negative threads max msgs per subject", &StreamConfig{Threads: StreamRetention{MaxMsgsPerSubject: -1}}, "max msgs per subject"},
+		{"negative threads max msg size", &StreamConfig{Threads: StreamRetention{MaxMsgSize: -1}}, "max msg size"},
+		{"threads duplicate window exceeds age", &StreamConfig{Threads: StreamRetention{MaxAge: time.Hour, DuplicateWindow: 2 * time.Hour}}, "exceeds"},
 		{"negative replicas", &StreamConfig{Replicas: -1}, "replicas"},
 		{"too many replicas", &StreamConfig{Replicas: 6}, "replicas"},
 	}

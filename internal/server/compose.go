@@ -17,6 +17,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/secret"
 	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/token"
 	kernelengine "github.com/optimiware/kodema/internal/engine/reconcile"
 	"github.com/optimiware/kodema/internal/fault"
@@ -47,6 +48,9 @@ type environment struct {
 	// liveLog publishes bounded live log progress while an action runs. It is
 	// nil only for a composition that injects no live-capable broker.
 	liveLog shelllog.LivePublisher
+	// threadBus carries live task thread room frames, ephemeral deltas/presence,
+	// replay, and fail-closed invalidation.
+	threadBus thread.ThreadBus
 	// retention is the durable store the retention sweeper reads and deletes
 	// through. It is nil for compositions without a durable store.
 	retention  installation.RetentionStore
@@ -385,6 +389,20 @@ func buildDevelopmentEnvironment(ctx context.Context, builder *builder) (*enviro
 		livePublisher = async
 	}
 
+	threadBus := overrides.ThreadBus
+	if threadBus == nil {
+		inMemThreadBus := newInMemoryThreadBus(clock)
+		threadBus = inMemThreadBus
+		builder.addStop("in-memory-thread-bus", inMemThreadBus.Close)
+	}
+	if inMem, ok := threadBus.(*inMemoryThreadBus); ok {
+		if invalidatorBroker, ok := invalidator.(*inProcessBroker); ok {
+			invalidatorBroker.addInvalidationHook(func(inv token.Invalidation) {
+				inMem.NotifyInvalidation(inv.Scope)
+			})
+		}
+	}
+
 	return &environment{
 		store:       executor,
 		scanner:     scanner,
@@ -404,6 +422,7 @@ func buildDevelopmentEnvironment(ctx context.Context, builder *builder) (*enviro
 		registry:    resolver,
 		logSink:     sink,
 		liveLog:     livePublisher,
+		threadBus:   threadBus,
 		keyVersion:  secret.MinKeyVersion,
 		dev:         devAuthenticator,
 		seed:        cfg.Dev.Bootstrap,

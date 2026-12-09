@@ -249,3 +249,27 @@ func TestEditRefusesInvalidMetadataBeforePorts(t *testing.T) {
 	}
 	requireNoPortCalls(t, env.ports)
 }
+
+// TestEditCommentRefusesReservedThreadArchivePrefix proves callers cannot forge
+// thread-archive: references via task.comment.
+func TestEditCommentRefusesReservedThreadArchivePrefix(t *testing.T) {
+	env := newTestEnv(t)
+	actor := humanActor(engineerPrincipal, tenancy.RoleEngineer)
+	env.reader.put(baseTask())
+
+	cases := map[string][]string{
+		"canonical archive ref": {"thread-archive:kv://sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+		"short archive prefix":  {"thread-archive:forged"},
+		"leading whitespace":    {"  thread-archive:kv://sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+		"mixed with valid ref":  {"git:def456", "thread-archive:kv://sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+	}
+	for name, refs := range cases {
+		t.Run(name, func(t *testing.T) {
+			command := editCommand(actor, task.EditComment)
+			command.References = refs
+			_, err := env.service.Edit(t.Context(), command)
+			requireFaultClass(t, err, fault.InvalidInput)
+		})
+	}
+	requireNoPortCalls(t, env.ports)
+}

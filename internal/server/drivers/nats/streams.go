@@ -19,18 +19,25 @@ import (
 const (
 	EventsStreamName        = "KODEMA_EVENTS"
 	InvalidationsStreamName = "KODEMA_INVALIDATIONS"
+	ThreadsStreamName       = "KODEMA_THREADS"
 
 	EventsStreamSubjects        = "kodema.v1.*.*.events"
 	InvalidationsStreamSubjects = "kodema.v1.*.*.invalidations"
+	ThreadsStreamSubjects       = "kodema.v1.*.*.thread.*"
 )
 
 // Default stream retention. Events are kept for a week; invalidations are
-// short-lived live facts. Both byte bounds are guardrails, not capacity plans.
+// short-lived live facts; threads keep per-task durable rooms bounded by age,
+// total bytes, per-subject message count, and message size.
 const (
-	DefaultEventsMaxAge          = 7 * 24 * time.Hour
-	DefaultInvalidationsMaxAge   = time.Hour
-	DefaultEventsMaxBytes        = int64(4) << 30
-	DefaultInvalidationsMaxBytes = int64(512) << 20
+	DefaultEventsMaxAge             = 7 * 24 * time.Hour
+	DefaultInvalidationsMaxAge      = time.Hour
+	DefaultThreadsMaxAge            = 14 * 24 * time.Hour
+	DefaultEventsMaxBytes           = int64(4) << 30
+	DefaultInvalidationsMaxBytes    = int64(512) << 20
+	DefaultThreadsMaxBytes          = int64(2) << 30
+	DefaultThreadsMaxMsgsPerSubject = int64(2000)
+	DefaultThreadsMaxMsgSize        = int32(64 << 10)
 
 	// DefaultDuplicateWindow is the JetStream message-ID deduplication window.
 	// The outbox publisher retries a committed event with the same stable event
@@ -79,30 +86,37 @@ type streamAdmin interface {
 	UpdateStream(ctx context.Context, config jetstream.StreamConfig) error
 }
 
-// StreamConfig configures the two streams EnsureStreams provisions. The zero
+// StreamConfig configures the three streams EnsureStreams provisions. The zero
 // value selects the documented defaults.
 type StreamConfig struct {
 	Events        StreamRetention
 	Invalidations StreamRetention
+	Threads       StreamRetention
 	Replicas      int
 }
 
 // StreamRetention configures one stream's bounded retention and deduplication
-// window. A zero field selects that stream's default.
+// window. A zero field selects that stream's default. MaxMsgsPerSubject and
+// MaxMsgSize are managed only on KODEMA_THREADS and refused on KODEMA_EVENTS
+// and KODEMA_INVALIDATIONS.
 type StreamRetention struct {
-	MaxAge          time.Duration
-	MaxBytes        int64
-	DuplicateWindow time.Duration
+	MaxAge            time.Duration
+	MaxBytes          int64
+	DuplicateWindow   time.Duration
+	MaxMsgsPerSubject int64
+	MaxMsgSize        int32
 }
 
-// EnsureStreams creates or updates exactly the events and invalidations
-// streams the broker adapter publishes into. It is idempotent: a repeat call
-// with the same configuration performs no write, and a changed MaxAge, MaxBytes
-// or DuplicateWindow is the only update it applies. An existing stream whose
-// subjects, storage, retention, discard policy, replicas, append-only flags or
-// any unmanaged setting that would weaken delivery or retention differ from the
-// declared configuration is refused with VersionConflict and left untouched; it
-// is never silently reconfigured into the contract shape or a weaker one.
+// EnsureStreams creates or updates exactly the events, invalidations and
+// threads streams the broker adapter publishes into. It is idempotent: a repeat
+// call with the same configuration performs no write, and a changed managed
+// limit (MaxAge, MaxBytes, DuplicateWindow, plus MaxMsgsPerSubject and
+// MaxMsgSize on KODEMA_THREADS) is the only update it applies. An existing
+// stream whose subjects, storage, retention, discard policy, replicas,
+// append-only flags or any unmanaged setting that would weaken delivery or
+// retention differ from the declared configuration is refused with
+// VersionConflict and left untouched; it is never silently reconfigured into
+// the contract shape or a weaker one.
 //
 // The call is serialized on the client and is safe to invoke from more than one
 // composition root: a concurrent creator that loses the create race is adopted
@@ -128,6 +142,7 @@ func (c *Client) EnsureStreams(ctx context.Context, config StreamConfig) error {
 	for _, required := range []jetstream.StreamConfig{
 		eventsStreamConfig(config),
 		invalidationsStreamConfig(config),
+		threadsStreamConfig(config),
 	} {
 		if err := c.ensureStream(ctx, required); err != nil {
 			return err
@@ -168,11 +183,17 @@ func (c *Client) ensureStream(ctx context.Context, required jetstream.StreamConf
 		return nil
 	}
 	// Start from the stored configuration so the update preserves every field
-	// this adapter does not own; only the three limits are replaced.
+	// this adapter does not own; only the managed limits are replaced.
 	updated := existing
 	updated.MaxAge = required.MaxAge
 	updated.MaxBytes = required.MaxBytes
 	updated.Duplicates = required.Duplicates
+	if required.MaxMsgsPerSubject > 0 {
+		updated.MaxMsgsPerSubject = required.MaxMsgsPerSubject
+	}
+	if required.MaxMsgSize > 0 {
+		updated.MaxMsgSize = required.MaxMsgSize
+	}
 	if err := c.streams.UpdateStream(ctx, updated); err != nil {
 		return mapError(fmt.Sprintf("broker stream %q update", required.Name), err)
 	}
@@ -233,6 +254,44 @@ func invalidationsStreamConfig(config StreamConfig) jetstream.StreamConfig {
 	}
 }
 
+// threadsStreamConfig returns the required durable task-thread stream. Rooms
+// are purged when a task settles and archives to KV, so DenyDelete and
+// DenyPurge stay false while Rollup remains disabled.
+func threadsStreamConfig(config StreamConfig) jetstream.StreamConfig {
+	retention := config.Threads
+	if retention.MaxAge == 0 {
+		retention.MaxAge = DefaultThreadsMaxAge
+	}
+	if retention.MaxBytes == 0 {
+		retention.MaxBytes = DefaultThreadsMaxBytes
+	}
+	if retention.DuplicateWindow == 0 {
+		retention.DuplicateWindow = DefaultDuplicateWindow
+	}
+	if retention.MaxMsgsPerSubject == 0 {
+		retention.MaxMsgsPerSubject = DefaultThreadsMaxMsgsPerSubject
+	}
+	if retention.MaxMsgSize == 0 {
+		retention.MaxMsgSize = DefaultThreadsMaxMsgSize
+	}
+	return jetstream.StreamConfig{
+		Name:              ThreadsStreamName,
+		Subjects:          []string{ThreadsStreamSubjects},
+		Retention:         streamRetentionLimits,
+		MaxAge:            retention.MaxAge,
+		MaxBytes:          retention.MaxBytes,
+		MaxMsgsPerSubject: retention.MaxMsgsPerSubject,
+		MaxMsgSize:        retention.MaxMsgSize,
+		Storage:           streamStorageFile,
+		Replicas:          resolveReplicas(config.Replicas),
+		Duplicates:        retention.DuplicateWindow,
+		Discard:           streamDiscardOld,
+		DenyDelete:        false,
+		DenyPurge:         false,
+		AllowRollup:       false,
+	}
+}
+
 // identityMismatch names the first immutable difference between the stored and
 // required stream, or returns the empty string when the identity matches.
 // Limits are handled separately because they are the only allowed update.
@@ -275,20 +334,29 @@ func identityMismatch(existing, required jetstream.StreamConfig) string {
 		return "republish"
 	case existing.MaxMsgs > 0:
 		return "message count limit"
-	case existing.MaxMsgsPerSubject > 0:
+	case required.MaxMsgsPerSubject <= 0 && existing.MaxMsgsPerSubject > 0:
 		return "per-subject message limit"
-	case existing.MaxMsgSize > 0:
+	case required.MaxMsgSize <= 0 && existing.MaxMsgSize > 0:
 		return "message size limit"
 	default:
 		return ""
 	}
 }
 
-// limitsDiffer reports whether the three allowed update fields changed.
+// limitsDiffer reports whether any allowed update limit changed.
 func limitsDiffer(existing, required jetstream.StreamConfig) bool {
-	return existing.MaxAge != required.MaxAge ||
+	if existing.MaxAge != required.MaxAge ||
 		existing.MaxBytes != required.MaxBytes ||
-		existing.Duplicates != required.Duplicates
+		existing.Duplicates != required.Duplicates {
+		return true
+	}
+	if required.MaxMsgsPerSubject > 0 && existing.MaxMsgsPerSubject != required.MaxMsgsPerSubject {
+		return true
+	}
+	if required.MaxMsgSize > 0 && existing.MaxMsgSize != required.MaxMsgSize {
+		return true
+	}
+	return false
 }
 
 // sameSubjects compares stream subject filters as a set: the broker does not
@@ -314,10 +382,13 @@ func resolveReplicas(replicas int) int {
 // validate refuses a configuration the broker cannot accept, before any stream
 // is touched.
 func (config StreamConfig) validate() error {
-	if err := config.Events.validate("events", DefaultEventsMaxAge); err != nil {
+	if err := config.Events.validate("events", DefaultEventsMaxAge, false); err != nil {
 		return err
 	}
-	if err := config.Invalidations.validate("invalidations", DefaultInvalidationsMaxAge); err != nil {
+	if err := config.Invalidations.validate("invalidations", DefaultInvalidationsMaxAge, false); err != nil {
+		return err
+	}
+	if err := config.Threads.validate("threads", DefaultThreadsMaxAge, true); err != nil {
 		return err
 	}
 	if config.Replicas < 0 || config.Replicas > 5 {
@@ -326,7 +397,7 @@ func (config StreamConfig) validate() error {
 	return nil
 }
 
-func (retention StreamRetention) validate(kind string, defaultMaxAge time.Duration) error {
+func (retention StreamRetention) validate(kind string, defaultMaxAge time.Duration, allowMessageLimits bool) error {
 	if retention.MaxAge < 0 {
 		return fault.New(fault.InvalidInput, kind+" stream max age is negative")
 	}
@@ -338,6 +409,21 @@ func (retention StreamRetention) validate(kind string, defaultMaxAge time.Durati
 	}
 	if retention.DuplicateWindow > 0 && retention.DuplicateWindow < 100*time.Millisecond {
 		return fault.New(fault.InvalidInput, kind+" stream duplicate window is below the broker minimum of 100ms")
+	}
+	if allowMessageLimits {
+		if retention.MaxMsgsPerSubject < 0 {
+			return fault.New(fault.InvalidInput, kind+" stream max msgs per subject is negative")
+		}
+		if retention.MaxMsgSize < 0 {
+			return fault.New(fault.InvalidInput, kind+" stream max msg size is negative")
+		}
+	} else {
+		if retention.MaxMsgsPerSubject != 0 {
+			return fault.New(fault.InvalidInput, kind+" stream does not allow per-subject message limit")
+		}
+		if retention.MaxMsgSize != 0 {
+			return fault.New(fault.InvalidInput, kind+" stream does not allow message size limit")
+		}
 	}
 	maxAge := retention.MaxAge
 	if maxAge == 0 {

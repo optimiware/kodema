@@ -21,6 +21,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/secret"
 	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/token"
 	kernelengine "github.com/optimiware/kodema/internal/engine/reconcile"
 	"github.com/optimiware/kodema/internal/fault"
@@ -217,7 +218,10 @@ type Adapters struct {
 	Invalidator token.InvalidationPort
 	// LivePublisher overrides the live log downstream explicitly. A nil value
 	// still uses the Publisher when it implements the live publisher seam.
-	LivePublisher      shelllog.LivePublisher
+	LivePublisher shelllog.LivePublisher
+	// ThreadBus overrides the task thread room bus in development and test
+	// compositions. A nil value constructs an in-memory thread bus.
+	ThreadBus          thread.ThreadBus
 	Clock              Clock
 	IDs                *bridges.IDs
 	Principal          authorize.CurrentPrincipal

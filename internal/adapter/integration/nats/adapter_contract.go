@@ -7,6 +7,8 @@
 //	kodema.v1.<tenant>.<project|_>.invalidations
 //	kodema.v1.<tenant>.<project|_>.logs.<execution>
 //	kodema.v1.<tenant>.<project|_>.ingress
+//	kodema.v1.<tenant>.<project>.thread.<task_id>
+//	kodema.v1.<tenant>.<project>.thread-live.<task_id>
 //
 // The broker publishes already-committed event rows and live log chunks; it is
 // never the durable source of either. The ingress subject is the separate
@@ -51,7 +53,12 @@ const (
 	subjectLogs          = "logs"
 	subjectInvalidations = "invalidations"
 	subjectIngress       = "ingress"
+	subjectThread        = "thread"
+	subjectThreadLive    = "thread-live"
 )
+
+// ThreadsStreamName is the JetStream stream storing durable task thread frames.
+const ThreadsStreamName = "KODEMA_THREADS"
 
 // Subject is one scope-qualified broker subject.
 type Subject string
@@ -80,6 +87,31 @@ func InvalidationSubject(scope tenancy.Scope) (Subject, error) {
 // already-committed fact.
 func IngressSubject(scope tenancy.Scope) (Subject, error) {
 	return buildSubject(scope, subjectIngress, "")
+}
+
+// ThreadSubject returns the project-scoped JetStream subject for one task
+// thread room. Tenant-wide scopes are refused.
+func ThreadSubject(scope tenancy.Scope, taskID id.TaskID) (Subject, error) {
+	return buildThreadSubject(scope, subjectThread, taskID)
+}
+
+// ThreadLiveSubject returns the project-scoped Core NATS subject for ephemeral
+// live frames in one task thread room. Tenant-wide scopes are refused.
+func ThreadLiveSubject(scope tenancy.Scope, taskID id.TaskID) (Subject, error) {
+	return buildThreadSubject(scope, subjectThreadLive, taskID)
+}
+
+func buildThreadSubject(scope tenancy.Scope, kind string, taskID id.TaskID) (Subject, error) {
+	if err := scope.Validate(); err != nil {
+		return "", err
+	}
+	if !scope.ProjectScoped() {
+		return "", fault.New(fault.InvalidInput, "thread subject requires a project scope")
+	}
+	if _, err := id.ParseTaskID(string(taskID)); err != nil {
+		return "", fault.Wrap(fault.InvalidInput, "thread subject task id is invalid", err)
+	}
+	return buildSubject(scope, kind, string(taskID))
 }
 
 func buildSubject(scope tenancy.Scope, kind, executionID string) (Subject, error) {
@@ -130,6 +162,16 @@ func (subject Subject) Validate() error {
 		if _, err := id.ParseExecutionID(tokens[5]); err != nil {
 			return fault.Wrap(fault.InvalidInput, "subject execution token is invalid", err)
 		}
+	case subjectThread, subjectThreadLive:
+		if len(tokens) != 6 {
+			return fault.New(fault.InvalidInput, fmt.Sprintf("thread subject %q must name exactly one task", subject))
+		}
+		if tokens[3] == TenantWideProject {
+			return fault.New(fault.InvalidInput, fmt.Sprintf("thread subject %q requires a project scope", subject))
+		}
+		if _, err := id.ParseTaskID(tokens[5]); err != nil {
+			return fault.Wrap(fault.InvalidInput, "subject task token is invalid", err)
+		}
 	default:
 		return fault.New(fault.InvalidInput, fmt.Sprintf("subject %q has an unknown kind", subject))
 	}
@@ -175,6 +217,32 @@ type Client interface {
 	PublishCore(ctx context.Context, subject Subject, payload []byte) error
 	Subscribe(ctx context.Context, subject Subject, handler func(context.Context, []byte) error) (Subscription, error)
 	Close(ctx context.Context) error
+}
+
+// ThreadMessage is one raw message read or streamed from JetStream for a thread subject.
+type ThreadMessage struct {
+	Seq     uint64
+	Payload []byte
+}
+
+// ThreadPublishAck reports the JetStream sequence and duplicate status of one published thread frame.
+type ThreadPublishAck struct {
+	Seq       uint64
+	Duplicate bool
+}
+
+// ThreadStreamCallbacks receives ordered JetStream replay/live frames and the caught-up boundary.
+type ThreadStreamCallbacks struct {
+	OnMessage  func(ctx context.Context, msg ThreadMessage) error
+	OnCaughtUp func(lastSeq uint64)
+}
+
+// ThreadClient is the optional JetStream thread-room extension interface implemented by *natsdriver.Client.
+type ThreadClient interface {
+	PublishJetStreamSeq(ctx context.Context, subject Subject, msgID string, payload []byte) (ThreadPublishAck, error)
+	ReadJetStreamSubject(ctx context.Context, stream string, subject Subject, afterSeq uint64, limit int) ([]ThreadMessage, error)
+	SubscribeJetStreamSubject(ctx context.Context, stream string, subject Subject, afterSeq uint64, cb ThreadStreamCallbacks) (Subscription, error)
+	PurgeJetStreamSubject(ctx context.Context, stream string, subject Subject) error
 }
 
 // Connect dials one broker client. It is called lazily and again after a

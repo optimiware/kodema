@@ -34,6 +34,7 @@ type Broker struct {
 	subscriptions       map[*subscription]struct{}
 	liveSubscriptions   map[*liveSubscription]struct{}
 	wakeupSubscriptions map[*wakeupSubscription]struct{}
+	threadSubscriptions map[*threadSubscription]struct{}
 	// resubscribePending records that the current subscriptions were opened on
 	// a client that has since been discarded. The next ensureClient that
 	// establishes a client claims it and re-establishes them.
@@ -85,6 +86,7 @@ func NewBroker(config BrokerConfig) (*Broker, error) {
 		subscriptions:       make(map[*subscription]struct{}),
 		liveSubscriptions:   make(map[*liveSubscription]struct{}),
 		wakeupSubscriptions: make(map[*wakeupSubscription]struct{}),
+		threadSubscriptions: make(map[*threadSubscription]struct{}),
 	}, nil
 }
 
@@ -114,6 +116,11 @@ func (broker *Broker) Close(ctx context.Context) error {
 		wakeupSubscriptions = append(wakeupSubscriptions, subscription)
 	}
 	broker.wakeupSubscriptions = make(map[*wakeupSubscription]struct{})
+	threadSubscriptions := make([]*threadSubscription, 0, len(broker.threadSubscriptions))
+	for subscription := range broker.threadSubscriptions {
+		threadSubscriptions = append(threadSubscriptions, subscription)
+	}
+	broker.threadSubscriptions = make(map[*threadSubscription]struct{})
 	broker.mu.Unlock()
 
 	broker.cancel()
@@ -133,6 +140,12 @@ func (broker *Broker) Close(ctx context.Context) error {
 		subscription.shutdown()
 	}
 	for _, subscription := range wakeupSubscriptions {
+		subscription.wait()
+	}
+	for _, subscription := range threadSubscriptions {
+		subscription.shutdown(nil)
+	}
+	for _, subscription := range threadSubscriptions {
 		subscription.wait()
 	}
 	if client != nil {
@@ -241,8 +254,22 @@ func (broker *Broker) discardClient(ctx context.Context, suspect Client) {
 	if len(broker.subscriptions) > 0 || len(broker.liveSubscriptions) > 0 || len(broker.wakeupSubscriptions) > 0 {
 		broker.resubscribePending = true
 	}
+	var affectedThreads []*threadSubscription
+	for ts := range broker.threadSubscriptions {
+		if ts.usesClient(suspect) {
+			affectedThreads = append(affectedThreads, ts)
+			delete(broker.threadSubscriptions, ts)
+		}
+	}
 	broker.mu.Unlock()
 	broker.resubscribeMu.Unlock()
+
+	for _, ts := range affectedThreads {
+		ts.shutdown(fault.New(fault.DependencyUnavailable, "broker connection was reset"))
+	}
+	for _, ts := range affectedThreads {
+		ts.wait()
+	}
 
 	_ = suspect.Close(ctx)
 	// A failed eager reconnect leaves resubscribePending set for the next
@@ -336,6 +363,13 @@ func (broker *Broker) unregisterLive(subscription *liveSubscription) {
 func (broker *Broker) unregisterWakeup(subscription *wakeupSubscription) {
 	broker.mu.Lock()
 	delete(broker.wakeupSubscriptions, subscription)
+	broker.mu.Unlock()
+}
+
+// unregisterThread removes a closed thread room subscription from the live set.
+func (broker *Broker) unregisterThread(subscription *threadSubscription) {
+	broker.mu.Lock()
+	delete(broker.threadSubscriptions, subscription)
 	broker.mu.Unlock()
 }
 

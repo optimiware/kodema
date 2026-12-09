@@ -755,7 +755,62 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	if err != nil {
 		return nil, err
 	}
-	handler := newPublicHandler(restEdge, mcpEdge, cfg.MCPPath, restConfig.Discovery, llmProxy, eventStreamHandler, pipelineRenderHandler)
+
+	kvStore, err := kv.NewStoreBackend(notifyingStore)
+	if err != nil {
+		return nil, err
+	}
+	execReader, err := newControllerExecutionReader(environment.controller)
+	if err != nil {
+		return nil, err
+	}
+	threadSettler, err := newThreadSettler(threadSettlerConfig{
+		Bus:    environment.threadBus,
+		Tasks:  taskAdapter,
+		Store:  notifyingStore,
+		KV:     kvStore,
+		Clock:  clock,
+		Logger: logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	builder.addStop("thread-settler", threadSettler.Close)
+	threadEmitter, err := newThreadEmitter(threadEmitterConfig{
+		Bus:        environment.threadBus,
+		Settler:    threadSettler,
+		Executions: execReader,
+		Actions:    execReader,
+		Clock:      clock,
+		Logger:     logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	builder.addStop("thread-emitter", threadEmitter.Close)
+	notifyingStore.onEvents = threadEmitter.ObserveEvents
+	notifyingController.onEvents = threadEmitter.ObserveEvents
+
+	threadRoomHandler, err := newThreadRoomHandler(threadRoomConfig{
+		Principals: principals,
+		Scopes:     ownership,
+		Authority:  identityAdapter,
+		Validity:   environment.validity,
+		Tasks:      taskAdapter,
+		Executions: execReader,
+		Store:      notifyingStore,
+		Scanner:    environment.scanner,
+		KV:         kvStore,
+		Bus:        environment.threadBus,
+		Clock:      clock,
+		IDs:        ids,
+	})
+	if err != nil {
+		return nil, err
+	}
+	builder.addStop("thread-room-handler", threadRoomHandler.Close)
+
+	handler := newPublicHandler(restEdge, mcpEdge, cfg.MCPPath, restConfig.Discovery, llmProxy, eventStreamHandler, pipelineRenderHandler, threadRoomHandler)
 
 	tracked, err := newTrackedRuntime(environment.runtime, closePolicyForRuntime(cfg.Installation.Runtime))
 	if err != nil {
@@ -849,6 +904,9 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 			"first_admin_seed", environment.seed != nil)
 	}
 
+	settlement := newTaskSettlement(environment.controller, environment.controller, environment.scanner, taskService)
+	settlement.onSettled = threadSettler.Trigger
+
 	return &App{
 		cfg:           cfg,
 		logger:        logger,
@@ -859,7 +917,8 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		metrics:       operations,
 		metricsSource: newMetricsSource(environment.outbox, triggersAdapter, environment.controller, operations),
 		eventStream:   eventStreamHandler,
-		settlement:    newTaskSettlement(environment.controller, environment.controller, environment.scanner, taskService),
+		threadRoom:    threadRoomHandler,
+		settlement:    settlement,
 		runtime:       tracked,
 		renewal:       renewal,
 		retention:     retention,

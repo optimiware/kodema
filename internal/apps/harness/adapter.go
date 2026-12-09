@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -24,12 +25,21 @@ import (
 )
 
 const (
-	defaultMaxConcurrency   = 4
-	defaultAbortCallTimeout = 5 * time.Second
-	maxPromptBlobBytes      = 256 << 10
-	maxResolveNoteBytes     = 1024
-	maxLiveStreamEvents     = 64
+	defaultMaxConcurrency          = 4
+	defaultAbortCallTimeout        = 5 * time.Second
+	defaultThreadMemoryReadTimeout = 5 * time.Second
+	defaultThreadPublishTimeout    = 5 * time.Second
+	maxPromptBlobBytes             = 256 << 10
+	maxResolveNoteBytes            = 1024
+	maxLiveStreamEvents            = 64
+	maxSteersPerTurn               = 8
 )
+
+type threadControlDirective struct {
+	intent ControlIntent
+	body   string
+	seq    uint64
+}
 
 type taskLockEntry struct {
 	sem  chan struct{}
@@ -52,6 +62,7 @@ type Adapter struct {
 	sandbox             SandboxConfig
 	handler             api.Handler
 	stream              client.EventStreamer
+	thread              client.ThreadClient
 	events              servicekit.EventSource
 	driver              Driver
 	store               StateStore
@@ -145,6 +156,16 @@ func (t *activeTurn) abortDriver(driver Driver) {
 	})
 }
 
+func (t *activeTurn) abortDriverNow(driver Driver) {
+	sessionID := t.getSessionID()
+	if sessionID == "" || driver == nil {
+		return
+	}
+	abortCtx, cancel := context.WithTimeout(context.Background(), defaultAbortCallTimeout)
+	defer cancel()
+	_ = driver.Abort(abortCtx, sessionID)
+}
+
 func (t *activeTurn) cancelAndAbort(driver Driver) {
 	t.cancel()
 	t.abortDriver(driver)
@@ -233,6 +254,7 @@ func NewAdapter(config AdapterConfig) (*Adapter, error) {
 		sandbox:             sandboxCfg,
 		handler:             config.Handler,
 		stream:              config.Stream,
+		thread:              config.Thread,
 		events:              config.Events,
 		driver:              config.Driver,
 		store:               config.Store,
@@ -708,7 +730,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			return a.finishTurnAfterPush(
 				callCtx, scanned, current, action, subject,
 				taskID, commentTaskID, existing.SessionID, existing.Branch, existing.Candidate,
-				existing.Prompt, existing.ResponseText, existing.ToolSummary, existing.Pushed,
+				existing.Prompt, existing.ResponseText, existing.ToolSummary, existing.Pushed, "",
 			)
 		}
 	}
@@ -727,13 +749,21 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 	proxyBinding, unregisterProxy := a.proxy.RegisterTurn(turnRunCtx, scanned.ExecutionID, scanned.ActionID)
 	defer unregisterProxy()
 
-	// 6. Fetch task spec/conversation and referenced KV blobs.
+	// 6. Fetch task spec/conversation, live thread room working memory, and referenced KV blobs.
 	var taskInfo *api.TaskReadResult
 	if commentTaskID != "" {
 		readTask, taskErr := a.readTask(turnRunCtx, commentTaskID)
 		if taskErr == nil {
 			taskInfo = &readTask
 		}
+	}
+	var (
+		threadMemory  string
+		threadLastSeq uint64
+		threadSettled bool
+	)
+	if a.thread != nil && commentTaskID != "" {
+		threadMemory, threadLastSeq, threadSettled = a.readThreadMemory(turnRunCtx, commentTaskID)
 	}
 	var planContent, feedbackContent string
 	if subject.PlanKey != "" {
@@ -975,7 +1005,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 	}
 
 	// 9. Build turn prompt & TurnRequest.
-	prompt := buildPrompt(a.driver.Name(), subject, taskInfo, current, checkout, planContent, feedbackContent)
+	prompt := buildPrompt(a.driver.Name(), subject, taskInfo, current, checkout, planContent, feedbackContent, threadMemory)
 	sessionTitle := "kodema:" + taskID
 	if taskInfo != nil && strings.TrimSpace(taskInfo.Title) != "" {
 		sessionTitle = fmt.Sprintf("kodema:%s %s", taskID, strings.TrimSpace(taskInfo.Title))
@@ -1018,7 +1048,54 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 
 	a.publishProgress(turnRunCtx, scanned.ExecutionID, scanned.ActionID, taskID, turn.getSessionID(), string(subject.Mode), "started", "", 0)
 
-	// 10. Execute turn via Driver with live event streaming -> event.publish.
+	// 10. Execute turn via Driver with live event streaming -> event.publish,
+	// plus live thread room presence, coalesced deltas, and mid-flight steer/pause watching.
+	var deltaCoalescer *DeltaCoalescer
+	var closeDeltaOnce sync.Once
+	closeDelta := func() {}
+	if a.thread != nil && commentTaskID != "" {
+		a.publishThreadFrameBestEffort(turnRunCtx, commentTaskID, true, BuildPresenceRequest("running", scanned.ExecutionID, string(subject.Mode)))
+		defer func() {
+			idleCtx, cancelIdle := context.WithTimeout(context.WithoutCancel(callCtx), defaultThreadPublishTimeout)
+			defer cancelIdle()
+			a.publishThreadFrameBestEffort(idleCtx, commentTaskID, true, BuildPresenceRequest("idle", scanned.ExecutionID, string(subject.Mode)))
+		}()
+		deltaCoalescer = NewDeltaCoalescer(DeltaCoalescerConfig{
+			Publish: func(pubCtx context.Context, req api.ThreadPublishRequest) error {
+				pubTimeoutCtx, cancel := context.WithTimeout(pubCtx, defaultThreadPublishTimeout)
+				defer cancel()
+				_, pubErr := a.thread.PublishThreadFrame(pubTimeoutCtx, client.ThreadPublishOptions{
+					ProjectID: string(a.project),
+					TaskID:    commentTaskID,
+					Ephemeral: true,
+					Request:   req,
+				})
+				if pubErr != nil && pubCtx.Err() == nil {
+					a.logger.Warn("harness best-effort thread delta publish failed",
+						"driver", a.driver.Name(),
+						"execution_id", scanned.ExecutionID,
+						"task_id", commentTaskID,
+						"error", pubErr,
+					)
+				}
+				return pubErr
+			},
+			Meta: map[string]string{
+				"execution_id": scanned.ExecutionID,
+				"mode":         string(subject.Mode),
+			},
+			BaseContext: turnRunCtx,
+		})
+		closeDelta = func() {
+			closeDeltaOnce.Do(func() {
+				flushCtx, cancelFlush := context.WithTimeout(context.WithoutCancel(callCtx), defaultThreadPublishTimeout)
+				defer cancelFlush()
+				_ = deltaCoalescer.Close(flushCtx)
+			})
+		}
+		defer closeDelta()
+	}
+
 	var liveEventSeq atomic.Int64
 	onEvent := func(evt TurnEvent) {
 		if sid := strings.TrimSpace(evt.SessionID); sid != "" {
@@ -1036,6 +1113,14 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			a.publishProgress(turnRunCtx, scanned.ExecutionID, scanned.ActionID, taskID, sid, string(subject.Mode), phase, detail, seq)
 		}
 		switch evt.Type {
+		case TurnEventText:
+			if deltaCoalescer != nil {
+				text := evt.Text
+				if text == "" {
+					text = evt.Message
+				}
+				deltaCoalescer.Push(text)
+			}
 		case TurnEventToolUse:
 			detail := strings.TrimSpace(evt.ToolName)
 			if evt.Message != "" {
@@ -1063,13 +1148,192 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		}
 	}
 
-	resp, err := a.driver.RunTurn(turnRunCtx, turnReq, onEvent)
-	if sid := strings.TrimSpace(resp.SessionID); sid != "" {
-		bindSession(sid)
+	var (
+		resp        TurnResult
+		paused      bool
+		pauseReason string
+		currentSeq  = threadLastSeq
+		finalPrompt = prompt
+	)
+	for steerCount := 0; ; steerCount++ {
+		attemptCtx, cancelAttempt := context.WithCancel(turnRunCtx)
+		controlCh := make(chan threadControlDirective, 1)
+		var (
+			attemptAbortOnce sync.Once
+			watchedSeq       atomic.Uint64
+			watchWG          sync.WaitGroup
+			watchStream      client.ThreadStream
+			cancelWatch      context.CancelFunc
+		)
+		watchedSeq.Store(currentSeq)
+
+		if a.thread != nil && commentTaskID != "" && !threadSettled {
+			var watchCtx context.Context
+			watchCtx, cancelWatch = context.WithCancel(attemptCtx)
+			opened, watchErr := a.thread.StreamThread(watchCtx, client.ThreadStreamRequest{
+				ProjectID:   string(a.project),
+				TaskID:      commentTaskID,
+				AfterSeq:    currentSeq,
+				IncludeLive: false,
+			})
+			if watchErr != nil {
+				cancelWatch()
+				cancelWatch = nil
+				if watchCtx.Err() == nil {
+					a.logger.Warn("harness best-effort mid-turn thread watch failed",
+						"driver", a.driver.Name(),
+						"execution_id", scanned.ExecutionID,
+						"task_id", commentTaskID,
+						"error", watchErr,
+					)
+				}
+			} else {
+				watchStream = opened
+				allowSteer := steerCount < maxSteersPerTurn
+				watchWG.Add(1)
+				go func(stream client.ThreadStream, afterSeq uint64, allowSteer bool) {
+					defer watchWG.Done()
+					for {
+						evt, nextErr := stream.Next(watchCtx)
+						if nextErr != nil {
+							return
+						}
+						if evt.Type == api.ThreadSSEEventSettled {
+							return
+						}
+						if evt.Type != api.ThreadSSEEventFrame || evt.Frame == nil {
+							continue
+						}
+						frame := *evt.Frame
+						if frame.Seq > 0 && frame.Seq <= afterSeq {
+							continue
+						}
+						if frame.Seq > 0 {
+							for {
+								prev := watchedSeq.Load()
+								if frame.Seq <= prev || watchedSeq.CompareAndSwap(prev, frame.Seq) {
+									break
+								}
+							}
+						}
+						// Quiet-by-default: ignore unmentioned chat frames while active.
+						if frame.Kind == api.ThreadKindChat && !FrameAddressesService(frame, string(a.serviceID)) {
+							continue
+						}
+						intent, directiveBody := ClassifyControlIntent(frame, string(a.serviceID))
+						if intent == IntentSteer && !allowSteer {
+							a.logger.Warn("harness reached max mid-turn steer limit; ignoring steer directive",
+								"driver", a.driver.Name(),
+								"execution_id", scanned.ExecutionID,
+								"task_id", commentTaskID,
+								"max_steers", maxSteersPerTurn,
+								"seq", frame.Seq,
+							)
+							continue
+						}
+						if intent == IntentSteer || intent == IntentPause {
+							select {
+							case controlCh <- threadControlDirective{
+								intent: intent,
+								body:   directiveBody,
+								seq:    frame.Seq,
+							}:
+							default:
+							}
+							cancelAttempt()
+							attemptAbortOnce.Do(func() {
+								turn.abortDriverNow(a.driver)
+							})
+							return
+						}
+					}
+				}(watchStream, currentSeq, allowSteer)
+			}
+		}
+
+		resp, err = a.driver.RunTurn(attemptCtx, turnReq, onEvent)
+
+		if cancelWatch != nil {
+			cancelWatch()
+		}
+		if watchStream != nil {
+			_ = watchStream.Close()
+		}
+		watchWG.Wait()
+		cancelAttempt()
+
+		if s := watchedSeq.Load(); s > currentSeq {
+			currentSeq = s
+		}
+		if sid := strings.TrimSpace(resp.SessionID); sid != "" {
+			bindSession(sid)
+		}
+
+		if turnRunCtx.Err() != nil || getSandboxDeath() != nil {
+			break
+		}
+
+		var directive threadControlDirective
+		var hasDirective bool
+		select {
+		case directive = <-controlCh:
+			hasDirective = true
+		default:
+		}
+		if !hasDirective {
+			break
+		}
+		if directive.seq > currentSeq {
+			currentSeq = directive.seq
+		}
+		if directive.intent == IntentPause {
+			paused = true
+			pauseReason = directive.body
+			break
+		}
+		if directive.intent == IntentSteer {
+			if steerCount >= maxSteersPerTurn {
+				a.logger.Warn("harness reached max mid-turn steer limit; stopping steer loop",
+					"driver", a.driver.Name(),
+					"execution_id", scanned.ExecutionID,
+					"task_id", commentTaskID,
+					"max_steers", maxSteersPerTurn,
+				)
+				break
+			}
+			sid := turn.getSessionID()
+			turnReq.SessionID = sid
+			steerPrompt := buildSteerPrompt(directive.body)
+			finalPrompt = finalPrompt + "\n\n" + steerPrompt
+			if sid != "" {
+				turnReq.FreshSession = false
+				turnReq.Prompt = steerPrompt
+			} else {
+				turnReq.FreshSession = true
+				turnReq.Prompt = finalPrompt
+			}
+			a.publishProgress(turnRunCtx, scanned.ExecutionID, scanned.ActionID, taskID, sid, string(subject.Mode), "steered", RedactSecrets(directive.body), 0)
+			continue
+		}
+		break
 	}
+	closeDelta()
+	prompt = finalPrompt
+
 	sessionID := turn.getSessionID()
 	if sessionID == "" {
 		sessionID = strings.TrimSpace(resp.SessionID)
+	}
+
+	if paused {
+		if sessionID != "" {
+			a.saveTaskSessionState(context.WithoutCancel(callCtx), taskID, sessionID, existingTaskState, hasTaskState, subject, checkout, false)
+		}
+		ackBody := "Paused as requested."
+		if pauseReason != "" {
+			ackBody = fmt.Sprintf("Paused as requested: %s", RedactSecrets(pauseReason))
+		}
+		return a.finishTurnAfterPush(callCtx, scanned, current, action, subject, taskID, commentTaskID, sessionID, "", "", prompt, ackBody, resp.ToolSummary, false, "paused")
 	}
 
 	if err != nil {
@@ -1195,6 +1459,23 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		candidate = pushRes.Candidate
 		pushed = true
 
+		if a.thread != nil && commentTaskID != "" && (pushRes.Committed || pushRes.Candidate != "") {
+			baseCommit := pushRes.BaseCommit
+			if baseCommit == "" {
+				baseCommit = checkout.BaseCommit
+			}
+			diffReq := BuildDiffRequest(
+				pushRes.Branch,
+				baseCommit,
+				pushRes.Candidate,
+				pushRes.FilesChanged,
+				pushRes.LinesAdded,
+				pushRes.LinesDeleted,
+				deterministicThreadFrameID("diff", scanned.ExecutionID, scanned.ActionID),
+			)
+			a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentTaskID, false, diffReq)
+		}
+
 		if err := a.store.SaveAction(context.WithoutCancel(callCtx), ActionRecord{
 			TenantID:     a.tenant,
 			ProjectID:    a.project,
@@ -1235,6 +1516,23 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		candidate = pushRes.Candidate
 		pushed = true
 
+		if a.thread != nil && commentTaskID != "" && (pushRes.Committed || pushRes.Candidate != "") {
+			baseCommit := pushRes.BaseCommit
+			if baseCommit == "" {
+				baseCommit = checkout.BaseCommit
+			}
+			diffReq := BuildDiffRequest(
+				pushRes.Branch,
+				baseCommit,
+				pushRes.Candidate,
+				pushRes.FilesChanged,
+				pushRes.LinesAdded,
+				pushRes.LinesDeleted,
+				deterministicThreadFrameID("diff", scanned.ExecutionID, scanned.ActionID),
+			)
+			a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentTaskID, false, diffReq)
+		}
+
 		if err := a.store.SaveAction(context.WithoutCancel(callCtx), ActionRecord{
 			TenantID:     a.tenant,
 			ProjectID:    a.project,
@@ -1257,7 +1555,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		branch = checkout.Branch
 	}
 
-	return a.finishTurnAfterPush(callCtx, scanned, current, action, subject, taskID, commentTaskID, sessionID, branch, candidate, prompt, resp.Text, resp.ToolSummary, pushed)
+	return a.finishTurnAfterPush(callCtx, scanned, current, action, subject, taskID, commentTaskID, sessionID, branch, candidate, prompt, resp.Text, resp.ToolSummary, pushed, "")
 }
 
 func resolveSessionChoice(existing TaskState, found bool, subject Subject) (sessionID string, fresh bool, reason string) {
@@ -1455,6 +1753,7 @@ func (a *Adapter) finishTurnAfterPush(
 	taskID, commentTaskID, sessionID, branch, candidate, prompt, responseText string,
 	toolSummary []string,
 	pushed bool,
+	resolveNote string,
 ) error {
 	var kvKey string
 	if needsKVOutput(scanned.Outputs) {
@@ -1482,6 +1781,21 @@ func (a *Adapter) finishTurnAfterPush(
 		Candidate:   candidate,
 		Status:      TurnStatusCompleted,
 	})
+
+	if a.thread != nil && commentTaskID != "" {
+		agentSummary := strings.TrimSpace(responseText)
+		if agentSummary == "" {
+			agentSummary = fmt.Sprintf("[%s] Turn completed.", subject.Mode)
+		}
+		agentReq := BuildAgentRequest(
+			agentSummary,
+			transcriptKey,
+			subject.Mode,
+			sessionID,
+			deterministicThreadFrameID("agent", scanned.ExecutionID, scanned.ActionID),
+		)
+		a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentTaskID, false, agentReq)
+	}
 
 	outputs := buildOutputs(scanned.Outputs, subject, sessionID, branch, candidate, kvKey, transcriptKey)
 
@@ -1512,9 +1826,15 @@ func (a *Adapter) finishTurnAfterPush(
 		return fmt.Errorf("persist harness outputs_ready checkpoint: %w", err)
 	}
 
-	a.publishProgress(callCtx, scanned.ExecutionID, scanned.ActionID, taskID, sessionID, string(subject.Mode), "completed", candidate, 0)
+	progressPhase := "completed"
+	progressDetail := candidate
+	if resolveNote != "" {
+		progressPhase = resolveNote
+		progressDetail = ""
+	}
+	a.publishProgress(callCtx, scanned.ExecutionID, scanned.ActionID, taskID, sessionID, string(subject.Mode), progressPhase, progressDetail, 0)
 
-	if err := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionPass, outputs, ""); err != nil {
+	if err := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionPass, outputs, resolveNote); err != nil {
 		return err
 	}
 	a.logger.Info("harness turn resolved",
@@ -1848,6 +2168,7 @@ func buildPrompt(
 	checkout WorktreeCheckout,
 	planContent string,
 	feedbackContent string,
+	threadMemory string,
 ) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Kodema Harness Turn (%s)\n\n", driverName)
@@ -1881,6 +2202,10 @@ func buildPrompt(
 				}
 			}
 		}
+	}
+
+	if strings.TrimSpace(threadMemory) != "" {
+		fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(threadMemory))
 	}
 
 	if strings.TrimSpace(planContent) != "" {
@@ -1917,6 +2242,103 @@ func buildPrompt(
 		b.WriteString("Perform a thorough code review of the candidate changes and output structured Markdown review findings.\n")
 	}
 	return b.String()
+}
+
+func (a *Adapter) readThreadMemory(ctx context.Context, taskID string) (memory string, lastSeq uint64, settled bool) {
+	if a.thread == nil || strings.TrimSpace(taskID) == "" {
+		return "", 0, false
+	}
+	readCtx, cancel := context.WithTimeout(ctx, defaultThreadMemoryReadTimeout)
+	defer cancel()
+
+	stream, err := a.thread.StreamThread(readCtx, client.ThreadStreamRequest{
+		ProjectID:   string(a.project),
+		TaskID:      taskID,
+		AfterSeq:    0,
+		IncludeLive: false,
+	})
+	if err != nil {
+		if ctx.Err() == nil {
+			a.logger.Warn("harness best-effort thread memory replay failed",
+				"driver", a.driver.Name(),
+				"task_id", taskID,
+				"error", err,
+			)
+		}
+		return "", 0, false
+	}
+	defer func() { _ = stream.Close() }()
+
+	var frames []api.ThreadFrame
+	for {
+		evt, nextErr := stream.Next(readCtx)
+		if nextErr != nil {
+			if !errors.Is(nextErr, io.EOF) && ctx.Err() == nil {
+				a.logger.Warn("harness best-effort thread memory stream ended early",
+					"driver", a.driver.Name(),
+					"task_id", taskID,
+					"error", nextErr,
+				)
+			}
+			break
+		}
+		switch evt.Type {
+		case api.ThreadSSEEventFrame:
+			if evt.Frame != nil {
+				frames = append(frames, *evt.Frame)
+				if evt.Frame.Seq > lastSeq {
+					lastSeq = evt.Frame.Seq
+				}
+			}
+		case api.ThreadSSEEventCaughtUp:
+			if evt.CaughtUp != nil && evt.CaughtUp.LastSeq > lastSeq {
+				lastSeq = evt.CaughtUp.LastSeq
+			}
+			return BuildThreadMemoryContext(frames, DefaultThreadMemoryBudgetBytes), lastSeq, false
+		case api.ThreadSSEEventSettled:
+			if evt.Settled != nil && evt.Settled.LastSeq > lastSeq {
+				lastSeq = evt.Settled.LastSeq
+			}
+			return BuildThreadMemoryContext(frames, DefaultThreadMemoryBudgetBytes), lastSeq, true
+		}
+	}
+	return BuildThreadMemoryContext(frames, DefaultThreadMemoryBudgetBytes), lastSeq, false
+}
+
+func (a *Adapter) publishThreadFrameBestEffort(ctx context.Context, taskID string, ephemeral bool, req api.ThreadPublishRequest) {
+	if a.thread == nil || strings.TrimSpace(taskID) == "" {
+		return
+	}
+	pubCtx, cancel := context.WithTimeout(ctx, defaultThreadPublishTimeout)
+	defer cancel()
+	_, err := a.thread.PublishThreadFrame(pubCtx, client.ThreadPublishOptions{
+		ProjectID: string(a.project),
+		TaskID:    taskID,
+		Ephemeral: ephemeral,
+		Request:   req,
+	})
+	if err != nil && ctx.Err() == nil {
+		a.logger.Warn("harness best-effort thread publish failed",
+			"driver", a.driver.Name(),
+			"task_id", taskID,
+			"kind", req.Kind,
+			"ephemeral", ephemeral,
+			"error", err,
+		)
+	}
+}
+
+func deterministicThreadFrameID(kind, executionID, actionID string) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("harness-thread:%s:%s:%s", kind, executionID, actionID)))
+	return fmt.Sprintf("harness-%s-%s", kind, hex.EncodeToString(sum[:])[:24])
+}
+
+func buildSteerPrompt(directiveBody string) string {
+	body := strings.TrimSpace(RedactSecrets(directiveBody))
+	if body == "" {
+		return "## Mid-Turn Steering Instruction\n\nAdjust your current approach per the latest room update and continue the task."
+	}
+	return fmt.Sprintf("## Mid-Turn Steering Instruction\n\n%s\n\nIncorporate this steering instruction and continue the current task.", body)
 }
 
 func formatMarkdown(driverName string, mode Mode, taskID, sessionID, branch, candidate, responseText string) string {
