@@ -151,6 +151,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps deps
 			return 2
 		}
 	case "agent":
+		if len(args) > 1 {
+			switch args[1] {
+			case "up", "status", "logs", "down", "help":
+				return deps.client(ctx, args, stdout, stderr)
+			}
+		}
 		return deps.agent(ctx, args[1:], stdout, stderr)
 	case "services":
 		return deps.services(ctx, args[1:], stdout, stderr)

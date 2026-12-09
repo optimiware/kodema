@@ -57,6 +57,7 @@ type cliDeps struct {
 	homeDir       func() (string, error)
 	stdin         io.Reader
 	lockTimeout   time.Duration
+	agent         *cli.AgentRuntime
 }
 
 func defaultCLIDeps() cliDeps {
@@ -147,19 +148,29 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps cliD
 		if flagSet(flags, "project") {
 			offlineConfig.Project = *project
 		}
-		if offlineConfig.Output == "" && !flagSet(flags, "output") && !envSet("KODEMA_OUTPUT") {
+		if !flagSet(flags, "config") {
 			if cfgPath := strings.TrimSpace(*configFile); cfgPath != "" {
 				if data, err := os.ReadFile(cfgPath); err == nil {
 					if loaded, parseErr := cli.ParseConfig(data); parseErr == nil {
-						offlineConfig.Output = loaded.Output
+						if offlineConfig.Output == "" && !flagSet(flags, "output") && !envSet("KODEMA_OUTPUT") {
+							offlineConfig.Output = loaded.Output
+						}
+						if offlineConfig.Project == "" && !flagSet(flags, "project") && !envSet("KODEMA_PROJECT") {
+							offlineConfig.Project = loaded.Project
+						}
 					}
 				}
 			}
+		}
+		var nowFn func() time.Time
+		if deps.clock != nil {
+			nowFn = deps.clock.Now
 		}
 		return deps.runCLI(ctx, offlineConfig, flags.Args(), cli.Ports{
 			Files: userlandfs.FileSystem{},
 			Out:   stdout,
 			Err:   stderr,
+			Now:   nowFn,
 		}, cli.CommandDeps{
 			HomeDir:               homeDir,
 			Env:                   environment,
@@ -168,6 +179,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps cliD
 			RenderPipelineYAML:    renderPipelineYAMLPort,
 			ListPipelineTemplates: listPipelineTemplatesPort,
 			ShowPipelineTemplate:  showPipelineTemplatePort,
+			Agent:                 deps.agent,
 		})
 	}
 
@@ -291,6 +303,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps cliD
 		RenderPipelineYAML:     renderPipelineYAMLPort,
 		ListPipelineTemplates:  listPipelineTemplatesPort,
 		ShowPipelineTemplate:   showPipelineTemplatePort,
+		Agent:                  deps.agent,
 	})
 }
 
@@ -357,7 +370,10 @@ func isOfflineCommand(args []string) bool {
 	if args[0] == "context" && len(args) >= 2 && (args[1] == "list" || args[1] == "show") {
 		return true
 	}
-	return args[0] == "pipeline" && len(args) >= 2 && (args[1] == "render" || args[1] == "templates" || args[1] == "template")
+	if args[0] == "pipeline" && len(args) >= 2 && (args[1] == "render" || args[1] == "templates" || args[1] == "template") {
+		return true
+	}
+	return args[0] == "agent" && len(args) >= 2 && (args[1] == "status" || args[1] == "logs" || args[1] == "down" || args[1] == "help")
 }
 
 // runSystemGit invokes `git <args...>` without a shell in dir (when non-empty)
