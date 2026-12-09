@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -666,6 +667,9 @@ func runServiceCredentialRevoke(ctx context.Context, config Config, args []strin
 }
 
 func isCredentialAlreadyPresent(err error) bool {
+	if public, ok := errors.AsType[*api.Error](err); ok && public.Code == api.CodeInvalidInput {
+		return strings.Contains(strings.ToLower(public.Message), "already has a current credential")
+	}
 	class, ok := fault.ClassOf(err)
 	if !ok || class != fault.InvalidInput {
 		return false

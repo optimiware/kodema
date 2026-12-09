@@ -328,6 +328,15 @@ harness (**Claude Code**, **Codex**, **OpenCode**, or **Cursor**) to your local
 4. **Graduate smoothly to 24/7 automation:**
    The exact same tasks, KV keys, and pipelines transition directly from
    interactive harness orchestration to always-on `kodsvc.` services:
+   - One-command local OpenCode agent bootstrap (creates/reuses `opencode-<project>`,
+     issues a `0600` credential, isolates `XDG_*` state, and launches loopback-only
+     `opencode serve` + `kodema services --kind opencode`):
+     ```sh
+     kodema agent up --model openai/gpt-5   # defaults to active project from 'kodema use'
+     kodema agent status                    # offline status (table or --output json)
+     kodema agent logs -f                   # offline log tail/follow
+     kodema agent down                      # offline clean shutdown
+     ```
    - Per-project OpenCode service (Option 1 — isolated Git worktrees):
      `kodema services --kind opencode --mode worktree`
    - Sandbox mode (Option 2 — ephemeral stock-image MCP sandboxes):

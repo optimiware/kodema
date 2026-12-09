@@ -1192,6 +1192,82 @@ Flags:
   --max-output-bytes <n>       Maximum stdout/stderr bytes captured per bash call (default: 262144)
   --max-file-bytes <n>         Maximum file size in bytes (default: 4194304)`,
 	},
+	"agent": {
+		usage:   "kodema agent <up|status|logs|down> [name] [flags]",
+		summary: "Manage local OpenCode agent services (one-command bootstrap)",
+		description: `Bootstraps and manages local project-scoped OpenCode agent instances
+(opencode serve + kodema services --kind opencode) with isolated XDG state,
+0600 credentials, and loopback-only (127.0.0.1) LLM attribution proxying.
+
+Subcommands:
+  up      kodema agent up [name] [--project <proj>] [--repo <repo>] [--model <model>]
+  status  kodema agent status [name] [--project <proj>] [--all] [--output table|json]
+  logs    kodema agent logs [name] [--project <proj>] [--component all|opencode|service] [--lines <n>] [-f|--follow]
+  down    kodema agent down [name] [--project <proj>] [--output table|json]
+
+Note: 'kodema agent --task ...' runs a bounded native-agent container workload.`,
+	},
+	"agent up": {
+		usage:   "kodema agent up [name] [--project <proj>] [--repo <repo>] [--model <model>] [--agent <agent>] [--tenant <id>] [--git-url <url>] [--ttl <dur>] [--opencode-port <port>] [--proxy-port <port>] [--opencode-bin <path>] [--state-dir <dir>] [--output table|json]",
+		summary: "Start a local project-scoped OpenCode agent and service adapter",
+		description: `Creates or reuses the project-scoped service account (default name: opencode-<project>,
+minimal roles: [] with zero-config @service Git access on refs/heads/work/), issues a fresh
+service credential to a 0600 file, prepares isolated 0700 XDG directories and OpenCode v2
+opencode.json, and launches both opencode serve and kodema services --kind opencode bound
+strictly to 127.0.0.1.
+
+Flags:
+  --project, -p <id>       Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
+  --repo, --repository <r> Local agent metadata repository label (default: <project>; kodema services --kind opencode is project-scoped)
+  --model, -m <model>      Optional default OpenCode model (providerID/modelID[#variant])
+  --agent <name>           Optional default OpenCode agent name
+  --tenant <id>            Tenant ID (default: resolved from principal.whoami)
+  --git-url <url>          Git base URL (default: $KODEMA_GIT_URL or <server>/git)
+  --ttl <dur>              Service credential TTL (default: 24h; e.g. 24h, 7d, 30d)
+  --opencode-port <port>   Explicit loopback port for opencode serve (default: auto)
+  --proxy-port <port>      Explicit loopback port for LLM attribution proxy (default: auto)
+  --opencode-bin <path>    Path to opencode binary (default: $KODEMA_OPENCODE_BIN or 'opencode')
+  --state-dir <dir>        Override local agents state root directory
+  --output <table|json>    Output format`,
+	},
+	"agent status": {
+		usage:   "kodema agent status [name] [--project <proj>] [--all] [--state-dir <dir>] [--output table|json]",
+		summary: "Inspect local OpenCode agent process status, ports, and log paths (offline)",
+		description: `Shows live process status (running, degraded, or stopped), PIDs, loopback
+ports, and log paths for a local OpenCode agent without contacting the server.
+When [name] is omitted and a project is active, inspects opencode-<project>;
+otherwise lists all configured local agents.
+
+Flags:
+  --project, -p <id>       Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
+  --all, -a                List all locally configured agents
+  --state-dir <dir>        Override local agents state root directory
+  --output <table|json>    Output format`,
+	},
+	"agent logs": {
+		usage:   "kodema agent logs [name] [--project <proj>] [--component all|opencode|service] [--lines <n>] [-f|--follow] [--state-dir <dir>]",
+		summary: "Read or follow local OpenCode agent logs (offline)",
+		description: `Reads or follows stdout/stderr log files for a local OpenCode agent offline.
+
+Flags:
+  --project, -p <id>                Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
+  --component, -c all|opencode|service  Log component to show (default: all)
+  --lines, --tail, -n <n>           Number of trailing lines to show (default: 100; 0 = all)
+  -f, --follow                      Stream newly appended log lines until interrupted
+  --state-dir <dir>                 Override local agents state root directory`,
+	},
+	"agent down": {
+		usage:   "kodema agent down [name] [--project <proj>] [--state-dir <dir>] [--output table|json]",
+		summary: "Stop a local OpenCode agent and its service adapter cleanly (offline)",
+		description: `Gracefully stops kodema services and opencode serve (SIGTERM with fallback
+to SIGKILL after verifying process identity) and updates local PID state.
+Works offline and is idempotent when already stopped or PIDs are stale.
+
+Flags:
+  --project, -p <id>       Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
+  --state-dir <dir>        Override local agents state root directory
+  --output <table|json>    Output format`,
+	},
 	"version": {
 		usage:       "kodema version",
 		summary:     "Print kodema version and source revision",
@@ -1234,6 +1310,7 @@ Commands:
   project     Create and list projects in the caller's tenant
   repo        Provision, list, and configure policy for managed Git repositories
   service     Manage project service accounts and credentials
+  agent       Bootstrap and manage local OpenCode agent services (up|status|logs|down)
   secret      Set, list, and delete project secrets
   kv          Store and retrieve project-scoped content-addressed KV objects
   member      List, grant, and revoke tenant or project memberships

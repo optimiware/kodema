@@ -470,3 +470,45 @@ func TestRepositoryNamingConventionsUseServedCodecs(t *testing.T) {
 		})
 	}
 }
+
+// TestAgentServiceConventionsUseServedCodecs pins that the default local agent
+// service naming convention (`opencode-<project>` with minimal `roles: []`) and
+// credential issue/rotate requests decode cleanly through both served MCP and
+// REST codecs.
+func TestAgentServiceConventionsUseServedCodecs(t *testing.T) {
+	const (
+		projectID = "pomodoro"
+		serviceID = "opencode-pomodoro"
+	)
+
+	createBody, err := json.Marshal(api.ServiceCreateRequest{
+		ProjectID: projectID,
+		ServiceID: serviceID,
+		Roles:     []string{},
+	})
+	if err != nil {
+		t.Fatalf("marshal service.create: %v", err)
+	}
+	if _, err := api.DecodeMCPOperationRequest("service.create", createBody); err != nil {
+		t.Fatalf("DecodeMCPOperationRequest(service.create): %v", err)
+	}
+	if _, err := api.DecodeRESTRequest("service.create", createBody, map[string]string{"project": projectID}); err != nil {
+		t.Fatalf("DecodeRESTRequest(service.create): %v", err)
+	}
+
+	for _, op := range []string{"service.credential.issue", "service.credential.rotate"} {
+		credBody, err := json.Marshal(api.ServiceCredentialIssueRequest{
+			ServiceID:  serviceID,
+			TTLSeconds: 86400,
+		})
+		if err != nil {
+			t.Fatalf("marshal %s: %v", op, err)
+		}
+		if _, err := api.DecodeMCPOperationRequest(op, credBody); err != nil {
+			t.Fatalf("DecodeMCPOperationRequest(%s): %v", op, err)
+		}
+		if _, err := api.DecodeRESTRequest(op, credBody, map[string]string{"service": serviceID}); err != nil {
+			t.Fatalf("DecodeRESTRequest(%s): %v", op, err)
+		}
+	}
+}

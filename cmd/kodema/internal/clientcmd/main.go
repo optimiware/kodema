@@ -57,6 +57,7 @@ type cliDeps struct {
 	homeDir       func() (string, error)
 	stdin         io.Reader
 	lockTimeout   time.Duration
+	agent         *cli.AgentRuntime
 }
 
 func defaultCLIDeps() cliDeps {
@@ -144,30 +145,51 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps cliD
 			homeDir = os.UserHomeDir
 		}
 		offlineConfig := cli.Config{Output: cli.OutputFormat(*output)}
+		explicitConfig := strings.TrimSpace(environment("KODEMA_CONFIG")) != ""
+		explicitConfigProject := false
+		projectExplicit := flagSet(flags, "project") || strings.TrimSpace(environment("KODEMA_PROJECT")) != ""
 		if flagSet(flags, "project") {
 			offlineConfig.Project = *project
 		}
-		if offlineConfig.Output == "" && !flagSet(flags, "output") && !envSet("KODEMA_OUTPUT") {
-			if cfgPath := strings.TrimSpace(*configFile); cfgPath != "" {
-				if data, err := os.ReadFile(cfgPath); err == nil {
-					if loaded, parseErr := cli.ParseConfig(data); parseErr == nil {
+		if cfgPath := strings.TrimSpace(*configFile); cfgPath != "" {
+			if data, err := os.ReadFile(cfgPath); err == nil {
+				if loaded, parseErr := cli.ParseConfig(data); parseErr == nil {
+					if offlineConfig.Output == "" && !flagSet(flags, "output") && !envSet("KODEMA_OUTPUT") {
 						offlineConfig.Output = loaded.Output
+					}
+					if offlineConfig.Project == "" && !projectExplicit {
+						offlineConfig.Project = loaded.Project
+						explicitConfigProject = explicitConfig && strings.TrimSpace(loaded.Project) != ""
 					}
 				}
 			}
+		}
+		if !projectExplicit && strings.TrimSpace(offlineConfig.Project) == "" && isOfflineAgentCommand(flags.Args()) {
+			if home, err := homeDir(); err == nil && strings.TrimSpace(home) != "" {
+				if desc, ok := up.DiscoverDefaultInstance(home); ok && strings.TrimSpace(desc.ProjectID) != "" {
+					offlineConfig.Project = desc.ProjectID
+				}
+			}
+		}
+		var nowFn func() time.Time
+		if deps.clock != nil {
+			nowFn = deps.clock.Now
 		}
 		return deps.runCLI(ctx, offlineConfig, flags.Args(), cli.Ports{
 			Files: userlandfs.FileSystem{},
 			Out:   stdout,
 			Err:   stderr,
+			Now:   nowFn,
 		}, cli.CommandDeps{
 			HomeDir:               homeDir,
 			Env:                   environment,
 			ExplicitProject:       flagSet(flags, "project"),
+			ExplicitConfigProject: explicitConfigProject,
 			ContextFile:           defaultContextFile(environment, deps.homeDir),
 			RenderPipelineYAML:    renderPipelineYAMLPort,
 			ListPipelineTemplates: listPipelineTemplatesPort,
 			ShowPipelineTemplate:  showPipelineTemplatePort,
+			Agent:                 deps.agent,
 		})
 	}
 
@@ -291,6 +313,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps cliD
 		RenderPipelineYAML:     renderPipelineYAMLPort,
 		ListPipelineTemplates:  listPipelineTemplatesPort,
 		ShowPipelineTemplate:   showPipelineTemplatePort,
+		Agent:                  deps.agent,
 	})
 }
 
@@ -357,7 +380,14 @@ func isOfflineCommand(args []string) bool {
 	if args[0] == "context" && len(args) >= 2 && (args[1] == "list" || args[1] == "show") {
 		return true
 	}
-	return args[0] == "pipeline" && len(args) >= 2 && (args[1] == "render" || args[1] == "templates" || args[1] == "template")
+	if args[0] == "pipeline" && len(args) >= 2 && (args[1] == "render" || args[1] == "templates" || args[1] == "template") {
+		return true
+	}
+	return args[0] == "agent" && len(args) >= 2 && (args[1] == "status" || args[1] == "logs" || args[1] == "down" || args[1] == "help")
+}
+
+func isOfflineAgentCommand(args []string) bool {
+	return len(args) >= 2 && args[0] == "agent" && (args[1] == "status" || args[1] == "logs" || args[1] == "down")
 }
 
 // runSystemGit invokes `git <args...>` without a shell in dir (when non-empty)

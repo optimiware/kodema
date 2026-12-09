@@ -219,6 +219,19 @@ Before dialing upstream, Kodema verifies that the service account is enabled in 
 
 Option 1 runs a persistent per-project OpenCode service (`kodema services --kind opencode --mode worktree`, the default mode) against an OpenCode v2 server (`opencode serve`, e.g. `v2.3.2+`, authenticated via HTTP Basic Auth `opencode:<password>` using `OPENCODE_PASSWORD`) that answers explicit `request: service/<id>` pipeline actions using durable per-task sessions and hardened local Git worktrees.
 
+### One-command local bootstrap (`kodema agent up`)
+
+On a workstation with `opencode` installed, `kodema agent up` automates the entire Option 1 setup in one command — creating or reusing the project-scoped `opencode-<project>` service (`roles: []`, relying on the default `@service` grant on `refs/heads/work/`), issuing a `0600` credential, isolating `XDG_*` state and `opencode.json`, and launching both `opencode serve` and `kodema services --kind opencode` strictly on `127.0.0.1`:
+
+```sh
+kodema agent up --project project-local --model openai/gpt-5
+kodema agent status --project project-local
+kodema agent logs --project project-local --follow
+kodema agent down --project project-local
+```
+
+### Manual / server deployment setup
+
 Create the project service account and write its `kodsvc.` credential atomically (`0600`, without echoing the plaintext token to stdout; service credentials allow up to `30d` by default, configurable via `--service-credential-max-ttl` / `KODEMA_SERVICE_CREDENTIAL_MAX_TTL`):
 
 ```sh

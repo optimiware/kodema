@@ -407,3 +407,56 @@ func TestEnsurePrivateDirTightensUserDirAndRefusesSharedDir(t *testing.T) {
 		t.Fatalf("sticky dir mode mutated to %o (err=%v); want 0755", info.Mode().Perm(), statErr)
 	}
 }
+
+func TestReadPrivateFileAndReadFileFrom(t *testing.T) {
+	files := FileSystem{}
+	root := t.TempDir()
+
+	secret := filepath.Join(root, "service.token")
+	if err := os.WriteFile(secret, []byte("kodsvc.tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := files.ReadPrivateFile(secret, 64)
+	if err != nil || string(got) != "kodsvc.tok\n" {
+		t.Fatalf("ReadPrivateFile(0600) = %q, %v", got, err)
+	}
+	if err := os.Chmod(secret, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := files.ReadPrivateFile(secret, 64); err == nil {
+		t.Fatal("ReadPrivateFile accepted mode 0644 file")
+	}
+
+	logPath := filepath.Join(root, "agent.log")
+	if err := os.WriteFile(logPath, []byte("line-1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	chunk, off, err := files.ReadFileFrom(logPath, 0)
+	if err != nil || string(chunk) != "line-1\n" || off != 7 {
+		t.Fatalf("ReadFileFrom(0) = %q, %d, %v", chunk, off, err)
+	}
+	// No new bytes -> empty slice, same offset.
+	chunk, off2, err := files.ReadFileFrom(logPath, off)
+	if err != nil || len(chunk) != 0 || off2 != off {
+		t.Fatalf("ReadFileFrom(same) = %q, %d, %v", chunk, off2, err)
+	}
+	// Append bytes -> reads only delta.
+	f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("line-2\n")
+	_ = f.Close()
+	chunk, off, err = files.ReadFileFrom(logPath, off)
+	if err != nil || string(chunk) != "line-2\n" || off != 14 {
+		t.Fatalf("ReadFileFrom(append) = %q, %d, %v", chunk, off, err)
+	}
+	// Truncate file -> resets offset to 0 and reads new content.
+	if err := os.WriteFile(logPath, []byte("new\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	chunk, off, err = files.ReadFileFrom(logPath, off)
+	if err != nil || string(chunk) != "new\n" || off != 4 {
+		t.Fatalf("ReadFileFrom(truncated) = %q, %d, %v", chunk, off, err)
+	}
+}

@@ -71,6 +71,7 @@ type CommandDeps struct {
 	// ChatSyncInterval overrides the periodic task.read sync interval used by
 	// `kodema task chat` and `--watch`. A non-positive value uses the default.
 	ChatSyncInterval time.Duration
+	Agent            *AgentRuntime
 }
 
 // LoginRuntime is the injected production collaborator set for the
