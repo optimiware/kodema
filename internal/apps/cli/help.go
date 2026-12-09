@@ -666,7 +666,7 @@ Flags:
 		summary: "Apply, render, list templates, inspect, and delete pipelines",
 		description: `Subcommands:
   apply      kodema pipeline apply <directory|file> [--project <id>] [--output <table|json>]
-  render     kodema pipeline render <file>
+  render     kodema pipeline render <file> [--project <id>]
   templates  kodema pipeline templates [show <ref>] [--yaml] [--output <table|json>]
   list       kodema pipeline list [--project <id>] [--output <table|json>]
   show       kodema pipeline show <name|id> [--project <id>] [--yaml] [--output <table|json>]
@@ -675,26 +675,34 @@ Flags:
 Note:
   'kodema pipeline apply' derives each pipeline's name from its filename without the
   .yaml/.yml extension (for example, build.yaml applies as pipeline "build") and
-  pre-renders compile-time 'uses:' templates (built-in kodema/*@v1 and local ./ files)
-  into canonical flat Kodema YAML before applying.`,
+  pre-renders local ./ and built-in kodema/*@v1 compile-time 'uses:' templates while
+  expanding authorized git://<repo>/<path>@<ref> templates on the server.`,
 	},
 	"pipeline apply": {
 		usage:   "kodema pipeline apply <directory|file> [--project <id>] [--output <table|json>]",
 		summary: "Apply the .yaml/.yml pipeline definitions in a directory, or one file",
 		description: `Applies every non-hidden .yaml/.yml file in <directory>, or the one .yaml/.yml <file>, to the
-configured project via pipeline.apply. Files using compile-time 'uses:' templates
-(built-in kodema/*@v1 or local ./ relative templates) are expanded locally into
-canonical flat Kodema YAML before applying; plain files without 'uses:' are sent
-unchanged. The pipeline name is derived from each filename without its .yaml or .yml
-extension (for example, ci/build.yaml is stored as pipeline "build"). With --output json,
+configured project via pipeline.apply. Files using compile-time 'uses:' templates expand
+local ./ and built-in kodema/*@v1 templates offline and authorized git://<repo>/<path>@<ref>
+templates on the server into canonical flat Kodema YAML before storage; plain files without
+'uses:' are sent unchanged. The pipeline name is derived from each filename without its .yaml
+or .yml extension (for example, ci/build.yaml is stored as pipeline "build"). With --output json,
 emits structured JSON containing pipeline_id and version.`,
 	},
 	"pipeline render": {
-		usage:   "kodema pipeline render <file>",
-		summary: "Expand compile-time pipeline templates offline and print canonical flat YAML",
-		description: `Expands built-in kodema/*@v1 templates and local ./ relative templates (confined to
-<file>'s directory) into canonical flat Kodema YAML, validates the result against
-the pipeline decoder, and writes the expanded YAML to stdout without contacting a server.`,
+		usage:   "kodema pipeline render <file> [--project <id>]",
+		summary: "Expand compile-time pipeline templates and print canonical flat YAML",
+		description: `Expands compile-time 'uses:' templates into canonical flat Kodema YAML, validates the
+result against the pipeline decoder, and writes the expanded YAML to stdout.
+
+Files referencing only built-in kodema/*@v1 and local ./ relative templates (confined to
+<file>'s directory) render 100% offline without contacting a server. Files referencing
+git://<repo>/<path>@<ref> templates (or multi-segment git://<repo>//<path>@<ref>) expand
+any enclosing local ./ wrappers offline and resolve git:// templates through the server's
+authorized render endpoint.
+
+Flags:
+  --project <id>         Project ID for git:// templates (defaults to global --project, KODEMA_PROJECT, or 'kodema use')`,
 	},
 	"pipeline templates": {
 		usage:   "kodema pipeline templates [show <ref>] [--output <table|json>]",

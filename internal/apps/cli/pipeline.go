@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/client"
 )
 
 // pipelineApplyInput is the pipeline.apply input for one local pipeline file.
@@ -51,7 +52,7 @@ func runPipeline(ctx context.Context, config Config, args []string, ports Ports,
 	case "apply":
 		return runPipelineApply(ctx, config, args[1:], ports, deps)
 	case "render":
-		return runPipelineRender(args[1:], ports, deps)
+		return runPipelineRender(ctx, config, args[1:], ports, deps)
 	case "templates", "template":
 		return runPipelineTemplates(config, args[1:], ports, deps)
 	case "list", "ls":
@@ -140,7 +141,15 @@ func runPipelineApply(ctx context.Context, config Config, args []string, ports P
 			failed = true
 			continue
 		}
-		if deps.RenderPipelineYAML != nil {
+		if deps.PreparePipelineYAML != nil {
+			rendered, _, renderErr := deps.PreparePipelineYAML(data, filepath.Dir(file.path))
+			if renderErr != nil {
+				fmt.Fprintf(ports.Err, "failed %s: %s\n", file.name, publicMessage(renderErr))
+				failed = true
+				continue
+			}
+			data = rendered
+		} else if deps.RenderPipelineYAML != nil {
 			rendered, renderErr := deps.RenderPipelineYAML(data, filepath.Dir(file.path))
 			if renderErr != nil {
 				fmt.Fprintf(ports.Err, "failed %s: %s\n", file.name, publicMessage(renderErr))
@@ -221,12 +230,19 @@ func runPipelineApply(ctx context.Context, config Config, args []string, ports P
 }
 
 // runPipelineRender expands compile-time `uses:` templates in one local
-// pipeline file offline and writes canonical flat Kodema YAML to stdout.
-func runPipelineRender(args []string, ports Ports, deps CommandDeps) int {
+// pipeline file and writes canonical flat Kodema YAML to stdout. Pipelines
+// using only built-in `kodema/*@v1` and local `./` templates render 100%
+// offline without contacting any server; pipelines referencing `git://`
+// templates (directly or through local `./` wrappers) expand local `./`
+// wrappers offline and delegate `git://` expansion to the authorized server
+// render endpoint.
+func runPipelineRender(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
 	if hasHelpFlag(args) {
 		return runHelp(ports.Out, ports.Err, []string{"pipeline", "render"})
 	}
+	var projectFlag string
 	spec := newArgSpec()
+	spec.stringFlag(&projectFlag, "--project", "-p")
 	positionals, _, err := spec.parse(args)
 	if err != nil {
 		return usage(ports.Err, err.Error())
@@ -237,7 +253,7 @@ func runPipelineRender(args []string, ports Ports, deps CommandDeps) int {
 	if ports.Files == nil {
 		return failure(ports.Err, fmt.Errorf("no filesystem is configured"))
 	}
-	if deps.RenderPipelineYAML == nil {
+	if deps.PreparePipelineYAML == nil && deps.RenderPipelineYAML == nil {
 		return failure(ports.Err, fmt.Errorf("pipeline template renderer is not configured"))
 	}
 	filePath := positionals[0]
@@ -248,9 +264,41 @@ func runPipelineRender(args []string, ports Ports, deps CommandDeps) int {
 	if !utf8.Valid(data) {
 		return failure(ports.Err, fmt.Errorf("pipeline YAML is not valid UTF-8"))
 	}
-	rendered, err := deps.RenderPipelineYAML(data, filepath.Dir(filePath))
+	var (
+		rendered        []byte
+		hasGitTemplates bool
+	)
+	if deps.PreparePipelineYAML != nil {
+		rendered, hasGitTemplates, err = deps.PreparePipelineYAML(data, filepath.Dir(filePath))
+	} else {
+		rendered, err = deps.RenderPipelineYAML(data, filepath.Dir(filePath))
+	}
 	if err != nil {
 		return failure(ports.Err, err)
+	}
+	if hasGitTemplates {
+		if err := config.Validate(); err != nil {
+			return usage(ports.Err, "pipeline references git:// templates, which require a configured server (--server / KODEMA_SERVER) and project (--project / KODEMA_PROJECT / 'kodema use <project>')")
+		}
+		projectID := resolveProject(projectFlag, config, ports, deps)
+		if projectID == "" {
+			return usage(ports.Err, "pipeline render with git:// templates requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
+		}
+		if ports.Client == nil {
+			return failure(ports.Err, fmt.Errorf("pipeline references git:// templates but no public client is configured"))
+		}
+		renderer, ok := ports.Client.(client.PipelineRenderer)
+		if !ok {
+			return failure(ports.Err, fmt.Errorf("configured public client does not support server-side pipeline rendering"))
+		}
+		res, renderErr := renderer.RenderPipeline(ctx, api.PipelineRenderRequest{
+			ProjectID: projectID,
+			YAML:      rendered,
+		})
+		if renderErr != nil {
+			return failure(ports.Err, renderErr)
+		}
+		rendered = res.YAML
 	}
 	if _, err := ports.Out.Write(rendered); err != nil {
 		return failure(ports.Err, err)
@@ -844,7 +892,13 @@ func runRun(ctx context.Context, config Config, args []string, ports Ports, deps
 	if !utf8.Valid(data) {
 		return failure(ports.Err, fmt.Errorf("pipeline YAML is not valid UTF-8"))
 	}
-	if deps.RenderPipelineYAML != nil {
+	if deps.PreparePipelineYAML != nil {
+		rendered, _, renderErr := deps.PreparePipelineYAML(data, filepath.Dir(positionals[0]))
+		if renderErr != nil {
+			return failure(ports.Err, renderErr)
+		}
+		data = rendered
+	} else if deps.RenderPipelineYAML != nil {
 		rendered, renderErr := deps.RenderPipelineYAML(data, filepath.Dir(positionals[0]))
 		if renderErr != nil {
 			return failure(ports.Err, renderErr)

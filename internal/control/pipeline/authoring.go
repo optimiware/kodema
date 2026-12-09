@@ -132,7 +132,7 @@ func invalidInputWrap(message string, cause error) error {
 }
 
 func decodeDocument(data []byte, limits Limits) (parsedDocument, error) {
-	_, parsed, err := compileServerDocument(data, limits)
+	_, parsed, err := compileServerDocument(context.Background(), tenancy.Scope{}, authorize.Principal{}, data, limits, nil)
 	if err != nil {
 		return parsedDocument{}, err
 	}

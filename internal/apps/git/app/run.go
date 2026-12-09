@@ -427,6 +427,7 @@ func newServer(ctx context.Context, config Config) (*Server, error) {
 		PolicyGranter:     server.grantRepositoryHTTP,
 		PolicyProtector:   server.protectRepositoryHTTP,
 		ScriptExporter:    server.exportScriptsHTTP,
+		TemplateExporter:  server.exportTemplateHTTP,
 		RefHead:           server.resolveRefHeadHTTP,
 		ProvisionToken:    provisionToken,
 		MaxBodyBytes:      config.MaxBodyBytes,
@@ -471,6 +472,12 @@ func (server *Server) prepareServedRepository(ctx context.Context, repository st
 // request using bare-repository git plumbing without creating any working tree.
 func (server *Server) exportScriptsHTTP(ctx context.Context, req git.ExportScriptsHTTPRequest) (git.ExportScriptsHTTPResponse, error) {
 	return server.service.ExportScripts(ctx, req)
+}
+
+// exportTemplateHTTP handles an authorized POST /_kodema/repositories/export-template
+// request using bare-repository git plumbing without creating any working tree.
+func (server *Server) exportTemplateHTTP(ctx context.Context, req git.ExportTemplateHTTPRequest) (git.ExportTemplateHTTPResponse, error) {
+	return server.service.ExportTemplate(ctx, req)
 }
 
 // provisionRepositoryHTTP handles an authorized POST /_kodema/repositories

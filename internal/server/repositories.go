@@ -39,10 +39,12 @@ const (
 	gitCompanionGrantPath             = "/_kodema/repositories/grant"
 	gitCompanionProtectPath           = "/_kodema/repositories/protect"
 	gitCompanionExportScriptsPath     = "/_kodema/repositories/export-scripts"
+	gitCompanionExportTemplatePath    = "/_kodema/repositories/export-template"
 	gitCompanionRefHeadPath           = "/_kodema/ref-head"
 	gitCompanionTenantPlaceholder     = "{tenant}"
 	gitCompanionTenantCheckValue      = "tenant-check"
 	gitCompanionMaxResponseBytes      = 64 << 10
+	gitCompanionMaxTemplateResponse   = 256 << 10
 	gitCompanionMaxExportResponse     = 2 << 20
 	gitCompanionDefaultTimeout        = 30 * time.Second
 	gitCompanionDefaultServiceID      = "git"
@@ -168,6 +170,7 @@ type httpRepositoryProvisioner struct {
 var (
 	_ opsapp.RepositoryProvisioner = (*httpRepositoryProvisioner)(nil)
 	_ pipeline.ScriptResolver      = (*httpRepositoryProvisioner)(nil)
+	_ pipeline.GitTemplateFetcher  = (*httpRepositoryProvisioner)(nil)
 	_ ScriptExporter               = (*httpRepositoryProvisioner)(nil)
 	_ readers.LiveRefHeadQuery     = (*httpRepositoryProvisioner)(nil)
 )
@@ -1030,6 +1033,143 @@ func (p *httpRepositoryProvisioner) callExportScripts(
 	if err := decoder.Decode(&decoded); err != nil {
 		return gitCompanionExportScriptsResponse{}, fault.Wrap(fault.DependencyUnavailable,
 			"git companion returned a malformed script export response", err)
+	}
+	return decoded, nil
+}
+
+type gitCompanionExportTemplateRequest struct {
+	TenantID   string             `json:"tenant_id,omitempty"`
+	Repository string             `json:"repository"`
+	Ref        string             `json:"ref"`
+	Path       string             `json:"path"`
+	Actor      *gitCompanionActor `json:"actor,omitempty"`
+}
+
+type gitCompanionExportTemplateResponse struct {
+	Repository    string `json:"repository"`
+	Commit        string `json:"commit"`
+	Path          string `json:"path"`
+	Size          int64  `json:"size"`
+	ContentBase64 string `json:"content_base64"`
+}
+
+// FetchGitTemplate authorizes and fetches one compile-time `uses: git://...`
+// template file from the tenant's Git companion (`POST /_kodema/repositories/export-template`).
+func (p *httpRepositoryProvisioner) FetchGitTemplate(
+	ctx context.Context,
+	scope tenancy.Scope,
+	actor authorize.Principal,
+	req pipeline.GitTemplateRequest,
+) (pipeline.GitTemplateResult, error) {
+	if err := scope.Validate(); err != nil {
+		return pipeline.GitTemplateResult{}, err
+	}
+	gitActor, err := gitActorFromPrincipal(scope, actor)
+	if err != nil {
+		return pipeline.GitTemplateResult{}, err
+	}
+	resp, err := p.callExportTemplate(ctx, scope.TenantID, gitCompanionExportTemplateRequest{
+		TenantID:   string(scope.TenantID),
+		Repository: req.Repository,
+		Ref:        req.Ref,
+		Path:       req.Path,
+		Actor:      gitActor,
+	})
+	if err != nil {
+		return pipeline.GitTemplateResult{}, err
+	}
+	if !definition.IsHexCommit(resp.Commit) {
+		return pipeline.GitTemplateResult{}, fault.New(fault.DependencyUnavailable,
+			fmt.Sprintf("git companion returned an invalid commit for template repository %q", req.Repository))
+	}
+	if resp.Repository != req.Repository {
+		return pipeline.GitTemplateResult{}, fault.New(fault.DependencyUnavailable,
+			fmt.Sprintf("git companion returned unexpected repository %q for template request %q", resp.Repository, req.Repository))
+	}
+	if resp.Path != req.Path {
+		return pipeline.GitTemplateResult{}, fault.New(fault.DependencyUnavailable,
+			fmt.Sprintf("git companion returned unexpected path %q for template request %q", resp.Path, req.Path))
+	}
+	if resp.Size < 0 || resp.Size > pipeline.MaxGitTemplateBytes {
+		return pipeline.GitTemplateResult{}, fault.New(fault.InvalidInput,
+			fmt.Sprintf("template file %q exceeds maximum size of %d bytes", req.Path, pipeline.MaxGitTemplateBytes))
+	}
+	content, err := base64.StdEncoding.DecodeString(resp.ContentBase64)
+	if err != nil {
+		return pipeline.GitTemplateResult{}, fault.Wrap(fault.DependencyUnavailable,
+			fmt.Sprintf("git companion returned malformed base64 for template %q", req.Path), err)
+	}
+	if int64(len(content)) != resp.Size {
+		return pipeline.GitTemplateResult{}, fault.New(fault.DependencyUnavailable,
+			fmt.Sprintf("git companion returned size mismatch for template %q", req.Path))
+	}
+	if len(content) > pipeline.MaxGitTemplateBytes {
+		return pipeline.GitTemplateResult{}, fault.New(fault.InvalidInput,
+			fmt.Sprintf("template file %q exceeds maximum size of %d bytes", req.Path, pipeline.MaxGitTemplateBytes))
+	}
+	return pipeline.GitTemplateResult{
+		Content:     content,
+		ResolvedSHA: resp.Commit,
+	}, nil
+}
+
+func (p *httpRepositoryProvisioner) callExportTemplate(
+	ctx context.Context,
+	tenantID id.TenantID,
+	req gitCompanionExportTemplateRequest,
+) (gitCompanionExportTemplateResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tenant, token, err := p.readCompanionToken(tenantID)
+	if err != nil {
+		return gitCompanionExportTemplateResponse{}, err
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return gitCompanionExportTemplateResponse{}, fault.Wrap(fault.InternalFailure,
+			"encode git template export request", err)
+	}
+	baseURL := expandGitCompanionTenant(p.adminURL, tenant)
+	targetURL := strings.TrimRight(baseURL, "/") + gitCompanionExportTemplatePath
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(payload))
+	if err != nil {
+		return gitCompanionExportTemplateResponse{}, fault.Wrap(fault.InternalFailure,
+			"build git template export request", err)
+	}
+	httpReq.Header.Set("Content-Type", api.MediaType)
+	httpReq.Header.Set("Accept", api.MediaType)
+	httpReq.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := p.client.Do(httpReq)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return gitCompanionExportTemplateResponse{}, ctxErr
+		}
+		return gitCompanionExportTemplateResponse{}, fault.Wrap(fault.DependencyUnavailable,
+			"git companion service is unavailable", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, gitCompanionMaxTemplateResponse+1))
+	if err != nil || len(body) > gitCompanionMaxTemplateResponse {
+		return gitCompanionExportTemplateResponse{}, fault.New(fault.DependencyUnavailable,
+			"git companion returned an unreadable template export response")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return gitCompanionExportTemplateResponse{}, mapGitCompanionError(resp.StatusCode, body)
+	}
+	var decoded gitCompanionExportTemplateResponse
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decoded); err != nil {
+		return gitCompanionExportTemplateResponse{}, fault.Wrap(fault.DependencyUnavailable,
+			"git companion returned a malformed template export response", err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return gitCompanionExportTemplateResponse{}, fault.New(fault.DependencyUnavailable,
+			"git companion returned trailing data in template export response")
 	}
 	return decoded, nil
 }

@@ -123,10 +123,12 @@ actions:
 
 ## Compile-time templates (`uses:`)
 
-Actions may invoke reusable compile-time templates with `uses:` and `with:` plus action-level overrides (`timeout`, `env`, `secrets`, `caches`, `resources`, `budget`, `outputs`, `subject`). Templates expand strictly at compile/apply time into canonical flat Kodema YAML before storage or admission; there is no runtime template evaluation, no external network fetching, and expansion depth is bounded to 4 with cycle rejection.
+Actions may invoke reusable compile-time templates with `uses:` and `with:` plus action-level overrides (`timeout`, `env`, `secrets`, `caches`, `scripts`, `resources`, `budget`, `outputs`, `subject`). Templates expand strictly at compile/apply time into canonical flat Kodema YAML before storage or admission; there is no runtime template evaluation, no external third-party network fetching, and expansion depth is bounded to 4 with cycle rejection.
 
-- **Built-in templates (`kodema/*@v1`):** `kodema/verify-go@v1`, `kodema/verify-node@v1`, `kodema/opencode@v1`, `kodema/review-gate@v1`, and `kodema/merge-main@v1`. Inspect offline with `kodema pipeline templates` and `kodema pipeline templates show <ref>`. Server-side `pipeline.apply` and `pipeline.update` expand built-ins into canonical flat YAML before storage.
+- **Built-in templates (`kodema/*@v1`):** `kodema/verify-go@v1`, `kodema/verify-node@v1`, `kodema/opencode@v1`, `kodema/review-gate@v1`, and `kodema/merge-main@v1`. Inspect offline with `kodema pipeline templates` and `kodema pipeline templates show <ref>`. Server-side `pipeline.apply`, `pipeline.update`, and inline `pipeline.start` expand built-ins into canonical flat YAML before storage or admission.
 - **Local templates (`./<path>`):** Relative paths confined strictly to the pipeline file's directory (no `..`, absolute paths, or symlink escapes). Expand offline with `kodema pipeline render <file>` or pre-render automatically with `kodema pipeline apply <file|dir>` and `kodema run <file>`. Server-side APIs refuse local `./` paths with `invalid_input`.
+- **Tenant Git templates (`git://<repo>/<path>@<ref>` and multi-segment `git://<repo>//<path>@<ref>`):** Reusable plugin templates stored in tenant Git repositories (explicit `@<ref>` required: branch, tag, `refs/heads/...`, `refs/tags/...`, or 40-hex commit SHA; `admin` is refused; max 64 KiB per file). Authorized against committed `admin/conf/git.conf` read (`R`) rules for the caller on the server during `pipeline.apply`, `pipeline.update`, inline `pipeline.start`, and `kodema pipeline render <file>` (`POST /api/v1/projects/{project}/pipelines/render`). Relative `./` and `../` sub-template references inside a `git://` template resolve strictly within that same `<repo>@<resolved-40-hex-sha>` and never read local workstation files.
+- **Template-declared `scripts:`:** Single-action and multi-action templates may declare `scripts:` attached to expanded container actions (deduplicated with pipeline/action `scripts:` up to the 4-mount container cap). Inside a `git://` template, relative entries omitting `repository`/`ref` (such as `{path: bin}` or `{}`) automatically bind to that template's repository and exact resolved 40-hex commit SHA.
 - **Interpolation:** `{{ params.<name> }}` performs scalar interpolation inside strings and native YAML node substitution (preserving lists, maps, booleans, and integers) when a scalar node's entire value is `{{ params.<name> }}`.
 
 ```yaml
@@ -166,7 +168,7 @@ actions:
 ## Applying and managing pipelines
 
 - Inspect built-in templates offline: `kodema pipeline templates [--output table|json]` and `kodema pipeline templates show <ref> [--yaml] [--output table|json]`.
-- Render compile-time templates offline to canonical flat YAML: `kodema pipeline render <file>`.
+- Render compile-time templates to canonical flat YAML: `kodema pipeline render <file> [--project <id>]` (100% offline for `kodema/*@v1` and `./`; uses the server render endpoint when `git://` templates are referenced).
 - Store/update named pipelines: `kodema pipeline apply <file-or-dir>` (pre-renders `uses:` templates locally, then calls `pipeline.apply`; each pipeline's name is derived from its filename without `.yaml`/`.yml`, for example `build.yaml` applies as `build`).
 - List, inspect, and delete stored pipelines: `kodema pipeline list`, `kodema pipeline show <name|id> [--yaml]`, and `kodema pipeline delete <name|id>`.
 - Run a local YAML file inline without storing it: `kodema run <file> [--input k=v] [--expected-base-from-ref <ref>] [--detach]` (pre-renders `uses:` templates locally, then calls `pipeline.start`).

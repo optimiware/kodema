@@ -21,22 +21,32 @@ import (
 // Streamable HTTP JSON-RPC edge at the composition path, and the RFC 9728 OAuth
 // Protected Resource Metadata endpoint when login discovery is configured.
 type publicHandler struct {
-	rest        http.Handler
-	mcp         *mcp.Edge
-	mcpPath     string
-	discovery   httpapi.DiscoveryProvider
-	llmProxy    http.Handler
-	eventStream *projectEventStreamHandler
+	rest           http.Handler
+	mcp            *mcp.Edge
+	mcpPath        string
+	discovery      httpapi.DiscoveryProvider
+	llmProxy       http.Handler
+	eventStream    *projectEventStreamHandler
+	pipelineRender *pipelineRenderHandler
 }
 
-func newPublicHandler(rest http.Handler, edge *mcp.Edge, mcpPath string, discovery httpapi.DiscoveryProvider, llmProxy http.Handler, eventStream *projectEventStreamHandler) http.Handler {
+func newPublicHandler(
+	rest http.Handler,
+	edge *mcp.Edge,
+	mcpPath string,
+	discovery httpapi.DiscoveryProvider,
+	llmProxy http.Handler,
+	eventStream *projectEventStreamHandler,
+	pipelineRender *pipelineRenderHandler,
+) http.Handler {
 	return &publicHandler{
-		rest:        rest,
-		mcp:         edge,
-		mcpPath:     mcpPath,
-		discovery:   discovery,
-		llmProxy:    llmProxy,
-		eventStream: eventStream,
+		rest:           rest,
+		mcp:            edge,
+		mcpPath:        mcpPath,
+		discovery:      discovery,
+		llmProxy:       llmProxy,
+		eventStream:    eventStream,
+		pipelineRender: pipelineRender,
 	}
 }
 
@@ -57,6 +67,12 @@ func (handler *publicHandler) ServeHTTP(writer http.ResponseWriter, request *htt
 		if handler.eventStream != nil {
 			if projectID, ok := api.ParseProjectEventStreamPath(request.URL.Path); ok {
 				handler.eventStream.ServeProjectStream(writer, request, projectID)
+				return
+			}
+		}
+		if handler.pipelineRender != nil && request.Method == http.MethodPost {
+			if projectID, ok := api.ParseProjectPipelineRenderPath(request.URL.Path); ok {
+				handler.pipelineRender.ServePipelineRender(writer, request, projectID)
 				return
 			}
 		}

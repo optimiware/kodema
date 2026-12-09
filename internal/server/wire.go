@@ -197,21 +197,10 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	if err != nil {
 		return nil, err
 	}
-	pipelineManagement, err := pipeline.NewManagement(pipeline.ManagementConfig{
-		Clock:      clock,
-		IDs:        ids,
-		Authorizer: authorizer,
-		Authority:  identityAdapter,
-		Changes:    pipelinesAdapter,
-		Reader:     pipelinesAdapter,
-		Services:   identityAdapter,
-	})
-	if err != nil {
-		return nil, err
-	}
 	var (
 		repositoryProvisioner opsapp.RepositoryProvisioner
 		scriptResolver        pipeline.ScriptResolver
+		gitTemplateFetcher    pipeline.GitTemplateFetcher
 		scriptExporter        ScriptExporter
 		liveRefHeadQuery      readers.LiveRefHeadQuery
 	)
@@ -223,18 +212,33 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		builder.addStop("git-companion-transport", provisioner.Close)
 		repositoryProvisioner = provisioner
 		scriptResolver = provisioner
+		gitTemplateFetcher = provisioner
 		scriptExporter = provisioner
 		liveRefHeadQuery = provisioner
+	}
+	pipelineManagement, err := pipeline.NewManagement(pipeline.ManagementConfig{
+		Clock:        clock,
+		IDs:          ids,
+		Authorizer:   authorizer,
+		Authority:    identityAdapter,
+		Changes:      pipelinesAdapter,
+		Reader:       pipelinesAdapter,
+		Services:     identityAdapter,
+		GitTemplates: gitTemplateFetcher,
+	})
+	if err != nil {
+		return nil, err
 	}
 	admissionRefHeads, err := readers.NewAdmissionRefHeadResolverWithLive(environment.scanner, refHeadReader, liveRefHeadQuery)
 	if err != nil {
 		return nil, err
 	}
 	admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
-		Resolver: environment.registry,
-		Reader:   pipelinesAdapter,
-		Scripts:  scriptResolver,
-		RefHeads: admissionRefHeads,
+		Resolver:     environment.registry,
+		Reader:       pipelinesAdapter,
+		Scripts:      scriptResolver,
+		GitTemplates: gitTemplateFetcher,
+		RefHeads:     admissionRefHeads,
 	})
 	if err != nil {
 		return nil, err
@@ -743,7 +747,15 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		return nil, err
 	}
 	builder.addStop("event-stream", eventStreamHandler.Close)
-	handler := newPublicHandler(restEdge, mcpEdge, cfg.MCPPath, restConfig.Discovery, llmProxy, eventStreamHandler)
+	pipelineRenderHandler, err := newPipelineRenderHandler(pipelineRenderConfig{
+		Principals: principals,
+		Scopes:     ownership,
+		Pipelines:  pipelineManagement,
+	})
+	if err != nil {
+		return nil, err
+	}
+	handler := newPublicHandler(restEdge, mcpEdge, cfg.MCPPath, restConfig.Discovery, llmProxy, eventStreamHandler, pipelineRenderHandler)
 
 	tracked, err := newTrackedRuntime(environment.runtime, closePolicyForRuntime(cfg.Installation.Runtime))
 	if err != nil {

@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"bytes"
+	"context"
 	"embed"
 	"fmt"
 	"io"
@@ -12,9 +13,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/optimiware/kodema/internal/control/authorize"
+	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/engine/definition"
+	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
 
@@ -34,6 +40,9 @@ const (
 	// maxExpandedNodes caps the cumulative number of YAML nodes cloned or
 	// emitted during template expansion to prevent exponential node bombs.
 	maxExpandedNodes = 100000
+	// MaxGitTemplateBytes bounds the raw byte size of a single compile-time
+	// `git://` template YAML file (64 KiB).
+	MaxGitTemplateBytes = 64 << 10
 )
 
 // TemplateKind distinguishes single-action templates from multi-action macro
@@ -45,15 +54,23 @@ const (
 
 // RenderOptions configures compile-time pipeline template expansion.
 //
-// When LocalBaseDir is empty (server-side rendering), only embedded built-in
-// templates (`kodema/*@v1`) may be resolved and any local `./` template
-// reference is refused with invalid_input. When LocalBaseDir is non-empty (CLI
-// rendering), local `./` template files are resolved strictly within that
-// directory after symlink evaluation.
+// When LocalBaseDir is empty (server-side rendering), local `./` template
+// references are refused with invalid_input, while embedded built-in templates
+// (`kodema/*@v1`) and (when GitTemplates is supplied) authorized `git://`
+// templates may be resolved. When LocalBaseDir is non-empty (CLI rendering),
+// local `./` template files are resolved strictly within that directory after
+// symlink evaluation. Setting DeferGitTemplates expands local `./` and
+// built-in templates while leaving `uses: git://...` actions intact (with their
+// syntax validated) for subsequent server-side expansion.
 type RenderOptions struct {
-	LocalBaseDir string
-	MaxDepth     int
-	Limits       Limits
+	Context           context.Context
+	Scope             tenancy.Scope
+	Actor             authorize.Principal
+	LocalBaseDir      string
+	GitTemplates      GitTemplateFetcher
+	DeferGitTemplates bool
+	MaxDepth          int
+	Limits            Limits
 }
 
 // TemplateParam describes one declared parameter of a pipeline template.
@@ -101,6 +118,7 @@ type parsedTemplate struct {
 	kind        string
 	params      []parsedParamSpec
 	paramsByKey map[string]parsedParamSpec
+	scriptsNode *yaml.Node
 	actionNode  *yaml.Node
 	actionsNode *yaml.Node
 	rawYAML     string
@@ -211,49 +229,85 @@ func (tpl *parsedTemplate) spec() TemplateSpec {
 // Plain pipeline documents without `uses:` are validated and returned unchanged
 // (preserving their exact byte sequence).
 func RenderPipelineYAML(data []byte, opts RenderOptions) ([]byte, error) {
-	rendered, _, _, err := compilePipelineYAML(data, opts)
+	rendered, _, _, _, err := compilePipelineYAML(data, opts)
 	if err != nil {
 		return nil, err
 	}
 	return rendered, nil
 }
 
-// compileServerDocument expands built-in templates (refusing local `./`
-// templates), validates the resulting flat pipeline, and returns both the
-// canonical YAML bytes to store and the decoded document. Plain pipelines
-// without `uses:` keep their exact input bytes untouched.
-func compileServerDocument(data []byte, limits Limits) ([]byte, parsedDocument, error) {
-	rendered, _, parsed, err := compilePipelineYAML(data, RenderOptions{Limits: limits})
+// PreparePipelineYAML expands local `./` and built-in `kodema/*@v1` templates
+// offline while deferring any `git://` template references (after validating
+// their syntax) for server-side expansion. When hasGitTemplates is false, the
+// returned bytes are fully expanded, validated canonical flat YAML (or the
+// exact original bytes for a plain pipeline without `uses:`). When
+// hasGitTemplates is true, all local `./` templates have been expanded and only
+// `uses: git://...` actions remain for the server to resolve.
+func PreparePipelineYAML(data []byte, opts RenderOptions) ([]byte, bool, error) {
+	if opts.GitTemplates == nil {
+		opts.DeferGitTemplates = true
+	}
+	rendered, _, hasDeferredGit, _, err := compilePipelineYAML(data, opts)
+	if err != nil {
+		return nil, false, err
+	}
+	return rendered, hasDeferredGit, nil
+}
+
+// compileServerDocument expands built-in (`kodema/*@v1`) and authorized
+// `git://` templates (refusing local `./` templates), validates the resulting
+// flat pipeline, and returns both the canonical YAML bytes to store and the
+// decoded document. Plain pipelines without `uses:` keep their exact input
+// bytes untouched.
+func compileServerDocument(
+	ctx context.Context,
+	scope tenancy.Scope,
+	actor authorize.Principal,
+	data []byte,
+	limits Limits,
+	gitTemplates GitTemplateFetcher,
+) ([]byte, parsedDocument, error) {
+	rendered, _, _, parsed, err := compilePipelineYAML(data, RenderOptions{
+		Context:      ctx,
+		Scope:        scope,
+		Actor:        actor,
+		GitTemplates: gitTemplates,
+		Limits:       limits,
+	})
 	if err != nil {
 		return nil, parsedDocument{}, err
 	}
 	return rendered, parsed, nil
 }
 
-func compilePipelineYAML(data []byte, opts RenderOptions) ([]byte, bool, parsedDocument, error) {
+func compilePipelineYAML(data []byte, opts RenderOptions) ([]byte, bool, bool, parsedDocument, error) {
 	limits := opts.Limits
 	if limits == (Limits{}) {
 		limits = DefaultLimits
 	}
 	maxDepth := opts.MaxDepth
 	if maxDepth < 0 {
-		return nil, false, parsedDocument{}, invalidInputf("template max depth must not be negative")
+		return nil, false, false, parsedDocument{}, invalidInputf("template max depth must not be negative")
 	}
 	if maxDepth == 0 {
 		maxDepth = DefaultMaxTemplateDepth
 	}
 	if maxDepth > MaxAllowedTemplateDepth {
-		return nil, false, parsedDocument{}, invalidInputf("template max depth %d exceeds maximum allowed depth %d", maxDepth, MaxAllowedTemplateDepth)
+		return nil, false, false, parsedDocument{}, invalidInputf("template max depth %d exceeds maximum allowed depth %d", maxDepth, MaxAllowedTemplateDepth)
+	}
+	ctx := opts.Context
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
 	root, err := decodeSingleYAMLRoot(data, limits, "pipeline")
 	if err != nil {
-		return nil, false, parsedDocument{}, err
+		return nil, false, false, parsedDocument{}, err
 	}
 
 	entries, err := mappingEntries(root, "pipeline")
 	if err != nil {
-		return nil, false, parsedDocument{}, err
+		return nil, false, false, parsedDocument{}, err
 	}
 
 	var actionsEntryIdx = -1
@@ -268,42 +322,48 @@ func compilePipelineYAML(data []byte, opts RenderOptions) ([]byte, bool, parsedD
 
 	hasUses, err := actionsUseTemplates(actionsNode)
 	if err != nil {
-		return nil, false, parsedDocument{}, err
+		return nil, false, false, parsedDocument{}, err
 	}
 	if !hasUses {
 		parsed, err := parsePipeline(root)
 		if err != nil {
-			return nil, false, parsedDocument{}, err
+			return nil, false, false, parsedDocument{}, err
 		}
-		return data, false, parsed, nil
+		return data, false, false, parsed, nil
 	}
 
 	var canonicalBaseDir string
 	if strings.TrimSpace(opts.LocalBaseDir) != "" {
 		absBase, err := filepath.Abs(opts.LocalBaseDir)
 		if err != nil {
-			return nil, false, parsedDocument{}, invalidInputWrap("local template base directory is invalid", err)
+			return nil, false, false, parsedDocument{}, invalidInputWrap("local template base directory is invalid", err)
 		}
 		realBase, err := filepath.EvalSymlinks(absBase)
 		if err != nil {
-			return nil, false, parsedDocument{}, invalidInputWrap("local template base directory is unreadable", err)
+			return nil, false, false, parsedDocument{}, invalidInputWrap("local template base directory is unreadable", err)
 		}
 		canonicalBaseDir = realBase
 	}
 
 	compiler := &templateCompiler{
-		limits:           limits,
-		maxDepth:         maxDepth,
-		canonicalBaseDir: canonicalBaseDir,
-		nodeOriginDepth:  make(map[*yaml.Node]int),
+		ctx:               ctx,
+		scope:             opts.Scope,
+		actor:             opts.Actor,
+		gitTemplates:      opts.GitTemplates,
+		deferGitTemplates: opts.DeferGitTemplates,
+		limits:            limits,
+		maxDepth:          maxDepth,
+		canonicalBaseDir:  canonicalBaseDir,
+		nodeOriginDepth:   make(map[*yaml.Node]int),
+		gitCache:          make(map[gitTemplateCacheKey]gitTemplateCacheEntry),
 	}
 
-	expandedActions, err := compiler.expandActionSequence(actionsNode, canonicalBaseDir, 0, nil)
+	expandedActions, err := compiler.expandActionSequence(actionsNode, templateOrigin{localDir: canonicalBaseDir}, 0, nil)
 	if err != nil {
-		return nil, false, parsedDocument{}, err
+		return nil, false, false, parsedDocument{}, err
 	}
 	if len(expandedActions) == 0 {
-		return nil, false, parsedDocument{}, invalidInputf("pipeline declares no actions")
+		return nil, false, false, parsedDocument{}, invalidInputf("pipeline declares no actions")
 	}
 
 	// Build a clean root mapping node replacing `actions` with the expanded
@@ -318,22 +378,28 @@ func compilePipelineYAML(data []byte, opts RenderOptions) ([]byte, bool, parsedD
 
 	rendered, err := encodeCanonicalYAML(outRoot)
 	if err != nil {
-		return nil, false, parsedDocument{}, err
+		return nil, false, false, parsedDocument{}, err
 	}
 	if err := limits.CheckYAMLBytes(len(rendered)); err != nil {
-		return nil, false, parsedDocument{}, err
+		return nil, false, false, parsedDocument{}, err
+	}
+	// When git:// templates were intentionally deferred for server-side
+	// expansion, skip final flat-pipeline parsing (uses: git://... nodes are
+	// still present) after verifying the encoded YAML structure is valid.
+	verifiedRoot, err := decodeSingleYAMLRoot(rendered, limits, "pipeline")
+	if err != nil {
+		return nil, false, false, parsedDocument{}, err
+	}
+	if compiler.hasDeferredGit {
+		return rendered, true, true, parsedDocument{}, nil
 	}
 	// Re-decode the canonical YAML bytes through the strict plain parser to
 	// guarantee the stored/rendered bytes pass every YAML and Kernel check.
-	verifiedRoot, err := decodeSingleYAMLRoot(rendered, limits, "pipeline")
-	if err != nil {
-		return nil, false, parsedDocument{}, err
-	}
 	parsed, err := parsePipeline(verifiedRoot)
 	if err != nil {
-		return nil, false, parsedDocument{}, err
+		return nil, false, false, parsedDocument{}, err
 	}
-	return rendered, true, parsed, nil
+	return rendered, true, false, parsed, nil
 }
 
 func decodeSingleYAMLRoot(data []byte, limits Limits, label string) (*yaml.Node, error) {
@@ -399,13 +465,38 @@ func encodeCanonicalYAML(root *yaml.Node) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+type templateOrigin struct {
+	localDir string
+	gitRepo  string
+	gitSHA   string
+	gitDir   string
+}
+
+type gitTemplateCacheKey struct {
+	repo string
+	path string
+	ref  string
+}
+
+type gitTemplateCacheEntry struct {
+	tpl         *parsedTemplate
+	resolvedSHA string
+}
+
 type templateCompiler struct {
-	limits           Limits
-	maxDepth         int
-	canonicalBaseDir string
-	expandedBytes    int
-	expandedNodes    int
-	nodeOriginDepth  map[*yaml.Node]int
+	ctx               context.Context
+	scope             tenancy.Scope
+	actor             authorize.Principal
+	gitTemplates      GitTemplateFetcher
+	deferGitTemplates bool
+	hasDeferredGit    bool
+	limits            Limits
+	maxDepth          int
+	canonicalBaseDir  string
+	expandedBytes     int
+	expandedNodes     int
+	nodeOriginDepth   map[*yaml.Node]int
+	gitCache          map[gitTemplateCacheKey]gitTemplateCacheEntry
 }
 
 func (c *templateCompiler) chargeBytes(n int) error {
@@ -468,7 +559,7 @@ func (c *templateCompiler) cloneNode(node *yaml.Node) (*yaml.Node, error) {
 	return cp, nil
 }
 
-func (c *templateCompiler) expandActionSequence(seqNode *yaml.Node, currentDir string, depth int, stack []string) ([]*yaml.Node, error) {
+func (c *templateCompiler) expandActionSequence(seqNode *yaml.Node, origin templateOrigin, depth int, stack []string) ([]*yaml.Node, error) {
 	items, err := sequenceNodes(seqNode, "actions")
 	if err != nil {
 		return nil, err
@@ -501,7 +592,7 @@ func (c *templateCompiler) expandActionSequence(seqNode *yaml.Node, currentDir s
 			}
 			continue
 		}
-		produced, err := c.expandUsesAction(item, label, currentDir, depth, stack)
+		produced, err := c.expandUsesAction(item, label, origin, depth, stack)
 		if err != nil {
 			return nil, err
 		}
@@ -520,13 +611,14 @@ type actionOverrides struct {
 	env       *yaml.Node
 	secrets   *yaml.Node
 	caches    *yaml.Node
+	scripts   *yaml.Node
 	resources *yaml.Node
 	budget    *yaml.Node
 	outputs   *yaml.Node
 	subject   *yaml.Node
 }
 
-func (c *templateCompiler) expandUsesAction(node *yaml.Node, label, currentDir string, depth int, stack []string) ([]*yaml.Node, error) {
+func (c *templateCompiler) expandUsesAction(node *yaml.Node, label string, origin templateOrigin, depth int, stack []string) ([]*yaml.Node, error) {
 	entries, err := mappingEntries(node, label)
 	if err != nil {
 		return nil, err
@@ -562,6 +654,8 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label, currentDir s
 			overrides.secrets = entry.value
 		case "caches":
 			overrides.caches = entry.value
+		case "scripts":
+			overrides.scripts = entry.value
 		case "resources":
 			overrides.resources = entry.value
 		case "budget":
@@ -590,7 +684,22 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label, currentDir s
 		return nil, invalidInputf("template expansion depth %d exceeds maximum allowed depth %d (ref %q)", nextDepth, c.maxDepth, ref)
 	}
 
-	tpl, canonicalID, nextDir, err := c.resolveTemplate(ref, currentDir)
+	// When DeferGitTemplates is active (CLI pre-render/prepare mode) and no
+	// GitTemplateFetcher is configured, validate the git:// reference syntax
+	// locally and keep the action node intact for server-side expansion.
+	if strings.HasPrefix(ref, "git://") && c.deferGitTemplates && c.gitTemplates == nil {
+		if _, _, _, err := parseGitTemplateRef(ref); err != nil {
+			return nil, err
+		}
+		c.hasDeferredGit = true
+		cloned, err := c.cloneNode(node)
+		if err != nil {
+			return nil, err
+		}
+		return []*yaml.Node{cloned}, nil
+	}
+
+	tpl, canonicalID, nextOrigin, err := c.resolveTemplate(ref, origin)
 	if err != nil {
 		return nil, err
 	}
@@ -607,6 +716,18 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label, currentDir s
 		return nil, err
 	}
 
+	var tplScripts []definition.ScriptMount
+	if tpl.scriptsNode != nil {
+		subScripts, err := c.substituteTemplateNode(tpl.scriptsNode, tpl, resolvedParams, nextDepth)
+		if err != nil {
+			return nil, err
+		}
+		tplScripts, err = resolveTemplateScriptsNode(subScripts, nextOrigin, fmt.Sprintf("template %q", ref))
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	if tpl.kind == TemplateKindSingle {
 		subNode, err := c.substituteTemplateNode(tpl.actionNode, tpl, resolvedParams, nextDepth)
 		if err != nil {
@@ -614,6 +735,9 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label, currentDir s
 		}
 		if subNode == nil || subNode.Kind != yaml.MappingNode {
 			return nil, invalidInputf("template %q action must expand to a mapping", ref)
+		}
+		if err := c.resolveInlineTemplateActionScripts(subNode, nextOrigin, fmt.Sprintf("template %q action", ref)); err != nil {
+			return nil, err
 		}
 		// Check if the single-action template itself delegates via `uses:`.
 		subHasUses, err := mappingHasKey(subNode, "uses")
@@ -634,17 +758,29 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label, currentDir s
 					propagatedName = true
 				}
 			}
-			expanded, err = c.expandUsesAction(subNode, label, nextDir, nextDepth, nextStack)
+			expanded, err = c.expandUsesAction(subNode, label, nextOrigin, nextDepth, nextStack)
 			if err != nil {
 				return nil, err
 			}
 		} else {
 			expanded = []*yaml.Node{subNode}
 		}
+		if len(tplScripts) > 0 {
+			if err := c.applyTemplateScripts(expanded, tplScripts, fmt.Sprintf("template %q", ref)); err != nil {
+				return nil, err
+			}
+		}
 		if len(expanded) == 1 {
+			deferredUses, err := isDeferredUsesAction(expanded[0])
+			if err != nil {
+				return nil, err
+			}
 			if overrides.hasName && !propagatedName {
+				if deferredUses {
+					return nil, invalidInputf("%s using template %q cannot combine a caller name with a hardcoded name on a deferred git:// delegation", label, ref)
+				}
 				setMappingScalar(expanded[0], "name", overrides.name)
-			} else if !overrides.hasName {
+			} else if !overrides.hasName && !deferredUses {
 				hasExpandedName, err := mappingHasKey(expanded[0], "name")
 				if err != nil {
 					return nil, err
@@ -692,6 +828,9 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label, currentDir s
 		if stepNode == nil || stepNode.Kind != yaml.MappingNode {
 			return nil, invalidInputf("%s must be a mapping", stepLabel)
 		}
+		if err := c.resolveInlineTemplateActionScripts(stepNode, nextOrigin, stepLabel); err != nil {
+			return nil, err
+		}
 		if len(renamedSteps) > 0 {
 			rewriteSiblingReferences(stepNode, renamedSteps, c.nodeOriginDepth, nextDepth)
 		}
@@ -714,11 +853,20 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label, currentDir s
 		}
 
 		if stepHasUses {
-			nested, err := c.expandUsesAction(stepNode, stepLabel, nextDir, nextDepth, nextStack)
+			nested, err := c.expandUsesAction(stepNode, stepLabel, nextOrigin, nextDepth, nextStack)
 			if err != nil {
 				return nil, err
 			}
 			if overrides.hasName && !hasRawStepName {
+				if len(nested) == 1 {
+					deferred, derr := isDeferredUsesAction(nested[0])
+					if derr != nil {
+						return nil, derr
+					}
+					if deferred {
+						return nil, invalidInputf("%s delegating to a git:// template inside a named local multi-action template requires an explicit step name", stepLabel)
+					}
+				}
 				nestedRenamed, err := prefixAndRewireActions(nested, overrides.name, stepLabel, c.nodeOriginDepth, nextDepth+1)
 				if err != nil {
 					return nil, err
@@ -757,6 +905,11 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label, currentDir s
 		}
 	}
 
+	if len(tplScripts) > 0 {
+		if err := c.applyTemplateScripts(expanded, tplScripts, fmt.Sprintf("template %q", ref)); err != nil {
+			return nil, err
+		}
+	}
 	if err := c.applyMultiActionOverrides(expanded, overrides, label); err != nil {
 		return nil, err
 	}
@@ -823,38 +976,77 @@ func rewriteSiblingReferences(node *yaml.Node, renamed map[string]string, origin
 	}
 }
 
-func (c *templateCompiler) resolveTemplate(ref, currentDir string) (*parsedTemplate, string, string, error) {
+func (c *templateCompiler) resolveTemplate(ref string, origin templateOrigin) (*parsedTemplate, string, templateOrigin, error) {
 	if strings.HasPrefix(ref, "kodema/") {
 		loadBuiltinTemplates()
 		tpl, ok := builtinTemplatesByID[ref]
 		if !ok {
-			return nil, "", "", invalidInputf("unknown built-in pipeline template %q", ref)
+			return nil, "", templateOrigin{}, invalidInputf("unknown built-in pipeline template %q", ref)
 		}
-		return tpl, ref, c.canonicalBaseDir, nil
+		return tpl, ref, templateOrigin{}, nil
 	}
-	if strings.HasPrefix(ref, "./") {
-		if c.canonicalBaseDir == "" {
-			return nil, "", "", invalidInputf("local pipeline template %q cannot be resolved on the server; expand it locally with 'kodema pipeline apply' or 'kodema pipeline render'", ref)
+	if strings.HasPrefix(ref, "git://") {
+		repo, relPath, gitRef, err := parseGitTemplateRef(ref)
+		if err != nil {
+			return nil, "", templateOrigin{}, err
 		}
-		baseForRef := currentDir
+		tpl, resolvedSHA, err := c.fetchAndParseGitTemplate(ref, repo, relPath, gitRef)
+		if err != nil {
+			return nil, "", templateOrigin{}, err
+		}
+		canonicalID := canonicalGitTemplateID(repo, relPath, resolvedSHA)
+		return tpl, canonicalID, templateOrigin{
+			gitRepo: repo,
+			gitSHA:  resolvedSHA,
+			gitDir:  posixDir(relPath),
+		}, nil
+	}
+	if strings.HasPrefix(ref, "./") || strings.HasPrefix(ref, "../") {
+		if origin.gitRepo != "" {
+			resolvedPath, err := resolveGitRelativeTemplatePath(origin.gitDir, ref)
+			if err != nil {
+				return nil, "", templateOrigin{}, err
+			}
+			tpl, resolvedSHA, err := c.fetchAndParseGitTemplate(ref, origin.gitRepo, resolvedPath, origin.gitSHA)
+			if err != nil {
+				return nil, "", templateOrigin{}, err
+			}
+			if resolvedSHA != origin.gitSHA {
+				return nil, "", templateOrigin{}, fault.New(fault.DependencyUnavailable,
+					fmt.Sprintf("git template fetcher changed pinned commit %q to %q for %q", origin.gitSHA, resolvedSHA, ref))
+			}
+			canonicalID := canonicalGitTemplateID(origin.gitRepo, resolvedPath, resolvedSHA)
+			return tpl, canonicalID, templateOrigin{
+				gitRepo: origin.gitRepo,
+				gitSHA:  resolvedSHA,
+				gitDir:  posixDir(resolvedPath),
+			}, nil
+		}
+		if strings.HasPrefix(ref, "../") {
+			return nil, "", templateOrigin{}, invalidInputf("local pipeline template path %q must not traverse parent directories", ref)
+		}
+		if c.canonicalBaseDir == "" {
+			return nil, "", templateOrigin{}, invalidInputf("local pipeline template %q cannot be resolved on the server; expand it locally with 'kodema pipeline apply' or 'kodema pipeline render'", ref)
+		}
+		baseForRef := origin.localDir
 		if baseForRef == "" {
 			baseForRef = c.canonicalBaseDir
 		}
 		realPath, err := resolveLocalTemplatePath(c.canonicalBaseDir, baseForRef, ref)
 		if err != nil {
-			return nil, "", "", err
+			return nil, "", templateOrigin{}, err
 		}
 		f, err := os.Open(realPath)
 		if err != nil {
-			return nil, "", "", invalidInputWrap(fmt.Sprintf("local pipeline template %q is unreadable", ref), err)
+			return nil, "", templateOrigin{}, invalidInputWrap(fmt.Sprintf("local pipeline template %q is unreadable", ref), err)
 		}
 		defer f.Close()
 		fi, err := f.Stat()
 		if err != nil {
-			return nil, "", "", invalidInputWrap(fmt.Sprintf("local pipeline template %q is inaccessible", ref), err)
+			return nil, "", templateOrigin{}, invalidInputWrap(fmt.Sprintf("local pipeline template %q is inaccessible", ref), err)
 		}
 		if !fi.Mode().IsRegular() {
-			return nil, "", "", invalidInputf("local pipeline template %q must be a regular file", ref)
+			return nil, "", templateOrigin{}, invalidInputf("local pipeline template %q must be a regular file", ref)
 		}
 		maxBytes := c.limits.MaxYAMLBytes
 		if maxBytes < 0 {
@@ -862,18 +1054,280 @@ func (c *templateCompiler) resolveTemplate(ref, currentDir string) (*parsedTempl
 		}
 		raw, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
 		if err != nil {
-			return nil, "", "", invalidInputWrap(fmt.Sprintf("local pipeline template %q is unreadable", ref), err)
+			return nil, "", templateOrigin{}, invalidInputWrap(fmt.Sprintf("local pipeline template %q is unreadable", ref), err)
 		}
 		if err := c.limits.CheckYAMLBytes(len(raw)); err != nil {
-			return nil, "", "", err
+			return nil, "", templateOrigin{}, err
 		}
 		tpl, err := parseTemplateDocument(ref, raw, c.limits)
 		if err != nil {
-			return nil, "", "", err
+			return nil, "", templateOrigin{}, err
 		}
-		return tpl, realPath, filepath.Dir(realPath), nil
+		return tpl, realPath, templateOrigin{localDir: filepath.Dir(realPath)}, nil
 	}
-	return nil, "", "", invalidInputf("unsupported pipeline template reference %q (must be a built-in kodema/<name>@v1 template or a local ./<path> file)", ref)
+	return nil, "", templateOrigin{}, invalidInputf("unsupported pipeline template reference %q (must be a built-in kodema/<name>@v1 template, a git://<repo>/<path>@<ref> template, or a local ./<path> file)", ref)
+}
+
+func canonicalGitTemplateID(repo, relPath, resolvedSHA string) string {
+	return "git://" + repo + "//" + relPath + "@" + resolvedSHA
+}
+
+func posixDir(relPath string) string {
+	idx := strings.LastIndexByte(relPath, '/')
+	if idx < 0 {
+		return ""
+	}
+	return relPath[:idx]
+}
+
+// parseGitTemplateRef parses and strictly validates a `git://<repo>/<path>@<ref>`
+// or multi-segment `git://<repo>//<path>@<ref>` template reference.
+//
+// Rules:
+//   - Explicit `@<ref>` is mandatory.
+//   - When `//` is absent, the first path segment is `<repo>` and the remainder
+//     is `<path>` (e.g. `git://templates/ci/verify.yaml@v1`).
+//   - When `//` is present, `<repo>` before `//` may contain multiple segments
+//     (e.g. `git://platform/templates//ci/verify.yaml@v1`); at most one `//` is
+//     allowed.
+//   - `<repo>` must be a valid tenant-relative repository name and must never
+//     reference `admin` (or `admin/...`, in any case).
+//   - `<path>` must be a clean `.yaml`/`.yml` relative path without leading `/`,
+//     backslashes, `..`, empty segments, or `.git` segments.
+func parseGitTemplateRef(raw string) (repo, relPath, gitRef string, err error) {
+	if !strings.HasPrefix(raw, "git://") {
+		return "", "", "", invalidInputf("git template reference %q must start with git://", raw)
+	}
+	if !utf8.ValidString(raw) {
+		return "", "", "", invalidInputf("git template reference must be valid UTF-8")
+	}
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if ch <= 0x20 || ch == 0x7f || ch == '\\' {
+			return "", "", "", invalidInputf("git template reference %q contains whitespace, backslash, or control characters", raw)
+		}
+	}
+	rest := strings.TrimPrefix(raw, "git://")
+	atCount := strings.Count(rest, "@")
+	if atCount == 0 {
+		return "", "", "", invalidInputf("git template reference %q must include an explicit @<ref>", raw)
+	}
+	if atCount > 1 {
+		return "", "", "", invalidInputf("git template reference %q must contain exactly one '@'", raw)
+	}
+	target, refPart, _ := strings.Cut(rest, "@")
+	if target == "" || refPart == "" {
+		return "", "", "", invalidInputf("git template reference %q must specify <repo>/<path>@<ref>", raw)
+	}
+	if err := validateGitTemplateRefName(refPart); err != nil {
+		return "", "", "", err
+	}
+	if strings.HasPrefix(target, "/") || strings.HasSuffix(target, "/") {
+		return "", "", "", invalidInputf("git template reference %q has an invalid leading or trailing '/'", raw)
+	}
+	if strings.Contains(target, "//") {
+		repoPart, pathPart, _ := strings.Cut(target, "//")
+		if repoPart == "" || pathPart == "" {
+			return "", "", "", invalidInputf("git template reference %q must specify both repository and path around '//'", raw)
+		}
+		if strings.Contains(pathPart, "//") {
+			return "", "", "", invalidInputf("git template path %q must not contain empty segments", pathPart)
+		}
+		repo = repoPart
+		relPath = pathPart
+	} else {
+		repoPart, pathPart, ok := strings.Cut(target, "/")
+		if !ok || repoPart == "" || pathPart == "" {
+			return "", "", "", invalidInputf("git template reference %q must specify both <repo> and <path>", raw)
+		}
+		repo = repoPart
+		relPath = pathPart
+	}
+	if err := validateGitTemplateRepo(repo); err != nil {
+		return "", "", "", err
+	}
+	if err := validateGitTemplateFilePath(relPath); err != nil {
+		return "", "", "", err
+	}
+	return repo, relPath, refPart, nil
+}
+
+func validateGitTemplateRepo(repo string) error {
+	firstSeg := repo
+	if before, _, ok := strings.Cut(repo, "/"); ok {
+		firstSeg = before
+	}
+	if strings.EqualFold(firstSeg, "admin") || strings.EqualFold(firstSeg, "admin.git") {
+		return invalidInputf("git template repository %q is reserved and cannot be used", repo)
+	}
+	if err := definition.ValidateScriptRepository(repo); err != nil {
+		return invalidInputWrap(fmt.Sprintf("git template repository %q is invalid", repo), err)
+	}
+	return nil
+}
+
+func validateGitTemplateRefName(ref string) error {
+	if ref == "" || len(ref) > definition.MaxScriptRefLength {
+		return invalidInputf("git template ref %q is invalid", ref)
+	}
+	if definition.IsHexCommit(ref) {
+		return nil
+	}
+	if strings.EqualFold(ref, "HEAD") {
+		return invalidInputf("git template ref %q is not allowed; specify an explicit branch, tag, or 40-hex commit SHA", ref)
+	}
+	if strings.HasPrefix(ref, "refs/") {
+		if err := definition.ValidateScriptRef(ref); err != nil {
+			return invalidInputWrap(fmt.Sprintf("git template ref %q is invalid", ref), err)
+		}
+		return nil
+	}
+	if err := definition.ValidateScriptRef("refs/heads/" + ref); err != nil {
+		return invalidInputWrap(fmt.Sprintf("git template ref %q is invalid", ref), err)
+	}
+	return nil
+}
+
+func validateGitTemplateFilePath(relPath string) error {
+	if relPath == "" {
+		return invalidInputf("git template path is empty")
+	}
+	if len(relPath) > definition.MaxScriptPathLength {
+		return invalidInputf("git template path %q exceeds %d bytes", relPath, definition.MaxScriptPathLength)
+	}
+	if !utf8.ValidString(relPath) {
+		return invalidInputf("git template path must be valid UTF-8")
+	}
+	if strings.HasPrefix(relPath, "/") || strings.HasSuffix(relPath, "/") {
+		return invalidInputf("git template path %q must be a clean relative path without leading or trailing '/'", relPath)
+	}
+	if strings.ContainsRune(relPath, '\\') {
+		return invalidInputf("git template path %q must not contain backslashes", relPath)
+	}
+	for i := 0; i < len(relPath); i++ {
+		if relPath[i] < 0x20 || relPath[i] == 0x7f {
+			return invalidInputf("git template path %q contains a control character", relPath)
+		}
+	}
+	for seg := range strings.SplitSeq(relPath, "/") {
+		if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, "..") {
+			return invalidInputf("git template path %q has an invalid segment %q", relPath, seg)
+		}
+		if strings.EqualFold(seg, ".git") {
+			return invalidInputf("git template path %q must not reference '.git'", relPath)
+		}
+	}
+	if !strings.HasSuffix(relPath, ".yaml") && !strings.HasSuffix(relPath, ".yml") {
+		return invalidInputf("git template path %q must end with .yaml or .yml", relPath)
+	}
+	return nil
+}
+
+// resolveGitRelativeTemplatePath resolves a `./` or `../` template path inside
+// a `git://` template strictly within the repository root (POSIX slashes only).
+func resolveGitRelativeTemplatePath(currentGitDir, ref string) (string, error) {
+	if !utf8.ValidString(ref) {
+		return "", invalidInputf("relative git template path must be valid UTF-8")
+	}
+	if strings.ContainsRune(ref, 0) || strings.ContainsRune(ref, '\\') {
+		return "", invalidInputf("relative git template path %q is invalid", ref)
+	}
+	for i := 0; i < len(ref); i++ {
+		if ref[i] < 0x20 || ref[i] == 0x7f {
+			return "", invalidInputf("relative git template path %q contains a control character", ref)
+		}
+	}
+	if ref == "." || ref == "./" || ref == ".." || ref == "../" || strings.HasSuffix(ref, "/") {
+		return "", invalidInputf("relative git template path %q must name a template file", ref)
+	}
+	var stack []string
+	if currentGitDir != "" {
+		stack = append(stack, strings.Split(currentGitDir, "/")...)
+	}
+	for seg := range strings.SplitSeq(ref, "/") {
+		switch seg {
+		case "":
+			return "", invalidInputf("relative git template path %q must not contain empty segments", ref)
+		case ".":
+			continue
+		case "..":
+			if len(stack) == 0 {
+				return "", invalidInputf("relative git template path %q escapes the repository root", ref)
+			}
+			stack = stack[:len(stack)-1]
+		default:
+			if strings.EqualFold(seg, ".git") {
+				return "", invalidInputf("relative git template path %q must not reference '.git'", ref)
+			}
+			if strings.HasPrefix(seg, "..") {
+				return "", invalidInputf("relative git template path %q has an invalid segment %q", ref, seg)
+			}
+			stack = append(stack, seg)
+		}
+	}
+	if len(stack) == 0 {
+		return "", invalidInputf("relative git template path %q must name a template file", ref)
+	}
+	resolved := strings.Join(stack, "/")
+	if err := validateGitTemplateFilePath(resolved); err != nil {
+		return "", err
+	}
+	return resolved, nil
+}
+
+func (c *templateCompiler) fetchAndParseGitTemplate(displayRef, repo, relPath, gitRef string) (*parsedTemplate, string, error) {
+	if c.gitTemplates == nil {
+		return nil, "", fault.New(fault.DependencyUnavailable,
+			fmt.Sprintf("git template %q cannot be resolved because no Git template fetcher is configured", displayRef))
+	}
+	cacheKey := gitTemplateCacheKey{repo: repo, path: relPath, ref: gitRef}
+	if cached, ok := c.gitCache[cacheKey]; ok {
+		return cached.tpl, cached.resolvedSHA, nil
+	}
+	result, err := c.gitTemplates.FetchGitTemplate(c.ctx, c.scope, c.actor, GitTemplateRequest{
+		Repository: repo,
+		Path:       relPath,
+		Ref:        gitRef,
+	})
+	if err != nil {
+		return nil, "", gitTemplateFetcherFault(displayRef, err)
+	}
+	if !definition.IsHexCommit(result.ResolvedSHA) {
+		return nil, "", fault.New(fault.DependencyUnavailable,
+			fmt.Sprintf("git template %q did not resolve to an immutable 40-hex commit SHA", displayRef))
+	}
+	if len(result.Content) > MaxGitTemplateBytes {
+		return nil, "", invalidInputf("git template %q is %d bytes; at most %d bytes are allowed", displayRef, len(result.Content), MaxGitTemplateBytes)
+	}
+	tplLimits := c.limits
+	if tplLimits.MaxYAMLBytes == 0 || tplLimits.MaxYAMLBytes > MaxGitTemplateBytes {
+		tplLimits.MaxYAMLBytes = MaxGitTemplateBytes
+	}
+	tpl, err := parseTemplateDocument(displayRef, result.Content, tplLimits)
+	if err != nil {
+		return nil, "", err
+	}
+	entry := gitTemplateCacheEntry{
+		tpl:         tpl,
+		resolvedSHA: result.ResolvedSHA,
+	}
+	c.gitCache[cacheKey] = entry
+	c.gitCache[gitTemplateCacheKey{repo: repo, path: relPath, ref: result.ResolvedSHA}] = entry
+	return tpl, result.ResolvedSHA, nil
+}
+
+func gitTemplateFetcherFault(ref string, err error) error {
+	if class, ok := fault.ClassOf(err); ok {
+		detail, hasDetail := fault.MessageOf(err)
+		switch class {
+		case fault.Forbidden, fault.NotFound, fault.InvalidInput, fault.DependencyUnavailable, fault.DeadlineExpired:
+			if hasDetail && strings.TrimSpace(detail) != "" {
+				return fault.Wrap(class, fmt.Sprintf("template %q: %s", ref, detail), err)
+			}
+			return err
+		}
+	}
+	return fault.Wrap(fault.DependencyUnavailable, fmt.Sprintf("template %q: git template repository is unavailable", ref), err)
 }
 
 func isWithinDir(canonicalBaseDir, target string) bool {
@@ -978,6 +1432,8 @@ func parseTemplateDocument(ref string, data []byte, limits Limits) (*parsedTempl
 			tpl.description = val
 		case "params":
 			paramsNode = entry.value
+		case "scripts":
+			tpl.scriptsNode = entry.value
 		case "action":
 			tpl.actionNode = entry.value
 		case "actions":
@@ -989,6 +1445,11 @@ func parseTemplateDocument(ref string, data []byte, limits Limits) (*parsedTempl
 
 	if !hasKind {
 		return nil, invalidInputf("template %q must declare kind: template", ref)
+	}
+	if tpl.scriptsNode != nil {
+		if _, err := sequenceNodes(tpl.scriptsNode, fmt.Sprintf("template %q scripts", ref)); err != nil {
+			return nil, err
+		}
 	}
 
 	if tpl.actionNode != nil && tpl.actionsNode != nil {
@@ -1407,7 +1868,7 @@ func (c *templateCompiler) applyMultiActionOverrides(actions []*yaml.Node, overr
 	if overrides.subject != nil {
 		return invalidInputf("%s cannot override subject on a multi-action template", label)
 	}
-	hasContainerOverride := overrides.env != nil || overrides.secrets != nil || overrides.caches != nil || overrides.resources != nil || overrides.budget != nil
+	hasContainerOverride := overrides.env != nil || overrides.secrets != nil || overrides.caches != nil || overrides.scripts != nil || overrides.resources != nil || overrides.budget != nil
 	containerCount := 0
 	for _, act := range actions {
 		isReq, err := isRequestActionNode(act)
@@ -1448,6 +1909,10 @@ func (c *templateCompiler) applyActionOverrides(actionNode *yaml.Node, overrides
 	if err != nil {
 		return err
 	}
+	deferredUses, err := isDeferredUsesAction(actionNode)
+	if err != nil {
+		return err
+	}
 	if overrides.timeout != nil {
 		clonedTimeout, err := c.cloneNode(overrides.timeout)
 		if err != nil {
@@ -1455,8 +1920,51 @@ func (c *templateCompiler) applyActionOverrides(actionNode *yaml.Node, overrides
 		}
 		setMappingNode(actionNode, "timeout", clonedTimeout)
 	}
+	if deferredUses {
+		if overrides.env != nil {
+			if err := c.mergeMappingField(actionNode, "env", overrides.env, label+" env"); err != nil {
+				return err
+			}
+		}
+		if overrides.secrets != nil {
+			if err := c.mergeUniqueStringSeqField(actionNode, "secrets", overrides.secrets, label+" secrets"); err != nil {
+				return err
+			}
+		}
+		if overrides.caches != nil {
+			if err := c.mergeUniqueStringSeqField(actionNode, "caches", overrides.caches, label+" caches"); err != nil {
+				return err
+			}
+		}
+		if overrides.scripts != nil {
+			if err := c.mergeActionScriptsOverride(actionNode, overrides.scripts, label); err != nil {
+				return err
+			}
+		}
+		if overrides.resources != nil {
+			if err := c.mergeMappingField(actionNode, "resources", overrides.resources, label+" resources"); err != nil {
+				return err
+			}
+		}
+		if overrides.budget != nil {
+			if err := c.mergeMappingField(actionNode, "budget", overrides.budget, label+" budget"); err != nil {
+				return err
+			}
+		}
+		if overrides.subject != nil && !skipRequestOnly {
+			if err := c.mergeMappingField(actionNode, "subject", overrides.subject, label+" subject"); err != nil {
+				return err
+			}
+		}
+		if overrides.outputs != nil && !skipRequestOnly {
+			if err := c.mergeUniqueStringSeqField(actionNode, "outputs", overrides.outputs, label+" outputs"); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	if isReq {
-		if overrides.env != nil || overrides.secrets != nil || overrides.caches != nil || overrides.resources != nil || overrides.budget != nil {
+		if overrides.env != nil || overrides.secrets != nil || overrides.caches != nil || overrides.scripts != nil || overrides.resources != nil || overrides.budget != nil {
 			return invalidInputf("%s cannot apply container overrides to a request template", label)
 		}
 		if overrides.subject != nil && !skipRequestOnly {
@@ -1490,6 +1998,11 @@ func (c *templateCompiler) applyActionOverrides(actionNode *yaml.Node, overrides
 			return err
 		}
 	}
+	if overrides.scripts != nil {
+		if err := c.mergeActionScriptsOverride(actionNode, overrides.scripts, label); err != nil {
+			return err
+		}
+	}
 	if overrides.resources != nil {
 		if err := c.mergeMappingField(actionNode, "resources", overrides.resources, label+" resources"); err != nil {
 			return err
@@ -1510,6 +2023,279 @@ func (c *templateCompiler) applyActionOverrides(actionNode *yaml.Node, overrides
 
 func isRequestActionNode(node *yaml.Node) (bool, error) {
 	return mappingHasKey(node, "request")
+}
+
+func isDeferredUsesAction(node *yaml.Node) (bool, error) {
+	return mappingHasKey(node, "uses")
+}
+
+// resolveTemplateScriptsNode parses and validates `scripts:` declared inside a
+// template (either top-level `scripts:` on `kind: template` or per-step
+// `scripts:` inside a template's `action:`/`actions:`).
+//
+// Inside a `git://` template loaded from `<repo>@<resolved-40-hex-sha>`:
+//   - Omitting `repository` binds to `<repo>`.
+//   - Omitting `ref` when binding to `<repo>` binds to `<resolved-40-hex-sha>`.
+//   - Specifying a different `repository` requires an explicit `ref`.
+//
+// Inside non-`git://` templates (`kodema/*@v1` or `./`):
+//   - Every entry must specify both an explicit `repository` and an explicit `ref`.
+func resolveTemplateScriptsNode(node *yaml.Node, origin templateOrigin, label string) ([]definition.ScriptMount, error) {
+	items, err := sequenceNodes(node, label+" scripts")
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	mounts := make([]definition.ScriptMount, 0, len(items))
+	for index, item := range items {
+		itemLabel := fmt.Sprintf("%s script %d", label, index)
+		var mount definition.ScriptMount
+		switch item.Kind {
+		case yaml.ScalarNode:
+			text, err := scalarValue(item, itemLabel)
+			if err != nil {
+				return nil, err
+			}
+			if text == "" {
+				return nil, invalidInputf("%s is empty", itemLabel)
+			}
+			if strings.Count(text, "@") > 1 {
+				return nil, invalidInputf("%s %q must contain at most one '@'", itemLabel, text)
+			}
+			if before, after, ok := strings.Cut(text, "@"); ok {
+				if before == "" || after == "" {
+					return nil, invalidInputf("%s %q must specify both repository and ref around '@'", itemLabel, text)
+				}
+				ref, err := normalizeScriptRef(after, itemLabel)
+				if err != nil {
+					return nil, err
+				}
+				mount = definition.ScriptMount{Repository: before, Ref: ref}
+			} else {
+				if origin.gitRepo != "" && text == origin.gitRepo {
+					mount = definition.ScriptMount{Repository: origin.gitRepo, Ref: origin.gitSHA}
+				} else {
+					return nil, invalidInputf("%s for repository %q must specify an explicit ref", itemLabel, text)
+				}
+			}
+		case yaml.MappingNode:
+			entries, err := mappingEntries(item, itemLabel)
+			if err != nil {
+				return nil, err
+			}
+			var repoNode, refNode, pathNode *yaml.Node
+			for _, entry := range entries {
+				switch entry.key {
+				case "repository":
+					repoNode = entry.value
+				case "ref":
+					refNode = entry.value
+				case "path":
+					pathNode = entry.value
+				default:
+					return nil, invalidInputf("%s has unknown field %q", itemLabel, entry.key)
+				}
+			}
+			var repo string
+			if repoNode == nil {
+				if origin.gitRepo == "" {
+					return nil, invalidInputf("%s omits repository, which is only allowed inside git:// templates", itemLabel)
+				}
+				repo = origin.gitRepo
+			} else {
+				repo, err = scalarValue(repoNode, itemLabel+" repository")
+				if err != nil {
+					return nil, err
+				}
+				if repo == "" {
+					return nil, invalidInputf("%s repository is empty", itemLabel)
+				}
+			}
+			var ref string
+			if refNode == nil {
+				if origin.gitRepo != "" && repo == origin.gitRepo {
+					ref = origin.gitSHA
+				} else {
+					return nil, invalidInputf("%s for repository %q requires an explicit ref", itemLabel, repo)
+				}
+			} else {
+				rawRef, err := scalarValue(refNode, itemLabel+" ref")
+				if err != nil {
+					return nil, err
+				}
+				ref, err = normalizeScriptRef(rawRef, itemLabel)
+				if err != nil {
+					return nil, err
+				}
+			}
+			var scriptPath string
+			if pathNode != nil {
+				scriptPath, err = scalarValue(pathNode, itemLabel+" path")
+				if err != nil {
+					return nil, err
+				}
+			}
+			mount = definition.ScriptMount{
+				Repository: repo,
+				Ref:        ref,
+				Path:       scriptPath,
+			}
+		default:
+			return nil, invalidInputf("%s must be a string or a mapping", itemLabel)
+		}
+		if err := definition.ValidateScriptMount(mount); err != nil {
+			return nil, err
+		}
+		mounts = append(mounts, mount)
+	}
+	deduped := definition.MergeScriptMounts(mounts, nil)
+	if err := definition.ValidateScriptMounts(deduped); err != nil {
+		return nil, err
+	}
+	return deduped, nil
+}
+
+func (c *templateCompiler) resolveInlineTemplateActionScripts(actionNode *yaml.Node, origin templateOrigin, label string) error {
+	scriptsVal := findMappingValue(actionNode, "scripts")
+	if scriptsVal == nil {
+		return nil
+	}
+	isReq, err := isRequestActionNode(actionNode)
+	if err != nil {
+		return err
+	}
+	if isReq {
+		return invalidInputf("%s request action cannot declare scripts", label)
+	}
+	mounts, err := resolveTemplateScriptsNode(scriptsVal, origin, label)
+	if err != nil {
+		return err
+	}
+	seqNode, err := c.scriptsToYAMLNode(mounts)
+	if err != nil {
+		return err
+	}
+	setMappingNode(actionNode, "scripts", seqNode)
+	return nil
+}
+
+func (c *templateCompiler) applyTemplateScripts(actions []*yaml.Node, tplScripts []definition.ScriptMount, label string) error {
+	if len(tplScripts) == 0 {
+		return nil
+	}
+	containerCount := 0
+	for _, act := range actions {
+		isReq, err := isRequestActionNode(act)
+		if err != nil {
+			return err
+		}
+		if !isReq {
+			containerCount++
+		}
+	}
+	if containerCount == 0 {
+		return invalidInputf("%s declares scripts on a request-only template", label)
+	}
+	for _, act := range actions {
+		isReq, err := isRequestActionNode(act)
+		if err != nil {
+			return err
+		}
+		if isReq {
+			continue
+		}
+		if err := c.mergeActionScripts(act, tplScripts, true, label); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *templateCompiler) mergeActionScriptsOverride(actionNode, overrideNode *yaml.Node, label string) error {
+	incoming, err := parseScripts(overrideNode, label)
+	if err != nil {
+		return err
+	}
+	if len(incoming) == 0 {
+		return nil
+	}
+	return c.mergeActionScripts(actionNode, incoming, false, label)
+}
+
+func (c *templateCompiler) mergeActionScripts(actionNode *yaml.Node, incoming []definition.ScriptMount, prepend bool, label string) error {
+	var existing []definition.ScriptMount
+	if existingNode := findMappingValue(actionNode, "scripts"); existingNode != nil {
+		parsed, err := parseScripts(existingNode, label)
+		if err != nil {
+			return err
+		}
+		existing = parsed
+	}
+	var merged []definition.ScriptMount
+	if prepend {
+		merged = definition.MergeScriptMounts(incoming, existing)
+	} else {
+		merged = definition.MergeScriptMounts(existing, incoming)
+	}
+	if err := definition.ValidateScriptMounts(merged); err != nil {
+		return err
+	}
+	seqNode, err := c.scriptsToYAMLNode(merged)
+	if err != nil {
+		return err
+	}
+	setMappingNode(actionNode, "scripts", seqNode)
+	return nil
+}
+
+func (c *templateCompiler) scriptsToYAMLNode(mounts []definition.ScriptMount) (*yaml.Node, error) {
+	if err := c.chargeNodes(1); err != nil {
+		return nil, err
+	}
+	seq := &yaml.Node{
+		Kind:    yaml.SequenceNode,
+		Tag:     "!!seq",
+		Content: make([]*yaml.Node, 0, len(mounts)),
+	}
+	for _, mount := range mounts {
+		if err := c.chargeNodes(1); err != nil {
+			return nil, err
+		}
+		item := &yaml.Node{
+			Kind: yaml.MappingNode,
+			Tag:  "!!map",
+		}
+		addField := func(key, val string) error {
+			if err := c.chargeNodes(2); err != nil {
+				return err
+			}
+			if err := c.chargeBytes(len(key) + len(val)); err != nil {
+				return err
+			}
+			item.Content = append(item.Content,
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: val},
+			)
+			return nil
+		}
+		if err := addField("repository", mount.Repository); err != nil {
+			return nil, err
+		}
+		if ref := mount.EffectiveRef(); ref != "" {
+			if err := addField("ref", ref); err != nil {
+				return nil, err
+			}
+		}
+		if mount.Path != "" {
+			if err := addField("path", mount.Path); err != nil {
+				return nil, err
+			}
+		}
+		seq.Content = append(seq.Content, item)
+	}
+	return seq, nil
 }
 
 func (c *templateCompiler) mergeMappingField(target *yaml.Node, field string, override *yaml.Node, label string) error {
