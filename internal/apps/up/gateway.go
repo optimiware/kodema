@@ -11,6 +11,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	pathpkg "path"
+	"slices"
 	"strings"
 	"time"
 )
@@ -144,7 +145,8 @@ func localPeer(remoteAddr string) bool {
 	return false
 }
 
-// ServeTLS serves the gateway over TLS on listener until ctx is canceled.
+// ServeTLS serves the gateway over TLS (HTTP/2 and HTTP/1.1) on listener until
+// ctx is canceled.
 func (gw *Gateway) ServeTLS(ctx context.Context, listener net.Listener, tlsCfg *tls.Config) error {
 	if listener == nil {
 		return errors.New("gateway listener is nil")
@@ -154,12 +156,13 @@ func (gw *Gateway) ServeTLS(ctx context.Context, listener net.Listener, tlsCfg *
 	}
 	srv := &http.Server{
 		Handler:           gw,
+		TLSConfig:         ensureHTTP2TLSConfig(tlsCfg),
 		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
-	tlsListener := tls.NewListener(listener, tlsCfg)
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- srv.Serve(tlsListener)
+		errCh <- srv.ServeTLS(listener, "", "")
 	}()
 
 	select {
@@ -178,6 +181,20 @@ func (gw *Gateway) ServeTLS(ctx context.Context, listener net.Listener, tlsCfg *
 		}
 		return err
 	}
+}
+
+func ensureHTTP2TLSConfig(tlsCfg *tls.Config) *tls.Config {
+	cloned := tlsCfg.Clone()
+	if cloned.MinVersion == 0 {
+		cloned.MinVersion = tls.VersionTLS12
+	}
+	if !slices.Contains(cloned.NextProtos, "h2") {
+		cloned.NextProtos = append([]string{"h2"}, cloned.NextProtos...)
+	}
+	if !slices.Contains(cloned.NextProtos, "http/1.1") {
+		cloned.NextProtos = append(cloned.NextProtos, "http/1.1")
+	}
+	return cloned
 }
 
 func parseUpstreamURL(label, raw string) (*url.URL, error) {
@@ -232,7 +249,10 @@ func buildPrefixProxy(target *url.URL, stripPrefix string, rt http.RoundTripper)
 				pr.Out.Header.Set("X-Forwarded-Prefix", stripPrefix)
 			}
 		},
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, _ error) {
+			if r.Context().Err() != nil {
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadGateway)
 			_, _ = w.Write([]byte(`{"code":"dependency_unavailable","message":"upstream service is unavailable"}`))

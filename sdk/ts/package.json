@@ -1,0 +1,47 @@
+{
+  "name": "@kodema/sdk",
+  "version": "0.1.0",
+  "description": "Typed TypeScript UI SDK and browser SSE bridge for the Kodema control plane.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "import": "./dist/client.js"
+    },
+    "./sse": {
+      "types": "./dist/sse.d.ts",
+      "import": "./dist/sse.js"
+    },
+    "./thread": {
+      "types": "./dist/thread.d.ts",
+      "import": "./dist/thread.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "generate": "openapi-typescript ../../api/openapi.yaml -o src/generated/openapi.d.ts",
+    "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
+    "build": "tsc && node -e \"import('node:fs').then(fs => { fs.mkdirSync('dist/generated', { recursive: true }); fs.copyFileSync('src/generated/openapi.d.ts', 'dist/generated/openapi.d.ts'); })\"",
+    "test": "tsc -p tsconfig.test.json && node --test .test-dist/test/*.test.js"
+  },
+  "dependencies": {
+    "openapi-fetch": "^0.13.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "openapi-typescript": "^7.5.2",
+    "typescript": "^5.7.3"
+  }
+}

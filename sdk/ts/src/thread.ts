@@ -1,0 +1,866 @@
+import type { KodemaClient } from "./client.js";
+import { streamSSE, type SSEEvent, type SSEStreamOptions } from "./sse.js";
+
+/** Durable `#140` thread room frame kinds. */
+export type ThreadFrameKind =
+  | "chat"
+  | "prompt"
+  | "agent"
+  | "diff"
+  | "ci"
+  | "decision";
+
+/** Forward-compatible references field on a `#140` thread frame. */
+export type ThreadFrameRefs = string[] | Record<string, unknown>;
+
+/** Durable `#140` task thread frame stored on the server. */
+export interface ThreadFrame {
+  id: string;
+  seq: number;
+  ts: string;
+  kind: ThreadFrameKind;
+  author: string;
+  mentions?: string[];
+  body: string;
+  refs?: ThreadFrameRefs;
+  meta?: Record<string, unknown>;
+}
+
+/** Ephemeral `#140` live frame kinds (not persisted in durable history). */
+export type LiveFrameKind = "delta" | "presence";
+
+/** Ephemeral `#140` live frame streamed over SSE (token deltas and typing/presence pulses). */
+export interface LiveFrame {
+  kind: LiveFrameKind;
+  author: string;
+  ts: string;
+  body?: string;
+  meta?: Record<string, unknown>;
+}
+
+/** Discriminated union yielded by `streamTaskThread`. */
+export type ThreadStreamEvent =
+  | { type: "frame"; frame: ThreadFrame; id?: string }
+  | { type: "caught_up"; lastSeq?: number; id?: string; raw?: unknown }
+  | { type: "live"; live: LiveFrame; id?: string }
+  | { type: "settled"; raw?: unknown; id?: string };
+
+/** Input payload for posting a durable frame to a task thread. */
+export interface PostThreadFrameInput {
+  /** Optional client-generated frame ID (e.g. from `createOptimisticFrameId()`) for optimistic reconciliation. */
+  id?: string;
+  kind: ThreadFrameKind;
+  author?: string;
+  mentions?: string[];
+  body: string;
+  refs?: ThreadFrameRefs;
+  meta?: Record<string, unknown>;
+}
+
+export interface PostThreadFrameOptions {
+  /** Explicit idempotency key; defaults to `frameInput.id ?? crypto.randomUUID()`. */
+  idempotencyKey?: string;
+  expectedVersion?: number;
+  signal?: AbortSignal;
+  headers?: HeadersInit;
+}
+
+/** Input payload for publishing an ephemeral live pulse (`delta` or `presence`). */
+export interface PostLivePulseInput {
+  kind: LiveFrameKind;
+  author?: string;
+  ts?: string;
+  body?: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface PostLivePulseOptions {
+  signal?: AbortSignal;
+  headers?: HeadersInit;
+  /** Optional path override (defaults to `/api/v1/projects/{project}/tasks/{task}/thread`). */
+  endpoint?: string;
+}
+
+export interface StreamTaskThreadOptions
+  extends Omit<SSEStreamOptions, "client" | "buildReconnectUrl"> {
+  /** Resume strictly after this durable thread sequence number (`?after_seq=...`). */
+  afterSeq?: number;
+  /** Whether to include live `delta` / `presence` frames (`?live=true`). Defaults to `true`. */
+  live?: boolean;
+}
+
+function taskThreadPath(projectId: string, taskId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskId)}/thread`;
+}
+
+function taskThreadStreamPath(projectId: string, taskId: string): string {
+  return `${taskThreadPath(projectId, taskId)}/stream`;
+}
+
+/**
+ * Posts a durable `#140` frame to `/api/v1/projects/{project}/tasks/{task}/thread`.
+ *
+ * Uses `client` auth headers/cookies, single-flight 401 refresh, and automatic idempotency
+ * (reusing `frameInput.id` if provided so optimistic sends are naturally idempotent).
+ */
+export async function postThreadFrame(
+  client: KodemaClient,
+  projectId: string,
+  taskId: string,
+  frameInput: PostThreadFrameInput,
+  options: PostThreadFrameOptions = {},
+): Promise<ThreadFrame> {
+  const idempotencyKey =
+    options.idempotencyKey && options.idempotencyKey.trim().length > 0
+      ? options.idempotencyKey.trim()
+      : frameInput.id && frameInput.id.trim().length > 0
+        ? frameInput.id.trim()
+        : crypto.randomUUID();
+
+  const envelope: Record<string, unknown> = {
+    idempotency_key: idempotencyKey,
+    input: { ...frameInput },
+  };
+  if (options.expectedVersion !== undefined) {
+    envelope.expected_version = options.expectedVersion;
+  }
+
+  return client.requestJson<ThreadFrame>(
+    "POST",
+    taskThreadPath(projectId, taskId),
+    {
+      body: envelope,
+      headers: options.headers,
+      signal: options.signal,
+      operation: "task.thread.post",
+      unwrapEnvelope: true,
+      autoIdempotencyKey: false,
+    },
+  );
+}
+
+/**
+ * Publishes an ephemeral `#140` live pulse (`delta` or `presence`) to a task thread room.
+ */
+export async function postLivePulse(
+  client: KodemaClient,
+  projectId: string,
+  taskId: string,
+  pulse: PostLivePulseInput,
+  options: PostLivePulseOptions = {},
+): Promise<LiveFrame | void> {
+  const payload: Record<string, unknown> = {
+    ...pulse,
+    ts: pulse.ts ?? new Date().toISOString(),
+  };
+
+  return client.requestJson<LiveFrame | void>(
+    "POST",
+    options.endpoint ?? taskThreadPath(projectId, taskId),
+    {
+      body: payload,
+      headers: options.headers,
+      signal: options.signal,
+      operation: "task.thread.live",
+      unwrapEnvelope: true,
+      autoIdempotencyKey: false,
+    },
+  );
+}
+
+function safeJsonParse(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  try {
+    return JSON.parse(trimmed) as unknown;
+  } catch {
+    return trimmed;
+  }
+}
+
+function extractSeqNumber(value: unknown): number | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const rec = value as Record<string, unknown>;
+  for (const key of ["last_seq", "lastSeq", "seq"]) {
+    const candidate = rec[key];
+    if (
+      typeof candidate === "number" &&
+      Number.isFinite(candidate) &&
+      candidate >= 0
+    ) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Streams a `#140` task thread room from
+ * `/api/v1/projects/{project}/tasks/{task}/thread/stream?after_seq=...&live=true`.
+ *
+ * Yields typed `ThreadStreamEvent` items (`frame`, `caught_up`, `live`, `settled`),
+ * tracks the highest committed `seq` across reconnects, and stops cleanly without
+ * reconnecting upon receiving `event: settled`.
+ */
+export async function* streamTaskThread(
+  client: KodemaClient,
+  projectId: string,
+  taskId: string,
+  options: StreamTaskThreadOptions = {},
+): AsyncGenerator<ThreadStreamEvent, void, undefined> {
+  const { afterSeq, live = true, isTerminalEvent, ...sseOptions } = options;
+  const streamPath = taskThreadStreamPath(projectId, taskId);
+
+  let highestSeq = afterSeq;
+
+  const buildUrlForSeq = (seq?: number): string => {
+    const query = new URLSearchParams();
+    if (seq !== undefined && Number.isFinite(seq) && seq >= 0) {
+      query.set("after_seq", String(seq));
+    }
+    query.set("live", String(live));
+    return client.buildUrl(streamPath, query);
+  };
+
+  const initialUrl = buildUrlForSeq(afterSeq);
+  const terminalCheck =
+    isTerminalEvent ?? ((evt: SSEEvent) => evt.event === "settled");
+
+  for await (const evt of streamSSE(initialUrl, {
+    ...sseOptions,
+    client,
+    isTerminalEvent: terminalCheck,
+    buildReconnectUrl: () => buildUrlForSeq(highestSeq),
+  })) {
+    if (evt.event === "settled") {
+      yield {
+        type: "settled",
+        raw: safeJsonParse(evt.data),
+        ...(evt.id !== undefined ? { id: evt.id } : {}),
+      };
+      return;
+    }
+
+    if (evt.event === "caught_up") {
+      const raw = safeJsonParse(evt.data);
+      const lastSeq = extractSeqNumber(raw);
+      if (
+        lastSeq !== undefined &&
+        (highestSeq === undefined || lastSeq > highestSeq)
+      ) {
+        highestSeq = lastSeq;
+      }
+      yield {
+        type: "caught_up",
+        ...(lastSeq !== undefined ? { lastSeq } : {}),
+        ...(evt.id !== undefined ? { id: evt.id } : {}),
+        ...(raw !== undefined ? { raw } : {}),
+      };
+      continue;
+    }
+
+    if (evt.event === "live") {
+      const trimmed = evt.data.trim();
+      if (trimmed.length === 0) {
+        continue;
+      }
+      const liveFrame = JSON.parse(trimmed) as LiveFrame;
+      yield {
+        type: "live",
+        live: liveFrame,
+        ...(evt.id !== undefined ? { id: evt.id } : {}),
+      };
+      continue;
+    }
+
+    if (evt.event === "frame" || evt.event === "message") {
+      const trimmed = evt.data.trim();
+      if (trimmed.length === 0) {
+        continue;
+      }
+      const frame = JSON.parse(trimmed) as ThreadFrame;
+      if (
+        typeof frame.seq === "number" &&
+        Number.isFinite(frame.seq) &&
+        (highestSeq === undefined || frame.seq > highestSeq)
+      ) {
+        highestSeq = frame.seq;
+      }
+      yield {
+        type: "frame",
+        frame,
+        ...(evt.id !== undefined ? { id: evt.id } : {}),
+      };
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Pure client state helpers for Slack-grade thread UX
+// ---------------------------------------------------------------------------
+
+/** Client-side frame representation supporting optimistic pending frames. */
+export interface ReconciledThreadFrame extends ThreadFrame {
+  /** True while this frame only exists optimistically on the client. */
+  pending?: boolean;
+}
+
+/** Optimistic frame created locally before server confirmation. */
+export interface OptimisticThreadFrame extends ReconciledThreadFrame {
+  pending: true;
+}
+
+/** Generates a client-side optimistic frame ID (`frm_<uuid>`). */
+export function createOptimisticFrameId(): string {
+  return `frm_${crypto.randomUUID()}`;
+}
+
+/** Creates an optimistic local `ThreadFrame` with a generated `frm_...` ID and `pending: true`. */
+export function createOptimisticFrame(
+  input: Omit<ThreadFrame, "id" | "seq" | "ts"> & {
+    id?: string;
+    ts?: string;
+  },
+): OptimisticThreadFrame {
+  return {
+    ...input,
+    id: input.id ?? createOptimisticFrameId(),
+    seq: 0,
+    ts: input.ts ?? new Date().toISOString(),
+    pending: true,
+  };
+}
+
+function isCommittedFrame(frame: ReconciledThreadFrame): boolean {
+  return !frame.pending && typeof frame.seq === "number" && frame.seq > 0;
+}
+
+function toCommittedFrame(frame: ReconciledThreadFrame): ReconciledThreadFrame {
+  if (!("pending" in frame) || frame.pending === undefined) {
+    return { ...frame };
+  }
+  const { pending: _dropped, ...rest } = frame;
+  return rest;
+}
+
+/**
+ * Pure frame list reconciler supporting optimistic client sends, authoritative server echo
+ * deduplication, out-of-order delivery, and reconnect duplicate suppression.
+ *
+ * - Committed frames (`!pending && seq > 0`) are deduplicated by `id` and `seq`, and sorted
+ *   ascending by `seq`.
+ * - Optimistic/pending frames (`pending === true || seq <= 0`) are replaced in-place as soon
+ *   as an authoritative committed frame with the same `id` arrives.
+ * - Remaining pending frames are placed after committed frames in their original insertion order.
+ * - Never mutates `existing` or `incoming`.
+ */
+export function reconcileFrames(
+  existing: readonly ReconciledThreadFrame[],
+  incoming:
+    | ThreadFrame
+    | ReconciledThreadFrame
+    | readonly (ThreadFrame | ReconciledThreadFrame)[],
+): ReconciledThreadFrame[] {
+  const incomingList = Array.isArray(incoming)
+    ? incoming
+    : [incoming as ThreadFrame | ReconciledThreadFrame];
+
+  const committedById = new Map<string, ReconciledThreadFrame>();
+  const committedIdBySeq = new Map<number, string>();
+  const pendingOrder: string[] = [];
+  const pendingById = new Map<string, ReconciledThreadFrame>();
+
+  const ingest = (raw: ReconciledThreadFrame) => {
+    if (isCommittedFrame(raw)) {
+      const committed = toCommittedFrame(raw);
+      // If another frame previously occupied this exact sequence number with a different ID,
+      // prefer the latest authoritative server frame for that sequence.
+      const prevIdForSeq = committedIdBySeq.get(committed.seq);
+      if (prevIdForSeq !== undefined && prevIdForSeq !== committed.id) {
+        committedById.delete(prevIdForSeq);
+      }
+      committedById.set(committed.id, committed);
+      committedIdBySeq.set(committed.seq, committed.id);
+      pendingById.delete(committed.id);
+      return;
+    }
+
+    // Ignore pending frames whose ID has already been committed.
+    if (committedById.has(raw.id)) {
+      return;
+    }
+
+    if (!pendingById.has(raw.id)) {
+      pendingOrder.push(raw.id);
+    }
+    pendingById.set(raw.id, { ...raw, pending: true });
+  };
+
+  for (const frame of existing) {
+    ingest(frame);
+  }
+  for (const frame of incomingList) {
+    ingest(frame);
+  }
+
+  const committed = Array.from(committedById.values()).sort((a, b) => {
+    if (a.seq !== b.seq) {
+      return a.seq - b.seq;
+    }
+    if (a.ts !== b.ts) {
+      return a.ts < b.ts ? -1 : 1;
+    }
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+
+  const pending: ReconciledThreadFrame[] = [];
+  for (const id of pendingOrder) {
+    const item = pendingById.get(id);
+    if (item && !committedById.has(id)) {
+      pending.push(item);
+    }
+  }
+
+  return [...committed, ...pending];
+}
+
+// ---------------------------------------------------------------------------
+// DeltaBatcher: ~30fps token delta batching isolated per author/stream
+// ---------------------------------------------------------------------------
+
+/** Accumulated live streaming delta state for one author/stream key. */
+export interface DeltaBatch {
+  /** Stream isolation key (e.g. `author` or `author:stream_id`). */
+  key: string;
+  /** Author emitting the deltas. */
+  author: string;
+  /** Full accumulated text since the last `reset(...)`. */
+  text: string;
+  /** Text newly appended in the most recent flush tick. */
+  delta: string;
+  /** Total delta frames merged into this batch since `reset(...)`. */
+  chunkCount: number;
+  firstTs: string;
+  lastTs: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface DeltaBatcherOptions {
+  /** Bounded flush interval in milliseconds. Defaults to `33` (~30fps). */
+  flushIntervalMs?: number;
+  /** Use `requestAnimationFrame` when available in browsers. Defaults to `false`. */
+  useAnimationFrame?: boolean;
+  /** Custom key extractor to isolate concurrent streams. */
+  keyFor?: (frame: LiveFrame) => string;
+  /** Callback invoked on each flush with the map of updated/accumulated streams. */
+  onFlush?: (batches: ReadonlyMap<string, DeltaBatch>) => void;
+}
+
+function defaultDeltaKey(frame: LiveFrame): string {
+  const meta = frame.meta;
+  if (meta) {
+    for (const candidateKey of ["stream_id", "turn_id", "frame_id"]) {
+      const value = meta[candidateKey];
+      if (typeof value === "string" && value.trim().length > 0) {
+        return `${frame.author}:${value.trim()}`;
+      }
+    }
+  }
+  return frame.author;
+}
+
+interface PendingDeltaState {
+  key: string;
+  author: string;
+  chunks: string[];
+  chunkCount: number;
+  firstTs: string;
+  lastTs: string;
+  meta?: Record<string, unknown>;
+}
+
+/**
+ * Buffers high-frequency `#140` `delta` live frames and flushes them on a bounded cadence
+ * (~33ms or `requestAnimationFrame`) to avoid UI re-render jank.
+ *
+ * Isolates concurrent agents by `author` (and optional `meta.stream_id` / `meta.turn_id`)
+ * so parallel streams never interleave, and supports `reset(author)` when the durable
+ * committed `agent` frame arrives.
+ */
+export class DeltaBatcher {
+  private readonly flushIntervalMs: number;
+  private readonly useAnimationFrame: boolean;
+  private readonly keyFor: (frame: LiveFrame) => string;
+  private readonly onFlush?: (batches: ReadonlyMap<string, DeltaBatch>) => void;
+
+  private readonly pending = new Map<string, PendingDeltaState>();
+  private readonly accumulated = new Map<string, DeltaBatch>();
+
+  private timerId: ReturnType<typeof setTimeout> | null = null;
+  private rafId: number | null = null;
+  private disposed = false;
+
+  constructor(options: DeltaBatcherOptions = {}) {
+    this.flushIntervalMs = Math.max(0, options.flushIntervalMs ?? 33);
+    this.useAnimationFrame = options.useAnimationFrame ?? false;
+    this.keyFor = options.keyFor ?? defaultDeltaKey;
+    this.onFlush = options.onFlush;
+  }
+
+  /** Returns true when buffered deltas are awaiting the next flush tick. */
+  hasPending(): boolean {
+    return this.pending.size > 0;
+  }
+
+  /**
+   * Buffers a `delta` `LiveFrame` and schedules a bounded flush.
+   * Ignores non-`delta` frames and returns `false` if ignored or disposed.
+   */
+  push(frame: LiveFrame): boolean {
+    if (this.disposed || frame.kind !== "delta") {
+      return false;
+    }
+
+    const key = this.keyFor(frame);
+    const piece = frame.body ?? "";
+    const existing = this.pending.get(key);
+
+    if (existing) {
+      existing.chunks.push(piece);
+      existing.chunkCount += 1;
+      existing.lastTs = frame.ts;
+      if (frame.meta) {
+        existing.meta = { ...existing.meta, ...frame.meta };
+      }
+    } else {
+      this.pending.set(key, {
+        key,
+        author: frame.author,
+        chunks: [piece],
+        chunkCount: 1,
+        firstTs: frame.ts,
+        lastTs: frame.ts,
+        meta: frame.meta ? { ...frame.meta } : undefined,
+      });
+    }
+
+    this.scheduleFlush();
+    return true;
+  }
+
+  /**
+   * Immediately flushes all buffered delta chunks into accumulated stream state,
+   * invokes `onFlush` if any chunks were flushed, and returns the flushed entries.
+   */
+  flush(): Map<string, DeltaBatch> {
+    this.cancelScheduledFlush();
+    const flushed = new Map<string, DeltaBatch>();
+
+    if (this.pending.size === 0) {
+      return flushed;
+    }
+
+    for (const [key, entry] of this.pending.entries()) {
+      const deltaText = entry.chunks.join("");
+      const prev = this.accumulated.get(key);
+      const merged: DeltaBatch = prev
+        ? {
+            key,
+            author: entry.author,
+            text: prev.text + deltaText,
+            delta: deltaText,
+            chunkCount: prev.chunkCount + entry.chunkCount,
+            firstTs: prev.firstTs,
+            lastTs: entry.lastTs,
+            ...(prev.meta || entry.meta
+              ? { meta: { ...prev.meta, ...entry.meta } }
+              : {}),
+          }
+        : {
+            key,
+            author: entry.author,
+            text: deltaText,
+            delta: deltaText,
+            chunkCount: entry.chunkCount,
+            firstTs: entry.firstTs,
+            lastTs: entry.lastTs,
+            ...(entry.meta ? { meta: { ...entry.meta } } : {}),
+          };
+
+      this.accumulated.set(key, merged);
+      flushed.set(key, { ...merged });
+    }
+
+    this.pending.clear();
+    if (!this.disposed) {
+      this.onFlush?.(flushed);
+    }
+    return flushed;
+  }
+
+  /** Returns a shallow copy of the current flushed accumulated streams. */
+  snapshot(): Map<string, DeltaBatch> {
+    const copy = new Map<string, DeltaBatch>();
+    for (const [key, value] of this.accumulated.entries()) {
+      copy.set(key, {
+        ...value,
+        ...(value.meta ? { meta: { ...value.meta } } : {}),
+      });
+    }
+    return copy;
+  }
+
+  /**
+   * Clears accumulated and pending delta state for a specific stream key or author
+   * (e.g. when a committed `agent` frame arrives), or clears all streams if omitted.
+   */
+  reset(authorOrKey?: string): void {
+    if (authorOrKey === undefined) {
+      this.cancelScheduledFlush();
+      this.pending.clear();
+      this.accumulated.clear();
+      return;
+    }
+
+    for (const [key, entry] of this.pending.entries()) {
+      if (key === authorOrKey || entry.author === authorOrKey) {
+        this.pending.delete(key);
+      }
+    }
+    for (const [key, entry] of this.accumulated.entries()) {
+      if (key === authorOrKey || entry.author === authorOrKey) {
+        this.accumulated.delete(key);
+      }
+    }
+    if (this.pending.size === 0) {
+      this.cancelScheduledFlush();
+    }
+  }
+
+  /** Cancels pending timers/animation frames and prevents further flushes. */
+  dispose(): void {
+    this.disposed = true;
+    this.cancelScheduledFlush();
+    this.pending.clear();
+  }
+
+  private scheduleFlush(): void {
+    if (this.timerId !== null || this.rafId !== null || this.disposed) {
+      return;
+    }
+
+    if (
+      this.useAnimationFrame &&
+      typeof globalThis.requestAnimationFrame === "function"
+    ) {
+      this.rafId = globalThis.requestAnimationFrame(() => {
+        this.rafId = null;
+        this.flush();
+      });
+      return;
+    }
+
+    this.timerId = setTimeout(() => {
+      this.timerId = null;
+      this.flush();
+    }, this.flushIntervalMs);
+  }
+
+  private cancelScheduledFlush(): void {
+    if (this.timerId !== null) {
+      clearTimeout(this.timerId);
+      this.timerId = null;
+    }
+    if (
+      this.rafId !== null &&
+      typeof globalThis.cancelAnimationFrame === "function"
+    ) {
+      globalThis.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// PresenceTracker: active/typing user tracking with automatic TTL expiry
+// ---------------------------------------------------------------------------
+
+export interface PresenceEntry {
+  author: string;
+  lastSeenMs: number;
+  lastSeenIso: string;
+  status?: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface PresenceTrackerOptions {
+  /** Entry TTL in milliseconds before automatic expiry. Defaults to `45_000`. */
+  ttlMs?: number;
+  /** Injectable clock function returning epoch milliseconds (defaults to `Date.now`). */
+  now?: () => number;
+  /** Optional listener invoked whenever active presence entries change. */
+  onChange?: (active: PresenceEntry[]) => void;
+}
+
+function isOfflinePresence(frame: LiveFrame): boolean {
+  const meta = frame.meta;
+  if (!meta) {
+    return false;
+  }
+  if (meta.active === false) {
+    return true;
+  }
+  if (typeof meta.status === "string") {
+    const normalized = meta.status.trim().toLowerCase();
+    return (
+      normalized === "offline" ||
+      normalized === "left" ||
+      normalized === "inactive" ||
+      normalized === "stopped"
+    );
+  }
+  return false;
+}
+
+/**
+ * Tracks active and typing participants from `#140` `presence` live frames with automatic
+ * TTL expiry (default 45s).
+ */
+export class PresenceTracker {
+  private readonly ttlMs: number;
+  private readonly now: () => number;
+  private readonly onChange?: (active: PresenceEntry[]) => void;
+  private readonly entries = new Map<string, PresenceEntry>();
+
+  constructor(options: PresenceTrackerOptions = {}) {
+    this.ttlMs = Math.max(0, options.ttlMs ?? 45_000);
+    this.now = options.now ?? (() => Date.now());
+    this.onChange = options.onChange;
+  }
+
+  /**
+   * Applies a `presence` `LiveFrame` and prunes expired entries.
+   * Ignores non-`presence` frames and returns `false`.
+   */
+  update(frame: LiveFrame): boolean {
+    if (frame.kind !== "presence") {
+      return false;
+    }
+
+    const author = frame.author.trim();
+    if (author.length === 0) {
+      return false;
+    }
+
+    this.pruneInternal();
+
+    if (isOfflinePresence(frame)) {
+      const removed = this.entries.delete(author);
+      if (removed) {
+        this.emitChange();
+      }
+      return true;
+    }
+
+    const tsMs = this.now();
+    const statusFromMeta =
+      typeof frame.meta?.status === "string" && frame.meta.status.trim().length > 0
+        ? frame.meta.status.trim()
+        : undefined;
+    const statusFromBody =
+      typeof frame.body === "string" && frame.body.trim().length > 0
+        ? frame.body.trim()
+        : undefined;
+    const status = statusFromMeta ?? statusFromBody;
+
+    this.entries.set(author, {
+      author,
+      lastSeenMs: tsMs,
+      lastSeenIso: frame.ts || new Date(tsMs).toISOString(),
+      ...(status !== undefined ? { status } : {}),
+      ...(frame.meta ? { meta: { ...frame.meta } } : {}),
+    });
+
+    this.emitChange();
+    return true;
+  }
+
+  /** Removes expired entries and returns the list of expired author IDs. */
+  prune(): string[] {
+    const expired = this.pruneInternal();
+    if (expired.length > 0) {
+      this.emitChange();
+    }
+    return expired;
+  }
+
+  /** Returns currently active (non-expired) participants, most recently seen first. */
+  getActive(): PresenceEntry[] {
+    const expired = this.pruneInternal();
+    if (expired.length > 0) {
+      this.emitChange();
+    }
+    return this.sortedSnapshot();
+  }
+
+  /** Returns true if `author` is currently active (not expired). */
+  isActive(author: string): boolean {
+    const expired = this.pruneInternal();
+    if (expired.length > 0) {
+      this.emitChange();
+    }
+    return this.entries.has(author);
+  }
+
+  /** Explicitly removes an author from presence tracking. */
+  remove(author: string): boolean {
+    const deleted = this.entries.delete(author);
+    if (deleted) {
+      this.emitChange();
+    }
+    return deleted;
+  }
+
+  /** Clears all tracked participants. */
+  clear(): void {
+    if (this.entries.size === 0) {
+      return;
+    }
+    this.entries.clear();
+    this.emitChange();
+  }
+
+  private pruneInternal(): string[] {
+    const current = this.now();
+    const expired: string[] = [];
+    for (const [author, entry] of this.entries.entries()) {
+      if (current - entry.lastSeenMs >= this.ttlMs) {
+        this.entries.delete(author);
+        expired.push(author);
+      }
+    }
+    return expired;
+  }
+
+  private sortedSnapshot(): PresenceEntry[] {
+    return Array.from(this.entries.values())
+      .map((entry) => ({
+        ...entry,
+        ...(entry.meta ? { meta: { ...entry.meta } } : {}),
+      }))
+      .sort((a, b) => {
+        if (a.lastSeenMs !== b.lastSeenMs) {
+          return b.lastSeenMs - a.lastSeenMs;
+        }
+        return a.author < b.author ? -1 : a.author > b.author ? 1 : 0;
+      });
+  }
+
+  private emitChange(): void {
+    this.onChange?.(this.sortedSnapshot());
+  }
+}

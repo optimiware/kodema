@@ -4,14 +4,14 @@ SLOT := scripts/infra-slot.sh
 
 .DEFAULT_GOAL := check
 
-.PHONY: check fmt fmt-check vet test race arch-check docs-check \
+.PHONY: check fmt fmt-check vet test race arch-check docs-check openapi openapi-check \
 	build dist image release-prepare \
 	baseline test-e2e-hermetic suites-stack suites-kind \
 	suites-parallel suite-podman suite-kind suite-stage
 
 FMT_CHECK = files="$$(gofmt -l .)"; status=$$?; if [ $$status -ne 0 ]; then exit $$status; fi; if [ -n "$$files" ]; then echo "gofmt needed:"; echo "$$files"; exit 1; fi
 
-check: fmt-check vet test race arch-check docs-check
+check: fmt-check vet test race arch-check docs-check openapi-check
 
 fmt:
 	$(GO) fmt ./...
@@ -33,6 +33,12 @@ arch-check:
 
 docs-check:
 	$(CHECK) docs
+
+openapi:
+	$(GO) run ./cmd/openapi-gen -out api/openapi.yaml
+
+openapi-check:
+	$(GO) run ./cmd/openapi-gen -check -out api/openapi.yaml
 
 # ---------------------------------------------------------------------------
 # Build and release artifacts (docs/runbooks/release.md).

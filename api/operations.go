@@ -37,10 +37,11 @@ type OperationCodec struct {
 }
 
 // operationCodecSpec is the internal table row: the codec functions plus the
-// request type the MCP input schema is projected from.
+// request and result types the MCP and OpenAPI schemas are projected from.
 type operationCodecSpec struct {
 	requiresIdempotencyKey bool
 	inputType              reflect.Type
+	resultType             reflect.Type
 	decodeRequest          func(json.RawMessage) (any, error)
 	decodeRequestStrict    func(json.RawMessage) (any, error)
 	encodeRequest          func(any) (json.RawMessage, error)
@@ -53,6 +54,7 @@ func newOperationSpec[TRequest interface{ Validate() error }, TResult interface{
 	return operationCodecSpec{
 		requiresIdempotencyKey: requiresIdempotencyKey,
 		inputType:              reflect.TypeOf((*TRequest)(nil)).Elem(),
+		resultType:             reflect.TypeOf((*TResult)(nil)).Elem(),
 		decodeRequest:          decodeOperationRequest[TRequest],
 		decodeRequestStrict:    decodeOperationRequestStrict[TRequest],
 		encodeRequest:          encodeOperationValue[TRequest],

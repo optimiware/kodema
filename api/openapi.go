@@ -1,0 +1,643 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// OpenAPIPath is the unauthenticated public OpenAPI 3.1 discovery route. It
+// sits outside the operation registry alongside DiscoveryPath and
+// OAuthProtectedResourcePath and carries no credential.
+const OpenAPIPath = "/api/v1/openapi.json"
+
+// OpenAPIVersion is the OpenAPI specification version emitted by OpenAPIJSON.
+const OpenAPIVersion = "3.1.0"
+
+// OpenAPIJSON generates the deterministic OpenAPI 3.1.0 JSON document for the
+// complete public Kodema HTTP API: every canonical and alternate operation in
+// Routes/AlternateRoutes plus the non-registry public endpoints (discovery,
+// OpenAPI discovery, project SSE stream, and pipeline template render).
+//
+// The document is constructed purely from the declared Go API types and tables
+// using only the standard library; map keys are emitted in deterministic sorted
+// order with HTML escaping disabled.
+func OpenAPIJSON() ([]byte, error) {
+	doc, err := buildOpenAPIDocument()
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(doc); err != nil {
+		return nil, fmt.Errorf("encode openapi document: %w", err)
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
+// buildOpenAPIDocument constructs the complete OpenAPI 3.1.0 object tree.
+func buildOpenAPIDocument() (map[string]any, error) {
+	projector := newComponentSchemaProjector()
+	registerErrorSchemas(projector)
+
+	paths := make(map[string]map[string]any)
+	seenOperationIDs := make(map[string]bool)
+
+	addOperation := func(path string, method Method, operation map[string]any) error {
+		methodKey := strings.ToLower(string(method))
+		opID, _ := operation["operationId"].(string)
+		if opID == "" {
+			return fmt.Errorf("openapi operation %s %s has empty operationId", method, path)
+		}
+		if seenOperationIDs[opID] {
+			return fmt.Errorf("duplicate openapi operationId %q", opID)
+		}
+		seenOperationIDs[opID] = true
+
+		pathItem := paths[path]
+		if pathItem == nil {
+			pathItem = make(map[string]any)
+			paths[path] = pathItem
+		}
+		if _, exists := pathItem[methodKey]; exists {
+			return fmt.Errorf("duplicate openapi path binding %s %s", method, path)
+		}
+		pathItem[methodKey] = operation
+		return nil
+	}
+
+	// Canonical registry routes.
+	for _, route := range routes {
+		op, err := buildRegistryOperation(projector, route, route.Operation, false)
+		if err != nil {
+			return nil, err
+		}
+		if err := addOperation(route.Path, route.Method, op); err != nil {
+			return nil, err
+		}
+	}
+
+	// Alternate REST bindings for registry operations.
+	altCounts := make(map[string]int, len(alternateRoutes))
+	for _, route := range alternateRoutes {
+		altCounts[route.Operation]++
+		opID := route.Operation + ".alternate"
+		if altCounts[route.Operation] > 1 {
+			opID = fmt.Sprintf("%s.alternate.%d", route.Operation, altCounts[route.Operation])
+		}
+		op, err := buildRegistryOperation(projector, route, opID, true)
+		if err != nil {
+			return nil, err
+		}
+		if err := addOperation(route.Path, route.Method, op); err != nil {
+			return nil, err
+		}
+	}
+
+	// Non-registry public HTTP endpoints.
+	for _, extra := range extraOpenAPIEndpoints(projector) {
+		if err := addOperation(extra.path, extra.method, extra.operation()); err != nil {
+			return nil, err
+		}
+	}
+
+	componentsSchemas := make(map[string]any, len(projector.components))
+	for name, schema := range projector.components {
+		componentsSchemas[name] = schema
+	}
+
+	return map[string]any{
+		"openapi": OpenAPIVersion,
+		"info": map[string]any{
+			"title":       "Kodema API",
+			"version":     Version,
+			"description": "Single-source-of-truth OpenAPI 3.1.0 contract generated from the public Go api package.",
+		},
+		"security": []any{
+			map[string]any{"bearerAuth": []any{}},
+		},
+		"paths": paths,
+		"components": map[string]any{
+			"securitySchemes": map[string]any{
+				"bearerAuth": map[string]any{
+					"type":         "http",
+					"scheme":       "bearer",
+					"bearerFormat": "JWT",
+					"description":  "Bearer token supplied in the Authorization header. Never pass credentials in URL query parameters.",
+				},
+			},
+			"schemas": componentsSchemas,
+		},
+	}, nil
+}
+
+// registerErrorSchemas registers the stable public ErrorCode enum and Error
+// object schemas under #/components/schemas/.
+func registerErrorSchemas(projector *schemaProjector) {
+	projector.components["ErrorCode"] = map[string]any{
+		"type":        "string",
+		"description": "Stable public Kodema error code.",
+		"enum":        ErrorCodes(),
+	}
+	errorSchema := projector.projectStruct(reflect.TypeOf(Error{}))
+	if props, ok := errorSchema["properties"].(map[string]any); ok {
+		props["code"] = map[string]any{"$ref": "#/components/schemas/ErrorCode"}
+	}
+	projector.components["Error"] = errorSchema
+}
+
+// buildRegistryOperation builds one OpenAPI Operation Object for a canonical or
+// alternate route in the operation registry.
+func buildRegistryOperation(projector *schemaProjector, route Route, operationID string, alternate bool) (map[string]any, error) {
+	spec, ok := operationCodecSpecs[route.Operation]
+	if !ok {
+		return nil, fmt.Errorf("missing operation codec spec for %q", route.Operation)
+	}
+	codec, ok := operationCodecFor(route.Operation)
+	if !ok {
+		return nil, fmt.Errorf("missing operation codec for %q", route.Operation)
+	}
+
+	inputRef := projector.projectType(spec.inputType)
+	resultRef := projector.projectType(spec.resultType)
+
+	// Attach exclusive-selection constraints (e.g. pipeline.start, kv.put) to
+	// the projected component input schema so OpenAPI matches schema.go.
+	if branches, ok := inputSelectionBranches[route.Operation]; ok {
+		if inputName := indirectSchemaType(spec.inputType).Name(); inputName != "" {
+			if inputSchema, exists := projector.components[inputName]; exists {
+				if _, hasOneOf := inputSchema["oneOf"]; !hasOneOf {
+					oneOf := make([]any, 0, len(branches))
+					for _, required := range branches {
+						oneOf = append(oneOf, map[string]any{"required": []string{required}})
+					}
+					inputSchema["oneOf"] = oneOf
+				}
+			}
+		}
+	}
+
+	params := buildRoutePathParameters(route)
+	requestBody := buildRegistryRequestBody(route, codec, spec.inputType, inputRef)
+	responses := buildRegistryResponses(route.Operation, resultRef)
+
+	summary := route.Operation
+	if alternate {
+		summary = route.Operation + " (alternate binding)"
+	}
+
+	op := map[string]any{
+		"operationId":        operationID,
+		"summary":            summary,
+		"tags":               []string{operationTag(route.Operation)},
+		"x-kodema-operation": route.Operation,
+		"x-kodema-mcp-tool":  route.MCPTool,
+		"requestBody":        requestBody,
+		"responses":          responses,
+	}
+	if alternate {
+		op["x-kodema-alternate"] = true
+	}
+	if len(params) > 0 {
+		op["parameters"] = params
+	}
+	return op, nil
+}
+
+// buildRoutePathParameters converts every `{name}` segment of a route template
+// into an OpenAPI path parameter object.
+func buildRoutePathParameters(route Route) []any {
+	names := routeParamNames(route.Path)
+	if len(names) == 0 {
+		return nil
+	}
+	params := make([]any, 0, len(names))
+	for _, name := range names {
+		field := canonicalRouteField(route.Operation, name)
+		description := fmt.Sprintf("Route parameter %q.", name)
+		if field != "" {
+			description = fmt.Sprintf("Route parameter bound to input field %q.", field)
+		}
+		params = append(params, openAPIPathParam(name, description, routePathParamSchema(name)))
+	}
+	return params
+}
+
+// routePathParamSchema returns the string bounds for one declared path segment.
+func routePathParamSchema(name string) map[string]any {
+	switch name {
+	case "key":
+		return map[string]any{
+			"type":      "string",
+			"minLength": KVKeyLength,
+			"maxLength": KVKeyLength,
+			"pattern":   "^kv:sha256:[0-9a-f]{64}$",
+		}
+	case "tool":
+		return map[string]any{
+			"type":      "string",
+			"minLength": 1,
+			"maxLength": MaxSubjectValueBytes,
+		}
+	case "model":
+		return map[string]any{
+			"type":      "string",
+			"minLength": 1,
+		}
+	default:
+		return map[string]any{
+			"type":      "string",
+			"minLength": 1,
+			"maxLength": maxIDLength,
+		}
+	}
+}
+
+// buildRegistryRequestBody builds the shared api.Request JSON envelope for one
+// registry route. Every REST method accepts the JSON envelope; GET routes with
+// no required non-route input fields may omit the body (httpapi defaults an
+// empty GET body to `{}`).
+func buildRegistryRequestBody(route Route, codec OperationCodec, inputType reflect.Type, inputRef map[string]any) map[string]any {
+	idempotencySchema := map[string]any{
+		"type":      "string",
+		"maxLength": MaxIdempotencyKeyBytes,
+	}
+	if codec.RequiresIdempotencyKey {
+		idempotencySchema["minLength"] = 1
+		idempotencySchema["pattern"] = "^[A-Za-z0-9._:-]+$"
+	}
+
+	envelope := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"input":            inputRef,
+			"expected_version": map[string]any{"type": "integer", "minimum": 1},
+			"idempotency_key":  idempotencySchema,
+		},
+	}
+
+	bodyRequired := route.Method != MethodGet || hasRequiredNonRouteInputField(inputType, route)
+	var envelopeRequired []string
+	if bodyRequired {
+		envelopeRequired = append(envelopeRequired, "input")
+	}
+	if codec.RequiresExpectedVersion {
+		envelopeRequired = append(envelopeRequired, "expected_version")
+	}
+	if codec.RequiresIdempotencyKey {
+		envelopeRequired = append(envelopeRequired, "idempotency_key")
+	}
+	if len(envelopeRequired) > 0 {
+		sort.Strings(envelopeRequired)
+		envelope["required"] = envelopeRequired
+	}
+
+	return map[string]any{
+		"required": bodyRequired,
+		"content": map[string]any{
+			MediaType: map[string]any{
+				"schema": envelope,
+			},
+		},
+	}
+}
+
+// hasRequiredNonRouteInputField reports whether inputType declares at least one
+// required (non-omitempty) JSON field that is not supplied by route's path
+// parameters.
+func hasRequiredNonRouteInputField(inputType reflect.Type, route Route) bool {
+	inputType = indirectSchemaType(inputType)
+	if inputType == nil || inputType.Kind() != reflect.Struct {
+		return false
+	}
+	routeFields := make(map[string]bool)
+	for _, name := range routeParamNames(route.Path) {
+		field := canonicalRouteField(route.Operation, name)
+		if topLevel, _, _ := strings.Cut(field, "."); topLevel != "" {
+			routeFields[topLevel] = true
+		}
+	}
+	for index := 0; index < inputType.NumField(); index++ {
+		field := inputType.Field(index)
+		if !field.IsExported() {
+			continue
+		}
+		wireName, omitempty, ok := schemaJSONName(field)
+		if !ok || omitempty {
+			continue
+		}
+		if !routeFields[wireName] {
+			return true
+		}
+	}
+	return false
+}
+
+// buildRegistryResponses builds the 200 Result envelope response plus every
+// error status in the injective api/http.go table.
+func buildRegistryResponses(operation string, resultRef map[string]any) map[string]any {
+	responses := allPublicErrorResponses()
+	responses[strconv.Itoa(HTTPStatusSuccess)] = map[string]any{
+		"description": fmt.Sprintf("Successful %s operation result envelope.", operation),
+		"content": map[string]any{
+			MediaType: map[string]any{
+				"schema": map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"properties": map[string]any{
+						"operation": map[string]any{
+							"type":  "string",
+							"const": operation,
+						},
+						"body": resultRef,
+						"replayed": map[string]any{
+							"type": "boolean",
+						},
+					},
+					"required": []string{"body", "operation"},
+				},
+			},
+		},
+	}
+	return responses
+}
+
+// allPublicErrorResponses returns the full map of error status responses from
+// the injective httpStatuses table in api/http.go.
+func allPublicErrorResponses() map[string]any {
+	responses := make(map[string]any, len(httpStatuses)+1)
+	for _, entry := range httpStatuses {
+		responses[strconv.Itoa(entry.status)] = openAPIErrorResponse(entry.code)
+	}
+	return responses
+}
+
+// openAPIErrorResponse constructs one error response referencing #/components/schemas/Error.
+func openAPIErrorResponse(code string) map[string]any {
+	return map[string]any{
+		"description":         fmt.Sprintf("Error response (%s).", code),
+		"x-kodema-error-code": code,
+		"content": map[string]any{
+			MediaType: map[string]any{
+				"schema": map[string]any{"$ref": "#/components/schemas/Error"},
+			},
+		},
+	}
+}
+
+// openAPIExtraEndpoint describes one public HTTP endpoint outside the
+// 66-operation registry (discovery, OpenAPI discovery, SSE streams, and
+// direct REST helpers such as pipeline template rendering).
+type openAPIExtraEndpoint struct {
+	path            string
+	method          Method
+	operationID     string
+	summary         string
+	description     string
+	tag             string
+	unauthenticated bool
+	parameters      []any
+	requestBody     map[string]any
+	responses       map[string]any
+}
+
+func (e openAPIExtraEndpoint) operation() map[string]any {
+	op := map[string]any{
+		"operationId": e.operationID,
+		"summary":     e.summary,
+		"tags":        []string{e.tag},
+		"responses":   e.responses,
+	}
+	if e.description != "" {
+		op["description"] = e.description
+	}
+	if e.unauthenticated {
+		op["security"] = []any{}
+	}
+	if len(e.parameters) > 0 {
+		op["parameters"] = e.parameters
+	}
+	if e.requestBody != nil {
+		op["requestBody"] = e.requestBody
+	}
+	return op
+}
+
+// extraOpenAPIEndpoints declares every public HTTP endpoint outside the
+// operation registry. Additional non-registry endpoints (for example task
+// thread submission and streaming) append cleanly as new entries in this table.
+func extraOpenAPIEndpoints(projector *schemaProjector) []openAPIExtraEndpoint {
+	discoveryRef := projector.projectType(reflect.TypeOf(DiscoveryDocument{}))
+	streamEventRef := projector.projectType(reflect.TypeOf(StreamEvent{}))
+	pipelineRenderReqRef := projector.projectType(reflect.TypeOf(PipelineRenderRequest{}))
+	pipelineRenderResRef := projector.projectType(reflect.TypeOf(PipelineRenderResult{}))
+
+	renderErrors := allPublicErrorResponses()
+	renderErrors["405"] = openAPIErrorResponse(CodeInvalidInput)
+
+	return []openAPIExtraEndpoint{
+		{
+			path:            DiscoveryPath,
+			method:          MethodGet,
+			operationID:     "discovery.configuration",
+			summary:         "Fetch public OAuth/OIDC client discovery configuration",
+			description:     "Unauthenticated public client configuration read by kodema login. Carries no secrets or key material.",
+			tag:             "discovery",
+			unauthenticated: true,
+			responses: map[string]any{
+				"200": map[string]any{
+					"description": "Public discovery document.",
+					"headers": map[string]any{
+						"Cache-Control": map[string]any{
+							"description": "Public cache policy.",
+							"schema":      map[string]any{"type": "string"},
+						},
+						"X-Content-Type-Options": map[string]any{
+							"description": "Always nosniff.",
+							"schema":      map[string]any{"type": "string"},
+						},
+					},
+					"content": map[string]any{
+						MediaType: map[string]any{"schema": discoveryRef},
+					},
+				},
+				"400": openAPIErrorResponse(CodeInvalidInput),
+				"404": openAPIErrorResponse(CodeNotFound),
+				"405": openAPIErrorResponse(CodeInvalidInput),
+				"503": openAPIErrorResponse(CodeDependencyUnavailable),
+			},
+		},
+		{
+			path:            OpenAPIPath,
+			method:          MethodGet,
+			operationID:     "discovery.openapi",
+			summary:         "Fetch OpenAPI 3.1.0 contract document",
+			description:     "Unauthenticated read-only OpenAPI 3.1.0 specification generated from the canonical Go API types.",
+			tag:             "discovery",
+			unauthenticated: true,
+			responses: map[string]any{
+				"200": map[string]any{
+					"description": "OpenAPI 3.1.0 specification document in JSON format.",
+					"headers": map[string]any{
+						"Cache-Control": map[string]any{
+							"description": "Public cache policy (public, max-age=300).",
+							"schema":      map[string]any{"type": "string"},
+						},
+						"X-Content-Type-Options": map[string]any{
+							"description": "Always nosniff.",
+							"schema":      map[string]any{"type": "string"},
+						},
+					},
+					"content": map[string]any{
+						MediaType: map[string]any{
+							"schema": map[string]any{"type": "object"},
+						},
+					},
+				},
+				"400": openAPIErrorResponse(CodeInvalidInput),
+				"405": openAPIErrorResponse(CodeInvalidInput),
+				"500": openAPIErrorResponse(CodeInternalFailure),
+			},
+		},
+		{
+			path:        "/api/v1/projects/{project}/events/stream",
+			method:      MethodGet,
+			operationID: "event.stream",
+			summary:     "Stream committed project events over Server-Sent Events",
+			description: "Authorized live Server-Sent Events stream backed by event.subscribe and event.read. Supply Bearer authentication in the Authorization header only.",
+			tag:         "event",
+			parameters: []any{
+				openAPIPathParam("project", "Target project identifier.", routePathParamSchema("project")),
+				openAPIQueryParam("since", "Opaque event cursor to resume strictly after.", map[string]any{
+					"type":      "string",
+					"maxLength": MaxCursorBytes,
+				}),
+				openAPIQueryParam("after", "Alias for since; if both are supplied they must agree.", map[string]any{
+					"type":      "string",
+					"maxLength": MaxCursorBytes,
+				}),
+				map[string]any{
+					"name":        "type",
+					"in":          "query",
+					"required":    false,
+					"style":       "form",
+					"explode":     true,
+					"description": "Repeatable canonical lifecycle event type filter.",
+					"schema": map[string]any{
+						"type": "array",
+						"items": map[string]any{
+							"type": "string",
+							"enum": EventTypes(),
+						},
+					},
+				},
+				openAPIHeaderParam("Last-Event-ID", "Standard EventSource reconnect cursor; takes precedence over since and after.", map[string]any{
+					"type":      "string",
+					"maxLength": MaxCursorBytes,
+				}),
+			},
+			responses: map[string]any{
+				"200": map[string]any{
+					"description": "Server-Sent Events stream emitting StreamEvent JSON payloads in data frames.",
+					"headers": map[string]any{
+						"X-Kodema-Event-Cursor": map[string]any{
+							"description": "Initial opaque event cursor for resuming the stream.",
+							"required":    true,
+							"schema": map[string]any{
+								"type":      "string",
+								"maxLength": MaxCursorBytes,
+							},
+						},
+					},
+					"content": map[string]any{
+						EventStreamMediaType: map[string]any{
+							"schema": streamEventRef,
+						},
+					},
+				},
+				"400": openAPIErrorResponse(CodeInvalidInput),
+				"401": openAPIErrorResponse(CodeUnauthenticated),
+				"403": openAPIErrorResponse(CodeForbidden),
+				"404": openAPIErrorResponse(CodeNotFound),
+				"405": openAPIErrorResponse(CodeInvalidInput),
+				"500": openAPIErrorResponse(CodeInternalFailure),
+				"503": openAPIErrorResponse(CodeDependencyUnavailable),
+			},
+		},
+		{
+			path:        "/api/v1/projects/{project}/pipelines/render",
+			method:      MethodPost,
+			operationID: "pipeline.render",
+			summary:     "Render compile-time pipeline templates",
+			description: "Authorized server-side compile-time template expansion returning canonical flat Kodema YAML. Persists nothing and starts no execution.",
+			tag:         "pipeline",
+			parameters: []any{
+				openAPIPathParam("project", "Target project identifier.", routePathParamSchema("project")),
+			},
+			requestBody: map[string]any{
+				"required": true,
+				"content": map[string]any{
+					MediaType: map[string]any{
+						"schema": pipelineRenderReqRef,
+					},
+				},
+			},
+			responses: func() map[string]any {
+				renderErrors["200"] = map[string]any{
+					"description": "Rendered canonical flat Kodema pipeline YAML.",
+					"content": map[string]any{
+						MediaType: map[string]any{
+							"schema": pipelineRenderResRef,
+						},
+					},
+				}
+				return renderErrors
+			}(),
+		},
+	}
+}
+
+func openAPIPathParam(name, description string, schema map[string]any) map[string]any {
+	return map[string]any{
+		"name":        name,
+		"in":          "path",
+		"required":    true,
+		"description": description,
+		"schema":      schema,
+	}
+}
+
+func openAPIQueryParam(name, description string, schema map[string]any) map[string]any {
+	return map[string]any{
+		"name":        name,
+		"in":          "query",
+		"required":    false,
+		"description": description,
+		"schema":      schema,
+	}
+}
+
+func openAPIHeaderParam(name, description string, schema map[string]any) map[string]any {
+	return map[string]any{
+		"name":        name,
+		"in":          "header",
+		"required":    false,
+		"description": description,
+		"schema":      schema,
+	}
+}
+
+// operationTag returns the primary domain tag for one dotted operation name.
+func operationTag(operation string) string {
+	tag, _, _ := strings.Cut(operation, ".")
+	if tag == "" {
+		return "api"
+	}
+	return tag
+}

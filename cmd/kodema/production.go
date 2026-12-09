@@ -306,7 +306,7 @@ func buildProduction(options serverOptions, getenv productionEnv, kube driverkub
 		config.Production.Workspace = adapter
 		config.WorkspacePVC = template(entry.Namespace, entry.ID)
 	}
-	return productionBuild{Config: config, TLS: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}}, nil
+	return productionBuild{Config: config, TLS: serverTLSConfig(&tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})}, nil
 }
 
 // maxTenantNamespaceIDLength bounds a tenant id so the derived namespace

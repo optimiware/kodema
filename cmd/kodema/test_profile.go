@@ -367,7 +367,7 @@ func buildTestProfileWithKube(options serverOptions, getenv productionEnv, kube 
 		}
 	}
 
-	return productionBuild{Config: config, TLS: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}}, nil
+	return productionBuild{Config: config, TLS: serverTLSConfig(&tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})}, nil
 }
 
 // validateWorkloadURL checks the explicit base URL workloads reach the server

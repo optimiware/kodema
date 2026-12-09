@@ -63,6 +63,10 @@ func (handler *publicHandler) ServeHTTP(writer http.ResponseWriter, request *htt
 			handler.serveOAuthProtectedResource(writer, request)
 			return
 		}
+		if request.URL.Path == api.OpenAPIPath {
+			handler.serveOpenAPI(writer, request)
+			return
+		}
 		if handler.llmProxy != nil && strings.HasPrefix(request.URL.Path, "/llm/") {
 			handler.llmProxy.ServeHTTP(writer, request)
 			return

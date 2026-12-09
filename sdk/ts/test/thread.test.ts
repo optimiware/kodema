@@ -1,0 +1,445 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  createOptimisticFrame,
+  createOptimisticFrameId,
+  DeltaBatcher,
+  KodemaClient,
+  postLivePulse,
+  postThreadFrame,
+  PresenceTracker,
+  reconcileFrames,
+  streamTaskThread,
+  type DeltaBatch,
+  type LiveFrame,
+  type PresenceEntry,
+  type ThreadFrame,
+  type ThreadStreamEvent,
+} from "../src/index.js";
+
+function streamFromText(text: string): ReadableStream<Uint8Array> {
+  const bytes = new TextEncoder().encode(text);
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes);
+      controller.close();
+    },
+  });
+}
+
+describe("#140 Thread Room network helpers", () => {
+  it("postThreadFrame posts to /thread with optimistic idempotency_key and unwraps response", async () => {
+    const captured: Array<{ url: string; init?: RequestInit }> = [];
+    const frameId = createOptimisticFrameId();
+    assert.match(frameId, /^frm_[0-9a-f-]{36}$/i);
+
+    const serverFrame: ThreadFrame = {
+      id: frameId,
+      seq: 7,
+      ts: "2026-12-09T12:00:01Z",
+      kind: "chat",
+      author: "user:alice",
+      body: "Please run tests",
+      mentions: ["agent:coder"],
+    };
+
+    const client = new KodemaClient({
+      baseUrl: "https://127.0.0.1:8443",
+      getAccessToken: () => "tok_thread",
+      fetch: async (input, init) => {
+        captured.push({ url: String(input), init });
+        return new Response(
+          JSON.stringify({
+            operation: "task.thread.post",
+            body: serverFrame,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+
+    const input = {
+      id: frameId,
+      kind: "chat" as const,
+      body: "Please run tests",
+      mentions: ["agent:coder"],
+    };
+
+    const res = await postThreadFrame(client, "prj_1", "tsk_42", input);
+    assert.deepEqual(res, serverFrame);
+    assert.equal(captured.length, 1);
+    assert.equal(
+      captured[0]!.url,
+      "https://127.0.0.1:8443/api/v1/projects/prj_1/tasks/tsk_42/thread",
+    );
+    assert.equal(captured[0]!.init?.method, "POST");
+    assert.equal(captured[0]!.init?.credentials, "include");
+    assert.equal(
+      new Headers(captured[0]!.init?.headers).get("Authorization"),
+      "Bearer tok_thread",
+    );
+    const body = JSON.parse(String(captured[0]!.init?.body)) as Record<
+      string,
+      unknown
+    >;
+    assert.equal(body.idempotency_key, frameId);
+    assert.deepEqual(body.input, input);
+  });
+
+  it("postLivePulse posts ephemeral presence/delta frames without mutating input", async () => {
+    let seenUrl = "";
+    let seenBody: Record<string, unknown> | undefined;
+
+    const client = new KodemaClient({
+      baseUrl: "https://127.0.0.1:8443",
+      fetch: async (input, init) => {
+        seenUrl = String(input);
+        seenBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return new Response(null, { status: 204 });
+      },
+    });
+
+    const pulse: { kind: "presence"; author: string; meta: { status: string } } = {
+      kind: "presence",
+      author: "user:alice",
+      meta: { status: "typing" },
+    };
+
+    const result = await postLivePulse(client, "prj_1", "tsk_42", pulse);
+    assert.equal(result, undefined);
+    assert.equal(
+      seenUrl,
+      "https://127.0.0.1:8443/api/v1/projects/prj_1/tasks/tsk_42/thread",
+    );
+    assert.equal(seenBody?.kind, "presence");
+    assert.equal(seenBody?.author, "user:alice");
+    assert.equal(typeof seenBody?.ts, "string");
+    assert.equal("ts" in pulse, false, "caller pulse object must not be mutated");
+  });
+
+  it("streamTaskThread yields frame, caught_up, live, settled, updates after_seq on reconnect, and stops on settled", async () => {
+    const requestedUrls: string[] = [];
+    let attempt = 0;
+
+    const frame1: ThreadFrame = {
+      id: "frm_1",
+      seq: 11,
+      ts: "2026-12-09T12:00:00Z",
+      kind: "prompt",
+      author: "user:alice",
+      body: "Fix the flaky test",
+    };
+    const live1: LiveFrame = {
+      kind: "delta",
+      author: "agent:coder",
+      ts: "2026-12-09T12:00:02Z",
+      body: "Checking logs...",
+    };
+    const frame2: ThreadFrame = {
+      id: "frm_2",
+      seq: 12,
+      ts: "2026-12-09T12:00:05Z",
+      kind: "agent",
+      author: "agent:coder",
+      body: "Fixed and verified.",
+    };
+
+    const client = new KodemaClient({
+      baseUrl: "https://127.0.0.1:8443",
+      fetch: async (input) => {
+        requestedUrls.push(String(input));
+        attempt += 1;
+        if (attempt === 1) {
+          return new Response(
+            streamFromText(
+              `id: 11\nevent: frame\ndata: ${JSON.stringify(frame1)}\n\n` +
+                `event: caught_up\ndata: {"last_seq":11}\n\n` +
+                `event: live\ndata: ${JSON.stringify(live1)}\n\n`,
+            ),
+            {
+              status: 200,
+              headers: { "Content-Type": "text/event-stream" },
+            },
+          );
+        }
+        return new Response(
+          streamFromText(
+            `id: 12\nevent: frame\ndata: ${JSON.stringify(frame2)}\n\n` +
+              `event: settled\ndata: {"reason":"task_completed"}\n\n`,
+          ),
+          {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          },
+        );
+      },
+    });
+
+    const events: ThreadStreamEvent[] = [];
+    for await (const evt of streamTaskThread(client, "prj_1", "tsk_42", {
+      afterSeq: 10,
+      live: true,
+      sleep: async () => {},
+    })) {
+      events.push(evt);
+    }
+
+    assert.equal(attempt, 2, "must stop cleanly on settled without a 3rd connect");
+    assert.equal(
+      requestedUrls[0],
+      "https://127.0.0.1:8443/api/v1/projects/prj_1/tasks/tsk_42/thread/stream?after_seq=10&live=true",
+    );
+    assert.equal(
+      requestedUrls[1],
+      "https://127.0.0.1:8443/api/v1/projects/prj_1/tasks/tsk_42/thread/stream?after_seq=11&live=true",
+    );
+
+    assert.equal(events.length, 5);
+    assert.deepEqual(events[0], { type: "frame", frame: frame1, id: "11" });
+    assert.deepEqual(events[1], {
+      type: "caught_up",
+      lastSeq: 11,
+      id: "11",
+      raw: { last_seq: 11 },
+    });
+    assert.deepEqual(events[2], { type: "live", live: live1, id: "11" });
+    assert.deepEqual(events[3], { type: "frame", frame: frame2, id: "12" });
+    assert.deepEqual(events[4], {
+      type: "settled",
+      id: "12",
+      raw: { reason: "task_completed" },
+    });
+  });
+});
+
+describe("reconcileFrames", () => {
+  it("handles optimistic sends, server echo deduplication, out-of-order delivery, and preserves pending order", () => {
+    const f1: ThreadFrame = {
+      id: "frm_srv_1",
+      seq: 1,
+      ts: "2026-12-09T12:00:01Z",
+      kind: "prompt",
+      author: "user:alice",
+      body: "Start",
+    };
+    const f3: ThreadFrame = {
+      id: "frm_srv_3",
+      seq: 3,
+      ts: "2026-12-09T12:00:03Z",
+      kind: "agent",
+      author: "agent:coder",
+      body: "Working",
+    };
+    const f2: ThreadFrame = {
+      id: "frm_srv_2",
+      seq: 2,
+      ts: "2026-12-09T12:00:02Z",
+      kind: "chat",
+      author: "user:bob",
+      body: "FYI",
+    };
+
+    const optA = createOptimisticFrame({
+      id: "frm_opt_a",
+      kind: "chat",
+      author: "user:alice",
+      body: "Optimistic A",
+      ts: "2026-12-09T12:00:04Z",
+    });
+    const optB = createOptimisticFrame({
+      id: "frm_opt_b",
+      kind: "chat",
+      author: "user:alice",
+      body: "Optimistic B",
+      ts: "2026-12-09T12:00:05Z",
+    });
+
+    // Out-of-order committed frames + two optimistic frames.
+    const initial = [f3, f1];
+    const withOptimistic = reconcileFrames(initial, [optA, optB, f2, f1]);
+
+    // Ensure inputs were not mutated.
+    assert.deepEqual(initial, [f3, f1]);
+    assert.deepEqual(
+      withOptimistic.map((f) => ({ id: f.id, seq: f.seq, pending: f.pending })),
+      [
+        { id: "frm_srv_1", seq: 1, pending: undefined },
+        { id: "frm_srv_2", seq: 2, pending: undefined },
+        { id: "frm_srv_3", seq: 3, pending: undefined },
+        { id: "frm_opt_a", seq: 0, pending: true },
+        { id: "frm_opt_b", seq: 0, pending: true },
+      ],
+    );
+
+    // Server echoes optA as authoritative seq=4, and replays f2 (duplicate).
+    const confirmedA: ThreadFrame = {
+      id: "frm_opt_a",
+      seq: 4,
+      ts: "2026-12-09T12:00:04.500Z",
+      kind: "chat",
+      author: "user:alice",
+      body: "Optimistic A",
+    };
+
+    const reconciled = reconcileFrames(withOptimistic, [confirmedA, f2]);
+    assert.deepEqual(
+      reconciled.map((f) => ({ id: f.id, seq: f.seq, pending: f.pending })),
+      [
+        { id: "frm_srv_1", seq: 1, pending: undefined },
+        { id: "frm_srv_2", seq: 2, pending: undefined },
+        { id: "frm_srv_3", seq: 3, pending: undefined },
+        { id: "frm_opt_a", seq: 4, pending: undefined },
+        { id: "frm_opt_b", seq: 0, pending: true },
+      ],
+    );
+  });
+});
+
+describe("DeltaBatcher", () => {
+  it("batches high-frequency deltas, isolates concurrent authors, and resets cleanly on commit", async () => {
+    const flushes: Array<Map<string, DeltaBatch>> = [];
+
+    const batcher = new DeltaBatcher({
+      flushIntervalMs: 20,
+      onFlush: (batches) => {
+        flushes.push(new Map(batches));
+      },
+    });
+
+    try {
+      // Non-delta frames are ignored.
+      assert.equal(
+        batcher.push({
+          kind: "presence",
+          author: "user:alice",
+          ts: "2026-12-09T12:00:00Z",
+        }),
+        false,
+      );
+
+      // Rapid burst from two concurrent agents.
+      batcher.push({
+        kind: "delta",
+        author: "agent:coder",
+        ts: "2026-12-09T12:00:00.001Z",
+        body: "Hello ",
+      });
+      batcher.push({
+        kind: "delta",
+        author: "agent:reviewer",
+        ts: "2026-12-09T12:00:00.002Z",
+        body: "LGTM",
+      });
+      batcher.push({
+        kind: "delta",
+        author: "agent:coder",
+        ts: "2026-12-09T12:00:00.003Z",
+        body: "world!",
+      });
+
+      assert.equal(batcher.hasPending(), true);
+      assert.equal(flushes.length, 0, "must not synchronously flush before interval");
+
+      await new Promise((resolve) => setTimeout(resolve, 45));
+
+      assert.equal(flushes.length, 1, "burst must coalesce into a single flush");
+      assert.equal(batcher.hasPending(), false);
+
+      const firstFlush = flushes[0]!;
+      assert.equal(firstFlush.get("agent:coder")?.text, "Hello world!");
+      assert.equal(firstFlush.get("agent:coder")?.delta, "Hello world!");
+      assert.equal(firstFlush.get("agent:coder")?.chunkCount, 2);
+      assert.equal(firstFlush.get("agent:reviewer")?.text, "LGTM");
+
+      // Second chunk appends to accumulated text while reporting incremental delta.
+      batcher.push({
+        kind: "delta",
+        author: "agent:coder",
+        ts: "2026-12-09T12:00:00.100Z",
+        body: " Done.",
+      });
+      const manual = batcher.flush();
+      assert.equal(manual.get("agent:coder")?.text, "Hello world! Done.");
+      assert.equal(manual.get("agent:coder")?.delta, " Done.");
+      assert.equal(manual.get("agent:coder")?.chunkCount, 3);
+
+      // Reset agent:coder when its committed durable frame arrives; reviewer remains intact.
+      batcher.reset("agent:coder");
+      const snap = batcher.snapshot();
+      assert.equal(snap.has("agent:coder"), false);
+      assert.equal(snap.get("agent:reviewer")?.text, "LGTM");
+    } finally {
+      batcher.dispose();
+    }
+  });
+});
+
+describe("PresenceTracker", () => {
+  it("tracks active/typing users, handles offline pulses, and expires entries after TTL", () => {
+    let clock = 1_000_000;
+    const snapshots: PresenceEntry[][] = [];
+
+    const tracker = new PresenceTracker({
+      ttlMs: 45_000,
+      now: () => clock,
+      onChange: (active) => snapshots.push(active),
+    });
+
+    // Non-presence frames are ignored.
+    assert.equal(
+      tracker.update({
+        kind: "delta",
+        author: "agent:coder",
+        ts: "2026-12-09T12:00:00Z",
+        body: "hi",
+      }),
+      false,
+    );
+
+    assert.equal(
+      tracker.update({
+        kind: "presence",
+        author: "user:alice",
+        ts: "2026-12-09T12:00:00Z",
+        meta: { status: "typing" },
+      }),
+      true,
+    );
+
+    clock += 10_000;
+    tracker.update({
+      kind: "presence",
+      author: "user:bob",
+      ts: "2026-12-09T12:00:10Z",
+      body: "viewing",
+    });
+
+    assert.equal(tracker.isActive("user:alice"), true);
+    assert.equal(tracker.isActive("user:bob"), true);
+    assert.deepEqual(
+      tracker.getActive().map((e) => ({ author: e.author, status: e.status })),
+      [
+        { author: "user:bob", status: "viewing" },
+        { author: "user:alice", status: "typing" },
+      ],
+    );
+
+    // Advance 35s -> total 45s since Alice, 35s since Bob -> Alice expires, Bob stays active.
+    clock += 35_000;
+    const expired = tracker.prune();
+    assert.deepEqual(expired, ["user:alice"]);
+    assert.equal(tracker.isActive("user:alice"), false);
+    assert.equal(tracker.isActive("user:bob"), true);
+
+    // Explicit offline pulse removes Bob immediately.
+    tracker.update({
+      kind: "presence",
+      author: "user:bob",
+      ts: "2026-12-09T12:00:46Z",
+      meta: { status: "offline" },
+    });
+    assert.equal(tracker.isActive("user:bob"), false);
+    assert.deepEqual(tracker.getActive(), []);
+    assert.ok(snapshots.length >= 4);
+  });
+});

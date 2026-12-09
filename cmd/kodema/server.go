@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -774,11 +775,33 @@ func runTLSProfile(ctx context.Context, options serverOptions, stderr io.Writer,
 		fmt.Fprintf(stderr, "kodema: listen %q failed\n", options.Address)
 		return 1
 	}
-	if err := app.Serve(ctx, tls.NewListener(listener, built.TLS)); err != nil {
+	if err := app.Serve(ctx, tls.NewListener(listener, serverTLSConfig(built.TLS))); err != nil {
 		fmt.Fprintln(stderr, "kodema: server failed")
 		return 1
 	}
 	return 0
+}
+
+// serverTLSConfig returns a cloned TLS 1.2+ server config advertising HTTP/2
+// ("h2") and HTTP/1.1 via ALPN so browsers and HTTP/2 clients can multiplex
+// SSE streams and API calls over a single TLS connection.
+func serverTLSConfig(base *tls.Config) *tls.Config {
+	var cfg *tls.Config
+	if base != nil {
+		cfg = base.Clone()
+	} else {
+		cfg = &tls.Config{}
+	}
+	if cfg.MinVersion == 0 {
+		cfg.MinVersion = tls.VersionTLS12
+	}
+	if !slices.Contains(cfg.NextProtos, "h2") {
+		cfg.NextProtos = append([]string{"h2"}, cfg.NextProtos...)
+	}
+	if !slices.Contains(cfg.NextProtos, "http/1.1") {
+		cfg.NextProtos = append(cfg.NextProtos, "http/1.1")
+	}
+	return cfg
 }
 
 // config builds the explicit development Shell composition input.
