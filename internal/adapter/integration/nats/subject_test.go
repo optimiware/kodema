@@ -46,6 +46,12 @@ func TestSubjectScopeCommandAndWildcardRefusal(t *testing.T) {
 			return nats.LogSubject(placeholder, id.ExecutionID("exec-1"))
 		}},
 		{"ingress", func() (nats.Subject, error) { return nats.IngressSubject(placeholder) }},
+		{"thread", func() (nats.Subject, error) {
+			return nats.ThreadSubject(placeholder, id.TaskID("task-1"))
+		}},
+		{"thread-live", func() (nats.Subject, error) {
+			return nats.ThreadLiveSubject(placeholder, id.TaskID("task-1"))
+		}},
 	}
 	for _, builder := range builders {
 		if _, err := builder.build(); err == nil {
@@ -66,6 +72,16 @@ func TestSubjectScopeCommandAndWildcardRefusal(t *testing.T) {
 		"kodema.v1.tenant-a.project-1.invalidations.extra",
 		"kodema.v1.tenant-a.project-1.ingress.start",
 		"kodema.v2.tenant-a.project-1.events",
+		"kodema.v1.tenant-a._.thread.task-1",
+		"kodema.v1.tenant-a._.thread-live.task-1",
+		"kodema.v1.tenant-a.project-1.thread",
+		"kodema.v1.tenant-a.project-1.thread-live",
+		"kodema.v1.tenant-a.project-1.thread.task-1.extra",
+		"kodema.v1.tenant-a.project-1.thread-live.task-1.extra",
+		"kodema.v1.tenant-a.project-1.thread.*",
+		"kodema.v1.tenant-a.project-1.thread.>",
+		"kodema.v1.tenant-a.project-1.thread-live.*",
+		"kodema.v1.tenant-a.project-1.thread-live.>",
 	}
 	for _, subject := range invalid {
 		if err := subject.Validate(); err == nil {
@@ -166,5 +182,75 @@ func TestIngressSubjectIsSeparateFromCommittedEventSubjects(t *testing.T) {
 	}
 	if otherIngress == ingress {
 		t.Fatal("ingress subjects from different scopes collide")
+	}
+}
+
+// TestThreadSubjectsRequireProjectScopeAndValidTaskID pins the thread and
+// thread-live subject grammar: both require a project-scoped tenancy scope and
+// a valid task id, refuse tenant-wide scopes and placeholder projects, and
+// round-trip through Validate and ParseScope.
+func TestThreadSubjectsRequireProjectScopeAndValidTaskID(t *testing.T) {
+	project := testScope()
+	tenantWide := tenancy.Scope{TenantID: project.TenantID}
+	placeholder := tenancy.Scope{TenantID: project.TenantID, ProjectID: nats.TenantWideProject}
+	taskID := id.TaskID("task-42")
+
+	threadSubj, err := nats.ThreadSubject(project, taskID)
+	if err != nil {
+		t.Fatalf("ThreadSubject: %v", err)
+	}
+	if got, want := string(threadSubj), "kodema.v1.tenant-a.project-1.thread.task-42"; got != want {
+		t.Fatalf("thread subject = %q; want %q", got, want)
+	}
+	if err := threadSubj.Validate(); err != nil {
+		t.Fatalf("ThreadSubject refused by Validate: %v", err)
+	}
+	if parsed := mustParseScope(t, threadSubj); parsed != project {
+		t.Fatalf("ParseScope(thread) = %+v; want %+v", parsed, project)
+	}
+
+	liveSubj, err := nats.ThreadLiveSubject(project, taskID)
+	if err != nil {
+		t.Fatalf("ThreadLiveSubject: %v", err)
+	}
+	if got, want := string(liveSubj), "kodema.v1.tenant-a.project-1.thread-live.task-42"; got != want {
+		t.Fatalf("thread-live subject = %q; want %q", got, want)
+	}
+	if err := liveSubj.Validate(); err != nil {
+		t.Fatalf("ThreadLiveSubject refused by Validate: %v", err)
+	}
+	if parsed := mustParseScope(t, liveSubj); parsed != project {
+		t.Fatalf("ParseScope(thread-live) = %+v; want %+v", parsed, project)
+	}
+	if threadSubj == liveSubj {
+		t.Fatal("thread and thread-live subjects collide")
+	}
+
+	// Tenant-wide scopes and placeholder projects are always refused.
+	for _, scope := range []tenancy.Scope{tenantWide, placeholder, {}} {
+		if _, err := nats.ThreadSubject(scope, taskID); err == nil {
+			t.Errorf("ThreadSubject(%+v, %q) accepted; want refusal", scope, taskID)
+		}
+		if _, err := nats.ThreadLiveSubject(scope, taskID); err == nil {
+			t.Errorf("ThreadLiveSubject(%+v, %q) accepted; want refusal", scope, taskID)
+		}
+	}
+
+	// Invalid task ids are refused by both constructors and Subject.Validate.
+	for _, badTask := range []id.TaskID{"", "*", ">", "bad task", "task.sub", "task/1"} {
+		if _, err := nats.ThreadSubject(project, badTask); err == nil {
+			t.Errorf("ThreadSubject accepted invalid task id %q", badTask)
+		}
+		if _, err := nats.ThreadLiveSubject(project, badTask); err == nil {
+			t.Errorf("ThreadLiveSubject accepted invalid task id %q", badTask)
+		}
+		rawThread := nats.Subject("kodema.v1.tenant-a.project-1.thread." + string(badTask))
+		if err := rawThread.Validate(); err == nil {
+			t.Errorf("Validate accepted invalid thread subject %q", rawThread)
+		}
+		rawLive := nats.Subject("kodema.v1.tenant-a.project-1.thread-live." + string(badTask))
+		if err := rawLive.Validate(); err == nil {
+			t.Errorf("Validate accepted invalid thread-live subject %q", rawLive)
+		}
 	}
 }

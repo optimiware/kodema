@@ -1066,24 +1066,41 @@ func TestTaskChatInteractiveCommands(t *testing.T) {
 		},
 	}
 
-	script := strings.Join([]string{
-		"/note Leaving a human note only",
-		"/mode invalid-mode",
-		"/mode plan",
-		"Draft an architecture plan",
-		"@agent Refine edge cases",
-		"/run deploy-stage env=staging region=us-east",
-		"/status",
-		"/quit",
-	}, "\n") + "\n"
-
-	ports, out, errOut := testPorts(tr)
-	ports.In = strings.NewReader(script)
+	pr, pw := io.Pipe()
+	ports, _, _ := testPorts(tr)
+	out := newSyncNotifyWriter()
+	errOut := newSyncNotifyWriter()
+	ports.Out = out
+	ports.Err = errOut
+	ports.In = pr
 	cfg := testConfig()
 
-	code := cli.Run(context.Background(), cfg, []string{
-		"task", "chat", "task-chat-1", "--repo", "shop/web",
-	}, ports)
+	done := make(chan int, 1)
+	go func() {
+		done <- cli.Run(context.Background(), cfg, []string{
+			"task", "chat", "task-chat-1", "--repo", "shop/web",
+		}, ports)
+	}()
+
+	_, _ = fmt.Fprintln(pw, "/note Leaving a human note only")
+	_, _ = fmt.Fprintln(pw, "/mode invalid-mode")
+	_, _ = fmt.Fprintln(pw, "/mode plan")
+	_, _ = fmt.Fprintln(pw, "Draft an architecture plan")
+	out.waitFor(t, "Reply for exec-chat-1 (mode=plan)", 2*time.Second)
+	_, _ = fmt.Fprintln(pw, "@agent Refine edge cases")
+	out.waitFor(t, "Reply for exec-chat-2 (mode=plan)", 2*time.Second)
+	_, _ = fmt.Fprintln(pw, "/run deploy-stage env=staging region=us-east")
+	out.waitFor(t, "branch\trefs/heads/work/task-chat-1", 2*time.Second)
+	_, _ = fmt.Fprintln(pw, "/status")
+	_, _ = fmt.Fprintln(pw, "/quit")
+	_ = pw.Close()
+
+	var code int
+	select {
+	case code = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("task chat interactive commands timed out\nstdout=%s\nstderr=%s", out.String(), errOut.String())
+	}
 	if code != cli.ExitSuccess {
 		t.Fatalf("exit = %d; stderr=%q\nstdout=%q", code, errOut.String(), out.String())
 	}
@@ -1323,7 +1340,7 @@ func TestTaskPromptAndChatHelp(t *testing.T) {
 	}{
 		{[]string{"task", "--help"}, []string{"prompt", "chat"}},
 		{[]string{"task", "prompt", "--help"}, []string{"--stdin", "--service", "--mode", "--pipeline", "--repo", "--base-ref", "--session", "--no-watch", "--output"}},
-		{[]string{"task", "chat", "--help"}, []string{"--service", "--mode", "--repo", "--base-ref", "--session", "--watch", "/note", "/mode", "/run", "/status", "/quit"}},
+		{[]string{"task", "chat", "--help"}, []string{"--service", "--mode", "--repo", "--base-ref", "--session", "--watch", "/chat", "@<service>", "/steer", "/pause", "/note", "/mode", "/run", "/status", "/quit"}},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.argv, "_"), func(t *testing.T) {
@@ -2289,4 +2306,772 @@ func TestTaskChatRealServerEnvelopesAndTaskReadSync(t *testing.T) {
 	if strings.Contains(stdout, "My local note") {
 		t.Fatalf("locally posted /note should not be re-printed by sync:\n%s", stdout)
 	}
+}
+
+type trackedThreadStream struct {
+	ch         chan client.ThreadStreamEvent
+	closed     chan struct{}
+	once       sync.Once
+	closedFlag atomic.Bool
+	inNext     atomic.Int32
+}
+
+func newTrackedThreadStream(events ...client.ThreadStreamEvent) *trackedThreadStream {
+	ch := make(chan client.ThreadStreamEvent, len(events)+16)
+	for _, e := range events {
+		ch <- e
+	}
+	return &trackedThreadStream{
+		ch:     ch,
+		closed: make(chan struct{}),
+	}
+}
+
+func (s *trackedThreadStream) Next(ctx context.Context) (client.ThreadStreamEvent, error) {
+	s.inNext.Add(1)
+	defer s.inNext.Add(-1)
+	select {
+	case <-ctx.Done():
+		return client.ThreadStreamEvent{}, ctx.Err()
+	case <-s.closed:
+		return client.ThreadStreamEvent{}, io.EOF
+	case evt, ok := <-s.ch:
+		if !ok {
+			return client.ThreadStreamEvent{}, io.EOF
+		}
+		return evt, nil
+	}
+}
+
+func (s *trackedThreadStream) Close() error {
+	s.closedFlag.Store(true)
+	s.once.Do(func() { close(s.closed) })
+	return nil
+}
+
+type threadScriptedTransport struct {
+	*streamingScriptedTransport
+	mu        sync.Mutex
+	published []client.ThreadPublishOptions
+	streamReq []client.ThreadStreamRequest
+	publishFn func(ctx context.Context, opts client.ThreadPublishOptions) (api.ThreadPublishResult, error)
+	threadFn  func(ctx context.Context, req client.ThreadStreamRequest) (client.ThreadStream, error)
+	seq       uint64
+}
+
+var _ client.ThreadClient = (*threadScriptedTransport)(nil)
+
+func (t *threadScriptedTransport) PublishThreadFrame(ctx context.Context, opts client.ThreadPublishOptions) (api.ThreadPublishResult, error) {
+	t.mu.Lock()
+	t.published = append(t.published, opts)
+	fn := t.publishFn
+	var nextSeq uint64
+	if !opts.Ephemeral {
+		t.seq++
+		nextSeq = t.seq
+	}
+	t.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, opts)
+	}
+	return api.ThreadPublishResult{
+		ID:  opts.Request.ID,
+		Seq: nextSeq,
+		TS:  time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC),
+	}, nil
+}
+
+func (t *threadScriptedTransport) StreamThread(ctx context.Context, req client.ThreadStreamRequest) (client.ThreadStream, error) {
+	t.mu.Lock()
+	t.streamReq = append(t.streamReq, req)
+	fn := t.threadFn
+	t.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req)
+	}
+	return nil, io.EOF
+}
+
+func (t *threadScriptedTransport) snapshotPublished() []client.ThreadPublishOptions {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]client.ThreadPublishOptions, len(t.published))
+	copy(out, t.published)
+	return out
+}
+
+func TestTaskChatLiveThreadRoomRenderingAndSettledReadOnly(t *testing.T) {
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	eventStream := newTrackedEventStream()
+	threadStream := newTrackedThreadStream()
+
+	var rpcOps []string
+	var rpcMu sync.Mutex
+
+	tr := &threadScriptedTransport{
+		streamingScriptedTransport: &streamingScriptedTransport{
+			scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				rpcMu.Lock()
+				rpcOps = append(rpcOps, inv.Operation)
+				rpcMu.Unlock()
+				if inv.Operation == "task.read" {
+					body, _ := json.Marshal(api.TaskReadResult{
+						TaskID: "task-room-1", Title: "Live room", State: "open",
+						ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-1",
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				}
+				t.Fatalf("unexpected RPC %s after settled read-only", inv.Operation)
+				return api.Result{}, nil
+			}},
+			streamFn: func(_ context.Context, _ client.EventStreamRequest) (client.EventStream, error) {
+				return eventStream, nil
+			},
+		},
+		threadFn: func(_ context.Context, req client.ThreadStreamRequest) (client.ThreadStream, error) {
+			if req.ProjectID != "shop" || req.TaskID != "task-room-1" || req.AfterSeq != 0 || !req.IncludeLive {
+				t.Fatalf("unexpected thread stream req = %+v", req)
+			}
+			return threadStream, nil
+		},
+	}
+
+	pr, pw := io.Pipe()
+	ports, out, errOut := testPorts(tr)
+	ports.In = pr
+
+	done := make(chan int, 1)
+	go func() {
+		done <- cli.Run(context.Background(), testConfig(), []string{
+			"task", "chat", "task-room-1", "--service", "opencode-shop",
+		}, ports)
+	}()
+
+	// Stream durable room frames, ephemeral deltas, presence, overflow, and settled.
+	threadStream.ch <- client.ThreadStreamEvent{
+		Type: api.ThreadSSEEventFrame,
+		Frame: &api.ThreadFrame{
+			ID: "f-1", Seq: 1, TS: now, Kind: api.ThreadKindChat,
+			Author: "human/alice", Body: "Let's align on retry jitter.",
+		},
+	}
+	threadStream.ch <- client.ThreadStreamEvent{
+		Type: api.ThreadSSEEventFrame,
+		Frame: &api.ThreadFrame{
+			ID: "f-2", Seq: 2, TS: now.Add(time.Second), Kind: api.ThreadKindPrompt,
+			Author: "human/bob", Mentions: []string{"service/opencode-shop"}, Body: "Implement jittered backoff",
+		},
+	}
+	threadStream.ch <- client.ThreadStreamEvent{
+		Type:     api.ThreadSSEEventCaughtUp,
+		CaughtUp: &api.ThreadCaughtUpEvent{LastSeq: 2},
+	}
+	threadStream.ch <- client.ThreadStreamEvent{
+		Type: api.ThreadSSEEventLive,
+		Live: &api.ThreadLiveFrame{
+			TS: now.Add(2 * time.Second), Kind: api.ThreadLiveKindPresence,
+			Author: "service/opencode-shop", Meta: map[string]string{"status": "running", "mode": "implement"},
+		},
+	}
+	threadStream.ch <- client.ThreadStreamEvent{
+		Type: api.ThreadSSEEventLive,
+		Live: &api.ThreadLiveFrame{
+			TS: now.Add(3 * time.Second), Kind: api.ThreadLiveKindDelta,
+			Author: "service/opencode-shop", Body: "Editing ",
+		},
+	}
+	threadStream.ch <- client.ThreadStreamEvent{
+		Type: api.ThreadSSEEventLive,
+		Live: &api.ThreadLiveFrame{
+			TS: now.Add(4 * time.Second), Kind: api.ThreadLiveKindDelta,
+			Author: "service/opencode-shop", Body: "retry.go...",
+		},
+	}
+	threadStream.ch <- client.ThreadStreamEvent{
+		Type:     api.ThreadSSEEventLiveOverflow,
+		Overflow: &api.ThreadLiveOverflowEvent{Dropped: 4},
+	}
+	threadStream.ch <- client.ThreadStreamEvent{
+		Type: api.ThreadSSEEventFrame,
+		Frame: &api.ThreadFrame{
+			ID: "f-3", Seq: 3, TS: now.Add(5 * time.Second), Kind: api.ThreadKindDiff,
+			Author: "service/opencode-shop", Body: "Updated refs/heads/work/task-room-1 (deadbeef1234): 2 files changed (+40/-5)",
+			Refs: []string{"commit://deadbeef1234"},
+		},
+	}
+	threadStream.ch <- client.ThreadStreamEvent{
+		Type: api.ThreadSSEEventFrame,
+		Frame: &api.ThreadFrame{
+			ID: "f-4", Seq: 4, TS: now.Add(6 * time.Second), Kind: api.ThreadKindCI,
+			Author: "service/ci", Body: "go test passed", Meta: map[string]string{"status": "passed"},
+		},
+	}
+	threadStream.ch <- client.ThreadStreamEvent{
+		Type: api.ThreadSSEEventFrame,
+		Frame: &api.ThreadFrame{
+			ID: "f-4b", Seq: 5, TS: now.Add(6500 * time.Millisecond), Kind: api.ThreadKindCI,
+			Author: "service/ci", Body: "lint failed", Meta: map[string]string{"state": "failed"},
+		},
+	}
+	threadStream.ch <- client.ThreadStreamEvent{
+		Type: api.ThreadSSEEventFrame,
+		Frame: &api.ThreadFrame{
+			ID: "f-5", Seq: 6, TS: now.Add(7 * time.Second), Kind: api.ThreadKindDecision,
+			Author: "human/reviewer", Body: "Approved merge to main", Meta: map[string]string{"decision": "pass"},
+		},
+	}
+	threadStream.ch <- client.ThreadStreamEvent{
+		Type: api.ThreadSSEEventFrame,
+		Frame: &api.ThreadFrame{
+			ID: "f-5b", Seq: 7, TS: now.Add(7200 * time.Millisecond), Kind: api.ThreadKindDecision,
+			Author: "human/security", Body: "Security review cleared", Meta: map[string]string{"verdict": "approved"},
+		},
+	}
+	threadStream.ch <- client.ThreadStreamEvent{
+		Type: api.ThreadSSEEventFrame,
+		Frame: &api.ThreadFrame{
+			ID: "f-5c", Seq: 8, TS: now.Add(7500 * time.Millisecond), Kind: api.ThreadKindDecision,
+			Author: "human/release", Body: "Rollback requested", Meta: map[string]string{"outcome": "rejected"},
+		},
+	}
+	threadStream.ch <- client.ThreadStreamEvent{
+		Type: api.ThreadSSEEventFrame,
+		Frame: &api.ThreadFrame{
+			ID: "f-6", Seq: 9, TS: now.Add(8 * time.Second), Kind: api.ThreadKindAgent,
+			Author: "service/opencode-shop", Body: "Completed jittered backoff implementation.",
+			Refs: []string{"kv://sha256:" + strings.Repeat("a", 64)},
+		},
+	}
+	threadStream.ch <- client.ThreadStreamEvent{
+		Type: api.ThreadSSEEventSettled,
+		Settled: &api.ThreadSettledEvent{
+			State:      "done",
+			ArchiveRef: "thread-archive:kv://sha256:" + strings.Repeat("b", 64),
+			LastSeq:    9,
+		},
+	}
+
+	// Give background listener a brief moment to process settled event.
+	time.Sleep(40 * time.Millisecond)
+
+	// Any send attempt after settled must be rejected in read-only mode without publishing or starting turns.
+	_, _ = fmt.Fprintln(pw, "/chat should be rejected")
+	_, _ = fmt.Fprintln(pw, "plain prompt should be rejected")
+	_, _ = fmt.Fprintln(pw, "/status")
+	_, _ = fmt.Fprintln(pw, "/quit")
+	_ = pw.Close()
+
+	select {
+	case code := <-done:
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("task chat live room test timed out")
+	}
+
+	if !threadStream.closedFlag.Load() || !eventStream.closedFlag.Load() {
+		t.Fatalf("streams not closed: thread=%v event=%v", threadStream.closedFlag.Load(), eventStream.closedFlag.Load())
+	}
+	if threadStream.inNext.Load() != 0 || eventStream.inNext.Load() != 0 {
+		t.Fatalf("leaked stream reader goroutines: thread=%d event=%d", threadStream.inNext.Load(), eventStream.inNext.Load())
+	}
+
+	stdout := out.String()
+	for _, want := range []string{
+		"[chat] human/alice: Let's align on retry jitter.",
+		"[prompt] human/bob -> service/opencode-shop: Implement jittered backoff",
+		"[presence] service/opencode-shop: running (implement)",
+		"[delta] service/opencode-shop: Editing retry.go...",
+		"4 ephemeral live frames dropped",
+		"[diff] service/opencode-shop: Updated refs/heads/work/task-room-1 (deadbeef1234): 2 files changed (+40/-5) (commit://deadbeef1234)",
+		"[ci/passed] service/ci: go test passed",
+		"[ci/failed] service/ci: lint failed",
+		"[decision/pass] human/reviewer: Approved merge to main",
+		"[decision/approved] human/security: Security review cleared",
+		"[decision/rejected] human/release: Rollback requested",
+		"[agent] service/opencode-shop: Completed jittered backoff implementation.",
+		"[thread] settled (read-only; state=done, archive=thread-archive:kv://sha256:",
+		"thread\tsettled (read-only; archive=thread-archive:kv://sha256:",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("stdout missing %q:\n%s", want, stdout)
+		}
+	}
+
+	stderr := errOut.String()
+	if strings.Count(stderr, "thread is settled (read-only)") != 2 {
+		t.Fatalf("expected 2 settled read-only refusals on stderr; got:\n%s", stderr)
+	}
+
+	// Verify no durable thread frames were published after settled.
+	for _, pub := range tr.snapshotPublished() {
+		if !pub.Ephemeral {
+			t.Fatalf("unexpected durable publish after settled: %+v", pub)
+		}
+	}
+}
+
+func TestTaskChatLiveRoomSlashCommandsAndMentions(t *testing.T) {
+	now := time.Date(2026, 12, 9, 11, 0, 0, 0, time.UTC)
+	eventStream := newTrackedEventStream()
+	threadStream := newTrackedThreadStream()
+
+	var (
+		mu             sync.Mutex
+		startCalls     int
+		appliedService string
+		taskStarts     []api.TaskStartRequest
+	)
+
+	tr := &threadScriptedTransport{
+		streamingScriptedTransport: &streamingScriptedTransport{
+			scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch inv.Operation {
+				case "task.read":
+					body, _ := json.Marshal(api.TaskReadResult{
+						TaskID: "task-room-cmd", Title: "Room commands", State: "open",
+						ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-1",
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "pipeline.list":
+					body, _ := json.Marshal(api.PipelineListResult{})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "pipeline.apply":
+					var req api.PipelineApplyRequest
+					_ = json.Unmarshal(inv.Request.Input, &req)
+					appliedService = req.Name
+					body, _ := json.Marshal(api.PipelineApplyResult{PipelineID: "pipe-turn-worker", Version: 1})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "task.comment":
+					body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: 2, LifecycleVersion: 1})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "task.start":
+					var req api.TaskStartRequest
+					_ = json.Unmarshal(inv.Request.Input, &req)
+					startCalls++
+					taskStarts = append(taskStarts, req)
+					go func() {
+						eventStream.ch <- api.StreamEvent{
+							ID: "ev-done", Sequence: 1, Type: "execution.succeeded",
+							At: now, SubjectID: "exec-room-1",
+							Data: json.RawMessage(`{"execution_id":"exec-room-1","task_id":"task-room-cmd"}`),
+						}
+					}()
+					body, _ := json.Marshal(api.TaskStartResult{ExecutionID: "exec-room-1", LifecycleVersion: 2})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "execution.inspect":
+					body, _ := json.Marshal(api.ExecutionInspectResult{
+						ExecutionID: "exec-room-1", TaskID: "task-room-cmd", State: "succeeded", Version: 2,
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				default:
+					t.Fatalf("unexpected RPC %s", inv.Operation)
+					return api.Result{}, nil
+				}
+			}},
+			streamFn: func(_ context.Context, _ client.EventStreamRequest) (client.EventStream, error) {
+				return eventStream, nil
+			},
+		},
+		threadFn: func(_ context.Context, _ client.ThreadStreamRequest) (client.ThreadStream, error) {
+			return threadStream, nil
+		},
+	}
+
+	script := strings.Join([]string{
+		"/chat Quick human alignment note",
+		"/steer Prefer stdlib over third-party deps",
+		"/pause Hold while we review schema",
+		"@claude-worker Implement the retry policy",
+		"/quit",
+	}, "\n") + "\n"
+
+	ports, out, errOut := testPorts(tr)
+	ports.In = strings.NewReader(script)
+
+	code := cli.Run(context.Background(), testConfig(), []string{
+		"task", "chat", "task-room-cmd", "--service", "opencode-primary",
+	}, ports)
+	if code != cli.ExitSuccess {
+		t.Fatalf("exit = %d; stderr=%q\nstdout=%q", code, errOut.String(), out.String())
+	}
+
+	if !threadStream.closedFlag.Load() || threadStream.inNext.Load() != 0 {
+		t.Fatalf("thread stream leak: closed=%v inNext=%d", threadStream.closedFlag.Load(), threadStream.inNext.Load())
+	}
+
+	// Only @claude-worker should have triggered a pipeline execution (1 task.start total).
+	// /chat, /steer, and /pause must NOT start duplicate pipelines!
+	if startCalls != 1 {
+		t.Fatalf("task.start calls = %d; want 1 (only from @claude-worker)", startCalls)
+	}
+	if appliedService != "_kodema-turn-claude-worker" {
+		t.Fatalf("applied pipeline = %q; want _kodema-turn-claude-worker", appliedService)
+	}
+
+	published := tr.snapshotPublished()
+	var (
+		durable  []client.ThreadPublishOptions
+		presence []string
+	)
+	for _, p := range published {
+		if p.Ephemeral {
+			if p.Request.Kind == api.ThreadLiveKindPresence {
+				presence = append(presence, p.Request.Meta["status"])
+			}
+		} else {
+			durable = append(durable, p)
+		}
+	}
+
+	// Verify join and leave presence heartbeats.
+	if len(presence) < 2 || presence[0] != "joined" || presence[len(presence)-1] != "left" {
+		t.Fatalf("ephemeral presence statuses = %v; want joined ... left", presence)
+	}
+
+	// Verify exact 4 durable publishes: /chat, /steer, /pause, @claude-worker.
+	if len(durable) != 4 {
+		t.Fatalf("durable publishes = %d; want 4 (%+v)", len(durable), durable)
+	}
+
+	// 1. Quiet /chat -> kind: chat, no mentions
+	if durable[0].Request.Kind != api.ThreadKindChat || durable[0].Request.Body != "Quick human alignment note" || len(durable[0].Request.Mentions) != 0 {
+		t.Fatalf("durable[0] (/chat) = %+v", durable[0].Request)
+	}
+
+	// 2. /steer -> kind: prompt, meta.intent = "steer", mentions active service
+	if durable[1].Request.Kind != api.ThreadKindPrompt ||
+		durable[1].Request.Meta["intent"] != "steer" ||
+		durable[1].Request.Body != "Prefer stdlib over third-party deps" ||
+		len(durable[1].Request.Mentions) != 1 || durable[1].Request.Mentions[0] != "service/opencode-primary" {
+		t.Fatalf("durable[1] (/steer) = %+v", durable[1].Request)
+	}
+
+	// 3. /pause -> kind: prompt, meta.intent = "pause", mentions active service
+	if durable[2].Request.Kind != api.ThreadKindPrompt ||
+		durable[2].Request.Meta["intent"] != "pause" ||
+		durable[2].Request.Body != "Hold while we review schema" ||
+		len(durable[2].Request.Mentions) != 1 || durable[2].Request.Mentions[0] != "service/opencode-primary" {
+		t.Fatalf("durable[2] (/pause) = %+v", durable[2].Request)
+	}
+
+	// 4. @claude-worker -> kind: prompt, mentions service/claude-worker
+	if durable[3].Request.Kind != api.ThreadKindPrompt ||
+		durable[3].Request.Body != "Implement the retry policy" ||
+		len(durable[3].Request.Mentions) != 1 || durable[3].Request.Mentions[0] != "service/claude-worker" {
+		t.Fatalf("durable[3] (@claude-worker) = %+v", durable[3].Request)
+	}
+}
+
+type syncNotifyWriter struct {
+	mu      sync.Mutex
+	buf     strings.Builder
+	updated chan struct{}
+}
+
+func newSyncNotifyWriter() *syncNotifyWriter {
+	return &syncNotifyWriter{updated: make(chan struct{}, 1)}
+}
+
+func (w *syncNotifyWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	n, err := w.buf.Write(p)
+	w.mu.Unlock()
+	select {
+	case w.updated <- struct{}{}:
+	default:
+	}
+	return n, err
+}
+
+func (w *syncNotifyWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
+func (w *syncNotifyWriter) waitFor(t *testing.T, substr string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	for {
+		if strings.Contains(w.String(), substr) {
+			return
+		}
+		select {
+		case <-w.updated:
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for %q in output:\n%s", substr, w.String())
+		}
+	}
+}
+
+func TestTaskChatMidTurnControlCommandsNonBlocking(t *testing.T) {
+	now := time.Date(2026, 12, 9, 13, 0, 0, 0, time.UTC)
+
+	t.Run("steer_chat_and_pause_work_immediately_while_turn_is_active", func(t *testing.T) {
+		eventStream := newTrackedEventStream()
+		threadStream := newTrackedThreadStream()
+
+		var (
+			mu           sync.Mutex
+			startCalls   int
+			restartCalls int
+			msgs         = []api.TaskMessage{{Author: "human-1", At: now, Body: "Initial spec"}}
+		)
+		turnStartedCh := make(chan struct{}, 1)
+
+		tr := &threadScriptedTransport{
+			streamingScriptedTransport: &streamingScriptedTransport{
+				scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					switch inv.Operation {
+					case "task.read":
+						body, _ := json.Marshal(api.TaskReadResult{
+							TaskID: "task-midturn", Title: "Mid-turn control", State: "open",
+							ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-1",
+							Messages: append([]api.TaskMessage(nil), msgs...),
+						})
+						return api.Result{Operation: inv.Operation, Body: body}, nil
+					case "pipeline.list":
+						body, _ := json.Marshal(api.PipelineListResult{})
+						return api.Result{Operation: inv.Operation, Body: body}, nil
+					case "pipeline.apply":
+						body, _ := json.Marshal(api.PipelineApplyResult{PipelineID: "pipe-turn-mid", Version: 1})
+						return api.Result{Operation: inv.Operation, Body: body}, nil
+					case "task.comment":
+						var req api.TaskCommentRequest
+						_ = json.Unmarshal(inv.Request.Input, &req)
+						msgs = append(msgs, api.TaskMessage{Author: "human-1", At: now.Add(time.Second), Body: req.Body})
+						body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: 2, LifecycleVersion: 1})
+						return api.Result{Operation: inv.Operation, Body: body}, nil
+					case "task.start":
+						startCalls++
+						select {
+						case turnStartedCh <- struct{}{}:
+						default:
+						}
+						// Intentionally do NOT emit execution.succeeded yet — keep the turn active!
+						body, _ := json.Marshal(api.TaskStartResult{ExecutionID: "exec-mid-1", LifecycleVersion: 2})
+						return api.Result{Operation: inv.Operation, Body: body}, nil
+					case "task.restart":
+						restartCalls++
+						t.Errorf("task.restart must not be called while a turn is already active")
+						return api.Result{}, errors.New("unexpected restart")
+					case "execution.inspect":
+						body, _ := json.Marshal(api.ExecutionInspectResult{
+							ExecutionID: "exec-mid-1", TaskID: "task-midturn", State: "succeeded", Version: 2,
+						})
+						return api.Result{Operation: inv.Operation, Body: body}, nil
+					default:
+						t.Fatalf("unexpected RPC %s", inv.Operation)
+						return api.Result{}, nil
+					}
+				}},
+				streamFn: func(_ context.Context, _ client.EventStreamRequest) (client.EventStream, error) {
+					return eventStream, nil
+				},
+			},
+			threadFn: func(_ context.Context, _ client.ThreadStreamRequest) (client.ThreadStream, error) {
+				return threadStream, nil
+			},
+		}
+
+		pr, pw := io.Pipe()
+		ports, _, _ := testPorts(tr)
+		out := newSyncNotifyWriter()
+		errOut := newSyncNotifyWriter()
+		ports.Out = out
+		ports.Err = errOut
+		ports.In = pr
+
+		done := make(chan int, 1)
+		go func() {
+			done <- cli.Run(context.Background(), testConfig(), []string{
+				"task", "chat", "task-midturn", "--service", "opencode-primary",
+			}, ports)
+		}()
+
+		// 1. Start a turn that remains in-flight.
+		_, _ = fmt.Fprintln(pw, "Implement checkout retry")
+		select {
+		case <-turnStartedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for turn start")
+		}
+		out.waitFor(t, "turn started (execution=exec-mid-1", 2*time.Second)
+
+		// 2. Concurrent plain prompt and /run must be refused cleanly with actionable hint.
+		_, _ = fmt.Fprintln(pw, "Second concurrent prompt")
+		errOut.waitFor(t, "already active", 2*time.Second)
+		_, _ = fmt.Fprintln(pw, "/run deploy-stage")
+
+		// 3. Mid-turn /steer, /chat, and /pause on the SAME stdin must succeed immediately
+		//    BEFORE execution.succeeded is ever emitted!
+		_, _ = fmt.Fprintln(pw, "/steer Use exponential backoff with jitter")
+		out.waitFor(t, "steer sent (seq=", 2*time.Second)
+
+		_, _ = fmt.Fprintln(pw, "/chat Checking logs with teammate")
+		out.waitFor(t, "chat posted (seq=", 2*time.Second)
+
+		_, _ = fmt.Fprintln(pw, "/pause Hold edits until review")
+		out.waitFor(t, "pause sent (seq=", 2*time.Second)
+
+		// 4. Now complete the active execution and verify final outcome renders cleanly.
+		mu.Lock()
+		msgs = append(msgs, api.TaskMessage{
+			Author: "opencode-primary",
+			At:     now.Add(5 * time.Second),
+			Body:   "Paused cleanly after mid-turn controls.",
+		})
+		mu.Unlock()
+		eventStream.ch <- api.StreamEvent{
+			ID: "mid-done-1", Sequence: 1, Type: "execution.succeeded",
+			At: now.Add(5 * time.Second), SubjectID: "exec-mid-1",
+			Data: json.RawMessage(`{"execution_id":"exec-mid-1","task_id":"task-midturn"}`),
+		}
+		out.waitFor(t, "Paused cleanly after mid-turn controls.", 2*time.Second)
+
+		_, _ = fmt.Fprintln(pw, "/quit")
+		_ = pw.Close()
+
+		select {
+		case code := <-done:
+			if code != cli.ExitSuccess {
+				t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("task chat mid-turn control test timed out")
+		}
+
+		if !eventStream.closedFlag.Load() || !threadStream.closedFlag.Load() {
+			t.Fatalf("streams not closed: event=%v thread=%v", eventStream.closedFlag.Load(), threadStream.closedFlag.Load())
+		}
+		if eventStream.inNext.Load() != 0 || threadStream.inNext.Load() != 0 {
+			t.Fatalf("leaked stream reader goroutines: event=%d thread=%d", eventStream.inNext.Load(), threadStream.inNext.Load())
+		}
+
+		mu.Lock()
+		gotStarts := startCalls
+		gotRestarts := restartCalls
+		mu.Unlock()
+		if gotStarts != 1 || gotRestarts != 0 {
+			t.Fatalf("startCalls=%d restartCalls=%d; want 1, 0", gotStarts, gotRestarts)
+		}
+
+		stderr := errOut.String()
+		if strings.Count(stderr, "already active") < 2 {
+			t.Fatalf("expected 2 concurrent turn refusals on stderr (plain prompt + /run); got:\n%s", stderr)
+		}
+		if !strings.Contains(stderr, "/steer") || !strings.Contains(stderr, "/pause") {
+			t.Fatalf("stderr refusal missing /steer or /pause hint:\n%s", stderr)
+		}
+
+		var durable []api.ThreadPublishRequest
+		for _, pub := range tr.snapshotPublished() {
+			if !pub.Ephemeral {
+				durable = append(durable, pub.Request)
+			}
+		}
+		// Expect 4 durable frames: initial prompt, /steer, /chat, /pause.
+		if len(durable) != 4 {
+			t.Fatalf("durable publishes = %d; want 4 (%+v)", len(durable), durable)
+		}
+		if durable[1].Kind != api.ThreadKindPrompt || durable[1].Meta["intent"] != "steer" ||
+			durable[1].Body != "Use exponential backoff with jitter" ||
+			len(durable[1].Mentions) != 1 || durable[1].Mentions[0] != "service/opencode-primary" {
+			t.Fatalf("durable[1] (/steer) = %+v", durable[1])
+		}
+		if durable[2].Kind != api.ThreadKindChat || durable[2].Body != "Checking logs with teammate" {
+			t.Fatalf("durable[2] (/chat) = %+v", durable[2])
+		}
+		if durable[3].Kind != api.ThreadKindPrompt || durable[3].Meta["intent"] != "pause" ||
+			durable[3].Body != "Hold edits until review" ||
+			len(durable[3].Mentions) != 1 || durable[3].Mentions[0] != "service/opencode-primary" {
+			t.Fatalf("durable[3] (/pause) = %+v", durable[3])
+		}
+	})
+
+	t.Run("stdin_eof_waits_for_inflight_turn_completion", func(t *testing.T) {
+		eventStream := newTrackedEventStream()
+		var (
+			mu   sync.Mutex
+			msgs = []api.TaskMessage{{Author: "human-1", At: now, Body: "Initial"}}
+		)
+		tr := &streamingScriptedTransport{
+			scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch inv.Operation {
+				case "task.read":
+					body, _ := json.Marshal(api.TaskReadResult{
+						TaskID: "task-eof-wait", Title: "EOF wait", State: "open",
+						ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-1",
+						Messages: append([]api.TaskMessage(nil), msgs...),
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "pipeline.list":
+					body, _ := json.Marshal(api.PipelineListResult{})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "pipeline.apply":
+					body, _ := json.Marshal(api.PipelineApplyResult{PipelineID: "pipe-turn-eof", Version: 1})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "task.comment":
+					var req api.TaskCommentRequest
+					_ = json.Unmarshal(inv.Request.Input, &req)
+					msgs = append(msgs, api.TaskMessage{Author: "human-1", At: now.Add(time.Second), Body: req.Body})
+					body, _ := json.Marshal(api.TaskCommentResult{ContentVersion: 2, LifecycleVersion: 1})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "task.start":
+					go func() {
+						time.Sleep(30 * time.Millisecond)
+						mu.Lock()
+						msgs = append(msgs, api.TaskMessage{
+							Author: "opencode-primary",
+							At:     now.Add(2 * time.Second),
+							Body:   "Completed before EOF exit.",
+						})
+						mu.Unlock()
+						eventStream.ch <- api.StreamEvent{
+							ID: "eof-done-1", Sequence: 1, Type: "execution.succeeded",
+							At: now.Add(2 * time.Second), SubjectID: "exec-eof-1",
+							Data: json.RawMessage(`{"execution_id":"exec-eof-1","task_id":"task-eof-wait"}`),
+						}
+					}()
+					body, _ := json.Marshal(api.TaskStartResult{ExecutionID: "exec-eof-1", LifecycleVersion: 2})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "execution.inspect":
+					body, _ := json.Marshal(api.ExecutionInspectResult{
+						ExecutionID: "exec-eof-1", TaskID: "task-eof-wait", State: "succeeded", Version: 2,
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				default:
+					t.Fatalf("unexpected op %s", inv.Operation)
+					return api.Result{}, nil
+				}
+			}},
+			streamFn: func(_ context.Context, _ client.EventStreamRequest) (client.EventStream, error) {
+				return eventStream, nil
+			},
+		}
+
+		ports, out, errOut := testPorts(tr)
+		ports.In = strings.NewReader("Run scripted single turn\n")
+		code := cli.Run(context.Background(), testConfig(), []string{
+			"task", "chat", "task-eof-wait", "--service", "opencode-primary",
+		}, ports)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), "Completed before EOF exit.") {
+			t.Fatalf("stdout missing async turn response on stdin EOF:\n%s", out.String())
+		}
+		if !eventStream.closedFlag.Load() || eventStream.inNext.Load() != 0 {
+			t.Fatalf("event stream leak: closed=%v inNext=%d", eventStream.closedFlag.Load(), eventStream.inNext.Load())
+		}
+	})
 }

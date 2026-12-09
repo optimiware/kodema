@@ -37,6 +37,7 @@ type App struct {
 	metrics       *operationsMetrics
 	metricsSource *metricsSource
 	eventStream   *projectEventStreamHandler
+	threadRoom    *threadRoomHandler
 
 	stops []namedStop
 
@@ -117,6 +118,9 @@ func (app *App) Serve(ctx context.Context, listener net.Listener) error {
 		if app.eventStream != nil {
 			_ = app.eventStream.Close(context.Background())
 		}
+		if app.threadRoom != nil {
+			_ = app.threadRoom.Close(context.Background())
+		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		_ = server.Shutdown(shutdownCtx)
@@ -125,6 +129,9 @@ func (app *App) Serve(ctx context.Context, listener net.Listener) error {
 	case <-app.done:
 		if app.eventStream != nil {
 			_ = app.eventStream.Close(context.Background())
+		}
+		if app.threadRoom != nil {
+			_ = app.threadRoom.Close(context.Background())
 		}
 		// Close was called from outside Serve. Stop accepting and drain
 		// in-flight requests so the server never keeps serving against the

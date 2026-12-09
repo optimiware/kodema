@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	"github.com/optimiware/kodema/internal/control/event"
@@ -20,6 +21,7 @@ type inProcessBroker struct {
 	down          bool
 	published     map[id.EventID]event.Envelope
 	invalidations []token.Invalidation
+	onInvalidate  []func(token.Invalidation)
 }
 
 var (
@@ -49,16 +51,32 @@ func (broker *inProcessBroker) Publish(ctx context.Context, envelope event.Envel
 	return nil
 }
 
+// addInvalidationHook registers a callback invoked outside broker.mu after each
+// committed credential invalidation.
+func (broker *inProcessBroker) addInvalidationHook(fn func(token.Invalidation)) {
+	if broker == nil || fn == nil {
+		return
+	}
+	broker.mu.Lock()
+	broker.onInvalidate = append(broker.onInvalidate, fn)
+	broker.mu.Unlock()
+}
+
 // Invalidate records one committed credential invalidation.
 func (broker *inProcessBroker) Invalidate(ctx context.Context, invalidation token.Invalidation) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	broker.mu.Lock()
-	defer broker.mu.Unlock()
 	if broker.down {
+		broker.mu.Unlock()
 		return fault.New(fault.DependencyUnavailable, "in-process broker is unavailable")
 	}
 	broker.invalidations = append(broker.invalidations, invalidation)
+	hooks := slices.Clone(broker.onInvalidate)
+	broker.mu.Unlock()
+	for _, hook := range hooks {
+		hook(invalidation)
+	}
 	return nil
 }

@@ -143,15 +143,17 @@ func newStreamsTestClient(admin streamAdmin) *Client {
 }
 
 type streamExpectation struct {
-	name            string
-	subjects        []string
-	maxAge          time.Duration
-	maxBytes        int64
-	duplicateWindow time.Duration
-	replicas        int
-	denyDelete      bool
-	denyPurge       bool
-	allowRollup     bool
+	name              string
+	subjects          []string
+	maxAge            time.Duration
+	maxBytes          int64
+	maxMsgsPerSubject int64
+	maxMsgSize        int32
+	duplicateWindow   time.Duration
+	replicas          int
+	denyDelete        bool
+	denyPurge         bool
+	allowRollup       bool
 }
 
 func assertStreamConfig(t *testing.T, got jetstream.StreamConfig, want streamExpectation) {
@@ -177,8 +179,14 @@ func assertStreamConfig(t *testing.T, got jetstream.StreamConfig, want streamExp
 	if got.SubjectTransform != nil || got.RePublish != nil {
 		t.Fatalf("stream %q has an unexpected subject transform or republish", want.name)
 	}
-	if got.MaxMsgs != 0 || got.MaxMsgsPerSubject != 0 || got.MaxMsgSize != 0 {
-		t.Fatalf("stream %q has an unexpected finite message limit", want.name)
+	if got.MaxMsgs != 0 {
+		t.Fatalf("stream %q has an unexpected finite message count limit %d", want.name, got.MaxMsgs)
+	}
+	if got.MaxMsgsPerSubject != want.maxMsgsPerSubject {
+		t.Fatalf("stream %q max msgs per subject = %d; want %d", want.name, got.MaxMsgsPerSubject, want.maxMsgsPerSubject)
+	}
+	if got.MaxMsgSize != want.maxMsgSize {
+		t.Fatalf("stream %q max msg size = %d; want %d", want.name, got.MaxMsgSize, want.maxMsgSize)
 	}
 	if got.MaxAge != want.maxAge {
 		t.Fatalf("stream %q max age = %v; want %v", want.name, got.MaxAge, want.maxAge)
@@ -228,33 +236,52 @@ func defaultInvalidationsExpectation() streamExpectation {
 	}
 }
 
-// TestEnsureStreamsCreatesBothStreamsWithExactConfig pins the whole
-// provisioning contract: exactly the two named streams, the scope-qualified
+func defaultThreadsExpectation() streamExpectation {
+	return streamExpectation{
+		name:              ThreadsStreamName,
+		subjects:          []string{ThreadsStreamSubjects},
+		maxAge:            DefaultThreadsMaxAge,
+		maxBytes:          DefaultThreadsMaxBytes,
+		maxMsgsPerSubject: DefaultThreadsMaxMsgsPerSubject,
+		maxMsgSize:        DefaultThreadsMaxMsgSize,
+		duplicateWindow:   DefaultDuplicateWindow,
+		replicas:          DefaultReplicas,
+		denyDelete:        false,
+		denyPurge:         false,
+		allowRollup:       false,
+	}
+}
+
+// TestEnsureStreamsCreatesAllStreamsWithExactConfig pins the whole
+// provisioning contract: exactly the three named streams, the scope-qualified
 // wildcard filters, file storage, limits retention with bounded age/bytes, the
-// dedupe window, replicas, old-discard, and append-only events.
-func TestEnsureStreamsCreatesBothStreamsWithExactConfig(t *testing.T) {
+// dedupe window, replicas, old-discard, append-only events, and per-subject
+// bounds on KODEMA_THREADS.
+func TestEnsureStreamsCreatesAllStreamsWithExactConfig(t *testing.T) {
 	admin := newFakeStreamAdmin()
 	client := newStreamsTestClient(admin)
 	if err := client.EnsureStreams(context.Background(), StreamConfig{}); err != nil {
 		t.Fatalf("EnsureStreams: %v", err)
 	}
 	created := admin.createdConfigs()
-	if len(created) != 2 {
-		t.Fatalf("created streams = %d; want exactly 2", len(created))
+	if len(created) != 3 {
+		t.Fatalf("created streams = %d; want exactly 3", len(created))
 	}
-	if created[0].Name != EventsStreamName || created[1].Name != InvalidationsStreamName {
-		t.Fatalf("created streams = %q, %q; want %q, %q",
-			created[0].Name, created[1].Name, EventsStreamName, InvalidationsStreamName)
+	if created[0].Name != EventsStreamName || created[1].Name != InvalidationsStreamName || created[2].Name != ThreadsStreamName {
+		t.Fatalf("created streams = %q, %q, %q; want %q, %q, %q",
+			created[0].Name, created[1].Name, created[2].Name,
+			EventsStreamName, InvalidationsStreamName, ThreadsStreamName)
 	}
 	assertStreamConfig(t, created[0], defaultEventsExpectation())
 	assertStreamConfig(t, created[1], defaultInvalidationsExpectation())
+	assertStreamConfig(t, created[2], defaultThreadsExpectation())
 	if updated := admin.updatedConfigs(); len(updated) != 0 {
 		t.Fatalf("fresh provisioning updated %d streams; want 0", len(updated))
 	}
-	// Only the two contract stream names were looked up or created. The seam
+	// Only the three contract stream names were looked up or created. The seam
 	// has no consumer surface, so provisioning cannot create a consumer.
 	for _, name := range admin.lookupNames() {
-		if name != EventsStreamName && name != InvalidationsStreamName {
+		if name != EventsStreamName && name != InvalidationsStreamName && name != ThreadsStreamName {
 			t.Fatalf("provisioning touched unrelated stream %q", name)
 		}
 	}
@@ -268,8 +295,8 @@ func TestEnsureStreamsIsIdempotent(t *testing.T) {
 			t.Fatalf("EnsureStreams attempt %d: %v", attempt, err)
 		}
 	}
-	if created := admin.createdConfigs(); len(created) != 2 {
-		t.Fatalf("created streams = %d; want 2", len(created))
+	if created := admin.createdConfigs(); len(created) != 3 {
+		t.Fatalf("created streams = %d; want 3", len(created))
 	}
 	if updated := admin.updatedConfigs(); len(updated) != 0 {
 		t.Fatalf("repeat provisioning updated %d streams; want 0", len(updated))
@@ -290,13 +317,20 @@ func TestEnsureStreamsUpdatesOnlyChangedLimits(t *testing.T) {
 			DuplicateWindow: 2 * time.Hour,
 		},
 		Invalidations: StreamRetention{MaxBytes: 64 << 20},
+		Threads: StreamRetention{
+			MaxAge:            7 * 24 * time.Hour,
+			MaxBytes:          1 << 30,
+			DuplicateWindow:   30 * time.Minute,
+			MaxMsgsPerSubject: 1000,
+			MaxMsgSize:        32 << 10,
+		},
 	})
 	if err != nil {
 		t.Fatalf("EnsureStreams with changed limits: %v", err)
 	}
 	updated := admin.updatedConfigs()
-	if len(updated) != 2 {
-		t.Fatalf("updated streams = %d; want 2", len(updated))
+	if len(updated) != 3 {
+		t.Fatalf("updated streams = %d; want 3", len(updated))
 	}
 	assertStreamConfig(t, updated[0], streamExpectation{
 		name:            EventsStreamName,
@@ -316,9 +350,19 @@ func TestEnsureStreamsUpdatesOnlyChangedLimits(t *testing.T) {
 		duplicateWindow: DefaultDuplicateWindow,
 		replicas:        DefaultReplicas,
 	})
+	assertStreamConfig(t, updated[2], streamExpectation{
+		name:              ThreadsStreamName,
+		subjects:          []string{ThreadsStreamSubjects},
+		maxAge:            7 * 24 * time.Hour,
+		maxBytes:          1 << 30,
+		maxMsgsPerSubject: 1000,
+		maxMsgSize:        32 << 10,
+		duplicateWindow:   30 * time.Minute,
+		replicas:          DefaultReplicas,
+	})
 	// Limits changes never recreate or delete a stream.
-	if created := admin.createdConfigs(); len(created) != 2 {
-		t.Fatalf("created streams after a limits update = %d; want 2", len(created))
+	if created := admin.createdConfigs(); len(created) != 3 {
+		t.Fatalf("created streams after a limits update = %d; want 3", len(created))
 	}
 }
 
@@ -551,7 +595,15 @@ func TestEnsureStreamsValidatesConfig(t *testing.T) {
 		{"negative events age", StreamConfig{Events: StreamRetention{MaxAge: -time.Second}}},
 		{"negative events bytes", StreamConfig{Events: StreamRetention{MaxBytes: -1}}},
 		{"negative events dedupe", StreamConfig{Events: StreamRetention{DuplicateWindow: -time.Second}}},
+		{"events per-subject limit refused", StreamConfig{Events: StreamRetention{MaxMsgsPerSubject: 100}}},
+		{"events msg size limit refused", StreamConfig{Events: StreamRetention{MaxMsgSize: 1024}}},
 		{"negative invalidation age", StreamConfig{Invalidations: StreamRetention{MaxAge: -time.Second}}},
+		{"invalidations per-subject limit refused", StreamConfig{Invalidations: StreamRetention{MaxMsgsPerSubject: 100}}},
+		{"invalidations msg size limit refused", StreamConfig{Invalidations: StreamRetention{MaxMsgSize: 1024}}},
+		{"negative threads age", StreamConfig{Threads: StreamRetention{MaxAge: -time.Second}}},
+		{"negative threads bytes", StreamConfig{Threads: StreamRetention{MaxBytes: -1}}},
+		{"negative threads per-subject limit", StreamConfig{Threads: StreamRetention{MaxMsgsPerSubject: -1}}},
+		{"negative threads msg size limit", StreamConfig{Threads: StreamRetention{MaxMsgSize: -1}}},
 		{"dedupe above default age", StreamConfig{Events: StreamRetention{MaxAge: 30 * time.Minute}}},
 		{"dedupe below server minimum", StreamConfig{Events: StreamRetention{DuplicateWindow: 50 * time.Millisecond}}},
 		{"negative replicas", StreamConfig{Replicas: -1}},
@@ -607,8 +659,8 @@ func TestEnsureStreamsAdoptsAStreamCreatedByAnotherProcess(t *testing.T) {
 		t.Fatalf("EnsureStreams after a create race: %v", err)
 	}
 	created := admin.createdConfigs()
-	if len(created) != 1 || created[0].Name != InvalidationsStreamName {
-		t.Fatalf("created streams = %v; want only %q", created, InvalidationsStreamName)
+	if len(created) != 2 || created[0].Name != InvalidationsStreamName || created[1].Name != ThreadsStreamName {
+		t.Fatalf("created streams = %v; want %q and %q", created, InvalidationsStreamName, ThreadsStreamName)
 	}
 	if updated := admin.updatedConfigs(); len(updated) != 0 {
 		t.Fatalf("adopting an equal stream updated %d streams; want 0", len(updated))
@@ -638,8 +690,8 @@ func TestEnsureStreamsResumesAfterPartialCreation(t *testing.T) {
 	if err := client.EnsureStreams(context.Background(), StreamConfig{}); err != nil {
 		t.Fatalf("EnsureStreams retry: %v", err)
 	}
-	if created := admin.createdConfigs(); len(created) != 2 {
-		t.Fatalf("created streams after retry = %d; want 2", len(created))
+	if created := admin.createdConfigs(); len(created) != 3 {
+		t.Fatalf("created streams after retry = %d; want 3", len(created))
 	}
 	if updated := admin.updatedConfigs(); len(updated) != 0 {
 		t.Fatalf("retry updated %d streams; want 0", len(updated))
@@ -664,8 +716,8 @@ func TestEnsureStreamsConcurrentCallsConverge(t *testing.T) {
 			t.Fatalf("concurrent EnsureStreams: %v", err)
 		}
 	}
-	if created := admin.createdConfigs(); len(created) != 2 {
-		t.Fatalf("concurrent provisioning created %d streams; want 2", len(created))
+	if created := admin.createdConfigs(); len(created) != 3 {
+		t.Fatalf("concurrent provisioning created %d streams; want 3", len(created))
 	}
 	if updated := admin.updatedConfigs(); len(updated) != 0 {
 		t.Fatalf("concurrent provisioning updated %d streams; want 0", len(updated))
@@ -682,7 +734,10 @@ func TestStreamSubjectsMatchAdapterSubjectBuilders(t *testing.T) {
 	if InvalidationsStreamSubjects != "kodema.v1.*.*.invalidations" {
 		t.Fatalf("invalidations stream subjects = %q", InvalidationsStreamSubjects)
 	}
-	for _, filter := range []string{EventsStreamSubjects, InvalidationsStreamSubjects} {
+	if ThreadsStreamSubjects != "kodema.v1.*.*.thread.*" {
+		t.Fatalf("threads stream subjects = %q", ThreadsStreamSubjects)
+	}
+	for _, filter := range []string{EventsStreamSubjects, InvalidationsStreamSubjects, ThreadsStreamSubjects} {
 		if err := validateStreamSubjectFilter(filter); err != nil {
 			t.Fatalf("stream filter %q is not a valid NATS stream subject: %v", filter, err)
 		}
@@ -708,6 +763,24 @@ func TestStreamSubjectsMatchAdapterSubjectBuilders(t *testing.T) {
 			t.Fatalf("invalidations filter %q does not capture adapter subject %q",
 				InvalidationsStreamSubjects, invalidations)
 		}
+		if scope.ProjectScoped() {
+			threadSubj, err := broker.ThreadSubject(scope, id.TaskID("task-1"))
+			if err != nil {
+				t.Fatalf("ThreadSubject(%+v): %v", scope, err)
+			}
+			if !subjectMatchesFilter(ThreadsStreamSubjects, string(threadSubj)) {
+				t.Fatalf("threads filter %q does not capture adapter subject %q",
+					ThreadsStreamSubjects, threadSubj)
+			}
+			liveSubj, err := broker.ThreadLiveSubject(scope, id.TaskID("task-1"))
+			if err != nil {
+				t.Fatalf("ThreadLiveSubject(%+v): %v", scope, err)
+			}
+			if subjectMatchesFilter(ThreadsStreamSubjects, string(liveSubj)) {
+				t.Fatalf("threads filter %q must not capture ephemeral thread-live subject %q",
+					ThreadsStreamSubjects, liveSubj)
+			}
+		}
 	}
 
 	if subjectMatchesFilter(EventsStreamSubjects, "kodema.v1.tenant-a.project-a.ingress") {
@@ -716,15 +789,94 @@ func TestStreamSubjectsMatchAdapterSubjectBuilders(t *testing.T) {
 	if subjectMatchesFilter(InvalidationsStreamSubjects, "kodema.v1.tenant-a.project-a.logs.execution-1") {
 		t.Fatal("the invalidations filter captured a log subject")
 	}
+	if subjectMatchesFilter(ThreadsStreamSubjects, "kodema.v1.tenant-a.project-a.events") {
+		t.Fatal("the threads filter captured an events subject")
+	}
+}
+
+// TestEnsureStreamsThreadsRejectsIdentityConflictsAndUpdatesManagedLimits pins
+// that KODEMA_THREADS rejects identity conflicts (e.g. DenyPurge=true,
+// MaxMsgs>0) while allowing updates to MaxMsgsPerSubject and MaxMsgSize, and
+// that KODEMA_INVALIDATIONS continues to reject unmanaged per-subject/size limits.
+func TestEnsureStreamsThreadsRejectsIdentityConflictsAndUpdatesManagedLimits(t *testing.T) {
+	// Existing KODEMA_THREADS with changed MaxMsgsPerSubject/MaxMsgSize updates in place.
+	admin := newFakeStreamAdmin()
+	admin.seed(eventsStreamConfig(StreamConfig{}))
+	admin.seed(invalidationsStreamConfig(StreamConfig{}))
+	seeded := threadsStreamConfig(StreamConfig{})
+	seeded.MaxMsgsPerSubject = 500
+	seeded.MaxMsgSize = 16 << 10
+	admin.seed(seeded)
+
+	client := newStreamsTestClient(admin)
+	if err := client.EnsureStreams(context.Background(), StreamConfig{}); err != nil {
+		t.Fatalf("EnsureStreams updating KODEMA_THREADS limits: %v", err)
+	}
+	updated := admin.updatedConfigs()
+	if len(updated) != 1 || updated[0].Name != ThreadsStreamName {
+		t.Fatalf("updated = %v; want only %q", updated, ThreadsStreamName)
+	}
+	assertStreamConfig(t, updated[0], defaultThreadsExpectation())
+
+	// KODEMA_THREADS still rejects DenyPurge=true and finite MaxMsgs.
+	for _, tc := range []struct {
+		reason string
+		mutate func(*jetstream.StreamConfig)
+	}{
+		{"deny-purge", func(cfg *jetstream.StreamConfig) { cfg.DenyPurge = true }},
+		{"message count limit", func(cfg *jetstream.StreamConfig) { cfg.MaxMsgs = 50 }},
+		{"rollup", func(cfg *jetstream.StreamConfig) { cfg.AllowRollup = true }},
+	} {
+		t.Run("threads-"+tc.reason, func(t *testing.T) {
+			a := newFakeStreamAdmin()
+			a.seed(eventsStreamConfig(StreamConfig{}))
+			a.seed(invalidationsStreamConfig(StreamConfig{}))
+			bad := threadsStreamConfig(StreamConfig{})
+			tc.mutate(&bad)
+			a.seed(bad)
+
+			err := newStreamsTestClient(a).EnsureStreams(context.Background(), StreamConfig{})
+			if err == nil {
+				t.Fatalf("EnsureStreams adopted conflicting KODEMA_THREADS (%s)", tc.reason)
+			}
+			if class, _ := fault.ClassOf(err); class != fault.VersionConflict {
+				t.Fatalf("fault class = %q; want version_conflict", class)
+			}
+		})
+	}
+
+	// KODEMA_INVALIDATIONS still refuses MaxMsgsPerSubject and MaxMsgSize.
+	for _, tc := range []struct {
+		reason string
+		mutate func(*jetstream.StreamConfig)
+	}{
+		{"per-subject message limit", func(cfg *jetstream.StreamConfig) { cfg.MaxMsgsPerSubject = 10 }},
+		{"message size limit", func(cfg *jetstream.StreamConfig) { cfg.MaxMsgSize = 1024 }},
+	} {
+		t.Run("invalidations-"+tc.reason, func(t *testing.T) {
+			a := newFakeStreamAdmin()
+			a.seed(eventsStreamConfig(StreamConfig{}))
+			bad := invalidationsStreamConfig(StreamConfig{})
+			tc.mutate(&bad)
+			a.seed(bad)
+
+			err := newStreamsTestClient(a).EnsureStreams(context.Background(), StreamConfig{})
+			if err == nil {
+				t.Fatalf("EnsureStreams adopted conflicting KODEMA_INVALIDATIONS (%s)", tc.reason)
+			}
+			if class, _ := fault.ClassOf(err); class != fault.VersionConflict {
+				t.Fatalf("fault class = %q; want version_conflict", class)
+			}
+		})
+	}
 }
 
 // validateStreamSubjectFilter checks the exact NATS stream-filter grammar used
-// by the two contract streams: a five-token scope-qualified subject with one
-// single-token wildcard for the tenant and one for the project.
+// by the three contract streams.
 func validateStreamSubjectFilter(filter string) error {
 	tokens := strings.Split(filter, ".")
-	if len(tokens) != 5 {
-		return fmt.Errorf("has %d tokens; want 5", len(tokens))
+	if len(tokens) != 5 && len(tokens) != 6 {
+		return fmt.Errorf("has %d tokens; want 5 or 6", len(tokens))
 	}
 	for _, token := range tokens {
 		if token == "" || strings.ContainsAny(token, " \t\r\n") {
@@ -739,6 +891,14 @@ func validateStreamSubjectFilter(filter string) error {
 	}
 	switch tokens[4] {
 	case "events", "invalidations":
+		if len(tokens) != 5 {
+			return fmt.Errorf("kind %q has %d tokens; want 5", tokens[4], len(tokens))
+		}
+		return nil
+	case "thread":
+		if len(tokens) != 6 || tokens[5] != "*" {
+			return fmt.Errorf("thread filter must end in .*")
+		}
 		return nil
 	default:
 		return fmt.Errorf("has unknown kind %q", tokens[4])

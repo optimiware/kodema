@@ -10,22 +10,26 @@ import (
 	natsdriver "github.com/optimiware/kodema/internal/server/drivers/nats"
 )
 
-// StreamConfig configures the two JetStream streams the production composition
-// provisions before any publication loop starts. The zero value selects the
-// driver's documented defaults, so an installation that does not tune
-// retention still gets the declared stream shape.
+// StreamConfig configures the three JetStream streams the production
+// composition provisions before any publication loop starts. The zero value
+// selects the driver's documented defaults, so an installation that does not
+// tune retention still gets the declared stream shape.
 type StreamConfig struct {
 	Events        StreamRetention
 	Invalidations StreamRetention
+	Threads       StreamRetention
 	Replicas      int
 }
 
 // StreamRetention configures one stream's bounded retention and deduplication
-// window. A zero field selects that stream's default.
+// window. A zero field selects that stream's default. MaxMsgsPerSubject and
+// MaxMsgSize are managed only on KODEMA_THREADS.
 type StreamRetention struct {
-	MaxAge          time.Duration
-	MaxBytes        int64
-	DuplicateWindow time.Duration
+	MaxAge            time.Duration
+	MaxBytes          int64
+	DuplicateWindow   time.Duration
+	MaxMsgsPerSubject int64
+	MaxMsgSize        int32
 }
 
 // streamMinimumDuplicateWindow mirrors the broker minimum the driver enforces,
@@ -42,10 +46,13 @@ func (config *StreamConfig) validate() error {
 	if config == nil {
 		return nil
 	}
-	if err := config.Events.validate("events", natsdriver.DefaultEventsMaxAge); err != nil {
+	if err := config.Events.validate("events", natsdriver.DefaultEventsMaxAge, false); err != nil {
 		return err
 	}
-	if err := config.Invalidations.validate("invalidations", natsdriver.DefaultInvalidationsMaxAge); err != nil {
+	if err := config.Invalidations.validate("invalidations", natsdriver.DefaultInvalidationsMaxAge, false); err != nil {
+		return err
+	}
+	if err := config.Threads.validate("threads", natsdriver.DefaultThreadsMaxAge, true); err != nil {
 		return err
 	}
 	if config.Replicas < 0 || config.Replicas > streamMaxReplicas {
@@ -55,7 +62,7 @@ func (config *StreamConfig) validate() error {
 	return nil
 }
 
-func (retention StreamRetention) validate(kind string, defaultMaxAge time.Duration) error {
+func (retention StreamRetention) validate(kind string, defaultMaxAge time.Duration, allowMessageLimits bool) error {
 	if retention.MaxAge < 0 {
 		return fault.New(fault.InvalidInput, kind+" stream max age is negative")
 	}
@@ -68,6 +75,21 @@ func (retention StreamRetention) validate(kind string, defaultMaxAge time.Durati
 	if retention.DuplicateWindow > 0 && retention.DuplicateWindow < streamMinimumDuplicateWindow {
 		return fault.New(fault.InvalidInput, fmt.Sprintf(
 			"%s stream duplicate window is below the broker minimum of %s", kind, streamMinimumDuplicateWindow))
+	}
+	if allowMessageLimits {
+		if retention.MaxMsgsPerSubject < 0 {
+			return fault.New(fault.InvalidInput, kind+" stream max msgs per subject is negative")
+		}
+		if retention.MaxMsgSize < 0 {
+			return fault.New(fault.InvalidInput, kind+" stream max msg size is negative")
+		}
+	} else {
+		if retention.MaxMsgsPerSubject != 0 {
+			return fault.New(fault.InvalidInput, kind+" stream does not allow per-subject message limit")
+		}
+		if retention.MaxMsgSize != 0 {
+			return fault.New(fault.InvalidInput, kind+" stream does not allow message size limit")
+		}
 	}
 	maxAge := retention.MaxAge
 	if maxAge == 0 {
@@ -99,6 +121,13 @@ func (config *StreamConfig) driverConfig() natsdriver.StreamConfig {
 			MaxAge:          config.Invalidations.MaxAge,
 			MaxBytes:        config.Invalidations.MaxBytes,
 			DuplicateWindow: config.Invalidations.DuplicateWindow,
+		},
+		Threads: natsdriver.StreamRetention{
+			MaxAge:            config.Threads.MaxAge,
+			MaxBytes:          config.Threads.MaxBytes,
+			DuplicateWindow:   config.Threads.DuplicateWindow,
+			MaxMsgsPerSubject: config.Threads.MaxMsgsPerSubject,
+			MaxMsgSize:        config.Threads.MaxMsgSize,
 		},
 		Replicas: config.Replicas,
 	}

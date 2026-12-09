@@ -28,6 +28,7 @@ type publicHandler struct {
 	llmProxy       http.Handler
 	eventStream    *projectEventStreamHandler
 	pipelineRender *pipelineRenderHandler
+	threadRoom     *threadRoomHandler
 }
 
 func newPublicHandler(
@@ -38,6 +39,7 @@ func newPublicHandler(
 	llmProxy http.Handler,
 	eventStream *projectEventStreamHandler,
 	pipelineRender *pipelineRenderHandler,
+	threadRoom *threadRoomHandler,
 ) http.Handler {
 	return &publicHandler{
 		rest:           rest,
@@ -47,6 +49,7 @@ func newPublicHandler(
 		llmProxy:       llmProxy,
 		eventStream:    eventStream,
 		pipelineRender: pipelineRender,
+		threadRoom:     threadRoom,
 	}
 }
 
@@ -67,6 +70,16 @@ func (handler *publicHandler) ServeHTTP(writer http.ResponseWriter, request *htt
 		if handler.eventStream != nil {
 			if projectID, ok := api.ParseProjectEventStreamPath(request.URL.Path); ok {
 				handler.eventStream.ServeProjectStream(writer, request, projectID)
+				return
+			}
+		}
+		if handler.threadRoom != nil {
+			if projectID, taskID, ok := api.ParseTaskThreadStreamPath(request.URL.Path); ok {
+				handler.threadRoom.ServeThreadStream(writer, request, projectID, taskID)
+				return
+			}
+			if projectID, taskID, ok := api.ParseTaskThreadPath(request.URL.Path); ok {
+				handler.threadRoom.ServeThreadPublish(writer, request, projectID, taskID)
 				return
 			}
 		}

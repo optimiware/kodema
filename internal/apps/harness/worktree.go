@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -290,11 +291,53 @@ func (m *GitWorktreeManager) CommitAndPush(ctx context.Context, checkout Worktre
 		return WorktreePushResult{}, fmt.Errorf("push task branch %s: %w", expectedBranch, err)
 	}
 
+	baseCommit := strings.TrimSpace(checkout.BaseCommit)
+	var filesChanged, linesAdded, linesDeleted int
+	if baseCommit != "" && candidate != "" && baseCommit != candidate &&
+		ValidGitRef(baseCommit) && ValidGitRef(candidate) {
+		if numstatRes, statErr := m.command(ctx, checkout.WorktreePath, nil, nil, "diff", "--numstat", baseCommit+".."+candidate, "--"); statErr == nil && numstatRes.ExitCode == 0 {
+			filesChanged, linesAdded, linesDeleted = ParseGitDiffNumstat(string(numstatRes.Stdout))
+		}
+	}
+
 	return WorktreePushResult{
-		Branch:    expectedBranch,
-		Candidate: candidate,
-		Committed: committed,
+		Branch:       expectedBranch,
+		Candidate:    candidate,
+		Committed:    committed,
+		BaseCommit:   baseCommit,
+		FilesChanged: filesChanged,
+		LinesAdded:   linesAdded,
+		LinesDeleted: linesDeleted,
 	}, nil
+}
+
+// ParseGitDiffNumstat parses `git diff --numstat` output into changed file
+// count and added/deleted line totals. Binary entries (`-\t-\t<path>`) count
+// as one changed file with zero added and zero deleted lines.
+func ParseGitDiffNumstat(output string) (filesChanged, linesAdded, linesDeleted int) {
+	for _, rawLine := range strings.Split(output, "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\t", 3)
+		if len(parts) < 3 || parts[2] == "" {
+			continue
+		}
+		if parts[0] == "-" && parts[1] == "-" {
+			filesChanged++
+			continue
+		}
+		added, errAdd := strconv.Atoi(parts[0])
+		deleted, errDel := strconv.Atoi(parts[1])
+		if errAdd != nil || errDel != nil || added < 0 || deleted < 0 {
+			continue
+		}
+		filesChanged++
+		linesAdded += added
+		linesDeleted += deleted
+	}
+	return filesChanged, linesAdded, linesDeleted
 }
 
 // Remove deletes an isolated task worktree cleanly.

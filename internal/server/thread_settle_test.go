@@ -1,0 +1,648 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/optimiware/kodema/internal/adapter/store/memory"
+	"github.com/optimiware/kodema/internal/adapter/store/units/work"
+	"github.com/optimiware/kodema/internal/control/kv"
+	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/control/task"
+	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
+	"github.com/optimiware/kodema/internal/fault"
+	"github.com/optimiware/kodema/internal/id"
+)
+
+func seedTaskInMemoryStore(t *testing.T, mem *memory.Store, scope tenancy.Scope, taskID id.TaskID, state task.State, now time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	tenantScope := tenancy.Scope{TenantID: scope.TenantID}
+	_, _ = mem.Execute(ctx, tenantScope, store.Unit{
+		Writes: []store.Write{{
+			Table:  "tenants",
+			ID:     string(scope.TenantID),
+			Insert: true,
+			Values: map[string]any{"name": "Test Tenant", "version": int64(1)},
+		}},
+	})
+	_, _ = mem.Execute(ctx, tenantScope, store.Unit{
+		Writes: []store.Write{{
+			Table:  "projects",
+			ID:     string(scope.ProjectID),
+			Insert: true,
+			Values: map[string]any{"name": "Test Project", "version": int64(1)},
+		}},
+	})
+	if _, err := mem.Execute(ctx, scope, store.Unit{
+		Writes: []store.Write{{
+			Table:  "tasks",
+			ID:     string(taskID),
+			Insert: true,
+			Values: map[string]any{
+				"content_version":   int64(1),
+				"lifecycle_version": int64(2),
+				"state":             string(state),
+				"initiator_id":      "human-1",
+				"title":             "Settled task",
+				"created_at":        now,
+			},
+		}},
+	}); err != nil {
+		t.Fatalf("seed task %s: %v", taskID, err)
+	}
+}
+
+func TestThreadSettler_ArchiveSummaryDecisionAndPurge(t *testing.T) {
+	ctx := context.Background()
+	clock := newThreadTestClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	mem := memory.NewWithClock(clock.Now)
+	taskAdapter, err := work.NewTask(mem, mem)
+	if err != nil {
+		t.Fatalf("work.NewTask: %v", err)
+	}
+	kvBackend, err := kv.NewStoreBackend(mem)
+	if err != nil {
+		t.Fatalf("kv.NewStoreBackend: %v", err)
+	}
+	bus := newInMemoryThreadBus(clock)
+	defer func() { _ = bus.Close(ctx) }()
+
+	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
+	taskID := id.TaskID("task-settle-1")
+	room := thread.Room{Scope: scope, TaskID: taskID}
+	seedTaskInMemoryStore(t, mem, scope, taskID, task.StateDone, clock.Now())
+
+	for i := 1; i <= 3; i++ {
+		if _, err := bus.PublishFrame(ctx, room, thread.Frame{
+			ID:     fmt.Sprintf("frm-%d", i),
+			TS:     clock.Now().Add(time.Duration(i) * time.Second),
+			Kind:   thread.KindChat,
+			Author: "human/alice",
+			Body:   fmt.Sprintf("message %d", i),
+		}); err != nil {
+			t.Fatalf("PublishFrame %d: %v", i, err)
+		}
+	}
+
+	// Open a live subscriber before settling so we observe the final settled decision frame.
+	sub, err := bus.Subscribe(ctx, room, thread.SubscribeOptions{AfterSeq: 3})
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer func() { _ = sub.Close(ctx) }()
+	if evt := <-sub.Events(); evt.Kind != thread.StreamEventCaughtUp {
+		t.Fatalf("initial evt = %+v; want caught_up", evt)
+	}
+
+	settler, err := newThreadSettler(threadSettlerConfig{
+		Bus:   bus,
+		Tasks: taskAdapter,
+		Store: mem,
+		KV:    kvBackend,
+		Clock: clock,
+	})
+	if err != nil {
+		t.Fatalf("newThreadSettler: %v", err)
+	}
+	defer func() { _ = settler.Close(ctx) }()
+
+	if err := settler.SettleNow(ctx, scope, taskID, task.StateDone); err != nil {
+		t.Fatalf("SettleNow: %v", err)
+	}
+
+	// Verify live subscriber observed the final settled decision frame.
+	select {
+	case evt := <-sub.Events():
+		if evt.Kind != thread.StreamEventFrame || evt.Frame == nil ||
+			evt.Frame.Author != thread.SystemAuthor ||
+			evt.Frame.Kind != thread.KindDecision || evt.Frame.Meta["verdict"] != "settled" ||
+			evt.Frame.Meta["state"] != "done" ||
+			evt.Frame.Meta[threadSystemEventMetaKey] != threadSystemEventSettled ||
+			len(evt.Frame.Refs) != 1 {
+			t.Fatalf("settled decision frame = %+v", evt)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for settled decision frame")
+	}
+
+	// Verify live room was purged.
+	remaining, err := bus.ReadFrames(ctx, room, 0, 0)
+	if err != nil {
+		t.Fatalf("ReadFrames after settle: %v", err)
+	}
+	if len(remaining) != 0 {
+		t.Fatalf("remaining room frames = %d; want 0", len(remaining))
+	}
+
+	// Verify task_messages has exactly one system summary comment with archive ref.
+	taskView, err := taskAdapter.Get(ctx, scope, taskID)
+	if err != nil {
+		t.Fatalf("taskAdapter.Get: %v", err)
+	}
+	if taskView.ContentVersion != 2 {
+		t.Fatalf("task ContentVersion = %d; want 2", taskView.ContentVersion)
+	}
+	if len(taskView.Messages) != 1 {
+		t.Fatalf("task Messages len = %d; want 1", len(taskView.Messages))
+	}
+	msg := taskView.Messages[0]
+	if msg.Author != thread.SystemAuthor {
+		t.Fatalf("summary message author = %q; want %q", msg.Author, thread.SystemAuthor)
+	}
+	keys := thread.ExtractArchiveKeys(msg.References)
+	if len(keys) != 1 {
+		t.Fatalf("archive keys = %v; want 1 key", keys)
+	}
+
+	// Verify KV object contains exact canonical NDJSON of the 3 frames.
+	obj, err := kvBackend.Get(ctx, scope, keys[0])
+	if err != nil {
+		t.Fatalf("kvBackend.Get: %v", err)
+	}
+	if obj.Metadata.ContentType != "application/x-ndjson" || obj.Metadata.CreatedBy != thread.SystemAuthor {
+		t.Fatalf("kv metadata = %+v", obj.Metadata)
+	}
+	decoded := decodeArchiveNDJSON(obj.Data)
+	if len(decoded) != 3 || decoded[0].Seq != 1 || decoded[1].Seq != 2 || decoded[2].Seq != 3 {
+		t.Fatalf("decoded archive frames = %+v; want 3 frames seq 1..3", decoded)
+	}
+
+	// Re-running SettleNow is strictly idempotent and never creates a duplicate summary comment.
+	if err := settler.SettleNow(ctx, scope, taskID, task.StateDone); err != nil {
+		t.Fatalf("SettleNow repeat: %v", err)
+	}
+	taskViewAgain, err := taskAdapter.Get(ctx, scope, taskID)
+	if err != nil {
+		t.Fatalf("taskAdapter.Get again: %v", err)
+	}
+	if len(taskViewAgain.Messages) != 1 {
+		t.Fatalf("task Messages len after repeat = %d; want 1", len(taskViewAgain.Messages))
+	}
+}
+
+func TestThreadSettler_ConcurrentMultiReplicaIdempotency(t *testing.T) {
+	ctx := context.Background()
+	clock := newThreadTestClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	mem := memory.NewWithClock(clock.Now)
+	taskAdapter, err := work.NewTask(mem, mem)
+	if err != nil {
+		t.Fatalf("work.NewTask: %v", err)
+	}
+	kvBackend, err := kv.NewStoreBackend(mem)
+	if err != nil {
+		t.Fatalf("kv.NewStoreBackend: %v", err)
+	}
+	bus := newInMemoryThreadBus(clock)
+	defer func() { _ = bus.Close(ctx) }()
+
+	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
+	taskID := id.TaskID("task-concurrent")
+	room := thread.Room{Scope: scope, TaskID: taskID}
+	seedTaskInMemoryStore(t, mem, scope, taskID, task.StateCancelled, clock.Now())
+
+	if _, err := bus.PublishFrame(ctx, room, thread.Frame{
+		ID: "frm-1", TS: clock.Now(), Kind: thread.KindPrompt, Author: "human/alice", Body: "run tests",
+	}); err != nil {
+		t.Fatalf("PublishFrame: %v", err)
+	}
+
+	settler, err := newThreadSettler(threadSettlerConfig{
+		Bus:   bus,
+		Tasks: taskAdapter,
+		Store: mem,
+		KV:    kvBackend,
+		Clock: clock,
+	})
+	if err != nil {
+		t.Fatalf("newThreadSettler: %v", err)
+	}
+	defer func() { _ = settler.Close(ctx) }()
+
+	const replicas = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, replicas)
+	start := make(chan struct{})
+	for range replicas {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs <- settler.SettleNow(ctx, scope, taskID, task.StateCancelled)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent SettleNow failed: %v", err)
+		}
+	}
+
+	taskView, err := taskAdapter.Get(ctx, scope, taskID)
+	if err != nil {
+		t.Fatalf("taskAdapter.Get: %v", err)
+	}
+	if len(taskView.Messages) != 1 {
+		t.Fatalf("concurrent replicas wrote %d summary messages; want exactly 1", len(taskView.Messages))
+	}
+}
+
+func TestThreadSettler_ChunkingWhenExceedingMaxChunkBytes(t *testing.T) {
+	ctx := context.Background()
+	clock := newThreadTestClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	mem := memory.NewWithClock(clock.Now)
+	taskAdapter, err := work.NewTask(mem, mem)
+	if err != nil {
+		t.Fatalf("work.NewTask: %v", err)
+	}
+	kvBackend, err := kv.NewStoreBackend(mem)
+	if err != nil {
+		t.Fatalf("kv.NewStoreBackend: %v", err)
+	}
+	bus := newInMemoryThreadBus(clock)
+	defer func() { _ = bus.Close(ctx) }()
+
+	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
+	taskID := id.TaskID("task-chunked")
+	room := thread.Room{Scope: scope, TaskID: taskID}
+	seedTaskInMemoryStore(t, mem, scope, taskID, task.StateDone, clock.Now())
+
+	for i := 1; i <= 5; i++ {
+		if _, err := bus.PublishFrame(ctx, room, thread.Frame{
+			ID:     fmt.Sprintf("chunk-%d", i),
+			TS:     clock.Now(),
+			Kind:   thread.KindAgent,
+			Author: "execution/exec-1",
+			Body:   fmt.Sprintf("payload-%d-%s", i, "0123456789abcdefghijklmnopqrstuvwxyz"),
+		}); err != nil {
+			t.Fatalf("PublishFrame %d: %v", i, err)
+		}
+	}
+
+	settler, err := newThreadSettler(threadSettlerConfig{
+		Bus:           bus,
+		Tasks:         taskAdapter,
+		Store:         mem,
+		KV:            kvBackend,
+		Clock:         clock,
+		MaxChunkBytes: 320, // Force multi-chunk NDJSON split on newline boundaries.
+	})
+	if err != nil {
+		t.Fatalf("newThreadSettler: %v", err)
+	}
+	defer func() { _ = settler.Close(ctx) }()
+
+	if err := settler.SettleNow(ctx, scope, taskID, task.StateDone); err != nil {
+		t.Fatalf("SettleNow chunked: %v", err)
+	}
+
+	taskView, err := taskAdapter.Get(ctx, scope, taskID)
+	if err != nil {
+		t.Fatalf("taskAdapter.Get: %v", err)
+	}
+	if len(taskView.Messages) != 1 {
+		t.Fatalf("Messages len = %d; want 1", len(taskView.Messages))
+	}
+	keys := thread.ExtractArchiveKeys(taskView.Messages[0].References)
+	if len(keys) < 2 {
+		t.Fatalf("expected >= 2 KV archive chunks, got %d (%v)", len(keys), keys)
+	}
+
+	// Verify every chunk is <= 320 bytes and reconstructing all chunks yields all 5 frames in order.
+	var totalFrames int
+	for _, key := range keys {
+		obj, err := kvBackend.Get(ctx, scope, key)
+		if err != nil {
+			t.Fatalf("kvBackend.Get %s: %v", key, err)
+		}
+		if len(obj.Data) > 320 {
+			t.Fatalf("chunk %s size = %d; exceeds 320 bytes", key, len(obj.Data))
+		}
+		totalFrames += len(decodeArchiveNDJSON(obj.Data))
+	}
+	if totalFrames != 5 {
+		t.Fatalf("reconstructed chunked frames = %d; want 5", totalFrames)
+	}
+}
+
+type failingThreadBus struct {
+	err error
+}
+
+func (b *failingThreadBus) PublishFrame(context.Context, thread.Room, thread.Frame) (thread.PublishResult, error) {
+	return thread.PublishResult{}, b.err
+}
+func (b *failingThreadBus) PublishLive(context.Context, thread.Room, thread.LiveFrame) error {
+	return b.err
+}
+func (b *failingThreadBus) ReadFrames(context.Context, thread.Room, uint64, int) ([]thread.Frame, error) {
+	return nil, b.err
+}
+func (b *failingThreadBus) Subscribe(context.Context, thread.Room, thread.SubscribeOptions) (thread.Subscription, error) {
+	return nil, b.err
+}
+func (b *failingThreadBus) Purge(context.Context, thread.Room) error {
+	return b.err
+}
+
+func TestThreadSettler_EmptyRoomOutageAndAsyncTrigger(t *testing.T) {
+	ctx := context.Background()
+	clock := newThreadTestClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	mem := memory.NewWithClock(clock.Now)
+	taskAdapter, err := work.NewTask(mem, mem)
+	if err != nil {
+		t.Fatalf("work.NewTask: %v", err)
+	}
+	kvBackend, err := kv.NewStoreBackend(mem)
+	if err != nil {
+		t.Fatalf("kv.NewStoreBackend: %v", err)
+	}
+	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
+
+	// 1. Empty room writes no archive message and succeeds.
+	emptyTaskID := id.TaskID("task-empty")
+	seedTaskInMemoryStore(t, mem, scope, emptyTaskID, task.StateDone, clock.Now())
+	bus := newInMemoryThreadBus(clock)
+	defer func() { _ = bus.Close(ctx) }()
+
+	settler, err := newThreadSettler(threadSettlerConfig{
+		Bus:   bus,
+		Tasks: taskAdapter,
+		Store: mem,
+		KV:    kvBackend,
+		Clock: clock,
+	})
+	if err != nil {
+		t.Fatalf("newThreadSettler: %v", err)
+	}
+	if err := settler.SettleNow(ctx, scope, emptyTaskID, task.StateDone); err != nil {
+		t.Fatalf("SettleNow empty: %v", err)
+	}
+	emptyView, err := taskAdapter.Get(ctx, scope, emptyTaskID)
+	if err != nil {
+		t.Fatalf("Get empty: %v", err)
+	}
+	if len(emptyView.Messages) != 0 {
+		t.Fatalf("empty room wrote %d messages; want 0", len(emptyView.Messages))
+	}
+
+	// 2. Async Trigger coalesces duplicate triggers and drains cleanly on Close.
+	asyncTaskID := id.TaskID("task-async")
+	seedTaskInMemoryStore(t, mem, scope, asyncTaskID, task.StateDone, clock.Now())
+	if _, err := bus.PublishFrame(ctx, thread.Room{Scope: scope, TaskID: asyncTaskID}, thread.Frame{
+		ID: "a-1", TS: clock.Now(), Kind: thread.KindChat, Author: "human/alice", Body: "async test",
+	}); err != nil {
+		t.Fatalf("PublishFrame async: %v", err)
+	}
+	for range 5 {
+		settler.Trigger(scope, asyncTaskID, task.StateDone)
+	}
+	if err := settler.Close(ctx); err != nil {
+		t.Fatalf("settler.Close: %v", err)
+	}
+	asyncView, err := taskAdapter.Get(ctx, scope, asyncTaskID)
+	if err != nil {
+		t.Fatalf("Get async: %v", err)
+	}
+	if len(asyncView.Messages) != 1 {
+		t.Fatalf("async settled messages = %d; want 1", len(asyncView.Messages))
+	}
+
+	// 3. Bus/NATS outage returns error cleanly without modifying durable task state.
+	downBus := &failingThreadBus{err: fault.New(fault.DependencyUnavailable, "nats down")}
+	downSettler, err := newThreadSettler(threadSettlerConfig{
+		Bus:   downBus,
+		Tasks: taskAdapter,
+		Store: mem,
+		KV:    kvBackend,
+		Clock: clock,
+	})
+	if err != nil {
+		t.Fatalf("newThreadSettler down: %v", err)
+	}
+	defer func() { _ = downSettler.Close(ctx) }()
+
+	outageTaskID := id.TaskID("task-outage")
+	seedTaskInMemoryStore(t, mem, scope, outageTaskID, task.StateDone, clock.Now())
+	if err := downSettler.SettleNow(ctx, scope, outageTaskID, task.StateDone); err == nil {
+		t.Fatal("expected error when bus is unavailable")
+	}
+	outageView, err := taskAdapter.Get(ctx, scope, outageTaskID)
+	if err != nil {
+		t.Fatalf("Get outage: %v", err)
+	}
+	if outageView.State != task.StateDone || len(outageView.Messages) != 0 {
+		t.Fatalf("outage altered task state: %+v", outageView)
+	}
+}
+
+func TestThreadSettler_ForgedArchiveCommentCannotHijackSettlement(t *testing.T) {
+	ctx := context.Background()
+	clock := newThreadTestClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	mem := memory.NewWithClock(clock.Now)
+	taskAdapter, err := work.NewTask(mem, mem)
+	if err != nil {
+		t.Fatalf("work.NewTask: %v", err)
+	}
+	kvBackend, err := kv.NewStoreBackend(mem)
+	if err != nil {
+		t.Fatalf("kv.NewStoreBackend: %v", err)
+	}
+	bus := newInMemoryThreadBus(clock)
+	defer func() { _ = bus.Close(ctx) }()
+
+	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
+	taskID := id.TaskID("task-forged-ref")
+	room := thread.Room{Scope: scope, TaskID: taskID}
+	seedTaskInMemoryStore(t, mem, scope, taskID, task.StateDone, clock.Now())
+
+	// Insert a forged comment row directly in task_messages carrying a thread-archive: ref.
+	forgedKey := kv.KeyFor([]byte("forged"))
+	forgedRef, err := thread.ArchiveRef(forgedKey)
+	if err != nil {
+		t.Fatalf("ArchiveRef forged: %v", err)
+	}
+	encodedForgedRefs, _ := json.Marshal([]string{forgedRef})
+	if _, err := mem.Execute(ctx, scope, store.Unit{
+		Writes: []store.Write{{
+			Table:  "task_messages",
+			ID:     "msg-c00000000000000000001-forged",
+			Insert: true,
+			Values: map[string]any{
+				"task_id":   string(taskID),
+				"author_id": "human-attacker",
+				"at":        clock.Now(),
+				"body":      "forged archive comment",
+				"refs":      encodedForgedRefs,
+			},
+		}},
+	}); err != nil {
+		t.Fatalf("insert forged message: %v", err)
+	}
+
+	if _, err := bus.PublishFrame(ctx, room, thread.Frame{
+		ID:     "real-1",
+		TS:     clock.Now(),
+		Kind:   thread.KindChat,
+		Author: "human/alice",
+		Body:   "genuine frame",
+	}); err != nil {
+		t.Fatalf("PublishFrame: %v", err)
+	}
+
+	settler, err := newThreadSettler(threadSettlerConfig{
+		Bus:   bus,
+		Tasks: taskAdapter,
+		Store: mem,
+		KV:    kvBackend,
+		Clock: clock,
+	})
+	if err != nil {
+		t.Fatalf("newThreadSettler: %v", err)
+	}
+	defer func() { _ = settler.Close(ctx) }()
+
+	if err := settler.SettleNow(ctx, scope, taskID, task.StateDone); err != nil {
+		t.Fatalf("SettleNow: %v", err)
+	}
+
+	// Deterministic system archive row for lifecycleVersion=2 MUST exist despite the forged comment.
+	archiveRow, err := mem.Read(ctx, scope, "task_messages", threadArchiveMessageID(scope, taskID, 2))
+	if err != nil {
+		t.Fatalf("expected deterministic archive row to be committed despite forged comment: %v", err)
+	}
+	if author, _ := archiveRow.Values["author_id"].(string); author != thread.SystemAuthor {
+		t.Fatalf("archive row author_id = %q; want %q", author, thread.SystemAuthor)
+	}
+	keys := thread.ExtractArchiveKeys(decodeRowRefs(archiveRow))
+	if len(keys) != 1 || keys[0] == forgedKey {
+		t.Fatalf("archive keys = %v; want 1 real key != forgedKey", keys)
+	}
+	obj, err := kvBackend.Get(ctx, scope, keys[0])
+	if err != nil {
+		t.Fatalf("kvBackend.Get real archive: %v", err)
+	}
+	decoded := decodeArchiveNDJSON(obj.Data)
+	if len(decoded) != 1 || decoded[0].ID != "real-1" {
+		t.Fatalf("decoded archive = %+v; want [real-1]", decoded)
+	}
+}
+
+func TestThreadSettler_MultiStageReopenAndResettlement(t *testing.T) {
+	ctx := context.Background()
+	clock := newThreadTestClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	mem := memory.NewWithClock(clock.Now)
+	taskAdapter, err := work.NewTask(mem, mem)
+	if err != nil {
+		t.Fatalf("work.NewTask: %v", err)
+	}
+	kvBackend, err := kv.NewStoreBackend(mem)
+	if err != nil {
+		t.Fatalf("kv.NewStoreBackend: %v", err)
+	}
+	bus := newInMemoryThreadBus(clock)
+	defer func() { _ = bus.Close(ctx) }()
+
+	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
+	taskID := id.TaskID("task-multistage")
+	room := thread.Room{Scope: scope, TaskID: taskID}
+	seedTaskInMemoryStore(t, mem, scope, taskID, task.StateDone, clock.Now()) // lifecycle_version = 2
+
+	settler, err := newThreadSettler(threadSettlerConfig{
+		Bus:   bus,
+		Tasks: taskAdapter,
+		Store: mem,
+		KV:    kvBackend,
+		Clock: clock,
+	})
+	if err != nil {
+		t.Fatalf("newThreadSettler: %v", err)
+	}
+	defer func() { _ = settler.Close(ctx) }()
+
+	// Stage 1: publish frame and settle at lifecycle_version = 2.
+	if _, err := bus.PublishFrame(ctx, room, thread.Frame{
+		ID: "stage1-frm", TS: clock.Now(), Kind: thread.KindChat, Author: "human/alice", Body: "stage 1",
+	}); err != nil {
+		t.Fatalf("PublishFrame stage1: %v", err)
+	}
+	if err := settler.SettleNow(ctx, scope, taskID, task.StateDone); err != nil {
+		t.Fatalf("SettleNow stage1: %v", err)
+	}
+	if _, err := mem.Read(ctx, scope, "task_messages", threadArchiveMessageID(scope, taskID, 2)); err != nil {
+		t.Fatalf("stage 1 archive row missing: %v", err)
+	}
+
+	// Stage 2: reopen (done -> open -> done at lifecycle_version = 4), publish new frame, attach live subscriber.
+	if _, err := mem.Execute(ctx, scope, store.Unit{
+		Writes: []store.Write{{
+			Table:  "tasks",
+			ID:     string(taskID),
+			Expect: map[string]any{"lifecycle_version": int64(2)},
+			Values: map[string]any{
+				"state":             string(task.StateDone),
+				"lifecycle_version": int64(4),
+			},
+		}},
+	}); err != nil {
+		t.Fatalf("advance task to stage 2 done: %v", err)
+	}
+	clock.Advance(time.Minute)
+	res2, err := bus.PublishFrame(ctx, room, thread.Frame{
+		ID: "stage2-frm", TS: clock.Now(), Kind: thread.KindAgent, Author: "execution/exec-2", Body: "stage 2",
+	})
+	if err != nil {
+		t.Fatalf("PublishFrame stage2: %v", err)
+	}
+	if res2.Seq <= 1 {
+		t.Fatalf("stage 2 seq = %d; want > 1 (monotonic across purge)", res2.Seq)
+	}
+
+	sub, err := bus.Subscribe(ctx, room, thread.SubscribeOptions{AfterSeq: res2.Seq})
+	if err != nil {
+		t.Fatalf("Subscribe stage2: %v", err)
+	}
+	defer func() { _ = sub.Close(ctx) }()
+	if evt := <-sub.Events(); evt.Kind != thread.StreamEventCaughtUp {
+		t.Fatalf("initial stage2 evt = %+v; want caught_up", evt)
+	}
+
+	if err := settler.SettleNow(ctx, scope, taskID, task.StateDone); err != nil {
+		t.Fatalf("SettleNow stage2: %v", err)
+	}
+
+	// Stage 2 MUST emit a fresh settled decision frame (NOT deduplicated by Stage 1's settled frame).
+	select {
+	case evt := <-sub.Events():
+		if evt.Kind != thread.StreamEventFrame || evt.Frame == nil ||
+			evt.Frame.ID != settledDecisionFrameID(taskID, 4) ||
+			evt.Frame.Meta[threadSystemEventMetaKey] != threadSystemEventSettled {
+			t.Fatalf("stage 2 settled decision frame = %+v; want ID=%q with system_event", evt, settledDecisionFrameID(taskID, 4))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for stage 2 settled decision frame")
+	}
+
+	// Both Stage 1 (v2) and Stage 2 (v4) archive rows must exist with distinct archives.
+	rowV2, err := mem.Read(ctx, scope, "task_messages", threadArchiveMessageID(scope, taskID, 2))
+	if err != nil {
+		t.Fatalf("stage 1 row missing after stage 2: %v", err)
+	}
+	rowV4, err := mem.Read(ctx, scope, "task_messages", threadArchiveMessageID(scope, taskID, 4))
+	if err != nil {
+		t.Fatalf("stage 2 row missing: %v", err)
+	}
+	keysV2 := thread.ExtractArchiveKeys(decodeRowRefs(rowV2))
+	keysV4 := thread.ExtractArchiveKeys(decodeRowRefs(rowV4))
+	if len(keysV2) != 1 || len(keysV4) != 1 || keysV2[0] == keysV4[0] {
+		t.Fatalf("stage keys v2=%v v4=%v; want 2 distinct archive objects", keysV2, keysV4)
+	}
+}

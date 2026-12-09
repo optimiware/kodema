@@ -58,6 +58,7 @@ type Config struct {
 	Transport    client.Transport
 	Handler      api.Handler
 	Stream       client.EventStreamer
+	Thread       client.ThreadClient
 	Events       servicekit.EventSource
 	Driver       harness.Driver
 	Worktrees    harness.WorktreeManager
@@ -137,6 +138,12 @@ func Run(ctx context.Context, config Config) error {
 	if stream == nil && config.Transport != nil {
 		if streamer, ok := config.Transport.(client.EventStreamer); ok {
 			stream = streamer
+		}
+	}
+	thread := config.Thread
+	if thread == nil && config.Transport != nil {
+		if tc, ok := config.Transport.(client.ThreadClient); ok {
+			thread = tc
 		}
 	}
 	events := config.Events
@@ -378,6 +385,7 @@ func Run(ctx context.Context, config Config) error {
 		Sandbox:             config.Sandbox,
 		Handler:             handler,
 		Stream:              stream,
+		Thread:              thread,
 		Events:              events,
 		Driver:              driver,
 		Store:               store,

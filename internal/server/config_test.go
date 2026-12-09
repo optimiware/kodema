@@ -428,6 +428,7 @@ func TestAdaptersHasDevelopmentAdapterCoversEveryExportedField(t *testing.T) {
 
 	populated := *fullTestProfileConfig(t).Adapters
 	populated.LivePublisher = &recordingLivePublisher{}
+	populated.ThreadBus = newInMemoryThreadBus(nil)
 	populated.RuntimeCloser = func(context.Context) error { return nil }
 	populated.PublisherCloser = func(context.Context) error { return nil }
 	populated.VolumeProvisioner = &recordingProvisioner{}

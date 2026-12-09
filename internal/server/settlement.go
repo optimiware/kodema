@@ -75,6 +75,7 @@ type taskSettlement struct {
 	executions settlementExecutionReader
 	tasks      store.Scanner
 	progress   progressSettler
+	onSettled  func(tenancy.Scope, id.TaskID, task.State)
 
 	// scopes and order are the project scopes discovered from succeeded
 	// executions. The set is bounded by the number of projects, not by factory
@@ -319,16 +320,20 @@ func (settlement *taskSettlement) observeTask(ctx context.Context, scope tenancy
 	if executionID == "" {
 		return fault.New(fault.InternalFailure, "current execution row has no identity")
 	}
-	if _, err := settlement.progress.Progress(ctx, task.ProgressCommand{
+	status, err := settlement.progress.Progress(ctx, task.ProgressCommand{
 		Scope:       executionScope,
 		TaskID:      id.TaskID(taskText),
 		ExecutionID: id.ExecutionID(executionID),
 		Outcome:     task.ProgressSucceeded,
-	}); err != nil {
+	})
+	if err != nil {
 		if settlementBenign(err) {
 			return nil
 		}
 		return err
+	}
+	if status.Applied && status.State == task.StateDone && settlement.onSettled != nil {
+		settlement.onSettled(executionScope, id.TaskID(taskText), task.StateDone)
 	}
 	return nil
 }

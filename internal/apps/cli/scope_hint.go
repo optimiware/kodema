@@ -55,7 +55,34 @@ type projectScopeHintTransport struct {
 var (
 	_ client.EventStreamer    = projectScopeHintTransport{}
 	_ client.PipelineRenderer = projectScopeHintTransport{}
+	_ client.ThreadPublisher  = projectScopeHintTransport{}
+	_ client.ThreadStreamer   = projectScopeHintTransport{}
+	_ client.ThreadClient     = projectScopeHintTransport{}
 )
+
+// resolveThreadClient returns a client.ThreadClient backed by transport when
+// the underlying transport actually implements client.ThreadClient. When
+// transport is wrapped in projectScopeHintTransport, it checks the inner
+// transport before returning the wrapper so project-scope hints remain
+// attached while transports without thread support fall back cleanly.
+func resolveThreadClient(transport client.Transport) (client.ThreadClient, bool) {
+	if transport == nil {
+		return nil, false
+	}
+	inner := transport
+	for {
+		wrapped, ok := inner.(projectScopeHintTransport)
+		if !ok {
+			break
+		}
+		inner = wrapped.inner
+	}
+	if _, ok := inner.(client.ThreadClient); !ok {
+		return nil, false
+	}
+	tc, ok := transport.(client.ThreadClient)
+	return tc, ok
+}
 
 func (t projectScopeHintTransport) Invoke(ctx context.Context, invocation api.Invocation) (api.Result, error) {
 	result, err := t.inner.Invoke(ctx, invocation)
@@ -97,6 +124,40 @@ func (t projectScopeHintTransport) RenderPipeline(ctx context.Context, request a
 		Request:   api.Request{Input: input},
 	}
 	return api.PipelineRenderResult{}, annotateProjectScopeHint(ctx, err, synthetic, t.config, t.ports, t.deps)
+}
+
+func (t projectScopeHintTransport) PublishThreadFrame(ctx context.Context, opts client.ThreadPublishOptions) (api.ThreadPublishResult, error) {
+	publisher, ok := t.inner.(client.ThreadPublisher)
+	if !ok {
+		return api.ThreadPublishResult{}, fmt.Errorf("the configured client does not support live thread publishing")
+	}
+	result, err := publisher.PublishThreadFrame(ctx, opts)
+	if err == nil {
+		return result, nil
+	}
+	input, _ := json.Marshal(map[string]string{"project_id": opts.ProjectID})
+	synthetic := api.Invocation{
+		Operation: "thread.publish",
+		Request:   api.Request{Input: input},
+	}
+	return api.ThreadPublishResult{}, annotateProjectScopeHint(ctx, err, synthetic, t.config, t.ports, t.deps)
+}
+
+func (t projectScopeHintTransport) StreamThread(ctx context.Context, request client.ThreadStreamRequest) (client.ThreadStream, error) {
+	streamer, ok := t.inner.(client.ThreadStreamer)
+	if !ok {
+		return nil, fmt.Errorf("the configured client does not support live thread streaming")
+	}
+	stream, err := streamer.StreamThread(ctx, request)
+	if err == nil {
+		return stream, nil
+	}
+	input, _ := json.Marshal(map[string]string{"project_id": request.ProjectID})
+	synthetic := api.Invocation{
+		Operation: "thread.stream",
+		Request:   api.Request{Input: input},
+	}
+	return nil, annotateProjectScopeHint(ctx, err, synthetic, t.config, t.ports, t.deps)
 }
 
 func annotateProjectScopeHint(ctx context.Context, err error, invocation api.Invocation, config Config, ports Ports, deps CommandDeps) error {

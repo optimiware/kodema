@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/identity"
@@ -309,6 +311,11 @@ func (service *Service) Edit(ctx context.Context, command EditCommand) (EditResu
 	case EditComment:
 		if command.Body == "" {
 			return EditResult{}, fault.New(fault.InvalidInput, "comment body is empty")
+		}
+		for _, ref := range command.References {
+			if strings.HasPrefix(strings.TrimSpace(ref), api.ThreadArchiveRefPrefix) {
+				return EditResult{}, fault.New(fault.InvalidInput, "task comment references may not use the reserved thread-archive: prefix")
+			}
 		}
 		unit.ExpectedContentVersion = command.ExpectedContentVersion
 		unit.Message = &Message{

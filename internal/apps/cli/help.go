@@ -314,17 +314,23 @@ Flags:
 	"task chat": {
 		usage:   "kodema task chat <task-id> [--service <svc>] [--mode chat|plan|implement|fix] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--watch] [-p|--project <id>]",
 		summary: "Open an interactive or watch-only live conversation loop on a task thread",
-		description: `Displays the task header and existing conversation messages, subscribes to live
-project SSE events for incoming teammate comments and agent turn progress, and
-enters an interactive prompt loop (or read-only watch stream with --watch).
+		description: `Displays the task header and existing conversation messages, subscribes to the
+task's live thread room (streaming chat, prompt, agent, diff, CI, decision,
+ephemeral delta/presence, and read-only settled archive events when supported)
+alongside live project SSE events, and enters an interactive prompt loop (or
+read-only watch stream with --watch).
 
 Interactive commands:
-  <message> or @agent <msg>   Post comment and run a turn in the active mode
-  /note <msg>                 Post a human comment only (no agent turn)
+  <message> or @agent <msg>   Post prompt and run a turn in the active mode
+  @<service> <msg>            Post a prompt mentioning service/<service> and dispatch/route to it
+  /chat <msg>                 Post a quiet human-to-human chat frame (no agent turn unless @<service> mentioned)
+  /steer <msg>                Send a mid-turn steering prompt (meta.intent=steer) without starting a duplicate pipeline
+  /pause [msg]                Send a mid-turn pause prompt (meta.intent=pause) to pause the active agent turn
+  /note <msg>                 Post a durable task comment only (no agent turn)
   /mode <chat|plan|implement|fix>  Update active turn mode
   /run <pipeline> [k=v...]    Run a stored pipeline on the task and tail progress
-  /status                     Refresh and print task, execution, and branch status
-  /quit                       Exit cleanly and close the live event stream
+  /status                     Refresh and print task, execution, branch, and thread status
+  /quit                       Exit cleanly and close the live streams
 
 Flags:
   --service <svc>             Target harness service ID (auto-selected when 1 enabled service exists)
@@ -332,7 +338,7 @@ Flags:
   --repo <repo>               Optional repository input for turns
   --base-ref <ref>            Optional base Git ref input for turns
   --session <fresh|reuse>     Optional harness session policy
-  --watch                     Stream live task events without reading interactive input
+  --watch                     Stream live task and thread events without reading interactive input
   -p, --project <id>          Project ID (defaults to global --project or KODEMA_PROJECT)`,
 	},
 	"member": {

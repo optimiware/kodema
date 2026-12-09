@@ -385,6 +385,7 @@ func buildPersistentEnvironment(ctx context.Context, builder *builder, stores pe
 		registry:    registryResolver,
 		logSink:     sink,
 		liveLog:     liveLog,
+		threadBus:   brokerAdapter.ThreadBus(),
 		retention:   retentiondriver.NewRetentionStore(stores.pools[0]),
 		keyVersion:  services.keyVersion,
 		readiness: &readinessDependencies{

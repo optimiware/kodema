@@ -457,9 +457,13 @@ type WorktreeCheckout struct {
 
 // WorktreePushResult reports the committed & pushed candidate revision.
 type WorktreePushResult struct {
-	Branch    string // refs/heads/work/<task-id>
-	Candidate string // 40-char commit SHA
-	Committed bool
+	Branch       string // refs/heads/work/<task-id>
+	Candidate    string // 40-char commit SHA
+	Committed    bool
+	BaseCommit   string
+	FilesChanged int
+	LinesAdded   int
+	LinesDeleted int
 }
 
 // WorktreeManager manages project-scoped local Git mirrors and isolated
@@ -594,6 +598,7 @@ type AdapterConfig struct {
 	Sandbox             SandboxConfig
 	Handler             api.Handler
 	Stream              client.EventStreamer
+	Thread              client.ThreadClient
 	Events              servicekit.EventSource
 	Driver              Driver
 	Store               StateStore

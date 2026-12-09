@@ -100,10 +100,12 @@ func (hub *eventWakeupHub) notify(scope tenancy.Scope) {
 }
 
 // eventNotifyingStore wraps store.Executor so local commits containing event
-// rows wake active SSE streams immediately after the transaction commits.
+// rows wake active SSE streams and notify post-commit observers immediately
+// after the transaction commits.
 type eventNotifyingStore struct {
-	inner store.Executor
-	hub   *eventWakeupHub
+	inner    store.Executor
+	hub      *eventWakeupHub
+	onEvents func(tenancy.Scope, []event.Envelope)
 }
 
 var _ store.Executor = (*eventNotifyingStore)(nil)
@@ -114,27 +116,34 @@ func (s *eventNotifyingStore) Read(ctx context.Context, scope tenancy.Scope, tab
 
 func (s *eventNotifyingStore) Execute(ctx context.Context, scope tenancy.Scope, unit store.Unit) (store.UnitResult, error) {
 	result, err := s.inner.Execute(ctx, scope, unit)
-	if err == nil && len(unit.Events) > 0 && s.hub != nil {
-		notified := make(map[tenancy.Scope]struct{}, 2)
-		for _, envelope := range unit.Events {
-			target := envelope.Scope
-			if target == (tenancy.Scope{}) {
-				target = scope
+	if err == nil && len(unit.Events) > 0 {
+		if s.hub != nil {
+			notified := make(map[tenancy.Scope]struct{}, 2)
+			for _, envelope := range unit.Events {
+				target := envelope.Scope
+				if target == (tenancy.Scope{}) {
+					target = scope
+				}
+				if _, ok := notified[target]; !ok {
+					notified[target] = struct{}{}
+					s.hub.notify(target)
+				}
 			}
-			if _, ok := notified[target]; !ok {
-				notified[target] = struct{}{}
-				s.hub.notify(target)
-			}
+		}
+		if s.onEvents != nil && !result.Replayed {
+			s.onEvents(scope, unit.Events)
 		}
 	}
 	return result, err
 }
 
 // eventNotifyingController wraps store.Controller so Kernel execution and
-// action transitions that commit events wake active SSE streams immediately.
+// action transitions that commit events wake active SSE streams and notify
+// post-commit observers immediately.
 type eventNotifyingController struct {
-	inner store.Controller
-	hub   *eventWakeupHub
+	inner    store.Controller
+	hub      *eventWakeupHub
+	onEvents func(tenancy.Scope, []event.Envelope)
 }
 
 var _ store.Controller = (*eventNotifyingController)(nil)
@@ -149,16 +158,21 @@ func (c *eventNotifyingController) Scan(ctx context.Context, scan store.Controll
 
 func (c *eventNotifyingController) Execute(ctx context.Context, executionID string, unit store.Unit) (store.UnitResult, error) {
 	result, err := c.inner.Execute(ctx, executionID, unit)
-	if err == nil && len(unit.Events) > 0 && c.hub != nil {
-		notified := make(map[tenancy.Scope]struct{}, 2)
-		for _, envelope := range unit.Events {
-			if envelope.Scope == (tenancy.Scope{}) {
-				continue
+	if err == nil && len(unit.Events) > 0 {
+		if c.hub != nil {
+			notified := make(map[tenancy.Scope]struct{}, 2)
+			for _, envelope := range unit.Events {
+				if envelope.Scope == (tenancy.Scope{}) {
+					continue
+				}
+				if _, ok := notified[envelope.Scope]; !ok {
+					notified[envelope.Scope] = struct{}{}
+					c.hub.notify(envelope.Scope)
+				}
 			}
-			if _, ok := notified[envelope.Scope]; !ok {
-				notified[envelope.Scope] = struct{}{}
-				c.hub.notify(envelope.Scope)
-			}
+		}
+		if c.onEvents != nil && !result.Replayed {
+			c.onEvents(tenancy.Scope{}, unit.Events)
 		}
 	}
 	return result, err
