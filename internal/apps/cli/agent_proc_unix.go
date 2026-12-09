@@ -491,7 +491,7 @@ func signalAgentTarget(pid, pgid int, sig syscall.Signal) error {
 }
 
 func stopAgentProcess(ctx context.Context, pid int, expectedMarker string) error {
-	if pid <= 0 || pid == os.Getpid() {
+	if pid <= 1 || pid == os.Getpid() {
 		return nil
 	}
 	if !pidExistsHook(pid) {

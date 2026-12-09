@@ -1251,19 +1251,19 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 			if existing.GitURL != "" && existing.GitURL != gitURL {
 				drifted = append(drifted, fmt.Sprintf("git_url (%s != %s)", existing.GitURL, gitURL))
 			}
-			if opencodePortFlag != "" && existing.OpenCodePort != opencodePort {
+			if strings.TrimSpace(opencodePortFlag) != "" && existing.OpenCodePort != opencodePort {
 				drifted = append(drifted, fmt.Sprintf("opencode_port (%d != %d)", existing.OpenCodePort, opencodePort))
 			}
-			if proxyPortFlag != "" && existing.ProxyPort != proxyPort {
+			if strings.TrimSpace(proxyPortFlag) != "" && existing.ProxyPort != proxyPort {
 				drifted = append(drifted, fmt.Sprintf("proxy_port (%d != %d)", existing.ProxyPort, proxyPort))
 			}
-			if repoFlag != "" && existing.Repo != repo {
+			if strings.TrimSpace(repoFlag) != "" && existing.Repo != repo {
 				drifted = append(drifted, fmt.Sprintf("repo (%s != %s)", existing.Repo, repo))
 			}
-			if modelFlag != "" && existing.Model != model {
+			if strings.TrimSpace(modelFlag) != "" && existing.Model != model {
 				drifted = append(drifted, fmt.Sprintf("model (%s != %s)", existing.Model, model))
 			}
-			if agentFlag != "" && existing.Agent != agentName {
+			if strings.TrimSpace(agentFlag) != "" && existing.Agent != agentName {
 				drifted = append(drifted, fmt.Sprintf("agent (%s != %s)", existing.Agent, agentName))
 			}
 			if len(drifted) > 0 {
