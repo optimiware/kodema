@@ -93,7 +93,7 @@ describe("#140 Thread Room network helpers", () => {
     assert.match(String(body2.id), /^frm_[0-9a-f-]{36}$/i);
   });
 
-  it("postLivePulse posts ephemeral presence/delta frames to ?ephemeral=true without mutating input", async () => {
+  it("postLivePulse posts strict ephemeral presence/delta frames to ?ephemeral=true without author or ts", async () => {
     let seenUrl = "";
     let seenBody: Record<string, unknown> | undefined;
 
@@ -102,29 +102,33 @@ describe("#140 Thread Room network helpers", () => {
       fetch: async (input, init) => {
         seenUrl = String(input);
         seenBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
-        return new Response(null, { status: 204 });
+        return new Response(JSON.stringify({ ts: "2026-12-09T12:00:02Z" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
       },
     });
 
-    const pulse: { kind: "presence"; author: string; meta: { status: string } } = {
-      kind: "presence",
-      author: "user:alice",
+    const pulse = {
+      kind: "presence" as const,
       meta: { status: "typing" },
     };
 
     const result = await postLivePulse(client, "prj_1", "tsk_42", pulse);
-    assert.equal(result, undefined);
+    assert.deepEqual(result, { ts: "2026-12-09T12:00:02Z" });
     assert.equal(
       seenUrl,
       "https://127.0.0.1:8443/api/v1/projects/prj_1/tasks/tsk_42/thread?ephemeral=true",
     );
-    assert.equal(seenBody?.kind, "presence");
-    assert.equal(seenBody?.author, "user:alice");
-    assert.equal(typeof seenBody?.ts, "string");
-    assert.equal("ts" in pulse, false, "caller pulse object must not be mutated");
+    assert.deepEqual(seenBody, {
+      kind: "presence",
+      meta: { status: "typing" },
+    });
+    assert.equal("ts" in (seenBody ?? {}), false, "server derives ts; must not send unknown field");
+    assert.equal("author" in (seenBody ?? {}), false, "server derives author; must not send unknown field");
   });
 
-  it("streamTaskThread yields frame, caught_up, live, settled, updates after_seq on reconnect, and stops on settled", async () => {
+  it("streamTaskThread yields frame, caught_up, live, live_overflow, settled, updates after_seq on reconnect, and stops on settled", async () => {
     const requestedUrls: string[] = [];
     let attempt = 0;
 
@@ -161,7 +165,8 @@ describe("#140 Thread Room network helpers", () => {
             streamFromText(
               `id: 11\nevent: frame\ndata: ${JSON.stringify(frame1)}\n\n` +
                 `event: caught_up\ndata: {"last_seq":11}\n\n` +
-                `event: live\ndata: ${JSON.stringify(live1)}\n\n`,
+                `event: live\ndata: ${JSON.stringify(live1)}\n\n` +
+                `event: live_overflow\ndata: {"dropped":3}\n\n`,
             ),
             {
               status: 200,
@@ -172,7 +177,7 @@ describe("#140 Thread Room network helpers", () => {
         return new Response(
           streamFromText(
             `id: 12\nevent: frame\ndata: ${JSON.stringify(frame2)}\n\n` +
-              `event: settled\ndata: {"reason":"task_completed"}\n\n`,
+              `event: settled\ndata: {"state":"completed","archive_ref":"thread-archive:kv://sha256:${"a".repeat(64)}","last_seq":12}\n\n`,
           ),
           {
             status: 200,
@@ -201,7 +206,13 @@ describe("#140 Thread Room network helpers", () => {
       "https://127.0.0.1:8443/api/v1/projects/prj_1/tasks/tsk_42/thread/stream?after_seq=11&live=true",
     );
 
-    assert.equal(events.length, 5);
+    const expectedSettled = {
+      state: "completed",
+      archive_ref: `thread-archive:kv://sha256:${"a".repeat(64)}`,
+      last_seq: 12,
+    };
+
+    assert.equal(events.length, 6);
     assert.deepEqual(events[0], { type: "frame", frame: frame1, id: "11" });
     assert.deepEqual(events[1], {
       type: "caught_up",
@@ -210,11 +221,18 @@ describe("#140 Thread Room network helpers", () => {
       raw: { last_seq: 11 },
     });
     assert.deepEqual(events[2], { type: "live", live: live1, id: "11" });
-    assert.deepEqual(events[3], { type: "frame", frame: frame2, id: "12" });
-    assert.deepEqual(events[4], {
+    assert.deepEqual(events[3], {
+      type: "live_overflow",
+      dropped: 3,
+      id: "11",
+      raw: { dropped: 3 },
+    });
+    assert.deepEqual(events[4], { type: "frame", frame: frame2, id: "12" });
+    assert.deepEqual(events[5], {
       type: "settled",
       id: "12",
-      raw: { reason: "task_completed" },
+      settled: expectedSettled,
+      raw: expectedSettled,
     });
   });
 });

@@ -627,6 +627,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project}/tasks/{task}/thread": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Publish a durable frame or ephemeral live pulse to a task thread room
+         * @description Authorized task thread publish endpoint. Posts a flat durable ThreadPublishRequest frame by default, or an ephemeral delta/presence live pulse when ephemeral=true. Author and timestamp are derived server-side.
+         */
+        post: operations["task.thread.publish"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project}/tasks/{task}/thread/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stream durable frames and live pulses for a task thread room over SSE
+         * @description Authorized Server-Sent Events stream for a task thread room. Emits frame, caught_up, live, live_overflow, and terminal settled events. Supply Bearer authentication in the Authorization header only.
+         */
+        get: operations["task.thread.stream"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project}/tools/{tool}/invoke": {
         parameters: {
             query?: never;
@@ -2051,6 +2091,60 @@ export interface components {
         TenantRotateKeyResult: {
             key_version: number;
             tenant_version: number;
+        };
+        ThreadCaughtUpEvent: {
+            last_seq: number;
+        };
+        ThreadFrame: {
+            author: string;
+            body?: string;
+            id: string;
+            /** @enum {string} */
+            kind: "chat" | "prompt" | "agent" | "diff" | "ci" | "decision";
+            mentions?: string[];
+            meta?: {
+                [key: string]: string;
+            };
+            refs?: string[];
+            seq: number;
+            /** Format: date-time */
+            ts: string;
+        };
+        ThreadLiveFrame: {
+            author: string;
+            body?: string;
+            /** @enum {string} */
+            kind: "delta" | "presence";
+            meta?: {
+                [key: string]: string;
+            };
+            /** Format: date-time */
+            ts: string;
+        };
+        ThreadLiveOverflowEvent: {
+            dropped: number;
+        };
+        ThreadPublishRequest: {
+            body?: string;
+            id?: string;
+            /** @enum {string} */
+            kind: "chat" | "prompt" | "agent" | "diff" | "ci" | "decision" | "delta" | "presence";
+            mentions?: string[];
+            meta?: {
+                [key: string]: string;
+            };
+            refs?: string[];
+        };
+        ThreadPublishResult: {
+            id?: string;
+            seq?: number;
+            /** Format: date-time */
+            ts: string;
+        };
+        ThreadSettledEvent: {
+            archive_ref?: string;
+            last_seq?: number;
+            state?: string;
         };
         ToolInvokeRequest: {
             arguments: Record<string, never>;
@@ -4607,6 +4701,86 @@ export interface operations {
             500: components["responses"]["InternalFailureError"];
             501: components["responses"]["UnsupportedCapabilityError"];
             502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "task.thread.publish": {
+        parameters: {
+            query?: {
+                /** @description When true, publishes an ephemeral live frame (delta or presence) over Core NATS without JetStream persistence. */
+                ephemeral?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Target project identifier. */
+                project: string;
+                /** @description Target task identifier. */
+                task: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ThreadPublishRequest"];
+            };
+        };
+        responses: {
+            /** @description Committed frame acknowledgement (id, seq, ts) or ephemeral publish timestamp (ts). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadPublishResult"];
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            405: components["responses"]["InvalidInputError"];
+            409: components["responses"]["VersionConflictError"];
+            500: components["responses"]["InternalFailureError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "task.thread.stream": {
+        parameters: {
+            query?: {
+                /** @description Resume strictly after this durable thread sequence number. */
+                after_seq?: number;
+                /** @description When true, also stream ephemeral live delta and presence frames. */
+                live?: boolean;
+            };
+            header?: {
+                /** @description Standard EventSource reconnect sequence number; takes precedence over after_seq. */
+                "Last-Event-ID"?: string;
+            };
+            path: {
+                /** @description Target project identifier. */
+                project: string;
+                /** @description Target task identifier. */
+                task: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Server-Sent Events stream emitting frame, caught_up, live, live_overflow, and settled payloads. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["ThreadFrame"] | components["schemas"]["ThreadLiveFrame"] | components["schemas"]["ThreadCaughtUpEvent"] | components["schemas"]["ThreadSettledEvent"] | components["schemas"]["ThreadLiveOverflowEvent"];
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            405: components["responses"]["InvalidInputError"];
+            500: components["responses"]["InternalFailureError"];
             503: components["responses"]["DependencyUnavailableError"];
         };
     };

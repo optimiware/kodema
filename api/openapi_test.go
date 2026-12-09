@@ -390,4 +390,38 @@ func TestOpenAPIExtraEndpoints(t *testing.T) {
 	if renderResSchema["$ref"] != "#/components/schemas/PipelineRenderResult" {
 		t.Fatalf("pipeline render 200 schema = %#v; want PipelineRenderResult", renderResSchema)
 	}
+
+	// 5. POST /api/v1/projects/{project}/tasks/{task}/thread
+	threadPubOp := paths["/api/v1/projects/{project}/tasks/{task}/thread"].(map[string]any)["post"].(map[string]any)
+	threadPubReqSchema := threadPubOp["requestBody"].(map[string]any)["content"].(map[string]any)[MediaType].(map[string]any)["schema"].(map[string]any)
+	if threadPubReqSchema["$ref"] != "#/components/schemas/ThreadPublishRequest" {
+		t.Fatalf("thread publish request schema = %#v; want ThreadPublishRequest", threadPubReqSchema)
+	}
+	threadPubResSchema := threadPubOp["responses"].(map[string]any)["200"].(map[string]any)["content"].(map[string]any)[MediaType].(map[string]any)["schema"].(map[string]any)
+	if threadPubResSchema["$ref"] != "#/components/schemas/ThreadPublishResult" {
+		t.Fatalf("thread publish 200 schema = %#v; want ThreadPublishResult", threadPubResSchema)
+	}
+
+	// 6. GET /api/v1/projects/{project}/tasks/{task}/thread/stream
+	threadStreamOp := paths["/api/v1/projects/{project}/tasks/{task}/thread/stream"].(map[string]any)["get"].(map[string]any)
+	threadStreamParams := make(map[string]string)
+	for _, raw := range threadStreamOp["parameters"].([]any) {
+		p := raw.(map[string]any)
+		threadStreamParams[p["name"].(string)] = p["in"].(string)
+	}
+	for wantName, wantIn := range map[string]string{
+		"project":       "path",
+		"task":          "path",
+		"after_seq":     "query",
+		"live":          "query",
+		"Last-Event-ID": "header",
+	} {
+		if threadStreamParams[wantName] != wantIn {
+			t.Fatalf("thread stream param %q in = %q; want %q", wantName, threadStreamParams[wantName], wantIn)
+		}
+	}
+	threadSSE := threadStreamOp["responses"].(map[string]any)["200"].(map[string]any)["content"].(map[string]any)[EventStreamMediaType].(map[string]any)["schema"].(map[string]any)
+	if oneOf, ok := threadSSE["oneOf"].([]any); !ok || len(oneOf) != 5 {
+		t.Fatalf("thread stream 200 oneOf = %#v; want 5 event schemas", threadSSE["oneOf"])
+	}
 }

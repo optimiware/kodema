@@ -113,10 +113,9 @@ const ack = await postThreadFrame(client, "prj_123", "tsk_42", {
 });
 console.log("Committed frame seq:", ack.seq);
 
-// Ephemeral typing / presence pulse (POST .../thread?ephemeral=true):
+// Ephemeral typing / presence pulse (POST .../thread?ephemeral=true; author & ts derived server-side):
 await postLivePulse(client, "prj_123", "tsk_42", {
   kind: "presence",
-  author: "user:alice",
   meta: { status: "typing" },
 });
 

@@ -4009,6 +4009,134 @@ paths:
         - task
       x-kodema-mcp-tool: task_create_and_start
       x-kodema-operation: task.create_and_start
+  /api/v1/projects/{project}/tasks/{task}/thread:
+    post:
+      description: Authorized task thread publish endpoint. Posts a flat durable ThreadPublishRequest frame by default, or an ephemeral delta/presence live pulse when ephemeral=true. Author and timestamp are derived server-side.
+      operationId: task.thread.publish
+      parameters:
+        - description: Target project identifier.
+          in: path
+          name: project
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+        - description: Target task identifier.
+          in: path
+          name: task
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+        - description: When true, publishes an ephemeral live frame (delta or presence) over Core NATS without JetStream persistence.
+          in: query
+          name: ephemeral
+          required: false
+          schema:
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ThreadPublishRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ThreadPublishResult'
+          description: Committed frame acknowledgement (id, seq, ts) or ephemeral publish timestamp (ts).
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "401":
+          $ref: '#/components/responses/UnauthenticatedError'
+        "403":
+          $ref: '#/components/responses/ForbiddenError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "405":
+          $ref: '#/components/responses/InvalidInputError'
+        "409":
+          $ref: '#/components/responses/VersionConflictError'
+        "500":
+          $ref: '#/components/responses/InternalFailureError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      summary: Publish a durable frame or ephemeral live pulse to a task thread room
+      tags:
+        - thread
+  /api/v1/projects/{project}/tasks/{task}/thread/stream:
+    get:
+      description: Authorized Server-Sent Events stream for a task thread room. Emits frame, caught_up, live, live_overflow, and terminal settled events. Supply Bearer authentication in the Authorization header only.
+      operationId: task.thread.stream
+      parameters:
+        - description: Target project identifier.
+          in: path
+          name: project
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+        - description: Target task identifier.
+          in: path
+          name: task
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+        - description: Resume strictly after this durable thread sequence number.
+          in: query
+          name: after_seq
+          required: false
+          schema:
+            minimum: 0
+            type: integer
+        - description: When true, also stream ephemeral live delta and presence frames.
+          in: query
+          name: live
+          required: false
+          schema:
+            type: boolean
+        - description: Standard EventSource reconnect sequence number; takes precedence over after_seq.
+          in: header
+          name: Last-Event-ID
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            text/event-stream:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ThreadFrame'
+                  - $ref: '#/components/schemas/ThreadLiveFrame'
+                  - $ref: '#/components/schemas/ThreadCaughtUpEvent'
+                  - $ref: '#/components/schemas/ThreadSettledEvent'
+                  - $ref: '#/components/schemas/ThreadLiveOverflowEvent'
+          description: Server-Sent Events stream emitting frame, caught_up, live, live_overflow, and settled payloads.
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "401":
+          $ref: '#/components/responses/UnauthenticatedError'
+        "403":
+          $ref: '#/components/responses/ForbiddenError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "405":
+          $ref: '#/components/responses/InvalidInputError'
+        "500":
+          $ref: '#/components/responses/InternalFailureError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      summary: Stream durable frames and live pulses for a task thread room over SSE
+      tags:
+        - thread
   /api/v1/projects/{project}/tools/{tool}/invoke:
     post:
       operationId: tool.invoke
@@ -9175,6 +9303,144 @@ components:
       required:
         - key_version
         - tenant_version
+      type: object
+    ThreadCaughtUpEvent:
+      additionalProperties: false
+      properties:
+        last_seq:
+          type: integer
+      required:
+        - last_seq
+      type: object
+    ThreadFrame:
+      additionalProperties: false
+      properties:
+        author:
+          type: string
+        body:
+          type: string
+        id:
+          type: string
+        kind:
+          enum:
+            - chat
+            - prompt
+            - agent
+            - diff
+            - ci
+            - decision
+          type: string
+        mentions:
+          items:
+            type: string
+          type: array
+        meta:
+          additionalProperties:
+            type: string
+          type: object
+        refs:
+          items:
+            type: string
+          type: array
+        seq:
+          type: integer
+        ts:
+          format: date-time
+          type: string
+      required:
+        - author
+        - id
+        - kind
+        - seq
+        - ts
+      type: object
+    ThreadLiveFrame:
+      additionalProperties: false
+      properties:
+        author:
+          type: string
+        body:
+          type: string
+        kind:
+          enum:
+            - delta
+            - presence
+          type: string
+        meta:
+          additionalProperties:
+            type: string
+          type: object
+        ts:
+          format: date-time
+          type: string
+      required:
+        - author
+        - kind
+        - ts
+      type: object
+    ThreadLiveOverflowEvent:
+      additionalProperties: false
+      properties:
+        dropped:
+          type: integer
+      required:
+        - dropped
+      type: object
+    ThreadPublishRequest:
+      additionalProperties: false
+      properties:
+        body:
+          type: string
+        id:
+          type: string
+        kind:
+          enum:
+            - chat
+            - prompt
+            - agent
+            - diff
+            - ci
+            - decision
+            - delta
+            - presence
+          type: string
+        mentions:
+          items:
+            type: string
+          type: array
+        meta:
+          additionalProperties:
+            type: string
+          type: object
+        refs:
+          items:
+            type: string
+          type: array
+      required:
+        - kind
+      type: object
+    ThreadPublishResult:
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        seq:
+          type: integer
+        ts:
+          format: date-time
+          type: string
+      required:
+        - ts
+      type: object
+    ThreadSettledEvent:
+      additionalProperties: false
+      properties:
+        archive_ref:
+          type: string
+        last_seq:
+          type: integer
+        state:
+          type: string
       type: object
     ToolInvokeRequest:
       additionalProperties: false

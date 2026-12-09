@@ -21,7 +21,8 @@ const OpenAPIVersion = "3.1.0"
 // OpenAPIJSON generates the deterministic OpenAPI 3.1.0 JSON document for the
 // complete public Kodema HTTP API: every canonical and alternate operation in
 // Routes/AlternateRoutes plus the non-registry public endpoints (discovery,
-// OpenAPI discovery, project SSE stream, and pipeline template render).
+// OpenAPI discovery, project SSE stream, pipeline template render, and task
+// thread room publish/stream).
 //
 // The document is constructed purely from the declared Go API types and tables
 // using only the standard library; map keys are emitted in deterministic sorted
@@ -509,13 +510,24 @@ func (e openAPIExtraEndpoint) operation() map[string]any {
 }
 
 // extraOpenAPIEndpoints declares every public HTTP endpoint outside the
-// operation registry. Additional non-registry endpoints (for example task
-// thread submission and streaming) append cleanly as new entries in this table.
+// operation registry.
 func extraOpenAPIEndpoints(projector *schemaProjector) []openAPIExtraEndpoint {
 	discoveryRef := projector.projectType(reflect.TypeOf(DiscoveryDocument{}))
 	streamEventRef := projector.projectType(reflect.TypeOf(StreamEvent{}))
 	pipelineRenderReqRef := projector.projectType(reflect.TypeOf(PipelineRenderRequest{}))
 	pipelineRenderResRef := projector.projectType(reflect.TypeOf(PipelineRenderResult{}))
+	threadPublishReqRef := projector.projectType(reflect.TypeOf(ThreadPublishRequest{}))
+	threadPublishResRef := projector.projectType(reflect.TypeOf(ThreadPublishResult{}))
+	threadFrameRef := projector.projectType(reflect.TypeOf(ThreadFrame{}))
+	threadLiveFrameRef := projector.projectType(reflect.TypeOf(ThreadLiveFrame{}))
+	threadCaughtUpRef := projector.projectType(reflect.TypeOf(ThreadCaughtUpEvent{}))
+	threadSettledRef := projector.projectType(reflect.TypeOf(ThreadSettledEvent{}))
+	threadLiveOverflowRef := projector.projectType(reflect.TypeOf(ThreadLiveOverflowEvent{}))
+
+	allThreadKinds := append(append([]string(nil), threadKinds[:]...), threadLiveKinds[:]...)
+	setComponentPropEnum(projector, "ThreadFrame", "kind", append([]string(nil), threadKinds[:]...))
+	setComponentPropEnum(projector, "ThreadLiveFrame", "kind", append([]string(nil), threadLiveKinds[:]...))
+	setComponentPropEnum(projector, "ThreadPublishRequest", "kind", allThreadKinds)
 
 	renderErrors := allPublicErrorResponses()
 	renderErrors["405"] = openAPIErrorResponseRef(CodeInvalidInput)
@@ -679,7 +691,111 @@ func extraOpenAPIEndpoints(projector *schemaProjector) []openAPIExtraEndpoint {
 				return renderErrors
 			}(),
 		},
+		{
+			path:        "/api/v1/projects/{project}/tasks/{task}/thread",
+			method:      MethodPost,
+			operationID: "task.thread.publish",
+			summary:     "Publish a durable frame or ephemeral live pulse to a task thread room",
+			description: "Authorized task thread publish endpoint. Posts a flat durable ThreadPublishRequest frame by default, or an ephemeral delta/presence live pulse when ephemeral=true. Author and timestamp are derived server-side.",
+			tag:         "thread",
+			parameters: []any{
+				openAPIPathParam("project", "Target project identifier.", routePathParamSchema("project")),
+				openAPIPathParam("task", "Target task identifier.", routePathParamSchema("task")),
+				openAPIQueryParam("ephemeral", "When true, publishes an ephemeral live frame (delta or presence) over Core NATS without JetStream persistence.", map[string]any{
+					"type": "boolean",
+				}),
+			},
+			requestBody: map[string]any{
+				"required": true,
+				"content": map[string]any{
+					MediaType: map[string]any{
+						"schema": threadPublishReqRef,
+					},
+				},
+			},
+			responses: map[string]any{
+				"200": map[string]any{
+					"description": "Committed frame acknowledgement (id, seq, ts) or ephemeral publish timestamp (ts).",
+					"content": map[string]any{
+						MediaType: map[string]any{
+							"schema": threadPublishResRef,
+						},
+					},
+				},
+				"400": openAPIErrorResponseRef(CodeInvalidInput),
+				"401": openAPIErrorResponseRef(CodeUnauthenticated),
+				"403": openAPIErrorResponseRef(CodeForbidden),
+				"404": openAPIErrorResponseRef(CodeNotFound),
+				"405": openAPIErrorResponseRef(CodeInvalidInput),
+				"409": openAPIErrorResponseRef(CodeVersionConflict),
+				"500": openAPIErrorResponseRef(CodeInternalFailure),
+				"503": openAPIErrorResponseRef(CodeDependencyUnavailable),
+			},
+		},
+		{
+			path:        "/api/v1/projects/{project}/tasks/{task}/thread/stream",
+			method:      MethodGet,
+			operationID: "task.thread.stream",
+			summary:     "Stream durable frames and live pulses for a task thread room over SSE",
+			description: "Authorized Server-Sent Events stream for a task thread room. Emits frame, caught_up, live, live_overflow, and terminal settled events. Supply Bearer authentication in the Authorization header only.",
+			tag:         "thread",
+			parameters: []any{
+				openAPIPathParam("project", "Target project identifier.", routePathParamSchema("project")),
+				openAPIPathParam("task", "Target task identifier.", routePathParamSchema("task")),
+				openAPIQueryParam("after_seq", "Resume strictly after this durable thread sequence number.", map[string]any{
+					"type":    "integer",
+					"minimum": 0,
+				}),
+				openAPIQueryParam("live", "When true, also stream ephemeral live delta and presence frames.", map[string]any{
+					"type": "boolean",
+				}),
+				openAPIHeaderParam("Last-Event-ID", "Standard EventSource reconnect sequence number; takes precedence over after_seq.", map[string]any{
+					"type": "string",
+				}),
+			},
+			responses: map[string]any{
+				"200": map[string]any{
+					"description": "Server-Sent Events stream emitting frame, caught_up, live, live_overflow, and settled payloads.",
+					"content": map[string]any{
+						EventStreamMediaType: map[string]any{
+							"schema": map[string]any{
+								"oneOf": []any{
+									threadFrameRef,
+									threadLiveFrameRef,
+									threadCaughtUpRef,
+									threadSettledRef,
+									threadLiveOverflowRef,
+								},
+							},
+						},
+					},
+				},
+				"400": openAPIErrorResponseRef(CodeInvalidInput),
+				"401": openAPIErrorResponseRef(CodeUnauthenticated),
+				"403": openAPIErrorResponseRef(CodeForbidden),
+				"404": openAPIErrorResponseRef(CodeNotFound),
+				"405": openAPIErrorResponseRef(CodeInvalidInput),
+				"500": openAPIErrorResponseRef(CodeInternalFailure),
+				"503": openAPIErrorResponseRef(CodeDependencyUnavailable),
+			},
+		},
 	}
+}
+
+func setComponentPropEnum(projector *schemaProjector, schemaName, propName string, values []string) {
+	schema, ok := projector.components[schemaName]
+	if !ok {
+		return
+	}
+	props, ok := schema["properties"].(map[string]any)
+	if !ok {
+		return
+	}
+	prop, ok := props[propName].(map[string]any)
+	if !ok {
+		return
+	}
+	prop["enum"] = values
 }
 
 func openAPIPathParam(name, description string, schema map[string]any) map[string]any {

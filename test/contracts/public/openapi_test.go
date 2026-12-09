@@ -207,6 +207,8 @@ func TestOpenAPISpecCoversEveryRoute(t *testing.T) {
 		{"get", api.OpenAPIPath, true},
 		{"get", "/api/v1/projects/{project}/events/stream", false},
 		{"post", "/api/v1/projects/{project}/pipelines/render", false},
+		{"post", "/api/v1/projects/{project}/tasks/{task}/thread", false},
+		{"get", "/api/v1/projects/{project}/tasks/{task}/thread/stream", false},
 	} {
 		item := schemaObject(t, schemaMember(t, paths, endpoint.path, "paths"), "extra path "+endpoint.path)
 		op := schemaObject(t, schemaMember(t, item, endpoint.method, "extra path "+endpoint.path), endpoint.method+" "+endpoint.path)

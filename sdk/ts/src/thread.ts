@@ -1,60 +1,68 @@
 import type { KodemaClient } from "./client.js";
+import type { components } from "./generated/openapi.js";
 import { streamSSE, type SSEEvent, type SSEStreamOptions } from "./sse.js";
 
+/** Durable `#140` task thread frame stored on the server (generated from OpenAPI). */
+export type ThreadFrame = components["schemas"]["ThreadFrame"];
+
 /** Durable `#140` thread room frame kinds. */
-export type ThreadFrameKind =
-  | "chat"
-  | "prompt"
-  | "agent"
-  | "diff"
-  | "ci"
-  | "decision";
+export type ThreadFrameKind = ThreadFrame["kind"];
 
-/** Forward-compatible references field on a `#140` thread frame. */
-export type ThreadFrameRefs = string[] | Record<string, unknown>;
-
-/** Durable `#140` task thread frame stored on the server. */
-export interface ThreadFrame {
-  id: string;
-  seq: number;
-  ts: string;
-  kind: ThreadFrameKind;
-  author: string;
-  mentions?: string[];
-  body: string;
-  refs?: ThreadFrameRefs;
-  meta?: Record<string, unknown>;
-}
+/** Ephemeral `#140` live frame streamed over SSE (generated from OpenAPI). */
+export type LiveFrame = components["schemas"]["ThreadLiveFrame"];
 
 /** Ephemeral `#140` live frame kinds (not persisted in durable history). */
-export type LiveFrameKind = "delta" | "presence";
+export type LiveFrameKind = LiveFrame["kind"];
 
-/** Ephemeral `#140` live frame streamed over SSE (token deltas and typing/presence pulses). */
-export interface LiveFrame {
-  kind: LiveFrameKind;
-  author: string;
-  ts: string;
-  body?: string;
-  meta?: Record<string, unknown>;
-}
+/** SSE `caught_up` payload signaling replay has reached the live tail. */
+export type ThreadCaughtUpEvent = components["schemas"]["ThreadCaughtUpEvent"];
+
+/** SSE `settled` payload signaling the task reached a terminal state and archived its thread. */
+export type ThreadSettledEvent = components["schemas"]["ThreadSettledEvent"];
+
+/** SSE `live_overflow` payload reporting dropped ephemeral live frames for a slow subscriber. */
+export type ThreadLiveOverflowEvent =
+  components["schemas"]["ThreadLiveOverflowEvent"];
+
+/** Raw server publish result returned by `POST /api/v1/projects/{project}/tasks/{task}/thread`. */
+export type ThreadPublishResult = components["schemas"]["ThreadPublishResult"];
 
 /** Discriminated union yielded by `streamTaskThread`. */
 export type ThreadStreamEvent =
   | { type: "frame"; frame: ThreadFrame; id?: string }
-  | { type: "caught_up"; lastSeq?: number; id?: string; raw?: unknown }
+  | {
+      type: "caught_up";
+      lastSeq: number;
+      id?: string;
+      raw?: ThreadCaughtUpEvent;
+    }
   | { type: "live"; live: LiveFrame; id?: string }
-  | { type: "settled"; raw?: unknown; id?: string };
+  | {
+      type: "live_overflow";
+      dropped: number;
+      id?: string;
+      raw?: ThreadLiveOverflowEvent;
+    }
+  | {
+      type: "settled";
+      settled?: ThreadSettledEvent;
+      raw?: unknown;
+      id?: string;
+    };
 
-/** Input payload for posting a durable frame to a task thread. */
+/**
+ * Input payload for posting a durable frame to `POST .../tasks/{task}/thread`.
+ *
+ * Matches `api.ThreadPublishRequest` strictly (`author` and `ts` are derived server-side).
+ */
 export interface PostThreadFrameInput {
-  /** Optional client-generated frame ID (e.g. from `createOptimisticFrameId()`) for optimistic reconciliation. */
+  /** Optional client-generated frame ID (e.g. from `createOptimisticFrameId()`) for optimistic reconciliation and NATS dedup. */
   id?: string;
   kind: ThreadFrameKind;
-  author?: string;
   mentions?: string[];
-  body: string;
-  refs?: ThreadFrameRefs;
-  meta?: Record<string, unknown>;
+  body?: string;
+  refs?: string[];
+  meta?: Record<string, string>;
 }
 
 export interface PostThreadFrameOptions {
@@ -62,20 +70,24 @@ export interface PostThreadFrameOptions {
   headers?: HeadersInit;
 }
 
-/** Authoritative acknowledgement returned by `POST .../tasks/{task}/thread`. */
+/** Authoritative acknowledgement returned by durable `POST .../tasks/{task}/thread`. */
 export interface PostThreadFrameResult {
   id: string;
   seq: number;
   ts: string;
 }
 
-/** Input payload for publishing an ephemeral live pulse (`delta` or `presence`). */
+/**
+ * Input payload for publishing an ephemeral live pulse (`delta` or `presence`) to
+ * `POST .../tasks/{task}/thread?ephemeral=true`.
+ *
+ * Matches `api.ThreadPublishRequest` strictly (`author` and `ts` are derived server-side;
+ * `id`, `mentions`, and `refs` are refused on ephemeral publishes).
+ */
 export interface PostLivePulseInput {
   kind: LiveFrameKind;
-  author?: string;
-  ts?: string;
   body?: string;
-  meta?: Record<string, unknown>;
+  meta?: Record<string, string>;
 }
 
 export interface PostLivePulseOptions {
@@ -83,6 +95,11 @@ export interface PostLivePulseOptions {
   headers?: HeadersInit;
   /** Optional path override (defaults to `/api/v1/projects/{project}/tasks/{task}/thread`). */
   endpoint?: string;
+}
+
+/** Acknowledgement returned by ephemeral `POST .../tasks/{task}/thread?ephemeral=true`. */
+export interface PostLivePulseResult {
+  ts: string;
 }
 
 export interface StreamTaskThreadOptions
@@ -120,9 +137,15 @@ export async function postThreadFrame(
       ? frameInput.id.trim()
       : createOptimisticFrameId();
 
-  const payload: Record<string, unknown> = {
-    ...frameInput,
+  const payload: components["schemas"]["ThreadPublishRequest"] = {
     id: frameId,
+    kind: frameInput.kind,
+    ...(frameInput.mentions !== undefined
+      ? { mentions: frameInput.mentions }
+      : {}),
+    ...(frameInput.body !== undefined ? { body: frameInput.body } : {}),
+    ...(frameInput.refs !== undefined ? { refs: frameInput.refs } : {}),
+    ...(frameInput.meta !== undefined ? { meta: frameInput.meta } : {}),
   };
 
   return client.requestJson<PostThreadFrameResult>(
@@ -132,7 +155,7 @@ export async function postThreadFrame(
       body: payload,
       headers: options.headers,
       signal: options.signal,
-      operation: "task.thread.post",
+      operation: "task.thread.publish",
       unwrapEnvelope: true,
       autoIdempotencyKey: false,
     },
@@ -149,13 +172,14 @@ export async function postLivePulse(
   taskId: string,
   pulse: PostLivePulseInput,
   options: PostLivePulseOptions = {},
-): Promise<LiveFrame | void> {
-  const payload: Record<string, unknown> = {
-    ...pulse,
-    ts: pulse.ts ?? new Date().toISOString(),
+): Promise<PostLivePulseResult | void> {
+  const payload: components["schemas"]["ThreadPublishRequest"] = {
+    kind: pulse.kind,
+    ...(pulse.body !== undefined ? { body: pulse.body } : {}),
+    ...(pulse.meta !== undefined ? { meta: pulse.meta } : {}),
   };
 
-  return client.requestJson<LiveFrame | void>(
+  return client.requestJson<PostLivePulseResult | void>(
     "POST",
     options.endpoint ?? taskThreadPath(projectId, taskId),
     {
@@ -163,7 +187,7 @@ export async function postLivePulse(
       body: payload,
       headers: options.headers,
       signal: options.signal,
-      operation: "task.thread.live",
+      operation: "task.thread.publish",
       unwrapEnvelope: true,
       autoIdempotencyKey: false,
     },
@@ -239,9 +263,15 @@ export async function* streamTaskThread(
     buildReconnectUrl: () => buildUrlForSeq(highestSeq),
   })) {
     if (evt.event === "settled") {
+      const raw = safeJsonParse(evt.data);
+      const settled =
+        typeof raw === "object" && raw !== null && !Array.isArray(raw)
+          ? (raw as ThreadSettledEvent)
+          : undefined;
       yield {
         type: "settled",
-        raw: safeJsonParse(evt.data),
+        ...(settled !== undefined ? { settled } : {}),
+        ...(raw !== undefined ? { raw } : {}),
         ...(evt.id !== undefined ? { id: evt.id } : {}),
       };
       return;
@@ -249,18 +279,41 @@ export async function* streamTaskThread(
 
     if (evt.event === "caught_up") {
       const raw = safeJsonParse(evt.data);
-      const lastSeq = extractSeqNumber(raw);
-      if (
-        lastSeq !== undefined &&
-        (highestSeq === undefined || lastSeq > highestSeq)
-      ) {
+      const lastSeq = extractSeqNumber(raw) ?? 0;
+      if (highestSeq === undefined || lastSeq > highestSeq) {
         highestSeq = lastSeq;
       }
+      const typedRaw =
+        typeof raw === "object" && raw !== null && !Array.isArray(raw)
+          ? (raw as ThreadCaughtUpEvent)
+          : undefined;
       yield {
         type: "caught_up",
-        ...(lastSeq !== undefined ? { lastSeq } : {}),
+        lastSeq,
         ...(evt.id !== undefined ? { id: evt.id } : {}),
-        ...(raw !== undefined ? { raw } : {}),
+        ...(typedRaw !== undefined ? { raw: typedRaw } : {}),
+      };
+      continue;
+    }
+
+    if (evt.event === "live_overflow") {
+      const raw = safeJsonParse(evt.data);
+      const dropped =
+        typeof raw === "object" &&
+        raw !== null &&
+        !Array.isArray(raw) &&
+        typeof (raw as Record<string, unknown>).dropped === "number"
+          ? ((raw as Record<string, unknown>).dropped as number)
+          : 0;
+      const typedRaw =
+        typeof raw === "object" && raw !== null && !Array.isArray(raw)
+          ? (raw as ThreadLiveOverflowEvent)
+          : undefined;
+      yield {
+        type: "live_overflow",
+        dropped,
+        ...(evt.id !== undefined ? { id: evt.id } : {}),
+        ...(typedRaw !== undefined ? { raw: typedRaw } : {}),
       };
       continue;
     }
@@ -448,7 +501,7 @@ export interface DeltaBatch {
   chunkCount: number;
   firstTs: string;
   lastTs: string;
-  meta?: Record<string, unknown>;
+  meta?: Record<string, string>;
 }
 
 export interface DeltaBatcherOptions {
@@ -482,7 +535,7 @@ interface PendingDeltaState {
   chunkCount: number;
   firstTs: string;
   lastTs: string;
-  meta?: Record<string, unknown>;
+  meta?: Record<string, string>;
 }
 
 /**
@@ -696,7 +749,7 @@ export interface PresenceEntry {
   lastSeenMs: number;
   lastSeenIso: string;
   status?: string;
-  meta?: Record<string, unknown>;
+  meta?: Record<string, string>;
 }
 
 export interface PresenceTrackerOptions {
@@ -713,7 +766,10 @@ function isOfflinePresence(frame: LiveFrame): boolean {
   if (!meta) {
     return false;
   }
-  if (meta.active === false) {
+  if (
+    typeof meta.active === "string" &&
+    meta.active.trim().toLowerCase() === "false"
+  ) {
     return true;
   }
   if (typeof meta.status === "string") {
