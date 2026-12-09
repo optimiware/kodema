@@ -662,9 +662,10 @@ Flags:
   --output <table|json>   Output format`,
 	},
 	"pipeline": {
-		usage:   "kodema pipeline <apply|render|templates|list|show|delete> [arguments]",
-		summary: "Apply, render, list templates, inspect, and delete pipelines",
+		usage:   "kodema pipeline <apply|init|render|templates|list|show|delete> [arguments]",
+		summary: "Scaffold, apply, render, list templates, inspect, and delete pipelines",
 		description: `Subcommands:
+  init       kodema pipeline init [--dir <path>] [--project <id>] [--repo <name>] [--resource-id <id>] [--image <ref>] [--branch <name>] [--force] [--output <table|json>]
   apply      kodema pipeline apply <directory|file> [--project <id>] [--output <table|json>]
   render     kodema pipeline render <file> [--project <id>]
   templates  kodema pipeline templates [show <ref>] [--yaml] [--output <table|json>]
@@ -673,10 +674,39 @@ Flags:
   delete     kodema pipeline delete <name|id> [--project <id>] [--expected-version <v>] [--output <table|json>]
 
 Note:
-  'kodema pipeline apply' derives each pipeline's name from its filename without the
-  .yaml/.yml extension (for example, build.yaml applies as pipeline "build") and
-  pre-renders local ./ and built-in kodema/*@v1 compile-time 'uses:' templates while
-  expanding authorized git://<repo>/<path>@<ref> templates on the server.`,
+  'kodema pipeline init' works 100% offline and scaffolds a commented 3-pipeline
+  Reference SDLC starter (implement.yaml, verify-and-merge.yaml, build-and-publish.yaml,
+  and README.md). 'kodema pipeline apply' derives each pipeline's name from its
+  filename without the .yaml/.yml extension (for example, implement.yaml applies as
+  pipeline "implement") and pre-renders local ./ and built-in kodema/*@v1 compile-time
+  'uses:' templates while expanding authorized git://<repo>/<path>@<ref> templates on
+  the server.`,
+	},
+	"pipeline init": {
+		usage:   "kodema pipeline init [--dir <path>] [--project <id>] [--repo <name>] [--resource-id <id>] [--image <ref>] [--branch <name>] [--force] [--output <table|json>]",
+		summary: "Scaffold the 3-pipeline Reference SDLC starter bundle offline",
+		description: `Generates a working, richly commented 3-pipeline Kodema SDLC starter bundle offline
+(with zero server dependency):
+
+  implement.yaml          Stage 1: checkout work branch, run implementation/agent, push & emit outputs
+  verify-and-merge.yaml   Stage 2: verify -> 3-way review gate -> same-execution rebase & merge
+  build-and-publish.yaml  Stage 3: build once -> [optional operator gate] -> publish immutable artifact
+  README.md               Reference SDLC methodology, dry-run walkthrough, and customization guide
+
+When --project, KODEMA_PROJECT, or an active 'kodema use' project is available (or
+--repo / --resource-id are passed), the generated pipelines pre-fill sensible input
+defaults while remaining overridable at runtime. Existing files are never overwritten
+unless --force is passed.
+
+Flags:
+  -d, --dir <path>         Destination directory (default: .kodema/pipelines)
+  -p, --project <id>       Project ID used to pre-fill repo & resource defaults
+  -r, --repo <name>        Git repository name/path (defaults to project ID when set)
+  --resource-id <id>       Registered Git resource ID (auto-derived from repo when set)
+  --image <ref>            Container image reference (default: digest-pinned Alpine + git)
+  --branch <name>          Protected target branch name or refs/heads/<name> (default: main)
+  -f, --force              Overwrite existing files in the destination directory
+  --output <table|json>    Output format`,
 	},
 	"pipeline apply": {
 		usage:   "kodema pipeline apply <directory|file> [--project <id>] [--output <table|json>]",

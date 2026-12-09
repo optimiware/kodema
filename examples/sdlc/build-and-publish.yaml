@@ -1,0 +1,91 @@
+# Stage 3 of 3: Build -> Publish
+#
+# Checks out `refs/heads/main` (or an explicit `inputs.commit`), builds an
+# immutable artifact identifier/digest once, and promotes/publishes that exact
+# artifact without rebuilding.
+#
+# By default `completes_task: true`, so succeeding on a task-associated
+# execution automatically marks the task `done`.
+#
+# Optional: turn Stage 3 into an automatic post-merge Continuous Delivery
+# pipeline triggered by pushes to `refs/heads/main`:
+#   1. Create a project service account: `kodema service create svc-cd --role engineer`
+#   2. Uncomment the `repository` / `service` / `on.push` block below and
+#      replace `inputs:` with the exact push-supplied keys
+#      (`[repository, ref, commit, previous_commit]`).
+#
+# repository: git-myapp
+# service: svc-cd
+# on:
+#   push:
+#     - refs/heads/main
+# inputs: [repository, ref, commit, previous_commit]
+#
+# Flow: build (container -> outputs.artifact) -> [optional role/operator gate] -> publish (container)
+inputs:
+  - repository
+  - key: ref
+    default: refs/heads/main
+  - key: commit
+    required: false
+completes_task: true
+actions:
+  - name: build
+    # Default lightweight Alpine + git image for out-of-the-box dry runs.
+    # Swap to your digest-pinned build image (for example: golang, node, python,
+    # or rootless Kaniko — see `examples/pipelines/oci-build.yaml`).
+    image: docker.io/alpine/git:2.49.1@sha256:c0280cf9572316299b08544065d3bf35db65043d5e3963982ec50647d2746e26
+    timeout: 20m
+    # Uncomment named non-authoritative caches to speed up builds:
+    # caches:
+    #   - go-mod
+    #   - go-build
+    outputs:
+      - artifact
+    commands:
+      - |
+        commit="$(kodema step in commit --default "")"
+        if [ -n "$commit" ]; then
+          kodema step checkout /workspace/repo --ref "$(kodema step in ref)" --commit "$commit"
+        else
+          kodema step checkout /workspace/repo --ref "$(kodema step in ref)"
+        fi
+      - |
+        # Replace this placeholder with your real build / artifact publish step
+        # (e.g. `go build`, `npm run build`, or Kaniko pushing an OCI image).
+        # Always write an immutable identifier (such as an OCI `@sha256:...`
+        # digest or release archive checksum) to `/kodema/outputs/build/artifact`.
+        rev="$(git -C /workspace/repo rev-parse HEAD)"
+        digest="sha256:$(printf '%s' "$rev" | sha256sum | awk '{print $1}')"
+        echo "build dry-run: built immutable artifact ${digest} for ${rev}"
+        kodema step out artifact "$digest"
+
+  # Optional production release gate: uncomment to pause for explicit
+  # `role/operator` sign-off on the exact built artifact before publishing.
+  # - name: approve-release
+  #   request: role/operator
+  #   timeout: 72h
+  #   outputs:
+  #     - notes
+  #   subject:
+  #     operation: release.publish
+  #     artifact:
+  #       from: build.outputs.artifact
+  #     ref:
+  #       from: inputs.ref
+
+  - name: publish
+    image: docker.io/alpine/git:2.49.1@sha256:c0280cf9572316299b08544065d3bf35db65043d5e3963982ec50647d2746e26
+    timeout: 15m
+    # Uncomment to mount a project secret (created via `kodema secret set DEPLOY_TOKEN --stdin`).
+    # Mounted read-only at `/kodema/secrets/DEPLOY_TOKEN`:
+    # secrets:
+    #   - DEPLOY_TOKEN
+    commands:
+      - |
+        # Build once, promote/publish the exact immutable artifact without rebuilding.
+        # Reads `/kodema/outputs/build/artifact` via `kodema step in build.artifact`.
+        artifact="$(kodema step in build.artifact)"
+        echo "publish dry-run: publishing immutable artifact ${artifact}"
+        # Replace with your real deploy/publish command:
+        #   ./scripts/publish.sh "$artifact"

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io/fs"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -1044,6 +1045,158 @@ func TestRunPipelineRenderAndTemplates(t *testing.T) {
 		}
 		if !strings.Contains(errOut.String(), "unknown built-in pipeline template") {
 			t.Fatalf("stderr = %q", errOut.String())
+		}
+	})
+}
+
+func TestPipelineInit(t *testing.T) {
+	t.Run("defaults offline with no server or project", func(t *testing.T) {
+		fs := newFakeFS()
+		ports, out, errOut := testPorts(nil)
+		ports.Files = fs
+		deps := cli.CommandDeps{
+			Env: func(string) string { return "" },
+		}
+
+		code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"pipeline", "init"}, ports, deps)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; want 0 (stderr=%q)", code, errOut.String())
+		}
+		for _, name := range []string{"implement.yaml", "verify-and-merge.yaml", "build-and-publish.yaml", "README.md"} {
+			p := filepath.Join(".kodema/pipelines", name)
+			if len(fs.files[p]) == 0 {
+				t.Fatalf("missing generated file %s (got keys=%v)", p, fs.files)
+			}
+		}
+		if !strings.Contains(string(fs.files[filepath.Join(".kodema/pipelines", "implement.yaml")]), "  - repository\n") {
+			t.Fatalf("default implement.yaml should keep repository required")
+		}
+		if !strings.Contains(out.String(), "kodema pipeline apply .kodema/pipelines") {
+			t.Fatalf("stdout missing next-step hint:\n%s", out.String())
+		}
+	})
+
+	t.Run("parameterized json output and conflict protection", func(t *testing.T) {
+		fs := newFakeFS()
+		ports, out, errOut := testPorts(nil)
+		ports.Files = fs
+		deps := cli.CommandDeps{
+			Env: func(string) string { return "" },
+		}
+
+		customImg := "registry.example.com/tools/git@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{
+			"pipeline", "init",
+			"--dir", "ci/sdlc",
+			"--project", "shop",
+			"--repo", "shop/web",
+			"--branch", "trunk",
+			"--image", customImg,
+			"--output", "json",
+		}, ports, deps)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; want 0 (stderr=%q)", code, errOut.String())
+		}
+		var payload struct {
+			Dir        string   `json:"dir"`
+			Project    string   `json:"project"`
+			Repository string   `json:"repository"`
+			ResourceID string   `json:"resource_id"`
+			TargetRef  string   `json:"target_ref"`
+			Image      string   `json:"image"`
+			Files      []string `json:"files"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+			t.Fatalf("decode json: %v\n%s", err, out.String())
+		}
+		if payload.Dir != "ci/sdlc" || payload.Project != "shop" || payload.Repository != "shop/web" ||
+			payload.ResourceID != "git-shop-web" || payload.TargetRef != "refs/heads/trunk" ||
+			payload.Image != customImg || len(payload.Files) != 4 {
+			t.Fatalf("unexpected json payload: %+v", payload)
+		}
+
+		// Re-running without --force refuses to overwrite and leaves existing bytes untouched.
+		sentinel := []byte("# user customized\n")
+		fs.files["ci/sdlc/implement.yaml"] = sentinel
+		ports, _, errOut = testPorts(nil)
+		ports.Files = fs
+		code = cli.RunWithDeps(context.Background(), cli.Config{}, []string{"pipeline", "init", "--dir", "ci/sdlc"}, ports, deps)
+		if code != cli.ExitFailure {
+			t.Fatalf("expected conflict refusal exit 1, got %d", code)
+		}
+		if !strings.Contains(errOut.String(), "refusing to overwrite") || !strings.Contains(errOut.String(), "--force") {
+			t.Fatalf("unexpected conflict stderr: %q", errOut.String())
+		}
+		if string(fs.files["ci/sdlc/implement.yaml"]) != string(sentinel) {
+			t.Fatalf("existing file was overwritten despite refusal")
+		}
+
+		// Re-running with --force overwrites cleanly.
+		ports, _, errOut = testPorts(nil)
+		ports.Files = fs
+		code = cli.RunWithDeps(context.Background(), cli.Config{}, []string{"pipeline", "init", "--dir", "ci/sdlc", "--force"}, ports, deps)
+		if code != cli.ExitSuccess {
+			t.Fatalf("--force exit = %d; want 0 (stderr=%q)", code, errOut.String())
+		}
+		if string(fs.files["ci/sdlc/implement.yaml"]) == string(sentinel) {
+			t.Fatalf("--force did not overwrite existing file")
+		}
+	})
+
+	t.Run("picks up active project from kodema use context file", func(t *testing.T) {
+		fs := newFakeFS()
+		fs.files["/cfg/context.json"] = []byte(`{"project":"payments"}`)
+		ports, out, errOut := testPorts(nil)
+		ports.Files = fs
+		deps := cli.CommandDeps{
+			ContextFile: "/cfg/context.json",
+			Env:         func(string) string { return "" },
+		}
+
+		code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"pipeline", "init", "--dir", "out", "--output", "json"}, ports, deps)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
+		}
+		var payload struct {
+			Project    string `json:"project"`
+			Repository string `json:"repository"`
+			ResourceID string `json:"resource_id"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+			t.Fatalf("decode json: %v", err)
+		}
+		if payload.Project != "payments" || payload.Repository != "payments" || payload.ResourceID != "git-payments" {
+			t.Fatalf("context-derived defaults = %+v; want payments/payments/git-payments", payload)
+		}
+	})
+
+	t.Run("usage validation errors and help", func(t *testing.T) {
+		fs := newFakeFS()
+		deps := cli.CommandDeps{Env: func(string) string { return "" }}
+
+		for _, tc := range []struct {
+			name string
+			args []string
+		}{
+			{name: "both dir and positional", args: []string{"pipeline", "init", "--dir", "a", "b"}},
+			{name: "invalid branch ref", args: []string{"pipeline", "init", "--branch", "refs/tags/v1"}},
+			{name: "invalid repo path", args: []string{"pipeline", "init", "--repo", "../escape"}},
+			{name: "empty image flag", args: []string{"pipeline", "init", "--image", ""}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ports, _, _ := testPorts(nil)
+				ports.Files = fs
+				code := cli.RunWithDeps(context.Background(), cli.Config{}, tc.args, ports, deps)
+				if code != cli.ExitUsage {
+					t.Fatalf("args %v exit = %d; want %d", tc.args, code, cli.ExitUsage)
+				}
+			})
+		}
+
+		ports, out, errOut := testPorts(nil)
+		code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"pipeline", "init", "--help"}, ports, deps)
+		if code != cli.ExitSuccess || !strings.Contains(out.String(), "kodema pipeline init") {
+			t.Fatalf("help = (%d, %q, %q)", code, out.String(), errOut.String())
 		}
 	})
 }

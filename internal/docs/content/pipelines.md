@@ -193,6 +193,7 @@ actions:
 
 ## Applying and managing pipelines
 
+- Scaffold the 3-pipeline Reference SDLC starter offline: `kodema pipeline init [--dir <path>] [--project <id>] [--repo <name>] [--resource-id <id>] [--image <ref>] [--branch <name>] [--force] [--output table|json]` (generates `implement.yaml`, `verify-and-merge.yaml`, `build-and-publish.yaml`, and `README.md` with same-execution review + rebase/merge by default).
 - Inspect built-in templates offline: `kodema pipeline templates [--output table|json]` and `kodema pipeline templates show <ref> [--yaml] [--output table|json]`.
 - Render compile-time templates to canonical flat YAML: `kodema pipeline render <file> [--project <id>]` (100% offline for `kodema/*@v1` and `./`; uses the server render endpoint when `git://` templates are referenced).
 - Store/update named pipelines: `kodema pipeline apply <file-or-dir>` (pre-renders `uses:` templates locally, then calls `pipeline.apply`; each pipeline's name is derived from its filename without `.yaml`/`.yml`, for example `build.yaml` applies as `build`).

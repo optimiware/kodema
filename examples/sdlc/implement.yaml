@@ -1,0 +1,101 @@
+# Stage 1 of 3: Implement
+#
+# Checks out the repository onto a task-scoped work branch
+# (`refs/heads/work/$KODEMA_TASK`), runs your implementation step, pushes the
+# work branch, and records `branch`, `candidate`, and `summary_key` (KV) outputs.
+#
+# Why `completes_task: false`?
+#   Intermediate SDLC stages set `completes_task: false` so succeeding leaves
+#   the task `open` for Stage 2 (`verify-and-merge`) and lets `kodema revise`
+#   loop back cleanly on the same task without closing it prematurely.
+#
+# Customizing this stage:
+#   - In-container coding agent: swap `image:` to your digest-pinned agent
+#     image, uncomment `budget:` / `caches:`, and replace the placeholder step
+#     with `kodema harness exec -- opencode run ...` (or `claude -p ...`).
+#   - Persistent local agent (`kodema agent up`): replace this container action
+#     with `request: service/opencode-myapp` (or drive turns
+#     interactively with `kodema task prompt --mode implement`).
+#
+# Flow: implement (container) -> outputs.{branch,candidate,summary_key}
+inputs:
+  - repository
+  - key: base_ref
+    default: refs/heads/main
+  - key: spec_key
+    required: false
+completes_task: false
+# Optional active LLM execution budget (enforced live by Kodema's LLM proxy):
+# budget:
+#   max_tokens: 300000
+#   max_cost_usd: 5.0
+actions:
+  - name: implement
+    # Default lightweight Alpine + git image for out-of-the-box dry runs.
+    # Swap to a digest-pinned toolchain or coding-agent image (for example:
+    # golang, node, python, or your custom harness image pinned with `@sha256:...`).
+    image: docker.io/alpine/git:2.49.1@sha256:c0280cf9572316299b08544065d3bf35db65043d5e3963982ec50647d2746e26
+    timeout: 30m
+    # Uncomment named non-authoritative caches (mounted at /kodema/cache/<name>):
+    # caches:
+    #   - go-mod
+    #   - go-build
+    # env:
+    #   GOMODCACHE: /kodema/cache/go-mod
+    #   GOCACHE: /kodema/cache/go-build
+    # Optional per-action LLM budget:
+    # budget:
+    #   max_tokens: 250000
+    #   max_cost_usd: 4.0
+    outputs:
+      - branch
+      - candidate
+      - summary_key
+    commands:
+      - |
+        # Check out base_ref, then resume `work/<task-id>` if this is a
+        # revision pass (`kodema revise`) or branch cleanly from base_ref.
+        base_ref="$(kodema step in base_ref)"
+        branch_id="${KODEMA_TASK:-$KODEMA_EXECUTION}"
+        work_ref="refs/heads/work/${branch_id}"
+        kodema step checkout /workspace/repo --ref "$base_ref"
+        if git -C /workspace/repo fetch origin "$work_ref" 2>/dev/null; then
+          git -C /workspace/repo checkout -B "work/${branch_id}" FETCH_HEAD
+        else
+          git -C /workspace/repo checkout -B "work/${branch_id}"
+        fi
+      - |
+        # Fetch the optional feature spec stored in project KV (`kodema kv put`).
+        spec_key="$(kodema step in spec_key --default "")"
+        if [ -n "$spec_key" ]; then
+          kodema kv get "$spec_key" --out /workspace/spec.md
+        fi
+        # --- Placeholder implementation step (succeeds as an out-of-the-box dry run) ---
+        # Option A — In-container coding agent via Kodema's loopback LLM proxy
+        # (rotation-safe, zero raw API keys in containers):
+        #   cd /workspace/repo && kodema harness exec -- \
+        #     opencode run "Implement /workspace/spec.md (and any feedback in /kodema/task.json)"
+        #   # Or with Claude Code:
+        #   # cd /workspace/repo && kodema harness exec -- \
+        #   #   claude -p "Implement /workspace/spec.md and run unit tests"
+        #
+        # Option B — Persistent local agent (`kodema agent up --kind opencode|claude|codex|pi`):
+        #   Replace this container action with a request action assigned to
+        #   `request: service/opencode-myapp` (see `examples/agentic-sdlc/pattern-b-worktree-sdlc.yaml`),
+        #   or drive turns interactively with:
+        #     kodema task prompt <task-id> "Implement the spec" --mode implement --repo myapp
+        echo "implement dry-run: checked out work/${KODEMA_TASK:-$KODEMA_EXECUTION} at $(git -C /workspace/repo rev-parse --short HEAD)"
+      - |
+        # Push the work branch and emit outputs for Stage 2 (`verify-and-merge`).
+        branch_id="${KODEMA_TASK:-$KODEMA_EXECUTION}"
+        work_ref="refs/heads/work/${branch_id}"
+        base_ref="$(kodema step in base_ref)"
+        kodema step push-work /workspace/repo --branch "$work_ref" --no-outputs
+        kodema step out branch "$work_ref"
+        kodema step out candidate "$(git -C /workspace/repo rev-parse HEAD)"
+        git -C /workspace/repo fetch origin "$base_ref" >/dev/null 2>&1 || true
+        summary="$(git -C /workspace/repo diff --stat FETCH_HEAD..HEAD 2>/dev/null || true)"
+        if [ -z "$summary" ]; then
+          summary="dry-run: no file changes yet (replace the placeholder command in implement.yaml)"
+        fi
+        printf '%s\n' "$summary" | kodema step out summary_key --stdin --kv --content-type text/plain

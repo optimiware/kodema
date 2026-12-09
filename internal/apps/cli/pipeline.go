@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/client"
+	"github.com/optimiware/kodema/internal/docs/scaffold"
 )
 
 // pipelineApplyInput is the pipeline.apply input for one local pipeline file.
@@ -40,10 +43,10 @@ type pipelineApplyRecord struct {
 	Version    uint64 `json:"version,omitempty"`
 }
 
-// runPipeline dispatches `kodema pipeline <apply|render|templates|list|show|delete>`.
+// runPipeline dispatches `kodema pipeline <apply|init|render|templates|list|show|delete>`.
 func runPipeline(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
 	if len(args) == 0 {
-		return usage(ports.Err, "pipeline requires a subcommand (apply|render|templates|list|show|delete)")
+		return usage(ports.Err, "pipeline requires a subcommand (apply|init|render|templates|list|show|delete)")
 	}
 	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		return runHelp(ports.Out, ports.Err, append([]string{"pipeline"}, args[1:]...))
@@ -51,6 +54,8 @@ func runPipeline(ctx context.Context, config Config, args []string, ports Ports,
 	switch args[0] {
 	case "apply":
 		return runPipelineApply(ctx, config, args[1:], ports, deps)
+	case "init":
+		return runPipelineInit(config, args[1:], ports, deps)
 	case "render":
 		return runPipelineRender(ctx, config, args[1:], ports, deps)
 	case "templates", "template":
@@ -62,8 +67,187 @@ func runPipeline(ctx context.Context, config Config, args []string, ports Ports,
 	case "delete", "rm":
 		return runPipelineDelete(ctx, config, args[1:], ports, deps)
 	default:
-		return usage(ports.Err, fmt.Sprintf("unknown pipeline subcommand %q (want apply, render, templates, list, show, or delete)", args[0]))
+		return usage(ports.Err, fmt.Sprintf("unknown pipeline subcommand %q (want apply, init, render, templates, list, show, or delete)", args[0]))
 	}
+}
+
+// runPipelineInit scaffolds the canonical 3-pipeline Reference SDLC starter
+// bundle (`implement.yaml`, `verify-and-merge.yaml`, `build-and-publish.yaml`,
+// and `README.md`) offline into a local directory.
+func runPipelineInit(config Config, args []string, ports Ports, deps CommandDeps) int {
+	if hasHelpFlag(args) {
+		return runHelp(ports.Out, ports.Err, []string{"pipeline", "init"})
+	}
+	var (
+		dirFlag        string
+		projectFlag    string
+		repoFlag       string
+		resourceIDFlag string
+		imageFlag      string
+		branchFlag     string
+		forceFlag      bool
+		outputFlag     string
+	)
+	spec := newArgSpec()
+	spec.stringFlag(&dirFlag, "--dir", "-d")
+	spec.stringFlag(&projectFlag, "--project", "-p")
+	spec.stringFlag(&repoFlag, "--repo", "-r")
+	spec.stringFlag(&resourceIDFlag, "--resource-id")
+	spec.stringFlag(&imageFlag, "--image")
+	spec.stringFlag(&branchFlag, "--branch")
+	spec.boolFlag(&forceFlag, "--force", "-f")
+	spec.stringFlag(&outputFlag, "--output")
+	positionals, seen, err := spec.parse(args)
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	if len(positionals) > 1 {
+		return usage(ports.Err, fmt.Sprintf("unexpected argument %q", positionals[1]))
+	}
+	if len(positionals) == 1 && seen["--dir"] {
+		return usage(ports.Err, "specify either --dir or a positional directory, not both")
+	}
+	if seen["--dir"] && strings.TrimSpace(dirFlag) == "" {
+		return usage(ports.Err, "--dir requires a non-empty path")
+	}
+	if seen["--project"] && strings.TrimSpace(projectFlag) == "" {
+		return usage(ports.Err, "--project requires a non-empty value")
+	}
+	if seen["--repo"] && strings.TrimSpace(repoFlag) == "" {
+		return usage(ports.Err, "--repo requires a non-empty value")
+	}
+	if seen["--resource-id"] && strings.TrimSpace(resourceIDFlag) == "" {
+		return usage(ports.Err, "--resource-id requires a non-empty value")
+	}
+	if seen["--image"] && strings.TrimSpace(imageFlag) == "" {
+		return usage(ports.Err, "--image requires a non-empty value")
+	}
+	if seen["--branch"] && strings.TrimSpace(branchFlag) == "" {
+		return usage(ports.Err, "--branch requires a non-empty value")
+	}
+	format, err := resolveOutputFormat(outputFlag, config)
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+
+	destDir := strings.TrimSpace(dirFlag)
+	if destDir == "" && len(positionals) == 1 {
+		destDir = strings.TrimSpace(positionals[0])
+		if destDir == "" {
+			return usage(ports.Err, "directory path must not be empty")
+		}
+	}
+	if destDir == "" {
+		destDir = scaffold.DefaultDir
+	}
+	if strings.ContainsRune(destDir, '\x00') || hasControlRune(destDir) {
+		return usage(ports.Err, fmt.Sprintf("invalid directory path %q", destDir))
+	}
+	destDir = filepath.Clean(destDir)
+
+	if ports.Files == nil {
+		return failure(ports.Err, fmt.Errorf("no filesystem is configured"))
+	}
+
+	projectID := resolveProject(projectFlag, config, ports, deps)
+	rawOpts := scaffold.Options{
+		Project:    projectID,
+		Repository: strings.TrimSpace(repoFlag),
+		ResourceID: strings.TrimSpace(resourceIDFlag),
+		TargetRef:  strings.TrimSpace(branchFlag),
+		Image:      strings.TrimSpace(imageFlag),
+	}
+	if rawOpts.ResourceID == "" {
+		repoForID := rawOpts.Repository
+		if repoForID == "" {
+			repoForID = rawOpts.Project
+		}
+		if repoForID != "" {
+			rawOpts.ResourceID = api.DeriveRepositoryResourceID(repoForID)
+		}
+	}
+
+	resolvedOpts, err := scaffold.Normalize(rawOpts)
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	renderedFiles, err := scaffold.Render(resolvedOpts)
+	if err != nil {
+		return failure(ports.Err, err)
+	}
+
+	if !forceFlag {
+		var existing []string
+		for _, f := range renderedFiles {
+			targetPath := filepath.Join(destDir, f.Name)
+			_, readErr := ports.Files.ReadFile(targetPath)
+			if readErr == nil {
+				existing = append(existing, targetPath)
+			} else if !errors.Is(readErr, fs.ErrNotExist) {
+				return failure(ports.Err, fmt.Errorf("cannot inspect %s: %w", targetPath, readErr))
+			}
+		}
+		if len(existing) > 0 {
+			return failure(ports.Err, fmt.Errorf("refusing to overwrite existing file(s): %s (re-run with --force to overwrite or choose another --dir)", strings.Join(existing, ", ")))
+		}
+	}
+
+	if creator, ok := ports.Files.(stepDirCreator); ok {
+		if err := creator.MkdirAll(destDir, 0o755); err != nil {
+			return failure(ports.Err, fmt.Errorf("cannot create directory %s: %w", destDir, err))
+		}
+	}
+
+	written := make([]string, 0, len(renderedFiles))
+	for _, f := range renderedFiles {
+		targetPath := filepath.Join(destDir, f.Name)
+		if err := ports.Files.ReplaceFile(targetPath, f.Content, 0o644); err != nil {
+			return failure(ports.Err, fmt.Errorf("cannot write %s: %w", targetPath, err))
+		}
+		written = append(written, targetPath)
+	}
+
+	if format == OutputJSON {
+		payload := struct {
+			Dir        string   `json:"dir"`
+			Project    string   `json:"project,omitempty"`
+			Repository string   `json:"repository,omitempty"`
+			ResourceID string   `json:"resource_id,omitempty"`
+			TargetRef  string   `json:"target_ref"`
+			Image      string   `json:"image"`
+			Files      []string `json:"files"`
+		}{
+			Dir:        destDir,
+			Project:    resolvedOpts.Project,
+			Repository: resolvedOpts.Repository,
+			ResourceID: resolvedOpts.ResourceID,
+			TargetRef:  resolvedOpts.TargetRef,
+			Image:      resolvedOpts.Image,
+			Files:      written,
+		}
+		if err := json.NewEncoder(ports.Out).Encode(payload); err != nil {
+			return failure(ports.Err, err)
+		}
+		return ExitSuccess
+	}
+
+	fmt.Fprintf(ports.Out, "Initialized 3-pipeline Kodema SDLC starter in %s:\n", destDir)
+	for _, path := range written {
+		fmt.Fprintf(ports.Out, "  %s\n", path)
+	}
+	fmt.Fprintln(ports.Out)
+	fmt.Fprintln(ports.Out, "Next steps:")
+	fmt.Fprintf(ports.Out, "  1. Preview expanded canonical YAML offline:\n       kodema pipeline render %s\n", filepath.Join(destDir, "verify-and-merge.yaml"))
+	fmt.Fprintf(ports.Out, "  2. Apply all 3 pipelines to your project:\n       kodema pipeline apply %s\n", destDir)
+	if resolvedOpts.Repository != "" {
+		fmt.Fprintln(ports.Out, "  3. Start a dry-run task on Stage 1 (implement):")
+		fmt.Fprintln(ports.Out, "       kodema task run --title \"SDLC dry-run\" --pipeline implement")
+	} else {
+		fmt.Fprintln(ports.Out, "  3. Start a dry-run task on Stage 1 (implement):")
+		fmt.Fprintln(ports.Out, "       kodema task run --title \"SDLC dry-run\" --pipeline implement --input repository=<repo>")
+	}
+	fmt.Fprintf(ports.Out, "  4. Read %s for the full workflow and customization guide.\n", filepath.Join(destDir, "README.md"))
+	return ExitSuccess
 }
 
 // runPipelineApply applies every local pipeline file in a directory, or one
