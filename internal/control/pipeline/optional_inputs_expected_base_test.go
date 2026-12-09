@@ -494,8 +494,8 @@ actions:
       expected_base: {from: inputs.expected_base}
 `)
 		for name, resolverErr := range map[string]error{
-			"no git repo in project":     fault.New(fault.NotFound, "project has no registered git repository"),
-			"multiple ambiguous repos":   fault.New(fault.InvalidInput, "project has multiple git repositories; expected_base: auto requires a repository or resource_id input"),
+			"no git repo in project":   fault.New(fault.NotFound, "project has no registered git repository"),
+			"multiple ambiguous repos": fault.New(fault.InvalidInput, "project has multiple git repositories; expected_base: auto requires a repository or resource_id input"),
 		} {
 			t.Run(name, func(t *testing.T) {
 				wantClass, _ := fault.ClassOf(resolverErr)

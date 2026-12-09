@@ -2,6 +2,7 @@ package readers_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -879,5 +880,132 @@ func TestAdmissionRefHeadResolverProjectDefaultFallback(t *testing.T) {
 		if scannerAmbiguous.calls != 2 {
 			t.Fatalf("scannerAmbiguous.calls = %d; want 2 (must scan all pages)", scannerAmbiguous.calls)
 		}
+	})
+
+	t.Run("excludes case, leading-slash, and .git admin variants while keeping admin-tools", func(t *testing.T) {
+		backend := newStore()
+		scopeA := testScope()
+		refReader, err := readers.NewRefHeadReader(backend)
+		if err != nil {
+			t.Fatalf("NewRefHeadReader: %v", err)
+		}
+		for i, adminRepo := range []string{"Admin", "ADMIN.GIT", "admin.git/policy", "/admin", "/admin/sub"} {
+			resID := resource.ResourceID(fmt.Sprintf("res-admin-%d", i))
+			seedGitBindingWithMetadata(t, backend, scopeA, "bind-"+string(resID), resID, "git",
+				[]string{string(resource.OperationGitRefUpdate)}, []string{"git.ref.updated"},
+				map[string]string{"kind": "git", "repository": adminRepo},
+			)
+			commitVerifiedGitRefUpdated(t, backend, scopeA, fmt.Sprintf("evt-adm-%d", i), string(resID), "refs/heads/main", "", sha1, false, "corr-adm")
+		}
+
+		resolver, err := readers.NewAdmissionRefHeadResolver(backend, refReader)
+		if err != nil {
+			t.Fatalf("NewAdmissionRefHeadResolver: %v", err)
+		}
+		_, err = resolver.ResolveRefHead(context.Background(), pipeline.RefHeadResolveRequest{Scope: scopeA})
+		if class, ok := fault.ClassOf(err); !ok || class != fault.NotFound {
+			t.Fatalf("admin variant bindings error = %v; want NotFound", err)
+		}
+
+		// A legitimate repository whose name starts with "admin-" is NOT excluded.
+		seedGitBindingWithMetadata(t, backend, scopeA, "bind-admin-tools", "git-admin-tools", "git",
+			[]string{string(resource.OperationGitRefUpdate)}, []string{"git.ref.updated"},
+			map[string]string{"kind": "git", "repository": "admin-tools"},
+		)
+		commitVerifiedGitRefUpdated(t, backend, scopeA, "evt-tools", "git-admin-tools", "refs/heads/main", "", sha2, false, "corr-tools")
+
+		got, err := resolver.ResolveRefHead(context.Background(), pipeline.RefHeadResolveRequest{Scope: scopeA})
+		if err != nil {
+			t.Fatalf("ResolveRefHead with admin-tools: %v", err)
+		}
+		if got.ResourceID != "git-admin-tools" || got.Commit != sha2 {
+			t.Fatalf("got = %+v; want resource=git-admin-tools commit=%s", got, sha2)
+		}
+	})
+
+	t.Run("duplicate resource_id bindings exclude admin aliases, preserve default_branch, and fail closed on conflict", func(t *testing.T) {
+		t.Run("secondary admin binding excludes the resource completely", func(t *testing.T) {
+			backend := newStore()
+			scopeA := testScope()
+			refReader, err := readers.NewRefHeadReader(backend)
+			if err != nil {
+				t.Fatalf("NewRefHeadReader: %v", err)
+			}
+			seedGitBindingWithMetadata(t, backend, scopeA, "bind-1-empty", "res-shared-admin", "git",
+				[]string{string(resource.OperationGitRefUpdate)}, []string{"git.ref.updated"},
+				map[string]string{"kind": "git"},
+			)
+			seedGitBindingWithMetadata(t, backend, scopeA, "bind-2-admin", "res-shared-admin", "git-2",
+				[]string{string(resource.OperationGitRefUpdate)}, []string{"git.ref.updated"},
+				map[string]string{"kind": "git", "repository": "admin"},
+			)
+			commitVerifiedGitRefUpdated(t, backend, scopeA, "evt-1", "res-shared-admin", "refs/heads/main", "", sha1, false, "corr-1")
+
+			resolver, err := readers.NewAdmissionRefHeadResolver(backend, refReader)
+			if err != nil {
+				t.Fatalf("NewAdmissionRefHeadResolver: %v", err)
+			}
+			_, err = resolver.ResolveRefHead(context.Background(), pipeline.RefHeadResolveRequest{Scope: scopeA})
+			if class, ok := fault.ClassOf(err); !ok || class != fault.NotFound {
+				t.Fatalf("resource with secondary admin binding error = %v; want NotFound", err)
+			}
+		})
+
+		t.Run("secondary binding with default_branch for same resource_id is preserved", func(t *testing.T) {
+			backend := newStore()
+			scopeA := testScope()
+			refReader, err := readers.NewRefHeadReader(backend)
+			if err != nil {
+				t.Fatalf("NewRefHeadReader: %v", err)
+			}
+			seedGitBindingWithMetadata(t, backend, scopeA, "bind-1-base", "git-app", "git",
+				[]string{string(resource.OperationGitRefUpdate)}, []string{"git.ref.updated"},
+				map[string]string{"kind": "git", "repository": "shop/app"},
+			)
+			seedGitBindingWithMetadata(t, backend, scopeA, "bind-2-branch", "git-app", "git-2",
+				[]string{string(resource.OperationGitRefUpdate)}, []string{"git.ref.updated"},
+				map[string]string{"kind": "git", "repository": "shop/app", "default_branch": "develop"},
+			)
+			commitVerifiedGitRefUpdated(t, backend, scopeA, "evt-dev", "git-app", "refs/heads/develop", "", sha3, false, "corr-dev")
+
+			resolver, err := readers.NewAdmissionRefHeadResolver(backend, refReader)
+			if err != nil {
+				t.Fatalf("NewAdmissionRefHeadResolver: %v", err)
+			}
+			got, err := resolver.ResolveRefHead(context.Background(), pipeline.RefHeadResolveRequest{Scope: scopeA})
+			if err != nil {
+				t.Fatalf("ResolveRefHead with secondary default_branch binding: %v", err)
+			}
+			if got.ResourceID != "git-app" || got.Ref != "refs/heads/develop" || got.Commit != sha3 {
+				t.Fatalf("got = %+v; want resource=git-app ref=refs/heads/develop commit=%s", got, sha3)
+			}
+		})
+
+		t.Run("conflicting repository names on same resource_id fail closed with InvalidInput", func(t *testing.T) {
+			backend := newStore()
+			scopeA := testScope()
+			refReader, err := readers.NewRefHeadReader(backend)
+			if err != nil {
+				t.Fatalf("NewRefHeadReader: %v", err)
+			}
+			seedGitBindingWithMetadata(t, backend, scopeA, "bind-1-alpha", "git-conflict", "git",
+				[]string{string(resource.OperationGitRefUpdate)}, []string{"git.ref.updated"},
+				map[string]string{"kind": "git", "repository": "team/alpha"},
+			)
+			seedGitBindingWithMetadata(t, backend, scopeA, "bind-2-beta", "git-conflict", "git-2",
+				[]string{string(resource.OperationGitRefUpdate)}, []string{"git.ref.updated"},
+				map[string]string{"kind": "git", "repository": "team/beta"},
+			)
+			commitVerifiedGitRefUpdated(t, backend, scopeA, "evt-conflict", "git-conflict", "refs/heads/main", "", sha1, false, "corr-c")
+
+			resolver, err := readers.NewAdmissionRefHeadResolver(backend, refReader)
+			if err != nil {
+				t.Fatalf("NewAdmissionRefHeadResolver: %v", err)
+			}
+			_, err = resolver.ResolveRefHead(context.Background(), pipeline.RefHeadResolveRequest{Scope: scopeA})
+			if class, ok := fault.ClassOf(err); !ok || class != fault.InvalidInput {
+				t.Fatalf("conflicting resource_id metadata error = %v; want InvalidInput", err)
+			}
+		})
 	})
 }

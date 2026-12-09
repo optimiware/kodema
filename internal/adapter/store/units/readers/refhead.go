@@ -361,9 +361,13 @@ func (resolver *AdmissionRefHeadResolver) findDefaultGitBinding(
 		Limit:   store.MaxQueryLimit,
 	}
 	var (
-		candidates     []resource.Binding
-		candidateIndex = make(map[resource.ResourceID]int)
+		candidates           []resource.Binding
+		candidateIndex       = make(map[resource.ResourceID]int)
+		excludedResources    = make(map[resource.ResourceID]bool)
+		conflictingResources = make(map[resource.ResourceID]bool)
+		projectMatchedIDs    = make(map[resource.ResourceID]bool)
 	)
+	projectRepo := string(scope.ProjectID)
 	for {
 		page, err := resolver.scanner.Query(ctx, scope, query)
 		if err != nil {
@@ -374,11 +378,26 @@ func (resolver *AdmissionRefHeadResolver) findDefaultGitBinding(
 			if err != nil {
 				return resource.Binding{}, err
 			}
-			if binding.Scope != scope || !isGitResourceBinding(binding) || isReservedAdminGitBinding(binding) {
+			if binding.Scope != scope || !isGitResourceBinding(binding) {
 				continue
 			}
+			if isReservedAdminGitBinding(binding) {
+				excludedResources[binding.ResourceID] = true
+				continue
+			}
+			newRepo := bindingRepositoryName(binding)
+			if newRepo == projectRepo {
+				projectMatchedIDs[binding.ResourceID] = true
+			}
 			if idx, seen := candidateIndex[binding.ResourceID]; seen {
-				if bindingRepositoryName(candidates[idx]) == "" && bindingRepositoryName(binding) != "" {
+				existing := candidates[idx]
+				existingRepo := bindingRepositoryName(existing)
+				switch {
+				case existingRepo == "" && newRepo != "":
+					candidates[idx] = binding
+				case existingRepo != "" && newRepo != "" && existingRepo != newRepo:
+					conflictingResources[binding.ResourceID] = true
+				case existingRepo == newRepo && strings.TrimSpace(existing.Metadata["default_branch"]) == "" && strings.TrimSpace(binding.Metadata["default_branch"]) != "":
 					candidates[idx] = binding
 				}
 				continue
@@ -392,20 +411,39 @@ func (resolver *AdmissionRefHeadResolver) findDefaultGitBinding(
 		query.After = page.Next
 	}
 
+	if len(excludedResources) > 0 {
+		filtered := candidates[:0]
+		for _, candidate := range candidates {
+			if !excludedResources[candidate.ResourceID] {
+				filtered = append(filtered, candidate)
+			}
+		}
+		candidates = filtered
+	}
+
 	switch len(candidates) {
 	case 0:
 		return resource.Binding{}, fault.New(fault.NotFound,
 			fmt.Sprintf("project %q has no registered git repository; pass repository or resource_id or create a repository", scope.ProjectID))
 	case 1:
+		if conflictingResources[candidates[0].ResourceID] {
+			return resource.Binding{}, fault.New(fault.InvalidInput,
+				fmt.Sprintf("resource %q in project %q has conflicting git repository metadata; pass repository or resource_id explicitly",
+					candidates[0].ResourceID, scope.ProjectID))
+		}
 		return candidates[0], nil
 	default:
-		projectRepo := string(scope.ProjectID)
 		var (
 			projectMatch resource.Binding
 			matchCount   int
 		)
 		for _, candidate := range candidates {
-			if bindingRepositoryName(candidate) == projectRepo {
+			if projectMatchedIDs[candidate.ResourceID] {
+				if conflictingResources[candidate.ResourceID] {
+					return resource.Binding{}, fault.New(fault.InvalidInput,
+						fmt.Sprintf("resource %q in project %q has conflicting git repository metadata; pass repository or resource_id explicitly",
+							candidate.ResourceID, scope.ProjectID))
+				}
 				projectMatch = candidate
 				matchCount++
 			}
@@ -523,8 +561,11 @@ func isReservedAdminGitBinding(binding resource.Binding) bool {
 	if binding.ResourceID == gitAdminResourceID {
 		return true
 	}
-	repoName := bindingRepositoryName(binding)
-	return repoName == gitAdminRepositoryName || strings.HasPrefix(repoName, gitAdminRepositoryName+"/")
+	repoLower := strings.ToLower(strings.TrimLeft(strings.TrimSpace(binding.Metadata["repository"]), "/"))
+	repoTrimmed := strings.TrimSuffix(repoLower, ".git")
+	return repoTrimmed == gitAdminRepositoryName ||
+		strings.HasPrefix(repoLower, gitAdminRepositoryName+"/") ||
+		strings.HasPrefix(repoLower, gitAdminRepositoryName+".git/")
 }
 
 func isGitResourceBinding(binding resource.Binding) bool {

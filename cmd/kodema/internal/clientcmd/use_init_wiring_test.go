@@ -455,11 +455,25 @@ func TestEnvShDefaultProjectDoesNotOverrideInitOrUse(t *testing.T) {
 		t.Fatalf("context.json unexpectedly exists after KODEMA_DEFAULT_PROJECT usage: err=%v", err)
 	}
 
-	// 8. Explicit KODEMA_PROJECT still overrides `kodema use` and emits env_override.
+	// 8. Explicit --config project beats `kodema use` and KODEMA_DEFAULT_PROJECT even when KODEMA_PROJECT="".
+	explicitCfgPath := filepath.Join(t.TempDir(), "explicit-config.json")
+	explicitCfgBody, _ := json.Marshal(map[string]string{
+		"server_url":      server.URL,
+		"credential_file": credFile,
+		"project":         "from-explicit-config",
+	})
+	if err := os.WriteFile(explicitCfgPath, explicitCfgBody, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	code, out, errOut = runCmd(t, "use", "pomodoro")
 	if code != 0 || strings.Contains(out, "env_override") {
 		t.Fatalf("use pomodoro exit=%d out=%q err=%q", code, out, errOut)
 	}
+	if code, _, errOut := runCmd(t, "--config", explicitCfgPath, "repo", "list"); code != 0 {
+		t.Fatalf("repo list with explicit --config and empty KODEMA_PROJECT exit=%d stderr=%q", code, errOut)
+	}
+
+	// 9. Explicit KODEMA_PROJECT still overrides `kodema use` and emits env_override.
 	t.Setenv("KODEMA_PROJECT", "explicit-override")
 	code, out, errOut = runCmd(t, "use")
 	if code != 0 || !strings.Contains(out, "env_override\texplicit-override (KODEMA_PROJECT)") {
@@ -479,6 +493,7 @@ func TestEnvShDefaultProjectDoesNotOverrideInitOrUse(t *testing.T) {
 		"POST /api/v1/projects/pomodoro/repositories",
 		"GET /api/v1/projects/project-local/repositories",
 		"GET /api/v1/projects/proj-staging/repositories",
+		"GET /api/v1/projects/from-explicit-config/repositories",
 		"GET /api/v1/projects/explicit-override/repositories",
 	}
 	if len(requests) != len(want) {
