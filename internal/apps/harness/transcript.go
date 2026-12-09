@@ -79,13 +79,13 @@ var secretRedactionPatterns = []struct {
 	{regexp.MustCompile(`(?is)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`), `[REDACTED_PRIVATE_KEY]`},
 	// Kodema derived execution, service, and per-turn proxy tokens.
 	{regexp.MustCompile(`\b(?:kodex|kodsvc)\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b`), `[REDACTED]`},
-	{regexp.MustCompile(`\b(?:hturn|hproxy|ocproxy)\.[A-Fa-f0-9]{16,}\b`), `[REDACTED]`},
+	{regexp.MustCompile(`\b(?:hturn|hproxy|ocproxy)\.[A-Za-z0-9_-]{16,}\b`), `[REDACTED]`},
 	// URL userinfo credentials.
 	{regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^\s:/@]+:@`), `${1}[REDACTED]@`},
 	{regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^\s:/@]*:)[^\s/]*@`), `${1}[REDACTED]@`},
 	{regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^\s:/@]+@`), `${1}[REDACTED]@`},
-	// Authorization, Proxy-Authorization, and X-Api-Key headers (plain, JSON, and escaped JSON).
-	{regexp.MustCompile(`(?i)\b((?:proxy-)?authorization|x-api-key)(?:\\?["'])?[ \t]*[=:][ \t]*(?:(?:bearer|basic|token|apikey|api[-_]key|oauth|digest)[ \t]+)?(` + redactAnyQuoted + `|[^\s,;'"]+)`), `${1}: [REDACTED]`},
+	// Authorization, Proxy-Authorization, X-Api-Key, and X-Goog-Api-Key headers (plain, JSON, and escaped JSON).
+	{regexp.MustCompile(`(?i)\b((?:proxy-)?authorization|x-api-key|x-goog-api-key)(?:\\?["'])?[ \t]*[=:][ \t]*(?:(?:bearer|basic|token|apikey|api[-_]key|oauth|digest)[ \t]+)?(` + redactAnyQuoted + `|[^\s,;'"]+)`), `${1}: [REDACTED]`},
 	// Cookie and Set-Cookie headers.
 	{regexp.MustCompile(`(?i)\b((?:set-)?cookie)(?:\\?["'])?[ \t]*[=:][ \t]*(?:` + redactAnyQuoted + `|[^\r\n]+)`), `${1}: [REDACTED]`},
 	// Unlabelled auth schemes ("Bearer <tok>", "ApiKey <tok>").

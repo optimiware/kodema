@@ -71,7 +71,8 @@ func (h *noopHandler) Invoke(_ context.Context, inv api.Invocation) (api.Result,
 }
 
 type proxyCheckingDriver struct {
-	name string
+	name             string
+	staticKeyToCheck string
 }
 
 func (d proxyCheckingDriver) Name() string { return d.name }
@@ -82,12 +83,28 @@ func (d proxyCheckingDriver) RunTurn(ctx context.Context, req harness.TurnReques
 	if req.Proxy.BaseURL == "" || !strings.HasPrefix(req.Proxy.Token, "hturn.") {
 		return harness.TurnResult{}, &api.Error{Code: api.CodeInternalFailure, Message: "CLI harness missing automatic loopback proxy binding"}
 	}
+	cli := &http.Client{Transport: harness.DefaultNoProxyTransport()}
+	if d.staticKeyToCheck != "" {
+		badReq, err := http.NewRequestWithContext(ctx, http.MethodPost, req.Proxy.AnthropicBaseURL+"/v1/messages", strings.NewReader(`{}`))
+		if err != nil {
+			return harness.TurnResult{}, err
+		}
+		badReq.Header.Set("X-Api-Key", d.staticKeyToCheck)
+		badResp, err := cli.Do(badReq)
+		if err != nil {
+			return harness.TurnResult{}, err
+		}
+		_ = badResp.Body.Close()
+		if badResp.StatusCode != http.StatusUnauthorized {
+			return harness.TurnResult{}, &api.Error{Code: api.CodeInternalFailure, Message: "CLI loopback proxy accepted static ProxyAPIKey"}
+		}
+	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, req.Proxy.AnthropicBaseURL+"/v1/messages", strings.NewReader(`{}`))
 	if err != nil {
 		return harness.TurnResult{}, err
 	}
 	httpReq.Header.Set("X-Api-Key", req.Proxy.Token)
-	resp, err := (&http.Client{Transport: harness.DefaultNoProxyTransport()}).Do(httpReq)
+	resp, err := cli.Do(httpReq)
 	if err != nil {
 		return harness.TurnResult{}, err
 	}
@@ -166,9 +183,10 @@ func TestRunCLIKindsAutoStartLoopbackProxyAndResolveTurn(t *testing.T) {
 					ProjectID:      id.ProjectID("project-1"),
 					StateDirectory: t.TempDir(),
 					BaseURL:        upstream.URL,
+					ProxyAPIKey:    "static-cli-proxy-key-must-be-rejected",
 					Credentials:    staticCred("kodsvc." + svcID + ".tok"),
 					Handler:        h,
-					Driver:         proxyCheckingDriver{name: string(kind)},
+					Driver:         proxyCheckingDriver{name: string(kind), staticKeyToCheck: "static-cli-proxy-key-must-be-rejected"},
 					RoundTripper:   upstream.Client().Transport,
 					RescanInterval: time.Hour,
 					Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -195,5 +213,21 @@ func TestRunCLIKindsAutoStartLoopbackProxyAndResolveTurn(t *testing.T) {
 			}
 			mu.Unlock()
 		})
+	}
+}
+
+func TestRunRejectsPiProviderWithoutModel(t *testing.T) {
+	err := Run(context.Background(), Config{
+		Kind:           servicekit.KindPi,
+		ServiceID:      id.PrincipalID("svc-pi"),
+		TenantID:       id.TenantID("tenant-1"),
+		ProjectID:      id.ProjectID("project-1"),
+		StateDirectory: t.TempDir(),
+		Provider:       "anthropic",
+		Model:          "",
+		Handler:        &noopHandler{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "--provider requires --model") {
+		t.Fatalf("Run(pi with provider and no model) err = %v; want --provider requires --model", err)
 	}
 }

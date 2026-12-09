@@ -111,6 +111,9 @@ func Run(ctx context.Context, config Config) error {
 	if IsCLIKind(config.Kind) && execMode != harness.ExecutionModeWorktree {
 		return fmt.Errorf("%s service currently supports worktree execution mode only (got %q)", config.Kind, execMode)
 	}
+	if config.Kind == servicekit.KindPi && strings.TrimSpace(config.Provider) != "" && strings.TrimSpace(config.Model) == "" {
+		return fmt.Errorf("pi service --provider requires --model")
+	}
 	if strings.TrimSpace(config.StateDirectory) == "" && config.Store == nil {
 		return fmt.Errorf("%s service state directory is required", config.Kind)
 	}
@@ -276,8 +279,13 @@ func Run(ctx context.Context, config Config) error {
 				return err
 			}
 		case servicekit.KindCodex:
+			codexHome := ""
+			if stateDir != "" {
+				codexHome = filepath.Join(stateDir, "codex")
+			}
 			driver, err = codex.New(codex.Config{
 				Binary:    config.Binary,
+				CodexHome: codexHome,
 				ExtraArgs: config.ExtraArgs,
 				Model:     config.Model,
 			})
@@ -337,12 +345,13 @@ func Run(ctx context.Context, config Config) error {
 			}
 		}
 		built, err := harness.NewLLMProxy(harness.LLMProxyConfig{
-			ListenAddr:   proxyListen,
-			KodemaURL:    config.BaseURL,
-			Credentials:  creds,
-			LocalAPIKey:  config.ProxyAPIKey,
-			RoundTripper: rt,
-			Clock:        clock,
+			ListenAddr:          proxyListen,
+			KodemaURL:           config.BaseURL,
+			Credentials:         creds,
+			LocalAPIKey:         config.ProxyAPIKey,
+			RequirePerTurnToken: IsCLIKind(config.Kind),
+			RoundTripper:        rt,
+			Clock:               clock,
 		})
 		if err != nil {
 			return err

@@ -75,6 +75,34 @@ func TestHelperPiCLI(t *testing.T) {
 			os.Exit(14)
 		}
 
+		if os.Getenv("PI_CODING_AGENT_DIR") != "" {
+			fmt.Fprintln(os.Stderr, "leaked PI_CODING_AGENT_DIR")
+			os.Exit(15)
+		}
+		if os.Getenv("GEMINI_API_KEY") != apiKey {
+			fmt.Fprintf(os.Stderr, "invalid GEMINI_API_KEY=%q want %q\n", os.Getenv("GEMINI_API_KEY"), apiKey)
+			os.Exit(16)
+		}
+		if agentDirFile := os.Getenv("GO_PI_AGENT_DIR_SNAPSHOT"); agentDirFile != "" {
+			var agentDir string
+			for i := 0; i < len(cliArgs)-1; i++ {
+				if cliArgs[i] == "--agent-dir" {
+					agentDir = cliArgs[i+1]
+					break
+				}
+			}
+			modelsBytes, err := os.ReadFile(filepath.Join(agentDir, "models.json"))
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "read models.json in %q: %v\n", agentDir, err)
+				os.Exit(17)
+			}
+			snap, _ := json.Marshal(map[string]string{
+				"agentDir":   agentDir,
+				"modelsJSON": string(modelsBytes),
+			})
+			_ = os.WriteFile(agentDirFile, snap, 0o600)
+		}
+
 		if metaFile := os.Getenv("GO_PI_META_FILE"); metaFile != "" {
 			_ = os.WriteFile(metaFile, []byte(strings.Join(cliArgs, "|")+"\nPROMPT:"+string(promptBytes)), 0o600)
 		}
@@ -102,6 +130,18 @@ func TestHelperPiCLI(t *testing.T) {
 	case "budget-429":
 		fmt.Println(`{"type":"error","message":"HTTP 429: budget_exceeded"}`)
 		os.Exit(1)
+
+	case "stop-reason-error-empty-msg":
+		fmt.Println(`{"type":"message_end","message":{"role":"assistant","stopReason":"error","content":[]}}`)
+		os.Exit(0)
+
+	case "stop-reason-aborted-empty-msg":
+		fmt.Println(`{"type":"message_end","message":{"role":"assistant","stopReason":"aborted","content":[]}}`)
+		os.Exit(0)
+
+	case "agent-end-aborted-empty-msg":
+		fmt.Println(`{"type":"agent_end","messages":[{"role":"assistant","stopReason":"aborted","content":[]}]}`)
+		os.Exit(0)
 
 	case "nonzero":
 		fmt.Fprintln(os.Stderr, "pi crashed with password=topsecretpassword")
@@ -160,6 +200,7 @@ func TestPiDriverStreamProxySessionFileAndLongLines(t *testing.T) {
 
 	sessionDir := filepath.Join(t.TempDir(), "sessions")
 	metaFile := filepath.Join(t.TempDir(), "meta.txt")
+	agentSnapFile := filepath.Join(t.TempDir(), "agent-snap.json")
 	drv, err := New(Config{
 		SessionDir: sessionDir,
 		Model:      "claude-sonnet-4-5",
@@ -168,6 +209,8 @@ func TestPiDriverStreamProxySessionFileAndLongLines(t *testing.T) {
 			return append(os.Environ(),
 				"GO_PI_HELPER_MODE=stream-and-proxy",
 				"GO_PI_META_FILE="+metaFile,
+				"GO_PI_AGENT_DIR_SNAPSHOT="+agentSnapFile,
+				"PI_CODING_AGENT_DIR=/host/leaked/.pi/agent",
 				"ANTHROPIC_API_KEY=sk-ant-real-key-stripped",
 				"OPENAI_API_KEY=sk-openai-real-key-stripped",
 				"GEMINI_API_KEY=AIza-real-key-stripped",
@@ -179,7 +222,8 @@ func TestPiDriverStreamProxySessionFileAndLongLines(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
-	// 1. Fresh turn generates a session ID and passes --session <sessionDir>/<sid>.jsonl.
+	// 1. Fresh turn generates a session ID and passes --session <sessionDir>/<sid>.jsonl,
+	// plus --agent-dir <ephemeral> and --offline.
 	var events []harness.TurnEvent
 	res1, err := drv.RunTurn(context.Background(), harness.TurnRequest{
 		ExecutionID:  "exec-pi-1",
@@ -205,8 +249,49 @@ func TestPiDriverStreamProxySessionFileAndLongLines(t *testing.T) {
 	}
 	wantSessionPath := filepath.Join(sessionDir, res1.SessionID+".jsonl")
 	meta1, _ := os.ReadFile(metaFile)
-	if !strings.Contains(string(meta1), "-p|--mode|json|--session|"+wantSessionPath+"|--model|claude-sonnet-4-5|--provider|anthropic") {
+	if !strings.Contains(string(meta1), "-p|--mode|json|--session|"+wantSessionPath+"|--model|claude-sonnet-4-5|--provider|anthropic|--agent-dir|") ||
+		!strings.Contains(string(meta1), "|--offline") {
 		t.Fatalf("fresh args = %q", string(meta1))
+	}
+
+	// Verify ephemeral agentDir models.json contents and cleanup after RunTurn.
+	rawSnap, err := os.ReadFile(agentSnapFile)
+	if err != nil {
+		t.Fatalf("read agent snapshot: %v", err)
+	}
+	var snap struct {
+		AgentDir   string `json:"agentDir"`
+		ModelsJSON string `json:"modelsJSON"`
+	}
+	if err := json.Unmarshal(rawSnap, &snap); err != nil {
+		t.Fatalf("unmarshal agent snapshot: %v", err)
+	}
+	if snap.AgentDir == "" {
+		t.Fatal("expected non-empty ephemeral agentDir")
+	}
+	if _, err := os.Stat(snap.AgentDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ephemeral agentDir %q was not cleaned up after RunTurn (stat err=%v)", snap.AgentDir, err)
+	}
+	if strings.Contains(snap.ModelsJSON, "apiKey") {
+		t.Fatalf("models.json must omit apiKey so pi resolves per-turn token from env: %s", snap.ModelsJSON)
+	}
+	var parsedModels struct {
+		Providers map[string]struct {
+			BaseURL string `json:"baseUrl"`
+		} `json:"providers"`
+	}
+	if err := json.Unmarshal([]byte(snap.ModelsJSON), &parsedModels); err != nil {
+		t.Fatalf("unmarshal models.json: %v", err)
+	}
+	if parsedModels.Providers["anthropic"].BaseURL != binding.AnthropicBaseURL {
+		t.Fatalf("anthropic baseUrl = %q; want %q", parsedModels.Providers["anthropic"].BaseURL, binding.AnthropicBaseURL)
+	}
+	if parsedModels.Providers["openai"].BaseURL != binding.OpenAIBaseURL {
+		t.Fatalf("openai baseUrl = %q; want %q", parsedModels.Providers["openai"].BaseURL, binding.OpenAIBaseURL)
+	}
+	wantGoogleURL := binding.BaseURL + binding.TurnPrefix + "/llm/google"
+	if parsedModels.Providers["google"].BaseURL != wantGoogleURL {
+		t.Fatalf("google baseUrl = %q; want %q", parsedModels.Providers["google"].BaseURL, wantGoogleURL)
 	}
 
 	mu.Lock()
@@ -261,6 +346,78 @@ func TestPiDriverErrorsAndBudgetExceeded(t *testing.T) {
 			t.Fatalf("err leaked secret: %v", err)
 		}
 	})
+
+	t.Run("stopReason error with empty errorMessage fails turn", func(t *testing.T) {
+		drv, _ := New(Config{
+			Environ:        func() []string { return append(os.Environ(), "GO_PI_HELPER_MODE=stop-reason-error-empty-msg") },
+			CommandBuilder: helperBuilder(),
+		})
+		_, err := drv.RunTurn(context.Background(), harness.TurnRequest{Prompt: "x"}, nil)
+		if err == nil || !strings.Contains(err.Error(), "pi turn stopped with reason: error") {
+			t.Fatalf("err = %v; want stopReason error failure", err)
+		}
+	})
+
+	t.Run("stopReason aborted with empty errorMessage fails turn", func(t *testing.T) {
+		for _, mode := range []string{"stop-reason-aborted-empty-msg", "agent-end-aborted-empty-msg"} {
+			drv, _ := New(Config{
+				Environ:        func() []string { return append(os.Environ(), "GO_PI_HELPER_MODE="+mode) },
+				CommandBuilder: helperBuilder(),
+			})
+			_, err := drv.RunTurn(context.Background(), harness.TurnRequest{Prompt: "x"}, nil)
+			if err == nil || !strings.Contains(err.Error(), "pi turn stopped with reason: aborted") {
+				t.Fatalf("mode %s err = %v; want stopReason aborted failure", mode, err)
+			}
+		}
+	})
+}
+
+func TestPiDriverValidationAndCustomProviderModelsJSON(t *testing.T) {
+	if _, err := New(Config{Provider: "anthropic"}); err == nil || !strings.Contains(err.Error(), "--provider requires --model") {
+		t.Fatalf("New(Provider without Model) err = %v; want --provider requires --model", err)
+	}
+	direct := &Driver{provider: "anthropic"}
+	if _, err := direct.RunTurn(context.Background(), harness.TurnRequest{Prompt: "hi"}, nil); err == nil || !strings.Contains(err.Error(), "--provider requires --model") {
+		t.Fatalf("RunTurn(Provider without Model) err = %v; want --provider requires --model", err)
+	}
+
+	for _, bad := range []string{"-evil", "--flag", "bad model", "bad\nmodel", "bad\x00model"} {
+		if _, err := New(Config{Model: bad}); err == nil {
+			t.Fatalf("New(Model=%q) succeeded; want validation error", bad)
+		}
+		if _, err := New(Config{Model: "ok-model", Provider: bad}); err == nil {
+			t.Fatalf("New(Provider=%q) succeeded; want validation error", bad)
+		}
+		drv, _ := New(Config{})
+		if _, err := drv.RunTurn(context.Background(), harness.TurnRequest{Model: bad}, nil); err == nil {
+			t.Fatalf("RunTurn(Model=%q) succeeded; want validation error", bad)
+		}
+	}
+
+	// Custom provider (e.g. openrouter) is also added to models.json with turn-scoped URL.
+	binding := harness.TurnProxyBinding{
+		BaseURL:          "http://127.0.0.1:45678",
+		TurnPrefix:       "/turn/exec-1/act-1",
+		AnthropicBaseURL: "http://127.0.0.1:45678/turn/exec-1/act-1/llm/anthropic",
+		OpenAIBaseURL:    "http://127.0.0.1:45678/turn/exec-1/act-1/llm/openai/v1",
+		Token:            "hturn.0123456789abcdef0123456789abcdef",
+	}
+	dir, err := createEphemeralAgentDir(binding, "openrouter")
+	if err != nil {
+		t.Fatalf("createEphemeralAgentDir: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	raw, err := os.ReadFile(filepath.Join(dir, "models.json"))
+	if err != nil {
+		t.Fatalf("ReadFile models.json: %v", err)
+	}
+	var cfg piModelsConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("Unmarshal models.json: %v", err)
+	}
+	if cfg.Providers["openrouter"].BaseURL != "http://127.0.0.1:45678/turn/exec-1/act-1/llm/openrouter" {
+		t.Fatalf("openrouter baseUrl = %q", cfg.Providers["openrouter"].BaseURL)
+	}
 }
 
 func TestPiDriverAbortAndTimeoutKillProcessGroup(t *testing.T) {

@@ -134,6 +134,24 @@ func TestServicesMultiHarnessCLIFlagsAndDispatch(t *testing.T) {
 		}
 	})
 
+	t.Run("rejects pi --provider without --model", func(t *testing.T) {
+		t.Setenv("KODEMA_HARNESS_MODEL", "")
+		var stderr lockedBuffer
+		code := runServicesEntry(context.Background(), []string{
+			"--kind", "pi",
+			"--service", "svc-pi",
+			"--tenant", "tenant-1",
+			"--project", "project-1",
+			"--base-url", "http://127.0.0.1:8080",
+			"--credential-file", credential,
+			"--state-dir", t.TempDir(),
+			"--provider", "anthropic",
+		}, &lockedBuffer{}, &stderr)
+		if code != 2 || !strings.Contains(stderr.String(), "--provider requires --model") {
+			t.Fatalf("code=%d stderr=%q; want exit 2 --provider requires --model", code, stderr.String())
+		}
+	})
+
 	t.Run("help never leaks KODEMA_HARNESS_LLM_PROXY_API_KEY", func(t *testing.T) {
 		t.Setenv("KODEMA_HARNESS_LLM_PROXY_API_KEY", "super-secret-harness-proxy-key")
 		var stdout, stderr lockedBuffer

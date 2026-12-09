@@ -620,3 +620,108 @@ func TestAdapterLiveSSECancellationAbortsDriver(t *testing.T) {
 		t.Fatalf("aborted sessions = %v; want pi-sess-cancel", drv.aborted)
 	}
 }
+
+func TestAdapterTextDeltasDoNotExhaustLiveStreamEventCap(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	h := newMockHandler()
+	deadline := now.Add(10 * time.Minute)
+	subj := makeSubject("mode", "chat")
+	h.task = api.TaskReadResult{
+		TaskID:           "task-delta-1",
+		Title:            "Delta Cap Test",
+		State:            "open",
+		ContentVersion:   1,
+		LifecycleVersion: 1,
+		Initiator:        "oidc-alice",
+	}
+	h.inboxItems = []api.InboxItem{{
+		Kind:        servicekit.RequestInboxKind,
+		TaskID:      "task-delta-1",
+		ExecutionID: "exec-delta-1",
+		ActionID:    "act-delta-1",
+		Assignment:  "service/claude-svc",
+		Version:     1,
+		At:          deadline,
+		Subject:     subj,
+		Outputs:     []string{OutputSessionID},
+	}}
+	h.executions["exec-delta-1"] = api.ExecutionInspectResult{
+		ExecutionID: "exec-delta-1",
+		TaskID:      "task-delta-1",
+		State:       "running",
+		Version:     1,
+		Cleanup:     api.ExecutionCleanup{State: "none"},
+		Actions: []api.ExecutionAction{{
+			ActionID:   "act-delta-1",
+			Name:       "chat",
+			Kind:       "request",
+			State:      "running",
+			Assignment: "service/claude-svc",
+			Version:    1,
+			Deadline:   &deadline,
+			Subject:    subj,
+		}},
+	}
+
+	drv := &fakeDriver{
+		name: "claude",
+		fn: func(_ context.Context, _ TurnRequest, onEvent func(TurnEvent)) (TurnResult, error) {
+			onEvent(TurnEvent{Type: TurnEventSession, SessionID: "sess-delta-1"})
+			// Emit well over maxLiveStreamEvents (64) unpublished TurnEventText deltas
+			// and empty progress events before emitting a tool_use event.
+			for i := 0; i < maxLiveStreamEvents+32; i++ {
+				onEvent(TurnEvent{Type: TurnEventText, SessionID: "sess-delta-1", Text: "tok "})
+			}
+			onEvent(TurnEvent{Type: TurnEventProgress, SessionID: "sess-delta-1", Message: "   "})
+			onEvent(TurnEvent{Type: TurnEventToolUse, SessionID: "sess-delta-1", ToolName: "Edit", Message: "main.go"})
+			return TurnResult{SessionID: "sess-delta-1", Text: "done"}, nil
+		},
+	}
+
+	store, err := NewFileStateStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStateStore: %v", err)
+	}
+	adapter, err := NewAdapter(AdapterConfig{
+		Kind:           servicekit.KindClaude,
+		ServiceID:      id.PrincipalID("claude-svc"),
+		TenantID:       id.TenantID("tenant-1"),
+		ProjectID:      id.ProjectID("project-1"),
+		Handler:        h,
+		Driver:         drv,
+		Store:          store,
+		Clock:          fixedClock{now: now},
+		RescanInterval: time.Hour,
+		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+
+	if err := adapter.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var sawToolUse bool
+	for _, ev := range h.events {
+		var data map[string]any
+		if json.Unmarshal(ev.Data, &data) == nil && data["phase"] == "tool_use" && data["detail"] == "Edit: main.go" {
+			sawToolUse = true
+		}
+	}
+	if !sawToolUse {
+		t.Fatalf("expected tool_use event to be published after >%d TurnEventText deltas; got events=%+v", maxLiveStreamEvents, h.events)
+	}
+}
+
+func TestRedactSecretsBroadensHturnAndGoogAPIKey(t *testing.T) {
+	input := "tok=hturn.AbCdEfGhIjKlMnOp_1234-XYZ hdr x-goog-api-key: AIzaSuperSecretKey12345 json {\"X-Goog-Api-Key\":\"another-secret-val\"}"
+	got := RedactSecrets(input)
+	for _, secret := range []string{"AbCdEfGhIjKlMnOp_1234-XYZ", "AIzaSuperSecretKey12345", "another-secret-val"} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("RedactSecrets leaked %q in %q", secret, got)
+		}
+	}
+}

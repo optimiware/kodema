@@ -75,6 +75,13 @@ func TestHelperCodexCLI(t *testing.T) {
 			os.Exit(13)
 		}
 
+		if wantCodexHome := os.Getenv("GO_CODEX_EXPECT_HOME"); wantCodexHome != "" {
+			if got := os.Getenv("CODEX_HOME"); got != wantCodexHome {
+				fmt.Fprintf(os.Stderr, "CODEX_HOME = %q; want %q\n", got, wantCodexHome)
+				os.Exit(14)
+			}
+		}
+
 		if metaFile := os.Getenv("GO_CODEX_META_FILE"); metaFile != "" {
 			_ = os.WriteFile(metaFile, []byte(strings.Join(cliArgs, "|")+"\nPROMPT:"+string(promptBytes)), 0o600)
 		}
@@ -103,6 +110,14 @@ func TestHelperCodexCLI(t *testing.T) {
 		fmt.Println(`{"type":"thread.started","thread_id":"thr-codex-budget"}`)
 		fmt.Println(`{"type":"turn.failed","error":{"code":"budget_exceeded","message":"HTTP 429 quota exceeded"}}`)
 		os.Exit(1)
+
+	case "transient-error-then-completed":
+		fmt.Println(`{"type":"thread.started","thread_id":"thr-codex-recover"}`)
+		fmt.Println(`{"type":"turn.started"}`)
+		fmt.Println(`{"type":"error","message":"reconnecting stream (attempt 1/3)"}`)
+		fmt.Println(`{"type":"item.completed","item":{"id":"msg-1","type":"agent_message","text":"Recovered successfully."}}`)
+		fmt.Println(`{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":7}}`)
+		os.Exit(0)
 
 	case "nonzero":
 		fmt.Fprintln(os.Stderr, "codex error with sk-secret1234567890abcdef")
@@ -160,12 +175,17 @@ func TestCodexDriverStreamProxyFreshAndResume(t *testing.T) {
 	defer unreg()
 
 	metaFile := filepath.Join(t.TempDir(), "meta.txt")
+	isolatedCodexHome := filepath.Join(t.TempDir(), "state", "codex")
 	drv, err := New(Config{
-		Model: "gpt-5-codex",
+		Model:     "gpt-5-codex",
+		CodexHome: isolatedCodexHome,
+		ExtraArgs: []string{"--sandbox", "workspace-write"},
 		Environ: func() []string {
 			return append(os.Environ(),
 				"GO_CODEX_HELPER_MODE=stream-and-proxy",
 				"GO_CODEX_META_FILE="+metaFile,
+				"GO_CODEX_EXPECT_HOME="+isolatedCodexHome,
+				"CODEX_HOME=/host/leaked/.codex",
 				"OPENAI_API_KEY=sk-real-openai-key-must-be-stripped",
 				"ANTHROPIC_API_KEY=sk-real-anthropic-key-must-be-stripped",
 			)
@@ -201,7 +221,7 @@ func TestCodexDriverStreamProxyFreshAndResume(t *testing.T) {
 		t.Fatalf("ToolSummary = %v; want [command_execution file_change]", res.ToolSummary)
 	}
 	metaFresh, _ := os.ReadFile(metaFile)
-	if !strings.Contains(string(metaFresh), "exec|--json|-m|gpt-5-codex|-") {
+	if !strings.Contains(string(metaFresh), "exec|--json|-m|gpt-5-codex|--sandbox|workspace-write|-") {
 		t.Fatalf("fresh args = %q", string(metaFresh))
 	}
 
@@ -211,7 +231,8 @@ func TestCodexDriverStreamProxyFreshAndResume(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 2. Resume turn verifies `exec resume <id> --json`.
+	// 2. Resume turn verifies flags precede positional <sid> and `-`:
+	// `exec resume --json -m <model> [extraArgs...] <sid> -`.
 	_, err = drv.RunTurn(context.Background(), harness.TurnRequest{
 		ExecutionID:  "exec-codex-1",
 		ActionID:     "act-codex-1",
@@ -224,7 +245,7 @@ func TestCodexDriverStreamProxyFreshAndResume(t *testing.T) {
 		t.Fatalf("RunTurn resume: %v", err)
 	}
 	metaResume, _ := os.ReadFile(metaFile)
-	if !strings.Contains(string(metaResume), "exec|resume|thr-codex-77|--json|-m|gpt-5-codex|-") {
+	if !strings.Contains(string(metaResume), "exec|resume|--json|-m|gpt-5-codex|--sandbox|workspace-write|thr-codex-77|-") {
 		t.Fatalf("resume args = %q", string(metaResume))
 	}
 }
@@ -252,6 +273,32 @@ func TestCodexDriverErrorsAndBudgetExceeded(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), "sk-secret1234567890abcdef") {
 			t.Fatalf("err leaked secret: %v", err)
+		}
+	})
+
+	t.Run("transient error followed by turn.completed succeeds", func(t *testing.T) {
+		drv, _ := New(Config{
+			Environ:        func() []string { return append(os.Environ(), "GO_CODEX_HELPER_MODE=transient-error-then-completed") },
+			CommandBuilder: helperBuilder(),
+		})
+		res, err := drv.RunTurn(context.Background(), harness.TurnRequest{Prompt: "x"}, nil)
+		if err != nil {
+			t.Fatalf("RunTurn after transient error + turn.completed failed: %v", err)
+		}
+		if res.Text != "Recovered successfully." {
+			t.Fatalf("Text = %q; want 'Recovered successfully.'", res.Text)
+		}
+	})
+
+	t.Run("rejects invalid model values", func(t *testing.T) {
+		for _, bad := range []string{"-evil", "--flag", "bad model", "bad\nmodel", "bad\x00model"} {
+			if _, err := New(Config{Model: bad}); err == nil {
+				t.Fatalf("New(Model=%q) succeeded; want validation error", bad)
+			}
+			drv, _ := New(Config{})
+			if _, err := drv.RunTurn(context.Background(), harness.TurnRequest{Model: bad}, nil); err == nil {
+				t.Fatalf("RunTurn(Model=%q) succeeded; want validation error", bad)
+			}
 		}
 	})
 }

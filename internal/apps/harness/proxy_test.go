@@ -261,3 +261,175 @@ func TestLLMProxyRejectsNonLoopbackAndTraversal(t *testing.T) {
 		}
 	}
 }
+
+func TestLLMProxyRequirePerTurnTokenRejectsStaticKey(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer upstream.Close()
+
+	p, err := NewLLMProxy(LLMProxyConfig{
+		KodemaURL:           upstream.URL,
+		Credentials:         staticTestCred("kodsvc.cli-1.tok"),
+		LocalAPIKey:         "static-shared-secret-key",
+		RequirePerTurnToken: true,
+		RoundTripper:        upstream.Client().Transport,
+	})
+	if err != nil {
+		t.Fatalf("NewLLMProxy: %v", err)
+	}
+	proxyURL, err := p.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = p.Close(context.Background()) }()
+
+	b1, unreg1 := p.RegisterTurn(context.Background(), "exec-strict-1", "act-strict-1")
+	defer unreg1()
+	b2, unreg2 := p.RegisterTurn(context.Background(), "exec-strict-2", "act-strict-2")
+	defer unreg2()
+
+	clientHTTP := &http.Client{Transport: DefaultNoProxyTransport()}
+
+	// 1. Static LocalAPIKey MUST be rejected with 401 on both plain and turn-scoped paths.
+	for _, targetURL := range []string{
+		proxyURL + "/llm/anthropic/v1/messages",
+		b1.AnthropicBaseURL + "/v1/messages",
+	} {
+		req, _ := http.NewRequest(http.MethodPost, targetURL, strings.NewReader(`{}`))
+		req.Header.Set("Authorization", "Bearer static-shared-secret-key")
+		resp, err := clientHTTP.Do(req)
+		if err != nil {
+			t.Fatalf("static key req %s: %v", targetURL, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("static key req %s status = %d; want 401", targetURL, resp.StatusCode)
+		}
+	}
+
+	// 2. Cross-turn forging (Turn 2 token against Turn 1 path or Turn 1 headers) -> 403 Forbidden.
+	reqCrossPath, _ := http.NewRequest(http.MethodPost, b1.AnthropicBaseURL+"/v1/messages", strings.NewReader(`{}`))
+	reqCrossPath.Header.Set("X-Api-Key", b2.Token)
+	respCrossPath, err := clientHTTP.Do(reqCrossPath)
+	if err != nil {
+		t.Fatalf("cross path req: %v", err)
+	}
+	_ = respCrossPath.Body.Close()
+	if respCrossPath.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-turn path status = %d; want 403", respCrossPath.StatusCode)
+	}
+
+	reqCrossHdr, _ := http.NewRequest(http.MethodPost, proxyURL+"/llm/anthropic/v1/messages", strings.NewReader(`{}`))
+	reqCrossHdr.Header.Set("X-Api-Key", b2.Token)
+	reqCrossHdr.Header.Set("X-Kodema-Execution", "exec-strict-1")
+	reqCrossHdr.Header.Set("X-Kodema-Action", "act-strict-1")
+	respCrossHdr, err := clientHTTP.Do(reqCrossHdr)
+	if err != nil {
+		t.Fatalf("cross header req: %v", err)
+	}
+	_ = respCrossHdr.Body.Close()
+	if respCrossHdr.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-turn header status = %d; want 403", respCrossHdr.StatusCode)
+	}
+
+	// 3. Matching active turn token succeeds -> 200 OK.
+	reqOK, _ := http.NewRequest(http.MethodPost, b1.AnthropicBaseURL+"/v1/messages", strings.NewReader(`{}`))
+	reqOK.Header.Set("X-Api-Key", b1.Token)
+	respOK, err := clientHTTP.Do(reqOK)
+	if err != nil {
+		t.Fatalf("valid turn token req: %v", err)
+	}
+	_ = respOK.Body.Close()
+	if respOK.StatusCode != http.StatusOK {
+		t.Fatalf("valid turn token status = %d; want 200", respOK.StatusCode)
+	}
+}
+
+func TestLLMProxy429DistinguishesBudgetExceededFromProviderRateLimit(t *testing.T) {
+	largeRateLimitBody := `{"error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"` + strings.Repeat("retry-later-", 500) + `"}}`
+	budgetBody := `{"code":"budget_exceeded","message":"execution token budget reached"}`
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/llm/anthropic/v1/rate-limit":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, largeRateLimitBody)
+		case "/llm/anthropic/v1/budget":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, budgetBody)
+		case "/llm/anthropic/v1/budget-header":
+			w.Header().Set("X-Kodema-Error", "budget_exceeded")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"message":"limit hit"}`)
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		}
+	}))
+	defer upstream.Close()
+
+	p, _ := newTestProxy(t, upstream.URL, "", upstream.Client().Transport)
+	clientHTTP := &http.Client{Transport: DefaultNoProxyTransport()}
+
+	b1, unreg1 := p.RegisterTurn(context.Background(), "exec-429-1", "act-429-1")
+	defer unreg1()
+	b2, unreg2 := p.RegisterTurn(context.Background(), "exec-429-2", "act-429-2")
+	defer unreg2()
+
+	// 1. Transient provider 429 (>4 KiB body) must NOT set BudgetExceeded and must stream body verbatim.
+	reqRL, _ := http.NewRequest(http.MethodPost, b1.AnthropicBaseURL+"/v1/rate-limit", strings.NewReader(`{}`))
+	reqRL.Header.Set("X-Api-Key", b1.Token)
+	respRL, err := clientHTTP.Do(reqRL)
+	if err != nil {
+		t.Fatalf("rate-limit req: %v", err)
+	}
+	gotRLBody, _ := io.ReadAll(respRL.Body)
+	_ = respRL.Body.Close()
+	if respRL.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("rate-limit status = %d; want 429", respRL.StatusCode)
+	}
+	if string(gotRLBody) != largeRateLimitBody {
+		t.Fatalf("rate-limit body mismatch: got len %d, want len %d", len(gotRLBody), len(largeRateLimitBody))
+	}
+	if b1.IsBudgetExceeded() {
+		t.Fatal("transient provider 429 rate_limit_exceeded must NOT mark BudgetExceeded")
+	}
+
+	// 2. Kodema JSON budget_exceeded 429 MUST set BudgetExceeded and preserve body verbatim.
+	reqBudget, _ := http.NewRequest(http.MethodPost, b1.AnthropicBaseURL+"/v1/budget", strings.NewReader(`{}`))
+	reqBudget.Header.Set("X-Api-Key", b1.Token)
+	respBudget, err := clientHTTP.Do(reqBudget)
+	if err != nil {
+		t.Fatalf("budget req: %v", err)
+	}
+	gotBudgetBody, _ := io.ReadAll(respBudget.Body)
+	_ = respBudget.Body.Close()
+	if respBudget.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("budget status = %d; want 429", respBudget.StatusCode)
+	}
+	if string(gotBudgetBody) != budgetBody {
+		t.Fatalf("budget body = %q; want %q", string(gotBudgetBody), budgetBody)
+	}
+	if !b1.IsBudgetExceeded() {
+		t.Fatal("Kodema 429 budget_exceeded must set b1.IsBudgetExceeded() == true")
+	}
+
+	// 3. Kodema X-Kodema-Error: budget_exceeded header on 429 MUST set BudgetExceeded.
+	reqHdr, _ := http.NewRequest(http.MethodPost, b2.AnthropicBaseURL+"/v1/budget-header", strings.NewReader(`{}`))
+	reqHdr.Header.Set("X-Api-Key", b2.Token)
+	respHdr, err := clientHTTP.Do(reqHdr)
+	if err != nil {
+		t.Fatalf("budget-header req: %v", err)
+	}
+	_ = respHdr.Body.Close()
+	if respHdr.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("budget-header status = %d; want 429", respHdr.StatusCode)
+	}
+	if !b2.IsBudgetExceeded() {
+		t.Fatal("X-Kodema-Error: budget_exceeded 429 must set b2.IsBudgetExceeded() == true")
+	}
+}

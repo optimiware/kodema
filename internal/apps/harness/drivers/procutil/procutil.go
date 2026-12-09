@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/optimiware/kodema/internal/apps/harness"
 )
@@ -207,6 +208,8 @@ func (t *Tracker) Run(ctx context.Context, spec RunSpec, onLine func(runID uint6
 	var aborted atomic.Bool
 	waitDone := make(chan struct{})
 	watcherDone := make(chan struct{})
+	var killMu sync.Mutex
+	reaped := false
 
 	go func() {
 		defer close(watcherDone)
@@ -215,10 +218,10 @@ func (t *Tracker) Run(ctx context.Context, spec RunSpec, onLine func(runID uint6
 			return
 		case <-ctx.Done():
 			aborted.Store(true)
-			killProcessGroup(pgid, grace, waitDone)
+			killProcessGroup(pgid, grace, waitDone, &killMu, &reaped)
 		case <-proc.abortCh:
 			aborted.Store(true)
-			killProcessGroup(pgid, grace, waitDone)
+			killProcessGroup(pgid, grace, waitDone, &killMu, &reaped)
 		}
 	}()
 
@@ -237,9 +240,7 @@ func (t *Tracker) Run(ctx context.Context, spec RunSpec, onLine func(runID uint6
 	})
 	ioWG.Wait()
 
-	waitErr := cmd.Wait()
-	close(waitDone)
-	<-watcherDone
+	waitErr := waitAndSweepProcessGroup(cmd, pgid, waitDone, watcherDone, &killMu, &reaped)
 
 	outcome := RunOutcome{
 		Stderr:  strings.TrimSpace(string(stderrBuf.bytes())),
@@ -255,6 +256,9 @@ func (t *Tracker) Run(ctx context.Context, spec RunSpec, onLine func(runID uint6
 	if waitErr != nil {
 		if exitErr, ok := errors.AsType[*exec.ExitError](waitErr); ok {
 			outcome.ExitCode = exitErr.ExitCode()
+			if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+				return outcome, fmt.Errorf("%s terminated by signal %s", binary, ws.Signal())
+			}
 			return outcome, nil
 		}
 		return outcome, fmt.Errorf("wait %s: %w", binary, waitErr)
@@ -291,22 +295,22 @@ func (t *Tracker) unregister(runID uint64, proc *trackedProcess) {
 	t.mu.Unlock()
 }
 
-// killProcessGroup sends SIGTERM to -pgid, waits up to grace for exit, and
-// escalates to SIGKILL on -pgid so no child or grandchild survives as an orphan.
-func killProcessGroup(pgid int, grace time.Duration, waitDone <-chan struct{}) {
-	if pgid <= 0 {
-		return
+// ValidateFlagValue rejects CLI flag values (such as model or provider names)
+// that begin with '-' (option injection) or contain whitespace or control
+// characters (NUL, CR, LF, spaces, etc.). An empty value is allowed.
+func ValidateFlagValue(label, value string) error {
+	if value == "" {
+		return nil
 	}
-	_ = syscall.Kill(-pgid, syscall.SIGTERM)
-	timer := time.NewTimer(grace)
-	defer timer.Stop()
-	select {
-	case <-waitDone:
-		return
-	case <-timer.C:
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
-		<-waitDone
+	if strings.HasPrefix(value, "-") {
+		return fmt.Errorf("%s %q must not start with '-'", label, value)
 	}
+	for _, r := range value {
+		if r <= 0x20 || r == 0x7f || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return fmt.Errorf("%s %q contains invalid whitespace or control characters", label, value)
+		}
+	}
+	return nil
 }
 
 // ReadJSONLines reads arbitrarily long newline-delimited lines from r using
@@ -367,31 +371,70 @@ func ReadJSONLines(r io.Reader, maxLineBytes int, onLine func(line []byte)) erro
 	}
 }
 
-// strippedEnvKeys lists upstream LLM credentials, Kodema secrets, and ambient
-// proxy variables that MUST be stripped from CLI harness child environments so
-// real upstream keys never leak and loopback proxying cannot be hijacked.
+// strippedEnvKeys lists upstream LLM credentials, cloud/provider credentials,
+// routing overrides, Kodema secrets, and ambient proxy variables that MUST be
+// stripped from CLI harness child environments so real upstream keys never leak
+// and loopback proxying cannot be hijacked. In addition, ALL `KODEMA_*`
+// (case-insensitive prefix) variables are stripped unconditionally before
+// injecting `KODEMA_HARNESS_PROXY_URL`.
 var strippedEnvKeys = map[string]bool{
 	"ANTHROPIC_API_KEY":                 true,
 	"ANTHROPIC_AUTH_TOKEN":              true,
+	"ANTHROPIC_OAUTH_TOKEN":             true,
 	"ANTHROPIC_BASE_URL":                true,
+	"ANTHROPIC_BEDROCK_BASE_URL":        true,
+	"ANTHROPIC_VERTEX_BASE_URL":         true,
+	"ANTHROPIC_FOUNDRY_API_KEY":         true,
+	"ANTHROPIC_CUSTOM_HEADERS":          true,
+	"CLAUDE_CODE_OAUTH_TOKEN":           true,
+	"CLAUDE_CODE_USE_BEDROCK":           true,
+	"CLAUDE_CODE_USE_VERTEX":            true,
+	"CLAUDE_CODE_USE_FOUNDRY":           true,
 	"OPENAI_API_KEY":                    true,
 	"OPENAI_BASE_URL":                   true,
+	"OPENAI_API_BASE":                   true,
 	"OPENAI_ORG_ID":                     true,
 	"OPENAI_PROJECT_ID":                 true,
+	"AZURE_OPENAI_API_KEY":              true,
+	"AZURE_OPENAI_BASE_URL":             true,
 	"CODEX_API_KEY":                     true,
+	"CODEX_HOME":                        true,
 	"GEMINI_API_KEY":                    true,
 	"GOOGLE_API_KEY":                    true,
+	"GOOGLE_APPLICATION_CREDENTIALS":    true,
+	"VERTEX_API_KEY":                    true,
+	"AWS_ACCESS_KEY_ID":                 true,
+	"AWS_SECRET_ACCESS_KEY":             true,
+	"AWS_SESSION_TOKEN":                 true,
+	"AWS_BEARER_TOKEN_BEDROCK":          true,
+	"AWS_PROFILE":                       true,
 	"OPENROUTER_API_KEY":                true,
 	"OPENCODE_API_KEY":                  true,
 	"OPENCODE_BASE_URL":                 true,
+	"OPENCODE_PASSWORD":                 true,
 	"PI_API_KEY":                        true,
 	"PI_BASE_URL":                       true,
 	"PI_CODING_AGENT_API_KEY":           true,
+	"PI_CODING_AGENT_DIR":               true,
+	"PI_CODING_AGENT_SESSION_DIR":       true,
+	"DEEPSEEK_API_KEY":                  true,
+	"MISTRAL_API_KEY":                   true,
+	"GROQ_API_KEY":                      true,
+	"XAI_API_KEY":                       true,
+	"CEREBRAS_API_KEY":                  true,
+	"TOGETHER_API_KEY":                  true,
+	"FIREWORKS_API_KEY":                 true,
+	"NVIDIA_API_KEY":                    true,
+	"MOONSHOT_API_KEY":                  true,
+	"MINIMAX_API_KEY":                   true,
+	"KIMI_API_KEY":                      true,
+	"AI_GATEWAY_API_KEY":                true,
+	"CLOUDFLARE_API_KEY":                true,
+	"HF_TOKEN":                          true,
 	"KODEMA_TOKEN":                      true,
 	"KODEMA_CREDENTIAL_FILE":            true,
 	"KODEMA_OPENCODE_PASSWORD":          true,
 	"KODEMA_OPENCODE_PASSWORD_FILE":     true,
-	"OPENCODE_PASSWORD":                 true,
 	"KODEMA_OPENCODE_LLM_PROXY_API_KEY": true,
 	"HTTP_PROXY":                        true,
 	"HTTPS_PROXY":                       true,
@@ -403,9 +446,18 @@ var strippedEnvKeys = map[string]bool{
 	"no_proxy":                          true,
 }
 
+func isStrippedEnvKey(key string) bool {
+	upper := strings.ToUpper(key)
+	if strings.HasPrefix(upper, "KODEMA_") {
+		return true
+	}
+	return strippedEnvKeys[key] || strippedEnvKeys[upper]
+}
+
 // BuildCLIEnv constructs an isolated child environment for one CLI harness
-// turn: strips conflicting upstream credentials and ambient proxy vars, and
-// wires the per-turn loopback proxy URLs and ephemeral turn token.
+// turn: strips conflicting upstream credentials, all KODEMA_* variables,
+// routing overrides, and ambient proxy vars, and wires the per-turn loopback
+// proxy URLs and ephemeral turn token.
 func BuildCLIEnv(baseEnv []string, driverName string, proxy harness.TurnProxyBinding) []string {
 	if baseEnv == nil {
 		baseEnv = os.Environ()
@@ -413,7 +465,7 @@ func BuildCLIEnv(baseEnv []string, driverName string, proxy harness.TurnProxyBin
 	out := make([]string, 0, len(baseEnv)+12)
 	for _, entry := range baseEnv {
 		key, _, ok := strings.Cut(entry, "=")
-		if !ok || strippedEnvKeys[key] {
+		if !ok || isStrippedEnvKey(key) {
 			continue
 		}
 		out = append(out, entry)

@@ -66,6 +66,17 @@ func New(cfg Config) (*Driver, error) {
 			return nil, fmt.Errorf("pi extra argument contains NUL byte")
 		}
 	}
+	model := strings.TrimSpace(cfg.Model)
+	provider := strings.TrimSpace(cfg.Provider)
+	if err := procutil.ValidateFlagValue("pi model", model); err != nil {
+		return nil, err
+	}
+	if err := procutil.ValidateFlagValue("pi provider", provider); err != nil {
+		return nil, err
+	}
+	if provider != "" && model == "" {
+		return nil, fmt.Errorf("pi --provider requires --model")
+	}
 	var sessionDir string
 	if rawDir := strings.TrimSpace(cfg.SessionDir); rawDir != "" {
 		abs, err := filepath.Abs(filepath.Clean(rawDir))
@@ -81,8 +92,8 @@ func New(cfg Config) (*Driver, error) {
 		binary:         bin,
 		sessionDir:     sessionDir,
 		extraArgs:      append([]string(nil), cfg.ExtraArgs...),
-		model:          strings.TrimSpace(cfg.Model),
-		provider:       strings.TrimSpace(cfg.Provider),
+		model:          model,
+		provider:       provider,
 		gracePeriod:    cfg.GracePeriod,
 		maxLineBytes:   cfg.MaxLineBytes,
 		environ:        cfg.Environ,
@@ -129,11 +140,28 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 	if model == "" {
 		model = d.model
 	}
+	if err := procutil.ValidateFlagValue("pi model", model); err != nil {
+		return harness.TurnResult{}, err
+	}
+	if err := procutil.ValidateFlagValue("pi provider", d.provider); err != nil {
+		return harness.TurnResult{}, err
+	}
+	if d.provider != "" && model == "" {
+		return harness.TurnResult{}, fmt.Errorf("pi --provider requires --model")
+	}
 	if model != "" {
 		args = append(args, "--model", model)
 	}
 	if d.provider != "" {
 		args = append(args, "--provider", d.provider)
+	}
+	if req.Proxy.BaseURL != "" && req.Proxy.Token != "" {
+		agentDir, err := createEphemeralAgentDir(req.Proxy, d.provider)
+		if err != nil {
+			return harness.TurnResult{}, err
+		}
+		defer func() { _ = os.RemoveAll(agentDir) }()
+		args = append(args, "--agent-dir", agentDir, "--offline")
 	}
 	args = append(args, d.extraArgs...)
 
@@ -346,8 +374,12 @@ func (s *streamState) handleLine(line []byte, bindSession func(string)) {
 		var msg piMessage
 		if len(evt.Message) > 0 && json.Unmarshal(evt.Message, &msg) == nil {
 			if msg.Role == "assistant" {
-				if msg.StopReason == "error" && strings.TrimSpace(msg.ErrorMessage) != "" {
-					s.turnErr = strings.TrimSpace(msg.ErrorMessage)
+				if msg.StopReason == "error" || msg.StopReason == "aborted" {
+					errMsg := strings.TrimSpace(msg.ErrorMessage)
+					if errMsg == "" {
+						errMsg = "pi turn stopped with reason: " + msg.StopReason
+					}
+					s.turnErr = errMsg
 					s.emit(harness.TurnEvent{
 						Type:      harness.TurnEventError,
 						SessionID: s.sessionID,
@@ -391,8 +423,12 @@ func (s *streamState) handleLine(line []byte, bindSession func(string)) {
 			if m.Role != "assistant" {
 				continue
 			}
-			if m.StopReason == "error" && strings.TrimSpace(m.ErrorMessage) != "" && s.turnErr == "" {
-				s.turnErr = strings.TrimSpace(m.ErrorMessage)
+			if (m.StopReason == "error" || m.StopReason == "aborted") && s.turnErr == "" {
+				errMsg := strings.TrimSpace(m.ErrorMessage)
+				if errMsg == "" {
+					errMsg = "pi turn stopped with reason: " + m.StopReason
+				}
+				s.turnErr = errMsg
 			}
 			var parts []string
 			for _, blk := range m.Content {
@@ -507,4 +543,64 @@ func isContainedPath(baseDir, candidate string) bool {
 		return false
 	}
 	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+type piModelsConfig struct {
+	Providers map[string]piProviderOverride `json:"providers"`
+}
+
+type piProviderOverride struct {
+	BaseURL string `json:"baseUrl"`
+}
+
+// createEphemeralAgentDir creates an isolated 0o700 per-turn Pi agent config
+// directory containing models.json pointing built-in providers (and any
+// configured custom provider) to the turn-scoped loopback proxy URLs without
+// embedding apiKey so Pi resolves per-turn hturn.* tokens from environment
+// variables and never reads host ~/.pi/agent/auth.json or models.json.
+func createEphemeralAgentDir(proxy harness.TurnProxyBinding, provider string) (string, error) {
+	agentDir, err := os.MkdirTemp("", "kodema-pi-agent-*")
+	if err != nil {
+		return "", fmt.Errorf("create ephemeral pi agent dir: %w", err)
+	}
+	if err := os.Chmod(agentDir, 0o700); err != nil {
+		_ = os.RemoveAll(agentDir)
+		return "", fmt.Errorf("chmod ephemeral pi agent dir: %w", err)
+	}
+
+	baseOrigin := strings.TrimRight(proxy.BaseURL, "/")
+	anthropicURL := proxy.AnthropicBaseURL
+	if anthropicURL == "" {
+		anthropicURL = baseOrigin + proxy.TurnPrefix + "/llm/anthropic"
+	}
+	openAIURL := proxy.OpenAIBaseURL
+	if openAIURL == "" {
+		openAIURL = baseOrigin + proxy.TurnPrefix + "/llm/openai/v1"
+	}
+	googleURL := baseOrigin + proxy.TurnPrefix + "/llm/google"
+
+	providers := map[string]piProviderOverride{
+		"anthropic": {BaseURL: anthropicURL},
+		"openai":    {BaseURL: openAIURL},
+		"google":    {BaseURL: googleURL},
+	}
+	if provider != "" {
+		if _, exists := providers[provider]; !exists {
+			providers[provider] = piProviderOverride{
+				BaseURL: baseOrigin + proxy.TurnPrefix + "/llm/" + provider,
+			}
+		}
+	}
+
+	raw, err := json.MarshalIndent(piModelsConfig{Providers: providers}, "", "  ")
+	if err != nil {
+		_ = os.RemoveAll(agentDir)
+		return "", fmt.Errorf("marshal ephemeral pi models.json: %w", err)
+	}
+	modelsPath := filepath.Join(agentDir, "models.json")
+	if err := os.WriteFile(modelsPath, raw, 0o600); err != nil {
+		_ = os.RemoveAll(agentDir)
+		return "", fmt.Errorf("write ephemeral pi models.json: %w", err)
+	}
+	return agentDir, nil
 }

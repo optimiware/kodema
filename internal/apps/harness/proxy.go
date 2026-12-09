@@ -1,9 +1,9 @@
 package harness
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -31,12 +31,13 @@ import (
 // and session isolation, and cancelling in-flight upstream requests immediately
 // when the active turn is cancelled.
 type LLMProxyConfig struct {
-	ListenAddr   string
-	KodemaURL    string
-	Credentials  client.CredentialSource
-	LocalAPIKey  string
-	RoundTripper http.RoundTripper
-	Clock        servicekit.Clock
+	ListenAddr          string
+	KodemaURL           string
+	Credentials         client.CredentialSource
+	LocalAPIKey         string
+	RequirePerTurnToken bool
+	RoundTripper        http.RoundTripper
+	Clock               servicekit.Clock
 }
 
 type proxyTurnBinding struct {
@@ -44,27 +45,26 @@ type proxyTurnBinding struct {
 	actionID       string
 	ctx            context.Context
 	token          string
-	tokenHash      [32]byte
 	budgetExceeded atomic.Bool
 }
 
 // LLMProxy is a loopback-only HTTP reverse proxy that attaches Kodema service
 // credentials and execution/action attribution headers to harness LLM requests.
 type LLMProxy struct {
-	defaultListenAddr string
-	kodemaBase        *url.URL
-	creds             client.CredentialSource
-	localAPIKey       string
-	client            *http.Client
-	clock             servicekit.Clock
+	defaultListenAddr   string
+	kodemaBase          *url.URL
+	creds               client.CredentialSource
+	localAPIKey         string
+	requirePerTurnToken bool
+	client              *http.Client
+	clock               servicekit.Clock
 
 	server *http.Server
 
-	mu         sync.RWMutex
-	baseURL    string
-	turns      map[string]*proxyTurnBinding   // "exec/action" -> binding
-	sessions   map[string]*proxyTurnBinding   // sessionID -> binding
-	turnTokens map[[32]byte]*proxyTurnBinding // sha256(perTurnToken) -> binding
+	mu       sync.RWMutex
+	baseURL  string
+	turns    map[string]*proxyTurnBinding // "exec/action" -> binding
+	sessions map[string]*proxyTurnBinding // sessionID -> binding
 }
 
 var errProxyRedirectRefused = errors.New("harness llm proxy refuses redirects")
@@ -114,20 +114,20 @@ func NewLLMProxy(config LLMProxyConfig) (*LLMProxy, error) {
 		rt = DefaultNoProxyTransport()
 	}
 	p := &LLMProxy{
-		defaultListenAddr: strings.TrimSpace(config.ListenAddr),
-		kodemaBase:        parsed,
-		creds:             config.Credentials,
-		localAPIKey:       localKey,
+		defaultListenAddr:   strings.TrimSpace(config.ListenAddr),
+		kodemaBase:          parsed,
+		creds:               config.Credentials,
+		localAPIKey:         localKey,
+		requirePerTurnToken: config.RequirePerTurnToken,
 		client: &http.Client{
 			Transport: rt,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return errProxyRedirectRefused
 			},
 		},
-		clock:      config.Clock,
-		turns:      make(map[string]*proxyTurnBinding),
-		sessions:   make(map[string]*proxyTurnBinding),
-		turnTokens: make(map[[32]byte]*proxyTurnBinding),
+		clock:    config.Clock,
+		turns:    make(map[string]*proxyTurnBinding),
+		sessions: make(map[string]*proxyTurnBinding),
 	}
 	p.server = &http.Server{
 		Handler:           p,
@@ -223,7 +223,6 @@ func (p *LLMProxy) RegisterTurn(turnCtx context.Context, executionID, actionID s
 		panic(fmt.Errorf("generate per-turn proxy token: %w", err))
 	}
 	turnToken := "hturn." + hex.EncodeToString(raw[:])
-	tokenHash := sha256.Sum256([]byte(turnToken))
 
 	key := executionID + "/" + actionID
 	binding := &proxyTurnBinding{
@@ -231,15 +230,10 @@ func (p *LLMProxy) RegisterTurn(turnCtx context.Context, executionID, actionID s
 		actionID:    actionID,
 		ctx:         turnCtx,
 		token:       turnToken,
-		tokenHash:   tokenHash,
 	}
 
 	p.mu.Lock()
-	if prev, exists := p.turns[key]; exists {
-		delete(p.turnTokens, prev.tokenHash)
-	}
 	p.turns[key] = binding
-	p.turnTokens[tokenHash] = binding
 	origin := p.baseURL
 	p.mu.Unlock()
 
@@ -264,9 +258,6 @@ func (p *LLMProxy) RegisterTurn(turnCtx context.Context, executionID, actionID s
 		p.mu.Lock()
 		if p.turns[key] == binding {
 			delete(p.turns, key)
-		}
-		if p.turnTokens[tokenHash] == binding {
-			delete(p.turnTokens, tokenHash)
 		}
 		for sessID, sessBinding := range p.sessions {
 			if sessBinding == binding {
@@ -386,8 +377,23 @@ func (p *LLMProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	bodyReader := io.Reader(resp.Body)
 	if resp.StatusCode == http.StatusTooManyRequests {
-		binding.budgetExceeded.Store(true)
+		var peekBuf [4096]byte
+		n, peekErr := io.ReadFull(resp.Body, peekBuf[:])
+		peeked := peekBuf[:n]
+		if isKodemaBudgetExceeded429(resp.Header, peeked) {
+			binding.budgetExceeded.Store(true)
+		}
+		if peekErr == nil || errors.Is(peekErr, io.EOF) || errors.Is(peekErr, io.ErrUnexpectedEOF) {
+			bodyReader = io.MultiReader(bytes.NewReader(peeked), resp.Body)
+		} else {
+			if binding.ctx.Err() != nil {
+				writeProxyJSONError(w, http.StatusRequestTimeout, api.CodeDeadlineExpired, "attributed LLM request cancelled")
+				return
+			}
+			bodyReader = io.MultiReader(bytes.NewReader(peeked), proxyErrReader{err: peekErr})
+		}
 	}
 
 	respConnHeaders := parseConnectionTokens(resp.Header)
@@ -408,7 +414,7 @@ func (p *LLMProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	buf := make([]byte, 32*1024)
 	for {
-		n, readErr := resp.Body.Read(buf)
+		n, readErr := bodyReader.Read(buf)
 		if n > 0 {
 			if binding.ctx.Err() != nil {
 				panic(http.ErrAbortHandler)
@@ -432,12 +438,59 @@ func (p *LLMProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+type proxyErrReader struct {
+	err error
+}
+
+func (r proxyErrReader) Read([]byte) (int, error) {
+	return 0, r.err
+}
+
+// isKodemaBudgetExceeded429 reports whether an upstream HTTP 429 response
+// represents a terminal Kodema budget_exceeded rejection rather than a
+// transient provider rate-limit 429.
+func isKodemaBudgetExceeded429(header http.Header, bodyPrefix []byte) bool {
+	if strings.EqualFold(strings.TrimSpace(header.Get("X-Kodema-Error")), api.CodeBudgetExceeded) {
+		return true
+	}
+	var env struct {
+		Code  string          `json:"code"`
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(bodyPrefix, &env) == nil {
+		if strings.EqualFold(strings.TrimSpace(env.Code), api.CodeBudgetExceeded) {
+			return true
+		}
+		if len(env.Error) > 0 {
+			var errStr string
+			if json.Unmarshal(env.Error, &errStr) == nil &&
+				strings.Contains(strings.ToLower(errStr), api.CodeBudgetExceeded) {
+				return true
+			}
+			var errObj struct {
+				Code    string `json:"code"`
+				Type    string `json:"type"`
+				Message string `json:"message"`
+			}
+			if json.Unmarshal(env.Error, &errObj) == nil {
+				if strings.EqualFold(strings.TrimSpace(errObj.Code), api.CodeBudgetExceeded) ||
+					strings.EqualFold(strings.TrimSpace(errObj.Type), api.CodeBudgetExceeded) ||
+					strings.Contains(strings.ToLower(errObj.Message), api.CodeBudgetExceeded) {
+					return true
+				}
+			}
+		}
+	}
+	return strings.Contains(strings.ToLower(string(bodyPrefix)), api.CodeBudgetExceeded)
+}
+
 // authenticateLocalCaller extracts and validates the presented local API key.
 // If the key matches an active per-turn ephemeral token, it returns that exact
-// *proxyTurnBinding (strict per-turn credential isolation). If the key matches
-// the shared LocalAPIKey, it returns (nil, nil). Otherwise it fails closed.
+// *proxyTurnBinding (strict per-turn credential isolation). If
+// RequirePerTurnToken is false and the key matches the shared LocalAPIKey, it
+// returns (nil, nil). Otherwise it fails closed.
 func (p *LLMProxy) authenticateLocalCaller(header http.Header) (*proxyTurnBinding, error) {
-	if p == nil || p.localAPIKey == "" {
+	if p == nil || (!p.requirePerTurnToken && p.localAPIKey == "") {
 		return nil, errors.New("local LLM proxy authentication is not configured")
 	}
 	var bearer string
@@ -497,13 +550,23 @@ func (p *LLMProxy) authenticateLocalCaller(header http.Header) (*proxyTurnBindin
 		return nil, errors.New("missing local LLM proxy API key: supply Authorization: Bearer, X-Api-Key, or X-Goog-Api-Key")
 	}
 
-	// First check active per-turn ephemeral tokens (O(1) hashed lookup + constant-time verify).
-	hash := sha256.Sum256([]byte(presented))
+	// First check active per-turn ephemeral tokens by scanning all active
+	// bindings in constant time without early exit (no hash-table timing leak
+	// and no weak sensitive-data hashing).
+	var turnBinding *proxyTurnBinding
 	p.mu.RLock()
-	turnBinding := p.turnTokens[hash]
+	for _, b := range p.turns {
+		if subtle.ConstantTimeCompare([]byte(presented), []byte(b.token)) == 1 {
+			turnBinding = b
+		}
+	}
 	p.mu.RUnlock()
-	if turnBinding != nil && subtle.ConstantTimeCompare([]byte(presented), []byte(turnBinding.token)) == 1 {
+	if turnBinding != nil {
 		return turnBinding, nil
+	}
+
+	if p.requirePerTurnToken {
+		return nil, errors.New("mismatched local LLM proxy per-turn token")
 	}
 
 	// Fall back to shared LocalAPIKey (used by static-config harnesses such as OpenCode).

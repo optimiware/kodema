@@ -563,8 +563,17 @@ func (c *HTTPClient) StreamSessionEvents(ctx context.Context, sessionID string, 
 	}
 
 	br := bufio.NewReaderSize(resp.Body, 64*1024)
+	maxSSEBytes := procutil.DefaultMaxLineBytes
 	var dataBuf bytes.Buffer
+	var lineBuf bytes.Buffer
+	lineOversized := false
+	eventOversized := false
 	flush := func() {
+		if eventOversized {
+			eventOversized = false
+			dataBuf.Reset()
+			return
+		}
 		if dataBuf.Len() == 0 {
 			return
 		}
@@ -622,19 +631,70 @@ func (c *HTTPClient) StreamSessionEvents(ctx context.Context, sessionID string, 
 		}
 	}
 
+	processLine := func(line []byte) {
+		trimmed := bytes.TrimRight(line, "\r\n")
+		if len(trimmed) == 0 {
+			flush()
+			return
+		}
+		if eventOversized {
+			return
+		}
+		if after, ok := bytes.CutPrefix(trimmed, []byte("data:")); ok {
+			payload := bytes.TrimSpace(after)
+			extra := len(payload)
+			if dataBuf.Len() > 0 {
+				extra++
+			}
+			if dataBuf.Len()+extra > maxSSEBytes {
+				eventOversized = true
+				dataBuf.Reset()
+				return
+			}
+			if dataBuf.Len() > 0 {
+				dataBuf.WriteByte('\n')
+			}
+			dataBuf.Write(payload)
+		}
+	}
+
 	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
-			trimmed := bytes.TrimRight(line, "\r\n")
-			if len(trimmed) == 0 {
-				flush()
-			} else if after, ok := bytes.CutPrefix(trimmed, []byte("data:")); ok {
-				if dataBuf.Len() > 0 {
-					dataBuf.WriteByte('\n')
+		chunk, err := br.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			if !lineOversized {
+				if lineBuf.Len()+len(chunk) > maxSSEBytes {
+					lineOversized = true
+					eventOversized = true
+					lineBuf.Reset()
+					dataBuf.Reset()
+				} else {
+					lineBuf.Write(chunk)
 				}
-				dataBuf.Write(bytes.TrimSpace(after))
+			}
+			continue
+		}
+
+		if !lineOversized {
+			if lineBuf.Len() > 0 {
+				if lineBuf.Len()+len(chunk) > maxSSEBytes {
+					eventOversized = true
+					dataBuf.Reset()
+				} else {
+					lineBuf.Write(chunk)
+					processLine(lineBuf.Bytes())
+				}
+			} else if len(chunk) > 0 {
+				if len(chunk) > maxSSEBytes {
+					eventOversized = true
+					dataBuf.Reset()
+				} else {
+					processLine(chunk)
+				}
 			}
 		}
+		lineBuf.Reset()
+		lineOversized = false
+
 		if err != nil {
 			flush()
 			if errors.Is(err, io.EOF) || ctx.Err() != nil {

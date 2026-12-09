@@ -1024,13 +1024,16 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		if sid := strings.TrimSpace(evt.SessionID); sid != "" {
 			bindSession(sid)
 		}
-		seq := liveEventSeq.Add(1)
-		if seq > maxLiveStreamEvents {
-			return
-		}
 		sid := evt.SessionID
 		if sid == "" {
 			sid = turn.getSessionID()
+		}
+		publish := func(phase, detail string) {
+			seq := liveEventSeq.Add(1)
+			if seq > maxLiveStreamEvents {
+				return
+			}
+			a.publishProgress(turnRunCtx, scanned.ExecutionID, scanned.ActionID, taskID, sid, string(subject.Mode), phase, detail, seq)
 		}
 		switch evt.Type {
 		case TurnEventToolUse:
@@ -1042,20 +1045,20 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 					detail = evt.Message
 				}
 			}
-			a.publishProgress(turnRunCtx, scanned.ExecutionID, scanned.ActionID, taskID, sid, string(subject.Mode), "tool_use", detail, seq)
+			publish("tool_use", detail)
 		case TurnEventToolResult:
 			detail := strings.TrimSpace(evt.ToolName)
 			if evt.IsError {
 				detail += " (error)"
 			}
-			a.publishProgress(turnRunCtx, scanned.ExecutionID, scanned.ActionID, taskID, sid, string(subject.Mode), "tool_result", detail, seq)
+			publish("tool_result", detail)
 		case TurnEventProgress:
-			if strings.TrimSpace(evt.Message) != "" {
-				a.publishProgress(turnRunCtx, scanned.ExecutionID, scanned.ActionID, taskID, sid, string(subject.Mode), "progress", evt.Message, seq)
+			if msg := strings.TrimSpace(evt.Message); msg != "" {
+				publish("progress", msg)
 			}
 		case TurnEventError:
-			if strings.TrimSpace(evt.Message) != "" {
-				a.publishProgress(turnRunCtx, scanned.ExecutionID, scanned.ActionID, taskID, sid, string(subject.Mode), "stream_error", evt.Message, seq)
+			if msg := strings.TrimSpace(evt.Message); msg != "" {
+				publish("stream_error", msg)
 			}
 		}
 	}

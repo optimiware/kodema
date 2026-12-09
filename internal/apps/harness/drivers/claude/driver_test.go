@@ -120,6 +120,11 @@ func TestHelperClaudeCLI(t *testing.T) {
 		fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"API returned status 429: budget_exceeded"}`)
 		os.Exit(1)
 
+	case "result-errors-array":
+		fmt.Println(`{"type":"system","subtype":"init","session_id":"claude-sess-errs"}`)
+		fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["first diagnostic","second diagnostic"]}`)
+		os.Exit(1)
+
 	case "hang-with-grandchild":
 		signal.Ignore(syscall.SIGTERM)
 		pidFile := os.Getenv("GO_CLAUDE_GRANDCHILD_PID_FILE")
@@ -283,6 +288,29 @@ func TestClaudeDriverErrorsAndBudgetExceeded(t *testing.T) {
 		_, err := drv.RunTurn(context.Background(), harness.TurnRequest{Prompt: "hi"}, nil)
 		if !errors.Is(err, harness.ErrBudgetExceeded) {
 			t.Fatalf("err = %v; want ErrBudgetExceeded", err)
+		}
+	})
+
+	t.Run("result errors array included when result is empty", func(t *testing.T) {
+		drv, _ := New(Config{
+			Environ:        func() []string { return append(os.Environ(), "GO_CLAUDE_HELPER_MODE=result-errors-array") },
+			CommandBuilder: helperBuilder(),
+		})
+		_, err := drv.RunTurn(context.Background(), harness.TurnRequest{Prompt: "hi"}, nil)
+		if err == nil || !strings.Contains(err.Error(), "first diagnostic; second diagnostic") {
+			t.Fatalf("err = %v; want joined errors diagnostic", err)
+		}
+	})
+
+	t.Run("rejects invalid model values", func(t *testing.T) {
+		for _, bad := range []string{"-evil", "--flag", "bad model", "bad\nmodel", "bad\x00model"} {
+			if _, err := New(Config{Model: bad}); err == nil {
+				t.Fatalf("New(Model=%q) succeeded; want validation error", bad)
+			}
+			drv, _ := New(Config{})
+			if _, err := drv.RunTurn(context.Background(), harness.TurnRequest{Model: bad}, nil); err == nil {
+				t.Fatalf("RunTurn(Model=%q) succeeded; want validation error", bad)
+			}
 		}
 	})
 }

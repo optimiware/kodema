@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -18,6 +20,7 @@ const DefaultBinary = "codex"
 // Config configures the Codex CLI harness driver.
 type Config struct {
 	Binary         string
+	CodexHome      string
 	ExtraArgs      []string
 	Model          string
 	GracePeriod    time.Duration
@@ -26,11 +29,12 @@ type Config struct {
 	CommandBuilder procutil.CommandBuilder
 }
 
-// Driver runs Codex headlessly (`codex exec --json` / `codex exec resume <id> --json`),
+// Driver runs Codex headlessly (`codex exec --json` / `codex exec resume --json <id> -`),
 // routing all LLM traffic through Kodema's loopback proxy with per-turn
 // ephemeral credentials and clean process-group teardown on cancellation/Abort.
 type Driver struct {
 	binary         string
+	codexHome      string
 	extraArgs      []string
 	model          string
 	gracePeriod    time.Duration
@@ -56,10 +60,26 @@ func New(cfg Config) (*Driver, error) {
 			return nil, fmt.Errorf("codex extra argument contains NUL byte")
 		}
 	}
+	model := strings.TrimSpace(cfg.Model)
+	if err := procutil.ValidateFlagValue("codex model", model); err != nil {
+		return nil, err
+	}
+	var codexHome string
+	if rawHome := strings.TrimSpace(cfg.CodexHome); rawHome != "" {
+		abs, err := filepath.Abs(filepath.Clean(rawHome))
+		if err != nil {
+			return nil, fmt.Errorf("resolve codex home directory: %w", err)
+		}
+		if err := os.MkdirAll(abs, 0o700); err != nil {
+			return nil, fmt.Errorf("create codex home directory: %w", err)
+		}
+		codexHome = abs
+	}
 	return &Driver{
 		binary:         bin,
+		codexHome:      codexHome,
 		extraArgs:      append([]string(nil), cfg.ExtraArgs...),
-		model:          strings.TrimSpace(cfg.Model),
+		model:          model,
 		gracePeriod:    cfg.GracePeriod,
 		maxLineBytes:   cfg.MaxLineBytes,
 		environ:        cfg.Environ,
@@ -81,12 +101,13 @@ func (d *Driver) Abort(ctx context.Context, sessionID string) error {
 func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent func(harness.TurnEvent)) (harness.TurnResult, error) {
 	var args []string
 	var initialSession string
-	if !req.FreshSession && strings.TrimSpace(req.SessionID) != "" {
+	resuming := !req.FreshSession && strings.TrimSpace(req.SessionID) != ""
+	if resuming {
 		sid := strings.TrimSpace(req.SessionID)
 		if err := validateSessionID(sid); err != nil {
 			return harness.TurnResult{}, err
 		}
-		args = []string{"exec", "resume", sid, "--json"}
+		args = []string{"exec", "resume", "--json"}
 		initialSession = sid
 	} else {
 		args = []string{"exec", "--json"}
@@ -95,10 +116,16 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 	if model == "" {
 		model = d.model
 	}
+	if err := procutil.ValidateFlagValue("codex model", model); err != nil {
+		return harness.TurnResult{}, err
+	}
 	if model != "" {
 		args = append(args, "-m", model)
 	}
 	args = append(args, d.extraArgs...)
+	if resuming {
+		args = append(args, initialSession)
+	}
 	args = append(args, "-")
 
 	var baseEnv []string
@@ -106,6 +133,9 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 		baseEnv = d.environ()
 	}
 	env := procutil.BuildCLIEnv(baseEnv, d.Name(), req.Proxy)
+	if d.codexHome != "" {
+		env = append(env, "CODEX_HOME="+d.codexHome)
+	}
 
 	state := &streamState{
 		sessionID:   initialSession,
@@ -328,6 +358,7 @@ func (s *streamState) handleLine(line []byte, bindSession func(string)) {
 			}
 		}
 	case "turn.completed":
+		s.turnErr = ""
 		s.emit(harness.TurnEvent{
 			Type:      harness.TurnEventProgress,
 			SessionID: s.sessionID,

@@ -179,3 +179,41 @@ func TestOpenCodeDriverSessionPromptMCPAbortAndBudgetExceeded(t *testing.T) {
 	}
 	mu.Unlock()
 }
+
+func TestOpenCodeClientStreamEventsBoundsOversizedLinesAndEvents(t *testing.T) {
+	// Stream an oversized (>16 MiB) SSE data line followed by a normal SSE tool_use event.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/event" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: {\"type\":\"message.part.updated\",\"sessionID\":\"oc-sse-1\",\"properties\":{\"part\":{\"type\":\"text\",\"text\":\"")
+		chunk := strings.Repeat("A", 64*1024)
+		for i := 0; i < 260; i++ { // > 16 MiB
+			_, _ = io.WriteString(w, chunk)
+		}
+		_, _ = io.WriteString(w, "\"}}}\n\n")
+		_, _ = io.WriteString(w, "data: {\"type\":\"message.part.updated\",\"sessionID\":\"oc-sse-1\",\"properties\":{\"part\":{\"type\":\"tool_use\",\"name\":\"bash\"}}}\n\n")
+	}))
+	defer srv.Close()
+
+	cli, err := NewHTTPClient(HTTPClientConfig{
+		BaseURL:      srv.URL,
+		RoundTripper: srv.Client().Transport,
+	})
+	if err != nil {
+		t.Fatalf("NewHTTPClient: %v", err)
+	}
+
+	var got []harness.TurnEvent
+	if err := cli.StreamSessionEvents(context.Background(), "oc-sse-1", func(evt harness.TurnEvent) {
+		got = append(got, evt)
+	}); err != nil {
+		t.Fatalf("StreamSessionEvents: %v", err)
+	}
+	if len(got) != 1 || got[0].Type != harness.TurnEventToolUse || got[0].ToolName != "bash" {
+		t.Fatalf("got events = %+v; want 1 tool_use(bash) after skipping oversized event", got)
+	}
+}

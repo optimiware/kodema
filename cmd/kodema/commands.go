@@ -574,6 +574,10 @@ func runServicesEntry(ctx context.Context, args []string, stdout, stderr io.Writ
 		if !setFlags["model"] {
 			effectiveModel = strings.TrimSpace(os.Getenv("KODEMA_HARNESS_MODEL"))
 		}
+		if servicekit.ServiceKind(*kind) == servicekit.KindPi && strings.TrimSpace(*harnessProvider) != "" && effectiveModel == "" {
+			usage(stderr, "pi service --provider requires --model")
+			return 2
+		}
 		effectiveProxyListen := strings.TrimSpace(*llmProxyListen)
 		if !setFlags["llm-proxy-listen"] {
 			effectiveProxyListen = strings.TrimSpace(os.Getenv("KODEMA_HARNESS_LLM_PROXY_LISTEN"))

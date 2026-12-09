@@ -56,10 +56,14 @@ func New(cfg Config) (*Driver, error) {
 			return nil, fmt.Errorf("claude extra argument contains NUL byte")
 		}
 	}
+	model := strings.TrimSpace(cfg.Model)
+	if err := procutil.ValidateFlagValue("claude model", model); err != nil {
+		return nil, err
+	}
 	return &Driver{
 		binary:         bin,
 		extraArgs:      append([]string(nil), cfg.ExtraArgs...),
-		model:          strings.TrimSpace(cfg.Model),
+		model:          model,
 		gracePeriod:    cfg.GracePeriod,
 		maxLineBytes:   cfg.MaxLineBytes,
 		environ:        cfg.Environ,
@@ -92,6 +96,9 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 	model := strings.TrimSpace(req.Model)
 	if model == "" {
 		model = d.model
+	}
+	if err := procutil.ValidateFlagValue("claude model", model); err != nil {
+		return harness.TurnResult{}, err
 	}
 	if model != "" {
 		args = append(args, "--model", model)
@@ -183,6 +190,7 @@ type claudeStreamEnvelope struct {
 	IsError   bool                 `json:"is_error,omitempty"`
 	Result    json.RawMessage      `json:"result,omitempty"`
 	Error     json.RawMessage      `json:"error,omitempty"`
+	Errors    []string             `json:"errors,omitempty"`
 	Text      string               `json:"text,omitempty"`
 	Message   *claudeMessageBody   `json:"message,omitempty"`
 	Content   []claudeContentBlock `json:"content,omitempty"`
@@ -345,6 +353,15 @@ func (s *streamState) handleLine(line []byte, bindSession func(string)) {
 			msg := errText
 			if msg == "" {
 				msg = resultText
+			}
+			if msg == "" && len(env.Errors) > 0 {
+				var nonEmpty []string
+				for _, e := range env.Errors {
+					if trimmed := strings.TrimSpace(e); trimmed != "" {
+						nonEmpty = append(nonEmpty, trimmed)
+					}
+				}
+				msg = strings.Join(nonEmpty, "; ")
 			}
 			if msg == "" {
 				msg = env.Subtype
