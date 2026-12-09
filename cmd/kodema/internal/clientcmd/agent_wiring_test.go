@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/apps/cli"
+	"github.com/optimiware/kodema/internal/apps/up"
 )
 
 func TestAgentLifecycleWiringEndToEnd(t *testing.T) {
@@ -267,5 +269,131 @@ func TestAgentLifecycleWiringEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(out, `"status":"stopped"`) {
 		t.Fatalf("status after down = %q", out)
+	}
+}
+
+func TestOfflineAgentProjectDiscoveryAndConfigPrecedence(t *testing.T) {
+	isolateUserConfig(t)
+	homeDir := t.TempDir()
+	stateRoot := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("XDG_STATE_HOME", stateRoot)
+	t.Setenv("KODEMA_PROJECT", "")
+	t.Setenv("KODEMA_SERVER", "")
+	t.Setenv("KODEMA_URL", "")
+	t.Setenv("KODEMA_CONFIG", "")
+
+	writeAgentFixture := func(t *testing.T, projectID, logLine string) {
+		t.Helper()
+		serviceID := "opencode-" + projectID
+		agentDir := filepath.Join(stateRoot, "kodema", "agents", serviceID)
+		logsDir := filepath.Join(agentDir, "logs")
+		if err := os.MkdirAll(logsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ocLog := filepath.Join(logsDir, "opencode.log")
+		svcLog := filepath.Join(logsDir, "service.log")
+		if err := os.WriteFile(ocLog, []byte(logLine+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(svcLog, []byte("svc-"+logLine+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stateJSON, _ := json.Marshal(map[string]any{
+			"version":       1,
+			"name":          serviceID,
+			"kind":          "opencode",
+			"tenant_id":     "tenant-local",
+			"project_id":    projectID,
+			"repo":          projectID,
+			"server_url":    "https://127.0.0.1:8443",
+			"git_url":       "https://127.0.0.1:8443/git",
+			"state_dir":     agentDir,
+			"opencode_url":  "http://127.0.0.1:14096",
+			"opencode_port": 14096,
+			"proxy_addr":    "127.0.0.1:18080",
+			"proxy_port":    18080,
+			"opencode_pid":  0,
+			"service_pid":   0,
+			"opencode_log":  ocLog,
+			"service_log":   svcLog,
+		})
+		if err := os.WriteFile(filepath.Join(agentDir, "state.json"), stateJSON, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeAgentFixture(t, "up-proj", "from-up-instance")
+	writeAgentFixture(t, "use-proj", "from-use-context")
+	writeAgentFixture(t, "cfg-proj", "from-explicit-config")
+
+	// Seed a live default `kodema up` instance descriptor under homeDir.
+	upStateDir, err := up.DefaultStateDir(homeDir, up.DefaultInstanceName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(upStateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stackJSON, _ := json.Marshal(up.StackDescriptor{
+		Instance:   up.DefaultInstanceName,
+		StateDir:   upStateDir,
+		PublicURL:  "https://127.0.0.1:8443",
+		TenantID:   up.DefaultTenantID,
+		ProjectID:  "up-proj",
+		GatewayPID: os.Getpid(),
+	})
+	if err := os.WriteFile(filepath.Join(upStateDir, "stack.json"), stackJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(upStateDir, "gateway.pid"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runOffline := func(args ...string) (int, string, string) {
+		var out, errOut bytes.Buffer
+		deps := defaultCLIDeps()
+		deps.homeDir = func() (string, error) { return homeDir, nil }
+		code := run(context.Background(), args, &out, &errOut, deps)
+		return code, out.String(), errOut.String()
+	}
+
+	// 1. Zero flags, no `kodema use`, no config: offline `agent status/logs/down` discovers `up-proj`!
+	for _, cmd := range [][]string{
+		{"agent", "status", "--output", "json"},
+		{"agent", "logs"},
+		{"agent", "down", "--output", "json"},
+	} {
+		code, out, errOut := runOffline(cmd...)
+		if code != 0 {
+			t.Fatalf("%v exit=%d err=%q", cmd, code, errOut)
+		}
+		if cmd[1] == "logs" {
+			if !strings.Contains(out, "from-up-instance") {
+				t.Fatalf("offline logs via DiscoverDefaultInstance = %q; want from-up-instance", out)
+			}
+		} else if !strings.Contains(out, `"service":"opencode-up-proj"`) || strings.Contains(out, `"agents":`) {
+			t.Fatalf("%v output = %q; want single-agent status for opencode-up-proj", cmd, out)
+		}
+	}
+
+	// 2. Setting `kodema use use-proj` overrides default `kodema up` instance discovery.
+	if code, _, errOut := runOffline("use", "use-proj"); code != 0 {
+		t.Fatalf("use use-proj exit=%d err=%q", code, errOut)
+	}
+	code, out, errOut := runOffline("agent", "logs")
+	if code != 0 || !strings.Contains(out, "from-use-context") {
+		t.Fatalf("offline logs with kodema use exit=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// 3. Explicit `KODEMA_CONFIG` supplying `"project": "cfg-proj"` overrides `kodema use`!
+	cfgPath := filepath.Join(t.TempDir(), "kodema.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"server_url":"https://127.0.0.1:8443","project":"cfg-proj"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KODEMA_CONFIG", cfgPath)
+	code, out, errOut = runOffline("agent", "logs")
+	if code != 0 || !strings.Contains(out, "from-explicit-config") {
+		t.Fatalf("offline logs with KODEMA_CONFIG exit=%d out=%q err=%q; want from-explicit-config", code, out, errOut)
 	}
 }

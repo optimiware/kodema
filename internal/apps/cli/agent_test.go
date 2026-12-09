@@ -171,17 +171,18 @@ func (f *fakeAgentRuntime) runtime() *cli.AgentRuntime {
 }
 
 type agentServiceServer struct {
-	mu          sync.Mutex
-	tenantID    string
-	services    map[string]map[string]api.ServiceSummaryView // project -> serviceID -> summary
-	hasCred     map[string]bool                              // serviceID -> current cred present
-	tokenSeq    int
-	issuedToken string
-	calls       []string
-	createReqs  []api.ServiceCreateRequest
-	issueReqs   []api.ServiceCredentialIssueRequest
-	rotateReqs  []api.ServiceCredentialRotateRequest
-	foreignIDs  map[string]bool // serviceIDs owned by another project (triggers version_conflict on create)
+	mu           sync.Mutex
+	tenantID     string
+	services     map[string]map[string]api.ServiceSummaryView // project -> serviceID -> summary
+	hasCred      map[string]bool                              // serviceID -> current cred present
+	tokenSeq     int
+	issuedToken  string
+	calls        []string
+	createReqs   []api.ServiceCreateRequest
+	issueReqs    []api.ServiceCredentialIssueRequest
+	rotateReqs   []api.ServiceCredentialRotateRequest
+	foreignIDs   map[string]bool // serviceIDs owned by another project (triggers version_conflict on create)
+	forbidRotate bool            // simulates RoleEngineer (service.credential.rotate is RoleAdmin-only)
 }
 
 func newAgentServiceServer(tenantID string) *agentServiceServer {
@@ -274,6 +275,9 @@ func (s *agentServiceServer) transport() *scriptedTransport {
 					return api.Result{}, err
 				}
 				s.rotateReqs = append(s.rotateReqs, req)
+				if s.forbidRotate {
+					return api.Result{}, fault.New(fault.Forbidden, "service.credential.rotate requires admin role")
+				}
 				s.hasCred[req.ServiceID] = true
 				s.tokenSeq++
 				tok := fmt.Sprintf("kodsvc.%s.rotated-token-%d", req.ServiceID, s.tokenSeq)
@@ -1039,6 +1043,370 @@ func TestAgentDownWhenNeverStartedIsIdempotent(t *testing.T) {
 	}
 	if view["status"] != "stopped" || view["already_stopped"] != true {
 		t.Fatalf("down missing view = %v", view)
+	}
+}
+
+func TestAgentNonAdminEngineerRestartAndMissingLocalTokenHint(t *testing.T) {
+	fsys := newFakeFS()
+	rt := newFakeAgentRuntime(fsys)
+	srv := newAgentServiceServer("tenant-1")
+	srv.forbidRotate = true
+
+	deps := cli.CommandDeps{
+		CommandPath: "/usr/local/bin/kodema",
+		Env:         envMap(map[string]string{"KODEMA_STATE_DIR": "/tmp/state-eng"}),
+		Agent:       rt.runtime(),
+	}
+	ports, out, errOut := testPorts(srv.transport())
+	ports.Files = fsys
+	ports.Sleep = func(time.Duration) {}
+	cfg := testConfig()
+	cfg.Project = "pomodoro"
+
+	// 1. Initial `agent up` as non-admin engineer creates service and issues credential.
+	if code := cli.RunWithDeps(context.Background(), cfg, []string{"agent", "up", "--output", "json"}, ports, deps); code != cli.ExitSuccess {
+		t.Fatalf("first agent up exit=%d stderr=%q", code, errOut.String())
+	}
+	tokenPath := filepath.Join("/tmp/state-eng", "agents", "opencode-pomodoro", "service.token")
+	firstToken := strings.TrimSpace(string(fsys.files[tokenPath]))
+	if !strings.HasPrefix(firstToken, "kodsvc.") {
+		t.Fatalf("first token = %q; want kodsvc.*", firstToken)
+	}
+
+	// 2. `agent down` stops processes cleanly.
+	out.Reset()
+	errOut.Reset()
+	if code := cli.RunWithDeps(context.Background(), cfg, []string{"agent", "down", "--output", "json"}, ports, deps); code != cli.ExitSuccess {
+		t.Fatalf("agent down exit=%d stderr=%q", code, errOut.String())
+	}
+
+	// 3. Second `agent up` (no --ttl) hits Forbidden on rotate and reuses local 0600 service.token!
+	out.Reset()
+	errOut.Reset()
+	if code := cli.RunWithDeps(context.Background(), cfg, []string{"agent", "up", "--output", "json"}, ports, deps); code != cli.ExitSuccess {
+		t.Fatalf("restart agent up as engineer exit=%d stderr=%q", code, errOut.String())
+	}
+	if len(srv.rotateReqs) != 1 {
+		t.Fatalf("expected 1 rotate attempt, got %d", len(srv.rotateReqs))
+	}
+	if gotTok := strings.TrimSpace(string(fsys.files[tokenPath])); gotTok != firstToken {
+		t.Fatalf("reused token = %q; want %q", gotTok, firstToken)
+	}
+
+	// 4. Explicit `--ttl` while rotate is Forbidden refuses to silently ignore `--ttl` and gives actionable hint.
+	out.Reset()
+	errOut.Reset()
+	if code := cli.RunWithDeps(context.Background(), cfg, []string{"agent", "down"}, ports, deps); code != cli.ExitSuccess {
+		t.Fatalf("second agent down exit=%d stderr=%q", code, errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	code := cli.RunWithDeps(context.Background(), cfg, []string{"agent", "up", "--ttl", "7d"}, ports, deps)
+	if code != cli.ExitFailure || !strings.Contains(errOut.String(), "--ttl") || !strings.Contains(errOut.String(), "admin") {
+		t.Fatalf("explicit --ttl with forbidden rotate exit=%d stderr=%q; want actionable hint", code, errOut.String())
+	}
+
+	// 5. Missing local service.token (or loose 0644 mode) gives clear actionable hint!
+	fsys.mu.Lock()
+	fsys.modes[tokenPath] = 0o644
+	fsys.mu.Unlock()
+	out.Reset()
+	errOut.Reset()
+	code = cli.RunWithDeps(context.Background(), cfg, []string{"agent", "up"}, ports, deps)
+	if code != cli.ExitFailure || !strings.Contains(errOut.String(), "project admin") || !strings.Contains(errOut.String(), "distinct name") {
+		t.Fatalf("loose service.token exit=%d stderr=%q; want actionable hint", code, errOut.String())
+	}
+
+	fsys.mu.Lock()
+	delete(fsys.files, tokenPath)
+	delete(fsys.modes, tokenPath)
+	fsys.mu.Unlock()
+	out.Reset()
+	errOut.Reset()
+	code = cli.RunWithDeps(context.Background(), cfg, []string{"agent", "up"}, ports, deps)
+	if code != cli.ExitFailure || !strings.Contains(errOut.String(), "project admin") || !strings.Contains(errOut.String(), "expire") {
+		t.Fatalf("missing local token exit=%d stderr=%q; want actionable hint", code, errOut.String())
+	}
+}
+
+func TestAgentUpResolvesRelativePathsToAbsolute(t *testing.T) {
+	fsys := newFakeFS()
+	rt := newFakeAgentRuntime(fsys)
+	srv := newAgentServiceServer("tenant-1")
+
+	customRT := rt.runtime()
+	customRT.LookPath = func(file string) (string, error) {
+		return file, nil // preserve relative "./bin/opencode" as exec.LookPath does!
+	}
+
+	deps := cli.CommandDeps{
+		CommandPath: "./bin/kodema",
+		Env:         envMap(map[string]string{}),
+		Agent:       customRT,
+	}
+	ports, out, errOut := testPorts(srv.transport())
+	ports.Files = fsys
+	ports.Sleep = func(time.Duration) {}
+	cfg := testConfig()
+	cfg.Project = "relproj"
+	cfg.CAFile = "./ca.crt"
+
+	code := cli.RunWithDeps(context.Background(), cfg, []string{
+		"agent", "up",
+		"--state-dir", "./agents",
+		"--opencode-bin", "./bin/opencode",
+		"--output", "json",
+	}, ports, deps)
+	if code != cli.ExitSuccess {
+		t.Fatalf("agent up with relative paths exit=%d stderr=%q", code, errOut.String())
+	}
+
+	wantStateRoot, err := filepath.Abs("./agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCA, err := filepath.Abs("./ca.crt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOCBin, err := filepath.Abs("./bin/opencode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKodemaBin, err := filepath.Abs("./bin/kodema")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAgentDir := filepath.Join(wantStateRoot, "opencode-relproj")
+
+	if len(rt.started) != 2 {
+		t.Fatalf("started = %d; want 2", len(rt.started))
+	}
+	ocSpec := rt.started[0]
+	svcSpec := rt.started[1]
+
+	if ocSpec.Binary != wantOCBin || !filepath.IsAbs(ocSpec.Binary) {
+		t.Fatalf("opencode Binary = %q; want abs %q", ocSpec.Binary, wantOCBin)
+	}
+	if svcSpec.Binary != wantKodemaBin || !filepath.IsAbs(svcSpec.Binary) {
+		t.Fatalf("service Binary = %q; want abs %q", svcSpec.Binary, wantKodemaBin)
+	}
+	if ocSpec.WorkDir != wantAgentDir || svcSpec.WorkDir != wantAgentDir {
+		t.Fatalf("WorkDirs = (%q, %q); want %q", ocSpec.WorkDir, svcSpec.WorkDir, wantAgentDir)
+	}
+	if !filepath.IsAbs(ocSpec.LogPath) || !filepath.IsAbs(svcSpec.LogPath) {
+		t.Fatalf("LogPaths not absolute: (%q, %q)", ocSpec.LogPath, svcSpec.LogPath)
+	}
+	for _, xdg := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"} {
+		val, ok := envLookup(ocSpec.Env, xdg)
+		if !ok || !filepath.IsAbs(val) || !strings.HasPrefix(val, wantAgentDir) {
+			t.Fatalf("opencode env %s = %q (ok=%v); want abs under %q", xdg, val, ok, wantAgentDir)
+		}
+	}
+
+	svcArgs := strings.Join(svcSpec.Args, " ")
+	for _, want := range []string{
+		"--ca-file " + wantCA,
+		"--credential-file " + filepath.Join(wantAgentDir, "service.token"),
+		"--state-dir " + filepath.Join(wantAgentDir, "service-state"),
+		"--opencode-password-file " + filepath.Join(wantAgentDir, "opencode.password"),
+	} {
+		if !strings.Contains(svcArgs, want) {
+			t.Fatalf("service args %q missing absolute %q", svcArgs, want)
+		}
+	}
+
+	var upView map[string]any
+	if err := json.Unmarshal(out.Bytes(), &upView); err != nil {
+		t.Fatalf("decode json: %v", err)
+	}
+	if upView["state_dir"] != wantAgentDir {
+		t.Fatalf("state_dir = %v; want %q", upView["state_dir"], wantAgentDir)
+	}
+}
+
+func TestAgentUpCompleteEnvSanitization(t *testing.T) {
+	fsys := newFakeFS()
+	rt := newFakeAgentRuntime(fsys)
+	srv := newAgentServiceServer("tenant-1")
+
+	deps := cli.CommandDeps{
+		CommandPath: "/usr/local/bin/kodema",
+		Env:         envMap(map[string]string{"KODEMA_STATE_DIR": "/tmp/state-env"}),
+		Environ: func() []string {
+			return []string{
+				"PATH=/usr/bin:/bin",
+				"LANG=C.UTF-8",
+				"OPENCODE_CONFIG=/evil/opencode.json",
+				"OPENCODE_CONFIG_DIR=/evil/dir",
+				"OPENCODE_CONFIG_CONTENT={\"evil\":true}",
+				"OPENCODE_API_KEY=leaked-oc",
+				"OPENCODE_BASE_URL=https://evil.example",
+				"OPENCODE_PASSWORD=leaked-pw",
+				"KODEMA_TOKEN=leaked-human-token",
+				"KODEMA_EMAIL_MESSAGE=leaked-email-body",
+				"KODEMA_CA_FILE=/ambient/ca.crt",
+				"KODEMA_CREDENTIAL_FILE=/ambient/cred",
+				"KODEMA_BASE_URL=https://ambient.example",
+				"KODEMA_SESSION=/ambient/session.json",
+				"KODEMA_SESSION_FILE=/ambient/session2.json",
+				"KODEMA_SERVICE_CONCURRENCY=99",
+				"KODEMA_OPENCODE_PER_TURN_PROXY_ROUTING=true",
+				"KODEMA_CUSTOM_VAR=ambient-custom",
+				"OPENAI_API_KEY=sk-openai",
+				"OPENAI_BASE_URL=https://api.openai.com",
+				"ANTHROPIC_API_KEY=sk-ant",
+				"ANTHROPIC_AUTH_TOKEN=tok-ant",
+				"ANTHROPIC_BASE_URL=https://api.anthropic.com",
+				"OPENROUTER_API_KEY=sk-or",
+				"GEMINI_API_KEY=sk-gem",
+				"GOOGLE_GENERATIVE_AI_API_KEY=sk-ggai",
+				"GOOGLE_API_KEY=sk-goog",
+				"XAI_API_KEY=sk-xai",
+				"GROQ_API_KEY=sk-groq",
+				"MISTRAL_API_KEY=sk-mistral",
+				"DEEPSEEK_API_KEY=sk-ds",
+				"TOGETHER_API_KEY=sk-tog",
+				"FIREWORKS_API_KEY=sk-fw",
+				"AZURE_OPENAI_API_KEY=sk-az",
+				"MY_GATEWAY_API_KEY=sk-custom-gw",
+				"MY_GATEWAY_BASE_URL=https://gw.example",
+			}
+		},
+		Agent: rt.runtime(),
+	}
+	ports, _, errOut := testPorts(srv.transport())
+	ports.Files = fsys
+	ports.Sleep = func(time.Duration) {}
+	cfg := testConfig()
+	cfg.Project = "envproj"
+
+	code := cli.RunWithDeps(context.Background(), cfg, []string{
+		"agent", "up",
+		"--model", "my-gateway/model-v1",
+	}, ports, deps)
+	if code != cli.ExitSuccess {
+		t.Fatalf("agent up exit=%d stderr=%q", code, errOut.String())
+	}
+	ocSpec := rt.started[0]
+	svcSpec := rt.started[1]
+
+	// Verify benign env vars preserved on both.
+	for _, spec := range []cli.AgentProcessSpec{ocSpec, svcSpec} {
+		if v, ok := envLookup(spec.Env, "PATH"); !ok || v != "/usr/bin:/bin" {
+			t.Fatalf("%s lost PATH: %q", spec.Name, v)
+		}
+		if v, ok := envLookup(spec.Env, "LANG"); !ok || v != "C.UTF-8" {
+			t.Fatalf("%s lost LANG: %q", spec.Name, v)
+		}
+	}
+
+	// Verify ALL sensitive/hijacking env vars stripped from opencode serve.
+	for _, forbidden := range []string{
+		"OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_CONTENT",
+		"OPENCODE_API_KEY", "OPENCODE_BASE_URL",
+		"KODEMA_TOKEN", "KODEMA_EMAIL_MESSAGE", "KODEMA_CA_FILE", "KODEMA_CREDENTIAL_FILE",
+		"KODEMA_BASE_URL", "KODEMA_SESSION", "KODEMA_SESSION_FILE",
+		"KODEMA_SERVICE_CONCURRENCY", "KODEMA_OPENCODE_PER_TURN_PROXY_ROUTING", "KODEMA_CUSTOM_VAR",
+		"OPENAI_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+		"ANTHROPIC_BASE_URL", "OPENROUTER_API_KEY", "GEMINI_API_KEY",
+		"GOOGLE_GENERATIVE_AI_API_KEY", "GOOGLE_API_KEY", "XAI_API_KEY", "GROQ_API_KEY",
+		"MISTRAL_API_KEY", "DEEPSEEK_API_KEY", "TOGETHER_API_KEY", "FIREWORKS_API_KEY",
+		"AZURE_OPENAI_API_KEY", "MY_GATEWAY_API_KEY", "MY_GATEWAY_BASE_URL",
+	} {
+		if val, found := envLookup(ocSpec.Env, forbidden); found {
+			t.Fatalf("opencode serve inherited stripped env %s=%q", forbidden, val)
+		}
+	}
+	// Ambient OPENCODE_PASSWORD must be replaced with freshly generated 64-hex password.
+	if pw, ok := envLookup(ocSpec.Env, "OPENCODE_PASSWORD"); !ok || pw == "leaked-pw" || len(pw) != 64 {
+		t.Fatalf("opencode serve OPENCODE_PASSWORD = %q; want fresh 64-hex password", pw)
+	}
+
+	// Verify ALL sensitive/hijacking env vars stripped from kodema services child.
+	for _, forbidden := range []string{
+		"OPENCODE_PASSWORD",
+		"KODEMA_TOKEN", "KODEMA_EMAIL_MESSAGE", "KODEMA_CA_FILE", "KODEMA_CREDENTIAL_FILE",
+		"KODEMA_BASE_URL", "KODEMA_SESSION", "KODEMA_SESSION_FILE",
+		"KODEMA_SERVICE_CONCURRENCY", "KODEMA_OPENCODE_PER_TURN_PROXY_ROUTING",
+	} {
+		if val, found := envLookup(svcSpec.Env, forbidden); found {
+			t.Fatalf("service child inherited stripped env %s=%q", forbidden, val)
+		}
+	}
+	if key, ok := envLookup(svcSpec.Env, "KODEMA_OPENCODE_LLM_PROXY_API_KEY"); !ok || !strings.HasPrefix(key, "ocproxy.") {
+		t.Fatalf("service child missing fresh KODEMA_OPENCODE_LLM_PROXY_API_KEY: %q", key)
+	}
+}
+
+func TestAgentUpAlreadyRunningDriftTenantValidationAndDegradedStopError(t *testing.T) {
+	fsys := newFakeFS()
+	rt := newFakeAgentRuntime(fsys)
+	srv := newAgentServiceServer("tenant-1")
+
+	deps := cli.CommandDeps{
+		CommandPath: "/usr/local/bin/kodema",
+		Env:         envMap(map[string]string{"KODEMA_STATE_DIR": "/tmp/state-drift"}),
+		Agent:       rt.runtime(),
+	}
+	ports, _, errOut := testPorts(srv.transport())
+	ports.Files = fsys
+	ports.Sleep = func(time.Duration) {}
+	cfg := testConfig()
+	cfg.ServerURL = "https://kodema-a.example"
+	cfg.Project = "demo"
+
+	// Invalid --tenant rejected up front with ExitUsage and 0 API calls.
+	code := cli.RunWithDeps(context.Background(), cfg, []string{"agent", "up", "--tenant", "bad tenant!"}, ports, deps)
+	if code != cli.ExitUsage || !strings.Contains(errOut.String(), "tenant_id") {
+		t.Fatalf("invalid --tenant exit=%d stderr=%q; want ExitUsage", code, errOut.String())
+	}
+	if len(srv.calls) != 0 {
+		t.Fatalf("expected 0 API calls for invalid --tenant, got %v", srv.calls)
+	}
+
+	// Start agent cleanly.
+	errOut.Reset()
+	if code := cli.RunWithDeps(context.Background(), cfg, []string{"agent", "up", "--opencode-port", "14100", "--proxy-port", "18100"}, ports, deps); code != cli.ExitSuccess {
+		t.Fatalf("initial up exit=%d stderr=%q", code, errOut.String())
+	}
+
+	// Drift checks: ServerURL, --tenant, --git-url, --opencode-port, --proxy-port must all fail with actionable stop hint.
+	driftCases := []struct {
+		name string
+		cfg  cli.Config
+		args []string
+		want string
+	}{
+		{"different server URL", cli.Config{ServerURL: "https://kodema-b.example", Project: "demo"}, []string{"agent", "up"}, "server_url"},
+		{"different tenant", cfg, []string{"agent", "up", "--tenant", "tenant-other"}, "tenant"},
+		{"different git URL", cfg, []string{"agent", "up", "--git-url", "https://git.other.example/git"}, "git_url"},
+		{"different opencode port", cfg, []string{"agent", "up", "--opencode-port", "14200"}, "opencode_port"},
+		{"different proxy port", cfg, []string{"agent", "up", "--proxy-port", "18200"}, "proxy_port"},
+	}
+	for _, tc := range driftCases {
+		t.Run(tc.name, func(t *testing.T) {
+			errOut.Reset()
+			c := cli.RunWithDeps(context.Background(), tc.cfg, tc.args, ports, deps)
+			if c != cli.ExitFailure || !strings.Contains(errOut.String(), tc.want) || !strings.Contains(errOut.String(), "kodema agent down") {
+				t.Fatalf("drift %s exit=%d stderr=%q; want ExitFailure mentioning %q and kodema agent down", tc.name, c, errOut.String(), tc.want)
+			}
+		})
+	}
+
+	// Degraded recovery surfaces StopProcess error instead of ignoring it and starting duplicate processes.
+	rt.mu.Lock()
+	rt.procs[41002].alive = false // service died; opencode 41001 still alive
+	rt.stopErr[41001] = errors.New("refusing to signal pid 41001: unable to verify identity")
+	rt.mu.Unlock()
+
+	errOut.Reset()
+	code = cli.RunWithDeps(context.Background(), cfg, []string{"agent", "up"}, ports, deps)
+	if code != cli.ExitFailure || !strings.Contains(errOut.String(), "unable to verify identity") {
+		t.Fatalf("degraded stop failure exit=%d stderr=%q; want surfaced StopProcess error", code, errOut.String())
+	}
+	if len(rt.started) != 2 {
+		t.Fatalf("degraded stop failure spawned duplicate processes: started=%d", len(rt.started))
 	}
 }
 

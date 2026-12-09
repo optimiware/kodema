@@ -145,20 +145,29 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps cliD
 			homeDir = os.UserHomeDir
 		}
 		offlineConfig := cli.Config{Output: cli.OutputFormat(*output)}
+		explicitConfig := strings.TrimSpace(environment("KODEMA_CONFIG")) != ""
+		explicitConfigProject := false
+		projectExplicit := flagSet(flags, "project") || strings.TrimSpace(environment("KODEMA_PROJECT")) != ""
 		if flagSet(flags, "project") {
 			offlineConfig.Project = *project
 		}
-		if !flagSet(flags, "config") {
-			if cfgPath := strings.TrimSpace(*configFile); cfgPath != "" {
-				if data, err := os.ReadFile(cfgPath); err == nil {
-					if loaded, parseErr := cli.ParseConfig(data); parseErr == nil {
-						if offlineConfig.Output == "" && !flagSet(flags, "output") && !envSet("KODEMA_OUTPUT") {
-							offlineConfig.Output = loaded.Output
-						}
-						if offlineConfig.Project == "" && !flagSet(flags, "project") && !envSet("KODEMA_PROJECT") {
-							offlineConfig.Project = loaded.Project
-						}
+		if cfgPath := strings.TrimSpace(*configFile); cfgPath != "" {
+			if data, err := os.ReadFile(cfgPath); err == nil {
+				if loaded, parseErr := cli.ParseConfig(data); parseErr == nil {
+					if offlineConfig.Output == "" && !flagSet(flags, "output") && !envSet("KODEMA_OUTPUT") {
+						offlineConfig.Output = loaded.Output
 					}
+					if offlineConfig.Project == "" && !projectExplicit {
+						offlineConfig.Project = loaded.Project
+						explicitConfigProject = explicitConfig && strings.TrimSpace(loaded.Project) != ""
+					}
+				}
+			}
+		}
+		if !projectExplicit && strings.TrimSpace(offlineConfig.Project) == "" && isOfflineAgentCommand(flags.Args()) {
+			if home, err := homeDir(); err == nil && strings.TrimSpace(home) != "" {
+				if desc, ok := up.DiscoverDefaultInstance(home); ok && strings.TrimSpace(desc.ProjectID) != "" {
+					offlineConfig.Project = desc.ProjectID
 				}
 			}
 		}
@@ -175,6 +184,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps cliD
 			HomeDir:               homeDir,
 			Env:                   environment,
 			ExplicitProject:       flagSet(flags, "project"),
+			ExplicitConfigProject: explicitConfigProject,
 			ContextFile:           defaultContextFile(environment, deps.homeDir),
 			RenderPipelineYAML:    renderPipelineYAMLPort,
 			ListPipelineTemplates: listPipelineTemplatesPort,
@@ -374,6 +384,10 @@ func isOfflineCommand(args []string) bool {
 		return true
 	}
 	return args[0] == "agent" && len(args) >= 2 && (args[1] == "status" || args[1] == "logs" || args[1] == "down" || args[1] == "help")
+}
+
+func isOfflineAgentCommand(args []string) bool {
+	return len(args) >= 2 && args[0] == "agent" && (args[1] == "status" || args[1] == "logs" || args[1] == "down")
 }
 
 // runSystemGit invokes `git <args...>` without a shell in dir (when non-empty)

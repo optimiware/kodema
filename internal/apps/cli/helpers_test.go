@@ -70,6 +70,20 @@ func (filesystem *fakeFS) ReadRegularFile(name string, limit int64) ([]byte, err
 	return data[:min(int64(len(data)), limit)], err
 }
 
+func (filesystem *fakeFS) ReadPrivateFile(name string, limit int64) ([]byte, error) {
+	filesystem.mu.Lock()
+	mode, hasMode := filesystem.modes[name]
+	filesystem.mu.Unlock()
+	data, err := filesystem.ReadRegularFile(name, limit)
+	if err != nil {
+		return nil, err
+	}
+	if hasMode && mode != 0o600 {
+		return nil, fmt.Errorf("file %q has mode %04o (want 0600)", name, mode)
+	}
+	return data, nil
+}
+
 func (filesystem *fakeFS) WriteFile(name string, data []byte, perm fs.FileMode) error {
 	filesystem.mu.Lock()
 	defer filesystem.mu.Unlock()

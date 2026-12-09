@@ -1218,7 +1218,7 @@ strictly to 127.0.0.1.
 
 Flags:
   --project, -p <id>       Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
-  --repo, --repository <r> Target repository name (default: <project>)
+  --repo, --repository <r> Local agent metadata repository label (default: <project>; kodema services --kind opencode is project-scoped)
   --model, -m <model>      Optional default OpenCode model (providerID/modelID[#variant])
   --agent <name>           Optional default OpenCode agent name
   --tenant <id>            Tenant ID (default: resolved from principal.whoami)

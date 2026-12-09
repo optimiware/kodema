@@ -44,6 +44,59 @@ func (FileSystem) ReadRegularFile(name string, limit int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(file, limit))
 }
 
+// ReadPrivateFile reads at most limit bytes from a regular mode-0600 file
+// without following symlinks or blocking on FIFOs.
+func (FileSystem) ReadPrivateFile(name string, limit int64) ([]byte, error) {
+	file, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	if info.Mode().Perm() != 0o600 {
+		return nil, fmt.Errorf("file %q has mode %04o (want 0600)", name, info.Mode().Perm())
+	}
+	return io.ReadAll(io.LimitReader(file, limit))
+}
+
+// ReadFileFrom incrementally reads newly appended bytes from a regular file
+// starting at offset. If the file shrank below offset (truncation/rotation),
+// reading restarts from 0. Returns (nil, offset, nil) when no new bytes exist.
+func (FileSystem) ReadFileFrom(name string, offset int64) ([]byte, int64, error) {
+	file, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, offset, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, offset, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, offset, errors.New("not a regular file")
+	}
+	if offset < 0 || info.Size() < offset {
+		offset = 0
+	}
+	if info.Size() == offset {
+		return nil, offset, nil
+	}
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return nil, offset, err
+	}
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return nil, offset, err
+	}
+	return data, offset + int64(len(data)), nil
+}
+
 // WriteFile writes one file with the requested mode.
 func (FileSystem) WriteFile(name string, data []byte, perm fs.FileMode) error {
 	return os.WriteFile(name, data, perm)

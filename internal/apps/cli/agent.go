@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/fault"
 )
 
 const (
@@ -177,7 +178,7 @@ func resolveAgentRuntime(ports Ports, deps CommandDeps) AgentRuntime {
 		rt.CheckOpenCodeReady = checkOpenCodeServeReady
 	}
 	if rt.CheckProxyReady == nil {
-		rt.CheckProxyReady = checkLoopbackTCPReady
+		rt.CheckProxyReady = checkAgentProxyReady
 	}
 	if rt.ReadLog == nil {
 		rt.ReadLog = func(path string) ([]byte, error) {
@@ -197,33 +198,60 @@ func resolveAgentRuntime(ports Ports, deps CommandDeps) AgentRuntime {
 }
 
 func resolveAgentRootDir(explicitStateDir string, deps CommandDeps) (string, error) {
-	if trimmed := strings.TrimSpace(explicitStateDir); trimmed != "" {
-		return filepath.Clean(trimmed), nil
-	}
-	env := resolveEnv(deps)
-	if v := strings.TrimSpace(env("KODEMA_AGENT_STATE_DIR")); v != "" {
-		return filepath.Clean(v), nil
-	}
-	if v := strings.TrimSpace(env("KODEMA_STATE_DIR")); v != "" {
-		return filepath.Join(filepath.Clean(v), "agents"), nil
-	}
-	if v := strings.TrimSpace(env("XDG_STATE_HOME")); v != "" {
-		return filepath.Join(filepath.Clean(v), "kodema", "agents"), nil
-	}
-	if deps.HomeDir != nil {
-		home, err := deps.HomeDir()
-		if err == nil && strings.TrimSpace(home) != "" {
-			return filepath.Join(filepath.Clean(home), ".local", "state", "kodema", "agents"), nil
+	var raw string
+	switch {
+	case strings.TrimSpace(explicitStateDir) != "":
+		raw = filepath.Clean(strings.TrimSpace(explicitStateDir))
+	default:
+		env := resolveEnv(deps)
+		if v := strings.TrimSpace(env("KODEMA_AGENT_STATE_DIR")); v != "" {
+			raw = filepath.Clean(v)
+		} else if v := strings.TrimSpace(env("KODEMA_STATE_DIR")); v != "" {
+			raw = filepath.Join(filepath.Clean(v), "agents")
+		} else if v := strings.TrimSpace(env("XDG_STATE_HOME")); v != "" {
+			raw = filepath.Join(filepath.Clean(v), "kodema", "agents")
+		} else if deps.HomeDir != nil {
+			home, err := deps.HomeDir()
+			if err != nil || strings.TrimSpace(home) == "" {
+				return "", errors.New("cannot determine local agent state directory (set KODEMA_STATE_DIR or XDG_STATE_HOME)")
+			}
+			raw = filepath.Join(filepath.Clean(home), ".local", "state", "kodema", "agents")
+		} else if home := strings.TrimSpace(env("HOME")); home != "" {
+			raw = filepath.Join(filepath.Clean(home), ".local", "state", "kodema", "agents")
+		} else if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+			raw = filepath.Join(filepath.Clean(home), ".local", "state", "kodema", "agents")
+		} else {
+			return "", errors.New("cannot determine local agent state directory (set KODEMA_STATE_DIR or XDG_STATE_HOME)")
 		}
-		return "", errors.New("cannot determine local agent state directory (set KODEMA_STATE_DIR or XDG_STATE_HOME)")
 	}
-	if home := strings.TrimSpace(env("HOME")); home != "" {
-		return filepath.Join(filepath.Clean(home), ".local", "state", "kodema", "agents"), nil
+	abs, err := filepath.Abs(raw)
+	if err != nil {
+		return "", fmt.Errorf("resolve local agent state directory %q: %w", raw, err)
 	}
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		return filepath.Join(filepath.Clean(home), ".local", "state", "kodema", "agents"), nil
+	return abs, nil
+}
+
+func resolveAbsBinaryPath(bin string) (string, error) {
+	trimmed := strings.TrimSpace(bin)
+	if trimmed == "" || filepath.IsAbs(trimmed) {
+		return trimmed, nil
 	}
-	return "", errors.New("cannot determine local agent state directory (set KODEMA_STATE_DIR or XDG_STATE_HOME)")
+	if strings.ContainsRune(trimmed, filepath.Separator) || strings.ContainsRune(trimmed, '/') || strings.HasPrefix(trimmed, ".") {
+		abs, err := filepath.Abs(trimmed)
+		if err != nil {
+			return "", fmt.Errorf("resolve binary path %q: %w", trimmed, err)
+		}
+		return abs, nil
+	}
+	return trimmed, nil
+}
+
+func validTenantID(tenantID string) bool {
+	trimmed := strings.TrimSpace(tenantID)
+	if trimmed == "" {
+		return false
+	}
+	return (api.TenantCreateRequest{TenantID: trimmed, Name: "tenant"}).Validate() == nil
 }
 
 func defaultAgentServiceName(kind, projectID string) string {
@@ -384,13 +412,52 @@ func checkOpenCodeServeReady(ctx context.Context, baseURL, password string) erro
 	return nil
 }
 
-func checkLoopbackTCPReady(ctx context.Context, addr string) error {
-	dialer := net.Dialer{Timeout: time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+// checkAgentProxyReady verifies that the loopback LLM attribution proxy is
+// serving HTTP on addr by probing GET /llm/probe without credentials and
+// confirming the proxy's JSON 401 unauthenticated response (preventing an
+// unrelated TCP/HTTP listener on the port from spoofing readiness).
+func checkAgentProxyReady(ctx context.Context, addr string) error {
+	target := "http://" + strings.TrimSpace(addr) + "/llm/probe"
+	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
 	if err != nil {
 		return err
 	}
-	return conn.Close()
+	var rt http.RoundTripper
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		cloned := base.Clone()
+		cloned.Proxy = nil
+		rt = cloned
+	} else {
+		rt = &http.Transport{Proxy: nil}
+	}
+	httpClient := &http.Client{
+		Transport: rt,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusUnauthorized {
+		return fmt.Errorf("LLM proxy probe returned HTTP %d (expected 401 unauthenticated)", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return err
+	}
+	var pubErr api.Error
+	if err := json.Unmarshal(body, &pubErr); err != nil {
+		return fmt.Errorf("LLM proxy probe returned non-JSON body: %w", err)
+	}
+	if pubErr.Code != api.CodeUnauthenticated {
+		return fmt.Errorf("LLM proxy probe returned error code %q (expected %q)", pubErr.Code, api.CodeUnauthenticated)
+	}
+	return nil
 }
 
 type agentOpenCodeConfigDoc struct {
@@ -504,19 +571,83 @@ func collectAgentParentEnv(deps CommandDeps) []string {
 	return os.Environ()
 }
 
-func buildOpenCodeServeEnv(parentEnv []string, xdgConfig, xdgData, xdgState, xdgCache, password, proxyKey string) []string {
+func extractAgentModelProviderSlug(model string) string {
+	trimmed := strings.TrimSpace(model)
+	if trimmed == "" {
+		return ""
+	}
+	baseModel, _, _ := strings.Cut(trimmed, "#")
+	providerSlug, rest, ok := strings.Cut(strings.TrimSpace(baseModel), "/")
+	if !ok || strings.TrimSpace(rest) == "" {
+		return ""
+	}
+	slug := strings.ToLower(strings.TrimSpace(providerSlug))
+	if !isValidAgentProviderSlug(slug) {
+		return ""
+	}
+	return slug
+}
+
+var openCodeStrippedEnvPrefixes = []string{
+	"KODEMA_",
+	"OPENAI_",
+	"ANTHROPIC_",
+	"OPENROUTER_",
+	"GEMINI_",
+	"GOOGLE_GENERATIVE_AI_",
+	"GOOGLE_",
+	"XAI_",
+	"GROQ_",
+	"MISTRAL_",
+	"DEEPSEEK_",
+	"TOGETHER_",
+	"FIREWORKS_",
+	"AZURE_OPENAI_",
+}
+
+func customProviderStrippedEnvKeys(model string) map[string]struct{} {
+	slug := extractAgentModelProviderSlug(model)
+	if slug == "" {
+		return nil
+	}
+	keys := make(map[string]struct{}, 6)
+	upper := strings.ToUpper(slug)
+	underscored := strings.ReplaceAll(upper, "-", "_")
+	for _, prefix := range []string{upper, underscored} {
+		keys[prefix+"_API_KEY"] = struct{}{}
+		keys[prefix+"_BASE_URL"] = struct{}{}
+		keys[prefix+"_AUTH_TOKEN"] = struct{}{}
+	}
+	return keys
+}
+
+func shouldStripOpenCodeEnvKey(key string, customKeys map[string]struct{}) bool {
+	switch key {
+	case "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+		"OPENCODE_PASSWORD", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR",
+		"OPENCODE_CONFIG_CONTENT", "OPENCODE_API_KEY", "OPENCODE_BASE_URL":
+		return true
+	}
+	for _, prefix := range openCodeStrippedEnvPrefixes {
+		if strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	if _, ok := customKeys[key]; ok {
+		return true
+	}
+	return false
+}
+
+func buildOpenCodeServeEnv(parentEnv []string, xdgConfig, xdgData, xdgState, xdgCache, password, proxyKey, model string) []string {
+	customKeys := customProviderStrippedEnvKeys(model)
 	filtered := make([]string, 0, len(parentEnv)+6)
 	for _, entry := range parentEnv {
 		key, _, ok := strings.Cut(entry, "=")
 		if !ok {
 			continue
 		}
-		switch key {
-		case "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
-			"OPENCODE_PASSWORD", "KODEMA_OPENCODE_PASSWORD", "KODEMA_OPENCODE_PASSWORD_FILE",
-			"KODEMA_OPENCODE_LLM_PROXY_API_KEY", "OPENCODE_CONFIG_CONTENT",
-			"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENCODE_API_KEY",
-			"OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "OPENCODE_BASE_URL":
+		if shouldStripOpenCodeEnvKey(key, customKeys) {
 			continue
 		}
 		filtered = append(filtered, entry)
@@ -532,6 +663,23 @@ func buildOpenCodeServeEnv(parentEnv []string, xdgConfig, xdgData, xdgState, xdg
 	return filtered
 }
 
+func shouldStripAgentServiceEnvKey(key string) bool {
+	switch key {
+	case "OPENCODE_PASSWORD",
+		"KODEMA_CA_FILE", "KODEMA_CREDENTIAL_FILE", "KODEMA_BASE_URL",
+		"KODEMA_URL", "KODEMA_SERVER", "KODEMA_SERVER_URL",
+		"KODEMA_TOKEN", "KODEMA_SESSION", "KODEMA_SESSION_FILE",
+		"KODEMA_GIT_URL", "KODEMA_PROJECT", "KODEMA_TENANT":
+		return true
+	}
+	for _, prefix := range []string{"KODEMA_SERVICE_", "KODEMA_OPENCODE_", "KODEMA_EMAIL_"} {
+		if strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func buildAgentServiceEnv(parentEnv []string, proxyKey string) []string {
 	filtered := make([]string, 0, len(parentEnv)+1)
 	for _, entry := range parentEnv {
@@ -539,9 +687,7 @@ func buildAgentServiceEnv(parentEnv []string, proxyKey string) []string {
 		if !ok {
 			continue
 		}
-		switch key {
-		case "OPENCODE_PASSWORD", "KODEMA_OPENCODE_PASSWORD", "KODEMA_OPENCODE_PASSWORD_FILE",
-			"KODEMA_OPENCODE_LLM_PROXY_API_KEY":
+		if shouldStripAgentServiceEnvKey(key) {
 			continue
 		}
 		filtered = append(filtered, entry)
@@ -592,16 +738,16 @@ func writeAgentState(files FileSystem, path string, st agentState) error {
 
 func opencodeProcessMarker(port int) string {
 	if port > 0 {
-		return fmt.Sprintf("--port %d", port)
+		return fmt.Sprintf("--hostname 127.0.0.1 --port %d", port)
 	}
-	return "opencode"
+	return "opencode serve"
 }
 
 func serviceProcessMarker(serviceID string) string {
 	if serviceID != "" {
-		return "--service " + serviceID
+		return fmt.Sprintf("--kind opencode --service %s", serviceID)
 	}
-	return "services"
+	return "services --kind opencode"
 }
 
 func evaluateAgentStatus(st agentState, rt AgentRuntime) agentStatusView {
@@ -758,13 +904,56 @@ func ensureProjectOpenCodeService(
 	return out.Version, true, nil
 }
 
+type privateFileReader interface {
+	ReadPrivateFile(name string, limit int64) ([]byte, error)
+}
+
+type logReaderFrom interface {
+	ReadFileFrom(name string, offset int64) ([]byte, int64, error)
+}
+
+func isForbiddenError(err error) bool {
+	if public, ok := errors.AsType[*api.Error](err); ok && public.Code == api.CodeForbidden {
+		return true
+	}
+	class, ok := fault.ClassOf(err)
+	return ok && class == fault.Forbidden
+}
+
+func readReusableAgentServiceToken(files FileSystem, tokenPath string) (string, bool) {
+	if files == nil || strings.TrimSpace(tokenPath) == "" {
+		return "", false
+	}
+	const maxTokenBytes = api.MaxCredentialBytes + 64
+	var (
+		data []byte
+		err  error
+	)
+	if pr, ok := files.(privateFileReader); ok {
+		data, err = pr.ReadPrivateFile(tokenPath, maxTokenBytes+1)
+	} else {
+		data, err = files.ReadRegularFile(tokenPath, maxTokenBytes+1)
+	}
+	if err != nil || int64(len(data)) > maxTokenBytes {
+		return "", false
+	}
+	tok := strings.TrimSpace(string(data))
+	if tok == "" || !strings.HasPrefix(tok, "kodsvc.") || strings.ContainsAny(tok, "\r\n\t ") {
+		return "", false
+	}
+	return tok, true
+}
+
 func issueOrRotateAgentServiceCredential(
 	ctx context.Context,
 	ports Ports,
 	deps CommandDeps,
+	projectID string,
 	serviceID string,
 	expectedVersion uint64,
 	ttlSeconds int,
+	explicitTTL bool,
+	tokenPath string,
 ) (string, error) {
 	req := api.ServiceCredentialIssueRequest{
 		ServiceID:  serviceID,
@@ -799,6 +988,23 @@ func issueOrRotateAgentServiceCredential(
 	res, err := invoke("service.credential.issue")
 	if err != nil && isCredentialAlreadyPresent(err) {
 		res, err = invoke("service.credential.rotate")
+		if err != nil && isForbiddenError(err) {
+			if !explicitTTL {
+				if existingToken, ok := readReusableAgentServiceToken(ports.Files, tokenPath); ok {
+					return existingToken, nil
+				}
+			}
+			hint := fmt.Sprintf("ask a project admin to rotate or revoke service %q ('kodema service credential revoke %s --project %s'), wait for the existing credential to expire, or start an agent with a distinct name",
+				serviceID, serviceID, projectID)
+			if explicitTTL {
+				hint = fmt.Sprintf("omit --ttl to reuse an existing local service.token if present, ask a project admin to rotate or revoke service %q ('kodema service credential rotate %s --project %s'), wait for expiry, or use a distinct agent name",
+					serviceID, serviceID, projectID)
+			}
+			return "", &hintedError{
+				err:  fmt.Errorf("service %q already has an active credential and rotation requires project admin permissions: %w", serviceID, err),
+				hint: hint,
+			}
+		}
 	}
 	if err != nil {
 		return "", err
@@ -931,6 +1137,12 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 		return usage(ports.Err, err.Error())
 	}
 
+	tenantID := strings.TrimSpace(tenantFlag)
+	if tenantID != "" && !validTenantID(tenantID) {
+		return usage(ports.Err, fmt.Sprintf("tenant_id %q is invalid", tenantID))
+	}
+
+	explicitTTL := strings.TrimSpace(ttlFlag) != ""
 	ttlSeconds, err := parseTTLSeconds(ttlFlag, "")
 	if err != nil {
 		return usage(ports.Err, err.Error())
@@ -949,12 +1161,13 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 	}
 
 	env := resolveEnv(deps)
+	serverURL := strings.TrimRight(strings.TrimSpace(config.ServerURL), "/")
 	gitURLRaw := strings.TrimSpace(gitURLFlag)
 	if gitURLRaw == "" {
 		gitURLRaw = strings.TrimSpace(env("KODEMA_GIT_URL"))
 	}
 	if gitURLRaw == "" {
-		gitURLRaw = strings.TrimRight(strings.TrimSpace(config.ServerURL), "/") + "/git"
+		gitURLRaw = serverURL + "/git"
 	}
 	gitURL, err := validateAgentGitURL(gitURLRaw)
 	if err != nil {
@@ -966,6 +1179,15 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 	}
 	if ports.Files == nil {
 		return failure(ports.Err, errors.New("no filesystem is configured"))
+	}
+
+	caFile := strings.TrimSpace(config.CAFile)
+	if caFile != "" {
+		absCA, absErr := filepath.Abs(caFile)
+		if absErr != nil {
+			return failure(ports.Err, fmt.Errorf("resolve --ca-file %q: %w", caFile, absErr))
+		}
+		caFile = absCA
 	}
 
 	agentsRoot, err := resolveAgentRootDir(stateDirFlag, deps)
@@ -988,6 +1210,10 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 			hint: "install OpenCode (opencode serve) and ensure it is on PATH, or pass --opencode-bin <path>",
 		})
 	}
+	opencodeBin, err = resolveAbsBinaryPath(opencodeBin)
+	if err != nil {
+		return failure(ports.Err, err)
+	}
 
 	kodemaBin := strings.TrimSpace(deps.CommandPath)
 	if kodemaBin == "" {
@@ -997,9 +1223,14 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 			kodemaBin = "kodema"
 		}
 	}
+	kodemaBin, err = resolveAbsBinaryPath(kodemaBin)
+	if err != nil {
+		return failure(ports.Err, err)
+	}
 
 	agentDir := filepath.Join(agentsRoot, serviceID)
 	statePath := agentStatePath(agentsRoot, serviceID)
+	tokenPath := filepath.Join(agentDir, "service.token")
 
 	// Check existing local state for already-running or half-running instances.
 	if existing, found, loadErr := readAgentState(ports.Files, statePath); loadErr == nil && found {
@@ -1010,29 +1241,64 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 				return failure(ports.Err, fmt.Errorf("agent %q is already running for project %q; stop it first with 'kodema agent down %s'",
 					serviceID, existing.ProjectID, serviceID))
 			}
-			if (repoFlag != "" && existing.Repo != repo) || (modelFlag != "" && existing.Model != model) || (agentFlag != "" && existing.Agent != agentName) {
-				return failure(ports.Err, fmt.Errorf("agent %q is already running with different settings (repo=%q, model=%q); stop it first with 'kodema agent down %s'",
-					serviceID, existing.Repo, existing.Model, serviceID))
+			var drifted []string
+			if existingServer := strings.TrimRight(strings.TrimSpace(existing.ServerURL), "/"); existingServer != "" && existingServer != serverURL {
+				drifted = append(drifted, fmt.Sprintf("server_url (%s != %s)", existingServer, serverURL))
+			}
+			if tenantID != "" && existing.TenantID != "" && existing.TenantID != tenantID {
+				drifted = append(drifted, fmt.Sprintf("tenant (%s != %s)", existing.TenantID, tenantID))
+			}
+			if existing.GitURL != "" && existing.GitURL != gitURL {
+				drifted = append(drifted, fmt.Sprintf("git_url (%s != %s)", existing.GitURL, gitURL))
+			}
+			if opencodePortFlag != "" && existing.OpenCodePort != opencodePort {
+				drifted = append(drifted, fmt.Sprintf("opencode_port (%d != %d)", existing.OpenCodePort, opencodePort))
+			}
+			if proxyPortFlag != "" && existing.ProxyPort != proxyPort {
+				drifted = append(drifted, fmt.Sprintf("proxy_port (%d != %d)", existing.ProxyPort, proxyPort))
+			}
+			if repoFlag != "" && existing.Repo != repo {
+				drifted = append(drifted, fmt.Sprintf("repo (%s != %s)", existing.Repo, repo))
+			}
+			if modelFlag != "" && existing.Model != model {
+				drifted = append(drifted, fmt.Sprintf("model (%s != %s)", existing.Model, model))
+			}
+			if agentFlag != "" && existing.Agent != agentName {
+				drifted = append(drifted, fmt.Sprintf("agent (%s != %s)", existing.Agent, agentName))
+			}
+			if len(drifted) > 0 {
+				return failure(ports.Err, fmt.Errorf("agent %q is already running with different settings (%s); stop it first with 'kodema agent down %s'",
+					serviceID, strings.Join(drifted, ", "), serviceID))
 			}
 			cur.AlreadyRunning = true
 			return writeAgentStatusOutput(ports, format, cur)
 		case "degraded":
 			// Clean up any surviving orphan before doing a fresh start.
+			var stopErrs []error
 			if cur.ServiceAlive {
-				_ = rt.StopProcess(ctx, existing.ServicePID, serviceProcessMarker(existing.Name))
+				if stopErr := rt.StopProcess(ctx, existing.ServicePID, serviceProcessMarker(existing.Name)); stopErr != nil {
+					stopErrs = append(stopErrs, fmt.Errorf("stop surviving kodema service (pid %d): %w", existing.ServicePID, stopErr))
+				}
 			}
 			if cur.OpenCodeAlive {
-				_ = rt.StopProcess(ctx, existing.OpenCodePID, opencodeProcessMarker(existing.OpenCodePort))
+				if stopErr := rt.StopProcess(ctx, existing.OpenCodePID, opencodeProcessMarker(existing.OpenCodePort)); stopErr != nil {
+					stopErrs = append(stopErrs, fmt.Errorf("stop surviving opencode serve (pid %d): %w", existing.OpenCodePID, stopErr))
+				}
+			}
+			if len(stopErrs) > 0 {
+				return failure(ports.Err, fmt.Errorf("failed to clean up degraded agent %q before restart: %w", serviceID, errors.Join(stopErrs...)))
 			}
 		}
 	}
 
 	// Resolve tenant ID from --tenant or live principal.whoami.
-	tenantID := strings.TrimSpace(tenantFlag)
 	if tenantID == "" {
 		fetched, whoamiErr := fetchCallerTenantID(ctx, ports)
 		if whoamiErr != nil {
 			return failure(ports.Err, whoamiErr)
+		}
+		if !validTenantID(fetched) {
+			return failure(ports.Err, fmt.Errorf("principal.whoami returned invalid tenant_id %q", fetched))
 		}
 		tenantID = fetched
 	}
@@ -1043,8 +1309,8 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 		return failure(ports.Err, err)
 	}
 
-	// 2. Issue or rotate a fresh service credential.
-	serviceToken, err := issueOrRotateAgentServiceCredential(ctx, ports, deps, serviceID, serviceVer, ttlSeconds)
+	// 2. Issue, rotate, or reuse (for non-admin engineer restart) the service credential.
+	serviceToken, err := issueOrRotateAgentServiceCredential(ctx, ports, deps, projectID, serviceID, serviceVer, ttlSeconds, explicitTTL, tokenPath)
 	if err != nil {
 		return failure(ports.Err, err)
 	}
@@ -1112,7 +1378,6 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 	proxyAPIKey := "ocproxy." + proxyKeyHex
 
 	// 6. Write 0600 credential, password, and opencode.json files atomically.
-	tokenPath := filepath.Join(agentDir, "service.token")
 	passwordPath := filepath.Join(agentDir, "opencode.password")
 	opencodeConfigPath := filepath.Join(xdgOpenCodeConfigDir, "opencode.json")
 	opencodeLogPath := filepath.Join(logsDir, "opencode.log")
@@ -1142,7 +1407,7 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 			"--hostname", "127.0.0.1",
 			"--port", strconv.Itoa(opencodePort),
 		},
-		Env:     buildOpenCodeServeEnv(parentEnv, xdgConfigDir, xdgDataDir, xdgStateDir, xdgCacheDir, opencodePassword, proxyAPIKey),
+		Env:     buildOpenCodeServeEnv(parentEnv, xdgConfigDir, xdgDataDir, xdgStateDir, xdgCacheDir, opencodePassword, proxyAPIKey, model),
 		WorkDir: agentDir,
 		LogPath: opencodeLogPath,
 	}
@@ -1186,13 +1451,13 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 	serviceArgs := []string{
 		"services",
 		"--kind", "opencode",
-		"--mode", "worktree",
 		"--service", serviceID,
+		"--mode", "worktree",
 		"--tenant", tenantID,
 		"--project", projectID,
-		"--base-url", strings.TrimSpace(config.ServerURL),
+		"--base-url", serverURL,
 	}
-	if caFile := strings.TrimSpace(config.CAFile); caFile != "" {
+	if caFile != "" {
 		serviceArgs = append(serviceArgs, "--ca-file", caFile)
 	}
 	serviceArgs = append(serviceArgs,
@@ -1237,6 +1502,9 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 			lastProxyErr = probeErr
 			return false, nil
 		}
+		if !rt.ProcessAlive(servicePID, svcMarker) {
+			return false, fmt.Errorf("kodema opencode service (pid %d) exited during readiness check (see %s)", servicePID, serviceLogPath)
+		}
 		return true, nil
 	}); err != nil {
 		cleanupOnFail(servicePID)
@@ -1257,7 +1525,7 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 		Repo:         repo,
 		Model:        model,
 		Agent:        agentName,
-		ServerURL:    strings.TrimSpace(config.ServerURL),
+		ServerURL:    serverURL,
 		GitURL:       gitURL,
 		StateDir:     agentDir,
 		OpenCodeURL:  opencodeURL,
@@ -1562,7 +1830,7 @@ func runAgentLogs(ctx context.Context, config Config, args []string, ports Ports
 	type logSource struct {
 		name   string
 		path   string
-		offset int
+		offset int64
 	}
 	var sources []logSource
 	switch component {
@@ -1588,6 +1856,36 @@ func runAgentLogs(ctx context.Context, config Config, args []string, ports Ports
 		return data, true, nil
 	}
 
+	var incReader logReaderFrom
+	if deps.Agent == nil || deps.Agent.ReadLog == nil {
+		if lr, ok := ports.Files.(logReaderFrom); ok {
+			incReader = lr
+		}
+	}
+	readDelta := func(path string, offset int64) ([]byte, int64, bool, error) {
+		if incReader != nil {
+			delta, nextOffset, readErr := incReader.ReadFileFrom(path, offset)
+			if readErr != nil {
+				if errors.Is(readErr, fs.ErrNotExist) {
+					return nil, offset, false, nil
+				}
+				return nil, offset, false, readErr
+			}
+			return delta, nextOffset, true, nil
+		}
+		data, exists, readErr := readOne(path)
+		if readErr != nil || !exists {
+			return nil, offset, exists, readErr
+		}
+		if int64(len(data)) < offset {
+			offset = 0
+		}
+		if int64(len(data)) == offset {
+			return nil, offset, true, nil
+		}
+		return data[offset:], int64(len(data)), true, nil
+	}
+
 	multi := len(sources) > 1
 	anyFound := false
 	for i := range sources {
@@ -1599,7 +1897,7 @@ func runAgentLogs(ctx context.Context, config Config, args []string, ports Ports
 			continue
 		}
 		anyFound = true
-		sources[i].offset = len(data)
+		sources[i].offset = int64(len(data))
 		chunk := tailLinesBytes(data, lines)
 		if multi {
 			fmt.Fprintf(ports.Out, "==> %s (%s) <==\n", sources[i].name, sources[i].path)
@@ -1631,19 +1929,14 @@ func runAgentLogs(ctx context.Context, config Config, args []string, ports Ports
 			return ExitSuccess
 		}
 		for i := range sources {
-			data, exists, readErr := readOne(sources[i].path)
+			delta, nextOffset, exists, readErr := readDelta(sources[i].path, sources[i].offset)
 			if readErr != nil || !exists {
 				continue
 			}
-			if len(data) < sources[i].offset {
-				// Log file was truncated or rotated.
-				sources[i].offset = 0
-			}
-			if len(data) == sources[i].offset {
+			sources[i].offset = nextOffset
+			if len(delta) == 0 {
 				continue
 			}
-			delta := data[sources[i].offset:]
-			sources[i].offset = len(data)
 			if multi && lastPrintedSource != sources[i].name {
 				fmt.Fprintf(ports.Out, "==> %s <==\n", sources[i].name)
 				lastPrintedSource = sources[i].name
