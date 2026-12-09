@@ -1,0 +1,127 @@
+# Stage 2 of 3: Verify -> Review -> Rebase & Merge
+#
+# Runs deterministic verification on the exact candidate commit, pauses at a
+# planned 3-way human review gate (`kodema/review-gate@v1`), and immediately
+# rebases and merges onto the protected target branch (`kodema/merge-main@v1`)
+# in the SAME execution.
+#
+# Why same-execution review + rebase/merge (no `service/merge-coordinator`)?
+#   Because `review` and `merge` execute inside the same execution, resolving
+#   `role/reviewer` with `pass` (`kodema approve <exec>`) automatically
+#   authorizes `@execution` to push to protected `{{ .TargetRef }}`. Repositories
+#   created by `kodema init` / `kodema repo create` enable
+#   `option approve-rebase.{{ .TargetRef }} = disjoint` by default, so
+#   `kodema step merge --rebase` handles clean fast-forwards and disjoint
+#   rebases onto a moved `{{ .ShortBranch }}` with ZERO `service/merge-coordinator`
+#   and ZERO manual `decision_id` plumbing.
+#
+#   (Only add `service/merge-coordinator` later if you need a high-concurrency
+#   serialized merge queue across separate executions — see
+#   `examples/agentic-sdlc/pattern-a-merge.yaml`.)
+#
+# How `expected_base: auto` works:
+#   At admission time, Kodema queries the registered Git repository for the
+#   current HEAD of `target_ref` and pins that exact commit SHA into the
+#   execution's inputs so the review gate stays strictly SHA-pinned.
+#
+# Preview the expanded canonical YAML offline:
+#   kodema pipeline render verify-and-merge.yaml
+#
+# Flow: verify (container) -> review (role/reviewer, 3-way gate) -> merge (rebase & push)
+inputs:
+{{- if .HasRepository }}
+  - key: repository
+    default: {{ .Repository }}
+{{- else }}
+  - repository
+{{- end }}
+{{- if .HasResourceID }}
+  - key: resource_id
+    default: {{ .ResourceID }}
+{{- else }}
+  - resource_id
+{{- end }}
+  - branch
+  - candidate
+  - key: summary_key
+    required: false
+  - key: target_ref
+    default: {{ .TargetRef }}
+  - key: expected_base
+    default: auto
+# Keep `completes_task: false` when Stage 3 (`build-and-publish`) runs on the
+# same task. Flip to `true` if Stage 3 is triggered separately via `on.push`.
+completes_task: false
+actions:
+  - name: verify
+    # Default lightweight Alpine + git image for out-of-the-box dry runs.
+    # Swap to your digest-pinned test toolchain image (e.g. golang, node, python).
+    image: {{ .Image }}
+    timeout: 20m
+    # Uncomment named non-authoritative caches for faster test runs
+    # (mounted writable at /kodema/cache/<name>, scoped per project):
+    # caches:
+    #   - go-mod
+    #   - go-build
+    # env:
+    #   GOMODCACHE: /kodema/cache/go-mod
+    #   GOCACHE: /kodema/cache/go-build
+    outputs:
+      - branch
+      - candidate
+      - report_key
+    commands:
+      - |
+        branch="$(kodema step in branch)"
+        candidate="$(kodema step in candidate)"
+        kodema step checkout /workspace/repo --branch "$branch" --commit "$candidate"
+        kodema step out branch "$branch"
+        kodema step out candidate "$candidate"
+      - |
+        # Replace this placeholder with your project's deterministic checks:
+        #   go test -race ./...
+        #   npm ci && npm test
+        #   pytest
+        # `kodema step capture` streams logs live, uploads the combined output
+        # to project KV (`report_key`), and preserves the exact exit code.
+        kodema step capture report_key --workdir /workspace/repo --content-type text/plain -- \
+          sh -ec 'echo "verify dry-run ok for $(git rev-parse --short HEAD)"'
+
+  # 3-way human review gate (uses built-in template `kodema/review-gate@v1`):
+  #   - `kodema approve <exec>`                  -> `pass`: authorizes this execution to
+  #                                                  merge immediately in Action 3 below.
+  #   - `kodema revise <exec> --reason "..."`    -> `revise`: appends feedback to the task
+  #                                                  and keeps it open (no operator alert)
+  #                                                  so you can loop back to Stage 1.
+  #   - `kodema reject <exec> --reason "..."`    -> `fail`: hard-rejects and escalates
+  #                                                  the task to `role/operator`.
+  - name: review
+    uses: kodema/review-gate@v1
+    with:
+      assignment: role/reviewer
+      operation: git.ref.update
+      resource:
+        from: inputs.resource_id
+      ref:
+        from: inputs.target_ref
+      expected_base:
+        from: inputs.expected_base
+      candidate:
+        from: verify.outputs.candidate
+    subject:
+      summary_key:
+        from: inputs.summary_key
+      report_key:
+        from: verify.outputs.report_key
+
+  # Same-execution rebase & merge (uses built-in template `kodema/merge-main@v1`):
+  # Runs only after `review` passes, checks out `verify`'s exact candidate,
+  # rebases onto `inputs.target_ref` (`kodema step merge --rebase`), and pushes
+  # directly using this execution's approved `@execution` credential.
+  - name: merge
+    uses: kodema/merge-main@v1
+    with:
+      image: {{ .Image }}
+      from: verify
+      target_ref: ""
+      rebase: true

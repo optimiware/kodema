@@ -250,3 +250,90 @@ action:
 		t.Fatalf("ci pipeline in dir apply failed Decode: %v", err)
 	}
 }
+
+func TestClientcmdPipelineInitOfflineAndRenderRoundTrip(t *testing.T) {
+	isolateUserConfig(t)
+	t.Setenv("KODEMA_SERVER", "")
+	t.Setenv("KODEMA_SERVER_URL", "")
+	t.Setenv("KODEMA_URL", "")
+	t.Setenv("KODEMA_CA_FILE", "")
+	t.Setenv("KODEMA_CREDENTIAL_FILE", "")
+	t.Setenv("KODEMA_PROJECT", "")
+	t.Setenv("KODEMA_DEFAULT_PROJECT", "")
+
+	// 1. Run `kodema pipeline init` 100% offline with --project and --branch.
+	destDir := filepath.Join(t.TempDir(), "sdlc")
+	var out, errOut bytes.Buffer
+	code := run(context.Background(), []string{
+		"pipeline", "init",
+		"--dir", destDir,
+		"--project", "shop",
+		"--branch", "main",
+		"--output", "json",
+	}, &out, &errOut, defaultCLIDeps())
+	if code != 0 {
+		t.Fatalf("kodema pipeline init exit = %d; stderr=%q", code, errOut.String())
+	}
+	var initRes struct {
+		Dir        string   `json:"dir"`
+		Project    string   `json:"project"`
+		Repository string   `json:"repository"`
+		ResourceID string   `json:"resource_id"`
+		TargetRef  string   `json:"target_ref"`
+		Files      []string `json:"files"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &initRes); err != nil {
+		t.Fatalf("decode init json: %v\n%s", err, out.String())
+	}
+	if initRes.Project != "shop" || initRes.Repository != "shop" || initRes.ResourceID != "git-shop" ||
+		initRes.TargetRef != "refs/heads/main" || len(initRes.Files) != 4 {
+		t.Fatalf("unexpected init json: %+v", initRes)
+	}
+
+	// 2. Render every generated YAML file offline with `kodema pipeline render`
+	// and verify each decodes cleanly with zero remaining `uses:`.
+	for _, name := range []string{"implement.yaml", "verify-and-merge.yaml", "build-and-publish.yaml"} {
+		out.Reset()
+		errOut.Reset()
+		code = run(context.Background(), []string{"pipeline", "render", filepath.Join(destDir, name)}, &out, &errOut, defaultCLIDeps())
+		if code != 0 {
+			t.Fatalf("kodema pipeline render %s exit = %d; stderr=%q", name, code, errOut.String())
+		}
+		if bytes.Contains(out.Bytes(), []byte("uses:")) {
+			t.Fatalf("rendered %s still contains uses:\n%s", name, out.String())
+		}
+		if _, err := pipeline.Decode(out.Bytes(), pipeline.DefaultLimits); err != nil {
+			t.Fatalf("rendered %s failed pipeline.Decode: %v", name, err)
+		}
+	}
+
+	// 3. Respect active `kodema use <project>` offline when --project is omitted.
+	ctxDir := t.TempDir()
+	ctxFile := filepath.Join(ctxDir, "context.json")
+	if err := os.WriteFile(ctxFile, []byte(`{"project":"billing"}`), 0o600); err != nil {
+		t.Fatalf("write context.json: %v", err)
+	}
+	t.Setenv("KODEMA_CONTEXT_FILE", ctxFile)
+	destDir2 := filepath.Join(t.TempDir(), "billing-sdlc")
+	out.Reset()
+	errOut.Reset()
+	code = run(context.Background(), []string{
+		"pipeline", "init",
+		"--dir", destDir2,
+		"--output", "json",
+	}, &out, &errOut, defaultCLIDeps())
+	if code != 0 {
+		t.Fatalf("kodema pipeline init (kodema use) exit = %d; stderr=%q", code, errOut.String())
+	}
+	var initRes2 struct {
+		Project    string `json:"project"`
+		Repository string `json:"repository"`
+		ResourceID string `json:"resource_id"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &initRes2); err != nil {
+		t.Fatalf("decode init2 json: %v\n%s", err, out.String())
+	}
+	if initRes2.Project != "billing" || initRes2.Repository != "billing" || initRes2.ResourceID != "git-billing" {
+		t.Fatalf("kodema use defaults = %+v; want billing/billing/git-billing", initRes2)
+	}
+}

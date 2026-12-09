@@ -388,7 +388,7 @@ func isOfflineCommand(args []string) bool {
 	if args[0] == "context" && len(args) >= 2 && (args[1] == "list" || args[1] == "show") {
 		return true
 	}
-	if args[0] == "pipeline" && len(args) >= 2 && (args[1] == "templates" || args[1] == "template") {
+	if args[0] == "pipeline" && len(args) >= 2 && (args[1] == "init" || args[1] == "templates" || args[1] == "template") {
 		return true
 	}
 	return args[0] == "agent" && len(args) >= 2 && (args[1] == "status" || args[1] == "logs" || args[1] == "down" || args[1] == "help")

@@ -1,30 +1,62 @@
 # Agentic SDLC Examples
 
-A tested, end-to-end suite of Agentic SDLC pipelines and Kubernetes
-NetworkPolicy values demonstrating all three Kodema agent execution patterns —
-starting from an interactive user harness acting as **PM & Orchestrator** on
-`kodema up` and graduating unchanged to 24/7 automation.
+A tested, end-to-end suite of SDLC pipelines and Kubernetes NetworkPolicy
+values — starting from the **canonical 3-pipeline Reference SDLC**
+([`examples/sdlc/`](../sdlc/README.md), scaffoldable offline via
+`kodema pipeline init`) and graduating to specialized agent execution patterns
+(Patterns A, B, and C) and high-concurrency merge queues.
 
 Every pipeline YAML here is decoded and validated against Kodema's real
-admission parser, service subject contracts, and a hermetic 3-stage lifecycle
-by [`examples/agentic_sdlc_test.go`](../agentic_sdlc_test.go).
+admission parser, service subject contracts, and hermetic multi-stage
+lifecycles by [`examples/sdlc_test.go`](../sdlc_test.go) and
+[`examples/agentic_sdlc_test.go`](../agentic_sdlc_test.go).
+
+## Recommended starting point: Reference 3-Pipeline SDLC (`examples/sdlc/`)
+
+Most teams should start with the generic 3-pipeline starter covering all six
+SDLC steps (**implement → verify → review → rebase/merge → build → publish**)
+without running a separate merge service:
+
+```sh
+# Scaffold a customized 3-pipeline SDLC offline into .kodema/pipelines/:
+kodema pipeline init
+kodema pipeline render .kodema/pipelines/verify-and-merge.yaml
+kodema pipeline apply .kodema/pipelines
+```
 
 ```mermaid
 flowchart LR
-  Spec["Spec in KV<br/>(kv:sha256:...)"] --> S1["Stage 1: Implement<br/>completes_task: false"]
-  S1 --> S2["Stage 2: Verify<br/>(deterministic tests + caches)"]
-  S2 --> Rev{"3-Way Human Review<br/>(role/reviewer)"}
-  Rev -- "pass<br/>(mints decision_id)" --> S3["Stage 3: Merge<br/>(service/merge-coordinator)"]
-  Rev -- "revise<br/>(feedback on task)" --> S1
-  Rev -- "fail<br/>(escalates)" --> Ops["role/operator inbox"]
-  S3 --> Done["kodema task complete"]
+  Spec["Task + optional Spec<br/>(kv:sha256:...)"] --> S1["Stage 1: implement.yaml<br/>completes_task: false"]
+  S1 --> S2V["Stage 2: verify-and-merge.yaml<br/>1. verify (deterministic checks)"]
+  S2V --> Rev{"2. review<br/>(kodema/review-gate@v1)"}
+  Rev -- "pass (same execution)" --> S2M["3. merge<br/>(kodema/merge-main@v1<br/>rebase: true)"]
+  Rev -- "revise (task feedback)" --> S1
+  Rev -- "fail (escalates)" --> Ops["role/operator inbox"]
+  S2M --> S3["Stage 3: build-and-publish.yaml<br/>build -> [optional gate] -> publish<br/>completes_task: true"]
 ```
 
-## Comparing the three patterns
+**Why same-execution review + rebase/merge by default?**
+In [`examples/sdlc/verify-and-merge.yaml`](../sdlc/verify-and-merge.yaml),
+`review` (`kodema/review-gate@v1`) and `merge` (`kodema/merge-main@v1`,
+`rebase: true`) run in the **same execution**. Passing `role/reviewer`
+automatically authorizes `@execution` to push to protected `refs/heads/main`,
+and repositories created by `kodema init` / `kodema repo create` enable
+`option approve-rebase.refs/heads/main = disjoint` by default—so clean
+fast-forwards and disjoint rebases work with **zero `service/merge-coordinator`**
+and **zero manual `decision_id` plumbing**. See
+[`examples/sdlc/README.md`](../sdlc/README.md) for the full methodology and
+dry-run walkthrough.
+
+---
+
+## Choosing an agent execution pattern (Patterns A, B, C)
+
+Once your 3-pipeline SDLC is running, choose how Stage 1 (`implement`) runs
+coding agents:
 
 | Dimension | Pattern A — In-container harness | Pattern B — Option 1 worktree service | Pattern C — Option 2 sandbox mode |
 |---|---|---|---|
-| **Pipelines** | [`pattern-a-implement.yaml`](pattern-a-implement.yaml), [`pattern-a-verify-review.yaml`](pattern-a-verify-review.yaml), [`pattern-a-merge.yaml`](pattern-a-merge.yaml) | [`pattern-b-worktree-sdlc.yaml`](pattern-b-worktree-sdlc.yaml) | [`pattern-c-sandbox-polyglot.yaml`](pattern-c-sandbox-polyglot.yaml) + [`opencode-sandbox-values.yaml`](opencode-sandbox-values.yaml) |
+| **Pipelines** | [`pattern-a-implement.yaml`](pattern-a-implement.yaml), [`pattern-a-verify-review.yaml`](pattern-a-verify-review.yaml) (+ optional [`pattern-a-merge.yaml`](pattern-a-merge.yaml)) | [`pattern-b-worktree-sdlc.yaml`](pattern-b-worktree-sdlc.yaml) | [`pattern-c-sandbox-polyglot.yaml`](pattern-c-sandbox-polyglot.yaml) + [`opencode-sandbox-values.yaml`](opencode-sandbox-values.yaml) |
 | **Execution model** | Ephemeral container Job per stage (`kodema harness exec`) | Persistent per-project harness service (`kodema agent up --kind opencode\|claude\|codex\|pi` or `kodema services --kind ...`) | Persistent OpenCode v2 reasoning pod (`--mode sandbox`) + ephemeral `kodema sandbox serve` Jobs |
 | **Session persistence** | Stateless per action (handoffs via Git + KV) | Durable `task_id -> session_id` across turns + automatic KV transcript write-back | Durable `task_id -> opencode_session_id` across turns |
 | **Toolchains** | Any custom harness image | Local toolchain inside the service host/pod | Stock upstream images per stage (`golang:1.24`, `node:22`, `python:3.12`) |
@@ -92,16 +124,23 @@ stateless container Job with zero long-lived agent pods:
        `role/operator`.
      - `kodema reject <exec> --reason "..."` (`fail`) fails the execution and
        alerts `role/operator`.
-3. **Stage 3 — Serialized merge ([`pattern-a-merge.yaml`](pattern-a-merge.yaml)):**
-   - Passes `decision_id` to `service/merge-coordinator`
-     (`kodema services --kind merge_coordinator`), which serializes pushes to
-     `target_ref` and forwards `-o kodema.decision_id=<id>` (refusing with
-     base-moved if `target_ref` advanced past `base`). When a repository enables
-     `option approve-rebase.<ref> = disjoint`, `kodema git serve` also supports
-     `-o kodema.approved_base=<sha> -o kodema.approved_candidate=<sha>`
-     (optionally paired with `-o kodema.decision_id=<id>`) for pushing
-     executions or custom rebase-aware merge services.
-   - Closes the task explicitly with `kodema task complete <task-id>`.
+3. **Optional — Advanced: High-Concurrency Serialized Merge Queue ([`pattern-a-merge.yaml`](pattern-a-merge.yaml)):**
+   - **When to use it:** Most teams merge directly inside Stage 2 using
+     `kodema/merge-main@v1` with `rebase: true` (as in
+     [`examples/sdlc/verify-and-merge.yaml`](../sdlc/verify-and-merge.yaml)),
+     which needs no extra service or `decision_id` plumbing. Graduate to
+     `service/merge-coordinator` (`kodema services --kind merge_coordinator`)
+     when you have **high merge concurrency** (many parallel tasks competing to
+     land on `refs/heads/main`) or want a dedicated cross-execution serialized
+     merge queue.
+   - Passes the minted `decision_id` from Stage 2 to `service/merge-coordinator`,
+     which serializes pushes to `target_ref`, forwards
+     `-o kodema.decision_id=<id>`, and automatically rebases disjoint changes
+     onto a moved `target_ref` using `-o kodema.approved_base=<sha>
+     -o kodema.approved_candidate=<sha>` when `option approve-rebase.<ref> =
+     disjoint` is configured in `kodema git serve`.
+   - Closes the task explicitly with `kodema task complete <task-id>` (or hands
+     off to Stage 3 `build-and-publish.yaml` with `completes_task: true`).
 
 ```sh
 kodema pipeline apply examples/agentic-sdlc/pattern-a-implement.yaml

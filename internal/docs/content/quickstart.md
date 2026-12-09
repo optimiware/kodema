@@ -46,9 +46,17 @@ kodema mcp install claude              # or opencode, codex, cursor (--print to 
 kodema docs install --target agents    # or claude, opencode, all
 ```
 
-## 5. Review and merge `work/<task-id>` to protected `main`
+## 5. Scaffold a 3-pipeline SDLC or review & merge `work/<task-id>` to protected `main`
 
-List built-in templates offline (`kodema pipeline templates` / `kodema pipeline templates show <ref>`), including `kodema/review-gate@v1` (`resource`, `candidate`, `ref`, `expected_base`) and `kodema/merge-main@v1` (`image`, `branch`/`commit`/`from`, `target_ref`, `rebase`):
+Generate the complete 3-pipeline Reference SDLC (`implement.yaml`, `verify-and-merge.yaml`, `build-and-publish.yaml`, `README.md`) offline in one command:
+
+```sh
+kodema pipeline init                         # writes to .kodema/pipelines/ using active project defaults
+kodema pipeline render .kodema/pipelines/verify-and-merge.yaml
+kodema pipeline apply .kodema/pipelines
+```
+
+Or inspect built-in templates offline (`kodema pipeline templates` / `kodema pipeline templates show <ref>`), including `kodema/review-gate@v1` (`resource`, `candidate`, `ref`, `expected_base`) and `kodema/merge-main@v1` (`image`, `branch`/`commit`/`from`, `target_ref`, `rebase`) — running `review` and `merge` in the **same execution** requires no `service/merge-coordinator`:
 
 ```yaml
 # review-merge.yaml
