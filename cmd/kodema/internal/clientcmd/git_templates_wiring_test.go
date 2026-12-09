@@ -22,6 +22,7 @@ func TestClientcmdGitTemplatesRenderApplyAndRunWiring(t *testing.T) {
 	t.Setenv("KODEMA_CA_FILE", "")
 	t.Setenv("KODEMA_CREDENTIAL_FILE", "")
 	t.Setenv("KODEMA_PROJECT", "")
+	t.Setenv("KODEMA_DEFAULT_PROJECT", "")
 
 	workDir := t.TempDir()
 	localWrapper := `kind: template

@@ -107,6 +107,26 @@ func TestUseActiveProjectContext(t *testing.T) {
 			t.Fatalf("use with env override stdout=%q", out.String())
 		}
 
+		// 4b. Show and set do NOT emit env_override when only KODEMA_DEFAULT_PROJECT (from env.sh) is set.
+		depsWithDefaultEnv := cli.CommandDeps{
+			Env: envMap(map[string]string{
+				"XDG_CONFIG_HOME":        "/tmp/test-xdg",
+				"KODEMA_DEFAULT_PROJECT": "project-local",
+			}),
+		}
+		for _, format := range []cli.OutputFormat{cli.OutputTable, cli.OutputJSON} {
+			for _, args := range [][]string{{"use"}, {"use", "pomodoro"}} {
+				out.Reset()
+				errOut.Reset()
+				if code := cli.RunWithDeps(context.Background(), cli.Config{Output: format}, args, ports, depsWithDefaultEnv); code != cli.ExitSuccess {
+					t.Fatalf("%v (%s) with KODEMA_DEFAULT_PROJECT exit=%d stderr=%q", args, format, code, errOut.String())
+				}
+				if strings.Contains(out.String(), "env_override") {
+					t.Fatalf("%v (%s) unexpectedly reported env_override for KODEMA_DEFAULT_PROJECT:\n%s", args, format, out.String())
+				}
+			}
+		}
+
 		// 5. Clear via --clear.
 		out.Reset()
 		errOut.Reset()
@@ -356,7 +376,7 @@ func TestProjectResolutionPrecedence(t *testing.T) {
 		t.Fatalf("explicit config precedence = %q; want from-explicit-config", got)
 	}
 
-	// 5. kodema use beats ambient config (such as kodema up project-local) across project-scoped commands.
+	// 5. kodema use beats KODEMA_DEFAULT_PROJECT (env.sh) and ambient config across project-scoped commands.
 	for _, args := range [][]string{
 		{"repo", "list"},
 		{"repo", "grant", "app", "--role", "engineer", "--perm", "R"},
@@ -366,14 +386,18 @@ func TestProjectResolutionPrecedence(t *testing.T) {
 		{"pipeline", "list"},
 		{"call", "pipeline.list", "--input", "{}"},
 	} {
-		if got := runAndCaptureProject(t, cfgWithAmbient, args, baseDeps(nil, false)); got != "from-use" {
+		if got := runAndCaptureProject(t, cfgWithAmbient, args, baseDeps(map[string]string{"KODEMA_DEFAULT_PROJECT": "from-env-sh"}, false)); got != "from-use" {
 			t.Fatalf("%v precedence = %q; want from-use", args, got)
 		}
 	}
 
-	// 6. After clearing kodema use, falls back to ambient config.Project.
+	// 6. After clearing kodema use, falls back to KODEMA_DEFAULT_PROJECT (beating ambient config.Project),
+	// and when KODEMA_DEFAULT_PROJECT is unset, falls back to ambient config.Project.
 	if code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"use", "--clear"}, usePorts, baseDeps(nil, false)); code != cli.ExitSuccess {
 		t.Fatalf("use --clear exit=%d", code)
+	}
+	if got := runAndCaptureProject(t, cfgWithAmbient, []string{"repo", "list"}, baseDeps(map[string]string{"KODEMA_DEFAULT_PROJECT": "from-env-sh"}, false)); got != "from-env-sh" {
+		t.Fatalf("fallback to KODEMA_DEFAULT_PROJECT after clear = %q; want from-env-sh", got)
 	}
 	if got := runAndCaptureProject(t, cfgWithAmbient, []string{"repo", "list"}, baseDeps(nil, false)); got != "ambient-default" {
 		t.Fatalf("fallback after clear = %q; want ambient-default", got)
@@ -384,8 +408,9 @@ func TestTenantScopedCommandsNeverInheritActiveProject(t *testing.T) {
 	fs := newFakeFS()
 	deps := cli.CommandDeps{
 		Env: envMap(map[string]string{
-			"KODEMA_CONFIG_DIR": "/tmp/tenant-cfg",
-			"KODEMA_PROJECT":    "env-proj",
+			"KODEMA_CONFIG_DIR":      "/tmp/tenant-cfg",
+			"KODEMA_PROJECT":         "env-proj",
+			"KODEMA_DEFAULT_PROJECT": "default-env-proj",
 		}),
 	}
 
@@ -788,6 +813,34 @@ func TestInitCommand(t *testing.T) {
 		_ = cli.RunWithDeps(context.Background(), cli.Config{Output: cli.OutputTable}, []string{"use"}, showPorts, deps)
 		if !strings.Contains(showOut.String(), "project\texisting-active") {
 			t.Fatalf("active project changed on failed init: %q", showOut.String())
+		}
+	})
+
+	t.Run("does not report env_override when only KODEMA_DEFAULT_PROJECT is set", func(t *testing.T) {
+		for _, format := range []cli.OutputFormat{cli.OutputTable, cli.OutputJSON} {
+			fs := newFakeFS()
+			deps := cli.CommandDeps{Env: envMap(map[string]string{
+				"KODEMA_CONFIG_DIR":      "/tmp/init-default-env",
+				"KODEMA_DEFAULT_PROJECT": "project-local",
+			})}
+			transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				if inv.Operation == "project.create" {
+					return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"project_id":"pomodoro","version":1}`)}, nil
+				}
+				return api.Result{
+					Operation: inv.Operation,
+					Body:      json.RawMessage(`{"name":"pomodoro","resource_id":"git-pomodoro","binding_id":"git-pomodoro","enforcing_service":"git","default_branch":"main","clone_url":"https://127.0.0.1:8443/git/pomodoro.git","trusted_origins":["https://127.0.0.1:8443"],"version":1,"created":true}`),
+				}, nil
+			}}
+			ports, out, errOut := testPorts(transport)
+			ports.Files = fs
+			cfg := cli.Config{ServerURL: "https://kodema.example.com", Output: format}
+			if code := cli.RunWithDeps(context.Background(), cfg, []string{"init", "pomodoro"}, ports, deps); code != cli.ExitSuccess {
+				t.Fatalf("init (%s) exit=%d stderr=%q", format, code, errOut.String())
+			}
+			if strings.Contains(out.String(), "env_override") {
+				t.Fatalf("init (%s) unexpectedly reported env_override for KODEMA_DEFAULT_PROJECT:\n%s", format, out.String())
+			}
 		}
 	})
 

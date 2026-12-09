@@ -111,7 +111,7 @@ func annotateProjectScopeHint(ctx context.Context, err error, invocation api.Inv
 	if !ok {
 		return err
 	}
-	targetProject := invocationTargetProject(invocation, config.Project)
+	targetProject := invocationTargetProject(invocation, resolveProject("", config, ports, deps))
 	if targetProject != "" && tokenProject == targetProject {
 		return err
 	}

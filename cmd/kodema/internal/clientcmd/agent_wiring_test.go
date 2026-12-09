@@ -26,6 +26,7 @@ func TestAgentLifecycleWiringEndToEnd(t *testing.T) {
 	stateRoot := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateRoot)
 	t.Setenv("KODEMA_PROJECT", "")
+	t.Setenv("KODEMA_DEFAULT_PROJECT", "")
 	t.Setenv("KODEMA_SERVER", "")
 	t.Setenv("KODEMA_URL", "")
 
@@ -279,6 +280,7 @@ func TestOfflineAgentProjectDiscoveryAndConfigPrecedence(t *testing.T) {
 	t.Setenv("HOME", homeDir)
 	t.Setenv("XDG_STATE_HOME", stateRoot)
 	t.Setenv("KODEMA_PROJECT", "")
+	t.Setenv("KODEMA_DEFAULT_PROJECT", "")
 	t.Setenv("KODEMA_SERVER", "")
 	t.Setenv("KODEMA_URL", "")
 	t.Setenv("KODEMA_CONFIG", "")
@@ -324,6 +326,7 @@ func TestOfflineAgentProjectDiscoveryAndConfigPrecedence(t *testing.T) {
 	}
 
 	writeAgentFixture(t, "up-proj", "from-up-instance")
+	writeAgentFixture(t, "env-default-proj", "from-env-sh-default")
 	writeAgentFixture(t, "use-proj", "from-use-context")
 	writeAgentFixture(t, "cfg-proj", "from-explicit-config")
 
@@ -377,11 +380,18 @@ func TestOfflineAgentProjectDiscoveryAndConfigPrecedence(t *testing.T) {
 		}
 	}
 
-	// 2. Setting `kodema use use-proj` overrides default `kodema up` instance discovery.
+	// 1b. KODEMA_DEFAULT_PROJECT (from env.sh) beats default `kodema up` discovery when no `kodema use` is set.
+	t.Setenv("KODEMA_DEFAULT_PROJECT", "env-default-proj")
+	code, out, errOut := runOffline("agent", "logs")
+	if code != 0 || !strings.Contains(out, "from-env-sh-default") {
+		t.Fatalf("offline logs with KODEMA_DEFAULT_PROJECT exit=%d out=%q err=%q; want from-env-sh-default", code, out, errOut)
+	}
+
+	// 2. Setting `kodema use use-proj` overrides both KODEMA_DEFAULT_PROJECT and default `kodema up` instance discovery.
 	if code, _, errOut := runOffline("use", "use-proj"); code != 0 {
 		t.Fatalf("use use-proj exit=%d err=%q", code, errOut)
 	}
-	code, out, errOut := runOffline("agent", "logs")
+	code, out, errOut = runOffline("agent", "logs")
 	if code != 0 || !strings.Contains(out, "from-use-context") {
 		t.Fatalf("offline logs with kodema use exit=%d out=%q err=%q", code, out, errOut)
 	}
@@ -403,6 +413,7 @@ func TestAgentMultiHarnessWiringEndToEnd(t *testing.T) {
 	stateRoot := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateRoot)
 	t.Setenv("KODEMA_PROJECT", "")
+	t.Setenv("KODEMA_DEFAULT_PROJECT", "")
 	t.Setenv("KODEMA_SERVER", "")
 	t.Setenv("KODEMA_URL", "")
 

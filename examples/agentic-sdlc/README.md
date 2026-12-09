@@ -44,7 +44,6 @@ harness over MCP as **PM & Orchestrator**):
 ```sh
 kodema up
 source ~/.kodema/instances/default/env.sh
-unset KODEMA_PROJECT
 kodema init shop                         # creates project + governed repo "shop" and sets active context
 printf '%s' "$ANTHROPIC_API_KEY" | kodema secret set ANTHROPIC_API_KEY --stdin   # or OPENAI_API_KEY / OPENCODE_API_KEY, or --value-file <path>
 

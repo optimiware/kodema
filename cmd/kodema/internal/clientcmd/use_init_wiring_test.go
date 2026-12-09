@@ -333,3 +333,160 @@ func TestExplicitConfigProjectBeatsUseWhileUseBeatsAmbientConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestEnvShDefaultProjectDoesNotOverrideInitOrUse(t *testing.T) {
+	isolateUserConfig(t)
+
+	credFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(credFile, []byte("kodex.tenant-admin-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu       sync.Mutex
+		requests []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawBody, _ := io.ReadAll(r.Body)
+		var decoded map[string]any
+		if len(rawBody) > 0 {
+			_ = json.Unmarshal(rawBody, &decoded)
+		}
+		mu.Lock()
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects":
+			_, _ = w.Write([]byte(`{"operation":"project.create","body":{"project_id":"pomodoro","version":1}}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/repositories"):
+			input, _ := decoded["input"].(map[string]any)
+			name, _ := input["name"].(string)
+			resID := api.DeriveRepositoryResourceID(name)
+			body, _ := json.Marshal(api.RepositoryCreateResult{
+				Name:             name,
+				ResourceID:       resID,
+				BindingID:        resID,
+				EnforcingService: "git",
+				DefaultBranch:    "main",
+				CloneURL:         "https://127.0.0.1:8443/git/" + name + ".git",
+				TrustedOrigins:   []string{"https://127.0.0.1:8443"},
+				Version:          1,
+				Created:          true,
+			})
+			env, _ := json.Marshal(api.Result{Operation: "repository.create", Body: body})
+			_, _ = w.Write(env)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/repositories"):
+			_, _ = w.Write([]byte(`{"operation":"repository.list","body":{"repositories":[]}}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/memberships"):
+			_, _ = w.Write([]byte(`{"operation":"membership.list","body":{"memberships":[]}}`))
+		default:
+			http.Error(w, "unexpected route "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	// Simulate `source ~/.kodema/instances/default/env.sh`: KODEMA_URL, KODEMA_SERVER,
+	// KODEMA_CREDENTIAL_FILE, and KODEMA_DEFAULT_PROJECT are set; KODEMA_PROJECT is NOT set.
+	t.Setenv("KODEMA_URL", server.URL)
+	t.Setenv("KODEMA_SERVER", server.URL)
+	t.Setenv("KODEMA_CREDENTIAL_FILE", credFile)
+	t.Setenv("KODEMA_DEFAULT_PROJECT", "project-local")
+	t.Setenv("KODEMA_PROJECT", "")
+
+	runCmd := func(t *testing.T, args ...string) (int, string, string) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		deps := defaultCLIDeps()
+		deps.httpTransport = server.Client().Transport
+		code := run(context.Background(), args, &out, &errOut, deps)
+		return code, out.String(), errOut.String()
+	}
+
+	// 1. Fresh sourced env.sh (without init/use): project-scoped commands default cleanly to project-local
+	// even though KODEMA_URL is set (skipping DiscoverDefaultInstance).
+	if code, _, errOut := runCmd(t, "repo", "list"); code != 0 {
+		t.Fatalf("fresh env.sh repo list exit=%d stderr=%q", code, errOut)
+	}
+
+	// 2. Tenant-scoped command (`kodema member list`) ignores KODEMA_DEFAULT_PROJECT.
+	if code, _, errOut := runCmd(t, "member", "list"); code != 0 {
+		t.Fatalf("member list with KODEMA_DEFAULT_PROJECT exit=%d stderr=%q", code, errOut)
+	}
+
+	// 3. `kodema init pomodoro` immediately switches active project with NO env_override warning.
+	code, out, errOut := runCmd(t, "init", "pomodoro")
+	if code != 0 {
+		t.Fatalf("init pomodoro exit=%d stderr=%q", code, errOut)
+	}
+	if strings.Contains(out, "env_override") || strings.Contains(errOut, "env_override") {
+		t.Fatalf("init pomodoro unexpectedly reported env_override: stdout=%q stderr=%q", out, errOut)
+	}
+
+	// 4. `kodema use` offline reports pomodoro with NO env_override warning.
+	code, out, errOut = runCmd(t, "use")
+	if code != 0 || strings.TrimSpace(out) != "project\tpomodoro" {
+		t.Fatalf("use after init exit=%d out=%q err=%q; want project\\tpomodoro", code, out, errOut)
+	}
+
+	// 5. Subsequent project-scoped command targets pomodoro (not project-local!).
+	if code, out, errOut := runCmd(t, "repo", "create", "api"); code != 0 {
+		t.Fatalf("repo create api exit=%d stderr=%q", code, errOut)
+	} else if !strings.Contains(out, "repository\tpomodoro/api") {
+		t.Fatalf("repo create api stdout = %q; want pomodoro/api", out)
+	}
+
+	// 6. `kodema use --clear` falls back cleanly to KODEMA_DEFAULT_PROJECT (project-local).
+	if code, _, errOut := runCmd(t, "use", "--clear"); code != 0 {
+		t.Fatalf("use --clear exit=%d stderr=%q", code, errOut)
+	}
+	if code, _, errOut := runCmd(t, "repo", "list"); code != 0 {
+		t.Fatalf("repo list after clear exit=%d stderr=%q", code, errOut)
+	}
+
+	// 7. Custom instance `KODEMA_DEFAULT_PROJECT=proj-staging` defaults to proj-staging without mutating context.json.
+	t.Setenv("KODEMA_DEFAULT_PROJECT", "proj-staging")
+	if code, _, errOut := runCmd(t, "repo", "list"); code != 0 {
+		t.Fatalf("repo list with staging KODEMA_DEFAULT_PROJECT exit=%d stderr=%q", code, errOut)
+	}
+	ctxPath := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "kodema", "context.json")
+	if _, err := os.Stat(ctxPath); !os.IsNotExist(err) {
+		t.Fatalf("context.json unexpectedly exists after KODEMA_DEFAULT_PROJECT usage: err=%v", err)
+	}
+
+	// 8. Explicit KODEMA_PROJECT still overrides `kodema use` and emits env_override.
+	code, out, errOut = runCmd(t, "use", "pomodoro")
+	if code != 0 || strings.Contains(out, "env_override") {
+		t.Fatalf("use pomodoro exit=%d out=%q err=%q", code, out, errOut)
+	}
+	t.Setenv("KODEMA_PROJECT", "explicit-override")
+	code, out, errOut = runCmd(t, "use")
+	if code != 0 || !strings.Contains(out, "env_override\texplicit-override (KODEMA_PROJECT)") {
+		t.Fatalf("use with explicit KODEMA_PROJECT exit=%d out=%q err=%q", code, out, errOut)
+	}
+	if code, _, errOut := runCmd(t, "repo", "list"); code != 0 {
+		t.Fatalf("repo list with explicit KODEMA_PROJECT exit=%d stderr=%q", code, errOut)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{
+		"GET /api/v1/projects/project-local/repositories",
+		"GET /api/v1/memberships",
+		"POST /api/v1/projects",
+		"POST /api/v1/projects/pomodoro/repositories",
+		"POST /api/v1/projects/pomodoro/repositories",
+		"GET /api/v1/projects/project-local/repositories",
+		"GET /api/v1/projects/proj-staging/repositories",
+		"GET /api/v1/projects/explicit-override/repositories",
+	}
+	if len(requests) != len(want) {
+		t.Fatalf("requests = %v; want %v", requests, want)
+	}
+	for i := range want {
+		if requests[i] != want[i] {
+			t.Fatalf("requests[%d] = %q; want %q", i, requests[i], want[i])
+		}
+	}
+}
