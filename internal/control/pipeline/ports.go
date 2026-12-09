@@ -24,3 +24,28 @@ import (
 type ScriptResolver interface {
 	ResolveScripts(ctx context.Context, scope tenancy.Scope, actor authorize.Principal, mounts []definition.ScriptMount) ([]definition.ScriptMount, error)
 }
+
+// GitTemplateRequest identifies one compile-time template YAML file to read
+// from a tenant-scoped Git repository.
+type GitTemplateRequest struct {
+	Repository string
+	Path       string
+	Ref        string
+}
+
+// GitTemplateResult carries the raw template YAML bytes and the exact lowercase
+// 40-hex commit SHA resolved by the Git companion.
+type GitTemplateResult struct {
+	Content     []byte
+	ResolvedSHA string
+}
+
+// GitTemplateFetcher authorizes and reads one compile-time `uses: git://...`
+// template file from a tenant-scoped bare Git repository without creating a
+// working-tree checkout. Implementations verify read (`R`) permission for actor
+// against the tenant's committed `admin/conf/git.conf`, refuse `admin`,
+// symlinks, gitlinks, non-blob objects, and files exceeding MaxGitTemplateBytes,
+// and return the exact lowercase 40-hex resolved commit SHA.
+type GitTemplateFetcher interface {
+	FetchGitTemplate(ctx context.Context, scope tenancy.Scope, actor authorize.Principal, request GitTemplateRequest) (GitTemplateResult, error)
+}

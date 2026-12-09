@@ -52,7 +52,10 @@ type projectScopeHintTransport struct {
 	deps   CommandDeps
 }
 
-var _ client.EventStreamer = projectScopeHintTransport{}
+var (
+	_ client.EventStreamer    = projectScopeHintTransport{}
+	_ client.PipelineRenderer = projectScopeHintTransport{}
+)
 
 func (t projectScopeHintTransport) Invoke(ctx context.Context, invocation api.Invocation) (api.Result, error) {
 	result, err := t.inner.Invoke(ctx, invocation)
@@ -77,6 +80,23 @@ func (t projectScopeHintTransport) StreamEvents(ctx context.Context, request cli
 		Request:   api.Request{Input: input},
 	}
 	return nil, annotateProjectScopeHint(ctx, err, synthetic, t.config, t.ports, t.deps)
+}
+
+func (t projectScopeHintTransport) RenderPipeline(ctx context.Context, request api.PipelineRenderRequest) (api.PipelineRenderResult, error) {
+	renderer, ok := t.inner.(client.PipelineRenderer)
+	if !ok {
+		return api.PipelineRenderResult{}, fmt.Errorf("the configured client does not support server-side pipeline rendering")
+	}
+	result, err := renderer.RenderPipeline(ctx, request)
+	if err == nil {
+		return result, nil
+	}
+	input, _ := json.Marshal(map[string]string{"project_id": request.ProjectID})
+	synthetic := api.Invocation{
+		Operation: "pipeline.read",
+		Request:   api.Request{Input: input},
+	}
+	return api.PipelineRenderResult{}, annotateProjectScopeHint(ctx, err, synthetic, t.config, t.ports, t.deps)
 }
 
 func annotateProjectScopeHint(ctx context.Context, err error, invocation api.Invocation, config Config, ports Ports, deps CommandDeps) error {

@@ -66,6 +66,7 @@ type CommandDeps struct {
 	Env                    func(string) string
 	Environ                func() []string
 	RenderPipelineYAML     func(data []byte, localBaseDir string) ([]byte, error)
+	PreparePipelineYAML    func(data []byte, localBaseDir string) (rendered []byte, hasGitTemplates bool, err error)
 	ListPipelineTemplates  func() []PipelineTemplateSummary
 	ShowPipelineTemplate   func(ref string) (PipelineTemplateDetail, bool)
 	// ChatSyncInterval overrides the periodic task.read sync interval used by

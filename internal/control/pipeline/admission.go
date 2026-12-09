@@ -117,27 +117,30 @@ type AdmissionResult struct {
 }
 
 // AdmissionConfig supplies the pre-admission registry resolver, optional Git
-// script resolver, scoped definition reader, and optional project-scoped Git
-// ref-head resolver for `expected_base: auto`. The reader is required only for
-// stored definitions; Scripts is required only when a pipeline declares
-// `scripts:`.
+// script resolver, optional Git template fetcher, scoped definition reader, and
+// optional project-scoped Git ref-head resolver for `expected_base: auto`. The
+// reader is required only for stored definitions; Scripts is required only when
+// a pipeline declares `scripts:`; GitTemplates is required only when an inline
+// pipeline declares `uses: git://...`.
 type AdmissionConfig struct {
-	Resolver Resolver
-	Reader   Reader
-	Scripts  ScriptResolver
-	RefHeads RefHeadResolver
+	Resolver     Resolver
+	Reader       Reader
+	Scripts      ScriptResolver
+	GitTemplates GitTemplateFetcher
+	RefHeads     RefHeadResolver
 }
 
-// AdmissionService orchestrates strict decode, input/reference validation,
-// `expected_base: auto` commit SHA snapshotting, registry digest pinning, Git
-// script authorization/pinning, and immutable snapshot construction. External
-// resolver calls stay outside every commit; this service never owns a commit
-// port.
+// AdmissionService orchestrates strict decode, compile-time template expansion,
+// input/reference validation, `expected_base: auto` commit SHA snapshotting,
+// registry digest pinning, Git script authorization/pinning, and immutable
+// snapshot construction. External resolver calls stay outside every commit;
+// this service never owns a commit port.
 type AdmissionService struct {
-	resolver Resolver
-	reader   Reader
-	scripts  ScriptResolver
-	refHeads RefHeadResolver
+	resolver     Resolver
+	reader       Reader
+	scripts      ScriptResolver
+	gitTemplates GitTemplateFetcher
+	refHeads     RefHeadResolver
 }
 
 // NewAdmissionService validates the admission boundary dependencies.
@@ -146,10 +149,11 @@ func NewAdmissionService(config AdmissionConfig) (*AdmissionService, error) {
 		return nil, fault.New(fault.InternalFailure, "admission requires a registry resolver")
 	}
 	return &AdmissionService{
-		resolver: config.Resolver,
-		reader:   config.Reader,
-		scripts:  config.Scripts,
-		refHeads: config.RefHeads,
+		resolver:     config.Resolver,
+		reader:       config.Reader,
+		scripts:      config.Scripts,
+		gitTemplates: config.GitTemplates,
+		refHeads:     config.RefHeads,
 	}, nil
 }
 
@@ -170,7 +174,7 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 	if err != nil {
 		return AdmissionResult{}, err
 	}
-	canonicalYAML, parsed, err := compileServerDocument(selected.YAML, DefaultLimits)
+	canonicalYAML, parsed, err := compileServerDocument(ctx, request.Scope, request.Actor, selected.YAML, DefaultLimits, service.gitTemplates)
 	if err != nil {
 		return AdmissionResult{}, err
 	}

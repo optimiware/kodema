@@ -71,31 +71,44 @@ type ListCommand struct {
 	Scope tenancy.Scope
 }
 
+// RenderCommand expands compile-time templates (`kodema/*@v1` and authorized
+// `git://`) on the server without persisting any pipeline or starting an
+// execution.
+type RenderCommand struct {
+	Actor authorize.Principal
+	Scope tenancy.Scope
+	YAML  []byte
+}
+
 // ManagementConfig supplies every pipeline-management boundary. A nil
 // required dependency is refused rather than defaulted. Services is optional;
 // when supplied, pipeline.apply and pipeline.update verify that any referenced
 // on.push service exists in scope, is enabled and holds the engineer role.
+// GitTemplates is optional; when supplied, compile-time `uses: git://...`
+// templates are authorized and expanded before storage or preview.
 type ManagementConfig struct {
-	Clock      Clock
-	IDs        IDSource
-	Authorizer authorize.Authorizer
-	Authority  authorize.AuthorityReader
-	Changes    ChangePort
-	Reader     Reader
-	Services   service.ServiceReader
+	Clock        Clock
+	IDs          IDSource
+	Authorizer   authorize.Authorizer
+	Authority    authorize.AuthorityReader
+	Changes      ChangePort
+	Reader       Reader
+	Services     service.ServiceReader
+	GitTemplates GitTemplateFetcher
 }
 
 // Management orchestrates authorized pipeline authoring. Each mutation builds
 // one complete ChangeUnit whose authority reads are re-read and confirmed
 // before the unit commits.
 type Management struct {
-	clock      Clock
-	ids        IDSource
-	authorizer authorize.Authorizer
-	authority  authorize.AuthorityReader
-	changes    ChangePort
-	reader     Reader
-	services   service.ServiceReader
+	clock        Clock
+	ids          IDSource
+	authorizer   authorize.Authorizer
+	authority    authorize.AuthorityReader
+	changes      ChangePort
+	reader       Reader
+	services     service.ServiceReader
+	gitTemplates GitTemplateFetcher
 }
 
 // NewManagement validates the management boundary dependencies.
@@ -104,13 +117,14 @@ func NewManagement(config ManagementConfig) (*Management, error) {
 		return nil, fault.New(fault.InternalFailure, "management requires clock, ids, authorizer, authority, changes and reader")
 	}
 	return &Management{
-		clock:      config.Clock,
-		ids:        config.IDs,
-		authorizer: config.Authorizer,
-		authority:  config.Authority,
-		changes:    config.Changes,
-		reader:     config.Reader,
-		services:   config.Services,
+		clock:        config.Clock,
+		ids:          config.IDs,
+		authorizer:   config.Authorizer,
+		authority:    config.Authority,
+		changes:      config.Changes,
+		reader:       config.Reader,
+		services:     config.Services,
+		gitTemplates: config.GitTemplates,
 	}, nil
 }
 
@@ -123,7 +137,7 @@ func (management *Management) Apply(ctx context.Context, command ApplyCommand) (
 	if err := validatePipelineName(command.Name); err != nil {
 		return ChangeResult{}, err
 	}
-	canonicalYAML, parsed, err := compileServerDocument(command.YAML, DefaultLimits)
+	canonicalYAML, parsed, err := compileServerDocument(ctx, command.Scope, command.Actor, command.YAML, DefaultLimits, management.gitTemplates)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -176,7 +190,7 @@ func (management *Management) Update(ctx context.Context, command UpdateCommand)
 	if err := validatePipelineName(command.Name); err != nil {
 		return ChangeResult{}, err
 	}
-	canonicalYAML, parsed, err := compileServerDocument(command.YAML, DefaultLimits)
+	canonicalYAML, parsed, err := compileServerDocument(ctx, command.Scope, command.Actor, command.YAML, DefaultLimits, management.gitTemplates)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -306,6 +320,32 @@ func (management *Management) List(ctx context.Context, command ListCommand) ([]
 		definitions[index] = projected
 	}
 	return definitions, nil
+}
+
+// Render authorizes read access in scope, rechecks current membership, expands
+// compile-time templates (`kodema/*@v1` and authorized `git://`), validates
+// the resulting flat pipeline, and returns canonical YAML without persisting
+// anything. Plain pipelines without `uses:` return exact input bytes.
+func (management *Management) Render(ctx context.Context, command RenderCommand) ([]byte, error) {
+	const operation authorize.OperationName = "pipeline.read"
+	if err := management.authorize(ctx, command.Actor, operation, command.Scope); err != nil {
+		return nil, err
+	}
+	requires, err := registryRequires(operation)
+	if err != nil {
+		return nil, err
+	}
+	reads := []authorize.AuthorityRead{
+		newAuthorityRead(operation, requires, authorize.CheckMembership, command.Scope, command.Actor.ID, "", 0),
+	}
+	if err := management.confirm(ctx, reads); err != nil {
+		return nil, err
+	}
+	canonicalYAML, _, err := compileServerDocument(ctx, command.Scope, command.Actor, command.YAML, DefaultLimits, management.gitTemplates)
+	if err != nil {
+		return nil, err
+	}
+	return canonicalYAML, nil
 }
 
 type changeRequest struct {
