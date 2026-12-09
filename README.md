@@ -187,7 +187,6 @@ builds**:
    ```sh
    kodema up
    source ~/.kodema/instances/default/env.sh
-   unset KODEMA_PROJECT          # let 'kodema init' / 'kodema use' select the active project
    kodema init shop              # creates project + governed Git repo "shop" and sets active context
    kodema use shop               # switch active project anytime
    ```

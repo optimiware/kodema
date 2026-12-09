@@ -160,9 +160,9 @@ func resolveEnv(deps CommandDeps) func(string) string {
 
 // resolveExplicitProject returns the project ID only when --project/-p was
 // explicitly passed on the CLI (either on the subcommand or via the global
-// --project flag). It deliberately ignores ambient KODEMA_PROJECT, the active
-// project from `kodema use`, and config defaults so tenant-scoped commands
-// never silently narrow to a project.
+// --project flag). It deliberately ignores ambient KODEMA_PROJECT,
+// KODEMA_DEFAULT_PROJECT, the active project from `kodema use`, and config
+// defaults so tenant-scoped commands never silently narrow to a project.
 func resolveExplicitProject(flagValue string, seenFlag bool, config Config, deps CommandDeps) (string, error) {
 	if seenFlag {
 		trimmed := strings.TrimSpace(flagValue)
@@ -188,7 +188,8 @@ func resolveExplicitProject(flagValue string, seenFlag bool, config Config, deps
 //  3. KODEMA_PROJECT environment variable
 //  4. explicit --config / KODEMA_CONFIG file "project" (deps.ExplicitConfigProject)
 //  5. active project persisted by `kodema use`
-//  6. ambient config.Project fallback (default config file or `kodema up` discovery)
+//  6. ambient fallback: KODEMA_DEFAULT_PROJECT (e.g. from `env.sh`), then
+//     ambient config.Project (default config file or `kodema up` discovery)
 func resolveProject(flagValue string, config Config, ports Ports, deps CommandDeps) string {
 	if trimmed := strings.TrimSpace(flagValue); trimmed != "" {
 		return trimmed
@@ -208,6 +209,9 @@ func resolveProject(flagValue string, config Config, ports Ports, deps CommandDe
 	}
 	if ctxProj := readActiveProject(ports.Files, deps); ctxProj != "" {
 		return ctxProj
+	}
+	if defaultProj := strings.TrimSpace(resolveEnv(deps)("KODEMA_DEFAULT_PROJECT")); defaultProj != "" {
+		return defaultProj
 	}
 	return strings.TrimSpace(config.Project)
 }

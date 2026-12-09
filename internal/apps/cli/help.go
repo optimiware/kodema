@@ -403,7 +403,7 @@ Project-scoped commands resolve the project in precedence order:
   2. KODEMA_PROJECT environment variable
   3. Explicit --config / KODEMA_CONFIG file "project"
   4. Active project set by 'kodema use'
-  5. Ambient default (default config file or 'kodema up' discovery)
+  5. Ambient default (KODEMA_DEFAULT_PROJECT from env.sh, default config file, or 'kodema up' discovery)
 
 Tenant-scoped commands (such as 'kodema member' and 'kodema project') never
 inherit the active project implicitly.

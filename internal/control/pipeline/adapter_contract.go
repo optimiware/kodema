@@ -104,6 +104,11 @@ type Resolver interface {
 
 // RefHeadResolveRequest asks the ref-head adapter for the current pinned commit
 // SHA of a Git ref on a project-registered repository at admission time.
+// Repository names a registered resource_id or repository name within Scope;
+// when empty, implementations resolve the project's default non-admin Git
+// repository binding within Scope (the sole non-admin Git binding, or the
+// unique binding matching Scope.ProjectID when multiple exist), failing closed
+// if none exist or selection is ambiguous.
 type RefHeadResolveRequest struct {
 	Scope      tenancy.Scope
 	Repository string
@@ -120,9 +125,12 @@ type RefHeadResolveResult struct {
 }
 
 // RefHeadResolver resolves a project-scoped Git repository ref HEAD to its
-// exact commit SHA at admission time (for `expected_base: auto`). Implementations
-// must enforce strict tenant + project scoping and never return mutable refs or
-// all-zero null OIDs.
+// exact commit SHA at admission time (for `expected_base: auto`). When
+// RefHeadResolveRequest.Repository is empty, implementations resolve the
+// project's default non-admin Git repository binding within Scope (failing
+// closed with NotFound when none exist or InvalidInput when multiple bindings
+// are ambiguous). Implementations must enforce strict tenant + project scoping
+// and never return mutable refs or all-zero null OIDs.
 type RefHeadResolver interface {
 	ResolveRefHead(context.Context, RefHeadResolveRequest) (RefHeadResolveResult, error)
 }

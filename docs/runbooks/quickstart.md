@@ -65,7 +65,8 @@ The command is safe to run again. It:
    `engineer`, `reviewer` and `operator`.
 4. Writes `env.sh`, which points `kodema` at this installation as the
    tenant-scoped `admin` (matching `kodema login` as `admin`) with
-   `KODEMA_PROJECT=project-local` as the default project.
+   `KODEMA_DEFAULT_PROJECT=project-local` as the lowest-precedence default
+   project (so `kodema init` and `kodema use` switch projects immediately).
 
 Everything is kept in `~/.kodema/instances/default`. `whoami` should answer
 with tenant scope (`tenant-local`), tenant role `admin`, and project
@@ -179,7 +180,7 @@ Because `env.sh` already exports the tenant-scoped `admin` token
 (`KODEMA_CREDENTIAL_FILE` points to `tenant-admin-token`, matching
 `kodema login` as `admin`), project and membership administration work out of
 the box (pass `--project` explicitly to `kodema member` commands; they never
-inherit `KODEMA_PROJECT` or `kodema use`):
+inherit `KODEMA_PROJECT`, `KODEMA_DEFAULT_PROJECT`, or `kodema use`):
 
 ```sh
 kodema member list --project project-local
@@ -220,7 +221,6 @@ active CLI context using `kodema init`, then manage repositories declaratively
 with `kodema repo`:
 
 ```sh
-unset KODEMA_PROJECT                     # env.sh exports KODEMA_PROJECT=project-local, which overrides 'kodema use' (or pass -p pomodoro)
 kodema init pomodoro                     # creates project + governed repo "pomodoro" and sets active project
 kodema repo create api                   # creates "pomodoro/api" (resource git-pomodoro-api)
 kodema repo create proto --open          # prototype repo without a default-branch approval gate

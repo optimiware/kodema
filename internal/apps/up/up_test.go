@@ -966,6 +966,15 @@ func TestDevIssuerPKCEAndDeviceFlow(t *testing.T) {
 
 func TestStackUpStatusAndDownWithMockEngine(t *testing.T) {
 	home := t.TempDir()
+	// Pre-seed a user `kodema use` context.json to verify `kodema up` never mutates it.
+	userContextPath := filepath.Join(home, ".config", "kodema", "context.json")
+	if err := os.MkdirAll(filepath.Dir(userContextPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const wantUserContext = "{\"project\":\"pomodoro\"}\n"
+	if err := os.WriteFile(userContextPath, []byte(wantUserContext), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	engine := newMockEngine(t)
 	rewritingClient := engine.client
 
@@ -1050,11 +1059,17 @@ func TestStackUpStatusAndDownWithMockEngine(t *testing.T) {
 		fmt.Sprintf("export KODEMA_CREDENTIAL_FILE=%s\n", shellSingleQuote(tenantTokenPath)),
 		fmt.Sprintf("export KODEMA_TOKEN=%s\n", shellSingleQuote(tenantToken)),
 		fmt.Sprintf("export KODEMA_TENANT_ADMIN_CREDENTIAL_FILE=%s\n", shellSingleQuote(tenantTokenPath)),
-		fmt.Sprintf("export KODEMA_PROJECT=%s\n", shellSingleQuote(DefaultProjectID)),
+		fmt.Sprintf("export KODEMA_DEFAULT_PROJECT=%s\n", shellSingleQuote(DefaultProjectID)),
 	} {
 		if !strings.Contains(string(envSh), want) {
 			t.Fatalf("env.sh missing %q:\n%s", want, envSh)
 		}
+	}
+	if strings.Contains(string(envSh), "KODEMA_PROJECT=") {
+		t.Fatalf("env.sh must not export KODEMA_PROJECT (would override kodema init / kodema use):\n%s", envSh)
+	}
+	if gotContext, readErr := os.ReadFile(userContextPath); readErr != nil || string(gotContext) != wantUserContext {
+		t.Fatalf("Up mutated user context.json: got=%q err=%v; want %q", string(gotContext), readErr, wantUserContext)
 	}
 	// Verify exported KODEMA_TOKEN is tenant-scoped (no project_id claim), while
 	// the legacy admin-token file remains on disk with project_id=project-local.
@@ -2930,12 +2945,15 @@ func TestWriteEnvFilesTenantAdminAndFallback(t *testing.T) {
 			fmt.Sprintf("export KODEMA_CREDENTIAL_FILE=%s\n", shellSingleQuote(tenantPath)),
 			fmt.Sprintf("export KODEMA_TOKEN=%s\n", shellSingleQuote("tenant-scoped-token")),
 			fmt.Sprintf("export KODEMA_TENANT=%s\n", shellSingleQuote("tenant-local")),
-			fmt.Sprintf("export KODEMA_PROJECT=%s\n", shellSingleQuote("project-local")),
+			fmt.Sprintf("export KODEMA_DEFAULT_PROJECT=%s\n", shellSingleQuote("project-local")),
 			fmt.Sprintf("export KODEMA_TENANT_ADMIN_CREDENTIAL_FILE=%s\n", shellSingleQuote(tenantPath)),
 		} {
 			if !strings.Contains(envText, want) {
 				t.Fatalf("env.sh missing %q:\n%s", want, envText)
 			}
+		}
+		if strings.Contains(envText, "KODEMA_PROJECT=") {
+			t.Fatalf("env.sh must not export KODEMA_PROJECT:\n%s", envText)
 		}
 		if strings.Contains(envText, "project-scoped-token") {
 			t.Fatalf("env.sh unexpectedly exported project-scoped token:\n%s", envText)
@@ -2968,11 +2986,14 @@ func TestWriteEnvFilesTenantAdminAndFallback(t *testing.T) {
 		for _, want := range []string{
 			fmt.Sprintf("export KODEMA_CREDENTIAL_FILE=%s\n", shellSingleQuote(adminPath)),
 			fmt.Sprintf("export KODEMA_TOKEN=%s\n", shellSingleQuote("fallback-admin-token")),
-			fmt.Sprintf("export KODEMA_PROJECT=%s\n", shellSingleQuote("project-local")),
+			fmt.Sprintf("export KODEMA_DEFAULT_PROJECT=%s\n", shellSingleQuote("project-local")),
 		} {
 			if !strings.Contains(envText, want) {
 				t.Fatalf("env.sh missing %q:\n%s", want, envText)
 			}
+		}
+		if strings.Contains(envText, "KODEMA_PROJECT=") {
+			t.Fatalf("env.sh must not export KODEMA_PROJECT:\n%s", envText)
 		}
 		if strings.Contains(envText, "KODEMA_TENANT_ADMIN_CREDENTIAL_FILE") {
 			t.Fatalf("env.sh unexpectedly exported KODEMA_TENANT_ADMIN_CREDENTIAL_FILE:\n%s", envText)

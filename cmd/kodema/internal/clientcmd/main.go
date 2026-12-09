@@ -954,7 +954,7 @@ func loadConfig(flags *flag.FlagSet, configFile, serverURL, caFile, credentialFi
 	if flagSet(flags, "output") || envSet("KODEMA_OUTPUT") {
 		config.Output = cli.OutputFormat(output)
 	}
-	projectExplicit := flagSet(flags, "project") || envSet("KODEMA_PROJECT")
+	projectExplicit := flagSet(flags, "project") || strings.TrimSpace(os.Getenv("KODEMA_PROJECT")) != ""
 	if projectExplicit {
 		config.Project = project
 		explicitConfigProject = false

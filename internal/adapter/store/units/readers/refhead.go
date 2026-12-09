@@ -238,10 +238,13 @@ var _ pipeline.RefHeadResolver = (*AdmissionRefHeadResolver)(nil)
 
 // ResolveRefHead resolves the repository binding strictly within req.Scope and
 // returns the exact non-zero commit SHA of the requested (or default) ref. When
-// a live Git companion query is configured, it queries live Git state directly
-// and never falls back to potentially stale git.ref.updated events. Unborn,
-// deleted, unregistered, or cross-scope repositories fail closed with
-// actionable errors.
+// req.Repository is empty, it auto-resolves the project's default non-admin Git
+// repository binding within req.Scope (the sole non-admin Git binding, or the
+// unique binding matching req.Scope.ProjectID when multiple exist). When a live
+// Git companion query is configured, it queries live Git state directly and
+// never falls back to potentially stale git.ref.updated events. Unborn,
+// deleted, unregistered, ambiguous, or cross-scope repositories fail closed
+// with actionable errors.
 func (resolver *AdmissionRefHeadResolver) ResolveRefHead(
 	ctx context.Context,
 	req pipeline.RefHeadResolveRequest,
@@ -255,18 +258,30 @@ func (resolver *AdmissionRefHeadResolver) ResolveRefHead(
 	if !req.Scope.ProjectScoped() {
 		return pipeline.RefHeadResolveResult{}, fault.New(fault.InvalidInput, "expected_base: auto requires a project scope")
 	}
-	repo := strings.TrimSpace(req.Repository)
-	if repo == "" {
-		return pipeline.RefHeadResolveResult{}, fault.New(fault.InvalidInput, "expected_base: auto requires a repository or resource_id")
-	}
 
-	binding, err := resolver.findGitBinding(ctx, req.Scope, repo)
+	repo := strings.TrimSpace(req.Repository)
+	var (
+		binding resource.Binding
+		err     error
+	)
+	if repo == "" {
+		binding, err = resolver.findDefaultGitBinding(ctx, req.Scope)
+	} else {
+		binding, err = resolver.findGitBinding(ctx, req.Scope, repo)
+	}
 	if err != nil {
 		return pipeline.RefHeadResolveResult{}, err
 	}
+	repoLabel := repo
+	if repoLabel == "" {
+		repoLabel = bindingRepositoryName(binding)
+		if repoLabel == "" {
+			repoLabel = string(binding.ResourceID)
+		}
+	}
 	if binding.Scope != req.Scope {
 		return pipeline.RefHeadResolveResult{}, fault.New(fault.NotFound,
-			fmt.Sprintf("repository %q is not registered in project %q", repo, req.Scope.ProjectID))
+			fmt.Sprintf("repository %q is not registered in project %q", repoLabel, req.Scope.ProjectID))
 	}
 
 	targetRef := strings.TrimSpace(req.Ref)
@@ -296,12 +311,12 @@ func (resolver *AdmissionRefHeadResolver) ResolveRefHead(
 		if !found || commit == "" || request.IsUnbornGitOID(commit) {
 			return pipeline.RefHeadResolveResult{}, fault.New(fault.NotFound,
 				fmt.Sprintf("ref %q on repository %q (%s) does not exist (unborn or deleted); push a commit or pass an explicit expected_base",
-					normalizedRef, repo, binding.ResourceID))
+					normalizedRef, repoLabel, binding.ResourceID))
 		}
 		if !pipeline.IsValidGitCommitSHA(commit) {
 			return pipeline.RefHeadResolveResult{}, fault.New(fault.InternalFailure,
 				fmt.Sprintf("live HEAD %q for ref %q on repository %q (%s) is not a valid commit SHA",
-					commit, normalizedRef, repo, binding.ResourceID))
+					commit, normalizedRef, repoLabel, binding.ResourceID))
 		}
 		return pipeline.RefHeadResolveResult{
 			ResourceID: binding.ResourceID,
@@ -317,23 +332,128 @@ func (resolver *AdmissionRefHeadResolver) ResolveRefHead(
 	if !head.Found {
 		return pipeline.RefHeadResolveResult{}, fault.New(fault.NotFound,
 			fmt.Sprintf("ref %q on repository %q (%s) does not exist (unborn or never pushed); push an initial commit or pass an explicit expected_base",
-				normalizedRef, repo, binding.ResourceID))
+				normalizedRef, repoLabel, binding.ResourceID))
 	}
 	if head.Deleted || head.Commit == "" || request.IsUnbornGitOID(head.Commit) {
 		return pipeline.RefHeadResolveResult{}, fault.New(fault.NotFound,
 			fmt.Sprintf("ref %q on repository %q (%s) does not exist (deleted or unborn); push a commit or pass an explicit expected_base",
-				normalizedRef, repo, binding.ResourceID))
+				normalizedRef, repoLabel, binding.ResourceID))
 	}
 	if !pipeline.IsValidGitCommitSHA(head.Commit) {
 		return pipeline.RefHeadResolveResult{}, fault.New(fault.InternalFailure,
 			fmt.Sprintf("verified HEAD %q for ref %q on repository %q (%s) is not a valid commit SHA",
-				head.Commit, normalizedRef, repo, binding.ResourceID))
+				head.Commit, normalizedRef, repoLabel, binding.ResourceID))
 	}
 	return pipeline.RefHeadResolveResult{
 		ResourceID: binding.ResourceID,
 		Ref:        normalizedRef,
 		Commit:     head.Commit,
 	}, nil
+}
+
+func (resolver *AdmissionRefHeadResolver) findDefaultGitBinding(
+	ctx context.Context,
+	scope tenancy.Scope,
+) (resource.Binding, error) {
+	query := store.ScanQuery{
+		Table:   "resource_bindings",
+		OrderBy: []store.Order{{Column: "id"}},
+		Limit:   store.MaxQueryLimit,
+	}
+	var (
+		candidates           []resource.Binding
+		candidateIndex       = make(map[resource.ResourceID]int)
+		excludedResources    = make(map[resource.ResourceID]bool)
+		conflictingResources = make(map[resource.ResourceID]bool)
+		projectMatchedIDs    = make(map[resource.ResourceID]bool)
+	)
+	projectRepo := string(scope.ProjectID)
+	for {
+		page, err := resolver.scanner.Query(ctx, scope, query)
+		if err != nil {
+			return resource.Binding{}, err
+		}
+		for _, row := range page.Rows {
+			binding, err := bindingFromRow(row)
+			if err != nil {
+				return resource.Binding{}, err
+			}
+			if binding.Scope != scope || !isGitResourceBinding(binding) {
+				continue
+			}
+			if isReservedAdminGitBinding(binding) {
+				excludedResources[binding.ResourceID] = true
+				continue
+			}
+			newRepo := bindingRepositoryName(binding)
+			if newRepo == projectRepo {
+				projectMatchedIDs[binding.ResourceID] = true
+			}
+			if idx, seen := candidateIndex[binding.ResourceID]; seen {
+				existing := candidates[idx]
+				existingRepo := bindingRepositoryName(existing)
+				switch {
+				case existingRepo == "" && newRepo != "":
+					candidates[idx] = binding
+				case existingRepo != "" && newRepo != "" && existingRepo != newRepo:
+					conflictingResources[binding.ResourceID] = true
+				case existingRepo == newRepo && strings.TrimSpace(existing.Metadata["default_branch"]) == "" && strings.TrimSpace(binding.Metadata["default_branch"]) != "":
+					candidates[idx] = binding
+				}
+				continue
+			}
+			candidateIndex[binding.ResourceID] = len(candidates)
+			candidates = append(candidates, binding)
+		}
+		if !page.HasMore || page.Next == "" {
+			break
+		}
+		query.After = page.Next
+	}
+
+	if len(excludedResources) > 0 {
+		filtered := candidates[:0]
+		for _, candidate := range candidates {
+			if !excludedResources[candidate.ResourceID] {
+				filtered = append(filtered, candidate)
+			}
+		}
+		candidates = filtered
+	}
+
+	switch len(candidates) {
+	case 0:
+		return resource.Binding{}, fault.New(fault.NotFound,
+			fmt.Sprintf("project %q has no registered git repository; pass repository or resource_id or create a repository", scope.ProjectID))
+	case 1:
+		if conflictingResources[candidates[0].ResourceID] {
+			return resource.Binding{}, fault.New(fault.InvalidInput,
+				fmt.Sprintf("resource %q in project %q has conflicting git repository metadata; pass repository or resource_id explicitly",
+					candidates[0].ResourceID, scope.ProjectID))
+		}
+		return candidates[0], nil
+	default:
+		var (
+			projectMatch resource.Binding
+			matchCount   int
+		)
+		for _, candidate := range candidates {
+			if projectMatchedIDs[candidate.ResourceID] {
+				if conflictingResources[candidate.ResourceID] {
+					return resource.Binding{}, fault.New(fault.InvalidInput,
+						fmt.Sprintf("resource %q in project %q has conflicting git repository metadata; pass repository or resource_id explicitly",
+							candidate.ResourceID, scope.ProjectID))
+				}
+				projectMatch = candidate
+				matchCount++
+			}
+		}
+		if matchCount == 1 {
+			return projectMatch, nil
+		}
+		return resource.Binding{}, fault.New(fault.InvalidInput,
+			fmt.Sprintf("project %q has multiple git repositories; expected_base: auto requires a repository or resource_id input", scope.ProjectID))
+	}
 }
 
 func (resolver *AdmissionRefHeadResolver) findGitBinding(
@@ -435,6 +555,17 @@ func bindingRepositoryName(binding resource.Binding) string {
 		return gitAdminRepositoryName
 	}
 	return ""
+}
+
+func isReservedAdminGitBinding(binding resource.Binding) bool {
+	if binding.ResourceID == gitAdminResourceID {
+		return true
+	}
+	repoLower := strings.ToLower(strings.TrimLeft(strings.TrimSpace(binding.Metadata["repository"]), "/"))
+	repoTrimmed := strings.TrimSuffix(repoLower, ".git")
+	return repoTrimmed == gitAdminRepositoryName ||
+		strings.HasPrefix(repoLower, gitAdminRepositoryName+"/") ||
+		strings.HasPrefix(repoLower, gitAdminRepositoryName+".git/")
 }
 
 func isGitResourceBinding(binding resource.Binding) bool {

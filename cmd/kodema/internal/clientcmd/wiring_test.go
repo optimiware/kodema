@@ -28,6 +28,7 @@ func isolateUserConfig(t *testing.T) {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("KODEMA_DEFAULT_PROJECT", "")
 }
 
 // writeSessionFile writes one current version 2 durable human session with the

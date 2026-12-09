@@ -192,6 +192,9 @@ const kodemaContainerUser = "0:0"
 var hostMountSecurityOpt = []string{"label=disable"}
 
 // EnvFileSpec describes the operator shell environment written to <state-dir>/env.sh.
+// ProjectID is exported as KODEMA_DEFAULT_PROJECT (lowest-precedence fallback
+// below `kodema use` and KODEMA_PROJECT) so `kodema init` and `kodema use` take
+// effect immediately after sourcing env.sh without unsetting anything.
 type EnvFileSpec struct {
 	EnvFilePath    string
 	AdminTokenPath string
@@ -240,7 +243,7 @@ func WriteEnvFiles(spec EnvFileSpec) error {
 		}
 		fmt.Fprintf(&buf, "export KODEMA_TOKEN=%s\n", shellSingleQuote(token))
 		fmt.Fprintf(&buf, "export KODEMA_TENANT=%s\n", shellSingleQuote(spec.TenantID))
-		fmt.Fprintf(&buf, "export KODEMA_PROJECT=%s\n", shellSingleQuote(spec.ProjectID))
+		fmt.Fprintf(&buf, "export KODEMA_DEFAULT_PROJECT=%s\n", shellSingleQuote(spec.ProjectID))
 		if spec.TenantAdminTokenPath != "" {
 			buf.WriteString("# Retained for backward compatibility; KODEMA_CREDENTIAL_FILE already points\n")
 			buf.WriteString("# to this tenant-scoped admin token.\n")

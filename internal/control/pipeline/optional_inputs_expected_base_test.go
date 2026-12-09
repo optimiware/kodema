@@ -409,7 +409,7 @@ actions:
 		requireFaultClass(t, err, fault.UnsupportedCapability)
 	})
 
-	t.Run("missing repository input refuses expected_base auto", func(t *testing.T) {
+	t.Run("missing repository input delegates empty repository to RefHeadResolver for project default", func(t *testing.T) {
 		noRepoDoc := []byte(`inputs: [expected_base]
 actions:
   - name: review
@@ -417,19 +417,199 @@ actions:
     subject:
       expected_base: {from: inputs.expected_base}
 `)
+		refResolver := &fakeRefHeadResolver{
+			result: pipeline.RefHeadResolveResult{
+				ResourceID: resource.ResourceID("git-project-a"),
+				Ref:        "refs/heads/main",
+				Commit:     shaMain,
+			},
+		}
 		admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
 			Resolver: &fakeResolver{},
-			RefHeads: &fakeRefHeadResolver{result: pipeline.RefHeadResolveResult{Commit: shaMain}},
+			RefHeads: refResolver,
 		})
 		requireNoError(t, err, "NewAdmissionService")
 
-		_, err = admission.Admit(t.Context(), pipeline.AdmitRequest{
+		res, err := admission.Admit(t.Context(), pipeline.AdmitRequest{
 			Scope:          projectScope("tenant-a", "project-a"),
 			Definition:     pipeline.Definition{Name: "deliver", YAML: noRepoDoc},
 			Inputs:         map[id.InputKey]string{"expected_base": api.ExpectedBaseAuto},
 			DefaultTimeout: 5 * time.Minute,
 		})
-		requireFaultClass(t, err, fault.InvalidInput)
+		requireNoError(t, err, "Admit without repository input")
+		if len(refResolver.calls) != 1 {
+			t.Fatalf("refResolver calls = %d; want 1", len(refResolver.calls))
+		}
+		call := refResolver.calls[0]
+		if call.Scope != projectScope("tenant-a", "project-a") || call.Repository != "" || call.Ref != "" {
+			t.Fatalf("refResolver call = %+v; want scope=tenant-a/project-a repo=\"\" ref=\"\"", call)
+		}
+		if res.Snapshot.Inputs["expected_base"] != shaMain {
+			t.Fatalf("expected_base = %q; want %q", res.Snapshot.Inputs["expected_base"], shaMain)
+		}
+	})
+
+	t.Run("missing repository input with auto:<ref> delegates empty repository and normalized ref", func(t *testing.T) {
+		noRepoDoc := []byte(`inputs: [expected_base]
+actions:
+  - name: review
+    request: role/reviewer
+    subject:
+      expected_base: {from: inputs.expected_base}
+`)
+		refResolver := &fakeRefHeadResolver{
+			result: pipeline.RefHeadResolveResult{
+				ResourceID: resource.ResourceID("git-project-a"),
+				Ref:        "refs/heads/release/v1",
+				Commit:     shaRelease,
+			},
+		}
+		admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
+			Resolver: &fakeResolver{},
+			RefHeads: refResolver,
+		})
+		requireNoError(t, err, "NewAdmissionService")
+
+		res, err := admission.Admit(t.Context(), pipeline.AdmitRequest{
+			Scope:          projectScope("tenant-a", "project-a"),
+			Definition:     pipeline.Definition{Name: "deliver", YAML: noRepoDoc},
+			Inputs:         map[id.InputKey]string{"expected_base": api.ExpectedBaseAutoPrefix + "release/v1"},
+			DefaultTimeout: 5 * time.Minute,
+		})
+		requireNoError(t, err, "Admit auto:release/v1 without repository input")
+		if len(refResolver.calls) != 1 || refResolver.calls[0].Repository != "" || refResolver.calls[0].Ref != "refs/heads/release/v1" {
+			t.Fatalf("refResolver calls = %+v; want repo=\"\" ref=refs/heads/release/v1", refResolver.calls)
+		}
+		if res.Snapshot.Inputs["expected_base"] != shaRelease {
+			t.Fatalf("expected_base = %q; want %q", res.Snapshot.Inputs["expected_base"], shaRelease)
+		}
+	})
+
+	t.Run("missing repository input propagates RefHeadResolver NotFound and InvalidInput errors", func(t *testing.T) {
+		noRepoDoc := []byte(`inputs: [expected_base]
+actions:
+  - name: review
+    request: role/reviewer
+    subject:
+      expected_base: {from: inputs.expected_base}
+`)
+		for name, resolverErr := range map[string]error{
+			"no git repo in project":   fault.New(fault.NotFound, "project has no registered git repository"),
+			"multiple ambiguous repos": fault.New(fault.InvalidInput, "project has multiple git repositories; expected_base: auto requires a repository or resource_id input"),
+		} {
+			t.Run(name, func(t *testing.T) {
+				wantClass, _ := fault.ClassOf(resolverErr)
+				refResolver := &fakeRefHeadResolver{err: resolverErr}
+				admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
+					Resolver: &fakeResolver{},
+					RefHeads: refResolver,
+				})
+				requireNoError(t, err, "NewAdmissionService")
+
+				_, err = admission.Admit(t.Context(), pipeline.AdmitRequest{
+					Scope:          projectScope("tenant-a", "project-a"),
+					Definition:     pipeline.Definition{Name: "deliver", YAML: noRepoDoc},
+					Inputs:         map[id.InputKey]string{"expected_base": api.ExpectedBaseAuto},
+					DefaultTimeout: 5 * time.Minute,
+				})
+				requireFaultClass(t, err, wantClass)
+				if len(refResolver.calls) != 1 || refResolver.calls[0].Repository != "" {
+					t.Fatalf("refResolver calls = %+v; want single call with empty repository", refResolver.calls)
+				}
+			})
+		}
+	})
+
+	t.Run("explicit repository input precedence stays unchanged over pipeline repository and project default", func(t *testing.T) {
+		doc := []byte(`repository: git-pipeline-default
+inputs:
+  - key: resource_id
+    optional: true
+  - key: repository
+    optional: true
+  - key: resource
+    optional: true
+  - key: repo_path
+    optional: true
+  - key: expected_base
+    default: auto
+actions:
+  - name: build
+    image: registry.example.com/build:1
+    commands: [make]
+`)
+		cases := []struct {
+			name     string
+			inputs   map[id.InputKey]string
+			wantRepo string
+		}{
+			{
+				name: "resource_id wins over repository, resource, repo_path, and pipeline repository",
+				inputs: map[id.InputKey]string{
+					"resource_id": "git-from-resource-id",
+					"repository":  "git-from-repository",
+					"resource":    "git-from-resource",
+					"repo_path":   "from/repo-path",
+				},
+				wantRepo: "git-from-resource-id",
+			},
+			{
+				name: "repository wins over resource, repo_path, and pipeline repository",
+				inputs: map[id.InputKey]string{
+					"repository": "git-from-repository",
+					"resource":   "git-from-resource",
+					"repo_path":  "from/repo-path",
+				},
+				wantRepo: "git-from-repository",
+			},
+			{
+				name: "resource wins over repo_path and pipeline repository",
+				inputs: map[id.InputKey]string{
+					"resource":  "git-from-resource",
+					"repo_path": "from/repo-path",
+				},
+				wantRepo: "git-from-resource",
+			},
+			{
+				name: "repo_path wins over pipeline repository",
+				inputs: map[id.InputKey]string{
+					"repo_path": "from/repo-path",
+				},
+				wantRepo: "from/repo-path",
+			},
+			{
+				name:     "pipeline repository wins over empty project default",
+				inputs:   nil,
+				wantRepo: "git-pipeline-default",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				refResolver := &fakeRefHeadResolver{
+					result: pipeline.RefHeadResolveResult{
+						ResourceID: resource.ResourceID(tc.wantRepo),
+						Ref:        "refs/heads/main",
+						Commit:     shaMain,
+					},
+				}
+				admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
+					Resolver: &fakeResolver{},
+					RefHeads: refResolver,
+				})
+				requireNoError(t, err, "NewAdmissionService")
+
+				_, err = admission.Admit(t.Context(), pipeline.AdmitRequest{
+					Scope:          projectScope("tenant-a", "project-a"),
+					Definition:     pipeline.Definition{Name: "prec", YAML: doc},
+					Inputs:         tc.inputs,
+					DefaultTimeout: 5 * time.Minute,
+				})
+				requireNoError(t, err, "Admit")
+				if len(refResolver.calls) != 1 || refResolver.calls[0].Repository != tc.wantRepo {
+					t.Fatalf("refResolver calls = %+v; want repository=%q", refResolver.calls, tc.wantRepo)
+				}
+			})
+		}
 	})
 
 	t.Run("malformed auto ref is refused", func(t *testing.T) {
