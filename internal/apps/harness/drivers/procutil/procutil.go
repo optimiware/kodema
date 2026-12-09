@@ -503,30 +503,12 @@ func BuildCLIEnv(baseEnv []string, driverName string, proxy harness.TurnProxyBin
 }
 
 // HasBudgetExceededMarker reports whether an error message or stderr text
-// indicates an upstream HTTP 429 or Kodema budget_exceeded rejection.
+// explicitly indicates a Kodema budget_exceeded rejection (without matching
+// bare transient upstream HTTP 429 rate-limit messages).
 func HasBudgetExceededMarker(text string) bool {
 	lower := strings.ToLower(text)
-	if strings.Contains(lower, "budget_exceeded") {
-		return true
-	}
-	for _, marker := range []string{
-		"status 429",
-		"status: 429",
-		"status=429",
-		"http 429",
-		"429 too many requests",
-		`"statuscode":429`,
-		`"statuscode": 429`,
-		`"status_code":429`,
-		`"status_code": 429`,
-		`"status":429`,
-		`"status": 429`,
-	} {
-		if strings.Contains(lower, marker) {
-			return true
-		}
-	}
-	return false
+	return strings.Contains(lower, "budget_exceeded") ||
+		strings.Contains(lower, "budget exceeded")
 }
 
 type boundedBuffer struct {

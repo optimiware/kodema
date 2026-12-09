@@ -281,7 +281,7 @@ func Run(ctx context.Context, config Config) error {
 		case servicekit.KindCodex:
 			codexHome := ""
 			if stateDir != "" {
-				codexHome = filepath.Join(stateDir, "codex")
+				codexHome = filepath.Join(stateDir, "codex", "home")
 			}
 			driver, err = codex.New(codex.Config{
 				Binary:    config.Binary,

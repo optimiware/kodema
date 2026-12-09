@@ -577,7 +577,7 @@ func createEphemeralAgentDir(proxy harness.TurnProxyBinding, provider string) (s
 	if openAIURL == "" {
 		openAIURL = baseOrigin + proxy.TurnPrefix + "/llm/openai/v1"
 	}
-	googleURL := baseOrigin + proxy.TurnPrefix + "/llm/google"
+	googleURL := baseOrigin + proxy.TurnPrefix + "/llm/google/v1beta"
 
 	providers := map[string]piProviderOverride{
 		"anthropic": {BaseURL: anthropicURL},

@@ -289,7 +289,7 @@ func TestPiDriverStreamProxySessionFileAndLongLines(t *testing.T) {
 	if parsedModels.Providers["openai"].BaseURL != binding.OpenAIBaseURL {
 		t.Fatalf("openai baseUrl = %q; want %q", parsedModels.Providers["openai"].BaseURL, binding.OpenAIBaseURL)
 	}
-	wantGoogleURL := binding.BaseURL + binding.TurnPrefix + "/llm/google"
+	wantGoogleURL := binding.BaseURL + binding.TurnPrefix + "/llm/google/v1beta"
 	if parsedModels.Providers["google"].BaseURL != wantGoogleURL {
 		t.Fatalf("google baseUrl = %q; want %q", parsedModels.Providers["google"].BaseURL, wantGoogleURL)
 	}
