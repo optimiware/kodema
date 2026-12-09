@@ -77,6 +77,22 @@ func TestHTTPRepositoryProvisionerFetchGitTemplate(t *testing.T) {
 		case "denied.yaml":
 			w.WriteHeader(http.StatusForbidden)
 			_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeForbidden, Message: "read denied"})
+		case "wrong-repo.yaml":
+			_ = json.NewEncoder(w).Encode(gitCompanionExportTemplateResponse{
+				Repository:    "other/repo",
+				Commit:        sha,
+				Path:          req.Path,
+				Size:          int64(len(validBody)),
+				ContentBase64: base64.StdEncoding.EncodeToString(validBody),
+			})
+		case "wrong-path.yaml":
+			_ = json.NewEncoder(w).Encode(gitCompanionExportTemplateResponse{
+				Repository:    req.Repository,
+				Commit:        sha,
+				Path:          "other.yaml",
+				Size:          int64(len(validBody)),
+				ContentBase64: base64.StdEncoding.EncodeToString(validBody),
+			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeNotFound, Message: "not found"})
@@ -166,5 +182,16 @@ func TestHTTPRepositoryProvisionerFetchGitTemplate(t *testing.T) {
 		t.Fatal("disabled actor succeeded")
 	} else if class, _ := fault.ClassOf(err); class != fault.Forbidden {
 		t.Fatalf("disabled actor class = %q; want forbidden", class)
+	}
+
+	// 7. Response repository/path echo mismatch fails closed.
+	for _, p := range []string{"wrong-repo.yaml", "wrong-path.yaml"} {
+		if _, err := provisioner.FetchGitTemplate(ctx, scope, actor, pipeline.GitTemplateRequest{
+			Repository: "platform/templates", Path: p, Ref: "v1",
+		}); err == nil {
+			t.Fatalf("%s succeeded", p)
+		} else if class, _ := fault.ClassOf(err); class != fault.DependencyUnavailable {
+			t.Fatalf("%s class = %q; want dependency_unavailable", p, class)
+		}
 	}
 }

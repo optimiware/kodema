@@ -76,7 +76,7 @@ func (service *Service) ExportTemplate(ctx context.Context, req ExportTemplateHT
 
 	rawRepo := strings.TrimSpace(req.Repository)
 	repoLower := strings.ToLower(rawRepo)
-	if repoLower == "admin" || strings.HasPrefix(repoLower, "admin/") || repoLower == "admin.git" {
+	if repoLower == "admin" || strings.HasPrefix(repoLower, "admin/") || repoLower == "admin.git" || strings.HasPrefix(repoLower, "admin.git/") {
 		return ExportTemplateHTTPResponse{}, fault.New(fault.Forbidden, "admin repository cannot be exported as templates")
 	}
 	if !api.ValidRepositoryName(rawRepo) {

@@ -841,3 +841,110 @@ action:
 		t.Fatalf("admitted actions = %+v", res.Actions)
 	}
 }
+
+func TestPreparePipelineYAMLDeferredNamingGuards(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Named local multi-action wrapper delegating to an unnamed git:// step must fail closed.
+	macroPath := filepath.Join(dir, "macro-unnamed.yaml")
+	if err := os.WriteFile(macroPath, []byte(`kind: template
+actions:
+  - uses: git://templates/build.yaml@v1
+  - name: check
+    image: alpine:3.20
+    commands:
+      - "true"
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := pipeline.PreparePipelineYAML([]byte(`actions:
+  - name: app
+    uses: ./macro-unnamed.yaml
+`), pipeline.RenderOptions{LocalBaseDir: dir})
+	requireFaultClass(t, err, fault.InvalidInput)
+	if !strings.Contains(err.Error(), "requires an explicit step name") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// 1b. Named local multi-action wrapper with explicit step name on git:// succeeds and prefixes cleanly.
+	macroNamedPath := filepath.Join(dir, "macro-named.yaml")
+	if err := os.WriteFile(macroNamedPath, []byte(`kind: template
+actions:
+  - name: build
+    uses: git://templates/build.yaml@v1
+  - name: check
+    image: alpine:3.20
+    commands:
+      - "true"
+    env:
+      OUT:
+        from: build.outputs.sha
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prepared, hasDeferred, err := pipeline.PreparePipelineYAML([]byte(`actions:
+  - name: app
+    uses: ./macro-named.yaml
+`), pipeline.RenderOptions{LocalBaseDir: dir})
+	if err != nil {
+		t.Fatalf("PreparePipelineYAML named macro step: %v", err)
+	}
+	if !hasDeferred {
+		t.Fatal("expected hasDeferred=true")
+	}
+	if !strings.Contains(string(prepared), "name: app-build") || !strings.Contains(string(prepared), "from: app-build.outputs.sha") {
+		t.Fatalf("unexpected prepared YAML:\n%s", prepared)
+	}
+
+	// 2. Single-action local wrapper with hardcoded name + deferred git:// must fail when caller also supplies name.
+	singleHardcodedPath := filepath.Join(dir, "single-hardcoded.yaml")
+	if err := os.WriteFile(singleHardcodedPath, []byte(`kind: template
+action:
+  name: inner
+  uses: git://templates/macro.yaml@v1
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = pipeline.PreparePipelineYAML([]byte(`actions:
+  - name: outer
+    uses: ./single-hardcoded.yaml
+`), pipeline.RenderOptions{LocalBaseDir: dir})
+	requireFaultClass(t, err, fault.InvalidInput)
+	if !strings.Contains(err.Error(), "cannot combine a caller name with a hardcoded name") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestRenderPipelineYAMLGitTemplateDualKeyCache(t *testing.T) {
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	fetches := 0
+	fetcher := &fakeGitTemplateFetcher{
+		fn: func(_ context.Context, _ tenancy.Scope, _ authorize.Principal, req pipeline.GitTemplateRequest) (pipeline.GitTemplateResult, error) {
+			fetches++
+			if req.Repository == "templates" && req.Path == "leaf.yaml" && (req.Ref == "v1" || req.Ref == sha) {
+				return pipeline.GitTemplateResult{
+					ResolvedSHA: sha,
+					Content: []byte(`kind: template
+action:
+  image: alpine:3.20
+  commands:
+    - echo leaf
+`),
+				}, nil
+			}
+			return pipeline.GitTemplateResult{}, fault.New(fault.NotFound, "not found")
+		},
+	}
+	src := []byte("actions:\n  - name: a\n    uses: git://templates/leaf.yaml@v1\n  - name: b\n    uses: git://templates/leaf.yaml@" + sha + "\n")
+	if _, err := pipeline.RenderPipelineYAML(src, pipeline.RenderOptions{
+		Context:      context.Background(),
+		Scope:        tenancy.Scope{TenantID: id.TenantID("t-1"), ProjectID: id.ProjectID("p-1")},
+		Actor:        authorize.Principal{ID: id.PrincipalID("u-1"), Kind: identity.KindHuman, Enabled: true},
+		GitTemplates: fetcher,
+	}); err != nil {
+		t.Fatalf("RenderPipelineYAML: %v", err)
+	}
+	if fetches != 1 {
+		t.Fatalf("FetchGitTemplate calls = %d; want 1 (dual-key cache hit on resolved SHA)", fetches)
+	}
+}

@@ -776,6 +776,9 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label string, origi
 				return nil, err
 			}
 			if overrides.hasName && !propagatedName {
+				if deferredUses {
+					return nil, invalidInputf("%s using template %q cannot combine a caller name with a hardcoded name on a deferred git:// delegation", label, ref)
+				}
 				setMappingScalar(expanded[0], "name", overrides.name)
 			} else if !overrides.hasName && !deferredUses {
 				hasExpandedName, err := mappingHasKey(expanded[0], "name")
@@ -856,13 +859,12 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label string, origi
 			}
 			if overrides.hasName && !hasRawStepName {
 				if len(nested) == 1 {
-					if deferred, derr := isDeferredUsesAction(nested[0]); derr == nil && deferred {
-						setMappingScalar(nested[0], "name", overrides.name)
-						expanded = append(expanded, nested...)
-						if len(expanded) > maxExpandedActions {
-							return nil, invalidInputf("expanded pipeline exceeds maximum of %d actions", maxExpandedActions)
-						}
-						continue
+					deferred, derr := isDeferredUsesAction(nested[0])
+					if derr != nil {
+						return nil, derr
+					}
+					if deferred {
+						return nil, invalidInputf("%s delegating to a git:// template inside a named local multi-action template requires an explicit step name", stepLabel)
 					}
 				}
 				nestedRenamed, err := prefixAndRewireActions(nested, overrides.name, stepLabel, c.nodeOriginDepth, nextDepth+1)
@@ -1305,10 +1307,12 @@ func (c *templateCompiler) fetchAndParseGitTemplate(displayRef, repo, relPath, g
 	if err != nil {
 		return nil, "", err
 	}
-	c.gitCache[cacheKey] = gitTemplateCacheEntry{
+	entry := gitTemplateCacheEntry{
 		tpl:         tpl,
 		resolvedSHA: result.ResolvedSHA,
 	}
+	c.gitCache[cacheKey] = entry
+	c.gitCache[gitTemplateCacheKey{repo: repo, path: relPath, ref: result.ResolvedSHA}] = entry
 	return tpl, result.ResolvedSHA, nil
 }
 

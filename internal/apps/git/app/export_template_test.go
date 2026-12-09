@@ -286,4 +286,27 @@ repo platform/bad-templates
 	if rec, _, _ := callExport(provisionSecret, git.ExportTemplateHTTPRequest{Repository: "platform/templates", Ref: "main", Path: "ci/missing.yaml", Actor: eng}); rec.Code != http.StatusNotFound {
 		t.Fatalf("missing file status = %d; want 404", rec.Code)
 	}
+
+	// 6. Additional boundary refusals: admin variants, path traversal, flag-like ref, NUL byte, query string.
+	for _, repo := range []string{"admin/sub", "Admin", "admin.git", "admin.git/sub"} {
+		if rec, _, _ := callExport(provisionSecret, git.ExportTemplateHTTPRequest{Repository: repo, Ref: "main", Path: "ci/verify.yaml", Actor: eng}); rec.Code != http.StatusForbidden {
+			t.Fatalf("repo %q status = %d; want 403", repo, rec.Code)
+		}
+	}
+	if rec, _, _ := callExport(provisionSecret, git.ExportTemplateHTTPRequest{Repository: "platform/templates", Ref: "main", Path: "../escape.yaml", Actor: eng}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("path traversal status = %d; want 400", rec.Code)
+	}
+	if rec, _, _ := callExport(provisionSecret, git.ExportTemplateHTTPRequest{Repository: "platform/templates", Ref: "-main", Path: "ci/verify.yaml", Actor: eng}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("flag-like ref status = %d; want 400", rec.Code)
+	}
+	if rec, _, _ := callExport(provisionSecret, git.ExportTemplateHTTPRequest{Repository: "platform/templates", Ref: "main", Path: "ci/bad\x00.yaml", Actor: eng}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("NUL byte path status = %d; want 400", rec.Code)
+	}
+	qReq := httptest.NewRequest(http.MethodPost, git.ExportTemplateHTTPPath+"?x=1", bytes.NewReader([]byte(`{}`)))
+	qReq.Header.Set("Authorization", "Bearer "+provisionSecret)
+	qRec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(qRec, qReq)
+	if qRec.Code != http.StatusBadRequest {
+		t.Fatalf("query string status = %d; want 400", qRec.Code)
+	}
 }

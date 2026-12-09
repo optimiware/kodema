@@ -1082,6 +1082,14 @@ func (p *httpRepositoryProvisioner) FetchGitTemplate(
 		return pipeline.GitTemplateResult{}, fault.New(fault.DependencyUnavailable,
 			fmt.Sprintf("git companion returned an invalid commit for template repository %q", req.Repository))
 	}
+	if resp.Repository != req.Repository {
+		return pipeline.GitTemplateResult{}, fault.New(fault.DependencyUnavailable,
+			fmt.Sprintf("git companion returned unexpected repository %q for template request %q", resp.Repository, req.Repository))
+	}
+	if resp.Path != req.Path {
+		return pipeline.GitTemplateResult{}, fault.New(fault.DependencyUnavailable,
+			fmt.Sprintf("git companion returned unexpected path %q for template request %q", resp.Path, req.Path))
+	}
 	if resp.Size < 0 || resp.Size > pipeline.MaxGitTemplateBytes {
 		return pipeline.GitTemplateResult{}, fault.New(fault.InvalidInput,
 			fmt.Sprintf("template file %q exceeds maximum size of %d bytes", req.Path, pipeline.MaxGitTemplateBytes))
