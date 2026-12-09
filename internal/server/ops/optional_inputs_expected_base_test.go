@@ -389,3 +389,196 @@ actions:
 		t.Fatalf("cross-project expected_base: auto error = %v; want not_found", err)
 	}
 }
+
+func TestExpectedBaseAutoResolvesProjectDefaultRepositoryWithoutRepoInput(t *testing.T) {
+	const (
+		serviceID = "git-svc"
+		svcToken  = "token-git-svc"
+		refMain   = "refs/heads/main"
+		shaBase1  = "1111111111111111111111111111111111111111"
+		shaHead2  = "2222222222222222222222222222222222222222"
+		shaExtra  = "3333333333333333333333333333333333333333"
+	)
+
+	h := newHarness(t)
+	scope := tenancy.Scope{TenantID: testTenant, ProjectID: testProject}
+	defaultResourceID := "git-" + testProject
+
+	// Seed the project's single default repository (named after testProject, as
+	// `kodema init <project>` creates) plus the reserved `git-admin` binding with
+	// empty metadata (as `kodema up` registers).
+	setupGitRepoAndReport(t, h, scope, testToken, serviceID, svcToken, defaultResourceID, testProject, "main")
+	h.seedResource(t, scope, "git-admin", 1)
+	if _, err := h.invokeKey(t, testToken, "resource.binding.register", jsonBody(t, map[string]any{
+		"binding_id":        "git-admin",
+		"resource_id":       "git-admin",
+		"enforcing_service": serviceID,
+		"trusted_origins":   []string{"https://git.example.test"},
+		"operations":        []string{"git.read", "git.ref.update"},
+		"reportable_events": []string{"git.ref.updated"},
+	}), "reg-git-admin", map[string]string{"project": testProject}); err != nil {
+		t.Fatalf("register git-admin binding: %v", err)
+	}
+	reportVerifiedGitPush(t, h, svcToken, defaultResourceID, "git-push-1", refMain, "", shaBase1)
+
+	// Pipeline declares NO repository/resource_id input and NO top-level repository:.
+	noRepoPipelineYAML := `inputs:
+  - key: expected_base
+    default: auto
+actions:
+  - name: review
+    request: role/reviewer
+    subject:
+      operation: git.ref.update
+      ref: refs/heads/main
+      expected_base: {from: inputs.expected_base}
+`
+
+	// 1. Inline pipeline.start with default: auto and zero inputs auto-resolves
+	// the single non-admin Git repository in the project and snapshots shaBase1.
+	started, err := h.invokeKey(t, testToken, "pipeline.start", jsonBody(t, map[string]any{
+		"yaml": base64.StdEncoding.EncodeToString([]byte(noRepoPipelineYAML)),
+	}), "start-default-auto", map[string]string{"project": testProject})
+	if err != nil {
+		t.Fatalf("pipeline.start without repository input: %v", err)
+	}
+	var startResult api.PipelineStartResult
+	decodeResult(t, started, &startResult)
+
+	inspected, err := h.invoke(t, testToken, "execution.inspect", `{}`, map[string]string{"execution": startResult.ExecutionID})
+	if err != nil {
+		t.Fatalf("execution.inspect: %v", err)
+	}
+	var view api.ExecutionInspectResult
+	decodeResult(t, inspected, &view)
+	if view.Inputs["expected_base"] != shaBase1 {
+		t.Fatalf("stored execution inputs[expected_base] = %q; want %q", view.Inputs["expected_base"], shaBase1)
+	}
+
+	// 2. task.create_and_start with explicit expected_base: auto:refs/heads/main
+	// (matching CLI --expected-base-from-ref) and no repository input resolves shaHead2
+	// after main advances, while the first execution remains pinned to shaBase1.
+	reportVerifiedGitPush(t, h, svcToken, defaultResourceID, "git-push-2", refMain, shaBase1, shaHead2)
+
+	appliedRes, err := h.invokeKey(t, testToken, "pipeline.apply", jsonBody(t, map[string]any{
+		"name": "deliver-default-repo",
+		"yaml": base64.StdEncoding.EncodeToString([]byte(noRepoPipelineYAML)),
+	}), "apply-default-repo", map[string]string{"project": testProject, "pipeline": "deliver-default-repo"})
+	if err != nil {
+		t.Fatalf("pipeline.apply: %v", err)
+	}
+	var applied api.PipelineApplyResult
+	decodeResult(t, appliedRes, &applied)
+
+	createdRes, err := h.invokeKey(t, testToken, "task.create_and_start", jsonBody(t, map[string]any{
+		"title":       "Deliver on project default repo",
+		"pipeline_id": applied.PipelineID,
+		"inputs": map[string]string{
+			"expected_base": "auto:refs/heads/main",
+		},
+	}), "task-start-default-repo", map[string]string{"project": testProject})
+	if err != nil {
+		t.Fatalf("task.create_and_start without repository input: %v", err)
+	}
+	var created api.TaskCreateAndStartResult
+	decodeResult(t, createdRes, &created)
+
+	exec2Raw, err := h.invoke(t, testToken, "execution.inspect", `{}`, map[string]string{"execution": created.ExecutionID})
+	if err != nil {
+		t.Fatalf("execution.inspect exec2: %v", err)
+	}
+	var exec2 api.ExecutionInspectResult
+	decodeResult(t, exec2Raw, &exec2)
+	if exec2.Inputs["expected_base"] != shaHead2 {
+		t.Fatalf("exec2 expected_base = %q; want %q", exec2.Inputs["expected_base"], shaHead2)
+	}
+
+	// 3. Adding a second repository still resolves testProject uniquely because
+	// metadata["repository"] == testProject.
+	h.seedResource(t, scope, "git-extra", 1)
+	if _, err := h.invokeKey(t, testToken, "resource.binding.register", jsonBody(t, map[string]any{
+		"binding_id":        "binding-git-extra",
+		"resource_id":       "git-extra",
+		"enforcing_service": serviceID,
+		"trusted_origins":   []string{"https://git.example.test"},
+		"operations":        []string{"git.read", "git.ref.update"},
+		"reportable_events": []string{"git.ref.updated"},
+		"metadata": map[string]string{
+			"kind":           "git",
+			"repository":     "extra/lib",
+			"default_branch": "main",
+		},
+	}), "reg-git-extra", map[string]string{"project": testProject}); err != nil {
+		t.Fatalf("register git-extra binding: %v", err)
+	}
+	reportVerifiedGitPush(t, h, svcToken, "git-extra", "git-push-extra", refMain, "", shaExtra)
+
+	started3, err := h.invokeKey(t, testToken, "pipeline.start", jsonBody(t, map[string]any{
+		"yaml": base64.StdEncoding.EncodeToString([]byte(noRepoPipelineYAML)),
+	}), "start-default-with-extra", map[string]string{"project": testProject})
+	if err != nil {
+		t.Fatalf("pipeline.start with project default + extra repo: %v", err)
+	}
+	var startResult3 api.PipelineStartResult
+	decodeResult(t, started3, &startResult3)
+	exec3Raw, err := h.invoke(t, testToken, "execution.inspect", `{}`, map[string]string{"execution": startResult3.ExecutionID})
+	if err != nil {
+		t.Fatalf("execution.inspect exec3: %v", err)
+	}
+	var exec3 api.ExecutionInspectResult
+	decodeResult(t, exec3Raw, &exec3)
+	if exec3.Inputs["expected_base"] != shaHead2 {
+		t.Fatalf("exec3 expected_base = %q; want project default %q (not extra repo %q)", exec3.Inputs["expected_base"], shaHead2, shaExtra)
+	}
+
+	// 4. A project with zero non-admin repos fails closed with NotFound; once two
+	// non-project-named repos are added, it fails closed with InvalidInput.
+	const projectEmpty = "project-empty"
+	const tokenEmpty = "token-human-empty"
+	scopeEmpty := tenancy.Scope{TenantID: testTenant, ProjectID: projectEmpty}
+	if _, err := h.invokeKey(t, "token-admin", "project.create", jsonBody(t, map[string]any{
+		"project_id": projectEmpty,
+		"name":       "Project Empty",
+	}), "create-project-empty", map[string]string{"tenant": testTenant}); err != nil {
+		t.Fatalf("project.create: %v", err)
+	}
+	h.seedMembership(t, scopeEmpty, "mem-human-empty", id.PrincipalID("human-empty"), 1, tenancy.RoleAdmin)
+	h.principals.principals[tokenEmpty] = identity.Principal{
+		ID:      id.PrincipalID("human-empty"),
+		Kind:    identity.KindHuman,
+		Scope:   scopeEmpty,
+		Roles:   []tenancy.Role{tenancy.RoleAdmin},
+		Enabled: true,
+		Version: 1,
+	}
+	_, err = h.invokeKey(t, tokenEmpty, "pipeline.start", jsonBody(t, map[string]any{
+		"yaml": base64.StdEncoding.EncodeToString([]byte(noRepoPipelineYAML)),
+	}), "start-empty-project", map[string]string{"project": projectEmpty})
+	if class, ok := fault.ClassOf(err); !ok || class != fault.NotFound {
+		t.Fatalf("empty project expected_base: auto error = %v; want not_found", err)
+	}
+
+	setupGitRepoAndReport(t, h, scopeEmpty, tokenEmpty, "git-svc-empty", "token-git-svc-empty", "git-alpha", "team/alpha", "main")
+	h.seedResource(t, scopeEmpty, "git-beta", 1)
+	if _, err := h.invokeKey(t, tokenEmpty, "resource.binding.register", jsonBody(t, map[string]any{
+		"binding_id":        "binding-git-beta",
+		"resource_id":       "git-beta",
+		"enforcing_service": "git-svc-empty",
+		"trusted_origins":   []string{"https://git.example.test"},
+		"operations":        []string{"git.read", "git.ref.update"},
+		"reportable_events": []string{"git.ref.updated"},
+		"metadata": map[string]string{
+			"kind":           "git",
+			"repository":     "team/beta",
+			"default_branch": "main",
+		},
+	}), "reg-git-beta", map[string]string{"project": projectEmpty}); err != nil {
+		t.Fatalf("register git-beta binding: %v", err)
+	}
+	_, err = h.invokeKey(t, tokenEmpty, "pipeline.start", jsonBody(t, map[string]any{
+		"yaml": base64.StdEncoding.EncodeToString([]byte(noRepoPipelineYAML)),
+	}), "start-ambiguous-project", map[string]string{"project": projectEmpty})
+	if class, ok := fault.ClassOf(err); !ok || class != fault.InvalidInput {
+		t.Fatalf("ambiguous multi-repo project expected_base: auto error = %v; want invalid_input", err)
+	}
+}

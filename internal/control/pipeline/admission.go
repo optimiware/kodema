@@ -303,9 +303,6 @@ func (service *AdmissionService) resolveAutoExpectedBase(
 	if repoCandidate == "" {
 		repoCandidate = strings.TrimSpace(string(parsed.repository))
 	}
-	if repoCandidate == "" {
-		return nil, fault.New(fault.InvalidInput, "expected_base: auto requires a repository or resource_id input")
-	}
 
 	targetRef := explicitRef
 	if targetRef == "" {
@@ -328,7 +325,14 @@ func (service *AdmissionService) resolveAutoExpectedBase(
 		return nil, err
 	}
 	if !IsValidGitCommitSHA(resolved.Commit) {
-		return nil, fault.New(fault.InternalFailure, fmt.Sprintf("resolved expected_base %q for %q is not a pinned commit SHA", resolved.Commit, repoCandidate))
+		repoLabel := repoCandidate
+		if repoLabel == "" {
+			repoLabel = string(resolved.ResourceID)
+		}
+		if repoLabel == "" {
+			repoLabel = string(scope.ProjectID)
+		}
+		return nil, fault.New(fault.InternalFailure, fmt.Sprintf("resolved expected_base %q for %q is not a pinned commit SHA", resolved.Commit, repoLabel))
 	}
 
 	pinned := cloneInputs(inputs)
