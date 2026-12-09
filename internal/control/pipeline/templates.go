@@ -1529,6 +1529,7 @@ func (c *templateCompiler) mergeMappingField(target *yaml.Node, field string, ov
 	if existing.Kind != yaml.MappingNode {
 		return invalidInputf("%s must be a mapping", label)
 	}
+	delete(c.nodeOriginDepth, existing)
 	for _, entry := range overrideEntries {
 		clonedVal, err := c.cloneNode(entry.value)
 		if err != nil {
