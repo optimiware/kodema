@@ -31,6 +31,7 @@ import (
 	"github.com/optimiware/kodema/internal/apps/cli/sessionlock"
 	"github.com/optimiware/kodema/internal/apps/cli/userlandfs"
 	"github.com/optimiware/kodema/internal/apps/up"
+	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/fault"
 )
 
@@ -160,10 +161,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps cliD
 			Out:   stdout,
 			Err:   stderr,
 		}, cli.CommandDeps{
-			HomeDir:         homeDir,
-			Env:             environment,
-			ExplicitProject: flagSet(flags, "project"),
-			ContextFile:     defaultContextFile(environment, deps.homeDir),
+			HomeDir:               homeDir,
+			Env:                   environment,
+			ExplicitProject:       flagSet(flags, "project"),
+			ContextFile:           defaultContextFile(environment, deps.homeDir),
+			RenderPipelineYAML:    renderPipelineYAMLPort,
+			ListPipelineTemplates: listPipelineTemplatesPort,
+			ShowPipelineTemplate:  showPipelineTemplatePort,
 		})
 	}
 
@@ -284,7 +288,63 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps cliD
 		GitConfig:              runSystemGitConfig,
 		GitRun:                 runSystemGit,
 		Env:                    environment,
+		RenderPipelineYAML:     renderPipelineYAMLPort,
+		ListPipelineTemplates:  listPipelineTemplatesPort,
+		ShowPipelineTemplate:   showPipelineTemplatePort,
 	})
+}
+
+func renderPipelineYAMLPort(data []byte, localBaseDir string) ([]byte, error) {
+	return pipeline.RenderPipelineYAML(data, pipeline.RenderOptions{
+		LocalBaseDir: localBaseDir,
+	})
+}
+
+func convertTemplateParams(params []pipeline.TemplateParam) []cli.PipelineTemplateParam {
+	if len(params) == 0 {
+		return nil
+	}
+	out := make([]cli.PipelineTemplateParam, len(params))
+	for i, p := range params {
+		out[i] = cli.PipelineTemplateParam{
+			Name:        p.Name,
+			Type:        p.Type,
+			Required:    p.Required,
+			Default:     p.Default,
+			Description: p.Description,
+		}
+	}
+	return out
+}
+
+func listPipelineTemplatesPort() []cli.PipelineTemplateSummary {
+	builtins := pipeline.BuiltinTemplates()
+	out := make([]cli.PipelineTemplateSummary, len(builtins))
+	for i, tpl := range builtins {
+		out[i] = cli.PipelineTemplateSummary{
+			Ref:         tpl.Ref,
+			Name:        tpl.Name,
+			Description: tpl.Description,
+			Kind:        tpl.Kind,
+			Params:      convertTemplateParams(tpl.Params),
+		}
+	}
+	return out
+}
+
+func showPipelineTemplatePort(ref string) (cli.PipelineTemplateDetail, bool) {
+	spec, ok := pipeline.LookupBuiltinTemplate(ref)
+	if !ok {
+		return cli.PipelineTemplateDetail{}, false
+	}
+	return cli.PipelineTemplateDetail{
+		Ref:         spec.Ref,
+		Name:        spec.Name,
+		Description: spec.Description,
+		Kind:        spec.Kind,
+		Params:      convertTemplateParams(spec.Params),
+		RawYAML:     spec.RawYAML,
+	}, true
 }
 
 func isOfflineCommand(args []string) bool {
@@ -294,7 +354,10 @@ func isOfflineCommand(args []string) bool {
 	if args[0] == "docs" || args[0] == "use" {
 		return true
 	}
-	return args[0] == "context" && len(args) >= 2 && (args[1] == "list" || args[1] == "show")
+	if args[0] == "context" && len(args) >= 2 && (args[1] == "list" || args[1] == "show") {
+		return true
+	}
+	return args[0] == "pipeline" && len(args) >= 2 && (args[1] == "render" || args[1] == "templates" || args[1] == "template")
 }
 
 // runSystemGit invokes `git <args...>` without a shell in dir (when non-empty)

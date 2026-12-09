@@ -1,0 +1,41 @@
+kind: template
+name: kodema/review-gate@v1
+description: Pause execution at a planned request approval gate with an immutable subject binding.
+params:
+  - name: assignment
+    type: string
+    default: role/reviewer
+    description: Request assignee (role/<role> or service/<id>).
+  - name: operation
+    type: string
+    default: git.ref.update
+    description: Operation recorded in the immutable request subject.
+  - name: resource
+    type: any
+    required: true
+    description: "Registered resource ID literal or lookup ({from: inputs.resource_id})."
+  - name: candidate
+    type: any
+    required: true
+    description: "Reviewed candidate literal or lookup ({from: implement.outputs.commit})."
+  - name: ref
+    type: any
+    description: "Optional target ref literal or lookup ({from: inputs.target_ref})."
+  - name: expected_base
+    type: any
+    description: "Optional expected base literal or lookup ({from: inputs.expected_base})."
+  - name: outputs
+    type: list
+    default:
+      - approved
+    description: Declared request response output keys.
+action:
+  request: "{{ params.assignment }}"
+  timeout: 72h
+  subject:
+    operation: "{{ params.operation }}"
+    resource: "{{ params.resource }}"
+    ref: "{{ params.ref }}"
+    expected_base: "{{ params.expected_base }}"
+    candidate: "{{ params.candidate }}"
+  outputs: "{{ params.outputs }}"

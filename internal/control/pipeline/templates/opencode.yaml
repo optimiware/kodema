@@ -1,0 +1,90 @@
+kind: template
+name: kodema/opencode@v1
+description: Check out a repository, run an OpenCode coding-agent command via kodema harness exec, and push the work branch via kodema step push-work.
+params:
+  - name: image
+    type: string
+    required: true
+    description: Digest-pinned container image containing opencode and git (e.g. registry.example.com/opencode@sha256:...).
+  - name: prompt
+    type: string
+    default: Implement the task described in /kodema/task/spec.json and verify tests pass.
+    description: Prompt passed to opencode run when command is empty.
+  - name: command
+    type: string
+    default: ""
+    description: Optional custom agent shell command run under kodema harness exec (overrides prompt/model).
+  - name: model
+    type: string
+    default: ""
+    description: Optional model identifier passed as --model to opencode run.
+  - name: workdir
+    type: string
+    default: /workspace/repo
+    description: Directory to check out the repository into.
+  - name: repo
+    type: string
+    default: ""
+    description: Optional repository name or path passed to kodema step checkout and push-work --repo.
+  - name: from
+    type: string
+    default: ""
+    description: Optional earlier action name passed to kodema step checkout --from.
+  - name: branch
+    type: string
+    default: ""
+    description: Optional checkout branch passed to kodema step checkout --branch.
+  - name: commit
+    type: string
+    default: ""
+    description: Optional checkout commit SHA passed to kodema step checkout --commit.
+  - name: ref
+    type: string
+    default: ""
+    description: Optional checkout ref passed to kodema step checkout --ref.
+  - name: push_branch
+    type: string
+    default: ""
+    description: Optional target work branch passed to kodema step push-work --branch.
+action:
+  image: "{{ params.image }}"
+  timeout: 30m
+  outputs:
+    - branch
+    - commit
+  env:
+    STEP_WORKDIR: "{{ params.workdir }}"
+    STEP_REPO: "{{ params.repo }}"
+    STEP_FROM: "{{ params.from }}"
+    STEP_BRANCH: "{{ params.branch }}"
+    STEP_COMMIT: "{{ params.commit }}"
+    STEP_REF: "{{ params.ref }}"
+    STEP_PUSH_BRANCH: "{{ params.push_branch }}"
+    STEP_PROMPT: "{{ params.prompt }}"
+    STEP_COMMAND: "{{ params.command }}"
+    STEP_MODEL: "{{ params.model }}"
+  commands:
+    - |
+      set -- kodema step checkout "$STEP_WORKDIR"
+      if [ -n "$STEP_REPO" ]; then set -- "$@" --repo "$STEP_REPO"; fi
+      if [ -n "$STEP_FROM" ]; then set -- "$@" --from "$STEP_FROM"; fi
+      if [ -n "$STEP_BRANCH" ]; then set -- "$@" --branch "$STEP_BRANCH"; fi
+      if [ -n "$STEP_COMMIT" ]; then set -- "$@" --commit "$STEP_COMMIT"; fi
+      if [ -n "$STEP_REF" ]; then set -- "$@" --ref "$STEP_REF"; fi
+      "$@"
+    - |
+      (
+        cd -- "$STEP_WORKDIR" || exit 1
+        if [ -n "$STEP_COMMAND" ]; then
+          kodema harness exec -- /bin/sh -ec "$STEP_COMMAND"
+        elif [ -n "$STEP_MODEL" ]; then
+          kodema harness exec -- opencode run --model "$STEP_MODEL" "$STEP_PROMPT"
+        else
+          kodema harness exec -- opencode run "$STEP_PROMPT"
+        fi
+      )
+    - |
+      set -- kodema step push-work "$STEP_WORKDIR"
+      if [ -n "$STEP_REPO" ]; then set -- "$@" --repo "$STEP_REPO"; fi
+      if [ -n "$STEP_PUSH_BRANCH" ]; then set -- "$@" --branch "$STEP_PUSH_BRANCH"; fi
+      "$@"

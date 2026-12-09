@@ -123,7 +123,7 @@ func (management *Management) Apply(ctx context.Context, command ApplyCommand) (
 	if err := validatePipelineName(command.Name); err != nil {
 		return ChangeResult{}, err
 	}
-	parsed, err := decodeDocument(command.YAML, DefaultLimits)
+	canonicalYAML, parsed, err := compileServerDocument(command.YAML, DefaultLimits)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -133,7 +133,7 @@ func (management *Management) Apply(ctx context.Context, command ApplyCommand) (
 		scope:       command.Scope,
 		actor:       command.Actor,
 		name:        command.Name,
-		yaml:        command.YAML,
+		yaml:        canonicalYAML,
 		callerKey:   command.CallerKey,
 		content:     command.Content,
 		subjectID:   command.Name,
@@ -176,7 +176,7 @@ func (management *Management) Update(ctx context.Context, command UpdateCommand)
 	if err := validatePipelineName(command.Name); err != nil {
 		return ChangeResult{}, err
 	}
-	parsed, err := decodeDocument(command.YAML, DefaultLimits)
+	canonicalYAML, parsed, err := compileServerDocument(command.YAML, DefaultLimits)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -196,7 +196,7 @@ func (management *Management) Update(ctx context.Context, command UpdateCommand)
 		actor:       command.Actor,
 		pipelineID:  command.PipelineID,
 		name:        command.Name,
-		yaml:        command.YAML,
+		yaml:        canonicalYAML,
 		expected:    command.ExpectedVersion,
 		callerKey:   command.CallerKey,
 		content:     command.Content,

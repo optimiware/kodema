@@ -17,6 +17,35 @@ import (
 	"github.com/optimiware/kodema/internal/fault"
 )
 
+// PipelineTemplateParam describes one declared parameter of a pipeline template.
+type PipelineTemplateParam struct {
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Required    bool   `json:"required"`
+	Default     any    `json:"default,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// PipelineTemplateSummary describes one built-in pipeline template for listing.
+type PipelineTemplateSummary struct {
+	Ref         string                  `json:"ref"`
+	Name        string                  `json:"name,omitempty"`
+	Description string                  `json:"description,omitempty"`
+	Kind        string                  `json:"kind"`
+	Params      []PipelineTemplateParam `json:"params,omitempty"`
+}
+
+// PipelineTemplateDetail describes one built-in pipeline template including its
+// raw template YAML.
+type PipelineTemplateDetail struct {
+	Ref         string                  `json:"ref"`
+	Name        string                  `json:"name,omitempty"`
+	Description string                  `json:"description,omitempty"`
+	Kind        string                  `json:"kind"`
+	Params      []PipelineTemplateParam `json:"params,omitempty"`
+	RawYAML     string                  `json:"raw_yaml"`
+}
+
 // CommandDeps carries the optional command-runtime collaborators that are not
 // part of the Ports declaration. A zero CommandDeps keeps Run's legacy
 // entrypoint behavior; kodema passes the real values through RunWithDeps.
@@ -36,6 +65,9 @@ type CommandDeps struct {
 	StepExec               func(ctx context.Context, dir string, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error)
 	Env                    func(string) string
 	Environ                func() []string
+	RenderPipelineYAML     func(data []byte, localBaseDir string) ([]byte, error)
+	ListPipelineTemplates  func() []PipelineTemplateSummary
+	ShowPipelineTemplate   func(ref string) (PipelineTemplateDetail, bool)
 }
 
 // LoginRuntime is the injected production collaborator set for the

@@ -1,0 +1,34 @@
+kind: template
+description: Check out a repository and run go vet via kodema step capture.
+params:
+  - name: image
+    type: string
+    required: true
+    description: Digest-pinned Go toolchain image (e.g. registry.example.com/golang@sha256:...).
+  - name: from
+    type: string
+    default: ""
+    description: Optional earlier action name passed to kodema step checkout --from.
+  - name: output_key
+    type: string
+    default: lint_log
+    description: Action output key written by kodema step capture.
+action:
+  image: "{{ params.image }}"
+  timeout: 10m
+  caches:
+    - go-mod
+    - go-build
+  outputs:
+    - "{{ params.output_key }}"
+  env:
+    GOMODCACHE: /kodema/cache/go-mod
+    GOCACHE: /kodema/cache/go-build
+    STEP_FROM: "{{ params.from }}"
+    STEP_OUTPUT_KEY: "{{ params.output_key }}"
+  commands:
+    - |
+      set -- kodema step checkout /workspace/repo
+      if [ -n "$STEP_FROM" ]; then set -- "$@" --from "$STEP_FROM"; fi
+      "$@"
+    - kodema step capture "$STEP_OUTPUT_KEY" --workdir /workspace/repo --content-type text/plain -- go vet ./...

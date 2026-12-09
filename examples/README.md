@@ -29,6 +29,7 @@ flowchart LR
 | Ask a human an unplanned question mid-run | [`pipelines/task-handoff.yaml`](pipelines/task-handoff.yaml) | Persists durable context, calls `task.ask` (cancelling the run), resumes in a fresh execution after `task.reply`. |
 | Run a full multi-stage Agentic SDLC | [`agentic-sdlc/README.md`](agentic-sdlc/README.md) | End-to-end Patterns A (in-container), B (OpenCode worktree service), and C (polyglot MCP sandboxes). |
 | Build, test, promote, and roll back OCI images | [`delivery/README.md`](delivery/README.md) | Digest-pinned external-registry delivery without rebuilding on promote, retry, or rollback. |
+| Compose pipelines from reusable templates | [`templates/README.md`](templates/README.md) | Compile-time `uses:` templates (built-in `kodema/*@v1` + local `./` files) expanded via `kodema pipeline render` / `apply`. |
 | Share company/project rules and skills with agents | [`knowledge/README.md`](knowledge/README.md) | Markdown conventions and slug-named skills pulled via `kodema context pull`. |
 
 ---
@@ -70,7 +71,14 @@ flowchart LR
 | [`rollback.yaml`](pipelines/rollback.yaml) | Rollback | Promotes an older digest through the exact same `deploy-repo-1` approval gate |
 | [`readiness.yaml`](pipelines/readiness.yaml) | Readiness | Observes post-rollout health explicitly and emits a `ready` output |
 
-### 4. Context-repository knowledge ([`knowledge/`](knowledge/README.md))
+### 4. Compile-time pipeline templates ([`templates/`](templates/README.md))
+
+| File | Purpose |
+|---|---|
+| [`templates/ci-templated.yaml`](templates/ci-templated.yaml) | SDLC pipeline composing built-in `kodema/*@v1` templates with `./templates/local-lint.yaml` |
+| [`templates/templates/local-lint.yaml`](templates/templates/local-lint.yaml) | Reusable local single-action `go vet` template kept in a subdirectory so `kodema pipeline apply examples/templates/` applies only pipeline files |
+
+### 5. Context-repository knowledge ([`knowledge/`](knowledge/README.md))
 
 | File | Purpose |
 |---|---|
@@ -79,7 +87,7 @@ flowchart LR
 | [`knowledge/skills/build-and-test.md`](knowledge/skills/build-and-test.md) | Reusable skill for digest-pinned image builds and tests |
 | [`knowledge/skills/promote-and-verify.md`](knowledge/skills/promote-and-verify.md) | Reusable skill for promotion, rollback, and readiness checks |
 
-### 5. Admission negative fixtures ([`testdata/invalid/`](testdata/invalid/))
+### 6. Admission negative fixtures ([`testdata/invalid/`](testdata/invalid/))
 
 Minimal single-fault YAML documents proving Kodema's admission parser refuses
 unsupported constructs (`unknown-field`, `forward-reference`,

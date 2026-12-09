@@ -39,10 +39,10 @@ type pipelineApplyRecord struct {
 	Version    uint64 `json:"version,omitempty"`
 }
 
-// runPipeline dispatches `kodema pipeline <apply|list|show|delete>`.
+// runPipeline dispatches `kodema pipeline <apply|render|templates|list|show|delete>`.
 func runPipeline(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
 	if len(args) == 0 {
-		return usage(ports.Err, "pipeline requires a subcommand (apply|list|show|delete)")
+		return usage(ports.Err, "pipeline requires a subcommand (apply|render|templates|list|show|delete)")
 	}
 	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		return runHelp(ports.Out, ports.Err, append([]string{"pipeline"}, args[1:]...))
@@ -50,6 +50,10 @@ func runPipeline(ctx context.Context, config Config, args []string, ports Ports,
 	switch args[0] {
 	case "apply":
 		return runPipelineApply(ctx, config, args[1:], ports, deps)
+	case "render":
+		return runPipelineRender(args[1:], ports, deps)
+	case "templates", "template":
+		return runPipelineTemplates(config, args[1:], ports, deps)
 	case "list", "ls":
 		return runPipelineList(ctx, config, args[1:], ports, deps)
 	case "show", "get", "read":
@@ -57,7 +61,7 @@ func runPipeline(ctx context.Context, config Config, args []string, ports Ports,
 	case "delete", "rm":
 		return runPipelineDelete(ctx, config, args[1:], ports, deps)
 	default:
-		return usage(ports.Err, fmt.Sprintf("unknown pipeline subcommand %q (want apply, list, show, or delete)", args[0]))
+		return usage(ports.Err, fmt.Sprintf("unknown pipeline subcommand %q (want apply, render, templates, list, show, or delete)", args[0]))
 	}
 }
 
@@ -136,6 +140,15 @@ func runPipelineApply(ctx context.Context, config Config, args []string, ports P
 			failed = true
 			continue
 		}
+		if deps.RenderPipelineYAML != nil {
+			rendered, renderErr := deps.RenderPipelineYAML(data, filepath.Dir(file.path))
+			if renderErr != nil {
+				fmt.Fprintf(ports.Err, "failed %s: %s\n", file.name, publicMessage(renderErr))
+				failed = true
+				continue
+			}
+			data = rendered
+		}
 		input, err := json.Marshal(pipelineApplyInput{
 			Project:  projectID,
 			Pipeline: file.base,
@@ -203,6 +216,190 @@ func runPipelineApply(ctx context.Context, config Config, args []string, ports P
 	}
 	if failed {
 		return ExitFailure
+	}
+	return ExitSuccess
+}
+
+// runPipelineRender expands compile-time `uses:` templates in one local
+// pipeline file offline and writes canonical flat Kodema YAML to stdout.
+func runPipelineRender(args []string, ports Ports, deps CommandDeps) int {
+	if hasHelpFlag(args) {
+		return runHelp(ports.Out, ports.Err, []string{"pipeline", "render"})
+	}
+	spec := newArgSpec()
+	positionals, _, err := spec.parse(args)
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
+		return usage(ports.Err, "pipeline render requires <file>")
+	}
+	if ports.Files == nil {
+		return failure(ports.Err, fmt.Errorf("no filesystem is configured"))
+	}
+	if deps.RenderPipelineYAML == nil {
+		return failure(ports.Err, fmt.Errorf("pipeline template renderer is not configured"))
+	}
+	filePath := positionals[0]
+	data, err := ports.Files.ReadFile(filePath)
+	if err != nil {
+		return failure(ports.Err, fmt.Errorf("cannot read pipeline file: %w", err))
+	}
+	if !utf8.Valid(data) {
+		return failure(ports.Err, fmt.Errorf("pipeline YAML is not valid UTF-8"))
+	}
+	rendered, err := deps.RenderPipelineYAML(data, filepath.Dir(filePath))
+	if err != nil {
+		return failure(ports.Err, err)
+	}
+	if _, err := ports.Out.Write(rendered); err != nil {
+		return failure(ports.Err, err)
+	}
+	if len(rendered) > 0 && rendered[len(rendered)-1] != '\n' {
+		fmt.Fprintln(ports.Out)
+	}
+	return ExitSuccess
+}
+
+// runPipelineTemplates lists embedded built-in pipeline templates or inspects
+// one template with `kodema pipeline templates show <ref>`.
+func runPipelineTemplates(config Config, args []string, ports Ports, deps CommandDeps) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "show", "get", "read":
+			return runPipelineTemplatesShow(config, args[1:], ports, deps)
+		case "-h", "--help", "help":
+			return runHelp(ports.Out, ports.Err, append([]string{"pipeline", "templates"}, args[1:]...))
+		}
+	}
+	if hasHelpFlag(args) {
+		return runHelp(ports.Out, ports.Err, []string{"pipeline", "templates"})
+	}
+	var outputFlag string
+	spec := newArgSpec()
+	spec.stringFlag(&outputFlag, "--output")
+	positionals, _, err := spec.parse(args)
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	if len(positionals) > 0 {
+		return usage(ports.Err, fmt.Sprintf("unexpected argument %q (use 'kodema pipeline templates show <ref>')", positionals[0]))
+	}
+	format, err := resolveOutputFormat(outputFlag, config)
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	if deps.ListPipelineTemplates == nil {
+		return failure(ports.Err, fmt.Errorf("pipeline template catalog is not configured"))
+	}
+	templates := deps.ListPipelineTemplates()
+	if templates == nil {
+		templates = []PipelineTemplateSummary{}
+	}
+	if format == OutputJSON {
+		payload := struct {
+			Templates []PipelineTemplateSummary `json:"templates"`
+		}{Templates: templates}
+		if err := json.NewEncoder(ports.Out).Encode(payload); err != nil {
+			return failure(ports.Err, err)
+		}
+		return ExitSuccess
+	}
+	tw := tabwriter.NewWriter(ports.Out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "REF\tKIND\tREQUIRED\tDESCRIPTION")
+	for _, tpl := range templates {
+		var req []string
+		for _, p := range tpl.Params {
+			if p.Required {
+				req = append(req, p.Name)
+			}
+		}
+		reqCol := "-"
+		if len(req) > 0 {
+			reqCol = strings.Join(req, ", ")
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", orDash(tpl.Ref), orDash(tpl.Kind), reqCol, orDash(tpl.Description))
+	}
+	if err := tw.Flush(); err != nil {
+		return failure(ports.Err, err)
+	}
+	return ExitSuccess
+}
+
+func runPipelineTemplatesShow(config Config, args []string, ports Ports, deps CommandDeps) int {
+	if hasHelpFlag(args) {
+		return runHelp(ports.Out, ports.Err, []string{"pipeline", "templates", "show"})
+	}
+	var (
+		outputFlag string
+		yamlOnly   bool
+	)
+	spec := newArgSpec()
+	spec.stringFlag(&outputFlag, "--output")
+	spec.boolFlag(&yamlOnly, "--yaml")
+	positionals, _, err := spec.parse(args)
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
+		return usage(ports.Err, "pipeline templates show requires <ref>")
+	}
+	format, err := resolveOutputFormat(outputFlag, config)
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	if yamlOnly && format == OutputJSON {
+		return usage(ports.Err, "cannot combine --yaml with --output json")
+	}
+	if deps.ShowPipelineTemplate == nil {
+		return failure(ports.Err, fmt.Errorf("pipeline template catalog is not configured"))
+	}
+	ref := strings.TrimSpace(positionals[0])
+	detail, ok := deps.ShowPipelineTemplate(ref)
+	if !ok {
+		return failure(ports.Err, fmt.Errorf("pipeline template %q not found", ref))
+	}
+	if format == OutputJSON {
+		if err := json.NewEncoder(ports.Out).Encode(detail); err != nil {
+			return failure(ports.Err, err)
+		}
+		return ExitSuccess
+	}
+	if yamlOnly {
+		fmt.Fprint(ports.Out, detail.RawYAML)
+		if len(detail.RawYAML) > 0 && detail.RawYAML[len(detail.RawYAML)-1] != '\n' {
+			fmt.Fprintln(ports.Out)
+		}
+		return ExitSuccess
+	}
+	fmt.Fprintf(ports.Out, "ref\t%s\nkind\t%s\ndescription\t%s\n",
+		orDash(detail.Ref), orDash(detail.Kind), orDash(detail.Description))
+	if len(detail.Params) > 0 {
+		fmt.Fprintln(ports.Out)
+		tw := tabwriter.NewWriter(ports.Out, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "PARAM\tTYPE\tREQUIRED\tDEFAULT\tDESCRIPTION")
+		for _, p := range detail.Params {
+			defStr := "-"
+			if p.Default != nil {
+				if encoded, err := json.Marshal(p.Default); err == nil {
+					defStr = string(encoded)
+				} else {
+					defStr = fmt.Sprint(p.Default)
+				}
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%t\t%s\t%s\n",
+				orDash(p.Name), orDash(p.Type), p.Required, defStr, orDash(p.Description))
+		}
+		if err := tw.Flush(); err != nil {
+			return failure(ports.Err, err)
+		}
+	}
+	if detail.RawYAML != "" {
+		fmt.Fprintln(ports.Out)
+		fmt.Fprint(ports.Out, detail.RawYAML)
+		if detail.RawYAML[len(detail.RawYAML)-1] != '\n' {
+			fmt.Fprintln(ports.Out)
+		}
 	}
 	return ExitSuccess
 }
@@ -637,6 +834,16 @@ func runRun(ctx context.Context, config Config, args []string, ports Ports, deps
 	}
 	if len(data) == 0 {
 		return failure(ports.Err, fmt.Errorf("pipeline file %s is empty", positionals[0]))
+	}
+	if !utf8.Valid(data) {
+		return failure(ports.Err, fmt.Errorf("pipeline YAML is not valid UTF-8"))
+	}
+	if deps.RenderPipelineYAML != nil {
+		rendered, renderErr := deps.RenderPipelineYAML(data, filepath.Dir(positionals[0]))
+		if renderErr != nil {
+			return failure(ports.Err, renderErr)
+		}
+		data = rendered
 	}
 	request := api.PipelineStartRequest{ProjectID: projectID, YAML: data, Inputs: inputs}
 	if err := request.Validate(); err != nil {

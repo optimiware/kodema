@@ -815,3 +815,235 @@ func preparationFailedBody(executionID string) string {
 }
 
 var _ client.Transport = (*scriptedTransport)(nil)
+
+func TestRunPipelineRenderAndTemplates(t *testing.T) {
+	fs := newFakeFS()
+	fs.files["/repo/ci/verify.yaml"] = []byte("actions:\n  - name: verify\n    uses: kodema/verify-go@v1\n")
+
+	sampleTemplates := []cli.PipelineTemplateSummary{
+		{
+			Ref:         "kodema/verify-go@v1",
+			Name:        "kodema/verify-go@v1",
+			Description: "Run Go verification via kodema step capture.",
+			Kind:        "single",
+			Params: []cli.PipelineTemplateParam{
+				{Name: "image", Type: "string", Required: true, Description: "Digest-pinned Go image"},
+				{Name: "command", Type: "string", Required: false, Default: "go test ./...", Description: "Verification command"},
+			},
+		},
+	}
+	sampleDetail := cli.PipelineTemplateDetail{
+		Ref:         "kodema/verify-go@v1",
+		Name:        "kodema/verify-go@v1",
+		Description: "Run Go verification via kodema step capture.",
+		Kind:        "single",
+		Params:      sampleTemplates[0].Params,
+		RawYAML:     "kind: template\nname: kodema/verify-go@v1\n",
+	}
+
+	var gotBaseDir string
+	deps := cli.CommandDeps{
+		RenderPipelineYAML: func(data []byte, localBaseDir string) ([]byte, error) {
+			gotBaseDir = localBaseDir
+			if strings.Contains(string(data), "bad-template") {
+				return nil, fault.New(fault.InvalidInput, "unknown built-in pipeline template")
+			}
+			return []byte("actions:\n  - name: verify\n    image: registry.example.com/go@sha256:1111\n    commands:\n      - go test ./...\n"), nil
+		},
+		ListPipelineTemplates: func() []cli.PipelineTemplateSummary {
+			return sampleTemplates
+		},
+		ShowPipelineTemplate: func(ref string) (cli.PipelineTemplateDetail, bool) {
+			if ref == sampleDetail.Ref {
+				return sampleDetail, true
+			}
+			return cli.PipelineTemplateDetail{}, false
+		},
+	}
+
+	// 1. pipeline render succeeds offline (no client, no server config).
+	t.Run("render offline", func(t *testing.T) {
+		ports, out, errOut := testPorts(nil)
+		ports.Files = fs
+		code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"pipeline", "render", "/repo/ci/verify.yaml"}, ports, deps)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; want 0 (stderr=%q)", code, errOut.String())
+		}
+		if gotBaseDir != "/repo/ci" {
+			t.Errorf("localBaseDir = %q; want /repo/ci", gotBaseDir)
+		}
+		if !strings.Contains(out.String(), "go test ./...") {
+			t.Errorf("stdout = %q; want rendered YAML", out.String())
+		}
+	})
+
+	// 2. pipeline render surfaces renderer errors.
+	t.Run("render error", func(t *testing.T) {
+		fs.files["/repo/ci/bad.yaml"] = []byte("actions:\n  - name: verify\n    uses: bad-template\n")
+		ports, _, errOut := testPorts(nil)
+		ports.Files = fs
+		code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"pipeline", "render", "/repo/ci/bad.yaml"}, ports, deps)
+		if code != cli.ExitFailure {
+			t.Fatalf("exit = %d; want 1", code)
+		}
+		if !strings.Contains(errOut.String(), "unknown built-in pipeline template") {
+			t.Fatalf("stderr = %q", errOut.String())
+		}
+	})
+
+	// 3. pipeline templates table & json.
+	t.Run("templates list table and json", func(t *testing.T) {
+		ports, out, errOut := testPorts(nil)
+		code := cli.RunWithDeps(context.Background(), cli.Config{Output: cli.OutputTable}, []string{"pipeline", "templates"}, ports, deps)
+		if code != cli.ExitSuccess {
+			t.Fatalf("table exit = %d (stderr=%q)", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), "kodema/verify-go@v1") || !strings.Contains(out.String(), "image") {
+			t.Fatalf("table stdout = %q", out.String())
+		}
+
+		ports, out, errOut = testPorts(nil)
+		code = cli.RunWithDeps(context.Background(), cli.Config{}, []string{"pipeline", "templates", "--output", "json"}, ports, deps)
+		if code != cli.ExitSuccess {
+			t.Fatalf("json exit = %d (stderr=%q)", code, errOut.String())
+		}
+		var payload struct {
+			Templates []cli.PipelineTemplateSummary `json:"templates"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+			t.Fatalf("decode templates json: %v\n%s", err, out.String())
+		}
+		if len(payload.Templates) != 1 || payload.Templates[0].Ref != "kodema/verify-go@v1" {
+			t.Fatalf("templates json = %+v", payload.Templates)
+		}
+	})
+
+	// 4. pipeline templates show table, --yaml, json, and not found.
+	t.Run("templates show", func(t *testing.T) {
+		ports, out, errOut := testPorts(nil)
+		code := cli.RunWithDeps(context.Background(), cli.Config{Output: cli.OutputTable}, []string{"pipeline", "templates", "show", "kodema/verify-go@v1"}, ports, deps)
+		if code != cli.ExitSuccess {
+			t.Fatalf("show table exit = %d (stderr=%q)", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), "kodema/verify-go@v1") || !strings.Contains(out.String(), "PARAM") {
+			t.Fatalf("show table stdout = %q", out.String())
+		}
+
+		ports, out, errOut = testPorts(nil)
+		code = cli.RunWithDeps(context.Background(), cli.Config{}, []string{"pipeline", "templates", "show", "kodema/verify-go@v1", "--yaml"}, ports, deps)
+		if code != cli.ExitSuccess || out.String() != sampleDetail.RawYAML {
+			t.Fatalf("show --yaml = (%d, %q, %q)", code, out.String(), errOut.String())
+		}
+
+		ports, out, errOut = testPorts(nil)
+		code = cli.RunWithDeps(context.Background(), cli.Config{}, []string{"pipeline", "templates", "show", "kodema/verify-go@v1", "--output", "json"}, ports, deps)
+		if code != cli.ExitSuccess {
+			t.Fatalf("show json exit = %d (stderr=%q)", code, errOut.String())
+		}
+		var detail cli.PipelineTemplateDetail
+		if err := json.Unmarshal(out.Bytes(), &detail); err != nil || detail.Ref != "kodema/verify-go@v1" {
+			t.Fatalf("show json = %+v (err=%v)", detail, err)
+		}
+
+		ports, _, errOut = testPorts(nil)
+		code = cli.RunWithDeps(context.Background(), cli.Config{}, []string{"pipeline", "templates", "show", "kodema/missing@v1"}, ports, deps)
+		if code != cli.ExitFailure || !strings.Contains(errOut.String(), "not found") {
+			t.Fatalf("show missing = (%d, %q)", code, errOut.String())
+		}
+	})
+
+	// 5. pipeline apply pre-renders templates before invoking pipeline.apply.
+	t.Run("apply pre-renders templates", func(t *testing.T) {
+		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"pipeline_id":"pipe-1","version":1}`)}, nil
+		}}
+		ports, out, errOut := testPorts(transport)
+		ports.Files = fs
+		gotBaseDir = ""
+		code := cli.RunWithDeps(context.Background(), testConfig(), []string{"pipeline", "apply", "/repo/ci/verify.yaml"}, ports, deps)
+		if code != cli.ExitSuccess {
+			t.Fatalf("apply exit = %d (stderr=%q, stdout=%q)", code, errOut.String(), out.String())
+		}
+		if gotBaseDir != "/repo/ci" {
+			t.Errorf("apply localBaseDir = %q; want /repo/ci", gotBaseDir)
+		}
+		recorded := transport.recorded()
+		if len(recorded) != 1 {
+			t.Fatalf("invocations = %d; want 1", len(recorded))
+		}
+		var input pipelineInput
+		if err := json.Unmarshal(recorded[0].Request.Input, &input); err != nil {
+			t.Fatalf("decode apply input: %v", err)
+		}
+		if strings.Contains(string(input.YAML), "uses:") || !strings.Contains(string(input.YAML), "go test ./...") {
+			t.Fatalf("applied YAML was not pre-rendered: %q", string(input.YAML))
+		}
+	})
+
+	// 6. pipeline apply fails cleanly when pre-render fails without calling server.
+	t.Run("apply pre-render failure skips server call", func(t *testing.T) {
+		transport := &scriptedTransport{}
+		ports, _, errOut := testPorts(transport)
+		ports.Files = fs
+		code := cli.RunWithDeps(context.Background(), testConfig(), []string{"pipeline", "apply", "/repo/ci/bad.yaml"}, ports, deps)
+		if code != cli.ExitFailure {
+			t.Fatalf("exit = %d; want 1", code)
+		}
+		if len(transport.recorded()) != 0 {
+			t.Fatalf("server was called despite pre-render failure")
+		}
+		if !strings.Contains(errOut.String(), "unknown built-in pipeline template") {
+			t.Fatalf("stderr = %q", errOut.String())
+		}
+	})
+
+	// 7. kodema run pre-renders templates before invoking pipeline.start.
+	t.Run("run pre-renders templates", func(t *testing.T) {
+		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"execution_id":"exec-run-tpl-1","version":1}`)}, nil
+		}}
+		ports, out, errOut := testPorts(transport)
+		ports.Files = fs
+		gotBaseDir = ""
+		tableCfg := testConfig()
+		tableCfg.Output = cli.OutputTable
+		code := cli.RunWithDeps(context.Background(), tableCfg, []string{"run", "--detach", "/repo/ci/verify.yaml"}, ports, deps)
+		if code != cli.ExitSuccess {
+			t.Fatalf("run exit = %d (stderr=%q, stdout=%q)", code, errOut.String(), out.String())
+		}
+		if gotBaseDir != "/repo/ci" {
+			t.Errorf("run localBaseDir = %q; want /repo/ci", gotBaseDir)
+		}
+		if strings.TrimSpace(out.String()) != "exec-run-tpl-1" {
+			t.Errorf("run stdout = %q; want exec-run-tpl-1", out.String())
+		}
+		recorded := transport.recorded()
+		if len(recorded) != 1 || recorded[0].Operation != "pipeline.start" {
+			t.Fatalf("invocations = %+v; want single pipeline.start", recorded)
+		}
+		var req api.PipelineStartRequest
+		if err := json.Unmarshal(recorded[0].Request.Input, &req); err != nil {
+			t.Fatalf("decode pipeline.start input: %v", err)
+		}
+		if strings.Contains(string(req.YAML), "uses:") || !strings.Contains(string(req.YAML), "go test ./...") {
+			t.Fatalf("run YAML was not pre-rendered: %q", string(req.YAML))
+		}
+	})
+
+	// 8. kodema run fails cleanly when pre-render fails without calling server.
+	t.Run("run pre-render failure skips server call", func(t *testing.T) {
+		transport := &scriptedTransport{}
+		ports, _, errOut := testPorts(transport)
+		ports.Files = fs
+		code := cli.RunWithDeps(context.Background(), testConfig(), []string{"run", "--detach", "/repo/ci/bad.yaml"}, ports, deps)
+		if code != cli.ExitFailure {
+			t.Fatalf("exit = %d; want 1", code)
+		}
+		if len(transport.recorded()) != 0 {
+			t.Fatalf("server was called despite run pre-render failure")
+		}
+		if !strings.Contains(errOut.String(), "unknown built-in pipeline template") {
+			t.Fatalf("stderr = %q", errOut.String())
+		}
+	})
+}
