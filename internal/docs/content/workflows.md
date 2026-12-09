@@ -76,17 +76,44 @@ Keep an entire feature lifecycle tied to one durable task across multiple pipeli
     [--reason "rebased onto latest main"]
   ```
 
-## 4. From interactive PM/Orchestrator to 24/7 automation
+## 4. Shared task threads & interactive agent loop
+
+A Kodema task doubles as a shared, durable conversation thread between teammates, coding-agent services (`opencode`, `claude`, `codex`, `pi`), and container executions:
+
+- **Post durable comments & references:** `kodema task comment <task-id> [<body> | --stdin] [--ref <uri>...] [-p|--project <id>]` appends a message to the task's chronological conversation via `task.comment` (auto-fetching `content_version` with optimistic-concurrency retry when `--expected-version` is omitted). Humans (`admin`, `engineer`, `reviewer`, `operator`), active executions, and project-scoped services can all participate.
+- **Inspect chronological threads & inline KV payloads:** `kodema task show <task-id> [--expand-refs] [-p|--project <id>] [--output text|table|json]` renders task metadata plus its chronological thread (`[timestamp] <author>: <body>` and indented `refs:`). Pass `--expand-refs` to fetch and print referenced `kv://` payloads inline.
+- **Single-turn interactive prompt:**
+  ```sh
+  kodema task prompt <task-id> "Outline the migration plan" \
+    [--service <svc>] [--mode chat|plan|implement|fix] \
+    [--pipeline <name|id>] [--repo <repo>] [--base-ref <ref>] \
+    [--session fresh|reuse] [--no-watch]
+  ```
+  Posts the prompt via `task.comment`, ensures a single-turn `completes_task: false` harness pipeline for `--service` (auto-selecting when a single enabled project service exists) or starts `--pipeline`, and tails live SSE turn/tool progress until completion unless `--no-watch` is set.
+- **Multi-turn interactive thread loop:**
+  ```sh
+  kodema task chat <task-id> [--service <svc>] [--mode chat|plan|implement|fix] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--watch]
+  ```
+  Displays the existing thread, streams live teammate comments and agent turn events over SSE (read-only with `--watch`), and accepts interactive commands:
+  - `<message>` or `@agent <msg>` — post comment and run one turn in the active mode (default `mode: chat`, conversing over `Task.Messages` and optional repo context without pushing a branch)
+  - `/note <msg>` — post a human comment only without starting a turn
+  - `/mode <chat|plan|implement|fix>` — switch the active turn mode
+  - `/run <pipeline> [k=v...]` — start a stored pipeline on the task and tail progress
+  - `/status` — refresh task, execution, and branch status
+  - `/quit` — close the SSE stream and exit cleanly
+- **Automatic KV transcript write-back:** After every harness service turn finishes (`completed`, `failed`, or `budget_exceeded`), the service uploads a secret-redacted JSON transcript to project KV (`transcript_key`) and best-effort posts a concise `task.comment` referencing `kv://<transcript_key>` (plus `branch://...` and `commit://...` when code was pushed).
+
+## 5. From interactive PM/Orchestrator to 24/7 automation
 
 Start by orchestrating tasks and pipelines interactively from your user harness (Claude Code, Codex, OpenCode, Cursor connected via `kodema mcp install`):
 
 - Your harness collaborates with you to write specs (`kv_put`), create tasks (`task_create`), run isolated implementation/verification pipelines (`task_create_and_start` / `task_start`), inspect logs (`execution_logs_read`), iterate on `revise` feedback, and close tasks (`task_complete`)—without touching your laptop's local build toolchain.
 - When ready for 24/7 hands-off delivery, attach the exact same pipelines to:
   - A `kodsvc.` service account dispatcher watching the project event stream,
-  - A per-project OpenCode service (`kodema services --kind opencode --mode worktree` or `--mode sandbox` with `kodema sandbox serve`; see `kodema://docs/agentic-services`), and
+  - A per-project harness service (`kodema services --kind opencode --mode worktree`, `--mode sandbox` with `kodema sandbox serve`, or `--kind claude|codex|pi`; see `kodema://docs/agentic-services`), and
   - A serialized merge coordinator (`kodema services --kind merge_coordinator`) that serializes pushes to `target_ref`, forwards `-o kodema.decision_id=<id>`, automatically rebases onto a fast-forwarded `target_ref` with `-o kodema.approved_base=<sha> -o kodema.approved_candidate=<sha>` when `option approve-rebase.<ref> = disjoint` is configured in `kodema git serve`, wakes on live SSE events, and resolves confirmed pre-push or `pre-receive` rejections as `fail` without wedging subsequent queued merges.
 
-## 5. Delivery, artifacts, and promotion
+## 6. Delivery, artifacts, and promotion
 
 - Artifacts are digest-pinned output strings (`registry.example.com/org/app@sha256:...`), not Kodema database entities.
 - Build publishes image bytes to the external registry, then submits the immutable digest as a declared output.
@@ -94,14 +121,14 @@ Start by orchestrating tasks and pipelines interactively from your user harness 
 - Promotion updates `<tenant>/<project>/deploy` on a work branch, requests `role/operator` approval for that exact `git.ref.update`, and fast-forwards the protected ref after approval.
 - Rollback is a new promotion execution targeting an older digest.
 
-## 6. Live monitoring, inbox waiting, and multi-action logs
+## 7. Live monitoring, inbox waiting, and multi-action logs
 
 - **Stream project events:** `kodema events [--project <id>] [--type <type>...] [--since <cursor>] [--limit <n>] [--follow] [--output table|json]` reads committed events or live-streams decoded project events over `GET /api/v1/projects/{project}/events/stream` (`text/event-stream`, `Last-Event-ID` cursor resume, zero gaps/duplicates, NDJSON in `--follow --output json`).
 - **Project-wide watch:** `kodema watch --project <id> [--until request] [--output table|json]` prints an initial active snapshot (tasks, executions, pending inbox) and streams live transitions across the project. Pass `--until request` to exit 0 as soon as a pending assigned request or waiting task question needs human attention.
 - **Block until inbox work arrives:** `kodema inbox --wait [--project <id>] [--kind <kind>] [--output table|json]` exits immediately if an actionable item is already present, or waits on the live project event stream until an assigned request, waiting question, or failed task appears.
 - **Follow logs across actions:** `kodema logs --follow <execution-id>` (without `--action`) follows sequential container actions in order with `==> action <name> (<id>) <==` headers (or pure NDJSON with `--output json`), drains each completed action before advancing, skips non-container request actions, and pauses cleanly with a stderr status note if the execution waits on a `request` action. Pass `--action <name|id>` to follow one specific action.
 
-## 7. Inspecting and recovering failed work
+## 8. Inspecting and recovering failed work
 
 - Inspect status, `decision_id`, `model_usage`, and action diagnostics (including `OOMKilled` and cleanup status): `kodema inspect <execution-id>`
 - Read retained logs: `kodema logs <execution-id> --action <name> --stream stderr`

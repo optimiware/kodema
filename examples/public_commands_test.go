@@ -472,43 +472,104 @@ func TestRepositoryNamingConventionsUseServedCodecs(t *testing.T) {
 }
 
 // TestAgentServiceConventionsUseServedCodecs pins that the default local agent
-// service naming convention (`opencode-<project>` with minimal `roles: []`) and
-// credential issue/rotate requests decode cleanly through both served MCP and
-// REST codecs.
+// service naming conventions (`<kind>-<project>` for opencode, claude, codex,
+// and pi with minimal `roles: []`) and credential issue/rotate requests decode
+// cleanly through both served MCP and REST codecs.
 func TestAgentServiceConventionsUseServedCodecs(t *testing.T) {
-	const (
-		projectID = "pomodoro"
-		serviceID = "opencode-pomodoro"
-	)
+	const projectID = "pomodoro"
+	for _, kind := range []string{"opencode", "claude", "codex", "pi"} {
+		serviceID := kind + "-" + projectID
+		t.Run(serviceID, func(t *testing.T) {
+			createBody, err := json.Marshal(api.ServiceCreateRequest{
+				ProjectID: projectID,
+				ServiceID: serviceID,
+				Roles:     []string{},
+			})
+			if err != nil {
+				t.Fatalf("marshal service.create: %v", err)
+			}
+			if _, err := api.DecodeMCPOperationRequest("service.create", createBody); err != nil {
+				t.Fatalf("DecodeMCPOperationRequest(service.create): %v", err)
+			}
+			if _, err := api.DecodeRESTRequest("service.create", createBody, map[string]string{"project": projectID}); err != nil {
+				t.Fatalf("DecodeRESTRequest(service.create): %v", err)
+			}
 
-	createBody, err := json.Marshal(api.ServiceCreateRequest{
-		ProjectID: projectID,
-		ServiceID: serviceID,
-		Roles:     []string{},
+			for _, op := range []string{"service.credential.issue", "service.credential.rotate"} {
+				credBody, err := json.Marshal(api.ServiceCredentialIssueRequest{
+					ServiceID:  serviceID,
+					TTLSeconds: 86400,
+				})
+				if err != nil {
+					t.Fatalf("marshal %s: %v", op, err)
+				}
+				if _, err := api.DecodeMCPOperationRequest(op, credBody); err != nil {
+					t.Fatalf("DecodeMCPOperationRequest(%s): %v", op, err)
+				}
+				if _, err := api.DecodeRESTRequest(op, credBody, map[string]string{"service": serviceID}); err != nil {
+					t.Fatalf("DecodeRESTRequest(%s): %v", op, err)
+				}
+			}
+		})
+	}
+}
+
+// TestModernOnboardingCommandsAndCodecs pins that the v0.9.0 onboarding,
+// repository-policy, shared-thread, step, agent, and template CLI commands
+// taught in examples and runbooks are dispatched by the real CLI and decode
+// cleanly through the served MCP and REST codecs.
+func TestModernOnboardingCommandsAndCodecs(t *testing.T) {
+	for _, subcommand := range []string{"init", "use", "repo", "pipeline", "task", "agent", "step", "harness", "sandbox", "kv", "context", "docs"} {
+		if !realKodemaSubcommand(t, subcommand) {
+			t.Fatalf("real CLI does not recognize documented subcommand %q", subcommand)
+		}
+	}
+
+	grantBody, err := json.Marshal(api.RepositoryGrantRequest{
+		ProjectID:  "pomodoro",
+		Repository: "pomodoro/api",
+		ServiceID:  "merge-coordinator",
+		Refs:       "refs/heads/main",
+		Permission: "RW",
 	})
 	if err != nil {
-		t.Fatalf("marshal service.create: %v", err)
+		t.Fatalf("marshal repository.grant: %v", err)
 	}
-	if _, err := api.DecodeMCPOperationRequest("service.create", createBody); err != nil {
-		t.Fatalf("DecodeMCPOperationRequest(service.create): %v", err)
+	if _, err := api.DecodeMCPOperationRequest("repository.grant", grantBody); err != nil {
+		t.Fatalf("DecodeMCPOperationRequest(repository.grant): %v", err)
 	}
-	if _, err := api.DecodeRESTRequest("service.create", createBody, map[string]string{"project": projectID}); err != nil {
-		t.Fatalf("DecodeRESTRequest(service.create): %v", err)
+	if _, err := api.DecodeRESTRequest("repository.grant", grantBody, map[string]string{"project": "pomodoro"}); err != nil {
+		t.Fatalf("DecodeRESTRequest(repository.grant): %v", err)
 	}
 
-	for _, op := range []string{"service.credential.issue", "service.credential.rotate"} {
-		credBody, err := json.Marshal(api.ServiceCredentialIssueRequest{
-			ServiceID:  serviceID,
-			TTLSeconds: 86400,
-		})
-		if err != nil {
-			t.Fatalf("marshal %s: %v", op, err)
-		}
-		if _, err := api.DecodeMCPOperationRequest(op, credBody); err != nil {
-			t.Fatalf("DecodeMCPOperationRequest(%s): %v", op, err)
-		}
-		if _, err := api.DecodeRESTRequest(op, credBody, map[string]string{"service": serviceID}); err != nil {
-			t.Fatalf("DecodeRESTRequest(%s): %v", op, err)
-		}
+	protectBody, err := json.Marshal(api.RepositoryProtectRequest{
+		ProjectID:  "pomodoro",
+		Repository: "pomodoro/proto",
+		Branch:     "main",
+		Reviewer:   "reviewer",
+	})
+	if err != nil {
+		t.Fatalf("marshal repository.protect: %v", err)
+	}
+	if _, err := api.DecodeMCPOperationRequest("repository.protect", protectBody); err != nil {
+		t.Fatalf("DecodeMCPOperationRequest(repository.protect): %v", err)
+	}
+	if _, err := api.DecodeRESTRequest("repository.protect", protectBody, map[string]string{"project": "pomodoro"}); err != nil {
+		t.Fatalf("DecodeRESTRequest(repository.protect): %v", err)
+	}
+
+	commentBody, err := json.Marshal(api.TaskCommentRequest{
+		TaskID:     "task-thread-1",
+		Body:       "Focus on empty-cart edge cases",
+		References: []string{"kv://kv:sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+	})
+	if err != nil {
+		t.Fatalf("marshal task.comment: %v", err)
+	}
+	if _, err := api.DecodeMCPOperationRequest("task.comment", commentBody); err != nil {
+		t.Fatalf("DecodeMCPOperationRequest(task.comment): %v", err)
+	}
+	if _, err := api.DecodeRESTRequest("task.comment", commentBody, map[string]string{"task": "task-thread-1"}); err != nil {
+		t.Fatalf("DecodeRESTRequest(task.comment): %v", err)
 	}
 }

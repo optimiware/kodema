@@ -64,6 +64,7 @@ var requiredPipelines = []string{
 	"readiness.yaml",
 	"implement-stage.yaml",
 	"integrate-stage.yaml",
+	"scripts-mount.yaml",
 }
 
 // TestExamplePipelinesDecode is the shared gate: every shipped example is a
@@ -782,6 +783,58 @@ func TestTwoStageImplementAndIntegratePipelines(t *testing.T) {
 	if err := mergeapp.ValidateMergeOutputs(mergeOutputs); err != nil {
 		t.Fatalf("integrate-stage.yaml merge outputs %v are incompatible with ValidateMergeOutputs: %v", mergeOutputs, err)
 	}
+}
+
+// TestScriptsMountExample validates the shipped Git-backed scripts: mounts
+// example: top-level and action-level scripts: mounts within container limits,
+// optional inputs with defaults (including expected_base: auto), built-in
+// kodema step helpers, and a planned review gate.
+func TestScriptsMountExample(t *testing.T) {
+	const rel = "pipelines/scripts-mount.yaml"
+	decoded := decodeExample(t, rel)
+	assertKinds(t, rel, decoded, "container", "request")
+
+	if len(decoded.Scripts) != 1 || decoded.Scripts[0].Repository != "platform/ci-helpers" {
+		t.Fatalf("%s top-level scripts = %+v; want 1 mount for platform/ci-helpers", rel, decoded.Scripts)
+	}
+	check := decoded.Actions[0]
+	if len(check.Container.Scripts) != 1 || check.Container.Scripts[0].Repository != "platform/policy-scripts" || check.Container.Scripts[0].Path != "bin" {
+		t.Fatalf("%s check action scripts = %+v; want 1 mount for platform/policy-scripts path=bin", rel, check.Container.Scripts)
+	}
+	merged := definition.MergeScriptMounts(decoded.Scripts, check.Container.Scripts)
+	if err := definition.ValidateScriptMounts(merged); err != nil {
+		t.Fatalf("%s merged script mounts invalid: %v", rel, err)
+	}
+	if len(merged) != 2 {
+		t.Fatalf("%s merged script mounts = %d; want 2", rel, len(merged))
+	}
+
+	defaults := make(map[string]string, len(decoded.InputSpecs))
+	for _, spec := range decoded.InputSpecs {
+		if spec.Default != nil {
+			defaults[string(spec.Key)] = *spec.Default
+		}
+	}
+	if defaults["target_ref"] != "refs/heads/main" {
+		t.Fatalf("%s target_ref default = %q; want refs/heads/main", rel, defaults["target_ref"])
+	}
+	if defaults["expected_base"] != "auto" {
+		t.Fatalf("%s expected_base default = %q; want auto", rel, defaults["expected_base"])
+	}
+
+	cmds := strings.Join(check.Container.Commands, "\n")
+	for _, want := range []string{"kodema step checkout", "kodema step in", "kodema step out", "kodema step capture"} {
+		if !strings.Contains(cmds, want) {
+			t.Fatalf("%s check action must demonstrate %q", rel, want)
+		}
+	}
+	review := decoded.Actions[1]
+	assertAssignment(t, rel, review)
+	if op := literalField(t, rel, review, "operation"); op != "git.ref.update" {
+		t.Fatalf("%s review operation = %q; want git.ref.update", rel, op)
+	}
+	outputReference(t, rel, review, "candidate", "check", "candidate")
+	outputReference(t, rel, review, "report_key", "check", "report_key")
 }
 
 // hasInput reports whether the pipeline declares an input key.

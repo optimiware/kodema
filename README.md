@@ -60,42 +60,50 @@ container action is given the same things:
 | A harness needs | Kodema provides |
 |---|---|
 | The code | `/workspace`, shared by the actions of one execution and kept across approval waits, plus optional non-authoritative named dependency caches (`caches: [...]`) mounted at `/kodema/cache/<name>` per project. |
-| The task | `/kodema/task/` (`title`, `description`, `metadata.json`, `spec.json`), `/kodema/task.json` (the task's conversation), inputs/earlier outputs as files, and the project-scoped immutable KV store (`kodema kv put` / `kodema kv get`, `kv:sha256:...`, up to 16 MiB) for large specs, plans, and review reports. |
+| The task | `/kodema/task/` (`title`, `description`, `metadata.json`, `spec.json`), `/kodema/task.json` (shared task conversation updated via `kodema task comment`, `kodema task prompt`, `kodema task chat`, and automatic KV transcript write-back), inputs (including optional defaults and `expected_base: auto`) and earlier outputs as files, plus the project-scoped immutable KV store (`kodema kv put` / `kodema kv get`, `kv:sha256:...`, up to 16 MiB) for large specs, plans, and review reports. |
 | An identity | `/kodema/secrets/KODEMA_TOKEN`, an execution credential that is renewed automatically during long runs and revoked while the execution waits for a decision or ends. |
-| Tools | `/kodema/bin/kodema`, on `PATH` on both Kubernetes and Podman (`harness exec`, `kv`, `sandbox serve`, `docs`, `context`, `output push`, `git credential`). Git authenticates as the execution automatically when the workload Git endpoint is configured. |
-| A model | The native credential-injecting LLM proxy (`/llm/<provider>/*`) with live token/USD budgets (`budget: {max_tokens, max_cost_usd}`). Wrap any harness with `kodema harness exec -- <cmd>` for rotation-safe loopback proxying and zero CA boilerplate; provider keys stay in the control plane. |
-| A person | Planned `request` gates (`pass`, `revise`, or `fail`, minting immutable cross-execution Decision IDs on `pass`), or unplanned `task.ask` / `task.reply` conversation handoffs across fresh executions. |
+| Tools & scripts | `/kodema/bin/kodema` on `PATH` (`step`, `harness exec`, `kv`, `sandbox serve`, `docs`, `context`, `output push`, `git credential`), plus immutable Git-backed `scripts:` mounts projected read-only at `/kodema/scripts` on `PATH` (SHA-pinned at admission). Git authenticates as the execution automatically when the workload Git endpoint is configured. |
+| A model | The native credential-injecting LLM proxy (`/llm/<provider>/*`, supporting `Authorization`, `x-api-key`, and `x-goog-api-key`) with live token/USD budgets (`budget: {max_tokens, max_cost_usd}`). Wrap any harness with `kodema harness exec -- <cmd>` for rotation-safe loopback proxying and zero CA boilerplate; provider keys stay in the control plane. |
+| A person | Planned `request` gates (`pass`, `revise`, or `fail`, minting immutable cross-execution Decision IDs on `pass`), unplanned `task.ask` / `task.reply` conversation handoffs across fresh executions, and live shared task threads (`kodema task prompt` / `kodema task chat`). |
+
+Compose pipelines from plain container/request actions, built-in `kodema step` helpers, Git-backed `scripts:` mounts, and compile-time `uses:` templates (built-in `kodema/*@v1`, local `./`, and tenant Git `git://<repo>/<path>@<ref>`):
 
 ```yaml
-inputs: [repository, target_ref, expected_base]
+inputs:
+  - repository
+  - resource_id
+  - {key: target_ref, default: refs/heads/main}
+  - {key: expected_base, default: auto}
+scripts:
+  - platform/ci-helpers@refs/tags/v1
 actions:
   - name: implement
-    image: registry.example.com/coding-agent@sha256:…   # the harness is this image
-    outputs: [candidate]
-    commands:
-      - implement-and-push
-  - name: test
-    image: registry.example.com/test-tools@sha256:…
-    commands:
-      - test-candidate "$(cat /kodema/outputs/implement/candidate)"
+    uses: kodema/opencode@v1
+    with:
+      image: registry.example.com/coding-agent@sha256:…   # the harness is this image
+      prompt: "Implement /kodema/task/spec.json and verify tests pass."
+  - name: verify
+    uses: kodema/verify-go@v1
+    with:
+      image: registry.example.com/go-tools@sha256:…
+      from: implement
+      command: "go test -race ./..."
+  - name: check
+    uses: git://platform/templates//policy-check.yaml@v1
+    with:
+      from: implement
   - name: review
-    request: role/reviewer
-    timeout: 72h
-    subject:
-      operation: git.ref.update
-      resource: {from: inputs.repository}
+    uses: kodema/review-gate@v1
+    with:
+      resource: {from: inputs.resource_id}
       ref: {from: inputs.target_ref}
-      candidate: {from: implement.outputs.candidate}
       expected_base: {from: inputs.expected_base}
+      candidate: {from: implement.outputs.commit}
+    subject:
+      test_log: {from: verify.outputs.test_log}
 ```
 
-Each action names its own image, so one pipeline can implement with one
-harness and check the result with another. The review, the Git rules and the
-audit trail do not depend on which harness ran.
-[KODEMA.md](KODEMA.md#environment-and-materialized-files) has the contract in
-full, [external-harness.yaml](examples/pipelines/external-harness.yaml) is the
-`kodema harness exec` recipe for model access, and
-[examples/README.md](examples/README.md) indexes the full example catalog.
+Templates expand strictly at compile/apply time (`kodema pipeline render` / `kodema pipeline apply`) into flat container and request actions. Each action names its own image, so one pipeline can implement with one harness and check the result with another; the review, the Git rules, and the audit trail do not depend on which harness ran. [KODEMA.md](KODEMA.md#environment-and-materialized-files) has the contract in full, [examples/templates/README.md](examples/templates/README.md) covers `uses:` templates, [external-harness.yaml](examples/pipelines/external-harness.yaml) shows `kodema harness exec`, and [examples/README.md](examples/README.md) indexes the full contract-tested catalog.
 
 ## Built for enterprise scale
 
@@ -175,10 +183,13 @@ runs all coding, verification, review, and protected Git merges inside isolated
 containers or agentic services—with **zero Kubernetes setup and zero local app
 builds**:
 
-1. **Start Kodema locally with Podman:**
+1. **Start Kodema locally with Podman and initialize a project:**
    ```sh
    kodema up
    source ~/.kodema/instances/default/env.sh
+   unset KODEMA_PROJECT          # let 'kodema init' / 'kodema use' select the active project
+   kodema init shop              # creates project + governed Git repo "shop" and sets active context
+   kodema use shop               # switch active project anytime
    ```
 2. **Store LLM provider key(s) in the control plane:**
    ```sh
@@ -192,17 +203,25 @@ builds**:
    kodema mcp install claude              # or codex, opencode, cursor (--print to preview)
    kodema docs install --target agents    # or claude, opencode, all
    ```
-4. **Collaborate with your harness as PM & Orchestrator:**
-   Shape specs, tasks, and pipelines with your harness instead of editing app
-   code or running builds on your laptop. Your harness drives Kodema over MCP
-   (`task_create`, `pipeline_apply`, `pipeline_start`, `kv_put`/`kv_get`,
+4. **Collaborate in shared task threads or over MCP:**
+   Launch a local project agent in one command (`opencode`, `claude`, `codex`,
+   or `pi`) and work with teammates and agents on durable task threads:
+   ```sh
+   kodema agent up --kind claude --model claude-sonnet-4-6   # or --kind opencode|codex|pi
+   kodema task create --title "Add checkout validation"
+   kodema task prompt <task-id> "Draft an implementation plan" --mode plan
+   kodema task comment <task-id> "Focus on empty-cart edge cases"
+   kodema task chat <task-id>                                # interactive live thread loop
+   ```
+   Or drive the exact same tasks, KV specs, pipelines, and 3-way reviews over
+   MCP (`task_create`, `pipeline_apply`, `pipeline_start`, `kv_put`/`kv_get`,
    `execution_inspect`, `execution_logs_read`, `task_reply`,
    `execution_request_resolve` with `pass|revise|fail`, and `task_complete`).
 5. **Graduate smoothly to 24/7 automation:**
    The exact same tasks, KV artifacts, and pipelines move unchanged from
    interactive harness orchestration to always-on `kodsvc.` services:
-   - **Per-project OpenCode service (Option 1 — worktrees):**
-     `kodema services --kind opencode --mode worktree`
+   - **Per-project harness services (worktrees):**
+     `kodema services --kind opencode --mode worktree` (or `--kind claude|codex|pi`)
    - **Sandbox mode (Option 2 — ephemeral stock-image MCP sandboxes):**
      `kodema services --kind opencode --mode sandbox` + `kodema sandbox serve`
    - **Serialized merge coordinator with cross-execution Decision IDs:**
@@ -239,9 +258,9 @@ identity provider; the release smoke test runs on it. It installs the released
 image (Podman 5, `git` 2.44, `jq`, `openssl`, `curl`, `socat`):
 
 ```sh
-git clone --branch v0.8.2 https://github.com/optimiware/kodema && cd kodema
-podman pull ghcr.io/optimiware/kodema/kodema:0.8.2
-KODEMA_LOCAL_KODEMA_IMAGE=ghcr.io/optimiware/kodema/kodema:0.8.2 ./deploy/podman/install.sh
+git clone --branch v0.9.0 https://github.com/optimiware/kodema && cd kodema
+podman pull ghcr.io/optimiware/kodema/kodema:0.9.0
+KODEMA_LOCAL_KODEMA_IMAGE=ghcr.io/optimiware/kodema/kodema:0.9.0 ./deploy/podman/install.sh
 ```
 
 Then follow the [Podman bundle runbook](docs/runbooks/podman-quickstart.md) to
@@ -254,7 +273,7 @@ Then follow the [Podman bundle runbook](docs/runbooks/podman-quickstart.md) to
 | [KODEMA.md](KODEMA.md) | The product specification and acceptance criteria. It governs on conflict. |
 | [docs/README.md](docs/README.md) | Detailed specifications and runbooks. |
 | [docs/runbooks/quickstart.md](docs/runbooks/quickstart.md) | A local Kodema with `kodema up`, connecting your AI harness over MCP, and a first pipeline with `kodema run`. |
-| [docs/runbooks/llm-proxy-harnesses.md](docs/runbooks/llm-proxy-harnesses.md) | `kodema harness exec`, LLM budgets, attributed `kodsvc.` proxy, and Option 1 / Option 2 OpenCode services. |
+| [docs/runbooks/llm-proxy-harnesses.md](docs/runbooks/llm-proxy-harnesses.md) | `kodema harness exec`, LLM budgets, attributed `kodsvc.` proxy, `kodema agent up`, and multi-harness services (`opencode`, `claude`, `codex`, `pi`). |
 | [examples/README.md](examples/README.md) | Contract-tested catalog of pipelines, delivery recipes, context skills, and Agentic SDLC patterns. |
 | [examples/agentic-sdlc/README.md](examples/agentic-sdlc/README.md) | Tested end-to-end Agentic SDLC pipelines (in-container harness, Option 1 worktrees, Option 2 sandbox mode). |
 | [docs/runbooks/podman-quickstart.md](docs/runbooks/podman-quickstart.md) | The Podman bundle: the single-host test installation the release smoke runs on. |
@@ -265,7 +284,7 @@ Then follow the [Podman bundle runbook](docs/runbooks/podman-quickstart.md) to
 
 | Path | Contents |
 |---|---|
-| `cmd/kodema` | The one binary: the installation (`up`, `serve`, `git serve`, `auth`, `agent`, `services`, `migrate`, `bootstrap-admin`), the client (`run`, `login`, `inbox`, `approve`, `logs`, ...) and the toolbox of a container action (`output push`, `git credential`). |
+| `cmd/kodema` | The one binary: the installation (`up`, `serve`, `git serve`, `auth`, `agent`, `services`, `migrate`, `bootstrap-admin`), the client (`init`, `use`, `run`, `login`, `inbox`, `approve`, `logs`, ...) and the toolbox of a container action (`step`, `harness exec`, `output push`, `git credential`). |
 | `api`, `client` | The public API declarations and the Go client. |
 | `internal` | The Control Plane (execution engine, domain capabilities, adapters, transports, server composition) and first-party apps (`cli`, `git`, `agent`, services, `sandbox`, `up`). |
 | `deploy` | The image, the Helm charts, the Podman bundle and the OpenTofu roots per cloud. |

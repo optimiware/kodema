@@ -13,7 +13,7 @@ environment: "production"
 
 image:
   repository: registry.example.com/kodema
-  tag: "0.8.2"
+  tag: "0.9.0"
   # Production requires the published manifest digest, also used by the workload
   # toolbox. In environment: "test", an empty digest falls back KODEMA_TOOLBOX_IMAGE
   # to repository:tag so the workload toolbox works out of the box.

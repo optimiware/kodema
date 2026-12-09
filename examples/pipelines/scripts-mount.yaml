@@ -1,0 +1,63 @@
+# Git-Backed `scripts:` Mounts & `kodema step` Helpers
+#
+# Mounts immutable, admission-authorized executables from tenant Git
+# repositories read-only at `/kodema/scripts` on `PATH` (strictly after
+# `/kodema/bin`) without installing `git` or baking custom helper images.
+#
+# At admission, Kodema authorizes read (`R`) access on each repository against
+# `admin/conf/git.conf` and pins every ref to an exact 40-hex commit SHA
+# (hard bounds per container: 4 repos, 64 files, 512 KiB unpacked).
+#
+# Demonstrates:
+#   - top-level `scripts:` inherited by every container action
+#   - action-level `scripts:` with explicit `{repository, ref, path}`
+#   - optional inputs with defaults (`target_ref`, `expected_base: auto`)
+#   - built-in `kodema step checkout`, `capture`, `in`, and `out` helpers
+inputs:
+  - repository
+  - resource_id
+  - key: target_ref
+    default: refs/heads/main
+  - key: expected_base
+    default: auto
+scripts:
+  - platform/ci-helpers@refs/tags/v1
+actions:
+  - name: check
+    image: registry.example.com/kodema/go-toolchain@sha256:44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66
+    timeout: 15m
+    caches:
+      - go-mod
+      - go-build
+    scripts:
+      - repository: platform/policy-scripts
+        ref: refs/tags/v1.0.0
+        path: bin
+    env:
+      GOMODCACHE: /kodema/cache/go-mod
+      GOCACHE: /kodema/cache/go-build
+    outputs:
+      - candidate
+      - report_key
+    commands:
+      - kodema step checkout /workspace/repo --ref "$(kodema step in target_ref)"
+      - kodema step out candidate "$(git -C /workspace/repo rev-parse HEAD)"
+      - kodema step capture report_key --workdir /workspace/repo --content-type text/plain -- run-policy-checks
+
+  - name: review
+    request: role/reviewer
+    timeout: 72h
+    outputs:
+      - notes
+    subject:
+      operation: git.ref.update
+      resource:
+        from: inputs.resource_id
+      ref:
+        from: inputs.target_ref
+      expected_base:
+        from: inputs.expected_base
+      candidate:
+        from: check.outputs.candidate
+      report_key:
+        from: check.outputs.report_key

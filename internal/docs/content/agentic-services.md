@@ -6,7 +6,7 @@ Kodema lets you graduate from interactive user-harness orchestration or per-step
 
 An enabled project service account can call Kodema's streaming LLM proxy (`/llm/{provider}/*`) without holding raw provider API keys:
 
-- Authenticate with the service account's `kodsvc.` Bearer token (or `x-api-key`).
+- Authenticate with the service account's `kodsvc.` Bearer token (or `x-api-key` / `x-goog-api-key`).
 - Supply both attribution headers on every call:
   - `X-Kodema-Execution: <execution-id>`
   - `X-Kodema-Action: <action-id>`
@@ -16,7 +16,11 @@ An enabled project service account can call Kodema's streaming LLM proxy (`/llm/
 
 `kodema services --kind opencode` defaults to `--mode worktree`: a long-lived per-project OpenCode service that answers explicit `request: service/<id>` actions in pipelines while keeping persistent per-task sessions and isolated local Git worktrees.
 
-For local workstation development, `kodema agent up [name] [--kind opencode|claude|codex|pi] [--project <proj>] [--repo <repo>] [--model <model>]` automates local bootstrap (creating/reusing `<kind>-<project>` with `roles: []` and issuing a `0600` token; for `opencode`, isolating `XDG_*` directories and `opencode.json` and launching `opencode serve` + `kodema services --kind opencode` strictly on `127.0.0.1`; for `claude`, `codex`, and `pi`, launching only `kodema services --kind <kind>` with optional `--provider`, `--harness-bin`, `--harness-arg`, and `--max-concurrency`), paired with offline `kodema agent status`, `kodema agent logs`, and `kodema agent down`.
+For local workstation development, `kodema agent up [name] [--kind opencode|claude|codex|pi] [--project <proj>] [--repo <repo>] [--model <model>]` automates local bootstrap — creating or reusing the project-scoped `<kind>-<project>` service account with minimal `roles: []` (relying on the default `@service` grant on `refs/heads/work/`) and issuing a `0600` credential:
+
+- **`--kind opencode` (default):** isolates `0700` `XDG_*` directories and OpenCode v2 `opencode.json`, and launches both `opencode serve` and `kodema services --kind opencode` strictly on `127.0.0.1` (`--agent`, `--opencode-port`, `--proxy-port`, `--opencode-bin`).
+- **`--kind claude|codex|pi`:** verifies the CLI harness binary on `PATH` (or `--harness-bin`) and launches a single `kodema services --kind <kind>` process directly without `opencode serve`, accepting `--provider` (requires `--model` for `pi`), `--harness-bin`, repeatable `--harness-arg`, and `--max-concurrency`.
+- **Offline lifecycle commands:** `kodema agent status [name] [--project <proj>] [--kind <kind>] [--all] [--output table|json]` (reporting `running`, `degraded` for OpenCode, or `stopped`), `kodema agent logs [name] [--project <proj>] [--kind <kind>] [--component all|opencode|service] [--opencode] [--lines <n>] [-f|--follow]` (defaulting directly to `service.log` for single-process CLI harness agents), and `kodema agent down [name] [--project <proj>] [--kind <kind>]` (clean single- or dual-process shutdown without contacting the server).
 
 Provision the service account and write its `kodsvc.` credential atomically with `0600` permissions (service credentials accept up to `30d` by default, configurable via `--service-credential-max-ttl` / `KODEMA_SERVICE_CREDENTIAL_MAX_TTL`; `--out` omits the plaintext token from stdout and `--rotate-if-present` rotates an existing credential in place):
 
@@ -74,7 +78,7 @@ Key properties:
 
 - **OpenCode v2 Basic Auth:** `kodema services --kind opencode` speaks the OpenCode v2 HTTP API (`/api/info`, `/api/session`, `/api/session/{id}/prompt`, `/api/experimental/session/{id}/wait`, `/api/session/{id}/message`, `/api/session/{id}/interrupt`, and `/api/experimental/mcp/{server}`). Authenticate against `opencode serve` with `--opencode-password-file` (`KODEMA_OPENCODE_PASSWORD_FILE`, recommended) or `--opencode-password` (`KODEMA_OPENCODE_PASSWORD`, falling back to `OPENCODE_PASSWORD`), which sends HTTP Basic Auth with username `opencode`.
 - **Model selection & `#variant`:** Pass `--model providerID/modelID` or `--model providerID/modelID#variant` (applied via OpenCode v2's `POST /api/session/{id}/model` API). Note that OpenCode v2 honors `#variant` on the session model API and `agents.<name>.model`, not on top-level `model` in `opencode.json`.
-- **Minimal service-account privileges:** Option 1 worktree mode requires **no `engineer` role** (`roles: []` suffices to read project state/KV, write transcripts via `kv.put`, post task thread comments via `task.comment`, call the attributed LLM proxy, and resolve explicit `service/<id>` requests; grant the service ID write access to `refs/heads/work/` in `admin/conf/git.conf`).
+- **Minimal service-account privileges & zero-config Git access:** Option 1 worktree mode requires **no `engineer` role** (`roles: []` suffices to read project state/KV, write transcripts via `kv.put`, post task thread comments via `task.comment`, call the attributed LLM proxy, and resolve explicit `service/<id>` requests). Repositories provisioned via `kodema init` or `kodema repo create` automatically grant project-scoped `@service` principals `RW+` on `refs/heads/work/`; use `kodema repo grant <repo> --service <id> --refs <ref-or-prefix> --perm <R|RW|RW+>` only for custom refs outside `refs/heads/work/`.
 - **Durable task sessions:** Persists a 1:1 `task_id -> opencode_session_id` mapping and per-action idempotency checkpoints in `--state-dir` so subsequent turns (`plan` -> `implement` -> `revise`) reuse context and restarts never double-push.
 - **Hardened per-task worktrees:** Prepares an isolated Git worktree per task on `refs/heads/work/<task-id>` from `base_ref` (default `refs/heads/main`), commits, and pushes the resulting candidate SHA.
 - **Live cancellation:** Watches the project SSE event stream and calls OpenCode's `AbortSession` immediately when the execution is cancelled.

@@ -25,34 +25,46 @@ flowchart LR
 | Dimension | Pattern A — In-container harness | Pattern B — Option 1 worktree service | Pattern C — Option 2 sandbox mode |
 |---|---|---|---|
 | **Pipelines** | [`pattern-a-implement.yaml`](pattern-a-implement.yaml), [`pattern-a-verify-review.yaml`](pattern-a-verify-review.yaml), [`pattern-a-merge.yaml`](pattern-a-merge.yaml) | [`pattern-b-worktree-sdlc.yaml`](pattern-b-worktree-sdlc.yaml) | [`pattern-c-sandbox-polyglot.yaml`](pattern-c-sandbox-polyglot.yaml) + [`opencode-sandbox-values.yaml`](opencode-sandbox-values.yaml) |
-| **Execution model** | Ephemeral container Job per stage (`kodema harness exec`) | Persistent per-project OpenCode v2 service (`--mode worktree`) | Persistent OpenCode v2 reasoning pod (`--mode sandbox`) + ephemeral `kodema sandbox serve` Jobs |
-| **Session persistence** | Stateless per action (handoffs via Git + KV) | Durable `task_id -> opencode_session_id` across turns | Durable `task_id -> opencode_session_id` across turns |
-| **Toolchains** | Any custom harness image | Local toolchain inside the OpenCode service host/pod | Stock upstream images per stage (`golang:1.24`, `node:22`, `python:3.12`) |
-| **Service-account roles** | None (execution token `kodex.*` only) | **No `engineer` role** (`roles: []` + `RW+ refs/heads/work/`) | **Requires `engineer` role** (inline sandbox `pipeline.start` / `execution.cancel` / ephemeral token secrets) |
-| **Concurrency** | Unlimited (Kubernetes Jobs / Podman) | `--max-concurrency 1` (stock `opencode serve`); `--max-concurrency > 1` with `--per-turn-proxy-routing` + `X-OpenCode-Session` plugin | `--max-concurrency 1` per OpenCode v2 server instance |
-| **Best fit** | Maximum isolation, zero long-lived agent pods | Fast iterative multi-turn coding on one repo | Polyglot repos & strict blast-radius separation on Kubernetes |
+| **Execution model** | Ephemeral container Job per stage (`kodema harness exec`) | Persistent per-project harness service (`kodema agent up --kind opencode\|claude\|codex\|pi` or `kodema services --kind ...`) | Persistent OpenCode v2 reasoning pod (`--mode sandbox`) + ephemeral `kodema sandbox serve` Jobs |
+| **Session persistence** | Stateless per action (handoffs via Git + KV) | Durable `task_id -> session_id` across turns + automatic KV transcript write-back | Durable `task_id -> opencode_session_id` across turns |
+| **Toolchains** | Any custom harness image | Local toolchain inside the service host/pod | Stock upstream images per stage (`golang:1.24`, `node:22`, `python:3.12`) |
+| **Service-account roles** | None (execution token `kodex.*` only) | **No `engineer` role** (`roles: []`; provisioned repos auto-grant `@service` on `refs/heads/work/`) | **Requires `engineer` role** (inline sandbox `pipeline.start` / `execution.cancel` / ephemeral token secrets) |
+| **Concurrency** | Unlimited (Kubernetes Jobs / Podman) | `--max-concurrency 4` by default for `claude`/`codex`/`pi`; `1` for stock `opencode serve` (`> 1` with `--per-turn-proxy-routing` + `X-OpenCode-Session` plugin) | `--max-concurrency 1` per OpenCode v2 server instance |
+| **Best fit** | Maximum isolation, zero long-lived agent pods | Fast iterative multi-turn coding & shared task threads (`kodema task chat`) | Polyglot repos & strict blast-radius separation on Kubernetes |
 
 ---
 
-## Starting point: your user harness as PM & Orchestrator
+## Starting point: zero-config local setup & shared task threads
 
-Before running any 24/7 service, connect your everyday AI harness (**Claude
-Code**, **Codex**, **OpenCode**, or **Cursor**) to a local Podman Kodema
-instance with zero Kubernetes setup and zero local app builds:
+Start a local Podman Kodema instance, bootstrap a project and governed
+repository with `kodema init`, launch a local harness agent with
+`kodema agent up`, and converse on shared task threads (or connect your user
+harness over MCP as **PM & Orchestrator**):
 
 ```sh
 kodema up
 source ~/.kodema/instances/default/env.sh
+unset KODEMA_PROJECT
+kodema init shop                         # creates project + governed repo "shop" and sets active context
 printf '%s' "$ANTHROPIC_API_KEY" | kodema secret set ANTHROPIC_API_KEY --stdin   # or OPENAI_API_KEY / OPENCODE_API_KEY, or --value-file <path>
+
+# Option 1: Launch a local agent and collaborate in a live task thread:
+kodema agent up --kind claude --model claude-sonnet-4-6   # or --kind opencode|codex|pi
+kodema task create --title "Add checkout validation"
+kodema task prompt <task-id> "Outline the approach" --mode plan --repo shop
+kodema task chat <task-id> --mode implement --repo shop
+
+# Option 2: Connect your everyday harness over MCP as PM & Orchestrator:
 kodema mcp install claude                # or codex, opencode, cursor
 kodema docs install --target agents      # or claude, opencode, all
 ```
 
-Collaborate with your harness over MCP to store specs in KV (`kv_put`), apply
-these pipelines (`pipeline_apply`), create and drive multi-stage tasks
-(`task_create`, `task_start`, `execution_inspect`, `execution_logs_read`),
-iterate through 3-way review gates (`execution_request_resolve` with `pass`,
-`revise`, or `fail`), and close tasks (`task_complete`).
+Collaborate via `kodema task chat` / `kodema task prompt` or over MCP to store
+specs in KV (`kv_put`), apply these pipelines (`pipeline_apply`), create and
+drive multi-stage tasks (`task_create`, `task_start`, `execution_inspect`,
+`execution_logs_read`), iterate through 3-way review gates
+(`execution_request_resolve` with `pass`, `revise`, or `fail`), and close tasks
+(`task_complete`).
 
 ---
 
@@ -107,27 +119,36 @@ kodema task run --title "Add checkout validation" \
 
 ---
 
-## Pattern B: Option 1 per-project OpenCode service (`--mode worktree`)
+## Pattern B: Option 1 per-project worktree service (`--mode worktree`)
 
 [`pattern-b-worktree-sdlc.yaml`](pattern-b-worktree-sdlc.yaml) dispatches
-`plan`, `implement`, and `ai_review` turns to a persistent per-project OpenCode
-v2 service (`service/opencode-shop`), followed by deterministic verification and
-a human `role/reviewer` gate:
+`plan`, `implement`, and `ai_review` turns to a persistent per-project harness
+service (`service/opencode-shop`, or swap in `service/claude-shop`,
+`service/codex-shop`, or `service/pi-shop`), followed by deterministic
+verification using `kodema step checkout` + `kodema step capture` and a human
+`role/reviewer` gate with optional input defaults (`target_ref: refs/heads/main`,
+`expected_base: auto`):
 
-- **Minimal privileges:** Requires **no `engineer` role** on `opencode-shop`
-  (only project membership / service enablement plus `RW+ refs/heads/work/` in
-  `admin/conf/git.conf`).
-- **Session & worktree isolation:** Reuses one durable OpenCode session per
-  `task_id` across `plan`, `implement`, `revise`, and `ai_review`, while
-  isolating each task in its own local Git worktree
-  (`refs/heads/work/<task-id>`).
+- **Minimal privileges & zero-config Git access:** Requires **no `engineer`
+  role** (`roles: []`). Repositories created via `kodema init` or
+  `kodema repo create` automatically grant project-scoped `@service` principals
+  `RW+` on `refs/heads/work/`; use `kodema repo grant` only for custom refs.
+- **One-command local bootstrap:** Start the service locally with
+  `kodema agent up --project shop --model openai/gpt-5` (or
+  `--kind claude|codex|pi`), inspect it offline with `kodema agent status` /
+  `kodema agent logs -f`, and interact via `kodema task chat <task-id>` or
+  `kodema task prompt <task-id> "..."`.
+- **Session & worktree isolation:** Reuses one durable session per `task_id`
+  across `plan`, `implement`, `revise`, and `ai_review`, isolates each task in
+  its own local Git worktree (`refs/heads/work/<task-id>`), and writes
+  secret-redacted transcripts back to KV + task comments automatically.
 - **Attributed LLM proxy:** Routes LLM calls through Kodema's attributed
   `kodsvc.` proxy with `X-Kodema-Execution` and `X-Kodema-Action` headers,
-  enforcing pipeline/task budgets and aborting sessions immediately on
-  execution cancellation.
+  enforcing pipeline/task budgets and aborting turns immediately on execution
+  cancellation.
 
 <details>
-<summary>Launch command for Option 1 worktree service (OpenCode v2)</summary>
+<summary>Manual / server launch command for Option 1 worktree service (OpenCode v2)</summary>
 
 Provision the service account and credential (`0600` atomic write, omitting
 plaintext from stdout), start `opencode serve --hostname 127.0.0.1 --port 4096`

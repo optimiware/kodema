@@ -127,6 +127,21 @@ func TestAgenticSDLCExamplePipelinesValidate(t *testing.T) {
 	t.Run("pattern-b worktree opencode contracts", func(t *testing.T) {
 		decoded := decodeExample(t, "agentic-sdlc/pattern-b-worktree-sdlc.yaml")
 		assertKinds(t, "agentic-sdlc/pattern-b-worktree-sdlc.yaml", decoded, "request", "request", "container", "request", "request")
+		defaults := make(map[string]string, len(decoded.InputSpecs))
+		for _, spec := range decoded.InputSpecs {
+			if spec.Default != nil {
+				defaults[string(spec.Key)] = *spec.Default
+			}
+		}
+		if defaults["target_ref"] != "refs/heads/main" || defaults["expected_base"] != "auto" {
+			t.Fatalf("pattern-b defaults = %+v; want target_ref=refs/heads/main and expected_base=auto", defaults)
+		}
+		verifyCmds := strings.Join(decoded.Actions[2].Container.Commands, "\n")
+		for _, want := range []string{"kodema step checkout", "kodema step capture"} {
+			if !strings.Contains(verifyCmds, want) {
+				t.Fatalf("pattern-b verify action must demonstrate %q", want)
+			}
+		}
 		planSubj := validateOpenCodeActionContract(t, "agentic-sdlc/pattern-b-worktree-sdlc.yaml", decoded.Actions[0])
 		if planSubj.Mode != opencode.OpenCodeModePlan {
 			t.Fatalf("plan mode = %q; want plan", planSubj.Mode)

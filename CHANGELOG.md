@@ -1,5 +1,125 @@
 # Changelog
 
+## 0.9.0
+
+Added:
+
+- **Compile-time `uses:` templates, `git://` plugin templates, and template-declared `scripts:` (#132, #142):**
+  Added compile-time pipeline templates expanding into canonical flat YAML
+  before storage or admission: embedded built-ins (`kodema/opencode@v1`,
+  `kodema/verify-go@v1`, `kodema/verify-node@v1`, `kodema/review-gate@v1`,
+  `kodema/merge-main@v1`), local `./` templates confined to the pipeline
+  directory, and tenant Git plugin templates (`git://<repo>/<path>@<ref>` and
+  multi-segment `git://<repo>//<path>@<ref>`) authorized against committed
+  `admin/conf/git.conf` read rules via the Git companion `export-template`
+  endpoint and `POST /api/v1/projects/{project}/pipelines/render`. Templates may
+  declare `scripts:` (auto-pinning relative entries inside `git://` templates to
+  the resolved 40-hex commit SHA), inspected and expanded via
+  `kodema pipeline templates [show <ref>]` and `kodema pipeline render <file>`.
+- **Git-backed `scripts:` mounts (`/kodema/scripts` on `PATH`) (#135):**
+  Pipelines and container actions can mount read-only executable bundles from
+  tenant Git repositories at `/kodema/scripts` appended to `PATH` strictly after
+  `/kodema/bin` (enforcing 4 repos, 64 files, and 512 KiB unpacked per
+  container, admission-time `admin/conf/git.conf` read authorization, and exact
+  40-hex commit SHA pinning).
+- **Built-in in-container `kodema step` commands (#133):**
+  Added `kodema step <in|out|checkout|capture|push-work|merge>` to `/kodema/bin/kodema`
+  to replace repetitive shell boilerplate for reading inputs/outputs, writing
+  literal or KV-backed outputs, checking out repos, streaming/capturing bounded
+  command logs to KV while preserving exit codes, pushing work branches, and
+  fast-forward or rebase merges with `-o kodema.decision_id=...`.
+- **Optional pipeline inputs with defaults and `expected_base: auto` (#130):**
+  Pipeline `inputs:` now accept structured typed declarations
+  (`{key, kind?, required?, default?}`) with clean omission of absent optional
+  inputs from `/kodema/inputs/` and request subjects, plus `expected_base: auto`
+  / `auto:<ref>` (and CLI `--expected-base-from-ref <ref>`) to resolve and pin
+  the target ref's exact HEAD SHA at execution admission.
+- **Universal `HarnessDriver` & multi-harness agentic services (#139):**
+  Added universal harness runtime support for `kodema services --kind claude`,
+  `--kind codex`, and `--kind pi` alongside `opencode`, with per-turn loopback
+  LLM proxy isolation (`/turn/{exec}/{action}/llm/*`), ambient API-key
+  scrubbing, Unix process-group (`-pgid`) cleanup, persistent task-to-session
+  state, isolated per-task Git worktrees, and live `event.publish` tool
+  progress.
+- **One-command local agent bootstrap (`kodema agent up|status|logs|down`) (#138, #141):**
+  Added `kodema agent up [name] [--kind opencode|claude|codex|pi]` to create or
+  reuse `<kind>-<project>` (`roles: []`), issue a `0600` credential, isolate
+  `XDG_*` state for OpenCode or run single-process CLI harness services for
+  `claude`/`codex`/`pi` (with `--provider`, `--harness-bin`, `--harness-arg`,
+  and `--max-concurrency`), paired with offline `status [--all] [--kind]`,
+  `logs`, and `down`.
+- **Shared task threads, `kodema task comment`, and interactive `prompt`/`chat` loop (#136, #137):**
+  Added `task.comment` (`kodema task comment`), chronological thread rendering
+  and `--expand-refs` inline KV inspection on `kodema task show`, `mode: chat`
+  plus automatic secret-redacted KV transcript and `task.comment` write-back on
+  harness turns, and interactive `kodema task prompt` / `kodema task chat`
+  (with live SSE streaming, `--watch`, `/note`, `/mode`, `/run`, `/status`, and
+  `/quit`).
+- **Zero-config onboarding (`kodema init`, `kodema use`, and declarative `kodema repo`) (#129, #134):**
+  Added `kodema init <name>` (creating project + 1-to-1 repository + active
+  context), `kodema use [<project>|-|--clear]`, collision-free
+  project-namespaced `kodema repo create <name>` (with `--open`, `--empty`, and
+  `--path` escape hatch), automatic initial root commit and `@service` `RW+`
+  access on `refs/heads/work/`, and declarative `kodema repo grant` /
+  `kodema repo protect` (`repository.grant`, `repository.protect`).
+
+Changed:
+
+- **Simplified permission defaults & tenant membership ergonomics (#131):**
+  Made human `admin` an operational superset of `engineer`/`operator`/`viewer`
+  while preserving four-eyes `reviewer` separation, enabled `engineer`
+  self-service for projects, project repositories, and project-scoped services,
+  allowed all human roles on `membership.list` and `admin`/`reviewer`/`operator`
+  on `task.comment`, added tenant-scoped `/api/v1/memberships`, and defaulted
+  `kodema member` commands to tenant scope unless `--project`/`-p` is explicitly
+  passed.
+- **Separate `ServiceMaxTTL` from execution `MaxTTL` and credential CLI ergonomics (#127):**
+  Separated `ServiceMaxTTL` (default `30d`, configurable via
+  `--service-credential-max-ttl` / `KODEMA_SERVICE_CREDENTIAL_MAX_TTL`) from
+  execution credential `MaxTTL` (`8h`), raised `kodema up` Git service
+  credential TTL to `30d`, raised CLI default service credential TTL to `24h`
+  with day suffixes (`7d`/`30d`), and added atomic `0600` `--out <path>` and
+  `--rotate-if-present` on `kodema service credential issue`.
+- **Rename OpenCode `--mode brain` to `--mode sandbox` and set `git safe.directory=/workspace` (#108, #109):**
+  Renamed OpenCode sandbox mode flag and Helm overlay naming to `sandbox` and
+  configured `git safe.directory=/workspace` for container workloads.
+- **Documentation & contract-tested examples refresh:**
+  Updated `README.md`, `docs/runbooks/quickstart.md`,
+  `docs/runbooks/llm-proxy-harnesses.md`, embedded `internal/docs/content/*`,
+  and `examples/` (adding `examples/pipelines/scripts-mount.yaml`, `git://`
+  template plugin docs, and modernized Pattern B worktree SDLC with
+  `kodema step` and `expected_base: auto`).
+
+Fixed:
+
+- **Tier 1 onboarding & Gemini `x-goog-api-key` LLM proxy support (#128):**
+  Added `x-goog-api-key` credential extraction, scrubbing, and upstream
+  forwarding on `/llm/<provider>/*` (and `--llm-provider ...,auth=x-goog-api-key`),
+  failed fast on unborn/missing `base_ref` in OpenCode worktrees with structured
+  `slog` logging, added `session: reuse|fresh` with auto-fresh on `fix` or
+  post-`budget_exceeded`, validated saved human session expiry in
+  `kodema mcp install`, and returned clear HTTP `409 Conflict` errors naming
+  duplicate service IDs.
+- **Merge coordinator disjoint rebase, non-wedging fail settlement, and Helm support (#126):**
+  Enabled automatic disjoint rebase on moved `target_ref` (refusing no-op
+  rebases), non-wedging `fail` settlement on confirmed pre-push / `pre-receive`
+  refusals with sanitized diagnostics, SSE wakeup with exponential backoff, and
+  first-class Helm / `kodema up` deployment for `merge_coordinator`.
+- **Tenant-scoped enforcing services & cross-project `actor.verify`/`resource.report` (#125):**
+  Allowed tenant-wide `admin` to manage tenant-scoped service accounts
+  (`--tenant-wide` / `/api/v1/services`), resolved bound resource owning
+  projects for tenant-scoped enforcing services, and provisioned `kodema up`'s
+  Git service as tenant-scoped.
+- **OpenCode v2 `X-OpenCode-Session` proxy turn binding & sandbox v2 config (#124):**
+  Bound concurrent OpenCode proxy turns via `X-OpenCode-Session` and updated
+  sandbox mode configuration to OpenCode v2.
+- **Local `budgets.pricing` defaults, `env.sh` tenant-admin export, and diagnostics (#107, #110, #122, #123):**
+  Seeded conservative local wildcard `budgets.pricing` defaults in `kodema up`
+  and `deploy/k3s/values.yaml` with improved HTTP `501` hints (#122), exported
+  `tenant-admin-token` in `env.sh` and warned on project-scoped MCP tokens
+  (#123), named missing secrets and dropped misleading log hints for unstarted
+  actions (#110), and closed Podman-to-Kubernetes parity gaps (#107).
+
 ## 0.8.2
 
 Fixed:

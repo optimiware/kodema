@@ -70,6 +70,7 @@ actions:
 - `actions` (required): ordered non-empty list of container or request actions.
 - `inputs` (optional): declared admission inputs. Each item is either a legacy required string name (for example `repository`) or a structured mapping `{key, kind?, required?, default?}` (mutually exclusive aliases `name` for `key` and `optional` for `!required`), where `kind` is `string` (default), `number`, or `boolean`, `required` defaults to `false`, and `default` provides a typed fallback when omitted. Omitted optional inputs without a `default` stay absent from `/kodema/inputs/` and are cleanly omitted from resolved request `subject` maps rather than failing or emitting empty strings. Setting `expected_base` to `auto` or `auto:<ref>` (directly, via a pipeline input `default: auto`, or via CLI `--expected-base-from-ref <ref>`) resolves the target ref HEAD on the project's registered Git repository at admission time—querying the configured Git companion live (with `resource_id` verified against `conf/git.conf`) or falling back to committed verified `git.ref.updated` events only when no Git companion is configured—and snapshots that exact commit SHA into the admitted execution inputs so approvals stay strictly SHA-pinned (failing closed if the ref is unborn/deleted or the repository is unregistered/out of scope).
 - `env` (optional): pipeline-level literal string environment variables inherited by container actions.
+- `scripts` (optional): pipeline-level Git-backed script mounts inherited by every container action (merged and deduplicated with action-level `scripts:`, up to 4 total mounts per container; see [Git-backed script mounts](#git-backed-script-mounts-scripts)).
 - `completes_task` (optional boolean, default `true`): when `false`, succeeding leaves an associated open task `open` so later stages can run on the same task before explicit `task.complete`.
 - `budget` (optional): execution-level active LLM budget with at least one of `max_tokens` (positive integer, up to `1000000000`) or `max_cost_usd` (positive finite number, up to `1000000.0`). Combined with installation defaults (stricter limit wins) and enforced live by the LLM proxy before upstream calls (`429` / `budget_exceeded`). Cost budgets match pricing rates from `budgets.pricing` in `models.json` by exact model, `provider/*`, or `*`; `kodema up` (and `deploy/k3s/values.yaml`) seeds conservative local estimate rates by default (while preserving explicit `--models-file` verbatim), whereas production fails closed (`501` / `unsupported_capability`) until explicit pricing is configured.
 - `repository`, `service`, `on.push` (optional): Git push trigger binding (see below).
@@ -82,16 +83,17 @@ actions:
   - `secrets`: declared secret names resolved at activation.
   - `outputs`: declared UTF-8 keys (up to 8 keys, 4 KiB max each at submission; store larger payloads in the project KV store via `kodema kv put` and pass the `kv:sha256:...` key as an output).
   - `caches`: up to 8 lowercase cache slugs (`^[a-z0-9][a-z0-9._-]{0,62}$`) mounted writable at `/kodema/cache/<name>`, scoped strictly per `(tenant, project, cache_name)` and persisted across executions. Caches are explicitly **non-authoritative** (never a source of security or verification truth).
+  - `scripts`: Git-backed script mounts merged with top-level `scripts:` (up to 4 total mounts per container) projected read-only at `/kodema/scripts` on `PATH` after `/kodema/bin`.
   - `budget`: per-action active LLM budget (`max_tokens` and/or `max_cost_usd`), enforced alongside execution and task budgets.
   - `timeout`: action duration (`1m` to `720h`).
   - `resources`: `memory` and/or `cpu`.
-- Exit code `0` succeeds; nonzero fails. Commands run in `/workspace` with `/kodema/bin` appended to `PATH`.
+- Exit code `0` succeeds; nonzero fails. Commands run in `/workspace` with `/kodema/bin` (and `/kodema/scripts` when `scripts:` are mounted) appended to `PATH`.
 - `KODEMA_URL`, `KODEMA_EXECUTION`, `KODEMA_ACTION`, `KODEMA_TASK` and secret name `KODEMA_TOKEN` are reserved and refused at apply. Runtime-supplied `KODEMA_CA_FILE`, `KODEMA_GIT_URL`, `KODEMA_LLM_<PROVIDER>_BASE_URL`, and `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_*` / `GIT_CONFIG_VALUE_*` cannot be shadowed when configured by the installation. Secrets owned by configured LLM proxy providers cannot be mounted into containers via `secrets: [...]`; workloads authenticate to `/llm/<provider>/*` with `/kodema/secrets/KODEMA_TOKEN` (or `kodema harness exec`).
 
 ## Request actions
 
 - Required: `name`, `request` (`role/<role>` or `service/<id>`), `subject`.
-- Optional: `timeout` (defaults to the installation default), `outputs` (declared response keys provided by the responder). Request actions cannot declare `caches`, `budget`, `commands`, `env`, `secrets`, or `resources`.
+- Optional: `timeout` (defaults to the installation default), `outputs` (declared response keys provided by the responder). Request actions cannot declare `caches`, `scripts`, `budget`, `commands`, `env`, `secrets`, or `resources`.
 - Runs **no container** and revokes the execution credential while waiting, while retaining `/workspace` for subsequent actions.
 - `subject` values must be literals or direct lookups only: `{from: inputs.<key>}` or `{from: <earlier-action>.outputs.<key>}`. No string interpolation, self-references, or forward references. When `{from: inputs.<key>}` references an optional input without a default that was omitted at admission, that field is omitted cleanly from the resolved subject map (while missing required inputs or earlier outputs still fail closed).
 - Resolution accepts three decisions: `pass`, `revise`, and `fail`:
@@ -119,6 +121,30 @@ actions:
     commands:
       - git clone "$KODEMA_GIT_URL/shop/web" /workspace/repo
       - git -C /workspace/repo checkout --detach "$(cat /kodema/inputs/commit)"
+```
+
+## Git-backed script mounts (`scripts:`)
+
+Pipelines and container actions may mount reusable executables and helper libraries directly from tenant Git repositories without installing `git` or baking custom container images:
+
+- **Declaration scopes:** Declare `scripts:` at the pipeline top level (inherited by every container action) and/or on individual container actions. Pipeline-level and action-level mounts merge and deduplicate in declaration order. Request actions cannot declare `scripts:`.
+- **Syntax:** Each entry is either a shorthand string `<repo>[@<ref>]` (where omitted `@<ref>` defaults to `refs/heads/main`, bare `<ref>` normalizes to `refs/heads/<ref>`, and explicit `refs/heads/...`, `refs/tags/...`, or 40-hex commit SHAs are accepted) or a mapping `{repository, ref?, path?}` (where `path` selects a subdirectory inside the repository; omitted `path` follows the discovery order `bin/` → `scripts/` → `.kodema/bin/` → executable regular root files). The reserved `admin` repository is always refused.
+- **Admission authorization & SHA pinning:** At execution admission, the server authorizes the starting actor for read (`R`) access on each repository against committed `admin/conf/git.conf` rules and resolves every ref to an exact lowercase 40-hex commit SHA stored on the admitted execution—so retries and restarts always materialize the exact same tree.
+- **Container projection & `PATH`:** Materialized files are mounted read-only at `/kodema/scripts` (preserving nested subdirectories and executable file modes) and `/kodema/scripts` is appended to `PATH` strictly **after** `/kodema/bin` (so mounted scripts can never shadow `kodema` or base image binaries).
+- **Hard bounds:** At most **4** script mounts per container action, **64** materialized files total across all mounts in a container, and **512 KiB** total unpacked bytes across all mounts in a container. Symlinks, traversal paths, and reserved `kodema` top-level entries are refused.
+
+```yaml
+scripts:
+  - platform/toolkit@refs/tags/v1
+actions:
+  - name: deploy
+    image: registry.example.com/alpine@sha256:49f756463ad9dcfb9b6ade54d7d6f15476e7214f46a65b4b0c55d46845b12f70
+    scripts:
+      - repository: platform/release-tools
+        ref: refs/tags/v2.1.0
+        path: scripts/deploy
+    commands:
+      - release-check      # resolved from /kodema/scripts on PATH
 ```
 
 ## Compile-time templates (`uses:`)
