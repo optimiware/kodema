@@ -668,15 +668,32 @@ func TestInitCommand(t *testing.T) {
 		}
 		for _, want := range []string{
 			"project_id\tpomodoro",
+			"name\tpomodoro",
+			"version\t1",
 			"active_project\tpomodoro",
 			"repository\tpomodoro",
 			"resource_id\tgit-pomodoro",
 			"default_branch\tmain",
+			"policy\tprotected (main requires review approval; use --open for unprotected)",
 			"clone_url\thttps://127.0.0.1:8443/git/pomodoro.git",
 		} {
 			if !strings.Contains(out.String(), want) {
 				t.Fatalf("init stdout missing %q:\n%s", want, out.String())
 			}
+		}
+
+		// Default init JSON schema omits policy (strictly unchanged).
+		out.Reset()
+		errOut.Reset()
+		if code := cli.RunWithDeps(context.Background(), cli.Config{ServerURL: "https://kodema.example.com", Output: cli.OutputJSON}, []string{"init", "pomodoro"}, ports, deps); code != cli.ExitSuccess {
+			t.Fatalf("init json exit=%d stderr=%q", code, errOut.String())
+		}
+		var defaultJSON map[string]any
+		if err := json.Unmarshal(out.Bytes(), &defaultJSON); err != nil {
+			t.Fatalf("decode default init json %q: %v", out.String(), err)
+		}
+		if _, hasPolicy := defaultJSON["policy"]; hasPolicy {
+			t.Fatalf("default init json unexpectedly carried policy field: %v", defaultJSON)
 		}
 
 		// Subsequent project-scoped command uses active project "pomodoro" automatically.
@@ -686,13 +703,13 @@ func TestInitCommand(t *testing.T) {
 			t.Fatalf("repo list after init exit=%d stderr=%q", code, errOut.String())
 		}
 		var listReq api.RepositoryListRequest
-		_ = json.Unmarshal(seen[2].Request.Input, &listReq)
+		_ = json.Unmarshal(seen[len(seen)-1].Request.Input, &listReq)
 		if listReq.ProjectID != "pomodoro" {
 			t.Fatalf("repo list project_id = %q; want pomodoro", listReq.ProjectID)
 		}
 	})
 
-	t.Run("json output and --open --empty forwards policy open and init false", func(t *testing.T) {
+	t.Run("json and table output with --open --empty forwards policy open and init false", func(t *testing.T) {
 		fs := newFakeFS()
 		deps := cli.CommandDeps{Env: envMap(map[string]string{"KODEMA_CONFIG_DIR": "/tmp/init-open-cfg"})}
 
@@ -750,6 +767,22 @@ func TestInitCommand(t *testing.T) {
 		}
 		if decoded.ProjectID != "demo" || decoded.Name != "Demo App" || decoded.ActiveProject != "demo" || decoded.Policy != "open" || decoded.Repository.CloneURL != "https://127.0.0.1:8443/git/demo.git" {
 			t.Fatalf("decoded init json = %+v", decoded)
+		}
+
+		// Table output with --open displays `policy\topen` (not protected).
+		out.Reset()
+		errOut.Reset()
+		code = cli.RunWithDeps(context.Background(), cfg, []string{
+			"init", "demo", "--name", "Demo App", "--default-branch", "trunk", "--open", "--empty",
+		}, ports, deps)
+		if code != cli.ExitSuccess {
+			t.Fatalf("init --open --empty table exit=%d stderr=%q", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), "policy\topen\n") {
+			t.Fatalf("init --open table missing policy\\topen:\n%s", out.String())
+		}
+		if strings.Contains(out.String(), "protected") {
+			t.Fatalf("init --open table unexpectedly mentioned protected:\n%s", out.String())
 		}
 	})
 

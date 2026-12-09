@@ -144,7 +144,14 @@ main() {
 	if ! command -v podman >/dev/null 2>&1; then
 		say "'kodema up' needs rootless Podman 5 or newer: https://podman.io/docs/installation"
 	fi
-	say "start a local Kodema with: kodema up"
+	if [ "$binaries" = kodema ]; then
+		say "next steps:"
+		say "  kodema up                           start a local Kodema stack on Podman"
+		say "  kodema docs quickstart              read built-in offline docs ('kodema docs' lists all topics)"
+		say "  kodema docs install --target all    install Kodema docs as an AI harness skill (Claude/OpenCode/Codex)"
+	else
+		say "start a local Kodema with: kodema up"
+	fi
 }
 
 main "$@"

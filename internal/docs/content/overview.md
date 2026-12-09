@@ -2,7 +2,7 @@
 
 Kodema is an API-first, multi-tenant software factory that runs coding agents, container pipelines, and agentic services on Kubernetes (or local Podman).
 
-## Fastest path: your harness as PM & Orchestrator
+## Fastest path
 
 You do not need Kubernetes or local app builds to deliver software with Kodema:
 
@@ -11,23 +11,27 @@ You do not need Kubernetes or local app builds to deliver software with Kodema:
    kodema up
    source ~/.kodema/instances/default/env.sh
    ```
-   This starts the local control plane, Git companion, and Podman container runtime with zero Kubernetes setup.
-2. **Configure LLM provider key(s) in the control plane:**
+   This starts the local control plane, Git companion, LLM proxy, and Podman container runtime with zero Kubernetes setup.
+2. **Bootstrap a project, default repo, and active context:**
+   ```sh
+   kodema init myapp                      # pass --open for unprotected main while prototyping
+   ```
+   Creates project `myapp`, provisions its default repository `myapp` (protected `main` by default), and sets `myapp` as the active project (`kodema use`).
+3. **Configure LLM provider key(s) in the control plane:**
    ```sh
    printf '%s' "$ANTHROPIC_API_KEY" | kodema secret set ANTHROPIC_API_KEY --stdin
    # or OPENAI_API_KEY / OPENCODE_API_KEY, or --value-file <path>
    ```
    Workload containers and agentic services call Kodema's LLM proxy (`/llm/<provider>/*`) and never hold raw provider API keys.
-3. **Connect your user harness (Claude Code, Codex, OpenCode, Cursor) via MCP + embedded docs/skill:**
-   ```sh
-   kodema mcp install claude              # or codex, opencode, cursor (--print to preview)
-   kodema docs install --target agents    # or claude, opencode, all
-   ```
-4. **Collaborate with your harness as PM & Orchestrator — zero local app builds:**
-   - Do **not** write application code directly on the user's laptop or run local builds/tests to deliver features.
-   - Instead, collaborate with the user to clarify requirements, store specs or plans in the project KV store (`kv_put` -> `kv:sha256:...`), create/manage tasks (`task_create`, `task_create_and_start`, `task_start`), apply pipelines (`pipeline_apply`), inspect executions and logs (`execution_inspect`, `execution_logs_read`), answer questions (`task_reply`), resolve review gates (`execution_request_resolve` with `pass | revise | fail`), and close tasks (`task_complete`).
-   - All coding, testing, verification, review, and protected Git merges run inside isolated Kodema containers or project-scoped agentic services.
-5. **Graduate smoothly to 24/7 automation:** The exact same tasks, KV artifacts, and pipelines move seamlessly from interactive user-harness orchestration to an automated `kodsvc.` service account dispatcher, per-project OpenCode service (`kodema services --kind opencode --mode worktree` or `--mode sandbox` with `kodema sandbox serve`), and `service/merge-coordinator` (`kodema services --kind merge_coordinator`).
+4. **Drive delivery via the CLI agent/pipeline loop or a connected MCP harness:**
+   - **Local agent CLI & pipelines:** Start a local worktree agent with `kodema agent up --kind opencode --model <provider/model>` (or `--kind claude|codex|pi`), create a task (`kodema task create`), iterate with `kodema task prompt <task-id> "..." --mode implement` or `kodema task chat <task-id>`, and review/merge branches with built-in templates (`kodema pipeline templates`, `kodema/review-gate@v1`, `kodema/merge-main@v1`, `kodema inbox`, `kodema approve`).
+   - **Connected user harness (MCP PM & Orchestrator mode):** Install MCP and embedded docs/skills:
+     ```sh
+     kodema mcp install claude              # or codex, opencode, cursor (--print to preview)
+     kodema docs install --target agents    # or claude, opencode, all
+     ```
+     Do **not** write application code directly on the user's laptop or run local builds/tests to deliver features. Collaborate with the user to clarify requirements, store specs or plans in the project KV store (`kv_put` -> `kv:sha256:...`), create/manage tasks (`task_create`, `task_create_and_start`, `task_start`), apply pipelines (`pipeline_apply`), inspect executions and logs (`execution_inspect`, `execution_logs_read`), answer questions (`task_reply`), resolve review gates (`execution_request_resolve` with `pass | revise | fail`), and close tasks (`task_complete`). All coding, testing, verification, review, and protected Git merges run inside isolated Kodema containers or project-scoped agentic services.
+5. **Graduate smoothly to 24/7 automation:** The exact same tasks, KV artifacts, and pipelines scale from local worktree agents (`kodema agent up`) and interactive MCP orchestration to 24/7 production/server deployments running `kodema services --kind opencode --mode worktree|sandbox` (or `--kind claude|codex|pi`) and `kodema services --kind merge_coordinator` backed by scoped `kodsvc.` service accounts.
 
 ## Core model
 
@@ -76,6 +80,7 @@ Every project member and enabled project service account can read non-secret ope
 
 ## Further reading
 
+- `kodema://docs/quickstart` (`kodema docs quickstart`) — concise day-1 local walkthrough: `kodema up`, `init`, secrets, agents or MCP harness, and review/merge
 - `kodema://docs/pipelines` (`kodema docs pipelines`) — pipeline YAML schema, caches, budgets, `completes_task`, and execution rules
 - `kodema://docs/workload` (`kodema docs workload`) — container contract, `/kodema/*` files, `kodema harness exec`, caches, budgets, KV, and `kodema sandbox serve`
 - `kodema://docs/git-rules` (`kodema docs git-rules`) — Git service, `admin/conf/git.conf`, Decision IDs, and disjoint rebase approval

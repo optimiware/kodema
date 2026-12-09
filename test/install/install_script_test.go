@@ -151,6 +151,17 @@ func TestInstallScript(t *testing.T) {
 		if !strings.Contains(output, "is not on your PATH") {
 			t.Errorf("output does not mention PATH: %s", output)
 		}
+		for _, want := range []string{
+			"next steps:",
+			"kodema up",
+			"kodema docs quickstart",
+			"'kodema docs' lists all topics",
+			"kodema docs install --target all",
+		} {
+			if !strings.Contains(output, want) {
+				t.Errorf("output missing onboarding hint %q:\n%s", want, output)
+			}
+		}
 	})
 
 	t.Run("installs a named release into a named directory", func(t *testing.T) {
@@ -185,6 +196,12 @@ func TestInstallScript(t *testing.T) {
 		}
 		if !strings.Contains(output, "use 'kodactl run'") {
 			t.Errorf("output does not say which command runs a pipeline: %s", output)
+		}
+		if !strings.Contains(output, "start a local Kodema with: kodema up") {
+			t.Errorf("legacy release output missing kodema up hint:\n%s", output)
+		}
+		if strings.Contains(output, "kodema docs quickstart") || strings.Contains(output, "kodema docs install") {
+			t.Errorf("legacy release output should not advertise built-in docs commands:\n%s", output)
 		}
 	})
 

@@ -955,6 +955,13 @@ func Up(ctx context.Context, cfg UpConfig, stdout io.Writer) (_ StackDescriptor,
 	fmt.Fprintf(stdout, "  Shell env:  source %s\n", shellSingleQuote(envFilePath))
 	fmt.Fprintf(stdout, "  CLI login:  kodema --server %s --ca-file %s login\n",
 		shellSingleQuote(publicURL), shellSingleQuote(tlsBundle.CACertPath))
+	fmt.Fprintf(stdout, "  Docs:       kodema docs quickstart  ('kodema docs' lists all topics)\n")
+	fmt.Fprintf(stdout, "\nNext steps:\n")
+	fmt.Fprintf(stdout, "  1. Load local admin env:     source %s\n", shellSingleQuote(envFilePath))
+	fmt.Fprintf(stdout, "  2. Create a project + repo:  kodema init <project>\n")
+	fmt.Fprintf(stdout, "  3. Read version-locked docs: kodema docs quickstart\n")
+	fmt.Fprintf(stdout, "  4. Optional harness setup:   kodema mcp install <claude|opencode|codex|cursor>\n")
+	fmt.Fprintf(stdout, "                               kodema docs install --target <agents|claude|opencode|all>\n")
 	return desc, nil
 }
 

@@ -1105,6 +1105,21 @@ func TestStackUpStatusAndDownWithMockEngine(t *testing.T) {
 	if !strings.Contains(out.String(), wantLoginHint) {
 		t.Fatalf("Up stdout missing %q:\n%s", wantLoginHint, out.String())
 	}
+	wantEnvSource := fmt.Sprintf("source %s", shellSingleQuote(filepath.Join(desc.StateDir, "env.sh")))
+	for _, want := range []string{
+		"Shell env:  " + wantEnvSource,
+		"Docs:       kodema docs quickstart  ('kodema docs' lists all topics)",
+		"Next steps:",
+		"1. Load local admin env:     " + wantEnvSource,
+		"2. Create a project + repo:  kodema init <project>",
+		"3. Read version-locked docs: kodema docs quickstart",
+		"4. Optional harness setup:   kodema mcp install <claude|opencode|codex|cursor>",
+		"kodema docs install --target <agents|claude|opencode|all>",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("Up stdout missing %q:\n%s", want, out.String())
+		}
+	}
 
 	// The server container receives the practical workload resource defaults.
 	serverEnvText := fmt.Sprint(engine.env(t, "kodema-test-server"))

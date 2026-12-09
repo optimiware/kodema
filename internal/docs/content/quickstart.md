@@ -1,0 +1,91 @@
+# Kodema Quickstart
+
+Go from zero to a local Kodema stack, a project repo, a coding agent, and a governed review/merge on `main`.
+
+## 1. Start the local stack
+
+```sh
+kodema up
+source ~/.kodema/instances/default/env.sh
+```
+
+Starts the local control plane, Git companion, LLM proxy, and Podman runtime with zero Kubernetes setup.
+
+## 2. Bootstrap a project and repo
+
+```sh
+kodema init myapp
+```
+
+Creates project `myapp`, provisions default repo `myapp` (`main`), and sets the active project (`kodema use`). `main` is protected by default (execution + reviewer approval); pass `--open` for an unprotected `main` while prototyping (upgrade later with `kodema repo protect myapp`).
+
+## 3. Set an LLM provider key
+
+```sh
+printf '%s' "$ANTHROPIC_API_KEY" | kodema secret set ANTHROPIC_API_KEY --stdin
+# Alternatives: OPENAI_API_KEY or OPENCODE_API_KEY (or --value-file <path>)
+```
+
+Containers and agents call Kodema's LLM proxy (`/llm/<provider>/*`) and never hold raw provider keys.
+
+## 4. Drive work: local agent CLI or MCP harness
+
+**Local agent CLI loop** (`--kind opencode|claude|codex|pi` — pushes work to `refs/heads/work/<task-id>`):
+
+```sh
+kodema agent up --kind opencode --model <provider/model>
+kodema task create --title "Add health endpoint"
+kodema task prompt <task-id> "Implement /healthz with tests" --mode implement
+kodema task chat <task-id>              # interactive task thread alternative
+```
+
+**Connected user harness (MCP PM & Orchestrator):**
+
+```sh
+kodema mcp install claude              # or opencode, codex, cursor (--print to preview)
+kodema docs install --target agents    # or claude, opencode, all
+```
+
+## 5. Review and merge `work/<task-id>` to protected `main`
+
+List built-in templates offline (`kodema pipeline templates` / `kodema pipeline templates show <ref>`), including `kodema/review-gate@v1` (`resource`, `candidate`, `ref`, `expected_base`) and `kodema/merge-main@v1` (`image`, `branch`/`commit`/`from`, `target_ref`, `rebase`):
+
+```yaml
+# review-merge.yaml
+inputs: [resource_id, repository, candidate, expected_base]
+actions:
+  - name: review
+    uses: kodema/review-gate@v1
+    with:
+      resource: {from: inputs.resource_id}
+      ref: refs/heads/main
+      expected_base: {from: inputs.expected_base}
+      candidate: {from: inputs.candidate}
+  - name: merge
+    uses: kodema/merge-main@v1
+    with:
+      image: <digest-pinned-git-image>
+      branch: work/<task-id>
+      rebase: true
+```
+
+Run the pipeline and approve the waiting review gate:
+
+```sh
+kodema run review-merge.yaml --detach --expected-base-from-ref main \
+  --input resource_id=git-myapp --input repository=myapp --input candidate=<commit-sha>
+kodema inbox
+kodema approve <execution-id>
+```
+
+## 6. Useful day-1 commands
+
+```sh
+kodema status                   # Local stack status and endpoints
+kodema agent status             # Local agent process status (offline)
+kodema agent logs -f            # Stream local agent logs (offline)
+kodema logs <execution-id> -f   # Stream decoded execution container logs
+kodema down                     # Stop local stack (add --purge to wipe state & volumes)
+```
+
+Next: `kodema docs overview`, `kodema docs pipelines`, `kodema docs agentic-services`.

@@ -33,27 +33,60 @@ func TestDocsCommandOfflineReadListAllInstructionsAndInstall(t *testing.T) {
 		if code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"docs"}, ports, cli.CommandDeps{}); code != cli.ExitSuccess {
 			t.Fatalf("docs exit = %d; stderr=%q", code, errOut.String())
 		}
+		tableOut := out.String()
+		for _, want := range []string{
+			"Embedded offline documentation for this kodema binary:",
+			"TOPIC",
+			"Read a topic:      kodema docs <topic>  (start with: kodema docs quickstart)",
+			"Read all topics:   kodema docs --all",
+			"Install as skill:  kodema docs install --target <agents|claude|opencode|all>",
+		} {
+			if !strings.Contains(tableOut, want) {
+				t.Fatalf("docs table missing %q:\n%s", want, tableOut)
+			}
+		}
 		for _, topic := range docs.Topics() {
-			if !strings.Contains(out.String(), topic.Slug) || !strings.Contains(out.String(), topic.URI) {
-				t.Fatalf("docs table missing %q / %q:\n%s", topic.Slug, topic.URI, out.String())
+			if !strings.Contains(tableOut, topic.Slug) || !strings.Contains(tableOut, topic.URI) {
+				t.Fatalf("docs table missing %q / %q:\n%s", topic.Slug, topic.URI, tableOut)
 			}
 		}
 
-		ports, out, errOut = testPorts(nil)
-		if code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"docs", "--list", "--output", "json"}, ports, cli.CommandDeps{}); code != cli.ExitSuccess {
-			t.Fatalf("docs --list --output json exit = %d; stderr=%q", code, errOut.String())
-		}
-		var listed struct {
-			Topics []struct {
-				Slug string `json:"slug"`
-				URI  string `json:"uri"`
-			} `json:"topics"`
-		}
-		if err := json.Unmarshal(out.Bytes(), &listed); err != nil {
-			t.Fatalf("decode docs json: %v\n%s", err, out.String())
-		}
-		if len(listed.Topics) != len(docs.Topics()) {
-			t.Fatalf("docs json count = %d; want %d", len(listed.Topics), len(docs.Topics()))
+		for _, jsonArgs := range [][]string{
+			{"docs", "--output", "json"},
+			{"docs", "--list", "--output", "json"},
+		} {
+			ports, out, errOut = testPorts(nil)
+			if code := cli.RunWithDeps(context.Background(), cli.Config{}, jsonArgs, ports, cli.CommandDeps{}); code != cli.ExitSuccess {
+				t.Fatalf("%v exit = %d; stderr=%q", jsonArgs, code, errOut.String())
+			}
+			var raw map[string]any
+			if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
+				t.Fatalf("decode %v json: %v\n%s", jsonArgs, err, out.String())
+			}
+			if len(raw) != 1 {
+				t.Fatalf("%v json top-level keys = %v; want only topics", jsonArgs, raw)
+			}
+			var listed struct {
+				Topics []struct {
+					Slug        string `json:"slug"`
+					URI         string `json:"uri"`
+					Title       string `json:"title"`
+					Description string `json:"description"`
+				} `json:"topics"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &listed); err != nil {
+				t.Fatalf("decode docs json: %v\n%s", err, out.String())
+			}
+			wantTopics := docs.Topics()
+			if len(listed.Topics) != len(wantTopics) {
+				t.Fatalf("docs json count = %d; want %d", len(listed.Topics), len(wantTopics))
+			}
+			for i, want := range wantTopics {
+				got := listed.Topics[i]
+				if got.Slug != want.Slug || got.URI != want.URI || got.Title != want.Title || got.Description != want.Description {
+					t.Fatalf("docs json[%d] = %+v; want %q / %q", i, got, want.Slug, want.URI)
+				}
+			}
 		}
 	})
 
