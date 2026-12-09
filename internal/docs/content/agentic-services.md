@@ -72,7 +72,7 @@ Key properties:
 
 - **OpenCode v2 Basic Auth:** `kodema services --kind opencode` speaks the OpenCode v2 HTTP API (`/api/info`, `/api/session`, `/api/session/{id}/prompt`, `/api/experimental/session/{id}/wait`, `/api/session/{id}/message`, `/api/session/{id}/interrupt`, and `/api/experimental/mcp/{server}`). Authenticate against `opencode serve` with `--opencode-password-file` (`KODEMA_OPENCODE_PASSWORD_FILE`, recommended) or `--opencode-password` (`KODEMA_OPENCODE_PASSWORD`, falling back to `OPENCODE_PASSWORD`), which sends HTTP Basic Auth with username `opencode`.
 - **Model selection & `#variant`:** Pass `--model providerID/modelID` or `--model providerID/modelID#variant` (applied via OpenCode v2's `POST /api/session/{id}/model` API). Note that OpenCode v2 honors `#variant` on the session model API and `agents.<name>.model`, not on top-level `model` in `opencode.json`.
-- **Minimal service-account privileges:** Option 1 worktree mode requires **no `engineer` role** (`roles: []` suffices to read project state/KV, call the attributed LLM proxy, and resolve explicit `service/<id>` requests; grant the service ID write access to `refs/heads/work/` in `admin/conf/git.conf`).
+- **Minimal service-account privileges:** Option 1 worktree mode requires **no `engineer` role** (`roles: []` suffices to read project state/KV, write transcripts via `kv.put`, post task thread comments via `task.comment`, call the attributed LLM proxy, and resolve explicit `service/<id>` requests; grant the service ID write access to `refs/heads/work/` in `admin/conf/git.conf`).
 - **Durable task sessions:** Persists a 1:1 `task_id -> opencode_session_id` mapping and per-action idempotency checkpoints in `--state-dir` so subsequent turns (`plan` -> `implement` -> `revise`) reuse context and restarts never double-push.
 - **Hardened per-task worktrees:** Prepares an isolated Git worktree per task on `refs/heads/work/<task-id>` from `base_ref` (default `refs/heads/main`), commits, and pushes the resulting candidate SHA.
 - **Live cancellation:** Watches the project SSE event stream and calls OpenCode's `AbortSession` immediately when the execution is cancelled.
@@ -98,12 +98,13 @@ The loopback proxy binds each active `sessionID` to its `(executionID, actionID)
 Assign pipeline request actions to `service/<service-id>`:
 
 - **Subject fields:**
-  - `mode` (required): `plan`, `implement`, `fix`, `revise`, or `ai_review` (`implement`, `fix`, and `revise` mutate code and require `repository`).
+  - `mode` (required): `chat`, `plan`, `implement`, `fix`, `revise`, or `ai_review` (`implement`, `fix`, and `revise` mutate code and require `repository`; `chat` converses over `Task.Messages` and optional repository context without pushing a branch).
   - `repository`: tenant-relative repository path (for example `shop/web`).
   - `base_ref`: base branch, ref, or commit SHA (defaults to `refs/heads/main` when `repository` is set).
   - `plan_key`, `feedback_key`: optional `kv:sha256:...` keys read from the project KV store and injected into the prompt.
   - Option 2 sandbox-mode overrides: `sandbox_image`, `sandbox_caches` (comma-separated cache slugs), `sandbox_memory`, `sandbox_cpu`.
-- **Declared response outputs** (declare the subset your pipeline needs): `branch`, `candidate`, `summary_key`, `plan_key`, `review_key`, `session_id`.
+- **Declared response outputs** (declare the subset your pipeline needs): `branch`, `candidate`, `summary_key`, `plan_key`, `review_key`, `transcript_key`, `session_id`.
+- **Automatic transcript write-back:** After every turn finishes (`completed`, `failed`, or `budget_exceeded`), the adapter stores a secret-redacted JSON transcript artifact in project KV (`transcript_key`) and best-effort posts a concise `task.comment` referencing `kv://<transcript_key>` (plus `branch://...` and `commit://...` when present).
 
 ## Option 2: Sandbox mode (`--mode sandbox` + `kodema sandbox serve`)
 

@@ -462,6 +462,9 @@ func TestScopeContainment(t *testing.T) {
 		{"roleless service same project", servicePrincipal(nil, projectScope()), "task.read", projectScope(), authorize.DecisionAllow},
 		{"roleless service other project", servicePrincipal(nil, projectScope()), "task.read", otherProjectScope(), authorize.DecisionDeny},
 		{"roleless service other tenant", servicePrincipal(nil, projectScope()), "task.read", otherTenantScope(), authorize.DecisionDeny},
+		{"roleless service comment same project", servicePrincipal(nil, projectScope()), "task.comment", projectScope(), authorize.DecisionAllow},
+		{"roleless service comment other project", servicePrincipal(nil, projectScope()), "task.comment", otherProjectScope(), authorize.DecisionDeny},
+		{"roleless service comment other tenant", servicePrincipal(nil, projectScope()), "task.comment", otherTenantScope(), authorize.DecisionDeny},
 		{"tenant admin in own tenant", humanPrincipal(tenancy.RoleAdmin, tenantScope()), "project.create", tenantScope(), authorize.DecisionAllow},
 		{"tenant admin in another tenant", humanPrincipal(tenancy.RoleAdmin, tenantScope()), "project.create", otherTenantScope(), authorize.DecisionDeny},
 		{"tenant admin inside a project of its tenant", humanPrincipal(tenancy.RoleAdmin, tenantScope()), "resource.binding.read", projectScope(), authorize.DecisionAllow},
@@ -779,5 +782,47 @@ func TestTenantScopedServiceAuthorization(t *testing.T) {
 	msg := authorize.DenialMessage(projectAdmin, "service.create", tenantScope())
 	if !strings.Contains(msg, "tenant-scoped credential") {
 		t.Fatalf("DenialMessage(projectAdmin, service.create, tenantScope) = %q; want tenant-scoped credential hint", msg)
+	}
+}
+
+// TestTaskCommentServiceAuthorization pins that any enabled project-scoped
+// service (including roles: []) can post task.comment in its own project while
+// disabled services, foreign-project services, and higher-privilege mutations
+// (task.edit, task.start, task.cancel, service.create, membership.grant) stay
+// strictly refused.
+func TestTaskCommentServiceAuthorization(t *testing.T) {
+	matrix := authorize.NewMatrix()
+	ctx := context.Background()
+
+	ownSvc := servicePrincipal(nil, projectScope())
+	if decision, err := matrix.Authorize(ctx, ownSvc, "task.comment", projectScope()); err != nil || decision != authorize.DecisionAllow {
+		t.Fatalf("enabled roleless service task.comment in own project = (%q, %v); want allow", decision, err)
+	}
+
+	disabledSvc := ownSvc
+	disabledSvc.Enabled = false
+	if decision, err := matrix.Authorize(ctx, disabledSvc, "task.comment", projectScope()); err != nil || decision != authorize.DecisionDeny {
+		t.Fatalf("disabled service task.comment = (%q, %v); want deny", decision, err)
+	}
+
+	foreignSvc := servicePrincipal(nil, otherProjectScope())
+	if decision, err := matrix.Authorize(ctx, foreignSvc, "task.comment", projectScope()); err != nil || decision != authorize.DecisionDeny {
+		t.Fatalf("foreign-project service task.comment = (%q, %v); want deny", decision, err)
+	}
+
+	// Least privilege: roleless service stays barred from mutating task content,
+	// lifecycle, or admin operations.
+	for _, op := range []authorize.OperationName{"task.edit", "task.start", "task.cancel", "service.create", "service.disable", "membership.grant"} {
+		scope := projectScope()
+		if op == "membership.grant" {
+			scope = tenantScope()
+		}
+		decision, err := matrix.Authorize(ctx, ownSvc, op, scope)
+		if err != nil {
+			t.Fatalf("roleless service %s unexpected error: %v", op, err)
+		}
+		if decision != authorize.DecisionDeny {
+			t.Errorf("roleless service %s = %q; want deny", op, decision)
+		}
 	}
 }

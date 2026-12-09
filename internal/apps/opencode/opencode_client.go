@@ -600,6 +600,8 @@ type openCodeSessionMessage struct {
 type openCodeAssistantContent struct {
 	Type string `json:"type"`
 	Text string `json:"text,omitempty"`
+	Name string `json:"name,omitempty"`
+	Tool string `json:"tool,omitempty"`
 }
 
 type openCodeStructuredError struct {
@@ -617,6 +619,7 @@ func assembleOpenCodeTurnResponse(messages []openCodeSessionMessage) (OpenCodeMe
 	}
 	var (
 		textParts       []string
+		toolSummary     []string
 		lastAssistantID string
 		sawAssistant    bool
 		sawIdle         bool
@@ -632,9 +635,18 @@ func assembleOpenCodeTurnResponse(messages []openCodeSessionMessage) (OpenCodeMe
 				return OpenCodeMessageResponse{}, classifyOpenCodeStructuredError(m.Error)
 			}
 			for _, part := range m.Content {
-				if part.Type == "text" {
+				switch part.Type {
+				case "text":
 					if trimmed := strings.TrimSpace(part.Text); trimmed != "" {
 						textParts = append(textParts, trimmed)
+					}
+				case "tool_use", "tool", "tool-invocation":
+					toolName := strings.TrimSpace(part.Name)
+					if toolName == "" {
+						toolName = strings.TrimSpace(part.Tool)
+					}
+					if toolName != "" {
+						toolSummary = append(toolSummary, toolName)
 					}
 				}
 			}
@@ -658,8 +670,9 @@ func assembleOpenCodeTurnResponse(messages []openCodeSessionMessage) (OpenCodeMe
 		return OpenCodeMessageResponse{}, fmt.Errorf("opencode turn completed without an assistant or idle message")
 	}
 	return OpenCodeMessageResponse{
-		Text:      strings.Join(textParts, "\n\n"),
-		MessageID: lastAssistantID,
+		Text:        strings.Join(textParts, "\n\n"),
+		MessageID:   lastAssistantID,
+		ToolSummary: toolSummary,
 	}, nil
 }
 

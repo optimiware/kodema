@@ -79,10 +79,11 @@ func TestRolelessEnabledServiceProjectReadsAndAssignedResolutions(t *testing.T) 
 		"pipeline.read", "pipeline.list",
 		"secret.metadata.read", "secret.metadata.list",
 		"service.list",
-		"task.read", "task.list", "task.history", "task.inbox",
+		"task.read", "task.list", "task.comment", "task.history", "task.inbox",
 		"execution.inspect", "execution.list", "execution.logs.read",
 		"event.read", "event.subscribe",
 		"task.reply", "execution.request.resolve",
+		"kv.put", "kv.get",
 	}
 	for _, name := range allowedOps {
 		op, ok := authorize.LookupOperation(name)
@@ -99,7 +100,7 @@ func TestRolelessEnabledServiceProjectReadsAndAssignedResolutions(t *testing.T) 
 
 	deniedOps := []authorize.OperationName{
 		"pipeline.apply", "pipeline.update", "pipeline.delete", "pipeline.start",
-		"task.create", "task.edit", "task.comment", "task.select_pipeline",
+		"task.create", "task.edit", "task.select_pipeline",
 		"task.start", "task.restart", "task.create_and_start", "task.ask", "task.cancel",
 		"execution.cancel", "secret.write", "secret.delete",
 		"service.create", "service.update", "service.disable",

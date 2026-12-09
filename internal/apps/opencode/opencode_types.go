@@ -20,6 +20,7 @@ import (
 type OpenCodeMode string
 
 const (
+	OpenCodeModeChat      OpenCodeMode = "chat"
 	OpenCodeModePlan      OpenCodeMode = "plan"
 	OpenCodeModeImplement OpenCodeMode = "implement"
 	OpenCodeModeFix       OpenCodeMode = "fix"
@@ -28,6 +29,7 @@ const (
 )
 
 var openCodeModes = []OpenCodeMode{
+	OpenCodeModeChat,
 	OpenCodeModePlan,
 	OpenCodeModeImplement,
 	OpenCodeModeFix,
@@ -104,12 +106,13 @@ const (
 
 // OpenCode declared response output names.
 const (
-	OpenCodeOutputBranch     = "branch"
-	OpenCodeOutputCandidate  = "candidate"
-	OpenCodeOutputSummaryKey = "summary_key"
-	OpenCodeOutputPlanKey    = "plan_key"
-	OpenCodeOutputReviewKey  = "review_key"
-	OpenCodeOutputSessionID  = "session_id"
+	OpenCodeOutputBranch        = "branch"
+	OpenCodeOutputCandidate     = "candidate"
+	OpenCodeOutputSummaryKey    = "summary_key"
+	OpenCodeOutputPlanKey       = "plan_key"
+	OpenCodeOutputReviewKey     = "review_key"
+	OpenCodeOutputTranscriptKey = "transcript_key"
+	OpenCodeOutputSessionID     = "session_id"
 )
 
 // DefaultOpenCodeBaseRef is used when a coding turn omits base_ref.
@@ -119,6 +122,7 @@ const DefaultOpenCodeBaseRef = "refs/heads/main"
 // servicekit.OperationInbox, servicekit.OperationInspect and servicekit.OperationResolve.
 const (
 	OperationTaskRead          = "task.read"
+	OperationTaskComment       = "task.comment"
 	OperationKVGet             = "kv.get"
 	OperationKVPut             = "kv.put"
 	OperationEventPublish      = "event.publish"
@@ -382,8 +386,9 @@ type OpenCodeMessageRequest struct {
 
 // OpenCodeMessageResponse is the assistant output returned by OpenCode for one turn.
 type OpenCodeMessageResponse struct {
-	Text      string
-	MessageID string
+	Text        string
+	MessageID   string
+	ToolSummary []string
 }
 
 // OpenCodeClient is the consumer-owned HTTP boundary to `opencode serve`.
@@ -446,22 +451,25 @@ const (
 // OpenCodeActionRecord persists per-action completion and idempotency facts so
 // restarts never double-push or re-run already-settled requests.
 type OpenCodeActionRecord struct {
-	TenantID     id.TenantID       `json:"tenant_id"`
-	ProjectID    id.ProjectID      `json:"project_id"`
-	ExecutionID  string            `json:"execution_id"`
-	ActionID     string            `json:"action_id"`
-	TaskID       string            `json:"task_id,omitempty"`
-	SessionID    string            `json:"session_id,omitempty"`
-	Stage        string            `json:"stage,omitempty"`
-	ResponseText string            `json:"response_text,omitempty"`
-	Branch       string            `json:"branch,omitempty"`
-	Candidate    string            `json:"candidate,omitempty"`
-	SummaryKey   string            `json:"summary_key,omitempty"`
-	PlanKey      string            `json:"plan_key,omitempty"`
-	Outputs      map[string]string `json:"outputs,omitempty"`
-	Pushed       bool              `json:"pushed,omitempty"`
-	Resolved     bool              `json:"resolved,omitempty"`
-	UpdatedAt    time.Time         `json:"updated_at"`
+	TenantID      id.TenantID       `json:"tenant_id"`
+	ProjectID     id.ProjectID      `json:"project_id"`
+	ExecutionID   string            `json:"execution_id"`
+	ActionID      string            `json:"action_id"`
+	TaskID        string            `json:"task_id,omitempty"`
+	SessionID     string            `json:"session_id,omitempty"`
+	Stage         string            `json:"stage,omitempty"`
+	Prompt        string            `json:"prompt,omitempty"`
+	ResponseText  string            `json:"response_text,omitempty"`
+	ToolSummary   []string          `json:"tool_summary,omitempty"`
+	Branch        string            `json:"branch,omitempty"`
+	Candidate     string            `json:"candidate,omitempty"`
+	SummaryKey    string            `json:"summary_key,omitempty"`
+	PlanKey       string            `json:"plan_key,omitempty"`
+	TranscriptKey string            `json:"transcript_key,omitempty"`
+	Outputs       map[string]string `json:"outputs,omitempty"`
+	Pushed        bool              `json:"pushed,omitempty"`
+	Resolved      bool              `json:"resolved,omitempty"`
+	UpdatedAt     time.Time         `json:"updated_at"`
 }
 
 // Validate checks scope, execution/action identities, and checkpoint stage.
