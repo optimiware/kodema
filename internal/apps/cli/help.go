@@ -1342,38 +1342,50 @@ func writeCommandSummary(out io.Writer) {
   kodema [global flags] <command> [arguments]
 
 Commands:
+
+Getting Started:
+  init        Bootstrap a new project, its default repository, and active context
+  use         Show, set, or clear the active default project context
   login       Sign in via OIDC and persist a human session
   logout      Revoke the refresh token and delete the local session
   refresh     Rotate the stored human session before expiry
   session     Show current human session status
   whoami      Show current principal identity, scope, and roles
-  run         Run one local pipeline file and follow it to its end
+
+Daily Workflow:
+  task        Create, run, list, show, start, ask, reply to, and cancel tasks
   inbox       List pending approvals, waiting tasks, and failed tasks
   approve     Approve a waiting execution request action
   reject      Reject a waiting execution request action
   revise      Request revision on a waiting execution request action
+  run         Run one local pipeline file and follow it to its end
+  execution   List, inspect, watch, and cancel executions
+  inspect     Inspect an execution
+  watch       Watch an execution or live-stream project activity
   cancel      Cancel a running or queued execution
   logs        Read or stream decoded execution action logs
   events      Read or live-stream decoded project events
-  inspect     Inspect an execution
-  watch       Watch an execution or live-stream project activity
-  execution   List, inspect, watch, and cancel executions
-  task        Create, run, list, show, start, ask, reply to, and cancel tasks
-  pipeline    Apply, render, list templates, inspect, and delete pipelines
-  init        Bootstrap a new project, its default repository, and active context
-  use         Show, set, or clear the active default project context
+
+Projects, Repos & Pipelines:
   project     Create and list projects in the caller's tenant
   repo        Provision, list, and configure policy for managed Git repositories
-  service     Manage project service accounts and credentials
-  agent       Bootstrap and manage local agentic harness services (up|status|logs|down)
-  secret      Set, list, and delete project secrets
+  pipeline    Apply, render, list templates, inspect, and delete pipelines
   kv          Store and retrieve project-scoped content-addressed KV objects
+
+Services, Secrets & Access:
+  agent       Bootstrap and manage local agentic harness services (up|status|logs|down)
+  service     Manage project service accounts and credentials
+  secret      Set, list, and delete project secrets
   member      List, grant, and revoke tenant or project memberships
-  mcp         Run the MCP stdio bridge or install editor configuration
-  docs        Read or install embedded Kodema documentation offline
-  context     Pull, validate, and inspect shared Git context repos and skills
-  call        Invoke any registered public API operation (or --list / --schema)
   git         Configure Git credentials, credential helper, or Git service
+
+Docs & AI Harnesses:
+  docs        Read or install embedded Kodema documentation offline
+  mcp         Run the MCP stdio bridge or install editor configuration
+  context     Pull, validate, and inspect shared Git context repos and skills
+
+Container Toolbox & Advanced:
+  call        Invoke any registered public API operation (or --list / --schema)
   output      Submit the outputs of the running container action
   step        Run in-container step helpers (in, out, checkout, capture, push-work, merge)
   harness     Run a coding-agent harness behind a loopback LLM proxy
@@ -1391,6 +1403,11 @@ Global Flags:
   --trusted-origin <url>                Registered trusted Git origin for git credential (repeatable)
   --config <path>                       Configuration file ($KODEMA_CONFIG)
   -h, --help                            Show help and exit
+
+Documentation (offline, version-locked):
+  kodema docs              List all embedded documentation topics
+  kodema docs quickstart   Start here: local stack to first merged change
+  kodema docs install      Install as a skill for Claude/OpenCode/Codex
 
 Run 'kodema help <command>' for details on a specific command.
 `)

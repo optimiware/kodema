@@ -32,6 +32,9 @@ type Topic struct {
 }
 
 var (
+	//go:embed content/quickstart.md
+	quickstartMD string
+
 	//go:embed content/overview.md
 	overviewMD string
 
@@ -76,6 +79,12 @@ type topicSpec struct {
 }
 
 var catalog = buildCatalog([]topicSpec{
+	{
+		slug:        "quickstart",
+		title:       "Kodema Quickstart",
+		description: "Local 0.9.0 walkthrough: kodema up, init, secrets, local agents or MCP harness, and review/merge.",
+		content:     quickstartMD,
+	},
 	{
 		slug:        "overview",
 		title:       "Kodema Overview",

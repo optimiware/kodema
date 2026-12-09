@@ -16,18 +16,23 @@ import (
 	"github.com/optimiware/kodema/cmd/kodema/internal/clientcmd"
 )
 
-const usageText = "usage: kodema <command> [flags]\n\n" + installationText
+const usageText = `usage: kodema <command> [flags]
+
+Run "kodema help" to list all client and workflow commands.
+Run "kodema docs" or "kodema docs quickstart" for offline version-locked documentation.
+
+` + installationText
 
 // installationText lists the commands that run an installation. Every other
 // command is a client command, listed by `kodema help`.
 const installationText = `installation commands:
-  up            start a local Kodema on Podman (then: kodema run <pipeline.yaml>)
+  up            start a local Kodema on Podman (then: source env.sh && kodema init <project>)
   down          stop the local Kodema (--purge removes its state)
   status        inspect the local Kodema
   serve         run the Shell composition (--profile development, test or production)
   auth serve    run the built-in OIDC provider and social login broker
   auth principal-id  derive the human principal id for an OIDC issuer and subject
-  agent         run one bounded native-agent run
+  agent         manage local agentic harnesses (up|status|logs|down) or run one native-agent run (--task)
   services      run one independent service adapter
   migrate       apply database migrations and set role passwords (administrator)
   bootstrap-admin  create the first tenant and administrator from an OIDC token

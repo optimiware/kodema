@@ -10,6 +10,9 @@ func TestCatalogInvariants(t *testing.T) {
 	if len(topics) == 0 {
 		t.Fatal("Topics() returned no embedded documentation topics")
 	}
+	if topics[0].Slug != "quickstart" || topics[0].URI != "kodema://docs/quickstart" {
+		t.Fatalf("first topic = (%q, %q); want (\"quickstart\", \"kodema://docs/quickstart\")", topics[0].Slug, topics[0].URI)
+	}
 
 	seenSlugs := make(map[string]bool, len(topics))
 	seenURIs := make(map[string]bool, len(topics))

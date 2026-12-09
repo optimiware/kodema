@@ -309,6 +309,8 @@ func runInit(ctx context.Context, config Config, args []string, ports Ports, dep
 		)
 		if out.Policy != "" {
 			fmt.Fprintf(ports.Out, "policy\t%s\n", out.Policy)
+		} else {
+			fmt.Fprintf(ports.Out, "policy\tprotected (%s requires review approval; use --open for unprotected)\n", orDash(out.Repository.DefaultBranch))
 		}
 		if out.Repository.InitialCommit != "" {
 			fmt.Fprintf(ports.Out, "initial_commit\t%s\n", out.Repository.InitialCommit)

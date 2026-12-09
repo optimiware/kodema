@@ -24,6 +24,64 @@ func makeTestJWTWithClaims(t *testing.T, claims map[string]any) string {
 	return header + "." + base64.RawURLEncoding.EncodeToString(payload) + ".sig"
 }
 
+// TestTopLevelHelpGroupsAllCommandsAndDocumentationFooter pins that top-level
+// `kodema help` / `kodema --help` organizes all 38 client commands into logical
+// groups without dropping any, keeps Global Flags and the help pointer, and
+// advertises the offline documentation commands.
+func TestTopLevelHelpGroupsAllCommandsAndDocumentationFooter(t *testing.T) {
+	allCommands := []string{
+		// Getting Started
+		"init", "use", "login", "logout", "refresh", "session", "whoami",
+		// Daily Workflow
+		"task", "inbox", "approve", "reject", "revise", "run",
+		"execution", "inspect", "watch", "cancel", "logs", "events",
+		// Projects, Repos & Pipelines
+		"project", "repo", "pipeline", "kv",
+		// Services, Secrets & Access
+		"agent", "service", "secret", "member", "git",
+		// Docs & AI Harnesses
+		"docs", "mcp", "context",
+		// Container Toolbox & Advanced
+		"call", "output", "step", "harness", "sandbox", "version", "help",
+	}
+	sections := []string{
+		"Commands:",
+		"Getting Started:",
+		"Daily Workflow:",
+		"Projects, Repos & Pipelines:",
+		"Services, Secrets & Access:",
+		"Docs & AI Harnesses:",
+		"Container Toolbox & Advanced:",
+		"Global Flags:",
+		"Documentation (offline, version-locked):",
+		"kodema docs              List all embedded documentation topics",
+		"kodema docs quickstart   Start here: local stack to first merged change",
+		"kodema docs install      Install as a skill for Claude/OpenCode/Codex",
+		"Run 'kodema help <command>' for details on a specific command.",
+	}
+
+	for _, args := range [][]string{{"help"}, {"--help"}, {"-h"}} {
+		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			ports, out, errOut := testPorts(nil)
+			if code := cli.Run(context.Background(), cli.Config{}, args, ports); code != cli.ExitSuccess {
+				t.Fatalf("%v exit=%d stderr=%q", args, code, errOut.String())
+			}
+			rendered := out.String()
+			for _, want := range sections {
+				if !strings.Contains(rendered, want) {
+					t.Fatalf("%v missing %q:\n%s", args, want, rendered)
+				}
+			}
+			for _, cmd := range allCommands {
+				needle := "\n  " + cmd + " "
+				if count := strings.Count(rendered, needle); count != 1 {
+					t.Fatalf("%v listed command %q %d times; want 1:\n%s", args, cmd, count, rendered)
+				}
+			}
+		})
+	}
+}
+
 // TestTaskHelpDocumentsMetaAndMetadata pins that `kodema task --help`,
 // `kodema task create --help`, and `kodema task run --help` all document
 // `--meta` and `--metadata <k=v>`.

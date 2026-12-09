@@ -139,6 +139,8 @@ func runDocsList(ports Ports, format OutputFormat) int {
 		}
 		return ExitSuccess
 	}
+	fmt.Fprintln(ports.Out, "Embedded offline documentation for this kodema binary:")
+	fmt.Fprintln(ports.Out)
 	tw := tabwriter.NewWriter(ports.Out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "TOPIC\tURI\tDESCRIPTION")
 	for _, item := range items {
@@ -147,6 +149,11 @@ func runDocsList(ports Ports, format OutputFormat) int {
 	if err := tw.Flush(); err != nil {
 		return failure(ports.Err, err)
 	}
+	fmt.Fprint(ports.Out, `
+Read a topic:      kodema docs <topic>  (start with: kodema docs quickstart)
+Read all topics:   kodema docs --all
+Install as skill:  kodema docs install --target <agents|claude|opencode|all>
+`)
 	return ExitSuccess
 }
 

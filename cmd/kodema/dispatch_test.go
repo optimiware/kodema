@@ -193,6 +193,21 @@ func TestUnknownCommandRefused(t *testing.T) {
 		if !strings.Contains(stderr.String(), "usage: kodema") {
 			t.Fatalf("args %v stderr = %q; want usage", args, stderr.String())
 		}
+		for _, want := range []string{
+			"kodema help",
+			"kodema docs",
+			"kodema docs quickstart",
+			"installation commands:",
+			"source env.sh && kodema init <project>",
+			"manage local agentic harnesses (up|status|logs|down)",
+		} {
+			if !strings.Contains(stderr.String(), want) {
+				t.Fatalf("args %v stderr missing %q:\n%s", args, want, stderr.String())
+			}
+		}
+		if strings.Contains(stderr.String(), "kodema run <pipeline.yaml>") {
+			t.Fatalf("args %v stderr still contains stale pipeline.yaml hint:\n%s", args, stderr.String())
+		}
 		if stdout.Len() != 0 {
 			t.Fatalf("args %v wrote usage to stdout", args)
 		}
@@ -254,18 +269,35 @@ func TestHelpWritesUsageToStdout(t *testing.T) {
 	// One help lists both halves: the client commands and the installation's.
 	for _, want := range []string{
 		"kodema [global flags] <command>",
+		"Getting Started:",
+		"Daily Workflow:",
+		"Projects, Repos & Pipelines:",
+		"Services, Secrets & Access:",
+		"Docs & AI Harnesses:",
+		"Container Toolbox & Advanced:",
 		"  run ",
 		"  cancel ",
 		"  execution ",
 		"  service ",
 		"  secret ",
 		"--trusted-origin",
+		"Documentation (offline, version-locked):",
+		"kodema docs quickstart",
+		"kodema docs install",
 		"installation commands:",
 		"  serve ",
+		"source env.sh && kodema init <project>",
+		"manage local agentic harnesses (up|status|logs|down)",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("stdout = %q; want it to contain %q", rendered, want)
 		}
+	}
+	if strings.Contains(rendered, `Run "kodema help" to list all client and workflow commands.`) {
+		t.Fatalf("kodema help should not duplicate bare-usage pointer:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "kodema run <pipeline.yaml>") {
+		t.Fatalf("kodema help still contains stale pipeline.yaml hint:\n%s", rendered)
 	}
 	// No duplicate version entry and no split git entries across sections.
 	if count := strings.Count(rendered, "\n  version "); count != 1 {
