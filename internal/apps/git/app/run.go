@@ -427,6 +427,7 @@ func newServer(ctx context.Context, config Config) (*Server, error) {
 		PolicyGranter:     server.grantRepositoryHTTP,
 		PolicyProtector:   server.protectRepositoryHTTP,
 		ScriptExporter:    server.exportScriptsHTTP,
+		RefHead:           server.resolveRefHeadHTTP,
 		ProvisionToken:    provisionToken,
 		MaxBodyBytes:      config.MaxBodyBytes,
 		Timeout:           config.Timeout,
@@ -595,6 +596,41 @@ func (server *Server) protectRepositoryHTTP(ctx context.Context, req git.Protect
 		ApproveRebase: result.ApproveRebase,
 		Changed:       result.Changed,
 		PolicyCommit:  result.PolicyCommit,
+	}, nil
+}
+
+// resolveRefHeadHTTP handles an authenticated POST /_kodema/ref-head request
+// by verifying req.ResourceID against the tenant's trusted policy (or static
+// ResourceIDs pin) and returning the live observed commit SHA of req.Ref.
+func (server *Server) resolveRefHeadHTTP(ctx context.Context, req git.RefHeadHTTPRequest) (git.RefHeadHTTPResponse, error) {
+	if err := server.service.VerifyRefHeadResource(ctx, req.Repository, req.ResourceID); err != nil {
+		return git.RefHeadHTTPResponse{}, err
+	}
+	repositoryPath, err := server.storage.RepositoryPath(server.tenant, req.Repository)
+	if err != nil {
+		return git.RefHeadHTTPResponse{}, err
+	}
+	if _, statErr := os.Stat(repositoryPath); statErr != nil {
+		if os.IsNotExist(statErr) {
+			return git.RefHeadHTTPResponse{
+				Repository: req.Repository,
+				ResourceID: req.ResourceID,
+				Ref:        req.Ref,
+				Found:      false,
+			}, nil
+		}
+		return git.RefHeadHTTPResponse{}, fault.Wrap(fault.DependencyUnavailable, "repository storage is unavailable", statErr)
+	}
+	state, err := server.service.ResolveRefHead(ctx, req.Repository, req.ResourceID, req.Ref)
+	if err != nil {
+		return git.RefHeadHTTPResponse{}, err
+	}
+	return git.RefHeadHTTPResponse{
+		Repository: req.Repository,
+		ResourceID: req.ResourceID,
+		Ref:        req.Ref,
+		Found:      state.Commit != "",
+		Commit:     state.Commit,
 	}, nil
 }
 

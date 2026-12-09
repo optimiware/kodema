@@ -55,7 +55,7 @@ func (observer *Observer) Observe(ctx context.Context, repository, ref string) (
 	}
 	result, err := observer.executor.Run(ctx, git.Command{
 		Name: "git",
-		Args: []string{"-C", path, "for-each-ref", "--format=%(refname) %(objectname)", ref},
+		Args: []string{"-C", path, "for-each-ref", "--format=%(refname) %(objectname)", "--", ref},
 	})
 	if err != nil {
 		return git.RefState{}, err

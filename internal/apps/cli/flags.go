@@ -384,3 +384,60 @@ func renderPaginatedJSON(ports Ports, operation string, firstBody json.RawMessag
 	}
 	return ExitSuccess
 }
+
+// normalizeExpectedBaseFromRef validates a `--expected-base-from-ref` flag
+// value, normalizes short branch names (such as "main" or "release/v1") to
+// "refs/heads/<branch>", and returns the canonical "auto:<ref>" input value.
+func normalizeExpectedBaseFromRef(raw string) (string, error) {
+	if raw == "" {
+		return "", fmt.Errorf("--expected-base-from-ref requires a non-empty ref or branch name")
+	}
+	ref := raw
+	if !strings.HasPrefix(ref, "refs/") {
+		if strings.HasPrefix(ref, "/") {
+			return "", fmt.Errorf("invalid --expected-base-from-ref value %q", raw)
+		}
+		ref = "refs/heads/" + ref
+	}
+	if strings.HasSuffix(ref, "/") || strings.HasSuffix(ref, ".") || strings.Contains(ref, "..") || strings.Contains(ref, "@{") || strings.Count(ref, "/") < 2 {
+		return "", fmt.Errorf("invalid --expected-base-from-ref value %q", raw)
+	}
+	for index := 0; index < len(ref); index++ {
+		ch := ref[index]
+		switch ch {
+		case '*', '?', '[', ']', '\\', '^', '~', ':', ' ', '\t', '\r', '\n', 0x7f:
+			return "", fmt.Errorf("invalid --expected-base-from-ref value %q", raw)
+		default:
+			if ch < 0x20 {
+				return "", fmt.Errorf("invalid --expected-base-from-ref value %q", raw)
+			}
+		}
+	}
+	for segment := range strings.SplitSeq(ref, "/") {
+		if segment == "" || segment == "." || strings.HasPrefix(segment, ".") || strings.HasSuffix(segment, ".lock") {
+			return "", fmt.Errorf("invalid --expected-base-from-ref value %q", raw)
+		}
+	}
+	return api.ExpectedBaseAutoPrefix + ref, nil
+}
+
+// applyExpectedBaseFromRef sets inputs["expected_base"] to the normalized
+// auto:<ref> value when --expected-base-from-ref was passed, refusing a
+// collision with an explicit --input expected_base=....
+func applyExpectedBaseFromRef(seen map[string]bool, rawRef string, inputs map[string]string) (map[string]string, error) {
+	if !seen["--expected-base-from-ref"] {
+		return inputs, nil
+	}
+	autoValue, err := normalizeExpectedBaseFromRef(rawRef)
+	if err != nil {
+		return nil, err
+	}
+	if _, conflict := inputs["expected_base"]; conflict {
+		return nil, fmt.Errorf("--expected-base-from-ref cannot be combined with --input expected_base=...")
+	}
+	if inputs == nil {
+		inputs = make(map[string]string, 1)
+	}
+	inputs["expected_base"] = autoValue
+	return inputs, nil
+}

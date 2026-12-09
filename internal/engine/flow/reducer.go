@@ -136,6 +136,9 @@ func reduceActivate(execution engine.Execution, fact ActivateFact) (engine.Execu
 			// Never expose an answerable request with an incomplete subject.
 			return activationFailure(execution, action, at, err)
 		}
+		if action.Request.Definition.Subject.Len() > 0 && subject.Len() == 0 {
+			return activationFailure(execution, action, at, fault.New(fault.InvalidInput, "resolved request subject has no fields"))
+		}
 		commit.Subject = &subject
 		commit.InvalidateCredential = true
 	default:

@@ -95,14 +95,24 @@ type Action struct {
 	Request   *Request      `json:"request,omitempty"`
 }
 
+// InputSpec declares one pipeline input with its requirement and optional
+// default value. Legacy string-only inputs are represented with Required=true
+// and Default=nil.
+type InputSpec struct {
+	Key      id.InputKey `json:"key"`
+	Required bool        `json:"required"`
+	Default  *string     `json:"default,omitempty"`
+}
+
 // Pipeline is the validated, ordered action list with admitted inputs and
 // literal pipeline defaults.
 type Pipeline struct {
-	Inputs  []id.InputKey `json:"inputs"`
-	Env     []EnvVar      `json:"env"`
-	Scripts []ScriptMount `json:"scripts,omitempty"`
-	Budget  *Budget       `json:"budget,omitempty"`
-	Actions []Action      `json:"actions"`
+	Inputs     []id.InputKey `json:"inputs"`
+	InputSpecs []InputSpec   `json:"input_specs,omitempty"`
+	Env        []EnvVar      `json:"env"`
+	Scripts    []ScriptMount `json:"scripts,omitempty"`
+	Budget     *Budget       `json:"budget,omitempty"`
+	Actions    []Action      `json:"actions"`
 }
 
 // clone returns a deep copy so callers cannot mutate admitted values.
@@ -112,12 +122,24 @@ func (p Pipeline) clone() Pipeline {
 		copied := *p.Budget
 		budget = &copied
 	}
+	var inputSpecs []InputSpec
+	if p.InputSpecs != nil {
+		inputSpecs = make([]InputSpec, len(p.InputSpecs))
+		for i, spec := range p.InputSpecs {
+			if spec.Default != nil {
+				copied := *spec.Default
+				spec.Default = &copied
+			}
+			inputSpecs[i] = spec
+		}
+	}
 	out := Pipeline{
-		Inputs:  append([]id.InputKey(nil), p.Inputs...),
-		Env:     append([]EnvVar(nil), p.Env...),
-		Scripts: append([]ScriptMount(nil), p.Scripts...),
-		Budget:  budget,
-		Actions: make([]Action, len(p.Actions)),
+		Inputs:     append([]id.InputKey(nil), p.Inputs...),
+		InputSpecs: inputSpecs,
+		Env:        append([]EnvVar(nil), p.Env...),
+		Scripts:    append([]ScriptMount(nil), p.Scripts...),
+		Budget:     budget,
+		Actions:    make([]Action, len(p.Actions)),
 	}
 	for index, action := range p.Actions {
 		out.Actions[index] = action.clone()
@@ -184,11 +206,15 @@ func (kind SubjectKind) Valid() bool {
 // Reference is one direct subject lookup. Input selects inputs.<Key>; otherwise
 // Action selects <Action>.outputs.<Key>. Declared-set membership and ordering
 // are validated by the definition package; Key stays a plain string because the
-// declared input and output key spaces are distinct.
+// declared input and output key spaces are distinct. Optional may be set only
+// on input references whose declared input is optional without a default; when
+// that input is omitted at admission, ResolveSubject omits the subject field
+// cleanly rather than failing or emitting an empty string.
 type Reference struct {
-	Input  bool   `json:"input,omitempty"`
-	Action string `json:"action,omitempty"`
-	Key    string `json:"key"`
+	Input    bool   `json:"input,omitempty"`
+	Action   string `json:"action,omitempty"`
+	Key      string `json:"key"`
+	Optional bool   `json:"optional,omitempty"`
 }
 
 func (r Reference) validate() error {
@@ -197,6 +223,9 @@ func (r Reference) validate() error {
 	}
 	if r.Input == (r.Action != "") {
 		return fault.New(fault.InvalidInput, "subject reference must name exactly one source")
+	}
+	if r.Optional && !r.Input {
+		return fault.New(fault.InvalidInput, "subject output reference cannot be optional")
 	}
 	return nil
 }

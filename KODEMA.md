@@ -184,7 +184,7 @@ A timestamp records occurrence; a deadline records expiry. Every action's finite
 
 ### Example
 
-The API-posted pipeline `change` declares its admission inputs below. Images and commands are illustrative project-supplied tools.
+The API-posted pipeline `change` declares its admission inputs below. Legacy string entries such as `repository` are required inputs; structured entries `{key, kind?, required?, default?}` (or `{name, optional?, default?}`) declare optional inputs and defaults, and omitted optional inputs without defaults are cleanly omitted from resolved request subjects (rather than failing or emitting empty strings). Setting `expected_base` to `auto` (directly, as a default, or via `--expected-base-from-ref <ref>`) resolves the project repository's current target ref HEAD at admission time—querying the configured Git companion live (verifying `resource_id` against `conf/git.conf`) or falling back to committed verified `git.ref.updated` events only when no Git companion is configured—and snapshots that exact commit SHA into the admitted execution inputs so approvals stay strictly SHA-pinned. Images and commands are illustrative project-supplied tools.
 
 ```yaml
 inputs: [repository, target_ref, expected_base]

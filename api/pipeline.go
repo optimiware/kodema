@@ -12,6 +12,16 @@ import (
 // decision. The public DTO never carries an admitted definition or execution
 // plan.
 
+// ExpectedBaseAuto and ExpectedBaseAutoPrefix are the canonical admission-time
+// sentinels for the `expected_base` input. When supplied directly or via a
+// pipeline input default, admission resolves the project repository's current
+// target ref HEAD to its exact commit SHA and snapshots that pinned SHA into
+// the admitted execution inputs (never storing "auto").
+const (
+	ExpectedBaseAuto       = "auto"
+	ExpectedBaseAutoPrefix = "auto:"
+)
+
 // PipelineApplyRequest is the pipeline.apply input. The project is carried
 // explicitly for MCP callers and is optional for REST callers whose route
 // supplies it. The pipeline route segment is the pipeline NAME, not a stored

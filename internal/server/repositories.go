@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
@@ -38,6 +39,7 @@ const (
 	gitCompanionGrantPath             = "/_kodema/repositories/grant"
 	gitCompanionProtectPath           = "/_kodema/repositories/protect"
 	gitCompanionExportScriptsPath     = "/_kodema/repositories/export-scripts"
+	gitCompanionRefHeadPath           = "/_kodema/ref-head"
 	gitCompanionTenantPlaceholder     = "{tenant}"
 	gitCompanionTenantCheckValue      = "tenant-check"
 	gitCompanionMaxResponseBytes      = 64 << 10
@@ -167,6 +169,7 @@ var (
 	_ opsapp.RepositoryProvisioner = (*httpRepositoryProvisioner)(nil)
 	_ pipeline.ScriptResolver      = (*httpRepositoryProvisioner)(nil)
 	_ ScriptExporter               = (*httpRepositoryProvisioner)(nil)
+	_ readers.LiveRefHeadQuery     = (*httpRepositoryProvisioner)(nil)
 )
 
 func newGitCompanionTransport() *http.Transport {
@@ -360,29 +363,53 @@ type gitCompanionProtectResponse struct {
 	PolicyCommit  string `json:"policy_commit,omitempty"`
 }
 
-func (p *httpRepositoryProvisioner) doGitCompanionJSON(ctx context.Context, tenantID id.TenantID, path string, reqPayload any, respTarget any) (id.TenantID, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	tenant := tenantID
+type gitCompanionRefHeadRequest struct {
+	Repository string `json:"repository"`
+	ResourceID string `json:"resource_id"`
+	Ref        string `json:"ref"`
+}
+
+type gitCompanionRefHeadResponse struct {
+	Code       string `json:"code,omitempty"`
+	Message    string `json:"message,omitempty"`
+	Repository string `json:"repository"`
+	ResourceID string `json:"resource_id"`
+	Ref        string `json:"ref"`
+	Found      bool   `json:"found"`
+	Commit     string `json:"commit,omitempty"`
+}
+
+func (p *httpRepositoryProvisioner) readCompanionToken(tenant id.TenantID) (id.TenantID, string, error) {
+	resolvedTenant := tenant
 	if strings.Contains(p.tokenFile, gitCompanionTenantPlaceholder) || strings.Contains(p.adminURL, gitCompanionTenantPlaceholder) {
-		parsed, err := id.ParseTenantID(string(tenantID))
+		parsed, err := id.ParseTenantID(string(tenant))
 		if err != nil {
-			return "", fault.Wrap(fault.InvalidInput,
-				"git companion provision tenant ID is invalid", err)
+			return "", "", fault.Wrap(fault.InvalidInput,
+				"git companion tenant ID is invalid", err)
 		}
-		tenant = parsed
+		resolvedTenant = parsed
 	}
-	tokenFile := expandGitCompanionTenant(p.tokenFile, tenant)
+	tokenFile := expandGitCompanionTenant(p.tokenFile, resolvedTenant)
 	tokenBytes, err := os.ReadFile(tokenFile)
 	if err != nil {
-		return "", fault.Wrap(fault.DependencyUnavailable,
+		return "", "", fault.Wrap(fault.DependencyUnavailable,
 			"git companion provision credential is unavailable", err)
 	}
 	token := strings.TrimSpace(string(tokenBytes))
 	if token == "" {
-		return "", fault.New(fault.DependencyUnavailable,
+		return "", "", fault.New(fault.DependencyUnavailable,
 			"git companion provision credential is empty")
+	}
+	return resolvedTenant, token, nil
+}
+
+func (p *httpRepositoryProvisioner) doGitCompanionJSON(ctx context.Context, tenantID id.TenantID, path string, reqPayload any, respTarget any) (id.TenantID, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tenant, token, err := p.readCompanionToken(tenantID)
+	if err != nil {
+		return "", err
 	}
 
 	payload, err := json.Marshal(reqPayload)
@@ -535,6 +562,86 @@ func (p *httpRepositoryProvisioner) ProtectRepository(ctx context.Context, req o
 	}, nil
 }
 
+// QueryRefHead queries the live Git companion (`POST /_kodema/ref-head`) for
+// the current commit SHA of one anchored ref on a repository whose binding has
+// already been verified in the owning project scope.
+func (p *httpRepositoryProvisioner) QueryRefHead(
+	ctx context.Context,
+	tenantID id.TenantID,
+	repository string,
+	resourceID resource.ResourceID,
+	ref string,
+) (string, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tenant, token, err := p.readCompanionToken(tenantID)
+	if err != nil {
+		return "", false, err
+	}
+	payload, err := json.Marshal(gitCompanionRefHeadRequest{
+		Repository: repository,
+		ResourceID: string(resourceID),
+		Ref:        ref,
+	})
+	if err != nil {
+		return "", false, fault.Wrap(fault.InternalFailure,
+			"encode git ref-head request", err)
+	}
+	baseURL := expandGitCompanionTenant(p.adminURL, tenant)
+	targetURL := strings.TrimRight(baseURL, "/") + gitCompanionRefHeadPath
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(payload))
+	if err != nil {
+		return "", false, fault.Wrap(fault.InternalFailure,
+			"build git ref-head request", err)
+	}
+	httpReq.Header.Set("Content-Type", api.MediaType)
+	httpReq.Header.Set("Accept", api.MediaType)
+	httpReq.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := p.client.Do(httpReq)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", false, ctxErr
+		}
+		return "", false, fault.Wrap(fault.DependencyUnavailable,
+			"git companion service is unavailable", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, gitCompanionMaxResponseBytes+1))
+	if err != nil || len(body) > gitCompanionMaxResponseBytes {
+		return "", false, fault.New(fault.DependencyUnavailable,
+			"git companion returned an unreadable response")
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		var decoded gitCompanionRefHeadResponse
+		if err := json.Unmarshal(body, &decoded); err == nil && !decoded.Found && decoded.Repository != "" {
+			return "", false, nil
+		}
+		return "", false, mapGitCompanionError(resp.StatusCode, body)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", false, mapGitCompanionError(resp.StatusCode, body)
+	}
+	var decoded gitCompanionRefHeadResponse
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decoded); err != nil {
+		return "", false, fault.Wrap(fault.DependencyUnavailable,
+			"git companion returned a malformed ref-head response", err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return "", false, fault.New(fault.DependencyUnavailable,
+			"git companion returned trailing data in ref-head response")
+	}
+	if !decoded.Found {
+		return "", false, nil
+	}
+	return strings.TrimSpace(decoded.Commit), true, nil
+}
+
 func mapGitCompanionError(status int, body []byte) error {
 	if status == http.StatusUnauthorized {
 		return fault.New(fault.DependencyUnavailable, "git companion rejected the server provision credential")
@@ -558,7 +665,7 @@ func mapGitCompanionError(status int, body []byte) error {
 	case http.StatusForbidden:
 		return fault.New(fault.Forbidden, "git companion refused repository access")
 	case http.StatusNotFound:
-		return fault.New(fault.NotFound, "git companion resource was not found")
+		return fault.New(fault.NotFound, "git companion reported resource or ref not found")
 	case http.StatusConflict:
 		return fault.New(fault.VersionConflict, "repository already exists with a conflicting resource binding")
 	case http.StatusServiceUnavailable, http.StatusGatewayTimeout, http.StatusBadGateway:

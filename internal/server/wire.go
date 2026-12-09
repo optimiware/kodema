@@ -213,6 +213,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		repositoryProvisioner opsapp.RepositoryProvisioner
 		scriptResolver        pipeline.ScriptResolver
 		scriptExporter        ScriptExporter
+		liveRefHeadQuery      readers.LiveRefHeadQuery
 	)
 	if cfg.GitCompanion != nil {
 		provisioner, err := newHTTPRepositoryProvisioner(cfg)
@@ -223,11 +224,17 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		repositoryProvisioner = provisioner
 		scriptResolver = provisioner
 		scriptExporter = provisioner
+		liveRefHeadQuery = provisioner
+	}
+	admissionRefHeads, err := readers.NewAdmissionRefHeadResolverWithLive(environment.scanner, refHeadReader, liveRefHeadQuery)
+	if err != nil {
+		return nil, err
 	}
 	admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
 		Resolver: environment.registry,
 		Reader:   pipelinesAdapter,
 		Scripts:  scriptResolver,
+		RefHeads: admissionRefHeads,
 	})
 	if err != nil {
 		return nil, err

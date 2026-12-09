@@ -76,17 +76,18 @@ func runTaskCreate(ctx context.Context, config Config, args []string, ports Port
 		return runHelp(ports.Out, ports.Err, []string{"task", subcmd})
 	}
 	var (
-		projectFlag        string
-		parentFlag         string
-		titleFlag          string
-		descFlag           string
-		pipelineFlag       string
-		outputFlag         string
-		idempotencyKeyFlag string
-		inputPairs         []string
-		metaPairs          []string
-		completesTaskFlag  bool
-		noCompleteFlag     bool
+		projectFlag         string
+		parentFlag          string
+		titleFlag           string
+		descFlag            string
+		pipelineFlag        string
+		outputFlag          string
+		idempotencyKeyFlag  string
+		inputPairs          []string
+		expectedBaseFromRef string
+		metaPairs           []string
+		completesTaskFlag   bool
+		noCompleteFlag      bool
 	)
 	spec := newArgSpec()
 	spec.stringFlag(&projectFlag, "--project", "-p")
@@ -95,6 +96,7 @@ func runTaskCreate(ctx context.Context, config Config, args []string, ports Port
 	spec.stringFlag(&descFlag, "--description", "-d")
 	spec.stringFlag(&pipelineFlag, "--pipeline")
 	spec.listFlag(&inputPairs, "--input")
+	spec.stringFlag(&expectedBaseFromRef, "--expected-base-from-ref")
 	spec.listFlag(&metaPairs, "--meta", "--metadata")
 	if start {
 		spec.boolFlag(&completesTaskFlag, "--completes-task")
@@ -132,6 +134,10 @@ func runTaskCreate(ctx context.Context, config Config, args []string, ports Port
 		return usage(ports.Err, "task run requires --pipeline <name|id>")
 	}
 	inputs, err := parseKeyValues(inputPairs, "input")
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	inputs, err = applyExpectedBaseFromRef(seen, expectedBaseFromRef, inputs)
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
@@ -801,16 +807,17 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 		return runHelp(ports.Out, ports.Err, []string{"task", subcmd})
 	}
 	var (
-		reasonFlag         string
-		projectFlag        string
-		pipelineFlag       string
-		inputPairs         []string
-		outputInputPairs   []string
-		completesTaskFlag  bool
-		noCompleteFlag     bool
-		expectedVerRaw     string
-		outputFlag         string
-		idempotencyKeyFlag string
+		reasonFlag          string
+		projectFlag         string
+		pipelineFlag        string
+		inputPairs          []string
+		outputInputPairs    []string
+		expectedBaseFromRef string
+		completesTaskFlag   bool
+		noCompleteFlag      bool
+		expectedVerRaw      string
+		outputFlag          string
+		idempotencyKeyFlag  string
 	)
 	spec := newArgSpec()
 	if restart {
@@ -820,6 +827,7 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 	spec.stringFlag(&pipelineFlag, "--pipeline")
 	spec.listFlag(&inputPairs, "--input")
 	spec.listFlag(&outputInputPairs, "--input-from-output")
+	spec.stringFlag(&expectedBaseFromRef, "--expected-base-from-ref")
 	spec.boolFlag(&completesTaskFlag, "--completes-task")
 	spec.boolFlag(&noCompleteFlag, "--no-complete")
 	spec.stringFlag(&expectedVerRaw, "--expected-version")
@@ -852,6 +860,21 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 	if err := validateOutputInputRefCollisions(inputs, outputRefs); err != nil {
 		return usage(ports.Err, err.Error())
 	}
+	var autoExpectedBase string
+	if seen["--expected-base-from-ref"] {
+		autoExpectedBase, err = normalizeExpectedBaseFromRef(expectedBaseFromRef)
+		if err != nil {
+			return usage(ports.Err, err.Error())
+		}
+		if _, conflict := inputs["expected_base"]; conflict {
+			return usage(ports.Err, "--expected-base-from-ref cannot be combined with --input expected_base=...")
+		}
+		for _, ref := range outputRefs {
+			if ref.inputKey == "expected_base" {
+				return usage(ports.Err, "--expected-base-from-ref cannot be combined with --input-from-output expected_base=...")
+			}
+		}
+	}
 	format, err := resolveOutputFormat(outputFlag, config)
 	if err != nil {
 		return usage(ports.Err, err.Error())
@@ -873,7 +896,7 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 	}
 
 	var readView api.TaskReadResult
-	if expectedVer == nil || len(outputRefs) > 0 {
+	if expectedVer == nil || len(outputRefs) > 0 || (seen["--expected-base-from-ref"] && len(inputPairs) == 0) {
 		_, fetched, readErr := fetchTaskRead(ctx, ports, taskID)
 		if readErr != nil {
 			return failure(ports.Err, readErr)
@@ -890,6 +913,18 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 			return failure(ports.Err, refErr)
 		}
 		inputs = resolvedInputs
+	}
+	if seen["--expected-base-from-ref"] {
+		if len(inputPairs) == 0 && len(outputRefs) == 0 {
+			merged := make(map[string]string, len(readView.Inputs)+1)
+			for key, value := range readView.Inputs {
+				merged[key] = value
+			}
+			inputs = merged
+		} else if inputs == nil {
+			inputs = make(map[string]string, 1)
+		}
+		inputs["expected_base"] = autoExpectedBase
 	}
 
 	buildInvocation := func(pipelineID string) (api.Invocation, int) {

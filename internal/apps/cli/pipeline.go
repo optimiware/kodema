@@ -796,15 +796,17 @@ func runPipelineDelete(ctx context.Context, config Config, args []string, ports 
 // id, action progress, failed container stderr, and final outcome go to stderr.
 func runRun(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
 	var (
-		projectFlag string
-		inputPairs  []string
-		detach      bool
+		projectFlag         string
+		inputPairs          []string
+		expectedBaseFromRef string
+		detach              bool
 	)
 	spec := newArgSpec()
 	spec.stringFlag(&projectFlag, "--project", "-p")
 	spec.listFlag(&inputPairs, "--input")
+	spec.stringFlag(&expectedBaseFromRef, "--expected-base-from-ref")
 	spec.boolFlag(&detach, "--detach", "-d")
-	positionals, _, err := spec.parse(args)
+	positionals, seen, err := spec.parse(args)
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
@@ -812,6 +814,10 @@ func runRun(ctx context.Context, config Config, args []string, ports Ports, deps
 		return usage(ports.Err, "run requires exactly one pipeline file")
 	}
 	inputs, err := parseKeyValues(inputPairs, "input")
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	inputs, err = applyExpectedBaseFromRef(seen, expectedBaseFromRef, inputs)
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}

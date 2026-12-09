@@ -60,16 +60,21 @@ func (kind InputKind) Valid() bool {
 }
 
 // InputSpec is one declared pipeline input. Key must be a valid input key;
-// Required inputs must be supplied at admission.
+// Required inputs without a Default must be supplied at admission. When Default
+// is non-nil and the caller omits Key, admission populates the default value.
+// When Required is false and Default is nil, omitting Key leaves it absent from
+// admitted inputs and omits any subject field referencing it cleanly.
 type InputSpec struct {
 	Key      id.InputKey `json:"key"`
 	Kind     InputKind   `json:"kind"`
 	Required bool        `json:"required"`
+	Default  *string     `json:"default,omitempty"`
 }
 
-// ValidateInputs enforces the declared input set, required values and typed
-// literals. Extra undeclared values, missing required values and values that
-// do not parse as their declared kind are refused with invalid_input.
+// ValidateInputs enforces the declared input set, required values, default
+// types and typed literals. Extra undeclared values, missing required values
+// without a default, and values that do not parse as their declared kind are
+// refused with invalid_input.
 func ValidateInputs(specs []InputSpec, values map[id.InputKey]string) error {
 	declared := make(map[id.InputKey]InputSpec, len(specs))
 	for _, spec := range specs {
@@ -81,6 +86,11 @@ func ValidateInputs(specs []InputSpec, values map[id.InputKey]string) error {
 		}
 		if _, duplicate := declared[spec.Key]; duplicate {
 			return fault.New(fault.InvalidInput, fmt.Sprintf("declared input %q is duplicated", spec.Key))
+		}
+		if spec.Default != nil {
+			if err := validateInputValue(spec, *spec.Default); err != nil {
+				return fault.Wrap(fault.InvalidInput, fmt.Sprintf("declared input %q has invalid default", spec.Key), err)
+			}
 		}
 		declared[spec.Key] = spec
 	}
@@ -94,7 +104,7 @@ func ValidateInputs(specs []InputSpec, values map[id.InputKey]string) error {
 		}
 	}
 	for _, spec := range specs {
-		if !spec.Required {
+		if !spec.Required || spec.Default != nil {
 			continue
 		}
 		if _, present := values[spec.Key]; !present {
@@ -102,6 +112,33 @@ func ValidateInputs(specs []InputSpec, values map[id.InputKey]string) error {
 		}
 	}
 	return nil
+}
+
+// ResolveInputs validates caller-supplied inputs against specs and returns a
+// fresh map containing the caller values merged with declared defaults for any
+// omitted inputs that declare a Default. Omitted optional inputs with no
+// Default remain absent from the returned map. Caller values are never mutated.
+func ResolveInputs(specs []InputSpec, values map[id.InputKey]string) (map[id.InputKey]string, error) {
+	if err := ValidateInputs(specs, values); err != nil {
+		return nil, err
+	}
+	var resolved map[id.InputKey]string
+	if len(values) > 0 {
+		resolved = cloneInputs(values)
+	}
+	for _, spec := range specs {
+		if spec.Default == nil {
+			continue
+		}
+		if _, present := resolved[spec.Key]; present {
+			continue
+		}
+		if resolved == nil {
+			resolved = make(map[id.InputKey]string)
+		}
+		resolved[spec.Key] = *spec.Default
+	}
+	return resolved, nil
 }
 
 func validateInputValue(spec InputSpec, value string) error {

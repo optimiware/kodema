@@ -12,9 +12,13 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 
+	"github.com/optimiware/kodema/internal/control/resource"
+	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/fault"
+	"github.com/optimiware/kodema/internal/id"
 )
 
 // ImageReference is one parsed immutable image reference. Reference is the
@@ -96,6 +100,91 @@ var ErrImageReference = errors.New("image reference is invalid")
 // Resolver resolves a reference to an immutable sha256 digest before admission.
 type Resolver interface {
 	Resolve(context.Context, ResolveRequest) (ResolvedImage, error)
+}
+
+// RefHeadResolveRequest asks the ref-head adapter for the current pinned commit
+// SHA of a Git ref on a project-registered repository at admission time.
+type RefHeadResolveRequest struct {
+	Scope      tenancy.Scope
+	Repository string
+	Ref        string
+}
+
+// RefHeadResolveResult is the pinned commit SHA resolved for one repository
+// ref at admission time. Commit is always a non-zero 40- or 64-char lowercase
+// hex Git OID.
+type RefHeadResolveResult struct {
+	ResourceID resource.ResourceID
+	Ref        string
+	Commit     string
+}
+
+// RefHeadResolver resolves a project-scoped Git repository ref HEAD to its
+// exact commit SHA at admission time (for `expected_base: auto`). Implementations
+// must enforce strict tenant + project scoping and never return mutable refs or
+// all-zero null OIDs.
+type RefHeadResolver interface {
+	ResolveRefHead(context.Context, RefHeadResolveRequest) (RefHeadResolveResult, error)
+}
+
+// NormalizeGitRef validates a Git ref or branch name and normalizes bare branch
+// names (such as "main" or "release/v1") to "refs/heads/<branch>".
+func NormalizeGitRef(raw string) (string, error) {
+	if raw == "" {
+		return "", fault.New(fault.InvalidInput, "git ref is empty")
+	}
+	if len(raw) > id.MaxIDLength*4 {
+		return "", fault.New(fault.InvalidInput, "git ref is too long")
+	}
+	ref := raw
+	if !strings.HasPrefix(ref, "refs/") {
+		if strings.HasPrefix(ref, "/") {
+			return "", fault.New(fault.InvalidInput, fmt.Sprintf("git ref %q is invalid", raw))
+		}
+		ref = "refs/heads/" + ref
+	}
+	if len(ref) > id.MaxIDLength*4 || strings.HasSuffix(ref, "/") || strings.HasSuffix(ref, ".") {
+		return "", fault.New(fault.InvalidInput, fmt.Sprintf("git ref %q is invalid", raw))
+	}
+	if strings.Contains(ref, "..") || strings.Contains(ref, "@{") || strings.Count(ref, "/") < 2 {
+		return "", fault.New(fault.InvalidInput, fmt.Sprintf("git ref %q is invalid", raw))
+	}
+	for index := 0; index < len(ref); index++ {
+		ch := ref[index]
+		switch ch {
+		case '*', '?', '[', ']', '\\', '^', '~', ':', ' ', '\t', '\r', '\n', 0x7f:
+			return "", fault.New(fault.InvalidInput, fmt.Sprintf("git ref %q contains invalid characters", raw))
+		default:
+			if ch < 0x20 {
+				return "", fault.New(fault.InvalidInput, fmt.Sprintf("git ref %q contains control characters", raw))
+			}
+		}
+	}
+	for segment := range strings.SplitSeq(ref, "/") {
+		if segment == "" || segment == "." || strings.HasPrefix(segment, ".") || strings.HasSuffix(segment, ".lock") {
+			return "", fault.New(fault.InvalidInput, fmt.Sprintf("git ref %q has an invalid path segment", raw))
+		}
+	}
+	return ref, nil
+}
+
+// IsValidGitCommitSHA reports whether value is a non-zero lowercase 40-char
+// (SHA-1) or 64-char (SHA-256) Git commit object ID.
+func IsValidGitCommitSHA(value string) bool {
+	if len(value) != 40 && len(value) != 64 {
+		return false
+	}
+	allZero := true
+	for index := 0; index < len(value); index++ {
+		ch := value[index]
+		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
+			return false
+		}
+		if ch != '0' {
+			allZero = false
+		}
+	}
+	return !allZero
 }
 
 func validImageDigest(value string) bool {

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 	opsapp "github.com/optimiware/kodema/internal/server/ops"
@@ -750,5 +752,90 @@ func TestHTTPRepositoryProvisionerPolicyGrantAndProtect(t *testing.T) {
 	}
 	if !strings.Contains(seenBodies[0], `"policy":"open"`) || !strings.Contains(seenBodies[0], `"init":false`) {
 		t.Fatalf("provision body = %s", seenBodies[0])
+	}
+}
+
+func TestHTTPRepositoryProvisionerQueryRefHead(t *testing.T) {
+	tmp := t.TempDir()
+	tokenPath := filepath.Join(tmp, "tenant-a.token")
+	if err := os.WriteFile(tokenPath, []byte("secret-v1\n"), 0o600); err != nil {
+		t.Fatalf("write token: %v", err)
+	}
+	const wantSHA = "1111111111111111111111111111111111111111"
+
+	var (
+		gotPath string
+		gotAuth string
+		gotReq  gitCompanionRefHeadRequest
+		status  int
+		body    string
+	)
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		gotPath = req.URL.String()
+		gotAuth = req.Header.Get("Authorization")
+		if err := json.NewDecoder(req.Body).Decode(&gotReq); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		return &http.Response{
+			StatusCode: status,
+			Header:     http.Header{"Content-Type": []string{api.MediaType}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+	p, err := newHTTPRepositoryProvisioner(Config{
+		GitCompanion: &GitCompanionConfig{
+			AdminURL:     "https://kodema-git-{tenant}.internal:8443",
+			TokenFile:    filepath.Join(tmp, "{tenant}.token"),
+			RoundTripper: rt,
+		},
+	})
+	if err != nil {
+		t.Fatalf("newHTTPRepositoryProvisioner: %v", err)
+	}
+
+	// 1. 200 OK found -> returns commit, true, nil.
+	status = http.StatusOK
+	body = `{"repository":"shop/web","resource_id":"git-shop-web","ref":"refs/heads/main","found":true,"commit":"` + wantSHA + `"}`
+	commit, found, err := p.QueryRefHead(context.Background(), "tenant-a", "shop/web", "git-shop-web", "refs/heads/main")
+	if err != nil || !found || commit != wantSHA {
+		t.Fatalf("QueryRefHead(200) = %q, %v, %v; want %q, true, nil", commit, found, err, wantSHA)
+	}
+	if gotPath != "https://kodema-git-tenant-a.internal:8443/_kodema/ref-head" || gotAuth != "Bearer secret-v1" {
+		t.Fatalf("request path=%q auth=%q", gotPath, gotAuth)
+	}
+	if gotReq.Repository != "shop/web" || gotReq.ResourceID != "git-shop-web" || gotReq.Ref != "refs/heads/main" {
+		t.Fatalf("gotReq = %+v", gotReq)
+	}
+
+	// 2. 404 unborn structured response -> returns "", false, nil.
+	status = http.StatusNotFound
+	body = `{"code":"not_found","message":"unborn","repository":"shop/web","resource_id":"git-shop-web","ref":"refs/heads/main","found":false}`
+	commit, found, err = p.QueryRefHead(context.Background(), "tenant-a", "shop/web", "git-shop-web", "refs/heads/main")
+	if err != nil || found || commit != "" {
+		t.Fatalf("QueryRefHead(404 unborn) = %q, %v, %v; want \"\", false, nil", commit, found, err)
+	}
+
+	// 3. 403 Forbidden (resource_id spoofing) -> returns fault.Forbidden.
+	status = http.StatusForbidden
+	body = `{"code":"forbidden","message":"resource_id mismatch"}`
+	_, _, err = p.QueryRefHead(context.Background(), "tenant-a", "shop/web", "git-spoof", "refs/heads/main")
+	if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+		t.Fatalf("QueryRefHead(403) err = %v; want Forbidden", err)
+	}
+
+	// 4. 401 Unauthorized -> returns DependencyUnavailable.
+	status = http.StatusUnauthorized
+	body = `{"code":"unauthenticated","message":"bad token"}`
+	_, _, err = p.QueryRefHead(context.Background(), "tenant-a", "shop/web", "git-shop-web", "refs/heads/main")
+	if class, ok := fault.ClassOf(err); !ok || class != fault.DependencyUnavailable {
+		t.Fatalf("QueryRefHead(401) err = %v; want DependencyUnavailable", err)
+	}
+
+	// 5. Malformed JSON on 200 -> returns DependencyUnavailable.
+	status = http.StatusOK
+	body = `{"unexpected":true}`
+	_, _, err = p.QueryRefHead(context.Background(), "tenant-a", "shop/web", "git-shop-web", "refs/heads/main")
+	if class, ok := fault.ClassOf(err); !ok || class != fault.DependencyUnavailable {
+		t.Fatalf("QueryRefHead(malformed) err = %v; want DependencyUnavailable", err)
 	}
 }

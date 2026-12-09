@@ -164,9 +164,9 @@ package pipeline_test
 //   - A pipeline document is a mapping with keys inputs, env, actions and the
 //     optional repository, service and on.push. Unknown keys are refused.
 //   - inputs is a sequence. A scalar item is a required string input; a mapping
-//     item is {key, kind?, required?} where kind is string|number|boolean
-//     (default string) and required defaults to false. Declaration order is
-//     preserved.
+//     item is {key|name, kind?, required?|optional?, default?} where kind is
+//     string|number|boolean (default string), required defaults to false, and
+//     default is a non-null typed scalar. Declaration order is preserved.
 //   - env is a mapping of literal string values. Names use id.EnvName and the
 //     reserved KODEMA_* names are refused. Action env overrides pipeline env.
 //   - actions is a nonempty ordered sequence. Each action has name, exactly one

@@ -136,13 +136,13 @@ Flags:
 		usage:   "kodema task <subcommand> [arguments]",
 		summary: "Create, run, list, inspect, comment on, start, restart, prompt, chat, ask, reply to, complete, and cancel tasks",
 		description: `Subcommands:
-  create    kodema task create --project <id> --title <t> [--parent <task-id>] [--description <d>] [--pipeline <name|id>] [--input <k=v>] [--meta|--metadata <k=v>]
-  run       kodema task run --project <id> --title <t> --pipeline <name|id> [--parent <task-id>] [--description <d>] [--input <k=v>] [--meta|--metadata <k=v>] [--completes-task=false|--no-complete]
+  create    kodema task create --project <id> --title <t> [--parent <task-id>] [--description <d>] [--pipeline <name|id>] [--input <k=v>] [--expected-base-from-ref <ref>] [--meta|--metadata <k=v>]
+  run       kodema task run --project <id> --title <t> --pipeline <name|id> [--parent <task-id>] [--description <d>] [--input <k=v>] [--expected-base-from-ref <ref>] [--meta|--metadata <k=v>] [--completes-task=false|--no-complete]
   list      kodema task list --project <id> [--state <state>] [--parent <task-id>]
   show      kodema task show <task-id> [--expand-refs] [--project <id>] [--output <text|table|json>]
   comment   kodema task comment <task-id> [<body> | --stdin] [--ref <uri>...] [--project <id>] [--output <text|json>]
-  start     kodema task start <task-id> [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--completes-task=false|--no-complete] [--expected-version <v>]
-  restart   kodema task restart <task-id> [--reason <text>] [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--completes-task=false|--no-complete] [--expected-version <v>]
+  start     kodema task start <task-id> [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--completes-task=false|--no-complete] [--expected-version <v>]
+  restart   kodema task restart <task-id> [--reason <text>] [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--completes-task=false|--no-complete] [--expected-version <v>]
   prompt    kodema task prompt <task-id> [message] [--stdin] [--service <svc>] [--mode chat|plan|implement|fix] [--pipeline <name>] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--no-watch]
   chat      kodema task chat <task-id> [--service <svc>] [--mode chat|plan|implement|fix] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--watch]
   ask       kodema task ask [<task-id>] --question <text> --to <assignment> [--ref <ref>...]
@@ -151,35 +151,37 @@ Flags:
   cancel    kodema task cancel <task-id> [--expected-version <v>]`,
 	},
 	"task create": {
-		usage:   "kodema task create [--project <id>] --title <t> [--parent <task-id>] [--description <d>] [--pipeline <name|id>] [--input <k=v>] [--meta <k=v>]",
+		usage:   "kodema task create [--project <id>] --title <t> [--parent <task-id>] [--description <d>] [--pipeline <name|id>] [--input <k=v>] [--expected-base-from-ref <ref>] [--meta <k=v>]",
 		summary: "Create an open task in a project",
 		description: `Invokes task.create with an auto-generated idempotency key.
 
 Flags:
-  --project <id>              Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
-  --parent <task-id>          Optional parent task ID in the same project
-  --title <text>              Task title (required)
-  --description <text>        Optional task description
-  --pipeline <name|id>        Optional selected pipeline name or ID
-  --input <k=v>               Pipeline input key=value pair (repeatable)
-  --meta, --metadata <k=v>    Task metadata string key=value pair (repeatable)`,
+  --project <id>                  Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
+  --parent <task-id>              Optional parent task ID in the same project
+  --title <text>                  Task title (required)
+  --description <text>            Optional task description
+  --pipeline <name|id>            Optional selected pipeline name or ID
+  --input <k=v>                   Pipeline input key=value pair (repeatable)
+  --expected-base-from-ref <ref>  Resolve expected_base from <ref> HEAD at admission (e.g. main or refs/heads/main)
+  --meta, --metadata <k=v>        Task metadata string key=value pair (repeatable)`,
 	},
 	"task run": {
-		usage:   "kodema task run [--project <id>] --title <t> --pipeline <name|id> [--parent <task-id>] [--description <d>] [--input <k=v>] [--meta <k=v>] [--completes-task=false|--no-complete]",
+		usage:   "kodema task run [--project <id>] --title <t> --pipeline <name|id> [--parent <task-id>] [--description <d>] [--input <k=v>] [--expected-base-from-ref <ref>] [--meta <k=v>] [--completes-task=false|--no-complete]",
 		summary: "Create and immediately start a task on a pipeline",
 		description: `Invokes task.create_and_start with an auto-generated idempotency key.
 Accepts either a stored pipeline ID (pipeline-...) or a pipeline name (resolved via pipeline.list).
 
 Flags:
-  --project <id>              Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
-  --parent <task-id>          Optional parent task ID in the same project
-  --title <text>              Task title (required)
-  --pipeline <name|id>        Pipeline name or ID to run (required)
-  --description <text>        Optional task description
-  --input <k=v>               Pipeline input key=value pair (repeatable)
-  --meta, --metadata <k=v>    Task metadata string key=value pair (repeatable)
-  --completes-task <bool>     Override whether execution success marks the task done
-  --no-complete               Keep the task open after execution success (alias for --completes-task=false)`,
+  --project <id>                  Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
+  --parent <task-id>              Optional parent task ID in the same project
+  --title <text>                  Task title (required)
+  --pipeline <name|id>            Pipeline name or ID to run (required)
+  --description <text>            Optional task description
+  --input <k=v>                   Pipeline input key=value pair (repeatable)
+  --expected-base-from-ref <ref>  Resolve expected_base from <ref> HEAD at admission (e.g. main or refs/heads/main)
+  --meta, --metadata <k=v>        Task metadata string key=value pair (repeatable)
+  --completes-task <bool>         Override whether execution success marks the task done
+  --no-complete                   Keep the task open after execution success (alias for --completes-task=false)`,
 	},
 	"task list": {
 		usage:       "kodema task list [--project <id>] [--state <state>] [--parent <task-id>]",
@@ -216,7 +218,7 @@ Flags:
   --output <text|json>      Output format`,
 	},
 	"task start": {
-		usage:   "kodema task start <task-id> [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-version <v>]",
+		usage:   "kodema task start <task-id> [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--expected-version <v>]",
 		summary: "Start a new execution for an existing task, optionally switching pipeline stage and inputs",
 		description: `Reads the current lifecycle version when --expected-version is omitted and invokes task.start.
 Passing --pipeline switches the task's selected pipeline atomically (including transitioning a
@@ -228,12 +230,13 @@ Flags:
   --pipeline <name|id>                    Optional pipeline name or ID to switch to atomically
   --input <k=v>                           Pipeline input key=value pair (repeatable)
   --input-from-output <k=action.output>   Read input value from the task's latest succeeded execution (repeatable)
+  --expected-base-from-ref <ref>          Resolve expected_base from <ref> HEAD at admission (e.g. main or refs/heads/main)
   --expected-version <v>                  Task lifecycle version (auto-fetched when omitted)
   --idempotency-key <key>                 Explicit idempotency key
   --output <table|json>                   Output format`,
 	},
 	"task restart": {
-		usage:   "kodema task restart <task-id> [--reason <text>] [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-version <v>]",
+		usage:   "kodema task restart <task-id> [--reason <text>] [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--expected-version <v>]",
 		summary: "Supersede any active execution on an open task and queue a fresh attempt",
 		description: `Atomically cancels any active nonterminal execution on <task-id> as superseded
 (recording --reason without fabricating a review rejection), optionally switches
@@ -246,6 +249,7 @@ Flags:
   --pipeline <name|id>                    Optional pipeline name or ID to switch to atomically
   --input <k=v>                           Pipeline input key=value pair (repeatable)
   --input-from-output <k=action.output>   Read input value from the task's latest succeeded execution (repeatable)
+  --expected-base-from-ref <ref>          Resolve expected_base from <ref> HEAD at admission (e.g. main or refs/heads/main)
   --expected-version <v>                  Task lifecycle version (auto-fetched when omitted)
   --idempotency-key <key>                 Explicit idempotency key
   --output <table|json>                   Output format`,
@@ -901,7 +905,7 @@ Flags:
   --output <table|json>    Output format`,
 	},
 	"run": {
-		usage:   "kodema run <file> [--project <id>] [--input <k=v>] [-d|--detach]",
+		usage:   "kodema run <file> [--project <id>] [--input <k=v>] [--expected-base-from-ref <ref>] [-d|--detach]",
 		summary: "Run one local pipeline file and follow it to its end",
 		description: `Starts the pipeline YAML in <file> inline via pipeline.start (nothing is applied or stored)
 and follows the execution to its end unless --detach is set. With --detach, prints the
@@ -918,9 +922,10 @@ Exit codes:
   2   Usage or validation error
 
 Flags:
-  --project <id>   Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
-  --input <k=v>    Pipeline input key=value pair (repeatable)
-  -d, --detach     Print the execution ID and exit 0 immediately without waiting`,
+  --project <id>                  Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
+  --input <k=v>                   Pipeline input key=value pair (repeatable)
+  --expected-base-from-ref <ref>  Resolve expected_base from <ref> HEAD at admission (e.g. main or refs/heads/main)
+  -d, --detach                    Print the execution ID and exit 0 immediately without waiting`,
 	},
 	"inspect": {
 		usage:       "kodema inspect <execution-id> [--output <table|json>]",
