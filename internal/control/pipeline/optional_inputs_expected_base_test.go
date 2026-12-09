@@ -693,3 +693,114 @@ actions:
 		}
 	})
 }
+
+func TestUsesTemplateWithOptionalInputsAndAutoExpectedBase(t *testing.T) {
+	const pinnedCommit = "11223344556677889900aabbccddeeff00112233"
+
+	doc := []byte(`inputs:
+  - resource_id
+  - name: target_ref
+    default: refs/heads/main
+  - key: expected_base
+    default: auto
+  - name: review_note
+    optional: true
+actions:
+  - name: implement
+    uses: kodema/opencode@v1
+    with:
+      image: registry.example.com/opencode@sha256:49f756463ad9dcfb9b6ade54d7d6f15476e7214f46a65b4b0c55d46845b12f70
+      prompt: "Implement the feature."
+  - name: review
+    uses: kodema/review-gate@v1
+    with:
+      resource: {from: inputs.resource_id}
+      ref: {from: inputs.target_ref}
+      expected_base: {from: inputs.expected_base}
+      candidate: {from: implement.outputs.commit}
+    subject:
+      review_note: {from: inputs.review_note}
+`)
+
+	rendered, err := pipeline.RenderPipelineYAML(doc, pipeline.RenderOptions{Limits: pipeline.DefaultLimits})
+	requireNoError(t, err, "RenderPipelineYAML")
+	if strings.Contains(string(rendered), "uses:") {
+		t.Fatalf("rendered YAML must expand uses templates:\n%s", string(rendered))
+	}
+
+	decoded, err := pipeline.Decode(doc, pipeline.DefaultLimits)
+	requireNoError(t, err, "Decode templated pipeline")
+	if len(decoded.Actions) != 2 || decoded.Actions[1].Request == nil {
+		t.Fatalf("expected 2 actions with request action at index 1, got %+v", decoded.Actions)
+	}
+	decodedFields := decoded.Actions[1].Request.Subject.Fields()
+	if !decodedFields["review_note"].Reference.Optional {
+		t.Fatalf("review_note reference should be optional after template expansion: %+v", decodedFields["review_note"])
+	}
+	if decodedFields["expected_base"].Reference.Optional || decodedFields["ref"].Reference.Optional {
+		t.Fatalf("defaulted references must not be optional: %+v", decodedFields)
+	}
+
+	refHeads := &fakeRefHeadResolver{
+		result: pipeline.RefHeadResolveResult{
+			ResourceID: resource.ResourceID("git-shop-web"),
+			Ref:        "refs/heads/main",
+			Commit:     pinnedCommit,
+		},
+	}
+	admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
+		Resolver: &fakeResolver{},
+		RefHeads: refHeads,
+	})
+	requireNoError(t, err, "NewAdmissionService")
+
+	admitted, err := admission.Admit(t.Context(), pipeline.AdmitRequest{
+		Scope:          projectScope("tenant-a", "project-a"),
+		Definition:     pipeline.Definition{Name: "templated-auto", YAML: doc},
+		Inputs:         map[id.InputKey]string{"resource_id": "git-shop-web"},
+		DefaultTimeout: 5 * time.Minute,
+	})
+	requireNoError(t, err, "Admit templated pipeline")
+
+	if strings.Contains(string(admitted.Snapshot.YAMLBytes()), "uses:") {
+		t.Fatalf("admitted snapshot YAML must be canonical expanded YAML, got:\n%s", string(admitted.Snapshot.YAMLBytes()))
+	}
+	if admitted.Snapshot.Inputs["expected_base"] != pinnedCommit {
+		t.Fatalf("admitted expected_base = %q; want %q", admitted.Snapshot.Inputs["expected_base"], pinnedCommit)
+	}
+	if admitted.Snapshot.Inputs["target_ref"] != "refs/heads/main" {
+		t.Fatalf("admitted target_ref = %q; want refs/heads/main", admitted.Snapshot.Inputs["target_ref"])
+	}
+	if _, present := admitted.Snapshot.Inputs["review_note"]; present {
+		t.Fatalf("omitted optional review_note must stay absent from snapshot inputs: %+v", admitted.Snapshot.Inputs)
+	}
+	if len(refHeads.calls) != 1 || refHeads.calls[0].Repository != "git-shop-web" || refHeads.calls[0].Ref != "refs/heads/main" {
+		t.Fatalf("refHeads.calls = %+v; want single call for git-shop-web refs/heads/main", refHeads.calls)
+	}
+	admittedFields := admitted.Actions[1].Request.Subject.Fields()
+	if !admittedFields["review_note"].Reference.Optional {
+		t.Fatalf("admitted review_note reference must stay optional: %+v", admittedFields["review_note"])
+	}
+	stringInputs := make(map[string]string, len(admitted.Snapshot.Inputs))
+	for key, val := range admitted.Snapshot.Inputs {
+		stringInputs[string(key)] = val
+	}
+	resolvedSubject, err := definition.ResolveSubject(
+		admitted.Actions[1].Request.Subject,
+		stringInputs,
+		map[id.ActionName]map[id.OutputKey]string{
+			"implement": {"commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		},
+	)
+	requireNoError(t, err, "ResolveSubject for expanded review-gate")
+	resolvedFields := resolvedSubject.Fields()
+	if _, present := resolvedFields["review_note"]; present {
+		t.Fatalf("omitted optional review_note must be omitted from resolved subject: %+v", resolvedFields)
+	}
+	if resolvedFields["expected_base"].Literal != pinnedCommit {
+		t.Fatalf("resolved subject expected_base = %+v; want %q", resolvedFields["expected_base"], pinnedCommit)
+	}
+	if resolvedFields["ref"].Literal != "refs/heads/main" || resolvedFields["resource"].Literal != "git-shop-web" {
+		t.Fatalf("resolved subject = %+v; want resource=git-shop-web ref=refs/heads/main", resolvedFields)
+	}
+}
