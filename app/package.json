@@ -1,0 +1,39 @@
+{
+  "name": "@kodema/app",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Kodema Desktop UI — Electron + Vite + React + TypeScript + shadcn/Base UI.",
+  "type": "module",
+  "main": "dist/electron/main.js",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:web": "vite",
+    "build:sdk": "npm --prefix ../sdk/ts run build",
+    "build:electron": "tsc -p tsconfig.electron.json && node -e \"import('node:fs').then(fs => fs.writeFileSync('dist/electron/package.json', JSON.stringify({ type: 'commonjs' }, null, 2) + '\\n'))\"",
+    "build:renderer": "vite build",
+    "build": "npm run build:sdk && npm run build:electron && npm run build:renderer",
+    "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.9.0",
+    "@kodema/sdk": "file:../sdk/ts",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "^1.89.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwind-merge": "^3.7.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.2.10",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.7.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.8.3",
+    "vite": "^8.4.2"
+  }
+}
