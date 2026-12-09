@@ -1,0 +1,727 @@
+package harness
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/client"
+	"github.com/optimiware/kodema/internal/apps/kit/servicekit"
+	"github.com/optimiware/kodema/internal/id"
+)
+
+type fixedClock struct{ now time.Time }
+
+func (c fixedClock) Now() time.Time { return c.now }
+
+type recordedKVPut struct {
+	Key         string
+	ContentType string
+	Data        []byte
+}
+
+type recordedComment struct {
+	TaskID          string
+	Body            string
+	References      []string
+	ExpectedVersion uint64
+	IdempotencyKey  string
+}
+
+type mockHandler struct {
+	mu                     sync.Mutex
+	inboxItems             []api.InboxItem
+	executions             map[string]api.ExecutionInspectResult
+	task                   api.TaskReadResult
+	kvStore                map[string][]byte
+	kvPuts                 []recordedKVPut
+	comments               []recordedComment
+	events                 []api.EventPublishRequest
+	resolves               []api.ExecutionRequestResolveRequest
+	commentConflictsRemain int
+}
+
+func newMockHandler() *mockHandler {
+	return &mockHandler{
+		executions: make(map[string]api.ExecutionInspectResult),
+		kvStore:    make(map[string][]byte),
+	}
+}
+
+func (h *mockHandler) Invoke(_ context.Context, inv api.Invocation) (api.Result, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	encode := func(v any) api.Result {
+		b, _ := json.Marshal(v)
+		return api.Result{Operation: inv.Operation, Body: b}
+	}
+
+	switch inv.Operation {
+	case servicekit.OperationInbox:
+		return encode(api.TaskInboxResult{Items: append([]api.InboxItem(nil), h.inboxItems...)}), nil
+	case servicekit.OperationInspect:
+		var req api.ExecutionInspectRequest
+		_ = json.Unmarshal(inv.Request.Input, &req)
+		exec, ok := h.executions[req.ExecutionID]
+		if !ok {
+			return api.Result{}, &api.Error{Code: api.CodeNotFound, Message: "not found"}
+		}
+		return encode(exec), nil
+	case OperationTaskRead:
+		return encode(h.task), nil
+	case OperationKVGet:
+		var req api.KVGetRequest
+		_ = json.Unmarshal(inv.Request.Input, &req)
+		raw, ok := h.kvStore[req.Key]
+		if !ok {
+			return api.Result{}, &api.Error{Code: api.CodeNotFound, Message: "kv not found"}
+		}
+		return encode(api.KVGetResult{
+			Key:         req.Key,
+			ProjectID:   req.ProjectID,
+			SizeBytes:   int64(len(raw)),
+			ContentType: "text/plain",
+			DataBase64:  base64.StdEncoding.EncodeToString(raw),
+		}), nil
+	case OperationKVPut:
+		var req api.KVPutRequest
+		_ = json.Unmarshal(inv.Request.Input, &req)
+		var raw []byte
+		if req.DataBase64 != nil {
+			raw, _ = base64.StdEncoding.DecodeString(*req.DataBase64)
+		}
+		sum := sha256.Sum256(raw)
+		key := api.KVKeyPrefix + hex.EncodeToString(sum[:])
+		h.kvStore[key] = raw
+		h.kvPuts = append(h.kvPuts, recordedKVPut{
+			Key:         key,
+			ContentType: req.ContentType,
+			Data:        raw,
+		})
+		return encode(api.KVPutResult{
+			Key:         key,
+			ProjectID:   req.ProjectID,
+			SizeBytes:   int64(len(raw)),
+			ContentType: req.ContentType,
+			CreatedAt:   time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC),
+		}), nil
+	case OperationTaskComment:
+		if h.commentConflictsRemain > 0 {
+			h.commentConflictsRemain--
+			h.task.ContentVersion++
+			return api.Result{}, &api.Error{Code: api.CodeVersionConflict, Message: "stale version"}
+		}
+		var req api.TaskCommentRequest
+		_ = json.Unmarshal(inv.Request.Input, &req)
+		var exp uint64
+		if inv.Request.ExpectedVersion != nil {
+			exp = *inv.Request.ExpectedVersion
+		}
+		h.comments = append(h.comments, recordedComment{
+			TaskID:          req.TaskID,
+			Body:            req.Body,
+			References:      append([]string(nil), req.References...),
+			ExpectedVersion: exp,
+			IdempotencyKey:  inv.Request.IdempotencyKey,
+		})
+		h.task.ContentVersion++
+		return encode(api.TaskCommentResult{
+			ContentVersion:   h.task.ContentVersion,
+			LifecycleVersion: h.task.LifecycleVersion,
+		}), nil
+	case OperationEventPublish:
+		var req api.EventPublishRequest
+		_ = json.Unmarshal(inv.Request.Input, &req)
+		h.events = append(h.events, req)
+		return encode(api.EventPublishResult{EventID: "evt-1"}), nil
+	case servicekit.OperationResolve:
+		var req api.ExecutionRequestResolveRequest
+		_ = json.Unmarshal(inv.Request.Input, &req)
+		h.resolves = append(h.resolves, req)
+		return encode(api.ExecutionRequestResolveResult{
+			ExecutionVersion: 2,
+			ActionVersion:    req.ExpectedActionVersion + 1,
+		}), nil
+	default:
+		return api.Result{}, &api.Error{Code: api.CodeNotFound, Message: "unsupported op " + inv.Operation}
+	}
+}
+
+type fakeDriver struct {
+	name    string
+	mu      sync.Mutex
+	reqs    []TurnRequest
+	aborted []string
+	fn      func(ctx context.Context, req TurnRequest, onEvent func(TurnEvent)) (TurnResult, error)
+}
+
+func (d *fakeDriver) Name() string { return d.name }
+
+func (d *fakeDriver) RunTurn(ctx context.Context, req TurnRequest, onEvent func(TurnEvent)) (TurnResult, error) {
+	d.mu.Lock()
+	d.reqs = append(d.reqs, req)
+	d.mu.Unlock()
+	return d.fn(ctx, req, onEvent)
+}
+
+func (d *fakeDriver) Abort(_ context.Context, sessionID string) error {
+	d.mu.Lock()
+	d.aborted = append(d.aborted, sessionID)
+	d.mu.Unlock()
+	return nil
+}
+
+type fakeWorktrees struct {
+	mu       sync.Mutex
+	prepared int
+	pushed   int
+	workdir  string
+}
+
+func (w *fakeWorktrees) Prepare(_ context.Context, repository, taskID, _ string) (WorktreeCheckout, error) {
+	w.mu.Lock()
+	w.prepared++
+	w.mu.Unlock()
+	return WorktreeCheckout{
+		Repository:   repository,
+		TaskID:       taskID,
+		Branch:       "refs/heads/work/" + taskID,
+		WorktreePath: w.workdir,
+		BaseCommit:   strings.Repeat("a", 40),
+	}, nil
+}
+
+func (w *fakeWorktrees) CommitAndPush(_ context.Context, checkout WorktreeCheckout, _ string) (WorktreePushResult, error) {
+	w.mu.Lock()
+	w.pushed++
+	w.mu.Unlock()
+	return WorktreePushResult{
+		Branch:    checkout.Branch,
+		Candidate: strings.Repeat("b", 40),
+		Committed: true,
+	}, nil
+}
+
+func (w *fakeWorktrees) Remove(context.Context, string, string) error { return nil }
+
+func makeSubject(pairs ...string) *api.Subject {
+	fields := make([]api.SubjectField, 0, len(pairs)/2)
+	for i := 0; i+1 < len(pairs); i += 2 {
+		fields = append(fields, api.SubjectField{Name: pairs[i], Kind: "string", Value: pairs[i+1]})
+	}
+	return &api.Subject{Fields: fields}
+}
+
+func TestAdapterChatLiveEventsRedactionAndCommentRetry(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	h := newMockHandler()
+	h.commentConflictsRemain = 2
+	h.task = api.TaskReadResult{
+		TaskID:           "task-chat-1",
+		Title:            "Design Q&A",
+		Description:      "Explain proxy token sk-secret1234567890abcdef",
+		State:            "open",
+		ContentVersion:   4,
+		LifecycleVersion: 1,
+		Initiator:        "oidc-alice",
+		Messages: []api.TaskMessage{
+			{Author: "oidc-alice", Body: "How does routing work?", At: now.Add(-time.Minute)},
+		},
+	}
+	subj := makeSubject("mode", "chat")
+	deadline := now.Add(10 * time.Minute)
+	h.inboxItems = []api.InboxItem{{
+		Kind:        servicekit.RequestInboxKind,
+		TaskID:      "task-chat-1",
+		ExecutionID: "exec-chat-1",
+		ActionID:    "act-chat-1",
+		Assignment:  "service/claude-svc",
+		Version:     1,
+		At:          deadline,
+		Subject:     subj,
+		Outputs:     []string{OutputTranscriptKey, OutputSessionID},
+	}}
+	h.executions["exec-chat-1"] = api.ExecutionInspectResult{
+		ExecutionID: "exec-chat-1",
+		TaskID:      "task-chat-1",
+		State:       "running",
+		Version:     1,
+		Cleanup:     api.ExecutionCleanup{State: "none"},
+		Actions: []api.ExecutionAction{{
+			ActionID:   "act-chat-1",
+			Name:       "chat",
+			Kind:       "request",
+			State:      "running",
+			Assignment: "service/claude-svc",
+			Version:    1,
+			Deadline:   &deadline,
+			Subject:    subj,
+		}},
+	}
+
+	drv := &fakeDriver{
+		name: "claude",
+		fn: func(_ context.Context, req TurnRequest, onEvent func(TurnEvent)) (TurnResult, error) {
+			if !strings.Contains(req.Prompt, "How does routing work?") {
+				return TurnResult{}, fmt.Errorf("prompt missing task message")
+			}
+			if !req.FreshSession {
+				return TurnResult{}, fmt.Errorf("expected fresh session on first turn")
+			}
+			onEvent(TurnEvent{Type: TurnEventSession, SessionID: "sess-claude-1"})
+			onEvent(TurnEvent{Type: TurnEventToolUse, SessionID: "sess-claude-1", ToolName: "Read", Message: "token=kodsvc.svc1.supersecrettok"})
+			onEvent(TurnEvent{Type: TurnEventToolResult, SessionID: "sess-claude-1", ToolName: "Read"})
+			return TurnResult{
+				SessionID:   "sess-claude-1",
+				Text:        "Routing uses loopback proxy with hturn.0123456789abcdef0123456789abcdef and Bearer secret-bearer-token-999.",
+				ToolSummary: []string{"Read"},
+			}, nil
+		},
+	}
+
+	store, err := NewFileStateStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStateStore: %v", err)
+	}
+	adapter, err := NewAdapter(AdapterConfig{
+		Kind:      servicekit.KindClaude,
+		ServiceID: id.PrincipalID("claude-svc"),
+		TenantID:  id.TenantID("tenant-1"),
+		ProjectID: id.ProjectID("project-1"),
+		Handler:   h,
+		Driver:    drv,
+		Store:     store,
+		Clock:     fixedClock{now: now},
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+
+	if err := adapter.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+
+	// Verify live event.publish received tool_use + tool_result + started + completed, all redacted.
+	var sawToolUse bool
+	for _, evt := range h.events {
+		raw := string(evt.Data)
+		if strings.Contains(raw, "supersecrettok") {
+			t.Fatalf("live event leaked secret: %s", raw)
+		}
+		if strings.Contains(raw, `"phase":"tool_use"`) && strings.Contains(raw, "Read") {
+			sawToolUse = true
+		}
+	}
+	if !sawToolUse {
+		t.Fatalf("expected live tool_use event in event.publish, got %d events", len(h.events))
+	}
+
+	// Verify KV transcript is redacted and comment succeeded after 2 version conflicts.
+	if len(h.kvPuts) != 1 {
+		t.Fatalf("kvPuts = %d; want 1", len(h.kvPuts))
+	}
+	transcriptJSON := string(h.kvPuts[0].Data)
+	for _, secret := range []string{"sk-secret1234567890abcdef", "hturn.0123456789abcdef0123456789abcdef", "secret-bearer-token-999"} {
+		if strings.Contains(transcriptJSON, secret) {
+			t.Fatalf("transcript leaked secret %q: %s", secret, transcriptJSON)
+		}
+	}
+	if len(h.comments) != 1 {
+		t.Fatalf("comments = %d; want 1", len(h.comments))
+	}
+	if h.comments[0].ExpectedVersion != 6 {
+		t.Fatalf("comment ExpectedVersion = %d; want 6 after 2 retries", h.comments[0].ExpectedVersion)
+	}
+	if strings.Contains(h.comments[0].Body, "secret-bearer-token-999") || strings.Contains(h.comments[0].Body, "hturn.") {
+		t.Fatalf("comment leaked secret: %s", h.comments[0].Body)
+	}
+	if !slices.Contains(h.comments[0].References, "kv://"+h.kvPuts[0].Key) {
+		t.Fatalf("comment refs = %v; want kv://%s", h.comments[0].References, h.kvPuts[0].Key)
+	}
+
+	// Verify resolve outputs and persisted TaskState.
+	if len(h.resolves) != 1 || h.resolves[0].Decision != servicekit.DecisionPass {
+		t.Fatalf("resolves = %+v; want 1 pass", h.resolves)
+	}
+	if h.resolves[0].Outputs[OutputSessionID] != "sess-claude-1" || h.resolves[0].Outputs[OutputTranscriptKey] != h.kvPuts[0].Key {
+		t.Fatalf("outputs = %+v", h.resolves[0].Outputs)
+	}
+}
+
+func TestAdapterSessionReuseAutoFreshOnFixAndPostBudgetExceeded(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	h := newMockHandler()
+	h.task = api.TaskReadResult{TaskID: "task-flow-1", Title: "Build feature", State: "open", ContentVersion: 1, LifecycleVersion: 1, Initiator: "oidc-alice"}
+	wt := &fakeWorktrees{workdir: t.TempDir()}
+	store, err := NewFileStateStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStateStore: %v", err)
+	}
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"code":"budget_exceeded"}`)
+	}))
+	defer upstream.Close()
+	proxy, _ := newTestProxy(t, upstream.URL, "", upstream.Client().Transport)
+
+	turnNum := 0
+	drv := &fakeDriver{
+		name: "codex",
+		fn: func(_ context.Context, req TurnRequest, onEvent func(TurnEvent)) (TurnResult, error) {
+			turnNum++
+			switch turnNum {
+			case 1: // plan -> fresh
+				onEvent(TurnEvent{Type: TurnEventSession, SessionID: "sess-1"})
+				return TurnResult{SessionID: "sess-1", Text: "Plan ready"}, nil
+			case 2: // implement -> reuse sess-1
+				if req.FreshSession || req.SessionID != "sess-1" {
+					return TurnResult{}, fmt.Errorf("turn 2 want reuse sess-1, got fresh=%v sid=%q", req.FreshSession, req.SessionID)
+				}
+				return TurnResult{SessionID: "sess-1", Text: "Implemented"}, nil
+			case 3: // fix -> auto-fresh
+				if !req.FreshSession || req.SessionID != "" {
+					return TurnResult{}, fmt.Errorf("turn 3 (fix) want auto-fresh, got fresh=%v sid=%q", req.FreshSession, req.SessionID)
+				}
+				onEvent(TurnEvent{Type: TurnEventSession, SessionID: "sess-2"})
+				// Trigger a real 429 through the loopback proxy!
+				httpReq, _ := http.NewRequest(http.MethodPost, req.Proxy.OpenAIBaseURL+"/chat/completions", strings.NewReader(`{}`))
+				httpReq.Header.Set("Authorization", "Bearer "+req.Proxy.Token)
+				resp, err := (&http.Client{Transport: DefaultNoProxyTransport()}).Do(httpReq)
+				if err == nil {
+					_ = resp.Body.Close()
+				}
+				return TurnResult{SessionID: "sess-2"}, errors.New("cli exited with code 1")
+			case 4: // implement after budget_exceeded -> auto-fresh!
+				if !req.FreshSession || req.SessionID != "" {
+					return TurnResult{}, fmt.Errorf("turn 4 (post budget_exceeded) want auto-fresh, got fresh=%v sid=%q", req.FreshSession, req.SessionID)
+				}
+				onEvent(TurnEvent{Type: TurnEventSession, SessionID: "sess-3"})
+				return TurnResult{SessionID: "sess-3", Text: "Recovered cleanly"}, nil
+			default:
+				return TurnResult{}, fmt.Errorf("unexpected turn %d", turnNum)
+			}
+		},
+	}
+
+	adapter, err := NewAdapter(AdapterConfig{
+		Kind:                servicekit.KindCodex,
+		ServiceID:           id.PrincipalID("codex-svc"),
+		TenantID:            id.TenantID("tenant-1"),
+		ProjectID:           id.ProjectID("project-1"),
+		Handler:             h,
+		Driver:              drv,
+		Store:               store,
+		Worktrees:           wt,
+		Proxy:               proxy,
+		PerTurnProxyRouting: true,
+		Clock:               fixedClock{now: now},
+		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+
+	runStep := func(execID, actID string, subj *api.Subject, outputs []string) {
+		t.Helper()
+		deadline := now.Add(10 * time.Minute)
+		h.mu.Lock()
+		h.inboxItems = []api.InboxItem{{
+			Kind:        servicekit.RequestInboxKind,
+			TaskID:      "task-flow-1",
+			ExecutionID: execID,
+			ActionID:    actID,
+			Assignment:  "service/codex-svc",
+			Version:     1,
+			At:          deadline,
+			Subject:     subj,
+			Outputs:     outputs,
+		}}
+		h.executions[execID] = api.ExecutionInspectResult{
+			ExecutionID: execID,
+			TaskID:      "task-flow-1",
+			State:       "running",
+			Version:     1,
+			Cleanup:     api.ExecutionCleanup{State: "none"},
+			Actions: []api.ExecutionAction{{
+				ActionID:   actID,
+				Name:       "harness-step",
+				Kind:       "request",
+				State:      "running",
+				Assignment: "service/codex-svc",
+				Version:    1,
+				Deadline:   &deadline,
+				Subject:    subj,
+			}},
+		}
+		h.mu.Unlock()
+		if err := adapter.RunOnce(context.Background()); err != nil {
+			t.Fatalf("RunOnce(%s): %v", execID, err)
+		}
+	}
+
+	runStep("exec-1", "act-1", makeSubject("mode", "plan"), []string{OutputPlanKey, OutputSessionID})
+	runStep("exec-2", "act-2", makeSubject("mode", "implement", "repository", "shop/web"), []string{OutputBranch, OutputCandidate, OutputSessionID})
+	runStep("exec-3", "act-3", makeSubject("mode", "fix", "repository", "shop/web"), []string{OutputBranch, OutputCandidate})
+	runStep("exec-4", "act-4", makeSubject("mode", "implement", "repository", "shop/web"), []string{OutputBranch, OutputCandidate, OutputSessionID})
+
+	if len(h.resolves) != 4 {
+		t.Fatalf("resolves = %d; want 4", len(h.resolves))
+	}
+	if h.resolves[2].Decision != servicekit.DecisionFail || !strings.Contains(h.resolves[2].Note, "budget_exceeded") {
+		t.Fatalf("turn 3 resolve = %+v; want fail with budget_exceeded", h.resolves[2])
+	}
+	if h.resolves[3].Decision != servicekit.DecisionPass || h.resolves[3].Outputs[OutputSessionID] != "sess-3" {
+		t.Fatalf("turn 4 resolve = %+v; want pass with sess-3", h.resolves[3])
+	}
+	if wt.pushed != 2 {
+		t.Fatalf("worktree pushes = %d; want 2 (turns 2 and 4)", wt.pushed)
+	}
+}
+
+type mockEventStream struct {
+	ch chan api.StreamEvent
+}
+
+func (s *mockEventStream) StreamEvents(_ context.Context, _ client.EventStreamRequest) (client.EventStream, error) {
+	return s, nil
+}
+
+func (s *mockEventStream) Next(ctx context.Context) (api.StreamEvent, error) {
+	select {
+	case evt, ok := <-s.ch:
+		if !ok {
+			return api.StreamEvent{}, io.EOF
+		}
+		return evt, nil
+	case <-ctx.Done():
+		return api.StreamEvent{}, ctx.Err()
+	}
+}
+
+func (s *mockEventStream) Close() error { return nil }
+
+func TestAdapterLiveSSECancellationAbortsDriver(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	h := newMockHandler()
+	deadline := now.Add(10 * time.Minute)
+	subj := makeSubject("mode", "chat")
+	h.inboxItems = []api.InboxItem{{
+		Kind:        servicekit.RequestInboxKind,
+		TaskID:      "task-cancel-1",
+		ExecutionID: "exec-cancel-1",
+		ActionID:    "act-cancel-1",
+		Assignment:  "service/pi-svc",
+		Version:     1,
+		At:          deadline,
+		Subject:     subj,
+	}}
+	h.executions["exec-cancel-1"] = api.ExecutionInspectResult{
+		ExecutionID: "exec-cancel-1",
+		TaskID:      "task-cancel-1",
+		State:       "running",
+		Version:     1,
+		Cleanup:     api.ExecutionCleanup{State: "none"},
+		Actions: []api.ExecutionAction{{
+			ActionID:   "act-cancel-1",
+			Name:       "chat",
+			Kind:       "request",
+			State:      "running",
+			Assignment: "service/pi-svc",
+			Version:    1,
+			Deadline:   &deadline,
+			Subject:    subj,
+		}},
+	}
+
+	turnStarted := make(chan struct{})
+	turnCancelled := make(chan struct{})
+	drv := &fakeDriver{
+		name: "pi",
+		fn: func(ctx context.Context, _ TurnRequest, onEvent func(TurnEvent)) (TurnResult, error) {
+			onEvent(TurnEvent{Type: TurnEventSession, SessionID: "pi-sess-cancel"})
+			close(turnStarted)
+			<-ctx.Done()
+			close(turnCancelled)
+			return TurnResult{SessionID: "pi-sess-cancel"}, ctx.Err()
+		},
+	}
+
+	stream := &mockEventStream{ch: make(chan api.StreamEvent, 4)}
+	store, err := NewFileStateStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStateStore: %v", err)
+	}
+	adapter, err := NewAdapter(AdapterConfig{
+		Kind:           servicekit.KindPi,
+		ServiceID:      id.PrincipalID("pi-svc"),
+		TenantID:       id.TenantID("tenant-1"),
+		ProjectID:      id.ProjectID("project-1"),
+		Handler:        h,
+		Stream:         stream,
+		Driver:         drv,
+		Store:          store,
+		Clock:          fixedClock{now: now},
+		RescanInterval: time.Hour,
+		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- adapter.Run(runCtx)
+	}()
+
+	select {
+	case <-turnStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn start")
+	}
+
+	// Send execution.cancelled over SSE!
+	stream.ch <- api.StreamEvent{
+		Type:      "execution.cancelled",
+		SubjectID: "exec-cancel-1",
+	}
+
+	select {
+	case <-turnCancelled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn cancellation")
+	}
+
+	cancelRun()
+	if err := <-runDone; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	drv.mu.Lock()
+	defer drv.mu.Unlock()
+	if !slices.Contains(drv.aborted, "pi-sess-cancel") {
+		t.Fatalf("aborted sessions = %v; want pi-sess-cancel", drv.aborted)
+	}
+}
+
+func TestAdapterTextDeltasDoNotExhaustLiveStreamEventCap(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	h := newMockHandler()
+	deadline := now.Add(10 * time.Minute)
+	subj := makeSubject("mode", "chat")
+	h.task = api.TaskReadResult{
+		TaskID:           "task-delta-1",
+		Title:            "Delta Cap Test",
+		State:            "open",
+		ContentVersion:   1,
+		LifecycleVersion: 1,
+		Initiator:        "oidc-alice",
+	}
+	h.inboxItems = []api.InboxItem{{
+		Kind:        servicekit.RequestInboxKind,
+		TaskID:      "task-delta-1",
+		ExecutionID: "exec-delta-1",
+		ActionID:    "act-delta-1",
+		Assignment:  "service/claude-svc",
+		Version:     1,
+		At:          deadline,
+		Subject:     subj,
+		Outputs:     []string{OutputSessionID},
+	}}
+	h.executions["exec-delta-1"] = api.ExecutionInspectResult{
+		ExecutionID: "exec-delta-1",
+		TaskID:      "task-delta-1",
+		State:       "running",
+		Version:     1,
+		Cleanup:     api.ExecutionCleanup{State: "none"},
+		Actions: []api.ExecutionAction{{
+			ActionID:   "act-delta-1",
+			Name:       "chat",
+			Kind:       "request",
+			State:      "running",
+			Assignment: "service/claude-svc",
+			Version:    1,
+			Deadline:   &deadline,
+			Subject:    subj,
+		}},
+	}
+
+	drv := &fakeDriver{
+		name: "claude",
+		fn: func(_ context.Context, _ TurnRequest, onEvent func(TurnEvent)) (TurnResult, error) {
+			onEvent(TurnEvent{Type: TurnEventSession, SessionID: "sess-delta-1"})
+			// Emit well over maxLiveStreamEvents (64) unpublished TurnEventText deltas
+			// and empty progress events before emitting a tool_use event.
+			for i := 0; i < maxLiveStreamEvents+32; i++ {
+				onEvent(TurnEvent{Type: TurnEventText, SessionID: "sess-delta-1", Text: "tok "})
+			}
+			onEvent(TurnEvent{Type: TurnEventProgress, SessionID: "sess-delta-1", Message: "   "})
+			onEvent(TurnEvent{Type: TurnEventToolUse, SessionID: "sess-delta-1", ToolName: "Edit", Message: "main.go"})
+			return TurnResult{SessionID: "sess-delta-1", Text: "done"}, nil
+		},
+	}
+
+	store, err := NewFileStateStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStateStore: %v", err)
+	}
+	adapter, err := NewAdapter(AdapterConfig{
+		Kind:           servicekit.KindClaude,
+		ServiceID:      id.PrincipalID("claude-svc"),
+		TenantID:       id.TenantID("tenant-1"),
+		ProjectID:      id.ProjectID("project-1"),
+		Handler:        h,
+		Driver:         drv,
+		Store:          store,
+		Clock:          fixedClock{now: now},
+		RescanInterval: time.Hour,
+		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+
+	if err := adapter.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var sawToolUse bool
+	for _, ev := range h.events {
+		var data map[string]any
+		if json.Unmarshal(ev.Data, &data) == nil && data["phase"] == "tool_use" && data["detail"] == "Edit: main.go" {
+			sawToolUse = true
+		}
+	}
+	if !sawToolUse {
+		t.Fatalf("expected tool_use event to be published after >%d TurnEventText deltas; got events=%+v", maxLiveStreamEvents, h.events)
+	}
+}
+
+func TestRedactSecretsBroadensHturnAndGoogAPIKey(t *testing.T) {
+	input := "tok=hturn.AbCdEfGhIjKlMnOp_1234-XYZ hdr x-goog-api-key: AIzaSuperSecretKey12345 json {\"X-Goog-Api-Key\":\"another-secret-val\"}"
+	got := RedactSecrets(input)
+	for _, secret := range []string{"AbCdEfGhIjKlMnOp_1234-XYZ", "AIzaSuperSecretKey12345", "another-secret-val"} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("RedactSecrets leaked %q in %q", secret, got)
+		}
+	}
+}

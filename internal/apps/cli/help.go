@@ -1268,6 +1268,32 @@ Flags:
   --state-dir <dir>        Override local agents state root directory
   --output <table|json>    Output format`,
 	},
+	"services": {
+		usage:   "kodema services --kind <opencode|claude|codex|pi|merge_coordinator|email|webhook|timer|responder> --service <id> --tenant <id> --project <id> --base-url <url> --credential-file <path> [flags]",
+		summary: "Run an independent project-scoped service adapter or agentic coding harness daemon",
+		description: `Runs one independent service adapter using only Kodema's public API and SSE event stream.
+
+Agentic harness kinds (no engineer role required in worktree mode):
+  opencode           OpenCode v2 HTTP/SSE service (--mode worktree|sandbox, --opencode-url)
+  claude             Claude Code headless CLI service (claude -p --output-format stream-json --verbose)
+  codex              Codex headless CLI service (codex exec --json / codex exec resume)
+  pi                 Pi headless CLI service (pi -p --mode json --session <file>)
+
+All CLI harness kinds (claude, codex, pi) automatically start a loopback-only LLM
+proxy with unique per-turn ephemeral tokens and /turn/{exec}/{action}/llm/* routing,
+stripping conflicting upstream provider API keys from child environments and killing
+child process groups cleanly on turn cancellation or timeout.
+
+Common harness flags:
+  --state-dir <dir>            Durable local state directory for sessions, checkpoints, and worktrees
+  --git-url <url>              Git base URL for isolated per-task worktrees (refs/heads/work/<task-id>)
+  --model <model>              Default model (KODEMA_OPENCODE_MODEL or KODEMA_HARNESS_MODEL)
+  --harness-bin <path>         Override CLI binary path for claude, codex, or pi (KODEMA_HARNESS_BIN)
+  --harness-arg <arg>          Extra CLI argument for claude, codex, or pi (repeatable)
+  --provider <name>            Default provider name for CLI harnesses such as pi (KODEMA_HARNESS_PROVIDER)
+  --llm-proxy-listen <addr>    Loopback bind address for attributed LLM proxy (default 127.0.0.1:0 for CLI harnesses)
+  --max-concurrency <n>        Maximum concurrent turns (default 4 for claude/codex/pi)`,
+	},
 	"version": {
 		usage:       "kodema version",
 		summary:     "Print kodema version and source revision",
