@@ -9,8 +9,9 @@ export interface DesktopClientContext {
 
 /**
  * Builds a `KodemaClient` connected either directly to the Electron-configured
- * control plane (with CA trust + secure token storage via `window.kodemaDesktop`)
- * or via relative single-origin URLs when running in pure Vite browser dev mode.
+ * control plane (with CA trust, secure token storage, and single-flight refresh
+ * via `window.kodemaDesktop`) or via relative single-origin URLs when running
+ * in pure Vite browser dev mode.
  */
 export function createAppKodemaClient(options: {
   baseUrl?: string;
@@ -18,7 +19,9 @@ export function createAppKodemaClient(options: {
   onUnauthorized?: () => Promise<boolean | string | null | void>;
 }): KodemaClient {
   const desktop = window.kodemaDesktop;
-  const resolvedBaseUrl = desktop ? (options.baseUrl ?? "https://127.0.0.1:8443") : "";
+  const resolvedBaseUrl = desktop
+    ? (options.baseUrl ?? "https://127.0.0.1:8443")
+    : "";
 
   return new KodemaClient({
     baseUrl: resolvedBaseUrl,
@@ -26,14 +29,22 @@ export function createAppKodemaClient(options: {
     getAccessToken:
       options.getAccessToken ??
       (desktop ? () => desktop.getAccessToken() : undefined),
-    onUnauthorized: options.onUnauthorized,
+    onUnauthorized:
+      options.onUnauthorized ??
+      (desktop
+        ? async () => {
+            const refreshed = await desktop.refreshAccessToken();
+            return refreshed ?? false;
+          }
+        : undefined),
   });
 }
 
 /**
  * Invokes a Kodema registry `GET` route that requires a JSON envelope body
- * (such as `execution.logs.read` or filtered `task.list`) through Electron's
- * main-process HTTPS bridge, bypassing Chromium `fetch()`'s GET-body restriction.
+ * (such as `execution.logs.read`, filtered `task.list`, or `execution.list`)
+ * through Electron's main-process HTTPS bridge, bypassing Chromium `fetch()`'s
+ * GET-body restriction. Retries once after single-flight token refresh on 401.
  */
 export async function desktopGetWithEnvelope<TBody>(
   path: string,
@@ -47,12 +58,28 @@ export async function desktopGetWithEnvelope<TBody>(
     );
   }
 
-  const res = await desktop.request({
-    method: "GET",
-    path,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ input }),
-  });
+  const executeOnce = async (tokenOverride?: string) => {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (tokenOverride) {
+      headers.Authorization = `Bearer ${tokenOverride}`;
+    }
+    return desktop.request({
+      method: "GET",
+      path,
+      headers,
+      body: JSON.stringify({ input }),
+    });
+  };
+
+  let res = await executeOnce();
+  if (res.status === 401) {
+    const refreshed = await desktop.refreshAccessToken();
+    if (refreshed) {
+      res = await executeOnce(refreshed);
+    }
+  }
 
   if (res.status < 200 || res.status >= 300) {
     let parsed: unknown = res.body;

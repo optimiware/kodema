@@ -1,0 +1,521 @@
+import {
+  AlertCircle,
+  Bot,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  FileCode2,
+  FileDiff,
+  Gavel,
+  Loader2,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+  XCircle,
+} from "lucide-react";
+import { useState } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { parseKvUri } from "@/features/inspector/kvUtils";
+import { cn } from "@/lib/utils";
+import { MarkdownBody } from "./MarkdownBody";
+import type { ThreadDisplayFrame } from "./threadState";
+
+export interface ThreadFrameRowProps {
+  frame: ThreadDisplayFrame;
+  onSelectKvRef: (kvUri: string) => void;
+  onRetryOptimistic?: (frame: ThreadDisplayFrame) => void;
+  onDismissOptimistic?: (frameId: string) => void;
+}
+
+const AVATAR_COLORS = [
+  "bg-indigo-500/20 text-indigo-300 border-indigo-500/30",
+  "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+  "bg-amber-500/20 text-amber-300 border-amber-500/30",
+  "bg-sky-500/20 text-sky-300 border-sky-500/30",
+  "bg-rose-500/20 text-rose-300 border-rose-500/30",
+  "bg-violet-500/20 text-violet-300 border-violet-500/30",
+];
+
+function colorClassForAuthor(author: string): string {
+  let hash = 0;
+  for (let i = 0; i < author.length; i += 1) {
+    hash = (hash * 31 + author.charCodeAt(i)) >>> 0;
+  }
+  return AVATAR_COLORS[hash % AVATAR_COLORS.length]!;
+}
+
+function initialsForAuthor(author: string): string {
+  const cleaned = author.replace(/^(user|agent|svc|service)[:/]/i, "").trim();
+  const parts = cleaned.split(/[\s._:-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0]![0]}${parts[1]![0]}`.toUpperCase();
+  }
+  return cleaned.slice(0, 2).toUpperCase() || "??";
+}
+
+function formatTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function RefChips({
+  refs,
+  onSelectKvRef,
+}: {
+  refs?: string[];
+  onSelectKvRef: (kvUri: string) => void;
+}) {
+  if (!refs || refs.length === 0) return null;
+  return (
+    <div className="mt-2 flex flex-wrap gap-1.5">
+      {refs.map((ref) => {
+        const parsed = parseKvUri(ref);
+        if (parsed) {
+          return (
+            <button
+              key={ref}
+              type="button"
+              onClick={() => onSelectKvRef(parsed.uri)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-[11px] text-sky-300 transition-colors hover:bg-sky-500/20 cursor-pointer"
+            >
+              <FileCode2 className="size-3" />
+              <span>{parsed.shortLabel}</span>
+              <span className="text-[10px] text-sky-200/70">Inspect</span>
+            </button>
+          );
+        }
+        return (
+          <Badge key={ref} variant="outline" className="font-mono text-[10px]">
+            {ref}
+          </Badge>
+        );
+      })}
+    </div>
+  );
+}
+
+function DiffPreviewLines({ body }: { body: string }) {
+  const lines = body.split("\n");
+  return (
+    <pre className="max-h-72 overflow-auto rounded-md border border-border/70 bg-zinc-950/90 p-2.5 font-mono text-[11px] leading-relaxed">
+      {lines.map((line, i) => {
+        const cls = line.startsWith("+++") || line.startsWith("---")
+          ? "text-zinc-400 font-semibold"
+          : line.startsWith("@@")
+            ? "text-sky-400 bg-sky-500/10"
+            : line.startsWith("+")
+              ? "text-emerald-300 bg-emerald-500/10"
+              : line.startsWith("-")
+                ? "text-rose-300 bg-rose-500/10"
+                : "text-zinc-300";
+        return (
+          <div key={i} className={cn("px-1 whitespace-pre", cls)}>
+            {line || " "}
+          </div>
+        );
+      })}
+    </pre>
+  );
+}
+
+function DiffFrameCard({
+  frame,
+  onSelectKvRef,
+}: {
+  frame: ThreadDisplayFrame;
+  onSelectKvRef: (kvUri: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(true);
+  const fileLabel =
+    frame.meta?.file || frame.meta?.path || frame.meta?.files || "Patch / Diff";
+  const additions = frame.meta?.additions;
+  const deletions = frame.meta?.deletions;
+  const firstKvRef = frame.refs
+    ?.map((r) => parseKvUri(r))
+    .find((p) => p !== null);
+
+  return (
+    <div className="my-1.5 rounded-lg border border-sky-500/25 bg-sky-950/20 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setExpanded((e) => !e)}
+          className="flex min-w-0 items-center gap-2 text-left text-xs font-medium text-foreground cursor-pointer"
+        >
+          {expanded ? (
+            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+          ) : (
+            <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+          )}
+          <FileDiff className="size-4 shrink-0 text-sky-400" />
+          <span className="truncate font-mono">{fileLabel}</span>
+          {additions && (
+            <span className="font-mono text-[11px] text-emerald-400">
+              +{additions}
+            </span>
+          )}
+          {deletions && (
+            <span className="font-mono text-[11px] text-rose-400">
+              -{deletions}
+            </span>
+          )}
+        </button>
+
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] text-muted-foreground">
+            {frame.author} · {formatTime(frame.ts)}
+          </span>
+          {firstKvRef && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-6 px-2 text-[11px]"
+              onClick={() => onSelectKvRef(firstKvRef.uri)}
+            >
+              <FileCode2 className="size-3" />
+              Open in Inspector
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {expanded && (
+        <div className="mt-2.5 space-y-2">
+          {frame.body && <DiffPreviewLines body={frame.body} />}
+          <RefChips refs={frame.refs} onSelectKvRef={onSelectKvRef} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CiFrameCard({
+  frame,
+  onSelectKvRef,
+}: {
+  frame: ThreadDisplayFrame;
+  onSelectKvRef: (kvUri: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const rawStatus = (
+    frame.meta?.status ||
+    frame.meta?.conclusion ||
+    frame.meta?.state ||
+    "info"
+  ).toLowerCase();
+
+  const isPass =
+    rawStatus === "pass" ||
+    rawStatus === "passed" ||
+    rawStatus === "success" ||
+    rawStatus === "ok";
+  const isFail =
+    rawStatus === "fail" ||
+    rawStatus === "failed" ||
+    rawStatus === "failure" ||
+    rawStatus === "error";
+  const isRunning =
+    rawStatus === "running" ||
+    rawStatus === "pending" ||
+    rawStatus === "in_progress";
+
+  const checkName =
+    frame.meta?.check ||
+    frame.meta?.workflow ||
+    frame.meta?.job ||
+    "CI Verification";
+  const duration = frame.meta?.duration;
+
+  return (
+    <div
+      className={cn(
+        "my-1.5 rounded-lg border p-3",
+        isPass
+          ? "border-emerald-500/30 bg-emerald-950/20"
+          : isFail
+            ? "border-destructive/40 bg-destructive/10"
+            : isRunning
+              ? "border-amber-500/30 bg-amber-950/20"
+              : "border-border bg-muted/30",
+      )}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          {isPass ? (
+            <CheckCircle2 className="size-4 text-emerald-400" />
+          ) : isFail ? (
+            <XCircle className="size-4 text-rose-400" />
+          ) : isRunning ? (
+            <Loader2 className="size-4 animate-spin text-amber-400" />
+          ) : (
+            <Clock className="size-4 text-muted-foreground" />
+          )}
+          <span className="text-xs font-semibold text-foreground">
+            {checkName}
+          </span>
+          <Badge
+            variant={
+              isPass
+                ? "success"
+                : isFail
+                  ? "destructive"
+                  : isRunning
+                    ? "warning"
+                    : "secondary"
+            }
+            className="text-[10px] uppercase"
+          >
+            {rawStatus}
+          </Badge>
+          {duration && (
+            <span className="font-mono text-[11px] text-muted-foreground">
+              {duration}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] text-muted-foreground">
+            {frame.author} · {formatTime(frame.ts)}
+          </span>
+          {frame.body && (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className="text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              {expanded ? "Hide output" : "Details"}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {frame.body && (expanded || isFail) && (
+        <div className="mt-2">
+          <MarkdownBody
+            text={frame.body}
+            onSelectKvRef={onSelectKvRef}
+            className="text-xs"
+          />
+        </div>
+      )}
+      <RefChips refs={frame.refs} onSelectKvRef={onSelectKvRef} />
+    </div>
+  );
+}
+
+function DecisionBanner({
+  frame,
+  onSelectKvRef,
+}: {
+  frame: ThreadDisplayFrame;
+  onSelectKvRef: (kvUri: string) => void;
+}) {
+  const outcome = (
+    frame.meta?.outcome ||
+    frame.meta?.decision ||
+    frame.meta?.state ||
+    "decision"
+  ).toLowerCase();
+  const isApproved =
+    outcome === "approved" || outcome === "approve" || outcome === "completed";
+  const isRejected =
+    outcome === "rejected" || outcome === "reject" || outcome === "cancelled";
+
+  return (
+    <div
+      className={cn(
+        "my-2 rounded-lg border px-3.5 py-2.5",
+        isApproved
+          ? "border-emerald-500/35 bg-emerald-500/10"
+          : isRejected
+            ? "border-destructive/40 bg-destructive/10"
+            : "border-violet-500/35 bg-violet-500/10",
+      )}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Gavel
+            className={cn(
+              "size-4",
+              isApproved
+                ? "text-emerald-300"
+                : isRejected
+                  ? "text-rose-300"
+                  : "text-violet-300",
+            )}
+          />
+          <span className="text-xs font-semibold tracking-tight text-foreground">
+            Governance Decision
+          </span>
+          <Badge
+            variant={
+              isApproved
+                ? "success"
+                : isRejected
+                  ? "destructive"
+                  : "outline"
+            }
+            className="text-[10px] uppercase"
+          >
+            {outcome}
+          </Badge>
+        </div>
+        <span className="text-[11px] text-muted-foreground">
+          {frame.author} · {formatTime(frame.ts)}
+        </span>
+      </div>
+
+      {frame.body && (
+        <div className="mt-1.5">
+          <MarkdownBody
+            text={frame.body}
+            onSelectKvRef={onSelectKvRef}
+            className="text-xs"
+          />
+        </div>
+      )}
+      <RefChips refs={frame.refs} onSelectKvRef={onSelectKvRef} />
+    </div>
+  );
+}
+
+export function ThreadFrameRow({
+  frame,
+  onSelectKvRef,
+  onRetryOptimistic,
+  onDismissOptimistic,
+}: ThreadFrameRowProps) {
+  if (frame.kind === "diff") {
+    return <DiffFrameCard frame={frame} onSelectKvRef={onSelectKvRef} />;
+  }
+  if (frame.kind === "ci") {
+    return <CiFrameCard frame={frame} onSelectKvRef={onSelectKvRef} />;
+  }
+  if (frame.kind === "decision") {
+    return <DecisionBanner frame={frame} onSelectKvRef={onSelectKvRef} />;
+  }
+
+  const isAgent = frame.kind === "agent";
+  const isPrompt = frame.kind === "prompt";
+
+  return (
+    <div
+      className={cn(
+        "group flex gap-3 rounded-lg px-2.5 py-2 transition-colors hover:bg-muted/30",
+        frame.pending && !frame.failed && "opacity-75",
+        frame.failed && "border border-destructive/40 bg-destructive/5",
+      )}
+    >
+      {/* Avatar */}
+      <div
+        className={cn(
+          "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border text-xs font-semibold",
+          isAgent
+            ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-300"
+            : colorClassForAuthor(frame.author),
+        )}
+      >
+        {isAgent ? <Bot className="size-4" /> : initialsForAuthor(frame.author)}
+      </div>
+
+      {/* Message Body */}
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold text-foreground">
+            {frame.author}
+          </span>
+
+          {isAgent && (
+            <Badge variant="success" className="px-1.5 py-0 text-[10px]">
+              <Sparkles className="size-2.5" />
+              agent
+            </Badge>
+          )}
+
+          {isPrompt && (
+            <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
+              {frame.meta?.intent ? `prompt:${frame.meta.intent}` : "prompt"}
+            </Badge>
+          )}
+
+          {frame.meta?.model && (
+            <Badge variant="outline" className="px-1.5 py-0 font-mono text-[10px]">
+              {frame.meta.model}
+            </Badge>
+          )}
+
+          <span
+            title={frame.ts}
+            className="text-[11px] text-muted-foreground"
+          >
+            {formatTime(frame.ts)}
+          </span>
+
+          {frame.seq > 0 && (
+            <span className="font-mono text-[10px] text-muted-foreground/70 opacity-0 transition-opacity group-hover:opacity-100">
+              #{frame.seq}
+            </span>
+          )}
+
+          {frame.pending && !frame.failed && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground italic">
+              <Loader2 className="size-3 animate-spin" />
+              sending…
+            </span>
+          )}
+
+          {frame.failed && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-rose-400">
+              <AlertCircle className="size-3" />
+              {frame.errorMessage || "Failed to send"}
+            </span>
+          )}
+        </div>
+
+        {frame.body && (
+          <div className="mt-1">
+            <MarkdownBody text={frame.body} onSelectKvRef={onSelectKvRef} />
+          </div>
+        )}
+
+        <RefChips refs={frame.refs} onSelectKvRef={onSelectKvRef} />
+
+        {frame.failed && (
+          <div className="mt-2 flex items-center gap-2">
+            {onRetryOptimistic && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                className="h-6 px-2 text-[11px]"
+                onClick={() => onRetryOptimistic(frame)}
+              >
+                <RotateCcw className="size-3" />
+                Retry
+              </Button>
+            )}
+            {onDismissOptimistic && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-6 px-2 text-[11px] text-muted-foreground"
+                onClick={() => onDismissOptimistic(frame.id)}
+              >
+                <Trash2 className="size-3" />
+                Dismiss
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

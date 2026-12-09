@@ -1,0 +1,1136 @@
+import {
+  KodemaApiError,
+  type KodemaClient,
+  type ThreadFrame,
+  type components,
+} from "@kodema/sdk";
+import {
+  Activity,
+  Ban,
+  Check,
+  CheckCircle2,
+  Copy,
+  FileCode2,
+  Info,
+  Loader2,
+  Play,
+  RefreshCw,
+  Search,
+  Terminal,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  isSettledTaskState,
+  taskStateBadgeVariant,
+} from "@/features/sidebar/sidebarState";
+import { desktopGetWithEnvelope } from "@/lib/kodema";
+import { cn } from "@/lib/utils";
+import {
+  decodeBase64Utf8,
+  decodeKvContent,
+  extractKvRefsFromFrames,
+  isUnifiedDiff,
+  parseKvUri,
+  type KVGetResult,
+} from "./kvUtils";
+
+type TaskReadResult = components["schemas"]["TaskReadResult"];
+type PipelineSummaryView = components["schemas"]["PipelineSummaryView"];
+type ExecutionListResult = components["schemas"]["ExecutionListResult"];
+type ExecutionSummary = components["schemas"]["ExecutionSummary"];
+type ExecutionInspectResult = components["schemas"]["ExecutionInspectResult"];
+type ExecutionLogsReadResult = components["schemas"]["ExecutionLogsReadResult"];
+
+export type InspectorTab = "overview" | "artifacts" | "executions";
+
+export interface InspectorDrawerProps {
+  client: KodemaClient;
+  projectId: string | null;
+  taskId: string | null;
+  frames: readonly ThreadFrame[];
+  activeTab: InspectorTab;
+  onTabChange: (tab: InspectorTab) => void;
+  selectedKvUri: string | null;
+  onSelectKvUri: (uri: string | null) => void;
+  onTaskMutated: () => void;
+}
+
+function formatError(err: unknown): string {
+  if (err instanceof KodemaApiError) {
+    return `${err.status} ${err.code}: ${err.message}`;
+  }
+  if (err instanceof Error) {
+    return err.message;
+  }
+  return "Request failed";
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function RenderedArtifactContent({
+  content,
+  contentType,
+}: {
+  content: string;
+  contentType: string;
+}) {
+  const diff = isUnifiedDiff(content, contentType);
+  const lines = content.split("\n");
+
+  return (
+    <pre className="overflow-auto rounded-md border border-border bg-zinc-950/90 p-2.5 font-mono text-[11px] leading-relaxed">
+      {lines.map((line, idx) => {
+        let cls = "text-zinc-200";
+        if (diff) {
+          if (line.startsWith("+++") || line.startsWith("---")) {
+            cls = "text-zinc-400 font-semibold";
+          } else if (line.startsWith("@@")) {
+            cls = "text-sky-400 bg-sky-500/10";
+          } else if (line.startsWith("+")) {
+            cls = "text-emerald-300 bg-emerald-500/10";
+          } else if (line.startsWith("-")) {
+            cls = "text-rose-300 bg-rose-500/10";
+          }
+        }
+        return (
+          <div key={idx} className={cn("flex gap-2 px-1 whitespace-pre", cls)}>
+            <span className="w-8 shrink-0 text-right text-zinc-600 select-none">
+              {idx + 1}
+            </span>
+            <span>{line || " "}</span>
+          </div>
+        );
+      })}
+    </pre>
+  );
+}
+
+export function InspectorDrawer({
+  client,
+  projectId,
+  taskId,
+  frames,
+  activeTab,
+  onTabChange,
+  selectedKvUri,
+  onSelectKvUri,
+  onTaskMutated,
+}: InspectorDrawerProps) {
+  const isElectron = Boolean(window.kodemaDesktop?.isElectron);
+
+  // Overview state
+  const [taskDetail, setTaskDetail] = useState<TaskReadResult | null>(null);
+  const [taskLoading, setTaskLoading] = useState(false);
+  const [taskError, setTaskError] = useState<string | null>(null);
+  const [completeReason, setCompleteReason] = useState("");
+  const [pipelines, setPipelines] = useState<PipelineSummaryView[]>([]);
+  const [selectedPipelineId, setSelectedPipelineId] = useState("");
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+
+  // Artifacts state
+  const discoveredRefs = useMemo(() => extractKvRefsFromFrames(frames), [frames]);
+  const [manualKvInput, setManualKvInput] = useState("");
+  const [kvResult, setKvResult] = useState<KVGetResult | null>(null);
+  const [kvLoading, setKvLoading] = useState(false);
+  const [kvError, setKvError] = useState<string | null>(null);
+  const [copiedArtifact, setCopiedArtifact] = useState(false);
+
+  // Executions & Logs state
+  const [executions, setExecutions] = useState<ExecutionSummary[]>([]);
+  const [executionsLoading, setExecutionsLoading] = useState(false);
+  const [executionsError, setExecutionsError] = useState<string | null>(null);
+  const [selectedExecutionId, setSelectedExecutionId] = useState<string | null>(
+    null,
+  );
+  const [executionDetail, setExecutionDetail] =
+    useState<ExecutionInspectResult | null>(null);
+  const [executionDetailLoading, setExecutionDetailLoading] = useState(false);
+  const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
+  const [logStream, setLogStream] = useState<"stdout" | "stderr">("stdout");
+  const [logText, setLogText] = useState<string>("");
+  const [logTruncated, setLogTruncated] = useState(false);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsError, setLogsError] = useState<string | null>(null);
+
+  // Load Task detail
+  const loadTaskDetail = useCallback(async () => {
+    if (!taskId) {
+      setTaskDetail(null);
+      return;
+    }
+    setTaskLoading(true);
+    setTaskError(null);
+    try {
+      const detail = await client.get("/api/v1/tasks/{task}", {
+        params: { path: { task: taskId } },
+      });
+      setTaskDetail(detail);
+      if (detail.selected_pipeline) {
+        setSelectedPipelineId((prev) => prev || detail.selected_pipeline || "");
+      }
+    } catch (err) {
+      setTaskError(formatError(err));
+    } finally {
+      setTaskLoading(false);
+    }
+  }, [client, taskId]);
+
+  useEffect(() => {
+    setActionFeedback(null);
+    setCompleteReason("");
+    void loadTaskDetail();
+  }, [loadTaskDetail]);
+
+  // Load project pipelines for pipeline.start
+  useEffect(() => {
+    if (!projectId) {
+      setPipelines([]);
+      return;
+    }
+    let active = true;
+    const load = async () => {
+      try {
+        const res = await client.get("/api/v1/projects/{project}/pipelines", {
+          params: { path: { project: projectId } },
+        });
+        if (!active) return;
+        const list = res.pipelines ?? [];
+        setPipelines(list);
+        if (list.length > 0) {
+          setSelectedPipelineId((prev) =>
+            prev && list.some((p) => p.pipeline_id === prev)
+              ? prev
+              : list[0]!.pipeline_id,
+          );
+        }
+      } catch {
+        if (active) setPipelines([]);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [client, projectId]);
+
+  // Load selected KV artifact
+  const loadKvArtifact = useCallback(
+    async (uriOrKey: string) => {
+      if (!projectId) return;
+      const parsed = parseKvUri(uriOrKey);
+      if (!parsed) {
+        setKvError(`Invalid KV URI: ${uriOrKey}`);
+        setKvResult(null);
+        return;
+      }
+      setKvLoading(true);
+      setKvError(null);
+      try {
+        const result = await client.get("/api/v1/projects/{project}/kv/{key}", {
+          params: {
+            path: {
+              project: projectId,
+              key: parsed.apiKey,
+            },
+          },
+        });
+        setKvResult(result);
+      } catch (err) {
+        setKvResult(null);
+        setKvError(formatError(err));
+      } finally {
+        setKvLoading(false);
+      }
+    },
+    [client, projectId],
+  );
+
+  useEffect(() => {
+    if (selectedKvUri && projectId) {
+      void loadKvArtifact(selectedKvUri);
+    } else {
+      setKvResult(null);
+      setKvError(null);
+    }
+  }, [selectedKvUri, projectId, loadKvArtifact]);
+
+  // Load executions for active task
+  const loadExecutions = useCallback(async () => {
+    if (!projectId || !taskId) {
+      setExecutions([]);
+      setSelectedExecutionId(null);
+      return;
+    }
+    setExecutionsLoading(true);
+    setExecutionsError(null);
+    try {
+      let list: ExecutionSummary[] = [];
+      if (isElectron) {
+        const res = await desktopGetWithEnvelope<ExecutionListResult>(
+          `/api/v1/projects/${encodeURIComponent(projectId)}/executions`,
+          { task_id: taskId },
+          "execution.list",
+        );
+        list = res.executions ?? [];
+      } else {
+        const res = await client.get("/api/v1/projects/{project}/executions", {
+          params: { path: { project: projectId } },
+        });
+        list = (res.executions ?? []).filter((ex) => ex.task_id === taskId);
+      }
+      setExecutions(list);
+      setSelectedExecutionId((prev) =>
+        prev && list.some((e) => e.execution_id === prev)
+          ? prev
+          : (list[0]?.execution_id ?? null),
+      );
+    } catch (err) {
+      setExecutionsError(formatError(err));
+    } finally {
+      setExecutionsLoading(false);
+    }
+  }, [client, projectId, taskId, isElectron]);
+
+  useEffect(() => {
+    if (activeTab === "executions") {
+      void loadExecutions();
+    }
+  }, [activeTab, loadExecutions]);
+
+  // Load execution detail when selected
+  useEffect(() => {
+    if (!selectedExecutionId) {
+      setExecutionDetail(null);
+      setSelectedActionId(null);
+      return;
+    }
+    let active = true;
+    setExecutionDetailLoading(true);
+    const load = async () => {
+      try {
+        const detail = await client.get("/api/v1/executions/{execution}", {
+          params: { path: { execution: selectedExecutionId } },
+        });
+        if (!active) return;
+        setExecutionDetail(detail);
+        setSelectedActionId((prev) =>
+          prev && detail.actions.some((a) => a.action_id === prev)
+            ? prev
+            : (detail.actions[0]?.action_id ?? null),
+        );
+      } catch (err) {
+        if (!active) return;
+        setExecutionDetail(null);
+        setExecutionsError(formatError(err));
+      } finally {
+        if (active) setExecutionDetailLoading(false);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [client, selectedExecutionId]);
+
+  // Load execution logs for selected action & stream via desktopGetWithEnvelope
+  const loadExecutionLogs = useCallback(async () => {
+    if (!selectedExecutionId || !selectedActionId) {
+      setLogText("");
+      setLogTruncated(false);
+      return;
+    }
+    if (!isElectron) {
+      setLogsError(
+        "Reading execution logs (`execution.logs.read`) requires the Electron desktop bridge because HTTP GET carries a JSON envelope.",
+      );
+      setLogText("");
+      return;
+    }
+    setLogsLoading(true);
+    setLogsError(null);
+    try {
+      const result = await desktopGetWithEnvelope<ExecutionLogsReadResult>(
+        `/api/v1/executions/${encodeURIComponent(selectedExecutionId)}/logs`,
+        {
+          action_id: selectedActionId,
+          stream: logStream,
+          page: { limit: 200 },
+        },
+        "execution.logs.read",
+      );
+      const sorted = [...(result.chunks ?? [])].sort(
+        (a, b) => a.sequence - b.sequence,
+      );
+      const combined = sorted.map((c) => decodeBase64Utf8(c.data)).join("");
+      setLogText(combined);
+      setLogTruncated(Boolean(result.truncated));
+    } catch (err) {
+      setLogsError(formatError(err));
+      setLogText("");
+    } finally {
+      setLogsLoading(false);
+    }
+  }, [selectedExecutionId, selectedActionId, logStream, isElectron]);
+
+  useEffect(() => {
+    if (activeTab === "executions" && selectedExecutionId && selectedActionId) {
+      void loadExecutionLogs();
+    }
+  }, [activeTab, selectedExecutionId, selectedActionId, logStream, loadExecutionLogs]);
+
+  // Lifecycle mutations
+  const handleCompleteTask = async () => {
+    if (!taskId || !taskDetail) return;
+    setActionBusy(true);
+    setActionFeedback(null);
+    try {
+      await client.post("/api/v1/tasks/{task}/complete", {
+        params: { path: { task: taskId } },
+        body: {
+          expected_version: taskDetail.lifecycle_version,
+          input: completeReason.trim()
+            ? { reason: completeReason.trim() }
+            : {},
+        },
+      });
+      setCompleteReason("");
+      setActionFeedback("Task marked as completed.");
+      onTaskMutated();
+      await loadTaskDetail();
+    } catch (err) {
+      setActionFeedback(`Error: ${formatError(err)}`);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleCancelTask = async () => {
+    if (!taskId || !taskDetail) return;
+    setActionBusy(true);
+    setActionFeedback(null);
+    try {
+      await client.post("/api/v1/tasks/{task}/cancel", {
+        params: { path: { task: taskId } },
+        body: {
+          expected_version: taskDetail.lifecycle_version,
+          input: {},
+        },
+      });
+      setActionFeedback("Task cancelled.");
+      onTaskMutated();
+      await loadTaskDetail();
+    } catch (err) {
+      setActionFeedback(`Error: ${formatError(err)}`);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleStartPipeline = async () => {
+    if (!projectId || !selectedPipelineId) return;
+    setActionBusy(true);
+    setActionFeedback(null);
+    try {
+      const res = await client.post(
+        "/api/v1/projects/{project}/pipelines/{pipeline}/start",
+        {
+          params: {
+            path: {
+              project: projectId,
+              pipeline: selectedPipelineId,
+            },
+          },
+          body: {
+            input: {
+              pipeline_id: selectedPipelineId,
+              ...(taskId ? { inputs: { task_id: taskId } } : {}),
+            },
+          },
+        },
+      );
+      setActionFeedback(`Pipeline started (execution: ${res.execution_id}).`);
+      onTaskMutated();
+      await loadTaskDetail();
+    } catch (err) {
+      setActionFeedback(`Error: ${formatError(err)}`);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleCopyArtifact = async () => {
+    if (!kvResult) return;
+    try {
+      await navigator.clipboard.writeText(decodeKvContent(kvResult));
+      setCopiedArtifact(true);
+      setTimeout(() => setCopiedArtifact(false), 1600);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const settled = taskDetail ? isSettledTaskState(taskDetail.state) : false;
+
+  return (
+    <aside className="flex w-96 shrink-0 flex-col border-l border-border bg-card/40">
+      <div className="flex h-12 shrink-0 items-center justify-between border-b border-border px-3">
+        <span className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+          Inspector
+        </span>
+        {taskId && (
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="size-6"
+            aria-label="Refresh inspector"
+            onClick={() => {
+              void loadTaskDetail();
+              if (activeTab === "executions") void loadExecutions();
+              if (activeTab === "artifacts" && selectedKvUri) {
+                void loadKvArtifact(selectedKvUri);
+              }
+            }}
+          >
+            <RefreshCw
+              className={cn(
+                "size-3",
+                (taskLoading || executionsLoading || kvLoading) &&
+                  "animate-spin",
+              )}
+            />
+          </Button>
+        )}
+      </div>
+
+      {!projectId || !taskId ? (
+        <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-muted-foreground">
+          Select a task to inspect its overview, KV diffs/artifacts, and
+          execution logs.
+        </div>
+      ) : (
+        <Tabs
+          value={activeTab}
+          onValueChange={(val) => onTabChange(val as InspectorTab)}
+          className="min-h-0 flex-1"
+        >
+          <div className="p-2.5 pb-2">
+            <TabsList className="w-full">
+              <TabsTrigger value="overview">
+                <Info className="size-3.5" />
+                Overview
+              </TabsTrigger>
+              <TabsTrigger value="artifacts">
+                <FileCode2 className="size-3.5" />
+                Artifacts
+                {discoveredRefs.length > 0 && (
+                  <span className="ml-0.5 rounded bg-muted px-1 font-mono text-[10px]">
+                    {discoveredRefs.length}
+                  </span>
+                )}
+              </TabsTrigger>
+              <TabsTrigger value="executions">
+                <Activity className="size-3.5" />
+                Runs
+              </TabsTrigger>
+            </TabsList>
+          </div>
+
+          <Separator />
+
+          {/* OVERVIEW TAB */}
+          <TabsContent value="overview" className="min-h-0 flex-1">
+            <ScrollArea className="h-full">
+              <div className="space-y-4 p-3 text-xs">
+                {taskError && (
+                  <div className="rounded-md border border-destructive/40 bg-destructive/10 p-2 font-mono text-[11px] text-destructive-foreground">
+                    {taskError}
+                  </div>
+                )}
+
+                {taskDetail ? (
+                  <>
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <h3 className="text-sm font-semibold leading-snug text-foreground">
+                          {taskDetail.title}
+                        </h3>
+                        <Badge variant={taskStateBadgeVariant(taskDetail.state)}>
+                          {taskDetail.state}
+                        </Badge>
+                      </div>
+
+                      {taskDetail.description && (
+                        <p className="rounded-md border border-border/70 bg-muted/20 p-2.5 leading-relaxed whitespace-pre-wrap text-muted-foreground">
+                          {taskDetail.description}
+                        </p>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2 rounded-md border border-border/70 bg-muted/20 p-2.5 text-[11px]">
+                        <div>
+                          <div className="text-muted-foreground">Task ID</div>
+                          <div className="truncate font-mono text-foreground">
+                            {taskDetail.task_id}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-muted-foreground">Initiator</div>
+                          <div className="truncate font-mono text-foreground">
+                            {taskDetail.initiator}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-muted-foreground">
+                            Lifecycle Ver
+                          </div>
+                          <div className="font-mono text-foreground">
+                            v{taskDetail.lifecycle_version}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-muted-foreground">
+                            Content Ver
+                          </div>
+                          <div className="font-mono text-foreground">
+                            v{taskDetail.content_version}
+                          </div>
+                        </div>
+                        {taskDetail.selected_pipeline && (
+                          <div className="col-span-2">
+                            <div className="text-muted-foreground">Pipeline</div>
+                            <div className="font-mono text-foreground">
+                              {taskDetail.selected_pipeline}
+                            </div>
+                          </div>
+                        )}
+                        {taskDetail.current_execution && (
+                          <div className="col-span-2">
+                            <div className="text-muted-foreground">
+                              Active Execution
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedExecutionId(
+                                  taskDetail.current_execution!,
+                                );
+                                onTabChange("executions");
+                              }}
+                              className="font-mono text-sky-400 hover:underline cursor-pointer"
+                            >
+                              {taskDetail.current_execution}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Metadata / Labels */}
+                    {taskDetail.metadata &&
+                      Object.keys(taskDetail.metadata).length > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                            Metadata &amp; Labels
+                          </div>
+                          <div className="divide-y divide-border/60 rounded-md border border-border/70 bg-muted/20">
+                            {Object.entries(taskDetail.metadata).map(
+                              ([k, v]) => (
+                                <div
+                                  key={k}
+                                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 font-mono text-[11px]"
+                                >
+                                  <span className="text-muted-foreground">
+                                    {k}
+                                  </span>
+                                  <span className="truncate text-foreground">
+                                    {v}
+                                  </span>
+                                </div>
+                              ),
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                    {/* Pending Question */}
+                    {taskDetail.question && (
+                      <div className="space-y-1 rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5">
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-amber-300">
+                          <span>Pending Question</span>
+                          <span className="font-mono">
+                            {taskDetail.question.assignment}
+                          </span>
+                        </div>
+                        <p className="text-xs text-foreground">
+                          {taskDetail.question.body}
+                        </p>
+                      </div>
+                    )}
+
+                    <Separator />
+
+                    {/* Lifecycle Controls */}
+                    <div className="space-y-3">
+                      <div className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                        Lifecycle Controls
+                      </div>
+
+                      {!settled && (
+                        <div className="space-y-2">
+                          <Input
+                            value={completeReason}
+                            onChange={(e) => setCompleteReason(e.target.value)}
+                            placeholder="Optional completion note…"
+                            className="h-8 text-xs"
+                            disabled={actionBusy}
+                          />
+                          <div className="grid grid-cols-2 gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="default"
+                              disabled={actionBusy}
+                              onClick={() => void handleCompleteTask()}
+                            >
+                              <CheckCircle2 className="size-3.5" />
+                              Complete
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              disabled={actionBusy}
+                              onClick={() => void handleCancelTask()}
+                            >
+                              <Ban className="size-3.5" />
+                              Cancel
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Start Pipeline */}
+                      <div className="space-y-2 rounded-md border border-border/70 bg-muted/20 p-2.5">
+                        <div className="text-[11px] font-medium text-foreground">
+                          Start Pipeline (pipeline.start)
+                        </div>
+                        {pipelines.length > 0 ? (
+                          <div className="flex gap-2">
+                            <div className="min-w-0 flex-1">
+                              <Select
+                                value={selectedPipelineId}
+                                onValueChange={(v) =>
+                                  setSelectedPipelineId(v ?? "")
+                                }
+                              >
+                                <SelectTrigger>
+                                  <SelectValue>
+                                    {pipelines.find(
+                                      (p) =>
+                                        p.pipeline_id === selectedPipelineId,
+                                    )?.name || selectedPipelineId}
+                                  </SelectValue>
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {pipelines.map((p) => (
+                                    <SelectItem
+                                      key={p.pipeline_id}
+                                      value={p.pipeline_id}
+                                    >
+                                      {p.name} ({p.pipeline_id})
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              disabled={actionBusy || !selectedPipelineId}
+                              onClick={() => void handleStartPipeline()}
+                            >
+                              <Play className="size-3.5" />
+                              Run
+                            </Button>
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-muted-foreground">
+                            No pipelines registered in this project.
+                          </p>
+                        )}
+                      </div>
+
+                      {actionFeedback && (
+                        <div className="rounded-md border border-border bg-muted/40 px-2.5 py-2 font-mono text-[11px] text-foreground">
+                          {actionFeedback}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                ) : taskLoading ? (
+                  <div className="flex items-center gap-2 py-8 text-muted-foreground">
+                    <Loader2 className="size-4 animate-spin" />
+                    Loading task overview…
+                  </div>
+                ) : null}
+              </div>
+            </ScrollArea>
+          </TabsContent>
+
+          {/* ARTIFACTS / KV DIFFS TAB */}
+          <TabsContent value="artifacts" className="min-h-0 flex-1">
+            <ScrollArea className="h-full">
+              <div className="space-y-3 p-3 text-xs">
+                {/* Manual KV Lookup */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (manualKvInput.trim()) {
+                      onSelectKvUri(manualKvInput.trim());
+                    }
+                  }}
+                  className="flex gap-1.5"
+                >
+                  <Input
+                    value={manualKvInput}
+                    onChange={(e) => setManualKvInput(e.target.value)}
+                    placeholder="kv://sha256:..."
+                    className="h-7 flex-1 font-mono text-[11px]"
+                  />
+                  <Button
+                    type="submit"
+                    size="sm"
+                    variant="secondary"
+                    className="h-7 px-2"
+                    disabled={!manualKvInput.trim()}
+                  >
+                    <Search className="size-3" />
+                    Fetch
+                  </Button>
+                </form>
+
+                {/* Thread Discovered Refs */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                    Thread References ({discoveredRefs.length})
+                  </div>
+                  {discoveredRefs.length === 0 ? (
+                    <p className="text-[11px] text-muted-foreground">
+                      No <code className="font-mono">kv://sha256:...</code>{" "}
+                      references in this thread yet. Click any ref badge in a
+                      diff/CI frame or paste a URI above.
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {discoveredRefs.map((ref) => {
+                        const active = selectedKvUri === ref.uri;
+                        return (
+                          <button
+                            key={ref.uri}
+                            type="button"
+                            onClick={() => onSelectKvUri(ref.uri)}
+                            className={cn(
+                              "inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] transition-colors cursor-pointer",
+                              active
+                                ? "border-sky-400 bg-sky-500/20 text-sky-200"
+                                : "border-border bg-muted/30 text-muted-foreground hover:bg-accent hover:text-foreground",
+                            )}
+                          >
+                            <FileCode2 className="size-3" />
+                            <span>{ref.shortLabel}</span>
+                            <span className="text-[9px] uppercase opacity-70">
+                              {ref.sourceFrameKind}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <Separator />
+
+                {/* Selected KV Content */}
+                {kvLoading ? (
+                  <div className="flex items-center gap-2 py-6 text-muted-foreground">
+                    <Loader2 className="size-4 animate-spin" />
+                    Fetching KV artifact…
+                  </div>
+                ) : kvError ? (
+                  <div className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 font-mono text-[11px] text-destructive-foreground">
+                    {kvError}
+                  </div>
+                ) : kvResult ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="truncate font-mono text-[11px] font-medium text-foreground">
+                          {kvResult.key}
+                        </div>
+                        <div className="text-[10px] text-muted-foreground">
+                          {kvResult.content_type} ·{" "}
+                          {formatBytes(kvResult.size_bytes)} ·{" "}
+                          {kvResult.created_by}
+                        </div>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-6 px-2 text-[10px]"
+                        onClick={() => void handleCopyArtifact()}
+                      >
+                        {copiedArtifact ? (
+                          <Check className="size-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="size-3" />
+                        )}
+                        {copiedArtifact ? "Copied" : "Copy"}
+                      </Button>
+                    </div>
+                    <RenderedArtifactContent
+                      content={decodeKvContent(kvResult)}
+                      contentType={kvResult.content_type}
+                    />
+                  </div>
+                ) : (
+                  <div className="py-6 text-center text-[11px] text-muted-foreground">
+                    Select a KV reference to preview its content or diff.
+                  </div>
+                )}
+              </div>
+            </ScrollArea>
+          </TabsContent>
+
+          {/* EXECUTIONS & LOGS TAB */}
+          <TabsContent value="executions" className="min-h-0 flex-1">
+            <ScrollArea className="h-full">
+              <div className="space-y-3 p-3 text-xs">
+                {executionsError && (
+                  <div className="rounded-md border border-destructive/40 bg-destructive/10 p-2 font-mono text-[11px] text-destructive-foreground">
+                    {executionsError}
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                      Executions ({executions.length})
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => void loadExecutions()}
+                      disabled={executionsLoading}
+                    >
+                      <RefreshCw
+                        className={cn(
+                          "size-3",
+                          executionsLoading && "animate-spin",
+                        )}
+                      />
+                      Refresh
+                    </Button>
+                  </div>
+
+                  {executions.length === 0 ? (
+                    <p className="text-[11px] text-muted-foreground">
+                      {executionsLoading
+                        ? "Loading executions…"
+                        : "No executions found for this task."}
+                    </p>
+                  ) : (
+                    <div className="space-y-1">
+                      {executions.map((ex) => {
+                        const active = ex.execution_id === selectedExecutionId;
+                        return (
+                          <button
+                            key={ex.execution_id}
+                            type="button"
+                            onClick={() =>
+                              setSelectedExecutionId(ex.execution_id)
+                            }
+                            className={cn(
+                              "flex w-full items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left transition-colors cursor-pointer",
+                              active
+                                ? "border-primary/40 bg-accent text-accent-foreground"
+                                : "border-border/60 bg-muted/20 hover:bg-accent/50",
+                            )}
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate font-mono text-[11px] font-medium">
+                                {ex.execution_id}
+                              </div>
+                              {ex.pipeline_id && (
+                                <div className="truncate text-[10px] text-muted-foreground">
+                                  pipeline: {ex.pipeline_id}
+                                </div>
+                              )}
+                            </div>
+                            <Badge
+                              variant={taskStateBadgeVariant(ex.state)}
+                              className="text-[10px]"
+                            >
+                              {ex.state}
+                            </Badge>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {executionDetailLoading ? (
+                  <div className="flex items-center gap-2 py-4 text-muted-foreground">
+                    <Loader2 className="size-4 animate-spin" />
+                    Loading execution details…
+                  </div>
+                ) : executionDetail ? (
+                  <>
+                    <Separator />
+
+                    {/* Actions selector */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                          Actions ({executionDetail.actions.length})
+                        </span>
+                        {executionDetail.model_usage && (
+                          <span className="font-mono text-[10px] text-muted-foreground">
+                            {executionDetail.model_usage.total_tokens.toLocaleString()}{" "}
+                            tokens
+                          </span>
+                        )}
+                      </div>
+
+                      {executionDetail.failure && (
+                        <div className="rounded-md border border-destructive/40 bg-destructive/10 p-2 text-[11px] text-destructive-foreground">
+                          <div className="font-semibold">
+                            {executionDetail.failure.kind}
+                          </div>
+                          {executionDetail.failure.detail && (
+                            <div className="mt-0.5 font-mono">
+                              {executionDetail.failure.detail}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap gap-1">
+                        {executionDetail.actions.map((act) => (
+                          <button
+                            key={act.action_id}
+                            type="button"
+                            onClick={() => setSelectedActionId(act.action_id)}
+                            className={cn(
+                              "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors cursor-pointer",
+                              selectedActionId === act.action_id
+                                ? "border-primary/40 bg-accent text-accent-foreground"
+                                : "border-border/60 bg-muted/20 text-muted-foreground hover:text-foreground",
+                            )}
+                          >
+                            <span className="font-mono">{act.name}</span>
+                            <span className="text-[9px] uppercase opacity-75">
+                              {act.state}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Log Viewer */}
+                    {selectedActionId && (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="inline-flex items-center gap-1 rounded-md bg-muted/60 p-0.5">
+                            {(["stdout", "stderr"] as const).map((stream) => (
+                              <button
+                                key={stream}
+                                type="button"
+                                onClick={() => setLogStream(stream)}
+                                className={cn(
+                                  "rounded px-2 py-0.5 font-mono text-[10px] transition-colors cursor-pointer",
+                                  logStream === stream
+                                    ? "bg-background text-foreground shadow-xs"
+                                    : "text-muted-foreground hover:text-foreground",
+                                )}
+                              >
+                                {stream}
+                              </button>
+                            ))}
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 px-2 text-[10px]"
+                            onClick={() => void loadExecutionLogs()}
+                            disabled={logsLoading}
+                          >
+                            <RefreshCw
+                              className={cn(
+                                "size-3",
+                                logsLoading && "animate-spin",
+                              )}
+                            />
+                            Reload
+                          </Button>
+                        </div>
+
+                        {logsError ? (
+                          <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-200">
+                            {logsError}
+                          </div>
+                        ) : (
+                          <div className="overflow-hidden rounded-md border border-border bg-zinc-950/90">
+                            <div className="flex items-center justify-between border-b border-border/60 bg-muted/20 px-2.5 py-1 text-[10px] text-muted-foreground">
+                              <span className="inline-flex items-center gap-1 font-mono">
+                                <Terminal className="size-3" />
+                                {selectedActionId} · {logStream}
+                              </span>
+                              {logTruncated && (
+                                <span className="text-amber-300">
+                                  truncated
+                                </span>
+                              )}
+                            </div>
+                            <pre className="max-h-72 overflow-auto p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-zinc-200">
+                              {logsLoading
+                                ? "Loading logs…"
+                                : logText || "(no log output)"}
+                            </pre>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                ) : null}
+              </div>
+            </ScrollArea>
+          </TabsContent>
+        </Tabs>
+      )}
+    </aside>
+  );
+}
