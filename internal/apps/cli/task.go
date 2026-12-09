@@ -30,7 +30,7 @@ const (
 // runTask dispatches the ergonomic `kodema task` subcommands.
 func runTask(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
 	if len(args) == 0 {
-		return usage(ports.Err, "task requires a subcommand (create|run|list|show|comment|start|restart|ask|reply|cancel|complete)")
+		return usage(ports.Err, "task requires a subcommand (create|run|list|show|comment|start|restart|prompt|chat|ask|reply|cancel|complete)")
 	}
 	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		return runHelp(ports.Out, ports.Err, append([]string{"task"}, args[1:]...))
@@ -48,6 +48,10 @@ func runTask(ctx context.Context, config Config, args []string, ports Ports, dep
 		return runTaskStartOrRestart(ctx, config, args[1:], ports, deps, false)
 	case "restart":
 		return runTaskStartOrRestart(ctx, config, args[1:], ports, deps, true)
+	case "prompt":
+		return runTaskPrompt(ctx, config, args[1:], ports, deps)
+	case "chat":
+		return runTaskChat(ctx, config, args[1:], ports, deps)
 	case "ask":
 		return runTaskAsk(ctx, config, args[1:], ports, deps)
 	case "reply":
@@ -474,21 +478,44 @@ func postTaskComment(
 	expectedVersion *uint64,
 	idempotencyKey string,
 ) (api.Result, api.TaskCommentResult, error) {
+	result, commented, _, err := postTaskCommentWithSnapshot(
+		ctx, ports, deps, taskID, body, references, expectedVersion, idempotencyKey, nil,
+	)
+	return result, commented, err
+}
+
+// postTaskCommentWithSnapshot posts one conversation comment to taskID using
+// optimistic concurrency. When expectedVersion is nil, it uses initialTask on
+// attempt 0 when provided (falling back to task.read) and retries up to
+// maxTaskCommentConflictRetries times on version_conflict with the same
+// idempotency key. It returns the raw invoke result, decoded comment result,
+// and the pre-comment task snapshot observed on the winning attempt.
+func postTaskCommentWithSnapshot(
+	ctx context.Context,
+	ports Ports,
+	deps CommandDeps,
+	taskID string,
+	body string,
+	references []string,
+	expectedVersion *uint64,
+	idempotencyKey string,
+	initialTask *api.TaskReadResult,
+) (api.Result, api.TaskCommentResult, api.TaskReadResult, error) {
 	req := api.TaskCommentRequest{
 		TaskID:     taskID,
 		Body:       body,
 		References: append([]string(nil), references...),
 	}
 	if err := req.Validate(); err != nil {
-		return api.Result{}, api.TaskCommentResult{}, err
+		return api.Result{}, api.TaskCommentResult{}, api.TaskReadResult{}, err
 	}
 	input, err := json.Marshal(req)
 	if err != nil {
-		return api.Result{}, api.TaskCommentResult{}, err
+		return api.Result{}, api.TaskCommentResult{}, api.TaskReadResult{}, err
 	}
 	key, err := makeIdempotencyKey(idempotencyKey, "task.comment", deps.Login.Random)
 	if err != nil {
-		return api.Result{}, api.TaskCommentResult{}, err
+		return api.Result{}, api.TaskCommentResult{}, api.TaskReadResult{}, err
 	}
 
 	maxAttempts := 1
@@ -498,14 +525,20 @@ func postTaskComment(
 
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		var taskView api.TaskReadResult
 		ver := expectedVersion
 		if ver == nil {
-			_, readView, readErr := fetchTaskRead(ctx, ports, taskID)
-			if readErr != nil {
-				return api.Result{}, api.TaskCommentResult{}, readErr
+			if attempt == 0 && initialTask != nil && initialTask.TaskID == taskID {
+				taskView = *initialTask
+			} else {
+				_, fetched, readErr := fetchTaskRead(ctx, ports, taskID)
+				if readErr != nil {
+					return api.Result{}, api.TaskCommentResult{}, api.TaskReadResult{}, readErr
+				}
+				taskView = fetched
 			}
-			if readView.ContentVersion > 0 {
-				v := readView.ContentVersion
+			if taskView.ContentVersion > 0 {
+				v := taskView.ContentVersion
 				ver = &v
 			}
 		}
@@ -518,23 +551,25 @@ func postTaskComment(
 			},
 		}
 		if err := invocation.Validate(); err != nil {
-			return api.Result{}, api.TaskCommentResult{}, err
+			return api.Result{}, api.TaskCommentResult{}, api.TaskReadResult{}, err
 		}
 		result, invokeErr := ports.Client.Invoke(ctx, invocation)
 		if invokeErr == nil {
 			var commented api.TaskCommentResult
 			if len(result.Body) > 0 {
-				_ = json.Unmarshal(result.Body, &commented)
+				if err := json.Unmarshal(result.Body, &commented); err != nil {
+					return result, api.TaskCommentResult{}, taskView, fmt.Errorf("invalid task.comment response: %w", err)
+				}
 			}
-			return result, commented, nil
+			return result, commented, taskView, nil
 		}
 		lastErr = invokeErr
 		if expectedVersion == nil && isVersionConflictError(invokeErr) && attempt+1 < maxAttempts {
 			continue
 		}
-		return api.Result{}, api.TaskCommentResult{}, invokeErr
+		return api.Result{}, api.TaskCommentResult{}, api.TaskReadResult{}, invokeErr
 	}
-	return api.Result{}, api.TaskCommentResult{}, lastErr
+	return api.Result{}, api.TaskCommentResult{}, api.TaskReadResult{}, lastErr
 }
 
 func resolveTaskOutputFormat(flagValue string, config Config) (OutputFormat, error) {
