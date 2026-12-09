@@ -516,6 +516,15 @@ func hoistGlobalFlags(args []string) []string {
 			continue
 		}
 		name, inlineVal, hasEq := strings.Cut(arg, "=")
+		// Never hoist values belonging to `agent up --harness-arg <val>`.
+		if subcmd == "agent" && name == "--harness-arg" {
+			trailing = append(trailing, arg)
+			if !hasEq && i+1 < len(args) {
+				i++
+				trailing = append(trailing, args[i])
+			}
+			continue
+		}
 		if !isGlobalValueFlag(name) {
 			trailing = append(trailing, arg)
 			continue

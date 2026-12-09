@@ -66,6 +66,9 @@ func (f *fakeAgentRuntime) runtime() *cli.AgentRuntime {
 			if f.lookPathErr != nil {
 				return "", f.lookPathErr
 			}
+			if filepath.IsAbs(file) {
+				return file, nil
+			}
 			return "/usr/local/bin/" + filepath.Base(file), nil
 		},
 		AllocLoopbackPort: func() (int, error) {
@@ -1407,6 +1410,702 @@ func TestAgentUpAlreadyRunningDriftTenantValidationAndDegradedStopError(t *testi
 	}
 	if len(rt.started) != 2 {
 		t.Fatalf("degraded stop failure spawned duplicate processes: started=%d", len(rt.started))
+	}
+}
+
+func TestAgentMultiHarnessLifecycleClaudeCodexPi(t *testing.T) {
+	cases := []struct {
+		kindArg        string
+		wantKind       string
+		provider       string
+		model          string
+		harnessBinArg  string
+		harnessArgs    []string
+		maxConcurrency string
+	}{
+		{
+			kindArg:        "claude",
+			wantKind:       "claude",
+			model:          "claude-sonnet-4-6",
+			harnessArgs:    []string{"--permission-mode", "bypassPermissions"},
+			maxConcurrency: "3",
+		},
+		{
+			kindArg:        "CODEX",
+			wantKind:       "codex",
+			model:          "gpt-5",
+			harnessBinArg:  "/opt/codex/bin/codex",
+			harnessArgs:    []string{"--sandbox", "workspace-write"},
+			maxConcurrency: "2",
+		},
+		{
+			kindArg:       "Pi",
+			wantKind:      "pi",
+			provider:      "anthropic",
+			model:         "claude-sonnet-4-6",
+			harnessBinArg: "./bin/pi",
+			harnessArgs:   []string{"--no-telemetry"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.wantKind, func(t *testing.T) {
+			fsys := newFakeFS()
+			rt := newFakeAgentRuntime(fsys)
+			srv := newAgentServiceServer("tenant-1")
+
+			portAllocs := 0
+			agentRT := rt.runtime()
+			origAlloc := agentRT.AllocLoopbackPort
+			agentRT.AllocLoopbackPort = func() (int, error) {
+				portAllocs++
+				return origAlloc()
+			}
+			var lookedUp []string
+			agentRT.LookPath = func(file string) (string, error) {
+				lookedUp = append(lookedUp, file)
+				if strings.HasPrefix(file, "./") || filepath.IsAbs(file) {
+					return file, nil
+				}
+				return "/usr/local/bin/" + filepath.Base(file), nil
+			}
+			agentRT.StartupChecks = 3
+
+			baseEnv := map[string]string{
+				"XDG_CONFIG_HOME": "/tmp/multi-xdg-cfg-" + tc.wantKind,
+				"XDG_STATE_HOME":  "/tmp/multi-xdg-state-" + tc.wantKind,
+			}
+			deps := cli.CommandDeps{
+				CommandPath: "/usr/local/bin/kodema",
+				Env:         envMap(baseEnv),
+				Environ: func() []string {
+					return []string{
+						"PATH=/usr/bin:/bin",
+						"KODEMA_TOKEN=leaked-human-token",
+						"KODEMA_HARNESS_MODEL=ambient-model",
+						"KODEMA_HARNESS_PROVIDER=ambient-provider",
+						"KODEMA_HARNESS_LLM_PROXY_API_KEY=ambient-proxy-key",
+						"KODEMA_OPENCODE_LLM_PROXY_API_KEY=ambient-oc-proxy-key",
+					}
+				},
+				Agent: agentRT,
+			}
+
+			ports, out, errOut := testPorts(srv.transport())
+			ports.Files = fsys
+			ports.Sleep = func(time.Duration) {}
+
+			// Set active project via `kodema use shop`.
+			if code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"use", "shop"}, ports, deps); code != cli.ExitSuccess {
+				t.Fatalf("use shop exit=%d stderr=%q", code, errOut.String())
+			}
+
+			cfg := testConfig()
+			cfg.ServerURL = "https://kodema.example:8443"
+			cfg.CAFile = "/etc/kodema/ca.crt"
+			cfg.Project = ""
+
+			upArgs := []string{"agent", "up", "--kind", tc.kindArg, "--output", "json"}
+			if tc.provider != "" {
+				upArgs = append(upArgs, "--provider", tc.provider)
+			}
+			if tc.model != "" {
+				upArgs = append(upArgs, "--model", tc.model)
+			}
+			if tc.harnessBinArg != "" {
+				upArgs = append(upArgs, "--harness-bin", tc.harnessBinArg)
+			}
+			for _, a := range tc.harnessArgs {
+				upArgs = append(upArgs, "--harness-arg", a)
+			}
+			if tc.maxConcurrency != "" {
+				upArgs = append(upArgs, "--max-concurrency", tc.maxConcurrency)
+			}
+
+			// 1. Fresh `kodema agent up --kind <kind>`
+			out.Reset()
+			errOut.Reset()
+			if code := cli.RunWithDeps(context.Background(), cfg, upArgs, ports, deps); code != cli.ExitSuccess {
+				t.Fatalf("agent up %s exit=%d stderr=%q", tc.wantKind, code, errOut.String())
+			}
+
+			wantService := tc.wantKind + "-shop"
+			var upView map[string]any
+			if err := json.Unmarshal(out.Bytes(), &upView); err != nil {
+				t.Fatalf("decode up json %q: %v", out.String(), err)
+			}
+			if upView["service"] != wantService || upView["kind"] != tc.wantKind || upView["project"] != "shop" {
+				t.Fatalf("unexpected upView: %v", upView)
+			}
+			if upView["status"] != "running" || upView["service_alive"] != true || upView["service_created"] != true {
+				t.Fatalf("unexpected status in upView: %v", upView)
+			}
+			if _, hasOCAlive := upView["opencode_alive"]; hasOCAlive {
+				t.Fatalf("CLI harness status should omit opencode_alive, got %v", upView["opencode_alive"])
+			}
+
+			// Verify NO OpenCode port allocation, NO opencode serve process, NO opencode files/dirs!
+			if portAllocs != 0 {
+				t.Fatalf("expected 0 loopback port allocations for %s, got %d", tc.wantKind, portAllocs)
+			}
+			if len(rt.started) != 1 || rt.started[0].Name != "service" {
+				t.Fatalf("expected exactly 1 started process (service), got %+v", rt.started)
+			}
+			agentDir := filepath.Join(baseEnv["XDG_STATE_HOME"], "kodema", "agents", wantService)
+			for _, forbiddenPath := range []string{
+				filepath.Join(agentDir, "opencode.password"),
+				filepath.Join(agentDir, "xdg-config", "opencode", "opencode.json"),
+			} {
+				if _, exists := fsys.files[forbiddenPath]; exists {
+					t.Fatalf("forbidden OpenCode file %q created for %s", forbiddenPath, tc.wantKind)
+				}
+			}
+			for _, forbiddenDir := range []string{
+				filepath.Join(agentDir, "xdg-config"),
+				filepath.Join(agentDir, "xdg-data"),
+				filepath.Join(agentDir, "xdg-state"),
+				filepath.Join(agentDir, "xdg-cache"),
+			} {
+				if slices.Contains(rt.ensuredDirs, forbiddenDir) {
+					t.Fatalf("forbidden OpenCode dir %q created for %s", forbiddenDir, tc.wantKind)
+				}
+			}
+
+			// Verify service created with minimal roles: [].
+			if len(srv.createReqs) != 1 || srv.createReqs[0].ServiceID != wantService || len(srv.createReqs[0].Roles) != 0 {
+				t.Fatalf("unexpected service.create reqs: %+v", srv.createReqs)
+			}
+
+			// Verify LookPath checked expected binary.
+			wantLookPath := tc.wantKind
+			if tc.harnessBinArg != "" {
+				wantLookPath = tc.harnessBinArg
+			}
+			if len(lookedUp) != 1 || lookedUp[0] != wantLookPath {
+				t.Fatalf("LookPath calls = %v; want [%q]", lookedUp, wantLookPath)
+			}
+
+			// Verify 0600 permissions on service.token and state.json.
+			tokenPath := filepath.Join(agentDir, "service.token")
+			statePath := filepath.Join(agentDir, "state.json")
+			for _, f := range []string{tokenPath, statePath} {
+				if fsys.modes[f] != 0o600 {
+					t.Fatalf("file %s mode = %o; want 0600", f, fsys.modes[f])
+				}
+			}
+			serviceToken := strings.TrimSpace(string(fsys.files[tokenPath]))
+			if !strings.HasPrefix(serviceToken, "kodsvc.") {
+				t.Fatalf("unexpected service.token %q", serviceToken)
+			}
+
+			// Verify `kodema services --kind <kind>` argv and env sanitization.
+			svcSpec := rt.started[0]
+			svcArgStr := strings.Join(svcSpec.Args, " ")
+			for _, wantFlag := range []string{
+				"services",
+				"--kind " + tc.wantKind,
+				"--service " + wantService,
+				"--tenant tenant-1",
+				"--project shop",
+				"--base-url https://kodema.example:8443",
+				"--ca-file /etc/kodema/ca.crt",
+				"--credential-file " + tokenPath,
+				"--state-dir " + filepath.Join(agentDir, "service-state"),
+				"--git-url https://kodema.example:8443/git",
+			} {
+				if !strings.Contains(svcArgStr, wantFlag) {
+					t.Fatalf("service args %q missing %q", svcArgStr, wantFlag)
+				}
+			}
+			if strings.Contains(svcArgStr, "--opencode-") || strings.Contains(svcArgStr, "--llm-proxy-listen") {
+				t.Fatalf("CLI harness args must not contain opencode or explicit llm-proxy-listen flags: %q", svcArgStr)
+			}
+			if tc.model != "" && !strings.Contains(svcArgStr, "--model "+tc.model) {
+				t.Fatalf("service args %q missing --model %s", svcArgStr, tc.model)
+			}
+			if tc.provider != "" && !strings.Contains(svcArgStr, "--provider "+tc.provider) {
+				t.Fatalf("service args %q missing --provider %s", svcArgStr, tc.provider)
+			}
+			if tc.harnessBinArg != "" {
+				wantAbsBin, err := filepath.Abs(tc.harnessBinArg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(svcArgStr, "--harness-bin "+wantAbsBin) {
+					t.Fatalf("service args %q missing resolved --harness-bin %s", svcArgStr, wantAbsBin)
+				}
+			} else if strings.Contains(svcArgStr, "--harness-bin") {
+				t.Fatalf("default binary should not emit --harness-bin: %q", svcArgStr)
+			}
+			for _, extra := range tc.harnessArgs {
+				if !strings.Contains(svcArgStr, "--harness-arg "+extra) {
+					t.Fatalf("service args %q missing --harness-arg %s", svcArgStr, extra)
+				}
+			}
+			if tc.maxConcurrency != "" && !strings.Contains(svcArgStr, "--max-concurrency "+tc.maxConcurrency) {
+				t.Fatalf("service args %q missing --max-concurrency %s", svcArgStr, tc.maxConcurrency)
+			}
+			for _, stripped := range []string{
+				"KODEMA_TOKEN",
+				"KODEMA_HARNESS_MODEL",
+				"KODEMA_HARNESS_PROVIDER",
+				"KODEMA_HARNESS_LLM_PROXY_API_KEY",
+				"KODEMA_OPENCODE_LLM_PROXY_API_KEY",
+			} {
+				if v, found := envLookup(svcSpec.Env, stripped); found {
+					t.Fatalf("service env must not contain %s=%q", stripped, v)
+				}
+			}
+
+			// Secret hygiene check: no serviceToken in argv, state.json, stdout, stderr.
+			for label, text := range map[string]string{
+				"service argv": svcArgStr,
+				"state.json":   string(fsys.files[statePath]),
+				"stdout":       out.String(),
+				"stderr":       errOut.String(),
+			} {
+				if strings.Contains(text, serviceToken) {
+					t.Fatalf("SECRET LEAK in %s", label)
+				}
+			}
+
+			// 2. Idempotent re-run while running spawns NO new processes and makes NO new server calls.
+			prevCalls := len(srv.calls)
+			out.Reset()
+			errOut.Reset()
+			if code := cli.RunWithDeps(context.Background(), cfg, upArgs, ports, deps); code != cli.ExitSuccess {
+				t.Fatalf("second agent up exit=%d stderr=%q", code, errOut.String())
+			}
+			if len(rt.started) != 1 {
+				t.Fatalf("idempotent re-run spawned duplicate process: count=%d", len(rt.started))
+			}
+			if len(srv.calls) != prevCalls {
+				t.Fatalf("idempotent re-run made unexpected API calls: %v", srv.calls[prevCalls:])
+			}
+			var rerunView map[string]any
+			if err := json.Unmarshal(out.Bytes(), &rerunView); err != nil {
+				t.Fatalf("decode rerun json: %v", err)
+			}
+			if rerunView["already_running"] != true || rerunView["status"] != "running" || rerunView["kind"] != tc.wantKind {
+				t.Fatalf("unexpected rerunView: %v", rerunView)
+			}
+
+			// 3. Offline `kodema agent status` (table + JSON) resolves sole project agent automatically.
+			offPorts, offOut, offErr := testPorts(nil)
+			offPorts.Files = fsys
+			offPorts.Sleep = func(time.Duration) {}
+
+			if code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"agent", "status"}, offPorts, deps); code != cli.ExitSuccess {
+				t.Fatalf("offline status table exit=%d stderr=%q", code, offErr.String())
+			}
+			table := offOut.String()
+			for _, want := range []string{
+				"service\t" + wantService,
+				"kind\t" + tc.wantKind,
+				"project\tshop",
+				"status\trunning",
+				"service_pid\t41001",
+			} {
+				if !strings.Contains(table, want) {
+					t.Fatalf("status table missing %q:\n%s", want, table)
+				}
+			}
+			if strings.Contains(table, "opencode_pid") || strings.Contains(table, "opencode_url") {
+				t.Fatalf("CLI harness status table should not include opencode fields:\n%s", table)
+			}
+
+			offOut.Reset()
+			offErr.Reset()
+			if code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"agent", "status", "--kind", tc.wantKind, "--output", "json"}, offPorts, deps); code != cli.ExitSuccess {
+				t.Fatalf("offline status json exit=%d stderr=%q", code, offErr.String())
+			}
+			var statusJSON map[string]any
+			if err := json.Unmarshal(offOut.Bytes(), &statusJSON); err != nil {
+				t.Fatalf("decode status json: %v", err)
+			}
+			if statusJSON["status"] != "running" || statusJSON["kind"] != tc.wantKind || statusJSON["service_alive"] != true {
+				t.Fatalf("unexpected statusJSON: %v", statusJSON)
+			}
+
+			// 4. Offline `kodema agent logs` defaults to service.log and rejects --opencode / --component opencode.
+			svcLogPath := filepath.Join(agentDir, "logs", "service.log")
+			fsys.files[svcLogPath] = []byte("line-1\nline-2\nline-3\n")
+
+			offOut.Reset()
+			offErr.Reset()
+			if code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"agent", "logs", "--lines", "2"}, offPorts, deps); code != cli.ExitSuccess {
+				t.Fatalf("offline logs exit=%d stderr=%q", code, offErr.String())
+			}
+			if offOut.String() != "line-2\nline-3\n" {
+				t.Fatalf("logs output = %q; want raw service.log tail without headers", offOut.String())
+			}
+
+			for _, badArgs := range [][]string{
+				{"agent", "logs", "--opencode"},
+				{"agent", "logs", "--component", "opencode"},
+			} {
+				offOut.Reset()
+				offErr.Reset()
+				code := cli.RunWithDeps(context.Background(), cli.Config{}, badArgs, offPorts, deps)
+				if code != cli.ExitFailure || !strings.Contains(offErr.String(), "does not run opencode serve") {
+					t.Fatalf("%v exit=%d stderr=%q; want clean error rejecting opencode logs", badArgs, code, offErr.String())
+				}
+			}
+
+			// 5. Offline `kodema agent down` stops ONLY ServicePID (never OpenCodePID 0).
+			offOut.Reset()
+			offErr.Reset()
+			if code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"agent", "down", "--output", "json"}, offPorts, deps); code != cli.ExitSuccess {
+				t.Fatalf("offline down exit=%d stderr=%q", code, offErr.String())
+			}
+			var downView map[string]any
+			if err := json.Unmarshal(offOut.Bytes(), &downView); err != nil {
+				t.Fatalf("decode down json: %v", err)
+			}
+			if downView["status"] != "stopped" || downView["kind"] != tc.wantKind || downView["service_stopped"] != true {
+				t.Fatalf("unexpected downView: %v", downView)
+			}
+			if _, hasOCStopped := downView["opencode_stopped"]; hasOCStopped {
+				t.Fatalf("expected opencode_stopped to be omitted for %s, got %v", tc.wantKind, downView)
+			}
+			if !slices.Equal(rt.stopped, []int{41001}) {
+				t.Fatalf("stopped PIDs = %v; want [41001]", rt.stopped)
+			}
+
+			// 6. Offline `kodema agent status` after down reports stopped (NEVER degraded).
+			offOut.Reset()
+			offErr.Reset()
+			if code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"agent", "status", "--output", "json"}, offPorts, deps); code != cli.ExitSuccess {
+				t.Fatalf("status after down exit=%d stderr=%q", code, offErr.String())
+			}
+			var stoppedView map[string]any
+			if err := json.Unmarshal(offOut.Bytes(), &stoppedView); err != nil {
+				t.Fatalf("decode stopped status json: %v", err)
+			}
+			if stoppedView["status"] != "stopped" || stoppedView["service_alive"] != false {
+				t.Fatalf("unexpected stoppedView: %v", stoppedView)
+			}
+		})
+	}
+}
+
+func TestAgentMultiHarnessErrorsDriftEarlyCrashAndMultiList(t *testing.T) {
+	t.Run("missing CLI harness binary fails fast before server calls", func(t *testing.T) {
+		for _, kind := range []string{"claude", "codex", "pi"} {
+			t.Run(kind, func(t *testing.T) {
+				fsys := newFakeFS()
+				rt := newFakeAgentRuntime(fsys)
+				rt.lookPathErr = fs.ErrNotExist
+				srv := newAgentServiceServer("tenant-1")
+				deps := cli.CommandDeps{
+					Env:   envMap(map[string]string{"KODEMA_STATE_DIR": "/tmp/state-missing-" + kind}),
+					Agent: rt.runtime(),
+				}
+				ports, _, errOut := testPorts(srv.transport())
+				ports.Files = fsys
+				cfg := testConfig()
+				cfg.Project = "shop"
+
+				code := cli.RunWithDeps(context.Background(), cfg, []string{"agent", "up", "--kind", kind}, ports, deps)
+				if code != cli.ExitFailure || !strings.Contains(errOut.String(), kind+" binary") || !strings.Contains(errOut.String(), "--harness-bin") {
+					t.Fatalf("exit=%d stderr=%q; want actionable missing %s binary error", code, errOut.String(), kind)
+				}
+				if len(srv.calls) != 0 {
+					t.Fatalf("expected 0 API calls when binary missing, got %v", srv.calls)
+				}
+			})
+		}
+	})
+
+	t.Run("early crash during CLI harness startup surfaces service.log tail", func(t *testing.T) {
+		fsys := newFakeFS()
+		rt := newFakeAgentRuntime(fsys)
+		rt.onStart = func(spec cli.AgentProcessSpec, _ int, proc *fakeAgentProc) {
+			fsys.mu.Lock()
+			fsys.files[spec.LogPath] = []byte("booting harness\nfatal: invalid auth token\nexit status 1\n")
+			fsys.mu.Unlock()
+			proc.alive = false
+		}
+		srv := newAgentServiceServer("tenant-1")
+		agentRT := rt.runtime()
+		agentRT.StartupChecks = 3
+		deps := cli.CommandDeps{
+			CommandPath: "/usr/local/bin/kodema",
+			Env:         envMap(map[string]string{"KODEMA_STATE_DIR": "/tmp/state-crash"}),
+			Agent:       agentRT,
+		}
+		ports, _, errOut := testPorts(srv.transport())
+		ports.Files = fsys
+		ports.Sleep = func(time.Duration) {}
+		cfg := testConfig()
+		cfg.Project = "shop"
+
+		code := cli.RunWithDeps(context.Background(), cfg, []string{"agent", "up", "--kind", "claude"}, ports, deps)
+		if code != cli.ExitFailure {
+			t.Fatalf("exit=%d; want ExitFailure", code)
+		}
+		stderr := errOut.String()
+		if !strings.Contains(stderr, "kodema claude service") || !strings.Contains(stderr, "fatal: invalid auth token") {
+			t.Fatalf("stderr = %q; want early crash error with service.log tail", stderr)
+		}
+		statePath := filepath.Join("/tmp/state-crash", "agents", "claude-shop", "state.json")
+		if _, exists := fsys.files[statePath]; exists {
+			t.Fatal("state.json must not be persisted when startup fails")
+		}
+	})
+
+	t.Run("explicit --proxy-port on CLI harness wires --llm-proxy-listen and cleans up on proxy failure", func(t *testing.T) {
+		fsys := newFakeFS()
+		rt := newFakeAgentRuntime(fsys)
+		rt.proxyReadyErr = errors.New("connection refused")
+		srv := newAgentServiceServer("tenant-1")
+		deps := cli.CommandDeps{
+			CommandPath: "/usr/local/bin/kodema",
+			Env:         envMap(map[string]string{"KODEMA_STATE_DIR": "/tmp/state-cli-proxy"}),
+			Agent:       rt.runtime(),
+		}
+		ports, _, errOut := testPorts(srv.transport())
+		ports.Files = fsys
+		ports.Sleep = func(time.Duration) {}
+		cfg := testConfig()
+		cfg.Project = "shop"
+
+		code := cli.RunWithDeps(context.Background(), cfg, []string{"agent", "up", "--kind", "codex", "--proxy-port", "18999"}, ports, deps)
+		if code != cli.ExitFailure || !strings.Contains(errOut.String(), "127.0.0.1:18999") {
+			t.Fatalf("exit=%d stderr=%q; want proxy readiness failure on 127.0.0.1:18999", code, errOut.String())
+		}
+		if len(rt.started) != 1 || !strings.Contains(strings.Join(rt.started[0].Args, " "), "--llm-proxy-listen 127.0.0.1:18999") {
+			t.Fatalf("expected --llm-proxy-listen 127.0.0.1:18999 in service args: %+v", rt.started)
+		}
+		if !slices.Equal(rt.stopped, []int{41001}) {
+			t.Fatalf("expected service PID 41001 to be cleaned up, stopped=%v", rt.stopped)
+		}
+	})
+
+	t.Run("kind mismatch and CLI harness settings drift on running agent", func(t *testing.T) {
+		fsys := newFakeFS()
+		rt := newFakeAgentRuntime(fsys)
+		srv := newAgentServiceServer("tenant-1")
+		deps := cli.CommandDeps{
+			CommandPath: "/usr/local/bin/kodema",
+			Env:         envMap(map[string]string{"KODEMA_STATE_DIR": "/tmp/state-cli-drift"}),
+			Agent:       rt.runtime(),
+		}
+		ports, _, errOut := testPorts(srv.transport())
+		ports.Files = fsys
+		ports.Sleep = func(time.Duration) {}
+		cfg := testConfig()
+		cfg.Project = "shop"
+
+		if code := cli.RunWithDeps(context.Background(), cfg, []string{
+			"agent", "up", "worker-1",
+			"--kind", "pi",
+			"--provider", "anthropic",
+			"--model", "claude-sonnet-4-6",
+			"--harness-bin", "/usr/local/bin/pi",
+			"--harness-arg", "--foo",
+			"--max-concurrency", "2",
+		}, ports, deps); code != cli.ExitSuccess {
+			t.Fatalf("initial up exit=%d stderr=%q", code, errOut.String())
+		}
+
+		driftCases := []struct {
+			name string
+			args []string
+			want string
+		}{
+			{"kind mismatch", []string{"agent", "up", "worker-1", "--kind", "claude"}, "already running with kind"},
+			{"provider drift", []string{"agent", "up", "worker-1", "--kind", "pi", "--provider", "openai", "--model", "claude-sonnet-4-6"}, "provider"},
+			{"harness-bin drift", []string{"agent", "up", "worker-1", "--kind", "pi", "--harness-bin", "/opt/other/pi"}, "harness_bin"},
+			{"harness-arg drift", []string{"agent", "up", "worker-1", "--kind", "pi", "--harness-arg", "--bar"}, "harness_arg"},
+			{"max-concurrency drift", []string{"agent", "up", "worker-1", "--kind", "pi", "--max-concurrency", "4"}, "max_concurrency"},
+		}
+		for _, tc := range driftCases {
+			t.Run(tc.name, func(t *testing.T) {
+				errOut.Reset()
+				code := cli.RunWithDeps(context.Background(), cfg, tc.args, ports, deps)
+				if code != cli.ExitFailure || !strings.Contains(errOut.String(), tc.want) || !strings.Contains(errOut.String(), "kodema agent down worker-1") {
+					t.Fatalf("exit=%d stderr=%q; want ExitFailure containing %q and stop hint", code, errOut.String(), tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("flag compatibility and validation errors", func(t *testing.T) {
+		fsys := newFakeFS()
+		ports, _, errOut := testPorts(nil)
+		ports.Files = fsys
+		cfg := testConfig()
+		cfg.Project = "shop"
+		deps := cli.CommandDeps{Env: envMap(map[string]string{"KODEMA_STATE_DIR": "/tmp/state-flag-val"})}
+
+		cases := []struct {
+			name string
+			args []string
+			want string
+		}{
+			{"opencode rejects --provider", []string{"agent", "up", "--kind", "opencode", "--provider", "anthropic"}, "--provider is only supported"},
+			{"opencode rejects --harness-bin", []string{"agent", "up", "--kind", "opencode", "--harness-bin", "/bin/x"}, "--harness-bin is only supported"},
+			{"opencode rejects --harness-arg", []string{"agent", "up", "--kind", "opencode", "--harness-arg", "--foo"}, "--harness-arg is only supported"},
+			{"opencode rejects --max-concurrency 2", []string{"agent", "up", "--kind", "opencode", "--max-concurrency", "2"}, "greater than 1 is not supported"},
+			{"claude rejects --opencode-port", []string{"agent", "up", "--kind", "claude", "--opencode-port", "14096"}, "--opencode-port is only supported"},
+			{"codex rejects --opencode-bin", []string{"agent", "up", "--kind", "codex", "--opencode-bin", "/bin/oc"}, "--opencode-bin is only supported"},
+			{"pi rejects --agent", []string{"agent", "up", "--kind", "pi", "--agent", "build"}, "--agent is only supported"},
+			{"pi rejects --provider without --model", []string{"agent", "up", "--kind", "pi", "--provider", "anthropic"}, "--provider requires --model"},
+			{"zero --max-concurrency", []string{"agent", "up", "--kind", "claude", "--max-concurrency", "0"}, "positive integer"},
+			{"negative --max-concurrency", []string{"agent", "up", "--kind", "claude", "--max-concurrency", "-1"}, "positive integer"},
+			{"non-numeric --max-concurrency", []string{"agent", "up", "--kind", "claude", "--max-concurrency", "abc"}, "positive integer"},
+			{"NUL in --harness-arg", []string{"agent", "up", "--kind", "claude", "--harness-arg", "a\x00b"}, "NUL"},
+			{"logs rejects --opencode with --component", []string{"agent", "logs", "claude-shop", "--opencode", "--component", "service"}, "cannot be combined"},
+			{"status rejects --kind with positional", []string{"agent", "status", "claude-shop", "--kind", "claude"}, "cannot be combined"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				errOut.Reset()
+				code := cli.RunWithDeps(context.Background(), cfg, tc.args, ports, deps)
+				if code != cli.ExitUsage || !strings.Contains(errOut.String(), tc.want) {
+					t.Fatalf("%v exit=%d stderr=%q; want ExitUsage containing %q", tc.args, code, errOut.String(), tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("multi-harness status --all table and project ambiguity error", func(t *testing.T) {
+		fsys := newFakeFS()
+		rt := newFakeAgentRuntime(fsys)
+		srv := newAgentServiceServer("tenant-1")
+		deps := cli.CommandDeps{
+			CommandPath: "/usr/local/bin/kodema",
+			Env:         envMap(map[string]string{"KODEMA_STATE_DIR": "/tmp/state-multi-same-proj"}),
+			Agent:       rt.runtime(),
+		}
+		ports, out, errOut := testPorts(srv.transport())
+		ports.Files = fsys
+		ports.Sleep = func(time.Duration) {}
+		cfg := testConfig()
+		cfg.Project = "shop"
+
+		if code := cli.RunWithDeps(context.Background(), cfg, []string{"agent", "up", "--kind", "claude"}, ports, deps); code != cli.ExitSuccess {
+			t.Fatalf("up claude exit=%d err=%q", code, errOut.String())
+		}
+		if code := cli.RunWithDeps(context.Background(), cfg, []string{"agent", "up", "--kind", "codex"}, ports, deps); code != cli.ExitSuccess {
+			t.Fatalf("up codex exit=%d err=%q", code, errOut.String())
+		}
+
+		// Table `--all` displays KIND column and `-` for OPENCODE_PID.
+		offPorts, offOut, offErr := testPorts(nil)
+		offPorts.Files = fsys
+		if code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"agent", "status", "--all"}, offPorts, deps); code != cli.ExitSuccess {
+			t.Fatalf("status --all exit=%d err=%q", code, offErr.String())
+		}
+		tbl := offOut.String()
+		for _, want := range []string{"SERVICE", "KIND", "claude-shop", "claude", "codex-shop", "codex"} {
+			if !strings.Contains(tbl, want) {
+				t.Fatalf("status --all table missing %q:\n%s", want, tbl)
+			}
+		}
+
+		// Ambiguous `agent status -p shop` without [name] or --kind reports both names cleanly.
+		offOut.Reset()
+		offErr.Reset()
+		code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"agent", "status", "-p", "shop"}, offPorts, deps)
+		if code != cli.ExitFailure || !strings.Contains(offErr.String(), "claude-shop") || !strings.Contains(offErr.String(), "codex-shop") {
+			t.Fatalf("ambiguous status exit=%d stderr=%q; want error listing both agents", code, offErr.String())
+		}
+
+		// Explicit `--kind codex` disambiguates cleanly.
+		offOut.Reset()
+		offErr.Reset()
+		if code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"agent", "status", "-p", "shop", "--kind", "codex", "--output", "json"}, offPorts, deps); code != cli.ExitSuccess {
+			t.Fatalf("disambiguated status exit=%d stderr=%q", code, offErr.String())
+		}
+		if !strings.Contains(offOut.String(), `"service":"codex-shop"`) || !strings.Contains(offOut.String(), `"kind":"codex"`) {
+			t.Fatalf("unexpected disambiguated status: %q", offOut.String())
+		}
+		_ = out
+	})
+}
+
+func TestAgentV1StateEmptyKindBackwardCompatibility(t *testing.T) {
+	fsys := newFakeFS()
+	rt := newFakeAgentRuntime(fsys)
+	stateRoot := "/tmp/state-v1-compat"
+	agentDir := filepath.Join(stateRoot, "agents", "opencode-legacy")
+	ocLog := filepath.Join(agentDir, "logs", "opencode.log")
+	svcLog := filepath.Join(agentDir, "logs", "service.log")
+
+	// Seed a v1 state.json with NO "kind" field at all.
+	legacyState, _ := json.Marshal(map[string]any{
+		"version":       1,
+		"name":          "opencode-legacy",
+		"tenant_id":     "tenant-1",
+		"project_id":    "legacy",
+		"repo":          "legacy",
+		"server_url":    "https://kodema.example",
+		"git_url":       "https://kodema.example/git",
+		"state_dir":     agentDir,
+		"opencode_url":  "http://127.0.0.1:14096",
+		"opencode_port": 14096,
+		"proxy_addr":    "127.0.0.1:18080",
+		"proxy_port":    18080,
+		"opencode_pid":  41001,
+		"service_pid":   41002,
+		"opencode_log":  ocLog,
+		"service_log":   svcLog,
+	})
+	fsys.files[filepath.Join(agentDir, "state.json")] = legacyState
+	fsys.modes[filepath.Join(agentDir, "state.json")] = 0o600
+	fsys.files[ocLog] = []byte("legacy-oc-line\n")
+	fsys.files[svcLog] = []byte("legacy-svc-line\n")
+
+	rt.procs[41001] = &fakeAgentProc{
+		pid:   41001,
+		alive: true,
+		spec:  cli.AgentProcessSpec{Binary: "/usr/local/bin/opencode", Args: []string{"serve", "--hostname", "127.0.0.1", "--port", "14096"}},
+	}
+	rt.procs[41002] = &fakeAgentProc{
+		pid:   41002,
+		alive: true,
+		spec:  cli.AgentProcessSpec{Binary: "/usr/local/bin/kodema", Args: []string{"services", "--kind", "opencode", "--service", "opencode-legacy"}},
+	}
+
+	deps := cli.CommandDeps{
+		Env:   envMap(map[string]string{"KODEMA_STATE_DIR": stateRoot}),
+		Agent: rt.runtime(),
+	}
+	ports, out, errOut := testPorts(nil)
+	ports.Files = fsys
+
+	// 1. status treats empty kind as opencode (running when both alive, degraded when one dies).
+	if code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"agent", "status", "opencode-legacy", "--output", "json"}, ports, deps); code != cli.ExitSuccess {
+		t.Fatalf("v1 status exit=%d stderr=%q", code, errOut.String())
+	}
+	var stView map[string]any
+	if err := json.Unmarshal(out.Bytes(), &stView); err != nil {
+		t.Fatalf("decode v1 status: %v", err)
+	}
+	if stView["kind"] != "opencode" || stView["status"] != "running" || stView["opencode_alive"] != true || stView["service_alive"] != true {
+		t.Fatalf("unexpected v1 status view: %v", stView)
+	}
+
+	// 2. logs with --opencode works on legacy v1 opencode agent.
+	out.Reset()
+	errOut.Reset()
+	if code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"agent", "logs", "opencode-legacy", "--opencode"}, ports, deps); code != cli.ExitSuccess {
+		t.Fatalf("v1 logs --opencode exit=%d stderr=%q", code, errOut.String())
+	}
+	if strings.TrimSpace(out.String()) != "legacy-oc-line" {
+		t.Fatalf("v1 logs --opencode = %q; want legacy-oc-line", out.String())
+	}
+
+	// 3. down stops both service (41002) and opencode (41001).
+	out.Reset()
+	errOut.Reset()
+	if code := cli.RunWithDeps(context.Background(), cli.Config{}, []string{"agent", "down", "opencode-legacy", "--output", "json"}, ports, deps); code != cli.ExitSuccess {
+		t.Fatalf("v1 down exit=%d stderr=%q", code, errOut.String())
+	}
+	if !slices.Equal(rt.stopped, []int{41002, 41001}) {
+		t.Fatalf("v1 down stopped = %v; want [41002, 41001]", rt.stopped)
 	}
 }
 
