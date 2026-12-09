@@ -346,4 +346,51 @@ describe("KodemaClient", () => {
     );
     assert.equal(attempts, 2, "must retry at most once");
   });
+
+  it("rejects GET requests carrying a request body loudly instead of silently dropping it", async () => {
+    let fetchCalls = 0;
+    const mockFetch: typeof globalThis.fetch = async () => {
+      fetchCalls += 1;
+      return jsonResponse({ operation: "task.list", body: { tasks: [] } });
+    };
+
+    const relativeClient = new KodemaClient({ fetch: mockFetch });
+    await assert.rejects(
+      () =>
+        relativeClient.get("/api/v1/projects/{project}/tasks", {
+          params: { path: { project: "prj_1" } },
+          body: { input: { page: { limit: 10 } } },
+        }),
+      (err: unknown) =>
+        err instanceof TypeError &&
+        err.message.includes("HTTP GET requests cannot carry a request body"),
+    );
+
+    const absoluteClient = new KodemaClient({
+      baseUrl: "https://127.0.0.1:8443",
+      fetch: mockFetch,
+    });
+    await assert.rejects(
+      () =>
+        absoluteClient.get("/api/v1/projects/{project}/tasks", {
+          params: { path: { project: "prj_1" } },
+          body: { input: { page: { limit: 10 } } },
+        }),
+      (err: unknown) =>
+        err instanceof TypeError &&
+        err.message.includes("HTTP GET requests cannot carry a request body"),
+    );
+
+    await assert.rejects(
+      () =>
+        absoluteClient.requestJson("GET", "/api/v1/projects", {
+          body: { input: {} },
+        }),
+      (err: unknown) =>
+        err instanceof TypeError &&
+        err.message.includes("HTTP GET requests cannot carry a request body"),
+    );
+
+    assert.equal(fetchCalls, 0, "fetch must not be invoked with a GET body");
+  });
 });

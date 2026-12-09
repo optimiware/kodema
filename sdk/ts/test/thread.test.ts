@@ -28,19 +28,15 @@ function streamFromText(text: string): ReadableStream<Uint8Array> {
 }
 
 describe("#140 Thread Room network helpers", () => {
-  it("postThreadFrame posts to /thread with optimistic idempotency_key and unwraps response", async () => {
+  it("postThreadFrame posts a flat #140 frame to /thread with client frame id and returns ack", async () => {
     const captured: Array<{ url: string; init?: RequestInit }> = [];
     const frameId = createOptimisticFrameId();
     assert.match(frameId, /^frm_[0-9a-f-]{36}$/i);
 
-    const serverFrame: ThreadFrame = {
+    const serverAck = {
       id: frameId,
       seq: 7,
       ts: "2026-12-09T12:00:01Z",
-      kind: "chat",
-      author: "user:alice",
-      body: "Please run tests",
-      mentions: ["agent:coder"],
     };
 
     const client = new KodemaClient({
@@ -48,13 +44,10 @@ describe("#140 Thread Room network helpers", () => {
       getAccessToken: () => "tok_thread",
       fetch: async (input, init) => {
         captured.push({ url: String(input), init });
-        return new Response(
-          JSON.stringify({
-            operation: "task.thread.post",
-            body: serverFrame,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+        return new Response(JSON.stringify(serverAck), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
       },
     });
 
@@ -66,7 +59,7 @@ describe("#140 Thread Room network helpers", () => {
     };
 
     const res = await postThreadFrame(client, "prj_1", "tsk_42", input);
-    assert.deepEqual(res, serverFrame);
+    assert.deepEqual(res, serverAck);
     assert.equal(captured.length, 1);
     assert.equal(
       captured[0]!.url,
@@ -82,11 +75,25 @@ describe("#140 Thread Room network helpers", () => {
       string,
       unknown
     >;
-    assert.equal(body.idempotency_key, frameId);
-    assert.deepEqual(body.input, input);
+    assert.deepEqual(body, input);
+    assert.equal("idempotency_key" in body, false);
+    assert.equal("input" in body, false);
+
+    // When id is omitted, postThreadFrame generates a frm_... id without mutating caller input.
+    const noIdInput: { kind: "chat"; body: string; id?: string } = {
+      kind: "chat",
+      body: "Auto-id frame",
+    };
+    await postThreadFrame(client, "prj_1", "tsk_42", noIdInput);
+    assert.equal(noIdInput.id, undefined, "caller input must not be mutated");
+    const body2 = JSON.parse(String(captured[1]!.init?.body)) as Record<
+      string,
+      unknown
+    >;
+    assert.match(String(body2.id), /^frm_[0-9a-f-]{36}$/i);
   });
 
-  it("postLivePulse posts ephemeral presence/delta frames without mutating input", async () => {
+  it("postLivePulse posts ephemeral presence/delta frames to ?ephemeral=true without mutating input", async () => {
     let seenUrl = "";
     let seenBody: Record<string, unknown> | undefined;
 
@@ -109,7 +116,7 @@ describe("#140 Thread Room network helpers", () => {
     assert.equal(result, undefined);
     assert.equal(
       seenUrl,
-      "https://127.0.0.1:8443/api/v1/projects/prj_1/tasks/tsk_42/thread",
+      "https://127.0.0.1:8443/api/v1/projects/prj_1/tasks/tsk_42/thread?ephemeral=true",
     );
     assert.equal(seenBody?.kind, "presence");
     assert.equal(seenBody?.author, "user:alice");

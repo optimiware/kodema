@@ -58,11 +58,15 @@ export interface PostThreadFrameInput {
 }
 
 export interface PostThreadFrameOptions {
-  /** Explicit idempotency key; defaults to `frameInput.id ?? crypto.randomUUID()`. */
-  idempotencyKey?: string;
-  expectedVersion?: number;
   signal?: AbortSignal;
   headers?: HeadersInit;
+}
+
+/** Authoritative acknowledgement returned by `POST .../tasks/{task}/thread`. */
+export interface PostThreadFrameResult {
+  id: string;
+  seq: number;
+  ts: string;
 }
 
 /** Input payload for publishing an ephemeral live pulse (`delta` or `presence`). */
@@ -100,8 +104,9 @@ function taskThreadStreamPath(projectId: string, taskId: string): string {
 /**
  * Posts a durable `#140` frame to `/api/v1/projects/{project}/tasks/{task}/thread`.
  *
- * Uses `client` auth headers/cookies, single-flight 401 refresh, and automatic idempotency
- * (reusing `frameInput.id` if provided so optimistic sends are naturally idempotent).
+ * Sends the flat `#140` JSON frame directly (reusing `frameInput.id` or generating a
+ * client `frm_...` ID for `Nats-Msg-Id` deduplication and optimistic reconciliation),
+ * using `client` auth headers/cookies and single-flight 401 refresh.
  */
 export async function postThreadFrame(
   client: KodemaClient,
@@ -109,27 +114,22 @@ export async function postThreadFrame(
   taskId: string,
   frameInput: PostThreadFrameInput,
   options: PostThreadFrameOptions = {},
-): Promise<ThreadFrame> {
-  const idempotencyKey =
-    options.idempotencyKey && options.idempotencyKey.trim().length > 0
-      ? options.idempotencyKey.trim()
-      : frameInput.id && frameInput.id.trim().length > 0
-        ? frameInput.id.trim()
-        : crypto.randomUUID();
+): Promise<PostThreadFrameResult> {
+  const frameId =
+    frameInput.id && frameInput.id.trim().length > 0
+      ? frameInput.id.trim()
+      : createOptimisticFrameId();
 
-  const envelope: Record<string, unknown> = {
-    idempotency_key: idempotencyKey,
-    input: { ...frameInput },
+  const payload: Record<string, unknown> = {
+    ...frameInput,
+    id: frameId,
   };
-  if (options.expectedVersion !== undefined) {
-    envelope.expected_version = options.expectedVersion;
-  }
 
-  return client.requestJson<ThreadFrame>(
+  return client.requestJson<PostThreadFrameResult>(
     "POST",
     taskThreadPath(projectId, taskId),
     {
-      body: envelope,
+      body: payload,
       headers: options.headers,
       signal: options.signal,
       operation: "task.thread.post",
@@ -140,7 +140,8 @@ export async function postThreadFrame(
 }
 
 /**
- * Publishes an ephemeral `#140` live pulse (`delta` or `presence`) to a task thread room.
+ * Publishes an ephemeral `#140` live pulse (`delta` or `presence`) to
+ * `/api/v1/projects/{project}/tasks/{task}/thread?ephemeral=true`.
  */
 export async function postLivePulse(
   client: KodemaClient,
@@ -158,6 +159,7 @@ export async function postLivePulse(
     "POST",
     options.endpoint ?? taskThreadPath(projectId, taskId),
     {
+      query: { ephemeral: "true" },
       body: payload,
       headers: options.headers,
       signal: options.signal,

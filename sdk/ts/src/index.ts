@@ -56,6 +56,7 @@ export {
   type PostLivePulseOptions,
   type PostThreadFrameInput,
   type PostThreadFrameOptions,
+  type PostThreadFrameResult,
   type PresenceEntry,
   type PresenceTrackerOptions,
   type ReconciledThreadFrame,

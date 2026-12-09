@@ -222,11 +222,12 @@ func TestOpenAPISpecCoversEveryRoute(t *testing.T) {
 }
 
 // TestOpenAPISpecRefsAllResolve pins that every $ref in api/openapi.yaml
-// targets a declared #/components/schemas/* entry.
+// targets a declared #/components/schemas/* or #/components/responses/* entry.
 func TestOpenAPISpecRefsAllResolve(t *testing.T) {
 	doc := parseCommittedOpenAPI(t)
 	components := schemaObject(t, schemaMember(t, doc, "components", "openapi"), "components")
 	schemas := schemaObject(t, schemaMember(t, components, "schemas", "components"), "components.schemas")
+	componentResponses := schemaObject(t, schemaMember(t, components, "responses", "components"), "components.responses")
 
 	var refs []string
 	var walk func(any)
@@ -251,13 +252,27 @@ func TestOpenAPISpecRefsAllResolve(t *testing.T) {
 		t.Fatal("api/openapi.yaml contains no $ref entries")
 	}
 	for _, ref := range refs {
-		name, ok := strings.CutPrefix(ref, "#/components/schemas/")
-		if !ok || name == "" {
-			t.Errorf("$ref %q does not target #/components/schemas/*", ref)
-			continue
-		}
-		if _, exists := schemas[name]; !exists {
-			t.Errorf("dangling $ref %q: components.schemas.%s does not exist", ref, name)
+		switch {
+		case strings.HasPrefix(ref, "#/components/schemas/"):
+			name := strings.TrimPrefix(ref, "#/components/schemas/")
+			if name == "" {
+				t.Errorf("$ref %q has empty schema name", ref)
+				continue
+			}
+			if _, exists := schemas[name]; !exists {
+				t.Errorf("dangling $ref %q: components.schemas.%s does not exist", ref, name)
+			}
+		case strings.HasPrefix(ref, "#/components/responses/"):
+			name := strings.TrimPrefix(ref, "#/components/responses/")
+			if name == "" {
+				t.Errorf("$ref %q has empty response name", ref)
+				continue
+			}
+			if _, exists := componentResponses[name]; !exists {
+				t.Errorf("dangling $ref %q: components.responses.%s does not exist", ref, name)
+			}
+		default:
+			t.Errorf("$ref %q does not target #/components/schemas/* or #/components/responses/*", ref)
 		}
 	}
 }
@@ -269,6 +284,7 @@ func TestOpenAPISpecCoversAllPublicErrorCodes(t *testing.T) {
 	doc := parseCommittedOpenAPI(t)
 	components := schemaObject(t, schemaMember(t, doc, "components", "openapi"), "components")
 	schemas := schemaObject(t, schemaMember(t, components, "schemas", "components"), "components.schemas")
+	componentResponses := schemaObject(t, schemaMember(t, components, "responses", "components"), "components.responses")
 
 	errorCode := schemaObject(t, schemaMember(t, schemas, "ErrorCode", "components.schemas"), "ErrorCode")
 	gotCodes := schemaStringSet(t, schemaMember(t, errorCode, "enum", "ErrorCode"), "ErrorCode.enum")
@@ -288,6 +304,13 @@ func TestOpenAPISpecCoversAllPublicErrorCodes(t *testing.T) {
 			}
 			statusKey := strconv.Itoa(status)
 			resp := schemaObject(t, schemaMember(t, responses, statusKey, route.Operation+".responses"), route.Operation+" "+statusKey)
+			if ref, ok := resp["$ref"].(string); ok {
+				name, cutOK := strings.CutPrefix(ref, "#/components/responses/")
+				if !cutOK || name == "" {
+					t.Fatalf("%s %s $ref = %q; want #/components/responses/*", route.Operation, statusKey, ref)
+				}
+				resp = schemaObject(t, schemaMember(t, componentResponses, name, "components.responses"), route.Operation+" "+statusKey+" -> "+name)
+			}
 			if got := schemaString(t, resp, "x-kodema-error-code", route.Operation+" "+statusKey); got != code {
 				t.Errorf("%s %s x-kodema-error-code = %q; want %q", route.Operation, statusKey, got, code)
 			}

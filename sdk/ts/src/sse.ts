@@ -596,12 +596,13 @@ export async function* streamSSE(
 
     const reader = response.body.getReader();
     let streamError: unknown = undefined;
-    let terminatedCleanly = false;
+    let reachedEOF = false;
 
     try {
       while (!signal?.aborted) {
         const { done, value } = await readChunkWithAbort(reader, signal);
         if (done) {
+          reachedEOF = true;
           break;
         }
         if (value) {
@@ -613,7 +614,6 @@ export async function* streamSSE(
             const terminal = isTerminalEvent(evt);
             yield evt;
             if (terminal) {
-              terminatedCleanly = true;
               return;
             }
           }
@@ -629,7 +629,6 @@ export async function* streamSSE(
           const terminal = isTerminalEvent(evt);
           yield evt;
           if (terminal) {
-            terminatedCleanly = true;
             return;
           }
         }
@@ -640,7 +639,7 @@ export async function* streamSSE(
       }
       streamError = error;
     } finally {
-      if (terminatedCleanly || signal?.aborted || streamError !== undefined) {
+      if (!reachedEOF) {
         await reader.cancel().catch(() => {});
       }
       reader.releaseLock();

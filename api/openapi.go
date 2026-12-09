@@ -131,7 +131,8 @@ func buildOpenAPIDocument() (map[string]any, error) {
 					"description":  "Bearer token supplied in the Authorization header. Never pass credentials in URL query parameters.",
 				},
 			},
-			"schemas": componentsSchemas,
+			"responses": errorResponseComponents(),
+			"schemas":   componentsSchemas,
 		},
 	}, nil
 }
@@ -166,17 +167,14 @@ func buildRegistryOperation(projector *schemaProjector, route Route, operationID
 	inputRef := projector.projectType(spec.inputType)
 	resultRef := projector.projectType(spec.resultType)
 
-	// Attach exclusive-selection constraints (e.g. pipeline.start, kv.put) to
-	// the projected component input schema so OpenAPI matches schema.go.
+	// Attach exclusive-selection constraints (e.g. pipeline.start, kv.put) as
+	// mutually exclusive object branches so OpenAPI 3.1 and code generators
+	// emit a strict union rather than an untyped intersection.
 	if branches, ok := inputSelectionBranches[route.Operation]; ok {
 		if inputName := indirectSchemaType(spec.inputType).Name(); inputName != "" {
 			if inputSchema, exists := projector.components[inputName]; exists {
 				if _, hasOneOf := inputSchema["oneOf"]; !hasOneOf {
-					oneOf := make([]any, 0, len(branches))
-					for _, required := range branches {
-						oneOf = append(oneOf, map[string]any{"required": []string{required}})
-					}
-					inputSchema["oneOf"] = oneOf
+					projector.components[inputName] = buildExclusiveOneOfObjectSchema(inputSchema, branches)
 				}
 			}
 		}
@@ -368,14 +366,95 @@ func buildRegistryResponses(operation string, resultRef map[string]any) map[stri
 	return responses
 }
 
+// buildExclusiveOneOfObjectSchema rewrites a projected struct object schema
+// into mutually exclusive oneOf object branches (one per exclusive field in
+// branches), excluding peer exclusive fields from each branch.
+func buildExclusiveOneOfObjectSchema(base map[string]any, branches []string) map[string]any {
+	baseProps, _ := base["properties"].(map[string]any)
+	var baseRequired []string
+	if rawReq, ok := base["required"].([]string); ok {
+		baseRequired = rawReq
+	}
+	exclusive := make(map[string]bool, len(branches))
+	for _, field := range branches {
+		exclusive[field] = true
+	}
+
+	oneOf := make([]any, 0, len(branches))
+	for _, selected := range branches {
+		branchProps := make(map[string]any, len(baseProps))
+		for propName, propSchema := range baseProps {
+			if exclusive[propName] && propName != selected {
+				continue
+			}
+			branchProps[propName] = propSchema
+		}
+		req := append([]string(nil), baseRequired...)
+		found := false
+		for _, r := range req {
+			if r == selected {
+				found = true
+				break
+			}
+		}
+		if !found {
+			req = append(req, selected)
+		}
+		sort.Strings(req)
+		oneOf = append(oneOf, map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties":           branchProps,
+			"required":             req,
+		})
+	}
+	return map[string]any{
+		"oneOf": oneOf,
+	}
+}
+
 // allPublicErrorResponses returns the full map of error status responses from
-// the injective httpStatuses table in api/http.go.
+// the injective httpStatuses table in api/http.go as $ref pointers to
+// #/components/responses/<Name>.
 func allPublicErrorResponses() map[string]any {
 	responses := make(map[string]any, len(httpStatuses)+1)
 	for _, entry := range httpStatuses {
-		responses[strconv.Itoa(entry.status)] = openAPIErrorResponse(entry.code)
+		responses[strconv.Itoa(entry.status)] = openAPIErrorResponseRef(entry.code)
 	}
 	return responses
+}
+
+// errorResponseComponents builds the reusable #/components/responses map for
+// every public error code in api/http.go.
+func errorResponseComponents() map[string]any {
+	components := make(map[string]any, len(httpStatuses))
+	for _, entry := range httpStatuses {
+		components[openAPIErrorResponseName(entry.code)] = openAPIErrorResponse(entry.code)
+	}
+	return components
+}
+
+// openAPIErrorResponseName converts a snake_case public error code into its
+// reusable OpenAPI components.responses key (e.g. "invalid_input" -> "InvalidInputError").
+func openAPIErrorResponseName(code string) string {
+	var b strings.Builder
+	for _, part := range strings.Split(code, "_") {
+		if part == "" {
+			continue
+		}
+		b.WriteString(strings.ToUpper(part[:1]))
+		b.WriteString(part[1:])
+	}
+	b.WriteString("Error")
+	return b.String()
+}
+
+// openAPIErrorResponseRef returns a $ref to the reusable error response under
+// #/components/responses/.
+func openAPIErrorResponseRef(code string) map[string]any {
+	return map[string]any{
+		"$ref": "#/components/responses/" + openAPIErrorResponseName(code),
+	}
 }
 
 // openAPIErrorResponse constructs one error response referencing #/components/schemas/Error.
@@ -439,7 +518,7 @@ func extraOpenAPIEndpoints(projector *schemaProjector) []openAPIExtraEndpoint {
 	pipelineRenderResRef := projector.projectType(reflect.TypeOf(PipelineRenderResult{}))
 
 	renderErrors := allPublicErrorResponses()
-	renderErrors["405"] = openAPIErrorResponse(CodeInvalidInput)
+	renderErrors["405"] = openAPIErrorResponseRef(CodeInvalidInput)
 
 	return []openAPIExtraEndpoint{
 		{
@@ -467,10 +546,10 @@ func extraOpenAPIEndpoints(projector *schemaProjector) []openAPIExtraEndpoint {
 						MediaType: map[string]any{"schema": discoveryRef},
 					},
 				},
-				"400": openAPIErrorResponse(CodeInvalidInput),
-				"404": openAPIErrorResponse(CodeNotFound),
-				"405": openAPIErrorResponse(CodeInvalidInput),
-				"503": openAPIErrorResponse(CodeDependencyUnavailable),
+				"400": openAPIErrorResponseRef(CodeInvalidInput),
+				"404": openAPIErrorResponseRef(CodeNotFound),
+				"405": openAPIErrorResponseRef(CodeInvalidInput),
+				"503": openAPIErrorResponseRef(CodeDependencyUnavailable),
 			},
 		},
 		{
@@ -500,9 +579,9 @@ func extraOpenAPIEndpoints(projector *schemaProjector) []openAPIExtraEndpoint {
 						},
 					},
 				},
-				"400": openAPIErrorResponse(CodeInvalidInput),
-				"405": openAPIErrorResponse(CodeInvalidInput),
-				"500": openAPIErrorResponse(CodeInternalFailure),
+				"400": openAPIErrorResponseRef(CodeInvalidInput),
+				"405": openAPIErrorResponseRef(CodeInvalidInput),
+				"500": openAPIErrorResponseRef(CodeInternalFailure),
 			},
 		},
 		{
@@ -561,13 +640,13 @@ func extraOpenAPIEndpoints(projector *schemaProjector) []openAPIExtraEndpoint {
 						},
 					},
 				},
-				"400": openAPIErrorResponse(CodeInvalidInput),
-				"401": openAPIErrorResponse(CodeUnauthenticated),
-				"403": openAPIErrorResponse(CodeForbidden),
-				"404": openAPIErrorResponse(CodeNotFound),
-				"405": openAPIErrorResponse(CodeInvalidInput),
-				"500": openAPIErrorResponse(CodeInternalFailure),
-				"503": openAPIErrorResponse(CodeDependencyUnavailable),
+				"400": openAPIErrorResponseRef(CodeInvalidInput),
+				"401": openAPIErrorResponseRef(CodeUnauthenticated),
+				"403": openAPIErrorResponseRef(CodeForbidden),
+				"404": openAPIErrorResponseRef(CodeNotFound),
+				"405": openAPIErrorResponseRef(CodeInvalidInput),
+				"500": openAPIErrorResponseRef(CodeInternalFailure),
+				"503": openAPIErrorResponseRef(CodeDependencyUnavailable),
 			},
 		},
 		{

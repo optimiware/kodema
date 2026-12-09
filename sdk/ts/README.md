@@ -99,20 +99,21 @@ const presence = new PresenceTracker({
   onChange: (active) => renderActiveUsers(active),
 });
 
-// Optimistic send: client-generated frm_... ID doubles as the idempotency key.
+// Optimistic send: flat #140 frame whose client-generated frm_... ID doubles as Nats-Msg-Id dedup.
 const optimistic = createOptimisticFrame({
   kind: "chat",
   author: "user:alice",
   body: "Can you re-run the integration tests?",
 });
 frames = reconcileFrames(frames, optimistic);
-await postThreadFrame(client, "prj_123", "tsk_42", {
+const ack = await postThreadFrame(client, "prj_123", "tsk_42", {
   id: optimistic.id,
   kind: optimistic.kind,
   body: optimistic.body,
 });
+console.log("Committed frame seq:", ack.seq);
 
-// Typing / presence pulse:
+// Ephemeral typing / presence pulse (POST .../thread?ephemeral=true):
 await postLivePulse(client, "prj_123", "tsk_42", {
   kind: "presence",
   author: "user:alice",
@@ -195,3 +196,7 @@ export default nextConfig;
 - **Single-origin + `HttpOnly` cookies / `Authorization: Bearer` headers**: Serving the UI and `/api` from one origin eliminates the need for wildcard CORS (`Access-Control-Allow-Origin: *`) and lets browsers authenticate safely with `credentials: "include"` or short-lived OIDC access tokens in `Authorization` headers.
 - **No tokens in URLs**: Browser `window.EventSource` cannot set custom headers, which tempts apps into passing `?token=...` in query strings (leaking credentials into proxy logs, browser history, and `Referer` headers). `@kodema/sdk` uses `fetch()` + `ReadableStream` for SSE so credentials stay strictly in headers or `HttpOnly` cookies.
 - **No direct NATS access from browsers**: Browsers talk exclusively to the authenticated Kodema HTTP/SSE API. The control plane bridges durable Postgres events and internal NATS wakeups into scoped, authorized `text/event-stream` feeds.
+
+## Note on Browser `GET` Request Bodies
+
+Standard WHATWG `fetch()` (all browsers and Node's built-in `fetch`) prohibits request bodies on `GET` and `HEAD` requests. Parameterless `GET` endpoints (such as `/api/v1/whoami`, `/api/v1/projects`, `/.well-known/kodema-configuration`, and SSE streams) work directly in browsers, while `KodemaClient` throws an explicit `TypeError` if a caller passes a `body` on `GET`/`HEAD` (e.g., filtered/paginated registry `GET` envelopes or `execution.logs.read`) rather than silently dropping the payload. Until query-parameter or `POST` read bindings are added for those endpoints, invoke filtered `GET` envelopes from a server-side proxy/BFF.

@@ -108,13 +108,22 @@ func (app *App) Serve(ctx context.Context, listener net.Listener) error {
 	if err := app.start(ctx); err != nil {
 		return err
 	}
-	server := &http.Server{Handler: app.handler, ReadHeaderTimeout: 10 * time.Second}
+	serveCtx, cancelServe := context.WithCancel(ctx)
+	defer cancelServe()
+	server := &http.Server{
+		Handler:           app.handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context {
+			return serveCtx
+		},
+	}
 	served := make(chan error, 1)
 	go func() {
 		served <- server.Serve(listener)
 	}()
 	select {
 	case <-ctx.Done():
+		cancelServe()
 		if app.eventStream != nil {
 			_ = app.eventStream.Close(context.Background())
 		}
@@ -127,6 +136,7 @@ func (app *App) Serve(ctx context.Context, listener net.Listener) error {
 		<-served
 		return app.Close(shutdownCtx)
 	case <-app.done:
+		cancelServe()
 		if app.eventStream != nil {
 			_ = app.eventStream.Close(context.Background())
 		}

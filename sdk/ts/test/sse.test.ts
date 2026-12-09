@@ -351,4 +351,58 @@ describe("SSEParser & streamSSE", () => {
     assert.equal(received.length, 1);
     assert.deepEqual(received[0], sampleEvent);
   });
+
+  it("cancels the underlying ReadableStream when consumer breaks early or throws without aborting signal", async () => {
+    let cancelCount = 0;
+    const makeInfiniteStream = () =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            new TextEncoder().encode("id: 1\ndata: first\n\nid: 2\ndata: second\n\n"),
+          );
+        },
+        cancel() {
+          cancelCount += 1;
+        },
+      });
+
+    // Case 1: consumer breaks out of for-await after the first event.
+    const seenOnBreak: string[] = [];
+    for await (const evt of streamSSE("https://127.0.0.1:8443/stream", {
+      reconnect: false,
+      fetch: async () =>
+        new Response(makeInfiniteStream(), {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        }),
+    })) {
+      seenOnBreak.push(evt.data);
+      break;
+    }
+    assert.deepEqual(seenOnBreak, ["first"]);
+    assert.equal(
+      cancelCount,
+      1,
+      "reader.cancel() must run on early consumer break to avoid leaking HTTP/2 streams",
+    );
+
+    // Case 2: consumer throws while processing an event (e.g. JSON.parse error).
+    await assert.rejects(async () => {
+      for await (const _evt of streamSSE("https://127.0.0.1:8443/stream", {
+        reconnect: false,
+        fetch: async () =>
+          new Response(makeInfiniteStream(), {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          }),
+      })) {
+        throw new Error("consumer parse failure");
+      }
+    }, /consumer parse failure/);
+    assert.equal(
+      cancelCount,
+      2,
+      "reader.cancel() must run when the consumer throws mid-stream",
+    );
+  });
 });

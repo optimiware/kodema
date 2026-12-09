@@ -405,6 +405,20 @@ function isRelativeRequestShim(value: unknown): value is RelativeRequestShim {
   );
 }
 
+function assertNoBodyOnGetOrHead(
+  method: string,
+  url: string,
+  body: unknown,
+): void {
+  const upper = method.toUpperCase();
+  if ((upper === "GET" || upper === "HEAD") && body !== undefined && body !== null) {
+    throw new TypeError(
+      `KodemaClient: HTTP ${upper} requests cannot carry a request body in fetch()-based runtimes (${url}). ` +
+        `Browser and WHATWG fetch() prohibit bodies on GET/HEAD; use a parameterless GET or proxy filtered GET envelopes server-side.`,
+    );
+  }
+}
+
 function createRelativeAwareRequestClass(): typeof Request {
   const NativeRequest = globalThis.Request;
 
@@ -412,6 +426,21 @@ function createRelativeAwareRequestClass(): typeof Request {
     input: RequestInfo | URL,
     init?: RequestInit,
   ): Request {
+    const method = (
+      init?.method ??
+      (typeof input === "object" && input !== null && "method" in input
+        ? input.method
+        : "GET")
+    ).toUpperCase();
+    const urlStr =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+
+    assertNoBodyOnGetOrHead(method, urlStr, init?.body);
+
     try {
       return new NativeRequest(input, init);
     } catch (error) {
@@ -419,7 +448,7 @@ function createRelativeAwareRequestClass(): typeof Request {
         const shim: RelativeRequestShim = {
           __kodemaRelativeRequest: true,
           url: input,
-          method: (init?.method ?? "GET").toUpperCase(),
+          method,
           headers: new Headers(init?.headers),
           body: (init?.body ?? null) as BodyInit | null,
           credentials: init?.credentials,
@@ -793,6 +822,7 @@ export class KodemaClient {
   ): Promise<T> {
     const upperMethod = method.toUpperCase();
     const url = this.buildUrl(path, options.query);
+    assertNoBodyOnGetOrHead(upperMethod, url, options.body);
     const headers = new Headers(options.headers);
     let bodyString: string | undefined;
 
@@ -846,6 +876,7 @@ export class KodemaClient {
 
   private async handleOpenApiFetchRequest(request: Request): Promise<Response> {
     if (isRelativeRequestShim(request)) {
+      assertNoBodyOnGetOrHead(request.method, request.url, request.body);
       let body: BodyInit | null = request.body;
       if (
         typeof body === "string" &&
@@ -867,10 +898,11 @@ export class KodemaClient {
     }
 
     const method = request.method.toUpperCase();
+    assertNoBodyOnGetOrHead(method, request.url, request.body);
     const headers = new Headers(request.headers);
     let body: BodyInit | undefined;
 
-    if (method !== "GET" && method !== "HEAD" && request.body !== null) {
+    if (request.body !== null) {
       const contentType = (headers.get("Content-Type") ?? "").toLowerCase();
       if (contentType.includes("application/json")) {
         const text = await request.text();

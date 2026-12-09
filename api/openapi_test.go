@@ -90,6 +90,7 @@ func TestOpenAPIStructureAndSecurity(t *testing.T) {
 func TestOpenAPICoversAllRoutesAndEnvelopes(t *testing.T) {
 	doc, _ := decodeOpenAPIDoc(t)
 	paths := doc["paths"].(map[string]any)
+	componentResponses := doc["components"].(map[string]any)["responses"].(map[string]any)
 
 	codecs := make(map[string]OperationCodec)
 	for _, codec := range OperationCodecs() {
@@ -205,12 +206,22 @@ func TestOpenAPICoversAllRoutesAndEnvelopes(t *testing.T) {
 			t.Fatalf("%s 200 replayed = %#v; want boolean", opID, okProps["replayed"])
 		}
 
-		// Verify every injective status code in api/http.go is declared.
+		// Verify every injective status code in api/http.go is declared via
+		// #/components/responses/<Name>.
 		for _, entry := range httpStatuses {
 			statusKey := strconv.Itoa(entry.status)
-			errResp, ok := responses[statusKey].(map[string]any)
+			rawResp, ok := responses[statusKey].(map[string]any)
 			if !ok {
 				t.Fatalf("%s missing error response %s (%s)", opID, statusKey, entry.code)
+			}
+			ref, ok := rawResp["$ref"].(string)
+			wantRef := "#/components/responses/" + openAPIErrorResponseName(entry.code)
+			if !ok || ref != wantRef {
+				t.Fatalf("%s status %s = %#v; want $ref %q", opID, statusKey, rawResp, wantRef)
+			}
+			errResp, ok := componentResponses[openAPIErrorResponseName(entry.code)].(map[string]any)
+			if !ok {
+				t.Fatalf("%s status %s missing components.responses.%s", opID, statusKey, openAPIErrorResponseName(entry.code))
 			}
 			if errResp["x-kodema-error-code"] != entry.code {
 				t.Fatalf("%s status %s x-kodema-error-code = %v; want %q", opID, statusKey, errResp["x-kodema-error-code"], entry.code)
@@ -232,7 +243,9 @@ func TestOpenAPICoversAllRoutesAndEnvelopes(t *testing.T) {
 
 func TestOpenAPIAllRefsResolveAndErrorCodesComplete(t *testing.T) {
 	doc, _ := decodeOpenAPIDoc(t)
-	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
+	components := doc["components"].(map[string]any)
+	schemas := components["schemas"].(map[string]any)
+	componentResponses := components["responses"].(map[string]any)
 
 	var refs []string
 	var walk func(any)
@@ -257,13 +270,19 @@ func TestOpenAPIAllRefsResolveAndErrorCodesComplete(t *testing.T) {
 		t.Fatal("document contains no $ref entries")
 	}
 	for _, ref := range refs {
-		name, ok := strings.CutPrefix(ref, "#/components/schemas/")
-		if !ok || name == "" {
-			t.Fatalf("unexpected $ref target %q; want #/components/schemas/<Name>", ref)
-		}
-		target, exists := schemas[name]
-		if !exists || target == nil {
-			t.Fatalf("dangling $ref %q: not declared in components.schemas", ref)
+		switch {
+		case strings.HasPrefix(ref, "#/components/schemas/"):
+			name := strings.TrimPrefix(ref, "#/components/schemas/")
+			if name == "" || schemas[name] == nil {
+				t.Fatalf("dangling $ref %q: not declared in components.schemas", ref)
+			}
+		case strings.HasPrefix(ref, "#/components/responses/"):
+			name := strings.TrimPrefix(ref, "#/components/responses/")
+			if name == "" || componentResponses[name] == nil {
+				t.Fatalf("dangling $ref %q: not declared in components.responses", ref)
+			}
+		default:
+			t.Fatalf("unexpected $ref target %q; want #/components/schemas/<Name> or #/components/responses/<Name>", ref)
 		}
 	}
 
@@ -278,17 +297,35 @@ func TestOpenAPIAllRefsResolveAndErrorCodesComplete(t *testing.T) {
 		t.Fatalf("ErrorCode enum = %v; want %v", gotCodes, wantCodes)
 	}
 
-	// Verify OpenAPI 3.1 nullable content on ChatMessage and oneOf on exclusive inputs.
+	// Verify OpenAPI 3.1 nullable content on ChatMessage and mutually exclusive
+	// object oneOf branches on PipelineStartRequest and KVPutRequest.
 	chatMsg := schemas["ChatMessage"].(map[string]any)
 	contentType := chatMsg["properties"].(map[string]any)["content"].(map[string]any)["type"].([]any)
 	if len(contentType) != 2 || contentType[0] != "string" || contentType[1] != "null" {
 		t.Fatalf("ChatMessage.content type = %#v; want [string, null]", contentType)
 	}
-	for _, name := range []string{"PipelineStartRequest", "KVPutRequest"} {
+	for name, expectedBranches := range map[string][]string{
+		"PipelineStartRequest": {"pipeline_id", "yaml"},
+		"KVPutRequest":         {"text", "data_base64"},
+	} {
 		schema := schemas[name].(map[string]any)
 		oneOf, ok := schema["oneOf"].([]any)
-		if !ok || len(oneOf) != 2 {
-			t.Fatalf("%s oneOf = %#v; want 2 exclusive branches", name, schema["oneOf"])
+		if !ok || len(oneOf) != len(expectedBranches) {
+			t.Fatalf("%s oneOf = %#v; want %d exclusive branches", name, schema["oneOf"], len(expectedBranches))
+		}
+		for i, wantField := range expectedBranches {
+			branch := oneOf[i].(map[string]any)
+			if branch["type"] != "object" || branch["additionalProperties"] != false {
+				t.Fatalf("%s oneOf[%d] = %#v; want strict object branch", name, i, branch)
+			}
+			props := branch["properties"].(map[string]any)
+			if _, ok := props[wantField]; !ok {
+				t.Fatalf("%s oneOf[%d] missing branch property %q", name, i, wantField)
+			}
+			peer := expectedBranches[1-i]
+			if _, hasPeer := props[peer]; hasPeer {
+				t.Fatalf("%s oneOf[%d] unexpectedly includes mutually exclusive peer %q", name, i, peer)
+			}
 		}
 	}
 }
