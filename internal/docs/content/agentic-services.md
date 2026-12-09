@@ -151,3 +151,46 @@ Important Option 2 operational details:
 - **Sandbox-free reasoning turns:** Non-coding turns (`plan`, `ai_review`) without `sandbox_image` run directly in the OpenCode service pod without starting a sandbox container.
 - **OpenCode v2 concurrency constraint & fault containment:** OpenCode v2 runtime MCP attachment (`/api/experimental/mcp/{server}`) is location-scoped rather than session-scoped, so sandbox mode against an OpenCode v2 server enforces `--max-concurrency 1` per OpenCode v2 server instance (defaulting to `1`) to prevent concurrent turns from clobbering each other's sandbox MCP registration; run separate OpenCode v2 server instances for parallel sandbox-mode turns. Each stage or task can still target a different stock toolchain image (`golang:1.24`, `node:22`, etc.). If a sandbox crashes or is OOM-killed mid-turn, the OpenCode service stays healthy, fails only that turn cleanly, and cleans up the sandbox execution and ephemeral token secret; cancelling the parent execution aborts the OpenCode session and tears down the sandbox.
 - **Kubernetes NetworkPolicies (Helm):** Enable `opencodeSandbox` in `deploy/charts/kodema/values.yaml` (`templates/workloads-opencode-sandbox.yaml`) to render paired tenant/project-scoped NetworkPolicies: the OpenCode service pod denies all ingress and may egress only to DNS, the Kodema control plane, and matching `kodema.dev/role: sandbox` pods on `sandboxPort`, while sandbox pods accept MCP ingress only from that exact project's OpenCode service pod and cannot reach each other or session storage.
+
+## Multi-harness CLI services (`--kind claude|codex|pi`)
+
+Kodema's universal harness runtime also drives headless CLI coding agents with the same request subject contract (`chat`, `plan`, `implement`, `fix`, `revise`, `ai_review`), persistent task-to-session state, isolated per-task Git worktrees, live `event.publish` tool progress, and secret-redacted KV transcript + `task.comment` write-back:
+
+```sh
+# Claude Code headless service (no engineer role required)
+kodema services --kind claude \
+  --service claude-shop \
+  --tenant tenant-local \
+  --project project-local \
+  --base-url "$KODEMA_URL" \
+  --ca-file "$KODEMA_CA_FILE" \
+  --credential-file /path/to/claude-shop.token \
+  --state-dir /var/lib/kodema/claude-shop \
+  --git-url "${KODEMA_GIT_URL:-${KODEMA_URL}/git}"
+
+# Codex headless service
+kodema services --kind codex \
+  --service codex-shop \
+  --tenant tenant-local \
+  --project project-local \
+  --base-url "$KODEMA_URL" \
+  --credential-file /path/to/codex-shop.token \
+  --state-dir /var/lib/kodema/codex-shop \
+  --git-url "${KODEMA_GIT_URL:-${KODEMA_URL}/git}"
+
+# Pi headless service
+kodema services --kind pi \
+  --service pi-shop \
+  --tenant tenant-local \
+  --project project-local \
+  --base-url "$KODEMA_URL" \
+  --credential-file /path/to/pi-shop.token \
+  --state-dir /var/lib/kodema/pi-shop \
+  --git-url "${KODEMA_GIT_URL:-${KODEMA_URL}/git}"
+```
+
+Key properties across `claude`, `codex`, and `pi`:
+
+- **Automatic per-turn loopback LLM proxy isolation:** Every turn receives a unique ephemeral 256-bit proxy token and turn-scoped loopback base URL (`/turn/{exec}/{action}/llm/{provider}/*`). Conflicting upstream provider keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, etc.) and ambient HTTP proxy variables are stripped from child environments; the loopback proxy strips the ephemeral token and injects live `kodsvc.` auth plus `X-Kodema-Execution` and `X-Kodema-Action` before forwarding to Kodema, enabling safe concurrent turns (`--max-concurrency 4` by default) with identical budget enforcement and cost tracking.
+- **Process-group hygiene:** Every CLI subprocess runs in its own Unix process group (`Setpgid: true`) and receives `SIGTERM` followed by `SIGKILL` to `-pgid` on context timeout, execution cancellation, or shutdown so no orphan child or grandchild processes remain.
+- **Optional overrides:** Pass `--harness-bin` (`KODEMA_HARNESS_BIN`) to select a custom binary path, repeatable `--harness-arg` for extra CLI arguments, `--model` (`KODEMA_HARNESS_MODEL`), and `--provider` (`KODEMA_HARNESS_PROVIDER`, e.g. for `pi`). `--git-url` is optional for non-mutating `chat`/`plan`-only services.

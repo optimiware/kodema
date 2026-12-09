@@ -1,0 +1,508 @@
+// Package procutil provides process-group-isolated CLI execution, arbitrarily
+// long JSON-line stream reading, and strict per-turn proxy environment
+// isolation shared by Kodema's CLI harness drivers (Claude Code, Codex, Pi).
+package procutil
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/optimiware/kodema/internal/apps/harness"
+)
+
+const (
+	// DefaultGracePeriod is the wait between SIGTERM and SIGKILL sent to the
+	// child process group (-pgid) on cancellation or Abort.
+	DefaultGracePeriod = 3 * time.Second
+	// DefaultMaxLineBytes bounds a single JSONL line (16 MiB, well above
+	// bufio.Scanner's 64 KiB cap so large tool outputs never blow up parsing).
+	DefaultMaxLineBytes = 16 << 20
+	// DefaultMaxStderrBytes bounds retained stderr diagnostics.
+	DefaultMaxStderrBytes = 256 << 10
+)
+
+// CommandBuilder constructs an *exec.Cmd for tests or custom runners.
+type CommandBuilder func(name string, args ...string) *exec.Cmd
+
+// RunSpec configures one CLI subprocess execution.
+type RunSpec struct {
+	Binary         string
+	Args           []string
+	Workdir        string
+	Env            []string
+	Stdin          io.Reader
+	InitialSession string
+	GracePeriod    time.Duration
+	MaxLineBytes   int
+	CommandBuilder CommandBuilder
+}
+
+// RunOutcome summarizes a finished CLI subprocess run.
+type RunOutcome struct {
+	ExitCode int
+	Stderr   string
+	Aborted  bool
+}
+
+type trackedProcess struct {
+	pgid      int
+	abortOnce sync.Once
+	abortCh   chan struct{}
+	doneCh    chan struct{}
+}
+
+func (p *trackedProcess) triggerAbort() {
+	p.abortOnce.Do(func() {
+		close(p.abortCh)
+	})
+}
+
+// Tracker tracks active CLI subprocesses by run ID and dynamically bound
+// session ID so Abort(ctx, sessionID) kills the entire child process group
+// cleanly even when a session ID is discovered mid-stream.
+type Tracker struct {
+	seq atomic.Uint64
+
+	mu        sync.Mutex
+	byRun     map[uint64]*trackedProcess
+	bySession map[string]*trackedProcess
+}
+
+// NewTracker constructs an empty Tracker.
+func NewTracker() *Tracker {
+	return &Tracker{
+		byRun:     make(map[uint64]*trackedProcess),
+		bySession: make(map[string]*trackedProcess),
+	}
+}
+
+// BindSession associates an active run with a discovered session/thread ID so
+// Abort(ctx, sessionID) can target its process group immediately.
+func (t *Tracker) BindSession(runID uint64, sessionID string) {
+	if t == nil {
+		return
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	t.mu.Lock()
+	if proc, ok := t.byRun[runID]; ok {
+		t.bySession[sessionID] = proc
+	}
+	t.mu.Unlock()
+}
+
+// Abort terminates the active process group associated with sessionID
+// (SIGTERM -> grace period -> SIGKILL to -pgid) and waits until it exits or
+// ctx expires.
+func (t *Tracker) Abort(ctx context.Context, sessionID string) error {
+	if t == nil {
+		return nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil
+	}
+	t.mu.Lock()
+	proc := t.bySession[sessionID]
+	t.mu.Unlock()
+	if proc == nil {
+		return nil
+	}
+	proc.triggerAbort()
+	if ctx == nil {
+		<-proc.doneCh
+		return nil
+	}
+	select {
+	case <-proc.doneCh:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Run spawns the CLI subprocess in its own Unix process group (Setpgid: true),
+// streams stdout JSON lines (arbitrarily long up to MaxLineBytes) to onLine,
+// captures bounded stderr, and guarantees clean process-group teardown
+// (SIGTERM -> grace -> SIGKILL to -pgid) on ctx.Done() or Abort.
+func (t *Tracker) Run(ctx context.Context, spec RunSpec, onLine func(runID uint64, line []byte)) (RunOutcome, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return RunOutcome{}, err
+	}
+	binary := strings.TrimSpace(spec.Binary)
+	if binary == "" {
+		return RunOutcome{}, errors.New("cli harness binary path is empty")
+	}
+	for _, arg := range spec.Args {
+		if strings.ContainsRune(arg, '\x00') {
+			return RunOutcome{}, errors.New("cli harness argument contains NUL byte")
+		}
+	}
+
+	grace := spec.GracePeriod
+	if grace <= 0 {
+		grace = DefaultGracePeriod
+	}
+	maxLine := spec.MaxLineBytes
+	if maxLine <= 0 {
+		maxLine = DefaultMaxLineBytes
+	}
+
+	builder := spec.CommandBuilder
+	if builder == nil {
+		builder = exec.Command
+	}
+	cmd := builder(binary, spec.Args...)
+	if spec.Workdir != "" {
+		cmd.Dir = spec.Workdir
+	}
+	if spec.Env != nil {
+		cmd.Env = spec.Env
+	}
+	cmd.Stdin = spec.Stdin
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return RunOutcome{}, fmt.Errorf("create stdout pipe: %w", err)
+	}
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		return RunOutcome{}, fmt.Errorf("create stderr pipe: %w", err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		return RunOutcome{}, fmt.Errorf("start %s: %w", binary, err)
+	}
+
+	pgid := cmd.Process.Pid
+	runID := t.seq.Add(1)
+	proc := &trackedProcess{
+		pgid:    pgid,
+		abortCh: make(chan struct{}),
+		doneCh:  make(chan struct{}),
+	}
+	t.register(runID, spec.InitialSession, proc)
+	defer func() {
+		t.unregister(runID, proc)
+		close(proc.doneCh)
+	}()
+
+	var aborted atomic.Bool
+	waitDone := make(chan struct{})
+	watcherDone := make(chan struct{})
+
+	go func() {
+		defer close(watcherDone)
+		select {
+		case <-waitDone:
+			return
+		case <-ctx.Done():
+			aborted.Store(true)
+			killProcessGroup(pgid, grace, waitDone)
+		case <-proc.abortCh:
+			aborted.Store(true)
+			killProcessGroup(pgid, grace, waitDone)
+		}
+	}()
+
+	stderrBuf := newBoundedBuffer(DefaultMaxStderrBytes)
+	var ioWG sync.WaitGroup
+	ioWG.Add(1)
+	go func() {
+		defer ioWG.Done()
+		_, _ = io.Copy(stderrBuf, stderrPipe)
+	}()
+
+	readErr := ReadJSONLines(stdoutPipe, maxLine, func(line []byte) {
+		if onLine != nil {
+			onLine(runID, line)
+		}
+	})
+	ioWG.Wait()
+
+	waitErr := cmd.Wait()
+	close(waitDone)
+	<-watcherDone
+
+	outcome := RunOutcome{
+		Stderr:  strings.TrimSpace(string(stderrBuf.bytes())),
+		Aborted: aborted.Load(),
+	}
+
+	if ctx.Err() != nil {
+		return outcome, ctx.Err()
+	}
+	if outcome.Aborted {
+		return outcome, errors.New("harness process aborted")
+	}
+	if waitErr != nil {
+		if exitErr, ok := errors.AsType[*exec.ExitError](waitErr); ok {
+			outcome.ExitCode = exitErr.ExitCode()
+			return outcome, nil
+		}
+		return outcome, fmt.Errorf("wait %s: %w", binary, waitErr)
+	}
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return outcome, fmt.Errorf("read %s stdout: %w", binary, readErr)
+	}
+	return outcome, nil
+}
+
+func (t *Tracker) register(runID uint64, initialSession string, proc *trackedProcess) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.byRun[runID] = proc
+	if s := strings.TrimSpace(initialSession); s != "" {
+		t.bySession[s] = proc
+	}
+	t.mu.Unlock()
+}
+
+func (t *Tracker) unregister(runID uint64, proc *trackedProcess) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	delete(t.byRun, runID)
+	for sid, existing := range t.bySession {
+		if existing == proc {
+			delete(t.bySession, sid)
+		}
+	}
+	t.mu.Unlock()
+}
+
+// killProcessGroup sends SIGTERM to -pgid, waits up to grace for exit, and
+// escalates to SIGKILL on -pgid so no child or grandchild survives as an orphan.
+func killProcessGroup(pgid int, grace time.Duration, waitDone <-chan struct{}) {
+	if pgid <= 0 {
+		return
+	}
+	_ = syscall.Kill(-pgid, syscall.SIGTERM)
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-waitDone:
+		return
+	case <-timer.C:
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		<-waitDone
+	}
+}
+
+// ReadJSONLines reads arbitrarily long newline-delimited lines from r using
+// bufio.Reader (no 64 KiB scanner limit). Lines exceeding maxLineBytes are
+// safely drained and skipped without crashing or OOMing the caller.
+func ReadJSONLines(r io.Reader, maxLineBytes int, onLine func(line []byte)) error {
+	if maxLineBytes <= 0 {
+		maxLineBytes = DefaultMaxLineBytes
+	}
+	br := bufio.NewReaderSize(r, 64*1024)
+	var accum bytes.Buffer
+	oversized := false
+
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			if !oversized {
+				if accum.Len()+len(chunk) > maxLineBytes {
+					oversized = true
+					accum.Reset()
+				} else {
+					accum.Write(chunk)
+				}
+			}
+			continue
+		}
+
+		if !oversized {
+			var line []byte
+			if accum.Len() > 0 {
+				if accum.Len()+len(chunk) <= maxLineBytes {
+					accum.Write(chunk)
+					line = accum.Bytes()
+				} else {
+					oversized = true
+				}
+			} else if len(chunk) <= maxLineBytes {
+				line = chunk
+			} else {
+				oversized = true
+			}
+			if !oversized && len(line) > 0 {
+				trimmed := bytes.TrimRight(line, "\r\n")
+				if len(trimmed) > 0 && onLine != nil {
+					onLine(trimmed)
+				}
+			}
+		}
+		accum.Reset()
+		oversized = false
+
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+// strippedEnvKeys lists upstream LLM credentials, Kodema secrets, and ambient
+// proxy variables that MUST be stripped from CLI harness child environments so
+// real upstream keys never leak and loopback proxying cannot be hijacked.
+var strippedEnvKeys = map[string]bool{
+	"ANTHROPIC_API_KEY":                 true,
+	"ANTHROPIC_AUTH_TOKEN":              true,
+	"ANTHROPIC_BASE_URL":                true,
+	"OPENAI_API_KEY":                    true,
+	"OPENAI_BASE_URL":                   true,
+	"OPENAI_ORG_ID":                     true,
+	"OPENAI_PROJECT_ID":                 true,
+	"CODEX_API_KEY":                     true,
+	"GEMINI_API_KEY":                    true,
+	"GOOGLE_API_KEY":                    true,
+	"OPENROUTER_API_KEY":                true,
+	"OPENCODE_API_KEY":                  true,
+	"OPENCODE_BASE_URL":                 true,
+	"PI_API_KEY":                        true,
+	"PI_BASE_URL":                       true,
+	"PI_CODING_AGENT_API_KEY":           true,
+	"KODEMA_TOKEN":                      true,
+	"KODEMA_CREDENTIAL_FILE":            true,
+	"KODEMA_OPENCODE_PASSWORD":          true,
+	"KODEMA_OPENCODE_PASSWORD_FILE":     true,
+	"OPENCODE_PASSWORD":                 true,
+	"KODEMA_OPENCODE_LLM_PROXY_API_KEY": true,
+	"HTTP_PROXY":                        true,
+	"HTTPS_PROXY":                       true,
+	"ALL_PROXY":                         true,
+	"http_proxy":                        true,
+	"https_proxy":                       true,
+	"all_proxy":                         true,
+	"NO_PROXY":                          true,
+	"no_proxy":                          true,
+}
+
+// BuildCLIEnv constructs an isolated child environment for one CLI harness
+// turn: strips conflicting upstream credentials and ambient proxy vars, and
+// wires the per-turn loopback proxy URLs and ephemeral turn token.
+func BuildCLIEnv(baseEnv []string, driverName string, proxy harness.TurnProxyBinding) []string {
+	if baseEnv == nil {
+		baseEnv = os.Environ()
+	}
+	out := make([]string, 0, len(baseEnv)+12)
+	for _, entry := range baseEnv {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok || strippedEnvKeys[key] {
+			continue
+		}
+		out = append(out, entry)
+	}
+
+	out = append(out, "NO_PROXY=127.0.0.1,localhost,::1")
+
+	if proxy.BaseURL != "" && proxy.Token != "" {
+		out = append(out, "KODEMA_HARNESS_PROXY_URL="+proxy.BaseURL)
+		switch driverName {
+		case "claude":
+			out = append(out,
+				"ANTHROPIC_BASE_URL="+proxy.AnthropicBaseURL,
+				"ANTHROPIC_API_KEY="+proxy.Token,
+			)
+		case "codex":
+			out = append(out,
+				"OPENAI_BASE_URL="+proxy.OpenAIBaseURL,
+				"OPENAI_API_KEY="+proxy.Token,
+				"CODEX_API_KEY="+proxy.Token,
+			)
+		case "pi":
+			out = append(out,
+				"ANTHROPIC_BASE_URL="+proxy.AnthropicBaseURL,
+				"ANTHROPIC_API_KEY="+proxy.Token,
+				"OPENAI_BASE_URL="+proxy.OpenAIBaseURL,
+				"OPENAI_API_KEY="+proxy.Token,
+				"GEMINI_API_KEY="+proxy.Token,
+				"PI_BASE_URL="+proxy.BaseURL,
+				"PI_API_KEY="+proxy.Token,
+			)
+		}
+	}
+	return out
+}
+
+// HasBudgetExceededMarker reports whether an error message or stderr text
+// indicates an upstream HTTP 429 or Kodema budget_exceeded rejection.
+func HasBudgetExceededMarker(text string) bool {
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "budget_exceeded") {
+		return true
+	}
+	for _, marker := range []string{
+		"status 429",
+		"status: 429",
+		"status=429",
+		"http 429",
+		"429 too many requests",
+		`"statuscode":429`,
+		`"statuscode": 429`,
+		`"status_code":429`,
+		`"status_code": 429`,
+		`"status":429`,
+		`"status": 429`,
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+type boundedBuffer struct {
+	mu    sync.Mutex
+	buf   bytes.Buffer
+	limit int
+}
+
+func newBoundedBuffer(limit int) *boundedBuffer {
+	return &boundedBuffer{limit: limit}
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rem := b.limit - b.buf.Len()
+	if rem > 0 {
+		if len(p) > rem {
+			_, _ = b.buf.Write(p[:rem])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *boundedBuffer) bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]byte(nil), b.buf.Bytes()...)
+}

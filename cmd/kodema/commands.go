@@ -22,6 +22,8 @@ import (
 	"github.com/optimiware/kodema/internal/apps/git"
 	gitapp "github.com/optimiware/kodema/internal/apps/git/app"
 	"github.com/optimiware/kodema/internal/apps/git/app/actors"
+	"github.com/optimiware/kodema/internal/apps/harness"
+	harnessapp "github.com/optimiware/kodema/internal/apps/harness/app"
 	"github.com/optimiware/kodema/internal/apps/kit/servicekit"
 	mergeapp "github.com/optimiware/kodema/internal/apps/merge/app"
 	"github.com/optimiware/kodema/internal/apps/opencode"
@@ -47,6 +49,11 @@ var runAuthApp = authapp.Run
 // runMergeCoordinator starts the composed merge coordinator service. Tests
 // replace it to capture the production configuration without running the loop.
 var runMergeCoordinator = mergeapp.RunMergeCoordinator
+
+// runHarnessApp starts the composed universal multi-harness service (claude,
+// codex, pi). Tests replace it to capture the production configuration without
+// opening listeners or running the loop.
+var runHarnessApp = harnessapp.Run
 
 // newPublicTransport builds the public HTTP transport used by the Git and agent
 // processes. The mounted credential file is read on every attempt.
@@ -348,9 +355,13 @@ func runServicesEntry(ctx context.Context, args []string, stdout, stderr io.Writ
 	sandboxPort := flags.Int("sandbox-port", opencode.DefaultOpenCodeSandboxPort, "container TCP port served by kodema sandbox serve in sandbox mode")
 	sandboxMemory := flags.String("sandbox-memory", envOr("KODEMA_OPENCODE_SANDBOX_MEMORY", ""), "optional default memory limit for ephemeral sandboxes (e.g. 2Gi)")
 	sandboxCPU := flags.String("sandbox-cpu", envOr("KODEMA_OPENCODE_SANDBOX_CPU", ""), "optional default CPU limit for ephemeral sandboxes (e.g. 2)")
-	model := flags.String("model", envOr("KODEMA_OPENCODE_MODEL", ""), "optional default OpenCode model (providerID/modelID or providerID/modelID#variant; applied via OpenCode v2 session model API)")
+	model := flags.String("model", envOr("KODEMA_OPENCODE_MODEL", ""), "optional default OpenCode model (providerID/modelID or providerID/modelID#variant; applied via OpenCode v2 session model API) or default CLI harness model (KODEMA_HARNESS_MODEL)")
 	agent := flags.String("agent", envOr("KODEMA_OPENCODE_AGENT", ""), "optional default OpenCode agent")
-	maxConcurrency := flags.Int("max-concurrency", 0, "maximum concurrent OpenCode turns (defaults to 1 with --llm-proxy-listen unless --per-turn-proxy-routing is enabled; stock opencode serve requires --max-concurrency 1 without the X-OpenCode-Session plugin)")
+	harnessBin := flags.String("harness-bin", envOr("KODEMA_HARNESS_BIN", ""), "optional CLI binary path for claude, codex, or pi harness services")
+	harnessArgs := stringList{}
+	flags.Var(&harnessArgs, "harness-arg", "optional extra CLI argument for claude, codex, or pi harness services (repeatable)")
+	harnessProvider := flags.String("provider", envOr("KODEMA_HARNESS_PROVIDER", ""), "optional default provider name for CLI harness services (e.g. pi)")
+	maxConcurrency := flags.Int("max-concurrency", 0, "maximum concurrent harness turns (defaults to 1 with --llm-proxy-listen for stock opencode unless --per-turn-proxy-routing is enabled; defaults to 4 for claude/codex/pi)")
 	message := flags.String("message", envOr("KODEMA_EMAIL_MESSAGE", ""), "one RFC822 message file, or - for stdin")
 	pipeline := flags.String("pipeline", envOr("KODEMA_EMAIL_PIPELINE", ""), "email intake pipeline identity")
 	if err := flags.Parse(args); err != nil {
@@ -528,6 +539,76 @@ func runServicesEntry(ctx context.Context, args []string, stdout, stderr io.Writ
 			Logger:               slog.New(slog.NewTextHandler(stderr, nil)),
 		}
 		if err := opencodeapp.RunOpenCode(ctx, config); err != nil {
+			fmt.Fprintf(stderr, "kodema: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	if harnessapp.IsCLIKind(servicekit.ServiceKind(*kind)) {
+		setFlags := make(map[string]bool)
+		flags.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+		if strings.TrimSpace(*stateDir) == "" {
+			usage(stderr, fmt.Sprintf("%s service requires --state-dir", *kind))
+			return 2
+		}
+		if *maxConcurrency < 0 {
+			usage(stderr, "--max-concurrency must not be negative")
+			return 2
+		}
+		execMode := harness.ExecutionModeWorktree
+		if setFlags["mode"] {
+			execMode = harness.ExecutionMode(strings.TrimSpace(*opencodeMode))
+			if execMode == "" {
+				execMode = harness.ExecutionModeWorktree
+			}
+			if !execMode.Valid() {
+				usage(stderr, fmt.Sprintf("%s service --mode %q is unsupported (want worktree)", *kind, execMode))
+				return 2
+			}
+			if execMode != harness.ExecutionModeWorktree {
+				usage(stderr, fmt.Sprintf("%s service currently supports --mode worktree only", *kind))
+				return 2
+			}
+		}
+		effectiveModel := strings.TrimSpace(*model)
+		if !setFlags["model"] {
+			effectiveModel = strings.TrimSpace(os.Getenv("KODEMA_HARNESS_MODEL"))
+		}
+		effectiveProxyListen := strings.TrimSpace(*llmProxyListen)
+		if !setFlags["llm-proxy-listen"] {
+			effectiveProxyListen = strings.TrimSpace(os.Getenv("KODEMA_HARNESS_LLM_PROXY_LISTEN"))
+		}
+		if effectiveProxyListen == "" {
+			effectiveProxyListen = "127.0.0.1:0"
+		}
+		effectiveProxyAPIKey := *llmProxyAPIKey
+		if !setFlags["llm-proxy-api-key"] {
+			effectiveProxyAPIKey = os.Getenv("KODEMA_HARNESS_LLM_PROXY_API_KEY")
+		}
+		config := harnessapp.Config{
+			Kind:                servicekit.ServiceKind(*kind),
+			ServiceID:           id.PrincipalID(*service),
+			TenantID:            id.TenantID(*tenant),
+			ProjectID:           id.ProjectID(*project),
+			ExecutionMode:       execMode,
+			StateDirectory:      *stateDir,
+			BaseURL:             *baseURL,
+			CAFile:              strings.TrimSpace(*caFile),
+			GitURL:              *gitURL,
+			CredentialFile:      *credentialFile,
+			Binary:              strings.TrimSpace(*harnessBin),
+			ExtraArgs:           append([]string(nil), harnessArgs...),
+			Provider:            strings.TrimSpace(*harnessProvider),
+			ProxyListen:         effectiveProxyListen,
+			ProxyAPIKey:         effectiveProxyAPIKey,
+			PerTurnProxyRouting: true,
+			Model:               effectiveModel,
+			RescanInterval:      *rescan,
+			MaxConcurrentTurns:  *maxConcurrency,
+			Transport:           transport,
+			Logger:              slog.New(slog.NewTextHandler(stderr, nil)),
+		}
+		if err := runHarnessApp(ctx, config); err != nil {
 			fmt.Fprintf(stderr, "kodema: %v\n", err)
 			return 1
 		}

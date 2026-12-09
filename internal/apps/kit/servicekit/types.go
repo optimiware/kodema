@@ -40,6 +40,18 @@ const (
 	// KindOpenCode runs a per-project OpenCode service with persistent
 	// task sessions, isolated local Git worktrees, and attributed LLM calls.
 	KindOpenCode ServiceKind = "opencode"
+	// KindClaude runs a per-project Claude Code CLI harness service with
+	// persistent task sessions, isolated local Git worktrees, and per-turn
+	// attributed loopback LLM proxying.
+	KindClaude ServiceKind = "claude"
+	// KindCodex runs a per-project Codex CLI harness service with persistent
+	// task sessions, isolated local Git worktrees, and per-turn attributed
+	// loopback LLM proxying.
+	KindCodex ServiceKind = "codex"
+	// KindPi runs a per-project Pi CLI harness service with persistent
+	// task sessions, isolated local Git worktrees, and per-turn attributed
+	// loopback LLM proxying.
+	KindPi ServiceKind = "pi"
 )
 
 // serviceKinds is the declaration order.
@@ -50,6 +62,9 @@ var serviceKinds = []ServiceKind{
 	KindResponder,
 	KindMergeCoordinator,
 	KindOpenCode,
+	KindClaude,
+	KindCodex,
+	KindPi,
 }
 
 // Valid reports whether the kind is one of the declared kinds.
