@@ -1,4 +1,4 @@
-import type { ThreadFrame } from "@kodema/sdk";
+import type { StreamEvent, ThreadFrame } from "@kodema/sdk";
 import {
   PanelRight,
   RefreshCw,
@@ -36,6 +36,9 @@ export function App() {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
   const [selectedKvUri, setSelectedKvUri] = useState<string | null>(null);
   const [taskRefreshNonce, setTaskRefreshNonce] = useState(0);
+  const [lastProjectEvent, setLastProjectEvent] = useState<StreamEvent | null>(
+    null,
+  );
   const selectedTaskIdRef = useRef<string | null>(null);
 
   const handleSelectProject = useCallback((projectId: string | null) => {
@@ -44,6 +47,7 @@ export function App() {
     setSelectedTask(null);
     setThreadFrames([]);
     setSelectedKvUri(null);
+    setLastProjectEvent(null);
   }, []);
 
   const handleSelectTask = useCallback((task: SidebarThreadItem | null) => {
@@ -60,6 +64,17 @@ export function App() {
     setInspectorTab("artifacts");
     setSelectedKvUri(kvUri);
   }, []);
+
+  const handleInspectorSelectKvUri = useCallback(
+    (kvUri: string | null) => {
+      if (kvUri) {
+        handleSelectKvRef(kvUri);
+      } else {
+        setSelectedKvUri(null);
+      }
+    },
+    [handleSelectKvRef],
+  );
 
   const handleTaskMutated = useCallback(() => {
     setTaskRefreshNonce((n) => n + 1);
@@ -162,6 +177,7 @@ export function App() {
             onSelectProject={handleSelectProject}
             onSelectTask={handleSelectTask}
             taskRefreshNonce={taskRefreshNonce}
+            onProjectEvent={setLastProjectEvent}
           />
 
           <ThreadRoom
@@ -183,8 +199,9 @@ export function App() {
               activeTab={inspectorTab}
               onTabChange={setInspectorTab}
               selectedKvUri={selectedKvUri}
-              onSelectKvUri={setSelectedKvUri}
+              onSelectKvUri={handleInspectorSelectKvUri}
               onTaskMutated={handleTaskMutated}
+              lastProjectEvent={lastProjectEvent}
             />
           )}
         </div>

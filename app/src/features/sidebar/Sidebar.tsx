@@ -2,6 +2,7 @@ import {
   KodemaApiError,
   streamProjectEvents,
   type KodemaClient,
+  type StreamEvent,
 } from "@kodema/sdk";
 import {
   AlertCircle,
@@ -39,10 +40,12 @@ import { NewThreadDialog } from "./NewThreadDialog";
 import {
   INITIAL_SIDEBAR_TASKS_STATE,
   filterSidebarThreads,
+  getSidebarThreadIndicators,
   groupSidebarThreadsHierarchy,
   isSettledThreadState,
   sidebarThreadsReducer,
   taskStateBadgeVariant,
+  type InboxItem,
   type ProjectSseStatus,
   type ProjectView,
   type SidebarThreadItem,
@@ -59,6 +62,7 @@ export interface SidebarProps {
   onSelectProject: (projectId: string | null) => void;
   onSelectTask: (task: SidebarThreadItem | null) => void;
   taskRefreshNonce: number;
+  onProjectEvent?: (event: StreamEvent) => void;
 }
 
 export function Sidebar({
@@ -70,6 +74,7 @@ export function Sidebar({
   onSelectProject,
   onSelectTask,
   taskRefreshNonce,
+  onProjectEvent,
 }: SidebarProps) {
   const [projects, setProjects] = useState<ProjectView[]>([]);
   const [projectsLoading, setProjectsLoading] = useState(false);
@@ -90,6 +95,8 @@ export function Sidebar({
   selectedProjectIdRef.current = selectedProjectId;
   const selectedTaskIdRef = useRef<string | null>(selectedTaskId);
   selectedTaskIdRef.current = selectedTaskId;
+  const onProjectEventRef = useRef(onProjectEvent);
+  onProjectEventRef.current = onProjectEvent;
 
   const projectsReqIdRef = useRef(0);
   const projectsAbortRef = useRef<AbortController | null>(null);
@@ -176,15 +183,28 @@ export function Sidebar({
       setTasksLoading(true);
       setSidebarError(null);
       try {
-        const res = await client.get("/api/v1/projects/{project}/threads", {
-          params: { path: { project: projectId } },
-          signal: controller.signal,
-        });
+        const [threadsRes, inboxItems] = await Promise.all([
+          client.get("/api/v1/projects/{project}/threads", {
+            params: { path: { project: projectId } },
+            signal: controller.signal,
+          }),
+          client
+            .get("/api/v1/projects/{project}/inbox", {
+              params: { path: { project: projectId } },
+              signal: controller.signal,
+            })
+            .then((res): readonly InboxItem[] => res.items ?? [])
+            .catch(() => undefined),
+        ]);
         if (requestId !== tasksReqIdRef.current || controller.signal.aborted) {
           return null;
         }
-        const list = res.threads ?? [];
-        dispatchTasks({ type: "MERGE", incoming: list });
+        const list = threadsRes.threads ?? [];
+        dispatchTasks({
+          type: "MERGE",
+          incoming: list,
+          ...(inboxItems !== undefined ? { inboxItems } : {}),
+        });
         return list;
       } catch (err) {
         if (requestId !== tasksReqIdRef.current || controller.signal.aborted) {
@@ -271,6 +291,7 @@ export function Sidebar({
             event: evt,
             selectedTaskId: selectedTaskIdRef.current,
           });
+          onProjectEventRef.current?.(evt);
         }
       } catch {
         if (!controller.signal.aborted) {
@@ -499,9 +520,11 @@ export function Sidebar({
           ) : (
             groupSidebarThreadsHierarchy(visibleTasks).map(({ item: task, depth }) => {
               const isSelected = task.thread_id === selectedTaskId;
-              const settled = isSettledThreadState(task.state);
-              const isRunning = !settled && Boolean(task.current_execution);
-              const isWaiting = task.state.trim().toLowerCase() === "waiting";
+              const {
+                showRunningPulse,
+                isWaitingQuestion,
+                isWaitingApproval,
+              } = getSidebarThreadIndicators(task);
               return (
                 <button
                   key={task.thread_id}
@@ -525,18 +548,33 @@ export function Sidebar({
                       ) : (
                         <Hash className="size-3.5 shrink-0 text-muted-foreground" />
                       )}
-                      {isRunning && (
+                      {showRunningPulse && (
                         <span
                           title={`Active execution: ${task.current_execution}`}
                           className="size-1.5 shrink-0 rounded-full bg-emerald-400 animate-pulse"
                         />
                       )}
-                      {isWaiting && (
-                        <AlertCircle
-                          className="size-3 shrink-0 text-amber-400"
-                          aria-label="Waiting for input"
-                        />
-                      )}
+                      {isWaitingApproval ? (
+                        <span
+                          title="Waiting for approval gate"
+                          className="inline-flex shrink-0 items-center"
+                        >
+                          <AlertCircle
+                            className="size-3 shrink-0 text-amber-400"
+                            aria-label="Waiting for approval"
+                          />
+                        </span>
+                      ) : isWaitingQuestion ? (
+                        <span
+                          title="Waiting for reply"
+                          className="inline-flex shrink-0 items-center"
+                        >
+                          <AlertCircle
+                            className="size-3 shrink-0 text-amber-400"
+                            aria-label="Waiting for input"
+                          />
+                        </span>
+                      ) : null}
                       <span
                         className={cn(
                           "truncate text-xs",
@@ -559,12 +597,23 @@ export function Sidebar({
                     <span className="truncate font-mono text-[10px] text-muted-foreground">
                       {task.thread_id}
                     </span>
-                    <Badge
-                      variant={taskStateBadgeVariant(task.state)}
-                      className="px-1.5 py-0 text-[10px]"
-                    >
-                      {task.state}
-                    </Badge>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {isWaitingApproval && (
+                        <Badge
+                          variant="warning"
+                          className="px-1.5 py-0 text-[10px]"
+                          title="Pending pipeline approval gate"
+                        >
+                          approval
+                        </Badge>
+                      )}
+                      <Badge
+                        variant={taskStateBadgeVariant(task.state)}
+                        className="px-1.5 py-0 text-[10px]"
+                      >
+                        {task.state}
+                      </Badge>
+                    </div>
                   </div>
                 </button>
               );

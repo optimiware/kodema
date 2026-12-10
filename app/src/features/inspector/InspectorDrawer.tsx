@@ -1,6 +1,7 @@
 import {
   KodemaApiError,
   type KodemaClient,
+  type StreamEvent,
   type ThreadFrame,
   type components,
 } from "@kodema/sdk";
@@ -23,7 +24,14 @@ import {
   Terminal,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -46,8 +54,14 @@ import { formatAuthorDisplay } from "@/lib/authorDisplay";
 import { desktopGetWithEnvelope } from "@/lib/kodema";
 import { cn } from "@/lib/utils";
 import {
+  INITIAL_INSPECTOR_TRANSIENT_STATE,
   buildStartPipelinePlan,
+  canStartPipelineForThread,
+  inspectorTransientReducer,
+  openKvArtifactInInspector,
   parsePipelineInputsText,
+  shouldRefreshInspectorForProjectEvent,
+  type InspectorRefreshPlan,
 } from "./inspectorHelpers";
 import {
   decodeBase64Utf8,
@@ -78,6 +92,7 @@ export interface InspectorDrawerProps {
   selectedKvUri: string | null;
   onSelectKvUri: (uri: string | null) => void;
   onTaskMutated: () => void;
+  lastProjectEvent?: StreamEvent | null;
 }
 
 function formatError(err: unknown): string {
@@ -145,6 +160,7 @@ export function InspectorDrawer({
   selectedKvUri,
   onSelectKvUri,
   onTaskMutated,
+  lastProjectEvent = null,
 }: InspectorDrawerProps) {
   const isElectron = Boolean(window.kodemaDesktop?.isElectron);
 
@@ -152,21 +168,29 @@ export function InspectorDrawer({
   const [taskDetail, setTaskDetail] = useState<ThreadReadResult | null>(null);
   const [taskLoading, setTaskLoading] = useState(false);
   const [taskError, setTaskError] = useState<string | null>(null);
-  const [completeReason, setCompleteReason] = useState("");
-  const [replyAnswer, setReplyAnswer] = useState("");
   const [pipelines, setPipelines] = useState<PipelineSummaryView[]>([]);
   const [selectedPipelineId, setSelectedPipelineId] = useState("");
-  const [showPipelineInputs, setShowPipelineInputs] = useState(false);
-  const [pipelineInputsText, setPipelineInputsText] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
-  const [actionFeedback, setActionFeedback] = useState<string | null>(null);
-  const [resolveNote, setResolveNote] = useState("");
   const [resolveBusy, setResolveBusy] = useState(false);
-  const [resolveFeedback, setResolveFeedback] = useState<string | null>(null);
+
+  // Transient form & feedback state (reset on thread / execution / action switch)
+  const [transient, dispatchTransient] = useReducer(
+    inspectorTransientReducer,
+    INITIAL_INSPECTOR_TRANSIENT_STATE,
+  );
+  const {
+    completeReason,
+    replyAnswer,
+    pipelineInputsText,
+    showPipelineInputs,
+    actionFeedback,
+    resolveNote,
+    resolveFeedback,
+    manualKvInput,
+  } = transient;
 
   // Artifacts state
   const discoveredRefs = useMemo(() => extractKvRefsFromFrames(frames), [frames]);
-  const [manualKvInput, setManualKvInput] = useState("");
   const [kvResult, setKvResult] = useState<KVGetResult | null>(null);
   const [kvLoading, setKvLoading] = useState(false);
   const [kvError, setKvError] = useState<string | null>(null);
@@ -191,6 +215,14 @@ export function InspectorDrawer({
 
   const pipelinesRef = useRef<PipelineSummaryView[]>([]);
   pipelinesRef.current = pipelines;
+  const taskDetailRef = useRef<ThreadReadResult | null>(null);
+  taskDetailRef.current = taskDetail;
+  const executionsRef = useRef<ExecutionSummary[]>([]);
+  executionsRef.current = executions;
+  const selectedExecutionIdRef = useRef<string | null>(null);
+  selectedExecutionIdRef.current = selectedExecutionId;
+  const activeTabRef = useRef<InspectorTab>(activeTab);
+  activeTabRef.current = activeTab;
 
   const taskDetailReqIdRef = useRef(0);
   const taskDetailAbortRef = useRef<AbortController | null>(null);
@@ -198,15 +230,49 @@ export function InspectorDrawer({
   const kvAbortRef = useRef<AbortController | null>(null);
   const executionsReqIdRef = useRef(0);
   const executionsAbortRef = useRef<AbortController | null>(null);
+  const executionDetailReqIdRef = useRef(0);
+  const executionDetailAbortRef = useRef<AbortController | null>(null);
   const logsReqIdRef = useRef(0);
+  const sseRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ssePendingRefreshRef = useRef<InspectorRefreshPlan>({
+    refreshTask: false,
+    refreshExecutions: false,
+    refreshExecutionDetail: false,
+  });
+  const prevExecIdForTabEffectRef = useRef<string | null>(null);
+  const prevActionIdRef = useRef<string | null>(null);
+  const lastHandledProjectEventRef = useRef<StreamEvent | null>(
+    lastProjectEvent,
+  );
+
+  const clearSseRefreshTimer = useCallback(() => {
+    if (sseRefreshTimerRef.current !== null) {
+      clearTimeout(sseRefreshTimerRef.current);
+      sseRefreshTimerRef.current = null;
+    }
+    ssePendingRefreshRef.current = {
+      refreshTask: false,
+      refreshExecutions: false,
+      refreshExecutionDetail: false,
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
+      clearSseRefreshTimer();
       taskDetailAbortRef.current?.abort();
       kvAbortRef.current?.abort();
       executionsAbortRef.current?.abort();
+      executionDetailAbortRef.current?.abort();
     };
-  }, []);
+  }, [clearSseRefreshTimer]);
+
+  const handleOpenKvArtifact = useCallback(
+    (uri: string) => {
+      openKvArtifactInInspector(uri, onSelectKvUri, onTabChange);
+    },
+    [onSelectKvUri, onTabChange],
+  );
 
   // Load Task detail with request-ID & AbortController guard
   const loadTaskDetail = useCallback(async () => {
@@ -239,7 +305,11 @@ export function InspectorDrawer({
       if (detail.selected_pipeline) {
         setSelectedPipelineId(detail.selected_pipeline);
       } else {
-        setSelectedPipelineId(pipelinesRef.current[0]?.pipeline_id ?? "");
+        setSelectedPipelineId((prev) =>
+          prev && pipelinesRef.current.some((p) => p.pipeline_id === prev)
+            ? prev
+            : (pipelinesRef.current[0]?.pipeline_id ?? ""),
+        );
       }
     } catch (err) {
       if (
@@ -257,11 +327,32 @@ export function InspectorDrawer({
   }, [client, threadId]);
 
   useEffect(() => {
-    setActionFeedback(null);
-    setCompleteReason("");
+    clearSseRefreshTimer();
+    executionsAbortRef.current?.abort();
+    executionsReqIdRef.current += 1;
+    executionDetailAbortRef.current?.abort();
+    executionDetailReqIdRef.current += 1;
+    logsReqIdRef.current += 1;
+    selectedExecutionIdRef.current = null;
+    prevExecIdForTabEffectRef.current = null;
+    prevActionIdRef.current = null;
+
+    dispatchTransient({ type: "RESET_FOR_THREAD" });
+    setSelectedPipelineId(pipelinesRef.current[0]?.pipeline_id ?? "");
     setTaskDetail(null);
+    setTaskError(null);
+    setExecutions([]);
+    setExecutionsError(null);
+    setSelectedExecutionId(null);
+    setExecutionDetail(null);
+    setExecutionDetailLoading(false);
+    setSelectedActionId(null);
+    setLogText("");
+    setLogTruncated(false);
+    setLogsError(null);
+
     void loadTaskDetail();
-  }, [loadTaskDetail]);
+  }, [loadTaskDetail, clearSseRefreshTimer]);
 
   // Load project pipelines for thread.start / pipeline.start
   useEffect(() => {
@@ -420,50 +511,150 @@ export function InspectorDrawer({
     }
   }, [client, projectId, threadId, isElectron]);
 
-  useEffect(() => {
-    if (activeTab === "executions") {
-      void loadExecutions();
-    }
-  }, [activeTab, loadExecutions]);
+  // Load execution detail with request-ID & AbortController guard
+  const loadExecutionDetail = useCallback(
+    async (execId: string | null) => {
+      executionDetailAbortRef.current?.abort();
+      const requestId = ++executionDetailReqIdRef.current;
 
-  // Load execution detail when selected
-  useEffect(() => {
-    if (!selectedExecutionId) {
-      setExecutionDetail(null);
-      setSelectedActionId(null);
-      setExecutionDetailLoading(false);
-      return;
-    }
-    const controller = new AbortController();
-    let active = true;
-    setExecutionDetailLoading(true);
-    const load = async () => {
+      if (!execId) {
+        setExecutionDetail(null);
+        setSelectedActionId(null);
+        setExecutionDetailLoading(false);
+        return;
+      }
+
+      const controller = new AbortController();
+      executionDetailAbortRef.current = controller;
+      setExecutionDetailLoading(true);
       try {
         const detail = await client.get("/api/v1/executions/{execution}", {
-          params: { path: { execution: selectedExecutionId } },
+          params: { path: { execution: execId } },
           signal: controller.signal,
         });
-        if (!active || controller.signal.aborted) return;
+        if (
+          requestId !== executionDetailReqIdRef.current ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
         setExecutionDetail(detail);
         setSelectedActionId((prev) =>
           prev && detail.actions.some((a) => a.action_id === prev)
             ? prev
-            : (detail.actions[0]?.action_id ?? null),
+            : (detail.actions.find(
+                (a) => a.kind === "request" && a.state === "running",
+              )?.action_id ??
+                detail.actions[0]?.action_id ??
+                null),
         );
       } catch (err) {
-        if (!active || controller.signal.aborted) return;
+        if (
+          requestId !== executionDetailReqIdRef.current ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
         setExecutionDetail(null);
         setExecutionsError(formatError(err));
       } finally {
-        if (active) setExecutionDetailLoading(false);
+        if (requestId === executionDetailReqIdRef.current) {
+          setExecutionDetailLoading(false);
+        }
       }
-    };
-    void load();
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [client, selectedExecutionId]);
+    },
+    [client],
+  );
+
+  useEffect(() => {
+    const execChanged = prevExecIdForTabEffectRef.current !== selectedExecutionId;
+    prevExecIdForTabEffectRef.current = selectedExecutionId;
+    if (activeTab === "executions") {
+      void loadExecutions();
+      if (!execChanged && selectedExecutionIdRef.current) {
+        void loadExecutionDetail(selectedExecutionIdRef.current);
+      }
+    }
+  }, [activeTab, selectedExecutionId, loadExecutions, loadExecutionDetail]);
+
+  // Load execution detail and reset execution-scoped transient state on selection change
+  useEffect(() => {
+    dispatchTransient({ type: "RESET_FOR_EXECUTION" });
+    setLogText("");
+    setLogTruncated(false);
+    setLogsError(null);
+    void loadExecutionDetail(selectedExecutionId);
+  }, [selectedExecutionId, loadExecutionDetail]);
+
+  // Reset request-gate note & feedback when switching to a different action
+  useEffect(() => {
+    if (prevActionIdRef.current !== selectedActionId) {
+      prevActionIdRef.current = selectedActionId;
+      dispatchTransient({ type: "RESET_FOR_ACTION" });
+    }
+  }, [selectedActionId]);
+
+  // Coalesced live refresh driven by the single project SSE stream owned by Sidebar
+  useEffect(() => {
+    if (
+      !lastProjectEvent ||
+      lastProjectEvent === lastHandledProjectEventRef.current
+    ) {
+      return;
+    }
+    lastHandledProjectEventRef.current = lastProjectEvent;
+    if (!threadId) {
+      return;
+    }
+    const plan = shouldRefreshInspectorForProjectEvent(lastProjectEvent, {
+      threadId,
+      currentExecutionId: taskDetailRef.current?.current_execution ?? null,
+      selectedExecutionId: selectedExecutionIdRef.current,
+      knownExecutionIds: executionsRef.current.map((e) => e.execution_id),
+    });
+    if (
+      !plan.refreshTask &&
+      !plan.refreshExecutions &&
+      !plan.refreshExecutionDetail
+    ) {
+      return;
+    }
+
+    const pending = ssePendingRefreshRef.current;
+    pending.refreshTask = pending.refreshTask || plan.refreshTask;
+    pending.refreshExecutions =
+      pending.refreshExecutions || plan.refreshExecutions;
+    pending.refreshExecutionDetail =
+      pending.refreshExecutionDetail || plan.refreshExecutionDetail;
+
+    if (sseRefreshTimerRef.current !== null) {
+      clearTimeout(sseRefreshTimerRef.current);
+    }
+    sseRefreshTimerRef.current = setTimeout(() => {
+      sseRefreshTimerRef.current = null;
+      const toRun = { ...ssePendingRefreshRef.current };
+      ssePendingRefreshRef.current = {
+        refreshTask: false,
+        refreshExecutions: false,
+        refreshExecutionDetail: false,
+      };
+      if (toRun.refreshTask) {
+        void loadTaskDetail();
+      }
+      if (toRun.refreshExecutions && activeTabRef.current === "executions") {
+        void loadExecutions();
+      }
+      if (toRun.refreshExecutionDetail && selectedExecutionIdRef.current) {
+        void loadExecutionDetail(selectedExecutionIdRef.current);
+      }
+    }, 150);
+  }, [
+    lastProjectEvent,
+    threadId,
+    loadTaskDetail,
+    loadExecutions,
+    loadExecutionDetail,
+  ]);
 
   // Load execution logs for selected action & stream via desktopGetWithEnvelope with request-ID guard
   const loadExecutionLogs = useCallback(async () => {
@@ -527,7 +718,7 @@ export function InspectorDrawer({
   const handleCompleteTask = async () => {
     if (!threadId || !taskDetail) return;
     setActionBusy(true);
-    setActionFeedback(null);
+    dispatchTransient({ type: "SET_ACTION_FEEDBACK", value: null });
     try {
       await client.post("/api/v1/threads/{thread}/complete", {
         params: { path: { thread: threadId } },
@@ -538,12 +729,18 @@ export function InspectorDrawer({
             : {},
         },
       });
-      setCompleteReason("");
-      setActionFeedback("Thread marked as completed.");
+      dispatchTransient({ type: "SET_COMPLETE_REASON", value: "" });
+      dispatchTransient({
+        type: "SET_ACTION_FEEDBACK",
+        value: "Thread marked as completed.",
+      });
       onTaskMutated();
       await loadTaskDetail();
     } catch (err) {
-      setActionFeedback(`Error: ${formatError(err)}`);
+      dispatchTransient({
+        type: "SET_ACTION_FEEDBACK",
+        value: `Error: ${formatError(err)}`,
+      });
     } finally {
       setActionBusy(false);
     }
@@ -552,7 +749,7 @@ export function InspectorDrawer({
   const handleCancelTask = async () => {
     if (!threadId || !taskDetail) return;
     setActionBusy(true);
-    setActionFeedback(null);
+    dispatchTransient({ type: "SET_ACTION_FEEDBACK", value: null });
     try {
       await client.post("/api/v1/threads/{thread}/cancel", {
         params: { path: { thread: threadId } },
@@ -561,11 +758,17 @@ export function InspectorDrawer({
           input: {},
         },
       });
-      setActionFeedback("Thread cancelled.");
+      dispatchTransient({
+        type: "SET_ACTION_FEEDBACK",
+        value: "Thread cancelled.",
+      });
       onTaskMutated();
       await loadTaskDetail();
     } catch (err) {
-      setActionFeedback(`Error: ${formatError(err)}`);
+      dispatchTransient({
+        type: "SET_ACTION_FEEDBACK",
+        value: `Error: ${formatError(err)}`,
+      });
     } finally {
       setActionBusy(false);
     }
@@ -575,11 +778,14 @@ export function InspectorDrawer({
     if (!threadId || !taskDetail?.question) return;
     const trimmed = replyAnswer.trim();
     if (!trimmed) {
-      setActionFeedback("Error: Reply answer cannot be empty.");
+      dispatchTransient({
+        type: "SET_ACTION_FEEDBACK",
+        value: "Error: Reply answer cannot be empty.",
+      });
       return;
     }
     setActionBusy(true);
-    setActionFeedback(null);
+    dispatchTransient({ type: "SET_ACTION_FEEDBACK", value: null });
     try {
       const res = await client.post("/api/v1/threads/{thread}/reply", {
         params: { path: { thread: threadId } },
@@ -592,16 +798,20 @@ export function InspectorDrawer({
           },
         },
       });
-      setReplyAnswer("");
-      setActionFeedback(
-        res.execution_id
+      dispatchTransient({ type: "SET_REPLY_ANSWER", value: "" });
+      dispatchTransient({
+        type: "SET_ACTION_FEEDBACK",
+        value: res.execution_id
           ? `Reply sent (execution: ${res.execution_id}).`
           : "Reply sent; thread reopened.",
-      );
+      });
       onTaskMutated();
       await loadTaskDetail();
     } catch (err) {
-      setActionFeedback(`Error: ${formatError(err)}`);
+      dispatchTransient({
+        type: "SET_ACTION_FEEDBACK",
+        value: `Error: ${formatError(err)}`,
+      });
     } finally {
       setActionBusy(false);
     }
@@ -613,14 +823,15 @@ export function InspectorDrawer({
     decision: "pass" | "revise" | "fail",
   ) => {
     if (!executionDetail) return;
+    const resolvedExecutionId = executionDetail.execution_id;
     setResolveBusy(true);
-    setResolveFeedback(null);
+    dispatchTransient({ type: "SET_RESOLVE_FEEDBACK", value: null });
     try {
       const trimmedNote = resolveNote.trim();
       await client.post("/api/v1/executions/{execution}/actions/{action}/resolve", {
         params: {
           path: {
-            execution: executionDetail.execution_id,
+            execution: resolvedExecutionId,
             action: actionId,
           },
         },
@@ -633,12 +844,22 @@ export function InspectorDrawer({
           },
         },
       });
-      setResolveNote("");
-      setResolveFeedback(`Resolved (${decision}).`);
+      dispatchTransient({ type: "SET_RESOLVE_NOTE", value: "" });
+      dispatchTransient({
+        type: "SET_RESOLVE_FEEDBACK",
+        value: `Resolved (${decision}).`,
+      });
       onTaskMutated();
-      await Promise.all([loadTaskDetail(), loadExecutions()]);
+      await Promise.all([
+        loadTaskDetail(),
+        loadExecutions(),
+        loadExecutionDetail(resolvedExecutionId),
+      ]);
     } catch (err) {
-      setResolveFeedback(`Error: ${formatError(err)}`);
+      dispatchTransient({
+        type: "SET_RESOLVE_FEEDBACK",
+        value: `Error: ${formatError(err)}`,
+      });
     } finally {
       setResolveBusy(false);
     }
@@ -649,7 +870,10 @@ export function InspectorDrawer({
       pipelines.find((p) => p.pipeline_id === selectedPipelineId) ?? null;
     const parsedInputs = parsePipelineInputsText(pipelineInputsText);
     if (parsedInputs.error) {
-      setActionFeedback(`Error: ${parsedInputs.error}`);
+      dispatchTransient({
+        type: "SET_ACTION_FEEDBACK",
+        value: `Error: ${parsedInputs.error}`,
+      });
       return;
     }
     const plan = buildStartPipelinePlan({
@@ -661,18 +885,24 @@ export function InspectorDrawer({
     });
     if (!plan) return;
     setActionBusy(true);
-    setActionFeedback(null);
+    dispatchTransient({ type: "SET_ACTION_FEEDBACK", value: null });
     try {
       if (plan.operation !== "thread.start") return;
       const res = await client.post(plan.path, {
         params: plan.params,
         body: plan.body,
       });
-      setActionFeedback(`Pipeline started (execution: ${res.execution_id}).`);
+      dispatchTransient({
+        type: "SET_ACTION_FEEDBACK",
+        value: `Pipeline started (execution: ${res.execution_id}).`,
+      });
       onTaskMutated();
       await loadTaskDetail();
     } catch (err) {
-      setActionFeedback(`Error: ${formatError(err)}`);
+      dispatchTransient({
+        type: "SET_ACTION_FEEDBACK",
+        value: `Error: ${formatError(err)}`,
+      });
     } finally {
       setActionBusy(false);
     }
@@ -690,6 +920,7 @@ export function InspectorDrawer({
   };
 
   const settled = taskDetail ? isSettledThreadState(taskDetail.state) : false;
+  const canStartPipeline = canStartPipelineForThread(taskDetail);
 
   return (
     <aside className="flex w-96 shrink-0 flex-col border-l border-border bg-card/40">
@@ -706,7 +937,12 @@ export function InspectorDrawer({
             aria-label="Refresh inspector"
             onClick={() => {
               void loadTaskDetail();
-              if (activeTab === "executions") void loadExecutions();
+              if (activeTab === "executions") {
+                void loadExecutions();
+                if (selectedExecutionId) {
+                  void loadExecutionDetail(selectedExecutionId);
+                }
+              }
               if (activeTab === "artifacts" && selectedKvUri) {
                 void loadKvArtifact(selectedKvUri);
               }
@@ -715,7 +951,10 @@ export function InspectorDrawer({
             <RefreshCw
               className={cn(
                 "size-3",
-                (taskLoading || executionsLoading || kvLoading) &&
+                (taskLoading ||
+                  executionsLoading ||
+                  executionDetailLoading ||
+                  kvLoading) &&
                   "animate-spin",
               )}
             />
@@ -895,7 +1134,12 @@ export function InspectorDrawer({
                         <div className="space-y-1.5 pt-1">
                           <Textarea
                             value={replyAnswer}
-                            onChange={(e) => setReplyAnswer(e.target.value)}
+                            onChange={(e) =>
+                              dispatchTransient({
+                                type: "SET_REPLY_ANSWER",
+                                value: e.target.value,
+                              })
+                            }
                             placeholder="Write your reply…"
                             rows={2}
                             className="text-xs"
@@ -924,123 +1168,143 @@ export function InspectorDrawer({
                         Lifecycle Controls
                       </div>
 
-                      {!settled && (
-                        <div className="space-y-2">
-                          <Input
-                            value={completeReason}
-                            onChange={(e) => setCompleteReason(e.target.value)}
-                            placeholder="Optional completion note…"
-                            className="h-8 text-xs"
-                            disabled={actionBusy}
-                          />
-                          <div className="grid grid-cols-2 gap-2">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="default"
-                              disabled={actionBusy}
-                              onClick={() => void handleCompleteTask()}
-                            >
-                              <CheckCircle2 className="size-3.5" />
-                              Complete
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="destructive"
-                              disabled={actionBusy}
-                              onClick={() => void handleCancelTask()}
-                            >
-                              <Ban className="size-3.5" />
-                              Cancel
-                            </Button>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Start Pipeline */}
-                      <div className="space-y-2 rounded-md border border-border/70 bg-muted/20 p-2.5">
-                        <div className="text-[11px] font-medium text-foreground">
-                          Start Pipeline (thread.start)
-                        </div>
-                        {pipelines.length > 0 ? (
-                          <div className="flex gap-2">
-                            <div className="min-w-0 flex-1">
-                              <Select
-                                value={selectedPipelineId}
-                                onValueChange={(v) =>
-                                  setSelectedPipelineId(v ?? "")
-                                }
-                              >
-                                <SelectTrigger>
-                                  <SelectValue>
-                                    {pipelines.find(
-                                      (p) =>
-                                        p.pipeline_id === selectedPipelineId,
-                                    )?.name || selectedPipelineId}
-                                  </SelectValue>
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {pipelines.map((p) => (
-                                    <SelectItem
-                                      key={p.pipeline_id}
-                                      value={p.pipeline_id}
-                                    >
-                                      {p.name} ({p.pipeline_id})
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            </div>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="secondary"
-                              disabled={actionBusy || !selectedPipelineId}
-                              onClick={() => void handleStartPipeline()}
-                            >
-                              <Play className="size-3.5" />
-                              Run
-                            </Button>
-                          </div>
-                        ) : (
-                          <p className="text-[11px] text-muted-foreground">
-                            No pipelines registered in this project.
-                          </p>
-                        )}
-                        {pipelines.length > 0 && (
-                          <div className="space-y-1.5 pt-1">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setShowPipelineInputs((prev) => !prev)
+                      {!settled ? (
+                        <>
+                          <div className="space-y-2">
+                            <Input
+                              value={completeReason}
+                              onChange={(e) =>
+                                dispatchTransient({
+                                  type: "SET_COMPLETE_REASON",
+                                  value: e.target.value,
+                                })
                               }
-                              className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
-                            >
-                              {showPipelineInputs ? (
-                                <ChevronDown className="size-3.5" />
-                              ) : (
-                                <ChevronRight className="size-3.5" />
-                              )}
-                              Inputs (optional)
-                            </button>
-                            {showPipelineInputs && (
-                              <Textarea
-                                value={pipelineInputsText}
-                                onChange={(e) =>
-                                  setPipelineInputsText(e.target.value)
-                                }
-                                placeholder={
-                                  'repository=shop/web\nmode=implement\n# or JSON: {"repository":"shop/web"}'
-                                }
-                                rows={3}
-                                className="font-mono text-[11px]"
+                              placeholder="Optional completion note…"
+                              className="h-8 text-xs"
+                              disabled={actionBusy}
+                            />
+                            <div className="grid grid-cols-2 gap-2">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="default"
                                 disabled={actionBusy}
-                              />
-                            )}
+                                onClick={() => void handleCompleteTask()}
+                              >
+                                <CheckCircle2 className="size-3.5" />
+                                Complete
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="destructive"
+                                disabled={actionBusy}
+                                onClick={() => void handleCancelTask()}
+                              >
+                                <Ban className="size-3.5" />
+                                Cancel
+                              </Button>
+                            </div>
                           </div>
-                        )}
-                      </div>
+
+                          {/* Start Pipeline */}
+                          {canStartPipeline && (
+                            <div className="space-y-2 rounded-md border border-border/70 bg-muted/20 p-2.5">
+                              <div className="text-[11px] font-medium text-foreground">
+                                Start Pipeline (thread.start)
+                              </div>
+                              {pipelines.length > 0 ? (
+                                <div className="flex gap-2">
+                                  <div className="min-w-0 flex-1">
+                                    <Select
+                                      value={selectedPipelineId}
+                                      onValueChange={(v) =>
+                                        setSelectedPipelineId(v ?? "")
+                                      }
+                                    >
+                                      <SelectTrigger>
+                                        <SelectValue>
+                                          {pipelines.find(
+                                            (p) =>
+                                              p.pipeline_id ===
+                                              selectedPipelineId,
+                                          )?.name || selectedPipelineId}
+                                        </SelectValue>
+                                      </SelectTrigger>
+                                      <SelectContent>
+                                        {pipelines.map((p) => (
+                                          <SelectItem
+                                            key={p.pipeline_id}
+                                            value={p.pipeline_id}
+                                          >
+                                            {p.name} ({p.pipeline_id})
+                                          </SelectItem>
+                                        ))}
+                                      </SelectContent>
+                                    </Select>
+                                  </div>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="secondary"
+                                    disabled={actionBusy || !selectedPipelineId}
+                                    onClick={() => void handleStartPipeline()}
+                                  >
+                                    <Play className="size-3.5" />
+                                    Run
+                                  </Button>
+                                </div>
+                              ) : (
+                                <p className="text-[11px] text-muted-foreground">
+                                  No pipelines registered in this project.
+                                </p>
+                              )}
+                              {pipelines.length > 0 && (
+                                <div className="space-y-1.5 pt-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      dispatchTransient({
+                                        type: "TOGGLE_PIPELINE_INPUTS",
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                                  >
+                                    {showPipelineInputs ? (
+                                      <ChevronDown className="size-3.5" />
+                                    ) : (
+                                      <ChevronRight className="size-3.5" />
+                                    )}
+                                    Inputs (optional)
+                                  </button>
+                                  {showPipelineInputs && (
+                                    <Textarea
+                                      value={pipelineInputsText}
+                                      onChange={(e) =>
+                                        dispatchTransient({
+                                          type: "SET_PIPELINE_INPUTS_TEXT",
+                                          value: e.target.value,
+                                        })
+                                      }
+                                      placeholder={
+                                        'repository=shop/web\nmode=implement\n# or JSON: {"repository":"shop/web"}'
+                                      }
+                                      rows={3}
+                                      className="font-mono text-[11px]"
+                                      disabled={actionBusy}
+                                    />
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <p className="text-[11px] text-muted-foreground">
+                          This thread is settled ({taskDetail.state}); lifecycle
+                          actions and pipeline runs are disabled.
+                        </p>
+                      )}
 
                       {actionFeedback && (
                         <div className="rounded-md border border-border bg-muted/40 px-2.5 py-2 font-mono text-[11px] text-foreground">
@@ -1070,14 +1334,19 @@ export function InspectorDrawer({
                     const raw = manualKvInput.trim();
                     if (raw) {
                       const parsed = parseKvUri(raw);
-                      onSelectKvUri(parsed ? parsed.uri : raw);
+                      handleOpenKvArtifact(parsed ? parsed.uri : raw);
                     }
                   }}
                   className="flex gap-1.5"
                 >
                   <Input
                     value={manualKvInput}
-                    onChange={(e) => setManualKvInput(e.target.value)}
+                    onChange={(e) =>
+                      dispatchTransient({
+                        type: "SET_MANUAL_KV_INPUT",
+                        value: e.target.value,
+                      })
+                    }
                     placeholder="kv://sha256:..."
                     className="h-7 flex-1 font-mono text-[11px]"
                   />
@@ -1112,7 +1381,7 @@ export function InspectorDrawer({
                           <button
                             key={ref.uri}
                             type="button"
-                            onClick={() => onSelectKvUri(ref.uri)}
+                            onClick={() => handleOpenKvArtifact(ref.uri)}
                             className={cn(
                               "inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] transition-colors cursor-pointer",
                               active
@@ -1154,7 +1423,14 @@ export function InspectorDrawer({
                         <div className="text-[10px] text-muted-foreground">
                           {kvResult.content_type} ·{" "}
                           {formatBytes(kvResult.size_bytes)} ·{" "}
-                          {kvResult.created_by}
+                          <span title={kvResult.created_by}>
+                            {
+                              formatAuthorDisplay(
+                                kvResult.created_by,
+                                currentPrincipalId,
+                              ).label
+                            }
+                          </span>
                         </div>
                       </div>
                       <Button
@@ -1206,13 +1482,19 @@ export function InspectorDrawer({
                       size="sm"
                       variant="ghost"
                       className="h-6 px-2 text-[11px]"
-                      onClick={() => void loadExecutions()}
-                      disabled={executionsLoading}
+                      onClick={() => {
+                        void loadExecutions();
+                        if (selectedExecutionId) {
+                          void loadExecutionDetail(selectedExecutionId);
+                        }
+                      }}
+                      disabled={executionsLoading || executionDetailLoading}
                     >
                       <RefreshCw
                         className={cn(
                           "size-3",
-                          executionsLoading && "animate-spin",
+                          (executionsLoading || executionDetailLoading) &&
+                            "animate-spin",
                         )}
                       />
                       Refresh
@@ -1371,7 +1653,7 @@ export function InspectorDrawer({
                                             <button
                                               type="button"
                                               onClick={() =>
-                                                onSelectKvUri(parsedKv.uri)
+                                                handleOpenKvArtifact(parsedKv.uri)
                                               }
                                               className="inline-flex items-center gap-1 text-sky-300 hover:underline cursor-pointer"
                                             >
@@ -1391,7 +1673,10 @@ export function InspectorDrawer({
                                 <Input
                                   value={resolveNote}
                                   onChange={(e) =>
-                                    setResolveNote(e.target.value)
+                                    dispatchTransient({
+                                      type: "SET_RESOLVE_NOTE",
+                                      value: e.target.value,
+                                    })
                                   }
                                   placeholder="Optional approval / revision note…"
                                   className="h-8 text-xs"
@@ -1447,11 +1732,12 @@ export function InspectorDrawer({
                                     Reject
                                   </Button>
                                 </div>
-                                {resolveFeedback && (
-                                  <div className="rounded border border-border bg-muted/40 px-2 py-1 font-mono text-[10px] text-foreground">
-                                    {resolveFeedback}
-                                  </div>
-                                )}
+                              </div>
+                            )}
+
+                            {resolveFeedback && (
+                              <div className="rounded border border-border bg-muted/40 px-2 py-1 font-mono text-[10px] text-foreground">
+                                {resolveFeedback}
                               </div>
                             )}
 
@@ -1475,7 +1761,7 @@ export function InspectorDrawer({
                                           <button
                                             type="button"
                                             onClick={() =>
-                                              onSelectKvUri(parsedKv.uri)
+                                              handleOpenKvArtifact(parsedKv.uri)
                                             }
                                             className="inline-flex items-center gap-1 text-sky-300 hover:underline cursor-pointer"
                                           >

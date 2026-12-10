@@ -2,6 +2,7 @@ import type { StreamEvent, components } from "@kodema/sdk";
 
 export type ProjectView = components["schemas"]["ProjectView"];
 export type ThreadSummaryView = components["schemas"]["ThreadSummaryView"];
+export type InboxItem = components["schemas"]["InboxItem"];
 
 export type TaskFilterTab = "all" | "active" | "settled";
 
@@ -9,6 +10,15 @@ export type ProjectSseStatus = "idle" | "connecting" | "connected" | "reconnecti
 
 export interface SidebarThreadItem extends ThreadSummaryView {
   unreadCount: number;
+  hasPendingRequest?: boolean;
+}
+
+export interface SidebarThreadIndicators {
+  settled: boolean;
+  isRunning: boolean;
+  isWaitingQuestion: boolean;
+  isWaitingApproval: boolean;
+  showRunningPulse: boolean;
 }
 
 const SETTLED_TASK_STATES = new Set([
@@ -64,16 +74,38 @@ export function taskStateBadgeVariant(
   return "secondary";
 }
 
+export function getSidebarThreadIndicators(
+  task: Pick<
+    SidebarThreadItem,
+    "state" | "current_execution" | "hasPendingRequest"
+  >,
+): SidebarThreadIndicators {
+  const settled = isSettledThreadState(task.state);
+  const isRunning = !settled && Boolean(task.current_execution);
+  const isWaitingQuestion = task.state.trim().toLowerCase() === "waiting";
+  const isWaitingApproval = !settled && Boolean(task.hasPendingRequest);
+  return {
+    settled,
+    isRunning,
+    isWaitingQuestion,
+    isWaitingApproval,
+    showRunningPulse: isRunning && !isWaitingApproval,
+  };
+}
+
 export interface HierarchicalSidebarThread {
   item: SidebarThreadItem;
   depth: 0 | 1;
 }
 
 /**
- * Orders sidebar threads with 1-level parent_id hierarchy: top-level roots
- * appear first, each immediately followed by its direct children (depth 1).
+ * Orders sidebar threads in deterministic pre-order parent-first hierarchy with
+ * indentation capped at depth 1 (so grandchildren and deeper descendants are
+ * always emitted at depth 1 instead of being dropped).
+ *
  * Threads whose parent_id is not present in the current list remain at depth 0
- * so filtered views never drop child threads.
+ * so filtered views never drop child threads, and any cyclic parent_id chains
+ * are broken via a visited set so every input thread is emitted exactly once.
  */
 export function groupSidebarThreadsHierarchy(
   threads: readonly SidebarThreadItem[],
@@ -97,33 +129,104 @@ export function groupSidebarThreadsHierarchy(
       roots.push(item);
     }
   }
+
+  const visited = new Set<string>();
   const out: HierarchicalSidebarThread[] = [];
-  for (const root of roots) {
-    out.push({ item: root, depth: 0 });
-    const children = childrenByParent.get(root.thread_id);
-    if (children) {
-      for (const child of children) {
-        out.push({ item: child, depth: 1 });
+
+  const visitSubtree = (start: SidebarThreadItem) => {
+    const stack: Array<{ item: SidebarThreadItem; depth: 0 | 1 }> = [
+      { item: start, depth: 0 },
+    ];
+    while (stack.length > 0) {
+      const current = stack.pop()!;
+      if (visited.has(current.item.thread_id)) {
+        continue;
+      }
+      visited.add(current.item.thread_id);
+      out.push(current);
+      const children = childrenByParent.get(current.item.thread_id);
+      if (children) {
+        for (let i = children.length - 1; i >= 0; i -= 1) {
+          const child = children[i]!;
+          if (!visited.has(child.thread_id)) {
+            stack.push({ item: child, depth: 1 });
+          }
+        }
       }
     }
+  };
+
+  for (const root of roots) {
+    if (!visited.has(root.thread_id)) {
+      visitSubtree(root);
+    }
   }
+
+  // Emit any remaining threads belonging to parent_id cycles in deterministic input order.
+  for (const item of threads) {
+    if (!visited.has(item.thread_id)) {
+      visitSubtree(item);
+    }
+  }
+
   return out;
 }
 
 function mergeTaskList(
   existing: readonly SidebarThreadItem[],
   incoming: readonly ThreadSummaryView[],
+  inboxItems?: readonly InboxItem[],
 ): SidebarThreadItem[] {
   const prevById = new Map<string, SidebarThreadItem>();
   for (const task of existing) {
     prevById.set(task.thread_id, task);
   }
 
+  let pendingRequestThreadIds: Set<string> | null = null;
+  let pendingRequestExecIds: Set<string> | null = null;
+  if (inboxItems !== undefined) {
+    pendingRequestThreadIds = new Set<string>();
+    pendingRequestExecIds = new Set<string>();
+    for (const item of inboxItems) {
+      if (item.kind.trim().toLowerCase() !== "request") {
+        continue;
+      }
+      const tid = item.thread_id?.trim();
+      if (tid) {
+        pendingRequestThreadIds.add(tid);
+      }
+      const eid = item.execution_id?.trim();
+      if (eid) {
+        pendingRequestExecIds.add(eid);
+      }
+    }
+  }
+
   return incoming.map((task) => {
     const prev = prevById.get(task.thread_id);
+    const settled = isSettledThreadState(task.state);
+    let hasPendingRequest = false;
+    if (!settled) {
+      if (pendingRequestThreadIds && pendingRequestExecIds) {
+        hasPendingRequest =
+          pendingRequestThreadIds.has(task.thread_id) ||
+          Boolean(
+            task.current_execution &&
+              pendingRequestExecIds.has(task.current_execution),
+          );
+      } else if (
+        prev?.hasPendingRequest &&
+        task.current_execution &&
+        (!prev.current_execution ||
+          prev.current_execution === task.current_execution)
+      ) {
+        hasPendingRequest = true;
+      }
+    }
     return {
       ...task,
       unreadCount: prev?.unreadCount ?? 0,
+      ...(hasPendingRequest ? { hasPendingRequest: true } : {}),
     };
   });
 }
@@ -179,7 +282,11 @@ export interface SidebarThreadsState {
 
 export type SidebarThreadsAction =
   | { type: "CLEAR" }
-  | { type: "MERGE"; incoming: readonly ThreadSummaryView[] }
+  | {
+      type: "MERGE";
+      incoming: readonly ThreadSummaryView[];
+      inboxItems?: readonly InboxItem[];
+    }
   | { type: "CLEAR_UNREAD"; threadId: string }
   | {
       type: "STREAM_EVENT";
@@ -209,7 +316,7 @@ export function sidebarThreadsReducer(
     case "MERGE":
       return {
         ...state,
-        tasks: mergeTaskList(state.tasks, action.incoming),
+        tasks: mergeTaskList(state.tasks, action.incoming, action.inboxItems),
       };
     case "CLEAR_UNREAD":
       return {
@@ -239,9 +346,111 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return undefined;
 }
 
+const TERMINAL_EXECUTION_EVENT_TYPES = new Set([
+  "execution.succeeded",
+  "execution.completed",
+  "execution.failed",
+  "execution.cancelled",
+  "execution.canceled",
+  "execution.timed_out",
+  "execution.aborted",
+]);
+
+const TERMINAL_EXECUTION_STATES = new Set([
+  "succeeded",
+  "completed",
+  "complete",
+  "done",
+  "failed",
+  "cancelled",
+  "canceled",
+  "timed_out",
+  "aborted",
+]);
+
+const ACTIVE_EXECUTION_EVENT_TYPES = new Set([
+  "execution.queued",
+  "execution.started",
+]);
+
+const REQUEST_ACTIVATED_EVENT_TYPES = new Set([
+  "action.requested",
+  "request.activated",
+  "execution.waiting",
+  "execution.request.created",
+  "execution.request.requested",
+]);
+
+const REQUEST_RESOLVED_EVENT_TYPES = new Set([
+  "request.resolved",
+  "execution.request.resolved",
+  "execution.resolved",
+]);
+
+const RESOLVED_REQUEST_ACTION_STATES = new Set([
+  ...TERMINAL_EXECUTION_STATES,
+  "passed",
+  "revised",
+  "resolved",
+]);
+
+export function isTerminalExecutionEvent(event: StreamEvent): boolean {
+  const eventType = event.type.trim().toLowerCase();
+  if (TERMINAL_EXECUTION_EVENT_TYPES.has(eventType)) {
+    return true;
+  }
+  if (eventType.startsWith("execution.") && eventType !== "execution.cleanup") {
+    const data = asRecord(event.data);
+    if (data && typeof data.state === "string") {
+      return TERMINAL_EXECUTION_STATES.has(data.state.trim().toLowerCase());
+    }
+  }
+  return false;
+}
+
+export function isRequestActivatedEvent(event: StreamEvent): boolean {
+  const eventType = event.type.trim().toLowerCase();
+  if (REQUEST_ACTIVATED_EVENT_TYPES.has(eventType)) {
+    return true;
+  }
+  if (eventType === "action.transition") {
+    const data = asRecord(event.data);
+    const kind =
+      data && typeof data.kind === "string" ? data.kind.trim().toLowerCase() : "";
+    const state =
+      data && typeof data.state === "string"
+        ? data.state.trim().toLowerCase()
+        : "";
+    return kind === "request" && (state === "running" || state === "waiting");
+  }
+  return false;
+}
+
+export function isRequestResolvedEvent(event: StreamEvent): boolean {
+  const eventType = event.type.trim().toLowerCase();
+  if (REQUEST_RESOLVED_EVENT_TYPES.has(eventType)) {
+    return true;
+  }
+  if (eventType === "action.transition") {
+    const data = asRecord(event.data);
+    const kind =
+      data && typeof data.kind === "string" ? data.kind.trim().toLowerCase() : "";
+    const state =
+      data && typeof data.state === "string"
+        ? data.state.trim().toLowerCase()
+        : "";
+    return kind === "request" && RESOLVED_REQUEST_ACTION_STATES.has(state);
+  }
+  return false;
+}
+
 function extractTaskIdFromEvent(event: StreamEvent): string | undefined {
   const data = asRecord(event.data);
-  if (data && typeof data.thread_id === "string" && data.thread_id.trim().length > 0) {
+  if (
+    data &&
+    typeof data.thread_id === "string" &&
+    data.thread_id.trim().length > 0
+  ) {
     return data.thread_id.trim();
   }
   if (
@@ -254,7 +463,31 @@ function extractTaskIdFromEvent(event: StreamEvent): string | undefined {
   return undefined;
 }
 
-function inferStateFromEvent(event: StreamEvent): string | undefined {
+function extractExecutionIdFromEvent(event: StreamEvent): string | undefined {
+  const data = asRecord(event.data);
+  if (
+    data &&
+    typeof data.execution_id === "string" &&
+    data.execution_id.trim().length > 0
+  ) {
+    return data.execution_id.trim();
+  }
+  if (
+    (event.type.startsWith("execution.") ||
+      event.type.startsWith("action.") ||
+      event.type.startsWith("request.")) &&
+    typeof event.subject_id === "string" &&
+    event.subject_id.trim().length > 0
+  ) {
+    return event.subject_id.trim();
+  }
+  return undefined;
+}
+
+function inferThreadStateFromEvent(event: StreamEvent): string | undefined {
+  if (!event.type.startsWith("thread.")) {
+    return undefined;
+  }
   const data = asRecord(event.data);
   if (data && typeof data.state === "string" && data.state.trim().length > 0) {
     return data.state.trim();
@@ -265,10 +498,12 @@ function inferStateFromEvent(event: StreamEvent): string | undefined {
     case "thread.question":
       return "waiting";
     case "thread.reply":
+    case "thread.replied":
       return "open";
     case "thread.completed":
       return "done";
     case "thread.cancelled":
+    case "thread.canceled":
       return "cancelled";
     default:
       return undefined;
@@ -277,45 +512,46 @@ function inferStateFromEvent(event: StreamEvent): string | undefined {
 
 /**
  * Pure reducer folding a committed project SSE `StreamEvent` into the sidebar task list.
- * Updates task state badges, lifecycle versions, titles, and unread counts for non-selected tasks.
+ * Updates task state badges, active execution indicators, pending approval gates,
+ * lifecycle versions, titles, and unread counts for non-selected tasks.
  */
 export function applyProjectStreamEvent(
   tasks: readonly SidebarThreadItem[],
   event: StreamEvent,
   selectedTaskId: string | null,
 ): ProjectEventFoldResult {
+  const eventType = event.type.trim().toLowerCase();
   const threadId = extractTaskIdFromEvent(event);
-  if (!threadId) {
-    const executionRelated =
-      event.type.startsWith("execution.") ||
-      event.type === "request.resolved" ||
-      event.type === "action.requested";
-    return { tasks: [...tasks], needsRefresh: executionRelated };
-  }
+  const executionId = extractExecutionIdFromEvent(event);
 
-  const idx = tasks.findIndex((t) => t.thread_id === threadId);
-  const inferredState = inferStateFromEvent(event);
+  const idx = threadId
+    ? tasks.findIndex((t) => t.thread_id === threadId)
+    : executionId
+      ? tasks.findIndex((t) => t.current_execution === executionId)
+      : -1;
+
+  const inferredState = inferThreadStateFromEvent(event);
   const data = asRecord(event.data);
   const newTitle =
     data && typeof data.title === "string" && data.title.trim().length > 0
       ? data.title.trim()
       : undefined;
-  const newExecution =
-    data &&
-    typeof data.execution_id === "string" &&
-    data.execution_id.trim().length > 0
-      ? data.execution_id.trim()
-      : undefined;
+
+  const isTerminalExec = isTerminalExecutionEvent(event);
+  const isCleanupExec = eventType === "execution.cleanup";
+  const isActiveExec = ACTIVE_EXECUTION_EVENT_TYPES.has(eventType);
+  const isReqActivated = isRequestActivatedEvent(event);
+  const isReqResolved = isRequestResolvedEvent(event);
 
   if (idx === -1) {
-    if (event.type === "thread.created") {
+    if (threadId && eventType === "thread.created") {
       const created: SidebarThreadItem = {
         thread_id: threadId,
         title: newTitle ?? threadId,
         state: inferredState ?? "open",
         content_version: 1,
         lifecycle_version: event.subject_version ?? 1,
-        ...(newExecution ? { current_execution: newExecution } : {}),
+        ...(executionId ? { current_execution: executionId } : {}),
         unreadCount: threadId === selectedTaskId ? 0 : 1,
       };
       return {
@@ -323,30 +559,102 @@ export function applyProjectStreamEvent(
         needsRefresh: newTitle === undefined,
       };
     }
+    const relevantToSidebar =
+      eventType.startsWith("thread.") ||
+      eventType.startsWith("execution.") ||
+      eventType.startsWith("action.") ||
+      eventType.startsWith("request.");
     return {
       tasks: [...tasks],
-      needsRefresh: event.type.startsWith("thread."),
+      needsRefresh: relevantToSidebar,
     };
   }
 
   const current = tasks[idx]!;
-  const isSelected = threadId === selectedTaskId;
+  const isSelected = current.thread_id === selectedTaskId;
+  const nextState = inferredState ?? current.state;
+  const nextSettled = isSettledThreadState(nextState);
+  const matchesCurrentExecution =
+    !executionId ||
+    !current.current_execution ||
+    current.current_execution === executionId;
+
+  let nextCurrentExecution: string | undefined = current.current_execution;
+  if (nextSettled) {
+    nextCurrentExecution = undefined;
+  } else if (isTerminalExec || isCleanupExec) {
+    if (!executionId || current.current_execution === executionId) {
+      nextCurrentExecution = undefined;
+    }
+  } else if (
+    isActiveExec ||
+    (eventType.startsWith("thread.") && Boolean(executionId))
+  ) {
+    if (executionId) {
+      nextCurrentExecution = executionId;
+    }
+  } else if (isReqActivated) {
+    if (executionId && !current.current_execution) {
+      nextCurrentExecution = executionId;
+    }
+  } else if (eventType === "thread.question" && !executionId) {
+    nextCurrentExecution = undefined;
+  }
+
+  let nextHasPendingRequest = Boolean(current.hasPendingRequest);
+  if (nextSettled) {
+    nextHasPendingRequest = false;
+  } else if (isTerminalExec || isCleanupExec) {
+    if (matchesCurrentExecution) {
+      nextHasPendingRequest = false;
+    }
+  } else if (eventType === "thread.question" && !executionId) {
+    nextHasPendingRequest = false;
+  } else if (isReqActivated) {
+    if (!executionId || !nextCurrentExecution || nextCurrentExecution === executionId) {
+      nextHasPendingRequest = true;
+    }
+  } else if (isReqResolved) {
+    if (!executionId || !nextCurrentExecution || nextCurrentExecution === executionId) {
+      nextHasPendingRequest = false;
+    }
+  } else if (
+    isActiveExec &&
+    executionId &&
+    current.current_execution &&
+    executionId !== current.current_execution
+  ) {
+    nextHasPendingRequest = false;
+  }
+
+  const {
+    current_execution: _prevExec,
+    hasPendingRequest: _prevReq,
+    ...restCurrent
+  } = current;
+
   const updated: SidebarThreadItem = {
-    ...current,
+    ...restCurrent,
     ...(newTitle ? { title: newTitle } : {}),
-    ...(inferredState ? { state: inferredState } : {}),
-    ...(newExecution ? { current_execution: newExecution } : {}),
-    ...(typeof event.subject_version === "number" &&
+    state: nextState,
+    ...(nextCurrentExecution ? { current_execution: nextCurrentExecution } : {}),
+    ...(nextHasPendingRequest ? { hasPendingRequest: true } : {}),
+    ...(eventType.startsWith("thread.") &&
+    typeof event.subject_version === "number" &&
     event.subject_version > current.lifecycle_version
       ? { lifecycle_version: event.subject_version }
       : {}),
-    unreadCount: isSelected ? 0 : current.unreadCount + 1,
+    unreadCount: isSelected
+      ? 0
+      : isCleanupExec
+        ? current.unreadCount
+        : current.unreadCount + 1,
   };
 
   const next = [...tasks];
   next[idx] = updated;
   return {
     tasks: next,
-    needsRefresh: false,
+    needsRefresh: isTerminalExec || isReqResolved,
   };
 }

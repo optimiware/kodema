@@ -1,7 +1,9 @@
-import type { components } from "@kodema/sdk";
+import type { StreamEvent, components } from "@kodema/sdk";
+import { isSettledThreadState } from "../sidebar/sidebarState.js";
 
 export type ThreadReadResult = components["schemas"]["ThreadReadResult"];
 export type PipelineSummaryView = components["schemas"]["PipelineSummaryView"];
+export type InspectorTabId = "overview" | "artifacts" | "executions";
 
 export type StartPipelinePlan =
   | {
@@ -95,10 +97,22 @@ export function parsePipelineInputsText(raw: string): ParsedInputsResult {
 }
 
 /**
+ * Returns true only when a loaded thread is not in a settled terminal state
+ * and may start a pipeline execution.
+ */
+export function canStartPipelineForThread(
+  taskDetail: Pick<ThreadReadResult, "state"> | null | undefined,
+): boolean {
+  if (!taskDetail) return false;
+  return !isSettledThreadState(taskDetail.state);
+}
+
+/**
  * Builds the exact OpenAPI request payload for starting a pipeline.
  *
  * - When an active thread is loaded, targets `POST /api/v1/threads/{thread}/start` (`thread.start`)
  *   with `expected_version: taskDetail.lifecycle_version` and `input: { pipeline_id, inputs? }`.
+ *   Returns `null` if the thread is already settled.
  * - When starting a standalone pipeline without an active thread, targets
  *   `POST /api/v1/projects/{project}/pipelines/{pipeline}/start` (`pipeline.start`)
  *   with `expected_version: selectedPipeline.version` and `input: { pipeline_id, inputs? }`.
@@ -106,7 +120,9 @@ export function parsePipelineInputsText(raw: string): ParsedInputsResult {
 export function buildStartPipelinePlan(args: {
   projectId: string | null;
   threadId: string | null;
-  taskDetail: Pick<ThreadReadResult, "lifecycle_version"> | null;
+  taskDetail:
+    | (Pick<ThreadReadResult, "lifecycle_version"> & { state?: string })
+    | null;
   selectedPipeline: Pick<PipelineSummaryView, "pipeline_id" | "version"> | null;
   inputs?: Record<string, string>;
 }): StartPipelinePlan | null {
@@ -117,6 +133,9 @@ export function buildStartPipelinePlan(args: {
   const hasInputs = inputs && Object.keys(inputs).length > 0;
 
   if (threadId && taskDetail) {
+    if (taskDetail.state && isSettledThreadState(taskDetail.state)) {
+      return null;
+    }
     return {
       operation: "thread.start",
       path: "/api/v1/threads/{thread}/start",
@@ -152,4 +171,225 @@ export function buildStartPipelinePlan(args: {
       },
     },
   };
+}
+
+export interface InspectorEventContext {
+  threadId: string | null;
+  currentExecutionId?: string | null;
+  selectedExecutionId?: string | null;
+  knownExecutionIds?: readonly string[];
+}
+
+export interface InspectorRefreshPlan {
+  refreshTask: boolean;
+  refreshExecutions: boolean;
+  refreshExecutionDetail: boolean;
+}
+
+const NO_REFRESH_PLAN: InspectorRefreshPlan = {
+  refreshTask: false,
+  refreshExecutions: false,
+  refreshExecutionDetail: false,
+};
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return undefined;
+}
+
+/**
+ * Decides which Inspector queries (`taskDetail`, `executions`, `executionDetail`)
+ * should refresh in response to a project SSE `StreamEvent` for the currently
+ * inspected thread, without opening a duplicate SSE stream.
+ */
+export function shouldRefreshInspectorForProjectEvent(
+  event: StreamEvent,
+  ctx: InspectorEventContext,
+): InspectorRefreshPlan {
+  const activeThreadId = ctx.threadId?.trim();
+  if (!activeThreadId) {
+    return NO_REFRESH_PLAN;
+  }
+
+  const eventType = event.type.trim().toLowerCase();
+  const isThreadEvent = eventType.startsWith("thread.");
+  const isExecutionEvent =
+    eventType.startsWith("execution.") ||
+    eventType.startsWith("action.") ||
+    eventType.startsWith("request.");
+
+  if (!isThreadEvent && !isExecutionEvent) {
+    return NO_REFRESH_PLAN;
+  }
+
+  const data = asRecord(event.data);
+  const dataThreadId =
+    data && typeof data.thread_id === "string" && data.thread_id.trim().length > 0
+      ? data.thread_id.trim()
+      : undefined;
+  const eventThreadId =
+    dataThreadId ??
+    (isThreadEvent &&
+    typeof event.subject_id === "string" &&
+    event.subject_id.trim().length > 0
+      ? event.subject_id.trim()
+      : undefined);
+
+  const dataExecutionId =
+    data &&
+    typeof data.execution_id === "string" &&
+    data.execution_id.trim().length > 0
+      ? data.execution_id.trim()
+      : undefined;
+  const eventExecutionId =
+    dataExecutionId ??
+    (isExecutionEvent &&
+    typeof event.subject_id === "string" &&
+    event.subject_id.trim().length > 0
+      ? event.subject_id.trim()
+      : undefined);
+
+  const selectedExecId = ctx.selectedExecutionId?.trim() || null;
+
+  if (eventThreadId) {
+    if (eventThreadId !== activeThreadId) {
+      return NO_REFRESH_PLAN;
+    }
+    return {
+      refreshTask: true,
+      refreshExecutions: true,
+      refreshExecutionDetail: Boolean(
+        selectedExecId && (!eventExecutionId || eventExecutionId === selectedExecId),
+      ),
+    };
+  }
+
+  if (!isExecutionEvent) {
+    return NO_REFRESH_PLAN;
+  }
+
+  const matchesActiveExecution = Boolean(
+    eventExecutionId &&
+      (eventExecutionId === ctx.currentExecutionId ||
+        eventExecutionId === selectedExecId ||
+        ctx.knownExecutionIds?.includes(eventExecutionId)),
+  );
+
+  if (matchesActiveExecution) {
+    return {
+      refreshTask: true,
+      refreshExecutions: true,
+      refreshExecutionDetail: Boolean(
+        selectedExecId && (!eventExecutionId || eventExecutionId === selectedExecId),
+      ),
+    };
+  }
+
+  // Canonical execution/request SSE events often omit thread_id; newly queued/started
+  // executions or request gate events may belong to the active thread before taskDetail
+  // has been refreshed.
+  if (
+    eventType === "execution.queued" ||
+    eventType === "execution.started" ||
+    eventType === "action.requested" ||
+    eventType === "request.resolved"
+  ) {
+    return {
+      refreshTask: true,
+      refreshExecutions: true,
+      refreshExecutionDetail: false,
+    };
+  }
+
+  return NO_REFRESH_PLAN;
+}
+
+export interface InspectorTransientState {
+  completeReason: string;
+  replyAnswer: string;
+  pipelineInputsText: string;
+  showPipelineInputs: boolean;
+  actionFeedback: string | null;
+  resolveNote: string;
+  resolveFeedback: string | null;
+  manualKvInput: string;
+}
+
+export const INITIAL_INSPECTOR_TRANSIENT_STATE: InspectorTransientState = {
+  completeReason: "",
+  replyAnswer: "",
+  pipelineInputsText: "",
+  showPipelineInputs: false,
+  actionFeedback: null,
+  resolveNote: "",
+  resolveFeedback: null,
+  manualKvInput: "",
+};
+
+export type InspectorTransientAction =
+  | { type: "SET_COMPLETE_REASON"; value: string }
+  | { type: "SET_REPLY_ANSWER"; value: string }
+  | { type: "SET_PIPELINE_INPUTS_TEXT"; value: string }
+  | { type: "TOGGLE_PIPELINE_INPUTS" }
+  | { type: "SET_ACTION_FEEDBACK"; value: string | null }
+  | { type: "SET_RESOLVE_NOTE"; value: string }
+  | { type: "SET_RESOLVE_FEEDBACK"; value: string | null }
+  | { type: "SET_MANUAL_KV_INPUT"; value: string }
+  | { type: "RESET_FOR_THREAD" }
+  | { type: "RESET_FOR_EXECUTION" }
+  | { type: "RESET_FOR_ACTION" };
+
+/**
+ * Pure reducer managing transient Inspector form inputs and action feedback so
+ * switching `threadId`, `selectedExecutionId`, or `selectedActionId` always
+ * clears stale drafts and stale status/error banners.
+ */
+export function inspectorTransientReducer(
+  state: InspectorTransientState,
+  action: InspectorTransientAction,
+): InspectorTransientState {
+  switch (action.type) {
+    case "SET_COMPLETE_REASON":
+      return { ...state, completeReason: action.value };
+    case "SET_REPLY_ANSWER":
+      return { ...state, replyAnswer: action.value };
+    case "SET_PIPELINE_INPUTS_TEXT":
+      return { ...state, pipelineInputsText: action.value };
+    case "TOGGLE_PIPELINE_INPUTS":
+      return { ...state, showPipelineInputs: !state.showPipelineInputs };
+    case "SET_ACTION_FEEDBACK":
+      return { ...state, actionFeedback: action.value };
+    case "SET_RESOLVE_NOTE":
+      return { ...state, resolveNote: action.value };
+    case "SET_RESOLVE_FEEDBACK":
+      return { ...state, resolveFeedback: action.value };
+    case "SET_MANUAL_KV_INPUT":
+      return { ...state, manualKvInput: action.value };
+    case "RESET_FOR_THREAD":
+      return INITIAL_INSPECTOR_TRANSIENT_STATE;
+    case "RESET_FOR_EXECUTION":
+    case "RESET_FOR_ACTION":
+      if (state.resolveNote === "" && state.resolveFeedback === null) {
+        return state;
+      }
+      return {
+        ...state,
+        resolveNote: "",
+        resolveFeedback: null,
+      };
+  }
+}
+
+/**
+ * Selects a KV artifact URI and ensures the Inspector switches to the Artifacts tab.
+ */
+export function openKvArtifactInInspector(
+  uri: string,
+  onSelectKvUri: (uri: string | null) => void,
+  onTabChange: (tab: InspectorTabId) => void,
+): void {
+  onSelectKvUri(uri);
+  onTabChange("artifacts");
 }

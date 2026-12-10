@@ -6,10 +6,15 @@ import {
   applyProjectStreamEvent,
   clearTaskUnread,
   filterSidebarThreads,
+  getSidebarThreadIndicators,
   groupSidebarThreadsHierarchy,
+  isRequestActivatedEvent,
+  isRequestResolvedEvent,
   isSettledThreadState,
+  isTerminalExecutionEvent,
   sidebarThreadsReducer,
   taskStateBadgeVariant,
+  type InboxItem,
   type SidebarThreadItem,
 } from "../src/features/sidebar/sidebarState.js";
 
@@ -226,4 +231,252 @@ test("taskStateBadgeVariant maps succeeded and queued execution states", () => {
   assert.equal(taskStateBadgeVariant("succeeded"), "success");
   assert.equal(taskStateBadgeVariant("queued"), "warning");
   assert.equal(taskStateBadgeVariant("cancelled"), "destructive");
+});
+
+test("groupSidebarThreadsHierarchy preserves grandchildren, deeper descendants, multi-branch order, and orphan cycles with depth capped at 1", () => {
+  const threads: SidebarThreadItem[] = [
+    makeTask({ thread_id: "sub_1a", parent_id: "story_1", title: "Sub 1a" }),
+    makeTask({ thread_id: "leaf_1a", parent_id: "sub_1a", title: "Leaf 1a" }),
+    makeTask({ thread_id: "story_1", parent_id: "epic_1", title: "Story 1" }),
+    makeTask({ thread_id: "sub_1b", parent_id: "story_1", title: "Sub 1b" }),
+    makeTask({ thread_id: "story_2", parent_id: "epic_1", title: "Story 2" }),
+    makeTask({ thread_id: "epic_1", title: "Epic 1" }),
+    makeTask({ thread_id: "self_1", parent_id: "self_1", title: "Self parent" }),
+    makeTask({ thread_id: "cyc_a", parent_id: "cyc_b", title: "Cycle A" }),
+    makeTask({ thread_id: "cyc_b", parent_id: "cyc_a", title: "Cycle B" }),
+    makeTask({ thread_id: "cyc_child", parent_id: "cyc_b", title: "Cycle Child" }),
+  ];
+
+  const grouped = groupSidebarThreadsHierarchy(threads);
+
+  // Every input thread must be emitted exactly once — zero dropped grandchildren or cycles
+  assert.equal(grouped.length, threads.length);
+  assert.equal(new Set(grouped.map((g) => g.item.thread_id)).size, threads.length);
+
+  assert.deepEqual(
+    grouped.map((g) => [g.item.thread_id, g.depth]),
+    [
+      ["epic_1", 0],
+      ["story_1", 1],
+      ["sub_1a", 1],
+      ["leaf_1a", 1],
+      ["sub_1b", 1],
+      ["story_2", 1],
+      ["self_1", 0],
+      ["cyc_a", 0],
+      ["cyc_b", 1],
+      ["cyc_child", 1],
+    ],
+  );
+});
+
+test("applyProjectStreamEvent clears current_execution and triggers refresh on terminal execution.* events (with or without thread_id)", () => {
+  const terminalEventTypes = [
+    "execution.succeeded",
+    "execution.completed",
+    "execution.failed",
+    "execution.cancelled",
+    "execution.canceled",
+    "execution.timed_out",
+    "execution.aborted",
+  ] as const;
+
+  for (const eventType of terminalEventTypes) {
+    assert.equal(
+      isTerminalExecutionEvent(makeEvent({ type: eventType, subject_id: "exec_1" })),
+      true,
+      `expected ${eventType} to be terminal`,
+    );
+
+    // Case A: event includes both thread_id and execution_id
+    const withThreadId = applyProjectStreamEvent(
+      [
+        makeTask({
+          thread_id: "tsk_1",
+          state: "open",
+          current_execution: "exec_1",
+          hasPendingRequest: true,
+          lifecycle_version: 2,
+        }),
+      ],
+      makeEvent({
+        type: eventType,
+        subject_id: "exec_1",
+        subject_version: 99,
+        data: { thread_id: "tsk_1", execution_id: "exec_1", state: "failed" },
+      }),
+      "tsk_1",
+    );
+    assert.equal(withThreadId.tasks[0]?.current_execution, undefined);
+    assert.equal(withThreadId.tasks[0]?.hasPendingRequest, undefined);
+    // Execution state/version must NOT corrupt thread state/lifecycle_version
+    assert.equal(withThreadId.tasks[0]?.state, "open");
+    assert.equal(withThreadId.tasks[0]?.lifecycle_version, 2);
+    assert.equal(withThreadId.needsRefresh, true);
+
+    // Case B: canonical server shape — subject_id is execution_id, no thread_id in data
+    const withoutThreadId = applyProjectStreamEvent(
+      [
+        makeTask({
+          thread_id: "tsk_1",
+          state: "open",
+          current_execution: "exec_1",
+          hasPendingRequest: true,
+        }),
+      ],
+      makeEvent({
+        type: eventType,
+        subject_id: "exec_1",
+        data: { execution_id: "exec_1" },
+      }),
+      "tsk_1",
+    );
+    assert.equal(withoutThreadId.tasks[0]?.current_execution, undefined);
+    assert.equal(withoutThreadId.tasks[0]?.hasPendingRequest, undefined);
+    assert.equal(withoutThreadId.needsRefresh, true);
+  }
+
+  // Late terminal event for an older execution must NOT clear a newer active execution
+  const staleTerminal = applyProjectStreamEvent(
+    [
+      makeTask({
+        thread_id: "tsk_1",
+        state: "open",
+        current_execution: "exec_2",
+        hasPendingRequest: true,
+      }),
+    ],
+    makeEvent({
+      type: "execution.cancelled",
+      subject_id: "exec_1",
+      data: { thread_id: "tsk_1", execution_id: "exec_1" },
+    }),
+    "tsk_1",
+  );
+  assert.equal(staleTerminal.tasks[0]?.current_execution, "exec_2");
+  assert.equal(staleTerminal.tasks[0]?.hasPendingRequest, true);
+  assert.equal(staleTerminal.needsRefresh, true);
+
+  // execution.cleanup never resurrects a cleared execution
+  const cleanup = applyProjectStreamEvent(
+    [makeTask({ thread_id: "tsk_1", state: "open" })],
+    makeEvent({
+      type: "execution.cleanup",
+      subject_id: "exec_1",
+      data: { thread_id: "tsk_1", execution_id: "exec_1" },
+    }),
+    null,
+  );
+  assert.equal(cleanup.tasks[0]?.current_execution, undefined);
+  assert.equal(cleanup.tasks[0]?.unreadCount, 0);
+});
+
+test("waiting approval request-gate state tracks inbox MERGE, SSE action.requested / request.resolved, and sidebar indicators", () => {
+  const inboxItem = (overrides: Partial<InboxItem> = {}): InboxItem => ({
+    kind: "request",
+    at: "2026-12-10T12:00:00Z",
+    version: 1,
+    thread_id: "tsk_1",
+    execution_id: "exec_1",
+    action_id: "act_approve",
+    assignment: "role/reviewer",
+    ...overrides,
+  });
+
+  // Initial MERGE with inbox request item flags tsk_1 as waiting on approval gate
+  let state = sidebarThreadsReducer(INITIAL_SIDEBAR_TASKS_STATE, {
+    type: "MERGE",
+    incoming: [
+      makeTask({ thread_id: "tsk_1", state: "open", current_execution: "exec_1" }),
+      makeTask({ thread_id: "tsk_2", state: "open", current_execution: "exec_2" }),
+      makeTask({ thread_id: "tsk_3", state: "done" }),
+    ],
+    inboxItems: [inboxItem({ thread_id: "tsk_1", execution_id: "exec_1" })],
+  });
+
+  assert.equal(state.tasks[0]?.hasPendingRequest, true);
+  assert.equal(state.tasks[1]?.hasPendingRequest, undefined);
+  assert.equal(state.tasks[2]?.hasPendingRequest, undefined);
+
+  // Indicators: tsk_1 shows waiting approval (not pulsing emerald dot); tsk_2 shows pulsing dot
+  assert.deepEqual(getSidebarThreadIndicators(state.tasks[0]!), {
+    settled: false,
+    isRunning: true,
+    isWaitingQuestion: false,
+    isWaitingApproval: true,
+    showRunningPulse: false,
+  });
+  assert.deepEqual(getSidebarThreadIndicators(state.tasks[1]!), {
+    settled: false,
+    isRunning: true,
+    isWaitingQuestion: false,
+    isWaitingApproval: false,
+    showRunningPulse: true,
+  });
+
+  // SSE action.requested (matched via execution_id only) flips tsk_2 to pending approval
+  assert.equal(
+    isRequestActivatedEvent(makeEvent({ type: "action.requested", subject_id: "exec_2" })),
+    true,
+  );
+  assert.equal(
+    isRequestActivatedEvent(
+      makeEvent({
+        type: "action.transition",
+        subject_id: "exec_2",
+        data: { kind: "request", state: "running" },
+      }),
+    ),
+    true,
+  );
+  state = sidebarThreadsReducer(state, {
+    type: "STREAM_EVENT",
+    event: makeEvent({
+      type: "action.requested",
+      subject_id: "exec_2",
+      data: { action_id: "act_gate_2" },
+    }),
+    selectedTaskId: "tsk_1",
+  });
+  assert.equal(state.tasks[1]?.hasPendingRequest, true);
+  assert.equal(getSidebarThreadIndicators(state.tasks[1]!).isWaitingApproval, true);
+  assert.equal(getSidebarThreadIndicators(state.tasks[1]!).showRunningPulse, false);
+
+  // SSE request.resolved clears hasPendingRequest and bumps refreshNonce
+  assert.equal(
+    isRequestResolvedEvent(makeEvent({ type: "request.resolved", subject_id: "exec_2" })),
+    true,
+  );
+  const nonceBefore = state.refreshNonce;
+  state = sidebarThreadsReducer(state, {
+    type: "STREAM_EVENT",
+    event: makeEvent({
+      type: "request.resolved",
+      subject_id: "exec_2",
+      data: { action_id: "act_gate_2", decision: "pass" },
+    }),
+    selectedTaskId: "tsk_1",
+  });
+  assert.equal(state.tasks[1]?.hasPendingRequest, undefined);
+  assert.equal(getSidebarThreadIndicators(state.tasks[1]!).isWaitingApproval, false);
+  assert.equal(getSidebarThreadIndicators(state.tasks[1]!).showRunningPulse, true);
+  assert.equal(state.refreshNonce, nonceBefore + 1);
+
+  // Subsequent MERGE with empty inbox clears tsk_1's approval flag authoritatively
+  state = sidebarThreadsReducer(state, {
+    type: "MERGE",
+    incoming: [
+      makeTask({ thread_id: "tsk_1", state: "open", current_execution: "exec_1" }),
+      makeTask({ thread_id: "tsk_2", state: "waiting" }),
+    ],
+    inboxItems: [],
+  });
+  assert.equal(state.tasks[0]?.hasPendingRequest, undefined);
+  assert.deepEqual(getSidebarThreadIndicators(state.tasks[1]!), {
+    settled: false,
+    isRunning: false,
+    isWaitingQuestion: true,
+    isWaitingApproval: false,
+    showRunningPulse: false,
+  });
 });
