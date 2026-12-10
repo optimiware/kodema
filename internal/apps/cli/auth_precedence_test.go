@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/client"
 	"github.com/optimiware/kodema/internal/apps/cli"
+	"github.com/optimiware/kodema/internal/fault"
 )
 
 func TestResolveAuthPrecedenceAndShadowingDiagnostics(t *testing.T) {
@@ -61,6 +64,97 @@ func TestResolveAuthPrecedenceAndShadowingDiagnostics(t *testing.T) {
 		if !strings.Contains(dec.Warning, "KODEMA_CREDENTIAL_FILE") || !strings.Contains(dec.Warning, "human session") {
 			t.Fatalf("Warning = %q; want shadowing diagnostic", dec.Warning)
 		}
+	})
+
+	t.Run("identical KODEMA_TOKEN and KODEMA_CREDENTIAL_FILE suppresses redundant cred-file warning", func(t *testing.T) {
+		dec, err := cli.ResolveAuthPrecedence(cli.AuthPrecedenceInput{
+			EnvToken:                      "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhZG1pbiJ9.sig",
+			EnvCredentialFile:             "/home/u/.kodema/tenant-admin-token",
+			EnvTokenMatchesCredentialFile: true,
+			HasReadableSession:            false,
+		})
+		if err != nil {
+			t.Fatalf("ResolveAuthPrecedence: %v", err)
+		}
+		if dec.Kind != cli.AuthEnvToken {
+			t.Fatalf("Kind = %q; want env_token", dec.Kind)
+		}
+		if dec.Warning != "" {
+			t.Fatalf("Warning = %q; want empty when KODEMA_TOKEN matches KODEMA_CREDENTIAL_FILE", dec.Warning)
+		}
+	})
+
+	t.Run("identical KODEMA_TOKEN and KODEMA_CREDENTIAL_FILE still warns about saved human session", func(t *testing.T) {
+		dec, err := cli.ResolveAuthPrecedence(cli.AuthPrecedenceInput{
+			EnvToken:                      "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhZG1pbiJ9.sig",
+			EnvCredentialFile:             "/home/u/.kodema/tenant-admin-token",
+			EnvTokenMatchesCredentialFile: true,
+			HasReadableSession:            true,
+		})
+		if err != nil {
+			t.Fatalf("ResolveAuthPrecedence: %v", err)
+		}
+		if dec.Kind != cli.AuthEnvToken {
+			t.Fatalf("Kind = %q; want env_token", dec.Kind)
+		}
+		if !strings.Contains(dec.Warning, "human session") || strings.Contains(dec.Warning, "KODEMA_CREDENTIAL_FILE") {
+			t.Fatalf("Warning = %q; want human-session-only warning", dec.Warning)
+		}
+	})
+}
+
+func TestStaticTokenCredentialSourceBearerUsability(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	for _, tc := range []struct {
+		name  string
+		token string
+	}{
+		{"jwt admin token", "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZG1pbiIsIm9yZ19pZCI6InRlbmFudC1sb2NhbCJ9.signature"},
+		{"service token", "kodsvc.svc-1.secretvalue"},
+		{"execution token", "kodex.exec-1.signature"},
+		{"trimmed whitespace", "  kodsvc.svc-2.secretvalue\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			trimmed := strings.TrimSpace(tc.token)
+			staticSource := cli.StaticTokenCredentialSource{Token: tc.token}
+			fileSource := client.FileCredentialSource{
+				Path:     "/fake/token",
+				ReadFile: func(string) ([]byte, error) { return []byte(tc.token), nil },
+			}
+
+			gotHeader, err := client.Bearer(context.Background(), staticSource, now)
+			if err != nil {
+				t.Fatalf("client.Bearer(StaticTokenCredentialSource): %v", err)
+			}
+			wantHeader, err := client.Bearer(context.Background(), fileSource, now)
+			if err != nil {
+				t.Fatalf("client.Bearer(FileCredentialSource): %v", err)
+			}
+			if gotHeader != "Bearer "+trimmed || gotHeader != wantHeader {
+				t.Fatalf("Bearer header = %q; want %q (FileCredentialSource=%q)", gotHeader, "Bearer "+trimmed, wantHeader)
+			}
+		})
+	}
+
+	t.Run("rejects empty, oversized, and canceled", func(t *testing.T) {
+		assertUnauth := func(t *testing.T, label string, err error) {
+			t.Helper()
+			if class, ok := fault.ClassOf(err); !ok || class != fault.Unauthenticated {
+				t.Fatalf("%s err = %v; want Unauthenticated", label, err)
+			}
+		}
+		_, err := client.Bearer(context.Background(), cli.StaticTokenCredentialSource{Token: "   "}, now)
+		assertUnauth(t, "empty token", err)
+
+		oversized := strings.Repeat("a", api.MaxCredentialBytes+1)
+		_, err = client.Bearer(context.Background(), cli.StaticTokenCredentialSource{Token: oversized}, now)
+		assertUnauth(t, "oversized token", err)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err = client.Bearer(ctx, cli.StaticTokenCredentialSource{Token: "kodsvc.svc-1.ok"}, now)
+		assertUnauth(t, "canceled ctx", err)
 	})
 }
 

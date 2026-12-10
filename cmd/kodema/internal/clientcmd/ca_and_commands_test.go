@@ -17,6 +17,7 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/apps/cli"
+	"github.com/optimiware/kodema/internal/apps/up"
 )
 
 func writeCertBundlePEM(t *testing.T, servers ...*httptest.Server) string {
@@ -387,4 +388,217 @@ func TestMCPInstallEntrypointSessionAndAdminTokenWarning(t *testing.T) {
 	if !strings.Contains(stdout, adminTokenPath) || !strings.Contains(stderr, "warning:") {
 		t.Fatalf("explicit --credential-file stdout=%q stderr=%q; want embedded cred + warning", stdout, stderr)
 	}
+}
+
+// TestEnvShAuthPrecedenceAndHelpSilence pins regressions for issues #154 and #155:
+//   - Sourcing `env.sh` produced by `up.WriteEnvFiles` authenticates cleanly with
+//     zero warnings and zero auth errors.
+//   - Sourcing a legacy `env.sh` exporting BOTH `KODEMA_CREDENTIAL_FILE` and an
+//     identical `KODEMA_TOKEN` authenticates cleanly with zero warnings.
+//   - Overriding with a different `KODEMA_TOKEN` (JWT or `kodsvc.*`) warns on
+//     stderr (without leaking the token) and authenticates using `KODEMA_TOKEN`.
+//   - Top-level and subcommand `--help` / `-h` / `help` invocations never trigger
+//     auth resolution or emit auth precedence warnings even when conflicting
+//     credentials are set in the environment.
+func TestEnvShAuthPrecedenceAndHelpSilence(t *testing.T) {
+	isolateUserConfig(t)
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, "env.sh")
+	adminPath := filepath.Join(dir, "admin-token")
+	tenantPath := filepath.Join(dir, "tenant-admin-token")
+	const (
+		tenantJWT    = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZG1pbiIsIm9yZ19pZCI6InRlbmFudC1sb2NhbCJ9.tenantsig"
+		overrideJWT  = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJvdGhlciIsIm9yZ19pZCI6InRlbmFudC1sb2NhbCJ9.othersig"
+		serviceToken = "kodsvc.svc-1.supersecretoverride"
+	)
+
+	var seenAuth []string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = append(seenAuth, r.Header.Get("Authorization"))
+		body, _ := json.Marshal(api.PrincipalWhoamiResult{
+			PrincipalID: "human-admin",
+			Kind:        "human",
+			TenantID:    "tenant-local",
+			Roles:       []string{"admin"},
+		})
+		payload, _ := json.Marshal(api.Result{Operation: "principal.whoami", Body: body})
+		w.Header().Set("Content-Type", api.MediaType)
+		w.WriteHeader(api.HTTPStatusSuccess)
+		_, _ = w.Write(payload)
+	}))
+	t.Cleanup(server.Close)
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+
+	caPath := writeCertBundlePEM(t, server)
+	if err := up.WriteEnvFiles(up.EnvFileSpec{
+		EnvFilePath:          envPath,
+		AdminTokenPath:       adminPath,
+		PublicURL:            server.URL,
+		CACertPath:           caPath,
+		AdminToken:           "project-scoped-jwt",
+		TenantID:             "tenant-local",
+		ProjectID:            "project-local",
+		TenantAdminTokenPath: tenantPath,
+		TenantAdminToken:     tenantJWT,
+	}); err != nil {
+		t.Fatalf("WriteEnvFiles: %v", err)
+	}
+
+	// Parse exported KEY='value' pairs from env.sh just like sourcing it in a shell.
+	envData, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatalf("read env.sh: %v", err)
+	}
+	envShVars := map[string]string{}
+	for _, line := range strings.Split(string(envData), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "export ") {
+			continue
+		}
+		kv := strings.TrimPrefix(line, "export ")
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		v = strings.TrimPrefix(strings.TrimSuffix(v, "'"), "'")
+		v = strings.ReplaceAll(v, `'\''`, "'")
+		envShVars[k] = v
+	}
+	if _, hasToken := envShVars["KODEMA_TOKEN"]; hasToken {
+		t.Fatalf("fresh env.sh must not export KODEMA_TOKEN:\n%s", envData)
+	}
+	if envShVars["KODEMA_CREDENTIAL_FILE"] != tenantPath {
+		t.Fatalf("KODEMA_CREDENTIAL_FILE = %q; want %q", envShVars["KODEMA_CREDENTIAL_FILE"], tenantPath)
+	}
+
+	applyEnvSh := func(t *testing.T) {
+		t.Helper()
+		t.Setenv("KODEMA_URL", envShVars["KODEMA_URL"])
+		t.Setenv("KODEMA_SERVER", envShVars["KODEMA_SERVER"])
+		t.Setenv("KODEMA_CA_FILE", envShVars["KODEMA_CA_FILE"])
+		t.Setenv("KODEMA_CREDENTIAL_FILE", envShVars["KODEMA_CREDENTIAL_FILE"])
+		t.Setenv("KODEMA_DEFAULT_PROJECT", envShVars["KODEMA_DEFAULT_PROJECT"])
+		t.Setenv("KODEMA_TOKEN", "")
+	}
+
+	t.Run("fresh env.sh authenticates whoami with zero warnings", func(t *testing.T) {
+		applyEnvSh(t)
+		seenAuth = nil
+		code, stdout, stderr := runEntry(t, []string{"whoami"}, defaultCLIDeps())
+		if code != cli.ExitSuccess {
+			t.Fatalf("whoami exit = %d; stderr=%q", code, stderr)
+		}
+		if stderr != "" {
+			t.Fatalf("expected empty stderr; got %q", stderr)
+		}
+		if !strings.Contains(stdout, "human-admin") {
+			t.Fatalf("stdout = %q; want human-admin", stdout)
+		}
+		if len(seenAuth) != 1 || seenAuth[0] != "Bearer "+tenantJWT {
+			t.Fatalf("Authorization headers = %v; want Bearer %s", seenAuth, tenantJWT)
+		}
+	})
+
+	t.Run("legacy env.sh with identical KODEMA_TOKEN and KODEMA_CREDENTIAL_FILE authenticates with zero warnings", func(t *testing.T) {
+		applyEnvSh(t)
+		t.Setenv("KODEMA_TOKEN", tenantJWT)
+		seenAuth = nil
+		code, stdout, stderr := runEntry(t, []string{"whoami"}, defaultCLIDeps())
+		if code != cli.ExitSuccess {
+			t.Fatalf("whoami exit = %d; stderr=%q", code, stderr)
+		}
+		if stderr != "" {
+			t.Fatalf("expected empty stderr when KODEMA_TOKEN matches KODEMA_CREDENTIAL_FILE; got %q", stderr)
+		}
+		if !strings.Contains(stdout, "human-admin") {
+			t.Fatalf("stdout = %q; want human-admin", stdout)
+		}
+		if len(seenAuth) != 1 || seenAuth[0] != "Bearer "+tenantJWT {
+			t.Fatalf("Authorization headers = %v; want Bearer %s", seenAuth, tenantJWT)
+		}
+	})
+
+	t.Run("explicit KODEMA_TOKEN override warns without leaking secret and authenticates with JWT and service token", func(t *testing.T) {
+		for _, tok := range []string{overrideJWT, serviceToken} {
+			applyEnvSh(t)
+			t.Setenv("KODEMA_TOKEN", tok)
+			seenAuth = nil
+			code, stdout, stderr := runEntry(t, []string{"whoami"}, defaultCLIDeps())
+			if code != cli.ExitSuccess {
+				t.Fatalf("whoami with KODEMA_TOKEN override exit = %d; stderr=%q", code, stderr)
+			}
+			if !strings.Contains(stderr, "warning: KODEMA_TOKEN is set and takes precedence over KODEMA_CREDENTIAL_FILE") {
+				t.Fatalf("stderr = %q; want precedence warning", stderr)
+			}
+			if strings.Contains(stderr, tok) {
+				t.Fatalf("stderr leaked token: %q", stderr)
+			}
+			if !strings.Contains(stdout, "human-admin") {
+				t.Fatalf("stdout = %q; want human-admin", stdout)
+			}
+			if len(seenAuth) != 1 || seenAuth[0] != "Bearer "+tok {
+				t.Fatalf("Authorization headers = %v; want Bearer %s", seenAuth, tok)
+			}
+		}
+	})
+
+	t.Run("help invocations never resolve auth or emit precedence warnings", func(t *testing.T) {
+		applyEnvSh(t)
+		t.Setenv("KODEMA_TOKEN", serviceToken)
+		// Also seed a readable default human session so every shadowing condition is active.
+		defaultSess := defaultSessionFile()
+		if err := os.MkdirAll(filepath.Dir(defaultSess), 0o700); err != nil {
+			t.Fatalf("mkdir default session dir: %v", err)
+		}
+		doc := api.DiscoveryDocument{
+			Issuer:                "https://auth.example.com",
+			ClientID:              "kodema-cli",
+			Audience:              "kodema-api",
+			AuthorizationEndpoint: "https://auth.example.com/authorize",
+			TokenEndpoint:         "https://auth.example.com/token",
+			RevocationEndpoint:    "https://auth.example.com/revoke",
+			APIURL:                server.URL,
+		}
+		seedRecord(t, defaultSess, recordFor(doc, time.Now().Add(time.Hour)))
+
+		for _, argv := range [][]string{
+			{"--help"},
+			{"-h"},
+			{"help"},
+			{"help", "thread"},
+			{"thread", "--help"},
+			{"thread", "-h"},
+			{"thread", "help"},
+			{"thread", "reply", "--help"},
+			{"execution", "--help"},
+			{"execution", "list", "--help"},
+			{"execution", "help"},
+			{"whoami", "--help"},
+			{"mcp", "install", "-h"},
+			{"--server", server.URL, "thread", "--help"},
+		} {
+			seenAuth = nil
+			code, stdout, stderr := runEntry(t, argv, defaultCLIDeps())
+			if code != cli.ExitSuccess {
+				t.Fatalf("%v exit = %d; stderr=%q", argv, code, stderr)
+			}
+			if stderr != "" {
+				t.Fatalf("%v emitted unexpected stderr: %q", argv, stderr)
+			}
+			if !strings.Contains(stdout, "Usage:") {
+				t.Fatalf("%v stdout = %q; want usage text", argv, stdout)
+			}
+			if len(seenAuth) != 0 {
+				t.Fatalf("%v unexpectedly made %d HTTP calls", argv, len(seenAuth))
+			}
+		}
+
+		// Ensure `-- --help` and `--harness-arg --help` are NOT misclassified as kodema help.
+		if isHelpInvocation([]string{"harness", "exec", "--", "claude", "--help"}) {
+			t.Fatal("isHelpInvocation misclassified --help after '--'")
+		}
+		if isHelpInvocation([]string{"agent", "up", "--harness-arg", "--help"}) {
+			t.Fatal("isHelpInvocation misclassified --help value of --harness-arg")
+		}
+	})
 }

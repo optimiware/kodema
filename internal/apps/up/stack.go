@@ -204,8 +204,8 @@ type EnvFileSpec struct {
 	TenantID       string
 	ProjectID      string
 	// TenantAdminTokenPath and TenantAdminToken are optional: the tenant-scoped
-	// admin credential exported as KODEMA_CREDENTIAL_FILE / KODEMA_TOKEN in
-	// env.sh (and retained as KODEMA_TENANT_ADMIN_CREDENTIAL_FILE for backward
+	// admin credential exported as KODEMA_CREDENTIAL_FILE in env.sh (and
+	// retained as KODEMA_TENANT_ADMIN_CREDENTIAL_FILE for backward
 	// compatibility).
 	TenantAdminTokenPath string
 	TenantAdminToken     string
@@ -236,12 +236,15 @@ func WriteEnvFiles(spec EnvFileSpec) error {
 		}
 		if credPath != "" {
 			fmt.Fprintf(&buf, "export KODEMA_CREDENTIAL_FILE=%s\n", shellSingleQuote(credPath))
+		} else {
+			token := spec.TenantAdminToken
+			if token == "" {
+				token = spec.AdminToken
+			}
+			if token != "" {
+				fmt.Fprintf(&buf, "export KODEMA_TOKEN=%s\n", shellSingleQuote(token))
+			}
 		}
-		token := spec.TenantAdminToken
-		if token == "" {
-			token = spec.AdminToken
-		}
-		fmt.Fprintf(&buf, "export KODEMA_TOKEN=%s\n", shellSingleQuote(token))
 		fmt.Fprintf(&buf, "export KODEMA_TENANT=%s\n", shellSingleQuote(spec.TenantID))
 		fmt.Fprintf(&buf, "export KODEMA_DEFAULT_PROJECT=%s\n", shellSingleQuote(spec.ProjectID))
 		if spec.TenantAdminTokenPath != "" {

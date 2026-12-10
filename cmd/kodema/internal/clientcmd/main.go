@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	cryptorand "crypto/rand"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -26,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/client"
 	"github.com/optimiware/kodema/internal/apps/cli"
 	"github.com/optimiware/kodema/internal/apps/cli/sessionlock"
@@ -126,7 +128,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps cliD
 		}
 		return 0
 	}
-	if flags.Arg(0) == "help" && !flagSet(flags, "ca-file") && !flagSet(flags, "config") {
+	if isHelpInvocation(flags.Args()) {
 		return deps.runCLI(ctx, cli.Config{}, flags.Args(), cli.Ports{Out: stdout, Err: stderr}, cli.CommandDeps{})
 	}
 	if flags.Arg(0) == "sandbox" {
@@ -274,15 +276,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps cliD
 	// Determine whether a readable human session file exists (only for shadowing
 	// diagnostics; full permission checks run when reading the session).
 	hasReadableSession := readSessionAPIURL(sessionFile) != ""
+	envToken := environment("KODEMA_TOKEN")
+	envCredFile := environment("KODEMA_CREDENTIAL_FILE")
 	authDecision, authErr := cli.ResolveAuthPrecedence(cli.AuthPrecedenceInput{
-		ExplicitCredentialFile: explicitCredFlag,
-		ExplicitSessionFile:    explicitSessFlag,
-		CredentialFile:         config.CredentialFile,
-		SessionFile:            sessionFile,
-		MountedCredentialFile:  mountedPath,
-		EnvToken:               environment("KODEMA_TOKEN"),
-		EnvCredentialFile:      environment("KODEMA_CREDENTIAL_FILE"),
-		HasReadableSession:     hasReadableSession,
+		ExplicitCredentialFile:        explicitCredFlag,
+		ExplicitSessionFile:           explicitSessFlag,
+		CredentialFile:                config.CredentialFile,
+		SessionFile:                   sessionFile,
+		MountedCredentialFile:         mountedPath,
+		EnvToken:                      envToken,
+		EnvCredentialFile:             envCredFile,
+		EnvTokenMatchesCredentialFile: envTokenMatchesCredentialFile(envToken, envCredFile),
+		HasReadableSession:            hasReadableSession,
 	})
 	if authErr != nil {
 		return usage(stderr, authErr.Error())
@@ -1122,15 +1127,64 @@ func loadCABundleFile(path string) (*x509.CertPool, error) {
 
 // containsHelpArg reports whether args contains -h or --help before "--".
 func containsHelpArg(args []string) bool {
-	for _, arg := range args {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		if arg == "--" {
 			return false
+		}
+		if arg == "--harness-arg" && i+1 < len(args) {
+			i++
+			continue
 		}
 		if arg == "-h" || arg == "--help" {
 			return true
 		}
 	}
 	return false
+}
+
+// isHelpInvocation reports whether args asks for top-level or subcommand help
+// (`help ...`, `<cmd> help ...`, or `-h` / `--help` before `--`). Help
+// invocations never load config, touch session files, or emit auth precedence
+// warnings.
+func isHelpInvocation(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	if args[0] == "help" {
+		return true
+	}
+	if len(args) >= 2 && args[1] == "help" {
+		switch args[0] {
+		case "thread", "execution", "pipeline", "repo", "repository", "project",
+			"member", "membership", "secret", "kv", "service", "agent",
+			"mcp", "git", "context", "docs", "harness", "sandbox", "output":
+			return true
+		}
+	}
+	return containsHelpArg(args)
+}
+
+// envTokenMatchesCredentialFile reports whether KODEMA_TOKEN and
+// KODEMA_CREDENTIAL_FILE carry the exact same trimmed bearer token value.
+// It performs a bounded regular-file read and constant-time comparison so
+// sourcing a legacy env.sh that exported both does not emit a spurious
+// shadowing warning, while never exposing token material.
+func envTokenMatchesCredentialFile(envToken, credPath string) bool {
+	token := strings.TrimSpace(envToken)
+	path := strings.TrimSpace(credPath)
+	if token == "" || path == "" {
+		return false
+	}
+	data, err := (userlandfs.FileSystem{}).ReadRegularFile(path, api.MaxCredentialBytes+64)
+	if err != nil {
+		return false
+	}
+	fileToken := strings.TrimSpace(string(data))
+	if fileToken == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(fileToken)) == 1
 }
 
 // stringList is a repeatable flag value.

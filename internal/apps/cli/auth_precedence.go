@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/client"
 	"github.com/optimiware/kodema/internal/fault"
 )
@@ -24,14 +25,15 @@ const (
 // AuthPrecedenceInput captures all candidate credential inputs for one CLI or
 // MCP invocation without ever logging or returning raw token values.
 type AuthPrecedenceInput struct {
-	ExplicitCredentialFile bool
-	ExplicitSessionFile    bool
-	CredentialFile         string
-	SessionFile            string
-	MountedCredentialFile  string
-	EnvToken               string
-	EnvCredentialFile      string
-	HasReadableSession     bool
+	ExplicitCredentialFile        bool
+	ExplicitSessionFile           bool
+	CredentialFile                string
+	SessionFile                   string
+	MountedCredentialFile         string
+	EnvToken                      string
+	EnvCredentialFile             string
+	EnvTokenMatchesCredentialFile bool
+	HasReadableSession            bool
 	// RejectBothExplicitFlags causes ResolveAuthPrecedence to return an error
 	// when both --credential-file and --session are set explicitly (used by
 	// `mcp install`; regular CLI commands let explicit --credential-file win).
@@ -92,11 +94,12 @@ func ResolveAuthPrecedence(in AuthPrecedenceInput) (AuthPrecedenceDecision, erro
 
 	// 3. Explicit KODEMA_TOKEN env var.
 	if envToken != "" {
+		shadowsCredFile := envCred != "" && !in.EnvTokenMatchesCredentialFile
 		var warn string
 		switch {
-		case envCred != "" && in.HasReadableSession:
+		case shadowsCredFile && in.HasReadableSession:
 			warn = fmt.Sprintf("warning: KODEMA_TOKEN is set and takes precedence over KODEMA_CREDENTIAL_FILE (%s) and the saved human session; unset KODEMA_TOKEN to use them", envCred)
-		case envCred != "":
+		case shadowsCredFile:
 			warn = fmt.Sprintf("warning: KODEMA_TOKEN is set and takes precedence over KODEMA_CREDENTIAL_FILE (%s); unset KODEMA_TOKEN to use the credential file", envCred)
 		case in.HasReadableSession:
 			warn = "warning: KODEMA_TOKEN is set and takes precedence over the saved human session; unset KODEMA_TOKEN to use your human session"
@@ -144,7 +147,9 @@ type StaticTokenCredentialSource struct {
 
 var _ client.CredentialSource = StaticTokenCredentialSource{}
 
-// Credential returns the trimmed bearer token or an unauthenticated fault.
+// Credential returns the trimmed bearer token as an opaque credential (matching
+// client.FileCredentialSource so client.Bearer validates unknown-expiry tokens)
+// or an unauthenticated fault.
 func (s StaticTokenCredentialSource) Credential(ctx context.Context) (client.Credential, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return client.Credential{}, fault.Wrap(fault.Unauthenticated, "credential read canceled", ctx.Err())
@@ -153,5 +158,8 @@ func (s StaticTokenCredentialSource) Credential(ctx context.Context) (client.Cre
 	if token == "" {
 		return client.Credential{}, fault.New(fault.Unauthenticated, "KODEMA_TOKEN is empty")
 	}
-	return client.Credential{Token: token}, nil
+	if len(token) > api.MaxCredentialBytes {
+		return client.Credential{}, fault.New(fault.Unauthenticated, "KODEMA_TOKEN exceeds the public bound")
+	}
+	return client.Credential{Kind: client.KindExecution, Token: token}, nil
 }
