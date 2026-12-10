@@ -777,9 +777,9 @@ func TestRunInboxApproveAndReject(t *testing.T) {
 		}
 		rendered := out.String()
 		for _, want := range []string{
-			"KIND", "TASK", "EXECUTION", "ACTION", "VERSION", "PROMPT/SUMMARY",
+			"KIND", "THREAD", "EXECUTION", "ACTION", "VERSION", "PROMPT/SUMMARY",
 			"request", "task-77", "exec-1", "approve-release (act-review)", "3", shaDigest,
-			"waiting_thread", "task-9", "1 (task:2)", "Which target cluster?", "refs: commit=abc123def456, digest=sha256:9999",
+			"waiting_thread", "task-9", "1 (thread:2)", "Which target cluster?", "refs: commit=abc123def456, digest=sha256:9999",
 			"task-10", "Proceed without refs?",
 		} {
 			if !strings.Contains(rendered, want) {
@@ -1103,12 +1103,12 @@ func TestRunTaskCommands(t *testing.T) {
 			}
 			if req.Page != nil && req.Page.Cursor == "page-2" {
 				body, _ := json.Marshal(api.ThreadListResult{
-					Tasks: []api.ThreadSummaryView{{ThreadID: "task-2", Title: "Second page", State: "open", ContentVersion: 1, LifecycleVersion: 1}},
+					Threads: []api.ThreadSummaryView{{ThreadID: "task-2", Title: "Second page", State: "open", ContentVersion: 1, LifecycleVersion: 1}},
 				})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
 			}
 			body, _ := json.Marshal(api.ThreadListResult{
-				Tasks: []api.ThreadSummaryView{
+				Threads: []api.ThreadSummaryView{
 					{
 						ThreadID:         "task-1",
 						Title:            "Ship v0.2",

@@ -188,7 +188,7 @@ func renderInboxResult(
 	}
 
 	tw := tabwriter.NewWriter(ports.Out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "KIND\tTASK\tEXECUTION\tACTION\tVERSION\tPROMPT/SUMMARY")
+	fmt.Fprintln(tw, "KIND\tTHREAD\tEXECUTION\tACTION\tVERSION\tPROMPT/SUMMARY")
 	for _, item := range allItems {
 		threadID := item.ThreadID
 		actionCell := item.ActionID
@@ -222,7 +222,7 @@ func renderInboxResult(
 
 func formatInboxVersion(item api.InboxItem) string {
 	if item.Kind == "waiting_thread" && item.LifecycleVersion > 0 {
-		return fmt.Sprintf("%d (task:%d)", item.Version, item.LifecycleVersion)
+		return fmt.Sprintf("%d (thread:%d)", item.Version, item.LifecycleVersion)
 	}
 	if item.Version == 0 {
 		return "-"
@@ -267,9 +267,9 @@ func summarizeInboxItem(item api.InboxItem, wide bool) string {
 		return summary
 	case "failed_thread":
 		if item.Assignment != "" {
-			return fmt.Sprintf("[%s] task failed", item.Assignment)
+			return fmt.Sprintf("[%s] thread failed", item.Assignment)
 		}
-		return "task failed"
+		return "thread failed"
 	default:
 		if item.Question != "" {
 			return singleLine(item.Question, questionMax)

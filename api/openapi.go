@@ -726,9 +726,9 @@ func extraOpenAPIEndpoints(projector *schemaProjector) []openAPIExtraEndpoint {
 		{
 			path:        "/api/v1/projects/{project}/threads/{thread}/frames",
 			method:      MethodPost,
-			operationID: "task.thread.publish",
-			summary:     "Publish a durable frame or ephemeral live pulse to a task thread room",
-			description: "Authorized task thread publish endpoint. Posts a flat durable ThreadPublishRequest frame by default, or an ephemeral delta/presence live pulse when ephemeral=true. Author and timestamp are derived server-side.",
+			operationID: "thread.frames.publish",
+			summary:     "Publish a durable frame or ephemeral live pulse to a thread room",
+			description: "Authorized thread publish endpoint. Posts a flat durable ThreadPublishRequest frame by default, or an ephemeral delta/presence live pulse when ephemeral=true. Author and timestamp are derived server-side.",
 			tag:         "thread",
 			parameters: []any{
 				openAPIPathParam("project", "Target project identifier.", routePathParamSchema("project")),
@@ -767,9 +767,9 @@ func extraOpenAPIEndpoints(projector *schemaProjector) []openAPIExtraEndpoint {
 		{
 			path:        "/api/v1/projects/{project}/threads/{thread}/stream",
 			method:      MethodGet,
-			operationID: "task.thread.stream",
-			summary:     "Stream durable frames and live pulses for a task thread room over SSE",
-			description: "Authorized Server-Sent Events stream for a task thread room. Emits frame, caught_up, live, live_overflow, and terminal settled events. Supply Bearer authentication in the Authorization header only.",
+			operationID: "thread.frames.stream",
+			summary:     "Stream durable frames and live pulses for a thread room over SSE",
+			description: "Authorized Server-Sent Events stream for a thread room. Emits frame, caught_up, live, live_overflow, and terminal settled events. Supply Bearer authentication in the Authorization header only.",
 			tag:         "thread",
 			parameters: []any{
 				openAPIPathParam("project", "Target project identifier.", routePathParamSchema("project")),

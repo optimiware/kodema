@@ -42,7 +42,7 @@ func runThreadPost(ctx context.Context, config Config, args []string, ports Port
 		return usage(ports.Err, err.Error())
 	}
 	if len(positionals) < 1 || len(positionals) > 2 || strings.TrimSpace(positionals[0]) == "" {
-		return usage(ports.Err, "task post requires <task-id> [<body> | --stdin]")
+		return usage(ports.Err, "thread post requires <thread-id> [<body> | --stdin]")
 	}
 	threadID := strings.TrimSpace(positionals[0])
 	if len(positionals) == 2 && stdinFlag {
@@ -73,7 +73,7 @@ func runThreadPost(ctx context.Context, config Config, args []string, ports Port
 		body = positionals[1]
 	}
 	if strings.TrimSpace(body) == "" && len(refFlags) == 0 {
-		return usage(ports.Err, "task post requires <body>, --stdin, or at least one --ref")
+		return usage(ports.Err, "thread post requires <body>, --stdin, or at least one --ref")
 	}
 	meta, err := parseKeyValues(metaPairs, "meta")
 	if err != nil {
@@ -102,7 +102,7 @@ func runThreadPost(ctx context.Context, config Config, args []string, ports Port
 		return failure(ports.Err, err)
 	}
 	if projectID == "" {
-		return usage(ports.Err, "task post requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
+		return usage(ports.Err, "thread post requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
 	}
 	res, err := threadClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
 		ProjectID: projectID,
@@ -145,7 +145,7 @@ func runThreadWatch(ctx context.Context, config Config, args []string, ports Por
 		return usage(ports.Err, err.Error())
 	}
 	if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
-		return usage(ports.Err, "task watch requires <task-id>")
+		return usage(ports.Err, "thread watch requires <thread-id>")
 	}
 	threadID := strings.TrimSpace(positionals[0])
 	var afterSeq uint64
@@ -175,7 +175,7 @@ func runThreadWatch(ctx context.Context, config Config, args []string, ports Por
 		return failure(ports.Err, err)
 	}
 	if projectID == "" {
-		return usage(ports.Err, "task watch requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
+		return usage(ports.Err, "thread watch requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
 	}
 	stream, err := threadClient.StreamThread(ctx, client.ThreadStreamRequest{
 		ProjectID:   projectID,

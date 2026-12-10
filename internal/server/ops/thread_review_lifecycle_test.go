@@ -934,10 +934,10 @@ func TestTaskParentIDValidationFilteringEventsAndSpecMaterialization(t *testing.
 	}
 	var listFiltered api.ThreadListResult
 	decodeResult(t, listFilteredRaw, &listFiltered)
-	if len(listFiltered.Tasks) != 2 {
-		t.Fatalf("filtered thread.list = %+v; want 2 children", listFiltered.Tasks)
+	if len(listFiltered.Threads) != 2 {
+		t.Fatalf("filtered thread.list = %+v; want 2 children", listFiltered.Threads)
 	}
-	for _, summary := range listFiltered.Tasks {
+	for _, summary := range listFiltered.Threads {
 		if summary.ParentID != parent.ThreadID {
 			t.Fatalf("summary parent_id = %q; want %q", summary.ParentID, parent.ThreadID)
 		}

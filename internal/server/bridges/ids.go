@@ -56,9 +56,9 @@ func (ids *IDs) NewContentID() (string, error) {
 	return ids.allocate("content")
 }
 
-// NewThreadID allocates one task identity.
+// NewThreadID allocates one thread identity.
 func (ids *IDs) NewThreadID() (id.ThreadID, error) {
-	value, err := ids.allocate("task")
+	value, err := ids.allocate("thread")
 	return id.ThreadID(value), err
 }
 

@@ -381,7 +381,7 @@ export function ThreadRoom({
     ? parseKvUri(archivedArchiveRef)
     : null;
   const archivedReason = isArchived
-    ? `This task thread is settled (${state.settledInfo?.state ?? task?.state ?? "archived"}) and locked in read-only mode.`
+    ? `This thread is settled (${state.settledInfo?.state ?? task?.state ?? "archived"}) and locked in read-only mode.`
     : null;
 
   if (!projectId || !task) {
@@ -391,10 +391,10 @@ export function ThreadRoom({
           <MessageSquareText className="size-6" />
         </div>
         <h2 className="text-base font-semibold tracking-tight">
-          Select a Task Thread Room
+          Select a Thread Room
         </h2>
         <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
-          Choose a task from the sidebar or create a new task to open its live
+          Choose a thread from the sidebar or create a new thread to open its live
           multiplayer thread room with streaming agent deltas, diffs, CI cards,
           and governance decisions.
         </p>

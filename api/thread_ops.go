@@ -54,7 +54,7 @@ func (request ThreadCreateRequest) Validate() error {
 		return invalid("parent_id is invalid")
 	}
 	if request.Title == "" {
-		return invalid("task title is empty")
+		return invalid("thread title is empty")
 	}
 	if request.PipelineID != "" && !validID(request.PipelineID) {
 		return invalid("pipeline_id is invalid")
@@ -78,7 +78,7 @@ func (result ThreadCreateResult) Validate() error {
 		return invalid("thread_id is invalid")
 	}
 	if result.ContentVersion == 0 || result.LifecycleVersion == 0 {
-		return invalid("task content and lifecycle versions must be positive")
+		return invalid("thread content and lifecycle versions must be positive")
 	}
 	return nil
 }
@@ -184,13 +184,13 @@ func (result ThreadReadResult) Validate() error {
 		return invalid("parent_id is invalid")
 	}
 	if result.Title == "" {
-		return invalid("task title is empty")
+		return invalid("thread title is empty")
 	}
 	if !validThreadState(result.State) {
-		return invalid("unknown task state %q", result.State)
+		return invalid("unknown thread state %q", result.State)
 	}
 	if result.ContentVersion == 0 || result.LifecycleVersion == 0 {
-		return invalid("task content and lifecycle versions must be positive")
+		return invalid("thread content and lifecycle versions must be positive")
 	}
 	if result.SelectedPipeline != "" && !validID(result.SelectedPipeline) {
 		return invalid("selected_pipeline is invalid")
@@ -237,7 +237,7 @@ func (request ThreadEditRequest) Validate() error {
 		return invalid("thread_id is invalid")
 	}
 	if request.Title == "" {
-		return invalid("task title is empty")
+		return invalid("thread title is empty")
 	}
 	return validateThreadMetadata(request.Metadata)
 }
@@ -251,7 +251,7 @@ type ThreadEditResult struct {
 // Validate checks both committed versions.
 func (result ThreadEditResult) Validate() error {
 	if result.ContentVersion == 0 || result.LifecycleVersion == 0 {
-		return invalid("task content and lifecycle versions must be positive")
+		return invalid("thread content and lifecycle versions must be positive")
 	}
 	return nil
 }
@@ -271,7 +271,7 @@ func (request ThreadCommentRequest) Validate() error {
 		return invalid("thread_id is invalid")
 	}
 	if request.Body == "" {
-		return invalid("task comment body is empty")
+		return invalid("thread comment body is empty")
 	}
 	return validateReferences(request.References)
 }
@@ -285,7 +285,7 @@ type ThreadCommentResult struct {
 // Validate checks both committed versions.
 func (result ThreadCommentResult) Validate() error {
 	if result.ContentVersion == 0 || result.LifecycleVersion == 0 {
-		return invalid("task content and lifecycle versions must be positive")
+		return invalid("thread content and lifecycle versions must be positive")
 	}
 	return nil
 }
@@ -319,7 +319,7 @@ type ThreadSelectPipelineResult struct {
 // Validate checks the committed lifecycle version.
 func (result ThreadSelectPipelineResult) Validate() error {
 	if result.LifecycleVersion == 0 {
-		return invalid("task lifecycle version must be positive")
+		return invalid("thread lifecycle version must be positive")
 	}
 	return nil
 }
@@ -361,7 +361,7 @@ func (result ThreadStartResult) Validate() error {
 		return invalid("execution_id is invalid")
 	}
 	if result.LifecycleVersion == 0 {
-		return invalid("task lifecycle version must be positive")
+		return invalid("thread lifecycle version must be positive")
 	}
 	return nil
 }
@@ -416,7 +416,7 @@ func (result ThreadRestartResult) Validate() error {
 		return invalid("superseded_execution is invalid")
 	}
 	if result.LifecycleVersion == 0 {
-		return invalid("task lifecycle version must be positive")
+		return invalid("thread lifecycle version must be positive")
 	}
 	return nil
 }
@@ -445,7 +445,7 @@ func (request ThreadCreateAndStartRequest) Validate() error {
 		return invalid("parent_id is invalid")
 	}
 	if request.Title == "" {
-		return invalid("task title is empty")
+		return invalid("thread title is empty")
 	}
 	if !validID(request.PipelineID) {
 		return invalid("pipeline_id is invalid")
@@ -472,7 +472,7 @@ func (result ThreadCreateAndStartResult) Validate() error {
 		return invalid("execution_id is invalid")
 	}
 	if result.LifecycleVersion == 0 {
-		return invalid("task lifecycle version must be positive")
+		return invalid("thread lifecycle version must be positive")
 	}
 	return nil
 }
@@ -495,7 +495,7 @@ func (request ThreadAskRequest) Validate() error {
 		return invalid("thread_id is invalid")
 	}
 	if request.Question == "" {
-		return invalid("task question is empty")
+		return invalid("thread question is empty")
 	}
 	if !validAssignment(request.Assignment) {
 		return invalid("assignment %q must be role/<role> or service/<id>", request.Assignment)
@@ -519,7 +519,7 @@ func (result ThreadAskResult) Validate() error {
 		return invalid("question_id is invalid")
 	}
 	if result.LifecycleVersion == 0 || result.QuestionVersion == 0 {
-		return invalid("task lifecycle and question versions must be positive")
+		return invalid("thread lifecycle and question versions must be positive")
 	}
 	return nil
 }
@@ -546,7 +546,7 @@ func (request ThreadReplyRequest) Validate() error {
 		return invalid("expected_question_version must be positive")
 	}
 	if request.Answer == "" {
-		return invalid("task answer is empty")
+		return invalid("thread answer is empty")
 	}
 	return nil
 }
@@ -567,7 +567,7 @@ func (result ThreadReplyResult) Validate() error {
 		return invalid("execution_id is invalid")
 	}
 	if result.LifecycleVersion == 0 || result.QuestionVersion == 0 {
-		return invalid("task lifecycle and question versions must be positive")
+		return invalid("thread lifecycle and question versions must be positive")
 	}
 	return nil
 }
@@ -594,7 +594,7 @@ type ThreadCancelResult struct {
 // Validate checks the committed lifecycle version.
 func (result ThreadCancelResult) Validate() error {
 	if result.LifecycleVersion == 0 {
-		return invalid("task lifecycle version must be positive")
+		return invalid("thread lifecycle version must be positive")
 	}
 	return nil
 }
@@ -629,7 +629,7 @@ type ThreadCompleteResult struct {
 // Validate checks the committed lifecycle version.
 func (result ThreadCompleteResult) Validate() error {
 	if result.LifecycleVersion == 0 {
-		return invalid("task lifecycle version must be positive")
+		return invalid("thread lifecycle version must be positive")
 	}
 	return nil
 }
@@ -748,7 +748,7 @@ func (request ThreadListRequest) Validate() error {
 		return invalid("project_id is invalid")
 	}
 	if request.Status != "" && !validThreadState(request.Status) {
-		return invalid("unknown task status %q", request.Status)
+		return invalid("unknown thread status %q", request.Status)
 	}
 	if request.ParentID != "" && !validID(request.ParentID) {
 		return invalid("parent_id is invalid")
@@ -781,10 +781,10 @@ func (view ThreadSummaryView) Validate() error {
 		return invalid("parent_id is invalid")
 	}
 	if view.Title == "" {
-		return invalid("task title is empty")
+		return invalid("thread title is empty")
 	}
 	if !validThreadState(view.State) {
-		return invalid("unknown task state %q", view.State)
+		return invalid("unknown thread state %q", view.State)
 	}
 	if view.SelectedPipeline != "" && !validID(view.SelectedPipeline) {
 		return invalid("selected_pipeline is invalid")
@@ -793,21 +793,21 @@ func (view ThreadSummaryView) Validate() error {
 		return invalid("current_execution is invalid")
 	}
 	if view.ContentVersion == 0 || view.LifecycleVersion == 0 {
-		return invalid("task content and lifecycle versions must be positive")
+		return invalid("thread content and lifecycle versions must be positive")
 	}
 	return nil
 }
 
 // ThreadListResult is the thread.list result.
 type ThreadListResult struct {
-	Tasks      []ThreadSummaryView `json:"threads"`
+	Threads    []ThreadSummaryView `json:"threads"`
 	NextCursor string              `json:"next_cursor,omitempty"`
 }
 
-// Validate checks every task summary and the optional cursor bound.
+// Validate checks every thread summary and the optional cursor bound.
 func (result ThreadListResult) Validate() error {
-	for _, task := range result.Tasks {
-		if err := task.Validate(); err != nil {
+	for _, item := range result.Threads {
+		if err := item.Validate(); err != nil {
 			return err
 		}
 	}
@@ -880,10 +880,10 @@ func validateThreadMetadata(metadata map[string]string) error {
 	}
 	encoded, err := json.Marshal(metadata)
 	if err != nil {
-		return invalid("task metadata cannot be encoded")
+		return invalid("thread metadata cannot be encoded")
 	}
 	if len(encoded) > MaxThreadMetadataBytes {
-		return invalid("task metadata is %d bytes; at most %d are allowed", len(encoded), MaxThreadMetadataBytes)
+		return invalid("thread metadata is %d bytes; at most %d are allowed", len(encoded), MaxThreadMetadataBytes)
 	}
 	return nil
 }

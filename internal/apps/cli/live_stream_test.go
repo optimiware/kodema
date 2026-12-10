@@ -223,7 +223,7 @@ func TestRunWatchProjectLiveAndUntilRequest(t *testing.T) {
 			scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 				switch inv.Operation {
 				case "thread.list":
-					body, _ := json.Marshal(api.ThreadListResult{Tasks: []api.ThreadSummaryView{{ThreadID: "task-1", State: "open", Title: "Deploy"}}})
+					body, _ := json.Marshal(api.ThreadListResult{Threads: []api.ThreadSummaryView{{ThreadID: "task-1", State: "open", Title: "Deploy"}}})
 					return api.Result{Operation: inv.Operation, Body: body}, nil
 				case "execution.list":
 					body, _ := json.Marshal(api.ExecutionListResult{Executions: []api.ExecutionSummary{{ExecutionID: "exec-1", State: "running", ThreadID: "task-1"}}})
@@ -271,7 +271,7 @@ func TestRunWatchProjectLiveAndUntilRequest(t *testing.T) {
 			scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 				switch inv.Operation {
 				case "thread.list":
-					body, _ := json.Marshal(api.ThreadListResult{Tasks: []api.ThreadSummaryView{}})
+					body, _ := json.Marshal(api.ThreadListResult{Threads: []api.ThreadSummaryView{}})
 					return api.Result{Operation: inv.Operation, Body: body}, nil
 				case "execution.list":
 					body, _ := json.Marshal(api.ExecutionListResult{Executions: []api.ExecutionSummary{}})

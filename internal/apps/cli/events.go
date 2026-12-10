@@ -368,7 +368,7 @@ func fetchProjectTasks(ctx context.Context, ports Ports, projectID string) ([]ap
 			return req
 		},
 		func(page api.ThreadListResult) ([]api.ThreadSummaryView, string) {
-			return page.Tasks, page.NextCursor
+			return page.Threads, page.NextCursor
 		},
 	)
 	return tasks, err
@@ -455,7 +455,7 @@ func renderProjectWatchAttention(out io.Writer, format OutputFormat, projectID s
 	}
 	fmt.Fprintln(out, "attention needed:")
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "KIND\tTASK\tEXECUTION\tACTION\tVERSION\tPROMPT/SUMMARY")
+	fmt.Fprintln(tw, "KIND\tTHREAD\tEXECUTION\tACTION\tVERSION\tPROMPT/SUMMARY")
 	for _, item := range items {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
 			orDash(item.Kind),

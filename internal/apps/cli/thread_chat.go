@@ -308,13 +308,13 @@ func validateThreadStateForTurn(taskView api.ThreadReadResult) error {
 	threadID := taskView.ThreadID
 	switch taskView.State {
 	case "cancelled":
-		return fmt.Errorf("task %q is cancelled and cannot run a turn", threadID)
+		return fmt.Errorf("thread %q is cancelled and cannot run a turn", threadID)
 	case "waiting":
 		if taskView.Question != nil && taskView.Question.QuestionID != "" {
-			return fmt.Errorf("task %q is waiting for a reply to question %q; answer via 'kodema thread reply %s --answer <text>'",
+			return fmt.Errorf("thread %q is waiting for a reply to question %q; answer via 'kodema thread reply %s --answer <text>'",
 				threadID, taskView.Question.QuestionID, threadID)
 		}
-		return fmt.Errorf("task %q is waiting for a reply; answer via 'kodema thread reply %s --answer <text>'", threadID, threadID)
+		return fmt.Errorf("thread %q is waiting for a reply; answer via 'kodema thread reply %s --answer <text>'", threadID, threadID)
 	}
 	return nil
 }
@@ -324,7 +324,7 @@ func validateTaskPipelineEligibility(taskView api.ThreadReadResult, resolvedPipe
 		return err
 	}
 	if taskView.State == "done" && resolvedPipeline != "" && taskView.SelectedPipeline != "" && resolvedPipeline == taskView.SelectedPipeline {
-		return fmt.Errorf("task %q is already done on pipeline %q; specify a different pipeline to run a next stage", taskView.ThreadID, resolvedPipeline)
+		return fmt.Errorf("thread %q is already done on pipeline %q; specify a different pipeline to run a next stage", taskView.ThreadID, resolvedPipeline)
 	}
 	return nil
 }
@@ -1054,12 +1054,12 @@ func formatTaskEventLine(evt api.StreamEvent, data map[string]any) string {
 	case "thread.completed":
 		reason := dataStringField(data, "reason")
 		if reason != "" {
-			return fmt.Sprintf("[task] completed: %s", singleLine(reason, 160))
+			return fmt.Sprintf("[thread] completed: %s", singleLine(reason, 160))
 		}
-		return "[task] completed"
+		return "[thread] completed"
 
 	case "thread.cancelled":
-		return "[task] cancelled"
+		return "[thread] cancelled"
 
 	case "action.requested", "request.activated":
 		action := dataStringField(data, "action_name", "name", "action_id")
@@ -1269,7 +1269,7 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 		return usage(ports.Err, err.Error())
 	}
 	if len(positionals) < 1 || strings.TrimSpace(positionals[0]) == "" {
-		return usage(ports.Err, "task prompt requires <task-id> [message]")
+		return usage(ports.Err, "thread prompt requires <thread-id> [message]")
 	}
 	threadID := strings.TrimSpace(positionals[0])
 	if err := (api.ThreadReadRequest{ThreadID: threadID}).Validate(); err != nil {
@@ -1279,7 +1279,7 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 		return usage(ports.Err, "specify either a positional message or --stdin, not both")
 	}
 	if !stdinFlag && len(positionals) == 1 {
-		return usage(ports.Err, "task prompt requires a message argument or --stdin")
+		return usage(ports.Err, "thread prompt requires a message argument or --stdin")
 	}
 
 	pipelineTarget := strings.TrimSpace(pipelineFlag)
@@ -1323,7 +1323,7 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 
 	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" && (pipelineTarget == "" || !noWatchFlag || strings.Contains(pipelineTarget, ".")) {
-		return usage(ports.Err, "task prompt requires --project <id> or KODEMA_PROJECT")
+		return usage(ports.Err, "thread prompt requires --project <id> or KODEMA_PROJECT")
 	}
 
 	var message string
@@ -1340,7 +1340,7 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 		message = strings.Join(positionals[1:], " ")
 	}
 	if strings.TrimSpace(message) == "" {
-		return usage(ports.Err, "task prompt message must not be empty")
+		return usage(ports.Err, "thread prompt message must not be empty")
 	}
 	if ports.Client == nil {
 		return failure(ports.Err, fmt.Errorf("no public client is configured"))
@@ -1566,9 +1566,9 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 			return failure(ports.Err, fmt.Errorf("event stream closed before execution %s reached a terminal state", started.ExecutionID))
 		}
 		if outputFormat == "json" {
-			return failure(ports.Err, fmt.Errorf("failed to read updated task %s after turn: %w", threadID, readErr))
+			return failure(ports.Err, fmt.Errorf("failed to read updated thread %s after turn: %w", threadID, readErr))
 		}
-		fmt.Fprintf(ports.Err, "warning: failed to read updated task %s after turn: %v\n", threadID, readErr)
+		fmt.Fprintf(ports.Err, "warning: failed to read updated thread %s after turn: %v\n", threadID, readErr)
 	} else {
 		if afterTask.ContentVersion > 0 {
 			finalContentVer = afterTask.ContentVersion
@@ -2094,7 +2094,7 @@ func syncThreadState(ctx context.Context, ports Ports, session *chatSession, out
 
 func renderChatHeaderAndThread(out *lockedWriter, taskView api.ThreadReadResult, mode, serviceID, repo string) {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Task %s: %s\n", orDash(taskView.ThreadID), orDash(taskView.Title))
+	fmt.Fprintf(&b, "Thread %s: %s\n", orDash(taskView.ThreadID), orDash(taskView.Title))
 	fmt.Fprintf(&b, "State: %s  Mode: %s", orDash(taskView.State), orDash(mode))
 	if serviceID != "" {
 		fmt.Fprintf(&b, "  Service: %s", serviceID)
@@ -2147,7 +2147,7 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 		return usage(ports.Err, err.Error())
 	}
 	if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
-		return usage(ports.Err, "task chat requires <task-id>")
+		return usage(ports.Err, "thread chat requires <thread-id>")
 	}
 	threadID := strings.TrimSpace(positionals[0])
 	if err := (api.ThreadReadRequest{ThreadID: threadID}).Validate(); err != nil {
@@ -2174,7 +2174,7 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 	}
 	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
-		return usage(ports.Err, "task chat requires --project <id> or KODEMA_PROJECT")
+		return usage(ports.Err, "thread chat requires --project <id> or KODEMA_PROJECT")
 	}
 	if ports.Client == nil {
 		return failure(ports.Err, fmt.Errorf("no public client is configured"))
@@ -2365,7 +2365,7 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 
 	// 3. Read-only --watch mode: stream until context cancellation or stream EOF.
 	if watchFlag {
-		out.Printf("Watching task %s...\n", threadID)
+		out.Printf("Watching thread %s...\n", threadID)
 		select {
 		case <-ctx.Done():
 			return ExitSuccess
@@ -3149,7 +3149,7 @@ func finalizeChatTurn(
 			errOut.Printf("error: event stream closed before execution %s reached a terminal state\n", execID)
 			return
 		}
-		errOut.Printf("warning: failed to read updated task %s after turn: %v\n", session.threadID, readErr)
+		errOut.Printf("warning: failed to read updated thread %s after turn: %v\n", session.threadID, readErr)
 	} else {
 		questionInfo = afterTask.Question
 		if afterTask.State == "waiting" && (finalState == "cancelled" || finalState == "eof" || finalState == "") {

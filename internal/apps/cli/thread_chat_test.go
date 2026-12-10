@@ -1135,7 +1135,7 @@ func TestTaskChatInteractiveCommands(t *testing.T) {
 
 	stdout := out.String()
 	for _, want := range []string{
-		"Task task-chat-1: Interactive thread",
+		"Thread task-chat-1: Interactive thread",
 		"Initial thread message",
 		"note posted",
 		"mode set to plan",
@@ -1184,7 +1184,7 @@ func TestTaskChatEOFCleanExitNoLeaks(t *testing.T) {
 	if active := stream.inNext.Load(); active != 0 {
 		t.Fatalf("SSE reader goroutines still active = %d; want 0", active)
 	}
-	if !strings.Contains(out.String(), "Task task-eof: EOF task") {
+	if !strings.Contains(out.String(), "Thread task-eof: EOF task") {
 		t.Fatalf("stdout missing task header:\n%s", out.String())
 	}
 }
@@ -1244,7 +1244,7 @@ func TestTaskChatWatchModeAndConcurrentEventsRace(t *testing.T) {
 		}
 		text := out.String()
 		for _, want := range []string{
-			"Task task-watch: Watch thread",
+			"Thread task-watch: Watch thread",
 			"Opening note",
 			"[reply] bob: Watching live!",
 			"[progress] opencode (chat): streaming — checking files",
@@ -2165,7 +2165,7 @@ func TestTaskPromptMessageOffsetAndPostTurnReadError(t *testing.T) {
 		if code != cli.ExitSuccess {
 			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
 		}
-		if !strings.Contains(errOut.String(), "warning: failed to read updated task task-rerr") || !strings.Contains(errOut.String(), "backend read timeout") {
+		if !strings.Contains(errOut.String(), "warning: failed to read updated thread task-rerr") || !strings.Contains(errOut.String(), "backend read timeout") {
 			t.Fatalf("stderr missing post-turn thread.read warning:\n%s", errOut.String())
 		}
 	})

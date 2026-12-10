@@ -252,7 +252,7 @@ export function ThreadComposer({
       <div className="rounded-lg border border-input bg-background/80 focus-within:ring-2 focus-within:ring-ring">
         <textarea
           ref={textareaRef}
-          aria-label="Message task thread"
+          aria-label="Message thread"
           value={text}
           disabled={disabled}
           rows={2}

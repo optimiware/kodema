@@ -128,14 +128,14 @@ func runTaskCreate(ctx context.Context, config Config, args []string, ports Port
 	}
 	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
-		return usage(ports.Err, fmt.Sprintf("task %s requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'", subcmd))
+		return usage(ports.Err, fmt.Sprintf("thread %s requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'", subcmd))
 	}
 	if strings.TrimSpace(titleFlag) == "" {
-		return usage(ports.Err, fmt.Sprintf("task %s requires --title <text>", subcmd))
+		return usage(ports.Err, fmt.Sprintf("thread %s requires --title <text>", subcmd))
 	}
 	pipelineTarget := strings.TrimSpace(pipelineFlag)
 	if start && pipelineTarget == "" {
-		return usage(ports.Err, "task run requires --pipeline <name|id>")
+		return usage(ports.Err, "thread run requires --pipeline <name|id>")
 	}
 	inputs, err := parseKeyValues(inputPairs, "input")
 	if err != nil {
@@ -289,7 +289,7 @@ func runTaskShow(ctx context.Context, config Config, args []string, ports Ports,
 		return usage(ports.Err, err.Error())
 	}
 	if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
-		return usage(ports.Err, "task show requires <task-id>")
+		return usage(ports.Err, "thread show requires <thread-id>")
 	}
 	threadID := strings.TrimSpace(positionals[0])
 	format, err := resolveTaskOutputFormat(outputFlag, config)
@@ -393,14 +393,14 @@ func runTaskComment(ctx context.Context, config Config, args []string, ports Por
 		return usage(ports.Err, err.Error())
 	}
 	if len(positionals) < 1 || len(positionals) > 2 || strings.TrimSpace(positionals[0]) == "" {
-		return usage(ports.Err, "task comment requires <task-id> [<body> | --stdin]")
+		return usage(ports.Err, "thread comment requires <thread-id> [<body> | --stdin]")
 	}
 	threadID := strings.TrimSpace(positionals[0])
 	if len(positionals) == 2 && stdinFlag {
 		return usage(ports.Err, "specify only one of positional <body> or --stdin")
 	}
 	if len(positionals) == 1 && !stdinFlag {
-		return usage(ports.Err, "task comment requires <body> or --stdin")
+		return usage(ports.Err, "thread comment requires <body> or --stdin")
 	}
 	expectedVer, err := parsePositiveVersion(expectedVerRaw, "--expected-version")
 	if err != nil {
@@ -424,14 +424,14 @@ func runTaskComment(ctx context.Context, config Config, args []string, ports Por
 			return failure(ports.Err, fmt.Errorf("cannot read comment body from stdin: %w", readErr))
 		}
 		if len(data) > api.MaxRequestBytes {
-			return usage(ports.Err, fmt.Sprintf("task comment body exceeds maximum allowed size of %d bytes", api.MaxRequestBytes))
+			return usage(ports.Err, fmt.Sprintf("thread comment body exceeds maximum allowed size of %d bytes", api.MaxRequestBytes))
 		}
 		body = trimSingleTrailingNewline(string(data))
 	} else {
 		body = positionals[1]
 	}
 	if strings.TrimSpace(body) == "" {
-		return usage(ports.Err, "task comment body is empty")
+		return usage(ports.Err, "thread comment body is empty")
 	}
 	normalizedRefs := normalizeCLIReferences(refFlags)
 	req := api.ThreadCommentRequest{
@@ -479,7 +479,7 @@ func runTaskComment(ctx context.Context, config Config, args []string, ports Por
 		return ExitSuccess
 	}
 	if commented.ContentVersion == 0 {
-		fmt.Fprintf(ports.Out, "commented on task %s\n", threadID)
+		fmt.Fprintf(ports.Out, "commented on thread %s\n", threadID)
 		return ExitSuccess
 	}
 	fmt.Fprintf(ports.Out, "thread_id\t%s\ncontent_version\t%d\nlifecycle_version\t%d\n",
@@ -856,7 +856,7 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 		return usage(ports.Err, err.Error())
 	}
 	if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
-		return usage(ports.Err, fmt.Sprintf("task %s requires <task-id>", subcmd))
+		return usage(ports.Err, fmt.Sprintf("thread %s requires <thread-id>", subcmd))
 	}
 	completesThread, err := resolveCompletesThreadFlag(seen, completesThreadFlag, noCompleteFlag)
 	if err != nil {
@@ -1021,7 +1021,7 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 	if restart {
 		var restarted api.ThreadRestartResult
 		if err := json.Unmarshal(result.Body, &restarted); err != nil || restarted.ExecutionID == "" {
-			fmt.Fprintf(ports.Out, "restarted task %s\n", threadID)
+			fmt.Fprintf(ports.Out, "restarted thread %s\n", threadID)
 			return ExitSuccess
 		}
 		fmt.Fprintf(ports.Out, "thread_id\t%s\nexecution_id\t%s\n", threadID, restarted.ExecutionID)
@@ -1033,7 +1033,7 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 	}
 	var started api.ThreadStartResult
 	if err := json.Unmarshal(result.Body, &started); err != nil || started.ExecutionID == "" {
-		fmt.Fprintf(ports.Out, "started task %s\n", threadID)
+		fmt.Fprintf(ports.Out, "started thread %s\n", threadID)
 		return ExitSuccess
 	}
 	fmt.Fprintf(ports.Out, "thread_id\t%s\nexecution_id\t%s\nlifecycle_version\t%d\n",
@@ -1149,7 +1149,7 @@ func resolveInputsFromLatestSucceeded(
 		}
 	}
 	if latest == nil {
-		return nil, fmt.Errorf("task %q has no succeeded execution to read outputs from", threadID)
+		return nil, fmt.Errorf("thread %q has no succeeded execution to read outputs from", threadID)
 	}
 	for _, ref := range refs {
 		foundAction := false
@@ -1223,13 +1223,13 @@ func runTaskAsk(ctx context.Context, config Config, args []string, ports Ports, 
 		threadID = strings.TrimSpace(resolveEnv(deps)("KODEMA_THREAD"))
 	}
 	if threadID == "" {
-		return usage(ports.Err, "task ask requires <task-id> or KODEMA_THREAD")
+		return usage(ports.Err, "thread ask requires <thread-id> or KODEMA_THREAD")
 	}
 	if strings.TrimSpace(questionFlag) == "" {
-		return usage(ports.Err, "task ask requires --question <text>")
+		return usage(ports.Err, "thread ask requires --question <text>")
 	}
 	if strings.TrimSpace(assignmentFlag) == "" {
-		return usage(ports.Err, "task ask requires --to <role/<role>|service/<id>>")
+		return usage(ports.Err, "thread ask requires --to <role/<role>|service/<id>>")
 	}
 	expectedVer, err := parsePositiveVersion(expectedVerRaw, "--expected-version")
 	if err != nil {
@@ -1297,7 +1297,7 @@ func runTaskAsk(ctx context.Context, config Config, args []string, ports Ports, 
 	}
 	var asked api.ThreadAskResult
 	if err := json.Unmarshal(result.Body, &asked); err != nil || asked.LifecycleVersion == 0 {
-		fmt.Fprintf(ports.Out, "asked question on task %s\n", threadID)
+		fmt.Fprintf(ports.Out, "asked question on thread %s\n", threadID)
 		return ExitSuccess
 	}
 	fmt.Fprintf(ports.Out, "thread_id\t%s\n", threadID)
@@ -1332,11 +1332,11 @@ func runTaskReply(ctx context.Context, config Config, args []string, ports Ports
 		return usage(ports.Err, err.Error())
 	}
 	if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
-		return usage(ports.Err, "task reply requires <task-id>")
+		return usage(ports.Err, "thread reply requires <thread-id>")
 	}
 	threadID := strings.TrimSpace(positionals[0])
 	if strings.TrimSpace(answerFlag) == "" {
-		return usage(ports.Err, "task reply requires --answer <text>")
+		return usage(ports.Err, "thread reply requires --answer <text>")
 	}
 	expectedVer, err := parsePositiveVersion(expectedVerRaw, "--expected-version")
 	if err != nil {
@@ -1377,7 +1377,7 @@ func runTaskReply(ctx context.Context, config Config, args []string, ports Ports
 		}
 		if questionID == "" || questionVersion == 0 {
 			if readView.Question == nil {
-				return failure(ports.Err, fmt.Errorf("task %q has no outstanding question", threadID))
+				return failure(ports.Err, fmt.Errorf("thread %q has no outstanding question", threadID))
 			}
 			if questionID == "" {
 				questionID = readView.Question.QuestionID
@@ -1428,7 +1428,7 @@ func runTaskReply(ctx context.Context, config Config, args []string, ports Ports
 	}
 	var replied api.ThreadReplyResult
 	if err := json.Unmarshal(result.Body, &replied); err != nil || replied.ExecutionID == "" {
-		fmt.Fprintf(ports.Out, "replied to task %s\n", threadID)
+		fmt.Fprintf(ports.Out, "replied to thread %s\n", threadID)
 		return ExitSuccess
 	}
 	fmt.Fprintf(ports.Out, "thread_id\t%s\nexecution_id\t%s\nlifecycle_version\t%d\nquestion_version\t%d\n",
@@ -1454,7 +1454,7 @@ func runTaskCancel(ctx context.Context, config Config, args []string, ports Port
 		return usage(ports.Err, err.Error())
 	}
 	if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
-		return usage(ports.Err, "task cancel requires <task-id>")
+		return usage(ports.Err, "thread cancel requires <thread-id>")
 	}
 	threadID := strings.TrimSpace(positionals[0])
 	expectedVer, err := parsePositiveVersion(expectedVerRaw, "--expected-version")
@@ -1518,7 +1518,7 @@ func runTaskCancel(ctx context.Context, config Config, args []string, ports Port
 	}
 	var cancelled api.ThreadCancelResult
 	_ = json.Unmarshal(result.Body, &cancelled)
-	fmt.Fprintf(ports.Out, "cancelled task %s (lifecycle_version=%d)\n", threadID, cancelled.LifecycleVersion)
+	fmt.Fprintf(ports.Out, "cancelled thread %s (lifecycle_version=%d)\n", threadID, cancelled.LifecycleVersion)
 	return ExitSuccess
 }
 
@@ -1542,7 +1542,7 @@ func runTaskComplete(ctx context.Context, config Config, args []string, ports Po
 		return usage(ports.Err, err.Error())
 	}
 	if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
-		return usage(ports.Err, "task complete requires <task-id>")
+		return usage(ports.Err, "thread complete requires <thread-id>")
 	}
 	threadID := strings.TrimSpace(positionals[0])
 	expectedVer, err := parsePositiveVersion(expectedVerRaw, "--expected-version")
@@ -1606,7 +1606,7 @@ func runTaskComplete(ctx context.Context, config Config, args []string, ports Po
 	}
 	var completed api.ThreadCompleteResult
 	_ = json.Unmarshal(result.Body, &completed)
-	fmt.Fprintf(ports.Out, "completed task %s (lifecycle_version=%d)\n", threadID, completed.LifecycleVersion)
+	fmt.Fprintf(ports.Out, "completed thread %s (lifecycle_version=%d)\n", threadID, completed.LifecycleVersion)
 	return ExitSuccess
 }
 
@@ -1656,7 +1656,7 @@ func runTaskList(ctx context.Context, config Config, args []string, ports Ports,
 	}
 	projectID := resolveProject(projectFlag, config, ports, deps)
 	if projectID == "" {
-		return usage(ports.Err, "task list requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
+		return usage(ports.Err, "thread list requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
 	}
 	if ports.Client == nil {
 		return failure(ports.Err, fmt.Errorf("no public client is configured"))
@@ -1679,7 +1679,7 @@ func runTaskList(ctx context.Context, config Config, args []string, ports Ports,
 			return pageReq
 		},
 		func(page api.ThreadListResult) ([]api.ThreadSummaryView, string) {
-			return page.Tasks, page.NextCursor
+			return page.Threads, page.NextCursor
 		},
 	)
 	if err != nil {
@@ -1689,7 +1689,7 @@ func runTaskList(ctx context.Context, config Config, args []string, ports Ports,
 		tasks = []api.ThreadSummaryView{}
 	}
 	if format == OutputJSON {
-		body, err := json.Marshal(api.ThreadListResult{Tasks: tasks})
+		body, err := json.Marshal(api.ThreadListResult{Threads: tasks})
 		if err != nil {
 			return failure(ports.Err, err)
 		}
@@ -1700,7 +1700,7 @@ func runTaskList(ctx context.Context, config Config, args []string, ports Ports,
 	}
 	body := firstBody
 	if pages != 1 {
-		body, err = json.Marshal(api.ThreadListResult{Tasks: tasks})
+		body, err = json.Marshal(api.ThreadListResult{Threads: tasks})
 		if err != nil {
 			return failure(ports.Err, err)
 		}
@@ -1730,7 +1730,7 @@ func fetchThreadChildrenBestEffort(ctx context.Context, ports Ports, projectID, 
 	if err := json.Unmarshal(res.Body, &listed); err != nil {
 		return nil, err
 	}
-	return listed.Tasks, nil
+	return listed.Threads, nil
 }
 
 func renderTaskListTable(ports Ports, result api.Result) int {

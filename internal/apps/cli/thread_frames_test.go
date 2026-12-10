@@ -168,7 +168,7 @@ func TestThreadPostWatchAndUnifiedShow(t *testing.T) {
 		tr := &fakeThreadTransport{
 			invokeFn: func(_ context.Context, inv api.Invocation) (api.Result, error) {
 				body, _ := json.Marshal(api.ThreadListResult{
-					Tasks: []api.ThreadSummaryView{
+					Threads: []api.ThreadSummaryView{
 						{ThreadID: "thr-child", ParentID: "thr-epic", Title: "Child task", State: "open"},
 						{ThreadID: "thr-epic", Title: "Parent epic", State: "open"},
 					},
@@ -205,7 +205,7 @@ func TestThreadPostWatchAndUnifiedShow(t *testing.T) {
 					return api.Result{Operation: inv.Operation, Body: body}, nil
 				case "thread.list":
 					body, _ := json.Marshal(api.ThreadListResult{
-						Tasks: []api.ThreadSummaryView{
+						Threads: []api.ThreadSummaryView{
 							{ThreadID: "thr-child-1", ParentID: "thr-epic", Title: "Sub-item 1", State: "waiting"},
 						},
 					})

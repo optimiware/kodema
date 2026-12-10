@@ -657,10 +657,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Publish a durable frame or ephemeral live pulse to a task thread room
-         * @description Authorized task thread publish endpoint. Posts a flat durable ThreadPublishRequest frame by default, or an ephemeral delta/presence live pulse when ephemeral=true. Author and timestamp are derived server-side.
+         * Publish a durable frame or ephemeral live pulse to a thread room
+         * @description Authorized thread publish endpoint. Posts a flat durable ThreadPublishRequest frame by default, or an ephemeral delta/presence live pulse when ephemeral=true. Author and timestamp are derived server-side.
          */
-        post: operations["task.thread.publish"];
+        post: operations["thread.frames.publish"];
         delete?: never;
         options?: never;
         head?: never;
@@ -675,10 +675,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Stream durable frames and live pulses for a task thread room over SSE
-         * @description Authorized Server-Sent Events stream for a task thread room. Emits frame, caught_up, live, live_overflow, and terminal settled events. Supply Bearer authentication in the Authorization header only.
+         * Stream durable frames and live pulses for a thread room over SSE
+         * @description Authorized Server-Sent Events stream for a thread room. Emits frame, caught_up, live, live_overflow, and terminal settled events. Supply Bearer authentication in the Authorization header only.
          */
-        get: operations["task.thread.stream"];
+        get: operations["thread.frames.stream"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4793,7 +4793,7 @@ export interface operations {
             503: components["responses"]["DependencyUnavailableError"];
         };
     };
-    "task.thread.publish": {
+    "thread.frames.publish": {
         parameters: {
             query?: {
                 /** @description When true, publishes an ephemeral live frame (delta or presence) over Core NATS without JetStream persistence. */
@@ -4833,7 +4833,7 @@ export interface operations {
             503: components["responses"]["DependencyUnavailableError"];
         };
     };
-    "task.thread.stream": {
+    "thread.frames.stream": {
         parameters: {
             query?: {
                 /** @description Resume strictly after this durable thread sequence number. */

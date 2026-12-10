@@ -195,7 +195,7 @@ export function Sidebar({
             ? `${err.code}: ${err.message}`
             : err instanceof Error
               ? err.message
-              : "Failed to load tasks",
+              : "Failed to load threads",
         );
         return null;
       } finally {
@@ -355,7 +355,7 @@ export function Sidebar({
               size="icon"
               variant="ghost"
               className="size-6"
-              aria-label="Refresh projects and tasks"
+              aria-label="Refresh projects and threads"
               disabled={!connected || projectsLoading || tasksLoading}
               onClick={() => {
                 void loadProjects();
@@ -412,11 +412,11 @@ export function Sidebar({
 
       <Separator />
 
-      {/* Tasks Header, Search, Filter Tabs */}
+      {/* Threads Header, Search, Filter Tabs */}
       <div className="space-y-2 p-3">
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-            Tasks
+            Threads
           </span>
           <Button
             type="button"
@@ -427,17 +427,17 @@ export function Sidebar({
             onClick={() => setNewTaskOpen(true)}
           >
             <Plus className="size-3" />
-            New Task
+            New Thread
           </Button>
         </div>
 
         <div className="relative">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
-            aria-label="Filter tasks"
+            aria-label="Filter threads"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search tasks…"
+            placeholder="Search threads…"
             className="h-7 pl-8 text-xs"
             disabled={!selectedProjectId}
           />
@@ -482,19 +482,19 @@ export function Sidebar({
 
           {!connected ? (
             <div className="px-2 py-6 text-center text-xs text-muted-foreground">
-              Connect to a Kodema server to browse projects and live task rooms.
+              Connect to a Kodema server to browse projects and live thread rooms.
             </div>
           ) : !selectedProjectId ? (
             <div className="px-2 py-6 text-center text-xs text-muted-foreground">
-              Select or create a project to view tasks.
+              Select or create a project to view threads.
             </div>
           ) : visibleTasks.length === 0 ? (
             <div className="px-2 py-8 text-center text-xs text-muted-foreground">
               {tasksLoading
-                ? "Loading tasks…"
+                ? "Loading threads…"
                 : tasks.length === 0
-                  ? "No tasks in this project yet."
-                  : "No tasks match your filter."}
+                  ? "No threads in this project yet."
+                  : "No threads match your filter."}
             </div>
           ) : (
             groupSidebarThreadsHierarchy(visibleTasks).map(({ item: task, depth }) => {

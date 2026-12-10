@@ -273,8 +273,8 @@ func TestDiscoveryAndListOperationsEndToEnd(t *testing.T) {
 	}
 	var allTasks api.ThreadListResult
 	decodeResult(t, allTasksRaw, &allTasks)
-	if len(allTasks.Tasks) != 2 {
-		t.Fatalf("thread.list all = %+v; want 2 tasks", allTasks)
+	if len(allTasks.Threads) != 2 {
+		t.Fatalf("thread.list all = %+v; want 2 threads", allTasks)
 	}
 
 	openTasksRaw, err := h.invoke(t, testToken, "thread.list", `{"status":"open"}`, map[string]string{"project": testProject})
@@ -283,7 +283,7 @@ func TestDiscoveryAndListOperationsEndToEnd(t *testing.T) {
 	}
 	var openTasks api.ThreadListResult
 	decodeResult(t, openTasksRaw, &openTasks)
-	if len(openTasks.Tasks) != 1 || openTasks.Tasks[0].Title != "Second task" || openTasks.Tasks[0].State != "open" {
+	if len(openTasks.Threads) != 1 || openTasks.Threads[0].Title != "Second task" || openTasks.Threads[0].State != "open" {
 		t.Fatalf("thread.list open = %+v; want only Second task", openTasks)
 	}
 

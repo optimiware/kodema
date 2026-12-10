@@ -145,7 +145,7 @@ func runExecutionList(ctx context.Context, config Config, args []string, ports P
 	)
 	spec := newArgSpec()
 	spec.stringFlag(&projectFlag, "--project", "-p")
-	spec.stringFlag(&taskFlag, "--task")
+	spec.stringFlag(&taskFlag, "--thread", "--task")
 	spec.stringFlag(&pipelineFlag, "--pipeline")
 	spec.stringFlag(&stateFlag, "--state", "--status")
 	spec.stringFlag(&outputFlag, "--output")
@@ -218,7 +218,7 @@ func runExecutionList(ctx context.Context, config Config, args []string, ports P
 	}
 
 	tw := tabwriter.NewWriter(ports.Out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "EXECUTION\tSTATE\tVERSION\tTASK\tPIPELINE")
+	fmt.Fprintln(tw, "EXECUTION\tSTATE\tVERSION\tTHREAD\tPIPELINE")
 	for _, item := range executions {
 		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n",
 			orDash(item.ExecutionID),

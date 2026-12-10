@@ -539,7 +539,7 @@ export function InspectorDrawer({
         },
       });
       setCompleteReason("");
-      setActionFeedback("Task marked as completed.");
+      setActionFeedback("Thread marked as completed.");
       onTaskMutated();
       await loadTaskDetail();
     } catch (err) {
@@ -561,7 +561,7 @@ export function InspectorDrawer({
           input: {},
         },
       });
-      setActionFeedback("Task cancelled.");
+      setActionFeedback("Thread cancelled.");
       onTaskMutated();
       await loadTaskDetail();
     } catch (err) {
@@ -725,7 +725,7 @@ export function InspectorDrawer({
 
       {!projectId || !threadId ? (
         <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-muted-foreground">
-          Select a task to inspect its overview, KV diffs/artifacts, and
+          Select a thread to inspect its overview, KV diffs/artifacts, and
           execution logs.
         </div>
       ) : (
@@ -788,7 +788,7 @@ export function InspectorDrawer({
 
                       <div className="grid grid-cols-2 gap-2 rounded-md border border-border/70 bg-muted/20 p-2.5 text-[11px]">
                         <div>
-                          <div className="text-muted-foreground">Task ID</div>
+                          <div className="text-muted-foreground">Thread ID</div>
                           <div className="truncate font-mono text-foreground">
                             {taskDetail.thread_id}
                           </div>
@@ -1052,7 +1052,7 @@ export function InspectorDrawer({
                 ) : taskLoading ? (
                   <div className="flex items-center gap-2 py-8 text-muted-foreground">
                     <Loader2 className="size-4 animate-spin" />
-                    Loading task overview…
+                    Loading thread overview…
                   </div>
                 ) : null}
               </div>
@@ -1223,7 +1223,7 @@ export function InspectorDrawer({
                     <p className="text-[11px] text-muted-foreground">
                       {executionsLoading
                         ? "Loading executions…"
-                        : "No executions found for this task."}
+                        : "No executions found for this thread."}
                     </p>
                   ) : (
                     <div className="space-y-1">

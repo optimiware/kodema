@@ -296,7 +296,7 @@ func TestGatewayBudget_TaskScopeAndConcurrency(t *testing.T) {
 			t.Fatalf("upstream calls = %d; want 1", got)
 		}
 		evs := budgetEvents.list()
-		if len(evs) != 1 || evs[0].ScopeKind != "task" || evs[0].ThreadID != "task-1" {
+		if len(evs) != 1 || evs[0].ScopeKind != "thread" || evs[0].ThreadID != "task-1" {
 			t.Fatalf("budget events = %+v; want task/task-1 event", evs)
 		}
 	})

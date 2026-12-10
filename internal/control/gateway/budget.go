@@ -157,7 +157,7 @@ type BudgetExceededEvent struct {
 	ActionID    id.ActionID
 	ThreadID    id.ThreadID
 	Model       string
-	ScopeKind   string // "action", "execution", or "task"
+	ScopeKind   string // "action", "execution", or "thread"
 	LimitKind   string // "tokens" or "cost_usd"
 	UsedTokens  int64
 	MaxTokens   int64
@@ -418,7 +418,7 @@ func (tracker *BudgetTracker) CheckAndAcquire(ctx context.Context, req BudgetChe
 	if err := checkScope("execution", true, execCostActive, execTokens, execCostUSD, execLimit); err != nil {
 		return noop, err
 	}
-	if err := checkScope("task", execCtx.ThreadID != "", taskCostActive, taskTokens, taskCostUSD, taskLimit); err != nil {
+	if err := checkScope("thread", execCtx.ThreadID != "", taskCostActive, taskTokens, taskCostUSD, taskLimit); err != nil {
 		return noop, err
 	}
 
@@ -805,7 +805,7 @@ func (recorder *StoreBudgetEventRecorder) RecordBudgetExceeded(ctx context.Conte
 		return err
 	}
 	subjectID := string(ev.ExecutionID)
-	if ev.ScopeKind == "task" && ev.ThreadID != "" {
+	if ev.ScopeKind == "thread" && ev.ThreadID != "" {
 		subjectID = string(ev.ThreadID)
 	}
 	envelope := event.Envelope{

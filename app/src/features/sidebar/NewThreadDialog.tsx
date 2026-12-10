@@ -155,7 +155,7 @@ export function NewThreadDialog({
       } else if (err instanceof Error) {
         setError(err.message);
       } else {
-        setError("Failed to create task");
+        setError("Failed to create thread");
       }
     } finally {
       setSubmitting(false);
@@ -166,9 +166,9 @@ export function NewThreadDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>New Task</DialogTitle>
+          <DialogTitle>New Thread</DialogTitle>
           <DialogDescription>
-            Create a task thread room in project{" "}
+            Create a thread room in project{" "}
             <span className="font-mono text-foreground">{projectId}</span>,
             optionally attaching or starting a pipeline.
           </DialogDescription>
@@ -315,7 +315,7 @@ export function NewThreadDialog({
               )}
               {startImmediately && pipelineId !== NO_PIPELINE_VALUE
                 ? "Create & Start"
-                : "Create Task"}
+                : "Create Thread"}
             </Button>
           </DialogFooter>
         </form>

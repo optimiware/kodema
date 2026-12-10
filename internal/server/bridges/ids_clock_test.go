@@ -68,7 +68,7 @@ func TestIDsAllocateDistinctTypedIdentities(t *testing.T) {
 	}
 	prefixes := map[string]string{
 		string(event): "event-", string(receipt): "receipt-", string(execution): "execution-",
-		string(principal): "principal-", string(task): "task-", string(question): "question-",
+		string(principal): "principal-", string(task): "thread-", string(question): "question-",
 		string(secretID): "secret-", row: "row-", string(usage): "usage-",
 	}
 	for value, prefix := range prefixes {

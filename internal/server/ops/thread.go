@@ -117,7 +117,7 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				})
 			}
 			return respond(call, api.ThreadListResult{
-				Tasks:      tasks,
+				Threads:    tasks,
 				NextCursor: committed.Next,
 			})
 		}),

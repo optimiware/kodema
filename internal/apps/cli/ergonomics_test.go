@@ -218,7 +218,7 @@ func TestRunExecutionList(t *testing.T) {
 	if code != cli.ExitSuccess {
 		t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
 	}
-	for _, want := range []string{"EXECUTION", "STATE", "VERSION", "TASK", "PIPELINE", "exec-1", "task-1", "pipeline-1", "exec-2"} {
+	for _, want := range []string{"EXECUTION", "STATE", "VERSION", "THREAD", "PIPELINE", "exec-1", "task-1", "pipeline-1", "exec-2"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("execution list missing %q:\n%s", want, out.String())
 		}
@@ -888,7 +888,7 @@ func TestResolveEnvPrecedenceAcrossCommands(t *testing.T) {
 			var req api.ThreadListRequest
 			_ = json.Unmarshal(inv.Request.Input, &req)
 			capturedProject = req.ProjectID
-			body, _ := json.Marshal(api.ThreadListResult{Tasks: []api.ThreadSummaryView{}})
+			body, _ := json.Marshal(api.ThreadListResult{Threads: []api.ThreadSummaryView{}})
 			return api.Result{Operation: inv.Operation, Body: body}, nil
 		}}
 		ports, _, errOut := testPorts(transport)

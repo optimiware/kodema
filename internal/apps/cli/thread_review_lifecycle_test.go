@@ -67,7 +67,7 @@ func TestCLITaskCompleteParentAndCompletesThreadFlags(t *testing.T) {
 		if completeVersion != 4 || completeReq.ThreadID != "task-1" || completeReq.Reason != "all stages verified" {
 			t.Fatalf("thread.complete sent ver=%d req=%+v", completeVersion, completeReq)
 		}
-		if !strings.Contains(out.String(), "completed task task-1 (lifecycle_version=5)") {
+		if !strings.Contains(out.String(), "completed thread task-1 (lifecycle_version=5)") {
 			t.Fatalf("stdout = %q", out.String())
 		}
 	})
@@ -125,7 +125,7 @@ func TestCLITaskCompleteParentAndCompletesThreadFlags(t *testing.T) {
 					return api.Result{Operation: inv.Operation, Body: body}, nil
 				case "thread.list":
 					_ = json.Unmarshal(inv.Request.Input, &listReq)
-					body, _ := json.Marshal(api.ThreadListResult{Tasks: []api.ThreadSummaryView{
+					body, _ := json.Marshal(api.ThreadListResult{Threads: []api.ThreadSummaryView{
 						{ThreadID: "task-c1", ParentID: "task-p1", Title: "Child 1", State: "open", ContentVersion: 1, LifecycleVersion: 1},
 					}})
 					return api.Result{Operation: inv.Operation, Body: body}, nil
