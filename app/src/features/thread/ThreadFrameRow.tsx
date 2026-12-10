@@ -136,7 +136,7 @@ function DiffFrameCard({
     .find((p) => p !== null);
 
   return (
-    <div className="my-1.5 rounded-lg border border-sky-500/25 bg-sky-950/20 p-3">
+    <div className="my-1.5 rounded-[2px] border border-border border-l-2 border-l-sky-400 bg-card px-3 py-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
@@ -241,14 +241,14 @@ function CiFrameCard({
   return (
     <div
       className={cn(
-        "my-1.5 rounded-lg border p-3",
+        "my-1 rounded-[2px] border border-border/70 border-l-2 bg-card/60 px-2.5 py-1.5",
         isPass
-          ? "border-emerald-500/30 bg-emerald-950/20"
+          ? "border-l-emerald-400"
           : isFail
-            ? "border-destructive/40 bg-destructive/10"
+            ? "border-l-rose-400"
             : isRunning
-              ? "border-amber-500/30 bg-amber-950/20"
-              : "border-border bg-muted/30",
+              ? "border-l-amber-400"
+              : "border-l-muted-foreground/40",
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -353,14 +353,14 @@ function DecisionBanner({
   return (
     <div
       className={cn(
-        "my-2 rounded-lg border px-3.5 py-2.5",
+        "my-1.5 rounded-[2px] border border-border border-l-2 bg-card px-3 py-2",
         isApproved
-          ? "border-emerald-500/35 bg-emerald-500/10"
+          ? "border-l-emerald-400"
           : isRejected
-            ? "border-destructive/40 bg-destructive/10"
+            ? "border-l-rose-400"
             : isRevise
-              ? "border-amber-500/35 bg-amber-500/10"
-              : "border-violet-500/35 bg-violet-500/10",
+              ? "border-l-amber-400"
+              : "border-l-violet-400",
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -459,22 +459,22 @@ export function ThreadFrameRow({
   return (
     <div
       className={cn(
-        "group flex gap-3 rounded-lg px-2.5 py-2 transition-colors hover:bg-muted/30",
+        "group flex gap-3 border-b border-border/40 px-2 py-3 transition-colors hover:bg-card/60",
         frame.pending && !frame.failed && "opacity-75",
-        frame.failed && "border border-destructive/40 bg-destructive/5",
+        frame.failed && "border-l-2 border-l-destructive bg-destructive/5",
       )}
     >
       {/* Avatar */}
       <div
         title={authorDisplay.title}
         className={cn(
-          "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border text-xs font-semibold",
+          "mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-[3px] border text-[10px] font-semibold",
           isAgent
-            ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-300"
-            : colorClassForAuthor(frame.author),
+            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
+            : "border-border bg-secondary text-muted-foreground",
         )}
       >
-        {isAgent ? <Bot className="size-4" /> : authorDisplay.initials}
+        {isAgent ? <Bot className="size-3.5" /> : authorDisplay.initials}
       </div>
 
       {/* Message Body */}

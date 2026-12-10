@@ -15,7 +15,7 @@ export function SelectTrigger({
     <BaseSelect.Trigger
       data-slot="select-trigger"
       className={cn(
-        "flex h-8 w-full items-center justify-between gap-2 rounded-md border border-input bg-background/60 px-2.5 py-1 text-xs text-foreground shadow-xs transition-colors outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer",
+        "flex h-7 w-full items-center justify-between gap-2 rounded-[3px] border border-input bg-transparent px-2.5 py-1 text-xs text-foreground transition-colors outline-none hover:bg-accent/60 focus-visible:border-ring disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer",
         className,
       )}
       {...props}
@@ -44,7 +44,7 @@ export function SelectContent({
         <BaseSelect.Popup
           data-slot="select-content"
           className={cn(
-            "min-w-[var(--anchor-width)] max-h-72 overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-xl outline-none",
+            "min-w-[var(--anchor-width)] max-h-72 overflow-y-auto rounded-[3px] border border-border bg-popover p-1 text-popover-foreground shadow-lg outline-none",
             className,
           )}
           {...props}

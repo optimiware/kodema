@@ -387,16 +387,14 @@ export function ThreadRoom({
   if (!projectId || !task) {
     return (
       <main className="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-        <div className="flex size-12 items-center justify-center rounded-xl border border-border bg-muted/40 text-muted-foreground">
-          <MessageSquareText className="size-6" />
+        <div className="flex size-10 items-center justify-center rounded-[3px] border border-border bg-card text-muted-foreground">
+          <MessageSquareText className="size-4" />
         </div>
-        <h2 className="text-base font-semibold tracking-tight">
-          Select a Thread Room
+        <h2 className="text-sm font-medium tracking-tight">
+          No thread selected
         </h2>
-        <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
-          Choose a thread from the sidebar or create a new thread to open its live
-          multiplayer thread room with streaming agent deltas, diffs, CI cards,
-          and governance decisions.
+        <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
+          Select a thread from the sidebar or create a new one.
         </p>
       </main>
     );
@@ -404,22 +402,19 @@ export function ThreadRoom({
 
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-background">
-      {/* Thread Header */}
-      <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border px-4">
+      {/* Thread Header (h-10 aligned with Sidebar & Inspector) */}
+      <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-border px-4">
         <div className="flex min-w-0 items-center gap-2">
-          <Hash className="size-4 shrink-0 text-muted-foreground" />
-          <h1 className="truncate text-sm font-semibold tracking-tight">
+          <Hash className="size-3.5 shrink-0 text-muted-foreground" />
+          <h1 className="truncate text-xs font-semibold tracking-tight">
             {task.title}
           </h1>
-          <Badge variant={taskStateBadgeVariant(task.state)} className="text-[10px]">
+          <Badge variant={taskStateBadgeVariant(task.state)}>
             {state.settledInfo?.state ?? task.state}
           </Badge>
-          <span className="hidden truncate font-mono text-[11px] text-muted-foreground md:inline">
-            {task.thread_id}
-          </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2.5">
           {/* Active Participants */}
           {state.presence.length > 0 && (
             <div
@@ -429,39 +424,37 @@ export function ThreadRoom({
                   return `${display.label}${p.status ? ` (${p.status})` : ""}`;
                 })
                 .join(", ")}
-              className="flex items-center gap-1.5 rounded-full border border-border bg-muted/40 px-2.5 py-0.5 text-[11px] text-muted-foreground"
+              className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground"
             >
               <Users className="size-3 text-emerald-400" />
-              <span>{state.presence.length} active</span>
+              <span>{state.presence.length}</span>
             </div>
           )}
 
           {/* Stream Status */}
           {state.streamStatus === "live" ? (
-            <Badge variant="success" className="text-[10px]">
-              <Radio className="size-2.5 animate-pulse" />
-              Live
-            </Badge>
+            <span className="inline-flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
+              <span className="size-1.5 rounded-full bg-emerald-400" />
+              live
+            </span>
           ) : state.streamStatus === "settled" ? (
-            <Badge variant="secondary" className="text-[10px]">
+            <Badge variant="secondary">
               <Archive className="size-2.5" />
-              Archived
+              archived
             </Badge>
           ) : state.streamStatus === "reconnecting" ||
             state.streamStatus === "connecting" ||
             state.streamStatus === "replaying" ? (
-            <Badge variant="warning" className="text-[10px]">
+            <span className="inline-flex items-center gap-1.5 font-mono text-[10px] text-amber-300">
               <RefreshCw className="size-2.5 animate-spin" />
               {state.streamStatus === "reconnecting"
-                ? `Reconnecting #${state.reconnectAttempt}`
+                ? `retry #${state.reconnectAttempt}`
                 : state.streamStatus === "replaying"
-                  ? "Replaying…"
-                  : "Connecting…"}
-            </Badge>
+                  ? "replaying"
+                  : "connecting"}
+            </span>
           ) : state.streamStatus === "error" ? (
-            <Badge variant="destructive" className="text-[10px]">
-              Disconnected
-            </Badge>
+            <Badge variant="destructive">disconnected</Badge>
           ) : null}
         </div>
       </div>

@@ -3,18 +3,16 @@ import type { HTMLAttributes } from "react";
 import { cn } from "@/lib/utils";
 
 const badgeVariants = cva(
-  "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium transition-colors",
+  "inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none tracking-tight transition-colors",
   {
     variants: {
       variant: {
         default: "border-transparent bg-primary text-primary-foreground",
-        secondary: "border-transparent bg-secondary text-secondary-foreground",
-        outline: "border-border text-foreground",
-        success:
-          "border-emerald-500/30 bg-emerald-500/15 text-emerald-300",
-        warning: "border-amber-500/30 bg-amber-500/15 text-amber-300",
-        destructive:
-          "border-destructive/30 bg-destructive/15 text-destructive-foreground",
+        secondary: "border-border bg-transparent text-muted-foreground",
+        outline: "border-border bg-transparent text-foreground",
+        success: "border-emerald-500/25 bg-emerald-500/5 text-emerald-400",
+        warning: "border-amber-500/25 bg-amber-500/5 text-amber-300",
+        destructive: "border-destructive/30 bg-destructive/10 text-rose-400",
       },
     },
     defaultVariants: {

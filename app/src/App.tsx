@@ -1,14 +1,10 @@
 import type { StreamEvent, ThreadFrame } from "@kodema/sdk";
 import {
   PanelRight,
-  RefreshCw,
   Settings2,
-  ShieldAlert,
-  ShieldCheck,
   Terminal,
 } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConnectionSettingsDialog } from "@/features/auth/ConnectionSettingsDialog";
 import { useAuthSession } from "@/features/auth/useAuthSession";
@@ -81,63 +77,68 @@ export function App() {
   }, []);
 
   const isConnected = auth.status === "connected" && auth.whoami !== null;
+  const isMacDesktop =
+    auth.isElectron &&
+    typeof navigator !== "undefined" &&
+    /Mac/i.test(navigator.platform || navigator.userAgent);
+  const hostLabel = auth.config.baseUrl.replace(/^https?:\/\//, "");
 
   return (
     <div className="flex h-full w-full flex-col bg-background text-foreground">
         {/* Top Bar */}
-        <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border px-4">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
-              <Terminal className="size-4" />
-            </div>
-            <span className="text-sm font-semibold tracking-tight">Kodema</span>
-            <Badge variant="outline" className="hidden sm:inline-flex">
-              {auth.isElectron ? "Desktop" : "Web Dev"}
-            </Badge>
-
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-md transition-opacity hover:opacity-85 cursor-pointer"
-            >
-              {isConnected && auth.whoami ? (
-                <Badge
-                  variant="success"
-                  title={auth.whoami.principal_id}
-                >
-                  <ShieldCheck className="size-3" />
-                  {formatAuthorDisplay(auth.whoami.principal_id).label}
-                </Badge>
-              ) : auth.status === "connecting" ? (
-                <Badge variant="secondary">
-                  <RefreshCw className="size-3 animate-spin" />
-                  Connecting…
-                </Badge>
-              ) : auth.status === "error" ? (
-                <Badge variant="destructive">
-                  <ShieldAlert className="size-3" />
-                  Disconnected
-                </Badge>
-              ) : (
-                <Badge variant="secondary">Sign in</Badge>
-              )}
-            </button>
-
-            <span className="hidden truncate font-mono text-[11px] text-muted-foreground lg:inline">
-              {auth.config.baseUrl}
+        <header
+          className={`flex h-10 shrink-0 items-center justify-between gap-3 border-b border-border bg-card pr-3 ${
+            isMacDesktop ? "titlebar-drag select-none pl-[80px]" : "pl-3"
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <Terminal className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="text-xs font-semibold tracking-tight text-foreground">
+              Kodema
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            <Button
+          <div className="titlebar-no-drag flex shrink-0 items-center gap-1">
+            <button
               type="button"
-              size="sm"
-              variant="outline"
               onClick={() => setSettingsOpen(true)}
+              title={
+                isConnected && auth.whoami
+                  ? `${auth.whoami.principal_id} — ${auth.config.baseUrl}`
+                  : auth.config.baseUrl
+              }
+              className="inline-flex h-7 items-center gap-2 rounded-[3px] border border-transparent px-2 text-[11px] text-muted-foreground transition-colors hover:border-border hover:bg-accent hover:text-foreground cursor-pointer"
             >
-              <Settings2 className="size-3.5" />
-              Connection
-            </Button>
+              <span
+                className={`size-1.5 shrink-0 rounded-full ${
+                  isConnected
+                    ? "bg-emerald-400"
+                    : auth.status === "connecting"
+                      ? "bg-amber-400 animate-pulse"
+                      : auth.status === "error"
+                        ? "bg-rose-400"
+                        : "bg-muted-foreground/50"
+                }`}
+              />
+              {isConnected && auth.whoami ? (
+                <>
+                  <span className="font-medium text-foreground">
+                    {formatAuthorDisplay(auth.whoami.principal_id).label}
+                  </span>
+                  <span className="hidden font-mono text-[10px] text-muted-foreground/80 md:inline">
+                    {hostLabel}
+                  </span>
+                </>
+              ) : auth.status === "connecting" ? (
+                <span>Connecting…</span>
+              ) : auth.status === "error" ? (
+                <span className="text-rose-400">Disconnected</span>
+              ) : (
+                <span>Sign in</span>
+              )}
+              <Settings2 className="size-3 opacity-60" />
+            </button>
+
             <Button
               type="button"
               size="icon"

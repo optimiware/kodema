@@ -1916,8 +1916,10 @@ function createMainWindow(): BrowserWindow {
     minWidth: 1024,
     minHeight: 640,
     title: "Kodema",
-    backgroundColor: "#09090b",
+    backgroundColor: "#0a0a0c",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
+    trafficLightPosition:
+      process.platform === "darwin" ? { x: 14, y: 13 } : undefined,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,

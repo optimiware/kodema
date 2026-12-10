@@ -165,23 +165,21 @@ export function ThreadComposer({
 
   if (archivedReason) {
     return (
-      <div className="border-t border-border bg-muted/30 px-4 py-3">
-        <div className="flex items-center gap-2 rounded-lg border border-border bg-background/60 px-3 py-2.5 text-xs text-muted-foreground">
-          <Archive className="size-4 shrink-0 text-amber-400" />
-          <span>{archivedReason}</span>
-        </div>
+      <div className="flex items-center gap-2 border-t border-border bg-card/60 px-4 py-2.5 text-xs text-muted-foreground">
+        <Archive className="size-3.5 shrink-0 text-amber-400" />
+        <span>{archivedReason}</span>
       </div>
     );
   }
 
   return (
-    <div className="relative border-t border-border bg-card/40 px-4 py-3">
+    <div className="relative border-t border-border bg-background">
       {/* Mention autocomplete popover */}
       {showMentionPopover && (
         <div
           role="listbox"
           aria-label="Mention participants"
-          className="absolute right-4 bottom-full left-4 z-30 mb-1.5 max-w-sm rounded-lg border border-border bg-popover p-1 shadow-xl"
+          className="absolute right-4 bottom-full left-4 z-30 mb-1.5 max-w-sm rounded-[3px] border border-border bg-popover p-1 shadow-lg"
         >
           <div className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
             <AtSign className="size-3" />
@@ -215,7 +213,7 @@ export function ThreadComposer({
         <div
           role="listbox"
           aria-label="Slash commands"
-          className="absolute right-4 bottom-full left-4 z-30 mb-1.5 max-w-md rounded-lg border border-border bg-popover p-1 shadow-xl"
+          className="absolute right-4 bottom-full left-4 z-30 mb-1.5 max-w-md rounded-[3px] border border-border bg-popover p-1 shadow-lg"
         >
           <div className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
             <Slash className="size-3" />
@@ -249,14 +247,14 @@ export function ThreadComposer({
         </div>
       )}
 
-      <div className="rounded-lg border border-input bg-background/80 focus-within:ring-2 focus-within:ring-ring">
+      <div className="bg-card/40">
         <textarea
           ref={textareaRef}
           aria-label="Message thread"
           value={text}
           disabled={disabled}
           rows={2}
-          placeholder="Message thread… Type @ to mention or /steer, /pause, /chat"
+          placeholder="Message thread… (@mention, /steer, /pause, /chat)"
           onChange={(e) => {
             setText(e.target.value);
             setCursorPos(e.target.selectionStart ?? e.target.value.length);
@@ -274,10 +272,10 @@ export function ThreadComposer({
             setCursorPos(target.selectionStart ?? text.length);
           }}
           onKeyDown={handleKeyDown}
-          className="block max-h-40 w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-50"
+          className="block max-h-40 w-full resize-none bg-transparent px-4 pt-3 pb-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-50"
         />
 
-        <div className="flex items-center justify-between border-t border-border/50 px-2.5 py-1.5">
+        <div className="flex items-center justify-between border-t border-border/60 px-3 py-1.5">
           <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
             {SLASH_COMMANDS.map((cmd) => (
               <button
@@ -285,12 +283,12 @@ export function ThreadComposer({
                 type="button"
                 disabled={disabled}
                 onClick={() => applySlashCommand(cmd.command)}
-                className="rounded px-1.5 py-0.5 font-mono text-[10px] hover:bg-accent hover:text-foreground cursor-pointer disabled:opacity-50"
+                className="rounded-[2px] px-1.5 py-0.5 font-mono text-[10px] hover:bg-accent hover:text-foreground cursor-pointer disabled:opacity-50"
               >
                 {cmd.command}
               </button>
             ))}
-            <span className="hidden pl-2 text-[10px] text-muted-foreground/70 sm:inline">
+            <span className="hidden pl-2 text-[10px] text-muted-foreground/60 sm:inline">
               Enter to send · Shift+Enter newline
             </span>
           </div>
@@ -298,11 +296,11 @@ export function ThreadComposer({
           <Button
             type="button"
             size="sm"
-            className="h-7 px-2.5"
+            className="h-6 px-2.5"
             disabled={disabled || !parseComposerInput(text)}
             onClick={submitCurrent}
           >
-            <Send className="size-3.5" />
+            <Send className="size-3" />
             Send
           </Button>
         </div>

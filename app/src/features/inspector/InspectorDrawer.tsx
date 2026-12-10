@@ -923,9 +923,9 @@ export function InspectorDrawer({
   const canStartPipeline = canStartPipelineForThread(taskDetail);
 
   return (
-    <aside className="flex w-96 shrink-0 flex-col border-l border-border bg-card/40">
-      <div className="flex h-12 shrink-0 items-center justify-between border-b border-border px-3">
-        <span className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+    <aside className="flex w-96 shrink-0 flex-col border-l border-border bg-card">
+      <div className="flex h-10 shrink-0 items-center justify-between border-b border-border px-3">
+        <span className="text-xs font-medium text-muted-foreground">
           Inspector
         </span>
         {threadId && (
@@ -933,7 +933,7 @@ export function InspectorDrawer({
             type="button"
             size="icon"
             variant="ghost"
-            className="size-6"
+            className="size-6 text-muted-foreground"
             aria-label="Refresh inspector"
             onClick={() => {
               void loadTaskDetail();
@@ -964,8 +964,7 @@ export function InspectorDrawer({
 
       {!projectId || !threadId ? (
         <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-muted-foreground">
-          Select a thread to inspect its overview, KV diffs/artifacts, and
-          execution logs.
+          Select a thread to inspect overview, artifacts, and runs.
         </div>
       ) : (
         <Tabs
@@ -973,29 +972,22 @@ export function InspectorDrawer({
           onValueChange={(val) => onTabChange(val as InspectorTab)}
           className="min-h-0 flex-1"
         >
-          <div className="p-2.5 pb-2">
-            <TabsList className="w-full">
-              <TabsTrigger value="overview">
-                <Info className="size-3.5" />
-                Overview
-              </TabsTrigger>
-              <TabsTrigger value="artifacts">
-                <FileCode2 className="size-3.5" />
-                Artifacts
-                {discoveredRefs.length > 0 && (
-                  <span className="ml-0.5 rounded bg-muted px-1 font-mono text-[10px]">
-                    {discoveredRefs.length}
-                  </span>
-                )}
-              </TabsTrigger>
-              <TabsTrigger value="executions">
-                <Activity className="size-3.5" />
-                Runs
-              </TabsTrigger>
-            </TabsList>
-          </div>
-
-          <Separator />
+          <TabsList className="w-full px-3">
+            <TabsTrigger value="overview">
+              Overview
+            </TabsTrigger>
+            <TabsTrigger value="artifacts">
+              Artifacts
+              {discoveredRefs.length > 0 && (
+                <span className="font-mono text-[10px] opacity-60">
+                  {discoveredRefs.length}
+                </span>
+              )}
+            </TabsTrigger>
+            <TabsTrigger value="executions">
+              Runs
+            </TabsTrigger>
+          </TabsList>
 
           {/* OVERVIEW TAB */}
           <TabsContent value="overview" className="min-h-0 flex-1">

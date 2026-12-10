@@ -5,15 +5,9 @@ import {
   type StreamEvent,
 } from "@kodema/sdk";
 import {
-  AlertCircle,
-  CornerDownRight,
-  FolderKanban,
-  Hash,
   Plus,
-  Radio,
   RefreshCw,
   Search,
-  WifiOff,
 } from "lucide-react";
 import {
   useCallback,
@@ -23,7 +17,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -34,7 +27,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 import { NewThreadDialog } from "./NewThreadDialog";
 import {
@@ -44,7 +36,6 @@ import {
   groupSidebarThreadsHierarchy,
   isSettledThreadState,
   sidebarThreadsReducer,
-  taskStateBadgeVariant,
   type InboxItem,
   type ProjectSseStatus,
   type ProjectView,
@@ -339,132 +330,120 @@ export function Sidebar({
   };
 
   return (
-    <aside className="flex w-72 shrink-0 flex-col border-r border-border bg-card/40">
-      {/* Project Switcher */}
-      <div className="space-y-2 p-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-            <FolderKanban className="size-3.5" />
-            Project
-          </div>
-          <div className="flex items-center gap-1">
-            {sseStatus === "connected" ? (
-              <span
-                title="Live project event stream connected"
-                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300"
-              >
-                <Radio className="size-2.5 animate-pulse" />
-                Live
-              </span>
-            ) : sseStatus === "reconnecting" || sseStatus === "connecting" ? (
-              <span
-                title="Reconnecting to project event stream"
-                className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300"
-              >
-                <RefreshCw className="size-2.5 animate-spin" />
-                {reconnectAttempt > 0 ? `Retry #${reconnectAttempt}` : "Syncing"}
-              </span>
-            ) : connected ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
-                <WifiOff className="size-2.5" />
-                Offline
-              </span>
-            ) : null}
-
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              className="size-6"
-              aria-label="Refresh projects and threads"
-              disabled={!connected || projectsLoading || tasksLoading}
-              onClick={() => {
-                void loadProjects();
-                if (selectedProjectId) {
-                  void loadTasks(selectedProjectId);
-                }
-              }}
+    <aside className="flex w-72 shrink-0 flex-col border-r border-border bg-card">
+      {/* Project Switcher (h-10 aligned with ThreadRoom & Inspector) */}
+      <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border px-2.5">
+        <div className="min-w-0 flex-1">
+          <Select
+            value={selectedProjectId ?? ""}
+            disabled={!connected || projects.length === 0}
+            onValueChange={(val) => {
+              if (val && val !== selectedProjectId) {
+                onSelectTask(null);
+                onSelectProject(val);
+              }
+            }}
+          >
+            <SelectTrigger
+              aria-label="Select project"
+              className="h-7 border-transparent px-1.5 font-medium hover:border-border"
             >
-              <RefreshCw
-                className={cn(
-                  "size-3",
-                  (projectsLoading || tasksLoading) && "animate-spin",
-                )}
-              />
-            </Button>
-          </div>
+              <SelectValue>
+                {selectedProject
+                  ? selectedProject.name || selectedProject.project_id
+                  : connected
+                    ? projectsLoading
+                      ? "Loading projects…"
+                      : "No projects"
+                    : "Not connected"}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {projects.map((p) => (
+                <SelectItem key={p.project_id} value={p.project_id}>
+                  <span className="font-medium">{p.name || p.project_id}</span>
+                  {p.name && p.name !== p.project_id && (
+                    <span className="ml-1.5 font-mono text-[10px] text-muted-foreground">
+                      {p.project_id}
+                    </span>
+                  )}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
 
-        <Select
-          value={selectedProjectId ?? ""}
-          disabled={!connected || projects.length === 0}
-          onValueChange={(val) => {
-            if (val && val !== selectedProjectId) {
-              onSelectTask(null);
-              onSelectProject(val);
+        <span
+          title={
+            sseStatus === "connected"
+              ? "Live event stream connected"
+              : sseStatus === "reconnecting" || sseStatus === "connecting"
+                ? reconnectAttempt > 0
+                  ? `Reconnecting #${reconnectAttempt}`
+                  : "Connecting…"
+                : "Offline"
+          }
+          className={cn(
+            "size-1.5 shrink-0 rounded-full",
+            sseStatus === "connected"
+              ? "bg-emerald-400"
+              : sseStatus === "reconnecting" || sseStatus === "connecting"
+                ? "bg-amber-400 animate-pulse"
+                : "bg-muted-foreground/40",
+          )}
+        />
+
+        <Button
+          type="button"
+          size="icon"
+          variant="ghost"
+          className="size-6 text-muted-foreground"
+          aria-label="Refresh projects and threads"
+          disabled={!connected || projectsLoading || tasksLoading}
+          onClick={() => {
+            void loadProjects();
+            if (selectedProjectId) {
+              void loadTasks(selectedProjectId);
             }
           }}
         >
-          <SelectTrigger aria-label="Select project">
-            <SelectValue>
-              {selectedProject
-                ? selectedProject.name || selectedProject.project_id
-                : connected
-                  ? projectsLoading
-                    ? "Loading projects…"
-                    : "No projects found"
-                  : "Not connected"}
-            </SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            {projects.map((p) => (
-              <SelectItem key={p.project_id} value={p.project_id}>
-                <span className="font-medium">{p.name || p.project_id}</span>
-                {p.name && p.name !== p.project_id && (
-                  <span className="ml-1.5 font-mono text-[10px] text-muted-foreground">
-                    {p.project_id}
-                  </span>
-                )}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+          <RefreshCw
+            className={cn(
+              "size-3",
+              (projectsLoading || tasksLoading) && "animate-spin",
+            )}
+          />
+        </Button>
+
+        <Button
+          type="button"
+          size="icon"
+          variant="ghost"
+          className="size-6 text-muted-foreground"
+          aria-label="New thread"
+          title="New thread"
+          disabled={!connected || !selectedProjectId}
+          onClick={() => setNewTaskOpen(true)}
+        >
+          <Plus className="size-3.5" />
+        </Button>
       </div>
 
-      <Separator />
-
-      {/* Threads Header, Search, Filter Tabs */}
-      <div className="space-y-2 p-3">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-            Threads
-          </span>
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            className="h-6 px-2 text-[11px]"
-            disabled={!connected || !selectedProjectId}
-            onClick={() => setNewTaskOpen(true)}
-          >
-            <Plus className="size-3" />
-            New Thread
-          </Button>
-        </div>
-
-        <div className="relative">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+      {/* Search + Flat Underline Filter Tabs */}
+      <div className="border-b border-border">
+        <div className="relative border-b border-border/60">
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-3 -translate-y-1/2 text-muted-foreground" />
           <Input
             aria-label="Filter threads"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search threads…"
-            className="h-7 pl-8 text-xs"
+            placeholder="Filter threads…"
+            className="h-8 rounded-none border-0 pl-8 text-xs focus-visible:border-0"
             disabled={!selectedProjectId}
           />
         </div>
 
-        <div className="grid grid-cols-3 gap-1 rounded-md bg-muted/50 p-0.5 text-[11px]">
+        <div className="grid grid-cols-3 text-[11px]">
           {(
             [
               ["all", "All", counts.all],
@@ -477,143 +456,128 @@ export function Sidebar({
               type="button"
               onClick={() => setFilterTab(tabKey)}
               className={cn(
-                "flex items-center justify-center gap-1 rounded px-1.5 py-1 font-medium transition-colors cursor-pointer",
+                "flex items-center justify-center gap-1 border-b-2 py-2 font-medium transition-colors cursor-pointer",
                 filterTab === tabKey
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground",
+                  ? "border-foreground text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground",
               )}
             >
               <span>{label}</span>
-              <span className="font-mono text-[10px] opacity-70">{count}</span>
+              <span className="font-mono text-[10px] opacity-60">{count}</span>
             </button>
           ))}
         </div>
       </div>
 
-      <Separator />
-
       {/* Task List */}
       <ScrollArea className="flex-1">
-        <div className="space-y-1 p-2">
+        <div>
           {sidebarError && (
-            <div className="rounded-md border border-destructive/40 bg-destructive/10 p-2 font-mono text-[11px] text-destructive-foreground">
+            <div className="border-b border-destructive/40 bg-destructive/10 px-3 py-2 font-mono text-[11px] text-rose-300">
               {sidebarError}
             </div>
           )}
 
           {!connected ? (
-            <div className="px-2 py-6 text-center text-xs text-muted-foreground">
-              Connect to a Kodema server to browse projects and live thread rooms.
+            <div className="px-4 py-8 text-center text-xs text-muted-foreground">
+              Connect to a Kodema server to browse projects and threads.
             </div>
           ) : !selectedProjectId ? (
-            <div className="px-2 py-6 text-center text-xs text-muted-foreground">
-              Select or create a project to view threads.
+            <div className="px-4 py-8 text-center text-xs text-muted-foreground">
+              Select a project to view threads.
             </div>
           ) : visibleTasks.length === 0 ? (
-            <div className="px-2 py-8 text-center text-xs text-muted-foreground">
+            <div className="px-4 py-10 text-center text-xs text-muted-foreground">
               {tasksLoading
                 ? "Loading threads…"
                 : tasks.length === 0
-                  ? "No threads in this project yet."
-                  : "No threads match your filter."}
+                  ? "No threads yet."
+                  : "No matching threads."}
             </div>
           ) : (
             groupSidebarThreadsHierarchy(visibleTasks).map(({ item: task, depth }) => {
               const isSelected = task.thread_id === selectedTaskId;
+              const settled = isSettledThreadState(task.state);
               const {
                 showRunningPulse,
                 isWaitingQuestion,
                 isWaitingApproval,
               } = getSidebarThreadIndicators(task);
+              const isWaiting = isWaitingApproval || isWaitingQuestion;
               return (
                 <button
                   key={task.thread_id}
                   type="button"
+                  title={task.thread_id}
                   onClick={() => {
                     dispatchTasks({ type: "CLEAR_UNREAD", threadId: task.thread_id });
                     onSelectTask(task);
                   }}
                   className={cn(
-                    "group flex w-full flex-col gap-1 rounded-lg border py-2 pr-2.5 text-left transition-colors cursor-pointer",
-                    depth === 1 ? "pl-6" : "pl-2.5",
+                    "group flex w-full items-center justify-between gap-2 border-b border-border/40 border-l-2 py-2.5 pr-3 text-left transition-colors cursor-pointer",
+                    depth === 1 ? "pl-6" : "pl-3",
                     isSelected
-                      ? "border-primary/40 bg-accent text-accent-foreground"
-                      : "border-transparent hover:bg-accent/50",
+                      ? "border-l-foreground bg-accent text-foreground"
+                      : "border-l-transparent text-foreground/85 hover:bg-accent/50",
                   )}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      {depth === 1 ? (
-                        <CornerDownRight className="size-3 shrink-0 text-muted-foreground/70" />
-                      ) : (
-                        <Hash className="size-3.5 shrink-0 text-muted-foreground" />
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      title={
+                        isWaitingApproval
+                          ? "Waiting for approval gate"
+                          : isWaitingQuestion
+                            ? "Waiting for reply"
+                            : showRunningPulse
+                              ? `Active execution: ${task.current_execution}`
+                              : task.state
+                      }
+                      className={cn(
+                        "size-1.5 shrink-0 rounded-full",
+                        isWaiting
+                          ? "bg-amber-400"
+                          : showRunningPulse
+                            ? "bg-emerald-400 animate-pulse"
+                            : settled
+                              ? "bg-muted-foreground/30"
+                              : "bg-muted-foreground/60",
                       )}
-                      {showRunningPulse && (
-                        <span
-                          title={`Active execution: ${task.current_execution}`}
-                          className="size-1.5 shrink-0 rounded-full bg-emerald-400 animate-pulse"
-                        />
+                    />
+                    <span
+                      className={cn(
+                        "truncate text-xs",
+                        task.unreadCount > 0 && !isSelected
+                          ? "font-semibold text-foreground"
+                          : settled
+                            ? "text-muted-foreground"
+                            : "font-normal",
                       )}
-                      {isWaitingApproval ? (
-                        <span
-                          title="Waiting for approval gate"
-                          className="inline-flex shrink-0 items-center"
-                        >
-                          <AlertCircle
-                            className="size-3 shrink-0 text-amber-400"
-                            aria-label="Waiting for approval"
-                          />
-                        </span>
-                      ) : isWaitingQuestion ? (
-                        <span
-                          title="Waiting for reply"
-                          className="inline-flex shrink-0 items-center"
-                        >
-                          <AlertCircle
-                            className="size-3 shrink-0 text-amber-400"
-                            aria-label="Waiting for input"
-                          />
-                        </span>
-                      ) : null}
-                      <span
-                        className={cn(
-                          "truncate text-xs",
-                          task.unreadCount > 0 && !isSelected
-                            ? "font-semibold text-foreground"
-                            : "font-medium",
-                        )}
-                      >
-                        {task.title}
-                      </span>
-                    </div>
+                    >
+                      {task.title}
+                    </span>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
                     {task.unreadCount > 0 && !isSelected && (
-                      <span className="inline-flex min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground">
+                      <span className="inline-flex min-w-4 items-center justify-center rounded-[2px] bg-primary px-1 py-0.5 font-mono text-[10px] font-semibold leading-none text-primary-foreground">
                         {task.unreadCount > 99 ? "99+" : task.unreadCount}
                       </span>
                     )}
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 pl-5">
-                    <span className="truncate font-mono text-[10px] text-muted-foreground">
-                      {task.thread_id}
-                    </span>
-                    <div className="flex shrink-0 items-center gap-1">
-                      {isWaitingApproval && (
-                        <Badge
-                          variant="warning"
-                          className="px-1.5 py-0 text-[10px]"
-                          title="Pending pipeline approval gate"
-                        >
-                          approval
-                        </Badge>
-                      )}
-                      <Badge
-                        variant={taskStateBadgeVariant(task.state)}
-                        className="px-1.5 py-0 text-[10px]"
+                    {isWaitingApproval ? (
+                      <span
+                        title="Pending pipeline approval gate"
+                        className="font-mono text-[10px] text-amber-400"
                       >
-                        {task.state}
-                      </Badge>
-                    </div>
+                        approval
+                      </span>
+                    ) : isWaitingQuestion ? (
+                      <span
+                        title="Waiting for reply"
+                        className="font-mono text-[10px] text-amber-400"
+                      >
+                        wait
+                      </span>
+                    ) : null}
                   </div>
                 </button>
               );
