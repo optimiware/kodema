@@ -1387,16 +1387,16 @@ func extractLLMProxyCredential(header http.Header) (string, error) {
 		bearer = extracted
 	}
 
-	var apiKey string
+	var anthropicHeader string
 	for _, value := range header.Values("X-Api-Key") {
 		trimmed := strings.TrimSpace(value)
 		if trimmed == "" {
 			continue
 		}
-		if apiKey != "" && apiKey != trimmed {
+		if anthropicHeader != "" && anthropicHeader != trimmed {
 			return "", fault.New(fault.Unauthenticated, "conflicting credentials were presented")
 		}
-		apiKey = trimmed
+		anthropicHeader = trimmed
 	}
 
 	var googHeader string
@@ -1412,7 +1412,7 @@ func extractLLMProxyCredential(header http.Header) (string, error) {
 	}
 
 	var credential string
-	for _, candidate := range []string{bearer, apiKey, googHeader} {
+	for _, candidate := range []string{bearer, anthropicHeader, googHeader} {
 		if candidate == "" {
 			continue
 		}

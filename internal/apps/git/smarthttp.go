@@ -701,11 +701,11 @@ func smartCredential(request *http.Request) (string, bool) {
 		}
 		return token, true
 	case strings.EqualFold(scheme, "Basic"):
-		username, password, ok := request.BasicAuth()
-		if !ok || (username != "kodema" && username != "x-access-token") || password == "" || len(password) > api.MaxCredentialBytes {
+		username, bearerToken, ok := request.BasicAuth()
+		if !ok || (username != "kodema" && username != "x-access-token") || bearerToken == "" || len(bearerToken) > api.MaxCredentialBytes {
 			return "", false
 		}
-		return password, true
+		return bearerToken, true
 	default:
 		return "", false
 	}
