@@ -212,7 +212,7 @@ func runThreadWatch(ctx context.Context, config Config, args []string, ports Por
 			if err := enc.Encode(evt); err != nil {
 				return failure(ports.Err, err)
 			}
-			if evt.Type == api.ThreadSSEEventSettled {
+			if evt.Type == api.ThreadSSEEventSettled || (noLiveFlag && evt.Type == api.ThreadSSEEventCaughtUp) {
 				return ExitSuccess
 			}
 			continue
@@ -221,6 +221,10 @@ func runThreadWatch(ctx context.Context, config Config, args []string, ports Por
 		case api.ThreadSSEEventFrame:
 			if evt.Frame != nil {
 				renderThreadFrame(ports.Out, *evt.Frame, expander)
+			}
+		case api.ThreadSSEEventCaughtUp:
+			if noLiveFlag {
+				return ExitSuccess
 			}
 		case api.ThreadSSEEventLive:
 			if evt.Live != nil {

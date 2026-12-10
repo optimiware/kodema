@@ -26,6 +26,7 @@ import (
 
 const (
 	defaultMaxConcurrency          = 4
+	defaultMaxTurnAttempts         = 3
 	defaultAbortCallTimeout        = 5 * time.Second
 	defaultThreadMemoryReadTimeout = 5 * time.Second
 	defaultThreadPublishTimeout    = 5 * time.Second
@@ -74,18 +75,20 @@ type Adapter struct {
 	clock               servicekit.Clock
 	rescan              time.Duration
 	maxConcurrency      int
+	maxTurnAttempts     int
 	model               string
 	agent               string
 	logger              *slog.Logger
 
 	turnSlots chan struct{}
 
-	mu         sync.Mutex
-	active     map[string]*activeTurn    // "execID/actionID" -> turn
-	taskLocks  map[string]*taskLockEntry // threadID -> refcounted 1-buffered semaphore
-	turnWG     sync.WaitGroup
-	abortWG    sync.WaitGroup
-	scanSignal chan struct{}
+	mu             sync.Mutex
+	active         map[string]*activeTurn    // "execID/actionID" -> turn
+	taskLocks      map[string]*taskLockEntry // threadID -> refcounted 1-buffered semaphore
+	failedAttempts map[string]int            // "execID/actionID" -> transient failure count
+	turnWG         sync.WaitGroup
+	abortWG        sync.WaitGroup
+	scanSignal     chan struct{}
 }
 
 type activeTurn struct {
@@ -241,6 +244,10 @@ func NewAdapter(config AdapterConfig) (*Adapter, error) {
 	} else if maxConc <= 0 {
 		maxConc = defaultMaxConcurrency
 	}
+	maxTurnAttempts := config.MaxTurnAttempts
+	if maxTurnAttempts <= 0 {
+		maxTurnAttempts = defaultMaxTurnAttempts
+	}
 	logger := config.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -266,12 +273,14 @@ func NewAdapter(config AdapterConfig) (*Adapter, error) {
 		clock:               config.Clock,
 		rescan:              rescan,
 		maxConcurrency:      maxConc,
+		maxTurnAttempts:     maxTurnAttempts,
 		model:               strings.TrimSpace(config.Model),
 		agent:               strings.TrimSpace(config.Agent),
 		logger:              logger,
 		turnSlots:           make(chan struct{}, maxConc),
 		active:              make(map[string]*activeTurn),
 		taskLocks:           make(map[string]*taskLockEntry),
+		failedAttempts:      make(map[string]int),
 		scanSignal:          make(chan struct{}, 1),
 	}, nil
 }
@@ -636,23 +645,28 @@ func (a *Adapter) executeTurn(ctx context.Context, scanned api.InboxItem) error 
 }
 
 func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTurn, scanned api.InboxItem) error {
+	key := turnKey(scanned.ExecutionID, scanned.ActionID)
 	// 1. Revalidate current execution and action state before any side effect.
 	current, err := servicekit.InspectExecution(turnCtx, a.handler, scanned.ExecutionID)
 	if err != nil {
 		var publicErr *api.Error
 		if errors.As(err, &publicErr) && publicErr.Code == api.CodeNotFound {
+			a.clearFailedAttempts(key)
 			return nil
 		}
 		return err
 	}
 	if current.ExecutionID != scanned.ExecutionID || current.State != "running" {
+		a.clearFailedAttempts(key)
 		return nil
 	}
 	action, ok := servicekit.CurrentAction(current, scanned.ActionID)
 	if !ok || action.Kind != "request" || action.State != "running" || action.Decision != "" {
+		a.clearFailedAttempts(key)
 		return nil
 	}
 	if action.Assignment != "" && action.Assignment != "service/"+string(a.serviceID) {
+		a.clearFailedAttempts(key)
 		return nil
 	}
 	if action.Version < scanned.Version {
@@ -663,6 +677,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		deadline = *action.Deadline
 	}
 	if !a.clock.Now().Before(deadline) {
+		a.clearFailedAttempts(key)
 		return nil
 	}
 
@@ -678,34 +693,44 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 	turn.threadID = threadID
 	a.mu.Unlock()
 
-	// 2. Parse and validate the typed request subject before resuming or running.
+	// 2. Derive a deadline-bounded context for this turn.
+	remaining := deadline.Sub(a.clock.Now())
+	if remaining <= 0 {
+		a.clearFailedAttempts(key)
+		return nil
+	}
+	callCtx, cancelCall := context.WithTimeout(turnCtx, remaining)
+	defer cancelCall()
+
+	// 3. Check durable per-action checkpoint so restarts never double-push or
+	// re-run already-settled requests.
+	existing, found, err := a.store.LoadAction(callCtx, a.tenant, a.project, scanned.ExecutionID, scanned.ActionID)
+	if err != nil {
+		return fmt.Errorf("load harness action checkpoint: %w", err)
+	}
+	if found && (existing.Resolved || existing.Stage == ActionStageResolved) {
+		a.clearFailedAttempts(key)
+		return nil
+	}
+
+	// 4. Parse and validate the typed request subject before resuming or running.
 	rawSubject := scanned.Subject
 	if rawSubject == nil {
 		rawSubject = action.Subject
 	}
 	subject, err := ParseSubject(rawSubject)
 	if err != nil {
-		return err
+		a.logger.Error("harness turn rejected due to invalid subject; failing request",
+			"driver", a.driver.Name(),
+			"execution_id", scanned.ExecutionID,
+			"action_id", scanned.ActionID,
+			"thread_id", threadID,
+			"error", err,
+		)
+		return a.failTurnTerminally(callCtx, scanned, current, action, "", threadID, commentThreadID, "", "", "", nil, "invalid_subject: ", err, err.Error())
 	}
 
-	// 3. Derive a deadline-bounded context for this turn.
-	remaining := deadline.Sub(a.clock.Now())
-	if remaining <= 0 {
-		return nil
-	}
-	callCtx, cancelCall := context.WithTimeout(turnCtx, remaining)
-	defer cancelCall()
-
-	// 4. Check durable per-action checkpoint so restarts never double-push or
-	// re-run already-settled requests.
-	existing, found, err := a.store.LoadAction(callCtx, a.tenant, a.project, scanned.ExecutionID, scanned.ActionID)
-	if err != nil {
-		return fmt.Errorf("load harness action checkpoint: %w", err)
-	}
 	if found {
-		if existing.Resolved || existing.Stage == ActionStageResolved {
-			return nil
-		}
 		stage := existing.Stage
 		if stage == "" {
 			if existing.Pushed && len(existing.Outputs) > 0 {
@@ -719,6 +744,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			if err := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionPass, existing.Outputs, ""); err != nil {
 				return err
 			}
+			a.clearFailedAttempts(key)
 			existing.Stage = ActionStageResolved
 			existing.Resolved = true
 			existing.UpdatedAt = a.clock.Now()
@@ -841,8 +867,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		if a.needsSandbox(subject) {
 			sandboxReq, reqErr := a.buildSandboxRequest(scanned, subject, threadID, remaining)
 			if reqErr != nil {
-				recordFailedTurn("", "", "", nil, reqErr.Error())
-				return reqErr
+				return a.failTurnTerminally(callCtx, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, "sandbox_config_error: ", reqErr, reqErr.Error())
 			}
 			lease, acqErr := a.sandboxes.Acquire(turnRunCtx, sandboxReq)
 			if acqErr != nil {
@@ -851,8 +876,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 					return nil
 				}
 				wrapped := fmt.Errorf("acquire ephemeral sandbox: %w", acqErr)
-				recordFailedTurn("", "", "", nil, wrapped.Error())
-				return wrapped
+				return a.handleTurnFailure(callCtx, existing, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, wrapped, "")
 			}
 			sandboxLease = lease
 			hasSandbox = true
@@ -892,8 +916,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 	} else if subject.Repository != "" {
 		if a.worktrees == nil {
 			wtErr := fmt.Errorf("harness request names repository %q but no worktree manager is configured", subject.Repository)
-			recordFailedTurn("", "", "", nil, wtErr.Error())
-			return wtErr
+			return a.failTurnTerminally(callCtx, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, "worktree_config_error: ", wtErr, wtErr.Error())
 		}
 		a.logger.Info("harness preparing task worktree",
 			"driver", a.driver.Name(),
@@ -915,6 +938,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				recordFailedTurn("", "", "", nil, err.Error())
 				note := truncateString("worktree_base_ref_unborn: "+redactedErr, maxResolveNoteBytes)
 				if resolveErr := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionFail, nil, note); resolveErr == nil {
+					a.clearFailedAttempts(key)
 					if saveErr := a.store.SaveAction(context.WithoutCancel(callCtx), ActionRecord{
 						TenantID:    a.tenant,
 						ProjectID:   a.project,
@@ -932,8 +956,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				return fmt.Errorf("prepare task worktree: %w", err)
 			}
 			wrapped := fmt.Errorf("prepare task worktree: %w", err)
-			recordFailedTurn("", "", "", nil, wrapped.Error())
-			return wrapped
+			return a.handleTurnFailure(callCtx, existing, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, wrapped, "")
 		}
 	}
 
@@ -1185,7 +1208,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				ProjectID:   string(a.project),
 				ThreadID:    commentThreadID,
 				AfterSeq:    currentSeq,
-				IncludeLive: false,
+				IncludeLive: true,
 			})
 			if watchErr != nil {
 				cancelWatch()
@@ -1398,6 +1421,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			}
 			note := truncateString("budget_exceeded: "+redactedErr, maxResolveNoteBytes)
 			if resolveErr := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionFail, nil, note); resolveErr == nil {
+				a.clearFailedAttempts(key)
 				if saveErr := a.store.SaveAction(context.WithoutCancel(callCtx), ActionRecord{
 					TenantID:    a.tenant,
 					ProjectID:   a.project,
@@ -1415,18 +1439,8 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			}
 			return err
 		}
-		a.logger.Error("harness turn failed",
-			"driver", a.driver.Name(),
-			"execution_id", scanned.ExecutionID,
-			"action_id", scanned.ActionID,
-			"thread_id", threadID,
-			"session_id", sessionID,
-			"mode", string(subject.Mode),
-			"error", err,
-		)
-		a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, threadID, sessionID, string(subject.Mode), "failed", RedactSecrets(err.Error()), 0)
-		recordFailedTurn(sessionID, prompt, resp.Text, resp.ToolSummary, err.Error())
-		return err
+		proxyNonTransient, _ := proxyBinding.LastNonTransientError()
+		return a.handleTurnFailure(callCtx, existing, scanned, current, action, subject.Mode, threadID, commentThreadID, sessionID, prompt, resp.Text, resp.ToolSummary, err, proxyNonTransient)
 	}
 
 	if deathErr := getSandboxDeath(); deathErr != nil && callCtx.Err() == nil {
@@ -1474,8 +1488,8 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				}
 				return nil
 			}
-			recordFailedTurn(sessionID, prompt, resp.Text, resp.ToolSummary, pushErr.Error())
-			return fmt.Errorf("commit and push task branch from sandbox: %w", pushErr)
+			wrapped := fmt.Errorf("commit and push task branch from sandbox: %w", pushErr)
+			return a.handleTurnFailure(callCtx, existing, scanned, current, action, subject.Mode, threadID, commentThreadID, sessionID, prompt, resp.Text, resp.ToolSummary, wrapped, "")
 		}
 		branch = pushRes.Branch
 		candidate = pushRes.Candidate
@@ -1531,8 +1545,8 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				}
 				return nil
 			}
-			recordFailedTurn(sessionID, prompt, resp.Text, resp.ToolSummary, pushErr.Error())
-			return fmt.Errorf("commit and push task branch: %w", pushErr)
+			wrapped := fmt.Errorf("commit and push task branch: %w", pushErr)
+			return a.handleTurnFailure(callCtx, existing, scanned, current, action, subject.Mode, threadID, commentThreadID, sessionID, prompt, resp.Text, resp.ToolSummary, wrapped, "")
 		}
 		branch = pushRes.Branch
 		candidate = pushRes.Candidate
@@ -1759,6 +1773,7 @@ func (a *Adapter) handleSandboxFailure(
 	}
 	note := truncateString("sandbox_terminated: "+redactedErr, maxResolveNoteBytes)
 	if resolveErr := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionFail, nil, note); resolveErr == nil {
+		a.clearFailedAttempts(turnKey(scanned.ExecutionID, scanned.ActionID))
 		if saveErr := a.store.SaveAction(context.WithoutCancel(callCtx), ActionRecord{
 			TenantID:    a.tenant,
 			ProjectID:   a.project,
@@ -1775,6 +1790,170 @@ func (a *Adapter) handleSandboxFailure(
 		return nil
 	}
 	return deathErr
+}
+
+func (a *Adapter) handleTurnFailure(
+	callCtx context.Context,
+	existing ActionRecord,
+	scanned api.InboxItem,
+	current api.ExecutionInspectResult,
+	action api.ExecutionAction,
+	mode Mode,
+	threadID, commentThreadID, sessionID, prompt, responseText string,
+	toolSummary []string,
+	turnErr error,
+	proxyNonTransient string,
+) error {
+	detail := turnErr.Error()
+	if proxyNonTransient != "" && !strings.Contains(strings.ToLower(detail), strings.ToLower(proxyNonTransient)) {
+		detail = fmt.Sprintf("%s (LLM proxy: %s)", detail, proxyNonTransient)
+	}
+	if proxyNonTransient != "" || IsNonTransientTurnError(turnErr) {
+		a.logger.Error("harness turn failed with non-transient error; failing request",
+			"driver", a.driver.Name(),
+			"execution_id", scanned.ExecutionID,
+			"action_id", scanned.ActionID,
+			"thread_id", threadID,
+			"session_id", sessionID,
+			"mode", string(mode),
+			"error", RedactSecrets(detail),
+		)
+		return a.failTurnTerminally(
+			callCtx, scanned, current, action, mode,
+			threadID, commentThreadID, sessionID, prompt, responseText, toolSummary,
+			"turn_failed: ", turnErr, detail,
+		)
+	}
+
+	attempts := a.recordTransientFailureAttempt(callCtx, existing, scanned, threadID, sessionID)
+	if attempts >= a.maxTurnAttempts {
+		exhaustedDetail := fmt.Sprintf("%s (after %d attempts)", detail, attempts)
+		a.logger.Error("harness turn exhausted retry limit; failing request",
+			"driver", a.driver.Name(),
+			"execution_id", scanned.ExecutionID,
+			"action_id", scanned.ActionID,
+			"thread_id", threadID,
+			"session_id", sessionID,
+			"mode", string(mode),
+			"attempts", attempts,
+			"max_attempts", a.maxTurnAttempts,
+			"error", RedactSecrets(detail),
+		)
+		return a.failTurnTerminally(
+			callCtx, scanned, current, action, mode,
+			threadID, commentThreadID, sessionID, prompt, responseText, toolSummary,
+			"turn_failed: ", turnErr, exhaustedDetail,
+		)
+	}
+
+	a.logger.Error("harness turn failed",
+		"driver", a.driver.Name(),
+		"execution_id", scanned.ExecutionID,
+		"action_id", scanned.ActionID,
+		"thread_id", threadID,
+		"session_id", sessionID,
+		"mode", string(mode),
+		"attempt", attempts,
+		"max_attempts", a.maxTurnAttempts,
+		"error", RedactSecrets(detail),
+	)
+	a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, threadID, sessionID, string(mode), "failed", RedactSecrets(detail), 0)
+	return turnErr
+}
+
+func (a *Adapter) failTurnTerminally(
+	callCtx context.Context,
+	scanned api.InboxItem,
+	current api.ExecutionInspectResult,
+	action api.ExecutionAction,
+	mode Mode,
+	threadID, commentThreadID, sessionID, prompt, responseText string,
+	toolSummary []string,
+	notePrefix string,
+	rawErr error,
+	detailText string,
+) error {
+	redactedDetail := RedactSecrets(detailText)
+	a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, threadID, sessionID, string(mode), "failed", redactedDetail, 0)
+	transcriptKey := a.recordTurnTranscript(callCtx, transcriptInput{
+		ExecutionID: scanned.ExecutionID,
+		ActionID:    scanned.ActionID,
+		ThreadID:    commentThreadID,
+		Mode:        mode,
+		SessionID:   sessionID,
+		Prompt:      prompt,
+		Response:    responseText,
+		ToolSummary: toolSummary,
+		Status:      TurnStatusFailed,
+		ErrorText:   detailText,
+	})
+	if a.thread != nil && commentThreadID != "" {
+		body := formatTurnComment(mode, TurnStatusFailed, redactedDetail)
+		agentReq := BuildAgentRequest(
+			body,
+			transcriptKey,
+			mode,
+			sessionID,
+			deterministicThreadFrameID("agent-failed", scanned.ExecutionID, scanned.ActionID),
+		)
+		a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentThreadID, false, agentReq)
+	}
+	note := truncateString(notePrefix+redactedDetail, maxResolveNoteBytes)
+	if resolveErr := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionFail, nil, note); resolveErr == nil {
+		a.clearFailedAttempts(turnKey(scanned.ExecutionID, scanned.ActionID))
+		if saveErr := a.store.SaveAction(context.WithoutCancel(callCtx), ActionRecord{
+			TenantID:      a.tenant,
+			ProjectID:     a.project,
+			ExecutionID:   scanned.ExecutionID,
+			ActionID:      scanned.ActionID,
+			ThreadID:      threadID,
+			SessionID:     sessionID,
+			Stage:         ActionStageResolved,
+			TranscriptKey: transcriptKey,
+			Resolved:      true,
+			UpdatedAt:     a.clock.Now(),
+		}); saveErr != nil {
+			return fmt.Errorf("persist harness failed-turn checkpoint: %w", saveErr)
+		}
+		return nil
+	}
+	return rawErr
+}
+
+func (a *Adapter) recordTransientFailureAttempt(
+	ctx context.Context,
+	existing ActionRecord,
+	scanned api.InboxItem,
+	threadID, sessionID string,
+) int {
+	key := turnKey(scanned.ExecutionID, scanned.ActionID)
+	a.mu.Lock()
+	prior := max(a.failedAttempts[key], existing.FailedAttempts)
+	attempts := prior + 1
+	a.failedAttempts[key] = attempts
+	a.mu.Unlock()
+
+	updated := existing
+	updated.TenantID = a.tenant
+	updated.ProjectID = a.project
+	updated.ExecutionID = scanned.ExecutionID
+	updated.ActionID = scanned.ActionID
+	if updated.ThreadID == "" {
+		updated.ThreadID = threadID
+	}
+	if sessionID != "" {
+		updated.SessionID = sessionID
+	}
+	updated.FailedAttempts = attempts
+	updated.UpdatedAt = a.clock.Now()
+	_ = a.store.SaveAction(context.WithoutCancel(ctx), updated)
+	return attempts
+}
+
+func (a *Adapter) clearFailedAttempts(key string) {
+	a.mu.Lock()
+	delete(a.failedAttempts, key)
+	a.mu.Unlock()
 }
 
 func (a *Adapter) finishTurnAfterPush(
@@ -1870,6 +2049,7 @@ func (a *Adapter) finishTurnAfterPush(
 	if err := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionPass, outputs, resolveNote); err != nil {
 		return err
 	}
+	a.clearFailedAttempts(turnKey(scanned.ExecutionID, scanned.ActionID))
 	a.logger.Info("harness turn resolved",
 		"driver", a.driver.Name(),
 		"execution_id", scanned.ExecutionID,

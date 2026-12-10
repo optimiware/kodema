@@ -217,3 +217,29 @@ func TestOpenCodeClientStreamEventsBoundsOversizedLinesAndEvents(t *testing.T) {
 		t.Fatalf("got events = %+v; want 1 tool_use(bash) after skipping oversized event", got)
 	}
 }
+
+func TestOpenCodeDriverClassifiesNonTransientProviderErrors(t *testing.T) {
+	t.Run("provider_internal_missing_credential_is_non_transient", func(t *testing.T) {
+		err := classifyStructuredError(&structuredError{
+			Type:    "provider.internal",
+			Message: "the configured model provider credential is unavailable",
+			Status:  http.StatusServiceUnavailable,
+		})
+		if !errors.Is(err, harness.ErrNonTransientTurn) {
+			t.Fatalf("err = %v; want ErrNonTransientTurn", err)
+		}
+	})
+
+	t.Run("http_401_403_404_are_non_transient_while_502_is_transient", func(t *testing.T) {
+		for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
+			err := classifyHTTPError("switch model", status, []byte(`{"error":"rejected"}`))
+			if !errors.Is(err, harness.ErrNonTransientTurn) {
+				t.Fatalf("status %d err = %v; want ErrNonTransientTurn", status, err)
+			}
+		}
+		transientErr := classifyHTTPError("send prompt", http.StatusBadGateway, []byte("bad gateway"))
+		if errors.Is(transientErr, harness.ErrNonTransientTurn) {
+			t.Fatalf("502 err = %v; must remain transient", transientErr)
+		}
+	})
+}

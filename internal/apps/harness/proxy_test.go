@@ -433,3 +433,93 @@ func TestLLMProxy429DistinguishesBudgetExceededFromProviderRateLimit(t *testing.
 		t.Fatal("X-Kodema-Error: budget_exceeded 429 must set b2.IsBudgetExceeded() == true")
 	}
 }
+
+func TestLLMProxyClassifiesNonTransientUpstreamErrors(t *testing.T) {
+	largeBody := `{"code":"dependency_unavailable","message":"the configured model provider credential is unavailable","pad":"` + strings.Repeat("x", 5000) + `"}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/llm/opencode/v1/missing-cred":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, largeBody)
+		case "/llm/opencode/v1/transient-503":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"code":"dependency_unavailable","message":"the configured model provider is unreachable"}`)
+		case "/llm/opencode/v1/auth-401":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":{"type":"authentication_error","message":"invalid api key sk-secret1234567890abcdef"}}`)
+		case "/llm/opencode/v1/ok":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"code":"not_found","message":"the requested model provider is not configured in this project"}`)
+		}
+	}))
+	defer upstream.Close()
+
+	p, _ := newTestProxy(t, upstream.URL, "", upstream.Client().Transport)
+	clientHTTP := &http.Client{Transport: DefaultNoProxyTransport()}
+
+	b1, unreg1 := p.RegisterTurn(context.Background(), "exec-nt-1", "act-nt-1")
+	defer unreg1()
+
+	// 1. Transient 503 ("provider is unreachable") must NOT set non-transient error.
+	reqTrans, _ := http.NewRequest(http.MethodPost, b1.OpenCodeBaseURL+"/transient-503", strings.NewReader(`{}`))
+	reqTrans.Header.Set("Authorization", "Bearer "+b1.Token)
+	respTrans, err := clientHTTP.Do(reqTrans)
+	if err != nil {
+		t.Fatalf("transient-503 req: %v", err)
+	}
+	_, _ = io.ReadAll(respTrans.Body)
+	_ = respTrans.Body.Close()
+	if detail, ok := b1.LastNonTransientError(); ok {
+		t.Fatalf("transient 503 unexpectedly marked non-transient: %q", detail)
+	}
+
+	// 2. Kodema 503 missing provider credential (>4 KiB body) MUST set non-transient error and stream body verbatim.
+	reqCred, _ := http.NewRequest(http.MethodPost, b1.OpenCodeBaseURL+"/missing-cred", strings.NewReader(`{}`))
+	reqCred.Header.Set("Authorization", "Bearer "+b1.Token)
+	respCred, err := clientHTTP.Do(reqCred)
+	if err != nil {
+		t.Fatalf("missing-cred req: %v", err)
+	}
+	gotBody, _ := io.ReadAll(respCred.Body)
+	_ = respCred.Body.Close()
+	if string(gotBody) != largeBody {
+		t.Fatalf("missing-cred body length = %d; want %d verbatim", len(gotBody), len(largeBody))
+	}
+	detail, ok := b1.LastNonTransientError()
+	if !ok || !strings.Contains(detail, "the configured model provider credential is unavailable") {
+		t.Fatalf("LastNonTransientError = (%q, %v); want missing provider credential", detail, ok)
+	}
+
+	// 3. Subsequent 200 OK clears non-transient state.
+	reqOK, _ := http.NewRequest(http.MethodPost, b1.OpenCodeBaseURL+"/ok", strings.NewReader(`{}`))
+	reqOK.Header.Set("Authorization", "Bearer "+b1.Token)
+	respOK, err := clientHTTP.Do(reqOK)
+	if err != nil {
+		t.Fatalf("ok req: %v", err)
+	}
+	_, _ = io.ReadAll(respOK.Body)
+	_ = respOK.Body.Close()
+	if detail, ok := b1.LastNonTransientError(); ok {
+		t.Fatalf("200 OK did not clear LastNonTransientError: %q", detail)
+	}
+
+	// 4. Upstream 401 records redacted non-transient error.
+	req401, _ := http.NewRequest(http.MethodPost, b1.OpenCodeBaseURL+"/auth-401", strings.NewReader(`{}`))
+	req401.Header.Set("Authorization", "Bearer "+b1.Token)
+	resp401, err := clientHTTP.Do(req401)
+	if err != nil {
+		t.Fatalf("auth-401 req: %v", err)
+	}
+	_, _ = io.ReadAll(resp401.Body)
+	_ = resp401.Body.Close()
+	detail, ok = b1.LastNonTransientError()
+	if !ok || !strings.Contains(detail, "HTTP 401") {
+		t.Fatalf("401 LastNonTransientError = (%q, %v); want HTTP 401", detail, ok)
+	}
+	if strings.Contains(detail, "sk-secret1234567890abcdef") {
+		t.Fatalf("401 detail leaked secret: %q", detail)
+	}
+}

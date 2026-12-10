@@ -11,6 +11,7 @@ package harness
 import (
 	"context"
 	"errors"
+	"strings"
 )
 
 // Driver is the minimal boundary implemented by each coding-agent harness
@@ -33,6 +34,11 @@ var (
 	// resolve to any commit (for example an empty repository with an unborn
 	// default branch or a nonexistent ref).
 	ErrBaseRefUnborn = errors.New("harness base_ref is unborn or missing")
+	// ErrNonTransientTurn signals a terminal configuration, credential,
+	// authentication, authorization, or provider error (for example missing
+	// model provider credentials or HTTP 401/403/404 from the LLM gateway or
+	// provider) that will not succeed on retry.
+	ErrNonTransientTurn = errors.New("harness turn failed with non-transient error")
 )
 
 // TurnEventType classifies one live event emitted by a Driver during RunTurn.
@@ -100,12 +106,27 @@ type TurnProxyBinding struct {
 	// BudgetExceeded reports whether the loopback proxy observed an upstream
 	// HTTP 429 / budget_exceeded response for this exact turn.
 	BudgetExceeded func() bool
+	// NonTransientError reports the last non-transient upstream LLM gateway or
+	// provider error observed for this turn (for example missing provider
+	// credential or HTTP 401/403/404), cleared if a subsequent upstream call
+	// succeeds.
+	NonTransientError func() string
 }
 
 // IsBudgetExceeded reports whether the proxy recorded a budget_exceeded
 // rejection for this turn.
 func (b TurnProxyBinding) IsBudgetExceeded() bool {
 	return b.BudgetExceeded != nil && b.BudgetExceeded()
+}
+
+// LastNonTransientError returns the redacted diagnostic of a non-transient
+// upstream LLM gateway/provider error recorded for this turn, if any.
+func (b TurnProxyBinding) LastNonTransientError() (string, bool) {
+	if b.NonTransientError == nil {
+		return "", false
+	}
+	detail := strings.TrimSpace(b.NonTransientError())
+	return detail, detail != ""
 }
 
 // TurnRequest is the complete input passed to Driver.RunTurn for one turn.

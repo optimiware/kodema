@@ -1447,3 +1447,196 @@ func TestThreadHTTP_MultiStageSettledMergesUnpurgedStage2Frames(t *testing.T) {
 		t.Fatalf("merged multi-stage frames = %v; want [stage 1 frame, stage 2 unpurged frame]", bodies)
 	}
 }
+
+func TestThreadHTTP_LiveFalseClosesAfterCaughtUp(t *testing.T) {
+	ctx := context.Background()
+	f := newThreadHTTPFixture(t, 15*time.Second)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if projectID, threadID, ok := api.ParseThreadStreamPath(r.URL.Path); ok {
+			f.handler.ServeThreadStream(w, r, projectID, threadID)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	t.Run("non_empty_open_room_closes_right_after_caught_up", func(t *testing.T) {
+		room := thread.Room{Scope: f.scopeA, ThreadID: "task-nolive-nonempty"}
+		f.tasks.put(thread.Thread{
+			ID: "task-nolive-nonempty", Scope: f.scopeA, Title: "Open room", State: thread.StateOpen, LifecycleVersion: 1,
+		})
+		for i := 1; i <= 3; i++ {
+			if _, err := f.bus.PublishFrame(ctx, room, thread.Frame{
+				ID:     fmt.Sprintf("nl-%d", i),
+				TS:     f.clock.Now().Add(time.Duration(i) * time.Second),
+				Kind:   thread.KindChat,
+				Author: "human/human-eng",
+				Body:   fmt.Sprintf("msg-%d", i),
+			}); err != nil {
+				t.Fatalf("PublishFrame %d: %v", i, err)
+			}
+		}
+
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/projects/proj-a/threads/task-nolive-nonempty/stream?after_seq=1&live=false", nil)
+		req.Header.Set("Authorization", "Bearer tok-viewer")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET stream?live=false: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d; want 200", resp.StatusCode)
+		}
+
+		// Read until HTTP EOF (must close promptly right after caught_up, never hang).
+		events, _ := readSSEFrames(t, resp.Body, 0, 2*time.Second)
+		if len(events) != 3 {
+			t.Fatalf("events = %+v; want 3 (frame2, frame3, caught_up)", events)
+		}
+		if events[0].Event != api.ThreadSSEEventFrame || events[0].ID != "2" {
+			t.Fatalf("events[0] = %+v; want frame id=2", events[0])
+		}
+		if events[1].Event != api.ThreadSSEEventFrame || events[1].ID != "3" {
+			t.Fatalf("events[1] = %+v; want frame id=3", events[1])
+		}
+		if events[2].Event != api.ThreadSSEEventCaughtUp {
+			t.Fatalf("events[2] = %+v; want caught_up", events[2])
+		}
+		var cu api.ThreadCaughtUpEvent
+		if err := json.Unmarshal([]byte(events[2].Data), &cu); err != nil {
+			t.Fatalf("unmarshal caught_up: %v", err)
+		}
+		if cu.LastSeq != 3 {
+			t.Fatalf("caught_up.last_seq = %d; want 3", cu.LastSeq)
+		}
+	})
+
+	t.Run("empty_open_room_closes_right_after_caught_up", func(t *testing.T) {
+		f.tasks.put(thread.Thread{
+			ID: "task-nolive-empty", Scope: f.scopeA, Title: "Empty open room", State: thread.StateOpen, LifecycleVersion: 1,
+		})
+
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/projects/proj-a/threads/task-nolive-empty/stream?live=false", nil)
+		req.Header.Set("Authorization", "Bearer tok-viewer")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET empty stream?live=false: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d; want 200", resp.StatusCode)
+		}
+
+		events, _ := readSSEFrames(t, resp.Body, 0, 2*time.Second)
+		if len(events) != 1 || events[0].Event != api.ThreadSSEEventCaughtUp {
+			t.Fatalf("empty room events = %+v; want 1 caught_up event and clean EOF", events)
+		}
+		var cu api.ThreadCaughtUpEvent
+		if err := json.Unmarshal([]byte(events[0].Data), &cu); err != nil {
+			t.Fatalf("unmarshal caught_up: %v", err)
+		}
+		if cu.LastSeq != 0 {
+			t.Fatalf("empty caught_up.last_seq = %d; want 0", cu.LastSeq)
+		}
+	})
+
+	t.Run("settled_room_with_live_false_emits_frames_caught_up_and_settled", func(t *testing.T) {
+		f.tasks.put(thread.Thread{
+			ID:               "task-nolive-settled",
+			Scope:            f.scopeA,
+			Title:            "Settled room",
+			State:            thread.StateDone,
+			LifecycleVersion: 2,
+			Messages: []thread.Message{
+				{Author: "human/human-eng", Body: "settled message", At: f.clock.Now()},
+			},
+		})
+
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/projects/proj-a/threads/task-nolive-settled/stream?live=false", nil)
+		req.Header.Set("Authorization", "Bearer tok-viewer")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET settled stream?live=false: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d; want 200", resp.StatusCode)
+		}
+
+		events, _ := readSSEFrames(t, resp.Body, 0, 2*time.Second)
+		if len(events) != 3 ||
+			events[0].Event != api.ThreadSSEEventFrame ||
+			events[1].Event != api.ThreadSSEEventCaughtUp ||
+			events[2].Event != api.ThreadSSEEventSettled {
+			t.Fatalf("settled live=false events = %+v; want [frame, caught_up, settled]", events)
+		}
+	})
+
+	t.Run("live_true_and_default_remain_open_after_caught_up", func(t *testing.T) {
+		room := thread.Room{Scope: f.scopeA, ThreadID: "task-live-open"}
+		f.tasks.put(thread.Thread{
+			ID: "task-live-open", Scope: f.scopeA, Title: "Live open room", State: thread.StateOpen, LifecycleVersion: 1,
+		})
+
+		for _, rawQuery := range []string{"", "?live=true"} {
+			streamCtx, cancel := context.WithCancel(ctx)
+			req, _ := http.NewRequestWithContext(streamCtx, http.MethodGet, srv.URL+"/api/v1/projects/proj-a/threads/task-live-open/stream"+rawQuery, nil)
+			req.Header.Set("Authorization", "Bearer tok-viewer")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				cancel()
+				t.Fatalf("GET stream%s: %v", rawQuery, err)
+			}
+
+			scanner := bufio.NewScanner(resp.Body)
+			sawCaughtUp := false
+			for scanner.Scan() {
+				if strings.Contains(scanner.Text(), "event: caught_up") {
+					sawCaughtUp = true
+					break
+				}
+			}
+			if !sawCaughtUp {
+				cancel()
+				_ = resp.Body.Close()
+				t.Fatalf("stream%s did not emit caught_up", rawQuery)
+			}
+
+			// Publish a live frame after caught_up and verify the open stream receives it.
+			liveBody := "after-caught-up" + rawQuery
+			if _, err := f.bus.PublishFrame(ctx, room, thread.Frame{
+				ID:     "live-" + strings.TrimPrefix(rawQuery, "?"),
+				TS:     f.clock.Now(),
+				Kind:   thread.KindChat,
+				Author: "human/human-eng",
+				Body:   liveBody,
+			}); err != nil {
+				cancel()
+				_ = resp.Body.Close()
+				t.Fatalf("PublishFrame: %v", err)
+			}
+
+			gotLive := make(chan bool, 1)
+			go func() {
+				for scanner.Scan() {
+					if strings.Contains(scanner.Text(), liveBody) {
+						gotLive <- true
+						return
+					}
+				}
+				gotLive <- false
+			}()
+			select {
+			case ok := <-gotLive:
+				if !ok {
+					t.Fatalf("stream%s closed before receiving post-caught_up frame", rawQuery)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("stream%s timed out waiting for post-caught_up frame", rawQuery)
+			}
+			cancel()
+			_ = resp.Body.Close()
+		}
+	})
+}

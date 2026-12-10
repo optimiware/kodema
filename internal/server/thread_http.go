@@ -489,7 +489,7 @@ func (handler *threadRoomHandler) ServeThreadStream(writer http.ResponseWriter, 
 	defer func() { _ = sub.Close(context.Background()) }()
 
 	rc := beginThreadSSE(writer)
-	handler.serveLiveStreamLoop(streamCtx, writer, rc, credential, expiresAt, projectID, threadID, scope, parsedThreadID, afterSeq, sub)
+	handler.serveLiveStreamLoop(streamCtx, writer, rc, credential, expiresAt, projectID, threadID, scope, parsedThreadID, afterSeq, includeLive, sub)
 }
 
 func (handler *threadRoomHandler) authenticate(ctx context.Context, request *http.Request, projectID string) (identity.Principal, string, error) {
@@ -928,6 +928,7 @@ func (handler *threadRoomHandler) serveLiveStreamLoop(
 	scope tenancy.Scope,
 	parsedThreadID id.ThreadID,
 	afterSeq uint64,
+	includeLive bool,
 	sub thread.Subscription,
 ) {
 	lastSeq := afterSeq
@@ -1056,6 +1057,9 @@ func (handler *threadRoomHandler) serveLiveStreamLoop(
 					lastSeq = evt.LastSeq
 				}
 				if err := writeThreadSSE(writer, rc, "", api.ThreadSSEEventCaughtUp, api.ThreadCaughtUpEvent{LastSeq: lastSeq}); err != nil {
+					return
+				}
+				if !includeLive {
 					return
 				}
 			case thread.StreamEventLive:

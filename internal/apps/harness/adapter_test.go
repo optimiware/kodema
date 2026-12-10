@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -715,4 +716,449 @@ func TestRedactSecretsBroadensHturnAndGoogAPIKey(t *testing.T) {
 			t.Fatalf("RedactSecrets leaked %q in %q", secret, got)
 		}
 	}
+}
+
+func TestAdapterNonTransientProviderCredentialErrorFailsTerminallyWithoutRetry(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	h := newMockHandler()
+	h.task = api.ThreadReadResult{
+		ThreadID: "task-cred-1", Title: "Plan without key", State: "open",
+		ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-alice",
+	}
+	subj := makeSubject("mode", "plan")
+	deadline := now.Add(10 * time.Minute)
+	h.inboxItems = []api.InboxItem{{
+		Kind:        servicekit.RequestInboxKind,
+		ThreadID:    "task-cred-1",
+		ExecutionID: "exec-cred-1",
+		ActionID:    "act-cred-1",
+		Assignment:  "service/opencode-pulse",
+		Version:     1,
+		At:          deadline,
+		Subject:     subj,
+	}}
+	h.executions["exec-cred-1"] = api.ExecutionInspectResult{
+		ExecutionID: "exec-cred-1",
+		ThreadID:    "task-cred-1",
+		State:       "running",
+		Version:     1,
+		Cleanup:     api.ExecutionCleanup{State: "none"},
+		Actions: []api.ExecutionAction{{
+			ActionID:   "act-cred-1",
+			Name:       "plan",
+			Kind:       "request",
+			State:      "running",
+			Assignment: "service/opencode-pulse",
+			Version:    1,
+			Deadline:   &deadline,
+			Subject:    subj,
+		}},
+	}
+
+	threadCli := &fakeHarnessThreadClient{}
+	var driverCalls atomic.Int32
+	drv := &fakeDriver{
+		name: "opencode",
+		fn: func(_ context.Context, _ TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
+			driverCalls.Add(1)
+			return TurnResult{}, errors.New("opencode message error: provider.internal: the configured model provider credential is unavailable (key=sk-secretleak1234567890)")
+		},
+	}
+
+	store, err := NewFileStateStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStateStore: %v", err)
+	}
+	adapter, err := NewAdapter(AdapterConfig{
+		Kind:      servicekit.KindOpenCode,
+		ServiceID: id.PrincipalID("opencode-pulse"),
+		TenantID:  id.TenantID("tenant-1"),
+		ProjectID: id.ProjectID("project-1"),
+		Handler:   h,
+		Thread:    threadCli,
+		Driver:    drv,
+		Store:     store,
+		Clock:     fixedClock{now: now},
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+
+	if err := adapter.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	// Second reconcile must NOT retry the already-resolved request.
+	if err := adapter.RunOnce(context.Background()); err != nil {
+		t.Fatalf("second RunOnce: %v", err)
+	}
+
+	if got := driverCalls.Load(); got != 1 {
+		t.Fatalf("driverCalls = %d; want 1 (zero retries on non-transient provider credential error)", got)
+	}
+	if len(h.resolves) != 1 || h.resolves[0].Decision != servicekit.DecisionFail {
+		t.Fatalf("resolves = %+v; want 1 DecisionFail", h.resolves)
+	}
+	if !strings.Contains(h.resolves[0].Note, "the configured model provider credential is unavailable") {
+		t.Fatalf("resolve note = %q; want provider credential error", h.resolves[0].Note)
+	}
+	if strings.Contains(h.resolves[0].Note, "sk-secretleak1234567890") {
+		t.Fatalf("resolve note leaked secret: %q", h.resolves[0].Note)
+	}
+
+	// Verify a secret-redacted durable agent error frame was published to the #140 thread.
+	published := threadCli.snapshotPublished()
+	var sawErrorFrame bool
+	for _, pub := range published {
+		if pub.Ephemeral {
+			continue
+		}
+		if pub.Request.Kind == api.ThreadKindAgent && strings.Contains(pub.Request.Body, "the configured model provider credential is unavailable") {
+			sawErrorFrame = true
+			if strings.Contains(pub.Request.Body, "sk-secretleak1234567890") {
+				t.Fatalf("thread frame leaked secret: %q", pub.Request.Body)
+			}
+		}
+	}
+	if !sawErrorFrame {
+		t.Fatalf("expected durable agent error frame in thread, got %+v", published)
+	}
+}
+
+func TestAdapterLLMProxyNonTransientStatusFailsTerminally(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		body       string
+		wantSubstr string
+	}{
+		{
+			name:       "http_503_missing_provider_credential",
+			status:     http.StatusServiceUnavailable,
+			body:       `{"code":"dependency_unavailable","message":"the configured model provider credential is unavailable"}`,
+			wantSubstr: "the configured model provider credential is unavailable",
+		},
+		{
+			name:       "http_401_unauthorized",
+			status:     http.StatusUnauthorized,
+			body:       `{"error":{"type":"authentication_error","message":"invalid x-api-key"}}`,
+			wantSubstr: "HTTP 401",
+		},
+		{
+			name:       "http_403_forbidden",
+			status:     http.StatusForbidden,
+			body:       `{"error":{"type":"permission_error","message":"model access denied"}}`,
+			wantSubstr: "HTTP 403",
+		},
+		{
+			name:       "http_404_model_not_found",
+			status:     http.StatusNotFound,
+			body:       `{"code":"not_found","message":"the requested model provider is not configured in this project"}`,
+			wantSubstr: "HTTP 404",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer upstream.Close()
+			proxy, _ := newTestProxy(t, upstream.URL, "", upstream.Client().Transport)
+
+			h := newMockHandler()
+			h.task = api.ThreadReadResult{
+				ThreadID: "task-px-" + tc.name, Title: "Proxy error", State: "open",
+				ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-alice",
+			}
+			subj := makeSubject("mode", "plan")
+			deadline := now.Add(10 * time.Minute)
+			execID := "exec-px-1"
+			actID := "act-px-1"
+			h.inboxItems = []api.InboxItem{{
+				Kind:        servicekit.RequestInboxKind,
+				ThreadID:    h.task.ThreadID,
+				ExecutionID: execID,
+				ActionID:    actID,
+				Assignment:  "service/codex-svc",
+				Version:     1,
+				At:          deadline,
+				Subject:     subj,
+			}}
+			h.executions[execID] = api.ExecutionInspectResult{
+				ExecutionID: execID,
+				ThreadID:    h.task.ThreadID,
+				State:       "running",
+				Version:     1,
+				Cleanup:     api.ExecutionCleanup{State: "none"},
+				Actions: []api.ExecutionAction{{
+					ActionID:   actID,
+					Name:       "plan",
+					Kind:       "request",
+					State:      "running",
+					Assignment: "service/codex-svc",
+					Version:    1,
+					Deadline:   &deadline,
+					Subject:    subj,
+				}},
+			}
+
+			threadCli := &fakeHarnessThreadClient{}
+			var driverCalls atomic.Int32
+			drv := &fakeDriver{
+				name: "codex",
+				fn: func(_ context.Context, req TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
+					driverCalls.Add(1)
+					httpReq, _ := http.NewRequest(http.MethodPost, req.Proxy.OpenAIBaseURL+"/chat/completions", strings.NewReader(`{}`))
+					httpReq.Header.Set("Authorization", "Bearer "+req.Proxy.Token)
+					resp, err := (&http.Client{Transport: DefaultNoProxyTransport()}).Do(httpReq)
+					if err == nil {
+						_, _ = io.ReadAll(resp.Body)
+						_ = resp.Body.Close()
+					}
+					// Driver returns generic exit code error; proxy signal must still classify terminally.
+					return TurnResult{}, errors.New("codex exited with code 1")
+				},
+			}
+
+			store, err := NewFileStateStore(t.TempDir())
+			if err != nil {
+				t.Fatalf("NewFileStateStore: %v", err)
+			}
+			adapter, err := NewAdapter(AdapterConfig{
+				Kind:                servicekit.KindCodex,
+				ServiceID:           id.PrincipalID("codex-svc"),
+				TenantID:            id.TenantID("tenant-1"),
+				ProjectID:           id.ProjectID("project-1"),
+				Handler:             h,
+				Thread:              threadCli,
+				Driver:              drv,
+				Store:               store,
+				Proxy:               proxy,
+				PerTurnProxyRouting: true,
+				Clock:               fixedClock{now: now},
+				Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+			})
+			if err != nil {
+				t.Fatalf("NewAdapter: %v", err)
+			}
+
+			if err := adapter.RunOnce(context.Background()); err != nil {
+				t.Fatalf("RunOnce: %v", err)
+			}
+			if err := adapter.RunOnce(context.Background()); err != nil {
+				t.Fatalf("second RunOnce: %v", err)
+			}
+			if got := driverCalls.Load(); got != 1 {
+				t.Fatalf("driverCalls = %d; want 1", got)
+			}
+			if len(h.resolves) != 1 || h.resolves[0].Decision != servicekit.DecisionFail {
+				t.Fatalf("resolves = %+v; want 1 DecisionFail", h.resolves)
+			}
+			if !strings.Contains(h.resolves[0].Note, tc.wantSubstr) {
+				t.Fatalf("resolve note = %q; want substring %q", h.resolves[0].Note, tc.wantSubstr)
+			}
+		})
+	}
+}
+
+func TestAdapterTransientTurnFailuresRetryWithinCapThenFailTerminally(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	setupFixture := func(t *testing.T, threadID, execID, actID string) (*mockHandler, *fakeHarnessThreadClient, StateStore) {
+		t.Helper()
+		h := newMockHandler()
+		h.task = api.ThreadReadResult{
+			ThreadID: threadID, Title: "Transient test", State: "open",
+			ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-alice",
+		}
+		subj := makeSubject("mode", "plan")
+		deadline := now.Add(10 * time.Minute)
+		h.inboxItems = []api.InboxItem{{
+			Kind:        servicekit.RequestInboxKind,
+			ThreadID:    threadID,
+			ExecutionID: execID,
+			ActionID:    actID,
+			Assignment:  "service/opencode-svc",
+			Version:     1,
+			At:          deadline,
+			Subject:     subj,
+		}}
+		h.executions[execID] = api.ExecutionInspectResult{
+			ExecutionID: execID,
+			ThreadID:    threadID,
+			State:       "running",
+			Version:     1,
+			Cleanup:     api.ExecutionCleanup{State: "none"},
+			Actions: []api.ExecutionAction{{
+				ActionID:   actID,
+				Name:       "plan",
+				Kind:       "request",
+				State:      "running",
+				Assignment: "service/opencode-svc",
+				Version:    1,
+				Deadline:   &deadline,
+				Subject:    subj,
+			}},
+		}
+		store, err := NewFileStateStore(t.TempDir())
+		if err != nil {
+			t.Fatalf("NewFileStateStore: %v", err)
+		}
+		return h, &fakeHarnessThreadClient{}, store
+	}
+
+	t.Run("transient_network_blip_succeeds_on_retry", func(t *testing.T) {
+		h, threadCli, store := setupFixture(t, "task-tr-ok", "exec-tr-ok", "act-tr-ok")
+		var attempts atomic.Int32
+		drv := &fakeDriver{
+			name: "opencode",
+			fn: func(_ context.Context, _ TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
+				if attempts.Add(1) == 1 {
+					return TurnResult{}, errors.New("dial tcp 127.0.0.1:4096: connection reset by peer")
+				}
+				return TurnResult{SessionID: "sess-recovered", Text: "Recovered plan"}, nil
+			},
+		}
+		adapter, err := NewAdapter(AdapterConfig{
+			Kind:      servicekit.KindOpenCode,
+			ServiceID: id.PrincipalID("opencode-svc"),
+			TenantID:  id.TenantID("tenant-1"),
+			ProjectID: id.ProjectID("project-1"),
+			Handler:   h,
+			Thread:    threadCli,
+			Driver:    drv,
+			Store:     store,
+			Clock:     fixedClock{now: now},
+			Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+
+		// Attempt 1 fails transiently -> request stays unresolved for retry.
+		if err := adapter.RunOnce(context.Background()); err == nil {
+			t.Fatal("expected attempt 1 to return transient error")
+		}
+		if len(h.resolves) != 0 {
+			t.Fatalf("resolves after transient attempt 1 = %+v; want 0", h.resolves)
+		}
+
+		// Attempt 2 succeeds -> request resolves with DecisionPass and zero error frames.
+		if err := adapter.RunOnce(context.Background()); err != nil {
+			t.Fatalf("attempt 2 RunOnce: %v", err)
+		}
+		if len(h.resolves) != 1 || h.resolves[0].Decision != servicekit.DecisionPass {
+			t.Fatalf("resolves = %+v; want 1 DecisionPass", h.resolves)
+		}
+		for _, pub := range threadCli.snapshotPublished() {
+			if !pub.Ephemeral && strings.Contains(pub.Request.Body, "Turn failed:") {
+				t.Fatalf("unexpected Turn failed frame published on recovered transient error: %+v", pub)
+			}
+		}
+	})
+
+	t.Run("repeated_transient_failures_exhaust_retry_cap_and_fail_terminally", func(t *testing.T) {
+		h, threadCli, store := setupFixture(t, "task-tr-cap", "exec-tr-cap", "act-tr-cap")
+		var attempts atomic.Int32
+		drv := &fakeDriver{
+			name: "opencode",
+			fn: func(_ context.Context, _ TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
+				attempts.Add(1)
+				return TurnResult{}, errors.New("upstream gateway 502 bad gateway")
+			},
+		}
+		adapter, err := NewAdapter(AdapterConfig{
+			Kind:            servicekit.KindOpenCode,
+			ServiceID:       id.PrincipalID("opencode-svc"),
+			TenantID:        id.TenantID("tenant-1"),
+			ProjectID:       id.ProjectID("project-1"),
+			Handler:         h,
+			Thread:          threadCli,
+			Driver:          drv,
+			Store:           store,
+			MaxTurnAttempts: 3,
+			Clock:           fixedClock{now: now},
+			Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+
+		// Attempts 1 & 2 return transient errors and leave request open.
+		for i := 1; i <= 2; i++ {
+			if err := adapter.RunOnce(context.Background()); err == nil {
+				t.Fatalf("attempt %d: expected transient error", i)
+			}
+			if len(h.resolves) != 0 {
+				t.Fatalf("attempt %d: resolves = %+v; want 0 before cap", i, h.resolves)
+			}
+		}
+		// Attempt 3 exhausts cap -> fails terminally and resolves request.
+		if err := adapter.RunOnce(context.Background()); err != nil {
+			t.Fatalf("attempt 3 RunOnce: %v", err)
+		}
+		// Attempt 4 (extra reconcile) is a no-op.
+		if err := adapter.RunOnce(context.Background()); err != nil {
+			t.Fatalf("attempt 4 RunOnce: %v", err)
+		}
+
+		if got := attempts.Load(); got != 3 {
+			t.Fatalf("driver attempts = %d; want 3", got)
+		}
+		if len(h.resolves) != 1 || h.resolves[0].Decision != servicekit.DecisionFail {
+			t.Fatalf("resolves = %+v; want 1 DecisionFail", h.resolves)
+		}
+		if !strings.Contains(h.resolves[0].Note, "after 3 attempts") {
+			t.Fatalf("resolve note = %q; want mention of exhausted attempts", h.resolves[0].Note)
+		}
+		var sawErrorFrame bool
+		for _, pub := range threadCli.snapshotPublished() {
+			if !pub.Ephemeral && pub.Request.Kind == api.ThreadKindAgent && strings.Contains(pub.Request.Body, "after 3 attempts") {
+				sawErrorFrame = true
+			}
+		}
+		if !sawErrorFrame {
+			t.Fatalf("expected durable agent error frame after retry cap exhaustion, got %+v", threadCli.snapshotPublished())
+		}
+	})
+
+	t.Run("context_cancellation_does_not_fail_request_or_consume_retries", func(t *testing.T) {
+		h, threadCli, store := setupFixture(t, "task-tr-cancel", "exec-tr-cancel", "act-tr-cancel")
+		ctx, cancel := context.WithCancel(context.Background())
+		drv := &fakeDriver{
+			name: "opencode",
+			fn: func(turnCtx context.Context, _ TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
+				cancel()
+				<-turnCtx.Done()
+				return TurnResult{}, turnCtx.Err()
+			},
+		}
+		adapter, err := NewAdapter(AdapterConfig{
+			Kind:            servicekit.KindOpenCode,
+			ServiceID:       id.PrincipalID("opencode-svc"),
+			TenantID:        id.TenantID("tenant-1"),
+			ProjectID:       id.ProjectID("project-1"),
+			Handler:         h,
+			Thread:          threadCli,
+			Driver:          drv,
+			Store:           store,
+			MaxTurnAttempts: 1,
+			Clock:           fixedClock{now: now},
+			Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+
+		if err := adapter.RunOnce(ctx); err != nil {
+			t.Fatalf("RunOnce on cancel: %v", err)
+		}
+		if len(h.resolves) != 0 {
+			t.Fatalf("resolves on cancel = %+v; want 0", h.resolves)
+		}
+	})
 }

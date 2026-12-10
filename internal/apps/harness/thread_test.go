@@ -247,14 +247,14 @@ func TestAdapterThreadMemoryReplayPresenceDeltaDiffAndAgentFrames(t *testing.T) 
 	var streamCalls atomic.Int32
 	threadCli := &fakeHarnessThreadClient{
 		streamFn: func(_ context.Context, req client.ThreadStreamRequest) (client.ThreadStream, error) {
-			if req.ProjectID != "proj-1" || req.ThreadID != "task-th-1" || req.IncludeLive {
+			if req.ProjectID != "proj-1" || req.ThreadID != "task-th-1" {
 				t.Fatalf("unexpected StreamThread req = %+v", req)
 			}
 			call := streamCalls.Add(1)
 			if call == 1 {
-				// Working memory replay up to caught_up.
-				if req.AfterSeq != 0 {
-					t.Fatalf("initial memory replay AfterSeq = %d; want 0", req.AfterSeq)
+				// Working memory replay up to caught_up (replay-only).
+				if req.AfterSeq != 0 || req.IncludeLive {
+					t.Fatalf("initial memory replay req = %+v; want AfterSeq=0 IncludeLive=false", req)
 				}
 				return newFakeHarnessThreadStream(
 					client.ThreadStreamEvent{
@@ -280,9 +280,9 @@ func TestAdapterThreadMemoryReplayPresenceDeltaDiffAndAgentFrames(t *testing.T) 
 					},
 				), nil
 			}
-			// Mid-turn watcher starts strictly after lastSeq=2.
-			if req.AfterSeq != 2 {
-				t.Fatalf("mid-turn watch AfterSeq = %d; want 2", req.AfterSeq)
+			// Mid-turn watcher stays open after caught_up and starts strictly after lastSeq=2.
+			if req.AfterSeq != 2 || !req.IncludeLive {
+				t.Fatalf("mid-turn watch req = %+v; want AfterSeq=2 IncludeLive=true", req)
 			}
 			return watchStream, nil
 		},

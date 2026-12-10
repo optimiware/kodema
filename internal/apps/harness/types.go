@@ -391,25 +391,26 @@ const (
 
 // ActionRecord persists per-action completion and idempotency facts.
 type ActionRecord struct {
-	TenantID      id.TenantID       `json:"tenant_id"`
-	ProjectID     id.ProjectID      `json:"project_id"`
-	ExecutionID   string            `json:"execution_id"`
-	ActionID      string            `json:"action_id"`
-	ThreadID      string            `json:"thread_id,omitempty"`
-	SessionID     string            `json:"session_id,omitempty"`
-	Stage         string            `json:"stage,omitempty"`
-	Prompt        string            `json:"prompt,omitempty"`
-	ResponseText  string            `json:"response_text,omitempty"`
-	ToolSummary   []string          `json:"tool_summary,omitempty"`
-	Branch        string            `json:"branch,omitempty"`
-	Candidate     string            `json:"candidate,omitempty"`
-	SummaryKey    string            `json:"summary_key,omitempty"`
-	PlanKey       string            `json:"plan_key,omitempty"`
-	TranscriptKey string            `json:"transcript_key,omitempty"`
-	Outputs       map[string]string `json:"outputs,omitempty"`
-	Pushed        bool              `json:"pushed,omitempty"`
-	Resolved      bool              `json:"resolved,omitempty"`
-	UpdatedAt     time.Time         `json:"updated_at"`
+	TenantID       id.TenantID       `json:"tenant_id"`
+	ProjectID      id.ProjectID      `json:"project_id"`
+	ExecutionID    string            `json:"execution_id"`
+	ActionID       string            `json:"action_id"`
+	ThreadID       string            `json:"thread_id,omitempty"`
+	SessionID      string            `json:"session_id,omitempty"`
+	Stage          string            `json:"stage,omitempty"`
+	Prompt         string            `json:"prompt,omitempty"`
+	ResponseText   string            `json:"response_text,omitempty"`
+	ToolSummary    []string          `json:"tool_summary,omitempty"`
+	Branch         string            `json:"branch,omitempty"`
+	Candidate      string            `json:"candidate,omitempty"`
+	SummaryKey     string            `json:"summary_key,omitempty"`
+	PlanKey        string            `json:"plan_key,omitempty"`
+	TranscriptKey  string            `json:"transcript_key,omitempty"`
+	Outputs        map[string]string `json:"outputs,omitempty"`
+	Pushed         bool              `json:"pushed,omitempty"`
+	Resolved       bool              `json:"resolved,omitempty"`
+	FailedAttempts int               `json:"failed_attempts,omitempty"`
+	UpdatedAt      time.Time         `json:"updated_at"`
 }
 
 // Validate checks scope, execution/action identities, and checkpoint stage.
@@ -610,6 +611,7 @@ type AdapterConfig struct {
 	Clock               servicekit.Clock
 	RescanInterval      time.Duration
 	MaxConcurrentTurns  int
+	MaxTurnAttempts     int
 	Model               string
 	Agent               string
 	Logger              *slog.Logger

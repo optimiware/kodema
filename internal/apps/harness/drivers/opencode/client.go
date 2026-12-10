@@ -313,16 +313,16 @@ func parseModelRef(raw string) (modelRef, error) {
 	providerID = strings.TrimSpace(providerID)
 	rest = strings.TrimSpace(rest)
 	if !ok || providerID == "" || rest == "" {
-		return modelRef{}, fmt.Errorf("opencode model %q must be formatted as providerID/modelID[#variant]", raw)
+		return modelRef{}, fmt.Errorf("%w: opencode model %q must be formatted as providerID/modelID[#variant]", harness.ErrNonTransientTurn, raw)
 	}
 	modelID, variant, hasVariant := strings.Cut(rest, "#")
 	modelID = strings.TrimSpace(modelID)
 	variant = strings.TrimSpace(variant)
 	if modelID == "" {
-		return modelRef{}, fmt.Errorf("opencode model %q has an empty model ID", raw)
+		return modelRef{}, fmt.Errorf("%w: opencode model %q has an empty model ID", harness.ErrNonTransientTurn, raw)
 	}
 	if hasVariant && variant == "" {
-		return modelRef{}, fmt.Errorf("opencode model %q has an empty variant after '#'", raw)
+		return modelRef{}, fmt.Errorf("%w: opencode model %q has an empty variant after '#'", harness.ErrNonTransientTurn, raw)
 	}
 	return modelRef{ProviderID: providerID, ID: modelID, Variant: variant}, nil
 }
@@ -827,6 +827,14 @@ func classifyStructuredError(errObj *structuredError) error {
 	if isBudgetExceeded {
 		return fmt.Errorf("%w: opencode message error: %s", harness.ErrBudgetExceeded, detail)
 	}
+	isNonTransient := errObj.Status == http.StatusUnauthorized ||
+		errObj.Status == http.StatusForbidden ||
+		errObj.Status == http.StatusNotFound ||
+		harness.IsNonTransientProviderErrorText(detail) ||
+		harness.IsNonTransientProviderErrorText(respBody)
+	if isNonTransient {
+		return fmt.Errorf("%w: opencode message error: %s", harness.ErrNonTransientTurn, detail)
+	}
 	return fmt.Errorf("opencode message error: %s", detail)
 }
 
@@ -1092,6 +1100,9 @@ func classifyHTTPError(op string, status int, body []byte) error {
 	snippet := servicekit.TruncateString(strings.TrimSpace(string(body)), 512)
 	if status == http.StatusTooManyRequests || procutil.HasBudgetExceededMarker(snippet) {
 		return fmt.Errorf("%w: opencode %s returned %d: %s", harness.ErrBudgetExceeded, op, status, snippet)
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound || harness.IsNonTransientProviderErrorText(snippet) {
+		return fmt.Errorf("%w: opencode %s returned status %d: %s", harness.ErrNonTransientTurn, op, status, snippet)
 	}
 	return fmt.Errorf("opencode %s returned status %d: %s", op, status, snippet)
 }

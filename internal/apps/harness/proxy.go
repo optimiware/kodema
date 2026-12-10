@@ -41,11 +41,12 @@ type LLMProxyConfig struct {
 }
 
 type proxyTurnBinding struct {
-	executionID    string
-	actionID       string
-	ctx            context.Context
-	token          string
-	budgetExceeded atomic.Bool
+	executionID     string
+	actionID        string
+	ctx             context.Context
+	token           string
+	budgetExceeded  atomic.Bool
+	nonTransientErr atomic.Value // string; "" when cleared
 }
 
 // LLMProxy is a loopback-only HTTP reverse proxy that attaches Kodema service
@@ -252,6 +253,10 @@ func (p *LLMProxy) RegisterTurn(turnCtx context.Context, executionID, actionID s
 		OpenCodeBaseURL:  openCodeBase,
 		Token:            turnToken,
 		BudgetExceeded:   binding.budgetExceeded.Load,
+		NonTransientError: func() string {
+			v, _ := binding.nonTransientErr.Load().(string)
+			return v
+		},
 	}
 
 	unregister := func() {
@@ -378,12 +383,18 @@ func (p *LLMProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = resp.Body.Close() }()
 
 	bodyReader := io.Reader(resp.Body)
-	if resp.StatusCode == http.StatusTooManyRequests {
+	if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
+		binding.nonTransientErr.Store("")
+	} else if resp.StatusCode == http.StatusTooManyRequests || shouldInspectUpstreamErrorStatus(resp.StatusCode) {
 		var peekBuf [4096]byte
 		n, peekErr := io.ReadFull(resp.Body, peekBuf[:])
 		peeked := peekBuf[:n]
-		if isKodemaBudgetExceeded429(resp.Header, peeked) {
-			binding.budgetExceeded.Store(true)
+		if resp.StatusCode == http.StatusTooManyRequests {
+			if isKodemaBudgetExceeded429(resp.Header, peeked) {
+				binding.budgetExceeded.Store(true)
+			}
+		} else if detail, ok := classifyUpstreamNonTransientError(resp.StatusCode, peeked); ok {
+			binding.nonTransientErr.Store(detail)
 		}
 		if peekErr == nil || errors.Is(peekErr, io.EOF) || errors.Is(peekErr, io.ErrUnexpectedEOF) {
 			bodyReader = io.MultiReader(bytes.NewReader(peeked), resp.Body)

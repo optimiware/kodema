@@ -143,6 +143,14 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 		if req.Proxy.IsBudgetExceeded() || procutil.HasBudgetExceededMarker(outcome.Stderr) || procutil.HasBudgetExceededMarker(runErr.Error()) {
 			return result, fmt.Errorf("%w: %v", harness.ErrBudgetExceeded, runErr)
 		}
+		if ctx.Err() == nil && !outcome.Aborted {
+			if proxyDetail, ok := req.Proxy.LastNonTransientError(); ok {
+				return result, fmt.Errorf("%w: %v (%s)", harness.ErrNonTransientTurn, runErr, proxyDetail)
+			}
+			if harness.IsNonTransientProviderErrorText(outcome.Stderr) || harness.IsNonTransientProviderErrorText(runErr.Error()) {
+				return result, fmt.Errorf("%w: %v", harness.ErrNonTransientTurn, runErr)
+			}
+		}
 		return result, runErr
 	}
 
@@ -150,6 +158,12 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 		detail := harness.RedactSecrets(state.resultErr)
 		if req.Proxy.IsBudgetExceeded() || procutil.HasBudgetExceededMarker(state.resultErr) || procutil.HasBudgetExceededMarker(outcome.Stderr) {
 			return result, fmt.Errorf("%w: claude turn error: %s", harness.ErrBudgetExceeded, detail)
+		}
+		if proxyDetail, ok := req.Proxy.LastNonTransientError(); ok {
+			return result, fmt.Errorf("%w: claude turn error: %s (%s)", harness.ErrNonTransientTurn, detail, proxyDetail)
+		}
+		if harness.IsNonTransientProviderErrorText(state.resultErr) || harness.IsNonTransientProviderErrorText(outcome.Stderr) {
+			return result, fmt.Errorf("%w: claude turn error: %s", harness.ErrNonTransientTurn, detail)
 		}
 		return result, fmt.Errorf("claude turn error: %s", detail)
 	}
@@ -161,6 +175,15 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 				return result, fmt.Errorf("%w: claude exited with code %d: %s", harness.ErrBudgetExceeded, outcome.ExitCode, stderrDiag)
 			}
 			return result, fmt.Errorf("%w: claude exited with code %d", harness.ErrBudgetExceeded, outcome.ExitCode)
+		}
+		if proxyDetail, ok := req.Proxy.LastNonTransientError(); ok {
+			if stderrDiag != "" {
+				return result, fmt.Errorf("%w: claude exited with code %d: %s (%s)", harness.ErrNonTransientTurn, outcome.ExitCode, stderrDiag, proxyDetail)
+			}
+			return result, fmt.Errorf("%w: claude exited with code %d (%s)", harness.ErrNonTransientTurn, outcome.ExitCode, proxyDetail)
+		}
+		if harness.IsNonTransientProviderErrorText(outcome.Stderr) {
+			return result, fmt.Errorf("%w: claude exited with code %d: %s", harness.ErrNonTransientTurn, outcome.ExitCode, stderrDiag)
 		}
 		if stderrDiag != "" {
 			return result, fmt.Errorf("claude exited with code %d: %s", outcome.ExitCode, stderrDiag)
