@@ -37,7 +37,7 @@ Supplied when configured by the installation:
 - `KODEMA_LLM_<PROVIDER>_BASE_URL` — unshadowable streaming LLM proxy endpoint for every provider enabled in the execution's scope (provider name normalized to uppercase `[A-Z0-9_]`). In `kodema up`, Kodema enables three built-in providers out of the box plus any custom `--llm-provider` entries:
   - `KODEMA_LLM_OPENAI_BASE_URL` -> `${KODEMA_URL}/llm/openai/v1` (backed by project secret `OPENAI_API_KEY`)
   - `KODEMA_LLM_ANTHROPIC_BASE_URL` -> `${KODEMA_URL}/llm/anthropic` (backed by project secret `ANTHROPIC_API_KEY`)
-  - `KODEMA_LLM_OPENCODE_BASE_URL` -> `${KODEMA_URL}/llm/opencode/v1` (OpenCode Zen at `https://opencode.ai/zen/v1`, backed by project secret `OPENCODE_API_KEY`)
+  - `KODEMA_LLM_OPENCODE_BASE_URL` -> `${KODEMA_URL}/llm/opencode/v1` (OpenCode Zen at `https://opencode.ai/zen/v1`, backed by project secret `OPENCODE_API_KEY`; forwards `x-api-key` + `anthropic-version` on `/messages`, `x-goog-api-key` on Gemini `/models/*:*` and `/interactions`, and `Authorization: Bearer` on `/chat/completions` and `/responses`—note that upstream multi-protocol gateways like OpenCode Zen may return `404` for endpoints they do not serve, such as Google's `/interactions`)
   - Custom providers (e.g. `--llm-provider openrouter=https://openrouter.ai/api/v1`) -> `KODEMA_LLM_OPENROUTER_BASE_URL=${KODEMA_URL}/llm/openrouter/v1`
 
 ## Recommended: `kodema harness exec -- <cmd>` (zero boilerplate, rotation-safe)

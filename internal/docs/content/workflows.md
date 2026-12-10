@@ -101,7 +101,7 @@ A Kodema task doubles as a shared, durable conversation thread between teammates
   - `/run <pipeline> [k=v...]` — start a stored pipeline on the task and tail progress
   - `/status` — refresh task, execution, and branch status
   - `/quit` — close the SSE stream and exit cleanly
-- **Automatic KV transcript write-back:** After every harness service turn finishes (`completed`, `failed`, or `budget_exceeded`), the service uploads a secret-redacted JSON transcript to project KV (`transcript_key`) and best-effort posts a concise `task.comment` referencing `kv://<transcript_key>` (plus `branch://...` and `commit://...` when code was pushed).
+- **Automatic KV transcript write-back:** After every harness service turn finishes (`completed`, `failed`, or `budget_exceeded`), the service uploads a secret-redacted JSON transcript to project KV (`transcript_key`) and records a canonical `kv://sha256:<hex>` reference (plus `branch://...` and `commit://...` when code was pushed).
 
 ## 5. From interactive PM/Orchestrator to 24/7 automation
 

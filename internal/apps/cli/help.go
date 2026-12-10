@@ -210,7 +210,7 @@ idempotency key. When --expected-version is omitted, reads the current
 content_version via task.read and retries up to 3 times on version_conflict.
 
 Flags:
-  --ref, --reference <uri>  Durable reference URI (repeatable, e.g. kv://kv:sha256:...)
+  --ref, --reference <uri>  Durable reference URI (repeatable, e.g. kv://sha256:...)
   --stdin                   Read comment body from standard input
   --project, -p <id>        Optional project ID
   --expected-version <v>    Explicit task content version (auto-fetched with retry when omitted)

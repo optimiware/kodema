@@ -110,7 +110,7 @@ Assign pipeline request actions to `service/<service-id>`:
   - `plan_key`, `feedback_key`: optional `kv:sha256:...` keys read from the project KV store and injected into the prompt.
   - Option 2 sandbox-mode overrides: `sandbox_image`, `sandbox_caches` (comma-separated cache slugs), `sandbox_memory`, `sandbox_cpu`.
 - **Declared response outputs** (declare the subset your pipeline needs): `branch`, `candidate`, `summary_key`, `plan_key`, `review_key`, `transcript_key`, `session_id`.
-- **Automatic transcript write-back:** After every turn finishes (`completed`, `failed`, or `budget_exceeded`), the adapter stores a secret-redacted JSON transcript artifact in project KV (`transcript_key`) and best-effort posts a concise `task.comment` referencing `kv://<transcript_key>` (plus `branch://...` and `commit://...` when present).
+- **Automatic transcript write-back:** After every turn finishes (`completed`, `failed`, or `budget_exceeded`), the adapter stores a secret-redacted JSON transcript artifact in project KV (`transcript_key`) and records a canonical `kv://sha256:<hex>` reference (plus `branch://...` and `commit://...` when present).
 
 ## Option 2: Sandbox mode (`--mode sandbox` + `kodema sandbox serve`)
 

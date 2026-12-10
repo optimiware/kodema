@@ -212,6 +212,43 @@ func TestThreadKVURIAndArchiveRef(t *testing.T) {
 	}
 }
 
+func TestParseKVRefAndNormalizeKVURI(t *testing.T) {
+	const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const canonicalKey = "kv:sha256:" + digest
+	const canonicalURI = "kv://sha256:" + digest
+	const legacyDouble = "kv://kv:sha256:" + digest
+
+	for _, input := range []string{canonicalURI, canonicalKey, legacyDouble, "  " + legacyDouble + "  "} {
+		gotKey, gotURI, ok := ParseKVRef(input)
+		if !ok || gotKey != canonicalKey || gotURI != canonicalURI {
+			t.Fatalf("ParseKVRef(%q) = (%q, %q, %v); want (%q, %q, true)", input, gotKey, gotURI, ok, canonicalKey, canonicalURI)
+		}
+		if got := NormalizeKVURI(input); got != canonicalURI {
+			t.Fatalf("NormalizeKVURI(%q) = %q; want %q", input, got, canonicalURI)
+		}
+	}
+	if got := NormalizeKVURI("branch://work/task-1"); got != "branch://work/task-1" {
+		t.Fatalf("NormalizeKVURI(branch ref) = %q; want unchanged", got)
+	}
+	for _, bad := range []string{"", "kv://sha256:short", "kv://kv:sha256:short", "kv:sha256:" + strings.ToUpper(digest), "http://example.com"} {
+		if _, _, ok := ParseKVRef(bad); ok {
+			t.Fatalf("ParseKVRef(%q) = ok; want false", bad)
+		}
+	}
+}
+
+func TestTaskReplyResultOptionalExecutionID(t *testing.T) {
+	if err := (TaskReplyResult{LifecycleVersion: 3, QuestionVersion: 2}).Validate(); err != nil {
+		t.Fatalf("TaskReplyResult without ExecutionID failed Validate: %v", err)
+	}
+	if err := (TaskReplyResult{ExecutionID: "exec-1", LifecycleVersion: 3, QuestionVersion: 2}).Validate(); err != nil {
+		t.Fatalf("TaskReplyResult with ExecutionID failed Validate: %v", err)
+	}
+	if err := (TaskReplyResult{ExecutionID: "bad id!", LifecycleVersion: 3, QuestionVersion: 2}).Validate(); err == nil {
+		t.Fatal("TaskReplyResult with invalid ExecutionID unexpectedly passed Validate")
+	}
+}
+
 func TestThreadPublishRequestValidate(t *testing.T) {
 	req := ThreadPublishRequest{
 		ID:       "msg-1",

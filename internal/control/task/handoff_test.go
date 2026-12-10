@@ -683,6 +683,43 @@ func TestReplyPreservesPredecessorCompletesTask(t *testing.T) {
 	}
 }
 
+// TestReplyWithoutSelectedPipelineReopensTask proves #149: answering a
+// waiting question on a pipeline-less task commits the reply, clears the
+// question, transitions waiting -> open, and emits task.reply without
+// admitting an execution.
+func TestReplyWithoutSelectedPipelineReopensTask(t *testing.T) {
+	env := newTestEnv(t)
+	actor := humanActor(reviewerPrincipal, tenancy.RoleReviewer)
+	value := waitingTask(t)
+	value.SelectedPipeline = ""
+	value.CurrentExecution = ""
+	value.ExecutionHistory = nil
+	env.reader.put(value)
+
+	result, err := env.service.Reply(t.Context(), replyCommand(actor, 4, questionID, 1, "Soft warning badge"))
+	requireNoError(t, err, "Reply without selected pipeline")
+
+	if result.ExecutionID != "" {
+		t.Fatalf("reply result ExecutionID = %q; want empty", result.ExecutionID)
+	}
+	if result.LifecycleVersion != 5 || result.QuestionVersion != 2 {
+		t.Fatalf("reply result = %+v; want lifecycle 5 question 2", result)
+	}
+	if env.admission.callCount() != 0 {
+		t.Fatalf("admission calls = %d; want 0", env.admission.callCount())
+	}
+	unit := env.ports.lastReply(t)
+	if unit.PipelineID != "" || unit.NewExecutionID != "" || unit.ExpectedPipelineVersion != 0 {
+		t.Fatalf("reply unit unexpectedly populated execution fields: %+v", unit)
+	}
+	requireEvent(t, unit.Events, event.TypeTaskReply, actor.Scope, string(taskID), 5, testNow)
+	if len(unit.Events) != 1 {
+		t.Fatalf("events count = %d; want 1 (task.reply only)", len(unit.Events))
+	}
+	requirePublish(t, unit.PostCommit)
+	requireNoDispatch(t, unit.PostCommit)
+}
+
 // TestCancelCommitsCancelledTask proves cancel is one unit: cancelled state,
 // execution cancellation at its expected version, credential revocation,
 // event and publish.

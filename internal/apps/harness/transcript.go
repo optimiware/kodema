@@ -228,7 +228,7 @@ func (a *Adapter) recordTurnTranscriptAndComment(ctx context.Context, in transcr
 	commentBody := formatTurnComment(in.Mode, in.Status, transcript.Response, transcript.Error)
 	var refs []string
 	if transcriptKey != "" {
-		refs = append(refs, "kv://"+transcriptKey)
+		refs = append(refs, api.NormalizeKVURI(transcriptKey))
 	}
 	if transcript.Branch != "" {
 		refs = append(refs, "branch://"+transcript.Branch)

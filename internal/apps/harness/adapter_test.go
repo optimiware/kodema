@@ -351,8 +351,9 @@ func TestAdapterChatLiveEventsRedactionAndCommentRetry(t *testing.T) {
 	if strings.Contains(h.comments[0].Body, "secret-bearer-token-999") || strings.Contains(h.comments[0].Body, "hturn.") {
 		t.Fatalf("comment leaked secret: %s", h.comments[0].Body)
 	}
-	if !slices.Contains(h.comments[0].References, "kv://"+h.kvPuts[0].Key) {
-		t.Fatalf("comment refs = %v; want kv://%s", h.comments[0].References, h.kvPuts[0].Key)
+	wantTranscriptRef := api.NormalizeKVURI(h.kvPuts[0].Key)
+	if !slices.Contains(h.comments[0].References, wantTranscriptRef) {
+		t.Fatalf("comment refs = %v; want %s", h.comments[0].References, wantTranscriptRef)
 	}
 
 	// Verify resolve outputs and persisted TaskState.

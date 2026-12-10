@@ -17,8 +17,9 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/client"
+	"github.com/optimiware/kodema/internal/apps/harness"
+	opencodedrv "github.com/optimiware/kodema/internal/apps/harness/drivers/opencode"
 	"github.com/optimiware/kodema/internal/apps/kit/servicekit"
-	"github.com/optimiware/kodema/internal/apps/opencode"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/secret"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -503,13 +504,13 @@ actions:
 	// Start the OpenCode local attribution reverse proxy bridging OpenCode's
 	// Anthropic calls to real Kodema /llm/anthropic/* with kodsvc. + attribution headers!
 	ocCredSource := client.FileCredentialSource{Path: ocCredFile}
-	llmProxy, err := opencode.NewOpenCodeLLMProxy(opencode.OpenCodeLLMProxyConfig{
+	llmProxy, err := harness.NewLLMProxy(harness.LLMProxyConfig{
 		KodemaURL:    kodemaHTTP.URL,
 		Credentials:  ocCredSource,
 		RoundTripper: kodemaHTTP.Client().Transport,
 	})
 	if err != nil {
-		t.Fatalf("NewOpenCodeLLMProxy: %v", err)
+		t.Fatalf("NewLLMProxy: %v", err)
 	}
 	proxyURL, err := llmProxy.Start("127.0.0.1:0")
 	if err != nil {
@@ -603,36 +604,45 @@ actions:
 	// real HTTP transport + live SSE event stream!
 	ocTransport := newHTTPTransport(ocCredSource)
 	ocStateDir := filepath.Join(tmp, "opencode-state")
-	ocStore, err := opencode.NewFileOpenCodeStateStore(filepath.Join(ocStateDir, "opencode"))
+	ocStore, err := harness.NewFileStateStore(filepath.Join(ocStateDir, "opencode"))
 	if err != nil {
-		t.Fatalf("NewFileOpenCodeStateStore: %v", err)
+		t.Fatalf("NewFileStateStore: %v", err)
 	}
 	gitExec, err := servicekit.NewOSGitExecutor(servicekit.OSGitExecutorConfig{})
 	if err != nil {
 		t.Fatalf("NewOSGitExecutor: %v", err)
 	}
-	worktrees, err := opencode.NewGitOpenCodeWorktreeManager(opencode.GitOpenCodeWorktreeConfig{
+	worktrees, err := harness.NewGitWorktreeManager(harness.GitWorktreeConfig{
 		RemoteBaseURL:  "file://" + gitRoot,
 		StateDirectory: ocStateDir,
 		Executor:       gitExec,
 	})
 	if err != nil {
-		t.Fatalf("NewGitOpenCodeWorktreeManager: %v", err)
+		t.Fatalf("NewGitWorktreeManager: %v", err)
 	}
-	ocClient, err := opencode.NewHTTPOpenCodeClient(opencode.HTTPOpenCodeClientConfig{
+	ocClient, err := opencodedrv.NewHTTPClient(opencodedrv.HTTPClientConfig{
 		BaseURL:  opencodeServer.URL,
 		Password: opencodeServerPassword,
 	})
 	if err != nil {
-		t.Fatalf("NewHTTPOpenCodeClient: %v", err)
+		t.Fatalf("NewHTTPClient: %v", err)
 	}
-	ocAdapter, err := opencode.NewOpenCodeAdapter(opencode.OpenCodeAdapterConfig{
+	ocDriver, err := opencodedrv.NewDriver(opencodedrv.DriverConfig{
+		Client:            ocClient,
+		EnableEventStream: true,
+	})
+	if err != nil {
+		t.Fatalf("NewDriver: %v", err)
+	}
+	ocAdapter, err := harness.NewAdapter(harness.AdapterConfig{
+		Kind:           servicekit.KindOpenCode,
 		ServiceID:      opencodeServiceID,
 		TenantID:       tenantID,
 		ProjectID:      projectID,
 		Handler:        ocTransport,
 		Stream:         ocTransport,
-		OpenCode:       ocClient,
+		Thread:         ocTransport,
+		Driver:         ocDriver,
 		Store:          ocStore,
 		Worktrees:      worktrees,
 		Proxy:          llmProxy,
@@ -640,7 +650,7 @@ actions:
 		RescanInterval: 50 * time.Millisecond,
 	})
 	if err != nil {
-		t.Fatalf("NewOpenCodeAdapter: %v", err)
+		t.Fatalf("NewAdapter: %v", err)
 	}
 
 	adapterCtx, cancelAdapter := context.WithCancel(ctx)

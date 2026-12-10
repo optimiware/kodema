@@ -100,6 +100,9 @@ func TestTaskHandoffs(t *testing.T) {
 	t.Run("assigned reply queues a fresh execution with the answer", func(t *testing.T) {
 		testTaskReply(t, harness)
 	})
+	t.Run("reply on pipeline-less task reopens without execution", func(t *testing.T) {
+		testTaskReplyWithoutPipeline(t, harness)
+	})
 	t.Run("missing durable context fails the restoring action", func(t *testing.T) {
 		testTaskMissingContext(t, harness)
 	})
@@ -614,6 +617,49 @@ func testTaskAskHandoff(t *testing.T, harness *factory.Harness) {
 // assigned role are refused, then the assigned reviewer's reply queues a fresh
 // execution with a new workspace whose action reads the answer from
 // /kodema/task.json.
+// testTaskReplyWithoutPipeline proves #149: a pipeline-less task that asks a
+// question and receives an assigned reply records the answer, clears the
+// question, transitions waiting -> open, and admits no execution.
+func testTaskReplyWithoutPipeline(t *testing.T, harness *factory.Harness) {
+	created := createTask(t, harness, harness.ProjectToken, api.TaskCreateRequest{
+		ProjectID: factory.ProjectID,
+		Title:     "Spec-first task without pipeline",
+	}, "task-reply-no-pipeline-create")
+
+	askTaskCurrent(t, harness, harness.ProjectToken, created.TaskID, api.TaskAskRequest{
+		Question:   "Should WIP limits be soft warnings?",
+		Assignment: "role/reviewer",
+	}, "task-reply-no-pipeline-ask")
+
+	waiting := readTask(t, harness, harness.ProjectToken, created.TaskID)
+	if waiting.State != "waiting" || waiting.Question == nil {
+		t.Fatalf("waiting task = %+v; want state=waiting with question", waiting)
+	}
+
+	replied := replyTask(t, harness, harness.ReviewerToken, created.TaskID, &waiting.LifecycleVersion, api.TaskReplyRequest{
+		QuestionID:              waiting.Question.QuestionID,
+		ExpectedQuestionVersion: waiting.Question.Version,
+		Answer:                  "Soft warning badge — never block.",
+	}, "task-reply-no-pipeline-reply")
+	if replied.ExecutionID != "" {
+		t.Fatalf("pipeline-less reply ExecutionID = %q; want empty", replied.ExecutionID)
+	}
+
+	after := readTask(t, harness, harness.ProjectToken, created.TaskID)
+	if after.State != "open" {
+		t.Fatalf("task state after pipeline-less reply = %q; want open", after.State)
+	}
+	if after.Question != nil {
+		t.Fatalf("task still carries question after reply: %+v", after.Question)
+	}
+	if after.CurrentExecution != "" || len(after.ExecutionHistory) != 0 {
+		t.Fatalf("task unexpectedly admitted execution: current=%q history=%v", after.CurrentExecution, after.ExecutionHistory)
+	}
+	if len(after.Messages) < 2 || after.Messages[len(after.Messages)-1].Body != "Soft warning badge — never block." {
+		t.Fatalf("task messages = %+v; want recorded answer", after.Messages)
+	}
+}
+
 func testTaskReply(t *testing.T, harness *factory.Harness) {
 	ctx := t.Context()
 	applied := applyPipeline(t, harness, "task-reply", handoffPipeline(t, harness))

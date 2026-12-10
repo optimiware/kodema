@@ -67,32 +67,14 @@ func FrameAddressesService(frame api.ThreadFrame, serviceID string) bool {
 }
 
 // ShouldIncludeInMemory reports whether frame belongs to the shared durable
-// room working memory replayed when a harness agent wakes up for a turn.
+// room working memory replayed when a harness agent starts a governed turn.
+//
+// Explicit trigger model: idle harnesses never wake or execute ungoverned turns
+// from arbitrary live thread frames; turns are always triggered by an admitted
+// Kodema execution/request action in the service inbox, and live thread frames
+// only supply working memory and mid-turn control intents (/steer, /pause).
 func ShouldIncludeInMemory(frame api.ThreadFrame) bool {
 	return api.ValidThreadKind(frame.Kind)
-}
-
-// ShouldWakeOnFrame implements the quiet-by-default wake policy for live
-// thread rooms:
-//   - chat frames are ignored unless they explicitly address serviceID;
-//   - prompt frames wake serviceID when untargeted (empty Mentions) or when
-//     they explicitly address serviceID;
-//   - agent, diff, ci, and decision frames never wake the agent (preventing
-//     agent-to-agent infinite loops);
-//   - self-authored frames ("service/"+serviceID) never wake the agent.
-func ShouldWakeOnFrame(frame api.ThreadFrame, serviceID string) bool {
-	id := normalizeServiceID(serviceID)
-	if id == "" || isSelfAuthoredFrame(frame, id) {
-		return false
-	}
-	switch frame.Kind {
-	case api.ThreadKindChat:
-		return FrameAddressesService(frame, id)
-	case api.ThreadKindPrompt:
-		return len(frame.Mentions) == 0 || FrameAddressesService(frame, id)
-	default:
-		return false
-	}
 }
 
 // ClassifyControlIntent inspects a prompt frame addressed to serviceID (either

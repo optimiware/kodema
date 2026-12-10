@@ -20,9 +20,9 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/client"
+	"github.com/optimiware/kodema/internal/apps/harness"
 	"github.com/optimiware/kodema/internal/apps/kit/sandbox"
 	"github.com/optimiware/kodema/internal/apps/merge"
-	"github.com/optimiware/kodema/internal/apps/opencode"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -143,15 +143,15 @@ func TestAgenticSDLCExamplePipelinesValidate(t *testing.T) {
 			}
 		}
 		planSubj := validateOpenCodeActionContract(t, "agentic-sdlc/pattern-b-worktree-sdlc.yaml", decoded.Actions[0])
-		if planSubj.Mode != opencode.OpenCodeModePlan {
+		if planSubj.Mode != harness.ModePlan {
 			t.Fatalf("plan mode = %q; want plan", planSubj.Mode)
 		}
 		implSubj := validateOpenCodeActionContract(t, "agentic-sdlc/pattern-b-worktree-sdlc.yaml", decoded.Actions[1])
-		if implSubj.Mode != opencode.OpenCodeModeImplement || implSubj.PlanKey == "" {
+		if implSubj.Mode != harness.ModeImplement || implSubj.PlanKey == "" {
 			t.Fatalf("implement subject = %+v; want mode=implement with plan_key", implSubj)
 		}
 		aiRevSubj := validateOpenCodeActionContract(t, "agentic-sdlc/pattern-b-worktree-sdlc.yaml", decoded.Actions[3])
-		if aiRevSubj.Mode != opencode.OpenCodeModeAIReview {
+		if aiRevSubj.Mode != harness.ModeAIReview {
 			t.Fatalf("ai-review mode = %q; want ai_review", aiRevSubj.Mode)
 		}
 	})
@@ -161,7 +161,7 @@ func TestAgenticSDLCExamplePipelinesValidate(t *testing.T) {
 		assertKinds(t, "agentic-sdlc/pattern-c-sandbox-polyglot.yaml", decoded, "request", "request", "request", "request", "request")
 
 		planSubj := validateOpenCodeActionContract(t, "agentic-sdlc/pattern-c-sandbox-polyglot.yaml", decoded.Actions[0])
-		if planSubj.Mode != opencode.OpenCodeModePlan || planSubj.SandboxImage != "" {
+		if planSubj.Mode != harness.ModePlan || planSubj.SandboxImage != "" {
 			t.Fatalf("sandbox-mode plan turn must be sandbox-free (mode=plan, sandbox_image empty); got %+v", planSubj)
 		}
 
@@ -176,7 +176,7 @@ func TestAgenticSDLCExamplePipelinesValidate(t *testing.T) {
 		}
 
 		aiRevSubj := validateOpenCodeActionContract(t, "agentic-sdlc/pattern-c-sandbox-polyglot.yaml", decoded.Actions[3])
-		if aiRevSubj.Mode != opencode.OpenCodeModeAIReview || aiRevSubj.SandboxImage != "" {
+		if aiRevSubj.Mode != harness.ModeAIReview || aiRevSubj.SandboxImage != "" {
 			t.Fatalf("sandbox-mode ai-review turn must be sandbox-free; got %+v", aiRevSubj)
 		}
 	})
@@ -227,7 +227,7 @@ func TestAgenticSDLCExamplePipelinesValidate(t *testing.T) {
 	})
 }
 
-func validateOpenCodeActionContract(t *testing.T, rel string, action definition.Action) opencode.OpenCodeSubject {
+func validateOpenCodeActionContract(t *testing.T, rel string, action definition.Action) harness.Subject {
 	t.Helper()
 	if action.Request == nil {
 		t.Fatalf("%s action %q is not a request action", rel, action.Name)
@@ -257,9 +257,9 @@ func validateOpenCodeActionContract(t *testing.T, rel string, action definition.
 			Value: v,
 		})
 	}
-	parsed, err := opencode.ParseOpenCodeSubject(resolved)
+	parsed, err := harness.ParseSubject(resolved)
 	if err != nil {
-		t.Fatalf("%s action %q subject failed ParseOpenCodeSubject: %v", rel, action.Name, err)
+		t.Fatalf("%s action %q subject failed ParseSubject: %v", rel, action.Name, err)
 	}
 	return parsed
 }
@@ -1115,12 +1115,12 @@ func TestAgenticSDLCSandboxServeAndPipelineAdmission(t *testing.T) {
 	// through Kodema's real pipeline admission parser.
 	sandboxCases := []struct {
 		name      string
-		req       opencode.OpenCodeSandboxRequest
+		req       harness.SandboxRequest
 		secretRef string
 	}{
 		{
 			name: "golang-1.24",
-			req: opencode.OpenCodeSandboxRequest{
+			req: harness.SandboxRequest{
 				TenantID:    "tenant-a",
 				ProjectID:   "shop",
 				TaskID:      "task-polyglot-1",
@@ -1140,7 +1140,7 @@ func TestAgenticSDLCSandboxServeAndPipelineAdmission(t *testing.T) {
 		},
 		{
 			name: "node-22",
-			req: opencode.OpenCodeSandboxRequest{
+			req: harness.SandboxRequest{
 				TenantID:    "tenant-a",
 				ProjectID:   "shop",
 				TaskID:      "task-polyglot-1",
@@ -1161,7 +1161,7 @@ func TestAgenticSDLCSandboxServeAndPipelineAdmission(t *testing.T) {
 	}
 	for _, tc := range sandboxCases {
 		t.Run("admit-"+tc.name, func(t *testing.T) {
-			yamlBytes, err := opencode.BuildSandboxPipelineYAML(tc.req, tc.secretRef)
+			yamlBytes, err := harness.BuildSandboxPipelineYAML(tc.req, tc.secretRef)
 			if err != nil {
 				t.Fatalf("BuildSandboxPipelineYAML(%s): %v", tc.name, err)
 			}

@@ -2051,7 +2051,7 @@ export interface components {
             task_id?: string;
         };
         TaskReplyResult: {
-            execution_id: string;
+            execution_id?: string;
             lifecycle_version: number;
             question_version: number;
         };

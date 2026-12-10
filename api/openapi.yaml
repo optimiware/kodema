@@ -9165,6 +9165,8 @@ components:
       additionalProperties: false
       properties:
         execution_id:
+          maxLength: 128
+          minLength: 1
           type: string
         lifecycle_version:
           minimum: 1
@@ -9173,7 +9175,6 @@ components:
           minimum: 1
           type: integer
       required:
-        - execution_id
         - lifecycle_version
         - question_version
       type: object

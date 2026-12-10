@@ -536,3 +536,67 @@ func TestTaskCommentServiceAuthorization(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskAskReplyWithoutSelectedPipeline(t *testing.T) {
+	h := newHarness(t)
+
+	// 1. Create a pipeline-less task.
+	createdRaw, err := h.invokeKey(t, testToken, "task.create", `{"title":"Spec-first planning task"}`, "key-plan-create", map[string]string{"project": testProject})
+	if err != nil {
+		t.Fatalf("task.create: %v", err)
+	}
+	var created api.TaskCreateResult
+	decodeResult(t, createdRaw, &created)
+
+	// 2. Ask a question assigned to role/reviewer -> transitions open -> waiting.
+	askRaw, err := h.invokeVersion(t, testToken, "task.ask", jsonBody(t, map[string]any{
+		"question":   "Should WIP limits be soft warnings?",
+		"assignment": "role/reviewer",
+	}), created.LifecycleVersion, map[string]string{"task": created.TaskID})
+	if err != nil {
+		t.Fatalf("task.ask: %v", err)
+	}
+	var asked api.TaskAskResult
+	decodeResult(t, askRaw, &asked)
+	if asked.QuestionID == "" {
+		t.Fatalf("task.ask returned empty question_id")
+	}
+
+	// 3. Reply as reviewer -> records answer, clears question, returns open with no execution.
+	replyBody := jsonBody(t, map[string]any{
+		"question_id":               asked.QuestionID,
+		"expected_question_version": asked.QuestionVersion,
+		"answer":                    "Soft warning badge — never block.",
+	})
+	replyRaw, err := h.invokeVersion(t, testToken, "task.reply", replyBody, asked.LifecycleVersion, map[string]string{"task": created.TaskID})
+	if err != nil {
+		t.Fatalf("task.reply without selected pipeline: %v", err)
+	}
+	var replied api.TaskReplyResult
+	decodeResult(t, replyRaw, &replied)
+	if replied.ExecutionID != "" {
+		t.Fatalf("replied.ExecutionID = %q; want empty", replied.ExecutionID)
+	}
+	if replied.LifecycleVersion != asked.LifecycleVersion+1 {
+		t.Fatalf("replied.LifecycleVersion = %d; want %d", replied.LifecycleVersion, asked.LifecycleVersion+1)
+	}
+
+	readRaw, err := h.invoke(t, testToken, "task.read", `{}`, map[string]string{"task": created.TaskID})
+	if err != nil {
+		t.Fatalf("task.read: %v", err)
+	}
+	var after api.TaskReadResult
+	decodeResult(t, readRaw, &after)
+	if after.State != "open" {
+		t.Fatalf("task state = %q; want open", after.State)
+	}
+	if after.Question != nil {
+		t.Fatalf("task question = %+v; want nil", after.Question)
+	}
+	if after.CurrentExecution != "" || len(after.ExecutionHistory) != 0 {
+		t.Fatalf("task executions = (%q, %v); want none", after.CurrentExecution, after.ExecutionHistory)
+	}
+	if len(after.Messages) != 2 || after.Messages[1].Body != "Soft warning badge — never block." {
+		t.Fatalf("task messages = %+v; want question + answer", after.Messages)
+	}
+}

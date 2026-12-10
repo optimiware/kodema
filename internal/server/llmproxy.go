@@ -309,6 +309,9 @@ func isGeminiActionPath(upstreamPath string) bool {
 			break
 		}
 	}
+	if trimmed == "/interactions" || strings.HasPrefix(trimmed, "/interactions/") {
+		return true
+	}
 	if !strings.HasPrefix(trimmed, "/models/") {
 		return false
 	}

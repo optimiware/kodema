@@ -865,8 +865,9 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 	return service.asks.Ask(ctx, unit)
 }
 
-// Reply authorizes and commits one indivisible assigned reply with its fresh
-// execution admission.
+// Reply authorizes and commits one indivisible assigned reply, clearing the
+// pending question and transitioning waiting -> open. When the task has a
+// selected pipeline, reply also atomically admits a fresh replacement execution.
 func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyResult, error) {
 	const operation authorize.OperationName = "task.reply"
 	if err := validateProjectScope(command.Scope); err != nil {
@@ -910,18 +911,50 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 	if command.Answer == "" {
 		return ReplyResult{}, fault.New(fault.InvalidInput, "reply answer is empty")
 	}
-	if current.SelectedPipeline == "" {
-		return ReplyResult{}, fault.New(fault.InvalidInput, "task has no selected pipeline")
-	}
 	requires, err := registryRequires(operation)
 	if err != nil {
 		return ReplyResult{}, err
+	}
+	membership := newAuthorityRead(operation, requires, authorize.CheckMembership, command.Scope, command.Actor.ID, "", 0)
+	if current.SelectedPipeline == "" {
+		if err := service.confirm(ctx, []authorize.AuthorityRead{membership}); err != nil {
+			return ReplyResult{}, err
+		}
+		now := service.clock.Now()
+		record, audit, err := service.operationRecord(command.Scope, command.Actor.ID, string(operation), command.CallerKey, command.Content, now, "", nil)
+		if err != nil {
+			return ReplyResult{}, err
+		}
+		replied, err := service.newTaskEvent(event.TypeTaskReply, command.Actor.ID, now, command.Scope, string(command.TaskID), command.ExpectedLifecycleVersion+1, current.ParentID, "")
+		if err != nil {
+			return ReplyResult{}, err
+		}
+		authority := []authorize.AuthorityRead{
+			membership,
+			newAuthorityRead(operation, requires, authorize.CheckTaskVersion, command.Scope, command.Actor.ID, "", command.ExpectedLifecycleVersion),
+		}
+		unit := ReplyUnit{
+			Owner:                    command.Scope,
+			TaskID:                   command.TaskID,
+			ExpectedLifecycleVersion: command.ExpectedLifecycleVersion,
+			QuestionID:               command.QuestionID,
+			ExpectedQuestionVersion:  command.ExpectedQuestionVersion,
+			Assignment:               assignment,
+			Answer:                   command.Answer,
+			Initiator:                current.Initiator,
+			At:                       now,
+			Receipt:                  record,
+			Audit:                    []event.Audit{audit},
+			Events:                   []event.Envelope{replied},
+			Authority:                authority,
+			PostCommit:               []event.PostCommitEffect{{Kind: event.PostPublishEvent}},
+		}
+		return service.replies.Reply(ctx, unit)
 	}
 	startRead, initiatorPrincipal, err := service.initiatorStartRead(ctx, command.Scope, current.Initiator)
 	if err != nil {
 		return ReplyResult{}, err
 	}
-	membership := newAuthorityRead(operation, requires, authorize.CheckMembership, command.Scope, command.Actor.ID, "", 0)
 	if err := service.confirm(ctx, []authorize.AuthorityRead{membership, startRead}); err != nil {
 		return ReplyResult{}, err
 	}

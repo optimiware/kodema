@@ -908,15 +908,12 @@ func (adapter *Task) currentExecutionPointer(ctx context.Context, scope tenancy.
 }
 
 // Reply applies one complete reply commit unit: answer, reopen, cleared
-// question and exactly one fresh queued execution.
+// question, and—when a pipeline is selected—exactly one fresh queued execution.
 func (adapter *Task) Reply(ctx context.Context, unit task.ReplyUnit) (task.ReplyResult, error) {
 	if err := validProjectScope(unit.Owner); err != nil {
 		return task.ReplyResult{}, err
 	}
 	if err := requireNonEmpty("task id", string(unit.TaskID)); err != nil {
-		return task.ReplyResult{}, err
-	}
-	if err := requireNonEmpty("pipeline id", string(unit.PipelineID)); err != nil {
 		return task.ReplyResult{}, err
 	}
 	if err := requireNonEmpty("question id", string(unit.QuestionID)); err != nil {
@@ -928,8 +925,17 @@ func (adapter *Task) Reply(ctx context.Context, unit task.ReplyUnit) (task.Reply
 	if unit.ExpectedLifecycleVersion == 0 || unit.ExpectedQuestionVersion == 0 {
 		return task.ReplyResult{}, fault.New(fault.InvalidInput, "reply requires expected lifecycle and question versions")
 	}
-	if unit.ExpectedPipelineVersion == 0 {
-		return task.ReplyResult{}, fault.New(fault.InvalidInput, "reply requires an expected pipeline version")
+	admitsExecution := unit.PipelineID != "" || unit.NewExecutionID != "" || unit.ExpectedPipelineVersion != 0
+	if admitsExecution {
+		if err := requireNonEmpty("pipeline id", string(unit.PipelineID)); err != nil {
+			return task.ReplyResult{}, err
+		}
+		if unit.ExpectedPipelineVersion == 0 {
+			return task.ReplyResult{}, fault.New(fault.InvalidInput, "reply requires an expected pipeline version")
+		}
+	}
+	if unit.At.IsZero() {
+		return task.ReplyResult{}, fault.New(fault.InvalidInput, "reply commit time is zero")
 	}
 	if err := validateReceipt(unit.Receipt); err != nil {
 		return task.ReplyResult{}, err
@@ -942,13 +948,6 @@ func (adapter *Task) Reply(ctx context.Context, unit task.ReplyUnit) (task.Reply
 	if err != nil {
 		return task.ReplyResult{}, err
 	}
-	history := make([]id.ExecutionID, 0, len(columns.history)+1)
-	history = append(history, columns.history...)
-	history = append(history, unit.NewExecutionID)
-	historyValue, err := jsonColumn(history)
-	if err != nil {
-		return task.ReplyResult{}, err
-	}
 	result := task.ReplyResult{
 		ExecutionID:      unit.NewExecutionID,
 		LifecycleVersion: unit.ExpectedLifecycleVersion + 1,
@@ -958,39 +957,52 @@ func (adapter *Task) Reply(ctx context.Context, unit task.ReplyUnit) (task.Reply
 	if err != nil {
 		return task.ReplyResult{}, err
 	}
-	plan := executionPlan{
-		executionID:     unit.NewExecutionID,
-		pipelineID:      unit.PipelineID,
-		pipelineVersion: unit.ExpectedPipelineVersion,
-		taskID:          unit.TaskID,
-		principal:       unit.ExecutionPrincipal,
-		startedBy:       unit.Initiator,
-		snapshot:        unit.Snapshot,
-		actions:         unit.Actions,
-		at:              unit.At,
+	var writes []store.Write
+	taskValues := map[string]any{
+		"state":               string(task.StateOpen),
+		"lifecycle_version":   int64(unit.ExpectedLifecycleVersion + 1),
+		"question_id":         nil,
+		"question_body":       nil,
+		"question_assignment": nil,
+		"question_references": nil,
+		"question_version":    nil,
+		"question_asked_by":   nil,
+		"question_at":         nil,
 	}
-	writes, err := plan.writes()
-	if err != nil {
-		return task.ReplyResult{}, err
+	var locks []store.Lock
+	if admitsExecution {
+		history := make([]id.ExecutionID, 0, len(columns.history)+1)
+		history = append(history, columns.history...)
+		history = append(history, unit.NewExecutionID)
+		historyValue, err := jsonColumn(history)
+		if err != nil {
+			return task.ReplyResult{}, err
+		}
+		plan := executionPlan{
+			executionID:     unit.NewExecutionID,
+			pipelineID:      unit.PipelineID,
+			pipelineVersion: unit.ExpectedPipelineVersion,
+			taskID:          unit.TaskID,
+			principal:       unit.ExecutionPrincipal,
+			startedBy:       unit.Initiator,
+			snapshot:        unit.Snapshot,
+			actions:         unit.Actions,
+			at:              unit.At,
+		}
+		writes, err = plan.writes()
+		if err != nil {
+			return task.ReplyResult{}, err
+		}
+		taskValues["pipeline_id"] = string(unit.PipelineID)
+		taskValues["current_execution_id"] = string(unit.NewExecutionID)
+		taskValues["execution_history"] = historyValue
+		locks = append(locks, pipelineLock(unit.PipelineID, unit.ExpectedPipelineVersion))
 	}
 	writes = append(writes, taskWrite(unit.TaskID, map[string]any{
 		"lifecycle_version": int64(unit.ExpectedLifecycleVersion),
 		"question_version":  int64(unit.ExpectedQuestionVersion),
 		"question_id":       string(unit.QuestionID),
-	}, map[string]any{
-		"state":                string(task.StateOpen),
-		"lifecycle_version":    int64(unit.ExpectedLifecycleVersion + 1),
-		"pipeline_id":          string(unit.PipelineID),
-		"current_execution_id": string(unit.NewExecutionID),
-		"execution_history":    historyValue,
-		"question_id":          nil,
-		"question_body":        nil,
-		"question_assignment":  nil,
-		"question_references":  nil,
-		"question_version":     nil,
-		"question_asked_by":    nil,
-		"question_at":          nil,
-	}))
+	}, taskValues))
 	// If the outstanding question was persisted before Ask began writing
 	// task_messages directly (e.g. a pre-upgrade waiting task), preserve it
 	// durably alongside the reply so task.read and task.history retain the
@@ -1042,16 +1054,15 @@ func (adapter *Task) Reply(ctx context.Context, unit task.ReplyUnit) (task.Reply
 			"refs":      nil,
 		},
 	})
-	locks := []store.Lock{
-		pipelineLock(unit.PipelineID, unit.ExpectedPipelineVersion),
-		taskLock(unit.TaskID, map[string]any{
-			"lifecycle_version": int64(unit.ExpectedLifecycleVersion),
-			"question_version":  int64(unit.ExpectedQuestionVersion),
-			"question_id":       string(unit.QuestionID),
-		}),
-	}
-	if err := requireOperatorStartCondition(ctx, adapter.executor, adapter.scanner, unit.Owner, unit.Authority); err != nil {
-		return task.ReplyResult{}, err
+	locks = append(locks, taskLock(unit.TaskID, map[string]any{
+		"lifecycle_version": int64(unit.ExpectedLifecycleVersion),
+		"question_version":  int64(unit.ExpectedQuestionVersion),
+		"question_id":       string(unit.QuestionID),
+	}))
+	if admitsExecution {
+		if err := requireOperatorStartCondition(ctx, adapter.executor, adapter.scanner, unit.Owner, unit.Authority); err != nil {
+			return task.ReplyResult{}, err
+		}
 	}
 	authority, err := authorityLocks(ctx, adapter.executor, adapter.scanner, unit.Authority, authorityContext{TaskID: unit.TaskID})
 	if err != nil {

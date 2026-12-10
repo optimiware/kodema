@@ -360,6 +360,13 @@ func (handler *threadRoomHandler) ServeThreadPublish(writer http.ResponseWriter,
 		}
 		frameID = minted
 	}
+	var normalizedRefs []string
+	if len(req.Refs) > 0 {
+		normalizedRefs = make([]string, len(req.Refs))
+		for i, ref := range req.Refs {
+			normalizedRefs[i] = api.NormalizeKVURI(ref)
+		}
+	}
 	frame := thread.Frame{
 		ID:       frameID,
 		TS:       now,
@@ -367,7 +374,7 @@ func (handler *threadRoomHandler) ServeThreadPublish(writer http.ResponseWriter,
 		Author:   author,
 		Mentions: req.Mentions,
 		Body:     req.Body,
-		Refs:     req.Refs,
+		Refs:     normalizedRefs,
 		Meta:     req.Meta,
 	}
 	if err := frame.ValidateForPublish(); err != nil {

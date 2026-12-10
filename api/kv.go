@@ -13,6 +13,11 @@ const (
 	KVKeyPrefix = "kv:sha256:"
 	// KVKeyLength is the exact byte length of a canonical KV key ("kv:sha256:" + 64 lowercase hex).
 	KVKeyLength = len(KVKeyPrefix) + 64
+	// KVURIPrefix is the canonical URI prefix for content-addressed KV references.
+	KVURIPrefix = "kv://sha256:"
+	// legacyDoubleKVURIPrefix is the deprecated double-prefixed URI form
+	// ("kv://kv:sha256:") accepted on input and normalized to KVURIPrefix.
+	legacyDoubleKVURIPrefix = "kv://kv:sha256:"
 )
 
 // ValidKVKey reports whether value is a canonical server-derived KV key
@@ -30,6 +35,46 @@ func ValidKVKey(value string) bool {
 		return false
 	}
 	return true
+}
+
+// ParseKVRef parses a KV reference in any supported form:
+//   - canonical URI: "kv://sha256:<64-lowercase-hex>"
+//   - canonical KV RPC key: "kv:sha256:<64-lowercase-hex>"
+//   - legacy double-prefixed URI: "kv://kv:sha256:<64-lowercase-hex>"
+//
+// It returns the canonical KV RPC key ("kv:sha256:<64-lowercase-hex>") and
+// canonical KV URI ("kv://sha256:<64-lowercase-hex>").
+func ParseKVRef(raw string) (canonicalKey string, canonicalURI string, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	switch {
+	case strings.HasPrefix(trimmed, KVURIPrefix):
+		candidate := KVKeyPrefix + trimmed[len(KVURIPrefix):]
+		if !ValidKVKey(candidate) {
+			return "", "", false
+		}
+		return candidate, KVURIPrefix + candidate[len(KVKeyPrefix):], true
+	case strings.HasPrefix(trimmed, legacyDoubleKVURIPrefix):
+		candidate := KVKeyPrefix + trimmed[len(legacyDoubleKVURIPrefix):]
+		if !ValidKVKey(candidate) {
+			return "", "", false
+		}
+		return candidate, KVURIPrefix + candidate[len(KVKeyPrefix):], true
+	case ValidKVKey(trimmed):
+		return trimmed, KVURIPrefix + trimmed[len(KVKeyPrefix):], true
+	default:
+		return "", "", false
+	}
+}
+
+// NormalizeKVURI converts any valid KV reference (canonical URI, canonical
+// kv:sha256:<hex> key, or legacy kv://kv:sha256:<hex> URI) into its canonical
+// URI form ("kv://sha256:<64-lowercase-hex>"). Non-KV references are returned
+// unchanged.
+func NormalizeKVURI(ref string) string {
+	if _, uri, ok := ParseKVRef(ref); ok {
+		return uri
+	}
+	return ref
 }
 
 func validKVContentType(value string) bool {

@@ -421,7 +421,7 @@ func runTaskComment(ctx context.Context, config Config, args []string, ports Por
 	req := api.TaskCommentRequest{
 		TaskID:     taskID,
 		Body:       body,
-		References: refFlags,
+		References: normalizeCLIReferences(refFlags),
 	}
 	if err := req.Validate(); err != nil {
 		return usage(ports.Err, publicMessage(err))
@@ -644,24 +644,26 @@ func (e *kvRefExpander) fetch(key string) (client.KVObject, error) {
 	return obj, err
 }
 
-// parseKVReference extracts a canonical kv:sha256:<hex> key from a kv:// URI
-// (accepting both kv://kv:sha256:<hex> and kv://sha256:<hex>) or a bare KV key.
-// The second return value reports whether ref had a kv:// prefix (even if malformed).
+// parseKVReference extracts a canonical kv:sha256:<hex> key from any supported
+// KV reference (kv://sha256:<hex>, legacy kv://kv:sha256:<hex>, or bare
+// kv:sha256:<hex>). The second return value reports whether ref had a kv://
+// prefix (even if malformed).
 func parseKVReference(ref string) (key string, isKVURI bool, ok bool) {
 	trimmed := strings.TrimSpace(ref)
-	if after, hasPrefix := strings.CutPrefix(trimmed, "kv://"); hasPrefix {
-		if api.ValidKVKey(after) {
-			return after, true, true
-		}
-		if api.ValidKVKey("kv:" + after) {
-			return "kv:" + after, true, true
-		}
-		return "", true, false
+	isKVURI = strings.HasPrefix(trimmed, "kv://")
+	key, _, ok = api.ParseKVRef(trimmed)
+	return key, isKVURI, ok
+}
+
+func normalizeCLIReferences(refs []string) []string {
+	if len(refs) == 0 {
+		return nil
 	}
-	if api.ValidKVKey(trimmed) {
-		return trimmed, false, true
+	out := make([]string, len(refs))
+	for i, ref := range refs {
+		out[i] = api.NormalizeKVURI(ref)
 	}
-	return "", false, false
+	return out
 }
 
 func renderTaskThread(out io.Writer, messages []api.TaskMessage, expander *kvRefExpander) {
@@ -1228,7 +1230,7 @@ func runTaskAsk(ctx context.Context, config Config, args []string, ports Ports, 
 		TaskID:     taskID,
 		Question:   questionFlag,
 		Assignment: strings.TrimSpace(assignmentFlag),
-		References: refFlags,
+		References: normalizeCLIReferences(refFlags),
 	}
 	if err := req.Validate(); err != nil {
 		return usage(ports.Err, publicMessage(err))

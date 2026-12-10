@@ -551,16 +551,19 @@ func (request TaskReplyRequest) Validate() error {
 	return nil
 }
 
-// TaskReplyResult is the task.reply result.
+// TaskReplyResult is the task.reply result. ExecutionID is populated when the
+// task has a selected pipeline and reply atomically admits a replacement
+// execution; pipeline-less tasks return an empty ExecutionID and transition
+// directly back to open.
 type TaskReplyResult struct {
-	ExecutionID      string `json:"execution_id"`
+	ExecutionID      string `json:"execution_id,omitempty" schema:"id"`
 	LifecycleVersion uint64 `json:"lifecycle_version" schema:"version"`
 	QuestionVersion  uint64 `json:"question_version" schema:"version"`
 }
 
-// Validate checks the admitted execution identity and both versions.
+// Validate checks the optional admitted execution identity and both versions.
 func (result TaskReplyResult) Validate() error {
-	if !validID(result.ExecutionID) {
+	if result.ExecutionID != "" && !validID(result.ExecutionID) {
 		return invalid("execution_id is invalid")
 	}
 	if result.LifecycleVersion == 0 || result.QuestionVersion == 0 {

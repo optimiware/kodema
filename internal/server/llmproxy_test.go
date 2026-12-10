@@ -1890,6 +1890,50 @@ func TestLLMProxyXGoogAPIKey(t *testing.T) {
 		}
 	})
 
+	t.Run("unpinned multi-protocol provider forwards x-goog-api-key on Gemini interactions path and passes through 404 with redaction", func(t *testing.T) {
+		var seenHeaders http.Header
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seenHeaders = r.Header.Clone()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"unsupported endpoint /interactions for key ` + llmProxyTestOpenAISecret + `"}`))
+		}))
+		defer upstream.Close()
+
+		cfg := &ModelsConfig{
+			Providers: []ModelProviderConfig{{
+				Scope:      scope,
+				Name:       "opencode",
+				BaseURL:    upstream.URL + "/zen/v1",
+				SecretName: llmProxyTestOpenAISecretName,
+			}},
+			SecretRules: []secret.NameRule{{
+				Scope: scope,
+				Names: []id.SecretName{llmProxyTestOpenAISecretName},
+			}},
+			Transport: upstream.Client().Transport,
+		}
+		h := newLLMProxyTestHandler(t, cfg, principals, ctrl, nil, allowAllToolAuthority{}, clock, 50*time.Millisecond)
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/llm/opencode/v1/interactions", strings.NewReader(`{"model":"gemini-4-neon"}`))
+		req.Header.Set("Authorization", "Bearer "+llmProxyTestWorkloadToken)
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("status = %d; want 404; body = %s", rec.Code, rec.Body.String())
+		}
+		if got := seenHeaders.Get("x-goog-api-key"); got != llmProxyTestOpenAISecret {
+			t.Fatalf("upstream x-goog-api-key = %q; want %q", got, llmProxyTestOpenAISecret)
+		}
+		if got := seenHeaders.Get("Authorization"); got != "" {
+			t.Fatalf("upstream Authorization = %q; want empty", got)
+		}
+		if strings.Contains(rec.Body.String(), llmProxyTestOpenAISecret) {
+			t.Fatalf("404 response leaked provider secret: %s", rec.Body.String())
+		}
+	})
+
 	t.Run("conflicting x-goog-api-key and Authorization fails with 401", func(t *testing.T) {
 		cfg := &ModelsConfig{
 			Providers: []ModelProviderConfig{{
