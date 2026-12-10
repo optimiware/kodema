@@ -660,7 +660,7 @@ func TestHookRefusalMessagesSurfaceSafeCategories(t *testing.T) {
 		if !errors.Is(err, git.ErrApprovalRequired) {
 			t.Fatalf("error = %v; want ErrApprovalRequired", err)
 		}
-		if want := "kodema git: update rejected: protected ref requires role/reviewer approval"; result.Message != want {
+		if want := "kodema git: update rejected: protected ref requires role/reviewer approval (hint: push to refs/heads/work/* and merge via a review pipeline)"; result.Message != want {
 			t.Fatalf("message = %q; want %q", result.Message, want)
 		}
 	})

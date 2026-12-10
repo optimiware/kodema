@@ -191,8 +191,8 @@ func TestPipelineStartAlternateRouteInventory(t *testing.T) {
 	}
 
 	alternates := api.AlternateRoutes()
-	if len(alternates) != 8 {
-		t.Fatalf("api.AlternateRoutes() has %d rows; want 8", len(alternates))
+	if len(alternates) != 12 {
+		t.Fatalf("api.AlternateRoutes() has %d rows; want 12", len(alternates))
 	}
 	alternate := alternates[0]
 	if alternate.Operation != "pipeline.start" ||

@@ -820,6 +820,7 @@ func runSecretSet(ctx context.Context, config Config, args []string, ports Ports
 	}
 	var (
 		projectFlag        string
+		tenantWideFlag     bool
 		valueFlag          string
 		valueFileFlag      string
 		stdinFlag          bool
@@ -829,6 +830,7 @@ func runSecretSet(ctx context.Context, config Config, args []string, ports Ports
 	)
 	spec := newArgSpec()
 	spec.stringFlag(&projectFlag, "--project", "-p")
+	spec.boolFlag(&tenantWideFlag, "--tenant-wide")
 	spec.stringFlag(&valueFlag, "--value")
 	spec.stringFlag(&valueFileFlag, "--value-file")
 	spec.boolFlag(&stdinFlag, "--stdin")
@@ -841,6 +843,9 @@ func runSecretSet(ctx context.Context, config Config, args []string, ports Ports
 	}
 	if len(positionals) < 1 || len(positionals) > 2 || strings.TrimSpace(positionals[0]) == "" {
 		return usage(ports.Err, "secret set requires <name> [<value> | --value <v> | --value-file <path> | --stdin]")
+	}
+	if tenantWideFlag && (seen["--project"] || deps.ExplicitProject) {
+		return usage(ports.Err, "--tenant-wide cannot be combined with --project")
 	}
 	secretID := strings.TrimSpace(positionals[0])
 	valueSources := 0
@@ -873,9 +878,12 @@ func runSecretSet(ctx context.Context, config Config, args []string, ports Ports
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, ports, deps)
-	if projectID == "" {
-		return usage(ports.Err, "secret set requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
+	var projectID string
+	if !tenantWideFlag {
+		projectID = resolveProject(projectFlag, config, ports, deps)
+		if projectID == "" {
+			return usage(ports.Err, "secret set requires --project <id>, KODEMA_PROJECT, 'kodema use <project>', or --tenant-wide")
+		}
 	}
 
 	var secretValue string
@@ -957,18 +965,23 @@ func runSecretList(ctx context.Context, config Config, args []string, ports Port
 		return runHelp(ports.Out, ports.Err, []string{"secret", "list"})
 	}
 	var (
-		projectFlag string
-		outputFlag  string
+		projectFlag    string
+		tenantWideFlag bool
+		outputFlag     string
 	)
 	spec := newArgSpec()
 	spec.stringFlag(&projectFlag, "--project", "-p")
+	spec.boolFlag(&tenantWideFlag, "--tenant-wide")
 	spec.stringFlag(&outputFlag, "--output")
-	positionals, _, err := spec.parse(args)
+	positionals, seen, err := spec.parse(args)
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
 	if len(positionals) > 0 {
 		return usage(ports.Err, fmt.Sprintf("unexpected argument %q", positionals[0]))
+	}
+	if tenantWideFlag && (seen["--project"] || deps.ExplicitProject) {
+		return usage(ports.Err, "--tenant-wide cannot be combined with --project")
 	}
 	format, err := resolveOutputFormat(outputFlag, config)
 	if err != nil {
@@ -977,9 +990,12 @@ func runSecretList(ctx context.Context, config Config, args []string, ports Port
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, ports, deps)
-	if projectID == "" {
-		return usage(ports.Err, "secret list requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
+	var projectID string
+	if !tenantWideFlag {
+		projectID = resolveProject(projectFlag, config, ports, deps)
+		if projectID == "" {
+			return usage(ports.Err, "secret list requires --project <id>, KODEMA_PROJECT, 'kodema use <project>', or --tenant-wide")
+		}
 	}
 	if err := (api.SecretMetadataListRequest{ProjectID: projectID}).Validate(); err != nil {
 		return usage(ports.Err, publicMessage(err))
@@ -1032,21 +1048,26 @@ func runSecretDelete(ctx context.Context, config Config, args []string, ports Po
 	}
 	var (
 		projectFlag        string
+		tenantWideFlag     bool
 		expectedVerRaw     string
 		idempotencyKeyFlag string
 		outputFlag         string
 	)
 	spec := newArgSpec()
 	spec.stringFlag(&projectFlag, "--project", "-p")
+	spec.boolFlag(&tenantWideFlag, "--tenant-wide")
 	spec.stringFlag(&expectedVerRaw, "--expected-version")
 	spec.stringFlag(&idempotencyKeyFlag, "--idempotency-key")
 	spec.stringFlag(&outputFlag, "--output")
-	positionals, _, err := spec.parse(args)
+	positionals, seen, err := spec.parse(args)
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
 	if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
 		return usage(ports.Err, "secret delete requires <name>")
+	}
+	if tenantWideFlag && (seen["--project"] || deps.ExplicitProject) {
+		return usage(ports.Err, "--tenant-wide cannot be combined with --project")
 	}
 	secretID := strings.TrimSpace(positionals[0])
 	expectedVer, err := parsePositiveVersion(expectedVerRaw, "--expected-version")
@@ -1060,9 +1081,12 @@ func runSecretDelete(ctx context.Context, config Config, args []string, ports Po
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, ports, deps)
-	if projectID == "" {
-		return usage(ports.Err, "secret delete requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
+	var projectID string
+	if !tenantWideFlag {
+		projectID = resolveProject(projectFlag, config, ports, deps)
+		if projectID == "" {
+			return usage(ports.Err, "secret delete requires --project <id>, KODEMA_PROJECT, 'kodema use <project>', or --tenant-wide")
+		}
 	}
 	req := api.SecretDeleteRequest{
 		ProjectID: projectID,

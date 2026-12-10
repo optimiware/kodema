@@ -4327,6 +4327,314 @@ paths:
         - resource
       x-kodema-mcp-tool: resource_report
       x-kodema-operation: resource.report
+  /api/v1/secrets:
+    get:
+      operationId: secret.metadata.list.alternate
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                expected_version:
+                  minimum: 1
+                  type: integer
+                idempotency_key:
+                  maxLength: 128
+                  type: string
+                input:
+                  $ref: '#/components/schemas/SecretMetadataListRequest'
+              type: object
+        required: false
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  body:
+                    $ref: '#/components/schemas/SecretMetadataListResult'
+                  operation:
+                    const: secret.metadata.list
+                    type: string
+                  replayed:
+                    type: boolean
+                required:
+                  - body
+                  - operation
+                type: object
+          description: Successful secret.metadata.list operation result envelope.
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "401":
+          $ref: '#/components/responses/UnauthenticatedError'
+        "403":
+          $ref: '#/components/responses/ForbiddenError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "408":
+          $ref: '#/components/responses/DeadlineExpiredError'
+        "409":
+          $ref: '#/components/responses/VersionConflictError'
+        "422":
+          $ref: '#/components/responses/ChangedIdempotencyContentError'
+        "429":
+          $ref: '#/components/responses/BudgetExceededError'
+        "500":
+          $ref: '#/components/responses/InternalFailureError'
+        "501":
+          $ref: '#/components/responses/UnsupportedCapabilityError'
+        "502":
+          $ref: '#/components/responses/UncertainExternalEffectError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      summary: secret.metadata.list (alternate binding)
+      tags:
+        - secret
+      x-kodema-alternate: true
+      x-kodema-mcp-tool: secret_metadata_list
+      x-kodema-operation: secret.metadata.list
+  /api/v1/secrets/{secret}:
+    delete:
+      operationId: secret.delete.alternate
+      parameters:
+        - description: Route parameter bound to input field "secret_id".
+          in: path
+          name: secret
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                expected_version:
+                  minimum: 1
+                  type: integer
+                idempotency_key:
+                  maxLength: 128
+                  minLength: 1
+                  pattern: ^[A-Za-z0-9._:-]+$
+                  type: string
+                input:
+                  $ref: '#/components/schemas/SecretDeleteRequest'
+              required:
+                - expected_version
+                - idempotency_key
+                - input
+              type: object
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  body:
+                    $ref: '#/components/schemas/SecretDeleteResult'
+                  operation:
+                    const: secret.delete
+                    type: string
+                  replayed:
+                    type: boolean
+                required:
+                  - body
+                  - operation
+                type: object
+          description: Successful secret.delete operation result envelope.
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "401":
+          $ref: '#/components/responses/UnauthenticatedError'
+        "403":
+          $ref: '#/components/responses/ForbiddenError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "408":
+          $ref: '#/components/responses/DeadlineExpiredError'
+        "409":
+          $ref: '#/components/responses/VersionConflictError'
+        "422":
+          $ref: '#/components/responses/ChangedIdempotencyContentError'
+        "429":
+          $ref: '#/components/responses/BudgetExceededError'
+        "500":
+          $ref: '#/components/responses/InternalFailureError'
+        "501":
+          $ref: '#/components/responses/UnsupportedCapabilityError'
+        "502":
+          $ref: '#/components/responses/UncertainExternalEffectError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      summary: secret.delete (alternate binding)
+      tags:
+        - secret
+      x-kodema-alternate: true
+      x-kodema-mcp-tool: secret_delete
+      x-kodema-operation: secret.delete
+    get:
+      operationId: secret.metadata.read.alternate
+      parameters:
+        - description: Route parameter bound to input field "secret_id".
+          in: path
+          name: secret
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                expected_version:
+                  minimum: 1
+                  type: integer
+                idempotency_key:
+                  maxLength: 128
+                  type: string
+                input:
+                  $ref: '#/components/schemas/SecretMetadataReadRequest'
+              type: object
+        required: false
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  body:
+                    $ref: '#/components/schemas/SecretMetadataReadResult'
+                  operation:
+                    const: secret.metadata.read
+                    type: string
+                  replayed:
+                    type: boolean
+                required:
+                  - body
+                  - operation
+                type: object
+          description: Successful secret.metadata.read operation result envelope.
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "401":
+          $ref: '#/components/responses/UnauthenticatedError'
+        "403":
+          $ref: '#/components/responses/ForbiddenError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "408":
+          $ref: '#/components/responses/DeadlineExpiredError'
+        "409":
+          $ref: '#/components/responses/VersionConflictError'
+        "422":
+          $ref: '#/components/responses/ChangedIdempotencyContentError'
+        "429":
+          $ref: '#/components/responses/BudgetExceededError'
+        "500":
+          $ref: '#/components/responses/InternalFailureError'
+        "501":
+          $ref: '#/components/responses/UnsupportedCapabilityError'
+        "502":
+          $ref: '#/components/responses/UncertainExternalEffectError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      summary: secret.metadata.read (alternate binding)
+      tags:
+        - secret
+      x-kodema-alternate: true
+      x-kodema-mcp-tool: secret_metadata_read
+      x-kodema-operation: secret.metadata.read
+    put:
+      operationId: secret.write.alternate
+      parameters:
+        - description: Route parameter bound to input field "secret_id".
+          in: path
+          name: secret
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                expected_version:
+                  minimum: 1
+                  type: integer
+                idempotency_key:
+                  maxLength: 128
+                  minLength: 1
+                  pattern: ^[A-Za-z0-9._:-]+$
+                  type: string
+                input:
+                  $ref: '#/components/schemas/SecretWriteRequest'
+              required:
+                - idempotency_key
+                - input
+              type: object
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  body:
+                    $ref: '#/components/schemas/SecretWriteResult'
+                  operation:
+                    const: secret.write
+                    type: string
+                  replayed:
+                    type: boolean
+                required:
+                  - body
+                  - operation
+                type: object
+          description: Successful secret.write operation result envelope.
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "401":
+          $ref: '#/components/responses/UnauthenticatedError'
+        "403":
+          $ref: '#/components/responses/ForbiddenError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "408":
+          $ref: '#/components/responses/DeadlineExpiredError'
+        "409":
+          $ref: '#/components/responses/VersionConflictError'
+        "422":
+          $ref: '#/components/responses/ChangedIdempotencyContentError'
+        "429":
+          $ref: '#/components/responses/BudgetExceededError'
+        "500":
+          $ref: '#/components/responses/InternalFailureError'
+        "501":
+          $ref: '#/components/responses/UnsupportedCapabilityError'
+        "502":
+          $ref: '#/components/responses/UncertainExternalEffectError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      summary: secret.write (alternate binding)
+      tags:
+        - secret
+      x-kodema-alternate: true
+      x-kodema-mcp-tool: secret_write
+      x-kodema-operation: secret.write
   /api/v1/services:
     get:
       operationId: service.list.alternate

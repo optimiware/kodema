@@ -721,6 +721,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** secret.metadata.list (alternate binding) */
+        get: operations["secret.metadata.list.alternate"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/secrets/{secret}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** secret.metadata.read (alternate binding) */
+        get: operations["secret.metadata.read.alternate"];
+        /** secret.write (alternate binding) */
+        put: operations["secret.write.alternate"];
+        post?: never;
+        /** secret.delete (alternate binding) */
+        delete: operations["secret.delete.alternate"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/services": {
         parameters: {
             query?: never;
@@ -4914,6 +4950,195 @@ export interface operations {
                         body: components["schemas"]["ReportResponse"];
                         /** @constant */
                         operation: "resource.report";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "secret.metadata.list.alternate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    expected_version?: number;
+                    idempotency_key?: string;
+                    input?: components["schemas"]["SecretMetadataListRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful secret.metadata.list operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["SecretMetadataListResult"];
+                        /** @constant */
+                        operation: "secret.metadata.list";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "secret.metadata.read.alternate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "secret_id". */
+                secret: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    expected_version?: number;
+                    idempotency_key?: string;
+                    input?: components["schemas"]["SecretMetadataReadRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful secret.metadata.read operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["SecretMetadataReadResult"];
+                        /** @constant */
+                        operation: "secret.metadata.read";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "secret.write.alternate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "secret_id". */
+                secret: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version?: number;
+                    idempotency_key: string;
+                    input: components["schemas"]["SecretWriteRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful secret.write operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["SecretWriteResult"];
+                        /** @constant */
+                        operation: "secret.write";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "secret.delete.alternate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "secret_id". */
+                secret: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version: number;
+                    idempotency_key: string;
+                    input: components["schemas"]["SecretDeleteRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful secret.delete operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["SecretDeleteResult"];
+                        /** @constant */
+                        operation: "secret.delete";
                         replayed?: boolean;
                     };
                 };

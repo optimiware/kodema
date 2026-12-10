@@ -1961,3 +1961,128 @@ func TestLLMProxyXGoogAPIKey(t *testing.T) {
 		}
 	})
 }
+
+type scopedMapSecretLookup struct {
+	mu      sync.RWMutex
+	cipher  secret.EnvelopeCipher
+	byScope map[tenancy.Scope]map[id.SecretName]string
+}
+
+func (l *scopedMapSecretLookup) Lookup(ctx context.Context, scope tenancy.Scope, name id.SecretName) (secret.Stored, error) {
+	l.mu.RLock()
+	val, ok := l.byScope[scope][name]
+	l.mu.RUnlock()
+	if !ok {
+		return secret.Stored{}, fault.New(fault.NotFound, "secret not found")
+	}
+	return (modelTestSecretLookup{cipher: l.cipher, value: val}).Lookup(ctx, scope, name)
+}
+
+func TestLLMProxyTenantSecretFallbackAndIsolation(t *testing.T) {
+	clock := newFakeClock()
+	scope := modelTestScope("project-1")
+	tenantScope := tenancy.Scope{TenantID: scope.TenantID}
+	otherTenantScope := tenancy.Scope{TenantID: "tenant-other"}
+	ctrl := modelTestExecutionContext("running", "container", "running", clock.Now().Add(time.Hour))
+	principals := map[string]identity.Principal{
+		llmProxyTestWorkloadToken: modelTestExecutionPrincipal(),
+	}
+
+	const (
+		tenantSecretVal  = "sk-tenant-shared-value"
+		projectSecretVal = "sk-project-override-value"
+	)
+
+	var seenAuthMu sync.Mutex
+	var seenAuth string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuthMu.Lock()
+		seenAuth = r.Header.Get("Authorization")
+		seenAuthMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	cipher := newTestCipher(t)
+	lookup := &scopedMapSecretLookup{
+		cipher: cipher,
+		byScope: map[tenancy.Scope]map[id.SecretName]string{
+			tenantScope: {
+				llmProxyTestOpenAISecretName: tenantSecretVal,
+			},
+			otherTenantScope: {
+				llmProxyTestOpenAISecretName: "sk-foreign-tenant-key",
+			},
+		},
+	}
+	cfg := &ModelsConfig{
+		Providers: []ModelProviderConfig{{
+			Scope:      tenantScope,
+			Name:       "opencode",
+			BaseURL:    upstream.URL + "/zen/v1",
+			SecretName: llmProxyTestOpenAISecretName,
+		}},
+		SecretRules: []secret.NameRule{{
+			Scope: tenantScope,
+			Names: []id.SecretName{llmProxyTestOpenAISecretName},
+		}},
+		Transport: upstream.Client().Transport,
+	}
+	h, stop, err := newLLMProxyHandler(llmProxyDependencies{
+		Config:         cfg,
+		Profile:        ProfileDevelopment,
+		InstallationID: "installation-1",
+		Controller:     ctrl,
+		Principals:     staticPrincipalResolver{byToken: principals},
+		Authority:      allowAllToolAuthority{},
+		Lookup:         lookup,
+		Cipher:         cipher,
+		Clock:          clock,
+		WatchInterval:  50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("newLLMProxyHandler: %v", err)
+	}
+	defer func() { _ = stop(context.Background()) }()
+
+	// 1. Project falls back to its own tenant-wide secret.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/llm/opencode/v1/chat/completions", strings.NewReader(`{"model":"gpt-5"}`))
+	req.Header.Set("Authorization", "Bearer "+llmProxyTestWorkloadToken)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("tenant fallback status = %d; body = %s", rec.Code, rec.Body.String())
+	}
+	if seenAuth != "Bearer "+tenantSecretVal {
+		t.Fatalf("upstream auth = %q; want tenant fallback secret", seenAuth)
+	}
+
+	// 2. Adding a project-scoped secret overrides the tenant-wide secret.
+	lookup.mu.Lock()
+	lookup.byScope[scope] = map[id.SecretName]string{llmProxyTestOpenAISecretName: projectSecretVal}
+	lookup.mu.Unlock()
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/llm/opencode/v1/chat/completions", strings.NewReader(`{"model":"gpt-5"}`))
+	req2.Header.Set("Authorization", "Bearer "+llmProxyTestWorkloadToken)
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("project override status = %d; body = %s", rec2.Code, rec2.Body.String())
+	}
+	if seenAuth != "Bearer "+projectSecretVal {
+		t.Fatalf("upstream auth = %q; want project override secret", seenAuth)
+	}
+
+	// 3. Removing own-tenant secrets must NEVER leak the other tenant's secret.
+	lookup.mu.Lock()
+	delete(lookup.byScope, scope)
+	delete(lookup.byScope, tenantScope)
+	lookup.mu.Unlock()
+	rec3 := httptest.NewRecorder()
+	req3 := httptest.NewRequest(http.MethodPost, "/llm/opencode/v1/chat/completions", strings.NewReader(`{"model":"gpt-5"}`))
+	req3.Header.Set("Authorization", "Bearer "+llmProxyTestWorkloadToken)
+	h.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusServiceUnavailable {
+		t.Fatalf("missing own-tenant secret status = %d; want 503 (body=%s)", rec3.Code, rec3.Body.String())
+	}
+}

@@ -632,7 +632,7 @@ func (service *Service) prepareLocked(ctx context.Context, request UpdateRequest
 		clientMessage := fmt.Sprintf("approval subject mismatch or missing role/%s approval", approvalRole)
 		if !approvalEligible(identity, request.DecisionID) {
 			category = "approval_required"
-			clientMessage = fmt.Sprintf("protected ref requires role/%s approval", approvalRole)
+			clientMessage = protectedRefRefusalMessage(approvalRole)
 		}
 		return service.refuse(ctx, request, verificationID, &RefusalError{
 			Category:      category,
@@ -671,7 +671,7 @@ func (service *Service) prepareLocked(ctx context.Context, request UpdateRequest
 		if !approvalEligible(effectIdentity, request.DecisionID) || effectActorID != actorID {
 			return service.refuse(ctx, request, verificationID, &RefusalError{
 				Category:      "approval_required",
-				ClientMessage: fmt.Sprintf("protected ref requires role/%s approval", approvalRole),
+				ClientMessage: protectedRefRefusalMessage(approvalRole),
 				ActorID:       effectActorID,
 				Ref:           request.Ref,
 				Cause:         ErrApprovalRequired,
@@ -1141,7 +1141,7 @@ func classifyApprovalVerifyError(ref, approvalRole string, err error) error {
 	case "approval evidence requires an execution actor":
 		return &RefusalError{
 			Category:      "approval_required",
-			ClientMessage: fmt.Sprintf("protected ref requires role/%s approval", approvalRole),
+			ClientMessage: protectedRefRefusalMessage(approvalRole),
 			Ref:           ref,
 			Cause:         fmt.Errorf("%w: %w", ErrApprovalRequired, err),
 		}

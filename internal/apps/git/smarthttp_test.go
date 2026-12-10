@@ -523,6 +523,15 @@ func TestSmartHTTPWrongBasicUsername(t *testing.T) {
 	if recorder.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d; want 401", recorder.Code)
 	}
+
+	// Standard Git tooling Basic auth username "x-access-token" must also be accepted.
+	xReq := httptest.NewRequest(http.MethodGet, "/shop/web/info/refs?service=git-upload-pack", nil)
+	xReq.SetBasicAuth("x-access-token", "viewer-token")
+	xRec := httptest.NewRecorder()
+	f.handler.ServeHTTP(xRec, xReq)
+	if xRec.Code != http.StatusOK {
+		t.Fatalf("x-access-token status = %d; want 200 (body=%q)", xRec.Code, xRec.Body.String())
+	}
 }
 
 // TestSmartHTTPRejectsEmptyCredentials pins the extraction boundary: an empty

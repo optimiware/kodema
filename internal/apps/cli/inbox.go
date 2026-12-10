@@ -375,11 +375,11 @@ func runResolveDecision(ctx context.Context, config Config, args []string, ports
 	spec := newArgSpec()
 	spec.stringFlag(&actionFlag, "--action", "-a")
 	if approve {
-		spec.stringFlag(&commentFlag, "--comment", "-m")
+		spec.stringFlag(&commentFlag, "--comment", "-m", "--note")
 		spec.boolFlag(&allowStaleFlag, "--allow-stale")
 		spec.stringFlag(&candidateFlag, "--candidate")
 	} else {
-		spec.stringFlag(&reasonFlag, "--reason", "-r", "--comment", "-m", "--feedback")
+		spec.stringFlag(&reasonFlag, "--reason", "-r", "--comment", "-m", "--note", "--feedback")
 		if cmdName == "reject" {
 			spec.stringFlag(&decisionFlag, "--decision")
 		}

@@ -768,13 +768,24 @@ func TestTenantScopedServiceAuthorization(t *testing.T) {
 		}
 	}
 
-	// Non-FamilyService project operations still refuse tenant scope as invalid_input.
-	for _, op := range []authorize.OperationName{"actor.verify", "resource.report", "secret.write", "resource.binding.register", "thread.read"} {
+	// Non-FamilyService/FamilySecret project operations still refuse tenant scope as invalid_input.
+	for _, op := range []authorize.OperationName{"actor.verify", "resource.report", "resource.binding.register", "thread.read"} {
 		decision, err := matrix.Authorize(ctx, tenantAdmin, op, tenantScope())
 		wantFaultClass(t, err, fault.InvalidInput)
 		if decision == authorize.DecisionAllow {
 			t.Errorf("%s allowed tenant scope", op)
 		}
+	}
+
+	// Tenant-scoped secret.write/delete allow tenant admin and deny non-admin engineers.
+	if decision, err := matrix.Authorize(ctx, tenantAdmin, "secret.write", tenantScope()); err != nil || decision != authorize.DecisionAllow {
+		t.Fatalf("tenantAdmin secret.write at tenant scope = (%q, %v); want allow", decision, err)
+	}
+	if decision, err := matrix.Authorize(ctx, projectAdmin, "secret.write", tenantScope()); err != nil || decision != authorize.DecisionDeny {
+		t.Fatalf("projectAdmin secret.write at tenant scope = (%q, %v); want deny", decision, err)
+	}
+	if decision, err := matrix.Authorize(ctx, tenantEngineer, "secret.write", tenantScope()); err != nil || decision != authorize.DecisionDeny {
+		t.Fatalf("tenantEngineer secret.write at tenant scope = (%q, %v); want deny", decision, err)
 	}
 
 	// DenialMessage explains tenant-scoped credential requirement for

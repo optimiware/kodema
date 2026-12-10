@@ -167,7 +167,9 @@ func selectBinding(canonical api.Route, request api.Request) (api.Route, error) 
 	switch canonical.Operation {
 	case "project.create", "project.list":
 		return selectOptionalParamBinding(canonical, request.Input, "tenant_id", "tenant")
-	case "membership.grant", "membership.revoke", "membership.list", "service.create", "service.list":
+	case "membership.grant", "membership.revoke", "membership.list",
+		"service.create", "service.list",
+		"secret.metadata.list", "secret.metadata.read", "secret.write", "secret.delete":
 		return selectOptionalParamBinding(canonical, request.Input, "project_id", "project")
 	case "pipeline.start":
 	default:

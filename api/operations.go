@@ -247,14 +247,18 @@ func newOperationCodec(route Route, spec operationCodecSpec) OperationCodec {
 // grant/revoke/list and service creation/listing omit project_id for
 // tenant-wide scope.
 var mcpRouteParamOverrides = map[string][]string{
-	"pipeline.start":    {"project"},
-	"project.create":    {},
-	"project.list":      {},
-	"membership.grant":  {"principal"},
-	"membership.revoke": {"principal"},
-	"membership.list":   {},
-	"service.create":    {},
-	"service.list":      {},
+	"pipeline.start":       {"project"},
+	"project.create":       {},
+	"project.list":         {},
+	"membership.grant":     {"principal"},
+	"membership.revoke":    {"principal"},
+	"membership.list":      {},
+	"service.create":       {},
+	"service.list":         {},
+	"secret.metadata.list": {},
+	"secret.metadata.read": {"secret"},
+	"secret.write":         {"secret"},
+	"secret.delete":        {"secret"},
 }
 
 // mcpRouteParamsFor returns the route fields an MCP caller must supply for one

@@ -568,7 +568,7 @@ func hookRejectionDetail(cause error) string {
 	}
 	switch {
 	case errors.Is(cause, ErrApprovalRequired):
-		return "protected ref requires approval"
+		return protectedRefRefusalMessage("")
 	case errors.Is(cause, ErrPolicyDenied):
 		return "push denied by repository policy"
 	case errors.Is(cause, ErrStaleBase):
@@ -599,4 +599,15 @@ func sanitizeHookDiagnostic(value string) string {
 		builder.WriteByte(character)
 	}
 	return strings.TrimSpace(builder.String())
+}
+
+const protectedRefHint = " (hint: push to refs/heads/work/* and merge via a review pipeline)"
+
+// protectedRefRefusalMessage formats the client-facing error when a push to a
+// protected ref lacks a required review-pipeline approval decision.
+func protectedRefRefusalMessage(approvalRole string) string {
+	if strings.TrimSpace(approvalRole) == "" {
+		return "protected ref requires approval" + protectedRefHint
+	}
+	return fmt.Sprintf("protected ref requires role/%s approval%s", approvalRole, protectedRefHint)
 }

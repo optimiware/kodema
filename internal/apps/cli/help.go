@@ -95,17 +95,17 @@ Flags:
   --output <table|json>  Output format`,
 	},
 	"approve": {
-		usage:   "kodema approve <execution-id> [--action <id>] [--comment <text>] [--candidate <sha>] [--allow-stale] [--output <k=v>]",
+		usage:   "kodema approve <execution-id> [--action <id>] [--comment|--note <text>] [--candidate <sha>] [--allow-stale] [--output <k=v>]",
 		summary: "Approve a waiting execution request action",
 		description: `Resolves a waiting request action on <execution-id> with decision "pass".
 When --action is omitted, inspects the execution and selects the single waiting request action.
 
 Flags:
-  --action <id>      Waiting request action ID (auto-detected when omitted)
-  --comment <text>   Optional approval comment (persisted as decision note)
-  --candidate <sha>  Verify the request subject.candidate matches <sha> before approving
-  --allow-stale      Override the stale git.ref.update expected_base guard
-  --output <k=v>     Declared request response output pair (repeatable)`,
+  --action <id>            Waiting request action ID (auto-detected when omitted)
+  --comment, --note <text> Optional approval comment (persisted as decision note)
+  --candidate <sha>        Verify the request subject.candidate matches <sha> before approving
+  --allow-stale            Override the stale git.ref.update expected_base guard
+  --output <k=v>           Declared request response output pair (repeatable)`,
 	},
 	"reject": {
 		usage:   "kodema reject <execution-id> [--action <id>] --reason <text> [--decision fail|revise] [--output <k=v>]",
@@ -415,16 +415,18 @@ Looks up the current membership version via membership.list automatically when
 --expected-version is omitted.`,
 	},
 	"init": {
-		usage:   "kodema init <name> [--name <display-name>] [--default-branch <branch>] [--no-repo] [--open] [--empty] [--copy-members-from <project>] [--creator-role <role>...] [--tenant <id>] [--output <table|json>]",
+		usage:   "kodema init <name> [--name <display-name>] [--default-branch <branch>] [--no-repo] [--no-use] [--open] [--empty] [--copy-members-from <project>] [--creator-role <role>...] [--tenant <id>] [--output <table|json>]",
 		summary: "Bootstrap a new project, its default repository, and active project context",
 		description: `Creates project <name> in the caller's tenant, provisions its default 1-to-1
 Git repository <name> (default branch "main") unless --no-repo is passed, and
-sets <name> as the active project context (equivalent to 'kodema use <name>').
+sets <name> as the active project context (equivalent to 'kodema use <name>')
+unless --no-use is passed.
 
 Flags:
   --name <display-name>            Display name, unique within the tenant (defaults to <name>)
   --default-branch, --branch <ref> Initial default branch for the default repo (default: main)
   --no-repo                        Create only the project without provisioning a default repo
+  --no-use                         Do not overwrite the active CLI project context
   --open                           Provision the default repo with policy "open"
   --empty                          Skip seeding the initial empty root commit on the default branch
   --copy-members-from <project>    Copy human project memberships from an existing project
@@ -925,26 +927,26 @@ Looks up the service version via service.list when --expected-version is omitted
 	},
 	"secret": {
 		usage:   "kodema secret <set|list|delete> [arguments]",
-		summary: "Set, list, and delete project secrets",
+		summary: "Set, list, and delete project or tenant-wide secrets",
 		description: `Subcommands:
-  set      kodema secret set <name> [<value> | --value <v> | --value-file <path> | --stdin] [--project <id>]
-  list     kodema secret list [--project <id>]
-  delete   kodema secret delete <name> [--project <id>] [--expected-version <v>]`,
+  set      kodema secret set <name> [<value> | --value <v> | --value-file <path> | --stdin] [--project <id> | --tenant-wide]
+  list     kodema secret list [--project <id> | --tenant-wide]
+  delete   kodema secret delete <name> [--project <id> | --tenant-wide] [--expected-version <v>]`,
 	},
 	"secret set": {
-		usage:       "kodema secret set <name> [<value> | --value <v> | --value-file <path> | --stdin] [--project <id>] [--expected-version <v>] [--output <table|json>]",
-		summary:     "Write a project secret value",
-		description: `Stores a project secret via secret.write. Pass --expected-version <v> to update an existing secret. The value is never printed back to stdout or stderr.`,
+		usage:       "kodema secret set <name> [<value> | --value <v> | --value-file <path> | --stdin] [--project <id> | --tenant-wide] [--expected-version <v>] [--output <table|json>]",
+		summary:     "Write a project or tenant-wide secret value",
+		description: `Stores a project or tenant-wide secret via secret.write. Pass --tenant-wide (tenant admin only) to share across projects in the tenant. Pass --expected-version <v> to update an existing secret. The value is never printed back to stdout or stderr.`,
 	},
 	"secret list": {
-		usage:       "kodema secret list [--project <id>] [--output <table|json>]",
-		summary:     "List project secret metadata (names and versions, never values)",
-		description: `Lists secret metadata for --project (or KODEMA_PROJECT / 'kodema use') via secret.metadata.list.`,
+		usage:       "kodema secret list [--project <id> | --tenant-wide] [--output <table|json>]",
+		summary:     "List project or tenant-wide secret metadata (names and versions, never values)",
+		description: `Lists secret metadata for --project (or KODEMA_PROJECT / 'kodema use') or --tenant-wide via secret.metadata.list.`,
 	},
 	"secret delete": {
-		usage:   "kodema secret delete <name> [--project <id>] [--expected-version <v>] [--output <table|json>]",
-		summary: "Delete a project secret",
-		description: `Deletes a project secret via secret.delete. Reads current metadata version via
+		usage:   "kodema secret delete <name> [--project <id> | --tenant-wide] [--expected-version <v>] [--output <table|json>]",
+		summary: "Delete a project or tenant-wide secret",
+		description: `Deletes a project or tenant-wide secret via secret.delete. Reads current metadata version via
 secret.metadata.read automatically when --expected-version is omitted.`,
 	},
 	"kv": {

@@ -140,9 +140,13 @@ func MembershipRead(read AuthorityRead) AuthorityRead {
 		return evaluated
 	}
 	if !read.Scope.ProjectScoped() &&
-		(read.Operation == "service.create" || read.Operation == "service.credential.issue") &&
+		(read.Operation == "service.create" || read.Operation == "service.credential.issue" ||
+			read.Operation == "secret.write" || read.Operation == "secret.delete") &&
 		len(evaluated.Required.HumanRoles) > 0 {
 		evaluated.Required.HumanRoles = []tenancy.Role{tenancy.RoleAdmin}
+		if read.Operation == "secret.write" || read.Operation == "secret.delete" {
+			evaluated.Required.ServiceRoles = nil
+		}
 	}
 	return evaluated
 }

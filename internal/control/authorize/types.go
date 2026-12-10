@@ -375,6 +375,12 @@ func (operation Operation) RequiresForScope(scope tenancy.Scope) Requires {
 	if operation.Family == FamilyService && !scope.ProjectScoped() && operation.Name != "service.list" && len(requires.HumanRoles) > 0 {
 		requires.HumanRoles = []tenancy.Role{tenancy.RoleAdmin}
 	}
+	if operation.Family == FamilySecret && !scope.ProjectScoped() &&
+		operation.Name != "secret.metadata.list" && operation.Name != "secret.metadata.read" &&
+		len(requires.HumanRoles) > 0 {
+		requires.HumanRoles = []tenancy.Role{tenancy.RoleAdmin}
+		requires.ServiceRoles = nil
+	}
 	return requires
 }
 

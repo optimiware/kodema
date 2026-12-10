@@ -128,6 +128,11 @@ var alternateRouteSpecs = []routeSpec{
 	// creating or listing tenant-scoped service accounts.
 	{"service.create", MethodPost, "/api/v1/services"},
 	{"service.list", MethodGet, "/api/v1/services"},
+	// secret.* omit the project path segment when managing tenant-wide secrets.
+	{"secret.metadata.list", MethodGet, "/api/v1/secrets"},
+	{"secret.metadata.read", MethodGet, "/api/v1/secrets/{secret}"},
+	{"secret.write", MethodPut, "/api/v1/secrets/{secret}"},
+	{"secret.delete", MethodDelete, "/api/v1/secrets/{secret}"},
 }
 
 // routes is the derived immutable canonical route table.

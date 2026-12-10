@@ -389,7 +389,7 @@ func TestHTTPTransportRefusesInvalidCanonicalRouteFields(t *testing.T) {
 		for _, param := range codec.RouteParams {
 			t.Run(codec.Operation+"/"+param.Name, func(t *testing.T) {
 				optionalRouteParam := ((codec.Operation == "project.create" || codec.Operation == "project.list") && param.Name == "tenant") ||
-					((codec.Operation == "membership.grant" || codec.Operation == "membership.revoke" || codec.Operation == "membership.list" || codec.Operation == "service.create" || codec.Operation == "service.list") && param.Name == "project")
+					((codec.Operation == "membership.grant" || codec.Operation == "membership.revoke" || codec.Operation == "membership.list" || codec.Operation == "service.create" || codec.Operation == "service.list" || codec.Operation == "secret.metadata.list" || codec.Operation == "secret.metadata.read" || codec.Operation == "secret.write" || codec.Operation == "secret.delete") && param.Name == "project")
 				cases := []struct {
 					name  string
 					input func() json.RawMessage
