@@ -1873,19 +1873,6 @@ func (s *chatSession) consumeLocalPostLocked(body string) bool {
 	return false
 }
 
-func (s *chatSession) recordSSEComment(author, body string) {
-	if body == "" {
-		return
-	}
-	key := author + "\x00" + body
-	s.mu.Lock()
-	if len(s.sseComments) >= maxRecentTerminalEntries {
-		clear(s.sseComments)
-	}
-	s.sseComments[key]++
-	s.mu.Unlock()
-}
-
 func (s *chatSession) consumeSSECommentLocked(author, body string) bool {
 	for _, key := range []string{author + "\x00" + body, "\x00" + body} {
 		if n := s.sseComments[key]; n > 0 {

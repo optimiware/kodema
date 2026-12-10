@@ -791,7 +791,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			ErrorText:   errText,
 		})
 		if a.thread != nil && commentThreadID != "" {
-			body := formatTurnComment(subject.Mode, TurnStatusFailed, RedactSecrets(response), RedactSecrets(errText))
+			body := formatTurnComment(subject.Mode, TurnStatusFailed, RedactSecrets(errText))
 			agentReq := BuildAgentRequest(
 				body,
 				transcriptKey,
@@ -1386,7 +1386,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				ErrorText:   err.Error(),
 			})
 			if a.thread != nil && commentThreadID != "" {
-				body := formatTurnComment(subject.Mode, TurnStatusBudgetExceeded, RedactSecrets(resp.Text), redactedErr)
+				body := formatTurnComment(subject.Mode, TurnStatusBudgetExceeded, redactedErr)
 				agentReq := BuildAgentRequest(
 					body,
 					transcriptKey,
@@ -1747,7 +1747,7 @@ func (a *Adapter) handleSandboxFailure(
 		ErrorText:   deathErr.Error(),
 	})
 	if a.thread != nil && commentThreadID != "" {
-		body := formatTurnComment(subject.Mode, TurnStatusFailed, "", redactedErr)
+		body := formatTurnComment(subject.Mode, TurnStatusFailed, redactedErr)
 		agentReq := BuildAgentRequest(
 			body,
 			transcriptKey,

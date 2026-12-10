@@ -10,7 +10,6 @@ import {
 import { useCallback, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { TooltipProvider } from "@/components/ui/tooltip";
 import { ConnectionSettingsDialog } from "@/features/auth/ConnectionSettingsDialog";
 import { useAuthSession } from "@/features/auth/useAuthSession";
 import {
@@ -69,8 +68,7 @@ export function App() {
   const isConnected = auth.status === "connected" && auth.whoami !== null;
 
   return (
-    <TooltipProvider>
-      <div className="flex h-full w-full flex-col bg-background text-foreground">
+    <div className="flex h-full w-full flex-col bg-background text-foreground">
         {/* Top Bar */}
         <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border px-4">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -197,6 +195,5 @@ export function App() {
           auth={auth}
         />
       </div>
-    </TooltipProvider>
   );
 }

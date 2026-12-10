@@ -4,19 +4,15 @@ import type { ComponentProps, HTMLAttributes, ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 export const Dialog = BaseDialog.Root;
-export const DialogTrigger = BaseDialog.Trigger;
-export const DialogClose = BaseDialog.Close;
 
 export interface DialogContentProps
   extends Omit<ComponentProps<typeof BaseDialog.Popup>, "children"> {
   children: ReactNode;
-  showCloseButton?: boolean;
 }
 
 export function DialogContent({
   className,
   children,
-  showCloseButton = true,
   ...props
 }: DialogContentProps) {
   return (
@@ -31,14 +27,12 @@ export function DialogContent({
         {...props}
       >
         {children}
-        {showCloseButton && (
-          <BaseDialog.Close
-            aria-label="Close"
-            className="absolute top-4 right-4 inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none cursor-pointer"
-          >
-            <X className="size-4" />
-          </BaseDialog.Close>
-        )}
+        <BaseDialog.Close
+          aria-label="Close"
+          className="absolute top-4 right-4 inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none cursor-pointer"
+        >
+          <X className="size-4" />
+        </BaseDialog.Close>
       </BaseDialog.Popup>
     </BaseDialog.Portal>
   );

@@ -144,11 +144,10 @@ func TestThreadKinds(t *testing.T) {
 	}
 }
 
-func TestThreadKVURIAndArchiveRef(t *testing.T) {
+func TestThreadKVURI(t *testing.T) {
 	digest := strings.Repeat("a1b2c3d4", 8)
 	canonicalKey := KVKeyPrefix + digest
 	wantURI := ThreadKVURIPrefix + digest
-	wantRef := ThreadArchiveRefKVPrefix + digest
 
 	uri, ok := KVURIForKey(canonicalKey)
 	if !ok || uri != wantURI {
@@ -157,15 +156,6 @@ func TestThreadKVURIAndArchiveRef(t *testing.T) {
 	gotKey, ok := KVKeyFromURI(uri)
 	if !ok || gotKey != canonicalKey {
 		t.Fatalf("KVKeyFromURI(%q) = (%q, %v); want (%q, true)", uri, gotKey, ok, canonicalKey)
-	}
-
-	ref, ok := FormatThreadArchiveRef(canonicalKey)
-	if !ok || ref != wantRef {
-		t.Fatalf("FormatThreadArchiveRef(%q) = (%q, %v); want (%q, true)", canonicalKey, ref, ok, wantRef)
-	}
-	gotKey, ok = ParseThreadArchiveRef(ref)
-	if !ok || gotKey != canonicalKey {
-		t.Fatalf("ParseThreadArchiveRef(%q) = (%q, %v); want (%q, true)", ref, gotKey, ok, canonicalKey)
 	}
 
 	upperDigest := strings.ToUpper(digest)
@@ -180,9 +170,6 @@ func TestThreadKVURIAndArchiveRef(t *testing.T) {
 		if got, ok := KVURIForKey(badKey); ok {
 			t.Errorf("KVURIForKey(%q) = (%q, true); want false", badKey, got)
 		}
-		if got, ok := FormatThreadArchiveRef(badKey); ok {
-			t.Errorf("FormatThreadArchiveRef(%q) = (%q, true); want false", badKey, got)
-		}
 	}
 
 	for _, badURI := range []string{
@@ -195,19 +182,6 @@ func TestThreadKVURIAndArchiveRef(t *testing.T) {
 	} {
 		if got, ok := KVKeyFromURI(badURI); ok {
 			t.Errorf("KVKeyFromURI(%q) = (%q, true); want false", badURI, got)
-		}
-	}
-
-	for _, badRef := range []string{
-		"",
-		wantURI,
-		ThreadArchiveRefPrefix + canonicalKey, // strict: requires kv://sha256:
-		ThreadArchiveRefKVPrefix + upperDigest,
-		ThreadArchiveRefKVPrefix + digest[:63],
-		"archive:" + wantURI,
-	} {
-		if got, ok := ParseThreadArchiveRef(badRef); ok {
-			t.Errorf("ParseThreadArchiveRef(%q) = (%q, true); want false", badRef, got)
 		}
 	}
 }

@@ -787,7 +787,7 @@ export class KodemaClient {
 
     const retryHeaders = await this.resolveHeaders(
       baseHeaders,
-      refresh.token !== undefined ? refresh.token : undefined,
+      refresh.token,
     );
     return this.fetchImpl(url, {
       ...init,
@@ -851,9 +851,6 @@ export class KodemaClient {
     }
     return envelope as UnwrapKodemaBody<KodemaSuccessResponse<Path, Method>>;
   }
-
-  /** Alias for `invoke(...)`. */
-  call = this.invoke.bind(this);
 
   /** Typed GET returning unwrapped response `body`. */
   get<Path extends PathsWithMethod<paths, "get">>(

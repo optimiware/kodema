@@ -29,7 +29,6 @@ export interface ThreadRoomState {
   presence: PresenceEntry[];
   streamStatus: ThreadStreamStatus;
   reconnectAttempt: number;
-  caughtUpSeq: number;
   overflowDropped: number;
   settledInfo: ThreadSettledEvent | null;
   error: string | null;
@@ -41,7 +40,6 @@ export const INITIAL_THREAD_ROOM_STATE: ThreadRoomState = {
   presence: [],
   streamStatus: "idle",
   reconnectAttempt: 0,
-  caughtUpSeq: 0,
   overflowDropped: 0,
   settledInfo: null,
   error: null,
@@ -117,14 +115,9 @@ export function threadRoomReducer(
 
     case "FRAME_RECEIVED": {
       const nextFrames = mergePreservingFailures(state.frames, action.frame);
-      const nextSeq =
-        action.frame.seq > state.caughtUpSeq
-          ? action.frame.seq
-          : state.caughtUpSeq;
       return {
         ...state,
         frames: nextFrames,
-        caughtUpSeq: nextSeq,
       };
     }
 
@@ -158,7 +151,6 @@ export function threadRoomReducer(
       return {
         ...state,
         frames: mergePreservingFailures(state.frames, committed),
-        caughtUpSeq: Math.max(state.caughtUpSeq, action.seq),
       };
     }
 
@@ -195,7 +187,6 @@ export function threadRoomReducer(
       return {
         ...state,
         streamStatus: state.settledInfo ? "settled" : "live",
-        caughtUpSeq: Math.max(state.caughtUpSeq, action.lastSeq),
         error: null,
       };
 

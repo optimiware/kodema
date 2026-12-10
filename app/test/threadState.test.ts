@@ -54,7 +54,6 @@ test("threadRoomReducer reconciles optimistic frame with server echo and preserv
   assert.equal(state.frames.length, 2);
   assert.equal(state.frames[1]?.seq, 2);
   assert.equal(state.frames[1]?.pending, undefined);
-  assert.equal(state.caughtUpSeq, 2);
 });
 
 test("threadRoomReducer supports optimistic failure, retry, and dismiss without losing failure flags on incoming frames", () => {
@@ -120,7 +119,6 @@ test("threadRoomReducer handles live_overflow and settled archival state", () =>
 
   state = threadRoomReducer(state, { type: "CAUGHT_UP", lastSeq: 10 });
   assert.equal(state.streamStatus, "live");
-  assert.equal(state.caughtUpSeq, 10);
 
   state = threadRoomReducer(state, { type: "LIVE_OVERFLOW", dropped: 7 });
   state = threadRoomReducer(state, { type: "LIVE_OVERFLOW", dropped: 3 });

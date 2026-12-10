@@ -11,7 +11,6 @@ test("formatAuthorDisplay matches self via raw principal_id or human/ prefix", (
     "oidc-aff8ee509f51141aeaba2f12433f7740",
   );
   assert.equal(selfRaw.label, "You");
-  assert.equal(selfRaw.isSelf, true);
   assert.equal(selfRaw.title, "oidc-aff8ee509f51141aeaba2f12433f7740");
   assert.equal(selfRaw.initials, "AF");
 
@@ -20,7 +19,6 @@ test("formatAuthorDisplay matches self via raw principal_id or human/ prefix", (
     "oidc-aff8ee509f51141aeaba2f12433f7740",
   );
   assert.equal(selfHuman.label, "You");
-  assert.equal(selfHuman.isSelf, true);
   assert.equal(selfHuman.title, "human/oidc-aff8ee509f51141aeaba2f12433f7740");
   assert.equal(selfHuman.initials, "AF");
 });
@@ -33,7 +31,6 @@ test("formatAuthorDisplay strips human/service/execution prefixes and truncates 
   assert.equal(oidcOther.label, "oidc-aff8ee50");
   assert.equal(oidcOther.initials, "AF");
   assert.equal(oidcOther.title, "human/oidc-aff8ee509f51141aeaba2f12433f7740");
-  assert.equal(oidcOther.isSelf, false);
 
   const svc = formatAuthorDisplay("service/opencode-pomodoro", "oidc-other");
   assert.equal(svc.label, "opencode-pomodoro");

@@ -1,14 +1,5 @@
 import { KodemaApiError, KodemaClient } from "@kodema/sdk";
-import type {
-  KodemaConnectionConfig,
-  KodemaDesktopBridge,
-} from "../../electron/types.js";
-
-export interface DesktopClientContext {
-  client: KodemaClient;
-  config: KodemaConnectionConfig;
-  isElectron: boolean;
-}
+import type { KodemaDesktopBridge } from "../../electron/types.js";
 
 function createAbortError(): Error {
   if (typeof DOMException !== "undefined") {

@@ -395,16 +395,14 @@ func TestServiceValidation(t *testing.T) {
 }
 
 func TestStateVocabularies(t *testing.T) {
-	if got := thread.States(); !reflect.DeepEqual(got, []thread.State{thread.StateOpen, thread.StateWaiting, thread.StateDone, thread.StateCancelled}) {
-		t.Fatalf("thread.States() = %v", got)
-	}
-	for _, state := range thread.States() {
+	threadStates := []thread.State{thread.StateOpen, thread.StateWaiting, thread.StateDone, thread.StateCancelled}
+	for _, state := range threadStates {
 		if !state.Valid() {
-			t.Fatalf("task state %q reported invalid", state)
+			t.Fatalf("thread state %q reported invalid", state)
 		}
 	}
 	if thread.State("running").Valid() {
-		t.Fatal("task state 'running' accepted; execution progress is derived")
+		t.Fatal("thread state 'running' accepted; execution progress is derived")
 	}
 
 	if got := []request.Decision{request.DecisionPass, request.DecisionFail}; len(got) != 2 || !got[0].Valid() || !got[1].Valid() {

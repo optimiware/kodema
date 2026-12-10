@@ -9,7 +9,6 @@ export type ProjectSseStatus = "idle" | "connecting" | "connected" | "reconnecti
 
 export interface SidebarThreadItem extends ThreadSummaryView {
   unreadCount: number;
-  lastEventAt?: string;
 }
 
 const SETTLED_TASK_STATES = new Set([
@@ -111,7 +110,7 @@ export function groupSidebarThreadsHierarchy(
   return out;
 }
 
-export function mergeTaskList(
+function mergeTaskList(
   existing: readonly SidebarThreadItem[],
   incoming: readonly ThreadSummaryView[],
 ): SidebarThreadItem[] {
@@ -125,7 +124,6 @@ export function mergeTaskList(
     return {
       ...task,
       unreadCount: prev?.unreadCount ?? 0,
-      lastEventAt: prev?.lastEventAt,
     };
   });
 }
@@ -172,7 +170,6 @@ export function filterSidebarThreads(
 export interface ProjectEventFoldResult {
   tasks: SidebarThreadItem[];
   needsRefresh: boolean;
-  affectedTaskId?: string;
 }
 
 export interface SidebarThreadsState {
@@ -266,20 +263,13 @@ function inferStateFromEvent(event: StreamEvent): string | undefined {
     case "thread.created":
       return "open";
     case "thread.question":
-    case "thread.question_asked":
-    case "thread.asked":
       return "waiting";
     case "thread.reply":
-    case "thread.replied":
       return "open";
     case "thread.completed":
       return "done";
     case "thread.cancelled":
-    case "thread.canceled":
       return "cancelled";
-    case "thread.started":
-    case "thread.restarted":
-      return "open";
     default:
       return undefined;
   }
@@ -327,18 +317,15 @@ export function applyProjectStreamEvent(
         lifecycle_version: event.subject_version ?? 1,
         ...(newExecution ? { current_execution: newExecution } : {}),
         unreadCount: threadId === selectedTaskId ? 0 : 1,
-        lastEventAt: event.at,
       };
       return {
         tasks: [created, ...tasks],
         needsRefresh: newTitle === undefined,
-        affectedTaskId: threadId,
       };
     }
     return {
       tasks: [...tasks],
       needsRefresh: event.type.startsWith("thread."),
-      affectedTaskId: threadId,
     };
   }
 
@@ -354,7 +341,6 @@ export function applyProjectStreamEvent(
       ? { lifecycle_version: event.subject_version }
       : {}),
     unreadCount: isSelected ? 0 : current.unreadCount + 1,
-    lastEventAt: event.at,
   };
 
   const next = [...tasks];
@@ -362,6 +348,5 @@ export function applyProjectStreamEvent(
   return {
     tasks: next,
     needsRefresh: false,
-    affectedTaskId: threadId,
   };
 }

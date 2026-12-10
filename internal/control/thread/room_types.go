@@ -49,11 +49,6 @@ var kindTable = [...]Kind{
 	KindDecision,
 }
 
-// Kinds returns every durable frame kind in declaration order.
-func Kinds() []Kind {
-	return append([]Kind(nil), kindTable[:]...)
-}
-
 // Valid reports whether kind is one of the declared durable frame kinds.
 func (k Kind) Valid() bool {
 	for _, candidate := range kindTable {
@@ -77,11 +72,6 @@ const (
 var liveKindTable = [...]LiveKind{
 	LiveKindDelta,
 	LiveKindPresence,
-}
-
-// LiveKinds returns every ephemeral live frame kind in declaration order.
-func LiveKinds() []LiveKind {
-	return append([]LiveKind(nil), liveKindTable[:]...)
 }
 
 // Valid reports whether kind is one of the declared live frame kinds.
@@ -195,59 +185,6 @@ func (f LiveFrame) ToAPI() api.ThreadLiveFrame {
 		Body:   cloned.Body,
 		Meta:   cloned.Meta,
 	}
-}
-
-// FrameFromAPI validates and converts a wire ThreadFrame into a domain Frame.
-func FrameFromAPI(wire api.ThreadFrame) (Frame, error) {
-	frame := Frame{
-		ID:       wire.ID,
-		Seq:      wire.Seq,
-		TS:       wire.TS,
-		Kind:     Kind(wire.Kind),
-		Author:   wire.Author,
-		Mentions: wire.Mentions,
-		Body:     wire.Body,
-		Refs:     wire.Refs,
-		Meta:     wire.Meta,
-	}.Clone()
-	if err := frame.Validate(); err != nil {
-		return Frame{}, err
-	}
-	return frame, nil
-}
-
-// LiveFrameFromAPI validates and converts a wire ThreadLiveFrame into a domain LiveFrame.
-func LiveFrameFromAPI(wire api.ThreadLiveFrame) (LiveFrame, error) {
-	frame := LiveFrame{
-		TS:     wire.TS,
-		Kind:   LiveKind(wire.Kind),
-		Author: wire.Author,
-		Body:   wire.Body,
-		Meta:   wire.Meta,
-	}.Clone()
-	if err := frame.Validate(); err != nil {
-		return LiveFrame{}, err
-	}
-	return frame, nil
-}
-
-// Validate checks a committed durable frame against all domain bounds and
-// serialization limits. Failures use fault.InvalidInput.
-func (f Frame) Validate() error {
-	if err := validateFrameCommon(f); err != nil {
-		return err
-	}
-	if f.Seq == 0 {
-		return fault.New(fault.InvalidInput, "thread frame seq must be positive")
-	}
-	encoded, err := json.Marshal(f)
-	if err != nil {
-		return fault.Wrap(fault.InvalidInput, "thread frame cannot be encoded", err)
-	}
-	if len(encoded) > MaxFrameBytes {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("thread frame is %d bytes; at most %d are allowed", len(encoded), MaxFrameBytes))
-	}
-	return nil
 }
 
 // ValidateForPublish checks a durable frame prior to ThreadBus publication.

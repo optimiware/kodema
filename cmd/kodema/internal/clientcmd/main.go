@@ -827,13 +827,6 @@ func newHTTPOIDCClientWithRootCAs(rootCAs *x509.CertPool) cli.OIDCClient {
 	return &cli.HTTPOIDCClient{RoundTripper: newOIDCTransportWithRootCAs(rootCAs)}
 }
 
-// newOIDCTransport clones the default HTTP transport, keeps certificate
-// verification at its default (InsecureSkipVerify is never set) and bypasses any
-// configured proxy for a loopback OAuth issuer.
-func newOIDCTransport() http.RoundTripper {
-	return newOIDCTransportWithRootCAs(nil)
-}
-
 // newVerifiedTransport clones the default HTTP transport, keeps certificate
 // verification enabled (InsecureSkipVerify is never set), and optionally wires
 // custom root CAs and a proxy function.

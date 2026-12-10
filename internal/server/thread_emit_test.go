@@ -447,8 +447,8 @@ func TestThreadEmitter_SanitizesBodyWithNULAndInvalidUTF8(t *testing.T) {
 		t.Fatalf("emitted frames len = %d; want 1 sanitized CI frame", len(frames))
 	}
 	f := frames[0]
-	if err := f.Validate(); err != nil {
-		t.Fatalf("sanitized frame failed Validate(): %v", err)
+	if err := f.ToAPI().Validate(); err != nil {
+		t.Fatalf("sanitized frame failed wire Validate(): %v", err)
 	}
 	if strings.ContainsRune(f.Body, '\x00') || !utf8.ValidString(f.Body) {
 		t.Fatalf("frame body was not sanitized: %q", f.Body)

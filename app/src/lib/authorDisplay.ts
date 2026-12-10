@@ -5,8 +5,6 @@ export interface AuthorDisplay {
   initials: string;
   /** Full raw principal/author string suitable for a tooltip title attribute. */
   title: string;
-  /** Whether this author matches the currently authenticated principal. */
-  isSelf: boolean;
 }
 
 const AUTHOR_PREFIX_RE = /^(human|service|execution|user|agent|svc)[:/]/i;
@@ -53,7 +51,7 @@ export function formatAuthorDisplay(
 ): AuthorDisplay {
   const title = raw.trim();
   if (!title) {
-    return { label: "unknown", initials: "??", title: "", isSelf: false };
+    return { label: "unknown", initials: "??", title: "" };
   }
 
   const self = isSamePrincipal(title, currentPrincipalId);
@@ -62,7 +60,6 @@ export function formatAuthorDisplay(
       label: "You",
       initials: initialsForAuthor(title),
       title,
-      isSelf: true,
     };
   }
 
@@ -73,7 +70,6 @@ export function formatAuthorDisplay(
       label: `oidc-${oidcMatch[1]}`,
       initials: oidcMatch[1]!.slice(0, 2).toUpperCase(),
       title,
-      isSelf: false,
     };
   }
 
@@ -81,6 +77,5 @@ export function formatAuthorDisplay(
     label: stripped || title,
     initials: initialsForAuthor(title),
     title,
-    isSelf: false,
   };
 }

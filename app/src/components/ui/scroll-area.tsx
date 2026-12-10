@@ -4,14 +4,12 @@ import { cn } from "@/lib/utils";
 
 export interface ScrollAreaProps extends ComponentProps<typeof BaseScrollArea.Root> {
   children: ReactNode;
-  viewportClassName?: string;
   viewportRef?: Ref<HTMLDivElement>;
   onViewportScroll?: ComponentProps<"div">["onScroll"];
 }
 
 export function ScrollArea({
   className,
-  viewportClassName,
   viewportRef,
   onViewportScroll,
   children,
@@ -26,7 +24,7 @@ export function ScrollArea({
       <BaseScrollArea.Viewport
         ref={viewportRef}
         onScroll={onViewportScroll}
-        className={cn("h-full w-full rounded-[inherit]", viewportClassName)}
+        className="h-full w-full rounded-[inherit]"
       >
         {children}
       </BaseScrollArea.Viewport>

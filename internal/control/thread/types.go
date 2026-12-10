@@ -41,11 +41,6 @@ const (
 
 var states = [...]State{StateOpen, StateWaiting, StateDone, StateCancelled}
 
-// States returns every task state in declaration order.
-func States() []State {
-	return append([]State(nil), states[:]...)
-}
-
 // Valid reports whether the state is one of the declared states.
 func (state State) Valid() bool {
 	for _, candidate := range states {

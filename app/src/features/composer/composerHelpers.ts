@@ -5,7 +5,6 @@ export interface SlashCommandSpec {
   label: string;
   description: string;
   kind: ThreadFrameKind;
-  defaultBody?: string;
 }
 
 export const SLASH_COMMANDS: readonly SlashCommandSpec[] = [
@@ -26,7 +25,6 @@ export const SLASH_COMMANDS: readonly SlashCommandSpec[] = [
     label: "/pause",
     description: "Request agents to pause and await reviewer guidance",
     kind: "prompt",
-    defaultBody: "Pause execution and wait for reviewer instructions.",
   },
 ];
 

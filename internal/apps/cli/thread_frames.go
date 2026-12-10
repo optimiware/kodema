@@ -14,24 +14,6 @@ import (
 	"github.com/optimiware/kodema/client"
 )
 
-// runThreadFrames dispatches `kodema thread <post|watch>`.
-func runThreadFrames(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
-	if len(args) == 0 {
-		return usage(ports.Err, "task thread requires a subcommand (post|watch)")
-	}
-	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		return runHelp(ports.Out, ports.Err, append([]string{"thread", "thread"}, args[1:]...))
-	}
-	switch args[0] {
-	case "post":
-		return runThreadPost(ctx, config, args[1:], ports, deps)
-	case "watch":
-		return runThreadWatch(ctx, config, args[1:], ports, deps)
-	default:
-		return usage(ports.Err, fmt.Sprintf("unknown task thread subcommand %q (want post or watch)", args[0]))
-	}
-}
-
 func runThreadPost(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
 	if hasHelpFlag(args) {
 		return runHelp(ports.Out, ports.Err, []string{"thread", "post"})

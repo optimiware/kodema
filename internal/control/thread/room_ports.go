@@ -59,24 +59,6 @@ const (
 	StreamEventInvalidated StreamEventKind = "invalidated"
 )
 
-var streamEventKinds = [...]StreamEventKind{
-	StreamEventFrame,
-	StreamEventLive,
-	StreamEventCaughtUp,
-	StreamEventLiveOverflow,
-	StreamEventInvalidated,
-}
-
-// Valid reports whether kind is one of the declared stream event kinds.
-func (k StreamEventKind) Valid() bool {
-	for _, candidate := range streamEventKinds {
-		if k == candidate {
-			return true
-		}
-	}
-	return false
-}
-
 // StreamEvent is one item yielded by a ThreadBus subscription.
 type StreamEvent struct {
 	Kind    StreamEventKind

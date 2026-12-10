@@ -413,7 +413,6 @@ func runTaskComment(ctx context.Context, config Config, args []string, ports Por
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	_ = resolveProject(projectFlag, config, ports, deps)
 
 	var body string
 	if stdinFlag {

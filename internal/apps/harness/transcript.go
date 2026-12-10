@@ -220,7 +220,7 @@ func (a *Adapter) recordTurnTranscript(ctx context.Context, in transcriptInput) 
 	return transcriptKey
 }
 
-func formatTurnComment(mode Mode, status, redactedResponse, redactedErr string) string {
+func formatTurnComment(mode Mode, status, redactedErr string) string {
 	var body string
 	switch status {
 	case TurnStatusBudgetExceeded:
@@ -229,26 +229,12 @@ func formatTurnComment(mode Mode, status, redactedResponse, redactedErr string) 
 			detail = "LLM budget exceeded"
 		}
 		body = fmt.Sprintf("[%s] Turn stopped (budget_exceeded): %s", mode, detail)
-	case TurnStatusFailed:
+	default:
 		detail := strings.TrimSpace(redactedErr)
 		if detail == "" {
 			detail = "unknown error"
 		}
 		body = fmt.Sprintf("[%s] Turn failed: %s", mode, detail)
-	default:
-		resp := strings.TrimSpace(redactedResponse)
-		if mode == ModeChat {
-			if resp == "" {
-				resp = "(no textual response returned)"
-			}
-			body = resp
-		} else {
-			if resp == "" {
-				body = fmt.Sprintf("[%s] Turn completed.", mode)
-			} else {
-				body = fmt.Sprintf("[%s] %s", mode, resp)
-			}
-		}
 	}
 	return truncateString(body, maxCommentBodyBytes)
 }

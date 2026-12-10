@@ -38,14 +38,6 @@ func (broker *Broker) ThreadBus() *ThreadBus {
 	return &ThreadBus{broker: broker}
 }
 
-// NewThreadBus constructs a thread.ThreadBus backed by broker.
-func NewThreadBus(broker *Broker) (*ThreadBus, error) {
-	if broker == nil {
-		return nil, fault.New(fault.InvalidInput, "nats broker is nil")
-	}
-	return &ThreadBus{broker: broker}, nil
-}
-
 // PublishFrame validates and publishes one durable thread frame to JetStream
 // using frame.ID as the deduplication identity. Retries preserve frame.ID so
 // JetStream deduplicates retries after transient broker errors.

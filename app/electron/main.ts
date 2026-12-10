@@ -98,7 +98,6 @@ let signedOutExplicitly = false;
 let cachedCAPem: string | undefined;
 let cachedCACerts: X509Certificate[] = [];
 let cachedCAError: string | undefined;
-const approvedCAPaths = new Set<string>();
 
 let refreshInFlight: Promise<boolean> | null = null;
 let pkceLoginInFlight: Promise<KodemaOidcLoginResult> | null = null;
@@ -196,7 +195,6 @@ interface CliSessionData {
   clientId?: string;
   tokenEndpoint?: string;
   revocationEndpoint?: string;
-  expiresAt?: string;
 }
 
 function readCliSession(): CliSessionData {
@@ -237,8 +235,6 @@ function readCliSession(): CliSessionData {
         typeof parsed.revocation_endpoint === "string"
           ? parsed.revocation_endpoint
           : undefined,
-      expiresAt:
-        typeof parsed.expires_at === "string" ? parsed.expires_at : undefined,
     };
   } catch {
     return {};
@@ -250,7 +246,6 @@ interface EnvShData {
   apiUrl?: string;
   caFile?: string;
   token?: string;
-  credentialFile?: string;
   defaultProjectId?: string;
 }
 
@@ -298,7 +293,6 @@ function readDefaultEnvSh(): EnvShData {
       apiUrl: values.KODEMA_URL?.trim() || values.KODEMA_SERVER?.trim(),
       caFile: values.KODEMA_CA_FILE?.trim(),
       token: token || undefined,
-      credentialFile: values.KODEMA_CREDENTIAL_FILE?.trim(),
       defaultProjectId: values.KODEMA_DEFAULT_PROJECT?.trim(),
     };
   } catch {
@@ -427,9 +421,6 @@ function bootstrapConfigAndToken(): void {
     cliSession.caFile ||
     envSh.caFile ||
     undefined;
-  if (candidateCA) {
-    approvedCAPaths.add(path.resolve(candidateCA));
-  }
 
   currentConfig = {
     baseUrl: validatedBaseUrl,
@@ -577,10 +568,6 @@ function buildBootstrapState(): KodemaBootstrapState {
     caLoaded: cachedCACerts.length > 0,
     caCertCount: cachedCACerts.length,
     ...(cachedCAError ? { caError: cachedCAError } : {}),
-    ...(currentOidcMeta.issuer ? { oidcIssuer: currentOidcMeta.issuer } : {}),
-    ...(currentOidcMeta.expiresAt
-      ? { tokenExpiresAt: currentOidcMeta.expiresAt }
-      : {}),
     ...(envSh.path ? { detectedEnvShPath: envSh.path } : {}),
     ...(cliSession.path ? { detectedSessionPath: cliSession.path } : {}),
   };
@@ -1034,7 +1021,7 @@ async function probeTargetConnection(
         parsed && typeof parsed === "object" && "body" in parsed
           ? parsed.body
           : parsed;
-      return { ok: true, status: res.status, whoami, discovery };
+      return { ok: true, whoami, discovery };
     }
 
     let message = res.statusText || `HTTP ${res.status}`;
@@ -1057,12 +1044,11 @@ async function probeTargetConnection(
         message = `${res.status}: ${res.body.trim()}`;
       }
     }
-    return { ok: false, status: res.status, discovery, error: message };
+    return { ok: false, discovery, error: message };
   } catch (err) {
     discovery = await discoveryPromise;
     return {
       ok: false,
-      status: 0,
       discovery,
       error:
         err instanceof Error
@@ -1120,7 +1106,7 @@ function saveOAuthTokenResponse(
     tokenEndpoint?: string;
     revocationEndpoint?: string;
   },
-): { accessToken: string; hasRefreshToken: boolean; expiresAt?: string } {
+): void {
   if (!tokenResp.access_token || tokenResp.access_token.trim().length === 0) {
     throw new Error("OIDC token endpoint did not return an access_token");
   }
@@ -1147,12 +1133,6 @@ function saveOAuthTokenResponse(
     },
     signedOut: false,
   });
-
-  return {
-    accessToken: tokenResp.access_token.trim(),
-    hasRefreshToken: Boolean(inMemoryRefreshToken),
-    expiresAt,
-  };
 }
 
 /**
@@ -1285,7 +1265,6 @@ async function runOidcPkceLogin(
       if (!targetOrigin) {
         return {
           ok: false,
-          hasRefreshToken: Boolean(inMemoryRefreshToken),
           error: "Configured control-plane baseUrl is invalid",
         };
       }
@@ -1294,14 +1273,12 @@ async function runOidcPkceLogin(
       if (!discovery) {
         return {
           ok: false,
-          hasRefreshToken: Boolean(inMemoryRefreshToken),
           error: `OIDC discovery failed at ${currentConfig.baseUrl}/.well-known/kodema-configuration`,
         };
       }
       if (!discovery.authorization_endpoint || !discovery.token_endpoint) {
         return {
           ok: false,
-          hasRefreshToken: Boolean(inMemoryRefreshToken),
           error:
             "OIDC discovery document is missing authorization_endpoint or token_endpoint",
         };
@@ -1466,9 +1443,6 @@ async function runOidcPkceLogin(
             if (options.promptSelectAccount) {
               authUrl.searchParams.set("prompt", "select_account");
             }
-            if (options.persona && options.persona.trim().length > 0) {
-              authUrl.searchParams.set("persona", options.persona.trim());
-            }
 
             void shell.openExternal(authUrl.toString()).catch((err) => {
               finish(() => reject(err));
@@ -1488,7 +1462,6 @@ async function runOidcPkceLogin(
         if (status < 200 || status >= 300 || !tokenResp.access_token) {
           return {
             ok: false,
-            hasRefreshToken: Boolean(inMemoryRefreshToken),
             error:
               tokenResp.error_description ||
               tokenResp.error ||
@@ -1504,7 +1477,7 @@ async function runOidcPkceLogin(
           });
         }
 
-        const saved = saveOAuthTokenResponse(tokenResp, {
+        saveOAuthTokenResponse(tokenResp, {
           origin: targetOrigin,
           issuer: discovery.issuer,
           clientId: discovery.client_id,
@@ -1518,17 +1491,11 @@ async function runOidcPkceLogin(
           mainWindow.focus();
         }
 
-        return {
-          ok: true,
-          hasRefreshToken: saved.hasRefreshToken,
-          expiresAt: saved.expiresAt,
-          issuer: discovery.issuer,
-        };
+        return { ok: true };
       } catch (err) {
         closeServer();
         return {
           ok: false,
-          hasRefreshToken: Boolean(inMemoryRefreshToken),
           error:
             err instanceof Error ? err.message : "OIDC PKCE login failed",
         };
@@ -1625,8 +1592,6 @@ async function startDeviceAuthFlow(): Promise<KodemaDeviceAuthPrompt> {
     ...(validatedVerificationUriComplete
       ? { verificationUriComplete: validatedVerificationUriComplete }
       : {}),
-    expiresIn,
-    interval,
   };
 }
 
@@ -1641,7 +1606,6 @@ async function pollDeviceAuthFlow(
   if (!pending) {
     return {
       ok: false,
-      hasRefreshToken: Boolean(inMemoryRefreshToken),
       error: "Device login session not found or already completed",
     };
   }
@@ -1653,7 +1617,6 @@ async function pollDeviceAuthFlow(
       if (pending.cancelled) {
         return {
           ok: false,
-          hasRefreshToken: Boolean(inMemoryRefreshToken),
           error: "Device sign-in cancelled",
         };
       }
@@ -1666,19 +1629,14 @@ async function pollDeviceAuthFlow(
       const tokenResp = data as unknown as OAuthTokenResponse;
 
       if (status >= 200 && status < 300 && tokenResp.access_token) {
-        const saved = saveOAuthTokenResponse(tokenResp, {
+        saveOAuthTokenResponse(tokenResp, {
           origin: pending.origin,
           issuer: pending.issuer,
           clientId: pending.clientId,
           tokenEndpoint: pending.tokenEndpoint,
           revocationEndpoint: pending.revocationEndpoint,
         });
-        return {
-          ok: true,
-          hasRefreshToken: saved.hasRefreshToken,
-          expiresAt: saved.expiresAt,
-          issuer: pending.issuer,
-        };
+        return { ok: true };
       }
 
       if (tokenResp.error === "authorization_pending") {
@@ -1691,7 +1649,6 @@ async function pollDeviceAuthFlow(
 
       return {
         ok: false,
-        hasRefreshToken: Boolean(inMemoryRefreshToken),
         error:
           tokenResp.error_description ||
           tokenResp.error ||
@@ -1701,7 +1658,6 @@ async function pollDeviceAuthFlow(
 
     return {
       ok: false,
-      hasRefreshToken: Boolean(inMemoryRefreshToken),
       error: pending.cancelled
         ? "Device sign-in cancelled"
         : "Device code expired before approval",
@@ -1821,11 +1777,7 @@ function registerIpcHandlers(): void {
       if (result.canceled || result.filePaths.length === 0) {
         return null;
       }
-      const chosen = result.filePaths[0] ?? null;
-      if (chosen) {
-        approvedCAPaths.add(path.resolve(chosen));
-      }
-      return chosen;
+      return result.filePaths[0] ?? null;
     },
   );
 

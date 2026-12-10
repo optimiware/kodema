@@ -24,9 +24,6 @@ export type ThreadSettledEvent = components["schemas"]["ThreadSettledEvent"];
 export type ThreadLiveOverflowEvent =
   components["schemas"]["ThreadLiveOverflowEvent"];
 
-/** Raw server publish result returned by `POST /api/v1/projects/{project}/threads/{thread}/frames`. */
-export type ThreadPublishResult = components["schemas"]["ThreadPublishResult"];
-
 /** Discriminated union yielded by `streamThread`. */
 export type ThreadStreamEvent =
   | { type: "frame"; frame: ThreadFrame; id?: string }
@@ -93,8 +90,6 @@ export interface PostLivePulseInput {
 export interface PostLivePulseOptions {
   signal?: AbortSignal;
   headers?: HeadersInit;
-  /** Optional path override (defaults to `/api/v1/projects/{project}/threads/{thread}/frames`). */
-  endpoint?: string;
 }
 
 /** Acknowledgement returned by ephemeral `POST .../threads/{thread}/frames?ephemeral=true`. */
@@ -163,7 +158,7 @@ export async function postThreadFrame(
       headers: options.headers,
       signal: options.signal,
       operation: "task.thread.publish",
-      unwrapEnvelope: true,
+      unwrapEnvelope: false,
       autoIdempotencyKey: false,
     },
   );
@@ -188,14 +183,14 @@ export async function postLivePulse(
 
   return client.requestJson<PostLivePulseResult | void>(
     "POST",
-    options.endpoint ?? threadFramesPath(projectId, threadId),
+    threadFramesPath(projectId, threadId),
     {
       query: { ephemeral: "true" },
       body: payload,
       headers: options.headers,
       signal: options.signal,
       operation: "task.thread.publish",
-      unwrapEnvelope: true,
+      unwrapEnvelope: false,
       autoIdempotencyKey: false,
     },
   );
@@ -217,16 +212,13 @@ function extractSeqNumber(value: unknown): number | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return undefined;
   }
-  const rec = value as Record<string, unknown>;
-  for (const key of ["last_seq", "lastSeq", "seq"]) {
-    const candidate = rec[key];
-    if (
-      typeof candidate === "number" &&
-      Number.isSafeInteger(candidate) &&
-      candidate >= 0
-    ) {
-      return candidate;
-    }
+  const candidate = (value as Record<string, unknown>).last_seq;
+  if (
+    typeof candidate === "number" &&
+    Number.isSafeInteger(candidate) &&
+    candidate >= 0
+  ) {
+    return candidate;
   }
   return undefined;
 }

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/kv"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -16,54 +15,22 @@ import (
 )
 
 func TestKindsAndLiveKinds(t *testing.T) {
-	kinds := Kinds()
-	if len(kinds) != 6 {
-		t.Fatalf("len(Kinds()) = %d; want 6", len(kinds))
-	}
-	for _, k := range kinds {
+	for _, k := range []Kind{KindChat, KindPrompt, KindAgent, KindDiff, KindCI, KindDecision} {
 		if !k.Valid() {
 			t.Errorf("Kind(%q).Valid() = false; want true", k)
 		}
-	}
-	// Mutating returned slice must not affect package state.
-	kinds[0] = "mutated"
-	if Kinds()[0] != KindChat {
-		t.Fatalf("Kinds() slice was aliased")
 	}
 	if Kind("unknown").Valid() || Kind("").Valid() {
 		t.Errorf("invalid Kind reported valid")
 	}
 
-	liveKinds := LiveKinds()
-	if len(liveKinds) != 2 {
-		t.Fatalf("len(LiveKinds()) = %d; want 2", len(liveKinds))
-	}
-	for _, k := range liveKinds {
+	for _, k := range []LiveKind{LiveKindDelta, LiveKindPresence} {
 		if !k.Valid() {
 			t.Errorf("LiveKind(%q).Valid() = false; want true", k)
 		}
 	}
-	liveKinds[0] = "mutated"
-	if LiveKinds()[0] != LiveKindDelta {
-		t.Fatalf("LiveKinds() slice was aliased")
-	}
 	if LiveKind("chat").Valid() || LiveKind("").Valid() {
 		t.Errorf("invalid LiveKind reported valid")
-	}
-
-	for _, eventKind := range []StreamEventKind{
-		StreamEventFrame,
-		StreamEventLive,
-		StreamEventCaughtUp,
-		StreamEventLiveOverflow,
-		StreamEventInvalidated,
-	} {
-		if !eventKind.Valid() {
-			t.Errorf("StreamEventKind(%q).Valid() = false; want true", eventKind)
-		}
-	}
-	if StreamEventKind("bogus").Valid() {
-		t.Errorf("StreamEventKind(bogus).Valid() = true; want false")
 	}
 }
 
@@ -243,26 +210,20 @@ func TestFrameValidationAndPublishSizeGuard(t *testing.T) {
 		Meta:     map[string]string{"k": "v"},
 	}
 
-	// Validate requires Seq > 0; ValidateForPublish allows Seq == 0.
-	assertFaultInvalid(t, frame.Validate())
+	// ValidateForPublish allows Seq == 0.
 	if err := frame.ValidateForPublish(); err != nil {
 		t.Fatalf("ValidateForPublish(Seq=0): %v", err)
-	}
-
-	frame.Seq = 1
-	if err := frame.Validate(); err != nil {
-		t.Fatalf("Validate(Seq=1): %v", err)
 	}
 
 	// Exact MaxBodyBytes passes, +1 fails.
 	exactBody := frame
 	exactBody.Body = strings.Repeat("a", MaxBodyBytes)
-	if err := exactBody.Validate(); err != nil {
+	if err := exactBody.ValidateForPublish(); err != nil {
 		t.Fatalf("exact MaxBodyBytes failed: %v", err)
 	}
 	overBody := frame
 	overBody.Body = strings.Repeat("a", MaxBodyBytes+1)
-	assertFaultInvalid(t, overBody.Validate())
+	assertFaultInvalid(t, overBody.ValidateForPublish())
 
 	// ValidateForPublish accounts for math.MaxUint64 seq width (20 digits vs 1 digit for Seq=0).
 	refs := make([]string, MaxRefs)
@@ -308,16 +269,6 @@ func TestFrameValidationAndPublishSizeGuard(t *testing.T) {
 	}
 	assertFaultInvalid(t, overPublish.ValidateForPublish())
 
-	// Also verify Validate() exact MaxFrameBytes with Seq == math.MaxUint64 vs +1.
-	exactPublished := exactPublish
-	exactPublished.Seq = math.MaxUint64
-	if err := exactPublished.Validate(); err != nil {
-		t.Fatalf("exact MaxFrameBytes Validate: %v", err)
-	}
-	overPublished := overPublish
-	overPublished.Seq = math.MaxUint64
-	assertFaultInvalid(t, overPublished.Validate())
-
 	// LiveFrame exact boundary vs +1.
 	liveProbe := LiveFrame{
 		TS:     now,
@@ -343,7 +294,7 @@ func TestFrameValidationAndPublishSizeGuard(t *testing.T) {
 	for _, bad := range []string{string([]byte{0xff, 0xfe}), "a\x00b"} {
 		badFrame := frame
 		badFrame.Body = bad
-		assertFaultInvalid(t, badFrame.Validate())
+		assertFaultInvalid(t, badFrame.ValidateForPublish())
 
 		badLive := liveProbe
 		badLive.Body = bad
@@ -387,23 +338,7 @@ func TestCloneAndAPIConversionIsolation(t *testing.T) {
 		t.Fatalf("Frame.ToAPI() leaked mutation into original: %+v", orig)
 	}
 
-	roundTripWire := orig.ToAPI()
-	roundTrip, err := FrameFromAPI(roundTripWire)
-	if err != nil {
-		t.Fatalf("FrameFromAPI: %v", err)
-	}
-	roundTripWire.Mentions[0] = "mutated-again"
-	roundTripWire.Meta["job"] = "mutated-again"
-	if roundTrip.Mentions[0] != "human/alice" || roundTrip.Meta["job"] != "test" {
-		t.Fatalf("FrameFromAPI() aliased wire slices/maps: %+v", roundTrip)
-	}
-
-	// FrameFromAPI rejects invalid wire frame.
-	badWire := api.ThreadFrame{ID: "f1", Seq: 0, TS: now, Kind: api.ThreadKindChat, Author: "system"}
-	_, err = FrameFromAPI(badWire)
-	assertFaultInvalid(t, err)
-
-	// LiveFrame Clone + ToAPI + LiveFrameFromAPI isolation.
+	// LiveFrame Clone + ToAPI isolation.
 	origLive := LiveFrame{
 		TS:     now,
 		Kind:   LiveKindPresence,
@@ -425,19 +360,6 @@ func TestCloneAndAPIConversionIsolation(t *testing.T) {
 	if origLive.Meta["tab"] != "room" {
 		t.Fatalf("LiveFrame.ToAPI() leaked mutation: %+v", origLive)
 	}
-
-	liveWire2 := origLive.ToAPI()
-	liveRT, err := LiveFrameFromAPI(liveWire2)
-	if err != nil {
-		t.Fatalf("LiveFrameFromAPI: %v", err)
-	}
-	liveWire2.Meta["tab"] = "changed-again"
-	if liveRT.Meta["tab"] != "room" {
-		t.Fatalf("LiveFrameFromAPI() aliased wire map: %+v", liveRT)
-	}
-
-	_, err = LiveFrameFromAPI(api.ThreadLiveFrame{TS: now, Kind: "invalid", Author: "system"})
-	assertFaultInvalid(t, err)
 }
 
 func assertFaultInvalid(t *testing.T, err error) {

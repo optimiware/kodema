@@ -35,24 +35,17 @@ export interface KodemaBootstrapState {
   caLoaded: boolean;
   caCertCount: number;
   caError?: string;
-  oidcIssuer?: string;
-  tokenExpiresAt?: string;
   detectedEnvShPath?: string;
   detectedSessionPath?: string;
 }
 
 export interface KodemaOidcLoginOptions {
-  /** Optional persona hint for local `kodema up` DevIssuer (e.g. "admin", "engineer"). */
-  persona?: string;
   /** Pass prompt=select_account so the local DevIssuer shows its persona picker. */
   promptSelectAccount?: boolean;
 }
 
 export interface KodemaOidcLoginResult {
   ok: boolean;
-  hasRefreshToken: boolean;
-  expiresAt?: string;
-  issuer?: string;
   error?: string;
 }
 
@@ -61,8 +54,6 @@ export interface KodemaDeviceAuthPrompt {
   userCode: string;
   verificationUri: string;
   verificationUriComplete?: string;
-  expiresIn: number;
-  interval: number;
 }
 
 export interface KodemaMainRequest {
@@ -95,7 +86,6 @@ export interface KodemaStreamHandlers {
 
 export interface KodemaProbeResult {
   ok: boolean;
-  status: number;
   whoami?: unknown;
   discovery?: KodemaDiscoveryDocument | null;
   error?: string;

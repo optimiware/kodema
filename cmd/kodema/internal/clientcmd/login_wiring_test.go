@@ -929,9 +929,9 @@ func TestKodemaRefreshCommandRotatesTheSession(t *testing.T) {
 // transport construction: certificate verification stays enabled and loopback
 // endpoints never use a proxy.
 func TestOIDCTransportUsesTLSDefaultsAndNoLoopbackProxy(t *testing.T) {
-	transport, ok := newOIDCTransport().(*http.Transport)
+	transport, ok := newOIDCTransportWithRootCAs(nil).(*http.Transport)
 	if !ok || transport == nil {
-		t.Fatalf("newOIDCTransport returned %T", newOIDCTransport())
+		t.Fatalf("newOIDCTransportWithRootCAs(nil) returned %T", newOIDCTransportWithRootCAs(nil))
 	}
 	if transport.TLSClientConfig == nil {
 		t.Fatal("the OIDC transport has no TLS configuration")

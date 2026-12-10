@@ -16,11 +16,7 @@ export interface ParsedKvUri {
 }
 
 export interface DiscoveredKvRef extends ParsedKvUri {
-  sourceFrameId: string;
-  sourceFrameSeq: number;
   sourceFrameKind: ThreadFrame["kind"];
-  sourceAuthor: string;
-  sourceTs: string;
 }
 
 const KV_SHA256_EXACT_REGEX =
@@ -75,11 +71,7 @@ export function extractKvRefsFromFrames(
     if (!byUri.has(parsed.uri)) {
       byUri.set(parsed.uri, {
         ...parsed,
-        sourceFrameId: frame.id,
-        sourceFrameSeq: frame.seq,
         sourceFrameKind: frame.kind,
-        sourceAuthor: frame.author,
-        sourceTs: frame.ts,
       });
     }
   };

@@ -2,7 +2,6 @@ export type {
   components,
   operations,
   paths,
-  webhooks,
 } from "./generated/openapi.js";
 
 export {
@@ -70,7 +69,6 @@ export {
   type ThreadFrame,
   type ThreadFrameKind,
   type ThreadLiveOverflowEvent,
-  type ThreadPublishResult,
   type ThreadSettledEvent,
   type ThreadStreamEvent,
 } from "./thread.js";

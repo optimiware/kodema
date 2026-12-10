@@ -663,16 +663,11 @@ export function InspectorDrawer({
     setActionBusy(true);
     setActionFeedback(null);
     try {
-      const res =
-        plan.operation === "thread.start"
-          ? await client.post(plan.path, {
-              params: plan.params,
-              body: plan.body,
-            })
-          : await client.post(plan.path, {
-              params: plan.params,
-              body: plan.body,
-            });
+      if (plan.operation !== "thread.start") return;
+      const res = await client.post(plan.path, {
+        params: plan.params,
+        body: plan.body,
+      });
       setActionFeedback(`Pipeline started (execution: ${res.execution_id}).`);
       onTaskMutated();
       await loadTaskDetail();
@@ -966,7 +961,7 @@ export function InspectorDrawer({
                       {/* Start Pipeline */}
                       <div className="space-y-2 rounded-md border border-border/70 bg-muted/20 p-2.5">
                         <div className="text-[11px] font-medium text-foreground">
-                          Start Pipeline ({threadId ? "thread.start" : "pipeline.start"})
+                          Start Pipeline (thread.start)
                         </div>
                         {pipelines.length > 0 ? (
                           <div className="flex gap-2">

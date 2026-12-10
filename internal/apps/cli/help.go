@@ -142,7 +142,6 @@ Flags:
   show      kodema thread show <task-id> [--expand-refs] [--project <id>] [--output <text|table|json>]
   post      kodema thread post <task-id> [--kind chat|prompt|agent|diff|ci|decision] [<body> | --stdin] [--ref <uri>...] [--mention <target>...] [--project <id>]
   watch     kodema thread watch <task-id> [--project <id>] [--after-seq <n>] [--no-live] [--expand-refs] [--output <text|json>]
-  thread    kodema thread <post|watch> ... (alias for task post / task watch)
   comment   kodema thread comment <task-id> [<body> | --stdin] [--ref <uri>...] [--project <id>] [--output <text|json>]
   start     kodema thread start <task-id> [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--completes-thread=false|--no-complete] [--expected-version <v>]
   restart   kodema thread restart <task-id> [--reason <text>] [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--completes-thread=false|--no-complete] [--expected-version <v>]

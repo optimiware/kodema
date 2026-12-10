@@ -67,8 +67,6 @@ const (
 	ThreadKVURIPrefix = "kv://sha256:"
 	// ThreadArchiveRefPrefix prefixes a settled thread archive reference on a task.
 	ThreadArchiveRefPrefix = "thread-archive:"
-	// ThreadArchiveRefKVPrefix is the exact prefix of a KV-backed thread archive reference.
-	ThreadArchiveRefKVPrefix = ThreadArchiveRefPrefix + ThreadKVURIPrefix
 )
 
 var threadKinds = [...]string{
@@ -126,27 +124,6 @@ func KVKeyFromURI(uri string) (string, bool) {
 		return "", false
 	}
 	return candidate, true
-}
-
-// FormatThreadArchiveRef converts a canonical KV key into its settled thread
-// archive reference ("thread-archive:kv://sha256:<64-lowercase-hex>").
-func FormatThreadArchiveRef(canonicalKey string) (string, bool) {
-	uri, ok := KVURIForKey(canonicalKey)
-	if !ok {
-		return "", false
-	}
-	return ThreadArchiveRefPrefix + uri, true
-}
-
-// ParseThreadArchiveRef parses a strict settled thread archive reference
-// ("thread-archive:kv://sha256:<64-lowercase-hex>") into its canonical KV key
-// ("kv:sha256:<64-lowercase-hex>").
-func ParseThreadArchiveRef(ref string) (canonicalKey string, ok bool) {
-	uri, hasPrefix := strings.CutPrefix(ref, ThreadArchiveRefPrefix)
-	if !hasPrefix {
-		return "", false
-	}
-	return KVKeyFromURI(uri)
 }
 
 // ThreadFrame is one committed durable frame in a task's live thread room or
