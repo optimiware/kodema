@@ -396,15 +396,16 @@ type ServiceConfig struct {
 	// cancel paths load the version-guarded execution aggregate through it to
 	// build the Kernel cancel reduction. It is required: a task cancellation
 	// that cannot read the aggregate fails closed before the port.
-	Aggregates     ExecutionAggregateReader
-	Admission      Admission
-	Creates        CreatePort
-	Edits          EditPort
-	Starts         StartPort
-	Asks           AskPort
-	Replies        ReplyPort
-	Cancels        CancelPort
-	Completes      CompletePort
-	Progress       ProgressPort
-	DefaultTimeout time.Duration
+	Aggregates      ExecutionAggregateReader
+	Admission       Admission
+	Creates         CreatePort
+	Edits           EditPort
+	Starts          StartPort
+	Asks            AskPort
+	Replies         ReplyPort
+	Cancels         CancelPort
+	Completes       CompletePort
+	Progress        ProgressPort
+	ThreadSnapshots ThreadSnapshotReader
+	DefaultTimeout  time.Duration
 }

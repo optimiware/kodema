@@ -140,22 +140,22 @@ func TestThreadSettler_ArchiveSummaryDecisionAndPurge(t *testing.T) {
 		t.Fatalf("remaining room frames = %d; want 0", len(remaining))
 	}
 
-	// Verify task_messages has exactly one system summary comment with archive ref.
+	// Verify archive refs are persisted directly on tasks.thread_archive_refs
+	// without inserting any synthetic task_messages row.
 	taskView, err := taskAdapter.Get(ctx, scope, taskID)
 	if err != nil {
 		t.Fatalf("taskAdapter.Get: %v", err)
 	}
-	if taskView.ContentVersion != 2 {
-		t.Fatalf("task ContentVersion = %d; want 2", taskView.ContentVersion)
+	if taskView.ContentVersion != 1 {
+		t.Fatalf("task ContentVersion = %d; want 1", taskView.ContentVersion)
 	}
-	if len(taskView.Messages) != 1 {
-		t.Fatalf("task Messages len = %d; want 1", len(taskView.Messages))
+	if len(taskView.Messages) != 0 {
+		t.Fatalf("task Messages len = %d; want 0", len(taskView.Messages))
 	}
-	msg := taskView.Messages[0]
-	if msg.Author != thread.SystemAuthor {
-		t.Fatalf("summary message author = %q; want %q", msg.Author, thread.SystemAuthor)
+	if len(taskView.ThreadArchiveRefs) != 1 {
+		t.Fatalf("task ThreadArchiveRefs len = %d; want 1", len(taskView.ThreadArchiveRefs))
 	}
-	keys := thread.ExtractArchiveKeys(msg.References)
+	keys := thread.ExtractArchiveKeys(taskView.ThreadArchiveRefs[0].Refs)
 	if len(keys) != 1 {
 		t.Fatalf("archive keys = %v; want 1 key", keys)
 	}
@@ -173,7 +173,7 @@ func TestThreadSettler_ArchiveSummaryDecisionAndPurge(t *testing.T) {
 		t.Fatalf("decoded archive frames = %+v; want 3 frames seq 1..3", decoded)
 	}
 
-	// Re-running SettleNow is strictly idempotent and never creates a duplicate summary comment.
+	// Re-running SettleNow is strictly idempotent and never creates duplicate archive stages.
 	if err := settler.SettleNow(ctx, scope, taskID, task.StateDone); err != nil {
 		t.Fatalf("SettleNow repeat: %v", err)
 	}
@@ -181,8 +181,8 @@ func TestThreadSettler_ArchiveSummaryDecisionAndPurge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("taskAdapter.Get again: %v", err)
 	}
-	if len(taskViewAgain.Messages) != 1 {
-		t.Fatalf("task Messages len after repeat = %d; want 1", len(taskViewAgain.Messages))
+	if len(taskViewAgain.ThreadArchiveRefs) != 1 || len(taskViewAgain.Messages) != 0 {
+		t.Fatalf("task after repeat = stages:%d msgs:%d; want stages:1 msgs:0", len(taskViewAgain.ThreadArchiveRefs), len(taskViewAgain.Messages))
 	}
 }
 
@@ -250,8 +250,11 @@ func TestThreadSettler_ConcurrentMultiReplicaIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("taskAdapter.Get: %v", err)
 	}
-	if len(taskView.Messages) != 1 {
-		t.Fatalf("concurrent replicas wrote %d summary messages; want exactly 1", len(taskView.Messages))
+	if len(taskView.ThreadArchiveRefs) != 1 {
+		t.Fatalf("concurrent replicas wrote %d archive stages; want exactly 1", len(taskView.ThreadArchiveRefs))
+	}
+	if len(taskView.Messages) != 0 {
+		t.Fatalf("concurrent replicas wrote %d synthetic messages; want 0", len(taskView.Messages))
 	}
 }
 
@@ -308,10 +311,10 @@ func TestThreadSettler_ChunkingWhenExceedingMaxChunkBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("taskAdapter.Get: %v", err)
 	}
-	if len(taskView.Messages) != 1 {
-		t.Fatalf("Messages len = %d; want 1", len(taskView.Messages))
+	if len(taskView.ThreadArchiveRefs) != 1 {
+		t.Fatalf("ThreadArchiveRefs len = %d; want 1", len(taskView.ThreadArchiveRefs))
 	}
-	keys := thread.ExtractArchiveKeys(taskView.Messages[0].References)
+	keys := thread.ExtractArchiveKeys(taskView.ThreadArchiveRefs[0].Refs)
 	if len(keys) < 2 {
 		t.Fatalf("expected >= 2 KV archive chunks, got %d (%v)", len(keys), keys)
 	}
@@ -412,8 +415,8 @@ func TestThreadSettler_EmptyRoomOutageAndAsyncTrigger(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get async: %v", err)
 	}
-	if len(asyncView.Messages) != 1 {
-		t.Fatalf("async settled messages = %d; want 1", len(asyncView.Messages))
+	if len(asyncView.ThreadArchiveRefs) != 1 {
+		t.Fatalf("async settled archive stages = %d; want 1", len(asyncView.ThreadArchiveRefs))
 	}
 
 	// 3. Bus/NATS outage returns error cleanly without modifying durable task state.
@@ -514,15 +517,15 @@ func TestThreadSettler_ForgedArchiveCommentCannotHijackSettlement(t *testing.T) 
 		t.Fatalf("SettleNow: %v", err)
 	}
 
-	// Deterministic system archive row for lifecycleVersion=2 MUST exist despite the forged comment.
-	archiveRow, err := mem.Read(ctx, scope, "task_messages", threadArchiveMessageID(scope, taskID, 2))
+	// Archive ref for lifecycleVersion=2 MUST be committed on tasks.thread_archive_refs despite the forged comment.
+	settledView, err := taskAdapter.Get(ctx, scope, taskID)
 	if err != nil {
-		t.Fatalf("expected deterministic archive row to be committed despite forged comment: %v", err)
+		t.Fatalf("taskAdapter.Get: %v", err)
 	}
-	if author, _ := archiveRow.Values["author_id"].(string); author != thread.SystemAuthor {
-		t.Fatalf("archive row author_id = %q; want %q", author, thread.SystemAuthor)
+	if len(settledView.ThreadArchiveRefs) != 1 || settledView.ThreadArchiveRefs[0].LifecycleVersion != 2 {
+		t.Fatalf("ThreadArchiveRefs = %+v; want 1 stage at lifecycle_version 2", settledView.ThreadArchiveRefs)
 	}
-	keys := thread.ExtractArchiveKeys(decodeRowRefs(archiveRow))
+	keys := thread.ExtractArchiveKeys(settledView.ThreadArchiveRefs[0].Refs)
 	if len(keys) != 1 || keys[0] == forgedKey {
 		t.Fatalf("archive keys = %v; want 1 real key != forgedKey", keys)
 	}
@@ -577,8 +580,12 @@ func TestThreadSettler_MultiStageReopenAndResettlement(t *testing.T) {
 	if err := settler.SettleNow(ctx, scope, taskID, task.StateDone); err != nil {
 		t.Fatalf("SettleNow stage1: %v", err)
 	}
-	if _, err := mem.Read(ctx, scope, "task_messages", threadArchiveMessageID(scope, taskID, 2)); err != nil {
-		t.Fatalf("stage 1 archive row missing: %v", err)
+	stage1View, err := taskAdapter.Get(ctx, scope, taskID)
+	if err != nil {
+		t.Fatalf("taskAdapter.Get stage1: %v", err)
+	}
+	if len(stage1View.ThreadArchiveRefs) != 1 || stage1View.ThreadArchiveRefs[0].LifecycleVersion != 2 {
+		t.Fatalf("stage 1 ThreadArchiveRefs = %+v; want lifecycle_version 2", stage1View.ThreadArchiveRefs)
 	}
 
 	// Stage 2: reopen (done -> open -> done at lifecycle_version = 4), publish new frame, attach live subscriber.
@@ -631,17 +638,18 @@ func TestThreadSettler_MultiStageReopenAndResettlement(t *testing.T) {
 		t.Fatal("timed out waiting for stage 2 settled decision frame")
 	}
 
-	// Both Stage 1 (v2) and Stage 2 (v4) archive rows must exist with distinct archives.
-	rowV2, err := mem.Read(ctx, scope, "task_messages", threadArchiveMessageID(scope, taskID, 2))
+	// Both Stage 1 (v2) and Stage 2 (v4) archive stages must exist on tasks.thread_archive_refs with distinct archives.
+	stage2View, err := taskAdapter.Get(ctx, scope, taskID)
 	if err != nil {
-		t.Fatalf("stage 1 row missing after stage 2: %v", err)
+		t.Fatalf("taskAdapter.Get stage2: %v", err)
 	}
-	rowV4, err := mem.Read(ctx, scope, "task_messages", threadArchiveMessageID(scope, taskID, 4))
-	if err != nil {
-		t.Fatalf("stage 2 row missing: %v", err)
+	if len(stage2View.ThreadArchiveRefs) != 2 ||
+		stage2View.ThreadArchiveRefs[0].LifecycleVersion != 2 ||
+		stage2View.ThreadArchiveRefs[1].LifecycleVersion != 4 {
+		t.Fatalf("ThreadArchiveRefs after stage 2 = %+v; want versions 2 and 4", stage2View.ThreadArchiveRefs)
 	}
-	keysV2 := thread.ExtractArchiveKeys(decodeRowRefs(rowV2))
-	keysV4 := thread.ExtractArchiveKeys(decodeRowRefs(rowV4))
+	keysV2 := thread.ExtractArchiveKeys(stage2View.ThreadArchiveRefs[0].Refs)
+	keysV4 := thread.ExtractArchiveKeys(stage2View.ThreadArchiveRefs[1].Refs)
 	if len(keysV2) != 1 || len(keysV4) != 1 || keysV2[0] == keysV4[0] {
 		t.Fatalf("stage keys v2=%v v4=%v; want 2 distinct archive objects", keysV2, keysV4)
 	}

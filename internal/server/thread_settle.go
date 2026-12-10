@@ -324,9 +324,11 @@ func (s *threadSettler) SettleNow(ctx context.Context, scope tenancy.Scope, task
 		archiveRefs = append(archiveRefs, ref)
 	}
 
-	// 5. Append one deterministic summary comment to task_messages.
+	// 5. Persist archive refs directly on the task row's thread_archive_refs
+	// column (idempotent by lifecycle_version; never writes a synthetic
+	// task_messages row).
 	summaryBody := fmt.Sprintf("Thread room archived on task %s (%d frames).", resolvedState, len(sorted))
-	if err := s.appendArchiveMessage(ctx, scope, taskView, summaryBody, archiveRefs, now); err != nil {
+	if err := s.recordArchiveRefs(ctx, scope, taskView, archiveRefs); err != nil {
 		return err
 	}
 
@@ -375,70 +377,71 @@ func (s *threadSettler) putArchiveChunk(ctx context.Context, scope tenancy.Scope
 	return kv.Metadata{}, err
 }
 
-func (s *threadSettler) appendArchiveMessage(
+func hasArchiveStage(stages []task.ThreadArchiveStage, lifecycleVersion uint64) bool {
+	for _, stage := range stages {
+		if stage.LifecycleVersion == lifecycleVersion && len(stage.Refs) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *threadSettler) recordArchiveRefs(
 	ctx context.Context,
 	scope tenancy.Scope,
 	taskView task.Task,
-	body string,
 	archiveRefs []string,
-	now time.Time,
 ) error {
-	msgID := threadArchiveMessageID(scope, taskView.ID, taskView.LifecycleVersion)
-
-	// Fast-path idempotency check: if the deterministic message row already
-	// exists, another replica already committed it.
-	if _, err := s.store.Read(ctx, scope, "task_messages", msgID); err == nil {
+	if hasArchiveStage(taskView.ThreadArchiveRefs, taskView.LifecycleVersion) {
 		return nil
-	} else if class, ok := fault.ClassOf(err); !ok || class != fault.NotFound {
-		return err
-	}
-
-	encodedRefs, err := json.Marshal(archiveRefs)
-	if err != nil {
-		return fault.Wrap(fault.InternalFailure, "failed to encode archive refs", err)
 	}
 
 	const maxAttempts = 3
 	current := taskView
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		var (
-			locks  []store.Lock
-			writes []store.Write
-		)
-		if current.ContentVersion > 0 {
-			locks = []store.Lock{{
-				Table:  "tasks",
-				IDs:    []string{string(current.ID)},
-				Expect: map[string]any{"content_version": int64(current.ContentVersion)},
-			}}
-			writes = append(writes, store.Write{
-				Table:  "tasks",
-				ID:     string(current.ID),
-				Expect: map[string]any{"content_version": int64(current.ContentVersion)},
-				Values: map[string]any{"content_version": int64(current.ContentVersion + 1)},
-			})
-		} else {
-			locks = []store.Lock{{
-				Table: "tasks",
-				IDs:   []string{string(current.ID)},
-			}}
+		if hasArchiveStage(current.ThreadArchiveRefs, taskView.LifecycleVersion) {
+			return nil
 		}
-		writes = append(writes, store.Write{
-			Table:  "task_messages",
-			ID:     msgID,
-			Insert: true,
-			Values: map[string]any{
-				"task_id":   string(current.ID),
-				"author_id": thread.SystemAuthor,
-				"at":        now,
-				"body":      body,
-				"refs":      encodedRefs,
-			},
+		updated := make([]task.ThreadArchiveStage, 0, len(current.ThreadArchiveRefs)+1)
+		updated = append(updated, current.ThreadArchiveRefs...)
+		updated = append(updated, task.ThreadArchiveStage{
+			LifecycleVersion: taskView.LifecycleVersion,
+			Refs:             append([]string(nil), archiveRefs...),
 		})
+		sort.Slice(updated, func(i, j int) bool {
+			return updated[i].LifecycleVersion < updated[j].LifecycleVersion
+		})
+		encoded, err := json.Marshal(updated)
+		if err != nil {
+			return fault.Wrap(fault.InternalFailure, "failed to encode thread archive refs", err)
+		}
 
+		expect := map[string]any{}
+		if current.LifecycleVersion > 0 {
+			expect["lifecycle_version"] = int64(current.LifecycleVersion)
+		}
+		if current.ContentVersion > 0 {
+			expect["content_version"] = int64(current.ContentVersion)
+		}
+		values := map[string]any{
+			"thread_archive_refs": encoded,
+		}
+		lock := store.Lock{
+			Table: "tasks",
+			IDs:   []string{string(current.ID)},
+		}
+		write := store.Write{
+			Table:  "tasks",
+			ID:     string(current.ID),
+			Values: values,
+		}
+		if len(expect) > 0 {
+			lock.Expect = expect
+			write.Expect = expect
+		}
 		_, execErr := s.store.Execute(ctx, scope, store.Unit{
-			Locks:  locks,
-			Writes: writes,
+			Locks:  []store.Lock{lock},
+			Writes: []store.Write{write},
 		})
 		if execErr == nil {
 			return nil
@@ -446,19 +449,16 @@ func (s *threadSettler) appendArchiveMessage(
 		if class, ok := fault.ClassOf(execErr); !ok || class != fault.VersionConflict {
 			return execErr
 		}
-		// Check whether a concurrent replica already inserted the deterministic
-		// archive message row for this lifecycle version.
-		if _, readErr := s.store.Read(ctx, scope, "task_messages", msgID); readErr == nil {
-			return nil
-		}
-		// Otherwise content_version moved concurrently; reload task and retry.
 		refreshed, getErr := s.tasks.Get(ctx, scope, taskView.ID)
 		if getErr != nil {
 			return getErr
 		}
+		if hasArchiveStage(refreshed.ThreadArchiveRefs, taskView.LifecycleVersion) {
+			return nil
+		}
 		current = refreshed
 	}
-	return fault.New(fault.VersionConflict, "failed to append thread archive message after retries")
+	return fault.New(fault.VersionConflict, "failed to record thread archive refs after retries")
 }
 
 func (s *threadSettler) publishSettledDecision(

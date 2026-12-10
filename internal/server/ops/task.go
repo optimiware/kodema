@@ -181,6 +181,9 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
+			if !committed.Replayed && deps.OnTaskComment != nil {
+				deps.OnTaskComment(call.Scope, id.TaskID(request.TaskID), committed.ContentVersion, call.Principal, request.Body, append([]string(nil), request.References...))
+			}
 			lifecycle, err := currentLifecycleVersion(ctx, deps, call, request.TaskID)
 			if err != nil {
 				return api.Result{}, err

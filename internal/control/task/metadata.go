@@ -107,17 +107,18 @@ func insertMessageChronologically(messages []Message, addition *Message) []Messa
 	return out
 }
 
-// messagesContainQuestion reports whether the task's stored conversation
-// messages already contain the durable message recorded for question.
+// messagesContainQuestion reports whether the task's conversation messages
+// (from task_messages or the live ThreadBus snapshot) already contain the
+// durable message recorded for question.
 func messagesContainQuestion(messages []Message, question *Question) bool {
 	if question == nil {
 		return false
 	}
+	wantRefs := normalizeTaskReferences(question.References)
 	for _, message := range messages {
 		if message.Author == question.AskedBy &&
-			message.At.Equal(question.At) &&
 			message.Body == question.Body &&
-			slices.Equal(message.References, question.References) {
+			(slices.Equal(message.References, question.References) || slices.Equal(normalizeTaskReferences(message.References), wantRefs)) {
 			return true
 		}
 	}

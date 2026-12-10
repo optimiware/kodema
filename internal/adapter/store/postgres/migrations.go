@@ -53,6 +53,7 @@ func buildMigrations() []Migration {
 		{Name: "0008_task_review_lifecycle.sql", SQL: renderTaskReviewLifecycleMigration()},
 		{Name: "0009_approval_decisions.sql", SQL: renderApprovalDecisionsMigration()},
 		{Name: "0010_kv_store.sql", SQL: renderKVStoreMigration()},
+		{Name: "0011_thread_archive_refs.sql", SQL: renderThreadArchiveRefsMigration()},
 	}
 }
 
@@ -98,7 +99,7 @@ func baselineSchemaDesign() store.Schema {
 		case "tasks":
 			columns := make([]store.Column, 0, len(tables[index].Columns))
 			for _, col := range tables[index].Columns {
-				if col.Name == "parent_id" {
+				if col.Name == "parent_id" || col.Name == "thread_archive_refs" {
 					continue
 				}
 				columns = append(columns, col)
@@ -250,6 +251,15 @@ func renderKVStoreMigration() string {
 	table := mustSchemaTable(design, store.KVObjectsTable)
 	return "-- Migration 0010: project-scoped, content-addressed immutable KV store.\n" +
 		renderIncrementalTableDDL(design, table, "SELECT, INSERT")
+}
+
+// renderThreadArchiveRefsMigration renders incremental migration 0011 adding
+// the nullable thread_archive_refs JSONB column on tasks so settled thread
+// archive KV pointers live directly on the task row instead of synthetic
+// task_messages rows.
+func renderThreadArchiveRefsMigration() string {
+	return "-- Migration 0011: durable thread archive references column on tasks.\n" +
+		"ALTER TABLE tasks ADD COLUMN thread_archive_refs JSONB;\n"
 }
 
 // migrationTableOrder returns the schema tables so every referenced table is

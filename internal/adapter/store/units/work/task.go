@@ -122,19 +122,20 @@ func executionLock(identity id.ExecutionID, version uint64) store.Lock {
 
 // taskColumns is the decoded durable task conversation.
 type taskColumns struct {
-	parentID         id.TaskID
-	contentVersion   uint64
-	lifecycleVersion uint64
-	state            task.State
-	title            string
-	description      string
-	metadata         map[string]string
-	inputs           map[id.InputKey]string
-	history          []id.ExecutionID
-	pipelineID       pipeline.PipelineID
-	currentExecution id.ExecutionID
-	initiator        id.PrincipalID
-	question         *task.Question
+	parentID          id.TaskID
+	contentVersion    uint64
+	lifecycleVersion  uint64
+	state             task.State
+	title             string
+	description       string
+	metadata          map[string]string
+	inputs            map[id.InputKey]string
+	history           []id.ExecutionID
+	threadArchiveRefs []task.ThreadArchiveStage
+	pipelineID        pipeline.PipelineID
+	currentExecution  id.ExecutionID
+	initiator         id.PrincipalID
+	question          *task.Question
 }
 
 // readTaskRow reads and decodes one scoped tasks row.
@@ -176,6 +177,11 @@ func decodeTaskColumns(row store.Row) (taskColumns, error) {
 		return taskColumns{}, err
 	}
 	columns.history = history
+	archiveRefs, err := decodeJSON[[]task.ThreadArchiveStage](bytesValue(row, "thread_archive_refs"))
+	if err != nil {
+		return taskColumns{}, err
+	}
+	columns.threadArchiveRefs = archiveRefs
 	if questionID := textValue(row, "question_id"); questionID != "" {
 		assignment, err := decodeJSON[request.Assignment](bytesValue(row, "question_assignment"))
 		if err != nil {
@@ -201,22 +207,23 @@ func decodeTaskColumns(row store.Row) (taskColumns, error) {
 // taskValue shapes one decoded task row as the capability value.
 func taskValue(identity id.TaskID, scope tenancy.Scope, columns taskColumns, messages []task.Message) task.Task {
 	return task.Task{
-		ID:               identity,
-		ParentID:         columns.parentID,
-		Scope:            scope,
-		Title:            columns.title,
-		Description:      columns.description,
-		Metadata:         columns.metadata,
-		Messages:         messages,
-		ContentVersion:   columns.contentVersion,
-		LifecycleVersion: columns.lifecycleVersion,
-		State:            columns.state,
-		SelectedPipeline: columns.pipelineID,
-		Inputs:           columns.inputs,
-		Initiator:        columns.initiator,
-		ExecutionHistory: columns.history,
-		CurrentExecution: columns.currentExecution,
-		Question:         columns.question,
+		ID:                identity,
+		ParentID:          columns.parentID,
+		Scope:             scope,
+		Title:             columns.title,
+		Description:       columns.description,
+		Metadata:          columns.metadata,
+		Messages:          messages,
+		ThreadArchiveRefs: columns.threadArchiveRefs,
+		ContentVersion:    columns.contentVersion,
+		LifecycleVersion:  columns.lifecycleVersion,
+		State:             columns.state,
+		SelectedPipeline:  columns.pipelineID,
+		Inputs:            columns.inputs,
+		Initiator:         columns.initiator,
+		ExecutionHistory:  columns.history,
+		CurrentExecution:  columns.currentExecution,
+		Question:          columns.question,
 	}
 }
 

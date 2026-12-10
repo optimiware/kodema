@@ -9,6 +9,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/execution"
+	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/inbox"
 	"github.com/optimiware/kodema/internal/control/kv"
 	"github.com/optimiware/kodema/internal/control/log"
@@ -110,6 +111,10 @@ type Dependencies struct {
 	// ActionTimeout is the installation default action timeout used by the
 	// pipeline.start admission. It must be positive.
 	ActionTimeout time.Duration
+	// OnTaskComment is an optional best-effort post-commit hook notified when a
+	// fresh (non-replayed) task.comment commits so the live thread room receives
+	// a matching chat frame without coupling PostgreSQL commits to NATS health.
+	OnTaskComment func(scope tenancy.Scope, taskID id.TaskID, contentVersion uint64, principal identity.Principal, body string, refs []string)
 }
 
 // TenancyAdmin is the tenancy administration command surface.

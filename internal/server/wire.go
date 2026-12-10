@@ -458,26 +458,62 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	if err != nil {
 		return nil, err
 	}
+	kvStore, err := kv.NewStoreBackend(notifyingStore)
+	if err != nil {
+		return nil, err
+	}
+	execReader, err := newControllerExecutionReader(environment.controller)
+	if err != nil {
+		return nil, err
+	}
+	threadSettler, err := newThreadSettler(threadSettlerConfig{
+		Bus:    environment.threadBus,
+		Tasks:  taskAdapter,
+		Store:  notifyingStore,
+		KV:     kvStore,
+		Clock:  clock,
+		Logger: logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	builder.addStop("thread-settler", threadSettler.Close)
+	threadEmitter, err := newThreadEmitter(threadEmitterConfig{
+		Bus:        environment.threadBus,
+		Settler:    threadSettler,
+		Executions: execReader,
+		Actions:    execReader,
+		Clock:      clock,
+		Logger:     logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	builder.addStop("thread-emitter", threadEmitter.Close)
+	notifyingStore.onEvents = threadEmitter.ObserveEvents
+	notifyingController.onEvents = threadEmitter.ObserveEvents
+
 	taskService, err := task.NewService(task.ServiceConfig{
-		Clock:          clock,
-		IDs:            ids,
-		Authorizer:     authorizer,
-		Authority:      identityAdapter,
-		Principals:     identityAdapter,
-		Pipelines:      pipelinesAdapter,
-		Reader:         taskAdapter,
-		Executions:     executionReader,
-		Aggregates:     executionStore,
-		Admission:      admission,
-		Creates:        taskAdapter,
-		Edits:          taskAdapter,
-		Starts:         taskAdapter,
-		Asks:           taskAdapter,
-		Replies:        taskAdapter,
-		Cancels:        taskAdapter,
-		Completes:      taskAdapter,
-		Progress:       taskAdapter,
-		DefaultTimeout: cfg.DefaultActionTimeout,
+		Clock:           clock,
+		IDs:             ids,
+		Authorizer:      authorizer,
+		Authority:       identityAdapter,
+		Principals:      identityAdapter,
+		Pipelines:       pipelinesAdapter,
+		Reader:          taskAdapter,
+		Executions:      executionReader,
+		Aggregates:      executionStore,
+		Admission:       admission,
+		Creates:         taskAdapter,
+		Edits:           taskAdapter,
+		Starts:          taskAdapter,
+		Asks:            taskAdapter,
+		Replies:         taskAdapter,
+		Cancels:         taskAdapter,
+		Completes:       taskAdapter,
+		Progress:        taskAdapter,
+		ThreadSnapshots: newThreadConversationReader(environment.threadBus),
+		DefaultTimeout:  cfg.DefaultActionTimeout,
 	})
 	if err != nil {
 		return nil, err
@@ -677,6 +713,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		IDs:            identitySource{IDs: ids},
 		TenantKeys:     tenantKeys,
 		ActionTimeout:  cfg.DefaultActionTimeout,
+		OnTaskComment:  threadEmitter.EmitTaskComment,
 	})
 	if err != nil {
 		return nil, err
@@ -755,41 +792,6 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	if err != nil {
 		return nil, err
 	}
-
-	kvStore, err := kv.NewStoreBackend(notifyingStore)
-	if err != nil {
-		return nil, err
-	}
-	execReader, err := newControllerExecutionReader(environment.controller)
-	if err != nil {
-		return nil, err
-	}
-	threadSettler, err := newThreadSettler(threadSettlerConfig{
-		Bus:    environment.threadBus,
-		Tasks:  taskAdapter,
-		Store:  notifyingStore,
-		KV:     kvStore,
-		Clock:  clock,
-		Logger: logger,
-	})
-	if err != nil {
-		return nil, err
-	}
-	builder.addStop("thread-settler", threadSettler.Close)
-	threadEmitter, err := newThreadEmitter(threadEmitterConfig{
-		Bus:        environment.threadBus,
-		Settler:    threadSettler,
-		Executions: execReader,
-		Actions:    execReader,
-		Clock:      clock,
-		Logger:     logger,
-	})
-	if err != nil {
-		return nil, err
-	}
-	builder.addStop("thread-emitter", threadEmitter.Close)
-	notifyingStore.onEvents = threadEmitter.ObserveEvents
-	notifyingController.onEvents = threadEmitter.ObserveEvents
 
 	threadRoomHandler, err := newThreadRoomHandler(threadRoomConfig{
 		Principals: principals,

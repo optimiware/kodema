@@ -86,24 +86,32 @@ type Question struct {
 // Exactly one of Container or Request is present for the matching Kind.
 type AdmittedAction = pipeline.AdmittedAction
 
+// ThreadArchiveStage records the immutable KV archive URI(s) for one settled
+// task lifecycle stage.
+type ThreadArchiveStage struct {
+	LifecycleVersion uint64   `json:"lifecycle_version"`
+	Refs             []string `json:"refs"`
+}
+
 // Task is one conversation and its lifecycle state.
 type Task struct {
-	ID               id.TaskID              `json:"id"`
-	ParentID         id.TaskID              `json:"parent_id,omitempty"`
-	Scope            tenancy.Scope          `json:"scope"`
-	Title            string                 `json:"title"`
-	Description      string                 `json:"description,omitempty"`
-	Metadata         map[string]string      `json:"metadata,omitempty"`
-	Messages         []Message              `json:"messages,omitempty"`
-	ContentVersion   uint64                 `json:"content_version"`
-	LifecycleVersion uint64                 `json:"lifecycle_version"`
-	State            State                  `json:"state"`
-	SelectedPipeline pipeline.PipelineID    `json:"selected_pipeline,omitempty"`
-	Inputs           map[id.InputKey]string `json:"inputs,omitempty"`
-	Initiator        id.PrincipalID         `json:"initiator"`
-	ExecutionHistory []id.ExecutionID       `json:"execution_history,omitempty"`
-	CurrentExecution id.ExecutionID         `json:"current_execution,omitempty"`
-	Question         *Question              `json:"question,omitempty"`
+	ID                id.TaskID              `json:"id"`
+	ParentID          id.TaskID              `json:"parent_id,omitempty"`
+	Scope             tenancy.Scope          `json:"scope"`
+	Title             string                 `json:"title"`
+	Description       string                 `json:"description,omitempty"`
+	Metadata          map[string]string      `json:"metadata,omitempty"`
+	Messages          []Message              `json:"messages,omitempty"`
+	ThreadArchiveRefs []ThreadArchiveStage   `json:"thread_archive_refs,omitempty"`
+	ContentVersion    uint64                 `json:"content_version"`
+	LifecycleVersion  uint64                 `json:"lifecycle_version"`
+	State             State                  `json:"state"`
+	SelectedPipeline  pipeline.PipelineID    `json:"selected_pipeline,omitempty"`
+	Inputs            map[id.InputKey]string `json:"inputs,omitempty"`
+	Initiator         id.PrincipalID         `json:"initiator"`
+	ExecutionHistory  []id.ExecutionID       `json:"execution_history,omitempty"`
+	CurrentExecution  id.ExecutionID         `json:"current_execution,omitempty"`
+	Question          *Question              `json:"question,omitempty"`
 }
 
 // StartUnit is the complete atomic start/admission commit unit. It carries the

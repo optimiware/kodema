@@ -101,7 +101,8 @@ A Kodema task doubles as a shared, durable conversation thread between teammates
   - `/run <pipeline> [k=v...]` — start a stored pipeline on the task and tail progress
   - `/status` — refresh task, execution, and branch status
   - `/quit` — close the SSE stream and exit cleanly
-- **Automatic KV transcript write-back:** After every harness service turn finishes (`completed`, `failed`, or `budget_exceeded`), the service uploads a secret-redacted JSON transcript to project KV (`transcript_key`) and records a canonical `kv://sha256:<hex>` reference (plus `branch://...` and `commit://...` when code was pushed).
+- **Automatic KV transcript write-back & single thread timeline:** After every harness service turn finishes (`completed`, `failed`, or `budget_exceeded`), the service uploads a secret-redacted JSON transcript to project KV (`transcript_key`) and publishes a single `#140` `agent` frame referencing canonical `kv://sha256:<hex>`. Human comments (`task.comment`), questions (`task.ask`), answers (`task.reply`), and review resolutions (`request.resolve`) are projected automatically into the same NATS `KODEMA_THREADS` timeline (`kodema task post`, `kodema task watch`, `kodema task show`).
+- **Thread retention & `--dev` persistence:** Live rooms in NATS JetStream (`KODEMA_THREADS`) default to 14-day retention, up to 2,000 messages per room and 2 GiB total stream size, and are archived verbatim to immutable `kv_objects` NDJSON (linked via `thread_archive_refs`) on task settlement. In `--dev` / in-memory mode (without an external NATS broker), active un-settled thread frames live in process memory until settlement or restart.
 
 ## 5. From interactive PM/Orchestrator to 24/7 automation
 

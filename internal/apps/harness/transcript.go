@@ -2,26 +2,18 @@ package harness
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/optimiware/kodema/api"
-	"github.com/optimiware/kodema/internal/apps/kit/servicekit"
-	"github.com/optimiware/kodema/internal/fault"
 )
 
 const (
-	defaultWriteBackTimeout   = 15 * time.Second
-	maxCommentBodyBytes       = 4096
-	maxCommentConflictRetries = 3
+	defaultWriteBackTimeout = 15 * time.Second
+	maxCommentBodyBytes     = 4096
 
 	// Turn status values recorded in TurnTranscript.
 	TurnStatusCompleted      = "completed"
@@ -173,7 +165,11 @@ func RedactSlice(items []string) []string {
 	return out
 }
 
-func (a *Adapter) recordTurnTranscriptAndComment(ctx context.Context, in transcriptInput) string {
+// recordTurnTranscript stores the secret-redacted JSON transcript artifact in
+// project KV and returns its canonical KV key. Conversation visibility is
+// published exclusively through #140 live thread frames (no duplicate
+// task.comment dual-writing).
+func (a *Adapter) recordTurnTranscript(ctx context.Context, in transcriptInput) string {
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultWriteBackTimeout)
 	defer cancel()
 
@@ -221,23 +217,6 @@ func (a *Adapter) recordTurnTranscriptAndComment(ctx context.Context, in transcr
 		}
 	}
 
-	if strings.TrimSpace(in.TaskID) == "" {
-		return transcriptKey
-	}
-
-	commentBody := formatTurnComment(in.Mode, in.Status, transcript.Response, transcript.Error)
-	var refs []string
-	if transcriptKey != "" {
-		refs = append(refs, api.NormalizeKVURI(transcriptKey))
-	}
-	if transcript.Branch != "" {
-		refs = append(refs, "branch://"+transcript.Branch)
-	}
-	if transcript.Candidate != "" {
-		refs = append(refs, "commit://"+transcript.Candidate)
-	}
-
-	a.postTaskCommentBestEffort(writeCtx, in.TaskID, in.ExecutionID, in.ActionID, in.Status, commentBody, refs)
 	return transcriptKey
 }
 
@@ -272,67 +251,4 @@ func formatTurnComment(mode Mode, status, redactedResponse, redactedErr string) 
 		}
 	}
 	return truncateString(body, maxCommentBodyBytes)
-}
-
-func (a *Adapter) postTaskCommentBestEffort(
-	ctx context.Context,
-	taskID, executionID, actionID, status, body string,
-	references []string,
-) {
-	if strings.TrimSpace(taskID) == "" || strings.TrimSpace(body) == "" {
-		return
-	}
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s-comment:%s:%s:%s", a.driver.Name(), executionID, actionID, status)))
-	idemKey := "harness-comment:" + hex.EncodeToString(sum[:])[:32]
-
-	for attempt := 0; attempt <= maxCommentConflictRetries; attempt++ {
-		taskView, readErr := a.readTask(ctx, taskID)
-		if readErr != nil {
-			a.logger.Warn("harness best-effort task.read for comment failed",
-				"driver", a.driver.Name(),
-				"execution_id", executionID,
-				"action_id", actionID,
-				"task_id", taskID,
-				"attempt", attempt+1,
-				"error", readErr,
-			)
-			return
-		}
-		var expected *uint64
-		if taskView.ContentVersion > 0 {
-			v := taskView.ContentVersion
-			expected = &v
-		}
-		_, commentErr := servicekit.InvokePublicOperation(ctx, a.handler, OperationTaskComment, api.TaskCommentRequest{
-			TaskID:     taskID,
-			Body:       body,
-			References: references,
-		}, expected, idemKey)
-		if commentErr == nil {
-			return
-		}
-		if attempt < maxCommentConflictRetries && isVersionConflict(commentErr) {
-			continue
-		}
-		a.logger.Warn("harness best-effort task.comment failed",
-			"driver", a.driver.Name(),
-			"execution_id", executionID,
-			"action_id", actionID,
-			"task_id", taskID,
-			"attempt", attempt+1,
-			"error", commentErr,
-		)
-		return
-	}
-}
-
-func isVersionConflict(err error) bool {
-	var publicErr *api.Error
-	if errors.As(err, &publicErr) && publicErr.Code == api.CodeVersionConflict {
-		return true
-	}
-	if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
-		return true
-	}
-	return false
 }

@@ -778,7 +778,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 	}
 
 	recordFailedTurn := func(sessionID, prompt, response string, toolSummary []string, errText string) {
-		a.recordTurnTranscriptAndComment(callCtx, transcriptInput{
+		transcriptKey := a.recordTurnTranscript(callCtx, transcriptInput{
 			ExecutionID: scanned.ExecutionID,
 			ActionID:    scanned.ActionID,
 			TaskID:      commentTaskID,
@@ -790,6 +790,17 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			Status:      TurnStatusFailed,
 			ErrorText:   errText,
 		})
+		if a.thread != nil && commentTaskID != "" {
+			body := formatTurnComment(subject.Mode, TurnStatusFailed, RedactSecrets(response), RedactSecrets(errText))
+			agentReq := BuildAgentRequest(
+				body,
+				transcriptKey,
+				subject.Mode,
+				sessionID,
+				deterministicThreadFrameID("agent-failed", scanned.ExecutionID, scanned.ActionID),
+			)
+			a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentTaskID, false, agentReq)
+		}
 	}
 	isTurnDeadlineTimeout := func() bool {
 		return errors.Is(callCtx.Err(), context.DeadlineExceeded) && turnCtx.Err() == nil
@@ -1362,7 +1373,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			redactedErr := RedactSecrets(err.Error())
 			a.markTaskNeedsFreshSession(context.WithoutCancel(callCtx), taskID, sessionID, subject, checkout)
 			a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, sessionID, string(subject.Mode), "budget_exceeded", redactedErr, 0)
-			a.recordTurnTranscriptAndComment(callCtx, transcriptInput{
+			transcriptKey := a.recordTurnTranscript(callCtx, transcriptInput{
 				ExecutionID: scanned.ExecutionID,
 				ActionID:    scanned.ActionID,
 				TaskID:      commentTaskID,
@@ -1374,6 +1385,17 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				Status:      TurnStatusBudgetExceeded,
 				ErrorText:   err.Error(),
 			})
+			if a.thread != nil && commentTaskID != "" {
+				body := formatTurnComment(subject.Mode, TurnStatusBudgetExceeded, RedactSecrets(resp.Text), redactedErr)
+				agentReq := BuildAgentRequest(
+					body,
+					transcriptKey,
+					subject.Mode,
+					sessionID,
+					deterministicThreadFrameID("agent-budget", scanned.ExecutionID, scanned.ActionID),
+				)
+				a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentTaskID, false, agentReq)
+			}
 			note := truncateString("budget_exceeded: "+redactedErr, maxResolveNoteBytes)
 			if resolveErr := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionFail, nil, note); resolveErr == nil {
 				if saveErr := a.store.SaveAction(context.WithoutCancel(callCtx), ActionRecord{
@@ -1714,7 +1736,7 @@ func (a *Adapter) handleSandboxFailure(
 ) error {
 	redactedErr := RedactSecrets(deathErr.Error())
 	a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, sessionID, string(subject.Mode), "sandbox_failed", redactedErr, 0)
-	a.recordTurnTranscriptAndComment(callCtx, transcriptInput{
+	transcriptKey := a.recordTurnTranscript(callCtx, transcriptInput{
 		ExecutionID: scanned.ExecutionID,
 		ActionID:    scanned.ActionID,
 		TaskID:      commentTaskID,
@@ -1724,6 +1746,17 @@ func (a *Adapter) handleSandboxFailure(
 		Status:      TurnStatusFailed,
 		ErrorText:   deathErr.Error(),
 	})
+	if a.thread != nil && commentTaskID != "" {
+		body := formatTurnComment(subject.Mode, TurnStatusFailed, "", redactedErr)
+		agentReq := BuildAgentRequest(
+			body,
+			transcriptKey,
+			subject.Mode,
+			sessionID,
+			deterministicThreadFrameID("agent-sandbox-failed", scanned.ExecutionID, scanned.ActionID),
+		)
+		a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentTaskID, false, agentReq)
+	}
 	note := truncateString("sandbox_terminated: "+redactedErr, maxResolveNoteBytes)
 	if resolveErr := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionFail, nil, note); resolveErr == nil {
 		if saveErr := a.store.SaveAction(context.WithoutCancel(callCtx), ActionRecord{
@@ -1768,7 +1801,7 @@ func (a *Adapter) finishTurnAfterPush(
 		kvKey = kvRes.Key
 	}
 
-	transcriptKey := a.recordTurnTranscriptAndComment(callCtx, transcriptInput{
+	transcriptKey := a.recordTurnTranscript(callCtx, transcriptInput{
 		ExecutionID: scanned.ExecutionID,
 		ActionID:    scanned.ActionID,
 		TaskID:      commentTaskID,

@@ -753,16 +753,39 @@ type verifiedArchiveStage struct {
 func (handler *threadRoomHandler) collectVerifiedArchiveStages(ctx context.Context, scope tenancy.Scope, taskView task.Task) ([]verifiedArchiveStage, string) {
 	const directReadStageLimit = 64
 
+	byVersion := make(map[uint64][]kv.Key)
+	addStage := func(version uint64, keys []kv.Key) {
+		if len(keys) == 0 {
+			return
+		}
+		merged := append(byVersion[version], keys...)
+		byVersion[version] = dedupeKVKeys(merged)
+	}
+
+	// 1. Primary path: archive refs stored directly on the task row (migration 0011+).
+	for _, stage := range taskView.ThreadArchiveRefs {
+		if stage.LifecycleVersion > taskView.LifecycleVersion && taskView.LifecycleVersion > 0 {
+			continue
+		}
+		addStage(stage.LifecycleVersion, dedupeKVKeys(thread.ExtractArchiveKeys(stage.Refs)))
+	}
+
+	// 2. Legacy read fallback: verified system-authored archive rows written to
+	// task_messages prior to migration 0011.
 	if handler.store != nil {
-		var stages []verifiedArchiveStage
 		if taskView.LifecycleVersion > directReadStageLimit && handler.scanner != nil {
-			stages = handler.scanVerifiedArchiveStages(ctx, scope, taskView)
+			for _, stage := range handler.scanVerifiedArchiveStages(ctx, scope, taskView) {
+				addStage(stage.version, stage.keys)
+			}
 		} else {
 			start := uint64(1)
 			if taskView.LifecycleVersion == 0 {
 				start = 0
 			}
 			for v := start; v <= taskView.LifecycleVersion; v++ {
+				if len(byVersion[v]) > 0 {
+					continue
+				}
 				msgID := threadArchiveMessageID(scope, taskView.ID, v)
 				row, err := handler.store.Read(ctx, scope, "task_messages", msgID)
 				if err != nil {
@@ -773,21 +796,31 @@ func (handler *threadRoomHandler) collectVerifiedArchiveStages(ctx context.Conte
 				if author != thread.SystemAuthor || rowTaskID != string(taskView.ID) {
 					continue
 				}
-				keys := dedupeKVKeys(thread.ExtractArchiveKeys(decodeRowRefs(row)))
-				if len(keys) > 0 {
-					stages = append(stages, verifiedArchiveStage{version: v, keys: keys})
-				}
+				addStage(v, dedupeKVKeys(thread.ExtractArchiveKeys(decodeRowRefs(row))))
 			}
 		}
-		return stages, latestArchiveStageRef(stages)
+	} else if len(byVersion) == 0 {
+		// Minimal unit-test fallback when no store is wired: only trust system-authored messages.
+		keys, archiveRef := collectSystemTaskArchiveKeys(taskView.Messages)
+		if len(keys) == 0 {
+			return nil, ""
+		}
+		return []verifiedArchiveStage{{version: taskView.LifecycleVersion, keys: keys}}, archiveRef
 	}
 
-	// Minimal unit-test fallback when no store is wired: only trust system-authored messages.
-	keys, archiveRef := collectSystemTaskArchiveKeys(taskView.Messages)
-	if len(keys) == 0 {
+	if len(byVersion) == 0 {
 		return nil, ""
 	}
-	return []verifiedArchiveStage{{version: taskView.LifecycleVersion, keys: keys}}, archiveRef
+	versions := make([]uint64, 0, len(byVersion))
+	for v := range byVersion {
+		versions = append(versions, v)
+	}
+	sort.Slice(versions, func(i, j int) bool { return versions[i] < versions[j] })
+	stages := make([]verifiedArchiveStage, 0, len(versions))
+	for _, v := range versions {
+		stages = append(stages, verifiedArchiveStage{version: v, keys: byVersion[v]})
+	}
+	return stages, latestArchiveStageRef(stages)
 }
 
 func (handler *threadRoomHandler) scanVerifiedArchiveStages(ctx context.Context, scope tenancy.Scope, taskView task.Task) []verifiedArchiveStage {

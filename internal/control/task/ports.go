@@ -48,3 +48,11 @@ type CompletePort interface {
 type ExecutionAggregateReader interface {
 	Load(ctx context.Context, scope tenancy.Scope, id id.ExecutionID) (engine.Execution, error)
 }
+
+// ThreadSnapshotReader is an optional best-effort read seam for snapshotting
+// recent durable thread frames into /kodema/task.json on execution admission.
+// Unavailability must never block PostgreSQL lifecycle transitions; callers
+// fall back to Task.Messages when this seam is nil, fails, or returns empty.
+type ThreadSnapshotReader interface {
+	ReadRecentMessages(ctx context.Context, scope tenancy.Scope, taskID id.TaskID, limit int) ([]Message, error)
+}

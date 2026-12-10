@@ -332,7 +332,7 @@ func TestAdapterChatLiveEventsRedactionAndCommentRetry(t *testing.T) {
 		t.Fatalf("expected live tool_use event in event.publish, got %d events", len(h.events))
 	}
 
-	// Verify KV transcript is redacted and comment succeeded after 2 version conflicts.
+	// Verify KV transcript is redacted and zero duplicate task.comment dual-writes occurred.
 	if len(h.kvPuts) != 1 {
 		t.Fatalf("kvPuts = %d; want 1", len(h.kvPuts))
 	}
@@ -342,18 +342,8 @@ func TestAdapterChatLiveEventsRedactionAndCommentRetry(t *testing.T) {
 			t.Fatalf("transcript leaked secret %q: %s", secret, transcriptJSON)
 		}
 	}
-	if len(h.comments) != 1 {
-		t.Fatalf("comments = %d; want 1", len(h.comments))
-	}
-	if h.comments[0].ExpectedVersion != 6 {
-		t.Fatalf("comment ExpectedVersion = %d; want 6 after 2 retries", h.comments[0].ExpectedVersion)
-	}
-	if strings.Contains(h.comments[0].Body, "secret-bearer-token-999") || strings.Contains(h.comments[0].Body, "hturn.") {
-		t.Fatalf("comment leaked secret: %s", h.comments[0].Body)
-	}
-	wantTranscriptRef := api.NormalizeKVURI(h.kvPuts[0].Key)
-	if !slices.Contains(h.comments[0].References, wantTranscriptRef) {
-		t.Fatalf("comment refs = %v; want %s", h.comments[0].References, wantTranscriptRef)
+	if len(h.comments) != 0 {
+		t.Fatalf("comments = %d; want 0 (no duplicate task.comment dual-writing)", len(h.comments))
 	}
 
 	// Verify resolve outputs and persisted TaskState.

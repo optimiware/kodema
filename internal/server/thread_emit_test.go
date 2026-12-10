@@ -12,6 +12,7 @@ import (
 	"github.com/optimiware/kodema/internal/adapter/store/memory"
 	"github.com/optimiware/kodema/internal/adapter/store/units/work"
 	"github.com/optimiware/kodema/internal/control/event"
+	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/kv"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/task"
@@ -210,10 +211,13 @@ func TestThreadEmitter_ExecutionActionRequestAndSettlementEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("taskAdapter.Get: %v", err)
 	}
-	if len(settledTask.Messages) != 1 {
-		t.Fatalf("settled task messages = %d; want 1 archive summary", len(settledTask.Messages))
+	if len(settledTask.Messages) != 0 {
+		t.Fatalf("settled task messages = %d; want 0 (archive refs stored on tasks.thread_archive_refs)", len(settledTask.Messages))
 	}
-	archiveKeys := thread.ExtractArchiveKeys(settledTask.Messages[0].References)
+	if len(settledTask.ThreadArchiveRefs) != 1 {
+		t.Fatalf("settled task ThreadArchiveRefs = %+v; want 1 stage", settledTask.ThreadArchiveRefs)
+	}
+	archiveKeys := thread.ExtractArchiveKeys(settledTask.ThreadArchiveRefs[0].Refs)
 	if len(archiveKeys) != 1 {
 		t.Fatalf("archiveKeys = %v; want 1", archiveKeys)
 	}
@@ -452,5 +456,90 @@ func TestThreadEmitter_SanitizesBodyWithNULAndInvalidUTF8(t *testing.T) {
 	}
 	if !strings.Contains(f.Body, "boombad") || !strings.Contains(f.Body, "end") {
 		t.Fatalf("frame body lost expected text: %q", f.Body)
+	}
+}
+
+func TestThreadEmitter_ProjectsCommentQuestionReplyAndReviseNote(t *testing.T) {
+	ctx := context.Background()
+	clock := newThreadTestClock(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
+	bus := newInMemoryThreadBus(clock)
+	defer func() { _ = bus.Close(ctx) }()
+
+	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
+	taskID := id.TaskID("task-unified-1")
+	room := thread.Room{Scope: scope, TaskID: taskID}
+	execReader := &fakeThreadExecutionReader{execs: map[id.ExecutionID]threadExecutionInfo{
+		"exec-1": {ID: "exec-1", Scope: scope, TaskID: taskID, State: engine.ExecutionRunning},
+	}}
+
+	emitter, err := newThreadEmitter(threadEmitterConfig{
+		Bus:        bus,
+		Executions: execReader,
+		Clock:      clock,
+		Workers:    1,
+	})
+	if err != nil {
+		t.Fatalf("newThreadEmitter: %v", err)
+	}
+
+	const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const legacyRef = "kv://kv:sha256:" + digest
+	const canonicalURI = "kv://sha256:" + digest
+
+	// 1. task.comment projection.
+	emitter.EmitTaskComment(scope, taskID, 2, identity.Principal{
+		ID: "alice", Kind: identity.KindHuman, Scope: scope, Enabled: true,
+	}, "Uploaded spec", []string{legacyRef})
+
+	// 2. task.question projection.
+	qData, _ := json.Marshal(map[string]any{
+		"actor_kind":  "service",
+		"question_id": "q-1",
+		"question":    "Soft warnings or hard blocks?",
+		"assignment":  "role/reviewer",
+		"references":  []string{"kv:sha256:" + digest},
+	})
+	// 3. task.reply projection.
+	rData, _ := json.Marshal(map[string]any{
+		"actor_kind":  "human",
+		"question_id": "q-1",
+		"answer":      "Soft warnings only.",
+	})
+	// 4. request.resolve(revise) projection with feedback note.
+	reviseData, _ := json.Marshal(map[string]any{
+		"action_id":  "act-review",
+		"decision":   "revise",
+		"actor":      "bob",
+		"actor_kind": "human",
+		"note":       "Add edge-case tests for empty board.",
+	})
+
+	emitter.ObserveEvents(scope, []event.Envelope{
+		{ID: "ev-q1", Type: event.TypeTaskQuestion, Source: event.Source{Kind: event.SourceShell, PrincipalID: "opencode-1"}, At: clock.Now(), Scope: scope, SubjectID: string(taskID), Data: qData},
+		{ID: "ev-r1", Type: event.TypeTaskReply, Source: event.Source{Kind: event.SourceShell, PrincipalID: "bob"}, At: clock.Now(), Scope: scope, SubjectID: string(taskID), Data: rData},
+		{ID: "ev-rev1", Type: event.TypeRequestResolved, Source: event.Source{Kind: event.SourceShell, PrincipalID: "bob"}, At: clock.Now(), Scope: scope, SubjectID: "exec-1", Data: reviseData},
+	})
+	if err := emitter.Close(ctx); err != nil {
+		t.Fatalf("emitter.Close: %v", err)
+	}
+
+	frames, err := bus.ReadFrames(ctx, room, 0, 0)
+	if err != nil {
+		t.Fatalf("ReadFrames: %v", err)
+	}
+	if len(frames) != 4 {
+		t.Fatalf("frames len = %d; want 4 (%+v)", len(frames), frames)
+	}
+	if frames[0].Kind != thread.KindChat || frames[0].Author != "human/alice" || len(frames[0].Refs) != 1 || frames[0].Refs[0] != canonicalURI {
+		t.Fatalf("comment frame = %+v", frames[0])
+	}
+	if frames[1].Kind != thread.KindChat || frames[1].Author != "service/opencode-1" || frames[1].Body != "Soft warnings or hard blocks?" || len(frames[1].Refs) != 1 || frames[1].Refs[0] != canonicalURI {
+		t.Fatalf("question frame = %+v", frames[1])
+	}
+	if frames[2].Kind != thread.KindChat || frames[2].Author != "human/bob" || frames[2].Body != "Soft warnings only." {
+		t.Fatalf("reply frame = %+v", frames[2])
+	}
+	if frames[3].Kind != thread.KindDecision || frames[3].Author != "human/bob" || !strings.Contains(frames[3].Body, "Add edge-case tests for empty board.") || frames[3].Meta["note"] != "Add edge-case tests for empty board." {
+		t.Fatalf("revise decision frame = %+v", frames[3])
 	}
 }

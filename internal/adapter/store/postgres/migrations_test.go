@@ -562,8 +562,8 @@ func TestMigration0009PreservesBaselineAndAddsApprovalDecisions(t *testing.T) {
 
 func TestMigration0010PreservesBaselineAndCreatesKVStore(t *testing.T) {
 	migrations := Migrations()
-	if len(migrations) != 10 {
-		t.Fatalf("Migrations() count = %d; want 10", len(migrations))
+	if len(migrations) < 10 {
+		t.Fatalf("Migrations() count = %d; want >= 10", len(migrations))
 	}
 	if migrations[9].Name != "0010_kv_store.sql" {
 		t.Fatalf("migration 10 name = %q; want 0010_kv_store.sql", migrations[9].Name)
@@ -595,6 +595,25 @@ func TestMigration0010PreservesBaselineAndCreatesKVStore(t *testing.T) {
 	}
 	if strings.Contains(mig10, "grant select, insert, update") || strings.Contains(mig10, "delete on kv_objects") {
 		t.Errorf("0010_kv_store.sql must grant only write-once SELECT, INSERT to kodema_runtime:\n%s", migrations[9].SQL)
+	}
+}
+
+func TestMigration0011PreservesBaselineAndAddsThreadArchiveRefs(t *testing.T) {
+	migrations := Migrations()
+	if len(migrations) != 11 {
+		t.Fatalf("Migrations() count = %d; want 11", len(migrations))
+	}
+	if migrations[10].Name != "0011_thread_archive_refs.sql" {
+		t.Fatalf("migration 11 name = %q; want 0011_thread_archive_refs.sql", migrations[10].Name)
+	}
+	for index := 0; index < 10; index++ {
+		if strings.Contains(normalizeSQL(migrations[index].SQL), "thread_archive_refs") {
+			t.Errorf("%s must not reference thread_archive_refs (belongs in 0011)", migrations[index].Name)
+		}
+	}
+	mig11 := normalizeSQL(migrations[10].SQL)
+	if !strings.Contains(mig11, "alter table tasks add column thread_archive_refs jsonb") {
+		t.Errorf("0011_thread_archive_refs.sql missing thread_archive_refs column:\n%s", migrations[10].SQL)
 	}
 }
 

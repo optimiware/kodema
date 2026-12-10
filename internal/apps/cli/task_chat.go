@@ -1027,17 +1027,6 @@ func formatTaskEventLine(evt api.StreamEvent, data map[string]any) string {
 		}
 		return fmt.Sprintf("[observation] %s", summarizeEventData(evt))
 
-	case "task.comment", "task.commented":
-		author := dataStringField(data, "author")
-		if author == "" {
-			author = evt.Source.PrincipalID
-		}
-		body := dataStringField(data, "body", "message", "text")
-		if body == "" {
-			body = summarizeEventData(evt)
-		}
-		return fmt.Sprintf("[comment] %s: %s", orDash(author), singleLine(body, 200))
-
 	case "task.question":
 		author := evt.Source.PrincipalID
 		body := dataStringField(data, "question", "body")
@@ -2360,14 +2349,6 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 				if !isEventForTaskOrExec(evt, data, taskID, session.matchExec) {
 					continue
 				}
-				if evt.Type == "task.comment" || evt.Type == "task.commented" {
-					author := dataStringField(data, "author")
-					if author == "" {
-						author = evt.Source.PrincipalID
-					}
-					body := dataStringField(data, "body", "message", "text")
-					session.recordSSEComment(author, body)
-				}
 				out.Println(formatTaskEventLine(evt, data))
 				if !session.isLocalTurnActive() {
 					switch evt.Type {
@@ -3004,9 +2985,12 @@ func handleChatPromptTurnForService(
 		return nil
 	}
 
-	// 1b. Publish human prompt frame to the live thread room when available
-	// (best-effort on unavailable/not_found; surface 409/settled clearly).
-	if threadClient != nil && !alreadyPublishedThreadFrame {
+	// 1b. Publish human prompt frame to the live thread room when available;
+	// never dual-write to both /thread and legacy task.comment. Only fall back
+	// to task.comment when the client has no thread room support or the thread
+	// room is unavailable.
+	publishedToThread := alreadyPublishedThreadFrame
+	if threadClient != nil && !publishedToThread {
 		mentions := extractServiceMentions(promptMsg)
 		if len(mentions) == 0 && svcID != "" {
 			mentions = []string{"service/" + svcID}
@@ -3033,31 +3017,35 @@ func handleChatPromptTurnForService(
 			if !isDependencyUnavailableError(pubErr) && !isNotFoundError(pubErr) {
 				errOut.Printf("warning: thread prompt publish failed: %v\n", pubErr)
 			}
+		} else {
+			publishedToThread = true
 		}
 	}
 
-	// 2. Post the prompt comment after preflight passes.
-	commentRes, beforeTask, err := postTaskCommentWithRetry(ctx, ports, deps, session.taskID, promptMsg, nil, &beforeTask)
-	if err != nil {
-		errOut.Printf("error: %v\n", err)
-		return nil
-	}
-	session.markLocalPost(promptMsg)
 	preMsgCount := len(beforeTask.Messages)
-	anchoredAfterComment := false
-
-	// 3. If lifecycle version drifted concurrently, re-read a single consistent
-	// task snapshot and re-validate eligibility before starting the turn.
-	if commentRes.LifecycleVersion > 0 && commentRes.LifecycleVersion != beforeTask.LifecycleVersion {
-		_, freshTask, readErr := fetchTaskRead(ctx, ports, session.taskID)
-		if readErr != nil {
-			errOut.Printf("error: %v\n", readErr)
+	anchoredAfterComment := publishedToThread
+	if !publishedToThread {
+		// Fallback only when no live thread room was available.
+		commentRes, updatedTask, err := postTaskCommentWithRetry(ctx, ports, deps, session.taskID, promptMsg, nil, &beforeTask)
+		if err != nil {
+			errOut.Printf("error: %v\n", err)
 			return nil
 		}
-		beforeTask = freshTask
-		if len(beforeTask.Messages) > preMsgCount {
-			preMsgCount = len(beforeTask.Messages)
-			anchoredAfterComment = true
+		beforeTask = updatedTask
+		session.markLocalPost(promptMsg)
+		preMsgCount = len(beforeTask.Messages)
+
+		if commentRes.LifecycleVersion > 0 && commentRes.LifecycleVersion != beforeTask.LifecycleVersion {
+			_, freshTask, readErr := fetchTaskRead(ctx, ports, session.taskID)
+			if readErr != nil {
+				errOut.Printf("error: %v\n", readErr)
+				return nil
+			}
+			beforeTask = freshTask
+			if len(beforeTask.Messages) > preMsgCount {
+				preMsgCount = len(beforeTask.Messages)
+				anchoredAfterComment = true
+			}
 		}
 	}
 	if err := validateTaskPipelineEligibility(beforeTask, pipelineID); err != nil {

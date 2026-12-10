@@ -716,9 +716,11 @@ func (s *Service) Resolve(ctx context.Context, command ResolveCommand) (ResolveR
 		return ResolveResult{}, err
 	}
 	resolvedData := requestResolvedEventData{
-		ActionID: command.ActionID,
-		Decision: command.Decision,
-		Actor:    command.Actor.ID,
+		ActionID:  command.ActionID,
+		Decision:  command.Decision,
+		Actor:     command.Actor.ID,
+		ActorKind: command.Actor.Kind,
+		Note:      command.Note,
 	}
 	if approvalDecision != nil {
 		resolvedData.DecisionID = approvalDecision.ID
@@ -784,10 +786,12 @@ func (s *Service) Resolve(ctx context.Context, command ResolveCommand) (ResolveR
 // request.resolved events so SSE/NATS watchers and service adapters observe
 // the committed decision and optional immutable approval decision ID.
 type requestResolvedEventData struct {
-	ActionID   id.ActionID    `json:"action_id"`
-	Decision   Decision       `json:"decision"`
-	Actor      id.PrincipalID `json:"actor"`
-	DecisionID id.DecisionID  `json:"decision_id,omitempty"`
+	ActionID   id.ActionID            `json:"action_id"`
+	Decision   Decision               `json:"decision"`
+	Actor      id.PrincipalID         `json:"actor"`
+	ActorKind  identity.PrincipalKind `json:"actor_kind,omitempty"`
+	DecisionID id.DecisionID          `json:"decision_id,omitempty"`
+	Note       string                 `json:"note,omitempty"`
 }
 
 // newDecisionID allocates one validated immutable approval decision identity.

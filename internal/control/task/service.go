@@ -36,25 +36,26 @@ const maxRestartReasonBytes = 4096
 // lost-response retry reaches the receipt-first replay instead of failing
 // early.
 type Service struct {
-	clock          Clock
-	ids            IDSource
-	authorizer     authorize.Authorizer
-	authority      authorize.AuthorityReader
-	principals     identity.PrincipalReader
-	pipelines      PipelineReader
-	reader         Reader
-	executions     ExecutionReader
-	aggregates     ExecutionAggregateReader
-	admission      Admission
-	creates        CreatePort
-	edits          EditPort
-	starts         StartPort
-	asks           AskPort
-	replies        ReplyPort
-	cancels        CancelPort
-	completes      CompletePort
-	progress       ProgressPort
-	defaultTimeout time.Duration
+	clock           Clock
+	ids             IDSource
+	authorizer      authorize.Authorizer
+	authority       authorize.AuthorityReader
+	principals      identity.PrincipalReader
+	pipelines       PipelineReader
+	reader          Reader
+	executions      ExecutionReader
+	aggregates      ExecutionAggregateReader
+	admission       Admission
+	creates         CreatePort
+	edits           EditPort
+	starts          StartPort
+	asks            AskPort
+	replies         ReplyPort
+	cancels         CancelPort
+	completes       CompletePort
+	progress        ProgressPort
+	threadSnapshots ThreadSnapshotReader
+	defaultTimeout  time.Duration
 }
 
 // NewService validates the task boundary dependencies.
@@ -69,25 +70,26 @@ func NewService(config ServiceConfig) (*Service, error) {
 		return nil, fault.New(fault.InternalFailure, "task service requires clock, ids, authorizer, authority, principals, pipelines, reader, executions, aggregates, admission, every commit port and a positive default timeout")
 	}
 	return &Service{
-		clock:          config.Clock,
-		ids:            config.IDs,
-		authorizer:     config.Authorizer,
-		authority:      config.Authority,
-		principals:     config.Principals,
-		pipelines:      config.Pipelines,
-		reader:         config.Reader,
-		executions:     config.Executions,
-		aggregates:     config.Aggregates,
-		admission:      config.Admission,
-		creates:        config.Creates,
-		edits:          config.Edits,
-		starts:         config.Starts,
-		asks:           config.Asks,
-		replies:        config.Replies,
-		cancels:        config.Cancels,
-		completes:      config.Completes,
-		progress:       config.Progress,
-		defaultTimeout: config.DefaultTimeout,
+		clock:           config.Clock,
+		ids:             config.IDs,
+		authorizer:      config.Authorizer,
+		authority:       config.Authority,
+		principals:      config.Principals,
+		pipelines:       config.Pipelines,
+		reader:          config.Reader,
+		executions:      config.Executions,
+		aggregates:      config.Aggregates,
+		admission:       config.Admission,
+		creates:         config.Creates,
+		edits:           config.Edits,
+		starts:          config.Starts,
+		asks:            config.Asks,
+		replies:         config.Replies,
+		cancels:         config.Cancels,
+		completes:       config.Completes,
+		progress:        config.Progress,
+		threadSnapshots: config.ThreadSnapshots,
+		defaultTimeout:  config.DefaultTimeout,
 	}, nil
 }
 
@@ -435,7 +437,7 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 		return StartResult{}, err
 	}
 	now := service.clock.Now()
-	conversation, err := conversationBytes(current.Messages)
+	conversation, err := service.conversationSnapshot(ctx, current)
 	if err != nil {
 		return StartResult{}, err
 	}
@@ -655,7 +657,7 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 	if err := service.confirm(ctx, membershipReads); err != nil {
 		return RestartResult{}, err
 	}
-	conversation, err := conversationBytes(current.Messages)
+	conversation, err := service.conversationSnapshot(ctx, current)
 	if err != nil {
 		return RestartResult{}, err
 	}
@@ -846,7 +848,14 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 	if err != nil {
 		return AskResult{}, err
 	}
-	questionEvent, err := service.newTaskEvent(event.TypeTaskQuestion, command.Actor.ID, now, command.Scope, string(command.TaskID), command.ExpectedLifecycleVersion+1, current.ParentID, "")
+	questionEvent, err := service.newTaskEventWithData(event.TypeTaskQuestion, command.Actor.ID, now, command.Scope, string(command.TaskID), command.ExpectedLifecycleVersion+1, taskEventData{
+		ParentID:   current.ParentID,
+		ActorKind:  actor.Kind,
+		QuestionID: questionID,
+		Question:   command.Question,
+		Assignment: command.Assignment.String(),
+		References: normalizeTaskReferences(command.References),
+	})
 	if err != nil {
 		return AskResult{}, err
 	}
@@ -925,7 +934,12 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 		if err != nil {
 			return ReplyResult{}, err
 		}
-		replied, err := service.newTaskEvent(event.TypeTaskReply, command.Actor.ID, now, command.Scope, string(command.TaskID), command.ExpectedLifecycleVersion+1, current.ParentID, "")
+		replied, err := service.newTaskEventWithData(event.TypeTaskReply, command.Actor.ID, now, command.Scope, string(command.TaskID), command.ExpectedLifecycleVersion+1, taskEventData{
+			ParentID:   current.ParentID,
+			ActorKind:  actor.Kind,
+			QuestionID: command.QuestionID,
+			Answer:     command.Answer,
+		})
 		if err != nil {
 			return ReplyResult{}, err
 		}
@@ -959,12 +973,8 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 		return ReplyResult{}, err
 	}
 	now := service.clock.Now()
-	messages := current.Messages
-	if current.Question != nil && !messagesContainQuestion(messages, current.Question) {
-		messages = insertMessageChronologically(messages, questionMessage(current.Question))
-	}
 	answer := &Message{Author: command.Actor.ID, At: now, Body: command.Answer}
-	conversation, err := conversationBytes(messages, answer)
+	conversation, err := service.conversationSnapshotForReply(ctx, current, answer)
 	if err != nil {
 		return ReplyResult{}, err
 	}
@@ -1025,7 +1035,13 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 	if err != nil {
 		return ReplyResult{}, err
 	}
-	replied, err := service.newTaskEvent(event.TypeTaskReply, command.Actor.ID, now, command.Scope, string(command.TaskID), command.ExpectedLifecycleVersion+1, current.ParentID, "")
+	replied, err := service.newTaskEventWithData(event.TypeTaskReply, command.Actor.ID, now, command.Scope, string(command.TaskID), command.ExpectedLifecycleVersion+1, taskEventData{
+		ParentID:    current.ParentID,
+		ActorKind:   actor.Kind,
+		QuestionID:  command.QuestionID,
+		Answer:      command.Answer,
+		ExecutionID: newExecutionID,
+	})
 	if err != nil {
 		return ReplyResult{}, err
 	}
@@ -1617,20 +1633,90 @@ func (service *Service) operationRecord(scope tenancy.Scope, principal id.Princi
 }
 
 type taskEventData struct {
-	ParentID id.TaskID `json:"parent_id,omitempty"`
-	Reason   string    `json:"reason,omitempty"`
+	ParentID    id.TaskID              `json:"parent_id,omitempty"`
+	Reason      string                 `json:"reason,omitempty"`
+	ActorKind   identity.PrincipalKind `json:"actor_kind,omitempty"`
+	QuestionID  QuestionID             `json:"question_id,omitempty"`
+	Question    string                 `json:"question,omitempty"`
+	Assignment  string                 `json:"assignment,omitempty"`
+	References  []string               `json:"references,omitempty"`
+	Answer      string                 `json:"answer,omitempty"`
+	ExecutionID id.ExecutionID         `json:"execution_id,omitempty"`
+}
+
+const (
+	maxThreadSnapshotMessages = 200
+	maxTaskEventTextBytes     = 16 << 10
+)
+
+func normalizeTaskReferences(refs []string) []string {
+	if len(refs) == 0 {
+		return nil
+	}
+	out := make([]string, len(refs))
+	for i, ref := range refs {
+		out[i] = api.NormalizeKVURI(ref)
+	}
+	return out
+}
+
+func truncateEventUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= 0 {
+		return ""
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
+}
+
+func (service *Service) conversationSnapshot(ctx context.Context, current Task) ([]byte, error) {
+	if service.threadSnapshots != nil {
+		if recent, err := service.threadSnapshots.ReadRecentMessages(ctx, current.Scope, current.ID, maxThreadSnapshotMessages); err == nil && len(recent) > 0 {
+			return conversationBytes(recent)
+		}
+	}
+	return conversationBytes(current.Messages)
+}
+
+func (service *Service) conversationSnapshotForReply(ctx context.Context, current Task, answer *Message) ([]byte, error) {
+	var messages []Message
+	if service.threadSnapshots != nil {
+		if recent, err := service.threadSnapshots.ReadRecentMessages(ctx, current.Scope, current.ID, maxThreadSnapshotMessages); err == nil && len(recent) > 0 {
+			messages = recent
+		}
+	}
+	if len(messages) == 0 {
+		messages = current.Messages
+	}
+	if current.Question != nil && !messagesContainQuestion(messages, current.Question) {
+		messages = insertMessageChronologically(messages, questionMessage(current.Question))
+	}
+	return conversationBytes(messages, answer)
 }
 
 func (service *Service) newTaskEvent(eventType event.Type, actor id.PrincipalID, at time.Time, scope tenancy.Scope, subjectID string, subjectVersion uint64, parentID id.TaskID, reason string) (event.Envelope, error) {
+	return service.newTaskEventWithData(eventType, actor, at, scope, subjectID, subjectVersion, taskEventData{
+		ParentID: parentID,
+		Reason:   reason,
+	})
+}
+
+func (service *Service) newTaskEventWithData(eventType event.Type, actor id.PrincipalID, at time.Time, scope tenancy.Scope, subjectID string, subjectVersion uint64, data taskEventData) (event.Envelope, error) {
 	envelope, err := service.newEvent(eventType, actor, at, scope, subjectID, subjectVersion)
 	if err != nil {
 		return event.Envelope{}, err
 	}
-	if parentID != "" || reason != "" {
-		encoded, err := json.Marshal(taskEventData{
-			ParentID: parentID,
-			Reason:   reason,
-		})
+	data.Question = truncateEventUTF8(data.Question, maxTaskEventTextBytes)
+	data.Answer = truncateEventUTF8(data.Answer, maxTaskEventTextBytes)
+	if data.ParentID != "" || data.Reason != "" || data.ActorKind != "" ||
+		data.QuestionID != "" || data.Question != "" || data.Assignment != "" ||
+		len(data.References) > 0 || data.Answer != "" || data.ExecutionID != "" {
+		encoded, err := json.Marshal(data)
 		if err != nil {
 			return event.Envelope{}, fault.Wrap(fault.InternalFailure, "task event payload could not be encoded", err)
 		}

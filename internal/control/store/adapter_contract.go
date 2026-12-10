@@ -907,6 +907,7 @@ func SchemaDesign() Schema {
 					column("metadata", "jsonb", true),
 					column("inputs", "jsonb", true),
 					column("execution_history", "jsonb", true),
+					column("thread_archive_refs", "jsonb", true),
 					column("question_id", "text", true),
 					column("question_body", "text", true),
 					column("question_assignment", "jsonb", true),

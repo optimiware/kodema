@@ -291,7 +291,7 @@ func ParseTaskThreadStreamPath(path string) (projectID, taskID string, ok bool) 
 func (r ThreadPublishRequest) Validate(ephemeral bool) error {
 	if ephemeral {
 		if !ValidThreadLiveKind(r.Kind) {
-			return invalid("unknown thread live kind %q", r.Kind)
+			return invalid("unknown thread live kind %q (allowed: %s)", r.Kind, strings.Join(threadLiveKinds[:], ", "))
 		}
 		if r.ID != "" {
 			return invalid("ephemeral thread publish must not set id")
@@ -322,7 +322,7 @@ func (r ThreadPublishRequest) Validate(ephemeral bool) error {
 		return invalid("thread frame id is invalid")
 	}
 	if !ValidThreadKind(r.Kind) {
-		return invalid("unknown thread kind %q", r.Kind)
+		return invalid("unknown thread kind %q (allowed: %s)", r.Kind, strings.Join(threadKinds[:], ", "))
 	}
 	if err := validateThreadMentions(r.Mentions); err != nil {
 		return err
@@ -359,7 +359,7 @@ func (f ThreadFrame) Validate() error {
 		return invalid("thread frame ts is zero")
 	}
 	if !ValidThreadKind(f.Kind) {
-		return invalid("unknown thread kind %q", f.Kind)
+		return invalid("unknown thread kind %q (allowed: %s)", f.Kind, strings.Join(threadKinds[:], ", "))
 	}
 	if !validThreadToken(f.Author, ThreadMaxAuthorBytes) {
 		return invalid("thread frame author is invalid")

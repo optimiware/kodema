@@ -135,10 +135,10 @@ func TestTaskPromptExplicitServiceAndLiveTailing(t *testing.T) {
 							Data: json.RawMessage(`{"execution_id":"exec-101","task_id":"task-42","service":"opencode-shop","mode":"implement","phase":"running","detail":"editing checkout.go"}`),
 						}
 						stream.ch <- api.StreamEvent{
-							ID: "evt-3", Sequence: 4, Type: "task.commented",
+							ID: "evt-3", Sequence: 4, Type: "task.reply",
 							At: now.Add(3 * time.Second), SubjectID: "task-42",
 							Source: api.EventSource{Kind: "human", PrincipalID: "teammate-2"},
-							Data:   json.RawMessage(`{"author":"teammate-2","body":"Looks great so far!"}`),
+							Data:   json.RawMessage(`{"answer":"Looks great so far!"}`),
 						}
 						stream.ch <- api.StreamEvent{
 							ID: "evt-4", Sequence: 5, Type: "execution.succeeded",
@@ -253,7 +253,7 @@ func TestTaskPromptExplicitServiceAndLiveTailing(t *testing.T) {
 		for _, want := range []string{
 			"[action] requested turn (service/opencode-shop)",
 			"[progress] opencode-shop (implement): running — editing checkout.go",
-			"[comment] teammate-2: Looks great so far!",
+			"[reply] teammate-2: Looks great so far!",
 			"[execution] exec-101 succeeded",
 			"Implemented exponential backoff in checkout.go",
 			"branch\trefs/heads/work/task-42",
@@ -1213,10 +1213,10 @@ func TestTaskChatWatchModeAndConcurrentEventsRace(t *testing.T) {
 			streamFn: func(_ context.Context, _ client.EventStreamRequest) (client.EventStream, error) {
 				go func() {
 					stream.ch <- api.StreamEvent{
-						ID: "w1", Sequence: 1, Type: "task.commented",
+						ID: "w1", Sequence: 1, Type: "task.reply",
 						At: now.Add(time.Second), SubjectID: "task-watch",
 						Source: api.EventSource{Kind: "human", PrincipalID: "bob"},
-						Data:   json.RawMessage(`{"author":"bob","body":"Watching live!"}`),
+						Data:   json.RawMessage(`{"answer":"Watching live!"}`),
 					}
 					stream.ch <- api.StreamEvent{
 						ID: "w2", Sequence: 2, Type: "observation.custom",
@@ -1246,7 +1246,7 @@ func TestTaskChatWatchModeAndConcurrentEventsRace(t *testing.T) {
 		for _, want := range []string{
 			"Task task-watch: Watch thread",
 			"Opening note",
-			"[comment] bob: Watching live!",
+			"[reply] bob: Watching live!",
 			"[progress] opencode (chat): streaming — checking files",
 		} {
 			if !strings.Contains(text, want) {

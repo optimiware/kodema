@@ -140,6 +140,9 @@ Flags:
   run       kodema task run --project <id> --title <t> --pipeline <name|id> [--parent <task-id>] [--description <d>] [--input <k=v>] [--expected-base-from-ref <ref>] [--meta|--metadata <k=v>] [--completes-task=false|--no-complete]
   list      kodema task list --project <id> [--state <state>] [--parent <task-id>]
   show      kodema task show <task-id> [--expand-refs] [--project <id>] [--output <text|table|json>]
+  post      kodema task post <task-id> [--kind chat|prompt|agent|diff|ci|decision] [<body> | --stdin] [--ref <uri>...] [--mention <target>...] [--project <id>]
+  watch     kodema task watch <task-id> [--project <id>] [--after-seq <n>] [--no-live] [--expand-refs] [--output <text|json>]
+  thread    kodema task thread <post|watch> ... (alias for task post / task watch)
   comment   kodema task comment <task-id> [<body> | --stdin] [--ref <uri>...] [--project <id>] [--output <text|json>]
   start     kodema task start <task-id> [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--completes-task=false|--no-complete] [--expected-version <v>]
   restart   kodema task restart <task-id> [--reason <text>] [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--completes-task=false|--no-complete] [--expected-version <v>]
@@ -201,6 +204,45 @@ Flags:
   --expand-refs             Fetch and print referenced kv:// payloads inline
   --project, -p <id>        Project ID for --expand-refs KV lookups (defaults to KODEMA_PROJECT)
   --output <text|table|json> Output format`,
+	},
+	"task post": {
+		usage:   "kodema task post <task-id> [--kind chat|prompt|agent|diff|ci|decision] [<body> | --stdin] [--ref <uri>...] [--mention <target>...] [--meta <k=v>...] [--project <id>] [--output <text|json>]",
+		summary: "Publish a typed durable frame to a task's live thread timeline",
+		description: `Publishes a durable frame (chat, prompt, agent, diff, ci, or decision) to
+POST /api/v1/projects/{project}/tasks/{task}/thread. KV references in any
+supported form (kv:sha256:<hex>, kv://sha256:<hex>) are canonicalized to
+kv://sha256:<hex>.
+
+Flags:
+  --kind, -k <kind>         Frame kind: chat|prompt|agent|diff|ci|decision (default chat)
+  --ref, --reference <uri>  Durable reference URI (repeatable, e.g. kv://sha256:...)
+  --mention <target>        Explicit mention target (repeatable, e.g. service/<id>)
+  --meta <k=v>              Metadata key=value pair (repeatable)
+  --stdin                   Read frame body from standard input
+  --project, -p <id>        Project ID (defaults to KODEMA_PROJECT or 'kodema use')
+  --id <frame-id>           Optional caller-supplied deduplication frame ID
+  --output <text|json>      Output format`,
+	},
+	"task watch": {
+		usage:   "kodema task watch <task-id> [--project <id>] [--after-seq <n>] [--no-live] [--expand-refs] [--output <text|json>]",
+		summary: "Stream a task's live thread timeline over SSE",
+		description: `Streams durable frames and live delta/presence events from
+GET /api/v1/projects/{project}/tasks/{task}/thread/stream. Stops cleanly once
+the task settles and its timeline is archived.
+
+Flags:
+  --project, -p <id>        Project ID (defaults to KODEMA_PROJECT or 'kodema use')
+  --after-seq <n>           Resume after durable frame sequence <n>
+  --no-live                 Suppress ephemeral delta and presence frames
+  --expand-refs             Fetch and print referenced kv:// payloads inline
+  --output <text|json>      Output format (json emits NDJSON events)`,
+	},
+	"task thread": {
+		usage:   "kodema task thread <post|watch> [arguments]",
+		summary: "Publish typed frames to or watch a task's live thread timeline",
+		description: `Subcommands:
+  post   kodema task thread post <task-id> --kind chat|prompt|agent|diff|ci|decision [<body> | --stdin] [--ref <uri>...]
+  watch  kodema task thread watch <task-id> [--after-seq <n>] [--no-live] [--expand-refs]`,
 	},
 	"task comment": {
 		usage:   "kodema task comment <task-id> [<body> | --stdin] [--ref <uri>...] [-p|--project <id>] [--expected-version <v>] [--output <text|json>]",

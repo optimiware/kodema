@@ -617,18 +617,12 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 			t.Fatalf("post-settlement publish err = %v (class=%v); want version_conflict", err, class)
 		}
 
-		// Verify committed task summary message carries the archive ref.
+		// Verify settlement did NOT insert a synthetic system row into task_messages.
 		taskView := readTask(t, created.TaskID)
-		foundArchiveRef := false
 		for _, msg := range taskView.Messages {
-			for _, ref := range msg.References {
-				if ref == settledEvt.ArchiveRef {
-					foundArchiveRef = true
-				}
+			if msg.Author == thread.SystemAuthor {
+				t.Fatalf("task.read unexpectedly contains synthetic system message: %+v", msg)
 			}
-		}
-		if !foundArchiveRef {
-			t.Fatalf("task.read messages missing archive ref %q; messages=%+v", settledEvt.ArchiveRef, taskView.Messages)
 		}
 
 		// Verify KV archive object directly via kv.get.
@@ -879,7 +873,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 				if f.Kind == api.ThreadKindCI && f.Author == thread.SystemAuthor {
 					sawCIFrame = true
 				}
-				if f.Kind == api.ThreadKindDecision && f.Author == thread.SystemAuthor && f.Meta["outcome"] == "pass" {
+				if f.Kind == api.ThreadKindDecision && strings.HasPrefix(f.Author, "human/") && f.Meta["outcome"] == "pass" {
 					sawDecisionPass = true
 				}
 			case api.ThreadSSEEventSettled:
@@ -991,17 +985,31 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		}, "k-ms-start-1", &lv1)
 
 		var afterStage1 api.TaskReadResult
+		var stage1ArchiveRef string
 		eventually(t, 5*time.Second, func() bool {
 			afterStage1 = readTask(t, created.TaskID)
 			if afterStage1.State != "done" {
 				return false
 			}
-			for _, msg := range afterStage1.Messages {
-				if len(thread.ExtractArchiveKeys(msg.References)) > 0 {
+			s, err := viewerAClient.StreamThread(ctx, client.ThreadStreamRequest{
+				ProjectID: string(projA),
+				TaskID:    created.TaskID,
+				AfterSeq:  0,
+			})
+			if err != nil {
+				return false
+			}
+			defer s.Close()
+			for {
+				ev, err := s.Next(ctx)
+				if err != nil {
+					return false
+				}
+				if ev.Type == api.ThreadSSEEventSettled && ev.Settled != nil && ev.Settled.ArchiveRef != "" {
+					stage1ArchiveRef = ev.Settled.ArchiveRef
 					return true
 				}
 			}
-			return false
 		})
 
 		// 3. Stage 2 (done -> open -> done): switch pipeline via task.start, publish Stage 2 frame, wait for Stage 2 archive.
@@ -1012,20 +1020,31 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		}, "k-ms-start-2", &lv2)
 
 		// Stage 2 auto-emits CI frames for its own execution and settles under a
-		// second deterministic lifecycle-versioned archive row.
+		// second lifecycle-versioned archive stage in tasks.thread_archive_refs.
 		var afterStage2 api.TaskReadResult
 		eventually(t, 5*time.Second, func() bool {
 			afterStage2 = readTask(t, created.TaskID)
 			if afterStage2.State != "done" || afterStage2.LifecycleVersion <= afterStage1.LifecycleVersion {
 				return false
 			}
-			archiveMsgs := 0
-			for _, msg := range afterStage2.Messages {
-				if msg.Author == thread.SystemAuthor && len(thread.ExtractArchiveKeys(msg.References)) > 0 {
-					archiveMsgs++
+			s, err := viewerAClient.StreamThread(ctx, client.ThreadStreamRequest{
+				ProjectID: string(projA),
+				TaskID:    created.TaskID,
+				AfterSeq:  0,
+			})
+			if err != nil {
+				return false
+			}
+			defer s.Close()
+			for {
+				ev, err := s.Next(ctx)
+				if err != nil {
+					return false
+				}
+				if ev.Type == api.ThreadSSEEventSettled && ev.Settled != nil && ev.Settled.ArchiveRef != "" && ev.Settled.ArchiveRef != stage1ArchiveRef {
+					return true
 				}
 			}
-			return archiveMsgs >= 2
 		})
 
 		// 4. Streaming the settled multi-stage task MUST replay BOTH Stage 1 and Stage 2 frames!

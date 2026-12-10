@@ -30,7 +30,7 @@ const (
 // runTask dispatches the ergonomic `kodema task` subcommands.
 func runTask(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
 	if len(args) == 0 {
-		return usage(ports.Err, "task requires a subcommand (create|run|list|show|comment|start|restart|prompt|chat|ask|reply|cancel|complete)")
+		return usage(ports.Err, "task requires a subcommand (create|run|list|show|post|watch|thread|comment|start|restart|prompt|chat|ask|reply|cancel|complete)")
 	}
 	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		return runHelp(ports.Out, ports.Err, append([]string{"task"}, args[1:]...))
@@ -42,6 +42,12 @@ func runTask(ctx context.Context, config Config, args []string, ports Ports, dep
 		return runTaskCreate(ctx, config, args[1:], ports, deps, true)
 	case "show", "read":
 		return runTaskShow(ctx, config, args[1:], ports, deps)
+	case "post":
+		return runTaskThreadPost(ctx, config, args[1:], ports, deps)
+	case "watch":
+		return runTaskThreadWatch(ctx, config, args[1:], ports, deps)
+	case "thread":
+		return runTaskThread(ctx, config, args[1:], ports, deps)
 	case "comment":
 		return runTaskComment(ctx, config, args[1:], ports, deps)
 	case "start":
@@ -336,18 +342,20 @@ func runTaskShow(ctx context.Context, config Config, args []string, ports Ports,
 			fmt.Fprintf(ports.Out, "question_references\t%s\n", refs)
 		}
 	}
-	if len(readView.Messages) > 0 {
-		var expander *kvRefExpander
-		if expandRefsFlag {
-			expander = &kvRefExpander{
-				ctx:         ctx,
-				ports:       ports,
-				projectFlag: projectFlag,
-				config:      config,
-				deps:        deps,
-				cache:       make(map[string]kvRefFetchResult),
-			}
+	var expander *kvRefExpander
+	if expandRefsFlag {
+		expander = &kvRefExpander{
+			ctx:         ctx,
+			ports:       ports,
+			projectFlag: projectFlag,
+			config:      config,
+			deps:        deps,
+			cache:       make(map[string]kvRefFetchResult),
 		}
+	}
+	if frames, ok := fetchThreadTimelineSnapshot(ctx, ports, projectFlag, config, deps, taskID); ok {
+		renderThreadFrames(ports.Out, frames, expander)
+	} else if len(readView.Messages) > 0 {
 		renderTaskThread(ports.Out, readView.Messages, expander)
 	}
 	return ExitSuccess

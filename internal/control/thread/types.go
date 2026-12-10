@@ -277,7 +277,7 @@ func (f LiveFrame) Validate() error {
 		return fault.New(fault.InvalidInput, "thread live frame ts is zero")
 	}
 	if !f.Kind.Valid() {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("unknown thread live kind %q", f.Kind))
+		return fault.New(fault.InvalidInput, fmt.Sprintf("unknown thread live kind %q (allowed: delta, presence)", f.Kind))
 	}
 	if !validPrintableToken(f.Author, MaxAuthorBytes) {
 		return fault.New(fault.InvalidInput, "thread live frame author is invalid")
@@ -403,7 +403,7 @@ func validateFrameCommon(f Frame) error {
 		return fault.New(fault.InvalidInput, "thread frame ts is zero")
 	}
 	if !f.Kind.Valid() {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("unknown thread kind %q", f.Kind))
+		return fault.New(fault.InvalidInput, fmt.Sprintf("unknown thread kind %q (allowed: chat, prompt, agent, diff, ci, decision)", f.Kind))
 	}
 	if !validPrintableToken(f.Author, MaxAuthorBytes) {
 		return fault.New(fault.InvalidInput, "thread frame author is invalid")

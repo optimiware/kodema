@@ -15,6 +15,7 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/event"
+	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
@@ -44,6 +45,16 @@ type threadEmitterConfig struct {
 type threadEmitItem struct {
 	scope    tenancy.Scope
 	envelope event.Envelope
+	comment  *threadEmitComment
+}
+
+type threadEmitComment struct {
+	taskID         id.TaskID
+	contentVersion uint64
+	principal      identity.Principal
+	body           string
+	refs           []string
+	at             time.Time
 }
 
 // threadEmitter observes committed domain and kernel event envelopes
@@ -104,6 +115,51 @@ func newThreadEmitter(cfg threadEmitterConfig) (*threadEmitter, error) {
 		go emitter.worker()
 	}
 	return emitter, nil
+}
+
+// EmitTaskComment enqueues a committed task.comment for asynchronous projection
+// into the task's live thread room as a durable chat frame with authoritative
+// author and normalized KV URI refs. It never blocks callers and degrades
+// gracefully if NATS/ThreadBus is unavailable.
+func (e *threadEmitter) EmitTaskComment(
+	scope tenancy.Scope,
+	taskID id.TaskID,
+	contentVersion uint64,
+	principal identity.Principal,
+	body string,
+	refs []string,
+) {
+	if e == nil || !scope.ProjectScoped() || scope.Validate() != nil || taskID == "" || strings.TrimSpace(body) == "" {
+		return
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.closed {
+		return
+	}
+	var at time.Time
+	if e.clock != nil {
+		at = e.clock.Now().UTC()
+	} else {
+		at = time.Now().UTC()
+	}
+	comment := &threadEmitComment{
+		taskID:         taskID,
+		contentVersion: contentVersion,
+		principal:      principal,
+		body:           body,
+		refs:           append([]string(nil), refs...),
+		at:             at,
+	}
+	select {
+	case e.queue <- threadEmitItem{scope: scope, comment: comment}:
+	default:
+		e.logger.Warn("thread emitter queue full; dropping task comment projection",
+			"task_id", string(taskID),
+			"content_version", contentVersion,
+			"tenant_id", string(scope.TenantID),
+			"project_id", string(scope.ProjectID))
+	}
 }
 
 // ObserveEvents enqueues relevant post-commit event envelopes for asynchronous
@@ -188,13 +244,61 @@ func (e *threadEmitter) worker() {
 			return
 		}
 		runCtx, cancel := context.WithTimeout(e.ctx, defaultThreadEmitTimeout)
-		e.handleEvent(runCtx, item.scope, item.envelope)
+		if item.comment != nil {
+			e.handleComment(runCtx, item.scope, *item.comment)
+		} else {
+			e.handleEvent(runCtx, item.scope, item.envelope)
+		}
 		cancel()
+	}
+}
+
+func (e *threadEmitter) handleComment(ctx context.Context, scope tenancy.Scope, comment threadEmitComment) {
+	parsedTaskID, err := id.ParseTaskID(string(comment.taskID))
+	if err != nil {
+		return
+	}
+	author, err := thread.FormatAuthor(comment.principal)
+	if err != nil {
+		author = thread.SystemAuthor
+	}
+	refs := normalizeEmitterRefs(comment.refs)
+	meta := map[string]string{
+		"event": "task.comment",
+	}
+	frameID := fmt.Sprintf("comment-%s-v%d", parsedTaskID, comment.contentVersion)
+	if len(frameID) > thread.MaxIDBytes {
+		sum := sha256.Sum256([]byte(frameID))
+		frameID = "comment-" + hex.EncodeToString(sum[:24])
+	}
+	room := thread.Room{Scope: scope, TaskID: parsedTaskID}
+	frame := thread.Frame{
+		ID:     frameID,
+		TS:     comment.at.UTC(),
+		Kind:   thread.KindChat,
+		Author: author,
+		Body:   truncateThreadUTF8(sanitizeThreadText(comment.body), thread.MaxBodyBytes),
+		Refs:   refs,
+		Meta:   meta,
+	}
+	if _, err := e.bus.PublishFrame(ctx, room, frame); err != nil {
+		e.logger.Warn("thread comment frame publish failed",
+			"task_id", string(parsedTaskID),
+			"content_version", comment.contentVersion,
+			"tenant_id", string(scope.TenantID),
+			"project_id", string(scope.ProjectID),
+			"error", err)
 	}
 }
 
 func (e *threadEmitter) handleEvent(ctx context.Context, scope tenancy.Scope, env event.Envelope) {
 	switch env.Type {
+	case event.TypeTaskQuestion:
+		e.emitTaskQuestionEvent(ctx, scope, env)
+
+	case event.TypeTaskReply:
+		e.emitTaskReplyEvent(ctx, scope, env)
+
 	case event.TypeTaskCompleted:
 		if e.settler == nil {
 			return
@@ -230,24 +334,30 @@ func (e *threadEmitter) handleEvent(ctx context.Context, scope tenancy.Scope, en
 }
 
 type emitterEventPayload struct {
-	TaskID        string         `json:"task_id,omitempty"`
-	ExecutionID   string         `json:"execution_id,omitempty"`
-	ActionID      string         `json:"action_id,omitempty"`
-	Kind          string         `json:"kind,omitempty"`
-	PreviousState string         `json:"previous_state,omitempty"`
-	State         string         `json:"state,omitempty"`
-	FailureKind   string         `json:"failure_kind,omitempty"`
-	Reason        string         `json:"reason,omitempty"`
-	Decision      string         `json:"decision,omitempty"`
-	Outcome       string         `json:"outcome,omitempty"`
-	Verdict       string         `json:"verdict,omitempty"`
-	DecisionID    string         `json:"decision_id,omitempty"`
-	Actor         string         `json:"actor,omitempty"`
-	Note          string         `json:"note,omitempty"`
-	Refs          []string       `json:"refs,omitempty"`
-	Artifacts     []string       `json:"artifacts,omitempty"`
-	Outputs       map[string]any `json:"outputs,omitempty"`
-	Response      map[string]any `json:"response,omitempty"`
+	TaskID        string                 `json:"task_id,omitempty"`
+	ExecutionID   string                 `json:"execution_id,omitempty"`
+	ActionID      string                 `json:"action_id,omitempty"`
+	QuestionID    string                 `json:"question_id,omitempty"`
+	Question      string                 `json:"question,omitempty"`
+	Assignment    string                 `json:"assignment,omitempty"`
+	Answer        string                 `json:"answer,omitempty"`
+	Kind          string                 `json:"kind,omitempty"`
+	PreviousState string                 `json:"previous_state,omitempty"`
+	State         string                 `json:"state,omitempty"`
+	FailureKind   string                 `json:"failure_kind,omitempty"`
+	Reason        string                 `json:"reason,omitempty"`
+	Decision      string                 `json:"decision,omitempty"`
+	Outcome       string                 `json:"outcome,omitempty"`
+	Verdict       string                 `json:"verdict,omitempty"`
+	DecisionID    string                 `json:"decision_id,omitempty"`
+	Actor         string                 `json:"actor,omitempty"`
+	ActorKind     identity.PrincipalKind `json:"actor_kind,omitempty"`
+	Note          string                 `json:"note,omitempty"`
+	Refs          []string               `json:"refs,omitempty"`
+	References    []string               `json:"references,omitempty"`
+	Artifacts     []string               `json:"artifacts,omitempty"`
+	Outputs       map[string]any         `json:"outputs,omitempty"`
+	Response      map[string]any         `json:"response,omitempty"`
 }
 
 func parseEmitterPayload(raw []byte) emitterEventPayload {
@@ -357,7 +467,7 @@ func (e *threadEmitter) emitRequestResolvedEvent(ctx context.Context, scope tena
 		verdict = outcome
 	}
 
-	meta := make(map[string]string, 7)
+	meta := make(map[string]string, 8)
 	setThreadMeta(meta, "event", string(env.Type))
 	setThreadMeta(meta, "execution_id", execID)
 	setThreadMeta(meta, "action_id", payload.ActionID)
@@ -365,11 +475,102 @@ func (e *threadEmitter) emitRequestResolvedEvent(ctx context.Context, scope tena
 	setThreadMeta(meta, "verdict", verdict)
 	setThreadMeta(meta, "decision_id", payload.DecisionID)
 	setThreadMeta(meta, "actor", payload.Actor)
+	setThreadMeta(meta, "note", payload.Note)
 
-	body := formatRequestResolvedBody(payload.ActionID, outcome, payload.Actor)
+	body := formatRequestResolvedBody(payload.ActionID, outcome, payload.Actor, payload.Note)
 	refs := extractThreadRefs(payload)
+	author := formatEmitterAuthor(payload.ActorKind, id.PrincipalID(payload.Actor))
 
-	e.publishSystemFrame(ctx, scope, taskID, env, thread.KindDecision, body, refs, meta)
+	e.publishAuthoredFrame(ctx, scope, taskID, env, thread.KindDecision, author, nil, body, refs, meta)
+}
+
+func (e *threadEmitter) emitTaskQuestionEvent(ctx context.Context, scope tenancy.Scope, env event.Envelope) {
+	taskID, err := id.ParseTaskID(env.SubjectID)
+	if err != nil {
+		return
+	}
+	payload := parseEmitterPayload(env.Data)
+	body := strings.TrimSpace(payload.Question)
+	if body == "" {
+		body = "Waiting for reply"
+	}
+	meta := make(map[string]string, 4)
+	setThreadMeta(meta, "event", string(env.Type))
+	setThreadMeta(meta, "question_id", payload.QuestionID)
+	setThreadMeta(meta, "assignment", payload.Assignment)
+	var mentions []string
+	if strings.TrimSpace(payload.Assignment) != "" {
+		mentions = []string{strings.TrimSpace(payload.Assignment)}
+	}
+	refs := normalizeEmitterRefs(payload.References)
+	author := formatEmitterAuthor(payload.ActorKind, env.Source.PrincipalID)
+	e.publishAuthoredFrame(ctx, scope, taskID, env, thread.KindChat, author, mentions, body, refs, meta)
+}
+
+func (e *threadEmitter) emitTaskReplyEvent(ctx context.Context, scope tenancy.Scope, env event.Envelope) {
+	taskID, err := id.ParseTaskID(env.SubjectID)
+	if err != nil {
+		return
+	}
+	payload := parseEmitterPayload(env.Data)
+	body := strings.TrimSpace(payload.Answer)
+	if body == "" {
+		body = "Replied to question"
+	}
+	meta := make(map[string]string, 4)
+	setThreadMeta(meta, "event", string(env.Type))
+	setThreadMeta(meta, "question_id", payload.QuestionID)
+	setThreadMeta(meta, "execution_id", payload.ExecutionID)
+	author := formatEmitterAuthor(payload.ActorKind, env.Source.PrincipalID)
+	e.publishAuthoredFrame(ctx, scope, taskID, env, thread.KindChat, author, nil, body, nil, meta)
+}
+
+func formatEmitterAuthor(kind identity.PrincipalKind, principalID id.PrincipalID) string {
+	if principalID == "" {
+		return thread.SystemAuthor
+	}
+	var author string
+	switch kind {
+	case identity.KindHuman:
+		author = "human/" + string(principalID)
+	case identity.KindService:
+		author = "service/" + string(principalID)
+	case identity.KindExecution:
+		author = "execution/" + string(principalID)
+	default:
+		return thread.SystemAuthor
+	}
+	if len(author) > thread.MaxAuthorBytes {
+		return thread.SystemAuthor
+	}
+	return author
+}
+
+func normalizeEmitterRefs(rawRefs []string) []string {
+	if len(rawRefs) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(rawRefs))
+	out := make([]string, 0, len(rawRefs))
+	for _, raw := range rawRefs {
+		if len(out) >= thread.MaxRefs {
+			break
+		}
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.HasPrefix(trimmed, api.ThreadArchiveRefPrefix) {
+			continue
+		}
+		normalized := api.NormalizeKVURI(trimmed)
+		if len(normalized) > thread.MaxRefBytes {
+			continue
+		}
+		if _, dup := seen[normalized]; dup {
+			continue
+		}
+		seen[normalized] = struct{}{}
+		out = append(out, normalized)
+	}
+	return out
 }
 
 func (e *threadEmitter) resolveTaskID(ctx context.Context, scope tenancy.Scope, payloadTaskID, execID string) id.TaskID {
@@ -405,6 +606,21 @@ func (e *threadEmitter) publishSystemFrame(
 	refs []string,
 	meta map[string]string,
 ) {
+	e.publishAuthoredFrame(ctx, scope, taskID, env, kind, thread.SystemAuthor, nil, body, refs, meta)
+}
+
+func (e *threadEmitter) publishAuthoredFrame(
+	ctx context.Context,
+	scope tenancy.Scope,
+	taskID id.TaskID,
+	env event.Envelope,
+	kind thread.Kind,
+	author string,
+	mentions []string,
+	body string,
+	refs []string,
+	meta map[string]string,
+) {
 	ts := env.At.UTC()
 	if ts.IsZero() {
 		if e.clock != nil {
@@ -413,15 +629,19 @@ func (e *threadEmitter) publishSystemFrame(
 			ts = time.Now().UTC()
 		}
 	}
+	if author == "" {
+		author = thread.SystemAuthor
+	}
 	room := thread.Room{Scope: scope, TaskID: taskID}
 	frame := thread.Frame{
-		ID:     emitterEventFrameID(env.ID),
-		TS:     ts,
-		Kind:   kind,
-		Author: thread.SystemAuthor,
-		Body:   truncateThreadUTF8(sanitizeThreadText(body), thread.MaxBodyBytes),
-		Refs:   refs,
-		Meta:   meta,
+		ID:       emitterEventFrameID(env.ID),
+		TS:       ts,
+		Kind:     kind,
+		Author:   author,
+		Mentions: mentions,
+		Body:     truncateThreadUTF8(sanitizeThreadText(body), thread.MaxBodyBytes),
+		Refs:     refs,
+		Meta:     meta,
 	}
 	if _, err := e.bus.PublishFrame(ctx, room, frame); err != nil {
 		e.logger.Warn("thread system frame publish failed",
@@ -436,7 +656,9 @@ func (e *threadEmitter) publishSystemFrame(
 
 func isThreadRelevantEvent(t event.Type) bool {
 	switch t {
-	case event.TypeTaskCompleted,
+	case event.TypeTaskQuestion,
+		event.TypeTaskReply,
+		event.TypeTaskCompleted,
 		event.TypeTaskCancelled,
 		event.TypeExecutionStarted,
 		event.TypeExecutionSucceeded,
@@ -498,7 +720,7 @@ func formatActionBody(actionID, execID, state string) string {
 	return fmt.Sprintf("Action %s updated", label)
 }
 
-func formatRequestResolvedBody(actionID, outcome, actor string) string {
+func formatRequestResolvedBody(actionID, outcome, actor, note string) string {
 	target := "Request"
 	if actionID != "" {
 		target = "Request " + actionID
@@ -508,10 +730,73 @@ func formatRequestResolvedBody(actionID, outcome, actor string) string {
 	} else {
 		outcome = "resolved: " + outcome
 	}
+	var base string
 	if actor != "" {
-		return fmt.Sprintf("%s %s by %s", target, outcome, actor)
+		base = fmt.Sprintf("%s %s by %s", target, outcome, actor)
+	} else {
+		base = fmt.Sprintf("%s %s", target, outcome)
 	}
-	return fmt.Sprintf("%s %s", target, outcome)
+	if trimmedNote := strings.TrimSpace(note); trimmedNote != "" {
+		return base + ": " + trimmedNote
+	}
+	return base
+}
+
+// threadConversationReader adapts thread.ThreadBus to task.ThreadSnapshotReader
+// so execution admission snapshots bounded conversational frames from the live
+// thread room into /kodema/task.json, falling back gracefully when unavailable.
+type threadConversationReader struct {
+	bus thread.ThreadBus
+}
+
+func newThreadConversationReader(bus thread.ThreadBus) task.ThreadSnapshotReader {
+	if bus == nil {
+		return nil
+	}
+	return &threadConversationReader{bus: bus}
+}
+
+func (r *threadConversationReader) ReadRecentMessages(ctx context.Context, scope tenancy.Scope, taskID id.TaskID, limit int) ([]task.Message, error) {
+	if r == nil || r.bus == nil {
+		return nil, nil
+	}
+	frames, err := r.bus.ReadFrames(ctx, thread.Room{Scope: scope, TaskID: taskID}, 0, 0)
+	if err != nil || len(frames) == 0 {
+		return nil, err
+	}
+	out := make([]task.Message, 0, len(frames))
+	for _, frame := range frames {
+		// Exclude high-volume system CI lifecycle frames and settled markers so
+		// /kodema/task.json carries the conversational timeline cleanly.
+		if frame.Kind == thread.KindCI {
+			continue
+		}
+		if frame.Meta != nil && frame.Meta[threadSystemEventMetaKey] == threadSystemEventSettled {
+			continue
+		}
+		if strings.TrimSpace(frame.Body) == "" && len(frame.Refs) == 0 {
+			continue
+		}
+		out = append(out, task.Message{
+			Author:     stripThreadAuthorPrefix(frame.Author),
+			At:         frame.TS,
+			Body:       frame.Body,
+			References: append([]string(nil), frame.Refs...),
+		})
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out, nil
+}
+
+func stripThreadAuthorPrefix(author string) id.PrincipalID {
+	for _, prefix := range []string{"human/", "service/", "execution/"} {
+		if rest, ok := strings.CutPrefix(author, prefix); ok && rest != "" {
+			return id.PrincipalID(rest)
+		}
+	}
+	return id.PrincipalID(author)
 }
 
 func setThreadMeta(meta map[string]string, key, value string) {
