@@ -689,14 +689,14 @@ func (s *Service) Resolve(ctx context.Context, command ResolveCommand) (ResolveR
 		fields := action.Request.Subject.Fields()
 		operation, _ := literalField(fields, "operation")
 		resourceID, _ := literalField(fields, "resource")
-		var taskID id.TaskID
+		var threadID id.ThreadID
 		if current.Snapshot != nil {
-			taskID = current.Snapshot.TaskID()
+			threadID = current.Snapshot.ThreadID()
 		}
 		approvalDecision = &ApprovalDecision{
 			ID:          decisionID,
 			Scope:       command.Scope,
-			TaskID:      taskID,
+			ThreadID:    threadID,
 			ExecutionID: command.ExecutionID,
 			ActionID:    command.ActionID,
 			Assignment:  assignment,

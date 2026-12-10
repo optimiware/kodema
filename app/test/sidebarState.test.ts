@@ -5,15 +5,15 @@ import {
   INITIAL_SIDEBAR_TASKS_STATE,
   applyProjectStreamEvent,
   clearTaskUnread,
-  filterSidebarTasks,
-  isSettledTaskState,
-  sidebarTasksReducer,
-  type SidebarTaskItem,
+  filterSidebarThreads,
+  isSettledThreadState,
+  sidebarThreadsReducer,
+  type SidebarThreadItem,
 } from "../src/features/sidebar/sidebarState.js";
 
-function makeTask(overrides: Partial<SidebarTaskItem> = {}): SidebarTaskItem {
+function makeTask(overrides: Partial<SidebarThreadItem> = {}): SidebarThreadItem {
   return {
-    task_id: "tsk_1",
+    thread_id: "tsk_1",
     title: "Implement live thread UI",
     state: "open",
     content_version: 1,
@@ -29,7 +29,7 @@ function makeEvent(overrides: Partial<StreamEvent> = {}): StreamEvent {
     at: "2026-12-09T12:00:00Z",
     cursor: "cur_1",
     sequence: 1,
-    type: "task.started",
+    type: "thread.started",
     scope: { tenant_id: "ten_1", project_id: "prj_1" },
     source: { kind: "human", principal_id: "alice" },
     subject_id: "tsk_1",
@@ -40,8 +40,8 @@ function makeEvent(overrides: Partial<StreamEvent> = {}): StreamEvent {
 
 test("applyProjectStreamEvent updates state and increments unread only for non-selected tasks", () => {
   const initial = [
-    makeTask({ task_id: "tsk_1", state: "open" }),
-    makeTask({ task_id: "tsk_2", title: "Review PR #147", state: "running" }),
+    makeTask({ thread_id: "tsk_1", state: "open" }),
+    makeTask({ thread_id: "tsk_2", title: "Review PR #147", state: "running" }),
   ];
 
   // Event on non-selected task increments unread and updates state
@@ -49,7 +49,7 @@ test("applyProjectStreamEvent updates state and increments unread only for non-s
     initial,
     makeEvent({
       subject_id: "tsk_1",
-      type: "task.started",
+      type: "thread.started",
       subject_version: 2,
     }),
     "tsk_2",
@@ -64,7 +64,7 @@ test("applyProjectStreamEvent updates state and increments unread only for non-s
     folded1.tasks,
     makeEvent({
       subject_id: "tsk_2",
-      type: "task.completed",
+      type: "thread.completed",
       subject_version: 3,
     }),
     "tsk_2",
@@ -81,73 +81,73 @@ test("applyProjectStreamEvent adds newly created tasks and requests refresh when
   const folded = applyProjectStreamEvent(
     [],
     makeEvent({
-      type: "task.created",
+      type: "thread.created",
       subject_id: "tsk_new",
       subject_version: 1,
     }),
     null,
   );
   assert.equal(folded.tasks.length, 1);
-  assert.equal(folded.tasks[0]?.task_id, "tsk_new");
+  assert.equal(folded.tasks[0]?.thread_id, "tsk_new");
   assert.equal(folded.tasks[0]?.unreadCount, 1);
   assert.equal(folded.needsRefresh, true);
 });
 
-test("filterSidebarTasks filters by status tabs and instant search query", () => {
+test("filterSidebarThreads filters by status tabs and instant search query", () => {
   const tasks = [
-    makeTask({ task_id: "tsk_a", title: "Fix OIDC refresh", state: "running" }),
+    makeTask({ thread_id: "tsk_a", title: "Fix OIDC refresh", state: "running" }),
     makeTask({
-      task_id: "tsk_b",
+      thread_id: "tsk_b",
       title: "Ship Desktop UI",
       state: "completed",
     }),
     makeTask({
-      task_id: "tsk_c",
+      thread_id: "tsk_c",
       title: "Cancel flaky job",
       state: "cancelled",
     }),
   ];
 
-  assert.equal(isSettledTaskState("completed"), true);
-  assert.equal(isSettledTaskState("running"), false);
+  assert.equal(isSettledThreadState("completed"), true);
+  assert.equal(isSettledThreadState("running"), false);
 
-  assert.equal(filterSidebarTasks(tasks, "all", "").length, 3);
+  assert.equal(filterSidebarThreads(tasks, "all", "").length, 3);
   assert.deepEqual(
-    filterSidebarTasks(tasks, "active", "").map((t) => t.task_id),
+    filterSidebarThreads(tasks, "active", "").map((t) => t.thread_id),
     ["tsk_a"],
   );
   assert.deepEqual(
-    filterSidebarTasks(tasks, "settled", "").map((t) => t.task_id),
+    filterSidebarThreads(tasks, "settled", "").map((t) => t.thread_id),
     ["tsk_b", "tsk_c"],
   );
   assert.deepEqual(
-    filterSidebarTasks(tasks, "all", "oidc").map((t) => t.task_id),
+    filterSidebarThreads(tasks, "all", "oidc").map((t) => t.thread_id),
     ["tsk_a"],
   );
 });
 
-test("sidebarTasksReducer increments refreshNonce purely when SSE event needsRefresh and tolerates non-object data", () => {
+test("sidebarThreadsReducer increments refreshNonce purely when SSE event needsRefresh and tolerates non-object data", () => {
   let state = INITIAL_SIDEBAR_TASKS_STATE;
 
   // Non-object event data (widened StreamEvent.data: unknown) must not throw
-  state = sidebarTasksReducer(state, {
+  state = sidebarThreadsReducer(state, {
     type: "STREAM_EVENT",
     event: makeEvent({
-      type: "task.created",
+      type: "thread.created",
       subject_id: "tsk_new",
       data: "raw-string-payload",
     }),
     selectedTaskId: null,
   });
   assert.equal(state.tasks.length, 1);
-  assert.equal(state.tasks[0]?.task_id, "tsk_new");
+  assert.equal(state.tasks[0]?.thread_id, "tsk_new");
   assert.equal(state.refreshNonce, 1);
 
   // Subsequent update on existing task does not bump refreshNonce
-  state = sidebarTasksReducer(state, {
+  state = sidebarThreadsReducer(state, {
     type: "STREAM_EVENT",
     event: makeEvent({
-      type: "task.started",
+      type: "thread.started",
       subject_id: "tsk_new",
       subject_version: 2,
       data: { title: "Hydrated title" },
@@ -158,20 +158,20 @@ test("sidebarTasksReducer increments refreshNonce purely when SSE event needsRef
   assert.equal(state.tasks[0]?.state, "running");
   assert.equal(state.refreshNonce, 1);
 
-  // Event for an unknown task.completed triggers another refreshNonce bump
-  state = sidebarTasksReducer(state, {
+  // Event for an unknown thread.completed triggers another refreshNonce bump
+  state = sidebarThreadsReducer(state, {
     type: "STREAM_EVENT",
     event: makeEvent({
-      type: "task.completed",
+      type: "thread.completed",
       subject_id: "tsk_missing",
     }),
     selectedTaskId: null,
   });
   assert.equal(state.refreshNonce, 2);
 
-  state = sidebarTasksReducer(state, { type: "CLEAR_UNREAD", taskId: "tsk_new" });
+  state = sidebarThreadsReducer(state, { type: "CLEAR_UNREAD", threadId: "tsk_new" });
   assert.equal(state.tasks[0]?.unreadCount, 0);
 
-  state = sidebarTasksReducer(state, { type: "CLEAR" });
+  state = sidebarThreadsReducer(state, { type: "CLEAR" });
   assert.deepEqual(state, INITIAL_SIDEBAR_TASKS_STATE);
 });

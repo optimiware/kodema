@@ -197,7 +197,7 @@ func (result PipelineDeleteResult) Validate() error {
 // explicitly for MCP callers and is optional for REST callers whose route
 // supplies it. Exactly one selection is required: a stored pipeline id (with
 // the expected pipeline version carried by the shared envelope) or an inline
-// YAML document on the task-free executions route. An inline document is
+// YAML document on the thread-free executions route. An inline document is
 // admitted with no stored pipeline row and is identified by its exact bytes.
 type PipelineStartRequest struct {
 	ProjectID  string            `json:"project_id,omitempty" schema:"id"`

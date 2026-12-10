@@ -15,7 +15,6 @@ import (
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/kv"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
@@ -51,8 +50,8 @@ func TestThreadEmitter_ExecutionActionRequestAndSettlementEvents(t *testing.T) {
 	defer func() { _ = bus.Close(ctx) }()
 
 	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
-	taskID := id.TaskID("task-emit-1")
-	room := thread.Room{Scope: scope, TaskID: taskID}
+	threadID := id.ThreadID("task-emit-1")
+	room := thread.Room{Scope: scope, ThreadID: threadID}
 
 	settler, err := newThreadSettler(threadSettlerConfig{
 		Bus:   bus,
@@ -67,8 +66,8 @@ func TestThreadEmitter_ExecutionActionRequestAndSettlementEvents(t *testing.T) {
 	defer func() { _ = settler.Close(ctx) }()
 
 	execReader := &fakeThreadExecutionReader{execs: map[id.ExecutionID]threadExecutionInfo{
-		"exec-1":        {ID: "exec-1", Scope: scope, TaskID: taskID, State: engine.ExecutionRunning},
-		"exec-taskfree": {ID: "exec-taskfree", Scope: scope, TaskID: "", State: engine.ExecutionRunning},
+		"exec-1":        {ID: "exec-1", Scope: scope, ThreadID: threadID, State: engine.ExecutionRunning},
+		"exec-taskfree": {ID: "exec-taskfree", Scope: scope, ThreadID: "", State: engine.ExecutionRunning},
 	}}
 	actionReader := &fakeThreadActionReader{actions: map[id.ActionID]id.ExecutionID{
 		"act-1": "exec-1",
@@ -124,7 +123,7 @@ func TestThreadEmitter_ExecutionActionRequestAndSettlementEvents(t *testing.T) {
 		{
 			ID: "ev-ignore", Type: event.TypeConfigChanged, At: clock.Now(), Scope: scope, SubjectID: "cfg-1",
 		},
-		// Task-free execution ignored silently.
+		// Thread-free execution ignored silently.
 		{
 			ID: "ev-taskfree", Type: event.TypeExecutionStarted, At: clock.Now(), Scope: scope, SubjectID: "exec-taskfree",
 		},
@@ -187,8 +186,8 @@ func TestThreadEmitter_ExecutionActionRequestAndSettlementEvents(t *testing.T) {
 		t.Fatalf("frame[3] = %+v", frames[3])
 	}
 
-	// Now verify task.completed triggers async settlement!
-	seedTaskInMemoryStore(t, mem, scope, taskID, task.StateDone, clock.Now())
+	// Now verify thread.completed triggers async settlement!
+	seedTaskInMemoryStore(t, mem, scope, threadID, thread.StateDone, clock.Now())
 	emitter2, err := newThreadEmitter(threadEmitterConfig{
 		Bus:     bus,
 		Settler: settler,
@@ -198,7 +197,7 @@ func TestThreadEmitter_ExecutionActionRequestAndSettlementEvents(t *testing.T) {
 		t.Fatalf("newThreadEmitter 2: %v", err)
 	}
 	emitter2.ObserveEvents(scope, []event.Envelope{{
-		ID: "ev-complete", Type: event.TypeTaskCompleted, At: clock.Now(), Scope: scope, SubjectID: string(taskID),
+		ID: "ev-complete", Type: event.TypeThreadCompleted, At: clock.Now(), Scope: scope, SubjectID: string(threadID),
 	}})
 	if err := emitter2.Close(ctx); err != nil {
 		t.Fatalf("emitter2.Close: %v", err)
@@ -207,7 +206,7 @@ func TestThreadEmitter_ExecutionActionRequestAndSettlementEvents(t *testing.T) {
 		t.Fatalf("settler.Close: %v", err)
 	}
 
-	settledTask, err := taskAdapter.Get(ctx, scope, taskID)
+	settledTask, err := taskAdapter.Get(ctx, scope, threadID)
 	if err != nil {
 		t.Fatalf("taskAdapter.Get: %v", err)
 	}
@@ -238,7 +237,7 @@ func TestThreadEmitter_OutageResilienceAndControllerReader(t *testing.T) {
 		t.Fatalf("newThreadEmitter down: %v", err)
 	}
 	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
-	data, _ := json.Marshal(map[string]any{"task_id": "task-1", "execution_id": "exec-1", "state": "running"})
+	data, _ := json.Marshal(map[string]any{"thread_id": "task-1", "execution_id": "exec-1", "state": "running"})
 	for i := 0; i < 20; i++ {
 		emitter.ObserveEvents(scope, []event.Envelope{{
 			ID: "ev-down", Type: event.TypeExecutionStarted, At: clock.Now(), Scope: scope, SubjectID: "exec-1", Data: data,
@@ -257,7 +256,7 @@ func TestThreadEmitter_OutageResilienceAndControllerReader(t *testing.T) {
 
 	// 2. controllerExecutionReader works directly over real memory.Store Controller seam.
 	mem := memory.NewWithClock(clock.Now)
-	seedTaskInMemoryStore(t, mem, scope, "task-ctrl", task.StateOpen, clock.Now())
+	seedTaskInMemoryStore(t, mem, scope, "task-ctrl", thread.StateOpen, clock.Now())
 	if _, err := mem.Execute(ctx, scope, store.Unit{
 		Writes: []store.Write{
 			{
@@ -265,7 +264,7 @@ func TestThreadEmitter_OutageResilienceAndControllerReader(t *testing.T) {
 				ID:     "exec-ctrl-1",
 				Insert: true,
 				Values: map[string]any{
-					"task_id":      "task-ctrl",
+					"thread_id":    "task-ctrl",
 					"principal_id": "exec-p-ctrl",
 					"state":        string(engine.ExecutionRunning),
 					"version":      int64(1),
@@ -309,7 +308,7 @@ func TestThreadEmitter_OutageResilienceAndControllerReader(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadExecutionInfo: %v", err)
 	}
-	if info.Scope != scope || info.TaskID != "task-ctrl" || info.State != engine.ExecutionRunning {
+	if info.Scope != scope || info.ThreadID != "task-ctrl" || info.State != engine.ExecutionRunning {
 		t.Fatalf("info = %+v; want scope=%+v task=task-ctrl state=running", info, scope)
 	}
 }
@@ -414,8 +413,8 @@ func TestThreadEmitter_SanitizesBodyWithNULAndInvalidUTF8(t *testing.T) {
 	defer func() { _ = bus.Close(ctx) }()
 
 	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
-	taskID := id.TaskID("task-sanitize-1")
-	room := thread.Room{Scope: scope, TaskID: taskID}
+	threadID := id.ThreadID("task-sanitize-1")
+	room := thread.Room{Scope: scope, ThreadID: threadID}
 
 	emitter, err := newThreadEmitter(threadEmitterConfig{
 		Bus:     bus,
@@ -427,7 +426,7 @@ func TestThreadEmitter_SanitizesBodyWithNULAndInvalidUTF8(t *testing.T) {
 	}
 
 	// Build raw JSON carrying an embedded NUL (\u0000) and invalid UTF-8 bytes in reason.
-	rawData := []byte(`{"task_id":"task-sanitize-1","execution_id":"exec-bad","state":"failed","failure_kind":"runtime","reason":"boom\u0000bad` + "\xff\xfe" + `end"}`)
+	rawData := []byte(`{"thread_id":"task-sanitize-1","execution_id":"exec-bad","state":"failed","failure_kind":"runtime","reason":"boom\u0000bad` + "\xff\xfe" + `end"}`)
 	emitter.ObserveEvents(scope, []event.Envelope{{
 		ID:        "ev-bad-utf8",
 		Type:      event.TypeExecutionFailed,
@@ -466,10 +465,10 @@ func TestThreadEmitter_ProjectsCommentQuestionReplyAndReviseNote(t *testing.T) {
 	defer func() { _ = bus.Close(ctx) }()
 
 	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
-	taskID := id.TaskID("task-unified-1")
-	room := thread.Room{Scope: scope, TaskID: taskID}
+	threadID := id.ThreadID("task-unified-1")
+	room := thread.Room{Scope: scope, ThreadID: threadID}
 	execReader := &fakeThreadExecutionReader{execs: map[id.ExecutionID]threadExecutionInfo{
-		"exec-1": {ID: "exec-1", Scope: scope, TaskID: taskID, State: engine.ExecutionRunning},
+		"exec-1": {ID: "exec-1", Scope: scope, ThreadID: threadID, State: engine.ExecutionRunning},
 	}}
 
 	emitter, err := newThreadEmitter(threadEmitterConfig{
@@ -486,12 +485,12 @@ func TestThreadEmitter_ProjectsCommentQuestionReplyAndReviseNote(t *testing.T) {
 	const legacyRef = "kv://kv:sha256:" + digest
 	const canonicalURI = "kv://sha256:" + digest
 
-	// 1. task.comment projection.
-	emitter.EmitTaskComment(scope, taskID, 2, identity.Principal{
+	// 1. thread.comment projection.
+	emitter.EmitThreadComment(scope, threadID, 2, identity.Principal{
 		ID: "alice", Kind: identity.KindHuman, Scope: scope, Enabled: true,
 	}, "Uploaded spec", []string{legacyRef})
 
-	// 2. task.question projection.
+	// 2. thread.question projection.
 	qData, _ := json.Marshal(map[string]any{
 		"actor_kind":  "service",
 		"question_id": "q-1",
@@ -499,7 +498,7 @@ func TestThreadEmitter_ProjectsCommentQuestionReplyAndReviseNote(t *testing.T) {
 		"assignment":  "role/reviewer",
 		"references":  []string{"kv:sha256:" + digest},
 	})
-	// 3. task.reply projection.
+	// 3. thread.reply projection.
 	rData, _ := json.Marshal(map[string]any{
 		"actor_kind":  "human",
 		"question_id": "q-1",
@@ -515,8 +514,8 @@ func TestThreadEmitter_ProjectsCommentQuestionReplyAndReviseNote(t *testing.T) {
 	})
 
 	emitter.ObserveEvents(scope, []event.Envelope{
-		{ID: "ev-q1", Type: event.TypeTaskQuestion, Source: event.Source{Kind: event.SourceShell, PrincipalID: "opencode-1"}, At: clock.Now(), Scope: scope, SubjectID: string(taskID), Data: qData},
-		{ID: "ev-r1", Type: event.TypeTaskReply, Source: event.Source{Kind: event.SourceShell, PrincipalID: "bob"}, At: clock.Now(), Scope: scope, SubjectID: string(taskID), Data: rData},
+		{ID: "ev-q1", Type: event.TypeThreadQuestion, Source: event.Source{Kind: event.SourceShell, PrincipalID: "opencode-1"}, At: clock.Now(), Scope: scope, SubjectID: string(threadID), Data: qData},
+		{ID: "ev-r1", Type: event.TypeThreadReply, Source: event.Source{Kind: event.SourceShell, PrincipalID: "bob"}, At: clock.Now(), Scope: scope, SubjectID: string(threadID), Data: rData},
 		{ID: "ev-rev1", Type: event.TypeRequestResolved, Source: event.Source{Kind: event.SourceShell, PrincipalID: "bob"}, At: clock.Now(), Scope: scope, SubjectID: "exec-1", Data: reviseData},
 	})
 	if err := emitter.Close(ctx); err != nil {

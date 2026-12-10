@@ -24,13 +24,13 @@ You do not need Kubernetes or local app builds to deliver software with Kodema:
    ```
    Workload containers and agentic services call Kodema's LLM proxy (`/llm/<provider>/*`) and never hold raw provider API keys.
 4. **Drive delivery via the CLI agent/pipeline loop or a connected MCP harness:**
-   - **Local agent CLI & pipelines:** Start a local worktree agent with `kodema agent up --kind opencode --model <provider/model>` (or `--kind claude|codex|pi`), create a task (`kodema task create`), iterate with `kodema task prompt <task-id> "..." --mode implement` or `kodema task chat <task-id>`, and review/merge branches with built-in templates (`kodema pipeline templates`, `kodema/review-gate@v1`, `kodema/merge-main@v1`, `kodema inbox`, `kodema approve`).
+   - **Local agent CLI & pipelines:** Start a local worktree agent with `kodema agent up --kind opencode --model <provider/model>` (or `--kind claude|codex|pi`), create a task (`kodema thread create`), iterate with `kodema thread prompt <task-id> "..." --mode implement` or `kodema thread chat <task-id>`, and review/merge branches with built-in templates (`kodema pipeline templates`, `kodema/review-gate@v1`, `kodema/merge-main@v1`, `kodema inbox`, `kodema approve`).
    - **Connected user harness (MCP PM & Orchestrator mode):** Install MCP and embedded docs/skills:
      ```sh
      kodema mcp install claude              # or codex, opencode, cursor (--print to preview)
      kodema docs install --target agents    # or claude, opencode, all
      ```
-     Do **not** write application code directly on the user's laptop or run local builds/tests to deliver features. Collaborate with the user to clarify requirements, store specs or plans in the project KV store (`kv_put` -> `kv:sha256:...`), create/manage tasks (`task_create`, `task_create_and_start`, `task_start`), apply pipelines (`pipeline_apply`), inspect executions and logs (`execution_inspect`, `execution_logs_read`), answer questions (`task_reply`), resolve review gates (`execution_request_resolve` with `pass | revise | fail`), and close tasks (`task_complete`). All coding, testing, verification, review, and protected Git merges run inside isolated Kodema containers or project-scoped agentic services.
+     Do **not** write application code directly on the user's laptop or run local builds/tests to deliver features. Collaborate with the user to clarify requirements, store specs or plans in the project KV store (`kv_put` -> `kv:sha256:...`), create/manage tasks (`thread_create`, `thread_create_and_start`, `thread_start`), apply pipelines (`pipeline_apply`), inspect executions and logs (`execution_inspect`, `execution_logs_read`), answer questions (`thread_reply`), resolve review gates (`execution_request_resolve` with `pass | revise | fail`), and close tasks (`thread_complete`). All coding, testing, verification, review, and protected Git merges run inside isolated Kodema containers or project-scoped agentic services.
 5. **Graduate smoothly to 24/7 automation:** The exact same tasks, KV artifacts, and pipelines scale from local worktree agents (`kodema agent up`) and interactive MCP orchestration to 24/7 production/server deployments running `kodema services --kind opencode --mode worktree|sandbox` (or `--kind claude|codex|pi`) and `kodema services --kind merge_coordinator` backed by scoped `kodsvc.` service accounts.
 
 ## Core model
@@ -42,10 +42,10 @@ Hierarchy:
 - **Tenant** — isolated organization (row-level security, dedicated derivation key, isolated Kubernetes namespace/network policy, isolated Git workers).
 - **Project** — unit of visibility and configuration inside a tenant (pipelines, tasks, executions, KV objects, resource bindings, secrets, service accounts).
 - **Resource binding** — registered external resource (such as a Git repository) owned and enforced by a service.
-- **Pipeline** — named YAML definition managed strictly through the API (`pipeline.apply`, `pipeline.update`, `pipeline.delete`). Kodema never auto-syncs pipelines from Git pushes. Supports optional top-level `completes_task: false` (keeping tasks open across multi-stage pipelines) and `budget` limits.
+- **Pipeline** — named YAML definition managed strictly through the API (`pipeline.apply`, `pipeline.update`, `pipeline.delete`). Kodema never auto-syncs pipelines from Git pushes. Supports optional top-level `completes_thread: false` (keeping tasks open across multi-stage pipelines) and `budget` limits.
 - **Execution** — one immutable run of a pipeline (stored or inline YAML). Admission snapshots exact YAML bytes, resolves images to immutable digests, and captures inputs, budgets, caches, and any task conversation.
 - **Action** — one step in an execution: either a **container action** or a **request action** (`role/<role>` or `service/<id>`).
-- **Task** — persistent conversation with title, Markdown description, optional `parent_id` hierarchy, messages, userland JSON `metadata`, selected pipeline/inputs, and execution history. States: `open`, `waiting`, `done`, `cancelled`. Multi-stage tasks using `completes_task: false` close via explicit `task.complete`.
+- **Task** — persistent conversation with title, Markdown description, optional `parent_id` hierarchy, messages, userland JSON `metadata`, selected pipeline/inputs, and execution history. States: `open`, `waiting`, `done`, `cancelled`. Multi-stage tasks using `completes_thread: false` close via explicit `thread.complete`.
 - **KV store** — project-scoped, write-once, content-addressed immutable object store (`kv:sha256:<64-hex>`, up to 16 MiB via `kv.put` / `kv.get` or `kodema kv put` / `kodema kv get`) for specs, plans, review reports, and handoff artifacts.
 - **Decision ID** — immutable approval identity (`decision_id`) minted when a `request: role/<role>` resolves with `pass`, verifiable across executions via `POST /api/v1/verify` and Git push option `-o kodema.decision_id=<id>`.
 - **Service account** — project-scoped automation principal (`kodsvc.*`) with non-admin roles.
@@ -73,7 +73,7 @@ Every project member and enabled project service account can read non-secret ope
 
 - REST (`/api/v1/...`) and MCP (`/mcp`) dispatch through one shared router and authorizer with 1:1 operation parity.
 - Live project events stream over HTTP Server-Sent Events at `GET /api/v1/projects/{project}/events/stream` (`text/event-stream`, supporting `since`/`after`, repeatable `type`, and `Last-Event-ID` reconnect) using the same Bearer auth, membership, scope boundary, and credential-expiry rules as `event.subscribe` and `event.read`.
-- In MCP, tool names use underscores (for example `task_create_and_start`, `kv_put`, `kv_get`, `task_complete`) and accept either flat top-level arguments or the wrapped `{"input": {...}, "expected_version": ..., "idempotency_key": ...}` envelope.
+- In MCP, tool names use underscores (for example `thread_create_and_start`, `kv_put`, `kv_get`, `thread_complete`) and accept either flat top-level arguments or the wrapped `{"input": {...}, "expected_version": ..., "idempotency_key": ...}` envelope.
 - State-changing operations require caller-supplied `idempotency_key` (retries with identical input converge; changed input fails with `changed_idempotency_content`).
 - Versioned mutations require `expected_version` (stale versions fail with `version_conflict`; re-read the entity and retry).
 - Discover every operation offline with `kodema call --list` and inspect its input JSON Schema with `kodema call --schema <operation>`.
@@ -81,7 +81,7 @@ Every project member and enabled project service account can read non-secret ope
 ## Further reading
 
 - `kodema://docs/quickstart` (`kodema docs quickstart`) — concise day-1 local walkthrough: `kodema up`, `init`, secrets, agents or MCP harness, and review/merge
-- `kodema://docs/pipelines` (`kodema docs pipelines`) — pipeline YAML schema, caches, budgets, `completes_task`, and execution rules
+- `kodema://docs/pipelines` (`kodema docs pipelines`) — pipeline YAML schema, caches, budgets, `completes_thread`, and execution rules
 - `kodema://docs/workload` (`kodema docs workload`) — container contract, `/kodema/*` files, `kodema harness exec`, caches, budgets, KV, and `kodema sandbox serve`
 - `kodema://docs/git-rules` (`kodema docs git-rules`) — Git service, `admin/conf/git.conf`, Decision IDs, and disjoint rebase approval
 - `kodema://docs/workflows` (`kodema docs workflows`) — 3-way reviews (`pass|revise|fail`), multi-stage tasks, KV handoffs, and recovery

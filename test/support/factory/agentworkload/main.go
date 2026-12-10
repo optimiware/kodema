@@ -10,7 +10,7 @@
 //     own durable transcript through the same storage adapter.
 //
 // A restoring attempt resolves a durable checkpoint reference from the admitted
-// /kodema/task.json conversation (the reply that started the fresh execution) or
+// /kodema/thread.json conversation (the reply that started the fresh execution) or
 // from the explicit -restore flag. A fixture-local workspace.write tool gives
 // both modes a real correlated tool call and result in the durable transcript.
 // The native runtime skips a completed effect by its durable identity; the
@@ -60,7 +60,7 @@ const (
 	defaultCheckpointCredentialFile = "/kodema/secrets/KODEMA_CHECKPOINT_TOKEN"
 	defaultMarkerFile               = "/etc/kodema-agent-workload-marker"
 	defaultCAFile                   = "/kodema/fixture-ca.pem"
-	defaultTaskFile                 = "/kodema/task.json"
+	defaultThreadFile               = "/kodema/thread.json"
 
 	workspaceRoot = "/workspace"
 
@@ -116,7 +116,7 @@ type config struct {
 	MarkerFile               string
 	CAFile                   string
 	ProjectID                string
-	TaskID                   string
+	ThreadID                 string
 	ExecutionID              string
 	Model                    string
 	Messages                 []string
@@ -153,7 +153,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	failAfterRun := flags.Bool("fail-after-run", false, "stop at the handoff boundary after a first (non-restoring) attempt saves its checkpoint")
 	workspaceProbe := flags.String("workspace-probe", "", "workspace-relative file whose absence proves a fresh workspace")
 	workspaceMarker := flags.String("workspace-marker", "", "workspace-relative marker written before the handoff boundary")
-	taskFile := flags.String("task-file", defaultTaskFile, "materialized task conversation file")
+	taskFile := flags.String("task-file", defaultThreadFile, "materialized task conversation file")
 	var messages stringList
 	var tools stringList
 	flags.Var(&messages, "message", "user message (repeatable)")
@@ -174,7 +174,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		MarkerFile:               strings.TrimSpace(*markerFile),
 		CAFile:                   strings.TrimSpace(*caFile),
 		ProjectID:                strings.TrimSpace(*project),
-		TaskID:                   strings.TrimSpace(*task),
+		ThreadID:                 strings.TrimSpace(*task),
 		ExecutionID:              strings.TrimSpace(*execution),
 		Model:                    strings.TrimSpace(*model),
 		Messages:                 append([]string(nil), messages...),
@@ -234,7 +234,7 @@ func (parsed config) validate() error {
 		"checkpoint credential": parsed.CheckpointCredentialFile,
 		"marker file":           parsed.MarkerFile,
 		"project":               parsed.ProjectID,
-		"task":                  parsed.TaskID,
+		"task":                  parsed.ThreadID,
 		"execution":             parsed.ExecutionID,
 		"model":                 parsed.Model,
 	} {
@@ -485,7 +485,7 @@ func runNative(ctx context.Context, parsed config) (output, error) {
 	}
 	tools := &fixtureTools{fallback: publicTools}
 	run := agent.RunInput{
-		TaskID:      parsed.TaskID,
+		ThreadID:    parsed.ThreadID,
 		ExecutionID: parsed.ExecutionID,
 		Model:       parsed.Model,
 		Tools:       append([]string(nil), parsed.Tools...),
@@ -721,9 +721,9 @@ func runExternal(ctx context.Context, parsed config) (output, error) {
 	}
 	record := session.Record{
 		Version:     session.RefVersion,
-		TaskID:      parsed.TaskID,
+		ThreadID:    parsed.ThreadID,
 		ExecutionID: parsed.ExecutionID,
-		SessionID:   checkpointSessionID(parsed.TaskID, parsed.ExecutionID),
+		SessionID:   checkpointSessionID(parsed.ThreadID, parsed.ExecutionID),
 		Messages:    recorded,
 		Retention:   session.RetentionPolicy{RawContent: true, Retention: session.DefaultRawContentRetention},
 		Usage: []session.Usage{{
@@ -863,8 +863,8 @@ func containsString(list []string, value string) bool {
 }
 
 // checkpointSessionID derives the stable per-attempt session identity.
-func checkpointSessionID(taskID, executionID string) session.SessionID {
-	sum := sha256.Sum256([]byte(taskID + "\x00" + executionID))
+func checkpointSessionID(threadID, executionID string) session.SessionID {
+	sum := sha256.Sum256([]byte(threadID + "\x00" + executionID))
 	return session.SessionID("sess-" + hex.EncodeToString(sum[:]))
 }
 

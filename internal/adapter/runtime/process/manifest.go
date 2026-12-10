@@ -75,7 +75,7 @@ type manifest struct {
 	Identity    reconcile.EffectIdentity `json:"identity"`
 	WorkspaceID id.WorkspaceID           `json:"workspace_id"`
 	ActionName  id.ActionName            `json:"action_name"`
-	TaskID      id.TaskID                `json:"task_id,omitempty"`
+	ThreadID    id.ThreadID              `json:"thread_id,omitempty"`
 	Image       string                   `json:"image,omitempty"`
 	Commands    []string                 `json:"commands"`
 	Env         []string                 `json:"env"`
@@ -290,8 +290,8 @@ func finalEnvironment(request reconcile.PrepareRequest, kodemaURL string) ([]str
 		id.EnvExecution+"="+string(request.Identity.ExecutionID),
 		id.EnvAction+"="+string(request.ActionName),
 	)
-	if request.TaskID != "" {
-		env = append(env, id.EnvTask+"="+string(request.TaskID))
+	if request.ThreadID != "" {
+		env = append(env, id.EnvThread+"="+string(request.ThreadID))
 	}
 	return env, nil
 }
@@ -307,7 +307,7 @@ func snapshotDigest(request reconcile.PrepareRequest, env []string, materializat
 	writeDigestString(digest, request.Identity.IdempotencyKey)
 	writeDigestString(digest, string(request.WorkspaceID))
 	writeDigestString(digest, string(request.ActionName))
-	writeDigestString(digest, string(request.TaskID))
+	writeDigestString(digest, string(request.ThreadID))
 	writeDigestString(digest, request.Container.Image)
 	for _, command := range request.Container.Commands {
 		writeDigestString(digest, command)

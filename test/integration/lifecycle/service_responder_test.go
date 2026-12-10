@@ -5,7 +5,7 @@ package lifecycle
 // Service-responder suite: the responder adapter against the real
 // served public DTOs.
 //
-// The unit tests prove the adapter speaks the served task.inbox,
+// The unit tests prove the adapter speaks the served thread.inbox,
 // execution.inspect and execution.request.resolve schemas. This suite proves
 // the same adapter against one real factory composition: an issued service
 // credential discovers its explicitly service-assigned request, revalidates the

@@ -261,7 +261,7 @@ func executionFixture(snapshot, nonce []byte) map[string]any {
 		"tenant_id":        testTenantID,
 		"project_id":       testProjectID,
 		"pipeline_id":      "pipeline-1",
-		"task_id":          "task-1",
+		"thread_id":        "task-1",
 		"principal_id":     testPrincipalID,
 		"state":            "running",
 		"version":          int64(2),

@@ -29,12 +29,42 @@ func normalizeSQL(sql string) string {
 	return strings.Join(strings.Fields(sql), " ")
 }
 
+// applyEffectiveRenames parses ALTER ... RENAME DDL statements actually emitted
+// by the migration set and projects their post-migration effective identifier
+// names so static SchemaDesign checks verify the final schema state honestly.
+func applyEffectiveRenames(sql string) string {
+	renamePatterns := []*regexp.Regexp{
+		regexp.MustCompile(`alter\s+table\s+([a-z_][a-z0-9_]*)\s+rename\s+to\s+([a-z_][a-z0-9_]*)`),
+		regexp.MustCompile(`alter\s+table\s+[a-z_][a-z0-9_]*\s+rename\s+column\s+([a-z_][a-z0-9_]*)\s+to\s+([a-z_][a-z0-9_]*)`),
+		regexp.MustCompile(`alter\s+table\s+[a-z_][a-z0-9_]*\s+rename\s+constraint\s+([a-z_][a-z0-9_]*)\s+to\s+([a-z_][a-z0-9_]*)`),
+		regexp.MustCompile(`alter\s+index\s+([a-z_][a-z0-9_]*)\s+rename\s+to\s+([a-z_][a-z0-9_]*)`),
+		regexp.MustCompile(`alter\s+policy\s+([a-z_][a-z0-9_]*)\s+on\s+[a-z_][a-z0-9_]*\s+rename\s+to\s+([a-z_][a-z0-9_]*)`),
+	}
+	seen := make(map[string]string)
+	var pairs [][2]string
+	for _, pat := range renamePatterns {
+		for _, match := range pat.FindAllStringSubmatch(sql, -1) {
+			oldName, newName := match[1], match[2]
+			if oldName != newName && seen[oldName] == "" {
+				seen[oldName] = newName
+				pairs = append(pairs, [2]string{oldName, newName})
+			}
+		}
+	}
+	effective := sql
+	for _, pair := range pairs {
+		word := regexp.MustCompile(`\b` + regexp.QuoteMeta(pair[0]) + `\b`)
+		effective = word.ReplaceAllString(effective, pair[1])
+	}
+	return effective
+}
+
 func allMigrationSQL() string {
 	parts := make([]string, 0, len(Migrations()))
 	for _, migration := range Migrations() {
 		parts = append(parts, migration.SQL)
 	}
-	return normalizeSQL(strings.Join(parts, "\n;\n"))
+	return applyEffectiveRenames(normalizeSQL(strings.Join(parts, "\n;\n")))
 }
 
 func ident(name string) string {
@@ -600,8 +630,8 @@ func TestMigration0010PreservesBaselineAndCreatesKVStore(t *testing.T) {
 
 func TestMigration0011PreservesBaselineAndAddsThreadArchiveRefs(t *testing.T) {
 	migrations := Migrations()
-	if len(migrations) != 11 {
-		t.Fatalf("Migrations() count = %d; want 11", len(migrations))
+	if len(migrations) < 11 {
+		t.Fatalf("Migrations() count = %d; want >= 11", len(migrations))
 	}
 	if migrations[10].Name != "0011_thread_archive_refs.sql" {
 		t.Fatalf("migration 11 name = %q; want 0011_thread_archive_refs.sql", migrations[10].Name)
@@ -614,6 +644,30 @@ func TestMigration0011PreservesBaselineAndAddsThreadArchiveRefs(t *testing.T) {
 	mig11 := normalizeSQL(migrations[10].SQL)
 	if !strings.Contains(mig11, "alter table tasks add column thread_archive_refs jsonb") {
 		t.Errorf("0011_thread_archive_refs.sql missing thread_archive_refs column:\n%s", migrations[10].SQL)
+	}
+}
+
+func TestMigration0012RenamesTasksToThreads(t *testing.T) {
+	migrations := Migrations()
+	if len(migrations) != 12 {
+		t.Fatalf("Migrations() count = %d; want 12", len(migrations))
+	}
+	if migrations[11].Name != "0012_rename_tasks_to_threads.sql" {
+		t.Fatalf("migration 12 name = %q; want 0012_rename_tasks_to_threads.sql", migrations[11].Name)
+	}
+	mig12 := normalizeSQL(migrations[11].SQL)
+	for _, want := range []string{
+		"alter table tasks rename to threads",
+		"alter table task_messages rename to thread_messages",
+		"alter table thread_messages rename column task_id to thread_id",
+		"alter table executions rename column task_id to thread_id",
+		"alter table approval_decisions rename column task_id to thread_id",
+		"alter policy tasks_scope on threads rename to threads_scope",
+		"alter policy task_messages_scope on thread_messages rename to thread_messages_scope",
+	} {
+		if !strings.Contains(mig12, want) {
+			t.Errorf("0012_rename_tasks_to_threads.sql missing %q:\n%s", want, migrations[11].SQL)
+		}
 	}
 }
 

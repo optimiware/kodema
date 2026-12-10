@@ -48,12 +48,12 @@ func TestBrokerOutageDoesNotBlockProgressionAndBacklogDrains(t *testing.T) {
 	}
 	applied := decodeBody[api.PipelineApplyResult](t, result)
 	recorder, result, publicError = restCall(t, handler, http.MethodPost,
-		"/api/v1/projects/project-1/tasks/create-and-start", token,
-		api.TaskCreateAndStartRequest{Title: "broker down", PipelineID: applied.PipelineID}, nil, "start-broker-down")
+		"/api/v1/projects/project-1/threads/create-and-start", token,
+		api.ThreadCreateAndStartRequest{Title: "broker down", PipelineID: applied.PipelineID}, nil, "start-broker-down")
 	if recorder.Code != api.HTTPStatusSuccess {
-		t.Fatalf("task.create_and_start status=%d error=%+v", recorder.Code, publicError)
+		t.Fatalf("thread.create_and_start status=%d error=%+v", recorder.Code, publicError)
 	}
-	started := decodeBody[api.TaskCreateAndStartResult](t, result)
+	started := decodeBody[api.ThreadCreateAndStartResult](t, result)
 
 	// Execution progression is broker-independent.
 	eventually(t, 5*time.Second, func() bool {

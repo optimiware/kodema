@@ -22,7 +22,7 @@ import (
 // Task metadata and conversation bounds. Metadata is one JSON object of string
 // values; conversation bytes use the declared event data bound.
 const (
-	maxTaskMetadataBytes     = 16 << 10
+	maxThreadMetadataBytes   = 16 << 10
 	maxTaskConversationBytes = 64 << 10
 )
 
@@ -79,11 +79,11 @@ func (action AdmittedAction) Validate() error {
 	return nil
 }
 
-// TaskContext is the optional task title/description/conversation/reference/
-// metadata carried by one admission. TaskID is empty for a task-free inline run.
-type TaskContext struct {
-	TaskID       id.TaskID
-	ParentID     id.TaskID
+// ThreadContext is the optional task title/description/conversation/reference/
+// metadata carried by one admission. ThreadID is empty for a thread-free inline run.
+type ThreadContext struct {
+	ThreadID     id.ThreadID
+	ParentID     id.ThreadID
 	Title        string
 	Description  string
 	Conversation []byte
@@ -95,17 +95,17 @@ type TaskContext struct {
 // or the identity of a stored pipeline to select. When both are present, the
 // supplied exact YAML bytes are authoritative: the push trigger resumes a
 // persisted first selection rather than re-reading an edited definition.
-// CompletesTask optionally overrides the pipeline YAML's completes_task setting
+// CompletesThread optionally overrides the pipeline YAML's completes_thread setting
 // (defaulting to true when neither specifies it).
 type AdmitRequest struct {
-	Scope          tenancy.Scope
-	Actor          authorize.Principal
-	Definition     Definition
-	Inputs         map[id.InputKey]string
-	Requirements   []string
-	Task           TaskContext
-	CompletesTask  *bool
-	DefaultTimeout time.Duration
+	Scope           tenancy.Scope
+	Actor           authorize.Principal
+	Definition      Definition
+	Inputs          map[id.InputKey]string
+	Requirements    []string
+	Thread          ThreadContext
+	CompletesThread *bool
+	DefaultTimeout  time.Duration
 }
 
 // AdmissionResult is the immutable admitted snapshot and its ordered actions.
@@ -187,51 +187,51 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 	if err != nil {
 		return AdmissionResult{}, err
 	}
-	metadata, err := validateTaskContext(request.Task)
+	metadata, err := validateThreadContext(request.Thread)
 	if err != nil {
 		return AdmissionResult{}, err
 	}
-	// Task title, description and conversation belong to a task. A task-free
+	// Task title, description and conversation belong to a task. A thread-free
 	// admission carries none, even if a caller supplied stray values.
 	var (
-		parentID     id.TaskID
+		parentID     id.ThreadID
 		title        string
 		description  string
 		conversation []byte
 	)
-	if request.Task.TaskID != "" {
-		parentID = request.Task.ParentID
-		title = request.Task.Title
-		description = request.Task.Description
-		conversation = request.Task.Conversation
+	if request.Thread.ThreadID != "" {
+		parentID = request.Thread.ParentID
+		title = request.Thread.Title
+		description = request.Thread.Description
+		conversation = request.Thread.Conversation
 	}
 	actions, images, secretNames, err := service.admitActions(ctx, request.Scope, request.Actor, parsed.pipeline, resolvedInputs, request.DefaultTimeout)
 	if err != nil {
 		return AdmissionResult{}, err
 	}
-	completesTask := true
-	if parsed.completesTask != nil {
-		completesTask = *parsed.completesTask
+	completesThread := true
+	if parsed.completesThread != nil {
+		completesThread = *parsed.completesThread
 	}
-	if request.CompletesTask != nil {
-		completesTask = *request.CompletesTask
+	if request.CompletesThread != nil {
+		completesThread = *request.CompletesThread
 	}
 	snapshot, err := NewSnapshot(SnapshotInput{
-		YAML:          selected.YAML,
-		Inputs:        resolvedInputs,
-		Env:           parsed.pipeline.Env,
-		Budget:        parsed.pipeline.Budget,
-		Images:        images,
-		SecretNames:   secretNames,
-		Requirements:  request.Requirements,
-		TaskID:        request.Task.TaskID,
-		ParentID:      parentID,
-		Title:         title,
-		Description:   description,
-		Conversation:  conversation,
-		References:    request.Task.References,
-		Metadata:      metadata,
-		CompletesTask: &completesTask,
+		YAML:            selected.YAML,
+		Inputs:          resolvedInputs,
+		Env:             parsed.pipeline.Env,
+		Budget:          parsed.pipeline.Budget,
+		Images:          images,
+		SecretNames:     secretNames,
+		Requirements:    request.Requirements,
+		ThreadID:        request.Thread.ThreadID,
+		ParentID:        parentID,
+		Title:           title,
+		Description:     description,
+		Conversation:    conversation,
+		References:      request.Thread.References,
+		Metadata:        metadata,
+		CompletesThread: &completesThread,
 	})
 	if err != nil {
 		return AdmissionResult{}, err
@@ -614,36 +614,36 @@ func cloneRequest(request definition.Request) definition.Request {
 	return cloned
 }
 
-func validateTaskContext(task TaskContext) (map[string]string, error) {
-	if task.TaskID != "" {
-		if _, err := id.ParseTaskID(string(task.TaskID)); err != nil {
+func validateThreadContext(task ThreadContext) (map[string]string, error) {
+	if task.ThreadID != "" {
+		if _, err := id.ParseThreadID(string(task.ThreadID)); err != nil {
 			return nil, fault.Wrap(fault.InvalidInput, "task id is invalid", err)
 		}
 	}
 	if task.ParentID != "" {
-		if _, err := id.ParseTaskID(string(task.ParentID)); err != nil {
+		if _, err := id.ParseThreadID(string(task.ParentID)); err != nil {
 			return nil, fault.Wrap(fault.InvalidInput, "parent task id is invalid", err)
 		}
 	}
 	if len(task.Conversation) > maxTaskConversationBytes {
 		return nil, fault.New(fault.InvalidInput, fmt.Sprintf("task conversation is %d bytes; at most %d are allowed", len(task.Conversation), maxTaskConversationBytes))
 	}
-	metadata, err := ParseTaskMetadata(task.Metadata)
+	metadata, err := ParseThreadMetadata(task.Metadata)
 	if err != nil {
 		return nil, err
 	}
 	return metadata, nil
 }
 
-// ParseTaskMetadata validates and parses one opaque task metadata JSON object
+// ParseThreadMetadata validates and parses one opaque task metadata JSON object
 // of string values. Invalid JSON, a non-object, a non-string value, a duplicate
 // key, trailing bytes and oversize input are refused as invalid_input.
-func ParseTaskMetadata(raw []byte) (map[string]string, error) {
+func ParseThreadMetadata(raw []byte) (map[string]string, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	if len(raw) > maxTaskMetadataBytes {
-		return nil, fault.New(fault.InvalidInput, fmt.Sprintf("task metadata is %d bytes; at most %d are allowed", len(raw), maxTaskMetadataBytes))
+	if len(raw) > maxThreadMetadataBytes {
+		return nil, fault.New(fault.InvalidInput, fmt.Sprintf("task metadata is %d bytes; at most %d are allowed", len(raw), maxThreadMetadataBytes))
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	token, err := decoder.Token()

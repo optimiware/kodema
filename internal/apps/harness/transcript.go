@@ -29,7 +29,7 @@ type TurnTranscript struct {
 	SessionID   string   `json:"session_id,omitempty"`
 	ExecutionID string   `json:"execution_id,omitempty"`
 	ActionID    string   `json:"action_id,omitempty"`
-	TaskID      string   `json:"task_id,omitempty"`
+	ThreadID    string   `json:"thread_id,omitempty"`
 	Prompt      string   `json:"prompt"`
 	Response    string   `json:"response,omitempty"`
 	ToolSummary []string `json:"tool_summary,omitempty"`
@@ -43,7 +43,7 @@ type TurnTranscript struct {
 type transcriptInput struct {
 	ExecutionID string
 	ActionID    string
-	TaskID      string
+	ThreadID    string
 	Mode        Mode
 	SessionID   string
 	Prompt      string
@@ -168,7 +168,7 @@ func RedactSlice(items []string) []string {
 // recordTurnTranscript stores the secret-redacted JSON transcript artifact in
 // project KV and returns its canonical KV key. Conversation visibility is
 // published exclusively through #140 live thread frames (no duplicate
-// task.comment dual-writing).
+// thread.comment dual-writing).
 func (a *Adapter) recordTurnTranscript(ctx context.Context, in transcriptInput) string {
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultWriteBackTimeout)
 	defer cancel()
@@ -179,7 +179,7 @@ func (a *Adapter) recordTurnTranscript(ctx context.Context, in transcriptInput) 
 		SessionID:   RedactSecrets(in.SessionID),
 		ExecutionID: in.ExecutionID,
 		ActionID:    in.ActionID,
-		TaskID:      in.TaskID,
+		ThreadID:    in.ThreadID,
 		Prompt:      RedactSecrets(in.Prompt),
 		Response:    RedactSecrets(in.Response),
 		ToolSummary: RedactSlice(in.ToolSummary),
@@ -197,7 +197,7 @@ func (a *Adapter) recordTurnTranscript(ctx context.Context, in transcriptInput) 
 			"driver", a.driver.Name(),
 			"execution_id", in.ExecutionID,
 			"action_id", in.ActionID,
-			"task_id", in.TaskID,
+			"thread_id", in.ThreadID,
 			"status", in.Status,
 			"error", err,
 		)
@@ -208,7 +208,7 @@ func (a *Adapter) recordTurnTranscript(ctx context.Context, in transcriptInput) 
 				"driver", a.driver.Name(),
 				"execution_id", in.ExecutionID,
 				"action_id", in.ActionID,
-				"task_id", in.TaskID,
+				"thread_id", in.ThreadID,
 				"status", in.Status,
 				"error", kvErr,
 			)

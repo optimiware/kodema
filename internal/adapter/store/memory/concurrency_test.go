@@ -251,7 +251,7 @@ func TestNoMutableAliasesBetweenInputAndStorage(t *testing.T) {
 
 	originalData := []byte(`{"a":1}`)
 	data := append([]byte(nil), originalData...)
-	envelope := defaultEvent(scope, "event-1", event.TypeTaskCreated, testTaskID)
+	envelope := defaultEvent(scope, "event-1", event.TypeThreadCreated, testThreadID)
 	envelope.Data = data
 	mustExecute(t, s, scope, store.Unit{Events: []event.Envelope{envelope}})
 	data[0] = 'X'
@@ -273,7 +273,7 @@ func TestNoMutableAliasesBetweenInputAndStorage(t *testing.T) {
 		t.Errorf("mutating a returned event changed the stored data to %q", eventsAgain[0].Envelope.Data)
 	}
 
-	audit := defaultAudit(scope, "audit-1", "task.create")
+	audit := defaultAudit(scope, "audit-1", "thread.create")
 	mustExecute(t, s, scope, store.Unit{Audit: []event.Audit{audit}})
 	audits := s.Audit(scope)
 	if len(audits) != 1 {

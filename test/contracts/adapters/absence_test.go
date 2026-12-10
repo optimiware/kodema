@@ -100,7 +100,7 @@ func TestLockAbsenceDeclaration(t *testing.T) {
 	if got := strings.Join(columns, ","); got != "tenant_id,project_id,principal_id" {
 		t.Fatalf("memberships absence key columns = %q; want the declared unique key tenant_id,project_id,principal_id", got)
 	}
-	if _, registered := store.AbsenceKeyColumns("tasks"); registered {
+	if _, registered := store.AbsenceKeyColumns("threads"); registered {
 		t.Fatal("tasks registers an absence-guardable unique key; only memberships is registered")
 	}
 
@@ -161,7 +161,7 @@ func TestUnitValidateRefusesMalformedAbsenceGuard(t *testing.T) {
 		{name: "absence with deadline", lock: store.Lock{Table: "memberships", ExpectAbsent: true, Key: tenantWideKey(), Deadline: &store.DeadlineGuard{Column: "created_at"}}},
 		{name: "absence without key", lock: store.Lock{Table: "memberships", ExpectAbsent: true}},
 		{name: "key without absence", lock: store.Lock{Table: "memberships", Key: tenantWideKey()}},
-		{name: "unregistered table", lock: store.Lock{Table: "tasks", ExpectAbsent: true, Key: tenantWideKey()}},
+		{name: "unregistered table", lock: store.Lock{Table: "threads", ExpectAbsent: true, Key: tenantWideKey()}},
 		{name: "missing project column", lock: store.Lock{Table: "memberships", ExpectAbsent: true, Key: map[string]any{"tenant_id": "tenant-1", "principal_id": "principal-1"}}},
 		{name: "missing principal column", lock: store.Lock{Table: "memberships", ExpectAbsent: true, Key: map[string]any{"tenant_id": "tenant-1", "project_id": "project-1"}}},
 		{name: "extra key column", lock: store.Lock{Table: "memberships", ExpectAbsent: true, Key: map[string]any{"tenant_id": "tenant-1", "project_id": "project-1", "principal_id": "principal-1", "roles": "engineer"}}},
@@ -374,20 +374,20 @@ func TestAbsenceVectorsDetectBrokenReference(t *testing.T) {
 func TestAbsenceGuardsFollowFrozenLockOrder(t *testing.T) {
 	order := store.SchemaDesign().LockOrder
 	membershipRank := indexOfString(order, "memberships")
-	taskRank := indexOfString(order, "tasks")
+	taskRank := indexOfString(order, "threads")
 	if membershipRank < 0 || taskRank < 0 || membershipRank >= taskRank {
 		t.Fatalf("frozen lock order = %v; want memberships before tasks", order)
 	}
 
 	// The input lists the later table first; the plan must reorder.
 	plan, err := referenceAbsencePlan([]store.Lock{
-		{Table: "tasks", IDs: []string{"task-1"}},
+		{Table: "threads", IDs: []string{"task-1"}},
 		membershipAbsenceLock("tenant-1", "project-1", "principal-1"),
 	})
 	if err != nil {
 		t.Fatalf("plan absence guards: %v", err)
 	}
-	if got := []string{plan[0].table, plan[1].table}; !reflect.DeepEqual(got, []string{"memberships", "tasks"}) {
+	if got := []string{plan[0].table, plan[1].table}; !reflect.DeepEqual(got, []string{"memberships", "threads"}) {
 		t.Fatalf("planned lock order = %v; want [memberships tasks]", got)
 	}
 	if plan[0].rank != membershipRank {

@@ -289,7 +289,7 @@ func (fixture *gitHarness) startExecution(t *testing.T, name string) (string, st
 			Timeout: "1h",
 			Commands: []string{
 				// Prove the workload receives no task handoff material for Git.
-				`test ! -e /kodema/task.json`,
+				`test ! -e /kodema/thread.json`,
 				// Hold the execution running while the host pushes with its
 				// live credential.
 				`while [ ! -e /workspace/release ]; do sleep 1; done`,

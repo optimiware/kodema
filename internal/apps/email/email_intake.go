@@ -3,7 +3,7 @@ package email
 // Email-to-task intake.
 //
 // One externally identified RFC822 message creates and starts exactly one
-// diagnostic task through the public `task.create_and_start` operation. The
+// diagnostic task through the public `thread.create_and_start` operation. The
 // trusted configuration selects the tenant, project and pipeline; nothing in
 // the message does. The bounded Message-ID is the only message identity. Its
 // canonical value is the trimmed header token with exactly one surrounding
@@ -80,7 +80,7 @@ var (
 
 // emailCreateAndStartOperation is the one served public operation the intake
 // crosses.
-const emailCreateAndStartOperation = "task.create_and_start"
+const emailCreateAndStartOperation = "thread.create_and_start"
 
 // EmailIntakeConfig is the complete, trusted intake configuration. Every field
 // is required and none of it comes from the message.
@@ -111,7 +111,7 @@ func (config EmailIntakeConfig) validate() error {
 // EmailIntakeResult is the identity of the one created task and execution.
 type EmailIntakeResult struct {
 	MessageID        string
-	TaskID           string
+	ThreadID         string
 	ExecutionID      string
 	LifecycleVersion uint64
 }
@@ -186,7 +186,7 @@ func IntakeEmail(ctx context.Context, config EmailIntakeConfig, source io.Reader
 		return EmailIntakeResult{}, err
 	}
 
-	request := api.TaskCreateAndStartRequest{
+	request := api.ThreadCreateAndStartRequest{
 		ProjectID:   string(config.ProjectID),
 		Title:       parsed.title(),
 		Description: parsed.description,
@@ -204,13 +204,13 @@ func IntakeEmail(ctx context.Context, config EmailIntakeConfig, source io.Reader
 		}
 		return EmailIntakeResult{}, err
 	}
-	committed, ok := decoded.(api.TaskCreateAndStartResult)
+	committed, ok := decoded.(api.ThreadCreateAndStartResult)
 	if !ok {
 		return EmailIntakeResult{}, fmt.Errorf("%s returned an unexpected %T", emailCreateAndStartOperation, decoded)
 	}
 	return EmailIntakeResult{
 		MessageID:        parsed.messageID,
-		TaskID:           committed.TaskID,
+		ThreadID:         committed.ThreadID,
 		ExecutionID:      committed.ExecutionID,
 		LifecycleVersion: committed.LifecycleVersion,
 	}, nil

@@ -13,7 +13,7 @@ package factorytest
 //     ask cancels that execution, clears its credential and records one
 //     question with a durable Git reference. The assigned reviewer answers
 //     from its own inbox; the reply queues exactly one fresh execution with a
-//     new workspace and the updated /kodema/task.json. Its first action loads
+//     new workspace and the updated /kodema/thread.json. Its first action loads
 //     the referenced Git ref and fails when it is absent. The fresh execution
 //     then produces its own candidate and must obtain its own human review
 //     before the protected ref moves; the cancelled execution's answer is not
@@ -78,7 +78,7 @@ type protectedHandoffEvidence struct {
 	fixture *gitHarness
 
 	pipelineID  string
-	taskID      string
+	threadID    string
 	executionID string
 	base        string
 	workRef     string
@@ -128,7 +128,7 @@ func TestProtectedFactoryWaitSurvivesRestart(t *testing.T) {
 	if err != nil || !clearedBefore {
 		t.Fatalf("pre-restart execution credential cleared = %v (%v); want both columns absent", clearedBefore, err)
 	}
-	taskBefore := readProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.taskID)
+	taskBefore := readProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.threadID)
 	if taskBefore.State != "open" || taskBefore.CurrentExecution != executionID || taskBefore.Question != nil {
 		t.Fatalf("pre-restart task = %+v; want open with the waiting execution", taskBefore)
 	}
@@ -173,7 +173,7 @@ func TestProtectedFactoryWaitSurvivesRestart(t *testing.T) {
 		t.Fatalf("post-restart integrate action state = %q; want still unstarted", successor.State)
 	}
 
-	taskAfter := readProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.taskID)
+	taskAfter := readProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.threadID)
 	if taskAfter.State != taskBefore.State || taskAfter.CurrentExecution != taskBefore.CurrentExecution ||
 		taskAfter.LifecycleVersion != taskBefore.LifecycleVersion ||
 		len(taskAfter.ExecutionHistory) != 1 || taskAfter.ExecutionHistory[0] != executionID {
@@ -252,10 +252,10 @@ func testProtectedHandoffReplacesExecution(t *testing.T) {
 
 	// The reviewer is assigned this question, but the ask itself is a
 	// conversation operation by the initiating engineer.
-	asked, waiting := askProtectedHandoff(t, fixture, evidence.taskID,
+	asked, waiting := askProtectedHandoff(t, fixture, evidence.threadID,
 		[]string{protectedHandoffAnswerRef}, "ask-handoff")
 	if asked.QuestionID == "" || asked.QuestionVersion == 0 {
-		t.Fatalf("task.ask returned %+v; want a question identity and version", asked)
+		t.Fatalf("thread.ask returned %+v; want a question identity and version", asked)
 	}
 	if waiting.State != "waiting" || waiting.Question == nil ||
 		waiting.Question.QuestionID != asked.QuestionID ||
@@ -296,29 +296,29 @@ func testProtectedHandoffReplacesExecution(t *testing.T) {
 	// The question is visible only through the assigned reviewer's inbox, and
 	// its references are the durable context pointer the fresh attempt needs.
 	inbox := protectedHandoffWaitingTasks(t, fixture, evidence.reviewerToken)
-	item, ok := protectedHandoffFindWaitingTask(inbox, evidence.taskID)
+	item, ok := protectedHandoffFindWaitingTask(inbox, evidence.threadID)
 	if !ok {
-		t.Fatalf("reviewer inbox has no waiting_task for %q: %+v", evidence.taskID, inbox.Items)
+		t.Fatalf("reviewer inbox has no waiting_thread for %q: %+v", evidence.threadID, inbox.Items)
 	}
 	if item.QuestionID != waiting.Question.QuestionID ||
 		item.Version != waiting.Question.Version ||
 		item.LifecycleVersion != waiting.LifecycleVersion {
-		t.Fatalf("reviewer waiting_task = %+v; want question %q version %d lifecycle %d",
+		t.Fatalf("reviewer waiting_thread = %+v; want question %q version %d lifecycle %d",
 			item, waiting.Question.QuestionID, waiting.Question.Version, waiting.LifecycleVersion)
 	}
 	if len(item.References) != 1 || item.References[0] != protectedHandoffAnswerRef {
-		t.Fatalf("reviewer waiting_task references = %v; want [%s]", item.References, protectedHandoffAnswerRef)
+		t.Fatalf("reviewer waiting_thread references = %v; want [%s]", item.References, protectedHandoffAnswerRef)
 	}
 
 	// The assigned reviewer answers from its own inbox with the durable Git
 	// reference the question named. The reply admits one fresh execution.
-	replied := replyProtectedHandoff(t, fixture, evidence.reviewerToken, evidence.taskID,
+	replied := replyProtectedHandoff(t, fixture, evidence.reviewerToken, evidence.threadID,
 		item, protectedHandoffAnswerRef, "reply-handoff")
 	freshExecutionID := replied.ExecutionID
 	if freshExecutionID == "" || freshExecutionID == oldExecutionID {
 		t.Fatalf("reply execution = %q; want a fresh execution distinct from %q", freshExecutionID, oldExecutionID)
 	}
-	afterReply := readProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.taskID)
+	afterReply := readProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.threadID)
 	if afterReply.State != "open" || afterReply.CurrentExecution != freshExecutionID || afterReply.Question != nil {
 		t.Fatalf("task after reply = %+v; want open with current %q and no question", afterReply, freshExecutionID)
 	}
@@ -351,7 +351,7 @@ func testProtectedHandoffReplacesExecution(t *testing.T) {
 	implementToken := waitProtectedGoldenCredential(t, fixture, freshExecutionID, "implement")
 	snapshot := protectedGoldenRead(t, fixture, implementContainer, protectedGoldenTaskFile)
 	if !strings.Contains(snapshot, `"body":"`+protectedHandoffAnswerRef+`"`) {
-		t.Fatalf("fresh /kodema/task.json does not carry the reply answer: %s", snapshot)
+		t.Fatalf("fresh /kodema/thread.json does not carry the reply answer: %s", snapshot)
 	}
 	restored := protectedGoldenRead(t, fixture, implementContainer, protectedHandoffRestored)
 	if !strings.Contains(restored, protectedHandoffAnswerRef) {
@@ -399,7 +399,7 @@ func testProtectedHandoffReplacesExecution(t *testing.T) {
 		spec:              protectedRefScenarioSpec{pipelineName: protectedHandoffScenario, workRef: protectedHandoffWorkRef, taskTitle: "protected conversation handoff"},
 		gates:             evidence.gates,
 		pipelineID:        evidence.pipelineID,
-		taskID:            evidence.taskID,
+		threadID:          evidence.threadID,
 		executionID:       freshExecutionID,
 		base:              evidence.base,
 		candidate:         candidate,
@@ -418,9 +418,9 @@ func testProtectedHandoffReplacesExecution(t *testing.T) {
 		t.Fatalf("fresh execution state=%q cleanup=%q; want succeeded and complete",
 			flow.finished.State, flow.finished.Cleanup.State)
 	}
-	if flow.finished.TaskID != evidence.taskID || flow.finished.ExecutionID != freshExecutionID {
+	if flow.finished.ThreadID != evidence.threadID || flow.finished.ExecutionID != freshExecutionID {
 		t.Fatalf("fresh execution identity = %+v; want task %q execution %q",
-			flow.finished, evidence.taskID, freshExecutionID)
+			flow.finished, evidence.threadID, freshExecutionID)
 	}
 	if main := fixture.git.RemoteRef(t, factory.GitProjectRepository, gitMainRef); main != candidate {
 		t.Fatalf("protected main = %q; want the fresh candidate %q", main, candidate)
@@ -493,7 +493,7 @@ func testProtectedHandoffMissingContext(t *testing.T) {
 		"protected missing handoff context", protectedHandoffMissingRef)
 	oldExecutionID := evidence.executionID
 
-	asked, waiting := askProtectedHandoff(t, fixture, evidence.taskID,
+	asked, waiting := askProtectedHandoff(t, fixture, evidence.threadID,
 		[]string{protectedHandoffMissingRef}, "ask-handoff-missing")
 	if waiting.State != "waiting" || waiting.Question == nil || waiting.Question.QuestionID != asked.QuestionID {
 		t.Fatalf("waiting task = %+v; want the asked question %q", waiting, asked.QuestionID)
@@ -504,11 +504,11 @@ func testProtectedHandoffMissingContext(t *testing.T) {
 	}
 
 	inbox := protectedHandoffWaitingTasks(t, fixture, evidence.reviewerToken)
-	item, ok := protectedHandoffFindWaitingTask(inbox, evidence.taskID)
+	item, ok := protectedHandoffFindWaitingTask(inbox, evidence.threadID)
 	if !ok {
-		t.Fatalf("reviewer inbox has no waiting_task for %q: %+v", evidence.taskID, inbox.Items)
+		t.Fatalf("reviewer inbox has no waiting_thread for %q: %+v", evidence.threadID, inbox.Items)
 	}
-	replied := replyProtectedHandoff(t, fixture, evidence.reviewerToken, evidence.taskID,
+	replied := replyProtectedHandoff(t, fixture, evidence.reviewerToken, evidence.threadID,
 		item, protectedHandoffMissingRef, "reply-handoff-missing")
 	freshExecutionID := replied.ExecutionID
 	if freshExecutionID == "" || freshExecutionID == oldExecutionID {
@@ -540,8 +540,8 @@ func testProtectedHandoffMissingContext(t *testing.T) {
 		t.Fatalf("the missing-context attempt produced %d protected journal entries; want none", count)
 	}
 
-	task := waitProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.taskID,
-		"task current execution="+freshExecutionID+" failed", func(read api.TaskReadResult) bool {
+	task := waitProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.threadID,
+		"task current execution="+freshExecutionID+" failed", func(read api.ThreadReadResult) bool {
 			return read.State == "open" && read.CurrentExecution == freshExecutionID
 		})
 	if task.Question != nil {
@@ -647,25 +647,25 @@ func runProtectedHandoffScenario(t *testing.T, fixture *gitHarness, pipelineName
 	}
 	evidence.pipelineID = applied.PipelineID
 
-	created := api.TaskCreateResult{}
-	fixture.Decode(fixture.MustREST(fixture.engineerToken, "task.create", api.TaskCreateRequest{
+	created := api.ThreadCreateResult{}
+	fixture.Decode(fixture.MustREST(fixture.engineerToken, "thread.create", api.ThreadCreateRequest{
 		ProjectID:  factory.ProjectID,
 		Title:      taskTitle,
 		PipelineID: applied.PipelineID,
 		Inputs:     inputs,
 	}, nil, "create-"+pipelineName), &created)
-	evidence.taskID = created.TaskID
-	if created.TaskID == "" || created.LifecycleVersion == 0 {
-		t.Fatalf("task.create returned %+v; want a committed task", created)
+	evidence.threadID = created.ThreadID
+	if created.ThreadID == "" || created.LifecycleVersion == 0 {
+		t.Fatalf("thread.create returned %+v; want a committed task", created)
 	}
-	createdRead := readProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.taskID)
-	started := api.TaskStartResult{}
-	fixture.Decode(fixture.MustREST(fixture.engineerToken, "task.start", api.TaskStartRequest{
-		TaskID: evidence.taskID,
+	createdRead := readProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.threadID)
+	started := api.ThreadStartResult{}
+	fixture.Decode(fixture.MustREST(fixture.engineerToken, "thread.start", api.ThreadStartRequest{
+		ThreadID: evidence.threadID,
 	}, &createdRead.LifecycleVersion, "start-"+pipelineName), &started)
 	evidence.executionID = started.ExecutionID
 	if started.ExecutionID == "" {
-		t.Fatalf("task.start returned %+v; want a new execution", started)
+		t.Fatalf("thread.start returned %+v; want a new execution", started)
 	}
 
 	waitProtectedActionRunning(t, fixture, evidence.executionID, protectedHandoffLiveAction)
@@ -676,15 +676,15 @@ func runProtectedHandoffScenario(t *testing.T, fixture *gitHarness, pipelineName
 		t.Fatalf("read the handoff execution workspace: %v (%q)", err, workspace)
 	}
 	evidence.workspaceID = workspace
-	if got := protectedGoldenExec(t, fixture, container, "printenv", "KODEMA_TASK"); got != evidence.taskID {
-		t.Fatalf("handoff KODEMA_TASK = %q; want the task %q", got, evidence.taskID)
+	if got := protectedGoldenExec(t, fixture, container, "printenv", "KODEMA_THREAD"); got != evidence.threadID {
+		t.Fatalf("handoff KODEMA_THREAD = %q; want the task %q", got, evidence.threadID)
 	}
 	snapshot := protectedGoldenRead(t, fixture, container, protectedGoldenTaskFile)
 	if !strings.Contains(snapshot, "[]") {
-		t.Fatalf("initial /kodema/task.json = %q; want the empty conversation array", snapshot)
+		t.Fatalf("initial /kodema/thread.json = %q; want the empty conversation array", snapshot)
 	}
 	if strings.Contains(snapshot, `"body":"`) {
-		t.Fatalf("initial /kodema/task.json already carries an answer: %s", snapshot)
+		t.Fatalf("initial /kodema/thread.json already carries an answer: %s", snapshot)
 	}
 	evidence.scratch = protectedEdgeWaitContainerFile(t, fixture, evidence.executionID, container,
 		protectedHandoffScratch, "live handoff checkpoint execution="+evidence.executionID)
@@ -718,7 +718,7 @@ func protectedHandoffLiveCommands(t *testing.T, fixture *gitHarness, answerRef s
 			"  KODEMA_HANDOFF_AUTH=\"Authorization: Basic $(printf 'kodema:%s' \"$(cat /kodema/secrets/KODEMA_TOKEN)\" | base64 -w0)\" \\\n" +
 			"  git -c http.followRedirects=false --config-env=http.extraHeader=KODEMA_HANDOFF_AUTH \"$@\"\n" +
 			"}",
-		"if grep -Fq " + shellQuoteForSubject(`"body":"`+answerRef+`"`) + " /kodema/task.json 2>/dev/null; then\n" +
+		"if grep -Fq " + shellQuoteForSubject(`"body":"`+answerRef+`"`) + " /kodema/thread.json 2>/dev/null; then\n" +
 			"  test ! -e " + protectedHandoffScratch + " || { printf 'fresh attempt inherited cancelled scratch\\n' >&2; exit 1; }\n" +
 			"  matches=$(git_handoff ls-remote --heads " + shellQuoteForSubject(url) + ")\n" +
 			"  if printf '%s\\n' \"$matches\" | grep -F " + shellQuoteForSubject(answerRef) + " > " + protectedHandoffRestored + "; then\n" +
@@ -736,12 +736,12 @@ func protectedHandoffLiveCommands(t *testing.T, fixture *gitHarness, answerRef s
 
 // askProtectedHandoff asks from the latest task lifecycle version. Only the
 // documented version conflict is retried; nothing was committed by a refusal.
-func askProtectedHandoff(t *testing.T, fixture *gitHarness, taskID string, references []string, key string) (api.TaskAskResult, api.TaskReadResult) {
+func askProtectedHandoff(t *testing.T, fixture *gitHarness, threadID string, references []string, key string) (api.ThreadAskResult, api.ThreadReadResult) {
 	t.Helper()
 	for range 30 {
-		current := readProtectedGoldenTask(t, fixture, fixture.engineerToken, taskID)
-		result, publicError := fixture.REST(fixture.engineerToken, "task.ask", api.TaskAskRequest{
-			TaskID:     taskID,
+		current := readProtectedGoldenTask(t, fixture, fixture.engineerToken, threadID)
+		result, publicError := fixture.REST(fixture.engineerToken, "thread.ask", api.ThreadAskRequest{
+			ThreadID:   threadID,
 			Question:   protectedHandoffQuestion,
 			Assignment: "role/reviewer",
 			References: references,
@@ -751,27 +751,27 @@ func askProtectedHandoff(t *testing.T, fixture *gitHarness, taskID string, refer
 			continue
 		}
 		if publicError.Code != "" {
-			t.Fatalf("task.ask refused: %s (%s)", publicError.Code, publicError.Message)
+			t.Fatalf("thread.ask refused: %s (%s)", publicError.Code, publicError.Message)
 		}
-		var asked api.TaskAskResult
+		var asked api.ThreadAskResult
 		fixture.Decode(result, &asked)
-		return asked, readProtectedGoldenTask(t, fixture, fixture.engineerToken, taskID)
+		return asked, readProtectedGoldenTask(t, fixture, fixture.engineerToken, threadID)
 	}
-	t.Fatalf("task.ask did not converge on a current lifecycle version")
-	return api.TaskAskResult{}, api.TaskReadResult{}
+	t.Fatalf("thread.ask did not converge on a current lifecycle version")
+	return api.ThreadAskResult{}, api.ThreadReadResult{}
 }
 
 // replyProtectedHandoff answers the exact inbox question as the assigned
 // reviewer and returns the admitted fresh execution.
-func replyProtectedHandoff(t *testing.T, fixture *gitHarness, token, taskID string, item api.InboxItem, answer, key string) api.TaskReplyResult {
+func replyProtectedHandoff(t *testing.T, fixture *gitHarness, token, threadID string, item api.InboxItem, answer, key string) api.ThreadReplyResult {
 	t.Helper()
-	result := fixture.MustREST(token, "task.reply", api.TaskReplyRequest{
-		TaskID:                  taskID,
+	result := fixture.MustREST(token, "thread.reply", api.ThreadReplyRequest{
+		ThreadID:                threadID,
 		QuestionID:              item.QuestionID,
 		ExpectedQuestionVersion: item.Version,
 		Answer:                  answer,
 	}, &item.LifecycleVersion, key)
-	var replied api.TaskReplyResult
+	var replied api.ThreadReplyResult
 	fixture.Decode(result, &replied)
 	return replied
 }
@@ -835,24 +835,24 @@ func waitProtectedHandoffActionSucceeded(t *testing.T, fixture *gitHarness, exec
 	t.Fatalf("action %q did not succeed within 2m", name)
 }
 
-// protectedHandoffWaitingTasks reads only the waiting_task inbox kind for one
+// protectedHandoffWaitingTasks reads only the waiting_thread inbox kind for one
 // principal.
-func protectedHandoffWaitingTasks(t *testing.T, fixture *gitHarness, token string) api.TaskInboxResult {
+func protectedHandoffWaitingTasks(t *testing.T, fixture *gitHarness, token string) api.ThreadInboxResult {
 	t.Helper()
-	result := fixture.MustREST(token, "task.inbox", api.TaskInboxRequest{
+	result := fixture.MustREST(token, "thread.inbox", api.ThreadInboxRequest{
 		ProjectID: factory.ProjectID,
-		Kinds:     []string{"waiting_task"},
+		Kinds:     []string{"waiting_thread"},
 	}, nil, "")
-	var inbox api.TaskInboxResult
+	var inbox api.ThreadInboxResult
 	fixture.Decode(result, &inbox)
 	return inbox
 }
 
-// protectedHandoffFindWaitingTask returns the waiting_task item for one exact
+// protectedHandoffFindWaitingTask returns the waiting_thread item for one exact
 // task.
-func protectedHandoffFindWaitingTask(inbox api.TaskInboxResult, taskID string) (api.InboxItem, bool) {
+func protectedHandoffFindWaitingTask(inbox api.ThreadInboxResult, threadID string) (api.InboxItem, bool) {
 	for _, item := range inbox.Items {
-		if item.Kind == "waiting_task" && item.TaskID == taskID {
+		if item.Kind == "waiting_thread" && item.ThreadID == threadID {
 			return item, true
 		}
 	}

@@ -310,7 +310,7 @@ function trimTrailingSlash(url: string): string {
 const KODEMA_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 /**
- * Validates that a Kodema resource identifier (such as `projectId` or `taskId`) conforms
+ * Validates that a Kodema resource identifier (such as `projectId` or `threadId`) conforms
  * to Kodema's ID grammar (`/^[A-Za-z0-9_-]{1,128}$/`) and cannot traverse URL paths.
  */
 export function assertValidKodemaId(value: string, label = "id"): string {

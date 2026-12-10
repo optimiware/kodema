@@ -208,8 +208,8 @@ func (c *fakeThreadClient) jsSubscriptions() []*fakeThreadSub {
 
 func testThreadRoom() thread.Room {
 	return thread.Room{
-		Scope:  testScope(),
-		TaskID: id.TaskID("task-1"),
+		Scope:    testScope(),
+		ThreadID: id.ThreadID("task-1"),
 	}
 }
 
@@ -256,7 +256,7 @@ func TestThreadBusPublishReadPurgeAndRetryDedupe(t *testing.T) {
 	room := testThreadRoom()
 
 	// Tenant-wide room is refused before dialing.
-	badRoom := thread.Room{Scope: tenancy.Scope{TenantID: "tenant-a"}, TaskID: "task-1"}
+	badRoom := thread.Room{Scope: tenancy.Scope{TenantID: "tenant-a"}, ThreadID: "task-1"}
 	if _, err := bus.PublishFrame(context.Background(), badRoom, testThreadFrame("f-bad", "nope")); err == nil {
 		t.Fatal("accepted tenant-wide room")
 	} else {
@@ -301,7 +301,7 @@ func TestThreadBusPublishReadPurgeAndRetryDedupe(t *testing.T) {
 	}
 
 	// Corrupt stored Seq in JSON to prove ReadFrames overwrites with authoritative msg.Seq.
-	subj, _ := nats.ThreadSubject(room.Scope, room.TaskID)
+	subj, _ := nats.ThreadSubject(room.Scope, room.ThreadID)
 	healthy.tmu.Lock()
 	healthy.stored[subj] = []nats.ThreadMessage{healthy.stored[subj][1], healthy.stored[subj][0]}
 	healthy.tmu.Unlock()
@@ -319,7 +319,7 @@ func TestThreadBusPublishReadPurgeAndRetryDedupe(t *testing.T) {
 		t.Fatalf("PublishLive: %v", err)
 	}
 	coreCalls := healthy.coreCalls()
-	wantLiveSubj, _ := nats.ThreadLiveSubject(room.Scope, room.TaskID)
+	wantLiveSubj, _ := nats.ThreadLiveSubject(room.Scope, room.ThreadID)
 	if len(coreCalls) != 1 || coreCalls[0].subject != wantLiveSubj {
 		t.Fatalf("coreCalls = %+v; want 1 call on %q", coreCalls, wantLiveSubj)
 	}
@@ -396,8 +396,8 @@ func TestThreadBusSubscribeOrderReplayLiveAndCaughtUp(t *testing.T) {
 	order := client.subOrder()
 	wantInv, _ := nats.InvalidationSubject(room.Scope)
 	wantTenantInv, _ := nats.InvalidationSubject(tenancy.Scope{TenantID: room.Scope.TenantID})
-	wantLive, _ := nats.ThreadLiveSubject(room.Scope, room.TaskID)
-	wantJS, _ := nats.ThreadSubject(room.Scope, room.TaskID)
+	wantLive, _ := nats.ThreadLiveSubject(room.Scope, room.ThreadID)
+	wantJS, _ := nats.ThreadSubject(room.Scope, room.ThreadID)
 	if len(order) != 4 ||
 		order[0] != "core:"+string(wantInv) ||
 		order[1] != "core:"+string(wantTenantInv) ||

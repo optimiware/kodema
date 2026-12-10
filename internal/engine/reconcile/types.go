@@ -103,9 +103,9 @@ type PrepareRequest struct {
 	// ActionName is the admitted action slug supplied as KODEMA_ACTION. It is
 	// deliberately not the action id.
 	ActionName id.ActionName
-	// TaskID is the admitted task identity supplied as KODEMA_TASK. It is empty
-	// when the execution is task-free, in which case the adapter omits it.
-	TaskID id.TaskID
+	// ThreadID is the admitted task identity supplied as KODEMA_THREAD. It is empty
+	// when the execution is thread-free, in which case the adapter omits it.
+	ThreadID id.ThreadID
 	// Container is the admitted declaration with a pinned image and the
 	// pipeline-level environment defaults merged under the action environment
 	// (action precedence, defaults first in declaration order).
@@ -123,10 +123,10 @@ type PrepareRequest struct {
 	Inputs map[id.InputKey]string
 	// Outputs are the settled outputs of earlier succeeded actions only.
 	Outputs map[id.ActionName]engine.Outputs
-	// Task is the opaque admitted task snapshot; nil when task-free.
+	// Task is the opaque admitted task snapshot; nil when thread-free.
 	Task []byte
 	// TaskFiles are optional opaque admitted task files materialized under
-	// /kodema/task/<name>; nil when task-free.
+	// /kodema/thread/<name>; nil when thread-free.
 	TaskFiles map[string][]byte
 	// Credential is the current execution credential material. It is never
 	// logged.

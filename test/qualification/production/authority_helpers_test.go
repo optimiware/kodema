@@ -291,7 +291,7 @@ func expectPublicRefusal(t *testing.T, err error, status int, code string) {
 	}
 }
 
-// startInlineExecution admits one task-free inline pipeline through the
+// startInlineExecution admits one thread-free inline pipeline through the
 // alternate pipeline.start binding and returns the execution identity.
 func startInlineExecution(ctx context.Context, client *API, token Secret, projectID string, document []byte, idempotencyKey string) (string, error) {
 	if projectID == "" {
@@ -312,7 +312,7 @@ func startInlineExecution(ctx context.Context, client *API, token Secret, projec
 	return started.ExecutionID, nil
 }
 
-// mcpStartInlineExecution admits one task-free inline pipeline through the MCP
+// mcpStartInlineExecution admits one thread-free inline pipeline through the MCP
 // tools/call surface and returns the execution identity.
 func mcpStartInlineExecution(ctx context.Context, client *API, token Secret, projectID string, document []byte, idempotencyKey string) (string, error) {
 	if projectID == "" {

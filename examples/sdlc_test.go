@@ -109,8 +109,8 @@ func TestSDLCStarterExamplesMatchScaffoldAndValidate(t *testing.T) {
 		}
 
 		impl := byName["implement.yaml"]
-		if !strings.Contains(rawByName["implement.yaml"], "\ncompletes_task: false\n") {
-			t.Fatalf("implement.yaml must declare completes_task: false")
+		if !strings.Contains(rawByName["implement.yaml"], "\ncompletes_thread: false\n") {
+			t.Fatalf("implement.yaml must declare completes_thread: false")
 		}
 		assertKinds(t, "sdlc/implement.yaml", impl, "container")
 		for _, out := range []string{"branch", "candidate", "summary_key"} {
@@ -120,8 +120,8 @@ func TestSDLCStarterExamplesMatchScaffoldAndValidate(t *testing.T) {
 		}
 
 		vm := byName["verify-and-merge.yaml"]
-		if !strings.Contains(rawByName["verify-and-merge.yaml"], "\ncompletes_task: false\n") {
-			t.Fatalf("verify-and-merge.yaml must declare completes_task: false")
+		if !strings.Contains(rawByName["verify-and-merge.yaml"], "\ncompletes_thread: false\n") {
+			t.Fatalf("verify-and-merge.yaml must declare completes_thread: false")
 		}
 		assertKinds(t, "sdlc/verify-and-merge.yaml", vm, "container", "request", "container")
 		defaults := make(map[string]string, len(vm.InputSpecs))
@@ -144,8 +144,8 @@ func TestSDLCStarterExamplesMatchScaffoldAndValidate(t *testing.T) {
 		}
 
 		bp := byName["build-and-publish.yaml"]
-		if !strings.Contains(rawByName["build-and-publish.yaml"], "\ncompletes_task: true\n") {
-			t.Fatalf("build-and-publish.yaml must declare completes_task: true")
+		if !strings.Contains(rawByName["build-and-publish.yaml"], "\ncompletes_thread: true\n") {
+			t.Fatalf("build-and-publish.yaml must declare completes_thread: true")
 		}
 		assertKinds(t, "sdlc/build-and-publish.yaml", bp, "container", "container")
 		if !hasOutput(bp.Actions[0], "artifact") {
@@ -180,14 +180,14 @@ func TestSDLCStarterExamplesMatchScaffoldAndValidate(t *testing.T) {
 // TestSDLCStarterHermeticLifecycleEndToEnd executes the canonical 3-pipeline
 // Reference SDLC (`implement.yaml` -> `verify-and-merge.yaml` ->
 // `build-and-publish.yaml`) hermetically against Kodema's real Shell + Kernel:
-//   - Stage 1 (`implement.yaml`) runs with `completes_task: false` (task stays open),
+//   - Stage 1 (`implement.yaml`) runs with `completes_thread: false` (task stays open),
 //   - Stage 2 (`verify-and-merge.yaml`) runs `verify` -> `review` (`revise` appends
 //     feedback without alerting `role/operator`),
 //   - Stage 2 re-runs and settles `review` with `pass` -> immediately advances to
 //     same-execution `merge` (verifying `@execution` approval via `actor.verify`
 //     with NO `service/merge-coordinator` and NO `decision_id` plumbing),
 //   - Stage 3 (`build-and-publish.yaml`) builds & publishes `build.artifact` and
-//     automatically closes the task (`completes_task: true` -> `done`).
+//     automatically closes the task (`completes_thread: true` -> `done`).
 func TestSDLCStarterHermeticLifecycleEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -354,7 +354,7 @@ func TestSDLCStarterHermeticLifecycleEndToEnd(t *testing.T) {
 				ContentType: "text/plain",
 			}, nil, "kv-summary-"+string(prep.Identity.ExecutionID))
 			submitOutputs(map[string]string{
-				"branch":      "refs/heads/work/" + string(prep.TaskID),
+				"branch":      "refs/heads/work/" + string(prep.ThreadID),
 				"candidate":   candV1,
 				"summary_key": putRes.Key,
 			})
@@ -458,9 +458,9 @@ func TestSDLCStarterHermeticLifecycleEndToEnd(t *testing.T) {
 	verifyMergeID := applyPipeline("verify-and-merge", "sdlc/verify-and-merge.yaml")
 	buildPublishID := applyPipeline("build-and-publish", "sdlc/build-and-publish.yaml")
 
-	// Stage 1: Implement (`completes_task: false`).
-	stage1 := invokeSDLC[api.TaskCreateAndStartRequest, api.TaskCreateAndStartResult](
-		t, ctx, adminTr, "task.create_and_start", api.TaskCreateAndStartRequest{
+	// Stage 1: Implement (`completes_thread: false`).
+	stage1 := invokeSDLC[api.ThreadCreateAndStartRequest, api.ThreadCreateAndStartResult](
+		t, ctx, adminTr, "thread.create_and_start", api.ThreadCreateAndStartRequest{
 			ProjectID:  projectID,
 			Title:      "Starter 3-pipeline SDLC dry run",
 			PipelineID: implID,
@@ -474,17 +474,17 @@ func TestSDLCStarterHermeticLifecycleEndToEnd(t *testing.T) {
 	}, "stage 1 succeeded")
 	implOut := exec1.Actions[0].Outputs
 
-	taskAfter1 := invokeSDLC[api.TaskReadRequest, api.TaskReadResult](
-		t, ctx, adminTr, "task.read", api.TaskReadRequest{TaskID: stage1.TaskID}, nil, "",
+	taskAfter1 := invokeSDLC[api.ThreadReadRequest, api.ThreadReadResult](
+		t, ctx, adminTr, "thread.read", api.ThreadReadRequest{ThreadID: stage1.ThreadID}, nil, "",
 	)
 	if taskAfter1.State != "open" {
 		t.Fatalf("task state after stage 1 = %q; want open", taskAfter1.State)
 	}
 
 	// Stage 2 (attempt 1): Revise decision keeps task open without operator alert.
-	stage2v1 := invokeSDLC[api.TaskStartRequest, api.TaskStartResult](
-		t, ctx, adminTr, "task.start", api.TaskStartRequest{
-			TaskID:     stage1.TaskID,
+	stage2v1 := invokeSDLC[api.ThreadStartRequest, api.ThreadStartResult](
+		t, ctx, adminTr, "thread.start", api.ThreadStartRequest{
+			ThreadID:   stage1.ThreadID,
 			PipelineID: verifyMergeID,
 			Inputs: map[string]string{
 				"repository":    "shop",
@@ -502,25 +502,25 @@ func TestSDLCStarterHermeticLifecycleEndToEnd(t *testing.T) {
 		return res.State == "failed"
 	}, "stage 2 v1 revised")
 
-	taskAfterRevise := invokeSDLC[api.TaskReadRequest, api.TaskReadResult](
-		t, ctx, adminTr, "task.read", api.TaskReadRequest{TaskID: stage1.TaskID}, nil, "",
+	taskAfterRevise := invokeSDLC[api.ThreadReadRequest, api.ThreadReadResult](
+		t, ctx, adminTr, "thread.read", api.ThreadReadRequest{ThreadID: stage1.ThreadID}, nil, "",
 	)
 	if taskAfterRevise.State != "open" {
 		t.Fatalf("task state after revise = %q; want open", taskAfterRevise.State)
 	}
-	operatorInbox := invokeSDLC[api.TaskInboxRequest, api.TaskInboxResult](
-		t, ctx, operatorTr, "task.inbox", api.TaskInboxRequest{ProjectID: projectID}, nil, "",
+	operatorInbox := invokeSDLC[api.ThreadInboxRequest, api.ThreadInboxResult](
+		t, ctx, operatorTr, "thread.inbox", api.ThreadInboxRequest{ProjectID: projectID}, nil, "",
 	)
 	for _, item := range operatorInbox.Items {
-		if item.Kind == "failed_task" && item.TaskID == stage1.TaskID {
-			t.Fatalf("operator inbox should not receive failed_task after revise: %+v", item)
+		if item.Kind == "failed_thread" && item.ThreadID == stage1.ThreadID {
+			t.Fatalf("operator inbox should not receive failed_thread after revise: %+v", item)
 		}
 	}
 
 	// Stage 2 (attempt 2): Approve -> same-execution merge runs automatically.
-	stage2v2 := invokeSDLC[api.TaskStartRequest, api.TaskStartResult](
-		t, ctx, adminTr, "task.start", api.TaskStartRequest{
-			TaskID:     stage1.TaskID,
+	stage2v2 := invokeSDLC[api.ThreadStartRequest, api.ThreadStartResult](
+		t, ctx, adminTr, "thread.start", api.ThreadStartRequest{
+			ThreadID:   stage1.ThreadID,
 			PipelineID: verifyMergeID,
 			Inputs: map[string]string{
 				"repository":    "shop",
@@ -543,17 +543,17 @@ func TestSDLCStarterHermeticLifecycleEndToEnd(t *testing.T) {
 	if got := exec2.Actions[2].Outputs["commit"]; got != mergedSHA {
 		t.Fatalf("stage 2 merge.commit = %q; want %q", got, mergedSHA)
 	}
-	taskAfter2 := invokeSDLC[api.TaskReadRequest, api.TaskReadResult](
-		t, ctx, adminTr, "task.read", api.TaskReadRequest{TaskID: stage1.TaskID}, nil, "",
+	taskAfter2 := invokeSDLC[api.ThreadReadRequest, api.ThreadReadResult](
+		t, ctx, adminTr, "thread.read", api.ThreadReadRequest{ThreadID: stage1.ThreadID}, nil, "",
 	)
 	if taskAfter2.State != "open" {
-		t.Fatalf("task state after stage 2 (completes_task: false) = %q; want open", taskAfter2.State)
+		t.Fatalf("task state after stage 2 (completes_thread: false) = %q; want open", taskAfter2.State)
 	}
 
-	// Stage 3: Build once & publish immutable artifact (`completes_task: true`).
-	stage3 := invokeSDLC[api.TaskStartRequest, api.TaskStartResult](
-		t, ctx, adminTr, "task.start", api.TaskStartRequest{
-			TaskID:     stage1.TaskID,
+	// Stage 3: Build once & publish immutable artifact (`completes_thread: true`).
+	stage3 := invokeSDLC[api.ThreadStartRequest, api.ThreadStartResult](
+		t, ctx, adminTr, "thread.start", api.ThreadStartRequest{
+			ThreadID:   stage1.ThreadID,
 			PipelineID: buildPublishID,
 			Inputs: map[string]string{
 				"repository": "shop",
@@ -569,16 +569,16 @@ func TestSDLCStarterHermeticLifecycleEndToEnd(t *testing.T) {
 	}
 
 	deadline := time.Now().Add(5 * time.Second)
-	var finalTask api.TaskReadResult
+	var finalTask api.ThreadReadResult
 	for {
-		finalTask = invokeSDLC[api.TaskReadRequest, api.TaskReadResult](
-			t, ctx, adminTr, "task.read", api.TaskReadRequest{TaskID: stage1.TaskID}, nil, "",
+		finalTask = invokeSDLC[api.ThreadReadRequest, api.ThreadReadResult](
+			t, ctx, adminTr, "thread.read", api.ThreadReadRequest{ThreadID: stage1.ThreadID}, nil, "",
 		)
 		if finalTask.State == "done" {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("final task state after stage 3 (completes_task: true) = %q; want done", finalTask.State)
+			t.Fatalf("final task state after stage 3 (completes_thread: true) = %q; want done", finalTask.State)
 		}
 		time.Sleep(15 * time.Millisecond)
 	}

@@ -59,7 +59,7 @@ func (bus *ThreadBus) PublishFrame(ctx context.Context, room thread.Room, frame 
 	if err := frame.ValidateForPublish(); err != nil {
 		return thread.PublishResult{}, err
 	}
-	subject, err := ThreadSubject(room.Scope, room.TaskID)
+	subject, err := ThreadSubject(room.Scope, room.ThreadID)
 	if err != nil {
 		return thread.PublishResult{}, err
 	}
@@ -126,7 +126,7 @@ func (bus *ThreadBus) PublishLive(ctx context.Context, room thread.Room, liveFra
 	if err := liveFrame.Validate(); err != nil {
 		return err
 	}
-	subject, err := ThreadLiveSubject(room.Scope, room.TaskID)
+	subject, err := ThreadLiveSubject(room.Scope, room.ThreadID)
 	if err != nil {
 		return err
 	}
@@ -160,7 +160,7 @@ func (bus *ThreadBus) ReadFrames(ctx context.Context, room thread.Room, afterSeq
 	if err := room.Validate(); err != nil {
 		return nil, err
 	}
-	subject, err := ThreadSubject(room.Scope, room.TaskID)
+	subject, err := ThreadSubject(room.Scope, room.ThreadID)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +205,7 @@ func (bus *ThreadBus) Purge(ctx context.Context, room thread.Room) error {
 	if err := room.Validate(); err != nil {
 		return err
 	}
-	subject, err := ThreadSubject(room.Scope, room.TaskID)
+	subject, err := ThreadSubject(room.Scope, room.ThreadID)
 	if err != nil {
 		return err
 	}
@@ -245,7 +245,7 @@ func (bus *ThreadBus) Subscribe(ctx context.Context, room thread.Room, opts thre
 	if err := ctx.Err(); err != nil {
 		return nil, fault.Wrap(fault.DeadlineExpired, "thread subscription was canceled", err)
 	}
-	threadSubject, err := ThreadSubject(room.Scope, room.TaskID)
+	threadSubject, err := ThreadSubject(room.Scope, room.ThreadID)
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +259,7 @@ func (bus *ThreadBus) Subscribe(ctx context.Context, room thread.Room, opts thre
 	}
 	var liveSubject Subject
 	if opts.IncludeLive {
-		liveSubject, err = ThreadLiveSubject(room.Scope, room.TaskID)
+		liveSubject, err = ThreadLiveSubject(room.Scope, room.ThreadID)
 		if err != nil {
 			return nil, err
 		}

@@ -334,12 +334,12 @@ func TestStageCrossTenantIsolation(t *testing.T) {
 	}{
 		{"tenant B reading tenant A's pipeline", runtime.B.Admin, "pipeline.read", api.PipelineReadRequest{ProjectID: runtime.A.ProjectID, PipelineID: pipelineA.PipelineID}},
 		{"tenant A reading tenant B's pipeline", runtime.A.Admin, "pipeline.read", api.PipelineReadRequest{ProjectID: runtime.B.ProjectID, PipelineID: pipelineB.PipelineID}},
-		{"tenant B reading tenant A's task", runtime.B.Admin, "task.read", api.TaskReadRequest{TaskID: taskA}},
-		{"tenant A reading tenant B's task", runtime.A.Admin, "task.read", api.TaskReadRequest{TaskID: taskB}},
+		{"tenant B reading tenant A's task", runtime.B.Admin, "thread.read", api.ThreadReadRequest{ThreadID: taskA}},
+		{"tenant A reading tenant B's task", runtime.A.Admin, "thread.read", api.ThreadReadRequest{ThreadID: taskB}},
 		{"tenant B reading tenant A's execution", runtime.B.Admin, "execution.inspect", api.ExecutionInspectRequest{ExecutionID: executionA}},
 		{"tenant A reading tenant B's execution", runtime.A.Admin, "execution.inspect", api.ExecutionInspectRequest{ExecutionID: executionB}},
 		{"tenant B listing tenant A's executions", runtime.B.Admin, "execution.list", api.ExecutionListRequest{ProjectID: runtime.A.ProjectID}},
-		{"tenant B reading tenant A's inbox", runtime.B.Admin, "task.inbox", api.TaskInboxRequest{ProjectID: runtime.A.ProjectID}},
+		{"tenant B reading tenant A's inbox", runtime.B.Admin, "thread.inbox", api.ThreadInboxRequest{ProjectID: runtime.A.ProjectID}},
 		{"tenant B reading tenant A's events", runtime.B.Admin, "event.read", api.EventReadRequest{ProjectID: runtime.A.ProjectID}},
 		{"tenant A reading tenant B's events", runtime.A.Admin, "event.read", api.EventReadRequest{ProjectID: runtime.B.ProjectID}},
 		{"tenant B unsubscribing tenant A's events", runtime.B.Admin, "event.subscribe", api.EventSubscribeRequest{ProjectID: runtime.A.ProjectID}},
@@ -349,7 +349,7 @@ func TestStageCrossTenantIsolation(t *testing.T) {
 		{"tenant A reading tenant B's logs", runtime.A.Admin, "execution.logs.read", api.ExecutionLogsReadRequest{ExecutionID: executionB, ActionID: inspectionB.Actions[0].ActionID, Stream: "stdout"}},
 		{"tenant A's service token reading tenant B's executions", serviceA.Token, "execution.list", api.ExecutionListRequest{ProjectID: runtime.B.ProjectID}},
 		{"tenant B's service token reading tenant A's executions", serviceB.Token, "execution.list", api.ExecutionListRequest{ProjectID: runtime.A.ProjectID}},
-		{"tenant A's execution token reading tenant B's task", credentialA, "task.read", api.TaskReadRequest{TaskID: taskB}},
+		{"tenant A's execution token reading tenant B's task", credentialA, "thread.read", api.ThreadReadRequest{ThreadID: taskB}},
 	}
 	for _, read := range foreignReads {
 		t.Run(read.name, func(t *testing.T) {
@@ -381,11 +381,11 @@ func TestStageCrossTenantIsolation(t *testing.T) {
 		{"tenant B deleting tenant A's pipeline", runtime.B.Admin, "pipeline.delete",
 			api.PipelineDeleteRequest{ProjectID: runtime.A.ProjectID, PipelineID: pipelineA.PipelineID},
 			"q02-foreign-pipeline-delete-" + nonce, pipelineA.Version},
-		{"tenant B commenting on tenant A's task", runtime.B.Admin, "task.comment",
-			api.TaskCommentRequest{TaskID: taskA, Body: "foreign comment"},
+		{"tenant B commenting on tenant A's task", runtime.B.Admin, "thread.comment",
+			api.ThreadCommentRequest{ThreadID: taskA, Body: "foreign comment"},
 			"q02-foreign-task-comment-" + nonce, 1},
-		{"tenant B cancelling tenant A's task", runtime.B.Admin, "task.cancel",
-			api.TaskCancelRequest{TaskID: taskA},
+		{"tenant B cancelling tenant A's task", runtime.B.Admin, "thread.cancel",
+			api.ThreadCancelRequest{ThreadID: taskA},
 			"q02-foreign-task-cancel-" + nonce, 1},
 		{"tenant B cancelling tenant A's execution", runtime.B.Admin, "execution.cancel",
 			api.ExecutionCancelRequest{ExecutionID: executionA},
@@ -435,7 +435,7 @@ func TestStageCrossTenantIsolation(t *testing.T) {
 	if _, err := isolationGet(ctx, runtime.API, runtime.A.Admin, "pipeline.read", api.PipelineReadRequest{ProjectID: runtime.A.ProjectID, PipelineID: pipelineA.PipelineID}); err != nil {
 		t.Fatalf("tenant A's own pipeline read was refused: %v", err)
 	}
-	if _, err := isolationGet(ctx, runtime.API, runtime.B.Admin, "task.read", api.TaskReadRequest{TaskID: taskB}); err != nil {
+	if _, err := isolationGet(ctx, runtime.API, runtime.B.Admin, "thread.read", api.ThreadReadRequest{ThreadID: taskB}); err != nil {
 		t.Fatalf("tenant B's own task read was refused: %v", err)
 	}
 	if _, err := isolationGet(ctx, runtime.API, runtime.A.Admin, "execution.logs.read",
@@ -465,7 +465,7 @@ func TestStageCrossTenantIsolation(t *testing.T) {
 	if _, err := isolationGet(ctx, runtime.API, runtime.A.Admin, "pipeline.read", api.PipelineReadRequest{ProjectID: runtime.A.ProjectID, PipelineID: pipelineA.PipelineID}); err != nil {
 		t.Fatalf("tenant A's pipeline disappeared after foreign mutations: %v", err)
 	}
-	if _, err := isolationGet(ctx, runtime.API, runtime.A.Admin, "task.read", api.TaskReadRequest{TaskID: taskA}); err != nil {
+	if _, err := isolationGet(ctx, runtime.API, runtime.A.Admin, "thread.read", api.ThreadReadRequest{ThreadID: taskA}); err != nil {
 		t.Fatalf("tenant A's task disappeared after foreign mutations: %v", err)
 	}
 	if _, err := isolationGet(ctx, runtime.API, serviceA.Token, "execution.list", api.ExecutionListRequest{ProjectID: runtime.A.ProjectID}); err != nil {
@@ -552,15 +552,15 @@ func isolationCreateTask(t *testing.T, stage *resilienceStage, title string) str
 	if err != nil {
 		t.Fatalf("generate the task key: %v", err)
 	}
-	result, err := resilienceMutateResult(ctx, stage, "task.create", api.TaskCreateRequest{ProjectID: stage.Config.ProjectID, Title: title}, key)
+	result, err := resilienceMutateResult(ctx, stage, "thread.create", api.ThreadCreateRequest{ProjectID: stage.Config.ProjectID, Title: title}, key)
 	if err != nil {
 		t.Fatalf("create task %q: %v", title, err)
 	}
-	created, err := decodeStageResult[api.TaskCreateResult](result, "task.create")
+	created, err := decodeStageResult[api.ThreadCreateResult](result, "thread.create")
 	if err != nil {
-		t.Fatalf("decode task.create: %v", err)
+		t.Fatalf("decode thread.create: %v", err)
 	}
-	return created.TaskID
+	return created.ThreadID
 }
 
 // isolationPublishEvent publishes one custom observation and returns its id.

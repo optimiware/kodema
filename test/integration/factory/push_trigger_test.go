@@ -290,7 +290,7 @@ actions:
 }
 
 // factoryInlineStart posts one inline-YAML pipeline.start through the public
-// client transport, which selects the task-free alternate REST binding
+// client transport, which selects the thread-free alternate REST binding
 // (/api/v1/projects/{project}/executions) when the input carries YAML. The
 // shared harness edge helper expands only canonical routes, and this regression
 // needs a real ordinary start receipt.

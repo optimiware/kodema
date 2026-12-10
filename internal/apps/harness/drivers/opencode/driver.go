@@ -136,7 +136,7 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 		Agent:         req.Agent,
 		ExecutionID:   req.ExecutionID,
 		ActionID:      req.ActionID,
-		TaskID:        req.TaskID,
+		ThreadID:      req.ThreadID,
 		DisabledTools: req.DisabledTools,
 		MCPServers:    req.MCPServers,
 	}

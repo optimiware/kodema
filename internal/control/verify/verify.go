@@ -447,8 +447,8 @@ func matchesDecisionApproval(input Attempt, actor identity.Principal, decisionCt
 	if !subjectMatchesApproval(input.Operation, input.Subject, decision.Subject) {
 		return false
 	}
-	if decision.TaskID != "" {
-		if decisionCtx.TaskState == "" || decisionCtx.TaskState == "cancelled" {
+	if decision.ThreadID != "" {
+		if decisionCtx.ThreadState == "" || decisionCtx.ThreadState == "cancelled" {
 			return false
 		}
 	}
@@ -460,7 +460,7 @@ func matchesDecisionApproval(input Attempt, actor identity.Principal, decisionCt
 		if decision.ExecutionID == actor.ExecutionID {
 			return true
 		}
-		return decision.TaskID != "" && decisionCtx.ActorTaskID != "" && decisionCtx.ActorTaskID == decision.TaskID
+		return decision.ThreadID != "" && decisionCtx.ActorThreadID != "" && decisionCtx.ActorThreadID == decision.ThreadID
 	case identity.KindService:
 		if !actor.Enabled || !actor.Scope.Contains(input.Scope) {
 			return false

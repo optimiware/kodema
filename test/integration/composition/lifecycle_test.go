@@ -21,12 +21,12 @@ func TestCancelRunningExecutionConfirmsStop(t *testing.T) {
 	environment.grantEngineer("admin-1", projectID)
 	pipelineID := environment.applyPipeline("build")
 
-	started := environment.mustInvoke(projectToken, "task.create_and_start", api.TaskCreateAndStartRequest{
+	started := environment.mustInvoke(projectToken, "thread.create_and_start", api.ThreadCreateAndStartRequest{
 		ProjectID:  projectID,
 		Title:      "cancel me",
 		PipelineID: pipelineID,
 	}, nil, "cancel-task-start")
-	var task api.TaskCreateAndStartResult
+	var task api.ThreadCreateAndStartResult
 	environment.decode(started, &task)
 	environment.eventually(10*time.Second, func() bool { return runtime.startCount() == 1 })
 
@@ -168,12 +168,12 @@ func TestBrokerOutageKeepsProgressionAndDrainsOriginalEvents(t *testing.T) {
 	environment.grantEngineer("admin-1", projectID)
 	pipelineID := environment.applyPipeline("build")
 
-	started := environment.mustInvoke(projectToken, "task.create_and_start", api.TaskCreateAndStartRequest{
+	started := environment.mustInvoke(projectToken, "thread.create_and_start", api.ThreadCreateAndStartRequest{
 		ProjectID:  projectID,
 		Title:      "broker outage",
 		PipelineID: pipelineID,
 	}, nil, "broker-outage-start")
-	var task api.TaskCreateAndStartResult
+	var task api.ThreadCreateAndStartResult
 	environment.decode(started, &task)
 
 	environment.eventually(10*time.Second, func() bool {
@@ -226,12 +226,12 @@ func TestGracefulRestartResumesWithoutReplayingAnUncertainLaunch(t *testing.T) {
 	first.grantEngineer("admin-1", projectID)
 	pipelineID := first.applyPipeline("build")
 
-	started := first.mustInvoke(projectToken, "task.create_and_start", api.TaskCreateAndStartRequest{
+	started := first.mustInvoke(projectToken, "thread.create_and_start", api.ThreadCreateAndStartRequest{
 		ProjectID:  projectID,
 		Title:      "restart me",
 		PipelineID: pipelineID,
 	}, nil, "restart-task-start")
-	var task api.TaskCreateAndStartResult
+	var task api.ThreadCreateAndStartResult
 	first.decode(started, &task)
 	first.eventually(10*time.Second, func() bool { return firstRuntime.startCount() == 1 })
 
@@ -258,8 +258,8 @@ func TestGracefulRestartResumesWithoutReplayingAnUncertainLaunch(t *testing.T) {
 
 	// Persisted state stayed consistent: the task and its single execution are
 	// still readable after the restart.
-	read := second.mustInvoke(projectToken, "task.read", api.TaskReadRequest{TaskID: task.TaskID}, nil, "")
-	var view api.TaskReadResult
+	read := second.mustInvoke(projectToken, "thread.read", api.ThreadReadRequest{ThreadID: task.ThreadID}, nil, "")
+	var view api.ThreadReadResult
 	second.decode(read, &view)
 	if view.CurrentExecution != task.ExecutionID || len(view.ExecutionHistory) != 1 {
 		t.Fatalf("restarted task = %+v; want execution %q", view, task.ExecutionID)

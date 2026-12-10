@@ -202,12 +202,12 @@ func (s *fakeThreadStream) PurgeSubject(ctx context.Context, subject string) err
 	return nil
 }
 
-func testThreadSubject(t *testing.T, taskID id.TaskID) broker.Subject {
+func testThreadSubject(t *testing.T, threadID id.ThreadID) broker.Subject {
 	t.Helper()
 	subj, err := broker.ThreadSubject(tenancy.Scope{
 		TenantID:  id.TenantID("tenant-a"),
 		ProjectID: id.ProjectID("project-1"),
-	}, taskID)
+	}, threadID)
 	if err != nil {
 		t.Fatalf("ThreadSubject: %v", err)
 	}

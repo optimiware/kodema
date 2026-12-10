@@ -13,13 +13,13 @@ unnecessary infrastructure:
 
 ```mermaid
 flowchart LR
-  Task["Task + optional Spec<br/>(kv:sha256:...)"] --> S1["Stage 1: implement.yaml<br/>completes_task: false"]
+  Task["Task + optional Spec<br/>(kv:sha256:...)"] --> S1["Stage 1: implement.yaml<br/>completes_thread: false"]
   S1 -->|"branch, candidate,<br/>summary_key"| S2V["Stage 2: verify-and-merge.yaml<br/>1. verify (tests -> report_key)"]
   S2V --> S2R{"2. review<br/>(kodema/review-gate@v1)"}
   S2R -- "pass (same execution)" --> S2M["3. merge<br/>(kodema/merge-main@v1<br/>rebase: true)"]
   S2R -- "revise (task feedback,<br/>no operator alert)" --> S1
   S2R -- "fail (escalates)" --> Ops["role/operator inbox"]
-  S2M -->|"merged commit on<br/>main"| S3["Stage 3: build-and-publish.yaml<br/>build -> [optional gate] -> publish<br/>completes_task: true"]
+  S2M -->|"merged commit on<br/>main"| S3["Stage 3: build-and-publish.yaml<br/>build -> [optional gate] -> publish<br/>completes_thread: true"]
 ```
 
 ### Same-execution review + rebase/merge (no `service/merge-coordinator`)
@@ -40,7 +40,7 @@ execute inside the **same execution**:
 
 ## Pipeline inventory
 
-| Stage | File | `completes_task` | Actions | Key outputs |
+| Stage | File | `completes_thread` | Actions | Key outputs |
 |---|---|---|---|---|
 | 1. Implement | [`implement.yaml`](implement.yaml) | `false` | `implement` | `branch`, `candidate`, `summary_key` |
 | 2. Verify, Review & Merge | [`verify-and-merge.yaml`](verify-and-merge.yaml) | `false` | `verify` -> `review` (`kodema/review-gate@v1`) -> `merge` (`kodema/merge-main@v1`) | `verify.{branch,candidate,report_key}`, `merge.commit` |
@@ -64,14 +64,14 @@ kodema pipeline apply .
 Run a complete dry run against your project (`myapp`):
 
 ```sh
-# 1. Stage 1 — Implement (leaves the task open because completes_task: false)
-kodema task run \
+# 1. Stage 1 — Implement (leaves the task open because completes_thread: false)
+kodema thread run \
   --title "SDLC dry-run" \
   --pipeline implement \
   --input repository=myapp
 
 # 2. Stage 2 — Verify, Review, and Same-Execution Rebase & Merge
-kodema task start <task-id> \
+kodema thread start <task-id> \
   --pipeline verify-and-merge \
   --input repository=myapp \
   --input resource_id=git-myapp \
@@ -88,7 +88,7 @@ kodema approve <stage2-exec-id>                                # approves & merg
 #   kodema reject <stage2-exec-id> --reason "Policy violation"
 
 # 4. Stage 3 — Build once & Publish immutable artifact (completes the task)
-kodema task start <task-id> \
+kodema thread start <task-id> \
   --pipeline build-and-publish \
   --input repository=myapp \
   --input-from-output commit=merge.commit
@@ -104,7 +104,7 @@ kodema task start <task-id> \
      `kodema harness exec -- opencode run ...` (or `claude -p ...`).
    - *Persistent local agent:* Launch `kodema agent up --kind opencode|claude|codex|pi`
      and either replace Stage 1 with `request: service/opencode-myapp`
-     or iterate directly with `kodema task prompt` / `kodema task chat`.
+     or iterate directly with `kodema thread prompt` / `kodema thread chat`.
 3. **Add tests, caches, and build/publish commands:**
    - Replace the placeholder command in `verify-and-merge.yaml` with `go test -race ./...`,
      `npm ci && npm test`, or `pytest` and uncomment `caches:`.
@@ -114,7 +114,7 @@ kodema task start <task-id> \
      `approve-release` `role/operator` gate as needed).
 4. **Automate post-merge Continuous Delivery:** Uncomment the `on.push` header in
    `build-and-publish.yaml` (and flip `verify-and-merge.yaml` to
-   `completes_task: true`) once you want every merge to `refs/heads/main` to
+   `completes_thread: true`) once you want every merge to `refs/heads/main` to
    trigger builds and deployments automatically.
 
 ## Reference docs

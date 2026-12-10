@@ -26,13 +26,13 @@ kodema pipeline apply .kodema/pipelines
 
 ```mermaid
 flowchart LR
-  Spec["Task + optional Spec<br/>(kv:sha256:...)"] --> S1["Stage 1: implement.yaml<br/>completes_task: false"]
+  Spec["Task + optional Spec<br/>(kv:sha256:...)"] --> S1["Stage 1: implement.yaml<br/>completes_thread: false"]
   S1 --> S2V["Stage 2: verify-and-merge.yaml<br/>1. verify (deterministic checks)"]
   S2V --> Rev{"2. review<br/>(kodema/review-gate@v1)"}
   Rev -- "pass (same execution)" --> S2M["3. merge<br/>(kodema/merge-main@v1<br/>rebase: true)"]
   Rev -- "revise (task feedback)" --> S1
   Rev -- "fail (escalates)" --> Ops["role/operator inbox"]
-  S2M --> S3["Stage 3: build-and-publish.yaml<br/>build -> [optional gate] -> publish<br/>completes_task: true"]
+  S2M --> S3["Stage 3: build-and-publish.yaml<br/>build -> [optional gate] -> publish<br/>completes_thread: true"]
 ```
 
 **Why same-execution review + rebase/merge by default?**
@@ -58,11 +58,11 @@ coding agents:
 |---|---|---|---|
 | **Pipelines** | [`pattern-a-implement.yaml`](pattern-a-implement.yaml), [`pattern-a-verify-review.yaml`](pattern-a-verify-review.yaml) (+ optional [`pattern-a-merge.yaml`](pattern-a-merge.yaml)) | [`pattern-b-worktree-sdlc.yaml`](pattern-b-worktree-sdlc.yaml) | [`pattern-c-sandbox-polyglot.yaml`](pattern-c-sandbox-polyglot.yaml) + [`opencode-sandbox-values.yaml`](opencode-sandbox-values.yaml) |
 | **Execution model** | Ephemeral container Job per stage (`kodema harness exec`) | Persistent per-project harness service (`kodema agent up --kind opencode\|claude\|codex\|pi` or `kodema services --kind ...`) | Persistent OpenCode v2 reasoning pod (`--mode sandbox`) + ephemeral `kodema sandbox serve` Jobs |
-| **Session persistence** | Stateless per action (handoffs via Git + KV) | Durable `task_id -> session_id` across turns + automatic KV transcript write-back | Durable `task_id -> opencode_session_id` across turns |
+| **Session persistence** | Stateless per action (handoffs via Git + KV) | Durable `thread_id -> session_id` across turns + automatic KV transcript write-back | Durable `thread_id -> opencode_session_id` across turns |
 | **Toolchains** | Any custom harness image | Local toolchain inside the service host/pod | Stock upstream images per stage (`golang:1.24`, `node:22`, `python:3.12`) |
 | **Service-account roles** | None (execution token `kodex.*` only) | **No `engineer` role** (`roles: []`; provisioned repos auto-grant `@service` on `refs/heads/work/`) | **Requires `engineer` role** (inline sandbox `pipeline.start` / `execution.cancel` / ephemeral token secrets) |
 | **Concurrency** | Unlimited (Kubernetes Jobs / Podman) | `--max-concurrency 4` by default for `claude`/`codex`/`pi`; `1` for stock `opencode serve` (`> 1` with `--per-turn-proxy-routing` + `X-OpenCode-Session` plugin) | `--max-concurrency 1` per OpenCode v2 server instance |
-| **Best fit** | Maximum isolation, zero long-lived agent pods | Fast iterative multi-turn coding & shared task threads (`kodema task chat`) | Polyglot repos & strict blast-radius separation on Kubernetes |
+| **Best fit** | Maximum isolation, zero long-lived agent pods | Fast iterative multi-turn coding & shared task threads (`kodema thread chat`) | Polyglot repos & strict blast-radius separation on Kubernetes |
 
 ---
 
@@ -81,21 +81,21 @@ printf '%s' "$ANTHROPIC_API_KEY" | kodema secret set ANTHROPIC_API_KEY --stdin  
 
 # Option 1: Launch a local agent and collaborate in a live task thread:
 kodema agent up --kind claude --model claude-sonnet-4-6   # or --kind opencode|codex|pi
-kodema task create --title "Add checkout validation"
-kodema task prompt <task-id> "Outline the approach" --mode plan --repo shop
-kodema task chat <task-id> --mode implement --repo shop
+kodema thread create --title "Add checkout validation"
+kodema thread prompt <task-id> "Outline the approach" --mode plan --repo shop
+kodema thread chat <task-id> --mode implement --repo shop
 
 # Option 2: Connect your everyday harness over MCP as PM & Orchestrator:
 kodema mcp install claude                # or codex, opencode, cursor
 kodema docs install --target agents      # or claude, opencode, all
 ```
 
-Collaborate via `kodema task chat` / `kodema task prompt` or over MCP to store
+Collaborate via `kodema thread chat` / `kodema thread prompt` or over MCP to store
 specs in KV (`kv_put`), apply these pipelines (`pipeline_apply`), create and
-drive multi-stage tasks (`task_create`, `task_start`, `execution_inspect`,
+drive multi-stage tasks (`thread_create`, `thread_start`, `execution_inspect`,
 `execution_logs_read`), iterate through 3-way review gates
 (`execution_request_resolve` with `pass`, `revise`, or `fail`), and close tasks
-(`task_complete`).
+(`thread_complete`).
 
 ---
 
@@ -113,7 +113,7 @@ stateless container Job with zero long-lived agent pods:
    - Enforces active execution and action LLM budgets (`budget.max_tokens` and
      `budget.max_cost_usd`).
    - Reads the spec from KV (`kodema kv get`) and publishes a diff summary to KV
-     (`kodema kv put`), setting `completes_task: false` so the task stays `open`.
+     (`kodema kv put`), setting `completes_thread: false` so the task stays `open`.
 2. **Stage 2 — Verify and 3-way review ([`pattern-a-verify-review.yaml`](pattern-a-verify-review.yaml)):**
    - Runs deterministic `go test -race ./...` in a separate toolchain image and
      uploads the report to KV (`report_key`).
@@ -139,8 +139,8 @@ stateless container Job with zero long-lived agent pods:
      onto a moved `target_ref` using `-o kodema.approved_base=<sha>
      -o kodema.approved_candidate=<sha>` when `option approve-rebase.<ref> =
      disjoint` is configured in `kodema git serve`.
-   - Closes the task explicitly with `kodema task complete <task-id>` (or hands
-     off to Stage 3 `build-and-publish.yaml` with `completes_task: true`).
+   - Closes the task explicitly with `kodema thread complete <task-id>` (or hands
+     off to Stage 3 `build-and-publish.yaml` with `completes_thread: true`).
 
 ```sh
 kodema pipeline apply examples/agentic-sdlc/pattern-a-implement.yaml
@@ -148,7 +148,7 @@ kodema pipeline apply examples/agentic-sdlc/pattern-a-verify-review.yaml
 kodema pipeline apply examples/agentic-sdlc/pattern-a-merge.yaml
 
 SPEC_KEY="$(kodema kv put ./spec.md --content-type text/markdown)"
-kodema task run --title "Add checkout validation" \
+kodema thread run --title "Add checkout validation" \
   --pipeline pattern-a-implement \
   --input repository=shop/web \
   --input base_ref=refs/heads/main \
@@ -174,9 +174,9 @@ verification using `kodema step checkout` + `kodema step capture` and a human
 - **One-command local bootstrap:** Start the service locally with
   `kodema agent up --project shop --model openai/gpt-5` (or
   `--kind claude|codex|pi`), inspect it offline with `kodema agent status` /
-  `kodema agent logs -f`, and interact via `kodema task chat <task-id>` or
-  `kodema task prompt <task-id> "..."`.
-- **Session & worktree isolation:** Reuses one durable session per `task_id`
+  `kodema agent logs -f`, and interact via `kodema thread chat <task-id>` or
+  `kodema thread prompt <task-id> "..."`.
+- **Session & worktree isolation:** Reuses one durable session per `thread_id`
   across `plan`, `implement`, `revise`, and `ai_review`, isolates each task in
   its own local Git worktree (`refs/heads/work/<task-id>`), and writes
   secret-redacted transcripts back to KV + task comments automatically.

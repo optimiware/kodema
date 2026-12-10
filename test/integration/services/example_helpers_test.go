@@ -104,7 +104,7 @@ var examplePipelineInventory = []string{
 	"plain.yaml",
 	"external-harness.yaml",
 	"planned-review.yaml",
-	"task-handoff.yaml",
+	"thread-handoff.yaml",
 	"service-response.yaml",
 	"push-test.yaml",
 	"build.yaml",

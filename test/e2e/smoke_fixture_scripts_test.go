@@ -55,7 +55,7 @@ func TestSmokeFixtureScripts(t *testing.T) {
 			"SMOKE_OUTPUTS_ROOT="+filepath.Join(workspace, "outputs"),
 			"SMOKE_CA_FILE=",
 			"KODEMA_EXECUTION=execution-hermetic",
-			"KODEMA_TASK=task-hermetic",
+			"KODEMA_THREAD=task-hermetic",
 			"SMOKE_RUN_MARKER=run-hermetic",
 		)
 	}
@@ -68,7 +68,7 @@ func TestSmokeFixtureScripts(t *testing.T) {
 			}
 		}
 		writeFile(t, filepath.Join(workspace, "token"), "hermetic-execution-token\n")
-		writeFile(t, filepath.Join(workspace, "task.json"), `{"task_id":"task-hermetic"}`+"\n")
+		writeFile(t, filepath.Join(workspace, "task.json"), `{"thread_id":"task-hermetic"}`+"\n")
 		writeFile(t, filepath.Join(workspace, "inputs", "repository"), "w49-repo-hermetic\n")
 		writeFile(t, filepath.Join(workspace, "inputs", "repository_path"), "remote.git\n")
 		writeFile(t, filepath.Join(workspace, "inputs", "git_url"), "file://"+root+"\n")

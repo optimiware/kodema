@@ -22,7 +22,7 @@ var pathParameters = map[string]string{
 	"pipeline":  "pipeline-1",
 	"secret":    "secret-1",
 	"service":   "service-1",
-	"task":      "task-1",
+	"thread":    "task-1",
 	"execution": "exec-1",
 	"action":    "action-1",
 	"model":     "model-1",

@@ -401,8 +401,8 @@ func TestOpenAPIExtraEndpoints(t *testing.T) {
 		t.Fatalf("pipeline render 200 schema = %#v; want PipelineRenderResult", renderResSchema)
 	}
 
-	// 5. POST /api/v1/projects/{project}/tasks/{task}/thread
-	threadPubOp := paths["/api/v1/projects/{project}/tasks/{task}/thread"].(map[string]any)["post"].(map[string]any)
+	// 5. POST /api/v1/projects/{project}/threads/{thread}/frames
+	threadPubOp := paths["/api/v1/projects/{project}/threads/{thread}/frames"].(map[string]any)["post"].(map[string]any)
 	threadPubReqSchema := threadPubOp["requestBody"].(map[string]any)["content"].(map[string]any)[MediaType].(map[string]any)["schema"].(map[string]any)
 	if threadPubReqSchema["$ref"] != "#/components/schemas/ThreadPublishRequest" {
 		t.Fatalf("thread publish request schema = %#v; want ThreadPublishRequest", threadPubReqSchema)
@@ -412,8 +412,8 @@ func TestOpenAPIExtraEndpoints(t *testing.T) {
 		t.Fatalf("thread publish 200 schema = %#v; want ThreadPublishResult", threadPubResSchema)
 	}
 
-	// 6. GET /api/v1/projects/{project}/tasks/{task}/thread/stream
-	threadStreamOp := paths["/api/v1/projects/{project}/tasks/{task}/thread/stream"].(map[string]any)["get"].(map[string]any)
+	// 6. GET /api/v1/projects/{project}/threads/{thread}/stream
+	threadStreamOp := paths["/api/v1/projects/{project}/threads/{thread}/stream"].(map[string]any)["get"].(map[string]any)
 	threadStreamParams := make(map[string]string)
 	for _, raw := range threadStreamOp["parameters"].([]any) {
 		p := raw.(map[string]any)
@@ -421,7 +421,7 @@ func TestOpenAPIExtraEndpoints(t *testing.T) {
 	}
 	for wantName, wantIn := range map[string]string{
 		"project":       "path",
-		"task":          "path",
+		"thread":        "path",
 		"after_seq":     "query",
 		"live":          "query",
 		"Last-Event-ID": "header",

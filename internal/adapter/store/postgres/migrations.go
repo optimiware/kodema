@@ -54,6 +54,7 @@ func buildMigrations() []Migration {
 		{Name: "0009_approval_decisions.sql", SQL: renderApprovalDecisionsMigration()},
 		{Name: "0010_kv_store.sql", SQL: renderKVStoreMigration()},
 		{Name: "0011_thread_archive_refs.sql", SQL: renderThreadArchiveRefsMigration()},
+		{Name: "0012_rename_tasks_to_threads.sql", SQL: renderRenameTasksToThreadsMigration()},
 	}
 }
 
@@ -96,7 +97,27 @@ func baselineSchemaDesign() store.Schema {
 				cols = append(cols, col)
 			}
 			tables[index].Columns = cols
-		case "tasks":
+		case "executions":
+			cols := make([]store.Column, len(tables[index].Columns))
+			copy(cols, tables[index].Columns)
+			for ci := range cols {
+				if cols[ci].Name == "thread_id" {
+					cols[ci].Name = "task_id"
+				}
+			}
+			tables[index].Columns = cols
+			fks := make([]store.ForeignKey, len(tables[index].ForeignKeys))
+			copy(fks, tables[index].ForeignKeys)
+			for fi := range fks {
+				if fks[fi].Name == "executions_thread" {
+					fks[fi].Name = "executions_task"
+					fks[fi].References = "tasks"
+					fks[fi].Columns = []string{"tenant_id", "project_id", "task_id"}
+				}
+			}
+			tables[index].ForeignKeys = fks
+		case "threads":
+			tables[index].Name = "tasks"
 			columns := make([]store.Column, 0, len(tables[index].Columns))
 			for _, col := range tables[index].Columns {
 				if col.Name == "parent_id" || col.Name == "thread_archive_refs" {
@@ -107,28 +128,76 @@ func baselineSchemaDesign() store.Schema {
 			tables[index].Columns = columns
 			fks := make([]store.ForeignKey, 0, len(tables[index].ForeignKeys))
 			for _, fk := range tables[index].ForeignKeys {
-				if fk.Name == "tasks_parent" {
+				if fk.Name == "threads_parent" {
 					continue
+				}
+				switch fk.Name {
+				case "threads_tenant":
+					fk.Name = "tasks_tenant"
+				case "threads_project":
+					fk.Name = "tasks_project"
 				}
 				fks = append(fks, fk)
 			}
 			tables[index].ForeignKeys = fks
+			uniques := make([]store.UniqueConstraint, len(tables[index].Unique))
+			copy(uniques, tables[index].Unique)
+			for ui := range uniques {
+				if uniques[ui].Name == "threads_scope_id" {
+					uniques[ui].Name = "tasks_scope_id"
+				}
+			}
+			tables[index].Unique = uniques
 			checks := make([]store.Check, 0, len(tables[index].Checks))
 			for _, chk := range tables[index].Checks {
-				if chk.Name == "tasks_no_self_parent" {
+				if chk.Name == "threads_no_self_parent" {
 					continue
+				}
+				switch chk.Name {
+				case "threads_state":
+					chk.Name = "tasks_state"
+				case "threads_question_pair":
+					chk.Name = "tasks_question_pair"
 				}
 				checks = append(checks, chk)
 			}
 			tables[index].Checks = checks
 			indexes := make([]store.Index, 0, len(tables[index].Indexes))
 			for _, idx := range tables[index].Indexes {
-				if idx.Name == "tasks_scope_parent" {
+				if idx.Name == "threads_scope_parent" {
 					continue
+				}
+				if idx.Name == "threads_scope_state" {
+					idx.Name = "tasks_scope_state"
 				}
 				indexes = append(indexes, idx)
 			}
 			tables[index].Indexes = indexes
+		case "thread_messages":
+			tables[index].Name = "task_messages"
+			cols := make([]store.Column, len(tables[index].Columns))
+			copy(cols, tables[index].Columns)
+			for ci := range cols {
+				if cols[ci].Name == "thread_id" {
+					cols[ci].Name = "task_id"
+				}
+			}
+			tables[index].Columns = cols
+			fks := make([]store.ForeignKey, len(tables[index].ForeignKeys))
+			copy(fks, tables[index].ForeignKeys)
+			for fi := range fks {
+				switch fks[fi].Name {
+				case "thread_messages_tenant":
+					fks[fi].Name = "task_messages_tenant"
+				case "thread_messages_project":
+					fks[fi].Name = "task_messages_project"
+				case "thread_messages_thread":
+					fks[fi].Name = "task_messages_task"
+					fks[fi].References = "tasks"
+					fks[fi].Columns = []string{"tenant_id", "project_id", "task_id"}
+				}
+			}
+			tables[index].ForeignKeys = fks
 		case "actions":
 			checks := make([]store.Check, len(tables[index].Checks))
 			copy(checks, tables[index].Checks)
@@ -237,6 +306,34 @@ func renderIncrementalTableDDL(design store.Schema, table store.Table, runtimePr
 func renderApprovalDecisionsMigration() string {
 	design := store.SchemaDesign()
 	table := mustSchemaTable(design, store.ApprovalDecisionsTable)
+	// Preserve pre-0012 task_id/tasks naming so migration 0009 remains frozen.
+	cols := make([]store.Column, len(table.Columns))
+	copy(cols, table.Columns)
+	for ci := range cols {
+		if cols[ci].Name == "thread_id" {
+			cols[ci].Name = "task_id"
+		}
+	}
+	table.Columns = cols
+	fks := make([]store.ForeignKey, len(table.ForeignKeys))
+	copy(fks, table.ForeignKeys)
+	for fi := range fks {
+		if fks[fi].Name == "approval_decisions_thread" {
+			fks[fi].Name = "approval_decisions_task"
+			fks[fi].References = "tasks"
+			fks[fi].Columns = []string{"tenant_id", "project_id", "task_id"}
+		}
+	}
+	table.ForeignKeys = fks
+	idxs := make([]store.Index, len(table.Indexes))
+	copy(idxs, table.Indexes)
+	for ii := range idxs {
+		if idxs[ii].Name == "approval_decisions_scope_thread" {
+			idxs[ii].Name = "approval_decisions_scope_task"
+			idxs[ii].Columns = []string{"tenant_id", "project_id", "task_id"}
+		}
+	}
+	table.Indexes = idxs
 	return "-- Migration 0009: immutable cross-execution approval decisions and verification decision provenance.\n" +
 		renderIncrementalTableDDL(design, table, "SELECT, INSERT, UPDATE, DELETE") +
 		"ALTER TABLE verifications ADD COLUMN decision_id TEXT;\n"
@@ -260,6 +357,37 @@ func renderKVStoreMigration() string {
 func renderThreadArchiveRefsMigration() string {
 	return "-- Migration 0011: durable thread archive references column on tasks.\n" +
 		"ALTER TABLE tasks ADD COLUMN thread_archive_refs JSONB;\n"
+}
+
+// renderRenameTasksToThreadsMigration renders incremental migration 0012
+// mechanically renaming tasks -> threads, task_messages -> thread_messages,
+// and every task_id column, foreign key, check, unique constraint, index, and
+// RLS policy to the unified Thread vocabulary.
+func renderRenameTasksToThreadsMigration() string {
+	return `-- Migration 0012: rename tasks/task_messages and task_id references to threads/thread_messages/thread_id.
+ALTER TABLE tasks RENAME TO threads;
+ALTER TABLE task_messages RENAME TO thread_messages;
+ALTER TABLE thread_messages RENAME COLUMN task_id TO thread_id;
+ALTER TABLE executions RENAME COLUMN task_id TO thread_id;
+ALTER TABLE approval_decisions RENAME COLUMN task_id TO thread_id;
+ALTER TABLE threads RENAME CONSTRAINT tasks_tenant TO threads_tenant;
+ALTER TABLE threads RENAME CONSTRAINT tasks_project TO threads_project;
+ALTER TABLE threads RENAME CONSTRAINT tasks_parent TO threads_parent;
+ALTER TABLE threads RENAME CONSTRAINT tasks_scope_id TO threads_scope_id;
+ALTER TABLE threads RENAME CONSTRAINT tasks_state TO threads_state;
+ALTER TABLE threads RENAME CONSTRAINT tasks_question_pair TO threads_question_pair;
+ALTER TABLE threads RENAME CONSTRAINT tasks_no_self_parent TO threads_no_self_parent;
+ALTER INDEX tasks_scope_state RENAME TO threads_scope_state;
+ALTER INDEX tasks_scope_parent RENAME TO threads_scope_parent;
+ALTER TABLE thread_messages RENAME CONSTRAINT task_messages_tenant TO thread_messages_tenant;
+ALTER TABLE thread_messages RENAME CONSTRAINT task_messages_project TO thread_messages_project;
+ALTER TABLE thread_messages RENAME CONSTRAINT task_messages_task TO thread_messages_thread;
+ALTER TABLE executions RENAME CONSTRAINT executions_task TO executions_thread;
+ALTER TABLE approval_decisions RENAME CONSTRAINT approval_decisions_task TO approval_decisions_thread;
+ALTER INDEX approval_decisions_scope_task RENAME TO approval_decisions_scope_thread;
+ALTER POLICY tasks_scope ON threads RENAME TO threads_scope;
+ALTER POLICY task_messages_scope ON thread_messages RENAME TO thread_messages_scope;
+`
 }
 
 // migrationTableOrder returns the schema tables so every referenced table is

@@ -87,12 +87,12 @@ func absenceSequence(calls []recordedCall) []string {
 				sequence = append(sequence, "advisory")
 			case strings.HasPrefix(text, "insert into memberships"):
 				sequence = append(sequence, "insert:memberships")
-			case strings.HasPrefix(text, "insert into tasks"):
-				sequence = append(sequence, "insert:tasks")
+			case strings.HasPrefix(text, "insert into threads"):
+				sequence = append(sequence, "insert:threads")
 			case strings.HasPrefix(text, "insert into services"):
 				sequence = append(sequence, "insert:services")
-			case strings.Contains(text, " from tasks") && strings.Contains(text, "for update"):
-				sequence = append(sequence, "lock:tasks")
+			case strings.Contains(text, " from threads") && strings.Contains(text, "for update"):
+				sequence = append(sequence, "lock:threads")
 			default:
 				sequence = append(sequence, "exec")
 			}
@@ -138,10 +138,10 @@ func TestExecuteUnitAbsenceGuardStatementSequence(t *testing.T) {
 	scope := testProjectScope()
 	lock := membershipAbsenceLock(testTenantID, testProjectID, testPrincipalID)
 	unit := store.Unit{
-		Locks: []store.Lock{lock, {Table: "tasks", IDs: []string{"task-1"}}},
+		Locks: []store.Lock{lock, {Table: "threads", IDs: []string{"task-1"}}},
 		Writes: []store.Write{
 			membershipInsertWrite("membership-1", testPrincipalID),
-			{Table: "tasks", ID: "task-1", Insert: true, Values: unitValues("tasks")},
+			{Table: "threads", ID: "task-1", Insert: true, Values: unitValues("threads")},
 		},
 	}
 	if _, err := ExecuteUnit(context.Background(), New(db), scope, unit); err != nil {
@@ -157,10 +157,10 @@ func TestExecuteUnitAbsenceGuardStatementSequence(t *testing.T) {
 	want := []string{
 		"advisory",           // memberships absence guard
 		"advisory",           // the insert's same lock, in the declared lock order
-		"lock:tasks",         // the later-ranked row lock stays after them
+		"lock:threads",       // the later-ranked row lock stays after them
 		"guard:absent",       // absence verification before any write
 		"insert:memberships", // the lock phase already serialized this insert
-		"insert:tasks",       // writes keep the declared write order
+		"insert:threads",     // writes keep the declared write order
 		"commit",
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -341,7 +341,7 @@ func TestExecuteUnitMembershipInsertWithoutGuardStillLocks(t *testing.T) {
 	// A table with no registered absence key takes no advisory lock.
 	plain := newFakeDB()
 	plainUnit := store.Unit{Writes: []store.Write{
-		{Table: "tasks", ID: "task-1", Insert: true, Values: unitValues("tasks")},
+		{Table: "threads", ID: "task-1", Insert: true, Values: unitValues("threads")},
 		{Table: "services", ID: testServiceID, Insert: true, Values: unitValues("services")},
 	}}
 	if _, err := ExecuteUnit(context.Background(), New(plain), testProjectScope(), plainUnit); err != nil {

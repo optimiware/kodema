@@ -89,7 +89,7 @@ func TestJobToolboxGitAndFileOutput(t *testing.T) {
 			`cat /kodema/outputs/earlier/out-a > /kodema/outputs/build/result`,
 			`python3 /kodema/inputs/server`,
 		})
-	request.TaskID = ""
+	request.ThreadID = ""
 	request.Container.Env = nil
 	request.Container.Secrets = nil
 	request.Container.Outputs = []id.OutputKey{"result"}

@@ -19,38 +19,38 @@ Use a `request` action in pipeline YAML when human or service sign-off is part o
    When a verified `git.ref.updated` event moves the target ref past the request's `expected_base` while the request is pending, `kodema inbox` flags the item as `STALE` with the superseding commit and reason. `kodema approve` refuses stale requests by default (pass `--allow-stale` to override explicitly when disjoint-rebase approval is enabled, or `--candidate <sha>` to confirm the exact candidate commit being approved).
 4. **Outcomes:**
    - **`pass`** advances the **same execution**, reuses `/workspace` with a fresh execution token, and mints an immutable **`decision_id`** (returned by `execution.request.resolve` and visible on `execution.inspect`). That `decision_id` can authorize either an in-execution push or a separate merge stage (`-o kodema.decision_id=<id>` or `service/merge-coordinator`).
-   - **`revise`** records a domain revision rejection (`needs_revision`), atomically appends the feedback note to the task's conversation messages, and keeps the task `open` **without** escalating it to the `role/operator` failure inbox. The next implement/revise execution reads the feedback directly from `/kodema/task.json`.
+   - **`revise`** records a domain revision rejection (`needs_revision`), atomically appends the feedback note to the task's conversation messages, and keeps the task `open` **without** escalating it to the `role/operator` failure inbox. The next implement/revise execution reads the feedback directly from `/kodema/thread.json`.
    - **`fail`** or timeout fails the execution and surfaces the task in the `role/operator` failed-task inbox.
 
 ## 2. Unplanned conversation handoffs (fresh execution)
 
-Use `task.ask` / `task.reply` when an agent needs clarification or a human decision that wasn't planned as a pipeline gate:
+Use `thread.ask` / `thread.reply` when an agent needs clarification or a human decision that wasn't planned as a pipeline gate:
 
 1. **Persist context durably first** — push a commit to a work branch, store a report in KV (`kodema kv put`), or publish an artifact digest. Never reference disposable `/workspace` paths or process-local session IDs because `/workspace` is discarded on ask.
 2. **Ask on the task:**
    ```sh
-   kodema task ask --question "Should we migrate existing rows or backfill lazily?" \
+   kodema thread ask --question "Should we migrate existing rows or backfill lazily?" \
      --to role/engineer \
      --ref "commit=$(git rev-parse HEAD)"
    ```
    This atomically appends the question, marks the task `waiting`, cancels the current execution, and revokes its credential.
 3. **Human/service replies:**
    ```sh
-   kodema inbox --kind waiting_task
-   kodema task reply <task-id> --answer "Backfill lazily in a separate job."
+   kodema inbox --kind waiting_thread
+   kodema thread reply <task-id> --answer "Backfill lazily in a separate job."
    ```
-   Replying atomically appends the answer, reopens the task, and queues a **fresh execution** starting at action 1 with the updated conversation in `/kodema/task.json`.
-4. **Restore in the fresh execution:** the first action reads `/kodema/task.json`, checks out the referenced commit/KV key/digest, and continues. Missing referenced context should fail visibly.
+   Replying atomically appends the answer, reopens the task, and queues a **fresh execution** starting at action 1 with the updated conversation in `/kodema/thread.json`.
+4. **Restore in the fresh execution:** the first action reads `/kodema/thread.json`, checks out the referenced commit/KV key/digest, and continues. Missing referenced context should fail visibly.
 
 ## 3. Multi-stage SDLC tasks, decoupled completion, hierarchy, and KV handoffs
 
 Keep an entire feature lifecycle tied to one durable task across multiple pipelines (for example `plan` -> `implement` -> `verify-and-review` -> `merge`):
 
-- **Decoupled task completion (`completes_task: false` + `task.complete`):** Declare `completes_task: false` at the top of intermediate pipeline YAMLs (or pass `--completes-task=false` / `--no-complete` on `kodema task run`, `kodema task start`, or `kodema task restart`). Succeeding leaves the task `open` instead of prematurely marking it `done`. When all stages finish, close the task explicitly:
+- **Decoupled task completion (`completes_thread: false` + `thread.complete`):** Declare `completes_thread: false` at the top of intermediate pipeline YAMLs (or pass `--completes-thread=false` / `--no-complete` on `kodema thread run`, `kodema thread start`, or `kodema thread restart`). Succeeding leaves the task `open` instead of prematurely marking it `done`. When all stages finish, close the task explicitly:
   ```sh
-  kodema task complete <task-id> --reason "Verified, approved, and merged to main"
+  kodema thread complete <task-id> --reason "Verified, approved, and merged to main"
   ```
-- **Task hierarchy (`parent_id`):** Link subtasks to an epic or parent feature task in the same project with `--parent <parent-task-id>` on `kodema task create` / `kodema task run`, and list children with `kodema task list --parent <parent-task-id>`.
+- **Task hierarchy (`parent_id`):** Link subtasks to an epic or parent feature task in the same project with `--parent <parent-task-id>` on `kodema thread create` / `kodema thread run`, and list children with `kodema thread list --parent <parent-task-id>`.
 - **Project KV handoff artifacts (`kv:sha256:...`):** Action outputs are capped at 8 keys x 4 KiB. Store larger specs, architecture plans, test logs, or review reports in Kodema's project-scoped, write-once immutable KV store (up to 16 MiB per object) and pass the short `kv:sha256:<64-hex>` key through task inputs, action outputs, or request subjects:
   ```sh
   # Put from file or stdin (CLI or MCP kv_put):
@@ -58,10 +58,10 @@ Keep an entire feature lifecycle tied to one durable task across multiple pipeli
   # Retrieve exact bytes (CLI or MCP kv_get):
   kodema kv get "$SPEC_KEY" --out /workspace/spec.md
   ```
-- **Attach string metadata at creation:** `kodema task run --title "..." --pipeline implement --meta ticket=ENG-42 --meta priority=high` (or `--metadata k=v`). Metadata is immutable per execution and materialized at `/kodema/task/metadata.json` and `/kodema/task/spec.json`.
+- **Attach string metadata at creation:** `kodema thread run --title "..." --pipeline implement --meta ticket=ENG-42 --meta priority=high` (or `--metadata k=v`). Metadata is immutable per execution and materialized at `/kodema/thread/metadata.json` and `/kodema/thread/spec.json`.
 - **Chain the next pipeline stage atomically:** switch pipelines and pass outputs forward on the same task:
   ```sh
-  kodema task start <task-id> \
+  kodema thread start <task-id> \
     --pipeline verify-and-review \
     --no-complete \
     --input-from-output branch=implement.branch \
@@ -69,7 +69,7 @@ Keep an entire feature lifecycle tied to one durable task across multiple pipeli
   ```
 - **Supersede a running or waiting execution cleanly:** when a branch is updated or a pending approval is stale, atomically cancel the active execution (marked `superseded`) and start a fresh attempt:
   ```sh
-  kodema task restart <task-id> \
+  kodema thread restart <task-id> \
     [--pipeline <name|id>] \
     [--input k=v] \
     [--input-from-output k=action.output] \
@@ -80,19 +80,19 @@ Keep an entire feature lifecycle tied to one durable task across multiple pipeli
 
 A Kodema task doubles as a shared, durable conversation thread between teammates, coding-agent services (`opencode`, `claude`, `codex`, `pi`), and container executions:
 
-- **Post durable comments & references:** `kodema task comment <task-id> [<body> | --stdin] [--ref <uri>...] [-p|--project <id>]` appends a message to the task's chronological conversation via `task.comment` (auto-fetching `content_version` with optimistic-concurrency retry when `--expected-version` is omitted). Humans (`admin`, `engineer`, `reviewer`, `operator`), active executions, and project-scoped services can all participate.
-- **Inspect chronological threads & inline KV payloads:** `kodema task show <task-id> [--expand-refs] [-p|--project <id>] [--output text|table|json]` renders task metadata plus its chronological thread (`[timestamp] <author>: <body>` and indented `refs:`). Pass `--expand-refs` to fetch and print referenced `kv://` payloads inline.
+- **Post durable comments & references:** `kodema thread comment <task-id> [<body> | --stdin] [--ref <uri>...] [-p|--project <id>]` appends a message to the task's chronological conversation via `thread.comment` (auto-fetching `content_version` with optimistic-concurrency retry when `--expected-version` is omitted). Humans (`admin`, `engineer`, `reviewer`, `operator`), active executions, and project-scoped services can all participate.
+- **Inspect chronological threads & inline KV payloads:** `kodema thread show <task-id> [--expand-refs] [-p|--project <id>] [--output text|table|json]` renders task metadata plus its chronological thread (`[timestamp] <author>: <body>` and indented `refs:`). Pass `--expand-refs` to fetch and print referenced `kv://` payloads inline.
 - **Single-turn interactive prompt:**
   ```sh
-  kodema task prompt <task-id> "Outline the migration plan" \
+  kodema thread prompt <task-id> "Outline the migration plan" \
     [--service <svc>] [--mode chat|plan|implement|fix] \
     [--pipeline <name|id>] [--repo <repo>] [--base-ref <ref>] \
     [--session fresh|reuse] [--no-watch]
   ```
-  Posts the prompt via `task.comment`, ensures a single-turn `completes_task: false` harness pipeline for `--service` (auto-selecting when a single enabled project service exists) or starts `--pipeline`, and tails live SSE turn/tool progress until completion unless `--no-watch` is set.
+  Posts the prompt via `thread.comment`, ensures a single-turn `completes_thread: false` harness pipeline for `--service` (auto-selecting when a single enabled project service exists) or starts `--pipeline`, and tails live SSE turn/tool progress until completion unless `--no-watch` is set.
 - **Multi-turn interactive thread loop:**
   ```sh
-  kodema task chat <task-id> [--service <svc>] [--mode chat|plan|implement|fix] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--watch]
+  kodema thread chat <task-id> [--service <svc>] [--mode chat|plan|implement|fix] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--watch]
   ```
   Displays the existing thread, streams live teammate comments and agent turn events over SSE (read-only with `--watch`), and accepts interactive commands:
   - `<message>` or `@agent <msg>` — post comment and run one turn in the active mode (default `mode: chat`, conversing over `Task.Messages` and optional repo context without pushing a branch)
@@ -101,14 +101,14 @@ A Kodema task doubles as a shared, durable conversation thread between teammates
   - `/run <pipeline> [k=v...]` — start a stored pipeline on the task and tail progress
   - `/status` — refresh task, execution, and branch status
   - `/quit` — close the SSE stream and exit cleanly
-- **Automatic KV transcript write-back & single thread timeline:** After every harness service turn finishes (`completed`, `failed`, or `budget_exceeded`), the service uploads a secret-redacted JSON transcript to project KV (`transcript_key`) and publishes a single `#140` `agent` frame referencing canonical `kv://sha256:<hex>`. Human comments (`task.comment`), questions (`task.ask`), answers (`task.reply`), and review resolutions (`request.resolve`) are projected automatically into the same NATS `KODEMA_THREADS` timeline (`kodema task post`, `kodema task watch`, `kodema task show`).
+- **Automatic KV transcript write-back & single thread timeline:** After every harness service turn finishes (`completed`, `failed`, or `budget_exceeded`), the service uploads a secret-redacted JSON transcript to project KV (`transcript_key`) and publishes a single `#140` `agent` frame referencing canonical `kv://sha256:<hex>`. Human comments (`thread.comment`), questions (`thread.ask`), answers (`thread.reply`), and review resolutions (`request.resolve`) are projected automatically into the same NATS `KODEMA_THREADS` timeline (`kodema thread post`, `kodema thread watch`, `kodema thread show`).
 - **Thread retention & `--dev` persistence:** Live rooms in NATS JetStream (`KODEMA_THREADS`) default to 14-day retention, up to 2,000 messages per room and 2 GiB total stream size, and are archived verbatim to immutable `kv_objects` NDJSON (linked via `thread_archive_refs`) on task settlement. In `--dev` / in-memory mode (without an external NATS broker), active un-settled thread frames live in process memory until settlement or restart.
 
 ## 5. From interactive PM/Orchestrator to 24/7 automation
 
 Start by orchestrating tasks and pipelines interactively from your user harness (Claude Code, Codex, OpenCode, Cursor connected via `kodema mcp install`):
 
-- Your harness collaborates with you to write specs (`kv_put`), create tasks (`task_create`), run isolated implementation/verification pipelines (`task_create_and_start` / `task_start`), inspect logs (`execution_logs_read`), iterate on `revise` feedback, and close tasks (`task_complete`)—without touching your laptop's local build toolchain.
+- Your harness collaborates with you to write specs (`kv_put`), create tasks (`thread_create`), run isolated implementation/verification pipelines (`thread_create_and_start` / `thread_start`), inspect logs (`execution_logs_read`), iterate on `revise` feedback, and close tasks (`thread_complete`)—without touching your laptop's local build toolchain.
 - When ready for 24/7 hands-off delivery, attach the exact same pipelines to:
   - A `kodsvc.` service account dispatcher watching the project event stream,
   - A per-project harness service (`kodema services --kind opencode --mode worktree`, `--mode sandbox` with `kodema sandbox serve`, or `--kind claude|codex|pi`; see `kodema://docs/agentic-services`), and
@@ -134,5 +134,5 @@ Start by orchestrating tasks and pipelines interactively from your user harness 
 - Inspect status, `decision_id`, `model_usage`, and action diagnostics (including `OOMKilled` and cleanup status): `kodema inspect <execution-id>`
 - Read retained logs: `kodema logs <execution-id> --action <name> --stream stderr`
 - Follow a single execution to completion (with failed-action stderr tail): `kodema watch <execution-id>`
-- Retry a failed open task (as Engineer or Operator): `kodema task start <task-id>` (starts a fresh execution while preserving failed history).
-- Cancel work: `kodema cancel <execution-id>` or `kodema task cancel <task-id>`.
+- Retry a failed open task (as Engineer or Operator): `kodema thread start <task-id>` (starts a fresh execution while preserving failed history).
+- Cancel work: `kodema cancel <execution-id>` or `kodema thread cancel <task-id>`.

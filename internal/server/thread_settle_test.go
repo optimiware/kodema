@@ -12,14 +12,13 @@ import (
 	"github.com/optimiware/kodema/internal/adapter/store/units/work"
 	"github.com/optimiware/kodema/internal/control/kv"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
 
-func seedTaskInMemoryStore(t *testing.T, mem *memory.Store, scope tenancy.Scope, taskID id.TaskID, state task.State, now time.Time) {
+func seedTaskInMemoryStore(t *testing.T, mem *memory.Store, scope tenancy.Scope, threadID id.ThreadID, state thread.State, now time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	tenantScope := tenancy.Scope{TenantID: scope.TenantID}
@@ -41,8 +40,8 @@ func seedTaskInMemoryStore(t *testing.T, mem *memory.Store, scope tenancy.Scope,
 	})
 	if _, err := mem.Execute(ctx, scope, store.Unit{
 		Writes: []store.Write{{
-			Table:  "tasks",
-			ID:     string(taskID),
+			Table:  "threads",
+			ID:     string(threadID),
 			Insert: true,
 			Values: map[string]any{
 				"content_version":   int64(1),
@@ -54,7 +53,7 @@ func seedTaskInMemoryStore(t *testing.T, mem *memory.Store, scope tenancy.Scope,
 			},
 		}},
 	}); err != nil {
-		t.Fatalf("seed task %s: %v", taskID, err)
+		t.Fatalf("seed task %s: %v", threadID, err)
 	}
 }
 
@@ -74,9 +73,9 @@ func TestThreadSettler_ArchiveSummaryDecisionAndPurge(t *testing.T) {
 	defer func() { _ = bus.Close(ctx) }()
 
 	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
-	taskID := id.TaskID("task-settle-1")
-	room := thread.Room{Scope: scope, TaskID: taskID}
-	seedTaskInMemoryStore(t, mem, scope, taskID, task.StateDone, clock.Now())
+	threadID := id.ThreadID("task-settle-1")
+	room := thread.Room{Scope: scope, ThreadID: threadID}
+	seedTaskInMemoryStore(t, mem, scope, threadID, thread.StateDone, clock.Now())
 
 	for i := 1; i <= 3; i++ {
 		if _, err := bus.PublishFrame(ctx, room, thread.Frame{
@@ -112,7 +111,7 @@ func TestThreadSettler_ArchiveSummaryDecisionAndPurge(t *testing.T) {
 	}
 	defer func() { _ = settler.Close(ctx) }()
 
-	if err := settler.SettleNow(ctx, scope, taskID, task.StateDone); err != nil {
+	if err := settler.SettleNow(ctx, scope, threadID, thread.StateDone); err != nil {
 		t.Fatalf("SettleNow: %v", err)
 	}
 
@@ -141,8 +140,8 @@ func TestThreadSettler_ArchiveSummaryDecisionAndPurge(t *testing.T) {
 	}
 
 	// Verify archive refs are persisted directly on tasks.thread_archive_refs
-	// without inserting any synthetic task_messages row.
-	taskView, err := taskAdapter.Get(ctx, scope, taskID)
+	// without inserting any synthetic thread_messages row.
+	taskView, err := taskAdapter.Get(ctx, scope, threadID)
 	if err != nil {
 		t.Fatalf("taskAdapter.Get: %v", err)
 	}
@@ -174,10 +173,10 @@ func TestThreadSettler_ArchiveSummaryDecisionAndPurge(t *testing.T) {
 	}
 
 	// Re-running SettleNow is strictly idempotent and never creates duplicate archive stages.
-	if err := settler.SettleNow(ctx, scope, taskID, task.StateDone); err != nil {
+	if err := settler.SettleNow(ctx, scope, threadID, thread.StateDone); err != nil {
 		t.Fatalf("SettleNow repeat: %v", err)
 	}
-	taskViewAgain, err := taskAdapter.Get(ctx, scope, taskID)
+	taskViewAgain, err := taskAdapter.Get(ctx, scope, threadID)
 	if err != nil {
 		t.Fatalf("taskAdapter.Get again: %v", err)
 	}
@@ -202,9 +201,9 @@ func TestThreadSettler_ConcurrentMultiReplicaIdempotency(t *testing.T) {
 	defer func() { _ = bus.Close(ctx) }()
 
 	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
-	taskID := id.TaskID("task-concurrent")
-	room := thread.Room{Scope: scope, TaskID: taskID}
-	seedTaskInMemoryStore(t, mem, scope, taskID, task.StateCancelled, clock.Now())
+	threadID := id.ThreadID("task-concurrent")
+	room := thread.Room{Scope: scope, ThreadID: threadID}
+	seedTaskInMemoryStore(t, mem, scope, threadID, thread.StateCancelled, clock.Now())
 
 	if _, err := bus.PublishFrame(ctx, room, thread.Frame{
 		ID: "frm-1", TS: clock.Now(), Kind: thread.KindPrompt, Author: "human/alice", Body: "run tests",
@@ -233,7 +232,7 @@ func TestThreadSettler_ConcurrentMultiReplicaIdempotency(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			errs <- settler.SettleNow(ctx, scope, taskID, task.StateCancelled)
+			errs <- settler.SettleNow(ctx, scope, threadID, thread.StateCancelled)
 		}()
 	}
 	close(start)
@@ -246,7 +245,7 @@ func TestThreadSettler_ConcurrentMultiReplicaIdempotency(t *testing.T) {
 		}
 	}
 
-	taskView, err := taskAdapter.Get(ctx, scope, taskID)
+	taskView, err := taskAdapter.Get(ctx, scope, threadID)
 	if err != nil {
 		t.Fatalf("taskAdapter.Get: %v", err)
 	}
@@ -274,9 +273,9 @@ func TestThreadSettler_ChunkingWhenExceedingMaxChunkBytes(t *testing.T) {
 	defer func() { _ = bus.Close(ctx) }()
 
 	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
-	taskID := id.TaskID("task-chunked")
-	room := thread.Room{Scope: scope, TaskID: taskID}
-	seedTaskInMemoryStore(t, mem, scope, taskID, task.StateDone, clock.Now())
+	threadID := id.ThreadID("task-chunked")
+	room := thread.Room{Scope: scope, ThreadID: threadID}
+	seedTaskInMemoryStore(t, mem, scope, threadID, thread.StateDone, clock.Now())
 
 	for i := 1; i <= 5; i++ {
 		if _, err := bus.PublishFrame(ctx, room, thread.Frame{
@@ -303,11 +302,11 @@ func TestThreadSettler_ChunkingWhenExceedingMaxChunkBytes(t *testing.T) {
 	}
 	defer func() { _ = settler.Close(ctx) }()
 
-	if err := settler.SettleNow(ctx, scope, taskID, task.StateDone); err != nil {
+	if err := settler.SettleNow(ctx, scope, threadID, thread.StateDone); err != nil {
 		t.Fatalf("SettleNow chunked: %v", err)
 	}
 
-	taskView, err := taskAdapter.Get(ctx, scope, taskID)
+	taskView, err := taskAdapter.Get(ctx, scope, threadID)
 	if err != nil {
 		t.Fatalf("taskAdapter.Get: %v", err)
 	}
@@ -371,8 +370,8 @@ func TestThreadSettler_EmptyRoomOutageAndAsyncTrigger(t *testing.T) {
 	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
 
 	// 1. Empty room writes no archive message and succeeds.
-	emptyTaskID := id.TaskID("task-empty")
-	seedTaskInMemoryStore(t, mem, scope, emptyTaskID, task.StateDone, clock.Now())
+	emptyThreadID := id.ThreadID("task-empty")
+	seedTaskInMemoryStore(t, mem, scope, emptyThreadID, thread.StateDone, clock.Now())
 	bus := newInMemoryThreadBus(clock)
 	defer func() { _ = bus.Close(ctx) }()
 
@@ -386,10 +385,10 @@ func TestThreadSettler_EmptyRoomOutageAndAsyncTrigger(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newThreadSettler: %v", err)
 	}
-	if err := settler.SettleNow(ctx, scope, emptyTaskID, task.StateDone); err != nil {
+	if err := settler.SettleNow(ctx, scope, emptyThreadID, thread.StateDone); err != nil {
 		t.Fatalf("SettleNow empty: %v", err)
 	}
-	emptyView, err := taskAdapter.Get(ctx, scope, emptyTaskID)
+	emptyView, err := taskAdapter.Get(ctx, scope, emptyThreadID)
 	if err != nil {
 		t.Fatalf("Get empty: %v", err)
 	}
@@ -398,20 +397,20 @@ func TestThreadSettler_EmptyRoomOutageAndAsyncTrigger(t *testing.T) {
 	}
 
 	// 2. Async Trigger coalesces duplicate triggers and drains cleanly on Close.
-	asyncTaskID := id.TaskID("task-async")
-	seedTaskInMemoryStore(t, mem, scope, asyncTaskID, task.StateDone, clock.Now())
-	if _, err := bus.PublishFrame(ctx, thread.Room{Scope: scope, TaskID: asyncTaskID}, thread.Frame{
+	asyncThreadID := id.ThreadID("task-async")
+	seedTaskInMemoryStore(t, mem, scope, asyncThreadID, thread.StateDone, clock.Now())
+	if _, err := bus.PublishFrame(ctx, thread.Room{Scope: scope, ThreadID: asyncThreadID}, thread.Frame{
 		ID: "a-1", TS: clock.Now(), Kind: thread.KindChat, Author: "human/alice", Body: "async test",
 	}); err != nil {
 		t.Fatalf("PublishFrame async: %v", err)
 	}
 	for range 5 {
-		settler.Trigger(scope, asyncTaskID, task.StateDone)
+		settler.Trigger(scope, asyncThreadID, thread.StateDone)
 	}
 	if err := settler.Close(ctx); err != nil {
 		t.Fatalf("settler.Close: %v", err)
 	}
-	asyncView, err := taskAdapter.Get(ctx, scope, asyncTaskID)
+	asyncView, err := taskAdapter.Get(ctx, scope, asyncThreadID)
 	if err != nil {
 		t.Fatalf("Get async: %v", err)
 	}
@@ -433,16 +432,16 @@ func TestThreadSettler_EmptyRoomOutageAndAsyncTrigger(t *testing.T) {
 	}
 	defer func() { _ = downSettler.Close(ctx) }()
 
-	outageTaskID := id.TaskID("task-outage")
-	seedTaskInMemoryStore(t, mem, scope, outageTaskID, task.StateDone, clock.Now())
-	if err := downSettler.SettleNow(ctx, scope, outageTaskID, task.StateDone); err == nil {
+	outageThreadID := id.ThreadID("task-outage")
+	seedTaskInMemoryStore(t, mem, scope, outageThreadID, thread.StateDone, clock.Now())
+	if err := downSettler.SettleNow(ctx, scope, outageThreadID, thread.StateDone); err == nil {
 		t.Fatal("expected error when bus is unavailable")
 	}
-	outageView, err := taskAdapter.Get(ctx, scope, outageTaskID)
+	outageView, err := taskAdapter.Get(ctx, scope, outageThreadID)
 	if err != nil {
 		t.Fatalf("Get outage: %v", err)
 	}
-	if outageView.State != task.StateDone || len(outageView.Messages) != 0 {
+	if outageView.State != thread.StateDone || len(outageView.Messages) != 0 {
 		t.Fatalf("outage altered task state: %+v", outageView)
 	}
 }
@@ -463,11 +462,11 @@ func TestThreadSettler_ForgedArchiveCommentCannotHijackSettlement(t *testing.T) 
 	defer func() { _ = bus.Close(ctx) }()
 
 	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
-	taskID := id.TaskID("task-forged-ref")
-	room := thread.Room{Scope: scope, TaskID: taskID}
-	seedTaskInMemoryStore(t, mem, scope, taskID, task.StateDone, clock.Now())
+	threadID := id.ThreadID("task-forged-ref")
+	room := thread.Room{Scope: scope, ThreadID: threadID}
+	seedTaskInMemoryStore(t, mem, scope, threadID, thread.StateDone, clock.Now())
 
-	// Insert a forged comment row directly in task_messages carrying a thread-archive: ref.
+	// Insert a forged comment row directly in thread_messages carrying a thread-archive: ref.
 	forgedKey := kv.KeyFor([]byte("forged"))
 	forgedRef, err := thread.ArchiveRef(forgedKey)
 	if err != nil {
@@ -476,11 +475,11 @@ func TestThreadSettler_ForgedArchiveCommentCannotHijackSettlement(t *testing.T) 
 	encodedForgedRefs, _ := json.Marshal([]string{forgedRef})
 	if _, err := mem.Execute(ctx, scope, store.Unit{
 		Writes: []store.Write{{
-			Table:  "task_messages",
+			Table:  "thread_messages",
 			ID:     "msg-c00000000000000000001-forged",
 			Insert: true,
 			Values: map[string]any{
-				"task_id":   string(taskID),
+				"thread_id": string(threadID),
 				"author_id": "human-attacker",
 				"at":        clock.Now(),
 				"body":      "forged archive comment",
@@ -513,12 +512,12 @@ func TestThreadSettler_ForgedArchiveCommentCannotHijackSettlement(t *testing.T) 
 	}
 	defer func() { _ = settler.Close(ctx) }()
 
-	if err := settler.SettleNow(ctx, scope, taskID, task.StateDone); err != nil {
+	if err := settler.SettleNow(ctx, scope, threadID, thread.StateDone); err != nil {
 		t.Fatalf("SettleNow: %v", err)
 	}
 
 	// Archive ref for lifecycleVersion=2 MUST be committed on tasks.thread_archive_refs despite the forged comment.
-	settledView, err := taskAdapter.Get(ctx, scope, taskID)
+	settledView, err := taskAdapter.Get(ctx, scope, threadID)
 	if err != nil {
 		t.Fatalf("taskAdapter.Get: %v", err)
 	}
@@ -555,9 +554,9 @@ func TestThreadSettler_MultiStageReopenAndResettlement(t *testing.T) {
 	defer func() { _ = bus.Close(ctx) }()
 
 	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
-	taskID := id.TaskID("task-multistage")
-	room := thread.Room{Scope: scope, TaskID: taskID}
-	seedTaskInMemoryStore(t, mem, scope, taskID, task.StateDone, clock.Now()) // lifecycle_version = 2
+	threadID := id.ThreadID("task-multistage")
+	room := thread.Room{Scope: scope, ThreadID: threadID}
+	seedTaskInMemoryStore(t, mem, scope, threadID, thread.StateDone, clock.Now()) // lifecycle_version = 2
 
 	settler, err := newThreadSettler(threadSettlerConfig{
 		Bus:   bus,
@@ -577,10 +576,10 @@ func TestThreadSettler_MultiStageReopenAndResettlement(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("PublishFrame stage1: %v", err)
 	}
-	if err := settler.SettleNow(ctx, scope, taskID, task.StateDone); err != nil {
+	if err := settler.SettleNow(ctx, scope, threadID, thread.StateDone); err != nil {
 		t.Fatalf("SettleNow stage1: %v", err)
 	}
-	stage1View, err := taskAdapter.Get(ctx, scope, taskID)
+	stage1View, err := taskAdapter.Get(ctx, scope, threadID)
 	if err != nil {
 		t.Fatalf("taskAdapter.Get stage1: %v", err)
 	}
@@ -591,11 +590,11 @@ func TestThreadSettler_MultiStageReopenAndResettlement(t *testing.T) {
 	// Stage 2: reopen (done -> open -> done at lifecycle_version = 4), publish new frame, attach live subscriber.
 	if _, err := mem.Execute(ctx, scope, store.Unit{
 		Writes: []store.Write{{
-			Table:  "tasks",
-			ID:     string(taskID),
+			Table:  "threads",
+			ID:     string(threadID),
 			Expect: map[string]any{"lifecycle_version": int64(2)},
 			Values: map[string]any{
-				"state":             string(task.StateDone),
+				"state":             string(thread.StateDone),
 				"lifecycle_version": int64(4),
 			},
 		}},
@@ -622,7 +621,7 @@ func TestThreadSettler_MultiStageReopenAndResettlement(t *testing.T) {
 		t.Fatalf("initial stage2 evt = %+v; want caught_up", evt)
 	}
 
-	if err := settler.SettleNow(ctx, scope, taskID, task.StateDone); err != nil {
+	if err := settler.SettleNow(ctx, scope, threadID, thread.StateDone); err != nil {
 		t.Fatalf("SettleNow stage2: %v", err)
 	}
 
@@ -630,16 +629,16 @@ func TestThreadSettler_MultiStageReopenAndResettlement(t *testing.T) {
 	select {
 	case evt := <-sub.Events():
 		if evt.Kind != thread.StreamEventFrame || evt.Frame == nil ||
-			evt.Frame.ID != settledDecisionFrameID(taskID, 4) ||
+			evt.Frame.ID != settledDecisionFrameID(threadID, 4) ||
 			evt.Frame.Meta[threadSystemEventMetaKey] != threadSystemEventSettled {
-			t.Fatalf("stage 2 settled decision frame = %+v; want ID=%q with system_event", evt, settledDecisionFrameID(taskID, 4))
+			t.Fatalf("stage 2 settled decision frame = %+v; want ID=%q with system_event", evt, settledDecisionFrameID(threadID, 4))
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for stage 2 settled decision frame")
 	}
 
 	// Both Stage 1 (v2) and Stage 2 (v4) archive stages must exist on tasks.thread_archive_refs with distinct archives.
-	stage2View, err := taskAdapter.Get(ctx, scope, taskID)
+	stage2View, err := taskAdapter.Get(ctx, scope, threadID)
 	if err != nil {
 		t.Fatalf("taskAdapter.Get stage2: %v", err)
 	}

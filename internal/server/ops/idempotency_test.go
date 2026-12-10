@@ -138,21 +138,21 @@ func TestIdempotencyContentCoversRouteTargets(t *testing.T) {
 		firstTask := createTask(t, h, "task-one", pipelineID, "create-one")
 		secondTask := createTask(t, h, "task-two", pipelineID, "create-two")
 
-		if _, err := invokeKeyVersion(t, h, testToken, "task.start", `{}`, "shared-start", 1, map[string]string{"task": firstTask}); err != nil {
-			t.Fatalf("first task.start: %v", err)
+		if _, err := invokeKeyVersion(t, h, testToken, "thread.start", `{}`, "shared-start", 1, map[string]string{"thread": firstTask}); err != nil {
+			t.Fatalf("first thread.start: %v", err)
 		}
-		_, err := invokeKeyVersion(t, h, testToken, "task.start", `{}`, "shared-start", 1, map[string]string{"task": secondTask})
+		_, err := invokeKeyVersion(t, h, testToken, "thread.start", `{}`, "shared-start", 1, map[string]string{"thread": secondTask})
 		if class, ok := fault.ClassOf(err); !ok || class != fault.ChangedIdempotencyContent {
-			t.Fatalf("second task.start = %v; want changed_idempotency_content", err)
+			t.Fatalf("second thread.start = %v; want changed_idempotency_content", err)
 		}
-		read, err := h.invoke(t, testToken, "task.read", `{}`, map[string]string{"task": secondTask})
+		read, err := h.invoke(t, testToken, "thread.read", `{}`, map[string]string{"thread": secondTask})
 		if err != nil {
-			t.Fatalf("task.read: %v", err)
+			t.Fatalf("thread.read: %v", err)
 		}
-		var task api.TaskReadResult
+		var task api.ThreadReadResult
 		decodeResult(t, read, &task)
 		if task.CurrentExecution != "" {
-			t.Fatalf("second task.start applied an execution: %q", task.CurrentExecution)
+			t.Fatalf("second thread.start applied an execution: %q", task.CurrentExecution)
 		}
 	})
 
@@ -234,17 +234,17 @@ func TestRESTAndMCPReplayCanonicalRequest(t *testing.T) {
 // createTask creates one open task with a selected pipeline.
 func createTask(t *testing.T, h *harness, title, pipelineID, key string) string {
 	t.Helper()
-	created, err := h.invokeKey(t, testToken, "task.create", jsonBody(t, map[string]any{
+	created, err := h.invokeKey(t, testToken, "thread.create", jsonBody(t, map[string]any{
 		"title":       title,
 		"pipeline_id": pipelineID,
 		"inputs":      map[string]string{},
 	}), key, map[string]string{"project": testProject})
 	if err != nil {
-		t.Fatalf("task.create %s: %v", title, err)
+		t.Fatalf("thread.create %s: %v", title, err)
 	}
-	var result api.TaskCreateResult
+	var result api.ThreadCreateResult
 	decodeResult(t, created, &result)
-	return result.TaskID
+	return result.ThreadID
 }
 
 // secretRows returns the committed secret rows of one name in the test project.

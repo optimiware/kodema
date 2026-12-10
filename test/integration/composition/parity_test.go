@@ -25,12 +25,12 @@ func TestTransportParityAcrossOperationFamilies(t *testing.T) {
 
 	environment.grantEngineer("admin-1", projectID)
 	pipelineID := environment.applyPipeline("build")
-	started := environment.mustInvoke(projectToken, "task.create_and_start", api.TaskCreateAndStartRequest{
+	started := environment.mustInvoke(projectToken, "thread.create_and_start", api.ThreadCreateAndStartRequest{
 		ProjectID:  projectID,
 		Title:      "parity task",
 		PipelineID: pipelineID,
 	}, nil, "parity-task-start")
-	var task api.TaskCreateAndStartResult
+	var task api.ThreadCreateAndStartResult
 	environment.decode(started, &task)
 	environment.eventually(10*time.Second, func() bool {
 		result, publicError := environment.call(projectToken, "execution.inspect", api.ExecutionInspectRequest{
@@ -134,11 +134,11 @@ func TestTransportParityAcrossOperationFamilies(t *testing.T) {
 	})
 
 	t.Run("task", func(t *testing.T) {
-		assertReadParity(t, environment, projectToken, "task.read", api.TaskReadRequest{TaskID: task.TaskID})
+		assertReadParity(t, environment, projectToken, "thread.read", api.ThreadReadRequest{ThreadID: task.ThreadID})
 	})
 
 	t.Run("inbox", func(t *testing.T) {
-		assertReadParity(t, environment, projectToken, "task.inbox", api.TaskInboxRequest{ProjectID: projectID})
+		assertReadParity(t, environment, projectToken, "thread.inbox", api.ThreadInboxRequest{ProjectID: projectID})
 	})
 
 	t.Run("execution inspect and list", func(t *testing.T) {

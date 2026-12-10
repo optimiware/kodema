@@ -507,9 +507,9 @@ func TestDiscoveryIsAbsentFromRegistries(t *testing.T) {
 	}
 	// An operation route still resolves normally, so the discovery branch does
 	// not shadow the registry.
-	if route, _, ok := api.Match(api.MethodGet, "/api/v1/tasks/task-1"); !ok ||
-		route.Operation != "task.read" {
-		t.Fatalf("api.Match lost the task.read route: %#v (ok=%v)", route, ok)
+	if route, _, ok := api.Match(api.MethodGet, "/api/v1/threads/task-1"); !ok ||
+		route.Operation != "thread.read" {
+		t.Fatalf("api.Match lost the thread.read route: %#v (ok=%v)", route, ok)
 	}
 
 	catalog := mcp.ToolCatalog()

@@ -32,7 +32,7 @@ func TestDecodeSnapshotMapsTheSharedDocument(t *testing.T) {
 		Env:          []definition.EnvVar{{Name: "MODE", Value: "fast"}},
 		Requirements: []string{"process", "container"},
 		Conversation: []byte{0x00, 0x01, 0xfe},
-		TaskID:       "task-1",
+		ThreadID:     "task-1",
 	})
 	if err != nil {
 		t.Fatalf("NewSnapshot: %v", err)
@@ -67,8 +67,8 @@ func TestDecodeSnapshotMapsTheSharedDocument(t *testing.T) {
 	if !present || !bytes.Equal(task, []byte{0x00, 0x01, 0xfe}) {
 		t.Fatalf("task = %v present=%v; want exact bytes", task, present)
 	}
-	if decoded.TaskID() != "task-1" {
-		t.Fatalf("task id = %q", decoded.TaskID())
+	if decoded.ThreadID() != "task-1" {
+		t.Fatalf("task id = %q", decoded.ThreadID())
 	}
 	actions := decoded.Pipeline().Actions
 	if len(actions) != 1 || actions[0].Container == nil || actions[0].Name != "build" {
@@ -112,7 +112,7 @@ func TestDecodeSnapshotPreservesAbsentTask(t *testing.T) {
 		t.Fatal("an absent task must not decode as present")
 	}
 	if got := decoded.TaskFiles(); got != nil {
-		t.Fatalf("task-free snapshot task files = %v; want nil", got)
+		t.Fatalf("thread-free snapshot task files = %v; want nil", got)
 	}
 }
 
@@ -120,7 +120,7 @@ func TestDecodeSnapshotBuildsTaskFiles(t *testing.T) {
 	t.Run("with title description and metadata", func(t *testing.T) {
 		snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
 			YAML:         []byte("name: a\n"),
-			TaskID:       "task-42",
+			ThreadID:     "task-42",
 			Title:        "Fix A -> B",
 			Description:  "Line 1\nLine 2 with <tag> & details",
 			Conversation: []byte("[]"),
@@ -150,7 +150,7 @@ func TestDecodeSnapshotBuildsTaskFiles(t *testing.T) {
 		if got := string(files[workspace.TaskDescriptionFile]); got != "Line 1\nLine 2 with <tag> & details" {
 			t.Fatalf("description = %q", got)
 		}
-		if got := string(files[workspace.TaskMetadataFile]); got != `{"a":"first","z":"last"}` {
+		if got := string(files[workspace.ThreadMetadataFile]); got != `{"a":"first","z":"last"}` {
 			t.Fatalf("metadata.json = %q; want deterministic sorted JSON", got)
 		}
 		wantSpec := `{"id":"task-42","title":"Fix A -> B","description":"Line 1\nLine 2 with <tag> & details","metadata":{"a":"first","z":"last"}}`
@@ -162,7 +162,7 @@ func TestDecodeSnapshotBuildsTaskFiles(t *testing.T) {
 	t.Run("empty metadata and empty description", func(t *testing.T) {
 		snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
 			YAML:         []byte("name: a\n"),
-			TaskID:       "task-empty",
+			ThreadID:     "task-empty",
 			Title:        "Minimal task",
 			Conversation: []byte("[]"),
 		})
@@ -187,7 +187,7 @@ func TestDecodeSnapshotBuildsTaskFiles(t *testing.T) {
 		if got := string(files[workspace.TaskDescriptionFile]); got != "" {
 			t.Fatalf("description = %q; want empty", got)
 		}
-		if got := string(files[workspace.TaskMetadataFile]); got != "{}" {
+		if got := string(files[workspace.ThreadMetadataFile]); got != "{}" {
 			t.Fatalf("metadata.json = %q; want {}", got)
 		}
 		var spec map[string]any

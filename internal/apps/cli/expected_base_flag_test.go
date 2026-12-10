@@ -45,15 +45,15 @@ func TestCLIExpectedBaseFromRefAcrossRunAndTaskCommands(t *testing.T) {
 		}
 	})
 
-	t.Run("kodema task run and create send expected_base auto:<ref>", func(t *testing.T) {
+	t.Run("kodema thread run and create send expected_base auto:<ref>", func(t *testing.T) {
 		for _, tc := range []struct {
 			subcmd  string
 			op      string
 			refArg  string
 			wantRef string
 		}{
-			{"create", "task.create", "refs/heads/main", "auto:refs/heads/main"},
-			{"run", "task.create_and_start", "release/v1", "auto:refs/heads/release/v1"},
+			{"create", "thread.create", "refs/heads/main", "auto:refs/heads/main"},
+			{"run", "thread.create_and_start", "release/v1", "auto:refs/heads/release/v1"},
 		} {
 			t.Run(tc.subcmd, func(t *testing.T) {
 				var gotInputs map[string]string
@@ -68,17 +68,17 @@ func TestCLIExpectedBaseFromRefAcrossRunAndTaskCommands(t *testing.T) {
 						t.Fatalf("unmarshal %s: %v", tc.op, err)
 					}
 					gotInputs = payload.Inputs
-					if tc.op == "task.create" {
-						return api.Result{Operation: inv.Operation, Body: []byte(`{"task_id":"task-1","content_version":1,"lifecycle_version":1}`)}, nil
+					if tc.op == "thread.create" {
+						return api.Result{Operation: inv.Operation, Body: []byte(`{"thread_id":"task-1","content_version":1,"lifecycle_version":1}`)}, nil
 					}
-					return api.Result{Operation: inv.Operation, Body: []byte(`{"task_id":"task-1","execution_id":"exec-1","lifecycle_version":2}`)}, nil
+					return api.Result{Operation: inv.Operation, Body: []byte(`{"thread_id":"task-1","execution_id":"exec-1","lifecycle_version":2}`)}, nil
 				}}
 
 				ports, _, errOut := testPorts(transport)
 				cfg := testConfig()
 
 				code := cli.Run(context.Background(), cfg, []string{
-					"task", tc.subcmd,
+					"thread", tc.subcmd,
 					"--title", "Ship fix",
 					"--pipeline", "pipe-1",
 					"--input", "repository=git-shop-web",
@@ -94,9 +94,9 @@ func TestCLIExpectedBaseFromRefAcrossRunAndTaskCommands(t *testing.T) {
 		}
 	})
 
-	t.Run("kodema task start and restart preserve existing task inputs when only --expected-base-from-ref is given", func(t *testing.T) {
-		taskReadBody, _ := json.Marshal(api.TaskReadResult{
-			TaskID:           "task-42",
+	t.Run("kodema thread start and restart preserve existing task inputs when only --expected-base-from-ref is given", func(t *testing.T) {
+		taskReadBody, _ := json.Marshal(api.ThreadReadResult{
+			ThreadID:         "task-42",
 			Title:            "Rebase work",
 			State:            "open",
 			ContentVersion:   1,
@@ -113,14 +113,14 @@ func TestCLIExpectedBaseFromRefAcrossRunAndTaskCommands(t *testing.T) {
 			subcmd string
 			op     string
 		}{
-			{"start", "task.start"},
-			{"restart", "task.restart"},
+			{"start", "thread.start"},
+			{"restart", "thread.restart"},
 		} {
 			t.Run(tc.subcmd, func(t *testing.T) {
 				var gotInputs map[string]string
 				transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 					switch inv.Operation {
-					case "task.read":
+					case "thread.read":
 						return api.Result{Operation: inv.Operation, Body: taskReadBody}, nil
 					case tc.op:
 						var payload struct {
@@ -140,7 +140,7 @@ func TestCLIExpectedBaseFromRefAcrossRunAndTaskCommands(t *testing.T) {
 				ports, _, errOut := testPorts(transport)
 				cfg := testConfig()
 
-				argv := []string{"task", tc.subcmd, "task-42", "--expected-base-from-ref", "main"}
+				argv := []string{"thread", tc.subcmd, "task-42", "--expected-base-from-ref", "main"}
 				if tc.subcmd == "restart" {
 					argv = append(argv, "--reason", "rebase")
 				}
@@ -154,18 +154,18 @@ func TestCLIExpectedBaseFromRefAcrossRunAndTaskCommands(t *testing.T) {
 			})
 		}
 
-		t.Run("task start skips redundant task.read when --expected-version and --input are both provided", func(t *testing.T) {
+		t.Run("task start skips redundant thread.read when --expected-version and --input are both provided", func(t *testing.T) {
 			taskReadCalls := 0
 			var gotInputs map[string]string
 			transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 				switch inv.Operation {
-				case "task.read":
+				case "thread.read":
 					taskReadCalls++
 					return api.Result{Operation: inv.Operation}, nil
-				case "task.start":
-					var req api.TaskStartRequest
+				case "thread.start":
+					var req api.ThreadStartRequest
 					if err := json.Unmarshal(inv.Request.Input, &req); err != nil {
-						t.Fatalf("unmarshal task.start: %v", err)
+						t.Fatalf("unmarshal thread.start: %v", err)
 					}
 					gotInputs = req.Inputs
 					return api.Result{Operation: inv.Operation, Body: []byte(`{"execution_id":"exec-9","lifecycle_version":4}`)}, nil
@@ -177,7 +177,7 @@ func TestCLIExpectedBaseFromRefAcrossRunAndTaskCommands(t *testing.T) {
 			ports, _, errOut := testPorts(transport)
 			cfg := testConfig()
 			code := cli.Run(context.Background(), cfg, []string{
-				"task", "start", "task-42",
+				"thread", "start", "task-42",
 				"--expected-version", "3",
 				"--input", "repository=git-shop-web",
 				"--expected-base-from-ref", "main",
@@ -186,7 +186,7 @@ func TestCLIExpectedBaseFromRefAcrossRunAndTaskCommands(t *testing.T) {
 				t.Fatalf("exit = %d; stderr = %q", code, errOut.String())
 			}
 			if taskReadCalls != 0 {
-				t.Fatalf("task.read called %d times; want 0 when --expected-version and --input are both provided", taskReadCalls)
+				t.Fatalf("thread.read called %d times; want 0 when --expected-version and --input are both provided", taskReadCalls)
 			}
 			if gotInputs["repository"] != "git-shop-web" || gotInputs["expected_base"] != "auto:refs/heads/main" {
 				t.Fatalf("gotInputs = %+v; want repository=git-shop-web and expected_base=auto:refs/heads/main", gotInputs)
@@ -205,27 +205,27 @@ func TestCLIExpectedBaseFromRefAcrossRunAndTaskCommands(t *testing.T) {
 			},
 			{
 				name: "task run conflicts with --input expected_base",
-				argv: []string{"task", "run", "--title", "T", "--pipeline", "p", "--input", "expected_base=abc", "--expected-base-from-ref", "main"},
+				argv: []string{"thread", "run", "--title", "T", "--pipeline", "p", "--input", "expected_base=abc", "--expected-base-from-ref", "main"},
 			},
 			{
 				name: "task start conflicts with --input expected_base",
-				argv: []string{"task", "start", "task-1", "--input", "expected_base=abc", "--expected-base-from-ref", "main"},
+				argv: []string{"thread", "start", "task-1", "--input", "expected_base=abc", "--expected-base-from-ref", "main"},
 			},
 			{
 				name: "task restart conflicts with --input-from-output expected_base",
-				argv: []string{"task", "restart", "task-1", "--input-from-output", "expected_base=step.base", "--expected-base-from-ref", "main"},
+				argv: []string{"thread", "restart", "task-1", "--input-from-output", "expected_base=step.base", "--expected-base-from-ref", "main"},
 			},
 			{
 				name: "empty ref",
-				argv: []string{"task", "run", "--title", "T", "--pipeline", "p", "--expected-base-from-ref", ""},
+				argv: []string{"thread", "run", "--title", "T", "--pipeline", "p", "--expected-base-from-ref", ""},
 			},
 			{
 				name: "traversal ref",
-				argv: []string{"task", "run", "--title", "T", "--pipeline", "p", "--expected-base-from-ref", "refs/heads/a..b"},
+				argv: []string{"thread", "run", "--title", "T", "--pipeline", "p", "--expected-base-from-ref", "refs/heads/a..b"},
 			},
 			{
 				name: "whitespace ref",
-				argv: []string{"task", "run", "--title", "T", "--pipeline", "p", "--expected-base-from-ref", "bad ref"},
+				argv: []string{"thread", "run", "--title", "T", "--pipeline", "p", "--expected-base-from-ref", "bad ref"},
 			},
 		}
 
@@ -245,11 +245,11 @@ func TestCLIExpectedBaseFromRefAcrossRunAndTaskCommands(t *testing.T) {
 	t.Run("help documents --expected-base-from-ref", func(t *testing.T) {
 		for _, topic := range [][]string{
 			{"help", "run"},
-			{"help", "task"},
-			{"help", "task", "create"},
-			{"help", "task", "run"},
-			{"help", "task", "start"},
-			{"help", "task", "restart"},
+			{"help", "thread"},
+			{"help", "thread", "create"},
+			{"help", "thread", "run"},
+			{"help", "thread", "start"},
+			{"help", "thread", "restart"},
 		} {
 			var out, errOut bytes.Buffer
 			ports := cli.Ports{Out: &out, Err: &errOut}

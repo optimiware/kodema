@@ -114,13 +114,13 @@ func Decode(data []byte, limits Limits) (definition.Pipeline, error) {
 
 // parsedDocument is the full decode result: the Kernel definition plus the
 // admission-only declaration detail (typed input specifications, optional
-// top-level repository resource id, optional push trigger, and completes_task).
+// top-level repository resource id, optional push trigger, and completes_thread).
 type parsedDocument struct {
-	pipeline      definition.Pipeline
-	inputs        []InputSpec
-	repository    resource.ResourceID
-	push          *PushTrigger
-	completesTask *bool
+	pipeline        definition.Pipeline
+	inputs          []InputSpec
+	repository      resource.ResourceID
+	push            *PushTrigger
+	completesThread *bool
 }
 
 func invalidInputf(format string, args ...any) error {
@@ -290,7 +290,7 @@ func parsePipeline(root *yaml.Node) (parsedDocument, error) {
 	if err != nil {
 		return parsedDocument{}, err
 	}
-	var inputsNode, envNode, scriptsNode, actionsNode, onNode, repositoryNode, serviceNode, budgetNode, completesTaskNode *yaml.Node
+	var inputsNode, envNode, scriptsNode, actionsNode, onNode, repositoryNode, serviceNode, budgetNode, completesThreadNode *yaml.Node
 	for _, entry := range entries {
 		switch entry.key {
 		case "inputs":
@@ -307,8 +307,8 @@ func parsePipeline(root *yaml.Node) (parsedDocument, error) {
 			serviceNode = entry.value
 		case "on":
 			onNode = entry.value
-		case "completes_task":
-			completesTaskNode = entry.value
+		case "completes_thread":
+			completesThreadNode = entry.value
 		case "budget":
 			budgetNode = entry.value
 		default:
@@ -393,13 +393,13 @@ func parsePipeline(root *yaml.Node) (parsedDocument, error) {
 		}
 	}
 
-	var completesTask *bool
-	if completesTaskNode != nil {
-		value, err := boolValue(completesTaskNode, "completes_task")
+	var completesThread *bool
+	if completesThreadNode != nil {
+		value, err := boolValue(completesThreadNode, "completes_thread")
 		if err != nil {
 			return parsedDocument{}, err
 		}
-		completesTask = &value
+		completesThread = &value
 	}
 
 	parsed := parsedDocument{
@@ -411,10 +411,10 @@ func parsePipeline(root *yaml.Node) (parsedDocument, error) {
 			Budget:     budget,
 			Actions:    actions,
 		},
-		inputs:        specs,
-		repository:    repositoryID,
-		push:          push,
-		completesTask: completesTask,
+		inputs:          specs,
+		repository:      repositoryID,
+		push:            push,
+		completesThread: completesThread,
 	}
 	if err := validateDefinition(parsed.pipeline); err != nil {
 		return parsedDocument{}, err

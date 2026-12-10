@@ -533,7 +533,7 @@ func requireReportReplayUnchanged(t *testing.T, fixture *gitHarness, evidence pr
 // verification of the golden effect through the public actor.verify operation.
 //
 // The golden-path execution is terminal, so its actor credential is revoked by
-// design and can never verify again. This helper starts a second, task-free
+// design and can never verify again. This helper starts a second, thread-free
 // execution in the same fixture, records one exact human pass for the same
 // canonical five-field effect subject through execution.request.resolve, then
 // verifies with that live execution's credential and the same Git service
@@ -557,7 +557,7 @@ func reportReplaySecondVerification(t *testing.T, fixture *gitHarness, evidence 
 				Image:   fixture.Image.Reference,
 				Timeout: approvalContainerTimeout,
 				Commands: []string{
-					`test ! -e /kodema/task.json`,
+					`test ! -e /kodema/thread.json`,
 					`while [ ! -e /workspace/release ]; do sleep 1; done`,
 				},
 			},

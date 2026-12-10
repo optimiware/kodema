@@ -186,7 +186,7 @@ func runExecutionList(ctx context.Context, config Config, args []string, ports P
 
 	req := api.ExecutionListRequest{
 		ProjectID:  projectID,
-		TaskID:     strings.TrimSpace(taskFlag),
+		ThreadID:   strings.TrimSpace(taskFlag),
 		PipelineID: pipelineID,
 		State:      strings.TrimSpace(stateFlag),
 	}
@@ -224,7 +224,7 @@ func runExecutionList(ctx context.Context, config Config, args []string, ports P
 			orDash(item.ExecutionID),
 			orDash(item.State),
 			item.Version,
-			orDash(item.TaskID),
+			orDash(item.ThreadID),
 			orDash(item.PipelineID),
 		)
 	}
@@ -252,8 +252,8 @@ func renderExecutionInspectTable(out io.Writer, result api.Result) error {
 	if inspected.Version > 0 {
 		fmt.Fprintf(summary, "version\t%d\n", inspected.Version)
 	}
-	if inspected.TaskID != "" {
-		fmt.Fprintf(summary, "task_id\t%s\n", inspected.TaskID)
+	if inspected.ThreadID != "" {
+		fmt.Fprintf(summary, "thread_id\t%s\n", inspected.ThreadID)
 	}
 	if inspected.PipelineID != "" {
 		fmt.Fprintf(summary, "pipeline_id\t%s\n", inspected.PipelineID)

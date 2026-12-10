@@ -6,7 +6,7 @@ package enginetest
 // inside its termination grace period acknowledges Stop on every scan pass
 // (LoopInterval defaults to 20 ms). Rewriting that identical unconfirmed
 // barrier and cleanup record on every pass churns the execution and action row
-// versions, so a real user task.reply loses its compare-and-commit with
+// versions, so a real user thread.reply loses its compare-and-commit with
 // version_conflict and the store is written for no durable change. The engine
 // must therefore commit the first acknowledgment (it records attribution) and
 // commit again only when the persisted evidence actually changes.

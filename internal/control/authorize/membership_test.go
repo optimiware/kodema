@@ -68,7 +68,7 @@ func serviceMembershipRead(scope tenancy.Scope, roles ...tenancy.Role) authorize
 }
 
 // TestMembershipUnionGrantsBothRows pins the union: Bob is tenant-wide Engineer
-// and project Reviewer, so the engineer-only task.create grant and a
+// and project Reviewer, so the engineer-only thread.create grant and a
 // reviewer-only grant both pass, and neither row narrows the other.
 func TestMembershipUnionGrantsBothRows(t *testing.T) {
 	rows := authorize.MembershipRows{
@@ -76,9 +76,9 @@ func TestMembershipUnionGrantsBothRows(t *testing.T) {
 		Project:    membershipRow(projectScope(), "row-project-bob", 9, tenancy.RoleReviewer),
 	}
 
-	engineer := operationNamed(t, "task.create").Requires
+	engineer := operationNamed(t, "thread.create").Requires
 	fact, err := authorize.EvaluateMembership(authorize.AuthorityRead{
-		Operation:   "task.create",
+		Operation:   "thread.create",
 		Required:    engineer,
 		Check:       authorize.CheckMembership,
 		Scope:       projectScope(),
@@ -86,7 +86,7 @@ func TestMembershipUnionGrantsBothRows(t *testing.T) {
 	}, false, rows)
 	requireNoError(t, err)
 	if !fact.Allowed {
-		t.Fatalf("tenant-wide Engineer + project Reviewer did not grant task.create: %+v", fact)
+		t.Fatalf("tenant-wide Engineer + project Reviewer did not grant thread.create: %+v", fact)
 	}
 
 	reviewerOnly := humanMembershipRead(projectScope(), tenancy.RoleReviewer)
@@ -449,7 +449,7 @@ func TestMembershipReadPushAdminRequiresOnlyAdmin(t *testing.T) {
 		Required: authorize.Requires{
 			HumanRoles:   []tenancy.Role{tenancy.RoleEngineer},
 			ServiceRoles: []tenancy.Role{tenancy.RoleEngineer},
-			Execution:    authorize.ExecOwnTaskContent,
+			Execution:    authorize.ExecOwnThreadContent,
 		},
 		Check:       authorize.CheckPushServiceAdmin,
 		Scope:       tenancy.Scope{TenantID: "tenant-a", ProjectID: "project-a"},
@@ -466,14 +466,14 @@ func TestMembershipReadPushAdminRequiresOnlyAdmin(t *testing.T) {
 	if evaluated.Required.Execution != authorize.ExecNone {
 		t.Errorf("execution permission = %q; want none", evaluated.Required.Execution)
 	}
-	if read.Check != authorize.CheckPushServiceAdmin || read.Required.Execution != authorize.ExecOwnTaskContent ||
+	if read.Check != authorize.CheckPushServiceAdmin || read.Required.Execution != authorize.ExecOwnThreadContent ||
 		read.Required.HumanRoles[0] != tenancy.RoleEngineer {
 		t.Errorf("the caller's read was mutated: %+v", read)
 	}
 
 	membership := read
 	membership.Check = authorize.CheckMembership
-	if kept := authorize.MembershipRead(membership); kept.Required.Execution != authorize.ExecOwnTaskContent ||
+	if kept := authorize.MembershipRead(membership); kept.Required.Execution != authorize.ExecOwnThreadContent ||
 		!slices.Equal(kept.Required.HumanRoles, []tenancy.Role{tenancy.RoleEngineer}) {
 		t.Errorf("a plain membership read lost its own grant: %+v", kept.Required)
 	}
@@ -484,7 +484,7 @@ func TestMembershipReadPushAdminRequiresOnlyAdmin(t *testing.T) {
 // (while missing/out-of-scope rows and role-gated mutations still fail closed).
 func TestEvaluateMembershipAnyEnabledServiceAllowsRolelessService(t *testing.T) {
 	read := authorize.AuthorityRead{
-		Operation: "task.read",
+		Operation: "thread.read",
 		Required: authorize.Requires{
 			HumanRoles:        tenancy.HumanRoles(),
 			AnyEnabledService: true,

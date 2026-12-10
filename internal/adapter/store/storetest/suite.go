@@ -47,10 +47,10 @@ func Run(t *testing.T, newBackend func(*testing.T) Backend) {
 			name  string
 			write store.Write
 		}{
-			{name: "insert", write: store.Write{Table: "events", ID: "event-parity-1", Insert: true, Values: map[string]any{"type": "task.created"}}},
+			{name: "insert", write: store.Write{Table: "events", ID: "event-parity-1", Insert: true, Values: map[string]any{"type": "thread.created"}}},
 			{name: "unpublishable state", write: store.Write{Table: "events", ID: "event-parity-1", Values: map[string]any{"publish_state": "claimed"}, Expect: map[string]any{"publish_state": "pending"}}},
 			{name: "no guard", write: store.Write{Table: "events", ID: "event-parity-1", Values: map[string]any{"publish_state": "published"}}},
-			{name: "extra column", write: store.Write{Table: "events", ID: "event-parity-1", Values: map[string]any{"publish_state": "published", "type": "task.created"}, Expect: map[string]any{"publish_state": "pending"}}},
+			{name: "extra column", write: store.Write{Table: "events", ID: "event-parity-1", Values: map[string]any{"publish_state": "published", "type": "thread.created"}, Expect: map[string]any{"publish_state": "pending"}}},
 		}
 		for _, testCase := range cases {
 			_, err := backend.Executor.Execute(t.Context(), Scope(), store.Unit{Writes: []store.Write{testCase.write}})
@@ -73,7 +73,7 @@ func Run(t *testing.T, newBackend func(*testing.T) Backend) {
 	t.Run("refuses an unknown column", func(t *testing.T) {
 		backend := newBackend(t)
 		_, err := backend.Executor.Execute(t.Context(), Scope(), store.Unit{
-			Writes: []store.Write{{Table: "tasks", ID: "task-parity-1", Insert: true, Values: map[string]any{"no_such_column": "x"}}},
+			Writes: []store.Write{{Table: "threads", ID: "task-parity-1", Insert: true, Values: map[string]any{"no_such_column": "x"}}},
 		})
 		requireClass(t, err, fault.InvalidInput, "unknown column")
 	})
@@ -163,15 +163,15 @@ func Run(t *testing.T, newBackend func(*testing.T) Backend) {
 		// The row's current_execution_id is NULL, so a nil expectation matches it.
 		if _, err := backend.Executor.Execute(t.Context(), Scope(), store.Unit{
 			Writes: []store.Write{{
-				Table:  "tasks",
-				ID:     taskID,
+				Table:  "threads",
+				ID:     threadID,
 				Values: map[string]any{"current_execution_id": "execution-parity"},
 				Expect: map[string]any{"current_execution_id": nil, "lifecycle_version": int64(1)},
 			}},
 		}); err != nil {
 			t.Fatalf("update guarded by a nil expectation: %v", err)
 		}
-		row, err := backend.Executor.Read(t.Context(), Scope(), "tasks", taskID)
+		row, err := backend.Executor.Read(t.Context(), Scope(), "threads", threadID)
 		if err != nil {
 			t.Fatalf("read updated task: %v", err)
 		}
@@ -182,8 +182,8 @@ func Run(t *testing.T, newBackend func(*testing.T) Backend) {
 		// The column is no longer NULL, so the same guard is now a conflict.
 		_, err = backend.Executor.Execute(t.Context(), Scope(), store.Unit{
 			Writes: []store.Write{{
-				Table:  "tasks",
-				ID:     taskID,
+				Table:  "threads",
+				ID:     threadID,
 				Values: map[string]any{"current_execution_id": nil},
 				Expect: map[string]any{"current_execution_id": nil},
 			}},
@@ -375,7 +375,7 @@ func Run(t *testing.T, newBackend func(*testing.T) Backend) {
 }
 
 const (
-	taskID    = "task-parity-1"
+	threadID  = "task-parity-1"
 	serviceID = "service-parity-1"
 )
 
@@ -385,8 +385,8 @@ func seedTaskWithoutExecution(t *testing.T, backend Backend) {
 	t.Helper()
 	if _, err := backend.Executor.Execute(t.Context(), Scope(), store.Unit{
 		Writes: []store.Write{{
-			Table:  "tasks",
-			ID:     taskID,
+			Table:  "threads",
+			ID:     threadID,
 			Insert: true,
 			Values: map[string]any{
 				"content_version":   int64(1),

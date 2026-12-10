@@ -24,7 +24,7 @@ func TestEnvironmentMergesLiteralEnvThenReservedContext(t *testing.T) {
 		"KODEMA_URL=https://kodema.example",
 		"KODEMA_EXECUTION=exec-1",
 		"KODEMA_ACTION=build",
-		"KODEMA_TASK=task-1",
+		"KODEMA_THREAD=task-1",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("environment = %v; want %v", got, want)
@@ -33,7 +33,7 @@ func TestEnvironmentMergesLiteralEnvThenReservedContext(t *testing.T) {
 
 func TestEnvironmentOmitsTaskWhenTaskFree(t *testing.T) {
 	request := testPrepareRequest()
-	request.TaskID = ""
+	request.ThreadID = ""
 	request.Task = nil
 	got, err := workspace.Environment(request, "https://kodema.example")
 	if err != nil {
@@ -50,8 +50,8 @@ func TestEnvironmentOmitsTaskWhenTaskFree(t *testing.T) {
 		t.Fatalf("environment = %v; want %v", got, want)
 	}
 	for _, entry := range got {
-		if strings.HasPrefix(entry, id.EnvTask+"=") {
-			t.Fatalf("task-free environment contains %q", entry)
+		if strings.HasPrefix(entry, id.EnvThread+"=") {
+			t.Fatalf("thread-free environment contains %q", entry)
 		}
 	}
 }
@@ -99,7 +99,7 @@ func TestEnvironmentRefusesReservedShadowAndMissingContext(t *testing.T) {
 		{
 			name: "invalid task id",
 			mutate: func(request *reconcile.PrepareRequest) {
-				request.TaskID = id.TaskID("bad/name")
+				request.ThreadID = id.ThreadID("bad/name")
 			},
 			url: "https://kodema.example",
 		},

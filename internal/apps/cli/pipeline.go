@@ -241,10 +241,10 @@ func runPipelineInit(config Config, args []string, ports Ports, deps CommandDeps
 	fmt.Fprintf(ports.Out, "  2. Apply all 3 pipelines to your project:\n       kodema pipeline apply %s\n", destDir)
 	if resolvedOpts.Repository != "" {
 		fmt.Fprintln(ports.Out, "  3. Start a dry-run task on Stage 1 (implement):")
-		fmt.Fprintln(ports.Out, "       kodema task run --title \"SDLC dry-run\" --pipeline implement")
+		fmt.Fprintln(ports.Out, "       kodema thread run --title \"SDLC dry-run\" --pipeline implement")
 	} else {
 		fmt.Fprintln(ports.Out, "  3. Start a dry-run task on Stage 1 (implement):")
-		fmt.Fprintln(ports.Out, "       kodema task run --title \"SDLC dry-run\" --pipeline implement --input repository=<repo>")
+		fmt.Fprintln(ports.Out, "       kodema thread run --title \"SDLC dry-run\" --pipeline implement --input repository=<repo>")
 	}
 	fmt.Fprintf(ports.Out, "  4. Read %s for the full workflow and customization guide.\n", filepath.Join(destDir, "README.md"))
 	return ExitSuccess

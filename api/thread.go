@@ -174,7 +174,7 @@ type ThreadLiveFrame struct {
 }
 
 // ThreadPublishRequest is the JSON request payload accepted by
-// POST /api/v1/projects/{project}/tasks/{task}/thread (and with
+// POST /api/v1/projects/{project}/threads/{thread}/frames (and with
 // ?ephemeral=true for live frames).
 type ThreadPublishRequest struct {
 	ID       string            `json:"id,omitempty"`
@@ -213,23 +213,23 @@ type ThreadLiveOverflowEvent struct {
 	Dropped uint64 `json:"dropped"`
 }
 
-// TaskThreadPath returns the HTTP path for publishing to one task's live thread
+// ThreadFramesPath returns the HTTP path for publishing to one task's live thread
 // room.
-func TaskThreadPath(projectID, taskID string) (string, error) {
+func ThreadFramesPath(projectID, threadID string) (string, error) {
 	if !validID(projectID) {
 		return "", invalid("project_id is invalid")
 	}
-	if !validID(taskID) {
-		return "", invalid("task_id is invalid")
+	if !validID(threadID) {
+		return "", invalid("thread_id is invalid")
 	}
-	return "/api/v1/projects/" + projectID + "/tasks/" + taskID + "/thread", nil
+	return "/api/v1/projects/" + projectID + "/threads/" + threadID + "/frames", nil
 }
 
-// ParseTaskThreadPath matches /api/v1/projects/{project}/tasks/{task}/thread
+// ParseThreadFramesPath matches /api/v1/projects/{project}/threads/{thread}/frames
 // and returns the raw non-empty project and task path segments. Callers
 // authenticate before resolving or rejecting resource visibility.
-func ParseTaskThreadPath(path string) (projectID, taskID string, ok bool) {
-	if !strings.HasPrefix(path, "/api/v1/projects/") || !strings.HasSuffix(path, "/thread") {
+func ParseThreadFramesPath(path string) (projectID, threadID string, ok bool) {
+	if !strings.HasPrefix(path, "/api/v1/projects/") || !strings.HasSuffix(path, "/frames") {
 		return "", "", false
 	}
 	if strings.ContainsAny(path, "?#* ") {
@@ -240,7 +240,7 @@ func ParseTaskThreadPath(path string) (projectID, taskID string, ok bool) {
 		return "", "", false
 	}
 	if segments[0] != "api" || segments[1] != "v1" || segments[2] != "projects" ||
-		segments[4] != "tasks" || segments[6] != "thread" {
+		segments[4] != "threads" || segments[6] != "frames" {
 		return "", "", false
 	}
 	if segments[3] == "" || segments[5] == "" {
@@ -249,35 +249,35 @@ func ParseTaskThreadPath(path string) (projectID, taskID string, ok bool) {
 	return segments[3], segments[5], true
 }
 
-// TaskThreadStreamPath returns the HTTP SSE stream path for one task's live
-// thread room.
-func TaskThreadStreamPath(projectID, taskID string) (string, error) {
+// ThreadStreamPath returns the HTTP SSE stream path for one thread's live
+// stream.
+func ThreadStreamPath(projectID, threadID string) (string, error) {
 	if !validID(projectID) {
 		return "", invalid("project_id is invalid")
 	}
-	if !validID(taskID) {
-		return "", invalid("task_id is invalid")
+	if !validID(threadID) {
+		return "", invalid("thread_id is invalid")
 	}
-	return "/api/v1/projects/" + projectID + "/tasks/" + taskID + "/thread/stream", nil
+	return "/api/v1/projects/" + projectID + "/threads/" + threadID + "/stream", nil
 }
 
-// ParseTaskThreadStreamPath matches
-// /api/v1/projects/{project}/tasks/{task}/thread/stream and returns the raw
-// non-empty project and task path segments. Callers authenticate before
+// ParseThreadStreamPath matches
+// /api/v1/projects/{project}/threads/{thread}/stream and returns the raw
+// non-empty project and thread path segments. Callers authenticate before
 // resolving or rejecting resource visibility.
-func ParseTaskThreadStreamPath(path string) (projectID, taskID string, ok bool) {
-	if !strings.HasPrefix(path, "/api/v1/projects/") || !strings.HasSuffix(path, "/thread/stream") {
+func ParseThreadStreamPath(path string) (projectID, threadID string, ok bool) {
+	if !strings.HasPrefix(path, "/api/v1/projects/") || !strings.HasSuffix(path, "/stream") {
 		return "", "", false
 	}
 	if strings.ContainsAny(path, "?#* ") {
 		return "", "", false
 	}
 	segments := strings.Split(strings.TrimPrefix(path, "/"), "/")
-	if len(segments) != 8 {
+	if len(segments) != 7 {
 		return "", "", false
 	}
 	if segments[0] != "api" || segments[1] != "v1" || segments[2] != "projects" ||
-		segments[4] != "tasks" || segments[6] != "thread" || segments[7] != "stream" {
+		segments[4] != "threads" || segments[6] != "stream" {
 		return "", "", false
 	}
 	if segments[3] == "" || segments[5] == "" {

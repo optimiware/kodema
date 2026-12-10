@@ -26,10 +26,10 @@ import (
 // agentCheckpointTestRecord builds one valid session record for the service
 // tests. The message content is the only variable, so a test can size a record
 // precisely.
-func agentCheckpointTestRecord(sessionID, taskID, executionID, content string) session.Record {
+func agentCheckpointTestRecord(sessionID, threadID, executionID, content string) session.Record {
 	return session.Record{
 		Version:     session.RefVersion,
-		TaskID:      taskID,
+		ThreadID:    threadID,
 		ExecutionID: executionID,
 		SessionID:   session.SessionID(sessionID),
 		Messages:    []session.Message{{Role: "user", Content: content}},

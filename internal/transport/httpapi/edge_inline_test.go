@@ -58,7 +58,7 @@ func wrappedBase64(encoded string, width int) string {
 }
 
 // inlineStartBody builds one api.Request envelope whose input selects inline
-// YAML on the task-free alternate route. The project is intentionally omitted:
+// YAML on the thread-free alternate route. The project is intentionally omitted:
 // the REST route supplies it and the edge must hand the route params and raw
 // body through unchanged.
 func inlineStartBody(t *testing.T, document []byte, wrap bool) []byte {

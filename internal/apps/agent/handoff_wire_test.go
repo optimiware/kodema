@@ -17,24 +17,24 @@ import (
 
 // Regression: native checkpoint-before-ask must reach the served task
 // API. The public codec is the authority for the handoff wire shape, so every
-// test below decodes the captured task.ask input with it instead of a local
+// test below decodes the captured thread.ask input with it instead of a local
 // struct. A deterministic model fixture is used because the default public
 // model path cannot generate tool calls.
 
-// decodeAskInput strictly decodes one task.ask payload as both an MCP caller
-// (task_id required) and a REST caller (route task must agree).
-func decodeAskInput(t *testing.T, raw json.RawMessage, taskID string) (api.TaskAskRequest, error) {
+// decodeAskInput strictly decodes one thread.ask payload as both an MCP caller
+// (thread_id required) and a REST caller (route task must agree).
+func decodeAskInput(t *testing.T, raw json.RawMessage, threadID string) (api.ThreadAskRequest, error) {
 	t.Helper()
-	value, err := api.DecodeMCPOperationRequest("task.ask", raw)
+	value, err := api.DecodeMCPOperationRequest("thread.ask", raw)
 	if err != nil {
-		return api.TaskAskRequest{}, err
+		return api.ThreadAskRequest{}, err
 	}
-	ask, ok := value.(api.TaskAskRequest)
+	ask, ok := value.(api.ThreadAskRequest)
 	if !ok {
-		return api.TaskAskRequest{}, fmt.Errorf("task.ask codec returned %T", value)
+		return api.ThreadAskRequest{}, fmt.Errorf("thread.ask codec returned %T", value)
 	}
-	if _, err := api.DecodeRESTRequest("task.ask", raw, map[string]string{"task": taskID}); err != nil {
-		return api.TaskAskRequest{}, err
+	if _, err := api.DecodeRESTRequest("thread.ask", raw, map[string]string{"thread": threadID}); err != nil {
+		return api.ThreadAskRequest{}, err
 	}
 	return ask, nil
 }
@@ -43,9 +43,9 @@ func askToolCall(t *testing.T, question, assignment string) agent.ToolRequest {
 	t.Helper()
 	arguments, err := json.Marshal(map[string]string{"question": question, "assignment": assignment})
 	if err != nil {
-		t.Fatalf("marshal task.ask arguments: %v", err)
+		t.Fatalf("marshal thread.ask arguments: %v", err)
 	}
-	return agent.ToolRequest{Name: "task.ask", Arguments: arguments}
+	return agent.ToolRequest{Name: "thread.ask", Arguments: arguments}
 }
 
 func askModelResponse(t *testing.T, question, assignment string) agent.ModelResponse {
@@ -58,7 +58,7 @@ func askModelResponse(t *testing.T, question, assignment string) agent.ModelResp
 }
 
 // TestNativeHandoffMatchesTaskAskCodec proves the handoff payload is the declared
-// api.TaskAskRequest: task_id, question, assignment and durable references. It
+// api.ThreadAskRequest: thread_id, question, assignment and durable references. It
 // must pass the strict codec (unknown legacy fields such as checkpoint_ref or
 // assignee are refused), and the reference must be the saved checkpoint.
 func TestNativeHandoffMatchesTaskAskCodec(t *testing.T) {
@@ -70,9 +70,9 @@ func TestNativeHandoffMatchesTaskAskCodec(t *testing.T) {
 		Public: public, Clock: fakeClock{at: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "continue the task"}},
-		Tools:    []string{"task.ask"},
+		Tools:    []string{"thread.ask"},
 	})
 	if err != nil {
 		t.Fatalf("ask handoff: %v", err)
@@ -81,24 +81,24 @@ func TestNativeHandoffMatchesTaskAskCodec(t *testing.T) {
 		t.Fatalf("status = %q; want waiting", outcome.Status)
 	}
 	if public.callCount() != 1 {
-		t.Fatalf("public calls = %d; want exactly one task.ask", public.callCount())
+		t.Fatalf("public calls = %d; want exactly one thread.ask", public.callCount())
 	}
 	invocation := public.invocationAt(0)
-	if invocation.Operation != "task.ask" {
-		t.Fatalf("operation = %q; want task.ask", invocation.Operation)
+	if invocation.Operation != "thread.ask" {
+		t.Fatalf("operation = %q; want thread.ask", invocation.Operation)
 	}
 	if invocation.Request.ExpectedVersion == nil || *invocation.Request.ExpectedVersion != 7 {
 		t.Fatalf("expected version = %v; want 7", invocation.Request.ExpectedVersion)
 	}
 	ask, err := decodeAskInput(t, invocation.Request.Input, "tsk-1")
 	if err != nil {
-		t.Fatalf("task.ask payload fails the strict public codec: %v; payload=%s", err, invocation.Request.Input)
+		t.Fatalf("thread.ask payload fails the strict public codec: %v; payload=%s", err, invocation.Request.Input)
 	}
-	if ask.TaskID != "tsk-1" {
-		t.Fatalf("task_id = %q; want tsk-1", ask.TaskID)
+	if ask.ThreadID != "tsk-1" {
+		t.Fatalf("thread_id = %q; want tsk-1", ask.ThreadID)
 	}
 	if ask.Question != "Which branch?" || ask.Assignment != "role/engineer" {
-		t.Fatalf("task.ask payload = %+v", ask)
+		t.Fatalf("thread.ask payload = %+v", ask)
 	}
 	if len(ask.References) != 1 || ask.References[0] != checkpoints.refAt(0) {
 		t.Fatalf("references = %v; want the saved checkpoint %q", ask.References, checkpoints.refAt(0))
@@ -135,7 +135,7 @@ func (port *failingCheckpointPort) saveAttempts() int {
 }
 
 // TestNativeHandoffCheckpointCommittedBeforeAsk proves a failed checkpoint save
-// stops the handoff: the save is attempted, no task.ask reaches the public
+// stops the handoff: the save is attempted, no thread.ask reaches the public
 // boundary, and the run reports the dependency failure.
 func TestNativeHandoffCheckpointCommittedBeforeAsk(t *testing.T) {
 	model := &fakeModel{responses: []agent.ModelResponse{askModelResponse(t, "Which branch?", "role/engineer")}}
@@ -148,9 +148,9 @@ func TestNativeHandoffCheckpointCommittedBeforeAsk(t *testing.T) {
 		Public: public, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "continue"}},
-		Tools:    []string{"task.ask"},
+		Tools:    []string{"thread.ask"},
 	})
 	if err == nil {
 		t.Fatalf("handoff with an unsaved checkpoint succeeded: %+v", outcome)
@@ -182,16 +182,16 @@ func TestNativeHandoffReferenceSurvivesFreshExecution(t *testing.T) {
 		Public: public, Clock: fakeClock{at: time.Now()},
 	})
 	firstOutcome, err := first.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "continue the task"}},
-		Tools:    []string{"task.ask"},
+		Tools:    []string{"thread.ask"},
 	})
 	if err != nil || firstOutcome.Status != agent.OutcomeWaiting {
 		t.Fatalf("first run = %+v, %v", firstOutcome, err)
 	}
 	ask, err := decodeAskInput(t, public.invocationAt(0).Request.Input, "tsk-1")
 	if err != nil {
-		t.Fatalf("task.ask payload fails the strict public codec: %v", err)
+		t.Fatalf("thread.ask payload fails the strict public codec: %v", err)
 	}
 	if len(ask.References) != 1 {
 		t.Fatalf("references = %v; want one durable reference", ask.References)
@@ -210,7 +210,7 @@ func TestNativeHandoffReferenceSurvivesFreshExecution(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	secondOutcome, err := second.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-2", TaskVersion: 8, Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-2", TaskVersion: 8, Model: "fixture-model",
 		Messages:   []agent.Message{{Role: "user", Content: "the reply"}},
 		RestoreRef: reference,
 	})
@@ -275,9 +275,9 @@ func TestNativeHandoffRejectsInvalidCheckpointReference(t *testing.T) {
 				Public: public, Clock: fakeClock{at: time.Now()},
 			})
 			outcome, err := runtime.Run(context.Background(), agent.RunInput{
-				TaskID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
+				ThreadID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
 				Messages: []agent.Message{{Role: "user", Content: "continue"}},
-				Tools:    []string{"task.ask"},
+				Tools:    []string{"thread.ask"},
 			})
 			if err == nil {
 				t.Fatalf("checkpoint reference %q was accepted: %+v", ref, outcome)
@@ -311,7 +311,7 @@ func TestNativeRestoreMissingCheckpointFailsAction(t *testing.T) {
 		Public: public, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
 		Messages:   []agent.Message{{Role: "user", Content: "continue"}},
 		RestoreRef: "kodema-checkpoint/v1/ctx-missing",
 	})

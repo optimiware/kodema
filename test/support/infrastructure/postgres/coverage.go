@@ -19,14 +19,14 @@ import (
 var unitTypeStates = map[string][]string{
 	"request.ActivationUnit":             {"activation.commit"},
 	"request.ResolveUnit":                {"request.resolve", "request.resolve.fail", "request.resolve.pass.nonlast"},
-	"task.CreateUnit":                    {"task.create", "task.create_and_start"},
-	"task.EditUnit":                      {"task.edit.content", "task.edit.comment", "task.select_pipeline"},
-	"task.StartUnit":                     {"task.start"},
-	"task.AskUnit":                       {"task.ask"},
-	"task.ReplyUnit":                     {"task.reply"},
-	"task.CancelUnit":                    {"task.cancel"},
-	"task.CompleteUnit":                  {"task.complete"},
-	"task.ProgressUnit":                  {"task.progress", "task.progress.stale", "task.progress.wrong_execution"},
+	"thread.CreateUnit":                  {"thread.create", "thread.create_and_start"},
+	"thread.EditUnit":                    {"thread.edit.content", "thread.edit.comment", "thread.select_pipeline"},
+	"thread.StartUnit":                   {"thread.start"},
+	"thread.AskUnit":                     {"thread.ask"},
+	"thread.ReplyUnit":                   {"thread.reply"},
+	"thread.CancelUnit":                  {"thread.cancel"},
+	"thread.CompleteUnit":                {"thread.complete"},
+	"thread.ProgressUnit":                {"task.progress", "task.progress.stale", "task.progress.wrong_execution"},
 	"execution.StartUnit":                {"execution.start"},
 	"execution.TransitionUnit":           {"execution.transition"},
 	"pipeline.ChangeUnit":                {"pipeline.apply", "pipeline.update", "pipeline.delete"},
@@ -182,7 +182,7 @@ func baseAccounted(base string, accounted map[string]string) bool {
 }
 
 // unitTypes parses every non-test Go file under root and returns the struct
-// types whose name ends in Unit as package-qualified names ("task.EditUnit"),
+// types whose name ends in Unit as package-qualified names ("thread.EditUnit"),
 // sorted. Qualifying by package keeps same-named types of different packages
 // distinct.
 func unitTypes(root string) ([]string, error) {

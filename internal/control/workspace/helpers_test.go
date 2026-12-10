@@ -88,7 +88,7 @@ func testPrepareRequest() reconcile.PrepareRequest {
 		},
 		WorkspaceID: id.WorkspaceID("ws-1"),
 		ActionName:  id.ActionName("build"),
-		TaskID:      id.TaskID("task-1"),
+		ThreadID:    id.ThreadID("task-1"),
 		Container: definition.Container{
 			Image:    "registry.example/image@sha256:0123456789abcdef",
 			Commands: []string{"make", "test"},

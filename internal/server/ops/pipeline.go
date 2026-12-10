@@ -13,7 +13,7 @@ import (
 	"github.com/optimiware/kodema/internal/transport/ops"
 )
 
-// pipelineHandlers binds pipeline authoring and the immutable task-free start.
+// pipelineHandlers binds pipeline authoring and the immutable thread-free start.
 func pipelineHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 	return map[authorizeOperation]ops.Handler{
 		"pipeline.apply": handlerFunc(func(ctx context.Context, call ops.AuthorizedCall) (api.Result, error) {

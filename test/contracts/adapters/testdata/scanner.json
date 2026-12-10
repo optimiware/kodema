@@ -105,14 +105,14 @@
           {"table": "executions", "tenant_id": "tenant-1", "project_id": "project-1", "id": "execution-1", "values": {"created_at": "2026-01-01T00:00:01Z"}},
           {"table": "executions", "tenant_id": "tenant-1", "project_id": "project-1", "id": "execution-2", "values": {"created_at": "2026-01-01T00:00:02Z"}},
           {"table": "executions", "tenant_id": "tenant-1", "project_id": "project-2", "id": "execution-3", "values": {"created_at": "2026-01-01T00:00:03Z"}},
-          {"table": "tasks", "tenant_id": "tenant-1", "project_id": "project-1", "id": "task-1", "values": {"created_at": "2026-01-01T00:00:01Z"}}
+          {"table": "threads", "tenant_id": "tenant-1", "project_id": "project-1", "id": "task-1", "values": {"created_at": "2026-01-01T00:00:01Z"}}
         ]
       },
       "steps": [
         {"op": "query", "scope": {"tenant_id": "tenant-1", "project_id": "project-1"}, "table": "executions", "order_by": [{"column": "created_at"}], "limit": 1, "want_ids": ["execution-1"], "want_next": true},
         {"op": "query", "scope": {"tenant_id": "tenant-1", "project_id": "project-2"}, "table": "executions", "order_by": [{"column": "created_at"}], "after_step": 0, "limit": 1, "want_error": "forbidden"},
         {"op": "query", "scope": {"tenant_id": "tenant-1", "project_id": "project-1"}, "table": "executions", "order_by": [{"column": "created_at", "desc": true}], "after_step": 0, "limit": 1, "want_error": "invalid_input"},
-        {"op": "query", "scope": {"tenant_id": "tenant-1", "project_id": "project-1"}, "table": "tasks", "order_by": [{"column": "created_at"}], "after_step": 0, "limit": 1, "want_error": "invalid_input"},
+        {"op": "query", "scope": {"tenant_id": "tenant-1", "project_id": "project-1"}, "table": "threads", "order_by": [{"column": "created_at"}], "after_step": 0, "limit": 1, "want_error": "invalid_input"},
         {"op": "query", "scope": {"tenant_id": "tenant-1", "project_id": "project-1"}, "table": "executions", "order_by": [{"column": "created_at"}], "after": "not a cursor", "limit": 1, "want_error": "invalid_input"},
         {"op": "query", "scope": {"tenant_id": "tenant-1", "project_id": "project-1"}, "table": "executions", "order_by": [{"column": "created_at"}], "after_step": 0, "limit": 1, "want_ids": ["execution-2"], "want_has_more": false}
       ]

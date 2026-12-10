@@ -112,11 +112,11 @@ func TestEventReadTypeFilterOnPostgreSQL(t *testing.T) {
 		eventType string
 	}{
 		{"event-1", "execution.queued"},
-		{"event-2", "task.created"},
+		{"event-2", "thread.created"},
 		{"event-3", "execution.queued"},
-		{"event-4", "task.created"},
+		{"event-4", "thread.created"},
 		{"event-5", "execution.queued"},
-		{"event-6", "task.created"},
+		{"event-6", "thread.created"},
 	}
 	for index, seed := range seeds {
 		shard.SeedEvent(ctx, scope, seed.id, seed.eventType, "subject-"+seed.id, int64(index+1))
@@ -129,7 +129,7 @@ func TestEventReadTypeFilterOnPostgreSQL(t *testing.T) {
 		t.Fatalf("NewEventReader: %v", err)
 	}
 	first, err := reader.Read(ctx, event.ReadQuery{
-		Scope: scope, Types: []event.Type{event.TypeTaskCreated}, Limit: 2,
+		Scope: scope, Types: []event.Type{event.TypeThreadCreated}, Limit: 2,
 	})
 	if err != nil {
 		t.Fatalf("read filtered page 1: %v%s", err, pgtest.CauseText(err))
@@ -141,7 +141,7 @@ func TestEventReadTypeFilterOnPostgreSQL(t *testing.T) {
 		t.Fatalf("filtered page 1 hasMore=%v next=%d; want true and 4", first.HasMore, first.Next)
 	}
 	second, err := reader.Read(ctx, event.ReadQuery{
-		Scope: scope, AfterSequence: first.Next, Types: []event.Type{event.TypeTaskCreated}, Limit: 2,
+		Scope: scope, AfterSequence: first.Next, Types: []event.Type{event.TypeThreadCreated}, Limit: 2,
 	})
 	if err != nil {
 		t.Fatalf("read filtered page 2: %v%s", err, pgtest.CauseText(err))
@@ -217,11 +217,11 @@ func TestReceiptLookupOnPostgreSQL(t *testing.T) {
 	scope := pgtest.Scope("tenant-1", "project-1")
 	shard.SeedScope(ctx, "tenant-1", "project-1")
 	shard.SeedScope(ctx, "tenant-2", "project-2")
-	shard.SeedReceipt(ctx, scope, "receipt-1", "principal-1", "task.create", "caller-1", `{"a":1}`, `{"task":"task-1"}`)
-	shard.SeedReceipt(ctx, scope, "receipt-3", "principal-1", "task.create", "caller-3", `{"c":3}`, `{"task":"task-3"}`)
-	shard.SeedReceipt(ctx, scope, "receipt-op-1", "principal-1", "task.create", "shared-caller", `{"op":1}`, `{"op":"create"}`)
-	shard.SeedReceipt(ctx, scope, "receipt-op-2", "principal-1", "task.reply", "shared-caller", `{"op":2}`, `{"op":"reply"}`)
-	shard.SeedReceipt(ctx, pgtest.Scope("tenant-2", "project-2"), "receipt-2", "principal-1", "task.create", "caller-2", `{"b":2}`, `{"task":"task-2"}`)
+	shard.SeedReceipt(ctx, scope, "receipt-1", "principal-1", "thread.create", "caller-1", `{"a":1}`, `{"task":"task-1"}`)
+	shard.SeedReceipt(ctx, scope, "receipt-3", "principal-1", "thread.create", "caller-3", `{"c":3}`, `{"task":"task-3"}`)
+	shard.SeedReceipt(ctx, scope, "receipt-op-1", "principal-1", "thread.create", "shared-caller", `{"op":1}`, `{"op":"create"}`)
+	shard.SeedReceipt(ctx, scope, "receipt-op-2", "principal-1", "thread.reply", "shared-caller", `{"op":2}`, `{"op":"reply"}`)
+	shard.SeedReceipt(ctx, pgtest.Scope("tenant-2", "project-2"), "receipt-2", "principal-1", "thread.create", "caller-2", `{"b":2}`, `{"task":"task-2"}`)
 
 	runtime := shard.Runtime(4)
 	defer runtime.Close()
@@ -231,7 +231,7 @@ func TestReceiptLookupOnPostgreSQL(t *testing.T) {
 	}
 	key := receipt.Key{
 		TenantID: scope.TenantID, ProjectID: scope.ProjectID,
-		PrincipalID: "principal-1", Operation: "task.create", CallerKey: "caller-1",
+		PrincipalID: "principal-1", Operation: "thread.create", CallerKey: "caller-1",
 	}
 	record, found, err := lookup.Lookup(ctx, key)
 	if err != nil || !found {
@@ -258,7 +258,7 @@ func TestReceiptLookupOnPostgreSQL(t *testing.T) {
 	}
 	// The operation is part of the identity: two receipts that differ only by
 	// operation resolve independently, and an unknown operation is not found.
-	for operation, wantID := range map[string]string{"task.create": "receipt-op-1", "task.reply": "receipt-op-2"} {
+	for operation, wantID := range map[string]string{"thread.create": "receipt-op-1", "thread.reply": "receipt-op-2"} {
 		opKey := key
 		opKey.Operation = operation
 		opKey.CallerKey = "shared-caller"
@@ -268,7 +268,7 @@ func TestReceiptLookupOnPostgreSQL(t *testing.T) {
 		}
 	}
 	unknownOp := key
-	unknownOp.Operation = "task.delete"
+	unknownOp.Operation = "thread.delete"
 	unknownOp.CallerKey = "shared-caller"
 	if _, found, err := lookup.Lookup(ctx, unknownOp); err != nil || found {
 		t.Fatalf("unknown-operation lookup found=%v err=%v; want not found", found, err)

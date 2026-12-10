@@ -12,8 +12,8 @@ import (
 
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/request"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/id"
 )
@@ -24,13 +24,13 @@ type Kind string
 const (
 	// KindRequest is an active request action assigned to the caller.
 	KindRequest Kind = "request"
-	// KindWaitingTask is a waiting task assigned to the caller.
-	KindWaitingTask Kind = "waiting_task"
-	// KindFailedTask is a failed open task shown to authorized operators.
-	KindFailedTask Kind = "failed_task"
+	// KindWaitingThread is a waiting task assigned to the caller.
+	KindWaitingThread Kind = "waiting_thread"
+	// KindFailedThread is a failed open task shown to authorized operators.
+	KindFailedThread Kind = "failed_thread"
 )
 
-var kinds = [...]Kind{KindRequest, KindWaitingTask, KindFailedTask}
+var kinds = [...]Kind{KindRequest, KindWaitingThread, KindFailedThread}
 
 // Kinds returns every inbox kind in declaration order.
 func Kinds() []Kind {
@@ -59,7 +59,7 @@ type Query struct {
 
 // Item is one active inbox entry with its authoritative version.
 //
-// A request item is self-sufficient like a waiting_task item: it carries the
+// A request item is self-sufficient like a waiting_thread item: it carries the
 // immutable resolved subject, the declared response output names and the
 // action deadline (At). A waiting task carries everything the exact
 // outstanding assignee needs to answer without a second read: the question
@@ -71,7 +71,7 @@ type Query struct {
 // lifecycle version.
 type Item struct {
 	Kind             Kind                `json:"kind"`
-	TaskID           id.TaskID           `json:"task_id,omitempty"`
+	ThreadID         id.ThreadID         `json:"thread_id,omitempty"`
 	ExecutionID      id.ExecutionID      `json:"execution_id,omitempty"`
 	ActionID         id.ActionID         `json:"action_id,omitempty"`
 	Assignment       request.Assignment  `json:"assignment"`
@@ -80,7 +80,7 @@ type Item struct {
 	Stale            bool                `json:"stale,omitempty"`
 	CurrentRefCommit string              `json:"current_ref_commit,omitempty"`
 	StaleReason      string              `json:"stale_reason,omitempty"`
-	QuestionID       task.QuestionID     `json:"question_id,omitempty"`
+	QuestionID       thread.QuestionID   `json:"question_id,omitempty"`
 	Question         string              `json:"question,omitempty"`
 	References       []string            `json:"references,omitempty"`
 	Version          uint64              `json:"version"`

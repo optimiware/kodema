@@ -3,7 +3,7 @@
 package lifecycle
 
 // Email-intake real-stack suite: one bounded email creates and starts
-// exactly one diagnostic task through the served public `task.create_and_start`
+// exactly one diagnostic task through the served public `thread.create_and_start`
 // operation, and its Message-ID identity drives convergence.
 //
 // This suite proves against one real factory composition:
@@ -65,7 +65,7 @@ func (handler *servedEmailHandler) Invoke(ctx context.Context, invocation api.In
 	handler.mu.Unlock()
 	if lose {
 		// The operation committed at the served edge; only the response was lost.
-		return api.Result{}, errors.New("simulated lost task.create_and_start response")
+		return api.Result{}, errors.New("simulated lost thread.create_and_start response")
 	}
 	return result, nil
 }
@@ -160,7 +160,7 @@ func TestEmailIntakeServedCreateAndStart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("redelivery: %v", err)
 	}
-	if first.TaskID == "" || first.ExecutionID == "" || first.LifecycleVersion == 0 {
+	if first.ThreadID == "" || first.ExecutionID == "" || first.LifecycleVersion == 0 {
 		t.Fatalf("intake result = %+v; want the created identities", first)
 	}
 	if calls := handler.callCount(); calls != 2 {
@@ -169,8 +169,8 @@ func TestEmailIntakeServedCreateAndStart(t *testing.T) {
 
 	// Exactly one task exists with the trusted pipeline and the message
 	// identity metadata; the initiator is the intake service, not a human role.
-	read := harness.MustREST(serviceToken, "task.read", api.TaskReadRequest{TaskID: first.TaskID}, nil, "")
-	var task api.TaskReadResult
+	read := harness.MustREST(serviceToken, "thread.read", api.ThreadReadRequest{ThreadID: first.ThreadID}, nil, "")
+	var task api.ThreadReadResult
 	harness.Decode(read, &task)
 	if task.SelectedPipeline != applied.PipelineID {
 		t.Fatalf("task pipeline = %q; want the configured %q", task.SelectedPipeline, applied.PipelineID)
@@ -205,9 +205,9 @@ func TestEmailIntakeServedCreateAndStart(t *testing.T) {
 		if err != nil {
 			t.Fatalf("equivalent delivery %d: %v", index, err)
 		}
-		if replay.TaskID != first.TaskID || replay.ExecutionID != first.ExecutionID {
+		if replay.ThreadID != first.ThreadID || replay.ExecutionID != first.ExecutionID {
 			t.Fatalf("equivalent delivery %d converged to %s/%s; want %s/%s",
-				index, replay.TaskID, replay.ExecutionID, first.TaskID, first.ExecutionID)
+				index, replay.ThreadID, replay.ExecutionID, first.ThreadID, first.ExecutionID)
 		}
 	}
 	if calls := handler.callCount(); calls != 2+len(equivalents) {
@@ -215,8 +215,8 @@ func TestEmailIntakeServedCreateAndStart(t *testing.T) {
 	}
 	// The stored metadata keeps the one canonical identity and the task still
 	// has exactly one execution history entry.
-	againRead := harness.MustREST(serviceToken, "task.read", api.TaskReadRequest{TaskID: first.TaskID}, nil, "")
-	var equivalenceTask api.TaskReadResult
+	againRead := harness.MustREST(serviceToken, "thread.read", api.ThreadReadRequest{ThreadID: first.ThreadID}, nil, "")
+	var equivalenceTask api.ThreadReadResult
 	harness.Decode(againRead, &equivalenceTask)
 	if equivalenceTask.Metadata["email.message_id"] != messageID {
 		t.Fatalf("stored metadata = %+v; want the canonical identity %q", equivalenceTask.Metadata, messageID)
@@ -239,14 +239,14 @@ func TestEmailIntakeServedCreateAndStart(t *testing.T) {
 	if !errors.Is(err, email.ErrEmailContentChanged) {
 		t.Fatalf("changed content error = %v; want ErrEmailContentChanged", err)
 	}
-	if changed.TaskID != "" || changed.ExecutionID != "" {
-		t.Fatalf("changed content returned task %s/%s; want no task", changed.TaskID, changed.ExecutionID)
+	if changed.ThreadID != "" || changed.ExecutionID != "" {
+		t.Fatalf("changed content returned task %s/%s; want no task", changed.ThreadID, changed.ExecutionID)
 	}
 	// The original task is still the only task for this identity.
-	again := harness.MustREST(serviceToken, "task.read", api.TaskReadRequest{TaskID: first.TaskID}, nil, "")
-	var againTask api.TaskReadResult
+	again := harness.MustREST(serviceToken, "thread.read", api.ThreadReadRequest{ThreadID: first.ThreadID}, nil, "")
+	var againTask api.ThreadReadResult
 	harness.Decode(again, &againTask)
-	if againTask.TaskID != first.TaskID || len(againTask.ExecutionHistory) != 1 {
+	if againTask.ThreadID != first.ThreadID || len(againTask.ExecutionHistory) != 1 {
 		t.Fatalf("original task changed after the refused retry: %+v", againTask)
 	}
 
@@ -265,8 +265,8 @@ func TestEmailIntakeServedCreateAndStart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hostile-header message: %v", err)
 	}
-	hostileRead := harness.MustREST(serviceToken, "task.read", api.TaskReadRequest{TaskID: hostileResult.TaskID}, nil, "")
-	var hostileTask api.TaskReadResult
+	hostileRead := harness.MustREST(serviceToken, "thread.read", api.ThreadReadRequest{ThreadID: hostileResult.ThreadID}, nil, "")
+	var hostileTask api.ThreadReadResult
 	harness.Decode(hostileRead, &hostileTask)
 	if hostileTask.SelectedPipeline != applied.PipelineID {
 		t.Fatalf("hostile-header task pipeline = %q; want the configured %q", hostileTask.SelectedPipeline, applied.PipelineID)

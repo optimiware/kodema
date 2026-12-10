@@ -54,13 +54,13 @@ var (
 //     workspace continue, exactly one continuation marker appears, and an
 //     identical resolve replay converges.
 //   - OperatorRetry (S4): a deliberately failing first execution, an explicit
-//     engineer task.comment repair marker, and an operator-only task.start
-//     retry discovered through the failed_task inbox; the replay converges on
+//     engineer thread.comment repair marker, and an operator-only thread.start
+//     retry discovered through the failed_thread inbox; the replay converges on
 //     one fresh execution with a fresh workspace and action identities.
-//   - ConversationHandoff (S3): a live task action, an engineer task.ask with
+//   - ConversationHandoff (S3): a live task action, an engineer thread.ask with
 //     an ordinary durable reference the product accepts without Git, the
 //     reviewer's inbox reply, and a distinct fresh execution that reads the
-//     answer from /kodema/task.json and not the cancelled attempt's scratch.
+//     answer from /kodema/thread.json and not the cancelled attempt's scratch.
 //   - ProtectedTask (S2): one task, one execution and one workspace run the
 //     external-harness fixture, commit and test a candidate on a granted work
 //     ref, submit declared outputs, wait for the reviewer's inbox decision and

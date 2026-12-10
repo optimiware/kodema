@@ -108,14 +108,14 @@ func (s *Shard) SeedTask(ctx context.Context, scope tenancy.Scope, id, state str
 		id, scope.TenantID, scope.ProjectID, lifecycleVersion, state, NullString(pipelineID), "principal-1", "Task "+id, FixtureTime)
 }
 
-// SeedExecution inserts one execution row. taskID and pipelineID may be empty.
-func (s *Shard) SeedExecution(ctx context.Context, scope tenancy.Scope, id, state string, version int64, taskID, pipelineID string) {
+// SeedExecution inserts one execution row. threadID and pipelineID may be empty.
+func (s *Shard) SeedExecution(ctx context.Context, scope tenancy.Scope, id, state string, version int64, threadID, pipelineID string) {
 	s.T.Helper()
 	digest := sha256.Sum256([]byte("snapshot-" + id))
-	s.exec(ctx, `INSERT INTO executions (id, tenant_id, project_id, pipeline_id, task_id, principal_id, state, version,
+	s.exec(ctx, `INSERT INTO executions (id, tenant_id, project_id, pipeline_id, thread_id, principal_id, state, version,
 		yaml_sha256, snapshot, token_nonce, token_expires_at, workspace_id, created_at)
 		VALUES ($1,$2,$3,$4,$5,'principal-1',$6,$7,$8,'{}'::jsonb,NULL,NULL,$9,$10)`,
-		id, scope.TenantID, scope.ProjectID, NullString(pipelineID), NullString(taskID), state, version,
+		id, scope.TenantID, scope.ProjectID, NullString(pipelineID), NullString(threadID), state, version,
 		digest[:], "workspace-"+id, FixtureTime)
 }
 
@@ -144,12 +144,12 @@ func (s *Shard) SeedCleanup(ctx context.Context, scope tenancy.Scope, id, execut
 		id, scope.TenantID, scope.ProjectID, executionID, state)
 }
 
-// SeedTaskMessage inserts one task message row.
-func (s *Shard) SeedTaskMessage(ctx context.Context, scope tenancy.Scope, id, taskID, author, body string) {
+// SeedThreadMessage inserts one task message row.
+func (s *Shard) SeedThreadMessage(ctx context.Context, scope tenancy.Scope, id, threadID, author, body string) {
 	s.T.Helper()
-	s.exec(ctx, `INSERT INTO task_messages (id, task_id, tenant_id, project_id, author_id, at, body, refs)
+	s.exec(ctx, `INSERT INTO thread_messages (id, thread_id, tenant_id, project_id, author_id, at, body, refs)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,NULL)`,
-		id, taskID, scope.TenantID, scope.ProjectID, author, FixtureTime, body)
+		id, threadID, scope.TenantID, scope.ProjectID, author, FixtureTime, body)
 }
 
 // SeedVerification inserts one verification row.

@@ -97,35 +97,35 @@ func applySettlementPipeline(t *testing.T, handler http.Handler, token string) a
 
 // createAndStartSettlementTask creates and starts one task for the settlement
 // scenarios.
-func createAndStartSettlementTask(t *testing.T, handler http.Handler, token, pipelineID, key string) api.TaskCreateAndStartResult {
+func createAndStartSettlementTask(t *testing.T, handler http.Handler, token, pipelineID, key string) api.ThreadCreateAndStartResult {
 	t.Helper()
 	recorder, result, publicError := restCall(t, handler, http.MethodPost,
-		"/api/v1/projects/project-1/tasks/create-and-start", token,
-		api.TaskCreateAndStartRequest{Title: "settlement", PipelineID: pipelineID}, nil, key)
+		"/api/v1/projects/project-1/threads/create-and-start", token,
+		api.ThreadCreateAndStartRequest{Title: "settlement", PipelineID: pipelineID}, nil, key)
 	if recorder.Code != api.HTTPStatusSuccess {
-		t.Fatalf("task.create_and_start status=%d error=%+v", recorder.Code, publicError)
+		t.Fatalf("thread.create_and_start status=%d error=%+v", recorder.Code, publicError)
 	}
-	return decodeBody[api.TaskCreateAndStartResult](t, result)
+	return decodeBody[api.ThreadCreateAndStartResult](t, result)
 }
 
-func readSettlementTask(t *testing.T, handler http.Handler, token, taskID string) api.TaskReadResult {
+func readSettlementTask(t *testing.T, handler http.Handler, token, threadID string) api.ThreadReadResult {
 	t.Helper()
 	recorder, result, publicError := restCall(t, handler, http.MethodGet,
-		"/api/v1/tasks/"+taskID, token, nil, nil, "")
+		"/api/v1/threads/"+threadID, token, nil, nil, "")
 	if recorder.Code != api.HTTPStatusSuccess {
-		t.Fatalf("task.read status=%d error=%+v", recorder.Code, publicError)
+		t.Fatalf("thread.read status=%d error=%+v", recorder.Code, publicError)
 	}
-	return decodeBody[api.TaskReadResult](t, result)
+	return decodeBody[api.ThreadReadResult](t, result)
 }
 
-func readSettlementHistory(t *testing.T, handler http.Handler, token, taskID string) api.TaskHistoryResult {
+func readSettlementHistory(t *testing.T, handler http.Handler, token, threadID string) api.ThreadHistoryResult {
 	t.Helper()
 	recorder, result, publicError := restCall(t, handler, http.MethodGet,
-		"/api/v1/tasks/"+taskID+"/history", token, nil, nil, "")
+		"/api/v1/threads/"+threadID+"/history", token, nil, nil, "")
 	if recorder.Code != api.HTTPStatusSuccess {
-		t.Fatalf("task.history status=%d error=%+v", recorder.Code, publicError)
+		t.Fatalf("thread.history status=%d error=%+v", recorder.Code, publicError)
 	}
-	return decodeBody[api.TaskHistoryResult](t, result)
+	return decodeBody[api.ThreadHistoryResult](t, result)
 }
 
 // settlementWait bounds each settlement observation below. A wait names the
@@ -154,36 +154,36 @@ func awaitExecutionState(t *testing.T, handler http.Handler, token, executionID,
 
 // awaitTaskCurrentExecution waits for the task to name want as its current
 // execution.
-func awaitTaskCurrentExecution(t *testing.T, handler http.Handler, token, taskID, want string) api.TaskReadResult {
+func awaitTaskCurrentExecution(t *testing.T, handler http.Handler, token, threadID, want string) api.ThreadReadResult {
 	t.Helper()
-	var last api.TaskReadResult
+	var last api.ThreadReadResult
 	deadline := time.Now().Add(settlementWait)
 	for {
-		last = readSettlementTask(t, handler, token, taskID)
+		last = readSettlementTask(t, handler, token, threadID)
 		if last.CurrentExecution == want {
 			return last
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("task %s did not make execution %s current within %s: state=%q lifecycle_version=%d current_execution=%q history=%v",
-				taskID, want, settlementWait, last.State, last.LifecycleVersion, last.CurrentExecution, last.ExecutionHistory)
+				threadID, want, settlementWait, last.State, last.LifecycleVersion, last.CurrentExecution, last.ExecutionHistory)
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
 }
 
-// awaitTaskState waits for the task to reach want.
-func awaitTaskState(t *testing.T, handler http.Handler, token, taskID, want, reason string) api.TaskReadResult {
+// awaitThreadState waits for the task to reach want.
+func awaitThreadState(t *testing.T, handler http.Handler, token, threadID, want, reason string) api.ThreadReadResult {
 	t.Helper()
-	var last api.TaskReadResult
+	var last api.ThreadReadResult
 	deadline := time.Now().Add(settlementWait)
 	for {
-		last = readSettlementTask(t, handler, token, taskID)
+		last = readSettlementTask(t, handler, token, threadID)
 		if last.State == want {
 			return last
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("%s: task %s did not reach state %q within %s: state=%q lifecycle_version=%d current_execution=%q history=%v",
-				reason, taskID, want, settlementWait, last.State, last.LifecycleVersion,
+				reason, threadID, want, settlementWait, last.State, last.LifecycleVersion,
 				last.CurrentExecution, last.ExecutionHistory)
 		}
 		time.Sleep(2 * time.Millisecond)
@@ -209,11 +209,11 @@ func awaitStartedExecution(t *testing.T, adapter *controlledRuntime, executionID
 	}
 }
 
-// TestSettlementCompletesTaskWhenCurrentExecutionSucceeds proves the composed
+// TestSettlementCompletesThreadWhenCurrentExecutionSucceeds proves the composed
 // app settles a task after its current execution reaches succeeded, exposes the
-// completed state through task.read/history, and does not repeat the settlement
+// completed state through thread.read/history, and does not repeat the settlement
 // commit on later scans.
-func TestSettlementCompletesTaskWhenCurrentExecutionSucceeds(t *testing.T) {
+func TestSettlementCompletesThreadWhenCurrentExecutionSucceeds(t *testing.T) {
 	environment := newTestEnvironment(t)
 	app := environment.startApp(t)
 	handler := app.Handler()
@@ -226,14 +226,14 @@ func TestSettlementCompletesTaskWhenCurrentExecutionSucceeds(t *testing.T) {
 		return inspectExecution(t, handler, token, started.ExecutionID).State == "succeeded"
 	})
 	eventually(t, 5*time.Second, func() bool {
-		return readSettlementTask(t, handler, token, started.TaskID).State == "done"
+		return readSettlementTask(t, handler, token, started.ThreadID).State == "done"
 	})
 
-	task := readSettlementTask(t, handler, token, started.TaskID)
+	task := readSettlementTask(t, handler, token, started.ThreadID)
 	if task.CurrentExecution != started.ExecutionID {
 		t.Fatalf("task current execution = %q; want %q", task.CurrentExecution, started.ExecutionID)
 	}
-	history := readSettlementHistory(t, handler, token, started.TaskID)
+	history := readSettlementHistory(t, handler, token, started.ThreadID)
 	found := false
 	for _, entry := range history.Entries {
 		if entry.Kind == "execution" && entry.ExecutionID == started.ExecutionID {
@@ -250,7 +250,7 @@ func TestSettlementCompletesTaskWhenCurrentExecutionSucceeds(t *testing.T) {
 	// Repeated settlement scans must not commit a second transition.
 	settledVersion := task.LifecycleVersion
 	time.Sleep(10 * environment.config.LoopInterval)
-	again := readSettlementTask(t, handler, token, started.TaskID)
+	again := readSettlementTask(t, handler, token, started.ThreadID)
 	if again.State != "done" || again.LifecycleVersion != settledVersion {
 		t.Fatalf("repeated settlement changed the task: state=%q version=%d; want done/%d",
 			again.State, again.LifecycleVersion, settledVersion)
@@ -295,14 +295,14 @@ func TestSettlementIgnoresOlderExecutionSuccess(t *testing.T) {
 	// is still running. It is admitted as the new current execution even though
 	// it cannot dispatch until the predecessor is confirmed stopped.
 	recorder, result, publicError := restCall(t, handler, http.MethodPost,
-		"/api/v1/tasks/"+started.TaskID+"/start", token, api.TaskStartRequest{},
+		"/api/v1/threads/"+started.ThreadID+"/start", token, api.ThreadStartRequest{},
 		&started.LifecycleVersion, "settlement-start-newer")
 	if recorder.Code != api.HTTPStatusSuccess {
-		t.Fatalf("second task.start status=%d error=%+v", recorder.Code, publicError)
+		t.Fatalf("second thread.start status=%d error=%+v", recorder.Code, publicError)
 	}
-	newer := decodeBody[api.TaskStartResult](t, result)
+	newer := decodeBody[api.ThreadStartResult](t, result)
 	newerID := id.ExecutionID(newer.ExecutionID)
-	awaitTaskCurrentExecution(t, handler, token, started.TaskID, newer.ExecutionID)
+	awaitTaskCurrentExecution(t, handler, token, started.ThreadID, newer.ExecutionID)
 
 	// The predecessor is still running and therefore has no confirmed stop
 	// evidence, so the admitted replacement must stay queued: it is neither
@@ -336,7 +336,7 @@ func TestSettlementIgnoresOlderExecutionSuccess(t *testing.T) {
 	awaitExecutionState(t, handler, token, newer.ExecutionID, "running", "replacement after predecessor stop")
 	awaitStartedExecution(t, runtimeAdapter, newerID, "replacement")
 	time.Sleep(10 * environment.config.LoopInterval)
-	task := readSettlementTask(t, handler, token, started.TaskID)
+	task := readSettlementTask(t, handler, token, started.ThreadID)
 	if task.State != "open" {
 		t.Fatalf("older execution success settled the task: state=%q; want open", task.State)
 	}
@@ -346,7 +346,7 @@ func TestSettlementIgnoresOlderExecutionSuccess(t *testing.T) {
 
 	// The newer current execution succeeding settles the task.
 	runtimeAdapter.release(newerID, 0)
-	awaitTaskState(t, handler, token, started.TaskID, "done", "the newer current execution success did not settle the task")
+	awaitThreadState(t, handler, token, started.ThreadID, "done", "the newer current execution success did not settle the task")
 }
 
 // TestSettlementLeavesTaskOpenOnFailedExecution proves a failed current
@@ -372,7 +372,7 @@ func TestSettlementLeavesTaskOpenOnFailedExecution(t *testing.T) {
 		return inspectExecution(t, handler, token, started.ExecutionID).State == "failed"
 	})
 	time.Sleep(10 * environment.config.LoopInterval)
-	task := readSettlementTask(t, handler, token, started.TaskID)
+	task := readSettlementTask(t, handler, token, started.ThreadID)
 	if task.State != "open" {
 		t.Fatalf("failed execution changed the task state to %q; want open", task.State)
 	}
@@ -412,17 +412,17 @@ func TestSettlementSkipsCancelledExecution(t *testing.T) {
 		t.Fatal("the running execution version never stabilized")
 	}
 	recorder, _, publicError := restCall(t, handler, http.MethodPost,
-		"/api/v1/tasks/"+started.TaskID+"/ask", token,
-		api.TaskAskRequest{Question: "need an operator decision", Assignment: "role/operator"},
+		"/api/v1/threads/"+started.ThreadID+"/ask", token,
+		api.ThreadAskRequest{Question: "need an operator decision", Assignment: "role/operator"},
 		&started.LifecycleVersion, "settlement-ask")
 	if recorder.Code != api.HTTPStatusSuccess {
-		t.Fatalf("task.ask status=%d error=%+v", recorder.Code, publicError)
+		t.Fatalf("thread.ask status=%d error=%+v", recorder.Code, publicError)
 	}
 	eventually(t, 5*time.Second, func() bool {
 		return inspectExecution(t, handler, token, started.ExecutionID).State == "cancelled"
 	})
 	time.Sleep(10 * environment.config.LoopInterval)
-	task := readSettlementTask(t, handler, token, started.TaskID)
+	task := readSettlementTask(t, handler, token, started.ThreadID)
 	if task.State != "waiting" {
 		t.Fatalf("cancelled execution changed the task state to %q; want waiting", task.State)
 	}
@@ -479,7 +479,7 @@ func TestSettlementLoopResumesAfterTransientScanFailure(t *testing.T) {
 	pipeline := applySettlementPipeline(t, handler, token)
 	started := createAndStartSettlementTask(t, handler, token, pipeline.PipelineID, "settlement-scan-retry")
 	eventually(t, 5*time.Second, func() bool {
-		return readSettlementTask(t, handler, token, started.TaskID).State == "done"
+		return readSettlementTask(t, handler, token, started.ThreadID).State == "done"
 	})
 	closeApp(t, app)
 	logged := environment.logs.String()
@@ -536,7 +536,7 @@ func TestSettlementRestartRecoversPersistedSuccess(t *testing.T) {
 		return inspectExecution(t, first.Handler(), token, started.ExecutionID).State == "succeeded"
 	})
 	time.Sleep(10 * environment.config.LoopInterval)
-	if state := readSettlementTask(t, first.Handler(), token, started.TaskID).State; state != "open" {
+	if state := readSettlementTask(t, first.Handler(), token, started.ThreadID).State; state != "open" {
 		t.Fatalf("hidden settlement unexpectedly changed the task to %q", state)
 	}
 	closeApp(t, first)
@@ -550,7 +550,7 @@ func TestSettlementRestartRecoversPersistedSuccess(t *testing.T) {
 	}
 	t.Cleanup(func() { closeApp(t, second) })
 	eventually(t, 5*time.Second, func() bool {
-		return readSettlementTask(t, second.Handler(), token, started.TaskID).State == "done"
+		return readSettlementTask(t, second.Handler(), token, started.ThreadID).State == "done"
 	})
 	closeApp(t, second)
 }

@@ -263,15 +263,15 @@ func applyActivationPipeline(t *testing.T, handler http.Handler, token string, p
 }
 
 // startActivationTask creates and starts one task for the applied pipeline.
-func startActivationTask(t *testing.T, handler http.Handler, token, pipelineID, key string) api.TaskCreateAndStartResult {
+func startActivationTask(t *testing.T, handler http.Handler, token, pipelineID, key string) api.ThreadCreateAndStartResult {
 	t.Helper()
 	recorder, result, publicError := restCall(t, handler, http.MethodPost,
-		"/api/v1/projects/project-1/tasks/create-and-start", token,
-		api.TaskCreateAndStartRequest{Title: "activation", PipelineID: pipelineID}, nil, key)
+		"/api/v1/projects/project-1/threads/create-and-start", token,
+		api.ThreadCreateAndStartRequest{Title: "activation", PipelineID: pipelineID}, nil, key)
 	if recorder.Code != api.HTTPStatusSuccess {
-		t.Fatalf("task.create_and_start status=%d error=%+v", recorder.Code, publicError)
+		t.Fatalf("thread.create_and_start status=%d error=%+v", recorder.Code, publicError)
 	}
-	return decodeBody[api.TaskCreateAndStartResult](t, result)
+	return decodeBody[api.ThreadCreateAndStartResult](t, result)
 }
 
 // writeActivationSecret stores one project secret through the public edge.

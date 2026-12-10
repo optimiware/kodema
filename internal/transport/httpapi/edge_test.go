@@ -29,8 +29,8 @@ func TestEdgeRoutesSixFixedEndpoints(t *testing.T) {
 	}{
 		{"PUT", "/api/v1/executions/exec-1/actions/action-1/outputs", "execution.action.outputs", map[string]string{"execution": "exec-1", "action": "action-1"}},
 		{"POST", "/api/v1/executions/exec-1/actions/action-1/resolve", "execution.request.resolve", map[string]string{"execution": "exec-1", "action": "action-1"}},
-		{"POST", "/api/v1/tasks/task-1/ask", "task.ask", map[string]string{"task": "task-1"}},
-		{"POST", "/api/v1/tasks/task-1/reply", "task.reply", map[string]string{"task": "task-1"}},
+		{"POST", "/api/v1/threads/task-1/ask", "thread.ask", map[string]string{"thread": "task-1"}},
+		{"POST", "/api/v1/threads/task-1/reply", "thread.reply", map[string]string{"thread": "task-1"}},
 		{"POST", "/api/v1/verify", "actor.verify", map[string]string{}},
 		{"GET", "/api/v1/executions/exec-1", "execution.inspect", map[string]string{"execution": "exec-1"}},
 	}
@@ -66,7 +66,7 @@ func TestEdgeRoutesSixFixedEndpoints(t *testing.T) {
 // the same api.Request body, including GET and DELETE.
 func TestEdgePreservesGetAndDeleteJSONBodies(t *testing.T) {
 	expected := api.Request{
-		Input:           json.RawMessage(`{"task":"task-1"}`),
+		Input:           json.RawMessage(`{"thread":"task-1"}`),
 		ExpectedVersion: new(uint64(7)),
 		IdempotencyKey:  "key-1",
 	}
@@ -79,7 +79,7 @@ func TestEdgePreservesGetAndDeleteJSONBodies(t *testing.T) {
 		method string
 		path   string
 	}{
-		{"GET", "/api/v1/tasks/task-1"},
+		{"GET", "/api/v1/threads/task-1"},
 		{"DELETE", "/api/v1/projects/project-a/memberships/principal-1"},
 	}
 
@@ -110,8 +110,8 @@ func TestEdgeRefusesUnknownRoute(t *testing.T) {
 		path   string
 	}{
 		{"unknown path", "GET", "/api/v1/nope"},
-		{"wrong method", "POST", "/api/v1/tasks/task-1"},
-		{"trailing slash", "GET", "/api/v1/tasks/task-1/"},
+		{"wrong method", "POST", "/api/v1/threads/task-1"},
+		{"trailing slash", "GET", "/api/v1/threads/task-1/"},
 	}
 
 	for _, testCase := range cases {
@@ -143,7 +143,7 @@ func TestEdgeRefusesQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEdge: %v", err)
 	}
-	response := perform(t, edge, "GET", "/api/v1/tasks/task-1?scope=other", []byte(`{"input":{}}`), "Bearer token-1")
+	response := perform(t, edge, "GET", "/api/v1/threads/task-1?scope=other", []byte(`{"input":{}}`), "Bearer token-1")
 	if response.status != http.StatusBadRequest {
 		t.Fatalf("status = %d; want 400", response.status)
 	}
@@ -178,7 +178,7 @@ func TestEdgeRefusesMalformedEnvelope(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewEdge: %v", err)
 			}
-			response := perform(t, edge, "POST", "/api/v1/tasks/task-1/ask", []byte(testCase.body), "Bearer token-1")
+			response := perform(t, edge, "POST", "/api/v1/threads/task-1/ask", []byte(testCase.body), "Bearer token-1")
 			if response.status != http.StatusBadRequest {
 				t.Fatalf("status = %d; want 400 (body %s)", response.status, response.body.String())
 			}
@@ -201,7 +201,7 @@ func TestEdgeRequestBound(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewEdge: %v", err)
 		}
-		response := perform(t, edge, "POST", "/api/v1/tasks/task-1/ask",
+		response := perform(t, edge, "POST", "/api/v1/threads/task-1/ask",
 			requestBodyOfSize(t, api.MaxRequestBytes), "Bearer token-1")
 		if response.status != http.StatusOK {
 			t.Fatalf("status = %d; want 200 (body %s)", response.status, response.body.String())
@@ -217,7 +217,7 @@ func TestEdgeRequestBound(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewEdge: %v", err)
 		}
-		response := perform(t, edge, "POST", "/api/v1/tasks/task-1/ask",
+		response := perform(t, edge, "POST", "/api/v1/threads/task-1/ask",
 			requestBodyOfSize(t, api.MaxRequestBytes+1), "Bearer token-1")
 		if response.status != http.StatusBadRequest {
 			t.Fatalf("status = %d; want 400", response.status)
@@ -236,13 +236,13 @@ func TestEdgeRequestBound(t *testing.T) {
 func TestEdgeResponseBound(t *testing.T) {
 	t.Run("exactly the bound", func(t *testing.T) {
 		router := &fakeRouter{fn: func(context.Context, ops.Invocation) (api.Result, error) {
-			return resultOfEncodedSize(t, "task.read", api.MaxResponseBytes), nil
+			return resultOfEncodedSize(t, "thread.read", api.MaxResponseBytes), nil
 		}}
 		edge, err := httpapi.NewEdge(router)
 		if err != nil {
 			t.Fatalf("NewEdge: %v", err)
 		}
-		response := perform(t, edge, "GET", "/api/v1/tasks/task-1", []byte(`{"input":{}}`), "Bearer token-1")
+		response := perform(t, edge, "GET", "/api/v1/threads/task-1", []byte(`{"input":{}}`), "Bearer token-1")
 		if response.status != http.StatusOK {
 			t.Fatalf("status = %d; want 200 (body prefix %q)", response.status, response.body.String()[:min(200, response.body.Len())])
 		}
@@ -260,13 +260,13 @@ func TestEdgeResponseBound(t *testing.T) {
 
 	t.Run("one byte over", func(t *testing.T) {
 		router := &fakeRouter{fn: func(context.Context, ops.Invocation) (api.Result, error) {
-			return resultOfEncodedSize(t, "task.read", api.MaxResponseBytes+1), nil
+			return resultOfEncodedSize(t, "thread.read", api.MaxResponseBytes+1), nil
 		}}
 		edge, err := httpapi.NewEdge(router)
 		if err != nil {
 			t.Fatalf("NewEdge: %v", err)
 		}
-		response := perform(t, edge, "GET", "/api/v1/tasks/task-1", []byte(`{"input":{}}`), "Bearer token-1")
+		response := perform(t, edge, "GET", "/api/v1/threads/task-1", []byte(`{"input":{}}`), "Bearer token-1")
 		if response.status != http.StatusInternalServerError {
 			t.Fatalf("status = %d; want 500", response.status)
 		}
@@ -291,7 +291,7 @@ func TestEdgeErrorParityAllPublicCodes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewEdge: %v", err)
 			}
-			response := perform(t, edge, "POST", "/api/v1/tasks/task-1/ask",
+			response := perform(t, edge, "POST", "/api/v1/threads/task-1/ask",
 				[]byte(`{"input":{},"idempotency_key":"key-1"}`), "Bearer token-1")
 
 			wantStatus, ok := api.HTTPStatus(code)
@@ -327,7 +327,7 @@ func TestEdgeSanitizesPrivateCauses(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewEdge: %v", err)
 		}
-		response := perform(t, edge, "GET", "/api/v1/tasks/task-1", []byte(`{"input":{}}`), "Bearer token-1")
+		response := perform(t, edge, "GET", "/api/v1/threads/task-1", []byte(`{"input":{}}`), "Bearer token-1")
 		if response.status != http.StatusUnauthorized {
 			t.Fatalf("status = %d; want 401", response.status)
 		}
@@ -348,7 +348,7 @@ func TestEdgeSanitizesPrivateCauses(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewEdge: %v", err)
 		}
-		response := perform(t, edge, "GET", "/api/v1/tasks/task-1", []byte(`{"input":{}}`), "Bearer token-1")
+		response := perform(t, edge, "GET", "/api/v1/threads/task-1", []byte(`{"input":{}}`), "Bearer token-1")
 		if response.status != http.StatusInternalServerError {
 			t.Fatalf("status = %d; want 500", response.status)
 		}
@@ -382,7 +382,7 @@ func TestEdgePassesCredential(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewEdge: %v", err)
 			}
-			perform(t, edge, "GET", "/api/v1/tasks/task-1", []byte(`{"input":{}}`), testCase.authorization)
+			perform(t, edge, "GET", "/api/v1/threads/task-1", []byte(`{"input":{}}`), testCase.authorization)
 			if got := router.lastInvocation().Credential; got != testCase.want {
 				t.Fatalf("credential = %q; want %q", got, testCase.want)
 			}
@@ -395,7 +395,7 @@ func TestEdgePassesCredential(t *testing.T) {
 func TestEdgeResultReplayedPreserved(t *testing.T) {
 	router := &fakeRouter{fn: func(context.Context, ops.Invocation) (api.Result, error) {
 		return api.Result{
-			Operation: "task.read",
+			Operation: "thread.read",
 			Body:      json.RawMessage(`{"title":"task"}`),
 			Replayed:  true,
 		}, nil
@@ -404,7 +404,7 @@ func TestEdgeResultReplayedPreserved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEdge: %v", err)
 	}
-	response := perform(t, edge, "GET", "/api/v1/tasks/task-1", []byte(`{"input":{}}`), "Bearer token-1")
+	response := perform(t, edge, "GET", "/api/v1/threads/task-1", []byte(`{"input":{}}`), "Bearer token-1")
 	if response.status != http.StatusOK {
 		t.Fatalf("status = %d; want 200", response.status)
 	}
@@ -415,7 +415,7 @@ func TestEdgeResultReplayedPreserved(t *testing.T) {
 	if !result.Replayed {
 		t.Fatal("Replayed was not preserved")
 	}
-	if result.Operation != "task.read" || string(result.Body) != `{"title":"task"}` {
+	if result.Operation != "thread.read" || string(result.Body) != `{"title":"task"}` {
 		t.Fatalf("result = %+v; want the original operation and body", result)
 	}
 }
@@ -430,7 +430,7 @@ func TestEdgeRejectsInvalidRouterResult(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEdge: %v", err)
 	}
-	response := perform(t, edge, "GET", "/api/v1/tasks/task-1", []byte(`{"input":{}}`), "Bearer token-1")
+	response := perform(t, edge, "GET", "/api/v1/threads/task-1", []byte(`{"input":{}}`), "Bearer token-1")
 	if response.status != http.StatusInternalServerError {
 		t.Fatalf("status = %d; want 500", response.status)
 	}
@@ -464,7 +464,7 @@ func TestEdgeLogsTheCauseChainWithoutCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEdge: %v", err)
 	}
-	response := perform(t, edge, "POST", "/api/v1/tasks/task-1/ask",
+	response := perform(t, edge, "POST", "/api/v1/threads/task-1/ask",
 		[]byte(`{"input":{"note":"`+bodySecret+`"},"idempotency_key":"key-1"}`), "Bearer "+bearerToken)
 
 	if response.status != http.StatusInternalServerError {
@@ -516,7 +516,7 @@ func TestEdgeLogWriterRedactsNamedCredentialForms(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEdge: %v", err)
 	}
-	response := perform(t, edge, "POST", "/api/v1/tasks/task-1/ask",
+	response := perform(t, edge, "POST", "/api/v1/threads/task-1/ask",
 		[]byte(`{"input":{"note":"x"},"idempotency_key":"key-1"}`), "Bearer edge-request-credential")
 	if response.status != http.StatusInternalServerError {
 		t.Fatalf("status = %d; want 500", response.status)
@@ -546,7 +546,7 @@ func TestEdgeAllowsEmptyBodyOnGetAndRefusesNonGet(t *testing.T) {
 		{"whoami nil body", "/api/v1/whoami", nil, "principal.whoami", map[string]string{}},
 		{"whoami empty body", "/api/v1/whoami", []byte(""), "principal.whoami", map[string]string{}},
 		{"whoami whitespace body", "/api/v1/whoami", []byte("  \n\t "), "principal.whoami", map[string]string{}},
-		{"task read nil body", "/api/v1/tasks/task-1", nil, "task.read", map[string]string{"task": "task-1"}},
+		{"task read nil body", "/api/v1/threads/task-1", nil, "thread.read", map[string]string{"thread": "task-1"}},
 		{"pipeline list empty body", "/api/v1/projects/project-a/pipelines", []byte(""), "pipeline.list", map[string]string{"project": "project-a"}},
 	}
 	for _, testCase := range getCases {
@@ -575,9 +575,9 @@ func TestEdgeAllowsEmptyBodyOnGetAndRefusesNonGet(t *testing.T) {
 		method string
 		path   string
 	}{
-		{http.MethodPost, "/api/v1/tasks/task-1/ask"},
+		{http.MethodPost, "/api/v1/threads/task-1/ask"},
 		{http.MethodPut, "/api/v1/projects/project-a/memberships/principal-1"},
-		{http.MethodPatch, "/api/v1/tasks/task-1"},
+		{http.MethodPatch, "/api/v1/threads/task-1"},
 		{http.MethodDelete, "/api/v1/projects/project-a/memberships/principal-1"},
 	}
 	for _, testCase := range nonGetCases {

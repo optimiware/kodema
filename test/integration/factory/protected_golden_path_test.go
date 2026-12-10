@@ -11,14 +11,14 @@ package factorytest
 //     target-ref and expected-base inputs, creates a task with the registered
 //     project resource identity, the protected ref and the seeded base, reads
 //     the open task and starts it at the observed lifecycle version;
-//   - a Shell-launched container verifies KODEMA_TASK and /kodema/task.json,
+//   - a Shell-launched container verifies KODEMA_THREAD and /kodema/thread.json,
 //     clones through the workload relay, commits one candidate C on a granted
 //     work ref and submits the declared `candidate` output;
 //   - a second container reuses the retained checkout and marker, proves HEAD
 //     is C, runs the committed tests and submits `candidate=C` plus
 //     `test_result=pass:C`;
 //   - one OIDC human holding exactly engineer+reviewer discovers the request
-//     through task.inbox, inspects the execution and resolves a pass;
+//     through thread.inbox, inspects the execution and resolves a pass;
 //   - a third container reads both settled outputs, proves B is C's ancestor
 //     and pushes exactly C to refs/heads/main with an explicit
 //     `--force-with-lease=refs/heads/main:B` precondition and no new commit;

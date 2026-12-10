@@ -190,7 +190,7 @@ func schemaTables() map[string]bool {
 // to. tasks has no single version column, so its abstract version is the
 // lifecycle optimistic version.
 func vectorVersionColumn(table string) (string, bool) {
-	if table == "tasks" {
+	if table == "threads" {
 		return "lifecycle_version", true
 	}
 	for _, design := range store.SchemaDesign().Tables {

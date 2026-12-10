@@ -25,7 +25,7 @@ package factorytest
 //   - TestProtectedFactoryIgnoresApprovalDisplayContext: additional immutable
 //     display context on an otherwise exact request subject does not prevent
 //     the exact approval, so the same candidate integrates.
-//   - TestProtectedFactoryCopiedApprovalStringsGrantNothing: a live task-free
+//   - TestProtectedFactoryCopiedApprovalStringsGrantNothing: a live thread-free
 //     execution carrying decision/output-shaped strings (pass, role/reviewer,
 //     candidate, test_result) but no matching request grant cannot move the
 //     protected ref; the same credential still pushes a granted work ref.

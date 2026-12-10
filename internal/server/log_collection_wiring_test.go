@@ -129,12 +129,12 @@ func (fixture *composedLogFixture) runExecution(t *testing.T) (string, string, a
 	}
 	applied := decodeBody[api.PipelineApplyResult](t, result)
 	recorder, result, publicError = restCall(t, handler, http.MethodPost,
-		"/api/v1/projects/project-1/tasks/create-and-start", projectToken,
-		api.TaskCreateAndStartRequest{Title: "logs", PipelineID: applied.PipelineID}, nil, "log-task-1")
+		"/api/v1/projects/project-1/threads/create-and-start", projectToken,
+		api.ThreadCreateAndStartRequest{Title: "logs", PipelineID: applied.PipelineID}, nil, "log-task-1")
 	if recorder.Code != api.HTTPStatusSuccess {
-		t.Fatalf("task.create_and_start status=%d error=%+v", recorder.Code, publicError)
+		t.Fatalf("thread.create_and_start status=%d error=%+v", recorder.Code, publicError)
 	}
-	started := decodeBody[api.TaskCreateAndStartResult](t, result)
+	started := decodeBody[api.ThreadCreateAndStartResult](t, result)
 
 	// The test profile freezes the fake clock while the recovery loop paces
 	// itself on real time. A failed collection persists
@@ -349,12 +349,12 @@ func TestComposedLogsReadableDuringRequestWait(t *testing.T) {
 	}
 	applied := decodeBody[api.PipelineApplyResult](t, result)
 	recorder, result, publicError = restCall(t, fixture.handler, http.MethodPost,
-		"/api/v1/projects/project-1/tasks/create-and-start", projectToken,
-		api.TaskCreateAndStartRequest{Title: "review-logs", PipelineID: applied.PipelineID}, nil, "review-task-1")
+		"/api/v1/projects/project-1/threads/create-and-start", projectToken,
+		api.ThreadCreateAndStartRequest{Title: "review-logs", PipelineID: applied.PipelineID}, nil, "review-task-1")
 	if recorder.Code != api.HTTPStatusSuccess {
-		t.Fatalf("task.create_and_start status=%d error=%+v", recorder.Code, publicError)
+		t.Fatalf("thread.create_and_start status=%d error=%+v", recorder.Code, publicError)
 	}
-	started := decodeBody[api.TaskCreateAndStartResult](t, result)
+	started := decodeBody[api.ThreadCreateAndStartResult](t, result)
 
 	var waiting api.ExecutionInspectResult
 	eventually(t, 5*time.Second, func() bool {

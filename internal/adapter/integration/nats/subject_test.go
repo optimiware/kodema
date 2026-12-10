@@ -47,10 +47,10 @@ func TestSubjectScopeCommandAndWildcardRefusal(t *testing.T) {
 		}},
 		{"ingress", func() (nats.Subject, error) { return nats.IngressSubject(placeholder) }},
 		{"thread", func() (nats.Subject, error) {
-			return nats.ThreadSubject(placeholder, id.TaskID("task-1"))
+			return nats.ThreadSubject(placeholder, id.ThreadID("task-1"))
 		}},
 		{"thread-live", func() (nats.Subject, error) {
-			return nats.ThreadLiveSubject(placeholder, id.TaskID("task-1"))
+			return nats.ThreadLiveSubject(placeholder, id.ThreadID("task-1"))
 		}},
 	}
 	for _, builder := range builders {
@@ -185,17 +185,17 @@ func TestIngressSubjectIsSeparateFromCommittedEventSubjects(t *testing.T) {
 	}
 }
 
-// TestThreadSubjectsRequireProjectScopeAndValidTaskID pins the thread and
+// TestThreadSubjectsRequireProjectScopeAndValidThreadID pins the thread and
 // thread-live subject grammar: both require a project-scoped tenancy scope and
 // a valid task id, refuse tenant-wide scopes and placeholder projects, and
 // round-trip through Validate and ParseScope.
-func TestThreadSubjectsRequireProjectScopeAndValidTaskID(t *testing.T) {
+func TestThreadSubjectsRequireProjectScopeAndValidThreadID(t *testing.T) {
 	project := testScope()
 	tenantWide := tenancy.Scope{TenantID: project.TenantID}
 	placeholder := tenancy.Scope{TenantID: project.TenantID, ProjectID: nats.TenantWideProject}
-	taskID := id.TaskID("task-42")
+	threadID := id.ThreadID("task-42")
 
-	threadSubj, err := nats.ThreadSubject(project, taskID)
+	threadSubj, err := nats.ThreadSubject(project, threadID)
 	if err != nil {
 		t.Fatalf("ThreadSubject: %v", err)
 	}
@@ -209,7 +209,7 @@ func TestThreadSubjectsRequireProjectScopeAndValidTaskID(t *testing.T) {
 		t.Fatalf("ParseScope(thread) = %+v; want %+v", parsed, project)
 	}
 
-	liveSubj, err := nats.ThreadLiveSubject(project, taskID)
+	liveSubj, err := nats.ThreadLiveSubject(project, threadID)
 	if err != nil {
 		t.Fatalf("ThreadLiveSubject: %v", err)
 	}
@@ -228,16 +228,16 @@ func TestThreadSubjectsRequireProjectScopeAndValidTaskID(t *testing.T) {
 
 	// Tenant-wide scopes and placeholder projects are always refused.
 	for _, scope := range []tenancy.Scope{tenantWide, placeholder, {}} {
-		if _, err := nats.ThreadSubject(scope, taskID); err == nil {
-			t.Errorf("ThreadSubject(%+v, %q) accepted; want refusal", scope, taskID)
+		if _, err := nats.ThreadSubject(scope, threadID); err == nil {
+			t.Errorf("ThreadSubject(%+v, %q) accepted; want refusal", scope, threadID)
 		}
-		if _, err := nats.ThreadLiveSubject(scope, taskID); err == nil {
-			t.Errorf("ThreadLiveSubject(%+v, %q) accepted; want refusal", scope, taskID)
+		if _, err := nats.ThreadLiveSubject(scope, threadID); err == nil {
+			t.Errorf("ThreadLiveSubject(%+v, %q) accepted; want refusal", scope, threadID)
 		}
 	}
 
 	// Invalid task ids are refused by both constructors and Subject.Validate.
-	for _, badTask := range []id.TaskID{"", "*", ">", "bad task", "task.sub", "task/1"} {
+	for _, badTask := range []id.ThreadID{"", "*", ">", "bad task", "task.sub", "task/1"} {
 		if _, err := nats.ThreadSubject(project, badTask); err == nil {
 			t.Errorf("ThreadSubject accepted invalid task id %q", badTask)
 		}

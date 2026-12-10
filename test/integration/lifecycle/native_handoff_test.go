@@ -40,7 +40,7 @@ func (model *nativeHandoffModel) Invoke(_ context.Context, _ agent.ModelRequest)
 		return agent.ModelResponse{}, err
 	}
 	return agent.ModelResponse{
-		ToolCalls:    []agent.ToolRequest{{Name: "task.ask", Arguments: arguments}},
+		ToolCalls:    []agent.ToolRequest{{Name: "thread.ask", Arguments: arguments}},
 		Usage:        agent.Usage{PromptTokens: 2, CompletionTokens: 1, TotalTokens: 3},
 		FinishReason: "tool_calls",
 	}, nil
@@ -50,7 +50,7 @@ func (model *nativeHandoffModel) Invoke(_ context.Context, _ agent.ModelRequest)
 type nativeHandoffTools struct{}
 
 func (nativeHandoffTools) Invoke(context.Context, agent.ToolRequest) (agent.ToolResult, error) {
-	return agent.ToolResult{}, errors.New("task.ask must not reach the tool port")
+	return agent.ToolResult{}, errors.New("thread.ask must not reach the tool port")
 }
 
 // waitHandoffObservation waits until one running container action already
@@ -74,7 +74,7 @@ func waitHandoffObservation(t *testing.T, harness *factory.Harness, executionID,
 func TestNativeAgentHandoffServedTaskAPI(t *testing.T) {
 	harness := factory.Start(t)
 	applied := applyPipeline(t, harness, "native-handoff", holdPipeline(t, harness))
-	created := createAndStartTask(t, harness, harness.ProjectToken, api.TaskCreateAndStartRequest{
+	created := createAndStartTask(t, harness, harness.ProjectToken, api.ThreadCreateAndStartRequest{
 		ProjectID:  factory.ProjectID,
 		Title:      "native agent handoff",
 		PipelineID: applied.PipelineID,
@@ -92,7 +92,7 @@ func TestNativeAgentHandoffServedTaskAPI(t *testing.T) {
 	// exit observation, so waiting for it keeps this test on the served handoff
 	// wire instead of racing activation. It is a barrier, never a fixed delay.
 	waitHandoffObservation(t, harness, created.ExecutionID, "hold")
-	before := readTask(t, harness, harness.ProjectToken, created.TaskID)
+	before := readTask(t, harness, harness.ProjectToken, created.ThreadID)
 
 	model := &nativeHandoffModel{
 		question:   "Which branch should the next attempt use?",
@@ -101,11 +101,11 @@ func TestNativeAgentHandoffServedTaskAPI(t *testing.T) {
 	var out bytes.Buffer
 	err := app.Run(t.Context(), app.Config{
 		Run: agent.RunInput{
-			TaskID:      created.TaskID,
+			ThreadID:    created.ThreadID,
 			ExecutionID: created.ExecutionID,
 			Model:       "owner-regression-fixture",
 			Messages:    []agent.Message{{Role: "user", Content: "continue the task"}},
-			Tools:       []string{"task.ask"},
+			Tools:       []string{"thread.ask"},
 		},
 		ProjectID:      factory.ProjectID,
 		CheckpointRoot: t.TempDir(),
@@ -128,7 +128,7 @@ func TestNativeAgentHandoffServedTaskAPI(t *testing.T) {
 		t.Fatalf("outcome checkpoint reference = %q; want a durable reference", outcome.CheckpointRef)
 	}
 
-	waiting := readTask(t, harness, harness.ProjectToken, created.TaskID)
+	waiting := readTask(t, harness, harness.ProjectToken, created.ThreadID)
 	if waiting.State != "waiting" {
 		t.Fatalf("task state after native ask = %q; want waiting", waiting.State)
 	}

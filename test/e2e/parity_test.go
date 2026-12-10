@@ -29,8 +29,8 @@ var parityOperations = []string{
 	"pipeline.start",
 	"execution.inspect",
 	"execution.list",
-	"task.create",
-	"task.read",
+	"thread.create",
+	"thread.read",
 	"event.publish",
 	"event.read",
 }
@@ -237,23 +237,23 @@ func TestE2E_Parity(t *testing.T) {
 	requireLogContains(t, "w43b-parity", log, "w43b-parity-ok\n")
 	requireLogContains(t, "w43b-parity", log, "w43b-parity-cli-update\n")
 
-	// task.create through REST, task.read through every surface.
-	taskCreated := decodeBody[api.TaskCreateResult](t, probe.restResult(
-		instance.token, api.MethodPost, "task.create",
-		api.TaskCreateRequest{ProjectID: instance.projectID, Title: "w43b parity " + instance.runID},
+	// thread.create through REST, thread.read through every surface.
+	taskCreated := decodeBody[api.ThreadCreateResult](t, probe.restResult(
+		instance.token, api.MethodPost, "thread.create",
+		api.ThreadCreateRequest{ProjectID: instance.projectID, Title: "w43b parity " + instance.runID},
 		instance.key("parity-task"), nil,
-	).Body, "rest task.create")
-	if taskCreated.TaskID == "" {
-		t.Fatal("rest task.create returned no task")
+	).Body, "rest thread.create")
+	if taskCreated.ThreadID == "" {
+		t.Fatal("rest thread.create returned no task")
 	}
-	taskInput := api.TaskReadRequest{TaskID: taskCreated.TaskID}
-	restTask := probe.restResult(instance.token, api.MethodGet, "task.read", taskInput, "", nil)
-	mcpTask := probe.mcpResult(instance.token, "task.read", taskInput, "", nil)
-	cliTask := probe.cliResult(instance.token, "task.read", taskInput, "", nil)
-	requireSameBody(t, "task.read", restTask.Body, mcpTask.Body, cliTask)
-	taskRead := decodeBody[api.TaskReadResult](t, restTask.Body, "task.read")
-	if taskRead.TaskID != taskCreated.TaskID {
-		t.Fatalf("task.read id = %q; want %q", taskRead.TaskID, taskCreated.TaskID)
+	taskInput := api.ThreadReadRequest{ThreadID: taskCreated.ThreadID}
+	restTask := probe.restResult(instance.token, api.MethodGet, "thread.read", taskInput, "", nil)
+	mcpTask := probe.mcpResult(instance.token, "thread.read", taskInput, "", nil)
+	cliTask := probe.cliResult(instance.token, "thread.read", taskInput, "", nil)
+	requireSameBody(t, "thread.read", restTask.Body, mcpTask.Body, cliTask)
+	taskRead := decodeBody[api.ThreadReadResult](t, restTask.Body, "thread.read")
+	if taskRead.ThreadID != taskCreated.ThreadID {
+		t.Fatalf("thread.read id = %q; want %q", taskRead.ThreadID, taskCreated.ThreadID)
 	}
 
 	// event.publish replays one committed observation across the edges, then
@@ -396,8 +396,8 @@ func TestE2E_Parity(t *testing.T) {
 
 	finished := time.Now().UTC()
 	instance.recordScenario(t, "SurfaceParity", "TestE2E_Parity", &inspected, started, finished, map[string]any{
-		"task_id":  taskCreated.TaskID,
-		"event_id": published.EventID,
+		"thread_id": taskCreated.ThreadID,
+		"event_id":  published.EventID,
 	})
 	t.Logf("parity matrix: %d operations x CLI/REST/MCP (pipeline %s, %d catalog tools, %d credential scans); execution %s",
 		len(parityOperations), pipelineID, len(tools), probe.scanned, executionID)

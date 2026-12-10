@@ -24,8 +24,8 @@ import (
 	"github.com/optimiware/kodema/internal/control/resource"
 	"github.com/optimiware/kodema/internal/control/secret"
 	"github.com/optimiware/kodema/internal/control/service"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/token"
 	"github.com/optimiware/kodema/internal/control/verify"
 	"github.com/optimiware/kodema/internal/engine"
@@ -468,7 +468,7 @@ func TestIdempotencyContentRules(t *testing.T) {
 		TenantID:    id.TenantID("tenant-1"),
 		ProjectID:   id.ProjectID("project-1"),
 		PrincipalID: id.PrincipalID("principal-1"),
-		Operation:   "task.start",
+		Operation:   "thread.start",
 		CallerKey:   "caller-key-1",
 	}
 	record := receipt.Record{
@@ -479,7 +479,7 @@ func TestIdempotencyContentRules(t *testing.T) {
 		ExecutionID: id.ExecutionID("exec-1"),
 	}
 	if record.Key.TenantID != "tenant-1" || record.Key.ProjectID != "project-1" ||
-		record.Key.PrincipalID != "principal-1" || record.Key.Operation != "task.start" ||
+		record.Key.PrincipalID != "principal-1" || record.Key.Operation != "thread.start" ||
 		record.Key.CallerKey != "caller-key-1" {
 		t.Fatalf("receipt identity lost scope or caller key: %+v", record.Key)
 	}
@@ -621,10 +621,10 @@ func TestEventEnvelopeAndAuditBounds(t *testing.T) {
 		t.Fatal("event.Types() is empty")
 	}
 	required := []event.Type{
-		event.TypeTaskCreated,
-		event.TypeTaskQuestion,
-		event.TypeTaskReply,
-		event.TypeTaskCancelled,
+		event.TypeThreadCreated,
+		event.TypeThreadQuestion,
+		event.TypeThreadReply,
+		event.TypeThreadCancelled,
 		event.TypeExecutionQueued,
 		event.TypeExecutionStarted,
 		event.TypeExecutionSucceeded,
@@ -667,7 +667,7 @@ func TestEventEnvelopeAndAuditBounds(t *testing.T) {
 
 	envelope := event.Envelope{
 		ID:             id.EventID("event-1"),
-		Type:           event.TypeTaskCreated,
+		Type:           event.TypeThreadCreated,
 		Source:         event.Source{Kind: event.SourceShell, PrincipalID: id.PrincipalID("human-1")},
 		At:             time.Unix(1_700_000_000, 0).UTC(),
 		Scope:          tenancy.Scope{TenantID: id.TenantID("tenant-1"), ProjectID: id.ProjectID("project-1")},
@@ -727,11 +727,11 @@ func TestEventEnvelopeAndAuditBounds(t *testing.T) {
 		ID:        id.EventID("audit-1"),
 		Scope:     envelope.Scope,
 		Actor:     id.PrincipalID("human-1"),
-		Operation: "task.start",
+		Operation: "thread.start",
 		At:        envelope.At,
 		Detail:    "started",
 	}
-	if audit.Operation != "task.start" || audit.Scope.TenantID != "tenant-1" {
+	if audit.Operation != "thread.start" || audit.Scope.TenantID != "tenant-1" {
 		t.Fatalf("audit lost operation or scope: %+v", audit)
 	}
 }
@@ -793,12 +793,12 @@ func TestSecretLogAndSurfaceBounds(t *testing.T) {
 // TestTaskContentAndLifecycleVersions pins S04/S06's separation: content edits
 // advance ContentVersion only; lifecycle operations advance LifecycleVersion.
 func TestTaskContentAndLifecycleVersions(t *testing.T) {
-	value := task.Task{
-		ID:               id.TaskID("task-1"),
+	value := thread.Thread{
+		ID:               id.ThreadID("task-1"),
 		Scope:            tenancy.Scope{TenantID: id.TenantID("tenant-1"), ProjectID: id.ProjectID("project-1")},
 		ContentVersion:   3,
 		LifecycleVersion: 7,
-		State:            task.StateOpen,
+		State:            thread.StateOpen,
 		SelectedPipeline: pipeline.PipelineID("pipeline-1"),
 		Inputs:           map[id.InputKey]string{"ref": "refs/heads/main"},
 		Initiator:        id.PrincipalID("human-1"),
@@ -807,7 +807,7 @@ func TestTaskContentAndLifecycleVersions(t *testing.T) {
 	if value.ContentVersion != 3 || value.LifecycleVersion != 7 {
 		t.Fatalf("task versions = %d/%d; want 3/7", value.ContentVersion, value.LifecycleVersion)
 	}
-	if value.State != task.StateOpen {
+	if value.State != thread.StateOpen {
 		t.Fatalf("task state = %q; want open", value.State)
 	}
 }

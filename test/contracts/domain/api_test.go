@@ -95,9 +95,9 @@ import (
 	"github.com/optimiware/kodema/internal/control/resource"
 	"github.com/optimiware/kodema/internal/control/secret"
 	"github.com/optimiware/kodema/internal/control/service"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/tenancy/admin"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/token"
 	"github.com/optimiware/kodema/internal/control/trigger"
 	"github.com/optimiware/kodema/internal/control/verify"
@@ -155,7 +155,7 @@ func TestTypedIdentityNames(t *testing.T) {
 		want  string
 	}{
 		{id.ExecutionID("exec-1"), "id.ExecutionID"},
-		{id.TaskID("task-1"), "id.TaskID"},
+		{id.ThreadID("task-1"), "id.ThreadID"},
 		{id.TenantID("tenant-1"), "id.TenantID"},
 		{id.ProjectID("project-1"), "id.ProjectID"},
 		{id.PrincipalID("principal-1"), "id.PrincipalID"},
@@ -164,7 +164,7 @@ func TestTypedIdentityNames(t *testing.T) {
 		{service.ServiceID("service-1"), "service.ServiceID"},
 		{pipeline.PipelineID("pipeline-1"), "pipeline.PipelineID"},
 		{verify.VerificationID("verification-1"), "verify.VerificationID"},
-		{task.QuestionID("question-1"), "task.QuestionID"},
+		{thread.QuestionID("question-1"), "thread.QuestionID"},
 		{secret.SecretID("secret-1"), "secret.SecretID"},
 	}
 	for _, tc := range cases {
@@ -395,15 +395,15 @@ func TestServiceValidation(t *testing.T) {
 }
 
 func TestStateVocabularies(t *testing.T) {
-	if got := task.States(); !reflect.DeepEqual(got, []task.State{task.StateOpen, task.StateWaiting, task.StateDone, task.StateCancelled}) {
-		t.Fatalf("task.States() = %v", got)
+	if got := thread.States(); !reflect.DeepEqual(got, []thread.State{thread.StateOpen, thread.StateWaiting, thread.StateDone, thread.StateCancelled}) {
+		t.Fatalf("thread.States() = %v", got)
 	}
-	for _, state := range task.States() {
+	for _, state := range thread.States() {
 		if !state.Valid() {
 			t.Fatalf("task state %q reported invalid", state)
 		}
 	}
-	if task.State("running").Valid() {
+	if thread.State("running").Valid() {
 		t.Fatal("task state 'running' accepted; execution progress is derived")
 	}
 
@@ -441,7 +441,7 @@ func TestAuthorityVocabulary(t *testing.T) {
 		authorize.FamilyPipeline,
 		authorize.FamilySecret,
 		authorize.FamilyService,
-		authorize.FamilyTask,
+		authorize.FamilyThread,
 		authorize.FamilyInbox,
 		authorize.FamilyExecution,
 		authorize.FamilyVerify,
@@ -490,11 +490,11 @@ func TestAuthorityVocabulary(t *testing.T) {
 		authorize.CheckExecutionRunning,
 		authorize.CheckActionDeadline,
 		authorize.CheckBindingVersion,
-		authorize.CheckTaskVersion,
+		authorize.CheckThreadVersion,
 		authorize.CheckExecutionVersion,
 		authorize.CheckPipelineVersion,
 		authorize.CheckPushServiceAdmin,
-		authorize.CheckFailedTaskOperatorStart,
+		authorize.CheckFailedThreadOperatorStart,
 		authorize.CheckResourceOwnership,
 	} {
 		if !check.Valid() {
@@ -507,9 +507,9 @@ func TestAuthorityVocabulary(t *testing.T) {
 
 	for _, permission := range []authorize.ExecutionPermission{
 		authorize.ExecNone,
-		authorize.ExecOwnTaskContent,
-		authorize.ExecProjectTaskCreate,
-		authorize.ExecOwnTaskAsk,
+		authorize.ExecOwnThreadContent,
+		authorize.ExecProjectThreadCreate,
+		authorize.ExecOwnThreadAsk,
 		authorize.ExecOwnOutputs,
 		authorize.ExecOwnEvents,
 		authorize.ExecConfiguredModels,
@@ -524,7 +524,7 @@ func TestAuthorityVocabulary(t *testing.T) {
 		t.Fatal("execution Admin permission accepted")
 	}
 
-	if authorize.OperationName("task.start").Valid() == false {
+	if authorize.OperationName("thread.start").Valid() == false {
 		t.Fatal("registered operation reported invalid")
 	}
 	if authorize.OperationName("task.teleport").Valid() {
@@ -549,7 +549,7 @@ func TestResourceOperationVocabulary(t *testing.T) {
 	}
 
 	// Mutating the returned slice must not corrupt the declared vocabulary.
-	operations[0] = resource.Operation("task.start")
+	operations[0] = resource.Operation("thread.start")
 	if got := resource.Operations(); len(got) != len(want) || got[0] != resource.OperationGitRefUpdate || got[1] != resource.OperationGitRead {
 		t.Fatalf("resource.Operations() exposed mutable state: %v", got)
 	}
@@ -557,7 +557,7 @@ func TestResourceOperationVocabulary(t *testing.T) {
 	if !resource.OperationGitRefUpdate.Valid() || !resource.OperationGitRead.Valid() {
 		t.Fatal("a declared resource operation reported invalid")
 	}
-	for _, name := range []string{"", "git.ref.read", "git.ref.delete", "resource.report", "task.start"} {
+	for _, name := range []string{"", "git.ref.read", "git.ref.delete", "resource.report", "thread.start"} {
 		if resource.Operation(name).Valid() {
 			t.Errorf("resource.Operation(%q) reported valid", name)
 		}
@@ -599,7 +599,7 @@ func TestResourceOperationVocabulary(t *testing.T) {
 		t.Fatalf("binding with git.ref.update and git.read refused: %v", err)
 	}
 
-	for _, name := range []resource.Operation{"", "git.ref.read", "git.ref.delete", "resource.report", "task.start"} {
+	for _, name := range []resource.Operation{"", "git.ref.read", "git.ref.delete", "resource.report", "thread.start"} {
 		invalid := binding
 		invalid.Operations = []resource.Operation{resource.OperationGitRefUpdate, resource.OperationGitRead, name}
 		if err := invalid.Validate(); err == nil {
@@ -636,10 +636,10 @@ var (
 	_ execution.TransitionPort           = fakeTransition{}
 	_ request.ActivationPort             = fakeActivation{}
 	_ request.ResolvePort                = fakeResolve{}
-	_ task.StartPort                     = fakeTaskStart{}
-	_ task.AskPort                       = fakeTaskAsk{}
-	_ task.ReplyPort                     = fakeTaskReply{}
-	_ task.CancelPort                    = fakeTaskCancel{}
+	_ thread.StartPort                   = fakeTaskStart{}
+	_ thread.AskPort                     = fakeTaskAsk{}
+	_ thread.ReplyPort                   = fakeTaskReply{}
+	_ thread.CancelPort                  = fakeTaskCancel{}
 	_ token.MutationPort                 = fakeTokenMutation{}
 	_ token.CredentialReader             = fakeCredentialReader{}
 	_ token.TenantKeyReader              = fakeTenantKeyReader{}
@@ -704,26 +704,26 @@ func (fakeResolve) Resolve(context.Context, request.ResolveUnit) (request.Resolv
 
 type fakeTaskStart struct{}
 
-func (fakeTaskStart) Start(context.Context, task.StartUnit) (task.StartResult, error) {
-	return task.StartResult{}, nil
+func (fakeTaskStart) Start(context.Context, thread.StartUnit) (thread.StartResult, error) {
+	return thread.StartResult{}, nil
 }
 
 type fakeTaskAsk struct{}
 
-func (fakeTaskAsk) Ask(context.Context, task.AskUnit) (task.AskResult, error) {
-	return task.AskResult{}, nil
+func (fakeTaskAsk) Ask(context.Context, thread.AskUnit) (thread.AskResult, error) {
+	return thread.AskResult{}, nil
 }
 
 type fakeTaskReply struct{}
 
-func (fakeTaskReply) Reply(context.Context, task.ReplyUnit) (task.ReplyResult, error) {
-	return task.ReplyResult{}, nil
+func (fakeTaskReply) Reply(context.Context, thread.ReplyUnit) (thread.ReplyResult, error) {
+	return thread.ReplyResult{}, nil
 }
 
 type fakeTaskCancel struct{}
 
-func (fakeTaskCancel) Cancel(context.Context, task.CancelUnit) (task.CancelResult, error) {
-	return task.CancelResult{}, nil
+func (fakeTaskCancel) Cancel(context.Context, thread.CancelUnit) (thread.CancelResult, error) {
+	return thread.CancelResult{}, nil
 }
 
 type fakeTokenMutation struct{}
@@ -767,10 +767,10 @@ func TestPortsExposeCompleteCommitUnits(t *testing.T) {
 		reflect.TypeOf((*execution.TransitionPort)(nil)).Elem(),
 		reflect.TypeOf((*request.ActivationPort)(nil)).Elem(),
 		reflect.TypeOf((*request.ResolvePort)(nil)).Elem(),
-		reflect.TypeOf((*task.StartPort)(nil)).Elem(),
-		reflect.TypeOf((*task.AskPort)(nil)).Elem(),
-		reflect.TypeOf((*task.ReplyPort)(nil)).Elem(),
-		reflect.TypeOf((*task.CancelPort)(nil)).Elem(),
+		reflect.TypeOf((*thread.StartPort)(nil)).Elem(),
+		reflect.TypeOf((*thread.AskPort)(nil)).Elem(),
+		reflect.TypeOf((*thread.ReplyPort)(nil)).Elem(),
+		reflect.TypeOf((*thread.CancelPort)(nil)).Elem(),
 		reflect.TypeOf((*token.MutationPort)(nil)).Elem(),
 		reflect.TypeOf((*token.CredentialReader)(nil)).Elem(),
 		reflect.TypeOf((*token.TenantKeyReader)(nil)).Elem(),

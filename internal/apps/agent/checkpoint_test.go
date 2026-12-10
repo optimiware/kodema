@@ -23,7 +23,7 @@ func TestIntentSaveFailureLeavesNoEffect(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "write"}},
 		Tools:    []string{"repo.write"},
 	})
@@ -60,7 +60,7 @@ func TestCompletionSaveFailureIsUncertain(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "write"}},
 		Tools:    []string{"repo.write"},
 	})
@@ -99,7 +99,7 @@ func TestCompletionSaveFailureIsUncertain(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	resumedOutcome, resumedErr := resumed.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages:   []agent.Message{{Role: "user", Content: "write"}},
 		Tools:      []string{"repo.write"},
 		RestoreRef: checkpoints.refAt(0),
@@ -133,7 +133,7 @@ func TestLostToolResponseStopsForReconciliation(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "write"}},
 		Tools:    []string{"repo.write"},
 	})
@@ -158,7 +158,7 @@ func TestLostToolResponseStopsForReconciliation(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	resumedOutcome, resumedErr := resumed.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages:   []agent.Message{{Role: "user", Content: "write"}},
 		Tools:      []string{"repo.write"},
 		RestoreRef: checkpoints.refAt(checkpoints.saveCount() - 1),
@@ -192,7 +192,7 @@ func TestCompletedEffectNotRepeatedAfterCrash(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	if _, err := first.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "write"}},
 		Tools:    []string{"repo.write"},
 	}); err == nil {
@@ -221,7 +221,7 @@ func TestCompletedEffectNotRepeatedAfterCrash(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := second.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
 		Messages:   []agent.Message{{Role: "user", Content: "write"}},
 		Tools:      []string{"repo.write"},
 		RestoreRef: checkpoints.refAt(1),

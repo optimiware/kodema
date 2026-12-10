@@ -90,7 +90,7 @@ func (h *harness) installExecutionRecording(t *testing.T) *recordingExecutions {
 	return recorder
 }
 
-// invokeInlineREST starts inline YAML on the task-free alternate REST binding,
+// invokeInlineREST starts inline YAML on the thread-free alternate REST binding,
 // which supplies only the project.
 func (h *harness) invokeInlineREST(t *testing.T, credential string, document []byte, inputs map[string]string, key string, expected *uint64) (api.Result, error) {
 	t.Helper()
@@ -327,9 +327,9 @@ func TestPipelineStartMapsInlineAdmission(t *testing.T) {
 	if request.DefaultTimeout != h.deps.ActionTimeout {
 		t.Fatalf("inline admission default timeout = %s; want %s", request.DefaultTimeout, h.deps.ActionTimeout)
 	}
-	if request.Task.TaskID != "" || len(request.Task.Conversation) != 0 ||
-		len(request.Task.References) != 0 || len(request.Task.Metadata) != 0 {
-		t.Fatalf("inline admission carries a task context: %+v", request.Task)
+	if request.Thread.ThreadID != "" || len(request.Thread.Conversation) != 0 ||
+		len(request.Thread.References) != 0 || len(request.Thread.Metadata) != 0 {
+		t.Fatalf("inline admission carries a task context: %+v", request.Thread)
 	}
 
 	if len(executions.starts) != 1 {

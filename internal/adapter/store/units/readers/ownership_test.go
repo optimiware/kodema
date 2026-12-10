@@ -18,8 +18,8 @@ import (
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/engine/flow"
@@ -64,15 +64,15 @@ func (sink *retainedSink) count() int {
 // logFixture owns the real log reader over the real identity adapter and the
 // ownership reader under test.
 type logFixture struct {
-	store  *memory.Store
-	tasks  *work.Task
-	pipes  *work.Pipelines
-	exec   *executionstore.Store
-	reader *log.Reader
-	sink   *retainedSink
-	scope  tenancy.Scope
-	taskID id.TaskID
-	execID id.ExecutionID
+	store    *memory.Store
+	tasks    *work.Task
+	pipes    *work.Pipelines
+	exec     *executionstore.Store
+	reader   *log.Reader
+	sink     *retainedSink
+	scope    tenancy.Scope
+	threadID id.ThreadID
+	execID   id.ExecutionID
 }
 
 func newLogFixture(t *testing.T) *logFixture {
@@ -97,7 +97,7 @@ func newLogFixture(t *testing.T) *logFixture {
 	}
 	seedPipeline(t, backend, scope, testPipeline, "build", []byte("actions:\n  - name: run\n"), 1)
 	receipts := &receiptCounter{}
-	taskID, execID := startedTask(t, tasks, pipes, receipts, scope)
+	threadID, execID := startedTask(t, tasks, pipes, receipts, scope)
 	sink := &retainedSink{}
 	reader, err := log.NewReader(log.ReaderConfig{
 		Authorizer: allowAuthorizer{},
@@ -111,15 +111,15 @@ func newLogFixture(t *testing.T) *logFixture {
 		t.Fatalf("log.NewReader: %v", err)
 	}
 	return &logFixture{
-		store:  backend,
-		tasks:  tasks,
-		pipes:  pipes,
-		exec:   executionstore.New(backend, backend),
-		reader: reader,
-		sink:   sink,
-		scope:  scope,
-		taskID: taskID,
-		execID: execID,
+		store:    backend,
+		tasks:    tasks,
+		pipes:    pipes,
+		exec:     executionstore.New(backend, backend),
+		reader:   reader,
+		sink:     sink,
+		scope:    scope,
+		threadID: threadID,
+		execID:   execID,
 	}
 }
 
@@ -178,13 +178,13 @@ func TestOwnershipReaderBindsExecutionToItsTask(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ownership: %v", err)
 	}
-	if binding.TaskID != fixture.taskID || binding.CurrentExecution != fixture.execID {
-		t.Fatalf("binding = %+v; want task %q current %q", binding, fixture.taskID, fixture.execID)
+	if binding.ThreadID != fixture.threadID || binding.CurrentExecution != fixture.execID {
+		t.Fatalf("binding = %+v; want task %q current %q", binding, fixture.threadID, fixture.execID)
 	}
 }
 
 // TestOwnershipReaderScopeIsolationAndAbsence proves a cross-scope or unknown
-// execution is not_found, and a task-free execution has no association.
+// execution is not_found, and a thread-free execution has no association.
 func TestOwnershipReaderScopeIsolationAndAbsence(t *testing.T) {
 	fixture := newLogFixture(t)
 	ownership, err := readers.NewOwnershipReader(fixture.store)
@@ -197,30 +197,30 @@ func TestOwnershipReaderScopeIsolationAndAbsence(t *testing.T) {
 	if _, err := ownership.Ownership(context.Background(), fixture.scope, "execution-missing"); !isClass(err, fault.NotFound) {
 		t.Fatalf("absent ownership error = %v; want not_found", err)
 	}
-	// A task-free execution row carries no task association.
+	// A thread-free execution row carries no task association.
 	_, err = fixture.store.Execute(context.Background(), fixture.scope, store.Unit{
 		Writes: []store.Write{{
 			Table:  "executions",
-			ID:     "execution-task-free",
+			ID:     "execution-thread-free",
 			Insert: true,
 			Values: map[string]any{
 				"pipeline_id":  nil,
-				"task_id":      nil,
+				"thread_id":    nil,
 				"principal_id": "execution-principal-2",
 				"state":        string(engine.ExecutionRunning),
 				"version":      int64(1),
 				"yaml_sha256":  []byte("sha256"),
 				"snapshot":     []byte(`{}`),
-				"workspace_id": "ws-task-free",
+				"workspace_id": "ws-thread-free",
 				"created_at":   testNow,
 			},
 		}},
 	})
 	if err != nil {
-		t.Fatalf("insert task-free execution: %v", err)
+		t.Fatalf("insert thread-free execution: %v", err)
 	}
-	if _, err := ownership.Ownership(context.Background(), fixture.scope, "execution-task-free"); !isClass(err, fault.NotFound) {
-		t.Fatalf("task-free ownership error = %v; want not_found", err)
+	if _, err := ownership.Ownership(context.Background(), fixture.scope, "execution-thread-free"); !isClass(err, fault.NotFound) {
+		t.Fatalf("thread-free ownership error = %v; want not_found", err)
 	}
 }
 
@@ -256,20 +256,20 @@ func startSecondExecution(t *testing.T, fixture *logFixture) {
 	if err != nil {
 		t.Fatalf("read pipeline: %v", err)
 	}
-	snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{YAML: definitionValue.YAML, TaskID: fixture.taskID})
+	snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{YAML: definitionValue.YAML, ThreadID: fixture.threadID})
 	if err != nil {
 		t.Fatalf("snapshot: %v", err)
 	}
 	container := definition.Container{Image: integrationImg, Commands: []string{"echo", "ok"}}
 	record := receipt.Record{
 		ID:          "receipt-second-start",
-		Key:         receipt.Key{TenantID: fixture.scope.TenantID, ProjectID: fixture.scope.ProjectID, PrincipalID: testPrincipal, Operation: "task.start", CallerKey: "second-start"},
+		Key:         receipt.Key{TenantID: fixture.scope.TenantID, ProjectID: fixture.scope.ProjectID, PrincipalID: testPrincipal, Operation: "thread.start", CallerKey: "second-start"},
 		ContentHash: contentHashA,
 		At:          testNow,
 	}
-	if _, err := fixture.tasks.Start(context.Background(), task.StartUnit{
+	if _, err := fixture.tasks.Start(context.Background(), thread.StartUnit{
 		Owner:                    fixture.scope,
-		TaskID:                   fixture.taskID,
+		ThreadID:                 fixture.threadID,
 		PipelineID:               testPipeline,
 		ExpectedLifecycleVersion: 2,
 		ExpectedPipelineVersion:  1,

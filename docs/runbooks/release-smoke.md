@@ -201,13 +201,13 @@ not printed.
 1. the four personas carry four distinct derived principal ids in the
    descriptor and each has its real project membership: every project member
    can read project operational state (admin, engineer, reviewer and operator
-   read `execution.list`, and the reviewer reads its `task.inbox`). The
+   read `execution.list`, and the reviewer reads its `thread.inbox`). The
    installed server is project-scoped, so the preflight never calls the
    tenant-scoped `membership.list`; the committed grants are verified at
    install time on the tenant-wide setup server;
 2. a role-absent mutation is refused with the public `forbidden` code: an
    engineer cannot call `resource.binding.register`, a reviewer cannot call
-   `task.create` and an operator cannot call `secret.write`;
+   `thread.create` and an operator cannot call `secret.write`;
 3. the host reads the served Git repository over authenticated HTTPS;
 4. one tools-image workload materializes the installation's **public** CA
    certificate at `/workspace/w49-ca.crt` and proves verified HTTPS access to
@@ -408,7 +408,7 @@ refs for `@engineer` and `@execution`, `RW` main for `@execution`,
 `option approve.refs/heads/main = reviewer`). The host engineer then creates
 commit B in a fresh private HOME and pushes B to a run-unique
 `refs/heads/work/...` through the served Git URL. Main is created **only**
-through a task-free request→integration pipeline: candidate B with the empty
+through a thread-free request→integration pipeline: candidate B with the empty
 expected base of an absent ref, a `role/reviewer` pass and a workload push with
 `--force-with-lease=refs/heads/main:`. The `pre-receive` hook normalises the zero
 object id of a created ref to the empty expected base; the approval subject
@@ -421,7 +421,7 @@ five actions:
    mounted token and the CA materialised in `/workspace`, checks the served main
    is B, and writes the execution/run markers.
 2. `implement` (the pinned Alpine external-harness image) consumes the markers
-   and `/kodema/task.json` and writes a deterministic program and its test; it
+   and `/kodema/thread.json` and writes a deterministic program and its test; it
    uses no Git and no network. This is a functional fixture, not a model or
    native-agent claim.
 3. `test` (tools image) commits C, pushes C to the granted work ref (the

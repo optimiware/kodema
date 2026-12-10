@@ -30,7 +30,7 @@ import (
 const (
 	StandardKodemaURL   = "https://kodema.example.com"
 	StandardActionName  = id.ActionName("build")
-	StandardTaskID      = id.TaskID("task-1")
+	StandardThreadID    = id.ThreadID("task-1")
 	StandardSecretName  = id.SecretName("API_KEY")
 	StandardSecretValue = "s3cr3t-value"
 	StandardCredential  = "tok-abc"
@@ -50,7 +50,7 @@ func StandardPrepareRequest(
 		Identity:    identity,
 		WorkspaceID: workspaceID,
 		ActionName:  StandardActionName,
-		TaskID:      StandardTaskID,
+		ThreadID:    StandardThreadID,
 		Container: definition.Container{
 			Image:    image,
 			Commands: commands,
@@ -329,8 +329,8 @@ func (h ContainerHarness) afterRemove(t testing.TB, ctx context.Context, identit
 }
 
 // AssertMaterializationContract verifies the S07 container materialization
-// contract end to end: /kodema/inputs/*, /kodema/outputs/*, /kodema/task.json,
-// /kodema/task/{title,description,metadata.json,spec.json},
+// contract end to end: /kodema/inputs/*, /kodema/outputs/*, /kodema/thread.json,
+// /kodema/thread/{title,description,metadata.json,spec.json},
 // /kodema/secrets/{API_KEY,KODEMA_TOKEN}, WorkingDir == /workspace, optional
 // /etc/kodema/ca/ca.crt + $KODEMA_CA_FILE, env precedence, secret redaction in
 // ReadAllLogs, exit 0, and Remove.
@@ -338,7 +338,7 @@ func AssertMaterializationContract(t testing.TB, ctx context.Context, h Containe
 	t.Helper()
 	identity := h.NewIdentity(t, "s07-mat")
 	taskFiles, err := workspace.BuildTaskFiles(
-		StandardTaskID,
+		StandardThreadID,
 		"Contract title",
 		"Line one\nLine two",
 		map[string]string{"area": "runtime", "tier": "s07"},
@@ -351,19 +351,19 @@ func AssertMaterializationContract(t testing.TB, ctx context.Context, h Containe
 		`test "$PWD" = /workspace`,
 		`if ( : >> /kodema/inputs/input-a ) 2>/dev/null; then exit 1; fi`,
 		`if ( : >> /kodema/outputs/earlier/out-a ) 2>/dev/null; then exit 1; fi`,
-		`if ( : >> /kodema/task.json ) 2>/dev/null; then exit 1; fi`,
-		`if ( : >> /kodema/task/title ) 2>/dev/null; then exit 1; fi`,
-		`if ( : >> /kodema/task/spec.json ) 2>/dev/null; then exit 1; fi`,
+		`if ( : >> /kodema/thread.json ) 2>/dev/null; then exit 1; fi`,
+		`if ( : >> /kodema/thread/title ) 2>/dev/null; then exit 1; fi`,
+		`if ( : >> /kodema/thread/spec.json ) 2>/dev/null; then exit 1; fi`,
 		`if ( : >> /kodema/secrets/API_KEY ) 2>/dev/null; then exit 1; fi`,
 		`if ( : >> /kodema/secrets/KODEMA_TOKEN ) 2>/dev/null; then exit 1; fi`,
 		`test "$(tr '\n' '|' < /kodema/inputs/input-a)" = "line1|line2|"`,
 		`test "$(cat /kodema/outputs/earlier/out-a)" = "earlier-output"`,
-		`test "$(cat /kodema/task.json)" = '{"id":"task-1"}'`,
-		`test "$(cat /kodema/task/title)" = "Contract title"`,
-		`test "$(cat /kodema/task/description)" = "$(printf 'Line one\nLine two')"`,
-		`test "$(cat /kodema/task/metadata.json)" = '{"area":"runtime","tier":"s07"}'`,
-		`test "$(cat /kodema/task/spec.json)" = '{"id":"task-1","title":"Contract title","description":"Line one\nLine two","metadata":{"area":"runtime","tier":"s07"}}'`,
-		`{ printf 'PWD=%s\n' "$PWD"; printf 'INPUT=%s\n' "$(tr '\n' '|' < /kodema/inputs/input-a)"; printf 'OUTPUT=%s\n' "$(cat /kodema/outputs/earlier/out-a)"; printf 'TASK=%s\n' "$(cat /kodema/task.json)"; env | sort | sed 's/^/ENV:/'; } > /workspace/contract.txt`,
+		`test "$(cat /kodema/thread.json)" = '{"id":"task-1"}'`,
+		`test "$(cat /kodema/thread/title)" = "Contract title"`,
+		`test "$(cat /kodema/thread/description)" = "$(printf 'Line one\nLine two')"`,
+		`test "$(cat /kodema/thread/metadata.json)" = '{"area":"runtime","tier":"s07"}'`,
+		`test "$(cat /kodema/thread/spec.json)" = '{"id":"task-1","title":"Contract title","description":"Line one\nLine two","metadata":{"area":"runtime","tier":"s07"}}'`,
+		`{ printf 'PWD=%s\n' "$PWD"; printf 'INPUT=%s\n' "$(tr '\n' '|' < /kodema/inputs/input-a)"; printf 'OUTPUT=%s\n' "$(cat /kodema/outputs/earlier/out-a)"; printf 'TASK=%s\n' "$(cat /kodema/thread.json)"; env | sort | sed 's/^/ENV:/'; } > /workspace/contract.txt`,
 		`cat /kodema/secrets/API_KEY`,
 		`cat /kodema/secrets/KODEMA_TOKEN`,
 		`printf '\ncontract-ok\n'`,
@@ -441,7 +441,7 @@ func AssertMaterializationContract(t testing.TB, ctx context.Context, h Containe
 			"ENV:KODEMA_URL=" + h.kodemaURL(),
 			"ENV:KODEMA_EXECUTION=" + string(identity.ExecutionID),
 			"ENV:KODEMA_ACTION=" + string(StandardActionName),
-			"ENV:KODEMA_TASK=" + string(StandardTaskID),
+			"ENV:KODEMA_THREAD=" + string(StandardThreadID),
 		}
 		if h.ExpectWorkloadCA {
 			wantLines = append(wantLines, "ENV:"+workspace.EnvCAFile+"="+container.WorkloadCAPath)

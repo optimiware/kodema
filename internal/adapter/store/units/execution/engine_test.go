@@ -298,7 +298,7 @@ func TestEngineLoadsATaskStyleSnapshotDocument(t *testing.T) {
 		Insert: true,
 		Values: map[string]any{
 			"pipeline_id":  string(pipelineIDFor(scope)),
-			"task_id":      string(snapshot.TaskID),
+			"thread_id":    string(snapshot.ThreadID),
 			"principal_id": "exec-principal-1",
 			"state":        string(engine.ExecutionQueued),
 			"version":      int64(1),
@@ -322,7 +322,7 @@ func TestEngineLoadsATaskStyleSnapshotDocument(t *testing.T) {
 	if aggregate.WorkspaceID != snapshotdoc.DeriveWorkspaceID("exec-task") {
 		t.Fatalf("workspace = %q", aggregate.WorkspaceID)
 	}
-	if string(aggregate.Snapshot.YAML()) != "name: build\non: push\n" || aggregate.Snapshot.TaskID() != "task-1" {
+	if string(aggregate.Snapshot.YAML()) != "name: build\non: push\n" || aggregate.Snapshot.ThreadID() != "task-1" {
 		t.Fatalf("snapshot did not round-trip: %+v", aggregate.Snapshot)
 	}
 	if task, present := aggregate.Snapshot.Task(); !present || string(task) != "conversation\x00bytes" {

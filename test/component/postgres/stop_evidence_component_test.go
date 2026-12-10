@@ -10,7 +10,7 @@ import (
 	executionstore "github.com/optimiware/kodema/internal/adapter/store/units/execution"
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	"github.com/optimiware/kodema/internal/control/execution"
-	"github.com/optimiware/kodema/internal/control/task"
+	"github.com/optimiware/kodema/internal/control/thread"
 	kernel "github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/flow"
 	"github.com/optimiware/kodema/internal/fault"
@@ -109,24 +109,24 @@ func TestEngineActivationRefusesUnconfirmedPredecessorOnPostgreSQL(t *testing.T)
 			ctx := context.Background()
 			env := newServiceEnv(t)
 			predecessor := startedExecution(t, env)
-			const taskID = id.TaskID("task-1")
-			_, err := env.task.Ask(ctx, task.AskCommand{
-				Actor: env.actor(), Scope: env.scope, TaskID: taskID, ExpectedLifecycleVersion: 2,
+			const threadID = id.ThreadID("task-1")
+			_, err := env.thread.Ask(ctx, thread.AskCommand{
+				Actor: env.actor(), Scope: env.scope, ThreadID: threadID, ExpectedLifecycleVersion: 2,
 				Question: "Which branch?", Assignment: requestAssignment(), CallerKey: "task-ask",
 				Content: integrationContent("task-ask"),
 			})
 			if err != nil {
 				t.Fatalf("task ask: %v%s", err, pgtest.CauseText(err))
 			}
-			waiting, err := env.reader.Get(ctx, env.scope, taskID)
+			waiting, err := env.reader.Get(ctx, env.scope, threadID)
 			if err != nil {
 				t.Fatalf("read waiting task: %v%s", err, pgtest.CauseText(err))
 			}
-			if waiting.State != task.StateWaiting || waiting.Question == nil {
+			if waiting.State != thread.StateWaiting || waiting.Question == nil {
 				t.Fatalf("task after ask = %+v; want waiting with a question", waiting)
 			}
-			replied, err := env.task.Reply(ctx, task.ReplyCommand{
-				Actor: env.actor(), Scope: env.scope, TaskID: taskID, ExpectedLifecycleVersion: 3,
+			replied, err := env.thread.Reply(ctx, thread.ReplyCommand{
+				Actor: env.actor(), Scope: env.scope, ThreadID: threadID, ExpectedLifecycleVersion: 3,
 				QuestionID: waiting.Question.ID, ExpectedQuestionVersion: waiting.Question.Version,
 				Answer: "main", CallerKey: "task-reply", Content: integrationContent("task-reply"),
 			})
@@ -197,9 +197,9 @@ func isFaultClass(err error, want fault.Class) bool {
 func startedExecution(t *testing.T, env *serviceEnv) id.ExecutionID {
 	t.Helper()
 	ctx := context.Background()
-	taskID := applyPipelineAndCreateTask(t, env)
-	started, err := env.task.Start(ctx, task.StartCommand{
-		Actor: env.actor(), Scope: env.scope, TaskID: taskID, ExpectedLifecycleVersion: 1,
+	threadID := applyPipelineAndCreateTask(t, env)
+	started, err := env.thread.Start(ctx, thread.StartCommand{
+		Actor: env.actor(), Scope: env.scope, ThreadID: threadID, ExpectedLifecycleVersion: 1,
 		CallerKey: "task-start", Content: integrationContent("task-start"),
 	})
 	if err != nil {

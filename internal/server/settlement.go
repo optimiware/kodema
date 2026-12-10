@@ -6,8 +6,8 @@ import (
 
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
@@ -48,7 +48,7 @@ const (
 // capability owns the current-only, version-guarded completion decision; the
 // composition only reports the terminal execution observation.
 type progressSettler interface {
-	Progress(context.Context, task.ProgressCommand) (task.ProgressStatus, error)
+	Progress(context.Context, thread.ProgressCommand) (thread.ProgressStatus, error)
 }
 
 // settlementScanner is the cross-scope controller scan seam used to discover
@@ -75,7 +75,7 @@ type taskSettlement struct {
 	executions settlementExecutionReader
 	tasks      store.Scanner
 	progress   progressSettler
-	onSettled  func(tenancy.Scope, id.TaskID, task.State)
+	onSettled  func(tenancy.Scope, id.ThreadID, thread.State)
 
 	// scopes and order are the project scopes discovered from succeeded
 	// executions. The set is bounded by the number of projects, not by factory
@@ -219,8 +219,8 @@ func (settlement *taskSettlement) settleTasks(ctx context.Context, firstErr *err
 // rows.
 func (settlement *taskSettlement) settleScope(ctx context.Context, scope tenancy.Scope, firstErr *error) error {
 	query := store.ScanQuery{
-		Table:   "tasks",
-		Equals:  map[string]any{"state": string(task.StateOpen)},
+		Table:   "threads",
+		Equals:  map[string]any{"state": string(thread.StateOpen)},
 		OrderBy: []store.Order{{Column: "id"}},
 		After:   settlement.taskAfter[scope],
 		Limit:   settlementTaskPageSize,
@@ -259,7 +259,7 @@ func (settlement *taskSettlement) observeTask(ctx context.Context, scope tenancy
 	if err != nil {
 		return err
 	}
-	if task.State(state) != task.StateOpen {
+	if thread.State(state) != thread.StateOpen {
 		return nil
 	}
 	taskText, err := settlementText(row, "id")
@@ -292,11 +292,11 @@ func (settlement *taskSettlement) observeTask(ctx context.Context, scope tenancy
 		if err != nil {
 			return err
 		}
-		if !admitted.Snapshot.CompletesTaskOnSuccess() {
+		if !admitted.Snapshot.CompletesThreadOnSuccess() {
 			return nil
 		}
 	}
-	executionTask, err := settlementText(execution, "task_id")
+	executionTask, err := settlementText(execution, "thread_id")
 	if err != nil {
 		return err
 	}
@@ -320,11 +320,11 @@ func (settlement *taskSettlement) observeTask(ctx context.Context, scope tenancy
 	if executionID == "" {
 		return fault.New(fault.InternalFailure, "current execution row has no identity")
 	}
-	status, err := settlement.progress.Progress(ctx, task.ProgressCommand{
+	status, err := settlement.progress.Progress(ctx, thread.ProgressCommand{
 		Scope:       executionScope,
-		TaskID:      id.TaskID(taskText),
+		ThreadID:    id.ThreadID(taskText),
 		ExecutionID: id.ExecutionID(executionID),
-		Outcome:     task.ProgressSucceeded,
+		Outcome:     thread.ProgressSucceeded,
 	})
 	if err != nil {
 		if settlementBenign(err) {
@@ -332,8 +332,8 @@ func (settlement *taskSettlement) observeTask(ctx context.Context, scope tenancy
 		}
 		return err
 	}
-	if status.Applied && status.State == task.StateDone && settlement.onSettled != nil {
-		settlement.onSettled(executionScope, id.TaskID(taskText), task.StateDone)
+	if status.Applied && status.State == thread.StateDone && settlement.onSettled != nil {
+		settlement.onSettled(executionScope, id.ThreadID(taskText), thread.StateDone)
 	}
 	return nil
 }

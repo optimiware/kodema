@@ -67,9 +67,9 @@ describe("KodemaClient", () => {
           });
         }
         return jsonResponse({
-          operation: "task.create",
+          operation: "thread.create",
           body: {
-            task_id: "tsk_1",
+            thread_id: "tsk_1",
             lifecycle_version: 1,
           },
           replayed: true,
@@ -82,15 +82,15 @@ describe("KodemaClient", () => {
 
     const envelope = await client.invokeEnvelope(
       "post",
-      "/api/v1/projects/{project}/tasks",
+      "/api/v1/projects/{project}/threads",
       {
         params: { path: { project: "prj_1" } },
         body: { input: { title: "Demo task" } },
       },
     );
-    assert.equal(envelope.operation, "task.create");
+    assert.equal(envelope.operation, "thread.create");
     assert.equal(envelope.replayed, true);
-    assert.equal(envelope.body.task_id, "tsk_1");
+    assert.equal(envelope.body.thread_id, "tsk_1");
   });
 
   it("auto-attaches idempotency_key on mutating envelopes without mutating caller input", async () => {
@@ -102,8 +102,8 @@ describe("KodemaClient", () => {
         const parsed = JSON.parse(String(init?.body)) as Record<string, unknown>;
         bodies.push(parsed);
         return jsonResponse({
-          operation: "task.create",
-          body: { task_id: "tsk_new", lifecycle_version: 1 },
+          operation: "thread.create",
+          body: { thread_id: "tsk_new", lifecycle_version: 1 },
         });
       },
     });
@@ -112,12 +112,12 @@ describe("KodemaClient", () => {
       input: { title: "Ship SDK" },
     };
 
-    const result = await client.post("/api/v1/projects/{project}/tasks", {
+    const result = await client.post("/api/v1/projects/{project}/threads", {
       params: { path: { project: "prj_1" } },
       body: callerBody,
     });
 
-    assert.equal(result.task_id, "tsk_new");
+    assert.equal(result.thread_id, "tsk_new");
     assert.equal(callerBody.idempotency_key, undefined, "caller object must not be mutated");
     assert.equal(bodies.length, 1);
     const sentKey = bodies[0]!.idempotency_key;
@@ -129,7 +129,7 @@ describe("KodemaClient", () => {
       idempotency_key: "client-key-42",
       input: { title: "Idempotent task" },
     };
-    await client.post("/api/v1/projects/{project}/tasks", {
+    await client.post("/api/v1/projects/{project}/threads", {
       params: { path: { project: "prj_1" } },
       body: explicitBody,
     });
@@ -148,14 +148,14 @@ describe("KodemaClient", () => {
         sentKey = (JSON.parse(String(init?.body)) as Record<string, unknown>)
           .idempotency_key;
         return jsonResponse({
-          operation: "task.create",
-          body: { task_id: "tsk_raw", lifecycle_version: 1 },
+          operation: "thread.create",
+          body: { thread_id: "tsk_raw", lifecycle_version: 1 },
         });
       },
     });
 
     const { data, error } = await client.raw.POST(
-      "/api/v1/projects/{project}/tasks",
+      "/api/v1/projects/{project}/threads",
       {
         params: { path: { project: "prj_1" } },
         // Simulate caller omitting idempotency_key at runtime
@@ -167,7 +167,7 @@ describe("KodemaClient", () => {
     );
 
     assert.equal(error, undefined);
-    assert.equal(data?.body.task_id, "tsk_raw");
+    assert.equal(data?.body.thread_id, "tsk_raw");
     assert.equal(sentAuth, "Bearer tok_raw");
     assert.equal(typeof sentKey, "string");
     assert.ok((sentKey as string).length > 0);
@@ -256,10 +256,10 @@ describe("KodemaClient", () => {
           );
         }
 
-        if (url.includes("/tasks")) {
+        if (url.includes("/threads")) {
           return jsonResponse({
-            operation: "task.create",
-            body: { task_id: "tsk_retried", lifecycle_version: 1 },
+            operation: "thread.create",
+            body: { thread_id: "tsk_retried", lifecycle_version: 1 },
           });
         }
 
@@ -280,7 +280,7 @@ describe("KodemaClient", () => {
       client.get("/api/v1/whoami"),
       client.get("/api/v1/whoami"),
       client.get("/api/v1/whoami"),
-      client.post("/api/v1/projects/{project}/tasks", {
+      client.post("/api/v1/projects/{project}/threads", {
         params: { path: { project: "prj_1" } },
         body: { input: { title: "Retry safely" } },
       }),
@@ -288,7 +288,7 @@ describe("KodemaClient", () => {
 
     assert.equal(refreshCalls, 1, "concurrent 401s must trigger exactly ONE refresh");
     assert.equal(results[0].principal_id, "usr_alice");
-    assert.equal(results[4].task_id, "tsk_retried");
+    assert.equal(results[4].thread_id, "tsk_retried");
     assert.equal(seenPostKeys.length, 2);
     assert.equal(
       seenPostKeys[0],
@@ -351,13 +351,13 @@ describe("KodemaClient", () => {
     let fetchCalls = 0;
     const mockFetch: typeof globalThis.fetch = async () => {
       fetchCalls += 1;
-      return jsonResponse({ operation: "task.list", body: { tasks: [] } });
+      return jsonResponse({ operation: "thread.list", body: { tasks: [] } });
     };
 
     const relativeClient = new KodemaClient({ fetch: mockFetch });
     await assert.rejects(
       () =>
-        relativeClient.get("/api/v1/projects/{project}/tasks", {
+        relativeClient.get("/api/v1/projects/{project}/threads", {
           params: { path: { project: "prj_1" } },
           body: { input: { page: { limit: 10 } } },
         }),
@@ -372,7 +372,7 @@ describe("KodemaClient", () => {
     });
     await assert.rejects(
       () =>
-        absoluteClient.get("/api/v1/projects/{project}/tasks", {
+        absoluteClient.get("/api/v1/projects/{project}/threads", {
           params: { path: { project: "prj_1" } },
           body: { input: { page: { limit: 10 } } },
         }),
@@ -444,19 +444,19 @@ describe("KodemaClient", () => {
   it("rejects protocol-relative and whitespace paths in buildUrl and preserves #fragment before ?query", () => {
     const client = new KodemaClient({ baseUrl: "" });
     assert.throws(() => client.buildUrl("//evil.example/leak"), TypeError);
-    assert.throws(() => client.buildUrl("/api/v1/tasks\r\nX-Evil: 1"), TypeError);
-    assert.throws(() => client.buildUrl("/api/v1/tasks with space"), TypeError);
+    assert.throws(() => client.buildUrl("/api/v1/threads\r\nX-Evil: 1"), TypeError);
+    assert.throws(() => client.buildUrl("/api/v1/threads with space"), TypeError);
     assert.throws(() => client.buildUrl("\\evil.example/leak"), TypeError);
 
     assert.equal(
-      client.buildUrl("/api/v1/tasks#top", { limit: 10 }),
-      "/api/v1/tasks?limit=10#top",
+      client.buildUrl("/api/v1/threads#top", { limit: 10 }),
+      "/api/v1/threads?limit=10#top",
     );
     assert.equal(
-      client.buildUrl("/api/v1/tasks?state=open#top", { limit: 10 }),
-      "/api/v1/tasks?state=open&limit=10#top",
+      client.buildUrl("/api/v1/threads?state=open#top", { limit: 10 }),
+      "/api/v1/threads?state=open&limit=10#top",
     );
-    assert.equal(client.buildUrl("/api/v1/tasks#top"), "/api/v1/tasks#top");
+    assert.equal(client.buildUrl("/api/v1/threads#top"), "/api/v1/threads#top");
   });
 
   it("supports openapi-fetch onRequest middleware on relative URLs via Symbol.hasInstance", async () => {

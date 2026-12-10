@@ -26,8 +26,8 @@ type ExecutionID string
 // ActionID identifies one action inside an execution.
 type ActionID string
 
-// TaskID identifies a task conversation.
-type TaskID string
+// ThreadID identifies a task conversation.
+type ThreadID string
 
 // TenantID identifies an isolated tenant organization.
 type TenantID string
@@ -101,12 +101,12 @@ func ParseActionID(value string) (ActionID, error) {
 	return ActionID(value), nil
 }
 
-// ParseTaskID validates and converts a task identity.
-func ParseTaskID(value string) (TaskID, error) {
+// ParseThreadID validates and converts a task identity.
+func ParseThreadID(value string) (ThreadID, error) {
 	if !validID(value) {
 		return "", invalidID("task id", value)
 	}
-	return TaskID(value), nil
+	return ThreadID(value), nil
 }
 
 // ParseTenantID validates and converts a tenant identity.

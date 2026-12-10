@@ -13,7 +13,7 @@ import (
 // OwnershipReader is the store-backed log.ExecutionOwnershipReader.
 //
 // It reads the execution's owning task and that task's current execution. A
-// task-free execution has no association and is not_found; a cross-scope
+// thread-free execution has no association and is not_found; a cross-scope
 // execution is not_found, never returned.
 type OwnershipReader struct {
 	executor store.Executor
@@ -44,14 +44,14 @@ func (reader *OwnershipReader) Ownership(ctx context.Context, scope tenancy.Scop
 	if err != nil {
 		return log.ExecutionOwnership{}, err
 	}
-	taskID, err := rowNullableString(row, "task_id")
+	threadID, err := rowNullableString(row, "thread_id")
 	if err != nil {
 		return log.ExecutionOwnership{}, err
 	}
-	if taskID == "" {
+	if threadID == "" {
 		return log.ExecutionOwnership{}, fault.New(fault.NotFound, "execution has no owning task")
 	}
-	taskRow, err := reader.executor.Read(ctx, scope, "tasks", taskID)
+	taskRow, err := reader.executor.Read(ctx, scope, "threads", threadID)
 	if err != nil {
 		return log.ExecutionOwnership{}, err
 	}
@@ -60,7 +60,7 @@ func (reader *OwnershipReader) Ownership(ctx context.Context, scope tenancy.Scop
 		return log.ExecutionOwnership{}, err
 	}
 	return log.ExecutionOwnership{
-		TaskID:           id.TaskID(taskID),
+		ThreadID:         id.ThreadID(threadID),
 		CurrentExecution: id.ExecutionID(current),
 	}, nil
 }

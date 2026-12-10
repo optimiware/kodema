@@ -103,7 +103,7 @@ func TestAuthorityReaderVersionedChecks(t *testing.T) {
 		"operations": []byte(`[]`), "reportable_events": []byte(`[]`), "metadata": []byte(`{}`),
 		"version": int64(3), "created_at": testNow,
 	})
-	h.seed(scope, "tasks", "task-a", map[string]any{
+	h.seed(scope, "threads", "task-a", map[string]any{
 		"content_version": int64(1), "lifecycle_version": int64(4), "state": "open",
 		"initiator_id": "principal-human", "title": "Task a", "created_at": testNow,
 	})
@@ -114,7 +114,7 @@ func TestAuthorityReaderVersionedChecks(t *testing.T) {
 	facts, err := h.adapter.Read(context.Background(), []authorize.AuthorityRead{
 		{Check: authorize.CheckBindingVersion, Scope: scope, PrincipalID: "principal-admin", TargetID: "binding-a", ExpectedVersion: 3},
 		{Check: authorize.CheckBindingVersion, Scope: scope, PrincipalID: "principal-admin", TargetID: "binding-a", ExpectedVersion: 2},
-		{Check: authorize.CheckTaskVersion, Scope: scope, PrincipalID: "principal-admin", TargetID: "task-a", ExpectedVersion: 4},
+		{Check: authorize.CheckThreadVersion, Scope: scope, PrincipalID: "principal-admin", TargetID: "task-a", ExpectedVersion: 4},
 		{Check: authorize.CheckPipelineVersion, Scope: scope, PrincipalID: "principal-admin", TargetID: "pipeline-a", ExpectedVersion: 2},
 	})
 	if err != nil {
@@ -524,9 +524,9 @@ func TestServiceMembershipFactAnyEnabledService(t *testing.T) {
 		"created_at": testNow,
 	})
 
-	taskRead, ok := authorize.LookupOperation("task.read")
+	taskRead, ok := authorize.LookupOperation("thread.read")
 	if !ok {
-		t.Fatal("task.read missing")
+		t.Fatal("thread.read missing")
 	}
 	pipelineApply, ok := authorize.LookupOperation("pipeline.apply")
 	if !ok {
@@ -543,10 +543,10 @@ func TestServiceMembershipFactAnyEnabledService(t *testing.T) {
 		t.Fatalf("Read: %v", err)
 	}
 	if !facts[0].Allowed {
-		t.Fatalf("enabled roleless service task.read fact = %+v; want allowed", facts[0])
+		t.Fatalf("enabled roleless service thread.read fact = %+v; want allowed", facts[0])
 	}
 	if facts[1].Allowed {
-		t.Fatalf("disabled roleless service task.read fact = %+v; want denied", facts[1])
+		t.Fatalf("disabled roleless service thread.read fact = %+v; want denied", facts[1])
 	}
 	if facts[2].Allowed {
 		t.Fatalf("roleless service pipeline.apply fact = %+v; want denied", facts[2])

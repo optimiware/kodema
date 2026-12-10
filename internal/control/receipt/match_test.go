@@ -87,7 +87,7 @@ func TestReceiptMatchDifferentIdentityNeverMatches(t *testing.T) {
 		{"project", func(key *receipt.Key) { key.ProjectID = otherProject }},
 		{"tenant-scoped", func(key *receipt.Key) { key.ProjectID = "" }},
 		{"principal", func(key *receipt.Key) { key.PrincipalID = otherPrincipal }},
-		{"operation", func(key *receipt.Key) { key.Operation = "task.start" }},
+		{"operation", func(key *receipt.Key) { key.Operation = "thread.start" }},
 		{"caller key", func(key *receipt.Key) { key.CallerKey = "caller-key-2" }},
 	}
 	for _, testCase := range cases {

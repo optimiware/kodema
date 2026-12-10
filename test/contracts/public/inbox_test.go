@@ -1,12 +1,12 @@
 // The waiting-task inbox item and the pipeline.start inputs.
 //
-//  1. A waiting_task inbox item exposes the outstanding question so the exact
+//  1. A waiting_thread inbox item exposes the outstanding question so the exact
 //     assignee can answer without a second read: question_id, the question
 //     body, durable references and the task lifecycle_version. Version stays
-//     the QUESTION version. Request and failed_task items must not carry any
+//     the QUESTION version. Request and failed_thread items must not carry any
 //     of the question projection.
 //  2. pipeline.start accepts an exclusive stored-pipeline selection or inline
-//     YAML on the task-free route POST /api/v1/projects/{project}/executions
+//     YAML on the thread-free route POST /api/v1/projects/{project}/executions
 //     (same MCP tool, oneOf input), with exact-byte storage, a 1 MiB decoded
 //     YAML bound, a 2 MiB YAML-operation request envelope, and an execution
 //     identity/version result.
@@ -54,12 +54,12 @@ func requireInvalidInput(t *testing.T, err error, what string) {
 	}
 }
 
-// waitingItem is one complete waiting_task item. The question version and
+// waitingItem is one complete waiting_thread item. The question version and
 // the task lifecycle version are deliberately different values.
 func waitingItem() api.InboxItem {
 	return api.InboxItem{
-		Kind:             "waiting_task",
-		TaskID:           "tsk-1",
+		Kind:             "waiting_thread",
+		ThreadID:         "tsk-1",
 		Assignment:       "role/reviewer",
 		QuestionID:       "qst-1",
 		Question:         "Which base should the merge use?",
@@ -102,18 +102,18 @@ func TestWaitingInboxItemCarriesQuestionProjection(t *testing.T) {
 		t.Errorf("lifecycle_version = %s; want 9", got)
 	}
 
-	// The task.inbox result codec must round-trip the complete item and keep
+	// The thread.inbox result codec must round-trip the complete item and keep
 	// both independent versions.
-	codec := codecFor(t, "task.inbox")
-	body, err := json.Marshal(api.TaskInboxResult{Items: []api.InboxItem{item}})
+	codec := codecFor(t, "thread.inbox")
+	body, err := json.Marshal(api.ThreadInboxResult{Items: []api.InboxItem{item}})
 	if err != nil {
-		t.Fatalf("marshal task.inbox result: %v", err)
+		t.Fatalf("marshal thread.inbox result: %v", err)
 	}
 	decoded, err := codec.DecodeResult(body)
 	if err != nil {
-		t.Fatalf("decode complete task.inbox result: %v", err)
+		t.Fatalf("decode complete thread.inbox result: %v", err)
 	}
-	items := decoded.(api.TaskInboxResult).Items
+	items := decoded.(api.ThreadInboxResult).Items
 	if len(items) != 1 {
 		t.Fatalf("decoded %d items; want 1", len(items))
 	}
@@ -141,8 +141,8 @@ func TestWaitingInboxItemRequiresQuestionProjection(t *testing.T) {
 		{"no question version", func(item *api.InboxItem) { item.Version = 0 }},
 		{"no assignment", func(item *api.InboxItem) { item.Assignment = "" }},
 		{"empty reference", func(item *api.InboxItem) { item.References = []string{""} }},
-		{"no task id", func(item *api.InboxItem) { item.TaskID = "" }},
-		{"malformed task id", func(item *api.InboxItem) { item.TaskID = "bad/task" }},
+		{"no task id", func(item *api.InboxItem) { item.ThreadID = "" }},
+		{"malformed task id", func(item *api.InboxItem) { item.ThreadID = "bad/task" }},
 		{"execution identity", func(item *api.InboxItem) { item.ExecutionID = "exe-1" }},
 		{"action identity", func(item *api.InboxItem) { item.ActionID = "act-1" }},
 	}
@@ -155,9 +155,9 @@ func TestWaitingInboxItemRequiresQuestionProjection(t *testing.T) {
 	}
 }
 
-// TestNonWaitingInboxItemsRefuseQuestionProjection pins the "waiting_task only"
-// rule: a request or failed_task item that carries any question field or the
-// task lifecycle version is refused, and a failed_task item carries no
+// TestNonWaitingInboxItemsRefuseQuestionProjection pins the "waiting_thread only"
+// rule: a request or failed_thread item that carries any question field or the
+// task lifecycle version is refused, and a failed_thread item carries no
 // execution/action identity.
 func TestNonWaitingInboxItemsRefuseQuestionProjection(t *testing.T) {
 	requestItem := api.InboxItem{
@@ -176,13 +176,13 @@ func TestNonWaitingInboxItemsRefuseQuestionProjection(t *testing.T) {
 		t.Fatalf("valid request item refused: %v", err)
 	}
 	failedItem := api.InboxItem{
-		Kind:    "failed_task",
-		TaskID:  "tsk-1",
-		Version: 4,
-		At:      inboxNow,
+		Kind:     "failed_thread",
+		ThreadID: "tsk-1",
+		Version:  4,
+		At:       inboxNow,
 	}
 	if err := failedItem.Validate(); err != nil {
-		t.Fatalf("valid failed_task item refused: %v", err)
+		t.Fatalf("valid failed_thread item refused: %v", err)
 	}
 
 	projections := []struct {
@@ -199,7 +199,7 @@ func TestNonWaitingInboxItemsRefuseQuestionProjection(t *testing.T) {
 		base api.InboxItem
 	}{
 		{"request", requestItem},
-		{"failed_task", failedItem},
+		{"failed_thread", failedItem},
 	} {
 		for _, projection := range projections {
 			t.Run(kind.name+"/"+projection.name, func(t *testing.T) {
@@ -210,7 +210,7 @@ func TestNonWaitingInboxItemsRefuseQuestionProjection(t *testing.T) {
 		}
 	}
 
-	// A failed_task item must carry no execution or action identity.
+	// A failed_thread item must carry no execution or action identity.
 	for _, name := range []string{"execution", "action"} {
 		item := failedItem
 		if name == "execution" {
@@ -218,10 +218,10 @@ func TestNonWaitingInboxItemsRefuseQuestionProjection(t *testing.T) {
 		} else {
 			item.ActionID = "act-1"
 		}
-		requireInvalidInput(t, item.Validate(), "failed_task item carrying an "+name+" identity")
+		requireInvalidInput(t, item.Validate(), "failed_thread item carrying an "+name+" identity")
 	}
 
-	// Omitting the projection is not an error: only waiting_task items carry it.
+	// Omitting the projection is not an error: only waiting_thread items carry it.
 	for _, item := range []api.InboxItem{requestItem, failedItem} {
 		encoded, err := json.Marshal(item)
 		if err != nil {
@@ -264,8 +264,8 @@ func TestInboxItemQuestionProjectionBounds(t *testing.T) {
 // task lifecycle version from the shared envelope's expected_version.
 func TestWaitingInboxItemSuppliesReplyVersions(t *testing.T) {
 	item := waitingItem()
-	reply := api.TaskReplyRequest{
-		TaskID:                  item.TaskID,
+	reply := api.ThreadReplyRequest{
+		ThreadID:                item.ThreadID,
 		QuestionID:              item.QuestionID,
 		ExpectedQuestionVersion: item.Version,
 		Answer:                  "merge into main",
@@ -297,9 +297,9 @@ func TestWaitingInboxItemSuppliesReplyVersions(t *testing.T) {
 	}
 }
 
-// TestInboxGoldenVectorCarriesQuestionProjection pins the golden task.inbox
+// TestInboxGoldenVectorCarriesQuestionProjection pins the golden thread.inbox
 // vector: the waiting item in the authoritative vector file carries the
-// question fields, and the request and failed_task items do not.
+// question fields, and the request and failed_thread items do not.
 func TestInboxGoldenVectorCarriesQuestionProjection(t *testing.T) {
 	path := filepath.Join("testdata", "wire", "operations.json")
 	data, err := os.ReadFile(path)
@@ -317,36 +317,36 @@ func TestInboxGoldenVectorCarriesQuestionProjection(t *testing.T) {
 	}
 	var result json.RawMessage
 	for _, vector := range file.Operations {
-		if vector.Operation == "task.inbox" {
+		if vector.Operation == "thread.inbox" {
 			result = vector.Result
 			break
 		}
 	}
 	if len(result) == 0 {
-		t.Fatalf("%s has no task.inbox vector", path)
+		t.Fatalf("%s has no thread.inbox vector", path)
 	}
-	codec := codecFor(t, "task.inbox")
+	codec := codecFor(t, "thread.inbox")
 	decoded, err := codec.DecodeResult(result)
 	if err != nil {
-		t.Fatalf("decode the golden task.inbox vector: %v", err)
+		t.Fatalf("decode the golden thread.inbox vector: %v", err)
 	}
-	items := decoded.(api.TaskInboxResult).Items
+	items := decoded.(api.ThreadInboxResult).Items
 	if len(items) != 3 {
-		t.Fatalf("task.inbox vector has %d items; want request/waiting_task/failed_task", len(items))
+		t.Fatalf("thread.inbox vector has %d items; want request/waiting_thread/failed_thread", len(items))
 	}
 	var waiting, request, failed *api.InboxItem
 	for index := range items {
 		switch items[index].Kind {
-		case "waiting_task":
+		case "waiting_thread":
 			waiting = &items[index]
 		case "request":
 			request = &items[index]
-		case "failed_task":
+		case "failed_thread":
 			failed = &items[index]
 		}
 	}
 	if waiting == nil || request == nil || failed == nil {
-		t.Fatalf("task.inbox vector is missing a kind: %+v", items)
+		t.Fatalf("thread.inbox vector is missing a kind: %+v", items)
 	}
 	if waiting.QuestionID == "" || waiting.Question == "" || waiting.LifecycleVersion == 0 {
 		t.Errorf("golden waiting item lost the question projection: %+v", *waiting)
@@ -354,7 +354,7 @@ func TestInboxGoldenVectorCarriesQuestionProjection(t *testing.T) {
 	if waiting.Version == waiting.LifecycleVersion {
 		t.Errorf("golden waiting item question and lifecycle versions collapsed to %d", waiting.Version)
 	}
-	for name, item := range map[string]api.InboxItem{"request": *request, "failed_task": *failed} {
+	for name, item := range map[string]api.InboxItem{"request": *request, "failed_thread": *failed} {
 		if item.QuestionID != "" || item.Question != "" || len(item.References) != 0 || item.LifecycleVersion != 0 {
 			t.Errorf("golden %s item carries the waiting-only projection: %+v", name, item)
 		}

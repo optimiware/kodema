@@ -121,7 +121,7 @@ func (h *wavePublicHandler) Invoke(_ context.Context, inv api.Invocation) (api.R
 		h.mu.Lock()
 		items := append([]api.InboxItem(nil), h.items...)
 		h.mu.Unlock()
-		body, err := json.Marshal(api.TaskInboxResult{Items: items})
+		body, err := json.Marshal(api.ThreadInboxResult{Items: items})
 		return api.Result{Operation: inv.Operation, Body: body}, err
 	case servicekit.OperationInspect:
 		var req api.ExecutionInspectRequest

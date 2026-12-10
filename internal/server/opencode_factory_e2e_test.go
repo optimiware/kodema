@@ -454,7 +454,7 @@ func TestOpenCodeOption1FactoryPipelineEndToEnd(t *testing.T) {
 
 	// Apply Stage 1-3 pipeline (implement -> verify -> review) and Stage 4 pipeline (integrate).
 	deliveryYAML := fmt.Sprintf(`inputs: [repository, base_ref, expected_base]
-completes_task: false
+completes_thread: false
 actions:
   - name: implement
     request: service/%s
@@ -664,9 +664,9 @@ actions:
 	}()
 
 	// Launch Execution 1: implement -> verify -> review
-	started1 := mustInvokeOp[api.TaskCreateAndStartRequest, api.TaskCreateAndStartResult](
-		t, ctx, adminTr, "task.create_and_start",
-		api.TaskCreateAndStartRequest{
+	started1 := mustInvokeOp[api.ThreadCreateAndStartRequest, api.ThreadCreateAndStartResult](
+		t, ctx, adminTr, "thread.create_and_start",
+		api.ThreadCreateAndStartRequest{
 			ProjectID:   projectID,
 			Title:       "Implement Feature 42",
 			Description: "Add Feature() returning 42 to app",
@@ -678,7 +678,7 @@ actions:
 			},
 		}, nil, "start-task-opt1",
 	)
-	taskID := started1.TaskID
+	threadID := started1.ThreadID
 	exec1ID := started1.ExecutionID
 
 	// Wait until Execution 1 reaches the `review` request action (meaning BOTH
@@ -709,7 +709,7 @@ actions:
 	if implAction.State != "succeeded" {
 		t.Fatalf("implement state = %q; want succeeded", implAction.State)
 	}
-	wantBranch := "refs/heads/work/" + taskID
+	wantBranch := "refs/heads/work/" + threadID
 	candidateSHA := implAction.Outputs["candidate"]
 	summaryKey := implAction.Outputs["summary_key"]
 	if implAction.Outputs["branch"] != wantBranch {
@@ -812,7 +812,7 @@ actions:
 		t.Fatal("human reviewer pass resolution returned empty decision_id")
 	}
 
-	// Wait for Execution 1 to settle as succeeded (task stays open because completes_task: false).
+	// Wait for Execution 1 to settle as succeeded (task stays open because completes_thread: false).
 	wait1 := time.Now().Add(5 * time.Second)
 	for time.Now().Before(wait1) {
 		exec1 = mustInvokeOp[api.ExecutionInspectRequest, api.ExecutionInspectResult](
@@ -897,13 +897,13 @@ actions:
 	}
 	factoryRT.mu.Unlock()
 
-	taskAfter1 := mustInvokeOp[api.TaskReadRequest, api.TaskReadResult](
-		t, ctx, adminTr, "task.read", api.TaskReadRequest{TaskID: taskID}, nil, "",
+	taskAfter1 := mustInvokeOp[api.ThreadReadRequest, api.ThreadReadResult](
+		t, ctx, adminTr, "thread.read", api.ThreadReadRequest{ThreadID: threadID}, nil, "",
 	)
-	started2 := mustInvokeOp[api.TaskStartRequest, api.TaskStartResult](
-		t, ctx, adminTr, "task.start",
-		api.TaskStartRequest{
-			TaskID:     taskID,
+	started2 := mustInvokeOp[api.ThreadStartRequest, api.ThreadStartResult](
+		t, ctx, adminTr, "thread.start",
+		api.ThreadStartRequest{
+			ThreadID:   threadID,
 			PipelineID: integratePipe.PipelineID,
 			Inputs: map[string]string{
 				"repository":    "app",

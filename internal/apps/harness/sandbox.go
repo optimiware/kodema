@@ -239,7 +239,7 @@ func (m *KodemaExecutionSandboxManager) Acquire(ctx context.Context, req Sandbox
 		_ = m.deleteSandboxSecret(context.WithoutCancel(ctx), secretRef)
 	}
 
-	idemScope := fmt.Sprintf("harness-sandbox:%s:%s:%s:%s", req.ExecutionID, req.ActionID, req.TaskID, attemptNonce)
+	idemScope := fmt.Sprintf("harness-sandbox:%s:%s:%s:%s", req.ExecutionID, req.ActionID, req.ThreadID, attemptNonce)
 	idemKey := deriveIdemKey("hrn-sbox:", idemScope)
 
 	decoded, err := servicekit.InvokePublicOperation(ctx, m.handler, OperationPipelineStart, api.PipelineStartRequest{
@@ -697,7 +697,7 @@ func validateSandboxRequest(req SandboxRequest) error {
 		{"repository", req.Repository},
 		{"base_ref", req.BaseRef},
 		{"work_branch", req.WorkBranch},
-		{"task_id", req.TaskID},
+		{"thread_id", req.ThreadID},
 		{"memory", req.Memory},
 		{"cpu", req.CPU},
 	} {
@@ -711,15 +711,15 @@ func validateSandboxRequest(req SandboxRequest) error {
 	if req.Port != 0 && (req.Port < 1024 || req.Port > 65535) {
 		return fmt.Errorf("sandbox port %d must be between 1024 and 65535", req.Port)
 	}
-	if req.TaskID != "" && !ValidSafePathSlug(req.TaskID) {
-		return fmt.Errorf("sandbox task_id %q is invalid", req.TaskID)
+	if req.ThreadID != "" && !ValidSafePathSlug(req.ThreadID) {
+		return fmt.Errorf("sandbox thread_id %q is invalid", req.ThreadID)
 	}
 	if req.Repository != "" {
 		if !servicekit.ValidRepository(req.Repository) {
 			return fmt.Errorf("sandbox repository %q is invalid", req.Repository)
 		}
-		if req.WorkBranch == "" && req.TaskID == "" {
-			return errors.New("sandbox repository checkout requires task_id or work_branch")
+		if req.WorkBranch == "" && req.ThreadID == "" {
+			return errors.New("sandbox repository checkout requires thread_id or work_branch")
 		}
 	}
 	if req.BaseRef != "" && !ValidGitRef(req.BaseRef) {
@@ -775,7 +775,7 @@ func BuildSandboxPipelineYAML(req SandboxRequest, tokenSecretName string) ([]byt
 	if req.Repository != "" {
 		branchShort := strings.TrimPrefix(req.WorkBranch, "refs/heads/")
 		if branchShort == "" {
-			branchShort = "work/" + req.TaskID
+			branchShort = "work/" + req.ThreadID
 		}
 		baseRef := req.BaseRef
 		if baseRef == "" {
@@ -871,28 +871,28 @@ func BuildSandboxPipelineYAML(req SandboxRequest, tokenSecretName string) ([]byt
 }
 
 // CommitAndPushViaSandboxMCP commits any dirty changes in the sandbox's
-// /workspace and pushes HEAD to refs/heads/work/<taskID> over the sandbox's
+// /workspace and pushes HEAD to refs/heads/work/<threadID> over the sandbox's
 // authenticated MCP `bash` tool.
 func CommitAndPushViaSandboxMCP(
 	ctx context.Context,
 	lease SandboxLease,
 	repository string,
-	taskID string,
+	threadID string,
 	commitMessage string,
 	rt http.RoundTripper,
 ) (WorktreePushResult, error) {
 	if !servicekit.ValidRepository(repository) {
 		return WorktreePushResult{}, fmt.Errorf("sandbox commit repository %q is invalid", repository)
 	}
-	if !ValidSafePathSlug(taskID) {
-		return WorktreePushResult{}, fmt.Errorf("sandbox commit task id %q is invalid", taskID)
+	if !ValidSafePathSlug(threadID) {
+		return WorktreePushResult{}, fmt.Errorf("sandbox commit task id %q is invalid", threadID)
 	}
 	cli, err := sandbox.NewClient(lease.EndpointURL, lease.BearerToken, rt)
 	if err != nil {
 		return WorktreePushResult{}, err
 	}
-	expectedBranch := "refs/heads/work/" + taskID
-	msg := sanitizeCommitMessage(commitMessage, "harness: apply changes for "+taskID)
+	expectedBranch := "refs/heads/work/" + threadID
+	msg := sanitizeCommitMessage(commitMessage, "harness: apply changes for "+threadID)
 
 	var cmd strings.Builder
 	cmd.WriteString("set -eu\n")

@@ -30,7 +30,7 @@ func baseApprovalDecision(now time.Time) verify.ApprovalDecision {
 	return verify.ApprovalDecision{
 		ID:          id.DecisionID("dec_0123456789abcdef0123456789abcdef"),
 		Scope:       testScope(),
-		TaskID:      id.TaskID("task-a"),
+		ThreadID:    id.ThreadID("task-a"),
 		ExecutionID: id.ExecutionID("exec-review-1"),
 		ActionID:    id.ActionID("act-review-1"),
 		Assignment:  roleApproval(tenancy.RoleReviewer),
@@ -94,10 +94,10 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 	t.Run("same task cross-execution approval succeeds and pins decision version", func(t *testing.T) {
 		decision := baseApprovalDecision(now)
 		reader := &fakeDecisionReader{ctx: verify.DecisionContext{
-			Found:       true,
-			Decision:    decision,
-			TaskState:   "open",
-			ActorTaskID: id.TaskID("task-a"),
+			Found:         true,
+			Decision:      decision,
+			ThreadState:   "open",
+			ActorThreadID: id.ThreadID("task-a"),
 		}}
 		verifier, records := newVerifier(t, execActor, reader)
 		record, err := verifier.Verify(context.Background(), makeAttempt(decision.ID))
@@ -113,9 +113,9 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("same execution decision succeeds even when task-free", func(t *testing.T) {
+	t.Run("same execution decision succeeds even when thread-free", func(t *testing.T) {
 		decision := baseApprovalDecision(now)
-		decision.TaskID = ""
+		decision.ThreadID = ""
 		decision.ExecutionID = execActor.ExecutionID
 		reader := &fakeDecisionReader{ctx: verify.DecisionContext{
 			Found:    true,
@@ -136,7 +136,7 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 		reader := &fakeDecisionReader{ctx: verify.DecisionContext{
 			Found:           true,
 			Decision:        decision,
-			TaskState:       "open",
+			ThreadState:     "open",
 			ServiceAssigned: true,
 		}}
 		verifier, _ := newVerifier(t, mergeService, reader)
@@ -161,30 +161,30 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 			name:  "foreign task execution refused",
 			actor: execActor,
 			reader: &fakeDecisionReader{ctx: verify.DecisionContext{
-				Found:       true,
-				Decision:    baseApprovalDecision(now),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-b"),
+				Found:         true,
+				Decision:      baseApprovalDecision(now),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-b"),
 			}},
 		},
 		{
-			name:  "task-free execution borrowing tasked decision refused",
+			name:  "thread-free execution borrowing tasked decision refused",
 			actor: execActor,
 			reader: &fakeDecisionReader{ctx: verify.DecisionContext{
-				Found:       true,
-				Decision:    baseApprovalDecision(now),
-				TaskState:   "open",
-				ActorTaskID: "",
+				Found:         true,
+				Decision:      baseApprovalDecision(now),
+				ThreadState:   "open",
+				ActorThreadID: "",
 			}},
 		},
 		{
-			name:  "task-free execution borrowing another task-free execution decision refused",
+			name:  "thread-free execution borrowing another thread-free execution decision refused",
 			actor: execActor,
 			reader: &fakeDecisionReader{ctx: verify.DecisionContext{
 				Found: true,
 				Decision: func() verify.ApprovalDecision {
 					d := baseApprovalDecision(now)
-					d.TaskID = ""
+					d.ThreadID = ""
 					return d
 				}(),
 			}},
@@ -199,8 +199,8 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 					d.Scope.ProjectID = id.ProjectID("other-project")
 					return d
 				}(),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-a"),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 		},
 		{
@@ -213,8 +213,8 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 					d.Scope.TenantID = id.TenantID("other-tenant")
 					return d
 				}(),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-a"),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 		},
 		{
@@ -227,8 +227,8 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 					d.ExpiresAt = now
 					return d
 				}(),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-a"),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 		},
 		{
@@ -241,8 +241,8 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 					d.ExpiresAt = now.Add(-time.Second)
 					return d
 				}(),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-a"),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 		},
 		{
@@ -256,28 +256,28 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 					d.RevokedReason = "manual_revoke"
 					return d
 				}(),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-a"),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 		},
 		{
 			name:  "cancelled task decision refused even if revoked_at not set",
 			actor: execActor,
 			reader: &fakeDecisionReader{ctx: verify.DecisionContext{
-				Found:       true,
-				Decision:    baseApprovalDecision(now),
-				TaskState:   "cancelled",
-				ActorTaskID: id.TaskID("task-a"),
+				Found:         true,
+				Decision:      baseApprovalDecision(now),
+				ThreadState:   "cancelled",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 		},
 		{
 			name:  "wrong approval role refused",
 			actor: execActor,
 			reader: &fakeDecisionReader{ctx: verify.DecisionContext{
-				Found:       true,
-				Decision:    baseApprovalDecision(now),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-a"),
+				Found:         true,
+				Decision:      baseApprovalDecision(now),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 			mutate: func(a *verify.Attempt) {
 				a.Approval = request.Assignment{Kind: request.AssignmentRole, Role: tenancy.RoleOperator}
@@ -293,18 +293,18 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 					d.ResourceID = resource.ResourceID("other-repo")
 					return d
 				}(),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-a"),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 		},
 		{
 			name:  "mismatched subject candidate refused",
 			actor: execActor,
 			reader: &fakeDecisionReader{ctx: verify.DecisionContext{
-				Found:       true,
-				Decision:    baseApprovalDecision(now),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-a"),
+				Found:         true,
+				Decision:      baseApprovalDecision(now),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 			mutate: func(a *verify.Attempt) {
 				for i := range a.Subject.Fields {
@@ -318,10 +318,10 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 			name:  "human actor presenting decision_id refused",
 			actor: humanActor(),
 			reader: &fakeDecisionReader{ctx: verify.DecisionContext{
-				Found:       true,
-				Decision:    baseApprovalDecision(now),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-a"),
+				Found:         true,
+				Decision:      baseApprovalDecision(now),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 			mutate: func(a *verify.Attempt) { a.ActionID = "" },
 		},
@@ -331,7 +331,7 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 			reader: &fakeDecisionReader{ctx: verify.DecisionContext{
 				Found:           true,
 				Decision:        baseApprovalDecision(now),
-				TaskState:       "open",
+				ThreadState:     "open",
 				ServiceAssigned: false,
 			}},
 			mutate: func(a *verify.Attempt) { a.ActionID = "" },

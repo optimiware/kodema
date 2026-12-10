@@ -43,17 +43,17 @@ func (h *noopHandler) Invoke(_ context.Context, inv api.Invocation) (api.Result,
 	switch inv.Operation {
 	case servicekit.OperationInbox:
 		if h.served {
-			return encode(api.TaskInboxResult{}), nil
+			return encode(api.ThreadInboxResult{}), nil
 		}
-		return encode(api.TaskInboxResult{Items: []api.InboxItem{h.item}}), nil
+		return encode(api.ThreadInboxResult{Items: []api.InboxItem{h.item}}), nil
 	case servicekit.OperationInspect:
 		return encode(h.exec), nil
-	case harness.OperationTaskRead:
-		return encode(api.TaskReadResult{TaskID: h.item.TaskID, Title: "App Test", State: "open", ContentVersion: 1, LifecycleVersion: 1, Initiator: "oidc-alice"}), nil
+	case harness.OperationThreadRead:
+		return encode(api.ThreadReadResult{ThreadID: h.item.ThreadID, Title: "App Test", State: "open", ContentVersion: 1, LifecycleVersion: 1, Initiator: "oidc-alice"}), nil
 	case harness.OperationKVPut:
 		return encode(api.KVPutResult{Key: api.KVKeyPrefix + strings.Repeat("a", 64)}), nil
-	case harness.OperationTaskComment:
-		return encode(api.TaskCommentResult{ContentVersion: 2}), nil
+	case harness.OperationThreadComment:
+		return encode(api.ThreadCommentResult{ContentVersion: 2}), nil
 	case harness.OperationEventPublish:
 		return encode(api.EventPublishResult{EventID: "evt-1"}), nil
 	case servicekit.OperationResolve:
@@ -143,7 +143,7 @@ func TestRunCLIKindsAutoStartLoopbackProxyAndResolveTurn(t *testing.T) {
 				resolved: make(chan api.ExecutionRequestResolveRequest, 1),
 				item: api.InboxItem{
 					Kind:        servicekit.RequestInboxKind,
-					TaskID:      "task-app-1",
+					ThreadID:    "task-app-1",
 					ExecutionID: "exec-app-1",
 					ActionID:    "act-app-1",
 					Assignment:  "service/" + svcID,
@@ -154,7 +154,7 @@ func TestRunCLIKindsAutoStartLoopbackProxyAndResolveTurn(t *testing.T) {
 				},
 				exec: api.ExecutionInspectResult{
 					ExecutionID: "exec-app-1",
-					TaskID:      "task-app-1",
+					ThreadID:    "task-app-1",
 					State:       "running",
 					Version:     1,
 					Cleanup:     api.ExecutionCleanup{State: "none"},

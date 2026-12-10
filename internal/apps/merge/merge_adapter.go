@@ -2,7 +2,7 @@ package merge
 
 // The merge-coordinator adapter: assignment-keyed merge execution on the
 // consumer-owned MergeRunner, strict subject/output mapping and settlement
-// convergence. It calls public operations only (task.inbox, execution.inspect,
+// convergence. It calls public operations only (thread.inbox, execution.inspect,
 // execution.request.resolve) and never approves, reviews or pushes.
 
 import (

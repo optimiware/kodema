@@ -220,7 +220,7 @@ type resourceTargetSpec struct {
 // resource ID without a `{project}` route parameter.
 var resourceTargetSpecs = [...]resourceTargetSpec{
 	{param: "execution", table: "executions"},
-	{param: "task", table: "tasks"},
+	{param: "thread", table: "threads"},
 	{param: "service", table: "services"},
 	{param: "binding", table: "resource_bindings"},
 }

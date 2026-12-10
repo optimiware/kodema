@@ -219,7 +219,7 @@ const (
 type ApprovalDecision struct {
 	ID          id.DecisionID      `json:"id"`
 	Scope       tenancy.Scope      `json:"scope"`
-	TaskID      id.TaskID          `json:"task_id,omitempty"`
+	ThreadID    id.ThreadID        `json:"thread_id,omitempty"`
 	ExecutionID id.ExecutionID     `json:"execution_id"`
 	ActionID    id.ActionID        `json:"action_id"`
 	Assignment  Assignment         `json:"assignment"`
@@ -242,8 +242,8 @@ func (decision ApprovalDecision) Validate() error {
 	if !decision.Scope.ProjectScoped() {
 		return fault.New(fault.InvalidInput, "approval decision must be project-scoped")
 	}
-	if decision.TaskID != "" {
-		if _, err := id.ParseTaskID(string(decision.TaskID)); err != nil {
+	if decision.ThreadID != "" {
+		if _, err := id.ParseThreadID(string(decision.ThreadID)); err != nil {
 			return fault.Wrap(fault.InvalidInput, "approval decision task id is invalid", err)
 		}
 	}

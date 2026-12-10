@@ -9,13 +9,13 @@ Pipelines are ordered sequences of actions executed one at a time inside a singl
 - Every action has a finite timeout (Go duration from `1m` to `720h` / 30 days, defaulting to the installation default).
 - Admission snapshots exact YAML bytes and resolves container images to immutable digests; later edits to the pipeline do not change an admitted execution.
 - Only succeeded actions produce downstream outputs. Action failure stops the execution and cancels remaining actions with `upstream_failed`; explicit cancellation cancels remaining actions with `requested`.
-- By default, a task's execution succeeding marks an open task `done`. Set top-level `completes_task: false` (or pass `--completes-task=false` / `--no-complete` on `task run`/`task start`/`task restart`) for intermediate SDLC stages so the task stays `open` until explicit `task.complete` (or a final stage with `completes_task: true`).
+- By default, a task's execution succeeding marks an open task `done`. Set top-level `completes_thread: false` (or pass `--completes-thread=false` / `--no-complete` on `task run`/`task start`/`task restart`) for intermediate SDLC stages so the task stays `open` until explicit `thread.complete` (or a final stage with `completes_thread: true`).
 
 ## Schema
 
 ```yaml
 inputs: [repo_path, resource_id, target_ref, expected_base]
-completes_task: false
+completes_thread: false
 budget:
   max_tokens: 250000
   max_cost_usd: 5.0
@@ -40,7 +40,7 @@ actions:
       cpu: "2"
     commands:
       - git clone "$KODEMA_GIT_URL/$(cat /kodema/inputs/repo_path)" /workspace/repo
-      - cd /workspace/repo && kodema harness exec -- opencode run "Implement /kodema/task/spec.json and run tests"
+      - cd /workspace/repo && kodema harness exec -- opencode run "Implement /kodema/thread/spec.json and run tests"
       - git -C /workspace/repo rev-parse HEAD > /kodema/outputs/implement/candidate
       - git -C /workspace/repo diff --stat "$(cat /kodema/inputs/expected_base)"..HEAD | kodema kv put --content-type text/plain > /kodema/outputs/implement/summary_key
 
@@ -71,7 +71,7 @@ actions:
 - `inputs` (optional): declared admission inputs. Each item is either a legacy required string name (for example `repository`) or a structured mapping `{key, kind?, required?, default?}` (mutually exclusive aliases `name` for `key` and `optional` for `!required`), where `kind` is `string` (default), `number`, or `boolean`, `required` defaults to `false`, and `default` provides a typed fallback when omitted. Omitted optional inputs without a `default` stay absent from `/kodema/inputs/` and are cleanly omitted from resolved request `subject` maps rather than failing or emitting empty strings. Setting `expected_base` to `auto` or `auto:<ref>` (directly, via a pipeline input `default: auto`, or via CLI `--expected-base-from-ref <ref>`) resolves the target ref HEAD on the project's registered Git repository at admission time—using `resource_id`, `repository`, `resource`, or `repo_path` inputs or top-level `repository:` when provided, and otherwise auto-resolving the project's default non-admin Git repository binding (the sole non-admin Git repository, or the unique binding named `<project_id>` when multiple exist; projects with multiple non-matching repositories require an explicit `repository` or `resource_id` input, and projects with none fail closed with `not_found`). Admission queries the configured Git companion live (with `resource_id` verified against `conf/git.conf`), falling back to committed verified `git.ref.updated` events only when no Git companion is configured, and snapshots that exact commit SHA into the admitted execution inputs so approvals stay strictly SHA-pinned (failing closed if the ref is unborn/deleted or the repository is unregistered/out of scope).
 - `env` (optional): pipeline-level literal string environment variables inherited by container actions.
 - `scripts` (optional): pipeline-level Git-backed script mounts inherited by every container action (merged and deduplicated with action-level `scripts:`, up to 4 total mounts per container; see [Git-backed script mounts](#git-backed-script-mounts-scripts)).
-- `completes_task` (optional boolean, default `true`): when `false`, succeeding leaves an associated open task `open` so later stages can run on the same task before explicit `task.complete`.
+- `completes_thread` (optional boolean, default `true`): when `false`, succeeding leaves an associated open task `open` so later stages can run on the same task before explicit `thread.complete`.
 - `budget` (optional): execution-level active LLM budget with at least one of `max_tokens` (positive integer, up to `1000000000`) or `max_cost_usd` (positive finite number, up to `1000000.0`). Combined with installation defaults (stricter limit wins) and enforced live by the LLM proxy before upstream calls (`429` / `budget_exceeded`). Cost budgets match pricing rates from `budgets.pricing` in `models.json` by exact model, `provider/*`, or `*`; `kodema up` (and `deploy/k3s/values.yaml`) seeds conservative local estimate rates by default (while preserving explicit `--models-file` verbatim), whereas production fails closed (`501` / `unsupported_capability`) until explicit pricing is configured.
 - `repository`, `service`, `on.push` (optional): Git push trigger binding (see below).
 
@@ -88,7 +88,7 @@ actions:
   - `timeout`: action duration (`1m` to `720h`).
   - `resources`: `memory` and/or `cpu`.
 - Exit code `0` succeeds; nonzero fails. Commands run in `/workspace` with `/kodema/bin` (and `/kodema/scripts` when `scripts:` are mounted) appended to `PATH`.
-- `KODEMA_URL`, `KODEMA_EXECUTION`, `KODEMA_ACTION`, `KODEMA_TASK` and secret name `KODEMA_TOKEN` are reserved and refused at apply. Runtime-supplied `KODEMA_CA_FILE`, `KODEMA_GIT_URL`, `KODEMA_LLM_<PROVIDER>_BASE_URL`, and `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_*` / `GIT_CONFIG_VALUE_*` cannot be shadowed when configured by the installation. Secrets owned by configured LLM proxy providers cannot be mounted into containers via `secrets: [...]`; workloads authenticate to `/llm/<provider>/*` with `/kodema/secrets/KODEMA_TOKEN` (or `kodema harness exec`).
+- `KODEMA_URL`, `KODEMA_EXECUTION`, `KODEMA_ACTION`, `KODEMA_THREAD` and secret name `KODEMA_TOKEN` are reserved and refused at apply. Runtime-supplied `KODEMA_CA_FILE`, `KODEMA_GIT_URL`, `KODEMA_LLM_<PROVIDER>_BASE_URL`, and `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_*` / `GIT_CONFIG_VALUE_*` cannot be shadowed when configured by the installation. Secrets owned by configured LLM proxy providers cannot be mounted into containers via `secrets: [...]`; workloads authenticate to `/llm/<provider>/*` with `/kodema/secrets/KODEMA_TOKEN` (or `kodema harness exec`).
 
 ## Request actions
 
@@ -164,7 +164,7 @@ actions:
     uses: kodema/opencode@v1
     with:
       image: registry.example.com/opencode@sha256:49f756463ad9dcfb9b6ade54d7d6f15476e7214f46a65b4b0c55d46845b12f70
-      prompt: "Implement /kodema/task/spec.json and verify unit tests pass."
+      prompt: "Implement /kodema/thread/spec.json and verify unit tests pass."
 
   - name: verify
     uses: kodema/verify-go@v1
@@ -199,4 +199,4 @@ actions:
 - Store/update named pipelines: `kodema pipeline apply <file-or-dir>` (pre-renders `uses:` templates locally, then calls `pipeline.apply`; each pipeline's name is derived from its filename without `.yaml`/`.yml`, for example `build.yaml` applies as `build`).
 - List, inspect, and delete stored pipelines: `kodema pipeline list`, `kodema pipeline show <name|id> [--yaml]`, and `kodema pipeline delete <name|id>`.
 - Run a local YAML file inline without storing it: `kodema run <file> [--input k=v] [--expected-base-from-ref <ref>] [--detach]` (pre-renders `uses:` templates locally, then calls `pipeline.start`).
-- Create and start a task on a stored pipeline: `kodema task run --title "..." --pipeline <name|id> [--input k=v] [--expected-base-from-ref <ref>] [--completes-task=false|--no-complete]`.
+- Create and start a task on a stored pipeline: `kodema thread run --title "..." --pipeline <name|id> [--input k=v] [--expected-base-from-ref <ref>] [--completes-thread=false|--no-complete]`.

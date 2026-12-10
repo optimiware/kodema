@@ -121,10 +121,10 @@ func TestShutdownStopsWorkloadsBeforeClosingDriver(t *testing.T) {
 		t.Fatalf("pipeline.apply status=%d error=%+v", recorder.Code, publicError)
 	}
 	applied := decodeBody[api.PipelineApplyResult](t, result)
-	recorder, _, publicError = restCall(t, handler, "POST", "/api/v1/projects/project-1/tasks/create-and-start", token,
-		api.TaskCreateAndStartRequest{Title: "stuck", PipelineID: applied.PipelineID}, nil, "start-1")
+	recorder, _, publicError = restCall(t, handler, "POST", "/api/v1/projects/project-1/threads/create-and-start", token,
+		api.ThreadCreateAndStartRequest{Title: "stuck", PipelineID: applied.PipelineID}, nil, "start-1")
 	if recorder.Code != api.HTTPStatusSuccess {
-		t.Fatalf("task.create_and_start status=%d error=%+v", recorder.Code, publicError)
+		t.Fatalf("thread.create_and_start status=%d error=%+v", recorder.Code, publicError)
 	}
 	eventually(t, 5*time.Second, func() bool {
 		return stuck.startCount() > 0

@@ -296,7 +296,7 @@ export function createAppKodemaClient(options: {
 
 /**
  * Invokes a Kodema registry `GET` route that requires a JSON envelope body
- * (such as `execution.logs.read`, filtered `task.list`, or `execution.list`)
+ * (such as `execution.logs.read`, filtered `thread.list`, or `execution.list`)
  * through Electron's main-process HTTPS bridge, bypassing Chromium `fetch()`'s
  * GET-body restriction. Retries once after single-flight token refresh on 401.
  */

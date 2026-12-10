@@ -8,7 +8,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/secret"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
+	"github.com/optimiware/kodema/internal/control/thread"
 )
 
 type columnRef struct {
@@ -24,31 +24,31 @@ func TestSchemaPersistsDomainFacts(t *testing.T) {
 	schema := store.SchemaDesign()
 
 	recordMappings := map[string][]columnRef{
-		"task.Task.ID":               {{"tasks", "id"}},
-		"task.Task.ParentID":         {{"tasks", "parent_id"}},
-		"task.Task.Scope":            {{"tasks", "tenant_id"}, {"tasks", "project_id"}},
-		"task.Task.Title":            {{"tasks", "title"}},
-		"task.Task.Description":      {{"tasks", "description"}},
-		"task.Task.Metadata":         {{"tasks", "metadata"}},
-		"task.Task.Messages":         {{"task_messages", "task_id"}, {"task_messages", "author_id"}, {"task_messages", "at"}, {"task_messages", "body"}, {"task_messages", "refs"}},
-		"task.Task.ContentVersion":   {{"tasks", "content_version"}},
-		"task.Task.LifecycleVersion": {{"tasks", "lifecycle_version"}},
-		"task.Task.State":            {{"tasks", "state"}},
-		"task.Task.SelectedPipeline": {{"tasks", "pipeline_id"}},
-		"task.Task.Inputs":           {{"tasks", "inputs"}},
-		"task.Task.Initiator":        {{"tasks", "initiator_id"}},
-		"task.Task.ExecutionHistory": {{"tasks", "execution_history"}},
-		"task.Task.CurrentExecution": {{"tasks", "current_execution_id"}},
-		"task.Task.Question":         {{"tasks", "question_id"}, {"tasks", "question_body"}, {"tasks", "question_assignment"}, {"tasks", "question_references"}, {"tasks", "question_version"}, {"tasks", "question_asked_by"}, {"tasks", "question_at"}},
+		"thread.Thread.ID":               {{"threads", "id"}},
+		"thread.Thread.ParentID":         {{"threads", "parent_id"}},
+		"thread.Thread.Scope":            {{"threads", "tenant_id"}, {"threads", "project_id"}},
+		"thread.Thread.Title":            {{"threads", "title"}},
+		"thread.Thread.Description":      {{"threads", "description"}},
+		"thread.Thread.Metadata":         {{"threads", "metadata"}},
+		"thread.Thread.Messages":         {{"thread_messages", "thread_id"}, {"thread_messages", "author_id"}, {"thread_messages", "at"}, {"thread_messages", "body"}, {"thread_messages", "refs"}},
+		"thread.Thread.ContentVersion":   {{"threads", "content_version"}},
+		"thread.Thread.LifecycleVersion": {{"threads", "lifecycle_version"}},
+		"thread.Thread.State":            {{"threads", "state"}},
+		"thread.Thread.SelectedPipeline": {{"threads", "pipeline_id"}},
+		"thread.Thread.Inputs":           {{"threads", "inputs"}},
+		"thread.Thread.Initiator":        {{"threads", "initiator_id"}},
+		"thread.Thread.ExecutionHistory": {{"threads", "execution_history"}},
+		"thread.Thread.CurrentExecution": {{"threads", "current_execution_id"}},
+		"thread.Thread.Question":         {{"threads", "question_id"}, {"threads", "question_body"}, {"threads", "question_assignment"}, {"threads", "question_references"}, {"threads", "question_version"}, {"threads", "question_asked_by"}, {"threads", "question_at"}},
 
-		"task.Question.ID":            {{"tasks", "question_id"}},
-		"task.Task.ThreadArchiveRefs": {{"tasks", "thread_archive_refs"}},
-		"task.Question.Body":          {{"tasks", "question_body"}},
-		"task.Question.Assignment":    {{"tasks", "question_assignment"}},
-		"task.Question.References":    {{"tasks", "question_references"}},
-		"task.Question.Version":       {{"tasks", "question_version"}},
-		"task.Question.AskedBy":       {{"tasks", "question_asked_by"}},
-		"task.Question.At":            {{"tasks", "question_at"}},
+		"thread.Question.ID":              {{"threads", "question_id"}},
+		"thread.Thread.ThreadArchiveRefs": {{"threads", "thread_archive_refs"}},
+		"thread.Question.Body":            {{"threads", "question_body"}},
+		"thread.Question.Assignment":      {{"threads", "question_assignment"}},
+		"thread.Question.References":      {{"threads", "question_references"}},
+		"thread.Question.Version":         {{"threads", "question_version"}},
+		"thread.Question.AskedBy":         {{"threads", "question_asked_by"}},
+		"thread.Question.At":              {{"threads", "question_at"}},
 
 		"receipt.Record.ID":           {{"receipts", "id"}},
 		"receipt.Record.Key":          {{"receipts", "tenant_id"}, {"receipts", "project_id"}, {"receipts", "principal_id"}, {"receipts", "operation"}, {"receipts", "caller_key"}},
@@ -88,8 +88,8 @@ func TestSchemaPersistsDomainFacts(t *testing.T) {
 		name  string
 		value any
 	}{
-		{"task.Task", task.Task{}},
-		{"task.Question", task.Question{}},
+		{"thread.Thread", thread.Thread{}},
+		{"thread.Question", thread.Question{}},
 		{"receipt.Record", receipt.Record{}},
 		{"event.Envelope", event.Envelope{}},
 		{"event.Audit", event.Audit{}},
@@ -131,15 +131,15 @@ func TestSchemaPersistsDomainFacts(t *testing.T) {
 		{"secret current version", []columnRef{{"secrets", "version"}}},
 		{"secret created time", []columnRef{{"secrets", "created_at"}}},
 		{"secret updated time", []columnRef{{"secrets", "updated_at"}}},
-		{"task title", []columnRef{{"tasks", "title"}}},
-		{"task description", []columnRef{{"tasks", "description"}}},
-		{"task metadata", []columnRef{{"tasks", "metadata"}}},
-		{"task selected inputs", []columnRef{{"tasks", "inputs"}}},
-		{"task outstanding question id", []columnRef{{"tasks", "question_id"}}},
-		{"task outstanding question assignment", []columnRef{{"tasks", "question_assignment"}}},
-		{"task outstanding question asker", []columnRef{{"tasks", "question_asked_by"}}},
-		{"task outstanding question time", []columnRef{{"tasks", "question_at"}}},
-		{"task outstanding question version", []columnRef{{"tasks", "question_version"}}},
+		{"task title", []columnRef{{"threads", "title"}}},
+		{"task description", []columnRef{{"threads", "description"}}},
+		{"task metadata", []columnRef{{"threads", "metadata"}}},
+		{"task selected inputs", []columnRef{{"threads", "inputs"}}},
+		{"task outstanding question id", []columnRef{{"threads", "question_id"}}},
+		{"task outstanding question assignment", []columnRef{{"threads", "question_assignment"}}},
+		{"task outstanding question asker", []columnRef{{"threads", "question_asked_by"}}},
+		{"task outstanding question time", []columnRef{{"threads", "question_at"}}},
+		{"task outstanding question version", []columnRef{{"threads", "question_version"}}},
 		{"action request subject", []columnRef{{"actions", "request_subject"}}},
 		{"action request assignment", []columnRef{{"actions", "request_assignment"}}},
 		{"action request decision", []columnRef{{"actions", "request_decision"}}},

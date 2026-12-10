@@ -118,11 +118,11 @@ func (barrierWorkspace) Release(context.Context, id.WorkspaceID) error { return 
 // startTaskExecution starts one task-bound execution at the exact instant the
 // test chooses, so the predecessor ordering is deterministic.
 func startTaskExecution(t *testing.T, adapter *Store, backend *memory.Store, scope tenancy.Scope,
-	taskID id.TaskID, executionID id.ExecutionID, at time.Time, actions ...pipeline.AdmittedAction) {
+	threadID id.ThreadID, executionID id.ExecutionID, at time.Time, actions ...pipeline.AdmittedAction) {
 	t.Helper()
 	seedPipeline(t, backend, scope, 3)
 	unit := startUnit(scope, executionID, string(executionID), actions...)
-	unit.Snapshot = testSnapshot(taskID, nil)
+	unit.Snapshot = testSnapshot(threadID, nil)
 	unit.At = at
 	if _, err := adapter.Start(context.Background(), unit); err != nil {
 		t.Fatalf("start task execution %q: %v", executionID, err)
@@ -442,11 +442,11 @@ func TestStopEvidenceRule(t *testing.T) {
 func TestQueuedDiscoveryHoldsReplacementUntilPredecessorStopConfirmed(t *testing.T) {
 	engineState, adapter, backend := newEngine(t)
 	scope := projectScope()
-	const taskID id.TaskID = "task-1"
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-predecessor", testNow, containerAction())
+	const threadID id.ThreadID = "task-1"
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-predecessor", testNow, containerAction())
 	actionID := activateStartedWorkload(t, adapter, scope, "execution-predecessor", testNow, "workload-predecessor")
 	version := cancelWithPendingStop(t, adapter, scope, "execution-predecessor", actionID, testNow.Add(time.Second), "workload-predecessor")
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-replacement", testNow.Add(2*time.Second), containerAction())
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-replacement", testNow.Add(2*time.Second), containerAction())
 	if version != 3 {
 		t.Fatalf("predecessor version = %d; want 3", version)
 	}
@@ -475,11 +475,11 @@ func TestQueuedDiscoveryHoldsReplacementUntilPredecessorStopConfirmed(t *testing
 func TestActivationCommitRefusesUnconfirmedPredecessor(t *testing.T) {
 	engineState, adapter, backend := newEngine(t)
 	scope := projectScope()
-	const taskID id.TaskID = "task-1"
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-predecessor", testNow, containerAction())
+	const threadID id.ThreadID = "task-1"
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-predecessor", testNow, containerAction())
 	actionID := activateStartedWorkload(t, adapter, scope, "execution-predecessor", testNow, "workload-predecessor")
 	cancelWithPendingStop(t, adapter, scope, "execution-predecessor", actionID, testNow.Add(time.Second), "workload-predecessor")
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-replacement", testNow.Add(2*time.Second), containerAction())
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-replacement", testNow.Add(2*time.Second), containerAction())
 
 	_, err := engineState.Commit(context.Background(), activationCommitFor("execution-replacement", testNow.Add(3*time.Second)))
 	requireClass(t, err, fault.VersionConflict)
@@ -501,10 +501,10 @@ func TestEveryPriorExecutionOfTheTaskIsChecked(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			engineState, adapter, backend := newEngine(t)
 			scope := projectScope()
-			const taskID id.TaskID = "task-1"
-			startTaskExecution(t, adapter, backend, scope, taskID, "execution-first", testNow, containerAction())
-			startTaskExecution(t, adapter, backend, scope, taskID, "execution-second", testNow.Add(time.Second), containerAction())
-			startTaskExecution(t, adapter, backend, scope, taskID, "execution-replacement", testNow.Add(2*time.Second), containerAction())
+			const threadID id.ThreadID = "task-1"
+			startTaskExecution(t, adapter, backend, scope, threadID, "execution-first", testNow, containerAction())
+			startTaskExecution(t, adapter, backend, scope, threadID, "execution-second", testNow.Add(time.Second), containerAction())
+			startTaskExecution(t, adapter, backend, scope, threadID, "execution-replacement", testNow.Add(2*time.Second), containerAction())
 
 			for _, executionID := range []id.ExecutionID{"execution-first", "execution-second"} {
 				actionID := activateStartedWorkload(t, adapter, scope, executionID, testNow, id.WorkloadID("workload-"+string(executionID)))
@@ -538,11 +538,11 @@ func TestEveryPriorExecutionOfTheTaskIsChecked(t *testing.T) {
 func TestNonTerminalPredecessorBlocksTheReplacement(t *testing.T) {
 	engineState, adapter, backend := newEngine(t)
 	scope := projectScope()
-	const taskID id.TaskID = "task-1"
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-predecessor", testNow, containerAction())
+	const threadID id.ThreadID = "task-1"
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-predecessor", testNow, containerAction())
 	actionID := activateStartedWorkload(t, adapter, scope, "execution-predecessor", testNow, "workload-predecessor")
 	recordRunningStopBarrier(t, adapter, scope, "execution-predecessor", actionID, 2, 2, testNow.Add(time.Second))
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-replacement", testNow.Add(2*time.Second), containerAction())
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-replacement", testNow.Add(2*time.Second), containerAction())
 
 	unfinished, err := engineState.Scan(context.Background(), kernelengine.ScanRequest{
 		Kind: kernelengine.ScanUnfinished, Now: testNow.Add(3 * time.Second), Limit: 100,
@@ -565,11 +565,11 @@ func TestNonTerminalPredecessorBlocksTheReplacement(t *testing.T) {
 func TestUnreadablePredecessorEvidenceFailsClosed(t *testing.T) {
 	engineState, adapter, backend := newEngine(t)
 	scope := projectScope()
-	const taskID id.TaskID = "task-1"
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-predecessor", testNow, containerAction())
+	const threadID id.ThreadID = "task-1"
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-predecessor", testNow, containerAction())
 	actionID := activateStartedWorkload(t, adapter, scope, "execution-predecessor", testNow, "workload-predecessor")
 	cancelWithPendingStop(t, adapter, scope, "execution-predecessor", actionID, testNow.Add(time.Second), "workload-predecessor")
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-replacement", testNow.Add(2*time.Second), containerAction())
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-replacement", testNow.Add(2*time.Second), containerAction())
 
 	if _, err := backend.Execute(context.Background(), scope, store.Unit{Writes: []store.Write{{
 		Table:         tableActions,
@@ -614,11 +614,11 @@ func TestActivationCommitGuardsPredecessorVersions(t *testing.T) {
 	backend := memory.New()
 	adapter := New(backend, backend)
 	scope := projectScope()
-	const taskID id.TaskID = "task-1"
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-predecessor", testNow, containerAction())
+	const threadID id.ThreadID = "task-1"
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-predecessor", testNow, containerAction())
 	actionID := activateStartedWorkload(t, adapter, scope, "execution-predecessor", testNow, "workload-predecessor")
 	version := cancelWithPendingStop(t, adapter, scope, "execution-predecessor", actionID, testNow.Add(time.Second), "workload-predecessor")
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-replacement", testNow.Add(2*time.Second), containerAction())
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-replacement", testNow.Add(2*time.Second), containerAction())
 	confirmStopBarrier(t, adapter, scope, "execution-predecessor", actionID, version, 3, testNow.Add(2*time.Second))
 
 	controller := &bumpingController{Controller: backend.Controller()}
@@ -639,11 +639,11 @@ func TestActivationCommitGuardsPredecessorVersions(t *testing.T) {
 func TestConfirmedStopBarrierReleasesTheReplacement(t *testing.T) {
 	engineState, adapter, backend := newEngine(t)
 	scope := projectScope()
-	const taskID id.TaskID = "task-1"
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-predecessor", testNow, containerAction())
+	const threadID id.ThreadID = "task-1"
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-predecessor", testNow, containerAction())
 	actionID := activateStartedWorkload(t, adapter, scope, "execution-predecessor", testNow, "workload-predecessor")
 	version := cancelWithPendingStop(t, adapter, scope, "execution-predecessor", actionID, testNow.Add(time.Second), "workload-predecessor")
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-replacement", testNow.Add(2*time.Second), containerAction())
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-replacement", testNow.Add(2*time.Second), containerAction())
 	confirmStopBarrier(t, adapter, scope, "execution-predecessor", actionID, version, 3, testNow.Add(2*time.Second))
 
 	unfinished, err := engineState.Scan(context.Background(), kernelengine.ScanRequest{
@@ -682,11 +682,11 @@ func TestKernelScanReleasesTheReplacementExactlyOnce(t *testing.T) {
 	backend := memory.New()
 	adapter := New(backend, backend)
 	scope := projectScope()
-	const taskID id.TaskID = "task-1"
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-predecessor", testNow, containerAction())
+	const threadID id.ThreadID = "task-1"
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-predecessor", testNow, containerAction())
 	actionID := activateStartedWorkload(t, adapter, scope, "execution-predecessor", testNow, "workload-predecessor")
 	cancelWithPendingStop(t, adapter, scope, "execution-predecessor", actionID, testNow.Add(time.Second), "workload-predecessor")
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-replacement", testNow.Add(2*time.Second), containerAction())
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-replacement", testNow.Add(2*time.Second), containerAction())
 
 	runtime := &barrierRuntime{stop: engine.PendingStop("stop response lost"), remove: engineRemoval{removed: true}}
 	state := NewEngine(backend.Controller())
@@ -750,15 +750,15 @@ func TestKernelScanReleasesTheReplacementExactlyOnce(t *testing.T) {
 }
 
 // TestUnrelatedWorkProgressesWhileTheBarrierHolds proves the predecessor
-// barrier does not stop a task-free execution from being discovered.
+// barrier does not stop a thread-free execution from being discovered.
 func TestUnrelatedWorkProgressesWhileTheBarrierHolds(t *testing.T) {
 	engineState, adapter, backend := newEngine(t)
 	scope := projectScope()
-	const taskID id.TaskID = "task-1"
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-predecessor", testNow, containerAction())
+	const threadID id.ThreadID = "task-1"
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-predecessor", testNow, containerAction())
 	actionID := activateStartedWorkload(t, adapter, scope, "execution-predecessor", testNow, "workload-predecessor")
 	cancelWithPendingStop(t, adapter, scope, "execution-predecessor", actionID, testNow.Add(time.Second), "workload-predecessor")
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-replacement", testNow.Add(2*time.Second), containerAction())
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-replacement", testNow.Add(2*time.Second), containerAction())
 	seedPipeline(t, backend, scope, 3)
 	if _, err := adapter.Start(context.Background(), startUnit(scope, "execution-unrelated", "unrelated", containerAction())); err != nil {
 		t.Fatalf("start unrelated execution: %v", err)
@@ -803,9 +803,9 @@ func barrierConfirmed(t *testing.T, engineState *Engine, executionID id.Executio
 func TestSameInstantQueuedSiblingsAreOrderedByIdentity(t *testing.T) {
 	engineState, adapter, backend := newEngine(t)
 	scope := projectScope()
-	const taskID id.TaskID = "task-1"
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-b", testNow, containerAction())
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-a", testNow, containerAction())
+	const threadID id.ThreadID = "task-1"
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-b", testNow, containerAction())
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-a", testNow, containerAction())
 
 	unfinished, err := engineState.Scan(context.Background(), kernelengine.ScanRequest{
 		Kind: kernelengine.ScanUnfinished, Now: testNow.Add(time.Second), Limit: 100,
@@ -869,10 +869,10 @@ func TestSameInstantActivatedSiblingAlwaysBlocks(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			engineState, adapter, backend := newEngine(t)
 			scope := projectScope()
-			const taskID id.TaskID = "task-1"
-			startTaskExecution(t, adapter, backend, scope, taskID, testCase.activated, testNow, containerAction(), requestAction())
+			const threadID id.ThreadID = "task-1"
+			startTaskExecution(t, adapter, backend, scope, threadID, testCase.activated, testNow, containerAction(), requestAction())
 			activateStartedWorkload(t, adapter, scope, testCase.activated, testNow, "workload-activated")
-			startTaskExecution(t, adapter, backend, scope, taskID, testCase.queued, testNow, containerAction())
+			startTaskExecution(t, adapter, backend, scope, threadID, testCase.queued, testNow, containerAction())
 
 			if barrierConfirmed(t, engineState, testCase.queued) {
 				t.Fatal("a same-instant sibling passed the barrier while the activated execution is still running")
@@ -895,9 +895,9 @@ func TestSameInstantActivationLocksTheQueuedSuccessor(t *testing.T) {
 	backend := memory.New()
 	adapter := New(backend, backend)
 	scope := projectScope()
-	const taskID id.TaskID = "task-1"
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-a", testNow, containerAction())
-	startTaskExecution(t, adapter, backend, scope, taskID, "execution-b", testNow, containerAction())
+	const threadID id.ThreadID = "task-1"
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-a", testNow, containerAction())
+	startTaskExecution(t, adapter, backend, scope, threadID, "execution-b", testNow, containerAction())
 
 	controller := &bumpingController{Controller: backend.Controller()}
 	controller.bump = func() {

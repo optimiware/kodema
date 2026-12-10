@@ -6,7 +6,7 @@ A lightweight, ESM-first TypeScript SDK generated from `api/openapi.yaml` for bu
 
 - **Typed REST client (`KodemaClient`)**: Built on `openapi-fetch` with full OpenAPI 3.1 type safety, automatic `{ operation, body, replayed? }` envelope unwrapping, automatic `idempotency_key` generation on mutating calls, typed `KodemaApiError` exceptions, and single-flight OIDC `401` token refresh.
 - **Browser-grade SSE bridge (`streamSSE`, `streamProjectEvents`)**: Built on `fetch()` + `ReadableStream` (not `window.EventSource`) so streams authenticate via `Authorization: Bearer` headers and/or `credentials: "include"` (`HttpOnly` cookies) without ever leaking tokens in query strings. Handles multi-byte UTF-8 chunk boundaries, `X-Kodema-Event-Cursor` + `Last-Event-ID` resumption, exponential backoff with jitter, and single-flight `401` recovery.
-- **Forward-compatible `#140` Thread Room primitives**: Typed helpers (`postThreadFrame`, `postLivePulse`, `streamTaskThread`) plus pure UI state primitives (`createOptimisticFrameId`, `reconcileFrames`, `DeltaBatcher`, `PresenceTracker`).
+- **Forward-compatible `#140` Thread Room primitives**: Typed helpers (`postThreadFrame`, `postLivePulse`, `streamThread`) plus pure UI state primitives (`createOptimisticFrameId`, `reconcileFrames`, `DeltaBatcher`, `PresenceTracker`).
 
 ## Setup & Scripts
 
@@ -40,7 +40,7 @@ const client = new KodemaClient({
 const whoami = await client.get("/api/v1/whoami");
 
 // Mutating calls auto-attach a fresh UUID idempotency_key when omitted:
-const created = await client.post("/api/v1/projects/{project}/tasks", {
+const created = await client.post("/api/v1/projects/{project}/threads", {
   params: { path: { project: "prj_123" } },
   body: { input: { title: "Ship UI SDK" } },
 });
@@ -66,7 +66,7 @@ import { streamProjectEvents } from "@kodema/sdk";
 const controller = new AbortController();
 
 for await (const evt of streamProjectEvents(client, "prj_123", {
-  types: ["task.created", "execution.started", "execution.succeeded"],
+  types: ["thread.created", "execution.started", "execution.succeeded"],
   signal: controller.signal,
 })) {
   console.log(evt.sequence, evt.type, evt.subject_id, evt.data);
@@ -83,7 +83,7 @@ import {
   postThreadFrame,
   PresenceTracker,
   reconcileFrames,
-  streamTaskThread,
+  streamThread,
   type ReconciledThreadFrame,
 } from "@kodema/sdk";
 
@@ -123,7 +123,7 @@ await postLivePulse(client, "prj_123", "tsk_42", {
 });
 
 // Stream durable frames, caught_up marker, live deltas/presence, and terminal settled event:
-for await (const evt of streamTaskThread(client, "prj_123", "tsk_42", {
+for await (const evt of streamThread(client, "prj_123", "tsk_42", {
   afterSeq: 0,
   live: true,
 })) {

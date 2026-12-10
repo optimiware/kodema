@@ -10,17 +10,17 @@ import (
 
 func TestDiffUnitSnapshotsDetectsEveryChangeKind(t *testing.T) {
 	before := map[string]map[string]string{
-		"tasks": {"t1": "a", "t2": "b"},
-		"audit": {"a1": "x"},
+		"threads": {"t1": "a", "t2": "b"},
+		"audit":   {"a1": "x"},
 	}
 	after := map[string]map[string]string{
-		"tasks": {"t1": "a", "t2": "changed", "t3": "new"},
-		"audit": {},
+		"threads": {"t1": "a", "t2": "changed", "t3": "new"},
+		"audit":   {},
 	}
 	changed := diffUnitSnapshots(before, after)
 	want := map[string]map[string]bool{
-		"tasks": {"t2": true, "t3": true},
-		"audit": {"a1": true},
+		"threads": {"t2": true, "t3": true},
+		"audit":   {"a1": true},
 	}
 	if !reflect.DeepEqual(changed, want) {
 		t.Fatalf("diff = %v; want %v", changed, want)
@@ -28,15 +28,15 @@ func TestDiffUnitSnapshotsDetectsEveryChangeKind(t *testing.T) {
 }
 
 func TestDiffUnitSnapshotsIgnoresUnchangedRows(t *testing.T) {
-	snapshot := map[string]map[string]string{"tasks": {"t1": "a"}}
+	snapshot := map[string]map[string]string{"threads": {"t1": "a"}}
 	if changed := diffUnitSnapshots(snapshot, snapshot); len(changed) != 0 {
 		t.Fatalf("unchanged snapshot produced changes: %v", changed)
 	}
 }
 
 func TestUnitChangeGapsRequiresTheMatchingAssertion(t *testing.T) {
-	changed := map[string]map[string]bool{"tasks": {"t1": true}, "audit": {"a1": true}}
-	asserted := map[string]bool{"tasks\x00t1": true}
+	changed := map[string]map[string]bool{"threads": {"t1": true}, "audit": {"a1": true}}
+	asserted := map[string]bool{"threads\x00t1": true}
 	gaps := unitChangeGaps(changed, asserted, map[string]bool{})
 	if !reflect.DeepEqual(gaps, []string{"audit/a1"}) {
 		t.Fatalf("gaps = %v; want only audit/a1", gaps)
@@ -49,8 +49,8 @@ func TestUnitChangeGapsRequiresTheMatchingAssertion(t *testing.T) {
 }
 
 func TestUnitChangeGapsAcceptsExplicitAbsence(t *testing.T) {
-	changed := map[string]map[string]bool{"tasks": {"t1": true}}
-	absent := map[string]bool{"tasks\x00t1": true}
+	changed := map[string]map[string]bool{"threads": {"t1": true}}
+	absent := map[string]bool{"threads\x00t1": true}
 	if gaps := unitChangeGaps(changed, map[string]bool{}, absent); len(gaps) != 0 {
 		t.Fatalf("explicit absence did not satisfy a deleted row: %v", gaps)
 	}
@@ -73,7 +73,7 @@ func TestUnitChangeCountMismatchRequiresExactCounts(t *testing.T) {
 	if mismatch := unitChangeCountMismatch(map[string]int{"events": 1}, map[string]int{"events": 2}); len(mismatch) != 1 {
 		t.Fatalf("dropped row not reported: %v", mismatch)
 	}
-	if mismatch := unitChangeCountMismatch(map[string]int{"events": 2, "tasks": 1}, map[string]int{"events": 2}); len(mismatch) != 1 || mismatch[0] != "unexpected tasks" {
+	if mismatch := unitChangeCountMismatch(map[string]int{"events": 2, "threads": 1}, map[string]int{"events": 2}); len(mismatch) != 1 || mismatch[0] != "unexpected threads" {
 		t.Fatalf("extra table not reported: %v", mismatch)
 	}
 }
@@ -121,17 +121,17 @@ func openObserver(tb testing.TB, unit, state string, before map[string]map[strin
 func TestObserverAssertionsAreNotSharedBetweenObservers(t *testing.T) {
 	withCleanObserverState(t)
 	tb := newFakeTB(t, "TestA")
-	first := openObserver(tb, "task", "one", map[string]map[string]string{"tasks": {}})
-	recordGoldenAssertion(tb, "tasks", "t1")
-	if !first.asserted["tasks\x00t1"] {
+	first := openObserver(tb, "task", "one", map[string]map[string]string{"threads": {}})
+	recordGoldenAssertion(tb, "threads", "t1")
+	if !first.asserted["threads\x00t1"] {
 		t.Fatal("the open observer did not record the assertion")
 	}
-	second := newUnitObserver(tb, nil, "task", "two", map[string]map[string]string{"tasks": {}})
+	second := newUnitObserver(tb, nil, "task", "two", map[string]map[string]string{"threads": {}})
 	if len(second.asserted) != 0 || len(second.absent) != 0 {
 		t.Fatalf("a new observer inherited assertions: %v %v", second.asserted, second.absent)
 	}
-	after := map[string]map[string]string{"tasks": {"t1": "h"}}
-	err := second.finishWith(after, map[string]int{"tasks": 1})
+	after := map[string]map[string]string{"threads": {"t1": "h"}}
+	err := second.finishWith(after, map[string]int{"threads": 1})
 	if err == nil || !strings.Contains(err.Error(), "without whole-row assertions") {
 		t.Fatalf("second observer finished = %v; want a missing-assertion failure", err)
 	}
@@ -142,9 +142,9 @@ func TestRecordGoldenAssertionMarksExactlyOneKeyForTheAssertingTest(t *testing.T
 	mine := newFakeTB(t, "TestMine")
 	other := newFakeTB(t, "TestOther")
 	observer := openObserver(mine, "task", "state", map[string]map[string]string{})
-	recordGoldenAssertion(mine, "tasks", "t1")
-	if len(observer.asserted) != 1 || !observer.asserted["tasks\x00t1"] {
-		t.Fatalf("asserted = %v; want exactly tasks/t1", observer.asserted)
+	recordGoldenAssertion(mine, "threads", "t1")
+	if len(observer.asserted) != 1 || !observer.asserted["threads\x00t1"] {
+		t.Fatalf("asserted = %v; want exactly threads/t1", observer.asserted)
 	}
 	recordGoldenAssertion(other, "audit", "a1")
 	recordRowAbsence(other, "events", "e1")
@@ -167,36 +167,36 @@ func TestRecordGoldenAssertionMarksExactlyOneKeyForTheAssertingTest(t *testing.T
 func TestFinishWithRequiresCountsAndAssertions(t *testing.T) {
 	withCleanObserverState(t)
 	tb := newFakeTB(t, "TestF")
-	before := map[string]map[string]string{"tasks": {"t1": "a"}, "audit": {}}
-	after := map[string]map[string]string{"tasks": {"t1": "b"}, "audit": {"a1": "x"}}
+	before := map[string]map[string]string{"threads": {"t1": "a"}, "audit": {}}
+	after := map[string]map[string]string{"threads": {"t1": "b"}, "audit": {"a1": "x"}}
 
 	observer := openObserver(tb, "task", "ok", before)
-	recordGoldenAssertion(tb, "tasks", "t1")
+	recordGoldenAssertion(tb, "threads", "t1")
 	recordGoldenAssertion(tb, "audit", "a1")
-	if err := observer.finishWith(after, map[string]int{"tasks": 1, "audit": 1}); err != nil {
+	if err := observer.finishWith(after, map[string]int{"threads": 1, "audit": 1}); err != nil {
 		t.Fatalf("a fully asserted unit failed: %v", err)
 	}
-	if got := derivedUnitStates["task.ok"]; len(got) != 2 || got[0] != "audit" || got[1] != "tasks" {
+	if got := derivedUnitStates["task.ok"]; len(got) != 2 || got[0] != "audit" || got[1] != "threads" {
 		t.Fatalf("derived tables = %v; want [audit tasks]", got)
 	}
 	if len(activeObservers) != 0 {
 		t.Fatalf("finishing left %d active observers", len(activeObservers))
 	}
-	if err := observer.finishWith(after, map[string]int{"tasks": 1, "audit": 1}); err == nil {
+	if err := observer.finishWith(after, map[string]int{"threads": 1, "audit": 1}); err == nil {
 		t.Fatal("a finished observer finished twice")
 	}
 
 	wrongCount := openObserver(tb, "task", "count", before)
-	recordGoldenAssertion(tb, "tasks", "t1")
+	recordGoldenAssertion(tb, "threads", "t1")
 	recordGoldenAssertion(tb, "audit", "a1")
-	if err := wrongCount.finishWith(after, map[string]int{"tasks": 1, "audit": 2}); err == nil ||
+	if err := wrongCount.finishWith(after, map[string]int{"threads": 1, "audit": 2}); err == nil ||
 		!strings.Contains(err.Error(), "expected-set mismatch") {
 		t.Fatalf("wrong expected count finished = %v; want a mismatch", err)
 	}
 
 	unasserted := openObserver(tb, "task", "gap", before)
-	recordGoldenAssertion(tb, "tasks", "t1")
-	if err := unasserted.finishWith(after, map[string]int{"tasks": 1, "audit": 1}); err == nil ||
+	recordGoldenAssertion(tb, "threads", "t1")
+	if err := unasserted.finishWith(after, map[string]int{"threads": 1, "audit": 1}); err == nil ||
 		!strings.Contains(err.Error(), "audit/a1") {
 		t.Fatalf("unasserted audit row finished = %v; want it named", err)
 	}
@@ -246,18 +246,18 @@ func TestFinishedObserverCleanupIsSilentAndFailedTestIsNotDoubleReported(t *test
 }
 
 func TestIndexSnapshotRowsRefusesDuplicateIDs(t *testing.T) {
-	indexed, err := indexSnapshotRows("tasks", [][]string{{"t1", "a"}, {"t2", "b"}})
+	indexed, err := indexSnapshotRows("threads", [][]string{{"t1", "a"}, {"t2", "b"}})
 	if err != nil || len(indexed) != 2 || indexed["t1"] != "a" || indexed["t2"] != "b" {
 		t.Fatalf("indexSnapshotRows = %v, %v", indexed, err)
 	}
-	if _, err := indexSnapshotRows("tasks", [][]string{{"t1", "a"}, {"t1", "b"}}); err == nil ||
+	if _, err := indexSnapshotRows("threads", [][]string{{"t1", "a"}, {"t1", "b"}}); err == nil ||
 		!strings.Contains(err.Error(), `duplicate row id "t1"`) {
 		t.Fatalf("duplicate ids = %v; want a duplicate-id refusal", err)
 	}
-	if _, err := indexSnapshotRows("tasks", [][]string{{"t1"}}); err == nil {
+	if _, err := indexSnapshotRows("threads", [][]string{{"t1"}}); err == nil {
 		t.Fatal("a one-column row was accepted")
 	}
-	if indexed, err := indexSnapshotRows("tasks", nil); err != nil || len(indexed) != 0 {
+	if indexed, err := indexSnapshotRows("threads", nil); err != nil || len(indexed) != 0 {
 		t.Fatalf("no rows = %v, %v", indexed, err)
 	}
 }

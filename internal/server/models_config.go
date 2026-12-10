@@ -241,7 +241,7 @@ func EnvLLMProviderBaseURL(providerName string) (id.EnvName, bool) {
 		return "", false
 	}
 	switch string(parsed) {
-	case id.EnvURL, id.EnvExecution, id.EnvAction, id.EnvTask, id.SecretTokenName, "KODEMA_CA_FILE", "KODEMA_GIT_URL":
+	case id.EnvURL, id.EnvExecution, id.EnvAction, id.EnvThread, id.SecretTokenName, "KODEMA_CA_FILE", "KODEMA_GIT_URL":
 		return "", false
 	}
 	return parsed, true
@@ -516,7 +516,7 @@ func (config *ModelsConfig) gatewayConfig() gateway.Config {
 		Models:  append([]gateway.ModelConfig(nil), config.Models...),
 		Budgets: gateway.BudgetConfig{
 			DefaultExecution: config.Budgets.DefaultExecution,
-			DefaultTask:      config.Budgets.DefaultTask,
+			DefaultThread:    config.Budgets.DefaultThread,
 			Pricing:          append([]gateway.ModelPricing(nil), config.Budgets.Pricing...),
 		},
 	}

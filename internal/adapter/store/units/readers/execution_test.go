@@ -26,7 +26,7 @@ type executionFixture struct {
 	reader   *readers.ExecutionReader
 	receipts *receiptCounter
 	scope    tenancy.Scope
-	taskID   id.TaskID
+	threadID id.ThreadID
 	execID   id.ExecutionID
 }
 
@@ -47,7 +47,7 @@ func newExecutionFixture(t *testing.T, scope tenancy.Scope) *executionFixture {
 	}
 	seedPipeline(t, backend, scope, testPipeline, "build", []byte("actions:\n  - name: run\n"), 1)
 	receipts := &receiptCounter{}
-	taskID, execID := startedTask(t, tasks, pipes, receipts, scope)
+	threadID, execID := startedTask(t, tasks, pipes, receipts, scope)
 	return &executionFixture{
 		store:    backend,
 		tasks:    tasks,
@@ -56,7 +56,7 @@ func newExecutionFixture(t *testing.T, scope tenancy.Scope) *executionFixture {
 		reader:   reader,
 		receipts: receipts,
 		scope:    scope,
-		taskID:   taskID,
+		threadID: threadID,
 		execID:   execID,
 	}
 }

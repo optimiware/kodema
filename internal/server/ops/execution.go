@@ -66,7 +66,7 @@ func executionHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				Actor: call.Principal,
 				Scope: call.Scope,
 				Filter: execution.ListFilter{
-					TaskID:     id.TaskID(request.TaskID),
+					ThreadID:   id.ThreadID(request.ThreadID),
 					PipelineID: pipelineIDOf(request.PipelineID),
 					State:      engine.ExecutionState(request.State),
 					Limit:      page.EffectiveLimit(),
@@ -80,7 +80,7 @@ func executionHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			for _, view := range committed.Items {
 				summary := api.ExecutionSummary{
 					ExecutionID: string(view.ExecutionID),
-					TaskID:      string(view.TaskID),
+					ThreadID:    string(view.ThreadID),
 					PipelineID:  string(view.PipelineID),
 					StartedBy:   string(view.StartedBy),
 					State:       string(view.State),
@@ -233,7 +233,7 @@ func executionHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 func inspectResult(view execution.View) (api.ExecutionInspectResult, error) {
 	result := api.ExecutionInspectResult{
 		ExecutionID:   string(view.ExecutionID),
-		TaskID:        string(view.TaskID),
+		ThreadID:      string(view.ThreadID),
 		PipelineID:    string(view.PipelineID),
 		StartedBy:     string(view.StartedBy),
 		Inputs:        inputStringsOf(view.Inputs),

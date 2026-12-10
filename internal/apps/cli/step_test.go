@@ -625,7 +625,7 @@ func TestStepGitArgumentInjectionAndValidationRefusals(t *testing.T) {
 	baseDeps := cli.CommandDeps{
 		Env: stepEnvMap(map[string]string{
 			"KODEMA_ACTION":  "work",
-			"KODEMA_TASK":    "task-1",
+			"KODEMA_THREAD":  "task-1",
 			"KODEMA_GIT_URL": "https://git.example.com/git",
 		}),
 		GitRun: func(context.Context, string, []string) (string, error) {
@@ -651,10 +651,10 @@ func TestStepGitArgumentInjectionAndValidationRefusals(t *testing.T) {
 		{"checkout negative depth", []string{"step", "checkout", "/tmp/x", "--depth", "-1", "--root", root}, nil},
 		{"checkout ext git url", []string{"step", "checkout", "/tmp/x", "--root", root}, map[string]string{"KODEMA_GIT_URL": "ext::sh -c evil"}},
 		{"push-work missing task without branch", []string{"step", "push-work", "/tmp/x", "--root", root}, map[string]string{"KODEMA_ACTION": "push", "KODEMA_GIT_URL": "https://git.example.com/git"}},
-		{"push-work slash in task", []string{"step", "push-work", "/tmp/x", "--root", root}, map[string]string{"KODEMA_ACTION": "push", "KODEMA_TASK": "a/b", "KODEMA_GIT_URL": "https://git.example.com/git"}},
-		{"push-work dotdot in task", []string{"step", "push-work", "/tmp/x", "--root", root}, map[string]string{"KODEMA_ACTION": "push", "KODEMA_TASK": "a..b", "KODEMA_GIT_URL": "https://git.example.com/git"}},
-		{"push-work leading-dash task", []string{"step", "push-work", "/tmp/x", "--root", root}, map[string]string{"KODEMA_ACTION": "push", "KODEMA_TASK": "-evil", "KODEMA_GIT_URL": "https://git.example.com/git"}},
-		{"push-work whitespace task", []string{"step", "push-work", "/tmp/x", "--root", root}, map[string]string{"KODEMA_ACTION": "push", "KODEMA_TASK": "task 1", "KODEMA_GIT_URL": "https://git.example.com/git"}},
+		{"push-work slash in task", []string{"step", "push-work", "/tmp/x", "--root", root}, map[string]string{"KODEMA_ACTION": "push", "KODEMA_THREAD": "a/b", "KODEMA_GIT_URL": "https://git.example.com/git"}},
+		{"push-work dotdot in task", []string{"step", "push-work", "/tmp/x", "--root", root}, map[string]string{"KODEMA_ACTION": "push", "KODEMA_THREAD": "a..b", "KODEMA_GIT_URL": "https://git.example.com/git"}},
+		{"push-work leading-dash task", []string{"step", "push-work", "/tmp/x", "--root", root}, map[string]string{"KODEMA_ACTION": "push", "KODEMA_THREAD": "-evil", "KODEMA_GIT_URL": "https://git.example.com/git"}},
+		{"push-work whitespace task", []string{"step", "push-work", "/tmp/x", "--root", root}, map[string]string{"KODEMA_ACTION": "push", "KODEMA_THREAD": "task 1", "KODEMA_GIT_URL": "https://git.example.com/git"}},
 		{"push-work leading-dash branch", []string{"step", "push-work", "/tmp/x", "--branch", "-o=evil", "--root", root}, nil},
 		{"push-work refs/heads/--track branch", []string{"step", "push-work", "/tmp/x", "--branch", "refs/heads/--track", "--root", root}, nil},
 		{"merge leading-dash decision-id", []string{"step", "merge", "/tmp/x", "--branch", "work/1", "--decision-id", "-evil", "--root", root}, nil},
@@ -758,7 +758,7 @@ func TestStepCheckoutPushWorkAndMergeRealGitIntegration(t *testing.T) {
 		t.Fatalf("shallow commit count = %s; want 1", count)
 	}
 
-	// 2. Make a work commit and push via `step push-work` (default branch refs/heads/work/$KODEMA_TASK).
+	// 2. Make a work commit and push via `step push-work` (default branch refs/heads/work/$KODEMA_THREAD).
 	workDir := filepath.Join(t.TempDir(), "work")
 	code, _, errOut = runStep(map[string]string{"KODEMA_GIT_URL": gitBaseURL},
 		"checkout", workDir, "--branch", "main", "--root", root)
@@ -772,7 +772,7 @@ func TestStepCheckoutPushWorkAndMergeRealGitIntegration(t *testing.T) {
 
 	code, _, errOut = runStep(map[string]string{
 		"KODEMA_GIT_URL": gitBaseURL,
-		"KODEMA_TASK":    "task-42",
+		"KODEMA_THREAD":  "task-42",
 		"KODEMA_ACTION":  "implement",
 	}, "push-work", workDir, "--root", root)
 	if code != cli.ExitSuccess {
@@ -1264,7 +1264,7 @@ func TestStepPushWorkAndMergeDefaultDirWithMockedGitRunner(t *testing.T) {
 	deps := cli.CommandDeps{
 		Env: stepEnvMap(map[string]string{
 			"KODEMA_GIT_URL": "https://git.kodema.local/git/",
-			"KODEMA_TASK":    "t-100",
+			"KODEMA_THREAD":  "t-100",
 			"KODEMA_ACTION":  "push",
 		}),
 		GitRun: func(_ context.Context, dir string, args []string) (string, error) {

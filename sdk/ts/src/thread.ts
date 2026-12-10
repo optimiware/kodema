@@ -24,10 +24,10 @@ export type ThreadSettledEvent = components["schemas"]["ThreadSettledEvent"];
 export type ThreadLiveOverflowEvent =
   components["schemas"]["ThreadLiveOverflowEvent"];
 
-/** Raw server publish result returned by `POST /api/v1/projects/{project}/tasks/{task}/thread`. */
+/** Raw server publish result returned by `POST /api/v1/projects/{project}/threads/{thread}/frames`. */
 export type ThreadPublishResult = components["schemas"]["ThreadPublishResult"];
 
-/** Discriminated union yielded by `streamTaskThread`. */
+/** Discriminated union yielded by `streamThread`. */
 export type ThreadStreamEvent =
   | { type: "frame"; frame: ThreadFrame; id?: string }
   | {
@@ -51,7 +51,7 @@ export type ThreadStreamEvent =
     };
 
 /**
- * Input payload for posting a durable frame to `POST .../tasks/{task}/thread`.
+ * Input payload for posting a durable frame to `POST .../threads/{thread}/frames`.
  *
  * Matches `api.ThreadPublishRequest` strictly (`author` and `ts` are derived server-side).
  */
@@ -70,7 +70,7 @@ export interface PostThreadFrameOptions {
   headers?: HeadersInit;
 }
 
-/** Authoritative acknowledgement returned by durable `POST .../tasks/{task}/thread`. */
+/** Authoritative acknowledgement returned by durable `POST .../threads/{thread}/frames`. */
 export interface PostThreadFrameResult {
   id: string;
   seq: number;
@@ -79,7 +79,7 @@ export interface PostThreadFrameResult {
 
 /**
  * Input payload for publishing an ephemeral live pulse (`delta` or `presence`) to
- * `POST .../tasks/{task}/thread?ephemeral=true`.
+ * `POST .../threads/{thread}/frames?ephemeral=true`.
  *
  * Matches `api.ThreadPublishRequest` strictly (`author` and `ts` are derived server-side;
  * `id`, `mentions`, and `refs` are refused on ephemeral publishes).
@@ -93,16 +93,16 @@ export interface PostLivePulseInput {
 export interface PostLivePulseOptions {
   signal?: AbortSignal;
   headers?: HeadersInit;
-  /** Optional path override (defaults to `/api/v1/projects/{project}/tasks/{task}/thread`). */
+  /** Optional path override (defaults to `/api/v1/projects/{project}/threads/{thread}/frames`). */
   endpoint?: string;
 }
 
-/** Acknowledgement returned by ephemeral `POST .../tasks/{task}/thread?ephemeral=true`. */
+/** Acknowledgement returned by ephemeral `POST .../threads/{thread}/frames?ephemeral=true`. */
 export interface PostLivePulseResult {
   ts: string;
 }
 
-export interface StreamTaskThreadOptions
+export interface StreamThreadOptions
   extends Omit<
     SSEStreamOptions,
     "client" | "buildReconnectUrl" | "resolveLastEventId"
@@ -113,18 +113,20 @@ export interface StreamTaskThreadOptions
   live?: boolean;
 }
 
-function taskThreadPath(projectId: string, taskId: string): string {
+function threadFramesPath(projectId: string, threadId: string): string {
   const validProjectId = assertValidKodemaId(projectId, "projectId");
-  const validTaskId = assertValidKodemaId(taskId, "taskId");
-  return `/api/v1/projects/${encodeURIComponent(validProjectId)}/tasks/${encodeURIComponent(validTaskId)}/thread`;
+  const validThreadId = assertValidKodemaId(threadId, "threadId");
+  return `/api/v1/projects/${encodeURIComponent(validProjectId)}/threads/${encodeURIComponent(validThreadId)}/frames`;
 }
 
-function taskThreadStreamPath(projectId: string, taskId: string): string {
-  return `${taskThreadPath(projectId, taskId)}/stream`;
+function threadStreamPath(projectId: string, threadId: string): string {
+  const validProjectId = assertValidKodemaId(projectId, "projectId");
+  const validThreadId = assertValidKodemaId(threadId, "threadId");
+  return `/api/v1/projects/${encodeURIComponent(validProjectId)}/threads/${encodeURIComponent(validThreadId)}/stream`;
 }
 
 /**
- * Posts a durable `#140` frame to `/api/v1/projects/{project}/tasks/{task}/thread`.
+ * Posts a durable `#140` frame to `/api/v1/projects/{project}/threads/{thread}/frames`.
  *
  * Sends the flat `#140` JSON frame directly (reusing `frameInput.id` or generating a
  * client `frm_...` ID for `Nats-Msg-Id` deduplication and optimistic reconciliation),
@@ -133,7 +135,7 @@ function taskThreadStreamPath(projectId: string, taskId: string): string {
 export async function postThreadFrame(
   client: KodemaClient,
   projectId: string,
-  taskId: string,
+  threadId: string,
   frameInput: PostThreadFrameInput,
   options: PostThreadFrameOptions = {},
 ): Promise<PostThreadFrameResult> {
@@ -155,7 +157,7 @@ export async function postThreadFrame(
 
   return client.requestJson<PostThreadFrameResult>(
     "POST",
-    taskThreadPath(projectId, taskId),
+    threadFramesPath(projectId, threadId),
     {
       body: payload,
       headers: options.headers,
@@ -169,12 +171,12 @@ export async function postThreadFrame(
 
 /**
  * Publishes an ephemeral `#140` live pulse (`delta` or `presence`) to
- * `/api/v1/projects/{project}/tasks/{task}/thread?ephemeral=true`.
+ * `/api/v1/projects/{project}/threads/{thread}/frames?ephemeral=true`.
  */
 export async function postLivePulse(
   client: KodemaClient,
   projectId: string,
-  taskId: string,
+  threadId: string,
   pulse: PostLivePulseInput,
   options: PostLivePulseOptions = {},
 ): Promise<PostLivePulseResult | void> {
@@ -186,7 +188,7 @@ export async function postLivePulse(
 
   return client.requestJson<PostLivePulseResult | void>(
     "POST",
-    options.endpoint ?? taskThreadPath(projectId, taskId),
+    options.endpoint ?? threadFramesPath(projectId, threadId),
     {
       query: { ephemeral: "true" },
       body: payload,
@@ -231,18 +233,18 @@ function extractSeqNumber(value: unknown): number | undefined {
 
 /**
  * Streams a `#140` task thread room from
- * `/api/v1/projects/{project}/tasks/{task}/thread/stream?after_seq=...&live=true`.
+ * `/api/v1/projects/{project}/threads/{thread}/stream?after_seq=...&live=true`.
  *
  * Yields typed `ThreadStreamEvent` items (`frame`, `caught_up`, `live`, `settled`),
  * tracks the highest committed `seq` across reconnects (keeping `Last-Event-ID`
  * synchronized with `after_seq`), and stops cleanly without reconnecting upon
  * receiving `event: settled`.
  */
-export async function* streamTaskThread(
+export async function* streamThread(
   client: KodemaClient,
   projectId: string,
-  taskId: string,
-  options: StreamTaskThreadOptions = {},
+  threadId: string,
+  options: StreamThreadOptions = {},
 ): AsyncGenerator<ThreadStreamEvent, void, undefined> {
   const { afterSeq, live = true, isTerminalEvent, ...sseOptions } = options;
   if (
@@ -250,10 +252,10 @@ export async function* streamTaskThread(
     (!Number.isSafeInteger(afterSeq) || afterSeq < 0)
   ) {
     throw new RangeError(
-      `streamTaskThread: afterSeq must be a non-negative safe integer, got ${String(afterSeq)}`,
+      `streamThread: afterSeq must be a non-negative safe integer, got ${String(afterSeq)}`,
     );
   }
-  const streamPath = taskThreadStreamPath(projectId, taskId);
+  const streamPath = threadStreamPath(projectId, threadId);
 
   let highestSeq = afterSeq;
 
@@ -262,7 +264,7 @@ export async function* streamTaskThread(
     if (seq !== undefined) {
       if (!Number.isSafeInteger(seq) || seq < 0) {
         throw new RangeError(
-          `streamTaskThread: afterSeq must be a non-negative safe integer, got ${String(seq)}`,
+          `streamThread: afterSeq must be a non-negative safe integer, got ${String(seq)}`,
         );
       }
       query.set("after_seq", String(seq));

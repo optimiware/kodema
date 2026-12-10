@@ -132,7 +132,7 @@ func TestUnwrittenColumnsReadAsNil(t *testing.T) {
 			t.Fatalf("Snapshot omitted schema column %q: %v", name, row.Values)
 		}
 	}
-	for _, name := range []string{"pipeline_id", "task_id", "token_nonce", "token_expires_at", "workspace_id", "created_at"} {
+	for _, name := range []string{"pipeline_id", "thread_id", "token_nonce", "token_expires_at", "workspace_id", "created_at"} {
 		value, present := row.Values[name]
 		if !present || value != nil {
 			t.Errorf("unwritten column %q = %v (present=%t); want present nil", name, value, present)
@@ -148,8 +148,8 @@ func TestUnwrittenColumnsReadAsNil(t *testing.T) {
 			t.Fatalf("Read omitted schema column %q: %v", name, read.Values)
 		}
 	}
-	if value, present := read.Values["task_id"]; !present || value != nil {
-		t.Errorf("Read unwritten column task_id = %v (present=%t); want present nil", value, present)
+	if value, present := read.Values["thread_id"]; !present || value != nil {
+		t.Errorf("Read unwritten column thread_id = %v (present=%t); want present nil", value, present)
 	}
 }
 
@@ -174,13 +174,13 @@ func TestEventAndAuditSnapshotsReturnContractTypes(t *testing.T) {
 	requireType[[]byte](t, eventRow, "data")
 	requireType[time.Time](t, eventRow, "at")
 
-	mustExecute(t, s, scope, store.Unit{Audit: []event.Audit{defaultAudit(scope, "audit-1", "task.create")}})
+	mustExecute(t, s, scope, store.Unit{Audit: []event.Audit{defaultAudit(scope, "audit-1", "thread.create")}})
 	auditRow, found := s.Snapshot(scope, "audit", "audit-1")
 	if !found {
 		t.Fatal("the committed audit row is not snapshotted")
 	}
-	if got := requireType[string](t, auditRow, "operation"); got != "task.create" {
-		t.Errorf("audit operation = %q; want task.create", got)
+	if got := requireType[string](t, auditRow, "operation"); got != "thread.create" {
+		t.Errorf("audit operation = %q; want thread.create", got)
 	}
 	requireType[time.Time](t, auditRow, "at")
 }
@@ -278,24 +278,24 @@ func TestWrongTypedColumnValuesRefusedWithoutChange(t *testing.T) {
 	t.Run("insert timestamptz column with a string", func(t *testing.T) {
 		s := New()
 		scope := projectScope()
-		values := insertValues("task_messages")
+		values := insertValues("thread_messages")
 		values["at"] = "2026-11-04T12:00:00Z"
 		_, err := s.Execute(context.Background(), scope, store.Unit{Writes: []store.Write{
-			{Table: "task_messages", ID: "message-1", Insert: true, Values: values},
+			{Table: "thread_messages", ID: "message-1", Insert: true, Values: values},
 		}})
 		assertFault(t, err, fault.InvalidInput)
-		assertAbsent(t, s, scope, "task_messages", "message-1")
+		assertAbsent(t, s, scope, "thread_messages", "message-1")
 	})
 
 	t.Run("update guard with the wrong type", func(t *testing.T) {
 		s := New()
 		scope := projectScope()
-		seedRow(t, s, scope, "tasks", testTaskID, taskValues(1, "open"))
+		seedRow(t, s, scope, "threads", testThreadID, taskValues(1, "open"))
 		_, err := s.Execute(context.Background(), scope, store.Unit{Writes: []store.Write{
-			{Table: "tasks", ID: testTaskID, Expect: map[string]any{"lifecycle_version": "1"}, Values: map[string]any{"state": "waiting"}},
+			{Table: "threads", ID: testThreadID, Expect: map[string]any{"lifecycle_version": "1"}, Values: map[string]any{"state": "waiting"}},
 		}})
 		assertFault(t, err, fault.InvalidInput)
-		row := mustSnapshot(t, s, scope, "tasks", testTaskID)
+		row := mustSnapshot(t, s, scope, "threads", testThreadID)
 		if got := rowString(t, row, "state"); got != "open" {
 			t.Errorf("refused guarded update changed state to %q; want open", got)
 		}
@@ -307,12 +307,12 @@ func TestWrongTypedColumnValuesRefusedWithoutChange(t *testing.T) {
 	t.Run("lock guard with the wrong type", func(t *testing.T) {
 		s := New()
 		scope := projectScope()
-		seedRow(t, s, scope, "tasks", testTaskID, taskValues(1, "open"))
+		seedRow(t, s, scope, "threads", testThreadID, taskValues(1, "open"))
 		_, err := s.Execute(context.Background(), scope, store.Unit{
-			Locks: []store.Lock{{Table: "tasks", IDs: []string{testTaskID}, Expect: map[string]any{"lifecycle_version": "1"}}},
+			Locks: []store.Lock{{Table: "threads", IDs: []string{testThreadID}, Expect: map[string]any{"lifecycle_version": "1"}}},
 		})
 		assertFault(t, err, fault.InvalidInput)
-		row := mustSnapshot(t, s, scope, "tasks", testTaskID)
+		row := mustSnapshot(t, s, scope, "threads", testThreadID)
 		if got := rowString(t, row, "state"); got != "open" {
 			t.Errorf("refused lock guard changed state to %q; want open", got)
 		}

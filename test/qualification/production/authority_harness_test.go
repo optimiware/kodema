@@ -244,7 +244,7 @@ func TestHarnessMCPErrorMapping(t *testing.T) {
 		case "Bearer mismatch-token":
 			writeMCPTestError(t, writer, "q02-1", -32602, api.CodeUnauthenticated)
 		case "Bearer wrong-result-token":
-			writeMCPTestResult(t, writer, "q02-1", "task.inbox", `{"items":[]}`)
+			writeMCPTestResult(t, writer, "q02-1", "thread.inbox", `{"items":[]}`)
 		default:
 			writeMCPTestError(t, writer, "q02-1", -32603, api.CodeInternalFailure)
 		}
@@ -697,7 +697,7 @@ func TestHarnessStageResultDecoding(t *testing.T) {
 	if len(decoded.Executions) != 0 {
 		t.Fatalf("decoded executions = %+v, want none", decoded.Executions)
 	}
-	if _, err := decodeStageResult[api.ExecutionListResult](api.Result{Operation: "task.inbox", Body: json.RawMessage(`{"items":[]}`)}, "execution.list"); err == nil {
+	if _, err := decodeStageResult[api.ExecutionListResult](api.Result{Operation: "thread.inbox", Body: json.RawMessage(`{"items":[]}`)}, "execution.list"); err == nil {
 		t.Fatal("a result naming another operation was accepted")
 	}
 	sentinel := `{"executions":"sentinel-body-value"}`

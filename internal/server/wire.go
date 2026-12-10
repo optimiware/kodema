@@ -23,8 +23,8 @@ import (
 	"github.com/optimiware/kodema/internal/control/resource"
 	"github.com/optimiware/kodema/internal/control/secret"
 	"github.com/optimiware/kodema/internal/control/service"
-	"github.com/optimiware/kodema/internal/control/task"
 	tenancyadmin "github.com/optimiware/kodema/internal/control/tenancy/admin"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/token"
 	"github.com/optimiware/kodema/internal/control/trigger"
 	"github.com/optimiware/kodema/internal/control/verify"
@@ -159,7 +159,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	executionStore := executionstore.New(notifyingStore, environment.scanner)
 	engineState := executionstore.NewEngine(notifyingController)
 
-	factsPermission, err := bridges.NewPermissionSource(authorize.ExecOwnTaskContent, clock)
+	factsPermission, err := bridges.NewPermissionSource(authorize.ExecOwnThreadContent, clock)
 	if err != nil {
 		return nil, err
 	}
@@ -493,7 +493,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	notifyingStore.onEvents = threadEmitter.ObserveEvents
 	notifyingController.onEvents = threadEmitter.ObserveEvents
 
-	taskService, err := task.NewService(task.ServiceConfig{
+	taskService, err := thread.NewService(thread.ServiceConfig{
 		Clock:           clock,
 		IDs:             ids,
 		Authorizer:      authorizer,
@@ -685,35 +685,35 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		associated: tenantDerivationAssociated(cfg.InstallationID, environment.keyVersion),
 	}
 	bindings, err := opsapp.Bindings(opsapp.Dependencies{
-		Tenancy:        tenancyAdmin,
-		Bindings:       bindingService,
-		Pipelines:      pipelineManagement,
-		Admission:      admission,
-		Executions:     executionService,
-		Receipts:       receiptLookup,
-		Secrets:        secretManager,
-		KV:             kvService,
-		Authority:      identityAdapter,
-		Scanner:        environment.scanner,
-		Services:       serviceAdmin,
-		Credentials:    credentialAdmin,
-		Tasks:          taskService,
-		Inbox:          inboxService,
-		Requests:       requestService,
-		Logs:           logReader,
-		Verifier:       verifier,
-		ActorActions:   actorActions{principals: principals, identities: executionIdentities},
-		Reports:        &metricsReports{inner: reporter, metrics: operations},
-		Events:         &eventPublication{ingress: eventIngress, credentials: bindingAuth},
-		EventRead:      eventReadService,
-		EventSubscribe: eventSubscriber,
-		Models:         modelInvocation,
-		Tools:          toolInvocation,
-		Repositories:   repositoryProvisioner,
-		IDs:            identitySource{IDs: ids},
-		TenantKeys:     tenantKeys,
-		ActionTimeout:  cfg.DefaultActionTimeout,
-		OnTaskComment:  threadEmitter.EmitTaskComment,
+		Tenancy:         tenancyAdmin,
+		Bindings:        bindingService,
+		Pipelines:       pipelineManagement,
+		Admission:       admission,
+		Executions:      executionService,
+		Receipts:        receiptLookup,
+		Secrets:         secretManager,
+		KV:              kvService,
+		Authority:       identityAdapter,
+		Scanner:         environment.scanner,
+		Services:        serviceAdmin,
+		Credentials:     credentialAdmin,
+		Tasks:           taskService,
+		Inbox:           inboxService,
+		Requests:        requestService,
+		Logs:            logReader,
+		Verifier:        verifier,
+		ActorActions:    actorActions{principals: principals, identities: executionIdentities},
+		Reports:         &metricsReports{inner: reporter, metrics: operations},
+		Events:          &eventPublication{ingress: eventIngress, credentials: bindingAuth},
+		EventRead:       eventReadService,
+		EventSubscribe:  eventSubscriber,
+		Models:          modelInvocation,
+		Tools:           toolInvocation,
+		Repositories:    repositoryProvisioner,
+		IDs:             identitySource{IDs: ids},
+		TenantKeys:      tenantKeys,
+		ActionTimeout:   cfg.DefaultActionTimeout,
+		OnThreadComment: threadEmitter.EmitThreadComment,
 	})
 	if err != nil {
 		return nil, err

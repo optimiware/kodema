@@ -24,7 +24,7 @@ func TestKodemaRunsAgainstTheComposedApp(t *testing.T) {
 		ServerURL: environment.baseURL,
 		Output:    cli.OutputJSON,
 	}, []string{
-		"call", "task.inbox",
+		"call", "thread.inbox",
 		`--input={"project_id":"project-1"}`,
 	}, cli.Ports{
 		Client: environment.transport(projectToken),

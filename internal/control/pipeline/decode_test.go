@@ -629,19 +629,19 @@ actions:
     image: registry.example.com/build:latest
     commands: [echo ok]
 `,
-		"completes_task null": `completes_task: null
+		"completes_thread null": `completes_thread: null
 actions:
   - name: build
     image: registry.example.com/build:latest
     commands: [echo ok]
 `,
-		"completes_task tilde": `completes_task: ~
+		"completes_thread tilde": `completes_thread: ~
 actions:
   - name: build
     image: registry.example.com/build:latest
     commands: [echo ok]
 `,
-		"completes_task empty": `completes_task:
+		"completes_thread empty": `completes_thread:
 actions:
   - name: build
     image: registry.example.com/build:latest
@@ -658,7 +658,7 @@ actions:
 		})
 	}
 	t.Run("yaml 1.1 boolean spellings remain accepted for stored pipelines", func(t *testing.T) {
-		doc := `completes_task: no
+		doc := `completes_thread: no
 inputs:
   - key: branch
     kind: string

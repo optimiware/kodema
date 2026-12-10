@@ -520,10 +520,10 @@ push` submits them over verified HTTPS automatically.
 
    ```sh
    PIPELINE_ID="pipeline-..."   # replace with the pipeline_id printed above
-   bin/kodema task run --title "First protected task" --pipeline "$PIPELINE_ID"
+   bin/kodema thread run --title "First protected task" --pipeline "$PIPELINE_ID"
    ```
 
-   `kodema task run` prints the `task_id` and `execution_id`.
+   `kodema thread run` prints the `thread_id` and `execution_id`.
 
 3. Once `prepare` finishes, the waiting `review` request appears in the role
    inbox. Check the inbox and approve the execution with the reviewer role the
@@ -577,11 +577,11 @@ editing application code directly on your laptop:
 3. **Collaborate as PM & Orchestrator:** Your harness reads Kodema's MCP
    `initialize` instructions and `kodema://docs/*` guides, stores specs/plans in
    KV (`kv_put` / `kv_get`), applies pipelines (`pipeline_apply`), runs
-   multi-stage tasks (`task_create`, `task_create_and_start`, `task_start` with
-   `completes_task: false`), inspects logs and usage (`execution_inspect`,
+   multi-stage tasks (`thread_create`, `thread_create_and_start`, `thread_start` with
+   `completes_thread: false`), inspects logs and usage (`execution_inspect`,
    `execution_logs_read`), settles 3-way review gates
    (`execution_request_resolve` with `pass`, `revise`, or `fail`), and closes
-   completed work (`task_complete`).
+   completed work (`thread_complete`).
 4. **Graduate to 24/7 automation:** Move the same pipelines unchanged onto
    always-on `kodsvc.` services (`kodema services --kind opencode --mode worktree`,
    `kodema services --kind opencode --mode sandbox` with `kodema sandbox serve`,

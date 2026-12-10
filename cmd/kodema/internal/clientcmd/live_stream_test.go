@@ -74,7 +74,7 @@ func TestWatchAndEventsExplicitProjectFlagPropagation(t *testing.T) {
 		var out, errOut bytes.Buffer
 		code := run(context.Background(), []string{
 			"--server", "https://api.kodema.example",
-			"events", "--project", "proj-1", "--type", "task.created", "--follow", "--output", "json",
+			"events", "--project", "proj-1", "--type", "thread.created", "--follow", "--output", "json",
 		}, &out, &errOut, deps)
 		if code != 0 {
 			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
@@ -82,8 +82,8 @@ func TestWatchAndEventsExplicitProjectFlagPropagation(t *testing.T) {
 		if gotCfg.Project != "proj-1" || gotCfg.Output != cli.OutputJSON {
 			t.Fatalf("cfg = %+v", gotCfg)
 		}
-		if !slices.Equal(gotArgs, []string{"events", "--type", "task.created", "--follow"}) {
-			t.Fatalf("args = %v; want [events --type task.created --follow]", gotArgs)
+		if !slices.Equal(gotArgs, []string{"events", "--type", "thread.created", "--follow"}) {
+			t.Fatalf("args = %v; want [events --type thread.created --follow]", gotArgs)
 		}
 	})
 }

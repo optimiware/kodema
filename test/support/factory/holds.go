@@ -35,7 +35,7 @@ import (
 var holdTables = map[string]bool{
 	"executions": true,
 	"actions":    true,
-	"tasks":      true,
+	"threads":    true,
 }
 
 // RowHold is one open transaction that owns the FOR UPDATE locks of the named
@@ -93,8 +93,8 @@ func (h *Harness) HoldExecutionRows(ctx context.Context, executionID string, act
 }
 
 // HoldTaskRow locks one task row.
-func (h *Harness) HoldTaskRow(ctx context.Context, taskID string) (*RowHold, error) {
-	return h.holdRows(ctx, holdTarget{table: "tasks", id: taskID})
+func (h *Harness) HoldTaskRow(ctx context.Context, threadID string) (*RowHold, error) {
+	return h.holdRows(ctx, holdTarget{table: "threads", id: threadID})
 }
 
 type holdTarget struct {

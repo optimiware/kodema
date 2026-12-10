@@ -127,12 +127,12 @@ func TestLiveLogSubscriptionReceivesWhileActionRuns(t *testing.T) {
 	environment.grantEngineer("admin-1", projectID)
 	pipelineID := environment.applyPipeline("live-log")
 
-	started := environment.mustInvoke(projectToken, "task.create_and_start", api.TaskCreateAndStartRequest{
+	started := environment.mustInvoke(projectToken, "thread.create_and_start", api.ThreadCreateAndStartRequest{
 		ProjectID:  projectID,
 		Title:      "live log task",
 		PipelineID: pipelineID,
 	}, nil, "live-log-task")
-	var task api.TaskCreateAndStartResult
+	var task api.ThreadCreateAndStartResult
 	environment.decode(started, &task)
 	environment.eventually(10*time.Second, func() bool { return runtime.startCount() == 1 })
 

@@ -30,7 +30,7 @@ func TestConfigMapAndSecretRoundTrip(t *testing.T) {
 		Labels:    map[string]string{runtimekube.LabelWorkload: "workload-k3"},
 		Data: map[string][]byte{
 			"/kodema/inputs/input-a": []byte("line1\nline2\n"),
-			"/kodema/task.json":      {0xff, 0x00, 0x01},
+			"/kodema/thread.json":    {0xff, 0x00, 0x01},
 		},
 		Immutable: true,
 	}
@@ -42,15 +42,15 @@ func TestConfigMapAndSecretRoundTrip(t *testing.T) {
 		t.Fatal("created ConfigMap has no resource version")
 	}
 	if !bytes.Equal(created.Data["/kodema/inputs/input-a"], configMap.Data["/kodema/inputs/input-a"]) ||
-		!bytes.Equal(created.Data["/kodema/task.json"], configMap.Data["/kodema/task.json"]) {
+		!bytes.Equal(created.Data["/kodema/thread.json"], configMap.Data["/kodema/thread.json"]) {
 		t.Fatalf("ConfigMap data did not round-trip: %v", created.Data)
 	}
 	read, err := fx.Client.GetConfigMap(ctx, testNamespace, configMap.Name)
 	if err != nil {
 		t.Fatalf("GetConfigMap: %v", err)
 	}
-	if !bytes.Equal(read.Data["/kodema/task.json"], []byte{0xff, 0x00, 0x01}) {
-		t.Fatalf("binary data changed through the API: %v", read.Data["/kodema/task.json"])
+	if !bytes.Equal(read.Data["/kodema/thread.json"], []byte{0xff, 0x00, 0x01}) {
+		t.Fatalf("binary data changed through the API: %v", read.Data["/kodema/thread.json"])
 	}
 	reused, err := fx.Client.PutConfigMap(ctx, configMap)
 	if err != nil {
@@ -60,7 +60,7 @@ func TestConfigMapAndSecretRoundTrip(t *testing.T) {
 		t.Fatalf("identical retry created a new object: %q vs %q", reused.ResourceVersion, created.ResourceVersion)
 	}
 	changed := configMap
-	changed.Data = map[string][]byte{"/kodema/task.json": []byte("different")}
+	changed.Data = map[string][]byte{"/kodema/thread.json": []byte("different")}
 	if _, err := fx.Client.PutConfigMap(ctx, changed); !errors.Is(err, runtimekube.ErrConflict) {
 		t.Fatalf("changed immutable content error = %v; want ErrConflict", err)
 	}
@@ -158,17 +158,17 @@ func TestCredentialRefreshReplacesOnlyTheSecret(t *testing.T) {
 }
 
 // TestTaskSpecMaterializedInRealPod proves that kubelet projects the immutable
-// activation ConfigMap's /kodema/task/{title,description,metadata.json,spec.json}
-// files read-only into a real Kubernetes Job pod alongside /kodema/task.json.
+// activation ConfigMap's /kodema/thread/{title,description,metadata.json,spec.json}
+// files read-only into a real Kubernetes Job pod alongside /kodema/thread.json.
 func TestTaskSpecMaterializedInRealPod(t *testing.T) {
 	t.Parallel()
 	workspaceID := id.WorkspaceID("workspace-kube-task-spec")
 	fx, ctx := newFixture(t, workspaceID, fixtureOptions{withClaim: true})
 	identity := testIdentity("exec-ktask", "action-ktask", "workload-ktask", "idem-ktask")
 
-	taskID := id.TaskID("task-kube-spec")
+	threadID := id.ThreadID("task-kube-spec")
 	taskFiles, err := workspace.BuildTaskFiles(
-		taskID,
+		threadID,
 		"Kubernetes spec title",
 		"Multi-line\ndescription ✓",
 		map[string]string{"release": "0.6.0", "area": "kube"},
@@ -177,15 +177,15 @@ func TestTaskSpecMaterializedInRealPod(t *testing.T) {
 		t.Fatalf("BuildTaskFiles: %v", err)
 	}
 	req := workloadRequest(identity, workspaceID, []string{
-		`test "$(cat /kodema/task/title)" = "Kubernetes spec title"`,
-		`test "$(cat /kodema/task/description)" = "$(printf 'Multi-line\ndescription ✓')"`,
-		`test "$(cat /kodema/task/metadata.json)" = '{"area":"kube","release":"0.6.0"}'`,
-		`test "$(cat /kodema/task/spec.json)" = '{"id":"task-kube-spec","title":"Kubernetes spec title","description":"Multi-line\ndescription ✓","metadata":{"area":"kube","release":"0.6.0"}}'`,
-		`if ( : >> /kodema/task/title ) 2>/dev/null; then exit 1; fi`,
-		`if ( : >> /kodema/task/spec.json ) 2>/dev/null; then exit 1; fi`,
+		`test "$(cat /kodema/thread/title)" = "Kubernetes spec title"`,
+		`test "$(cat /kodema/thread/description)" = "$(printf 'Multi-line\ndescription ✓')"`,
+		`test "$(cat /kodema/thread/metadata.json)" = '{"area":"kube","release":"0.6.0"}'`,
+		`test "$(cat /kodema/thread/spec.json)" = '{"id":"task-kube-spec","title":"Kubernetes spec title","description":"Multi-line\ndescription ✓","metadata":{"area":"kube","release":"0.6.0"}}'`,
+		`if ( : >> /kodema/thread/title ) 2>/dev/null; then exit 1; fi`,
+		`if ( : >> /kodema/thread/spec.json ) 2>/dev/null; then exit 1; fi`,
 		`printf 'kube-task-spec-ok\n'`,
 	}, "tok-ktask")
-	req.TaskID = taskID
+	req.ThreadID = threadID
 	req.TaskFiles = taskFiles
 	startPrepared(t, ctx, fx, req)
 

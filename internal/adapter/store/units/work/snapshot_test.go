@@ -9,7 +9,7 @@ import (
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/pipeline"
-	"github.com/optimiware/kodema/internal/control/task"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/trigger"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/definition"
@@ -49,8 +49,8 @@ func assertAdmittedSnapshot(t *testing.T, aggregate engine.Execution, want pipel
 			t.Fatalf("admitted input %q = %q; want %q", key, gotInputs[string(key)], value)
 		}
 	}
-	if aggregate.Snapshot.TaskID() != want.TaskID {
-		t.Fatalf("admitted task id = %q; want %q", aggregate.Snapshot.TaskID(), want.TaskID)
+	if aggregate.Snapshot.ThreadID() != want.ThreadID {
+		t.Fatalf("admitted task id = %q; want %q", aggregate.Snapshot.ThreadID(), want.ThreadID)
 	}
 	gotTask, gotPresent := aggregate.Snapshot.Task()
 	wantTask, wantPresent := want.ConversationBytes(), want.ConversationBytes() != nil
@@ -88,7 +88,7 @@ func assertAdmittedSnapshot(t *testing.T, aggregate engine.Execution, want pipel
 }
 
 // assertStartedRows asserts the execution and task rows agree with the start.
-func assertStartedRows(t *testing.T, fixture *fixture, executionID id.ExecutionID, taskID id.TaskID) {
+func assertStartedRows(t *testing.T, fixture *fixture, executionID id.ExecutionID, threadID id.ThreadID) {
 	t.Helper()
 	executionRow, ok := fixture.storedRow(t, testScope(), "executions", string(executionID))
 	if !ok {
@@ -100,11 +100,11 @@ func assertStartedRows(t *testing.T, fixture *fixture, executionID id.ExecutionI
 	if textValue(executionRow, "workspace_id") != string(snapshotdoc.DeriveWorkspaceID(executionID)) {
 		t.Fatalf("execution workspace_id = %q", textValue(executionRow, "workspace_id"))
 	}
-	if taskID != "" {
-		if textValue(executionRow, "task_id") != string(taskID) {
-			t.Fatalf("execution task_id = %q; want %q", textValue(executionRow, "task_id"), taskID)
+	if threadID != "" {
+		if textValue(executionRow, "thread_id") != string(threadID) {
+			t.Fatalf("execution thread_id = %q; want %q", textValue(executionRow, "thread_id"), threadID)
 		}
-		taskRow := fixture.storedTask(t, testScope(), taskID)
+		taskRow := fixture.storedTask(t, testScope(), threadID)
 		if textValue(taskRow, "current_execution_id") != string(executionID) {
 			t.Fatalf("task current execution = %q; want %q", textValue(taskRow, "current_execution_id"), executionID)
 		}
@@ -117,10 +117,10 @@ func TestTaskStartSnapshotRoundTripsThroughExecutionEngine(t *testing.T) {
 	fixture.seedPipeline(t, scope, testPipeline, "build", []byte("kind: Pipeline\nversion: 1\n"), 1)
 	fixture.createTask(t, scope, testTask)
 	snapshot := richSnapshot([]byte("kind: Pipeline\nversion: 1\n"), []byte("conversation\x00bytes"))
-	actions := []task.AdmittedAction{testAction(0), testRequestAction(1)}
-	unit := task.StartUnit{
+	actions := []thread.AdmittedAction{testAction(0), testRequestAction(1)}
+	unit := thread.StartUnit{
 		Owner:                    scope,
-		TaskID:                   testTask,
+		ThreadID:                 testTask,
 		PipelineID:               testPipeline,
 		ExpectedLifecycleVersion: 1,
 		ExpectedPipelineVersion:  1,
@@ -130,17 +130,17 @@ func TestTaskStartSnapshotRoundTripsThroughExecutionEngine(t *testing.T) {
 		ExecutionPrincipal:       "execution-principal-1",
 		NewExecutionID:           testExecution,
 		At:                       testNow,
-		Receipt:                  fixture.receipt("task.start", "snapshot-start", contentHashA),
-		Audit:                    []event.Audit{fixture.audit(scope, "task.start")},
+		Receipt:                  fixture.receipt("thread.start", "snapshot-start", contentHashA),
+		Audit:                    []event.Audit{fixture.audit(scope, "thread.start")},
 		Events:                   []event.Envelope{fixture.event(scope, string(testExecution), 1)},
 	}
-	if _, err := fixture.task.Start(context.Background(), unit); err != nil {
+	if _, err := fixture.thread.Start(context.Background(), unit); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	aggregate := fixture.loadExecution(t, testExecution)
 	assertAdmittedSnapshot(t, aggregate, snapshot, []pipeline.AdmittedAction{actions[0], actions[1]})
-	if aggregate.Snapshot.TaskID() != testTask {
-		t.Fatalf("task id = %q", aggregate.Snapshot.TaskID())
+	if aggregate.Snapshot.ThreadID() != testTask {
+		t.Fatalf("task id = %q", aggregate.Snapshot.ThreadID())
 	}
 	assertStartedRows(t, fixture, testExecution, testTask)
 }
@@ -150,10 +150,10 @@ func TestTaskCreateAndStartSnapshotRoundTripsThroughExecutionEngine(t *testing.T
 	scope := testScope()
 	fixture.seedPipeline(t, scope, testPipeline, "build", []byte("kind: Pipeline\nversion: 1\n"), 1)
 	snapshot := richSnapshot([]byte("kind: Pipeline\nversion: 1\n"), []byte("create-conversation"))
-	actions := []task.AdmittedAction{testAction(0), testRequestAction(1)}
-	start := task.StartUnit{
+	actions := []thread.AdmittedAction{testAction(0), testRequestAction(1)}
+	start := thread.StartUnit{
 		Owner:                    scope,
-		TaskID:                   testTask,
+		ThreadID:                 testTask,
 		PipelineID:               testPipeline,
 		ExpectedLifecycleVersion: 0,
 		ExpectedPipelineVersion:  1,
@@ -164,17 +164,17 @@ func TestTaskCreateAndStartSnapshotRoundTripsThroughExecutionEngine(t *testing.T
 		NewExecutionID:           testExecution,
 		At:                       testNow,
 	}
-	if _, err := fixture.task.Create(context.Background(), task.CreateUnit{
+	if _, err := fixture.thread.Create(context.Background(), thread.CreateUnit{
 		Owner:            scope,
-		TaskID:           testTask,
+		ThreadID:         testTask,
 		Title:            "Fix the build",
 		SelectedPipeline: testPipeline,
 		Inputs:           map[id.InputKey]string{"ref": "main"},
 		Initiator:        testPrincipal,
 		At:               testNow,
 		Start:            &start,
-		Receipt:          fixture.receipt("task.create", "snapshot-create", contentHashA),
-		Audit:            []event.Audit{fixture.audit(scope, "task.create")},
+		Receipt:          fixture.receipt("thread.create", "snapshot-create", contentHashA),
+		Audit:            []event.Audit{fixture.audit(scope, "thread.create")},
 		Events:           []event.Envelope{fixture.event(scope, string(testExecution), 1)},
 	}); err != nil {
 		t.Fatalf("Create with start: %v", err)
@@ -190,19 +190,19 @@ func TestTaskReplySnapshotRoundTripsThroughExecutionEngine(t *testing.T) {
 	fixture.seedPipeline(t, scope, testPipeline, "build", []byte("kind: Pipeline\n"), 1)
 	fixture.createTask(t, scope, testTask)
 	fixture.startTask(t, scope, testTask, 1, testExecution)
-	if _, err := fixture.task.Ask(context.Background(), fixture.askUnit(t, scope, testTask, 2, fixture.receipt("task.ask", "snapshot-ask", contentHashA))); err != nil {
+	if _, err := fixture.thread.Ask(context.Background(), fixture.askUnit(t, scope, testTask, 2, fixture.receipt("thread.ask", "snapshot-ask", contentHashA))); err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
 	snapshot := richSnapshot([]byte("kind: Pipeline\nversion: 2\n"), []byte("reply-conversation"))
-	actions := []task.AdmittedAction{testAction(0), testRequestAction(1)}
-	unit := task.ReplyUnit{
+	actions := []thread.AdmittedAction{testAction(0), testRequestAction(1)}
+	unit := thread.ReplyUnit{
 		Owner:                    scope,
-		TaskID:                   testTask,
+		ThreadID:                 testTask,
 		PipelineID:               testPipeline,
 		ExpectedLifecycleVersion: 3,
 		QuestionID:               "question-1",
 		ExpectedQuestionVersion:  1,
-		Assignment:               fixture.askUnit(t, scope, testTask, 3, fixture.receipt("task.ask", "unused", contentHashA)).Assignment,
+		Assignment:               fixture.askUnit(t, scope, testTask, 3, fixture.receipt("thread.ask", "unused", contentHashA)).Assignment,
 		Answer:                   "Target main.",
 		Initiator:                testPrincipal,
 		ExpectedPipelineVersion:  1,
@@ -211,11 +211,11 @@ func TestTaskReplySnapshotRoundTripsThroughExecutionEngine(t *testing.T) {
 		ExecutionPrincipal:       "execution-principal-2",
 		NewExecutionID:           "execution-2",
 		At:                       testNow.Add(time.Minute),
-		Receipt:                  fixture.receipt("task.reply", "snapshot-reply", contentHashA),
-		Audit:                    []event.Audit{fixture.audit(scope, "task.reply")},
+		Receipt:                  fixture.receipt("thread.reply", "snapshot-reply", contentHashA),
+		Audit:                    []event.Audit{fixture.audit(scope, "thread.reply")},
 		Events:                   []event.Envelope{fixture.event(scope, "execution-2", 1)},
 	}
-	if _, err := fixture.task.Reply(context.Background(), unit); err != nil {
+	if _, err := fixture.thread.Reply(context.Background(), unit); err != nil {
 		t.Fatalf("Reply: %v", err)
 	}
 	aggregate := fixture.loadExecution(t, "execution-2")
@@ -250,10 +250,10 @@ func TestTriggerStartSnapshotRoundTripsThroughExecutionEngine(t *testing.T) {
 	aggregate := fixture.loadExecution(t, "execution-1")
 	assertAdmittedSnapshot(t, aggregate, snapshot, actions)
 	if _, present := aggregate.Snapshot.Task(); present {
-		t.Fatal("a task-free trigger execution must not carry task bytes")
+		t.Fatal("a thread-free trigger execution must not carry task bytes")
 	}
-	if aggregate.Snapshot.TaskID() != "" {
-		t.Fatalf("task-free execution task id = %q", aggregate.Snapshot.TaskID())
+	if aggregate.Snapshot.ThreadID() != "" {
+		t.Fatalf("thread-free execution task id = %q", aggregate.Snapshot.ThreadID())
 	}
 	assertStartedRows(t, fixture, "execution-1", "")
 }

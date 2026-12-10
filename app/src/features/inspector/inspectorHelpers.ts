@@ -1,13 +1,13 @@
 import type { components } from "@kodema/sdk";
 
-export type TaskReadResult = components["schemas"]["TaskReadResult"];
+export type ThreadReadResult = components["schemas"]["ThreadReadResult"];
 export type PipelineSummaryView = components["schemas"]["PipelineSummaryView"];
 
 export type StartPipelinePlan =
   | {
-      operation: "task.start";
-      path: "/api/v1/tasks/{task}/start";
-      params: { path: { task: string } };
+      operation: "thread.start";
+      path: "/api/v1/threads/{thread}/start";
+      params: { path: { thread: string } };
       body: {
         expected_version: number;
         input: {
@@ -30,28 +30,28 @@ export type StartPipelinePlan =
 /**
  * Builds the exact OpenAPI request payload for starting a pipeline.
  *
- * - When an active task is loaded, targets `POST /api/v1/tasks/{task}/start` (`task.start`)
+ * - When an active task is loaded, targets `POST /api/v1/threads/{thread}/start` (`thread.start`)
  *   with `expected_version: taskDetail.lifecycle_version` and `input: { pipeline_id }`.
  * - When starting a standalone pipeline without an active task, targets
  *   `POST /api/v1/projects/{project}/pipelines/{pipeline}/start` (`pipeline.start`)
- *   with `expected_version: selectedPipeline.version` and `input: { pipeline_id }` (no `inputs.task_id`).
+ *   with `expected_version: selectedPipeline.version` and `input: { pipeline_id }` (no `inputs.thread_id`).
  */
 export function buildStartPipelinePlan(args: {
   projectId: string | null;
-  taskId: string | null;
-  taskDetail: Pick<TaskReadResult, "lifecycle_version"> | null;
+  threadId: string | null;
+  taskDetail: Pick<ThreadReadResult, "lifecycle_version"> | null;
   selectedPipeline: Pick<PipelineSummaryView, "pipeline_id" | "version"> | null;
 }): StartPipelinePlan | null {
-  const { projectId, taskId, taskDetail, selectedPipeline } = args;
+  const { projectId, threadId, taskDetail, selectedPipeline } = args;
   if (!selectedPipeline || !selectedPipeline.pipeline_id) {
     return null;
   }
 
-  if (taskId && taskDetail) {
+  if (threadId && taskDetail) {
     return {
-      operation: "task.start",
-      path: "/api/v1/tasks/{task}/start",
-      params: { path: { task: taskId } },
+      operation: "thread.start",
+      path: "/api/v1/threads/{thread}/start",
+      params: { path: { thread: threadId } },
       body: {
         expected_version: taskDetail.lifecycle_version,
         input: {

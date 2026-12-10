@@ -147,11 +147,11 @@ type detailedFakeWorktrees struct {
 	pushRes WorktreePushResult
 }
 
-func (w *detailedFakeWorktrees) Prepare(_ context.Context, repository, taskID, _ string) (WorktreeCheckout, error) {
+func (w *detailedFakeWorktrees) Prepare(_ context.Context, repository, threadID, _ string) (WorktreeCheckout, error) {
 	return WorktreeCheckout{
 		Repository:   repository,
-		TaskID:       taskID,
-		Branch:       "refs/heads/work/" + taskID,
+		ThreadID:     threadID,
+		Branch:       "refs/heads/work/" + threadID,
 		WorktreePath: w.workdir,
 		BaseCommit:   strings.Repeat("1", 40),
 	}, nil
@@ -173,7 +173,7 @@ func (w *detailedFakeWorktrees) CommitAndPush(_ context.Context, checkout Worktr
 
 func (w *detailedFakeWorktrees) Remove(context.Context, string, string) error { return nil }
 
-func setupThreadTestFixture(t *testing.T, taskID, execID, actionID string, mode Mode, repo string) (*mockHandler, time.Time) {
+func setupThreadTestFixture(t *testing.T, threadID, execID, actionID string, mode Mode, repo string) (*mockHandler, time.Time) {
 	t.Helper()
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	deadline := now.Add(10 * time.Minute)
@@ -183,21 +183,21 @@ func setupThreadTestFixture(t *testing.T, taskID, execID, actionID string, mode 
 	}
 	subj := makeSubject(pairs...)
 	h := newMockHandler()
-	h.task = api.TaskReadResult{
-		TaskID:           taskID,
+	h.task = api.ThreadReadResult{
+		ThreadID:         threadID,
 		Title:            "Live thread harness test",
 		Description:      "Verify thread room integration",
 		State:            "open",
 		ContentVersion:   1,
 		LifecycleVersion: 1,
 		Initiator:        "oidc-alice",
-		Messages: []api.TaskMessage{
+		Messages: []api.ThreadMessage{
 			{Author: "oidc-alice", Body: "Initial spec", At: now.Add(-time.Minute)},
 		},
 	}
 	h.inboxItems = []api.InboxItem{{
 		Kind:        servicekit.RequestInboxKind,
-		TaskID:      taskID,
+		ThreadID:    threadID,
 		ExecutionID: execID,
 		ActionID:    actionID,
 		Assignment:  "service/codex-svc",
@@ -208,7 +208,7 @@ func setupThreadTestFixture(t *testing.T, taskID, execID, actionID string, mode 
 	}}
 	h.executions[execID] = api.ExecutionInspectResult{
 		ExecutionID: execID,
-		TaskID:      taskID,
+		ThreadID:    threadID,
 		State:       "running",
 		Version:     1,
 		Cleanup:     api.ExecutionCleanup{State: "none"},
@@ -247,7 +247,7 @@ func TestAdapterThreadMemoryReplayPresenceDeltaDiffAndAgentFrames(t *testing.T) 
 	var streamCalls atomic.Int32
 	threadCli := &fakeHarnessThreadClient{
 		streamFn: func(_ context.Context, req client.ThreadStreamRequest) (client.ThreadStream, error) {
-			if req.ProjectID != "proj-1" || req.TaskID != "task-th-1" || req.IncludeLive {
+			if req.ProjectID != "proj-1" || req.ThreadID != "task-th-1" || req.IncludeLive {
 				t.Fatalf("unexpected StreamThread req = %+v", req)
 			}
 			call := streamCalls.Add(1)
@@ -639,7 +639,7 @@ func TestAdapterThreadMidFlightPauseAbortsCleanlyWithoutContinuingEdits(t *testi
 	}
 	wt.mu.Unlock()
 
-	// Session ID must be preserved in durable TaskState and resolve outputs.
+	// Session ID must be preserved in durable ThreadState and resolve outputs.
 	saved, ok, err := store.LoadTask(context.Background(), "tenant-1", "proj-1", "task-pause-1")
 	if err != nil || !ok || saved.SessionID != "sess-pause-7" {
 		t.Fatalf("saved task state = (%+v, ok=%v, err=%v); want session sess-pause-7", saved, ok, err)

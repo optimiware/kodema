@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/fault"
 )
@@ -78,9 +78,9 @@ func (scanner *pagedTaskScanner) set(scope tenancy.Scope, rows []store.Row) {
 	scanner.rows[scope] = rows
 }
 
-func (scanner *pagedTaskScanner) markState(scope tenancy.Scope, taskID string, state task.State) {
+func (scanner *pagedTaskScanner) markState(scope tenancy.Scope, threadID string, state thread.State) {
 	for _, row := range scanner.rows[scope] {
-		if settlementRowText(row, "id") == taskID {
+		if settlementRowText(row, "id") == threadID {
 			row.Values["state"] = string(state)
 		}
 	}
@@ -90,7 +90,7 @@ func (scanner *pagedTaskScanner) Query(ctx context.Context, scope tenancy.Scope,
 	if err := ctx.Err(); err != nil {
 		return store.QueryPage{}, err
 	}
-	if query.Table != "tasks" {
+	if query.Table != "threads" {
 		return store.QueryPage{}, nil
 	}
 	scanner.queries = append(scanner.queries, query)
@@ -139,22 +139,22 @@ func settlementRowText(row store.Row, column string) string {
 // recordingProgress records every progress command and reports a completed
 // task, matching the real task capability's successful settle result.
 type recordingProgress struct {
-	commands   []task.ProgressCommand
-	onProgress func(task.ProgressCommand)
-	errFor     func(task.ProgressCommand) error
+	commands   []thread.ProgressCommand
+	onProgress func(thread.ProgressCommand)
+	errFor     func(thread.ProgressCommand) error
 }
 
-func (progress *recordingProgress) Progress(_ context.Context, command task.ProgressCommand) (task.ProgressStatus, error) {
+func (progress *recordingProgress) Progress(_ context.Context, command thread.ProgressCommand) (thread.ProgressStatus, error) {
 	progress.commands = append(progress.commands, command)
 	if progress.onProgress != nil {
 		progress.onProgress(command)
 	}
 	if progress.errFor != nil {
 		if err := progress.errFor(command); err != nil {
-			return task.ProgressStatus{}, err
+			return thread.ProgressStatus{}, err
 		}
 	}
-	return task.ProgressStatus{State: task.StateDone, Applied: true}, nil
+	return thread.ProgressStatus{State: thread.StateDone, Applied: true}, nil
 }
 
 func (progress *recordingProgress) count(executionID string) int {
@@ -167,9 +167,9 @@ func (progress *recordingProgress) count(executionID string) int {
 	return count
 }
 
-func settlementTaskRow(scope tenancy.Scope, taskID string, state task.State, executionID string) store.Row {
-	return store.Row{Table: "tasks", Values: map[string]any{
-		"id":                   taskID,
+func settlementTaskRow(scope tenancy.Scope, threadID string, state thread.State, executionID string) store.Row {
+	return store.Row{Table: "threads", Values: map[string]any{
+		"id":                   threadID,
 		"tenant_id":            string(scope.TenantID),
 		"project_id":           string(scope.ProjectID),
 		"state":                string(state),
@@ -177,10 +177,10 @@ func settlementTaskRow(scope tenancy.Scope, taskID string, state task.State, exe
 	}}
 }
 
-func settlementExecutionRow(scope tenancy.Scope, executionID, taskID string, state engine.ExecutionState) store.Row {
+func settlementExecutionRow(scope tenancy.Scope, executionID, threadID string, state engine.ExecutionState) store.Row {
 	return store.Row{Table: "executions", Values: map[string]any{
 		"id":         executionID,
-		"task_id":    taskID,
+		"thread_id":  threadID,
 		"tenant_id":  string(scope.TenantID),
 		"project_id": string(scope.ProjectID),
 		"state":      string(state),
@@ -201,20 +201,20 @@ func TestSettlementReachesTaskBeyondPageCap(t *testing.T) {
 
 	taskRows := make([]store.Row, 0, preceding+1)
 	for index := range preceding {
-		taskID := fmt.Sprintf("task-%03d", index)
+		threadID := fmt.Sprintf("task-%03d", index)
 		executionID := fmt.Sprintf("execution-%03d", index)
-		taskRows = append(taskRows, settlementTaskRow(scope, taskID, task.StateOpen, executionID))
-		executions.rows = append(executions.rows, settlementExecutionRow(scope, executionID, taskID, engine.ExecutionRunning))
+		taskRows = append(taskRows, settlementTaskRow(scope, threadID, thread.StateOpen, executionID))
+		executions.rows = append(executions.rows, settlementExecutionRow(scope, executionID, threadID, engine.ExecutionRunning))
 	}
 	const targetTask = "task-target"
 	const targetExecution = "execution-target"
-	taskRows = append(taskRows, settlementTaskRow(scope, targetTask, task.StateOpen, targetExecution))
+	taskRows = append(taskRows, settlementTaskRow(scope, targetTask, thread.StateOpen, targetExecution))
 	executions.rows = append(executions.rows, settlementExecutionRow(scope, targetExecution, targetTask, engine.ExecutionSucceeded))
 	tasks.set(scope, taskRows)
 
-	progress := &recordingProgress{onProgress: func(command task.ProgressCommand) {
-		if string(command.TaskID) == targetTask {
-			tasks.markState(scope, targetTask, task.StateDone)
+	progress := &recordingProgress{onProgress: func(command thread.ProgressCommand) {
+		if string(command.ThreadID) == targetTask {
+			tasks.markState(scope, targetTask, thread.StateDone)
 		}
 	}}
 	settlement := newTaskSettlement(executions, executions, tasks, progress)
@@ -262,11 +262,11 @@ func TestSettlementDiscoversScopeBeyondExecutionPageCap(t *testing.T) {
 	const targetTask = "task-target"
 	const targetExecution = "execution-target"
 	executions.rows = append(executions.rows, settlementExecutionRow(targetScope, targetExecution, targetTask, engine.ExecutionSucceeded))
-	tasks.set(targetScope, []store.Row{settlementTaskRow(targetScope, targetTask, task.StateOpen, targetExecution)})
+	tasks.set(targetScope, []store.Row{settlementTaskRow(targetScope, targetTask, thread.StateOpen, targetExecution)})
 
-	progress := &recordingProgress{onProgress: func(command task.ProgressCommand) {
-		if string(command.TaskID) == targetTask {
-			tasks.markState(targetScope, targetTask, task.StateDone)
+	progress := &recordingProgress{onProgress: func(command thread.ProgressCommand) {
+		if string(command.ThreadID) == targetTask {
+			tasks.markState(targetScope, targetTask, thread.StateDone)
 		}
 	}}
 	settlement := newTaskSettlement(executions, executions, tasks, progress)
@@ -292,12 +292,12 @@ func TestSettlementRefusedTaskDoesNotBlockLaterTasks(t *testing.T) {
 	}}
 	tasks := newPagedTaskScanner(10)
 	tasks.set(scope, []store.Row{
-		settlementTaskRow(scope, "task-first", task.StateOpen, "execution-first"),
-		settlementTaskRow(scope, "task-second", task.StateOpen, "execution-second"),
+		settlementTaskRow(scope, "task-first", thread.StateOpen, "execution-first"),
+		settlementTaskRow(scope, "task-second", thread.StateOpen, "execution-second"),
 	})
 
-	progress := &recordingProgress{errFor: func(command task.ProgressCommand) error {
-		if string(command.TaskID) == "task-first" {
+	progress := &recordingProgress{errFor: func(command thread.ProgressCommand) error {
+		if string(command.ThreadID) == "task-first" {
 			return fault.New(fault.InternalFailure, "permanent settlement refusal")
 		}
 		return nil
@@ -325,7 +325,7 @@ func TestSettlementDoesNotReportFailedExecution(t *testing.T) {
 	}}
 	tasks := newPagedTaskScanner(10)
 	tasks.set(scope, []store.Row{
-		settlementTaskRow(scope, "task-failed", task.StateOpen, "execution-failed"),
+		settlementTaskRow(scope, "task-failed", thread.StateOpen, "execution-failed"),
 	})
 
 	progress := &recordingProgress{}
@@ -355,7 +355,7 @@ func TestSettlementDoesNotReportDoneTask(t *testing.T) {
 	tasks := newPagedTaskScanner(10)
 	tasks.ignoreEquals = true
 	tasks.set(scope, []store.Row{
-		settlementTaskRow(scope, "task-done", task.StateDone, "execution-done"),
+		settlementTaskRow(scope, "task-done", thread.StateDone, "execution-done"),
 	})
 
 	progress := &recordingProgress{}
@@ -369,7 +369,7 @@ func TestSettlementDoesNotReportDoneTask(t *testing.T) {
 	if len(tasks.queries) == 0 {
 		t.Fatal("settlement did not scan tasks")
 	}
-	if got := tasks.queries[0].Equals["state"]; got != string(task.StateOpen) {
-		t.Fatalf("task scan state filter = %v; want %q", got, task.StateOpen)
+	if got := tasks.queries[0].Equals["state"]; got != string(thread.StateOpen) {
+		t.Fatalf("task scan state filter = %v; want %q", got, thread.StateOpen)
 	}
 }

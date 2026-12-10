@@ -3,7 +3,7 @@
 //
 // These tests pin a field-level request and result schema for the operations
 // listed in operationCases, including distinct capability-shaped DTOs for the
-// event operations and an optional question_id on task.ask's result. They are
+// event operations and an optional question_id on thread.ask's result. They are
 // compile-time consumers of the declaration surface below; the golden vectors
 // in testdata/wire/operations.json are the authoritative field sets.
 //
@@ -27,10 +27,10 @@
 //	        operation's request DTO and keeps the title "<operation>.input.v1".
 //
 // One `<Operation>Request`/`<Operation>Result` struct per typed
-// operation, named by CamelCase operation segments (task.create_and_start ->
-// TaskCreateAndStartRequest/TaskCreateAndStartResult), with stable snake_case
+// operation, named by CamelCase operation segments (thread.create_and_start ->
+// ThreadCreateAndStartRequest/ThreadCreateAndStartResult), with stable snake_case
 // JSON names, an exported `Validate() error`, and strict decode through the
-// table. Nested helper values are named MembershipView, TaskHistoryEntry,
+// table. Nested helper values are named MembershipView, ThreadHistoryEntry,
 // InboxItem, ExecutionAction, ExecutionSummary and LogChunk; only their JSON
 // shape is fixed by the vectors.
 //
@@ -89,7 +89,7 @@ var operationCases = []operationCase{
 	{operation: "principal.whoami", request: api.PrincipalWhoamiRequest{}, result: api.PrincipalWhoamiResult{}},
 
 	// Resource bindings.
-	{operation: "resource.binding.register", request: api.ResourceBindingRegisterRequest{}, result: api.ResourceBindingRegisterResult{}, identifiers: []string{"binding_id", "resource_id", "enforcing_service"}, enums: []enumProbe{{"operations", `["git.ref.read"]`}, {"reportable_events", `["task.created"]`}}},
+	{operation: "resource.binding.register", request: api.ResourceBindingRegisterRequest{}, result: api.ResourceBindingRegisterResult{}, identifiers: []string{"binding_id", "resource_id", "enforcing_service"}, enums: []enumProbe{{"operations", `["git.ref.read"]`}, {"reportable_events", `["thread.created"]`}}},
 	{operation: "resource.binding.update", request: api.ResourceBindingUpdateRequest{}, result: api.ResourceBindingUpdateResult{}, identifiers: []string{"resource_id", "enforcing_service"}, enums: []enumProbe{{"operations", `["git.ref.read"]`}}},
 	{operation: "resource.binding.delete", request: api.ResourceBindingDeleteRequest{}, result: api.ResourceBindingDeleteResult{}},
 	{operation: "resource.binding.read", request: api.ResourceBindingReadRequest{}, result: api.ResourceBindingReadResult{}},
@@ -124,25 +124,25 @@ var operationCases = []operationCase{
 	{operation: "service.credential.revoke", request: api.ServiceCredentialRevokeRequest{}, result: api.ServiceCredentialRevokeResult{}},
 
 	// Tasks and conversation handoffs.
-	{operation: "task.create", request: api.TaskCreateRequest{}, result: api.TaskCreateResult{}, identifiers: []string{"pipeline_id"}},
-	{operation: "task.read", request: api.TaskReadRequest{}, result: api.TaskReadResult{}},
-	{operation: "task.list", request: api.TaskListRequest{}, result: api.TaskListResult{}, enums: []enumProbe{{"status", `"sleeping"`}}},
-	{operation: "task.edit", request: api.TaskEditRequest{}, result: api.TaskEditResult{}},
-	{operation: "task.comment", request: api.TaskCommentRequest{}, result: api.TaskCommentResult{}},
-	{operation: "task.select_pipeline", request: api.TaskSelectPipelineRequest{}, result: api.TaskSelectPipelineResult{}, identifiers: []string{"pipeline_id"}},
-	{operation: "task.start", request: api.TaskStartRequest{}, result: api.TaskStartResult{}, identifiers: []string{"pipeline_id"}},
-	{operation: "task.restart", request: api.TaskRestartRequest{}, result: api.TaskRestartResult{}, identifiers: []string{"pipeline_id"}},
-	{operation: "task.create_and_start", request: api.TaskCreateAndStartRequest{}, result: api.TaskCreateAndStartResult{}, identifiers: []string{"pipeline_id"}},
-	{operation: "task.ask", request: api.TaskAskRequest{}, result: api.TaskAskResult{}, enums: []enumProbe{{"assignment", `"role/owner"`}}},
-	{operation: "task.reply", request: api.TaskReplyRequest{}, result: api.TaskReplyResult{}, identifiers: []string{"question_id"}},
-	{operation: "task.cancel", request: api.TaskCancelRequest{}, result: api.TaskCancelResult{}},
-	{operation: "task.complete", request: api.TaskCompleteRequest{}, result: api.TaskCompleteResult{}},
-	{operation: "task.history", request: api.TaskHistoryRequest{}, result: api.TaskHistoryResult{}},
-	{operation: "task.inbox", request: api.TaskInboxRequest{}, result: api.TaskInboxResult{}, enums: []enumProbe{{"kinds", `["everything"]`}}},
+	{operation: "thread.create", request: api.ThreadCreateRequest{}, result: api.ThreadCreateResult{}, identifiers: []string{"pipeline_id"}},
+	{operation: "thread.read", request: api.ThreadReadRequest{}, result: api.ThreadReadResult{}},
+	{operation: "thread.list", request: api.ThreadListRequest{}, result: api.ThreadListResult{}, enums: []enumProbe{{"status", `"sleeping"`}}},
+	{operation: "thread.edit", request: api.ThreadEditRequest{}, result: api.ThreadEditResult{}},
+	{operation: "thread.comment", request: api.ThreadCommentRequest{}, result: api.ThreadCommentResult{}},
+	{operation: "thread.select_pipeline", request: api.ThreadSelectPipelineRequest{}, result: api.ThreadSelectPipelineResult{}, identifiers: []string{"pipeline_id"}},
+	{operation: "thread.start", request: api.ThreadStartRequest{}, result: api.ThreadStartResult{}, identifiers: []string{"pipeline_id"}},
+	{operation: "thread.restart", request: api.ThreadRestartRequest{}, result: api.ThreadRestartResult{}, identifiers: []string{"pipeline_id"}},
+	{operation: "thread.create_and_start", request: api.ThreadCreateAndStartRequest{}, result: api.ThreadCreateAndStartResult{}, identifiers: []string{"pipeline_id"}},
+	{operation: "thread.ask", request: api.ThreadAskRequest{}, result: api.ThreadAskResult{}, enums: []enumProbe{{"assignment", `"role/owner"`}}},
+	{operation: "thread.reply", request: api.ThreadReplyRequest{}, result: api.ThreadReplyResult{}, identifiers: []string{"question_id"}},
+	{operation: "thread.cancel", request: api.ThreadCancelRequest{}, result: api.ThreadCancelResult{}},
+	{operation: "thread.complete", request: api.ThreadCompleteRequest{}, result: api.ThreadCompleteResult{}},
+	{operation: "thread.history", request: api.ThreadHistoryRequest{}, result: api.ThreadHistoryResult{}},
+	{operation: "thread.inbox", request: api.ThreadInboxRequest{}, result: api.ThreadInboxResult{}, enums: []enumProbe{{"kinds", `["everything"]`}}},
 
 	// Executions, outputs, request resolution and retained logs.
 	{operation: "execution.inspect", request: api.ExecutionInspectRequest{}, result: api.ExecutionInspectResult{}},
-	{operation: "execution.list", request: api.ExecutionListRequest{}, result: api.ExecutionListResult{}, identifiers: []string{"task_id", "pipeline_id"}, enums: []enumProbe{{"state", `"sleeping"`}}},
+	{operation: "execution.list", request: api.ExecutionListRequest{}, result: api.ExecutionListResult{}, identifiers: []string{"thread_id", "pipeline_id"}, enums: []enumProbe{{"state", `"sleeping"`}}},
 	{operation: "execution.cancel", request: api.ExecutionCancelRequest{}, result: api.ExecutionCancelResult{}},
 	{operation: "execution.action.outputs", request: api.ExecutionActionOutputsRequest{}, result: api.ExecutionActionOutputsResult{}},
 	{operation: "execution.request.resolve", request: api.ExecutionRequestResolveRequest{}, result: api.ExecutionRequestResolveResult{}, enums: []enumProbe{{"decision", `"maybe"`}}},
@@ -151,7 +151,7 @@ var operationCases = []operationCase{
 	// Custom observations, authorized reads and subscription setup. Each has
 	// its own DTO pair: a single api.Event for all three could not represent
 	// the capability results.
-	{operation: "event.publish", request: api.EventPublishRequest{}, result: api.EventPublishResult{}, identifiers: []string{"project_id"}, enums: []enumProbe{{"type", `"task.created"`}}},
+	{operation: "event.publish", request: api.EventPublishRequest{}, result: api.EventPublishResult{}, identifiers: []string{"project_id"}, enums: []enumProbe{{"type", `"thread.created"`}}},
 	{operation: "event.read", request: api.EventReadRequest{}, result: api.EventReadResult{}, identifiers: []string{"project_id"}, enums: []enumProbe{{"types", `["task.teleported"]`}}},
 	{operation: "event.subscribe", request: api.EventSubscribeRequest{}, result: api.EventSubscribeResult{}, identifiers: []string{"project_id"}, enums: []enumProbe{{"types", `["task.teleported"]`}}},
 
@@ -191,7 +191,7 @@ var zeroValidResultFields = map[string]bool{
 	"pipelines":           true,
 	"secrets":             true,
 	"services":            true,
-	"tasks":               true,
+	"threads":             true,
 	"entries":             true,
 	"items":               true,
 	"actions":             true,
@@ -1075,92 +1075,92 @@ func collectJSONKeys(value any) map[string]bool {
 	return keys
 }
 
-// TestTaskCreateMetadataAndOptionalFields pins that task.create accepts
+// TestTaskCreateMetadataAndOptionalFields pins that thread.create accepts
 // bounded metadata and an omitted description/pipeline, while
-// task.create_and_start still requires a pipeline.
+// thread.create_and_start still requires a pipeline.
 func TestTaskCreateMetadataAndOptionalFields(t *testing.T) {
-	create := codecFor(t, "task.create")
-	for _, request := range []api.TaskCreateRequest{
+	create := codecFor(t, "thread.create")
+	for _, request := range []api.ThreadCreateRequest{
 		{Title: "ship it"},
 		{Title: "ship it", Metadata: map[string]string{"stage": "build"}},
 		{Title: "ship it", Description: "optional", PipelineID: "pipe-1", Inputs: map[string]string{"branch": "main"}},
 	} {
 		encoded, err := create.EncodeRequest(request)
 		if err != nil {
-			t.Fatalf("task.create refused %+v: %v", request, err)
+			t.Fatalf("thread.create refused %+v: %v", request, err)
 		}
 		decoded, err := create.DecodeRequest(encoded)
 		if err != nil {
-			t.Fatalf("task.create re-decode %s: %v", encoded, err)
+			t.Fatalf("thread.create re-decode %s: %v", encoded, err)
 		}
-		if got := decoded.(api.TaskCreateRequest); !reflect.DeepEqual(got, request) {
-			t.Errorf("task.create round trip = %+v; want %+v", got, request)
+		if got := decoded.(api.ThreadCreateRequest); !reflect.DeepEqual(got, request) {
+			t.Errorf("thread.create round trip = %+v; want %+v", got, request)
 		}
 	}
-	if _, err := create.EncodeRequest(api.TaskCreateRequest{Title: "x", Metadata: map[string]string{"big": strings.Repeat("v", api.MaxTaskMetadataBytes)}}); err == nil {
-		t.Error("task.create accepted oversized metadata")
+	if _, err := create.EncodeRequest(api.ThreadCreateRequest{Title: "x", Metadata: map[string]string{"big": strings.Repeat("v", api.MaxThreadMetadataBytes)}}); err == nil {
+		t.Error("thread.create accepted oversized metadata")
 	} else {
 		requirePublicError(t, err, api.CodeInvalidInput)
 	}
 
-	createAndStart := codecFor(t, "task.create_and_start")
-	if _, err := createAndStart.EncodeRequest(api.TaskCreateAndStartRequest{Title: "x", PipelineID: "pipe-1", Metadata: map[string]string{"stage": "build"}}); err != nil {
-		t.Errorf("task.create_and_start refused optional description with metadata: %v", err)
+	createAndStart := codecFor(t, "thread.create_and_start")
+	if _, err := createAndStart.EncodeRequest(api.ThreadCreateAndStartRequest{Title: "x", PipelineID: "pipe-1", Metadata: map[string]string{"stage": "build"}}); err != nil {
+		t.Errorf("thread.create_and_start refused optional description with metadata: %v", err)
 	}
-	if _, err := createAndStart.EncodeRequest(api.TaskCreateAndStartRequest{Title: "x"}); err == nil {
-		t.Error("task.create_and_start accepted a missing pipeline")
+	if _, err := createAndStart.EncodeRequest(api.ThreadCreateAndStartRequest{Title: "x"}); err == nil {
+		t.Error("thread.create_and_start accepted a missing pipeline")
 	}
 
-	edit := codecFor(t, "task.edit")
-	if _, err := edit.EncodeRequest(api.TaskEditRequest{TaskID: "tsk-1", Title: "x", Metadata: map[string]string{"stage": "review"}}); err != nil {
-		t.Errorf("task.edit refused optional description with metadata: %v", err)
+	edit := codecFor(t, "thread.edit")
+	if _, err := edit.EncodeRequest(api.ThreadEditRequest{ThreadID: "tsk-1", Title: "x", Metadata: map[string]string{"stage": "review"}}); err != nil {
+		t.Errorf("thread.edit refused optional description with metadata: %v", err)
 	}
 }
 
-// TestTaskReadCarriesReplyInputs pins that task.read carries the complete task
-// content and the outstanding question, and task.reply's question_id and
+// TestTaskReadCarriesReplyInputs pins that thread.read carries the complete task
+// content and the outstanding question, and thread.reply's question_id and
 // expected_question_version derive from that read.
 func TestTaskReadCarriesReplyInputs(t *testing.T) {
-	readCodec := codecFor(t, "task.read")
-	value, err := readCodec.DecodeResult(loadOperationVectors(t)["task.read"].Result)
+	readCodec := codecFor(t, "thread.read")
+	value, err := readCodec.DecodeResult(loadOperationVectors(t)["thread.read"].Result)
 	if err != nil {
-		t.Fatalf("decode task.read golden: %v", err)
+		t.Fatalf("decode thread.read golden: %v", err)
 	}
-	read := value.(api.TaskReadResult)
+	read := value.(api.ThreadReadResult)
 	if read.Initiator == "" || read.CurrentExecution == "" || len(read.Messages) == 0 || len(read.ExecutionHistory) == 0 {
-		t.Fatalf("task.read does not carry the complete task content: %+v", read)
+		t.Fatalf("thread.read does not carry the complete task content: %+v", read)
 	}
 	if read.Metadata["stage"] != "build" || read.Inputs["branch"] != "main" {
-		t.Fatalf("task.read metadata/inputs = %+v/%+v", read.Metadata, read.Inputs)
+		t.Fatalf("thread.read metadata/inputs = %+v/%+v", read.Metadata, read.Inputs)
 	}
 	if read.Question == nil {
-		t.Fatal("task.read does not carry the outstanding question")
+		t.Fatal("thread.read does not carry the outstanding question")
 	}
 	if read.Question.QuestionID != "qst-1" || read.Question.Version != 1 || read.Question.Assignment != "role/reviewer" {
-		t.Fatalf("task.read question = %+v", read.Question)
+		t.Fatalf("thread.read question = %+v", read.Question)
 	}
 
-	replyCodec := codecFor(t, "task.reply")
-	reply := api.TaskReplyRequest{
+	replyCodec := codecFor(t, "thread.reply")
+	reply := api.ThreadReplyRequest{
 		QuestionID:              read.Question.QuestionID,
 		ExpectedQuestionVersion: read.Question.Version,
 		Answer:                  "main",
 	}
 	encoded, err := replyCodec.EncodeRequest(reply)
 	if err != nil {
-		t.Fatalf("task.reply refused a reply derived from task.read: %v", err)
+		t.Fatalf("thread.reply refused a reply derived from thread.read: %v", err)
 	}
 	if _, err := replyCodec.DecodeRequest(encoded); err != nil {
-		t.Fatalf("task.reply re-decode: %v", err)
+		t.Fatalf("thread.reply re-decode: %v", err)
 	}
 }
 
 // TestTaskHistoryKindDiscrimination pins that execution entries require their
 // identity/state, while message/question entries carry their payload instead.
 func TestTaskHistoryKindDiscrimination(t *testing.T) {
-	message := api.TaskMessage{Author: "prn-1", At: time.Unix(1, 0).UTC(), Body: "hello"}
-	question := api.TaskQuestion{QuestionID: "qst-1", Body: "which?", Assignment: "role/reviewer", Version: 1}
-	valid := []api.TaskHistoryEntry{
+	message := api.ThreadMessage{Author: "prn-1", At: time.Unix(1, 0).UTC(), Body: "hello"}
+	question := api.ThreadQuestion{QuestionID: "qst-1", Body: "which?", Assignment: "role/reviewer", Version: 1}
+	valid := []api.ThreadHistoryEntry{
 		{Kind: "execution", ExecutionID: "exe-1", State: "succeeded", At: time.Unix(1, 0).UTC()},
 		{Kind: "message", Message: &message, At: time.Unix(1, 0).UTC()},
 		{Kind: "question", Question: &question, At: time.Unix(1, 0).UTC()},
@@ -1170,7 +1170,7 @@ func TestTaskHistoryKindDiscrimination(t *testing.T) {
 			t.Errorf("valid %s history entry refused: %v", entry.Kind, err)
 		}
 	}
-	invalid := []api.TaskHistoryEntry{
+	invalid := []api.ThreadHistoryEntry{
 		{Kind: "execution", State: "succeeded", At: time.Unix(1, 0).UTC()},
 		{Kind: "execution", ExecutionID: "exe-1", At: time.Unix(1, 0).UTC()},
 		{Kind: "message", At: time.Unix(1, 0).UTC()},
@@ -1183,69 +1183,69 @@ func TestTaskHistoryKindDiscrimination(t *testing.T) {
 			t.Errorf("invalid %s history entry was accepted: %+v", entry.Kind, entry)
 		}
 	}
-	codec := codecFor(t, "task.history")
-	value, err := codec.DecodeResult(loadOperationVectors(t)["task.history"].Result)
+	codec := codecFor(t, "thread.history")
+	value, err := codec.DecodeResult(loadOperationVectors(t)["thread.history"].Result)
 	if err != nil {
-		t.Fatalf("decode task.history golden: %v", err)
+		t.Fatalf("decode thread.history golden: %v", err)
 	}
-	if entries := value.(api.TaskHistoryResult).Entries; len(entries) != 3 {
-		t.Fatalf("task.history golden has %d entries; want execution/message/question", len(entries))
+	if entries := value.(api.ThreadHistoryResult).Entries; len(entries) != 3 {
+		t.Fatalf("thread.history golden has %d entries; want execution/message/question", len(entries))
 	}
 }
 
-// TestTaskAskResultCarriesQuestionID pins that task.ask may return the
-// question identity task.reply needs, and that the member is optional: the
+// TestThreadAskResultCarriesQuestionID pins that thread.ask may return the
+// question identity thread.reply needs, and that the member is optional: the
 // capability's AskResult has no question id, so a handler that cannot read it
-// omits the member and clients learn the outstanding question from task.read.
-func TestTaskAskResultCarriesQuestionID(t *testing.T) {
-	withID := api.TaskAskResult{QuestionID: "qst-1", LifecycleVersion: 4, QuestionVersion: 1}
+// omits the member and clients learn the outstanding question from thread.read.
+func TestThreadAskResultCarriesQuestionID(t *testing.T) {
+	withID := api.ThreadAskResult{QuestionID: "qst-1", LifecycleVersion: 4, QuestionVersion: 1}
 	if err := withID.Validate(); err != nil {
-		t.Fatalf("task.ask result with question_id refused: %v", err)
+		t.Fatalf("thread.ask result with question_id refused: %v", err)
 	}
-	withoutID := api.TaskAskResult{LifecycleVersion: 4, QuestionVersion: 1}
+	withoutID := api.ThreadAskResult{LifecycleVersion: 4, QuestionVersion: 1}
 	if err := withoutID.Validate(); err != nil {
-		t.Fatalf("task.ask result without question_id refused: %v", err)
+		t.Fatalf("thread.ask result without question_id refused: %v", err)
 	}
-	if err := (api.TaskAskResult{QuestionID: "bad/id", LifecycleVersion: 4, QuestionVersion: 1}).Validate(); err == nil {
-		t.Error("task.ask result with a malformed question_id was accepted")
+	if err := (api.ThreadAskResult{QuestionID: "bad/id", LifecycleVersion: 4, QuestionVersion: 1}).Validate(); err == nil {
+		t.Error("thread.ask result with a malformed question_id was accepted")
 	}
-	if err := (api.TaskAskResult{QuestionVersion: 1}).Validate(); err == nil {
-		t.Error("task.ask result without a lifecycle version was accepted")
+	if err := (api.ThreadAskResult{QuestionVersion: 1}).Validate(); err == nil {
+		t.Error("thread.ask result without a lifecycle version was accepted")
 	}
 
-	codec := codecFor(t, "task.ask")
-	value, err := codec.DecodeResult(loadOperationVectors(t)["task.ask"].Result)
+	codec := codecFor(t, "thread.ask")
+	value, err := codec.DecodeResult(loadOperationVectors(t)["thread.ask"].Result)
 	if err != nil {
-		t.Fatalf("decode task.ask golden: %v", err)
+		t.Fatalf("decode thread.ask golden: %v", err)
 	}
-	if got := value.(api.TaskAskResult).QuestionID; got != "qst-1" {
-		t.Errorf("task.ask golden question_id = %q", got)
+	if got := value.(api.ThreadAskResult).QuestionID; got != "qst-1" {
+		t.Errorf("thread.ask golden question_id = %q", got)
 	}
 
 	encoded, err := codec.EncodeResult(withoutID)
 	if err != nil {
-		t.Fatalf("encode task.ask result without question_id: %v", err)
+		t.Fatalf("encode thread.ask result without question_id: %v", err)
 	}
 	if strings.Contains(string(encoded), "question_id") {
-		t.Errorf("task.ask encoded an omitted question_id: %s", encoded)
+		t.Errorf("thread.ask encoded an omitted question_id: %s", encoded)
 	}
 	decoded, err := codec.DecodeResult(encoded)
 	if err != nil {
-		t.Fatalf("decode task.ask result without question_id: %v", err)
+		t.Fatalf("decode thread.ask result without question_id: %v", err)
 	}
-	if got := decoded.(api.TaskAskResult); got != withoutID {
-		t.Errorf("task.ask result without question_id round trip = %+v; want %+v", got, withoutID)
+	if got := decoded.(api.ThreadAskResult); got != withoutID {
+		t.Errorf("thread.ask result without question_id round trip = %+v; want %+v", got, withoutID)
 	}
 	reEncoded, err := codec.EncodeResult(withID)
 	if err != nil {
-		t.Fatalf("encode task.ask result with question_id: %v", err)
+		t.Fatalf("encode thread.ask result with question_id: %v", err)
 	}
 	reDecoded, err := codec.DecodeResult(reEncoded)
 	if err != nil {
-		t.Fatalf("decode task.ask result with question_id: %v", err)
+		t.Fatalf("decode thread.ask result with question_id: %v", err)
 	}
-	if got := reDecoded.(api.TaskAskResult); got != withID {
-		t.Errorf("task.ask result with question_id round trip = %+v; want %+v", got, withID)
+	if got := reDecoded.(api.ThreadAskResult); got != withID {
+		t.Errorf("thread.ask result with question_id round trip = %+v; want %+v", got, withID)
 	}
 }
 
@@ -1262,7 +1262,7 @@ func TestEventOperationDTOs(t *testing.T) {
 			t.Fatalf("event.publish golden request refused: %v", err)
 		}
 
-		for _, value := range []string{`""`, `"task.created"`, `"resource.verified"`, `"request.activated"`} {
+		for _, value := range []string{`""`, `"thread.created"`, `"resource.verified"`, `"request.activated"`} {
 			mutated := cloneObject(base)
 			mutated["type"] = json.RawMessage(value)
 			requireRequestRefusal(t, codec, encodeObject(t, mutated), "with type "+value)
@@ -1321,7 +1321,7 @@ func TestEventOperationDTOs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("EncodeCursor(2): %v", err)
 		}
-		request := api.EventReadRequest{ProjectID: "prj-1", Page: &api.Page{Cursor: cursor, Limit: 2}, Types: []string{"task.created"}}
+		request := api.EventReadRequest{ProjectID: "prj-1", Page: &api.Page{Cursor: cursor, Limit: 2}, Types: []string{"thread.created"}}
 		encoded, err := codec.EncodeRequest(request)
 		if err != nil {
 			t.Fatalf("encode event.read request: %v", err)
@@ -1353,7 +1353,7 @@ func TestEventOperationDTOs(t *testing.T) {
 		for _, limit := range []string{`-1`, `201`} {
 			requireRequestRefusal(t, codec, json.RawMessage(`{"page":{"limit":`+limit+`}}`), "with limit "+limit)
 		}
-		for _, raw := range []string{`{"page":{"limit":0}}`, `{"page":{"limit":200}}`, `{"types":[]}`, `{"types":["task.created","execution.failed"]}`} {
+		for _, raw := range []string{`{"page":{"limit":0}}`, `{"page":{"limit":200}}`, `{"types":[]}`, `{"types":["thread.created","execution.failed"]}`} {
 			if _, err := decodeRequestPayload(codec, json.RawMessage(raw)); err != nil {
 				t.Errorf("event.read refused %s: %v", raw, err)
 			}
@@ -1414,7 +1414,7 @@ func TestEventOperationDTOs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("EncodeCursor(0): %v", err)
 		}
-		request := api.EventSubscribeRequest{ProjectID: "prj-1", Types: []string{"task.created"}, Cursor: cursor}
+		request := api.EventSubscribeRequest{ProjectID: "prj-1", Types: []string{"thread.created"}, Cursor: cursor}
 		encoded, err := codec.EncodeRequest(request)
 		if err != nil {
 			t.Fatalf("encode event.subscribe request: %v", err)
@@ -1507,10 +1507,10 @@ func TestInboxPerKindIdentities(t *testing.T) {
 		return item
 	}
 	valid := []api.InboxItem{
-		withSubject(api.InboxItem{Kind: "request", TaskID: "tsk-1", ExecutionID: "exe-1", ActionID: "act-1", Assignment: "role/reviewer", Version: 1, At: at}),
+		withSubject(api.InboxItem{Kind: "request", ThreadID: "tsk-1", ExecutionID: "exe-1", ActionID: "act-1", Assignment: "role/reviewer", Version: 1, At: at}),
 		withSubject(api.InboxItem{Kind: "request", ExecutionID: "exe-1", ActionID: "act-1", Assignment: "service/svc-1", Version: 1, At: at}),
-		withProjection(api.InboxItem{Kind: "waiting_task", TaskID: "tsk-1", Assignment: "role/reviewer", Version: 1, At: at}),
-		{Kind: "failed_task", TaskID: "tsk-1", Version: 1, At: at},
+		withProjection(api.InboxItem{Kind: "waiting_thread", ThreadID: "tsk-1", Assignment: "role/reviewer", Version: 1, At: at}),
+		{Kind: "failed_thread", ThreadID: "tsk-1", Version: 1, At: at},
 	}
 	for _, item := range valid {
 		if err := item.Validate(); err != nil {
@@ -1524,58 +1524,58 @@ func TestInboxPerKindIdentities(t *testing.T) {
 		{"request without execution_id", api.InboxItem{Kind: "request", ActionID: "act-1", Assignment: "role/reviewer", Version: 1, At: at}},
 		{"request without action_id", api.InboxItem{Kind: "request", ExecutionID: "exe-1", Assignment: "role/reviewer", Version: 1, At: at}},
 		{"request without assignment", api.InboxItem{Kind: "request", ExecutionID: "exe-1", ActionID: "act-1", Version: 1, At: at}},
-		{"request with a malformed task_id", api.InboxItem{Kind: "request", TaskID: "bad/id", ExecutionID: "exe-1", ActionID: "act-1", Assignment: "role/reviewer", Version: 1, At: at}},
-		{"waiting_task without task_id", withProjection(api.InboxItem{Kind: "waiting_task", Assignment: "role/reviewer", Version: 1, At: at})},
-		{"waiting_task with an execution_id", withProjection(api.InboxItem{Kind: "waiting_task", TaskID: "tsk-1", ExecutionID: "exe-1", Assignment: "role/reviewer", Version: 1, At: at})},
-		{"waiting_task with an action_id", withProjection(api.InboxItem{Kind: "waiting_task", TaskID: "tsk-1", ActionID: "act-1", Assignment: "role/reviewer", Version: 1, At: at})},
-		{"waiting_task with a malformed assignment", withProjection(api.InboxItem{Kind: "waiting_task", TaskID: "tsk-1", Assignment: "reviewer", Version: 1, At: at})},
-		{"waiting_task with a zero version", withProjection(api.InboxItem{Kind: "waiting_task", TaskID: "tsk-1", Assignment: "role/reviewer", Version: 0, At: at})},
-		{"waiting_task with a zero at", withProjection(api.InboxItem{Kind: "waiting_task", TaskID: "tsk-1", Assignment: "role/reviewer", Version: 1})},
+		{"request with a malformed thread_id", api.InboxItem{Kind: "request", ThreadID: "bad/id", ExecutionID: "exe-1", ActionID: "act-1", Assignment: "role/reviewer", Version: 1, At: at}},
+		{"waiting_thread without thread_id", withProjection(api.InboxItem{Kind: "waiting_thread", Assignment: "role/reviewer", Version: 1, At: at})},
+		{"waiting_thread with an execution_id", withProjection(api.InboxItem{Kind: "waiting_thread", ThreadID: "tsk-1", ExecutionID: "exe-1", Assignment: "role/reviewer", Version: 1, At: at})},
+		{"waiting_thread with an action_id", withProjection(api.InboxItem{Kind: "waiting_thread", ThreadID: "tsk-1", ActionID: "act-1", Assignment: "role/reviewer", Version: 1, At: at})},
+		{"waiting_thread with a malformed assignment", withProjection(api.InboxItem{Kind: "waiting_thread", ThreadID: "tsk-1", Assignment: "reviewer", Version: 1, At: at})},
+		{"waiting_thread with a zero version", withProjection(api.InboxItem{Kind: "waiting_thread", ThreadID: "tsk-1", Assignment: "role/reviewer", Version: 0, At: at})},
+		{"waiting_thread with a zero at", withProjection(api.InboxItem{Kind: "waiting_thread", ThreadID: "tsk-1", Assignment: "role/reviewer", Version: 1})},
 		{"unknown kind", api.InboxItem{Kind: "everything", Version: 1, At: at}},
-		{"failed_task without task_id", api.InboxItem{Kind: "failed_task", Version: 1, At: at}},
-		{"failed_task with an execution_id", api.InboxItem{Kind: "failed_task", TaskID: "tsk-1", ExecutionID: "exe-1", Version: 1, At: at}},
-		{"failed_task with an action_id", api.InboxItem{Kind: "failed_task", TaskID: "tsk-1", ActionID: "act-1", Version: 1, At: at}},
-		{"failed_task with a malformed assignment", api.InboxItem{Kind: "failed_task", TaskID: "tsk-1", Assignment: "reviewer", Version: 1, At: at}},
+		{"failed_thread without thread_id", api.InboxItem{Kind: "failed_thread", Version: 1, At: at}},
+		{"failed_thread with an execution_id", api.InboxItem{Kind: "failed_thread", ThreadID: "tsk-1", ExecutionID: "exe-1", Version: 1, At: at}},
+		{"failed_thread with an action_id", api.InboxItem{Kind: "failed_thread", ThreadID: "tsk-1", ActionID: "act-1", Version: 1, At: at}},
+		{"failed_thread with a malformed assignment", api.InboxItem{Kind: "failed_thread", ThreadID: "tsk-1", Assignment: "reviewer", Version: 1, At: at}},
 	}
 	for _, testCase := range invalid {
 		if err := testCase.item.Validate(); err == nil {
 			t.Errorf("%s was accepted: %+v", testCase.name, testCase.item)
 		}
 	}
-	if err := (api.TaskInboxRequest{}).Validate(); err != nil {
+	if err := (api.ThreadInboxRequest{}).Validate(); err != nil {
 		t.Errorf("empty kinds request refused: %v", err)
 	}
-	if err := (api.TaskInboxRequest{Kinds: []string{}}).Validate(); err != nil {
+	if err := (api.ThreadInboxRequest{Kinds: []string{}}).Validate(); err != nil {
 		t.Errorf("explicit empty kinds request refused: %v", err)
 	}
-	if err := (api.TaskInboxRequest{Kinds: []string{"everything"}}).Validate(); err == nil {
+	if err := (api.ThreadInboxRequest{Kinds: []string{"everything"}}).Validate(); err == nil {
 		t.Error("unknown inbox kind was accepted")
 	}
-	if err := (api.TaskInboxRequest{ProjectID: "bad/id"}).Validate(); err == nil {
-		t.Error("task.inbox accepted a malformed project_id")
+	if err := (api.ThreadInboxRequest{ProjectID: "bad/id"}).Validate(); err == nil {
+		t.Error("thread.inbox accepted a malformed project_id")
 	}
-	if err := (api.TaskInboxRequest{Page: &api.Page{Limit: -1}}).Validate(); err == nil {
-		t.Error("task.inbox accepted a negative page limit")
+	if err := (api.ThreadInboxRequest{Page: &api.Page{Limit: -1}}).Validate(); err == nil {
+		t.Error("thread.inbox accepted a negative page limit")
 	}
-	if err := (api.TaskInboxRequest{Page: &api.Page{Limit: api.MaxPageLimit}}).Validate(); err != nil {
-		t.Errorf("task.inbox refused a page limit at the bound: %v", err)
+	if err := (api.ThreadInboxRequest{Page: &api.Page{Limit: api.MaxPageLimit}}).Validate(); err != nil {
+		t.Errorf("thread.inbox refused a page limit at the bound: %v", err)
 	}
-	if err := (api.TaskInboxResult{NextCursor: strings.Repeat("A", api.MaxCursorBytes)}).Validate(); err != nil {
-		t.Errorf("task.inbox refused a next_cursor at the bound: %v", err)
+	if err := (api.ThreadInboxResult{NextCursor: strings.Repeat("A", api.MaxCursorBytes)}).Validate(); err != nil {
+		t.Errorf("thread.inbox refused a next_cursor at the bound: %v", err)
 	}
-	if err := (api.TaskInboxResult{NextCursor: strings.Repeat("A", api.MaxCursorBytes+1)}).Validate(); err == nil {
-		t.Error("task.inbox accepted a next_cursor above the bound")
+	if err := (api.ThreadInboxResult{NextCursor: strings.Repeat("A", api.MaxCursorBytes+1)}).Validate(); err == nil {
+		t.Error("thread.inbox accepted a next_cursor above the bound")
 	}
-	if err := (api.TaskInboxResult{Items: []api.InboxItem{{Kind: "everything", Version: 1, At: at}}}).Validate(); err == nil {
-		t.Error("task.inbox result accepted an invalid item")
+	if err := (api.ThreadInboxResult{Items: []api.InboxItem{{Kind: "everything", Version: 1, At: at}}}).Validate(); err == nil {
+		t.Error("thread.inbox result accepted an invalid item")
 	}
-	codec := codecFor(t, "task.inbox")
-	value, err := codec.DecodeResult(loadOperationVectors(t)["task.inbox"].Result)
+	codec := codecFor(t, "thread.inbox")
+	value, err := codec.DecodeResult(loadOperationVectors(t)["thread.inbox"].Result)
 	if err != nil {
-		t.Fatalf("decode task.inbox golden: %v", err)
+		t.Fatalf("decode thread.inbox golden: %v", err)
 	}
-	if items := value.(api.TaskInboxResult).Items; len(items) != 3 {
-		t.Fatalf("task.inbox golden has %d items; want request/waiting_task/failed_task", len(items))
+	if items := value.(api.ThreadInboxResult).Items; len(items) != 3 {
+		t.Fatalf("thread.inbox golden has %d items; want request/waiting_thread/failed_thread", len(items))
 	}
 }
 
@@ -1632,7 +1632,7 @@ func TestExecutionResolveAndInspect(t *testing.T) {
 		CurrentAction: -1, Cleanup: api.ExecutionCleanup{State: "none"},
 	}
 	if err := taskFree.Validate(); err != nil {
-		t.Errorf("task-free queued inspection refused: %v", err)
+		t.Errorf("thread-free queued inspection refused: %v", err)
 	}
 	bad := taskFree
 	bad.Cleanup.State = "forgotten"
@@ -1977,52 +1977,52 @@ func TestTaskReferencesAreOpaque(t *testing.T) {
 	restore := "https://svc.example/restore/ctx-1"
 	refs := []string{digest, restore}
 
-	comment := codecFor(t, "task.comment")
-	encoded, err := comment.EncodeRequest(api.TaskCommentRequest{Body: "context", References: refs})
+	comment := codecFor(t, "thread.comment")
+	encoded, err := comment.EncodeRequest(api.ThreadCommentRequest{Body: "context", References: refs})
 	if err != nil {
-		t.Fatalf("task.comment refused opaque references: %v", err)
+		t.Fatalf("thread.comment refused opaque references: %v", err)
 	}
 	decodedComment, err := comment.DecodeRequest(encoded)
 	if err != nil {
-		t.Fatalf("task.comment re-decode: %v", err)
+		t.Fatalf("thread.comment re-decode: %v", err)
 	}
-	if got := decodedComment.(api.TaskCommentRequest).References; !reflect.DeepEqual(got, refs) {
+	if got := decodedComment.(api.ThreadCommentRequest).References; !reflect.DeepEqual(got, refs) {
 		t.Errorf("comment references = %v; want %v", got, refs)
 	}
 
-	ask := codecFor(t, "task.ask")
-	encoded, err = ask.EncodeRequest(api.TaskAskRequest{Question: "restore?", Assignment: "role/reviewer", References: refs})
+	ask := codecFor(t, "thread.ask")
+	encoded, err = ask.EncodeRequest(api.ThreadAskRequest{Question: "restore?", Assignment: "role/reviewer", References: refs})
 	if err != nil {
-		t.Fatalf("task.ask refused opaque references: %v", err)
+		t.Fatalf("thread.ask refused opaque references: %v", err)
 	}
 	if _, err := ask.DecodeRequest(encoded); err != nil {
-		t.Fatalf("task.ask re-decode: %v", err)
+		t.Fatalf("thread.ask re-decode: %v", err)
 	}
 
-	read := codecFor(t, "task.read")
-	value, err := read.DecodeResult(loadOperationVectors(t)["task.read"].Result)
+	read := codecFor(t, "thread.read")
+	value, err := read.DecodeResult(loadOperationVectors(t)["thread.read"].Result)
 	if err != nil {
-		t.Fatalf("task.read refused opaque references: %v", err)
+		t.Fatalf("thread.read refused opaque references: %v", err)
 	}
-	result := value.(api.TaskReadResult)
+	result := value.(api.ThreadReadResult)
 	if len(result.Messages) == 0 || !reflect.DeepEqual(result.Messages[0].References, refs) {
-		t.Errorf("task.read message references = %+v; want %v", result.Messages, refs)
+		t.Errorf("thread.read message references = %+v; want %v", result.Messages, refs)
 	}
 	if result.Question == nil || !reflect.DeepEqual(result.Question.References, refs) {
-		t.Errorf("task.read question references = %+v; want %v", result.Question, refs)
+		t.Errorf("thread.read question references = %+v; want %v", result.Question, refs)
 	}
 
 	for _, bad := range [][]string{{""}, {strings.Repeat("x", api.MaxReferenceBytes+1)}} {
-		if err := (api.TaskCommentRequest{Body: "x", References: bad}).Validate(); err == nil {
-			t.Errorf("task.comment accepted reference %q", bad)
+		if err := (api.ThreadCommentRequest{Body: "x", References: bad}).Validate(); err == nil {
+			t.Errorf("thread.comment accepted reference %q", bad)
 		}
 	}
 	tooMany := make([]string, api.MaxReferences+1)
 	for index := range tooMany {
 		tooMany[index] = "ctx-" + strings.Repeat("a", index+1)
 	}
-	if err := (api.TaskAskRequest{Question: "x", Assignment: "role/reviewer", References: tooMany}).Validate(); err == nil {
-		t.Errorf("task.ask accepted %d references; bound is %d", len(tooMany), api.MaxReferences)
+	if err := (api.ThreadAskRequest{Question: "x", Assignment: "role/reviewer", References: tooMany}).Validate(); err == nil {
+		t.Errorf("thread.ask accepted %d references; bound is %d", len(tooMany), api.MaxReferences)
 	}
 }
 
@@ -2137,8 +2137,8 @@ func TestDomainAcceptedEmptyRoleSetsAndLargeInputs(t *testing.T) {
 	if err := (api.PipelineStartRequest{PipelineID: "pipe-1", Inputs: map[string]string{"note": large}}).Validate(); err != nil {
 		t.Errorf("pipeline.start refused a large string input: %v", err)
 	}
-	if err := (api.TaskCreateRequest{Title: "x", Inputs: map[string]string{"note": large}}).Validate(); err != nil {
-		t.Errorf("task.create refused a large string input: %v", err)
+	if err := (api.ThreadCreateRequest{Title: "x", Inputs: map[string]string{"note": large}}).Validate(); err != nil {
+		t.Errorf("thread.create refused a large string input: %v", err)
 	}
 	if err := (api.ExecutionActionOutputsRequest{Outputs: map[string]string{}}).Validate(); err != nil {
 		t.Errorf("execution.action.outputs refused a present empty output object: %v", err)

@@ -2,7 +2,7 @@ package restorequal
 
 // Stage restore destination guard and argv planners.
 //
-// The live-stage rules in docs/tasks/finish-plan.md allow exactly one
+// The live-stage rules in docs/threads/finish-plan.md allow exactly one
 // destructive restore shape: an RDB backup restored into a new database
 // explicitly named kodema-restore-<run-id> on the existing instance, never into
 // the managed database, and dropping only that exact run-created database

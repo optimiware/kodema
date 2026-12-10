@@ -2,7 +2,7 @@ package execution_test
 
 // API of internal/shell/execution pinned by these tests.
 //
-// The execution operation surface is task-free pipeline.start, inspect/list,
+// The execution operation surface is thread-free pipeline.start, inspect/list,
 // cancel and container output staging, plus a scoped aggregate read so
 // Cancel/StageOutputs can reduce through the pure Kernel flow. The names and
 // signatures below are the exact API the behavioral tests in this directory
@@ -24,7 +24,7 @@ package execution_test
 //	}
 //
 //	type ListFilter struct {
-//	    TaskID     id.TaskID
+//	    ThreadID     id.ThreadID
 //	    PipelineID pipeline.PipelineID
 //	    State      kernel.ExecutionState
 //	    Limit      int
@@ -39,7 +39,7 @@ package execution_test
 //	type View struct {
 //	    Owner         tenancy.Scope
 //	    ExecutionID   id.ExecutionID
-//	    TaskID        id.TaskID
+//	    ThreadID        id.ThreadID
 //	    PipelineID    pipeline.PipelineID
 //	    State         kernel.ExecutionState
 //	    Version       uint64
@@ -216,7 +216,7 @@ var (
 // compile-time failure in this file rather than a silent behavioral gap.
 var (
 	_ = execution.ListFilter{
-		TaskID:     id.TaskID(""),
+		ThreadID:   id.ThreadID(""),
 		PipelineID: pipeline.PipelineID(""),
 		State:      engine.ExecutionQueued,
 		Limit:      0,
@@ -226,7 +226,7 @@ var (
 	_ = execution.View{
 		Owner:         tenancy.Scope{},
 		ExecutionID:   id.ExecutionID(""),
-		TaskID:        id.TaskID(""),
+		ThreadID:      id.ThreadID(""),
 		PipelineID:    pipeline.PipelineID(""),
 		State:         engine.ExecutionQueued,
 		Version:       0,

@@ -359,13 +359,13 @@ func TestReaderPassesCursorAndTypeFilter(t *testing.T) {
 	actor := humanWithRole(tenancy.RoleEngineer)
 	harness := newReadHarness(t, actor)
 	harness.port.page = event.ReadPage{
-		Events:  []event.Envelope{readEnvelope(event.TypeTaskCreated, testScope(), id.EventID("event-1"))},
+		Events:  []event.Envelope{readEnvelope(event.TypeThreadCreated, testScope(), id.EventID("event-1"))},
 		Next:    11,
 		HasMore: true,
 	}
 	command := readCommand(actor, testScope(), 5)
 	command.Query.AfterSequence = 10
-	command.Query.Types = []event.Type{event.TypeTaskCreated}
+	command.Query.Types = []event.Type{event.TypeThreadCreated}
 
 	page, err := harness.reader.Read(context.Background(), command)
 	if err != nil {
@@ -378,7 +378,7 @@ func TestReaderPassesCursorAndTypeFilter(t *testing.T) {
 	if query.Scope != testScope() || query.AfterSequence != 10 || query.Limit != 5 {
 		t.Errorf("query = %+v, want scope/after/limit propagated", query)
 	}
-	if !reflect.DeepEqual(query.Types, []event.Type{event.TypeTaskCreated}) {
+	if !reflect.DeepEqual(query.Types, []event.Type{event.TypeThreadCreated}) {
 		t.Errorf("query types = %v, want the requested filter", query.Types)
 	}
 }
@@ -439,7 +439,7 @@ func TestReaderRefusesForeignScopePage(t *testing.T) {
 	actor := humanWithRole(tenancy.RoleEngineer)
 	harness := newReadHarness(t, actor)
 	harness.port.page = event.ReadPage{
-		Events: []event.Envelope{readEnvelope(event.TypeTaskCreated, otherScope(), id.EventID("event-1"))},
+		Events: []event.Envelope{readEnvelope(event.TypeThreadCreated, otherScope(), id.EventID("event-1"))},
 		Next:   1,
 	}
 
@@ -456,7 +456,7 @@ func TestReaderRefusesUnrequestedTypeInPage(t *testing.T) {
 	actor := humanWithRole(tenancy.RoleEngineer)
 	harness := newReadHarness(t, actor)
 	harness.port.page = event.ReadPage{
-		Events: []event.Envelope{readEnvelope(event.TypeTaskCreated, testScope(), id.EventID("event-1"))},
+		Events: []event.Envelope{readEnvelope(event.TypeThreadCreated, testScope(), id.EventID("event-1"))},
 		Next:   1,
 	}
 	command := readCommand(actor, testScope(), 10)

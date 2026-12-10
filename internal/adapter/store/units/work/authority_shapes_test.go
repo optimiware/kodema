@@ -26,12 +26,12 @@ func serviceEmittedChecks() []authorize.AuthorityCheck {
 		authorize.CheckMembership,
 		authorize.CheckPrincipalEnabled,
 		authorize.CheckServiceEnabled,
-		authorize.CheckTaskVersion,
+		authorize.CheckThreadVersion,
 		authorize.CheckExecutionVersion,
 		authorize.CheckPipelineVersion,
 		authorize.CheckBindingVersion,
 		authorize.CheckPushServiceAdmin,
-		authorize.CheckFailedTaskOperatorStart,
+		authorize.CheckFailedThreadOperatorStart,
 	}
 }
 
@@ -39,16 +39,16 @@ func serviceEmittedChecks() []authorize.AuthorityCheck {
 // pipeline management and trigger processor commit under.
 func serviceOperations() []authorize.OperationName {
 	return []authorize.OperationName{
-		"task.create",
-		"task.create_and_start",
-		"task.edit",
-		"task.comment",
-		"task.select_pipeline",
-		"task.start",
-		"task.ask",
-		"task.reply",
-		"task.cancel",
-		"task.inbox",
+		"thread.create",
+		"thread.create_and_start",
+		"thread.edit",
+		"thread.comment",
+		"thread.select_pipeline",
+		"thread.start",
+		"thread.ask",
+		"thread.reply",
+		"thread.cancel",
+		"thread.inbox",
 		"pipeline.apply",
 		"pipeline.update",
 		"pipeline.delete",
@@ -71,7 +71,7 @@ func seedAuthorityShapes(t *testing.T) *fixture {
 	// shared fixture points the task at one failed execution.
 	if _, err := fixture.store.Execute(context.Background(), scope, store.Unit{
 		Writes: []store.Write{{
-			Table:  "tasks",
+			Table:  "threads",
 			ID:     string(testTask),
 			Expect: map[string]any{"lifecycle_version": int64(1)},
 			Values: map[string]any{"current_execution_id": string(testExecution)},
@@ -88,7 +88,7 @@ func seedAuthorityShapes(t *testing.T) *fixture {
 			Insert: true,
 			Values: map[string]any{
 				"pipeline_id":  testPipeline,
-				"task_id":      string(testTask),
+				"thread_id":    string(testTask),
 				"principal_id": "execution-principal-1",
 				"state":        string(engine.ExecutionFailed),
 				"version":      int64(1),
@@ -111,7 +111,7 @@ func TestAuthorityLocksMapEveryServiceEmittedCheck(t *testing.T) {
 
 	read := func(check authorize.AuthorityCheck, principal id.PrincipalID, target string, expected uint64) authorize.AuthorityRead {
 		return authorize.AuthorityRead{
-			Operation:       "task.start",
+			Operation:       "thread.start",
 			Required:        required,
 			Check:           check,
 			Scope:           scope,
@@ -139,14 +139,14 @@ func TestAuthorityLocksMapEveryServiceEmittedCheck(t *testing.T) {
 			read: read(authorize.CheckServiceEnabled, "service-1", "", 0),
 		},
 		{
-			name:   "task_version implicit zero (content/comment edit)",
-			read:   read(authorize.CheckTaskVersion, testPrincipal, "", 0),
-			target: authorityContext{TaskID: testTask},
+			name:   "thread_version implicit zero (content/comment edit)",
+			read:   read(authorize.CheckThreadVersion, testPrincipal, "", 0),
+			target: authorityContext{ThreadID: testTask},
 		},
 		{
-			name:   "task_version implicit pinned (start/ask/reply/cancel/select)",
-			read:   read(authorize.CheckTaskVersion, testPrincipal, "", 1),
-			target: authorityContext{TaskID: testTask},
+			name:   "thread_version implicit pinned (start/ask/reply/cancel/select)",
+			read:   read(authorize.CheckThreadVersion, testPrincipal, "", 1),
+			target: authorityContext{ThreadID: testTask},
 		},
 		{
 			name: "execution_version",
@@ -170,9 +170,9 @@ func TestAuthorityLocksMapEveryServiceEmittedCheck(t *testing.T) {
 			read: read(authorize.CheckPushServiceAdmin, testPrincipal, "", 0),
 		},
 		{
-			name:   "failed_task_operator_start",
-			read:   read(authorize.CheckFailedTaskOperatorStart, testPrincipal, testExecution, 1),
-			target: authorityContext{TaskID: testTask},
+			name:   "failed_thread_operator_start",
+			read:   read(authorize.CheckFailedThreadOperatorStart, testPrincipal, testExecution, 1),
+			target: authorityContext{ThreadID: testTask},
 		},
 	}
 	covered := make(map[authorize.AuthorityCheck]bool, len(cases))
@@ -209,7 +209,7 @@ func TestAuthorityLocksRefuseUnmappableShapes(t *testing.T) {
 	fixture := seedAuthorityShapes(t)
 	scope := testScope()
 	base := authorize.AuthorityRead{
-		Operation:   "task.start",
+		Operation:   "thread.start",
 		Required:    engineerRequires(),
 		Scope:       scope,
 		PrincipalID: testPrincipal,
@@ -221,7 +221,7 @@ func TestAuthorityLocksRefuseUnmappableShapes(t *testing.T) {
 	}{
 		{
 			name: "task version with no target anywhere",
-			read: authorize.AuthorityRead{Check: authorize.CheckTaskVersion, ExpectedVersion: 1},
+			read: authorize.AuthorityRead{Check: authorize.CheckThreadVersion, ExpectedVersion: 1},
 		},
 		{
 			name:   "pipeline version with no target and an expected version",

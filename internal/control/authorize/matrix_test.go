@@ -165,9 +165,9 @@ func TestExecutionAuthorityNeverCoversAdministrationResolutionOrReply(t *testing
 		"pipeline.delete",
 		"secret.metadata.read",
 		"service.credential.issue",
-		"task.reply",
-		"task.cancel",
-		"task.complete",
+		"thread.reply",
+		"thread.cancel",
+		"thread.complete",
 		"execution.request.resolve",
 	}
 	for _, name := range neverExecution {
@@ -197,7 +197,7 @@ func TestExecutionCannotSatisfyHumanOrServiceGrants(t *testing.T) {
 	ctx := context.Background()
 
 	everyRole := tenancy.Roles()
-	for _, name := range []authorize.OperationName{"task.edit", "event.publish", "model.invoke", "tool.invoke"} {
+	for _, name := range []authorize.OperationName{"thread.edit", "event.publish", "model.invoke", "tool.invoke"} {
 		operation := operationNamed(t, name)
 		scope := scopeFor(operation)
 		decision, err := matrix.Authorize(ctx, humanPrincipalWithRoles(everyRole, scope), name, scope)
@@ -253,19 +253,19 @@ func TestAdminAndReviewerRemainDistinct(t *testing.T) {
 		{"pipeline.apply", tenancy.RoleAdmin, true},
 		{"pipeline.apply", tenancy.RoleReviewer, false},
 		{"pipeline.apply", tenancy.RoleEngineer, true},
-		{"task.edit", tenancy.RoleAdmin, true},
-		{"task.edit", tenancy.RoleReviewer, false},
-		{"task.edit", tenancy.RoleEngineer, true},
-		{"task.comment", tenancy.RoleAdmin, true},
-		{"task.comment", tenancy.RoleEngineer, true},
-		{"task.comment", tenancy.RoleReviewer, true},
-		{"task.comment", tenancy.RoleOperator, true},
-		{"task.comment", tenancy.RoleViewer, false},
-		{"task.inbox", tenancy.RoleReviewer, true},
-		{"task.inbox", tenancy.RoleAdmin, true},
+		{"thread.edit", tenancy.RoleAdmin, true},
+		{"thread.edit", tenancy.RoleReviewer, false},
+		{"thread.edit", tenancy.RoleEngineer, true},
+		{"thread.comment", tenancy.RoleAdmin, true},
+		{"thread.comment", tenancy.RoleEngineer, true},
+		{"thread.comment", tenancy.RoleReviewer, true},
+		{"thread.comment", tenancy.RoleOperator, true},
+		{"thread.comment", tenancy.RoleViewer, false},
+		{"thread.inbox", tenancy.RoleReviewer, true},
+		{"thread.inbox", tenancy.RoleAdmin, true},
 		{"execution.inspect", tenancy.RoleReviewer, true},
 		{"execution.logs.read", tenancy.RoleReviewer, true},
-		{"task.read", tenancy.RoleOperator, true},
+		{"thread.read", tenancy.RoleOperator, true},
 		{"actor.verify", tenancy.RoleAdmin, false},
 		{"actor.verify", tenancy.RoleReviewer, false},
 	}
@@ -348,14 +348,14 @@ func TestEngineerSelfServeScopeBoundaries(t *testing.T) {
 }
 
 // TestGrantStageAdmitsEveryRoleForAssignedOperations documents that the grant
-// stage is not the assignment authority: task.reply and
+// stage is not the assignment authority: thread.reply and
 // execution.request.resolve admit every human role and every non-Admin service
 // role because the in-commit assignment check is the authority.
 func TestGrantStageAdmitsEveryRoleForAssignedOperations(t *testing.T) {
 	matrix := authorize.NewMatrix()
 	ctx := context.Background()
 
-	for _, name := range []authorize.OperationName{"task.reply", "execution.request.resolve"} {
+	for _, name := range []authorize.OperationName{"thread.reply", "execution.request.resolve"} {
 		operation := operationNamed(t, name)
 		scope := scopeFor(operation)
 		for _, role := range tenancy.Roles() {
@@ -392,7 +392,7 @@ func TestUnknownOperationsAreRefused(t *testing.T) {
 	matrix := authorize.NewMatrix()
 	ctx := context.Background()
 
-	for _, name := range []authorize.OperationName{"", "task.delete", "git.ref.update", "git.ref.read", "TASK.READ", " actor.verify"} {
+	for _, name := range []authorize.OperationName{"", "thread.delete", "git.ref.update", "git.ref.read", "TASK.READ", " actor.verify"} {
 		scope := projectScope()
 		decision, err := matrix.Authorize(ctx, humanPrincipal(tenancy.RoleAdmin, scope), name, scope)
 		wantFaultClass(t, err, fault.InvalidInput, fault.Forbidden)
@@ -400,7 +400,7 @@ func TestUnknownOperationsAreRefused(t *testing.T) {
 			t.Errorf("unknown operation %q was allowed", name)
 		}
 
-		decision, err = authorize.AuthorizeExecution(admittedExecution(authorize.ExecOwnTaskContent, scope), name, scope)
+		decision, err = authorize.AuthorizeExecution(admittedExecution(authorize.ExecOwnThreadContent, scope), name, scope)
 		wantFaultClass(t, err, fault.InvalidInput, fault.Forbidden)
 		if decision == authorize.DecisionAllow {
 			t.Errorf("unknown operation %q was allowed for an execution", name)
@@ -426,7 +426,7 @@ func TestMalformedPrincipalsAreRefused(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			decision, err := matrix.Authorize(ctx, testCase.principal, "task.read", scope)
+			decision, err := matrix.Authorize(ctx, testCase.principal, "thread.read", scope)
 			wantFaultClass(t, err, fault.InvalidInput, fault.Forbidden)
 			if decision == authorize.DecisionAllow {
 				t.Fatal("malformed principal was allowed")
@@ -436,7 +436,7 @@ func TestMalformedPrincipalsAreRefused(t *testing.T) {
 
 	// An execution principal carries its permission separately, so the plain
 	// authorizer cannot answer for it.
-	decision, err := matrix.Authorize(ctx, executionPrincipal(scope), "task.read", scope)
+	decision, err := matrix.Authorize(ctx, executionPrincipal(scope), "thread.read", scope)
 	wantFaultClass(t, err, fault.InvalidInput, fault.Forbidden)
 	if decision == authorize.DecisionAllow {
 		t.Fatal("an execution principal was authorized without its admitted permission")
@@ -456,15 +456,15 @@ func TestScopeContainment(t *testing.T) {
 		scope     tenancy.Scope
 		want      authorize.Decision
 	}{
-		{"same project", humanPrincipal(tenancy.RoleEngineer, projectScope()), "task.read", projectScope(), authorize.DecisionAllow},
-		{"other project in same tenant", humanPrincipal(tenancy.RoleEngineer, projectScope()), "task.read", otherProjectScope(), authorize.DecisionDeny},
-		{"other tenant", humanPrincipal(tenancy.RoleEngineer, projectScope()), "task.read", otherTenantScope(), authorize.DecisionDeny},
-		{"roleless service same project", servicePrincipal(nil, projectScope()), "task.read", projectScope(), authorize.DecisionAllow},
-		{"roleless service other project", servicePrincipal(nil, projectScope()), "task.read", otherProjectScope(), authorize.DecisionDeny},
-		{"roleless service other tenant", servicePrincipal(nil, projectScope()), "task.read", otherTenantScope(), authorize.DecisionDeny},
-		{"roleless service comment same project", servicePrincipal(nil, projectScope()), "task.comment", projectScope(), authorize.DecisionAllow},
-		{"roleless service comment other project", servicePrincipal(nil, projectScope()), "task.comment", otherProjectScope(), authorize.DecisionDeny},
-		{"roleless service comment other tenant", servicePrincipal(nil, projectScope()), "task.comment", otherTenantScope(), authorize.DecisionDeny},
+		{"same project", humanPrincipal(tenancy.RoleEngineer, projectScope()), "thread.read", projectScope(), authorize.DecisionAllow},
+		{"other project in same tenant", humanPrincipal(tenancy.RoleEngineer, projectScope()), "thread.read", otherProjectScope(), authorize.DecisionDeny},
+		{"other tenant", humanPrincipal(tenancy.RoleEngineer, projectScope()), "thread.read", otherTenantScope(), authorize.DecisionDeny},
+		{"roleless service same project", servicePrincipal(nil, projectScope()), "thread.read", projectScope(), authorize.DecisionAllow},
+		{"roleless service other project", servicePrincipal(nil, projectScope()), "thread.read", otherProjectScope(), authorize.DecisionDeny},
+		{"roleless service other tenant", servicePrincipal(nil, projectScope()), "thread.read", otherTenantScope(), authorize.DecisionDeny},
+		{"roleless service comment same project", servicePrincipal(nil, projectScope()), "thread.comment", projectScope(), authorize.DecisionAllow},
+		{"roleless service comment other project", servicePrincipal(nil, projectScope()), "thread.comment", otherProjectScope(), authorize.DecisionDeny},
+		{"roleless service comment other tenant", servicePrincipal(nil, projectScope()), "thread.comment", otherTenantScope(), authorize.DecisionDeny},
 		{"tenant admin in own tenant", humanPrincipal(tenancy.RoleAdmin, tenantScope()), "project.create", tenantScope(), authorize.DecisionAllow},
 		{"tenant admin in another tenant", humanPrincipal(tenancy.RoleAdmin, tenantScope()), "project.create", otherTenantScope(), authorize.DecisionDeny},
 		{"tenant admin inside a project of its tenant", humanPrincipal(tenancy.RoleAdmin, tenantScope()), "resource.binding.read", projectScope(), authorize.DecisionAllow},
@@ -483,8 +483,8 @@ func TestScopeContainment(t *testing.T) {
 	}
 
 	// Execution scope containment follows the same rule.
-	admitted := admittedExecution(authorize.ExecOwnTaskContent, projectScope())
-	decision, err := authorize.AuthorizeExecution(admitted, "task.read", otherProjectScope())
+	admitted := admittedExecution(authorize.ExecOwnThreadContent, projectScope())
+	decision, err := authorize.AuthorizeExecution(admitted, "thread.read", otherProjectScope())
 	if err != nil {
 		t.Fatalf("cross-project execution check: unexpected error: %v", err)
 	}
@@ -542,11 +542,11 @@ func TestScopeShapeIsRefused(t *testing.T) {
 		operation authorize.OperationName
 		scope     tenancy.Scope
 	}{
-		{"project operation with tenant scope", humanPrincipal(tenancy.RoleEngineer, tenantScope()), "task.read", tenantScope()},
+		{"project operation with tenant scope", humanPrincipal(tenancy.RoleEngineer, tenantScope()), "thread.read", tenantScope()},
 		{"tenant operation with project scope", humanPrincipal(tenancy.RoleAdmin, projectScope()), "project.create", projectScope()},
-		{"empty tenant", humanPrincipal(tenancy.RoleEngineer, projectScope()), "task.read", tenancy.Scope{ProjectID: testProject}},
-		{"invalid project", humanPrincipal(tenancy.RoleEngineer, projectScope()), "task.read", tenancy.Scope{TenantID: testTenant, ProjectID: "bad/project"}},
-		{"invalid tenant", humanPrincipal(tenancy.RoleEngineer, projectScope()), "task.read", tenancy.Scope{TenantID: "bad tenant"}},
+		{"empty tenant", humanPrincipal(tenancy.RoleEngineer, projectScope()), "thread.read", tenancy.Scope{ProjectID: testProject}},
+		{"invalid project", humanPrincipal(tenancy.RoleEngineer, projectScope()), "thread.read", tenancy.Scope{TenantID: testTenant, ProjectID: "bad/project"}},
+		{"invalid tenant", humanPrincipal(tenancy.RoleEngineer, projectScope()), "thread.read", tenancy.Scope{TenantID: "bad tenant"}},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -568,7 +568,7 @@ func TestDisabledPrincipalIsDenied(t *testing.T) {
 
 	human := humanPrincipal(tenancy.RoleEngineer, scope)
 	human.Enabled = false
-	decision, err := matrix.Authorize(ctx, human, "task.edit", scope)
+	decision, err := matrix.Authorize(ctx, human, "thread.edit", scope)
 	if err != nil {
 		t.Fatalf("disabled human: unexpected error: %v", err)
 	}
@@ -586,9 +586,9 @@ func TestDisabledPrincipalIsDenied(t *testing.T) {
 		t.Fatalf("disabled service decision = %q, want deny", decision)
 	}
 
-	admitted := admittedExecution(authorize.ExecOwnTaskContent, scope)
+	admitted := admittedExecution(authorize.ExecOwnThreadContent, scope)
 	admitted.Principal.Enabled = false
-	decision, err = authorize.AuthorizeExecution(admitted, "task.read", scope)
+	decision, err = authorize.AuthorizeExecution(admitted, "thread.read", scope)
 	if err != nil {
 		t.Fatalf("disabled execution: unexpected error: %v", err)
 	}
@@ -602,16 +602,16 @@ func TestDisabledPrincipalIsDenied(t *testing.T) {
 func TestAdmittedExecutionMustMatchItsPrincipal(t *testing.T) {
 	scope := projectScope()
 
-	admitted := admittedExecution(authorize.ExecOwnTaskContent, scope)
+	admitted := admittedExecution(authorize.ExecOwnThreadContent, scope)
 	admitted.ExecutionID = "exec-2"
-	decision, err := authorize.AuthorizeExecution(admitted, "task.read", scope)
+	decision, err := authorize.AuthorizeExecution(admitted, "thread.read", scope)
 	wantFaultClass(t, err, fault.InvalidInput)
 	if decision == authorize.DecisionAllow {
 		t.Fatal("an admitted execution with a mismatched execution id was allowed")
 	}
 
 	admitted = admittedExecution(authorize.ExecutionPermission("admin"), scope)
-	decision, err = authorize.AuthorizeExecution(admitted, "task.read", scope)
+	decision, err = authorize.AuthorizeExecution(admitted, "thread.read", scope)
 	wantFaultClass(t, err, fault.InvalidInput)
 	if decision == authorize.DecisionAllow {
 		t.Fatal("an admitted execution with an unknown permission was allowed")
@@ -627,24 +627,24 @@ func TestMatrixDoesNotCacheGrants(t *testing.T) {
 	scope := projectScope()
 
 	principal := humanPrincipal(tenancy.RoleEngineer, scope)
-	decision, err := matrix.Authorize(ctx, principal, "task.edit", scope)
+	decision, err := matrix.Authorize(ctx, principal, "thread.edit", scope)
 	requireNoError(t, err)
 	if decision != authorize.DecisionAllow {
-		t.Fatal("engineer was denied task.edit")
+		t.Fatal("engineer was denied thread.edit")
 	}
 
 	principal.Roles = []tenancy.Role{tenancy.RoleViewer}
-	decision, err = matrix.Authorize(ctx, principal, "task.edit", scope)
+	decision, err = matrix.Authorize(ctx, principal, "thread.edit", scope)
 	requireNoError(t, err)
 	if decision != authorize.DecisionDeny {
-		t.Fatal("a removed engineer role still allowed task.edit")
+		t.Fatal("a removed engineer role still allowed thread.edit")
 	}
 
 	principal.Roles = nil
-	decision, err = matrix.Authorize(ctx, principal, "task.edit", scope)
+	decision, err = matrix.Authorize(ctx, principal, "thread.edit", scope)
 	requireNoError(t, err)
 	if decision != authorize.DecisionDeny {
-		t.Fatal("a principal with no roles still allowed task.edit")
+		t.Fatal("a principal with no roles still allowed thread.edit")
 	}
 }
 
@@ -680,7 +680,7 @@ func TestPrincipalWhoamiAllowsAnyAuthenticatedPrincipal(t *testing.T) {
 		t.Fatalf("project-scoped service principal.whoami = %q; want allow", decision)
 	}
 
-	admitted := admittedExecution(authorize.ExecOwnTaskContent, projectScope())
+	admitted := admittedExecution(authorize.ExecOwnThreadContent, projectScope())
 	decision, err = authorize.AuthorizeExecution(admitted, "principal.whoami", tenantScope())
 	requireNoError(t, err)
 	if decision != authorize.DecisionAllow {
@@ -769,7 +769,7 @@ func TestTenantScopedServiceAuthorization(t *testing.T) {
 	}
 
 	// Non-FamilyService project operations still refuse tenant scope as invalid_input.
-	for _, op := range []authorize.OperationName{"actor.verify", "resource.report", "secret.write", "resource.binding.register", "task.read"} {
+	for _, op := range []authorize.OperationName{"actor.verify", "resource.report", "secret.write", "resource.binding.register", "thread.read"} {
 		decision, err := matrix.Authorize(ctx, tenantAdmin, op, tenantScope())
 		wantFaultClass(t, err, fault.InvalidInput)
 		if decision == authorize.DecisionAllow {
@@ -786,33 +786,33 @@ func TestTenantScopedServiceAuthorization(t *testing.T) {
 }
 
 // TestTaskCommentServiceAuthorization pins that any enabled project-scoped
-// service (including roles: []) can post task.comment in its own project while
+// service (including roles: []) can post thread.comment in its own project while
 // disabled services, foreign-project services, and higher-privilege mutations
-// (task.edit, task.start, task.cancel, service.create, membership.grant) stay
+// (thread.edit, thread.start, thread.cancel, service.create, membership.grant) stay
 // strictly refused.
 func TestTaskCommentServiceAuthorization(t *testing.T) {
 	matrix := authorize.NewMatrix()
 	ctx := context.Background()
 
 	ownSvc := servicePrincipal(nil, projectScope())
-	if decision, err := matrix.Authorize(ctx, ownSvc, "task.comment", projectScope()); err != nil || decision != authorize.DecisionAllow {
-		t.Fatalf("enabled roleless service task.comment in own project = (%q, %v); want allow", decision, err)
+	if decision, err := matrix.Authorize(ctx, ownSvc, "thread.comment", projectScope()); err != nil || decision != authorize.DecisionAllow {
+		t.Fatalf("enabled roleless service thread.comment in own project = (%q, %v); want allow", decision, err)
 	}
 
 	disabledSvc := ownSvc
 	disabledSvc.Enabled = false
-	if decision, err := matrix.Authorize(ctx, disabledSvc, "task.comment", projectScope()); err != nil || decision != authorize.DecisionDeny {
-		t.Fatalf("disabled service task.comment = (%q, %v); want deny", decision, err)
+	if decision, err := matrix.Authorize(ctx, disabledSvc, "thread.comment", projectScope()); err != nil || decision != authorize.DecisionDeny {
+		t.Fatalf("disabled service thread.comment = (%q, %v); want deny", decision, err)
 	}
 
 	foreignSvc := servicePrincipal(nil, otherProjectScope())
-	if decision, err := matrix.Authorize(ctx, foreignSvc, "task.comment", projectScope()); err != nil || decision != authorize.DecisionDeny {
-		t.Fatalf("foreign-project service task.comment = (%q, %v); want deny", decision, err)
+	if decision, err := matrix.Authorize(ctx, foreignSvc, "thread.comment", projectScope()); err != nil || decision != authorize.DecisionDeny {
+		t.Fatalf("foreign-project service thread.comment = (%q, %v); want deny", decision, err)
 	}
 
 	// Least privilege: roleless service stays barred from mutating task content,
 	// lifecycle, or admin operations.
-	for _, op := range []authorize.OperationName{"task.edit", "task.start", "task.cancel", "service.create", "service.disable", "membership.grant"} {
+	for _, op := range []authorize.OperationName{"thread.edit", "thread.start", "thread.cancel", "service.create", "service.disable", "membership.grant"} {
 		scope := projectScope()
 		if op == "membership.grant" {
 			scope = tenantScope()

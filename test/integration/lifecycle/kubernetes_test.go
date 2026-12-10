@@ -119,8 +119,8 @@ func TestKubernetesPipeline(t *testing.T) {
 					// submission below authenticates it against KODEMA_URL
 					// through BusyBox nc from inside the pod.
 					`test -s /kodema/secrets/KODEMA_TOKEN`,
-					// Task-free executions must not materialize /kodema/task or /kodema/task.json.
-					`test ! -e /kodema/task && test ! -e /kodema/task.json`,
+					// Thread-free executions must not materialize /kodema/thread or /kodema/thread.json.
+					`test ! -e /kodema/thread && test ! -e /kodema/thread.json`,
 					// The workload prints its mounted credential so the retained
 					// log proves the Logs path redacts it. The test asserts the
 					// marker and the absence of the captured value.
@@ -224,8 +224,8 @@ func TestKubernetesPipeline(t *testing.T) {
 
 	execution := waitKubernetesExecution(t, harness, started.ExecutionID)
 	requireSucceeded(t, execution)
-	if execution.TaskID != "" {
-		t.Fatalf("task-free execution reported task_id %q", execution.TaskID)
+	if execution.ThreadID != "" {
+		t.Fatalf("thread-free execution reported thread_id %q", execution.ThreadID)
 	}
 	if execution.Cleanup.State != "complete" {
 		t.Fatalf("terminal cleanup state = %q; want complete (%+v)", execution.Cleanup.State, execution.Cleanup)

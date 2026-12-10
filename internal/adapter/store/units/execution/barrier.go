@@ -76,7 +76,7 @@ func activationCommit(commit flow.Commit) bool {
 // taskBarrier evaluates the predecessor barrier of one execution and returns
 // the version locks a commit must carry for the rows it relied on.
 //
-// The execution's own task_id relationship names every sibling execution of the
+// The execution's own thread_id relationship names every sibling execution of the
 // same task in the same scope. Every sibling created before this execution
 // must be terminal and its persisted StopEvidence confirmed; an execution with
 // a strictly later creation instant is a successor and does not hold this one.
@@ -91,16 +91,16 @@ func activationCommit(commit flow.Commit) bool {
 // malformed stop value or a missing creation time fails closed with an error,
 // never a silent confirmation.
 //
-// A task-free execution has no predecessor relationship and is confirmed.
+// A thread-free execution has no predecessor relationship and is confirmed.
 // Discovery treats a blocked result as "not ready yet" and keeps the
 // predecessor's own cleanup work in the same scan; the commit boundary turns a
 // blocked result into a version_conflict before anything is written.
 func (e *Engine) taskBarrier(ctx context.Context, executionID id.ExecutionID, row store.Row) (bool, []store.Lock, error) {
-	taskID, err := rowString(row.Values, "task_id")
+	threadID, err := rowString(row.Values, "thread_id")
 	if err != nil {
 		return false, nil, err
 	}
-	if taskID == "" {
+	if threadID == "" {
 		return true, nil, nil
 	}
 	tenantID, err := rowString(row.Values, "tenant_id")
@@ -132,7 +132,7 @@ func (e *Engine) taskBarrier(ctx context.Context, executionID id.ExecutionID, ro
 		Equals: map[string]any{
 			"tenant_id":  tenantID,
 			"project_id": projectID,
-			"task_id":    taskID,
+			"thread_id":  threadID,
 		},
 		OrderBy: []store.Order{{Column: "created_at"}, {Column: "id"}},
 		Limit:   store.MaxQueryLimit,

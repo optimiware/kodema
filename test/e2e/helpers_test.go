@@ -143,7 +143,7 @@ func decodeResult[T any](t *testing.T, result api.Result) T {
 	return value
 }
 
-// startInline posts one inline task-free document.
+// startInline posts one inline thread-free document.
 func (instance *live) startInline(t *testing.T, document []byte, idempotencyKey string) api.PipelineStartResult {
 	t.Helper()
 	result := instance.call(t, api.MethodPost, "pipeline.start", api.PipelineStartRequest{

@@ -38,13 +38,13 @@ func ValidateWorkspaceID(workspaceID id.WorkspaceID) error {
 
 // ValidatePrepareContext refuses an unusable action slug or task identity
 // before any effect. An empty task id is valid and means the execution is
-// task-free; an action slug is always required.
-func ValidatePrepareContext(actionName id.ActionName, taskID id.TaskID) error {
+// thread-free; an action slug is always required.
+func ValidatePrepareContext(actionName id.ActionName, threadID id.ThreadID) error {
 	if _, err := id.ParseActionName(string(actionName)); err != nil {
 		return fault.Wrap(fault.InvalidInput, "action name is invalid", err)
 	}
-	if taskID != "" {
-		if _, err := id.ParseTaskID(string(taskID)); err != nil {
+	if threadID != "" {
+		if _, err := id.ParseThreadID(string(threadID)); err != nil {
 			return fault.Wrap(fault.InvalidInput, "task id is invalid", err)
 		}
 	}

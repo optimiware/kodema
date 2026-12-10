@@ -776,7 +776,7 @@ func TestPutConfigMapEncodesPathsAndHandlesImmutableConflict(t *testing.T) {
 		Labels:    map[string]string{runtimekube.LabelWorkload: "workload-1"},
 		Data: map[string][]byte{
 			"/kodema/inputs/input-a": []byte("line1\n"),
-			"/kodema/task.json":      {0xff, 0x00},
+			"/kodema/thread.json":    {0xff, 0x00},
 		},
 		Immutable: true,
 	}
@@ -791,7 +791,7 @@ func TestPutConfigMapEncodesPathsAndHandlesImmutableConflict(t *testing.T) {
 	  "immutable": true,
 	  "binaryData": {
 	    "` + testConfigMapKey + `": "bGluZTEK",
-	    "L2tvZGVtYS90YXNrLmpzb24": "/wA="
+	    "L2tvZGVtYS90aHJlYWQuanNvbg": "/wA="
 	  }
 	}`
 
@@ -808,7 +808,7 @@ func TestPutConfigMapEncodesPathsAndHandlesImmutableConflict(t *testing.T) {
 						"labels":          configMap.Labels,
 					},
 					"immutable":  true,
-					"binaryData": map[string]string{testConfigMapKey: "bGluZTEK", "L2tvZGVtYS90YXNrLmpzb24": "/wA="},
+					"binaryData": map[string]string{testConfigMapKey: "bGluZTEK", "L2tvZGVtYS90aHJlYWQuanNvbg": "/wA="},
 				})
 				return
 			}
@@ -830,7 +830,7 @@ func TestPutConfigMapEncodesPathsAndHandlesImmutableConflict(t *testing.T) {
 					"labels":          configMap.Labels,
 				},
 				"immutable":  true,
-				"binaryData": map[string]string{testConfigMapKey: "bGluZTEK", "L2tvZGVtYS90YXNrLmpzb24": "/wA="},
+				"binaryData": map[string]string{testConfigMapKey: "bGluZTEK", "L2tvZGVtYS90aHJlYWQuanNvbg": "/wA="},
 			})
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
@@ -850,8 +850,8 @@ func TestPutConfigMapEncodesPathsAndHandlesImmutableConflict(t *testing.T) {
 	if string(created.Data["/kodema/inputs/input-a"]) != "line1\n" {
 		t.Fatalf("created data = %v; want the exact activation bytes", created.Data)
 	}
-	if len(created.Data["/kodema/task.json"]) != 2 || created.Data["/kodema/task.json"][0] != 0xff {
-		t.Fatalf("binary data did not round-trip: %v", created.Data["/kodema/task.json"])
+	if len(created.Data["/kodema/thread.json"]) != 2 || created.Data["/kodema/thread.json"][0] != 0xff {
+		t.Fatalf("binary data did not round-trip: %v", created.Data["/kodema/thread.json"])
 	}
 
 	mode = "same"
@@ -883,7 +883,7 @@ func TestPutConfigMapRefusesAnUpdateVersion(t *testing.T) {
 	configMap := runtimekube.ConfigMap{
 		Name:            "kodema-activation-abc",
 		Namespace:       testNamespace,
-		Data:            map[string][]byte{"/kodema/task.json": []byte("{}")},
+		Data:            map[string][]byte{"/kodema/thread.json": []byte("{}")},
 		Immutable:       true,
 		ResourceVersion: "7",
 	}
@@ -894,7 +894,7 @@ func TestPutConfigMapRefusesAnUpdateVersion(t *testing.T) {
 	}
 }
 
-// TestTaskSpecConfigMapAndJobProjection proves nested /kodema/task/* paths
+// TestTaskSpecConfigMapAndJobProjection proves nested /kodema/thread/* paths
 // encode as valid Kubernetes ConfigMap keys (unpadded base64url, no slashes),
 // round-trip empty and UTF-8 payloads through binaryData, and project as
 // relative task/<name> keyToPath items under the read-only /kodema volume.
@@ -903,7 +903,7 @@ func TestTaskSpecConfigMapAndJobProjection(t *testing.T) {
 		workspace.TaskPath:            []byte("[]"),
 		workspace.TaskTitlePath:       []byte("Fix issue 40"),
 		workspace.TaskDescriptionPath: []byte{},
-		workspace.TaskMetadataPath:    []byte(`{"team":"core"}`),
+		workspace.ThreadMetadataPath:  []byte(`{"team":"core"}`),
 		workspace.TaskSpecPath:        []byte(`{"id":"task-1","title":"Fix issue 40","description":"","metadata":{"team":"core"}}`),
 	}
 	var sentConfigMap map[string]any
@@ -976,7 +976,7 @@ func TestTaskSpecConfigMapAndJobProjection(t *testing.T) {
 		Items: []runtimekube.VolumeItem{
 			{Key: workspace.TaskPath, Path: workspace.TaskPath, Mode: 0o444},
 			{Key: workspace.TaskDescriptionPath, Path: workspace.TaskDescriptionPath, Mode: 0o444},
-			{Key: workspace.TaskMetadataPath, Path: workspace.TaskMetadataPath, Mode: 0o444},
+			{Key: workspace.ThreadMetadataPath, Path: workspace.ThreadMetadataPath, Mode: 0o444},
 			{Key: workspace.TaskSpecPath, Path: workspace.TaskSpecPath, Mode: 0o444},
 			{Key: workspace.TaskTitlePath, Path: workspace.TaskTitlePath, Mode: 0o444},
 		},
@@ -997,11 +997,11 @@ func TestTaskSpecConfigMapAndJobProjection(t *testing.T) {
 		}
 	}
 	wantRelative := map[string]string{
-		"task.json":          workspace.TaskPath,
-		"task/title":         workspace.TaskTitlePath,
-		"task/description":   workspace.TaskDescriptionPath,
-		"task/metadata.json": workspace.TaskMetadataPath,
-		"task/spec.json":     workspace.TaskSpecPath,
+		"thread.json":          workspace.TaskPath,
+		"thread/title":         workspace.TaskTitlePath,
+		"thread/description":   workspace.TaskDescriptionPath,
+		"thread/metadata.json": workspace.ThreadMetadataPath,
+		"thread/spec.json":     workspace.TaskSpecPath,
 	}
 	for rel, logical := range wantRelative {
 		wantKey := base64.RawURLEncoding.EncodeToString([]byte(logical))

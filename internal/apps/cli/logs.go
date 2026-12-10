@@ -44,7 +44,7 @@ func (action inspectedAction) effectiveState() string {
 // inspectedExecution is a lenient projection of api.ExecutionInspectResult.
 type inspectedExecution struct {
 	ExecutionID   string                   `json:"execution_id"`
-	TaskID        string                   `json:"task_id,omitempty"`
+	ThreadID      string                   `json:"thread_id,omitempty"`
 	PipelineID    string                   `json:"pipeline_id,omitempty"`
 	StartedBy     string                   `json:"started_by,omitempty"`
 	Inputs        map[string]string        `json:"inputs,omitempty"`

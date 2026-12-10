@@ -37,15 +37,15 @@ func TestFactoryDeletesPipelineWithHistory(t *testing.T) {
 		}}}),
 	}, nil, "history-apply"))
 
-	// Three kinds of history name the pipeline: a task-free execution, a task
+	// Three kinds of history name the pipeline: a thread-free execution, a task
 	// with an execution, and a task that only selects it.
 	direct := decodeResult[api.PipelineStartResult](harness, harness.MustREST(token, "pipeline.start", api.PipelineStartRequest{
 		ProjectID: factory.ProjectID, PipelineID: applied.PipelineID,
 	}, &applied.Version, "history-start"))
-	ran := decodeResult[api.TaskCreateAndStartResult](harness, harness.MustREST(token, "task.create_and_start", api.TaskCreateAndStartRequest{
+	ran := decodeResult[api.ThreadCreateAndStartResult](harness, harness.MustREST(token, "thread.create_and_start", api.ThreadCreateAndStartRequest{
 		ProjectID: factory.ProjectID, Title: "ran the pipeline", PipelineID: applied.PipelineID,
 	}, nil, "history-create-and-start"))
-	selected := decodeResult[api.TaskCreateResult](harness, harness.MustREST(token, "task.create", api.TaskCreateRequest{
+	selected := decodeResult[api.ThreadCreateResult](harness, harness.MustREST(token, "thread.create", api.ThreadCreateRequest{
 		ProjectID: factory.ProjectID, Title: "selected the pipeline", PipelineID: applied.PipelineID,
 	}, nil, "history-create"))
 	executionIDs := []string{direct.ExecutionID, ran.ExecutionID}
@@ -78,7 +78,7 @@ func TestFactoryDeletesPipelineWithHistory(t *testing.T) {
 		"executions still naming the deleted pipeline", applied.PipelineID, executionIDs)
 	pgtest.RequireRowCount(t, ctx, harness.Postgres.Admin(),
 		`SELECT count(*)::text FROM tasks WHERE pipeline_id = $1 AND id = ANY($2)`, 2,
-		"tasks still naming the deleted pipeline", applied.PipelineID, []string{ran.TaskID, selected.TaskID})
+		"tasks still naming the deleted pipeline", applied.PipelineID, []string{ran.ThreadID, selected.ThreadID})
 
 	// The executions are still inspectable and listable by the deleted pipeline.
 	for _, executionID := range executionIDs {
@@ -105,31 +105,31 @@ func TestFactoryDeletesPipelineWithHistory(t *testing.T) {
 	}
 
 	// The tasks are still readable with their selection and history.
-	for _, taskID := range []string{ran.TaskID, selected.TaskID} {
-		read := decodeResult[api.TaskReadResult](harness, harness.MustREST(token, "task.read", api.TaskReadRequest{TaskID: taskID}, nil, ""))
+	for _, threadID := range []string{ran.ThreadID, selected.ThreadID} {
+		read := decodeResult[api.ThreadReadResult](harness, harness.MustREST(token, "thread.read", api.ThreadReadRequest{ThreadID: threadID}, nil, ""))
 		if read.SelectedPipeline != applied.PipelineID {
-			t.Fatalf("task %s selected pipeline after deletion = %q; want %q", taskID, read.SelectedPipeline, applied.PipelineID)
+			t.Fatalf("task %s selected pipeline after deletion = %q; want %q", threadID, read.SelectedPipeline, applied.PipelineID)
 		}
 	}
-	history := decodeResult[api.TaskHistoryResult](harness, harness.MustREST(token, "task.history", api.TaskHistoryRequest{TaskID: ran.TaskID}, nil, ""))
+	history := decodeResult[api.ThreadHistoryResult](harness, harness.MustREST(token, "thread.history", api.ThreadHistoryRequest{ThreadID: ran.ThreadID}, nil, ""))
 	if len(history.Entries) == 0 {
-		t.Fatalf("task.history of %s after deletion is empty", ran.TaskID)
+		t.Fatalf("thread.history of %s after deletion is empty", ran.ThreadID)
 	}
 
 	// Nothing new is admitted from the deleted pipeline, and a refusal writes
 	// no execution and no task.
-	open := decodeResult[api.TaskReadResult](harness, harness.MustREST(token, "task.read", api.TaskReadRequest{TaskID: selected.TaskID}, nil, ""))
+	open := decodeResult[api.ThreadReadResult](harness, harness.MustREST(token, "thread.read", api.ThreadReadRequest{ThreadID: selected.ThreadID}, nil, ""))
 	refusals := []struct {
 		operation string
 		input     any
 		expected  *uint64
 	}{
-		{"task.start", api.TaskStartRequest{TaskID: selected.TaskID}, &open.LifecycleVersion},
+		{"thread.start", api.ThreadStartRequest{ThreadID: selected.ThreadID}, &open.LifecycleVersion},
 		{"pipeline.start", api.PipelineStartRequest{ProjectID: factory.ProjectID, PipelineID: applied.PipelineID}, &applied.Version},
-		{"task.create_and_start", api.TaskCreateAndStartRequest{
+		{"thread.create_and_start", api.ThreadCreateAndStartRequest{
 			ProjectID: factory.ProjectID, Title: "again", PipelineID: applied.PipelineID,
 		}, nil},
-		{"task.create", api.TaskCreateRequest{
+		{"thread.create", api.ThreadCreateRequest{
 			ProjectID: factory.ProjectID, Title: "select again", PipelineID: applied.PipelineID,
 		}, nil},
 	}
@@ -143,10 +143,10 @@ func TestFactoryDeletesPipelineWithHistory(t *testing.T) {
 			t.Fatalf("refused %s changed rows: before %+v, after %+v", refusal.operation, counts, after)
 		}
 	}
-	after := decodeResult[api.TaskReadResult](harness, harness.MustREST(token, "task.read", api.TaskReadRequest{TaskID: selected.TaskID}, nil, ""))
+	after := decodeResult[api.ThreadReadResult](harness, harness.MustREST(token, "thread.read", api.ThreadReadRequest{ThreadID: selected.ThreadID}, nil, ""))
 	if after.LifecycleVersion != open.LifecycleVersion || after.CurrentExecution != "" {
 		t.Fatalf("task %s after the refused start = lifecycle %d current %q; want it untouched at %d",
-			selected.TaskID, after.LifecycleVersion, after.CurrentExecution, open.LifecycleVersion)
+			selected.ThreadID, after.LifecycleVersion, after.CurrentExecution, open.LifecycleVersion)
 	}
 }
 
@@ -173,7 +173,7 @@ func pipelineHistoryCounts(t *testing.T, ctx context.Context, harness *factory.H
 		}
 		return value
 	}
-	return pipelineHistoryRows{executions: count("executions"), actions: count("actions"), tasks: count("tasks")}
+	return pipelineHistoryRows{executions: count("executions"), actions: count("actions"), tasks: count("threads")}
 }
 
 // waitPipelineHistoryExecution waits for one execution to succeed with its

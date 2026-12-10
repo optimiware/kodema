@@ -70,11 +70,11 @@
 //     required resource_id link with a composite resource foreign key and a
 //     (tenant_id, project_id, resource_id, service_id) unique identity. The lock
 //     order is exactly tenants, projects, memberships, services,
-//     resource_bindings, pipelines, tasks, task_messages, executions, actions,
+//     resource_bindings, pipelines, tasks, thread_messages, executions, actions,
 //     cleanup, verifications, receipts, audit, events. Migration names match
 //     ^\d{4}_[a-z0-9_]+\.sql$ starting at 0001.
 //   - Preparation materializes only under /kodema/inputs, /kodema/outputs,
-//     /kodema/task.json and /kodema/secrets. Paths are absolute, confined, free
+//     /kodema/thread.json and /kodema/secrets. Paths are absolute, confined, free
 //     of traversal/duplicate separators, and never inside the writable
 //     /workspace. /kodema/secrets/KODEMA_TOKEN is the sole reserved credential
 //     mount and stored secret declarations cannot shadow it.

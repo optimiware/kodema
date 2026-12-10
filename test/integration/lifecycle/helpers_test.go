@@ -657,11 +657,11 @@ func submitScript(outputKey, outputVariable string) string {
 	).Replace(submitTemplate)
 }
 
-// prepareChecks verifies the task-free context, the admitted input, the
+// prepareChecks verifies the thread-free context, the admitted input, the
 // materialized secret and the shared workspace, then sets the first artifact.
 func prepareChecks(seed string, secretLength int, secretPrefix string) string {
-	return fmt.Sprintf(`test ! -e /kodema/task.json
-test -z "${KODEMA_TASK:-}"
+	return fmt.Sprintf(`test ! -e /kodema/thread.json
+test -z "${KODEMA_THREAD:-}"
 test "$(cat /kodema/inputs/seed)" = %q
 test "$(wc -c < /kodema/secrets/PIPELINE_SECRET | tr -d ' ')" = %q
 test "$(head -c 8 /kodema/secrets/PIPELINE_SECRET)" = %q
@@ -672,7 +672,7 @@ ARTIFACT="built:$(cat /kodema/inputs/seed)"`, seed, strconv.Itoa(secretLength), 
 // consumeChecks verifies the ordered materialization of the earlier succeeded
 // output and the shared workspace, then sets the final output.
 func consumeChecks(artifact string) string {
-	return fmt.Sprintf(`test ! -e /kodema/task.json
+	return fmt.Sprintf(`test ! -e /kodema/thread.json
 test "$(cat /workspace/marker)" = "shared workspace"
 test "$(cat /kodema/outputs/prepare/artifact)" = %q
 FINAL="consumed:$(cat /kodema/outputs/prepare/artifact)"`, artifact)

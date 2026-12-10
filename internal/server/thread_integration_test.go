@@ -208,27 +208,27 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		"roles":        []string{"engineer"},
 	}, "k-mem-eng-b", nil)
 
-	createTask := func(tb testing.TB, title, key string) api.TaskCreateResult {
+	createTask := func(tb testing.TB, title, key string) api.ThreadCreateResult {
 		tb.Helper()
-		raw := invoke(tb, engAClient, "task.create", map[string]any{
+		raw := invoke(tb, engAClient, "thread.create", map[string]any{
 			"project_id": string(projA),
 			"title":      title,
 		}, key, nil)
-		var created api.TaskCreateResult
+		var created api.ThreadCreateResult
 		if err := json.Unmarshal(raw, &created); err != nil {
-			tb.Fatalf("decode task.create: %v", err)
+			tb.Fatalf("decode thread.create: %v", err)
 		}
 		return created
 	}
 
-	readTask := func(tb testing.TB, taskID string) api.TaskReadResult {
+	readTask := func(tb testing.TB, threadID string) api.ThreadReadResult {
 		tb.Helper()
-		raw := invoke(tb, engAClient, "task.read", map[string]any{
-			"task_id": taskID,
+		raw := invoke(tb, engAClient, "thread.read", map[string]any{
+			"thread_id": threadID,
 		}, "", nil)
-		var out api.TaskReadResult
+		var out api.ThreadReadResult
 		if err := json.Unmarshal(raw, &out); err != nil {
-			tb.Fatalf("decode task.read: %v", err)
+			tb.Fatalf("decode thread.read: %v", err)
 		}
 		return out
 	}
@@ -268,7 +268,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		created := createTask(t, "Auth checks task", "k-task-auth")
 
 		// Unauthenticated POST & GET -> 401.
-		resp, err := srv.Client().Post(srv.URL+"/api/v1/projects/proj-a/tasks/"+created.TaskID+"/thread", api.MediaType, strings.NewReader(`{"kind":"chat","body":"hi"}`))
+		resp, err := srv.Client().Post(srv.URL+"/api/v1/projects/proj-a/threads/"+created.ThreadID+"/frames", api.MediaType, strings.NewReader(`{"kind":"chat","body":"hi"}`))
 		if err != nil {
 			t.Fatalf("POST unauthenticated: %v", err)
 		}
@@ -277,7 +277,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 			t.Fatalf("unauthenticated POST status = %d; want 401", resp.StatusCode)
 		}
 
-		resp, err = srv.Client().Get(srv.URL + "/api/v1/projects/proj-a/tasks/" + created.TaskID + "/thread/stream")
+		resp, err = srv.Client().Get(srv.URL + "/api/v1/projects/proj-a/threads/" + created.ThreadID + "/stream")
 		if err != nil {
 			t.Fatalf("GET unauthenticated: %v", err)
 		}
@@ -287,18 +287,18 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		}
 
 		// Wrong HTTP methods -> 405 Method Not Allowed with Allow header.
-		getOnPublishReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/projects/proj-a/tasks/"+created.TaskID+"/thread", nil)
+		getOnPublishReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/projects/proj-a/threads/"+created.ThreadID+"/frames", nil)
 		getOnPublishReq.Header.Set("Authorization", "Bearer "+engAToken)
 		resp, err = srv.Client().Do(getOnPublishReq)
 		if err != nil {
-			t.Fatalf("GET /thread: %v", err)
+			t.Fatalf("GET /frames: %v", err)
 		}
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusMethodNotAllowed || resp.Header.Get("Allow") != http.MethodPost {
-			t.Fatalf("GET /thread status=%d Allow=%q; want 405 Allow=POST", resp.StatusCode, resp.Header.Get("Allow"))
+			t.Fatalf("GET /frames status=%d Allow=%q; want 405 Allow=POST", resp.StatusCode, resp.Header.Get("Allow"))
 		}
 
-		postOnStreamReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/api/v1/projects/proj-a/tasks/"+created.TaskID+"/thread/stream", strings.NewReader(`{}`))
+		postOnStreamReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/api/v1/projects/proj-a/threads/"+created.ThreadID+"/stream", strings.NewReader(`{}`))
 		postOnStreamReq.Header.Set("Authorization", "Bearer "+engAToken)
 		resp, err = srv.Client().Do(postOnStreamReq)
 		if err != nil {
@@ -312,7 +312,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		// Viewer write -> 403 Forbidden; viewer read -> 200 OK.
 		_, err = viewerAClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
 			ProjectID: string(projA),
-			TaskID:    created.TaskID,
+			ThreadID:  created.ThreadID,
 			Request:   api.ThreadPublishRequest{Kind: api.ThreadKindChat, Body: "viewer cannot write"},
 		})
 		if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
@@ -320,7 +320,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		}
 		vStream, err := viewerAClient.StreamThread(ctx, client.ThreadStreamRequest{
 			ProjectID:   string(projA),
-			TaskID:      created.TaskID,
+			ThreadID:    created.ThreadID,
 			IncludeLive: true,
 		})
 		if err != nil {
@@ -335,7 +335,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		// Foreign project engineer -> 404 NotFound on both POST and GET.
 		_, err = engBClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
 			ProjectID: string(projA),
-			TaskID:    created.TaskID,
+			ThreadID:  created.ThreadID,
 			Request:   api.ThreadPublishRequest{Kind: api.ThreadKindChat, Body: "foreign"},
 		})
 		if class, ok := fault.ClassOf(err); !ok || class != fault.NotFound {
@@ -343,7 +343,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		}
 		_, err = engBClient.StreamThread(ctx, client.ThreadStreamRequest{
 			ProjectID: string(projA),
-			TaskID:    created.TaskID,
+			ThreadID:  created.ThreadID,
 		})
 		if class, ok := fault.ClassOf(err); !ok || class != fault.NotFound {
 			t.Fatalf("foreign stream err = %v (class=%v); want not_found", err, class)
@@ -355,7 +355,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 
 		stream, err := viewerAClient.StreamThread(ctx, client.ThreadStreamRequest{
 			ProjectID:   string(projA),
-			TaskID:      created.TaskID,
+			ThreadID:    created.ThreadID,
 			IncludeLive: true,
 		})
 		if err != nil {
@@ -371,7 +371,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		// Publish durable chat with explicit ID + idempotent retry.
 		chatRes, err := engAClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
 			ProjectID: string(projA),
-			TaskID:    created.TaskID,
+			ThreadID:  created.ThreadID,
 			Request: api.ThreadPublishRequest{
 				ID:       "frm-chat-1",
 				Kind:     api.ThreadKindChat,
@@ -388,7 +388,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		}
 		dupRes, err := engAClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
 			ProjectID: string(projA),
-			TaskID:    created.TaskID,
+			ThreadID:  created.ThreadID,
 			Request: api.ThreadPublishRequest{
 				ID:   "frm-chat-1",
 				Kind: api.ThreadKindChat,
@@ -405,7 +405,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		// Publish durable prompt frame.
 		promptRes, err := engAClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
 			ProjectID: string(projA),
-			TaskID:    created.TaskID,
+			ThreadID:  created.ThreadID,
 			Request: api.ThreadPublishRequest{
 				Kind: api.ThreadKindPrompt,
 				Body: "Please review the patch",
@@ -421,7 +421,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		// Publish ephemeral delta and presence frames.
 		if _, err := engAClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
 			ProjectID: string(projA),
-			TaskID:    created.TaskID,
+			ThreadID:  created.ThreadID,
 			Ephemeral: true,
 			Request: api.ThreadPublishRequest{
 				Kind: api.ThreadLiveKindDelta,
@@ -433,7 +433,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		}
 		if _, err := engAClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
 			ProjectID: string(projA),
-			TaskID:    created.TaskID,
+			ThreadID:  created.ThreadID,
 			Ephemeral: true,
 			Request: api.ThreadPublishRequest{
 				Kind: api.ThreadLiveKindPresence,
@@ -481,7 +481,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		// Use raw HTTP request so we directly observe server-side SSE termination
 		// without client-side automatic reconnect.
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-			srv.URL+"/api/v1/projects/proj-a/tasks/"+created.TaskID+"/thread/stream?live=true", nil)
+			srv.URL+"/api/v1/projects/proj-a/threads/"+created.ThreadID+"/stream?live=true", nil)
 		if err != nil {
 			t.Fatalf("new request: %v", err)
 		}
@@ -542,12 +542,12 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		}
 	})
 
-	t.Run("settlement_via_task_complete", func(t *testing.T) {
+	t.Run("settlement_via_thread_complete", func(t *testing.T) {
 		created := createTask(t, "Complete settlement task", "k-task-complete")
 
 		stream, err := viewerAClient.StreamThread(ctx, client.ThreadStreamRequest{
 			ProjectID:   string(projA),
-			TaskID:      created.TaskID,
+			ThreadID:    created.ThreadID,
 			IncludeLive: true,
 		})
 		if err != nil {
@@ -562,24 +562,24 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 
 		if _, err := engAClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
 			ProjectID: string(projA),
-			TaskID:    created.TaskID,
+			ThreadID:  created.ThreadID,
 			Request:   api.ThreadPublishRequest{ID: "cmp-1", Kind: api.ThreadKindChat, Body: "first complete frame"},
 		}); err != nil {
 			t.Fatalf("publish cmp-1: %v", err)
 		}
 		if _, err := engAClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
 			ProjectID: string(projA),
-			TaskID:    created.TaskID,
+			ThreadID:  created.ThreadID,
 			Request:   api.ThreadPublishRequest{ID: "cmp-2", Kind: api.ThreadKindChat, Body: "second complete frame"},
 		}); err != nil {
 			t.Fatalf("publish cmp-2: %v", err)
 		}
 
-		// Complete the task via real HTTP RPC task.complete.
+		// Complete the task via real HTTP RPC thread.complete.
 		ver := created.LifecycleVersion
-		invoke(t, engAClient, "task.complete", map[string]any{
-			"task_id": created.TaskID,
-			"reason":  "shipped",
+		invoke(t, engAClient, "thread.complete", map[string]any{
+			"thread_id": created.ThreadID,
+			"reason":    "shipped",
 		}, "k-complete-1", &ver)
 
 		// Live stream must receive frames and terminate with settled -> io.EOF.
@@ -595,7 +595,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 			}
 		}
 		if settledEvt == nil {
-			t.Fatal("did not receive settled SSE event after task.complete")
+			t.Fatal("did not receive settled SSE event after thread.complete")
 		}
 		if settledEvt.State != "done" {
 			t.Fatalf("settled state = %q; want done", settledEvt.State)
@@ -610,18 +610,18 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		// Subsequent POST must return 409 VersionConflict.
 		_, err = engAClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
 			ProjectID: string(projA),
-			TaskID:    created.TaskID,
+			ThreadID:  created.ThreadID,
 			Request:   api.ThreadPublishRequest{Kind: api.ThreadKindChat, Body: "late write"},
 		})
 		if class, ok := fault.ClassOf(err); !ok || class != fault.VersionConflict {
 			t.Fatalf("post-settlement publish err = %v (class=%v); want version_conflict", err, class)
 		}
 
-		// Verify settlement did NOT insert a synthetic system row into task_messages.
-		taskView := readTask(t, created.TaskID)
+		// Verify settlement did NOT insert a synthetic system row into thread_messages.
+		taskView := readTask(t, created.ThreadID)
 		for _, msg := range taskView.Messages {
 			if msg.Author == thread.SystemAuthor {
-				t.Fatalf("task.read unexpectedly contains synthetic system message: %+v", msg)
+				t.Fatalf("thread.read unexpectedly contains synthetic system message: %+v", msg)
 			}
 		}
 
@@ -634,7 +634,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		// Subsequent GET .../stream transparently replays archived frames from KV + caught_up + settled.
 		replayStream, err := viewerAClient.StreamThread(ctx, client.ThreadStreamRequest{
 			ProjectID: string(projA),
-			TaskID:    created.TaskID,
+			ThreadID:  created.ThreadID,
 			AfterSeq:  0,
 		})
 		if err != nil {
@@ -672,12 +672,12 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		}
 	})
 
-	t.Run("settlement_via_task_cancel", func(t *testing.T) {
+	t.Run("settlement_via_thread_cancel", func(t *testing.T) {
 		created := createTask(t, "Cancel settlement task", "k-task-cancel")
 
 		stream, err := viewerAClient.StreamThread(ctx, client.ThreadStreamRequest{
 			ProjectID: string(projA),
-			TaskID:    created.TaskID,
+			ThreadID:  created.ThreadID,
 		})
 		if err != nil {
 			t.Fatalf("StreamThread: %v", err)
@@ -691,15 +691,15 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 
 		if _, err := engAClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
 			ProjectID: string(projA),
-			TaskID:    created.TaskID,
+			ThreadID:  created.ThreadID,
 			Request:   api.ThreadPublishRequest{ID: "cnl-1", Kind: api.ThreadKindChat, Body: "before cancel"},
 		}); err != nil {
 			t.Fatalf("publish cnl-1: %v", err)
 		}
 
 		ver := created.LifecycleVersion
-		invoke(t, engAClient, "task.cancel", map[string]any{
-			"task_id": created.TaskID,
+		invoke(t, engAClient, "thread.cancel", map[string]any{
+			"thread_id": created.ThreadID,
 		}, "k-cancel-1", &ver)
 
 		var settledEvt *api.ThreadSettledEvent
@@ -724,7 +724,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 
 		_, err = engAClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
 			ProjectID: string(projA),
-			TaskID:    created.TaskID,
+			ThreadID:  created.ThreadID,
 			Request:   api.ThreadPublishRequest{Kind: api.ThreadKindChat, Body: "after cancel"},
 		})
 		if class, ok := fault.ClassOf(err); !ok || class != fault.VersionConflict {
@@ -763,7 +763,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 
 		stream, err := viewerAClient.StreamThread(ctx, client.ThreadStreamRequest{
 			ProjectID:   string(projA),
-			TaskID:      created.TaskID,
+			ThreadID:    created.ThreadID,
 			IncludeLive: true,
 		})
 		if err != nil {
@@ -778,20 +778,20 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 
 		if _, err := engAClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
 			ProjectID: string(projA),
-			TaskID:    created.TaskID,
+			ThreadID:  created.ThreadID,
 			Request:   api.ThreadPublishRequest{ID: "prg-human-1", Kind: api.ThreadKindChat, Body: "starting pipeline"},
 		}); err != nil {
 			t.Fatalf("publish prg-human-1: %v", err)
 		}
 
 		startVer := created.LifecycleVersion
-		startRaw := invoke(t, engAClient, "task.start", map[string]any{
-			"task_id":     created.TaskID,
+		startRaw := invoke(t, engAClient, "thread.start", map[string]any{
+			"thread_id":   created.ThreadID,
 			"pipeline_id": applied.PipelineID,
 		}, "k-start-progress", &startVer)
-		var started api.TaskStartResult
+		var started api.ThreadStartResult
 		if err := json.Unmarshal(startRaw, &started); err != nil {
-			t.Fatalf("decode task.start: %v", err)
+			t.Fatalf("decode thread.start: %v", err)
 		}
 
 		// Wait until the approval request action is running.
@@ -895,7 +895,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		}
 
 		// Verify task state is done and KV archive contains human + CI + decision frames.
-		taskView := readTask(t, created.TaskID)
+		taskView := readTask(t, created.ThreadID)
 		if taskView.State != "done" {
 			t.Fatalf("task.State = %q; want done", taskView.State)
 		}
@@ -951,15 +951,15 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 
 		created := createTask(t, "Multi-stage archival task", "k-task-multistage")
 
-		// 1. Forged thread-archive: comment via task.comment MUST be rejected with InvalidInput.
+		// 1. Forged thread-archive: comment via thread.comment MUST be rejected with InvalidInput.
 		forgedInput, _ := json.Marshal(map[string]any{
-			"task_id":    created.TaskID,
+			"thread_id":  created.ThreadID,
 			"body":       "attempt archive hijack",
 			"references": []string{"thread-archive:kv://sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
 		})
 		cv := created.ContentVersion
 		_, commentErr := engAClient.Invoke(ctx, api.Invocation{
-			Operation: "task.comment",
+			Operation: "thread.comment",
 			Request: api.Request{
 				Input:           forgedInput,
 				IdempotencyKey:  "k-forged-comment",
@@ -967,33 +967,33 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 			},
 		})
 		if class, ok := fault.ClassOf(commentErr); !ok || class != fault.InvalidInput {
-			t.Fatalf("forged task.comment err = %v (class=%v); want invalid_input", commentErr, class)
+			t.Fatalf("forged thread.comment err = %v (class=%v); want invalid_input", commentErr, class)
 		}
 
 		// 2. Stage 1: publish Stage 1 frame, start pipeline 1, wait until settled to done + archived.
 		if _, err := engAClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
 			ProjectID: string(projA),
-			TaskID:    created.TaskID,
+			ThreadID:  created.ThreadID,
 			Request:   api.ThreadPublishRequest{ID: "ms-stage1-chat", Kind: api.ThreadKindChat, Body: "stage 1 message"},
 		}); err != nil {
 			t.Fatalf("publish stage 1 frame: %v", err)
 		}
 		lv1 := created.LifecycleVersion
-		invoke(t, engAClient, "task.start", map[string]any{
-			"task_id":     created.TaskID,
+		invoke(t, engAClient, "thread.start", map[string]any{
+			"thread_id":   created.ThreadID,
 			"pipeline_id": pipe1.PipelineID,
 		}, "k-ms-start-1", &lv1)
 
-		var afterStage1 api.TaskReadResult
+		var afterStage1 api.ThreadReadResult
 		var stage1ArchiveRef string
 		eventually(t, 5*time.Second, func() bool {
-			afterStage1 = readTask(t, created.TaskID)
+			afterStage1 = readTask(t, created.ThreadID)
 			if afterStage1.State != "done" {
 				return false
 			}
 			s, err := viewerAClient.StreamThread(ctx, client.ThreadStreamRequest{
 				ProjectID: string(projA),
-				TaskID:    created.TaskID,
+				ThreadID:  created.ThreadID,
 				AfterSeq:  0,
 			})
 			if err != nil {
@@ -1012,24 +1012,24 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 			}
 		})
 
-		// 3. Stage 2 (done -> open -> done): switch pipeline via task.start, publish Stage 2 frame, wait for Stage 2 archive.
+		// 3. Stage 2 (done -> open -> done): switch pipeline via thread.start, publish Stage 2 frame, wait for Stage 2 archive.
 		lv2 := afterStage1.LifecycleVersion
-		invoke(t, engAClient, "task.start", map[string]any{
-			"task_id":     created.TaskID,
+		invoke(t, engAClient, "thread.start", map[string]any{
+			"thread_id":   created.ThreadID,
 			"pipeline_id": pipe2.PipelineID,
 		}, "k-ms-start-2", &lv2)
 
 		// Stage 2 auto-emits CI frames for its own execution and settles under a
 		// second lifecycle-versioned archive stage in tasks.thread_archive_refs.
-		var afterStage2 api.TaskReadResult
+		var afterStage2 api.ThreadReadResult
 		eventually(t, 5*time.Second, func() bool {
-			afterStage2 = readTask(t, created.TaskID)
+			afterStage2 = readTask(t, created.ThreadID)
 			if afterStage2.State != "done" || afterStage2.LifecycleVersion <= afterStage1.LifecycleVersion {
 				return false
 			}
 			s, err := viewerAClient.StreamThread(ctx, client.ThreadStreamRequest{
 				ProjectID: string(projA),
-				TaskID:    created.TaskID,
+				ThreadID:  created.ThreadID,
 				AfterSeq:  0,
 			})
 			if err != nil {
@@ -1050,7 +1050,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 		// 4. Streaming the settled multi-stage task MUST replay BOTH Stage 1 and Stage 2 frames!
 		replayStream, err := viewerAClient.StreamThread(ctx, client.ThreadStreamRequest{
 			ProjectID: string(projA),
-			TaskID:    created.TaskID,
+			ThreadID:  created.ThreadID,
 			AfterSeq:  0,
 		})
 		if err != nil {
@@ -1173,22 +1173,22 @@ func TestThreadRoom_AppServeShutdownClosesOpenSSEPromptly(t *testing.T) {
 		"title":      "Shutdown SSE task",
 	})
 	createRes, err := tr.Invoke(ctx, api.Invocation{
-		Operation: "task.create",
+		Operation: "thread.create",
 		Request:   api.Request{Input: rawInput, IdempotencyKey: "k-shutdown-task"},
 	})
 	if err != nil {
 		cancelServe()
-		t.Fatalf("task.create: %v", err)
+		t.Fatalf("thread.create: %v", err)
 	}
-	var created api.TaskCreateResult
+	var created api.ThreadCreateResult
 	if err := json.Unmarshal(createRes.Body, &created); err != nil {
 		cancelServe()
-		t.Fatalf("decode task.create: %v", err)
+		t.Fatalf("decode thread.create: %v", err)
 	}
 
 	// Open a raw long-lived thread SSE stream and confirm it is actively streaming.
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet,
-		baseURL+"/api/v1/projects/"+string(projID)+"/tasks/"+created.TaskID+"/thread/stream", nil)
+		baseURL+"/api/v1/projects/"+string(projID)+"/threads/"+created.ThreadID+"/stream", nil)
 	req.Header.Set("Authorization", "Bearer "+adminTok)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

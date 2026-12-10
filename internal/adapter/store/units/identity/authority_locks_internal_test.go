@@ -1,7 +1,7 @@
 package identity
 
-// Internal vectors for the identity adapter's failed_task_operator_start lock
-// mapping. The task.start unit is handled by the work adapter, but the identity
+// Internal vectors for the identity adapter's failed_thread_operator_start lock
+// mapping. The thread.start unit is handled by the work adapter, but the identity
 // adapter shares the authority-lock translation and must fail closed if it is
 // ever handed the conditional read: the observed execution must still be the
 // task's current failed execution, and its observed version must match.
@@ -32,7 +32,7 @@ func TestAuthorityLocksFailedTaskOperatorStart(t *testing.T) {
 			t.Fatalf("seed %s/%s: %v", table, identity, err)
 		}
 	}
-	seed("tasks", "task-1", map[string]any{
+	seed("threads", "task-1", map[string]any{
 		"content_version":      int64(1),
 		"lifecycle_version":    int64(2),
 		"state":                "open",
@@ -42,7 +42,7 @@ func TestAuthorityLocksFailedTaskOperatorStart(t *testing.T) {
 		"current_execution_id": "execution-failed",
 	})
 	seed("executions", "execution-failed", map[string]any{
-		"task_id":      "task-1",
+		"thread_id":    "task-1",
 		"principal_id": "principal-exec",
 		"state":        "failed",
 		"version":      int64(3),
@@ -51,8 +51,8 @@ func TestAuthorityLocksFailedTaskOperatorStart(t *testing.T) {
 		"created_at":   now,
 	})
 	read := authorize.AuthorityRead{
-		Operation:       "task.start",
-		Check:           authorize.CheckFailedTaskOperatorStart,
+		Operation:       "thread.start",
+		Check:           authorize.CheckFailedThreadOperatorStart,
 		Scope:           scope,
 		PrincipalID:     "principal-operator",
 		TargetID:        "execution-failed",
@@ -66,7 +66,7 @@ func TestAuthorityLocksFailedTaskOperatorStart(t *testing.T) {
 	if len(locks) != 2 {
 		t.Fatalf("locks = %+v; want the task and execution pins", locks)
 	}
-	if locks[0].Table != "tasks" || locks[1].Table != "executions" {
+	if locks[0].Table != "threads" || locks[1].Table != "executions" {
 		t.Fatalf("lock order = %s/%s; want tasks/executions", locks[0].Table, locks[1].Table)
 	}
 	if locks[1].ExpectVersion != 3 || locks[1].Expect["state"] != "failed" {

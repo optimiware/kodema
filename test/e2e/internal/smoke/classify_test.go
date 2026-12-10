@@ -42,7 +42,7 @@ func TestSmokeClassifyTerminalRefusals(t *testing.T) {
 		input     any
 	}{
 		{"execution.inspect", api.ExecutionInspectRequest{ExecutionID: "execution-1"}},
-		{"task.read", api.TaskReadRequest{TaskID: "task-1"}},
+		{"thread.read", api.ThreadReadRequest{ThreadID: "task-1"}},
 		{"execution.logs.read", api.ExecutionLogsReadRequest{ExecutionID: "execution-1", ActionID: "action-1", Stream: "stdout"}},
 	}
 	for _, testCase := range cases {
@@ -116,7 +116,7 @@ func newFakeAPI(t *testing.T, status int, code string) (*harness.API, *int32, fu
 // TestSmokeExecutionIDs proves cleanup enumerates the full task history, the
 // current execution and any caller-supplied id exactly once.
 func TestSmokeExecutionIDs(t *testing.T) {
-	task := api.TaskReadResult{
+	task := api.ThreadReadResult{
 		ExecutionHistory: []string{"execution-1", "execution-2"},
 		CurrentExecution: "execution-2",
 	}
@@ -125,7 +125,7 @@ func TestSmokeExecutionIDs(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("execution ids = %v; want %v", got, want)
 	}
-	if ids := smoke.ExecutionIDs(api.TaskReadResult{}); len(ids) != 0 {
+	if ids := smoke.ExecutionIDs(api.ThreadReadResult{}); len(ids) != 0 {
 		t.Fatalf("empty task enumerated %v", ids)
 	}
 }

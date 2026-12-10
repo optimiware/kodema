@@ -147,7 +147,7 @@ func TestObserveRefusesLifecycleAndReportTypes(t *testing.T) {
 	env := newBrokerEnv(t, brokerOptions{resolver: resolver})
 
 	for _, eventType := range []event.Type{
-		event.TypeTaskCreated,
+		event.TypeThreadCreated,
 		event.TypeExecutionQueued,
 		event.TypeExecutionSucceeded,
 		event.TypeServiceChanged,

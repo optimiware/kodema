@@ -22,7 +22,6 @@ import (
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/kv"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
@@ -37,19 +36,19 @@ const (
 	threadPublishMaxBodyOverhead   = 4096
 )
 
-// threadTaskReader is the consumer-owned task lookup seam for thread rooms.
+// threadEntityReader is the consumer-owned task lookup seam for thread rooms.
 // It is satisfied directly by *work.Task.
-type threadTaskReader interface {
-	Get(context.Context, tenancy.Scope, id.TaskID) (task.Task, error)
+type threadEntityReader interface {
+	Get(context.Context, tenancy.Scope, id.ThreadID) (thread.Thread, error)
 }
 
 // threadExecutionInfo carries the authoritative execution fields needed to
 // authorize execution principals and resolve task ownership for thread frames.
 type threadExecutionInfo struct {
-	ID     id.ExecutionID
-	Scope  tenancy.Scope
-	TaskID id.TaskID
-	State  engine.ExecutionState
+	ID       id.ExecutionID
+	Scope    tenancy.Scope
+	ThreadID id.ThreadID
+	State    engine.ExecutionState
 }
 
 // threadExecutionReader looks up one execution's scope, bound task, and state.
@@ -103,15 +102,15 @@ func (reader *controllerExecutionReader) ReadExecutionInfo(ctx context.Context, 
 	if err != nil {
 		return threadExecutionInfo{}, err
 	}
-	taskText, err := settlementText(row, "task_id")
+	taskText, err := settlementText(row, "thread_id")
 	if err != nil {
 		return threadExecutionInfo{}, err
 	}
 	return threadExecutionInfo{
-		ID:     executionID,
-		Scope:  scope,
-		TaskID: id.TaskID(taskText),
-		State:  engine.ExecutionState(stateText),
+		ID:       executionID,
+		Scope:    scope,
+		ThreadID: id.ThreadID(taskText),
+		State:    engine.ExecutionState(stateText),
 	}, nil
 }
 
@@ -137,7 +136,7 @@ type threadRoomConfig struct {
 	Scopes            transportops.ScopeResolver
 	Authority         authorize.AuthorityReader
 	Validity          event.CredentialValidity
-	Tasks             threadTaskReader
+	Tasks             threadEntityReader
 	Executions        threadExecutionReader
 	Store             store.Executor
 	Scanner           store.Scanner
@@ -150,14 +149,14 @@ type threadRoomConfig struct {
 }
 
 // threadRoomHandler serves:
-//   - POST /api/v1/projects/{project}/tasks/{task}/thread (?ephemeral=true)
-//   - GET  /api/v1/projects/{project}/tasks/{task}/thread/stream (?after_seq=0&live=true)
+//   - POST /api/v1/projects/{project}/threads/{thread}/frames (?ephemeral=true)
+//   - GET  /api/v1/projects/{project}/threads/{thread}/stream (?after_seq=0&live=true)
 type threadRoomHandler struct {
 	principals        authorize.CurrentPrincipal
 	scopes            transportops.ScopeResolver
 	authority         authorize.AuthorityReader
 	validity          event.CredentialValidity
-	tasks             threadTaskReader
+	tasks             threadEntityReader
 	executions        threadExecutionReader
 	store             store.Executor
 	scanner           store.Scanner
@@ -257,8 +256,8 @@ func (handler *threadRoomHandler) Close(ctx context.Context) error {
 	}
 }
 
-// ServeThreadPublish handles POST /api/v1/projects/{project}/tasks/{task}/thread.
-func (handler *threadRoomHandler) ServeThreadPublish(writer http.ResponseWriter, request *http.Request, projectID, taskID string) {
+// ServeThreadPublish handles POST /api/v1/projects/{project}/threads/{thread}/frames.
+func (handler *threadRoomHandler) ServeThreadPublish(writer http.ResponseWriter, request *http.Request, projectID, threadID string) {
 	if request.Method != http.MethodPost {
 		writer.Header().Set("Allow", http.MethodPost)
 		writeHTTPFixedError(writer, http.StatusMethodNotAllowed, api.Error{
@@ -278,7 +277,7 @@ func (handler *threadRoomHandler) ServeThreadPublish(writer http.ResponseWriter,
 		writeHTTPError(writer, err)
 		return
 	}
-	scope, err := handler.authorizeAccess(ctx, principal, projectID, taskID, true)
+	scope, err := handler.authorizeAccess(ctx, principal, projectID, threadID, true)
 	if err != nil {
 		writeHTTPError(writer, err)
 		return
@@ -290,12 +289,12 @@ func (handler *threadRoomHandler) ServeThreadPublish(writer http.ResponseWriter,
 		return
 	}
 
-	parsedTaskID, err := id.ParseTaskID(taskID)
+	parsedThreadID, err := id.ParseThreadID(threadID)
 	if err != nil {
 		writeHTTPError(writer, fault.Wrap(fault.InvalidInput, "task id is invalid", err))
 		return
 	}
-	taskView, err := handler.tasks.Get(ctx, scope, parsedTaskID)
+	taskView, err := handler.tasks.Get(ctx, scope, parsedThreadID)
 	if err != nil {
 		writeHTTPError(writer, err)
 		return
@@ -305,7 +304,7 @@ func (handler *threadRoomHandler) ServeThreadPublish(writer http.ResponseWriter,
 		return
 	}
 	if isTaskSettled(taskView.State) {
-		writeHTTPError(writer, fault.New(fault.VersionConflict, fmt.Sprintf("task %q is settled (%s) and its thread room is read-only", parsedTaskID, taskView.State)))
+		writeHTTPError(writer, fault.New(fault.VersionConflict, fmt.Sprintf("task %q is settled (%s) and its thread room is read-only", parsedThreadID, taskView.State)))
 		return
 	}
 
@@ -329,7 +328,7 @@ func (handler *threadRoomHandler) ServeThreadPublish(writer http.ResponseWriter,
 		return
 	}
 	now := handler.clock.Now().UTC()
-	room := thread.Room{Scope: scope, TaskID: parsedTaskID}
+	room := thread.Room{Scope: scope, ThreadID: parsedThreadID}
 
 	if ephemeral {
 		live := thread.LiveFrame{
@@ -393,8 +392,8 @@ func (handler *threadRoomHandler) ServeThreadPublish(writer http.ResponseWriter,
 	})
 }
 
-// ServeThreadStream handles GET /api/v1/projects/{project}/tasks/{task}/thread/stream.
-func (handler *threadRoomHandler) ServeThreadStream(writer http.ResponseWriter, request *http.Request, projectID, taskID string) {
+// ServeThreadStream handles GET /api/v1/projects/{project}/threads/{thread}/stream.
+func (handler *threadRoomHandler) ServeThreadStream(writer http.ResponseWriter, request *http.Request, projectID, threadID string) {
 	if request.Method != http.MethodGet {
 		writer.Header().Set("Allow", http.MethodGet)
 		writeHTTPFixedError(writer, http.StatusMethodNotAllowed, api.Error{
@@ -418,7 +417,7 @@ func (handler *threadRoomHandler) ServeThreadStream(writer http.ResponseWriter, 
 		writeHTTPError(writer, err)
 		return
 	}
-	scope, err := handler.authorizeAccess(ctx, principal, projectID, taskID, false)
+	scope, err := handler.authorizeAccess(ctx, principal, projectID, threadID, false)
 	if err != nil {
 		writeHTTPError(writer, err)
 		return
@@ -435,12 +434,12 @@ func (handler *threadRoomHandler) ServeThreadStream(writer http.ResponseWriter, 
 		return
 	}
 
-	parsedTaskID, err := id.ParseTaskID(taskID)
+	parsedThreadID, err := id.ParseThreadID(threadID)
 	if err != nil {
 		writeHTTPError(writer, fault.Wrap(fault.InvalidInput, "task id is invalid", err))
 		return
 	}
-	taskView, err := handler.tasks.Get(ctx, scope, parsedTaskID)
+	taskView, err := handler.tasks.Get(ctx, scope, parsedThreadID)
 	if err != nil {
 		writeHTTPError(writer, err)
 		return
@@ -450,7 +449,7 @@ func (handler *threadRoomHandler) ServeThreadStream(writer http.ResponseWriter, 
 		return
 	}
 
-	room := thread.Room{Scope: scope, TaskID: parsedTaskID}
+	room := thread.Room{Scope: scope, ThreadID: parsedThreadID}
 	if isTaskSettled(taskView.State) {
 		handler.serveSettledStream(ctx, writer, room, taskView, afterSeq)
 		return
@@ -482,7 +481,7 @@ func (handler *threadRoomHandler) ServeThreadStream(writer http.ResponseWriter, 
 
 	// Re-check task settlement after Subscribe to close the TOCTOU window where
 	// the task settled between the initial read and Subscribe.
-	if latest, getErr := handler.tasks.Get(streamCtx, scope, parsedTaskID); getErr == nil && isTaskSettled(latest.State) {
+	if latest, getErr := handler.tasks.Get(streamCtx, scope, parsedThreadID); getErr == nil && isTaskSettled(latest.State) {
 		_ = sub.Close(context.Background())
 		handler.serveSettledStream(streamCtx, writer, room, latest, afterSeq)
 		return
@@ -490,7 +489,7 @@ func (handler *threadRoomHandler) ServeThreadStream(writer http.ResponseWriter, 
 	defer func() { _ = sub.Close(context.Background()) }()
 
 	rc := beginThreadSSE(writer)
-	handler.serveLiveStreamLoop(streamCtx, writer, rc, credential, principal, expiresAt, projectID, taskID, scope, parsedTaskID, afterSeq, sub)
+	handler.serveLiveStreamLoop(streamCtx, writer, rc, credential, principal, expiresAt, projectID, threadID, scope, parsedThreadID, afterSeq, sub)
 }
 
 func (handler *threadRoomHandler) authenticate(ctx context.Context, request *http.Request, projectID string) (identity.Principal, string, error) {
@@ -517,7 +516,7 @@ func (handler *threadRoomHandler) authenticate(ctx context.Context, request *htt
 	return principal, credential, nil
 }
 
-func (handler *threadRoomHandler) authorizeAccess(ctx context.Context, principal identity.Principal, projectID, taskID string, write bool) (tenancy.Scope, error) {
+func (handler *threadRoomHandler) authorizeAccess(ctx context.Context, principal identity.Principal, projectID, threadID string, write bool) (tenancy.Scope, error) {
 	if principal.Kind == identity.KindExecution {
 		// Foreign project hiding BEFORE any execution or task existence probe.
 		if !principal.Scope.ProjectScoped() || projectID != string(principal.Scope.ProjectID) {
@@ -539,7 +538,7 @@ func (handler *threadRoomHandler) authorizeAccess(ctx context.Context, principal
 		if execInfo.State != engine.ExecutionQueued && execInfo.State != engine.ExecutionRunning {
 			return tenancy.Scope{}, fault.New(fault.Forbidden, "execution is no longer active")
 		}
-		if execInfo.TaskID == "" || string(execInfo.TaskID) != taskID {
+		if execInfo.ThreadID == "" || string(execInfo.ThreadID) != threadID {
 			return tenancy.Scope{}, fault.New(fault.Forbidden, "execution is not bound to this task")
 		}
 		return execInfo.Scope, nil
@@ -548,7 +547,7 @@ func (handler *threadRoomHandler) authorizeAccess(ctx context.Context, principal
 	// Human and service principals resolve scope first so foreign tenants and
 	// projects always fail with 404 NotFound without leaking existence.
 	resolution, err := handler.scopes.Resolve(ctx, principal, transportops.Call{
-		Operation: authorize.OperationName("task.read"),
+		Operation: authorize.OperationName("thread.read"),
 		Params:    map[string]string{"project": projectID},
 	})
 	if err != nil {
@@ -556,9 +555,9 @@ func (handler *threadRoomHandler) authorizeAccess(ctx context.Context, principal
 	}
 	scope := resolution.Scope
 
-	opName := authorize.OperationName("task.read")
+	opName := authorize.OperationName("thread.read")
 	if write {
-		opName = authorize.OperationName("task.comment")
+		opName = authorize.OperationName("thread.comment")
 	}
 	decision, err := authorize.NewMatrix().Authorize(ctx, principal, opName, scope)
 	if err != nil {
@@ -593,7 +592,7 @@ func (handler *threadRoomHandler) serveSettledStream(
 	ctx context.Context,
 	writer http.ResponseWriter,
 	room thread.Room,
-	taskView task.Task,
+	taskView thread.Thread,
 	afterSeq uint64,
 ) {
 	frames, archiveRef := handler.loadSettledFrames(ctx, room, taskView)
@@ -643,7 +642,7 @@ func (handler *threadRoomHandler) resolveCredentialExpiry(ctx context.Context, p
 	return time.Time{}, nil
 }
 
-func (handler *threadRoomHandler) loadSettledFrames(ctx context.Context, room thread.Room, taskView task.Task) ([]api.ThreadFrame, string) {
+func (handler *threadRoomHandler) loadSettledFrames(ctx context.Context, room thread.Room, taskView thread.Thread) ([]api.ThreadFrame, string) {
 	stages, archiveRef := handler.collectVerifiedArchiveStages(ctx, room.Scope, taskView)
 
 	type frameDedupKey struct {
@@ -750,7 +749,7 @@ type verifiedArchiveStage struct {
 	keys    []kv.Key
 }
 
-func (handler *threadRoomHandler) collectVerifiedArchiveStages(ctx context.Context, scope tenancy.Scope, taskView task.Task) ([]verifiedArchiveStage, string) {
+func (handler *threadRoomHandler) collectVerifiedArchiveStages(ctx context.Context, scope tenancy.Scope, taskView thread.Thread) ([]verifiedArchiveStage, string) {
 	const directReadStageLimit = 64
 
 	byVersion := make(map[uint64][]kv.Key)
@@ -771,7 +770,7 @@ func (handler *threadRoomHandler) collectVerifiedArchiveStages(ctx context.Conte
 	}
 
 	// 2. Legacy read fallback: verified system-authored archive rows written to
-	// task_messages prior to migration 0011.
+	// thread_messages prior to migration 0011.
 	if handler.store != nil {
 		if taskView.LifecycleVersion > directReadStageLimit && handler.scanner != nil {
 			for _, stage := range handler.scanVerifiedArchiveStages(ctx, scope, taskView) {
@@ -787,13 +786,13 @@ func (handler *threadRoomHandler) collectVerifiedArchiveStages(ctx context.Conte
 					continue
 				}
 				msgID := threadArchiveMessageID(scope, taskView.ID, v)
-				row, err := handler.store.Read(ctx, scope, "task_messages", msgID)
+				row, err := handler.store.Read(ctx, scope, "thread_messages", msgID)
 				if err != nil {
 					continue
 				}
 				author, _ := row.Values["author_id"].(string)
-				rowTaskID, _ := row.Values["task_id"].(string)
-				if author != thread.SystemAuthor || rowTaskID != string(taskView.ID) {
+				rowThreadID, _ := row.Values["thread_id"].(string)
+				if author != thread.SystemAuthor || rowThreadID != string(taskView.ID) {
 					continue
 				}
 				addStage(v, dedupeKVKeys(thread.ExtractArchiveKeys(decodeRowRefs(row))))
@@ -823,7 +822,7 @@ func (handler *threadRoomHandler) collectVerifiedArchiveStages(ctx context.Conte
 	return stages, latestArchiveStageRef(stages)
 }
 
-func (handler *threadRoomHandler) scanVerifiedArchiveStages(ctx context.Context, scope tenancy.Scope, taskView task.Task) []verifiedArchiveStage {
+func (handler *threadRoomHandler) scanVerifiedArchiveStages(ctx context.Context, scope tenancy.Scope, taskView thread.Thread) []verifiedArchiveStage {
 	prefix := threadArchiveMessageIDPrefix(scope, taskView.ID)
 	var (
 		stages []verifiedArchiveStage
@@ -831,8 +830,8 @@ func (handler *threadRoomHandler) scanVerifiedArchiveStages(ctx context.Context,
 	)
 	for {
 		page, err := handler.scanner.Query(ctx, scope, store.ScanQuery{
-			Table:   "task_messages",
-			Equals:  map[string]any{"task_id": string(taskView.ID)},
+			Table:   "thread_messages",
+			Equals:  map[string]any{"thread_id": string(taskView.ID)},
 			OrderBy: []store.Order{{Column: "at"}, {Column: "id"}},
 			Limit:   store.MaxQueryLimit,
 			After:   cursor,
@@ -842,9 +841,9 @@ func (handler *threadRoomHandler) scanVerifiedArchiveStages(ctx context.Context,
 		}
 		for _, row := range page.Rows {
 			author, _ := row.Values["author_id"].(string)
-			rowTaskID, _ := row.Values["task_id"].(string)
+			rowThreadID, _ := row.Values["thread_id"].(string)
 			rowID, _ := row.Values["id"].(string)
-			if author != thread.SystemAuthor || rowTaskID != string(taskView.ID) {
+			if author != thread.SystemAuthor || rowThreadID != string(taskView.ID) {
 				continue
 			}
 			suffix, ok := strings.CutPrefix(rowID, prefix)
@@ -926,9 +925,9 @@ func (handler *threadRoomHandler) serveLiveStreamLoop(
 	initialPrincipal identity.Principal,
 	initialExpiresAt time.Time,
 	projectID string,
-	taskID string,
+	threadID string,
 	scope tenancy.Scope,
-	parsedTaskID id.TaskID,
+	parsedThreadID id.ThreadID,
 	afterSeq uint64,
 	sub thread.Subscription,
 ) {
@@ -1002,7 +1001,7 @@ func (handler *threadRoomHandler) serveLiveStreamLoop(
 		if err != nil || !resetExpiry(refreshedExp) {
 			return false
 		}
-		resolvedScope, err := handler.authorizeAccess(ctx, refreshed, projectID, taskID, false)
+		resolvedScope, err := handler.authorizeAccess(ctx, refreshed, projectID, threadID, false)
 		if err != nil || resolvedScope != scope {
 			return false
 		}
@@ -1079,7 +1078,7 @@ func (handler *threadRoomHandler) serveLiveStreamLoop(
 			if isExpired() {
 				return
 			}
-			taskView, err := handler.tasks.Get(ctx, scope, parsedTaskID)
+			taskView, err := handler.tasks.Get(ctx, scope, parsedThreadID)
 			if err != nil {
 				continue
 			}
@@ -1096,7 +1095,7 @@ func (handler *threadRoomHandler) serveLiveStreamLoop(
 			if !revalidate() {
 				return
 			}
-			if taskView, err := handler.tasks.Get(ctx, scope, parsedTaskID); err == nil && isTaskSettled(taskView.State) {
+			if taskView, err := handler.tasks.Get(ctx, scope, parsedThreadID); err == nil && isTaskSettled(taskView.State) {
 				_, archiveRef := handler.collectVerifiedArchiveStages(ctx, scope, taskView)
 				_ = writeThreadSSE(writer, rc, "", api.ThreadSSEEventSettled, api.ThreadSettledEvent{
 					State:      string(taskView.State),
@@ -1131,8 +1130,8 @@ func (handler *threadRoomHandler) newFrameID() (string, error) {
 	return "frm_" + hex.EncodeToString(raw[:]), nil
 }
 
-func isTaskSettled(state task.State) bool {
-	return state == task.StateDone || state == task.StateCancelled
+func isTaskSettled(state thread.State) bool {
+	return state == thread.StateDone || state == thread.StateCancelled
 }
 
 func parseThreadPublishParams(request *http.Request) (bool, error) {
@@ -1289,7 +1288,7 @@ func writeThreadJSON(writer http.ResponseWriter, payload any) {
 	_, _ = writer.Write(encoded)
 }
 
-func collectSystemTaskArchiveKeys(messages []task.Message) ([]kv.Key, string) {
+func collectSystemTaskArchiveKeys(messages []thread.Message) ([]kv.Key, string) {
 	var (
 		keys       []kv.Key
 		seen       map[kv.Key]struct{}

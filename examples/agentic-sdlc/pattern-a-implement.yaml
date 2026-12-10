@@ -4,7 +4,7 @@
 # boilerplate, automatic OpenCode v2 `OPENCODE_CONFIG_CONTENT`), named
 # non-authoritative caches (`/kodema/cache/go-mod`, `/kodema/cache/go-build`),
 # active execution/action LLM budgets, immutable KV handoffs (`kodema kv get` /
-# `kodema kv put`), and `completes_task: false` so Stage 2 (verify + review) and
+# `kodema kv put`), and `completes_thread: false` so Stage 2 (verify + review) and
 # Stage 3 (merge) continue on the same task.
 #
 # Flow: implement (container, loopback LLM proxy) -> outputs.{branch,base,candidate,summary_key}
@@ -12,7 +12,7 @@ inputs:
   - repository
   - base_ref
   - spec_key
-completes_task: false
+completes_thread: false
 budget:
   max_tokens: 300000
   max_cost_usd: 5.0
@@ -40,11 +40,11 @@ actions:
     commands:
       - git clone "$KODEMA_GIT_URL/$(cat /kodema/inputs/repository)" /workspace/repo
       - git -C /workspace/repo fetch origin "$(cat /kodema/inputs/base_ref)"
-      - git -C /workspace/repo checkout -B "work/$KODEMA_TASK" FETCH_HEAD
+      - git -C /workspace/repo checkout -B "work/$KODEMA_THREAD" FETCH_HEAD
       - git -C /workspace/repo rev-parse HEAD > /kodema/outputs/implement/base
       - kodema kv get "$(cat /kodema/inputs/spec_key)" --out /workspace/spec.md
       - cd /workspace/repo && kodema harness exec -- opencode run "Implement /workspace/spec.md and verify unit tests pass"
-      - git -C /workspace/repo push --force-with-lease origin "HEAD:refs/heads/work/$KODEMA_TASK"
-      - printf 'refs/heads/work/%s\n' "$KODEMA_TASK" > /kodema/outputs/implement/branch
+      - git -C /workspace/repo push --force-with-lease origin "HEAD:refs/heads/work/$KODEMA_THREAD"
+      - printf 'refs/heads/work/%s\n' "$KODEMA_THREAD" > /kodema/outputs/implement/branch
       - git -C /workspace/repo rev-parse HEAD > /kodema/outputs/implement/candidate
       - git -C /workspace/repo diff --stat "$(cat /kodema/outputs/implement/base)"..HEAD | kodema kv put --content-type text/plain > /kodema/outputs/implement/summary_key

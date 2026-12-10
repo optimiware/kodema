@@ -33,7 +33,7 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
-  isSettledTaskState,
+  isSettledThreadState,
   taskStateBadgeVariant,
 } from "@/features/sidebar/sidebarState";
 import { desktopGetWithEnvelope } from "@/lib/kodema";
@@ -48,7 +48,7 @@ import {
   type KVGetResult,
 } from "./kvUtils";
 
-type TaskReadResult = components["schemas"]["TaskReadResult"];
+type ThreadReadResult = components["schemas"]["ThreadReadResult"];
 type PipelineSummaryView = components["schemas"]["PipelineSummaryView"];
 type ExecutionListResult = components["schemas"]["ExecutionListResult"];
 type ExecutionSummary = components["schemas"]["ExecutionSummary"];
@@ -60,7 +60,7 @@ export type InspectorTab = "overview" | "artifacts" | "executions";
 export interface InspectorDrawerProps {
   client: KodemaClient;
   projectId: string | null;
-  taskId: string | null;
+  threadId: string | null;
   frames: readonly ThreadFrame[];
   activeTab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
@@ -126,7 +126,7 @@ function RenderedArtifactContent({
 export function InspectorDrawer({
   client,
   projectId,
-  taskId,
+  threadId,
   frames,
   activeTab,
   onTabChange,
@@ -137,7 +137,7 @@ export function InspectorDrawer({
   const isElectron = Boolean(window.kodemaDesktop?.isElectron);
 
   // Overview state
-  const [taskDetail, setTaskDetail] = useState<TaskReadResult | null>(null);
+  const [taskDetail, setTaskDetail] = useState<ThreadReadResult | null>(null);
   const [taskLoading, setTaskLoading] = useState(false);
   const [taskError, setTaskError] = useState<string | null>(null);
   const [completeReason, setCompleteReason] = useState("");
@@ -195,7 +195,7 @@ export function InspectorDrawer({
     taskDetailAbortRef.current?.abort();
     const requestId = ++taskDetailReqIdRef.current;
 
-    if (!taskId) {
+    if (!threadId) {
       setTaskDetail(null);
       setTaskError(null);
       setTaskLoading(false);
@@ -207,8 +207,8 @@ export function InspectorDrawer({
     setTaskLoading(true);
     setTaskError(null);
     try {
-      const detail = await client.get("/api/v1/tasks/{task}", {
-        params: { path: { task: taskId } },
+      const detail = await client.get("/api/v1/threads/{thread}", {
+        params: { path: { thread: threadId } },
         signal: controller.signal,
       });
       if (
@@ -236,7 +236,7 @@ export function InspectorDrawer({
         setTaskLoading(false);
       }
     }
-  }, [client, taskId]);
+  }, [client, threadId]);
 
   useEffect(() => {
     setActionFeedback(null);
@@ -245,7 +245,7 @@ export function InspectorDrawer({
     void loadTaskDetail();
   }, [loadTaskDetail]);
 
-  // Load project pipelines for task.start / pipeline.start
+  // Load project pipelines for thread.start / pipeline.start
   useEffect(() => {
     if (!projectId) {
       setPipelines([]);
@@ -348,7 +348,7 @@ export function InspectorDrawer({
     executionsAbortRef.current?.abort();
     const requestId = ++executionsReqIdRef.current;
 
-    if (!projectId || !taskId) {
+    if (!projectId || !threadId) {
       setExecutions([]);
       setSelectedExecutionId(null);
       setExecutionsLoading(false);
@@ -364,7 +364,7 @@ export function InspectorDrawer({
       if (isElectron) {
         const res = await desktopGetWithEnvelope<ExecutionListResult>(
           `/api/v1/projects/${encodeURIComponent(projectId)}/executions`,
-          { task_id: taskId },
+          { thread_id: threadId },
           "execution.list",
         );
         list = res.executions ?? [];
@@ -373,7 +373,7 @@ export function InspectorDrawer({
           params: { path: { project: projectId } },
           signal: controller.signal,
         });
-        list = (res.executions ?? []).filter((ex) => ex.task_id === taskId);
+        list = (res.executions ?? []).filter((ex) => ex.thread_id === threadId);
       }
       if (
         requestId !== executionsReqIdRef.current ||
@@ -400,7 +400,7 @@ export function InspectorDrawer({
         setExecutionsLoading(false);
       }
     }
-  }, [client, projectId, taskId, isElectron]);
+  }, [client, projectId, threadId, isElectron]);
 
   useEffect(() => {
     if (activeTab === "executions") {
@@ -507,12 +507,12 @@ export function InspectorDrawer({
 
   // Lifecycle mutations
   const handleCompleteTask = async () => {
-    if (!taskId || !taskDetail) return;
+    if (!threadId || !taskDetail) return;
     setActionBusy(true);
     setActionFeedback(null);
     try {
-      await client.post("/api/v1/tasks/{task}/complete", {
-        params: { path: { task: taskId } },
+      await client.post("/api/v1/threads/{thread}/complete", {
+        params: { path: { thread: threadId } },
         body: {
           expected_version: taskDetail.lifecycle_version,
           input: completeReason.trim()
@@ -532,12 +532,12 @@ export function InspectorDrawer({
   };
 
   const handleCancelTask = async () => {
-    if (!taskId || !taskDetail) return;
+    if (!threadId || !taskDetail) return;
     setActionBusy(true);
     setActionFeedback(null);
     try {
-      await client.post("/api/v1/tasks/{task}/cancel", {
-        params: { path: { task: taskId } },
+      await client.post("/api/v1/threads/{thread}/cancel", {
+        params: { path: { thread: threadId } },
         body: {
           expected_version: taskDetail.lifecycle_version,
           input: {},
@@ -558,7 +558,7 @@ export function InspectorDrawer({
       pipelines.find((p) => p.pipeline_id === selectedPipelineId) ?? null;
     const plan = buildStartPipelinePlan({
       projectId,
-      taskId,
+      threadId,
       taskDetail,
       selectedPipeline,
     });
@@ -567,7 +567,7 @@ export function InspectorDrawer({
     setActionFeedback(null);
     try {
       const res =
-        plan.operation === "task.start"
+        plan.operation === "thread.start"
           ? await client.post(plan.path, {
               params: plan.params,
               body: plan.body,
@@ -597,7 +597,7 @@ export function InspectorDrawer({
     }
   };
 
-  const settled = taskDetail ? isSettledTaskState(taskDetail.state) : false;
+  const settled = taskDetail ? isSettledThreadState(taskDetail.state) : false;
 
   return (
     <aside className="flex w-96 shrink-0 flex-col border-l border-border bg-card/40">
@@ -605,7 +605,7 @@ export function InspectorDrawer({
         <span className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
           Inspector
         </span>
-        {taskId && (
+        {threadId && (
           <Button
             type="button"
             size="icon"
@@ -631,7 +631,7 @@ export function InspectorDrawer({
         )}
       </div>
 
-      {!projectId || !taskId ? (
+      {!projectId || !threadId ? (
         <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-muted-foreground">
           Select a task to inspect its overview, KV diffs/artifacts, and
           execution logs.
@@ -698,7 +698,7 @@ export function InspectorDrawer({
                         <div>
                           <div className="text-muted-foreground">Task ID</div>
                           <div className="truncate font-mono text-foreground">
-                            {taskDetail.task_id}
+                            {taskDetail.thread_id}
                           </div>
                         </div>
                         <div>
@@ -840,7 +840,7 @@ export function InspectorDrawer({
                       {/* Start Pipeline */}
                       <div className="space-y-2 rounded-md border border-border/70 bg-muted/20 p-2.5">
                         <div className="text-[11px] font-medium text-foreground">
-                          Start Pipeline ({taskId ? "task.start" : "pipeline.start"})
+                          Start Pipeline ({threadId ? "thread.start" : "pipeline.start"})
                         </div>
                         {pipelines.length > 0 ? (
                           <div className="flex gap-2">

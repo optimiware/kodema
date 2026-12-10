@@ -83,7 +83,7 @@ func TestBobUnionAllowsEngineerAndReviewerWork(t *testing.T) {
 		t.Fatalf("Bob effective roles = %v; want engineer and reviewer (the project row must not hide the tenant row)", roles)
 	}
 
-	for _, allowed := range []authorize.OperationName{"task.create", "execution.request.resolve", "service.create"} {
+	for _, allowed := range []authorize.OperationName{"thread.create", "execution.request.resolve", "service.create"} {
 		if !humanGranted(t, roles, allowed, scope) {
 			t.Errorf("Bob was denied %s; the union must allow both his Engineer and Reviewer work", allowed)
 		}
@@ -108,7 +108,7 @@ func TestCarolUnionKeepsAdminInTheProject(t *testing.T) {
 		t.Fatalf("Carol effective roles = %v; want admin and viewer (the project row must not narrow away admin)", roles)
 	}
 
-	for _, allowed := range []authorize.OperationName{"service.create", "resource.binding.update", "pipeline.apply", "task.read"} {
+	for _, allowed := range []authorize.OperationName{"service.create", "resource.binding.update", "pipeline.apply", "thread.read"} {
 		if !humanGranted(t, roles, allowed, scope) {
 			t.Errorf("Carol was denied %s; the project row must not narrow away her tenant-wide Admin grant", allowed)
 		}
@@ -158,7 +158,7 @@ func TestProjectMemberReadVisibilityAndMutationBoundary(t *testing.T) {
 		"pipeline.read", "pipeline.list",
 		"secret.metadata.read", "secret.metadata.list",
 		"service.list",
-		"task.read", "task.list", "task.history", "task.inbox",
+		"thread.read", "thread.list", "thread.history", "thread.inbox",
 		"execution.inspect", "execution.list", "execution.logs.read",
 		"event.read", "event.subscribe",
 	}
@@ -172,14 +172,14 @@ func TestProjectMemberReadVisibilityAndMutationBoundary(t *testing.T) {
 	}
 	// Pure reviewer cannot mutate pipelines, tasks, secrets or memberships.
 	reviewerRoles := effectiveRolesFor(t, project, nil, member(project, "principal-rev", 1, tenancy.RoleReviewer))
-	for _, denied := range []authorize.OperationName{"pipeline.apply", "pipeline.start", "task.create", "secret.write", "service.create"} {
+	for _, denied := range []authorize.OperationName{"pipeline.apply", "pipeline.start", "thread.create", "secret.write", "service.create"} {
 		if humanGranted(t, reviewerRoles, denied, project) {
 			t.Errorf("pure reviewer was allowed mutation %s", denied)
 		}
 	}
 	// Pure operator cannot create tasks, apply pipelines, or write secrets.
 	operatorRoles := effectiveRolesFor(t, project, nil, member(project, "principal-op", 1, tenancy.RoleOperator))
-	for _, denied := range []authorize.OperationName{"pipeline.apply", "pipeline.start", "task.create", "secret.write", "service.create"} {
+	for _, denied := range []authorize.OperationName{"pipeline.apply", "pipeline.start", "thread.create", "secret.write", "service.create"} {
 		if humanGranted(t, operatorRoles, denied, project) {
 			t.Errorf("pure operator was allowed mutation %s", denied)
 		}

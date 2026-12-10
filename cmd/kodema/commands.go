@@ -256,7 +256,7 @@ func runAgentEntry(ctx context.Context, args []string, stdout, stderr io.Writer)
 	baseURL := flags.String("base-url", envOr("KODEMA_BASE_URL", ""), "public base URL")
 	credentialFile := flags.String("credential-file", envOr("KODEMA_CREDENTIAL_FILE", ""), "mounted execution credential file")
 	project := flags.String("project", envOr("KODEMA_PROJECT", ""), "project identity")
-	task := flags.String("task", envOr("KODEMA_TASK", ""), "task identity")
+	task := flags.String("thread", envOr("KODEMA_THREAD", ""), "task identity")
 	execution := flags.String("execution", envOr("KODEMA_EXECUTION", ""), "execution identity")
 	model := flags.String("model", envOr("KODEMA_MODEL", ""), "model identity")
 	knowledgeRoot := flags.String("knowledge-root", envOr("KODEMA_KNOWLEDGE_ROOT", ""), "rooted knowledge directory")
@@ -298,7 +298,7 @@ func runAgentEntry(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return 2
 	}
 	runInput := agent.RunInput{
-		TaskID:      *task,
+		ThreadID:    *task,
 		ExecutionID: *execution,
 		Model:       *model,
 		Knowledge:   knowledge,
@@ -678,7 +678,7 @@ func runServicesEmailIntake(ctx context.Context, kind, tenant, project, pipeline
 	// Only the committed identities are reported, and only to the injected
 	// stdout: never the message identity, subject, body, envelope, digest or
 	// credential. A failed write is a fixed refusal with a nonzero exit.
-	if _, err := fmt.Fprintf(stdout, "task_id=%s execution_id=%s\n", result.TaskID, result.ExecutionID); err != nil {
+	if _, err := fmt.Fprintf(stdout, "thread_id=%s execution_id=%s\n", result.ThreadID, result.ExecutionID); err != nil {
 		fmt.Fprintln(stderr, "kodema: email intake: writing the result failed")
 		return 1
 	}

@@ -40,11 +40,11 @@ package lifecycle
 //     predecessor's stop before the outage, so it proves dispatch from
 //     persisted state without the broker, not the reply/stop interleaving.
 //
-// Reviewer question discovery: the waiting_task inbox item carries question_id,
+// Reviewer question discovery: the waiting_thread inbox item carries question_id,
 // the question body, references, the task lifecycle version and a Version equal
 // to the outstanding question version. The reply scenario therefore discovers
 // the question through the assigned reviewer's own inbox projection instead of
-// relying on an engineer's task.read.
+// relying on an engineer's thread.read.
 
 import (
 	"fmt"
@@ -238,9 +238,9 @@ func testOutageReply(t *testing.T, harness *factory.Harness) {
 			Image:   harness.Image.Reference,
 			Timeout: containerTimeout,
 			Commands: []string{
-				`test -n "${KODEMA_TASK:-}"`,
-				`test -e /kodema/task.json`,
-				`if [ -s /kodema/task.json ] && grep -q '` + answerMarker + `' /kodema/task.json; then echo restored; exit 0; fi`,
+				`test -n "${KODEMA_THREAD:-}"`,
+				`test -e /kodema/thread.json`,
+				`if [ -s /kodema/thread.json ] && grep -q '` + answerMarker + `' /kodema/thread.json; then echo restored; exit 0; fi`,
 				`echo awaiting-handoff`,
 				`sleep 600`,
 			},
@@ -248,20 +248,20 @@ func testOutageReply(t *testing.T, harness *factory.Harness) {
 	})
 	applied := applyPipeline(t, harness, "outage-reply", document)
 
-	created := harness.MustREST(harness.ProjectToken, "task.create_and_start", api.TaskCreateAndStartRequest{
+	created := harness.MustREST(harness.ProjectToken, "thread.create_and_start", api.ThreadCreateAndStartRequest{
 		ProjectID:  factory.ProjectID,
 		Title:      "Outage handoff",
 		PipelineID: applied.PipelineID,
 	}, nil, "create-outage-reply")
-	var started api.TaskCreateAndStartResult
+	var started api.ThreadCreateAndStartResult
 	harness.Decode(created, &started)
 
 	// The initial execution must be live so the ask has a nonterminal execution
 	// whose stop the reply's dispatch has to wait for.
 	waitRequestRunning(t, harness, started.ExecutionID, "restore")
 
-	current := readTask(t, harness, harness.ProjectToken, started.TaskID)
-	asked := outageAskTaskCurrent(t, harness, harness.ProjectToken, started.TaskID,
+	current := readTask(t, harness, harness.ProjectToken, started.ThreadID)
+	asked := outageAskTaskCurrent(t, harness, harness.ProjectToken, started.ThreadID,
 		"Which candidate should be restored?", "role/reviewer", "ask-outage-reply")
 	if asked.QuestionVersion == 0 || asked.LifecycleVersion <= current.LifecycleVersion {
 		t.Fatalf("ask result = %+v; want a committed question and an advanced lifecycle version past %d",
@@ -272,15 +272,15 @@ func testOutageReply(t *testing.T, harness *factory.Harness) {
 	// its own inbox projection. This is a store read, so it stays available
 	// while the broker is down.
 	reviewerInbox := inboxWaitingTasks(t, harness, harness.ReviewerToken)
-	inboxItem, found := findWaitingTask(reviewerInbox, started.TaskID)
+	inboxItem, found := findWaitingTask(reviewerInbox, started.ThreadID)
 	if !found {
-		t.Fatalf("reviewer inbox has no waiting_task for %q: %+v", started.TaskID, reviewerInbox.Items)
+		t.Fatalf("reviewer inbox has no waiting_thread for %q: %+v", started.ThreadID, reviewerInbox.Items)
 	}
 	if inboxItem.QuestionID != asked.QuestionID || inboxItem.Version != asked.QuestionVersion {
-		t.Fatalf("reviewer waiting_task = %+v; want question %q version %d",
+		t.Fatalf("reviewer waiting_thread = %+v; want question %q version %d",
 			inboxItem, asked.QuestionID, asked.QuestionVersion)
 	}
-	waiting := readTask(t, harness, harness.ProjectToken, started.TaskID)
+	waiting := readTask(t, harness, harness.ProjectToken, started.ThreadID)
 	if waiting.State != "waiting" {
 		t.Fatalf("task state after ask = %q; want waiting", waiting.State)
 	}
@@ -291,7 +291,7 @@ func testOutageReply(t *testing.T, harness *factory.Harness) {
 		t.Fatalf("question assignment = %q; want role/reviewer", waiting.Question.Assignment)
 	}
 	if inboxItem.LifecycleVersion != waiting.LifecycleVersion {
-		t.Fatalf("waiting_task lifecycle version = %d; want the task lifecycle %d",
+		t.Fatalf("waiting_thread lifecycle version = %d; want the task lifecycle %d",
 			inboxItem.LifecycleVersion, waiting.LifecycleVersion)
 	}
 
@@ -314,7 +314,7 @@ func testOutageReply(t *testing.T, harness *factory.Harness) {
 	// predecessor's stop was confirmed before the outage, so dispatch proceeds
 	// with no broker dependency. (The reply-versus-in-progress-stop race is
 	// a separate scenario, not credited here.)
-	replied := replyTaskCurrent(t, harness, harness.ReviewerToken, started.TaskID,
+	replied := replyTaskCurrent(t, harness, harness.ReviewerToken, started.ThreadID,
 		"Restore candidate B. "+answerMarker, "reply-outage-reply")
 	if replied.ExecutionID == "" || replied.ExecutionID == started.ExecutionID {
 		t.Fatalf("reply execution id = %q; want a fresh execution distinct from %q",
@@ -329,15 +329,15 @@ func testOutageReply(t *testing.T, harness *factory.Harness) {
 
 	// The handoff events and the fresh execution's outcome are durable while
 	// the broker is down.
-	requireEvent(t, readRequestEvents(t, harness, "task.created"), "task.created", started.TaskID)
-	requireEvent(t, readRequestEvents(t, harness, "task.question"), "task.question", started.TaskID)
-	requireEvent(t, readRequestEvents(t, harness, "task.reply"), "task.reply", started.TaskID)
+	requireEvent(t, readRequestEvents(t, harness, "thread.created"), "thread.created", started.ThreadID)
+	requireEvent(t, readRequestEvents(t, harness, "thread.question"), "thread.question", started.ThreadID)
+	requireEvent(t, readRequestEvents(t, harness, "thread.reply"), "thread.reply", started.ThreadID)
 	requireEvent(t, readRequestEvents(t, harness, "execution.succeeded"), "execution.succeeded", replied.ExecutionID)
 	requirePendingBacklog(t, harness, outageBaseline)
 	requireBrokerDown(t, harness)
 
 	// The task conversation reflects the answer and exactly one fresh execution.
-	afterReply := readTask(t, harness, harness.ProjectToken, started.TaskID)
+	afterReply := readTask(t, harness, harness.ProjectToken, started.ThreadID)
 	if afterReply.CurrentExecution != replied.ExecutionID {
 		t.Fatalf("task current execution = %q; want %q", afterReply.CurrentExecution, replied.ExecutionID)
 	}
@@ -649,7 +649,7 @@ func requireReceiptCount(t *testing.T, harness *factory.Harness, callerKey strin
 
 // outageAskTaskCurrent asks a conversation question from the latest task read.
 // The running execution advances its own version while it activates and runs,
-// and task.ask internally guards that execution version even though the public
+// and thread.ask internally guards that execution version even though the public
 // request carries only the task lifecycle version, so an ask that races live
 // execution progress is refused with version_conflict. The client can only
 // retry from a fresh read; a refused attempt commits nothing, so each retry uses
@@ -659,31 +659,31 @@ func requireReceiptCount(t *testing.T, harness *factory.Harness, callerKey strin
 // helper retries a fixed number of times with one key, while an outage test
 // must keep retrying across the whole outageWait budget and must fail when the
 // task left "open" under it.
-func outageAskTaskCurrent(t *testing.T, harness *factory.Harness, token, taskID, question, assignment, key string) api.TaskAskResult {
+func outageAskTaskCurrent(t *testing.T, harness *factory.Harness, token, threadID, question, assignment, key string) api.ThreadAskResult {
 	t.Helper()
 	deadline := time.Now().Add(outageWait)
 	for attempt := 0; ; attempt++ {
-		current := readTask(t, harness, token, taskID)
+		current := readTask(t, harness, token, threadID)
 		if current.State != "open" {
-			t.Fatalf("task %s state = %q; want open before ask", taskID, current.State)
+			t.Fatalf("task %s state = %q; want open before ask", threadID, current.State)
 		}
-		result, publicError := harness.REST(token, "task.ask", api.TaskAskRequest{
-			TaskID:     taskID,
+		result, publicError := harness.REST(token, "thread.ask", api.ThreadAskRequest{
+			ThreadID:   threadID,
 			Question:   question,
 			Assignment: assignment,
 		}, &current.LifecycleVersion, fmt.Sprintf("%s-%d", key, attempt))
 		if publicError.Code == api.CodeVersionConflict {
 			if !time.Now().Before(deadline) {
-				t.Fatalf("task.ask did not converge on a current version within %s: %s (%s)",
+				t.Fatalf("thread.ask did not converge on a current version within %s: %s (%s)",
 					outageWait, publicError.Code, publicError.Message)
 			}
 			time.Sleep(10 * time.Millisecond)
 			continue
 		}
 		if publicError.Code != "" {
-			t.Fatalf("task.ask refused: %s (%s)", publicError.Code, publicError.Message)
+			t.Fatalf("thread.ask refused: %s (%s)", publicError.Code, publicError.Message)
 		}
-		var asked api.TaskAskResult
+		var asked api.ThreadAskResult
 		harness.Decode(result, &asked)
 		return asked
 	}
@@ -692,38 +692,38 @@ func outageAskTaskCurrent(t *testing.T, harness *factory.Harness, token, taskID,
 // replyTaskCurrent replies to the outstanding question from the assigned
 // reviewer's own inbox projection. The inbox carries the question_id, the
 // question version and the task lifecycle version, so the reviewer needs no
-// task.read. A stop confirmation can advance the predecessor execution version
+// thread.read. A stop confirmation can advance the predecessor execution version
 // while the reply is composed, so a guard conflict is retried from a fresh
 // inbox read; a refused attempt commits nothing, so the same idempotency key is
 // safe to repeat.
-func replyTaskCurrent(t *testing.T, harness *factory.Harness, replyToken, taskID, answer, key string) api.TaskReplyResult {
+func replyTaskCurrent(t *testing.T, harness *factory.Harness, replyToken, threadID, answer, key string) api.ThreadReplyResult {
 	t.Helper()
 	deadline := time.Now().Add(outageWait)
 	for {
 		inbox := inboxWaitingTasks(t, harness, replyToken)
-		item, found := findWaitingTask(inbox, taskID)
+		item, found := findWaitingTask(inbox, threadID)
 		if !found {
-			t.Fatalf("reviewer inbox has no waiting_task for %s: %+v", taskID, inbox.Items)
+			t.Fatalf("reviewer inbox has no waiting_thread for %s: %+v", threadID, inbox.Items)
 		}
 		lifecycle := item.LifecycleVersion
-		result, publicError := harness.REST(replyToken, "task.reply", api.TaskReplyRequest{
-			TaskID:                  taskID,
+		result, publicError := harness.REST(replyToken, "thread.reply", api.ThreadReplyRequest{
+			ThreadID:                threadID,
 			QuestionID:              item.QuestionID,
 			ExpectedQuestionVersion: item.Version,
 			Answer:                  answer,
 		}, &lifecycle, key)
 		if publicError.Code == api.CodeVersionConflict {
 			if !time.Now().Before(deadline) {
-				t.Fatalf("task.reply did not converge on a current version within %s: %s (%s)",
+				t.Fatalf("thread.reply did not converge on a current version within %s: %s (%s)",
 					outageWait, publicError.Code, publicError.Message)
 			}
 			time.Sleep(10 * time.Millisecond)
 			continue
 		}
 		if publicError.Code != "" {
-			t.Fatalf("task.reply refused: %s (%s)", publicError.Code, publicError.Message)
+			t.Fatalf("thread.reply refused: %s (%s)", publicError.Code, publicError.Message)
 		}
-		var replied api.TaskReplyResult
+		var replied api.ThreadReplyResult
 		harness.Decode(result, &replied)
 		return replied
 	}
@@ -731,7 +731,7 @@ func replyTaskCurrent(t *testing.T, harness *factory.Harness, replyToken, taskID
 
 // taskConversationContains reports whether one conversation message carries the
 // exact text.
-func taskConversationContains(messages []api.TaskMessage, text string) bool {
+func taskConversationContains(messages []api.ThreadMessage, text string) bool {
 	for _, message := range messages {
 		if strings.Contains(message.Body, text) {
 			return true

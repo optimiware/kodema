@@ -96,10 +96,10 @@ func TestAuthorityMembershipUnionPinsBothRows(t *testing.T) {
 	seedUnionMembership(t, fixture, scope, "membership-project-bob", unionPrincipal, 7, tenancy.RoleReviewer)
 
 	locks, err := authorityLocks(context.Background(), fixture.store, fixture.store,
-		[]authorize.AuthorityRead{seatMembershipRead(scope, "task.create", unionPrincipal, tenancy.RoleEngineer)},
+		[]authorize.AuthorityRead{seatMembershipRead(scope, "thread.create", unionPrincipal, tenancy.RoleEngineer)},
 		authorityContext{})
 	if err != nil {
-		t.Fatalf("tenant Engineer + project Reviewer did not grant task.create: %v", err)
+		t.Fatalf("tenant Engineer + project Reviewer did not grant thread.create: %v", err)
 	}
 	requireValidLocks(t, locks)
 	present := locksByRow(t, locks)
@@ -120,7 +120,7 @@ func TestAuthorityMembershipUnionPinsBothRows(t *testing.T) {
 
 	// The project row can only add roles: a Reviewer-only grant also passes.
 	if _, err := authorityLocks(context.Background(), fixture.store, fixture.store,
-		[]authorize.AuthorityRead{seatMembershipRead(scope, "task.reply", unionPrincipal, tenancy.RoleReviewer)},
+		[]authorize.AuthorityRead{seatMembershipRead(scope, "thread.reply", unionPrincipal, tenancy.RoleReviewer)},
 		authorityContext{}); err != nil {
 		t.Fatalf("the project Reviewer row did not grant a reviewer-only operation: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestAuthorityMembershipAbsentRowPinsAbsenceGuard(t *testing.T) {
 	seedUnionMembership(t, fixture, tenantScope(), "membership-tenant-bob", unionPrincipal, 3, tenancy.RoleEngineer)
 
 	locks, err := authorityLocks(context.Background(), fixture.store, fixture.store,
-		[]authorize.AuthorityRead{seatMembershipRead(scope, "task.create", unionPrincipal, tenancy.RoleEngineer)},
+		[]authorize.AuthorityRead{seatMembershipRead(scope, "thread.create", unionPrincipal, tenancy.RoleEngineer)},
 		authorityContext{})
 	if err != nil {
 		t.Fatalf("the tenant-wide Engineer row did not grant the project read: %v", err)
@@ -207,7 +207,7 @@ func TestAuthorityMembershipConfirmsCallerPins(t *testing.T) {
 	seedUnionMembership(t, fixture, tenantScope(), "membership-tenant-bob", unionPrincipal, 3, tenancy.RoleEngineer)
 	seedUnionMembership(t, fixture, scope, "membership-project-bob", unionPrincipal, 7, tenancy.RoleReviewer)
 
-	read := seatMembershipRead(scope, "task.create", unionPrincipal, tenancy.RoleEngineer)
+	read := seatMembershipRead(scope, "thread.create", unionPrincipal, tenancy.RoleEngineer)
 	rows := authorize.MembershipRows{
 		TenantWide: authorize.MembershipRow{
 			RowID: "membership-tenant-bob",
@@ -386,7 +386,7 @@ func TestAuthorityPushServiceAdminDeniesExecutionPrincipal(t *testing.T) {
 	scope := testScope()
 	fixture.seedExecutionForPrincipal(t, scope, testExecution, "", executionPrincipal, executionStateRunning, 1)
 
-	read := executionMembershipRead(scope, authorize.ExecOwnTaskContent)
+	read := executionMembershipRead(scope, authorize.ExecOwnThreadContent)
 	read.Check = authorize.CheckPushServiceAdmin
 	_, err := authorityLocks(context.Background(), fixture.store, fixture.store, []authorize.AuthorityRead{read}, authorityContext{})
 	mustClass(t, err, fault.Forbidden)

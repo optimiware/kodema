@@ -13,7 +13,7 @@ import (
 // effect bookkeeping only: never credentials, approvals or decisions.
 type Checkpoint struct {
 	Version     int       `json:"version"`
-	TaskID      string    `json:"task_id"`
+	ThreadID    string    `json:"thread_id"`
 	ExecutionID string    `json:"execution_id"`
 	Messages    []Message `json:"messages"`
 	Completed   []string  `json:"completed,omitempty"`
@@ -27,7 +27,7 @@ type Checkpoint struct {
 // zero so a context-only checkpoint never carries usage token vocabulary.
 type checkpointWire struct {
 	Version     int       `json:"version"`
-	TaskID      string    `json:"task_id"`
+	ThreadID    string    `json:"thread_id"`
 	ExecutionID string    `json:"execution_id"`
 	Messages    []Message `json:"messages"`
 	Completed   []string  `json:"completed,omitempty"`
@@ -41,7 +41,7 @@ type checkpointWire struct {
 func (checkpoint Checkpoint) MarshalJSON() ([]byte, error) {
 	wire := checkpointWire{
 		Version:     checkpoint.Version,
-		TaskID:      checkpoint.TaskID,
+		ThreadID:    checkpoint.ThreadID,
 		ExecutionID: checkpoint.ExecutionID,
 		Messages:    checkpoint.Messages,
 		Completed:   checkpoint.Completed,
@@ -61,8 +61,8 @@ func (checkpoint Checkpoint) Validate() error {
 	if checkpoint.Version != CheckpointVersion {
 		return fmt.Errorf("checkpoint version %d is not %d", checkpoint.Version, CheckpointVersion)
 	}
-	if !validAgentID(checkpoint.TaskID) {
-		return fmt.Errorf("checkpoint task id %q is invalid", checkpoint.TaskID)
+	if !validAgentID(checkpoint.ThreadID) {
+		return fmt.Errorf("checkpoint task id %q is invalid", checkpoint.ThreadID)
 	}
 	if !validAgentID(checkpoint.ExecutionID) {
 		return fmt.Errorf("checkpoint execution id %q is invalid", checkpoint.ExecutionID)
@@ -144,7 +144,7 @@ func effectIdentity(call ToolRequest) string {
 // ValidateConversation checks that a conversation is a closed, fully
 // correlated provider transcript: every assistant call is answered by exactly
 // one tool message with its id, no turn is left open, provider names reverse to
-// the native grammar, and no restored turn replays the task.ask handoff. A tool
+// the native grammar, and no restored turn replays the thread.ask handoff. A tool
 // message without a call identity and an assistant turn with neither content
 // nor calls are refused: both are the residue of withholding correlation, which
 // cannot be replayed to a provider.
@@ -171,8 +171,8 @@ func ValidateConversation(messages []Message) error {
 				if err != nil {
 					return fmt.Errorf("conversation message %d tool call %q: %w", index, call.ID, err)
 				}
-				if native == "task.ask" {
-					return fmt.Errorf("conversation message %d replays the task.ask handoff", index)
+				if native == "thread.ask" {
+					return fmt.Errorf("conversation message %d replays the thread.ask handoff", index)
 				}
 				open[call.ID] = struct{}{}
 			}

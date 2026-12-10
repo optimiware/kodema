@@ -48,11 +48,11 @@ func TestProtectedFactoryFailedExecutionRetry(t *testing.T) {
 	if applied.PipelineID == "" || applied.Version == 0 {
 		t.Fatalf("pipeline.apply returned %+v; want an admitted pipeline", applied)
 	}
-	taskID, lifecycle, _ := protectedRetryCreateTask(t, fixture, applied.PipelineID)
+	threadID, lifecycle, _ := protectedRetryCreateTask(t, fixture, applied.PipelineID)
 
 	// First attempt: implement, test, a genuine pass, then a real failure in
 	// the integrate action before the protected push.
-	first := protectedRetryRunAttempt(t, fixture, reviewerToken, taskID,
+	first := protectedRetryRunAttempt(t, fixture, reviewerToken, threadID,
 		fixture.engineerToken, "start-protected-retry-first", &lifecycle, base,
 		protectedRetryAttemptOptions{retainPrior: true, failAfterPass: true}, "")
 	if first.finished.State != "failed" {
@@ -82,8 +82,8 @@ func TestProtectedFactoryFailedExecutionRetry(t *testing.T) {
 		t.Fatalf("retained prior ref = %q; want the first candidate %q", got, first.candidate)
 	}
 
-	firstTask := waitProtectedGoldenTask(t, fixture, fixture.engineerToken, taskID,
-		"task open with the failed first execution", func(read api.TaskReadResult) bool {
+	firstTask := waitProtectedGoldenTask(t, fixture, fixture.engineerToken, threadID,
+		"task open with the failed first execution", func(read api.ThreadReadResult) bool {
 			return read.State == "open" && read.CurrentExecution == first.executionID
 		})
 	if len(firstTask.ExecutionHistory) != 1 || firstTask.ExecutionHistory[0] != first.executionID {
@@ -91,19 +91,19 @@ func TestProtectedFactoryFailedExecutionRetry(t *testing.T) {
 	}
 
 	// The operator discovers the failed task through its own inbox item, reads
-	// the task directly via task.read (project read boundary), and retries at
+	// the task directly via thread.read (project read boundary), and retries at
 	// exactly that lifecycle version.
-	failedItem := protectedRetryFailedTask(t, fixture, taskID)
-	failedTask := readProtectedGoldenTask(t, fixture, fixture.OperatorToken, taskID)
+	failedItem := protectedRetryFailedTask(t, fixture, threadID)
+	failedTask := readProtectedGoldenTask(t, fixture, fixture.OperatorToken, threadID)
 	if failedItem.Version != failedTask.LifecycleVersion {
-		t.Fatalf("failed_task Version = %d; want the task lifecycle version %d",
+		t.Fatalf("failed_thread Version = %d; want the task lifecycle version %d",
 			failedItem.Version, failedTask.LifecycleVersion)
 	}
 	if failedItem.ExecutionID != "" || failedItem.ActionID != "" || failedItem.Assignment != "" {
-		t.Fatalf("failed_task item carries execution/action/assignment identity: %+v", failedItem)
+		t.Fatalf("failed_thread item carries execution/action/assignment identity: %+v", failedItem)
 	}
 
-	retry := protectedRetryRunAttempt(t, fixture, reviewerToken, taskID,
+	retry := protectedRetryRunAttempt(t, fixture, reviewerToken, threadID,
 		fixture.OperatorToken, "start-protected-retry-operator", &failedItem.Version, base,
 		protectedRetryAttemptOptions{probePrior: true, finish: true}, first.candidate)
 	if retry.executionID == first.executionID {
@@ -190,8 +190,8 @@ func TestProtectedFactoryFailedExecutionRetry(t *testing.T) {
 			first.integrateAction, unchangedAction)
 	}
 
-	finalTask := waitProtectedGoldenTask(t, fixture, fixture.engineerToken, taskID,
-		"task done after the retry integrated its own candidate", func(read api.TaskReadResult) bool {
+	finalTask := waitProtectedGoldenTask(t, fixture, fixture.engineerToken, threadID,
+		"task done after the retry integrated its own candidate", func(read api.ThreadReadResult) bool {
 			return read.State == "done" && read.CurrentExecution == retry.executionID
 		})
 	if len(finalTask.ExecutionHistory) != 2 ||
@@ -216,7 +216,7 @@ func TestProtectedFactoryForeignAndPriorExecutionApprovalRefused(t *testing.T) {
 }
 
 // testProtectedRetryForeignApprovalRefused creates a genuine pass for exactly
-// the victim's effect in an unrelated task-free execution, then proves the
+// the victim's effect in an unrelated thread-free execution, then proves the
 // victim's protected push is refused and its live credential still writes a
 // granted work ref.
 func testProtectedRetryForeignApprovalRefused(t *testing.T) {
@@ -233,8 +233,8 @@ func testProtectedRetryForeignApprovalRefused(t *testing.T) {
 	if applied.PipelineID == "" || applied.Version == 0 {
 		t.Fatalf("pipeline.apply returned %+v; want an admitted pipeline", applied)
 	}
-	taskID, lifecycle, _ := protectedRetryCreateTask(t, fixture, applied.PipelineID)
-	victimID := protectedRetryStartTask(t, fixture, fixture.engineerToken, taskID,
+	threadID, lifecycle, _ := protectedRetryCreateTask(t, fixture, applied.PipelineID)
+	victimID := protectedRetryStartTask(t, fixture, fixture.engineerToken, threadID,
 		"start-protected-retry-foreign-victim", &lifecycle)
 
 	// Implement and test for real.
@@ -316,9 +316,9 @@ func testProtectedRetryPriorApprovalRefused(t *testing.T) {
 	if applied.PipelineID == "" || applied.Version == 0 {
 		t.Fatalf("pipeline.apply returned %+v; want an admitted pipeline", applied)
 	}
-	taskID, lifecycle, _ := protectedRetryCreateTask(t, fixture, applied.PipelineID)
+	threadID, lifecycle, _ := protectedRetryCreateTask(t, fixture, applied.PipelineID)
 
-	first := protectedRetryRunAttempt(t, fixture, reviewerToken, taskID,
+	first := protectedRetryRunAttempt(t, fixture, reviewerToken, threadID,
 		fixture.engineerToken, "start-protected-retry-prior-first", &lifecycle, base,
 		protectedRetryAttemptOptions{retainPrior: true, failAfterPass: true}, "")
 	if first.finished.State != "failed" {
@@ -334,21 +334,21 @@ func testProtectedRetryPriorApprovalRefused(t *testing.T) {
 		t.Fatalf("retained prior ref = %q; want the prior candidate %q", got, first.candidate)
 	}
 
-	firstTask := waitProtectedGoldenTask(t, fixture, fixture.engineerToken, taskID,
-		"task open with the failed prior execution", func(read api.TaskReadResult) bool {
+	firstTask := waitProtectedGoldenTask(t, fixture, fixture.engineerToken, threadID,
+		"task open with the failed prior execution", func(read api.ThreadReadResult) bool {
 			return read.State == "open" && read.CurrentExecution == first.executionID
 		})
 	if len(firstTask.ExecutionHistory) != 1 || firstTask.ExecutionHistory[0] != first.executionID {
 		t.Fatalf("prior task history = %v; want exactly [%s]", firstTask.ExecutionHistory, first.executionID)
 	}
-	failedItem := protectedRetryFailedTask(t, fixture, taskID)
-	failedTask := readProtectedGoldenTask(t, fixture, fixture.engineerToken, taskID)
+	failedItem := protectedRetryFailedTask(t, fixture, threadID)
+	failedTask := readProtectedGoldenTask(t, fixture, fixture.engineerToken, threadID)
 	if failedItem.Version != failedTask.LifecycleVersion {
-		t.Fatalf("failed_task Version = %d; want the task lifecycle version %d",
+		t.Fatalf("failed_thread Version = %d; want the task lifecycle version %d",
 			failedItem.Version, failedTask.LifecycleVersion)
 	}
 
-	retry := protectedRetryRunAttempt(t, fixture, reviewerToken, taskID,
+	retry := protectedRetryRunAttempt(t, fixture, reviewerToken, threadID,
 		fixture.OperatorToken, "start-protected-retry-prior-operator", &failedItem.Version, base,
 		protectedRetryAttemptOptions{probePrior: true, stopAfterProbe: true}, first.candidate)
 	if retry.executionID == first.executionID {

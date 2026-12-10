@@ -24,11 +24,11 @@ flowchart LR
 | Need | Start here | Why |
 |---|---|---|
 | **Bootstrap a full 3-pipeline SDLC in minutes** | [`sdlc/README.md`](sdlc/README.md) (or `kodema pipeline init`) | Canonical **implement → verify → review → same-execution rebase/merge → build → publish** boilerplate — zero `service/merge-coordinator` required. |
-| Understand the simplest task-free run | [`pipelines/plain.yaml`](pipelines/plain.yaml) | Ordinary container action with zero inputs or tasks. |
+| Understand the simplest thread-free run | [`pipelines/plain.yaml`](pipelines/plain.yaml) | Ordinary container action with zero inputs or tasks. |
 | Run a coding agent in an ephemeral container | [`pipelines/external-harness.yaml`](pipelines/external-harness.yaml) | Uses `kodema harness exec -- <cmd>` (rotation-safe loopback LLM proxy, zero CA boilerplate, active budgets). |
 | Mount reusable Git helper scripts on `PATH` | [`pipelines/scripts-mount.yaml`](pipelines/scripts-mount.yaml) | Top-level & action-level `scripts:` mounts at `/kodema/scripts`, `expected_base: auto`, and `kodema step` helpers. |
 | Pause for human sign-off (keep `/workspace`) | [`pipelines/planned-review.yaml`](pipelines/planned-review.yaml) | Planned `request: role/reviewer` gate with immutable subject bindings. |
-| Ask a human an unplanned question mid-run | [`pipelines/task-handoff.yaml`](pipelines/task-handoff.yaml) | Persists durable context, calls `task.ask` (cancelling the run), resumes in a fresh execution after `task.reply`. |
+| Ask a human an unplanned question mid-run | [`pipelines/thread-handoff.yaml`](pipelines/thread-handoff.yaml) | Persists durable context, calls `thread.ask` (cancelling the run), resumes in a fresh execution after `thread.reply`. |
 | Run advanced Agentic SDLC patterns & merge queues | [`agentic-sdlc/README.md`](agentic-sdlc/README.md) | Patterns A (in-container + optional high-concurrency `service/merge-coordinator` queue), B (worktree harness services + `kodema agent up` / `task chat`), and C (polyglot MCP sandboxes). |
 | Build, test, promote, and roll back OCI images | [`delivery/README.md`](delivery/README.md) | Digest-pinned external-registry delivery without rebuilding on promote, retry, or rollback. |
 | Compose pipelines from reusable templates | [`templates/README.md`](templates/README.md) | Compile-time `uses:` templates (built-in `kodema/*@v1`, local `./`, and tenant Git `git://<repo>/<path>@<ref>` with auto-pinned `scripts:`). |
@@ -45,18 +45,18 @@ Generate a customized copy offline into any repository with `kodema pipeline ini
 | File | Stage | Highlights |
 |---|---|---|
 | [`sdlc/README.md`](sdlc/README.md) | Methodology & walkthrough | Why 3 pipelines, same-execution review + rebase/merge (no `service/merge-coordinator`), dry-run & customization guide |
-| [`sdlc/implement.yaml`](sdlc/implement.yaml) | Stage 1 of 3 (`completes_task: false`) | Work branch checkout/resume, optional KV spec, agent swap-in guide, pushes `refs/heads/work/$KODEMA_TASK` |
-| [`sdlc/verify-and-merge.yaml`](sdlc/verify-and-merge.yaml) | Stage 2 of 3 (`completes_task: false`) | `verify` (`kodema step capture`) → `review` (`kodema/review-gate@v1`, `expected_base: auto`) → same-execution `merge` (`kodema/merge-main@v1`, `rebase: true`) |
-| [`sdlc/build-and-publish.yaml`](sdlc/build-and-publish.yaml) | Stage 3 of 3 (`completes_task: true`) | Build once → optional `role/operator` gate → publish immutable artifact; includes commented `on.push` CD header |
+| [`sdlc/implement.yaml`](sdlc/implement.yaml) | Stage 1 of 3 (`completes_thread: false`) | Work branch checkout/resume, optional KV spec, agent swap-in guide, pushes `refs/heads/work/$KODEMA_THREAD` |
+| [`sdlc/verify-and-merge.yaml`](sdlc/verify-and-merge.yaml) | Stage 2 of 3 (`completes_thread: false`) | `verify` (`kodema step capture`) → `review` (`kodema/review-gate@v1`, `expected_base: auto`) → same-execution `merge` (`kodema/merge-main@v1`, `rebase: true`) |
+| [`sdlc/build-and-publish.yaml`](sdlc/build-and-publish.yaml) | Stage 3 of 3 (`completes_thread: true`) | Build once → optional `role/operator` gate → publish immutable artifact; includes commented `on.push` CD header |
 
 ### 2. Core pipeline primitives ([`pipelines/`](pipelines/))
 
 | Pipeline | Demonstrates | Flow |
 |---|---|---|
-| [`plain.yaml`](pipelines/plain.yaml) | Task-free container work, pipeline `env`, unshadowable `KODEMA_*` vars | `inspect` |
+| [`plain.yaml`](pipelines/plain.yaml) | Thread-free container work, pipeline `env`, unshadowable `KODEMA_*` vars | `inspect` |
 | [`push-test.yaml`](pipelines/push-test.yaml) | `on.push` exact-ref Git trigger and exact push input set | `test` |
 | [`planned-review.yaml`](pipelines/planned-review.yaml) | Planned `role/reviewer` gate referencing an earlier output | `build` → `review` |
-| [`task-handoff.yaml`](pipelines/task-handoff.yaml) | Unplanned conversation ask (`task.read` + `task.ask`) with durable commit/digest refs | `persist` → `ask` |
+| [`thread-handoff.yaml`](pipelines/thread-handoff.yaml) | Unplanned conversation ask (`thread.read` + `thread.ask`) with durable commit/digest refs | `persist` → `ask` |
 | [`service-response.yaml`](pipelines/service-response.yaml) | Delegating a request action to an explicit `service/<id>` with declared outputs | `respond` |
 | [`external-harness.yaml`](pipelines/external-harness.yaml) | In-container coding agent wrapped with `kodema harness exec`, caches, and LLM budgets | `prepare` → `harness` |
 | [`scripts-mount.yaml`](pipelines/scripts-mount.yaml) | Git-backed `scripts:` mounts (`/kodema/scripts` on `PATH`), `expected_base: auto`, and `kodema step` helpers | `check` → `review` |
@@ -65,7 +65,7 @@ Generate a customized copy offline into any repository with `kodema pipeline ini
 
 | File | Pattern | Highlights |
 |---|---|---|
-| [`implement-stage.yaml`](pipelines/implement-stage.yaml) | Two-stage task (Stage 1) | `plan` → `code` → `push` with `completes_task: false` |
+| [`implement-stage.yaml`](pipelines/implement-stage.yaml) | Two-stage task (Stage 1) | `plan` → `code` → `push` with `completes_thread: false` |
 | [`integrate-stage.yaml`](pipelines/integrate-stage.yaml) | Two-stage task (Stage 2) | `rebase` → `build` → `review` → `merge` (`merge_coordinator`) → `deploy` |
 | [`pattern-a-implement.yaml`](agentic-sdlc/pattern-a-implement.yaml) | Pattern A (Stage 1) | In-container `kodema harness exec`, KV spec/summary, caches, budgets |
 | [`pattern-a-verify-review.yaml`](agentic-sdlc/pattern-a-verify-review.yaml) | Pattern A (Stage 2) | Deterministic `go test -race`, KV test report, 3-way `role/reviewer` gate |

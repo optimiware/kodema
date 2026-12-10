@@ -60,11 +60,11 @@ container action is given the same things:
 | A harness needs | Kodema provides |
 |---|---|
 | The code | `/workspace`, shared by the actions of one execution and kept across approval waits, plus optional non-authoritative named dependency caches (`caches: [...]`) mounted at `/kodema/cache/<name>` per project. |
-| The task | `/kodema/task/` (`title`, `description`, `metadata.json`, `spec.json`), `/kodema/task.json` (shared task conversation updated via `kodema task comment`, `kodema task prompt`, `kodema task chat`, and automatic KV transcript write-back), inputs (including optional defaults and `expected_base: auto`) and earlier outputs as files, plus the project-scoped immutable KV store (`kodema kv put` / `kodema kv get`, `kv:sha256:...`, up to 16 MiB) for large specs, plans, and review reports. |
+| The task | `/kodema/thread/` (`title`, `description`, `metadata.json`, `spec.json`), `/kodema/thread.json` (shared task conversation updated via `kodema thread comment`, `kodema thread prompt`, `kodema thread chat`, and automatic KV transcript write-back), inputs (including optional defaults and `expected_base: auto`) and earlier outputs as files, plus the project-scoped immutable KV store (`kodema kv put` / `kodema kv get`, `kv:sha256:...`, up to 16 MiB) for large specs, plans, and review reports. |
 | An identity | `/kodema/secrets/KODEMA_TOKEN`, an execution credential that is renewed automatically during long runs and revoked while the execution waits for a decision or ends. |
 | Tools & scripts | `/kodema/bin/kodema` on `PATH` (`step`, `harness exec`, `kv`, `sandbox serve`, `docs`, `context`, `output push`, `git credential`), plus immutable Git-backed `scripts:` mounts projected read-only at `/kodema/scripts` on `PATH` (SHA-pinned at admission). Git authenticates as the execution automatically when the workload Git endpoint is configured. |
 | A model | The native credential-injecting LLM proxy (`/llm/<provider>/*`, supporting `Authorization`, `x-api-key`, and `x-goog-api-key`) with live token/USD budgets (`budget: {max_tokens, max_cost_usd}`). Wrap any harness with `kodema harness exec -- <cmd>` for rotation-safe loopback proxying and zero CA boilerplate; provider keys stay in the control plane. |
-| A person | Planned `request` gates (`pass`, `revise`, or `fail`, minting immutable cross-execution Decision IDs on `pass`), unplanned `task.ask` / `task.reply` conversation handoffs across fresh executions, and live shared task threads (`kodema task prompt` / `kodema task chat`). |
+| A person | Planned `request` gates (`pass`, `revise`, or `fail`, minting immutable cross-execution Decision IDs on `pass`), unplanned `thread.ask` / `thread.reply` conversation handoffs across fresh executions, and live shared task threads (`kodema thread prompt` / `kodema thread chat`). |
 
 Compose pipelines from plain container/request actions, built-in `kodema step` helpers, Git-backed `scripts:` mounts, and compile-time `uses:` templates (built-in `kodema/*@v1`, local `./`, and tenant Git `git://<repo>/<path>@<ref>`):
 
@@ -81,7 +81,7 @@ actions:
     uses: kodema/opencode@v1
     with:
       image: registry.example.com/coding-agent@sha256:…   # the harness is this image
-      prompt: "Implement /kodema/task/spec.json and verify tests pass."
+      prompt: "Implement /kodema/thread/spec.json and verify tests pass."
   - name: verify
     uses: kodema/verify-go@v1
     with:
@@ -207,15 +207,15 @@ builds**:
    or `pi`) and work with teammates and agents on durable task threads:
    ```sh
    kodema agent up --kind claude --model claude-sonnet-4-6   # or --kind opencode|codex|pi
-   kodema task create --title "Add checkout validation"
-   kodema task prompt <task-id> "Draft an implementation plan" --mode plan
-   kodema task comment <task-id> "Focus on empty-cart edge cases"
-   kodema task chat <task-id>                                # interactive live thread loop
+   kodema thread create --title "Add checkout validation"
+   kodema thread prompt <task-id> "Draft an implementation plan" --mode plan
+   kodema thread comment <task-id> "Focus on empty-cart edge cases"
+   kodema thread chat <task-id>                                # interactive live thread loop
    ```
    Or drive the exact same tasks, KV specs, pipelines, and 3-way reviews over
-   MCP (`task_create`, `pipeline_apply`, `pipeline_start`, `kv_put`/`kv_get`,
-   `execution_inspect`, `execution_logs_read`, `task_reply`,
-   `execution_request_resolve` with `pass|revise|fail`, and `task_complete`).
+   MCP (`thread_create`, `pipeline_apply`, `pipeline_start`, `kv_put`/`kv_get`,
+   `execution_inspect`, `execution_logs_read`, `thread_reply`,
+   `execution_request_resolve` with `pass|revise|fail`, and `thread_complete`).
 5. **Graduate smoothly to 24/7 automation:**
    The exact same tasks, KV artifacts, and pipelines move unchanged from
    interactive harness orchestration to always-on `kodsvc.` services:

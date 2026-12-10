@@ -35,7 +35,7 @@ type recordedKVPut struct {
 }
 
 type recordedComment struct {
-	TaskID          string
+	ThreadID        string
 	Body            string
 	References      []string
 	ExpectedVersion uint64
@@ -46,7 +46,7 @@ type mockHandler struct {
 	mu                     sync.Mutex
 	inboxItems             []api.InboxItem
 	executions             map[string]api.ExecutionInspectResult
-	task                   api.TaskReadResult
+	task                   api.ThreadReadResult
 	kvStore                map[string][]byte
 	kvPuts                 []recordedKVPut
 	comments               []recordedComment
@@ -73,7 +73,7 @@ func (h *mockHandler) Invoke(_ context.Context, inv api.Invocation) (api.Result,
 
 	switch inv.Operation {
 	case servicekit.OperationInbox:
-		return encode(api.TaskInboxResult{Items: append([]api.InboxItem(nil), h.inboxItems...)}), nil
+		return encode(api.ThreadInboxResult{Items: append([]api.InboxItem(nil), h.inboxItems...)}), nil
 	case servicekit.OperationInspect:
 		var req api.ExecutionInspectRequest
 		_ = json.Unmarshal(inv.Request.Input, &req)
@@ -82,7 +82,7 @@ func (h *mockHandler) Invoke(_ context.Context, inv api.Invocation) (api.Result,
 			return api.Result{}, &api.Error{Code: api.CodeNotFound, Message: "not found"}
 		}
 		return encode(exec), nil
-	case OperationTaskRead:
+	case OperationThreadRead:
 		return encode(h.task), nil
 	case OperationKVGet:
 		var req api.KVGetRequest
@@ -120,27 +120,27 @@ func (h *mockHandler) Invoke(_ context.Context, inv api.Invocation) (api.Result,
 			ContentType: req.ContentType,
 			CreatedAt:   time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC),
 		}), nil
-	case OperationTaskComment:
+	case OperationThreadComment:
 		if h.commentConflictsRemain > 0 {
 			h.commentConflictsRemain--
 			h.task.ContentVersion++
 			return api.Result{}, &api.Error{Code: api.CodeVersionConflict, Message: "stale version"}
 		}
-		var req api.TaskCommentRequest
+		var req api.ThreadCommentRequest
 		_ = json.Unmarshal(inv.Request.Input, &req)
 		var exp uint64
 		if inv.Request.ExpectedVersion != nil {
 			exp = *inv.Request.ExpectedVersion
 		}
 		h.comments = append(h.comments, recordedComment{
-			TaskID:          req.TaskID,
+			ThreadID:        req.ThreadID,
 			Body:            req.Body,
 			References:      append([]string(nil), req.References...),
 			ExpectedVersion: exp,
 			IdempotencyKey:  inv.Request.IdempotencyKey,
 		})
 		h.task.ContentVersion++
-		return encode(api.TaskCommentResult{
+		return encode(api.ThreadCommentResult{
 			ContentVersion:   h.task.ContentVersion,
 			LifecycleVersion: h.task.LifecycleVersion,
 		}), nil
@@ -193,14 +193,14 @@ type fakeWorktrees struct {
 	workdir  string
 }
 
-func (w *fakeWorktrees) Prepare(_ context.Context, repository, taskID, _ string) (WorktreeCheckout, error) {
+func (w *fakeWorktrees) Prepare(_ context.Context, repository, threadID, _ string) (WorktreeCheckout, error) {
 	w.mu.Lock()
 	w.prepared++
 	w.mu.Unlock()
 	return WorktreeCheckout{
 		Repository:   repository,
-		TaskID:       taskID,
-		Branch:       "refs/heads/work/" + taskID,
+		ThreadID:     threadID,
+		Branch:       "refs/heads/work/" + threadID,
 		WorktreePath: w.workdir,
 		BaseCommit:   strings.Repeat("a", 40),
 	}, nil
@@ -231,15 +231,15 @@ func TestAdapterChatLiveEventsRedactionAndCommentRetry(t *testing.T) {
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	h := newMockHandler()
 	h.commentConflictsRemain = 2
-	h.task = api.TaskReadResult{
-		TaskID:           "task-chat-1",
+	h.task = api.ThreadReadResult{
+		ThreadID:         "task-chat-1",
 		Title:            "Design Q&A",
 		Description:      "Explain proxy token sk-secret1234567890abcdef",
 		State:            "open",
 		ContentVersion:   4,
 		LifecycleVersion: 1,
 		Initiator:        "oidc-alice",
-		Messages: []api.TaskMessage{
+		Messages: []api.ThreadMessage{
 			{Author: "oidc-alice", Body: "How does routing work?", At: now.Add(-time.Minute)},
 		},
 	}
@@ -247,7 +247,7 @@ func TestAdapterChatLiveEventsRedactionAndCommentRetry(t *testing.T) {
 	deadline := now.Add(10 * time.Minute)
 	h.inboxItems = []api.InboxItem{{
 		Kind:        servicekit.RequestInboxKind,
-		TaskID:      "task-chat-1",
+		ThreadID:    "task-chat-1",
 		ExecutionID: "exec-chat-1",
 		ActionID:    "act-chat-1",
 		Assignment:  "service/claude-svc",
@@ -258,7 +258,7 @@ func TestAdapterChatLiveEventsRedactionAndCommentRetry(t *testing.T) {
 	}}
 	h.executions["exec-chat-1"] = api.ExecutionInspectResult{
 		ExecutionID: "exec-chat-1",
-		TaskID:      "task-chat-1",
+		ThreadID:    "task-chat-1",
 		State:       "running",
 		Version:     1,
 		Cleanup:     api.ExecutionCleanup{State: "none"},
@@ -332,7 +332,7 @@ func TestAdapterChatLiveEventsRedactionAndCommentRetry(t *testing.T) {
 		t.Fatalf("expected live tool_use event in event.publish, got %d events", len(h.events))
 	}
 
-	// Verify KV transcript is redacted and zero duplicate task.comment dual-writes occurred.
+	// Verify KV transcript is redacted and zero duplicate thread.comment dual-writes occurred.
 	if len(h.kvPuts) != 1 {
 		t.Fatalf("kvPuts = %d; want 1", len(h.kvPuts))
 	}
@@ -343,10 +343,10 @@ func TestAdapterChatLiveEventsRedactionAndCommentRetry(t *testing.T) {
 		}
 	}
 	if len(h.comments) != 0 {
-		t.Fatalf("comments = %d; want 0 (no duplicate task.comment dual-writing)", len(h.comments))
+		t.Fatalf("comments = %d; want 0 (no duplicate thread.comment dual-writing)", len(h.comments))
 	}
 
-	// Verify resolve outputs and persisted TaskState.
+	// Verify resolve outputs and persisted ThreadState.
 	if len(h.resolves) != 1 || h.resolves[0].Decision != servicekit.DecisionPass {
 		t.Fatalf("resolves = %+v; want 1 pass", h.resolves)
 	}
@@ -358,7 +358,7 @@ func TestAdapterChatLiveEventsRedactionAndCommentRetry(t *testing.T) {
 func TestAdapterSessionReuseAutoFreshOnFixAndPostBudgetExceeded(t *testing.T) {
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	h := newMockHandler()
-	h.task = api.TaskReadResult{TaskID: "task-flow-1", Title: "Build feature", State: "open", ContentVersion: 1, LifecycleVersion: 1, Initiator: "oidc-alice"}
+	h.task = api.ThreadReadResult{ThreadID: "task-flow-1", Title: "Build feature", State: "open", ContentVersion: 1, LifecycleVersion: 1, Initiator: "oidc-alice"}
 	wt := &fakeWorktrees{workdir: t.TempDir()}
 	store, err := NewFileStateStore(t.TempDir())
 	if err != nil {
@@ -435,7 +435,7 @@ func TestAdapterSessionReuseAutoFreshOnFixAndPostBudgetExceeded(t *testing.T) {
 		h.mu.Lock()
 		h.inboxItems = []api.InboxItem{{
 			Kind:        servicekit.RequestInboxKind,
-			TaskID:      "task-flow-1",
+			ThreadID:    "task-flow-1",
 			ExecutionID: execID,
 			ActionID:    actID,
 			Assignment:  "service/codex-svc",
@@ -446,7 +446,7 @@ func TestAdapterSessionReuseAutoFreshOnFixAndPostBudgetExceeded(t *testing.T) {
 		}}
 		h.executions[execID] = api.ExecutionInspectResult{
 			ExecutionID: execID,
-			TaskID:      "task-flow-1",
+			ThreadID:    "task-flow-1",
 			State:       "running",
 			Version:     1,
 			Cleanup:     api.ExecutionCleanup{State: "none"},
@@ -515,7 +515,7 @@ func TestAdapterLiveSSECancellationAbortsDriver(t *testing.T) {
 	subj := makeSubject("mode", "chat")
 	h.inboxItems = []api.InboxItem{{
 		Kind:        servicekit.RequestInboxKind,
-		TaskID:      "task-cancel-1",
+		ThreadID:    "task-cancel-1",
 		ExecutionID: "exec-cancel-1",
 		ActionID:    "act-cancel-1",
 		Assignment:  "service/pi-svc",
@@ -525,7 +525,7 @@ func TestAdapterLiveSSECancellationAbortsDriver(t *testing.T) {
 	}}
 	h.executions["exec-cancel-1"] = api.ExecutionInspectResult{
 		ExecutionID: "exec-cancel-1",
-		TaskID:      "task-cancel-1",
+		ThreadID:    "task-cancel-1",
 		State:       "running",
 		Version:     1,
 		Cleanup:     api.ExecutionCleanup{State: "none"},
@@ -617,8 +617,8 @@ func TestAdapterTextDeltasDoNotExhaustLiveStreamEventCap(t *testing.T) {
 	h := newMockHandler()
 	deadline := now.Add(10 * time.Minute)
 	subj := makeSubject("mode", "chat")
-	h.task = api.TaskReadResult{
-		TaskID:           "task-delta-1",
+	h.task = api.ThreadReadResult{
+		ThreadID:         "task-delta-1",
 		Title:            "Delta Cap Test",
 		State:            "open",
 		ContentVersion:   1,
@@ -627,7 +627,7 @@ func TestAdapterTextDeltasDoNotExhaustLiveStreamEventCap(t *testing.T) {
 	}
 	h.inboxItems = []api.InboxItem{{
 		Kind:        servicekit.RequestInboxKind,
-		TaskID:      "task-delta-1",
+		ThreadID:    "task-delta-1",
 		ExecutionID: "exec-delta-1",
 		ActionID:    "act-delta-1",
 		Assignment:  "service/claude-svc",
@@ -638,7 +638,7 @@ func TestAdapterTextDeltasDoNotExhaustLiveStreamEventCap(t *testing.T) {
 	}}
 	h.executions["exec-delta-1"] = api.ExecutionInspectResult{
 		ExecutionID: "exec-delta-1",
-		TaskID:      "task-delta-1",
+		ThreadID:    "task-delta-1",
 		State:       "running",
 		Version:     1,
 		Cleanup:     api.ExecutionCleanup{State: "none"},

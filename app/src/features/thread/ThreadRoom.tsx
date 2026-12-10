@@ -5,7 +5,7 @@ import {
   createOptimisticFrame,
   postLivePulse,
   postThreadFrame,
-  streamTaskThread,
+  streamThread,
   type KodemaClient,
   type ThreadFrame,
 } from "@kodema/sdk";
@@ -40,9 +40,9 @@ import {
 import { ThreadComposer } from "@/features/composer/ThreadComposer";
 import { parseKvUri } from "@/features/inspector/kvUtils";
 import {
-  isSettledTaskState,
+  isSettledThreadState,
   taskStateBadgeVariant,
-  type SidebarTaskItem,
+  type SidebarThreadItem,
 } from "@/features/sidebar/sidebarState";
 import { MarkdownBody } from "./MarkdownBody";
 import { ThreadFrameRow } from "./ThreadFrameRow";
@@ -55,7 +55,7 @@ import {
 export interface ThreadRoomProps {
   client: KodemaClient;
   projectId: string | null;
-  task: SidebarTaskItem | null;
+  task: SidebarThreadItem | null;
   currentPrincipalId: string;
   onSelectKvRef: (kvUri: string) => void;
   onFramesChange?: (frames: readonly ThreadFrame[]) => void;
@@ -83,7 +83,7 @@ export function ThreadRoom({
   const isNearBottomRef = useRef(true);
   isNearBottomRef.current = isNearBottom;
 
-  const taskId = task?.task_id ?? null;
+  const threadId = task?.thread_id ?? null;
 
   // Notify parent (for Inspector KV artifact list) whenever committed frames update
   useEffect(() => {
@@ -116,7 +116,7 @@ export function ThreadRoom({
     setIsNearBottom(true);
     setUnreadBelowCount(0);
 
-    if (!projectId || !taskId) {
+    if (!projectId || !threadId) {
       return;
     }
 
@@ -146,7 +146,7 @@ export function ThreadRoom({
 
     const run = async () => {
       try {
-        for await (const evt of streamTaskThread(client, projectId, taskId, {
+        for await (const evt of streamThread(client, projectId, threadId, {
           afterSeq: 0,
           live: true,
           signal: controller.signal,
@@ -221,7 +221,7 @@ export function ThreadRoom({
       deltaBatcher.dispose();
       presenceTracker.clear();
     };
-  }, [client, projectId, taskId]);
+  }, [client, projectId, threadId]);
 
   // Stick to bottom when new frames or streaming deltas arrive while near bottom
   useEffect(() => {
@@ -254,12 +254,12 @@ export function ThreadRoom({
       optFrame: ThreadDisplayFrame,
       parsed: ParsedComposerSubmission,
     ) => {
-      if (!projectId || !taskId) return;
+      if (!projectId || !threadId) return;
       try {
         const ack = await postThreadFrame(
           client,
           projectId,
-          taskId,
+          threadId,
           buildThreadPublishInput(optFrame.id, parsed),
         );
         dispatch({
@@ -282,12 +282,12 @@ export function ThreadRoom({
         });
       }
     },
-    [client, projectId, taskId],
+    [client, projectId, threadId],
   );
 
   const handleComposerSend = useCallback(
     async (parsed: ParsedComposerSubmission) => {
-      if (!projectId || !taskId) return;
+      if (!projectId || !threadId) return;
       const optimistic = createOptimisticFrame({
         author: currentPrincipalId || "you",
         kind: parsed.kind,
@@ -299,7 +299,7 @@ export function ThreadRoom({
       scrollToBottom("smooth");
       await publishOptimisticFrame(optimistic, parsed);
     },
-    [projectId, taskId, currentPrincipalId, publishOptimisticFrame, scrollToBottom],
+    [projectId, threadId, currentPrincipalId, publishOptimisticFrame, scrollToBottom],
   );
 
   const handleRetryOptimistic = useCallback(
@@ -320,14 +320,14 @@ export function ThreadRoom({
   }, []);
 
   const handleTypingPulse = useCallback(() => {
-    if (!projectId || !taskId) return;
-    void postLivePulse(client, projectId, taskId, {
+    if (!projectId || !threadId) return;
+    void postLivePulse(client, projectId, threadId, {
       kind: "presence",
       meta: { status: "typing" },
     }).catch(() => {
       // Ephemeral presence pulses are best-effort
     });
-  }, [client, projectId, taskId]);
+  }, [client, projectId, threadId]);
 
   const typingParticipants = useMemo(
     () =>
@@ -341,7 +341,7 @@ export function ThreadRoom({
   );
 
   const isArchived =
-    state.settledInfo !== null || (task ? isSettledTaskState(task.state) : false);
+    state.settledInfo !== null || (task ? isSettledThreadState(task.state) : false);
   const archivedArchiveRef = state.settledInfo?.archive_ref;
   const parsedArchiveRef = archivedArchiveRef
     ? parseKvUri(archivedArchiveRef)
@@ -381,7 +381,7 @@ export function ThreadRoom({
             {state.settledInfo?.state ?? task.state}
           </Badge>
           <span className="hidden truncate font-mono text-[11px] text-muted-foreground md:inline">
-            {task.task_id}
+            {task.thread_id}
           </span>
         </div>
 
@@ -598,8 +598,8 @@ export function ThreadRoom({
 
       {/* Composer */}
       <ThreadComposer
-        key={task.task_id}
-        disabled={!projectId || !taskId || isArchived}
+        key={task.thread_id}
+        disabled={!projectId || !threadId || isArchived}
         archivedReason={archivedReason}
         participants={mentionParticipants}
         onSend={handleComposerSend}

@@ -14,7 +14,7 @@ import (
 	"github.com/optimiware/kodema/internal/id"
 )
 
-// inlineAdmission is the exact task-free inline-YAML admission result: an empty
+// inlineAdmission is the exact thread-free inline-YAML admission result: an empty
 // pipeline identity, version zero and the immutable admitted snapshot.
 func inlineAdmission(t *testing.T, yaml []byte, actions ...pipeline.AdmittedAction) pipeline.AdmissionResult {
 	t.Helper()
@@ -79,10 +79,10 @@ func TestStartInlineBuildsPipelineLessUnit(t *testing.T) {
 	}
 
 	// Inline admission omits ONLY the pipeline-version authority read. The
-	// membership check and the task-free boundary stay.
+	// membership check and the thread-free boundary stay.
 	requireAuthority(t, unit.Authority, "pipeline.start", authorize.CheckMembership)
 	requireNoAuthority(t, unit.Authority, authorize.CheckPipelineVersion)
-	requireNoAuthority(t, unit.Authority, authorize.CheckTaskVersion)
+	requireNoAuthority(t, unit.Authority, authorize.CheckThreadVersion)
 	if len(unit.Authority) != 1 {
 		t.Fatalf("inline authority reads = %v; want exactly the membership read", unit.Authority)
 	}
@@ -111,8 +111,8 @@ func TestStartAdmissionSelectionValidation(t *testing.T) {
 		t.Fatalf("pipeline.NewSnapshot: %v", err)
 	}
 	taskSnapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
-		YAML:   []byte("actions:\n  - name: build\n    image: registry.example.com/tool:1\n"),
-		TaskID: id.TaskID("task-1"),
+		YAML:     []byte("actions:\n  - name: build\n    image: registry.example.com/tool:1\n"),
+		ThreadID: id.ThreadID("task-1"),
 	})
 	if err != nil {
 		t.Fatalf("task-bearing pipeline.NewSnapshot: %v", err)
@@ -152,7 +152,7 @@ func TestStartAdmissionSelectionValidation(t *testing.T) {
 			admission: pipeline.AdmissionResult{Snapshot: validSnapshot, Actions: []pipeline.AdmittedAction{emptyAction}},
 		},
 		{
-			name:      "task-bearing snapshot at the task-free boundary",
+			name:      "task-bearing snapshot at the thread-free boundary",
 			admission: pipeline.AdmissionResult{Snapshot: taskSnapshot, Actions: []pipeline.AdmittedAction{validAction}},
 		},
 	}

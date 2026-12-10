@@ -62,8 +62,8 @@ package pipeline_test
 //	}
 //	func (AdmittedAction) Validate() error
 //
-//	type TaskContext struct {
-//	    TaskID       id.TaskID
+//	type ThreadContext struct {
+//	    ThreadID       id.ThreadID
 //	    Title        string
 //	    Description  string
 //	    Conversation []byte
@@ -76,7 +76,7 @@ package pipeline_test
 //	    Definition     Definition
 //	    Inputs         map[id.InputKey]string
 //	    Requirements   []string
-//	    Task           TaskContext
+//	    Task           ThreadContext
 //	    DefaultTimeout time.Duration
 //	}
 //
@@ -254,13 +254,13 @@ var (
 		Container: (*definition.Container)(nil),
 		Request:   (*definition.Request)(nil),
 	}
-	_ = pipeline.TaskContext{TaskID: id.TaskID(""), Title: "", Description: "", Conversation: nil, References: nil, Metadata: nil}
+	_ = pipeline.ThreadContext{ThreadID: id.ThreadID(""), Title: "", Description: "", Conversation: nil, References: nil, Metadata: nil}
 	_ = pipeline.AdmitRequest{
 		Scope:          tenancy.Scope{},
 		Definition:     pipeline.Definition{},
 		Inputs:         map[id.InputKey]string{},
 		Requirements:   []string{},
-		Task:           pipeline.TaskContext{},
+		Thread:         pipeline.ThreadContext{},
 		DefaultTimeout: time.Duration(0),
 	}
 	_ = pipeline.AdmissionResult{

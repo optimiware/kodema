@@ -632,7 +632,7 @@ func seedServiceOwnedState(t *testing.T, source *recoverysupport.Shard) serviceO
 	createdAt := time.Now().UTC()
 	optedIn, err := checkpointStore.Save(ctx, sessionpkg.Record{
 		Version:     sessionpkg.RefVersion,
-		TaskID:      "task-q03",
+		ThreadID:    "task-q03",
 		ExecutionID: "execution-q03",
 		SessionID:   "session-q03",
 		Messages: []sessionpkg.Message{
@@ -646,7 +646,7 @@ func seedServiceOwnedState(t *testing.T, source *recoverysupport.Shard) serviceO
 	}
 	withheld, err := checkpointStore.Save(ctx, sessionpkg.Record{
 		Version:     sessionpkg.RefVersion,
-		TaskID:      "task-q03",
+		ThreadID:    "task-q03",
 		ExecutionID: "execution-q03",
 		SessionID:   "session-q03-off",
 		Messages: []sessionpkg.Message{

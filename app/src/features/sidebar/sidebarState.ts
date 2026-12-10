@@ -1,13 +1,13 @@
 import type { StreamEvent, components } from "@kodema/sdk";
 
 export type ProjectView = components["schemas"]["ProjectView"];
-export type TaskSummaryView = components["schemas"]["TaskSummaryView"];
+export type ThreadSummaryView = components["schemas"]["ThreadSummaryView"];
 
 export type TaskFilterTab = "all" | "active" | "settled";
 
 export type ProjectSseStatus = "idle" | "connecting" | "connected" | "reconnecting" | "error";
 
-export interface SidebarTaskItem extends TaskSummaryView {
+export interface SidebarThreadItem extends ThreadSummaryView {
   unreadCount: number;
   lastEventAt?: string;
 }
@@ -23,7 +23,7 @@ const SETTLED_TASK_STATES = new Set([
   "closed",
 ]);
 
-export function isSettledTaskState(state: string): boolean {
+export function isSettledThreadState(state: string): boolean {
   return SETTLED_TASK_STATES.has(state.trim().toLowerCase());
 }
 
@@ -58,16 +58,16 @@ export function taskStateBadgeVariant(
 }
 
 export function mergeTaskList(
-  existing: readonly SidebarTaskItem[],
-  incoming: readonly TaskSummaryView[],
-): SidebarTaskItem[] {
-  const prevById = new Map<string, SidebarTaskItem>();
+  existing: readonly SidebarThreadItem[],
+  incoming: readonly ThreadSummaryView[],
+): SidebarThreadItem[] {
+  const prevById = new Map<string, SidebarThreadItem>();
   for (const task of existing) {
-    prevById.set(task.task_id, task);
+    prevById.set(task.thread_id, task);
   }
 
   return incoming.map((task) => {
-    const prev = prevById.get(task.task_id);
+    const prev = prevById.get(task.thread_id);
     return {
       ...task,
       unreadCount: prev?.unreadCount ?? 0,
@@ -77,12 +77,12 @@ export function mergeTaskList(
 }
 
 export function clearTaskUnread(
-  tasks: readonly SidebarTaskItem[],
-  taskId: string,
-): SidebarTaskItem[] {
+  tasks: readonly SidebarThreadItem[],
+  threadId: string,
+): SidebarThreadItem[] {
   let changed = false;
   const next = tasks.map((task) => {
-    if (task.task_id === taskId && task.unreadCount > 0) {
+    if (task.thread_id === threadId && task.unreadCount > 0) {
       changed = true;
       return { ...task, unreadCount: 0 };
     }
@@ -91,14 +91,14 @@ export function clearTaskUnread(
   return changed ? next : [...tasks];
 }
 
-export function filterSidebarTasks(
-  tasks: readonly SidebarTaskItem[],
+export function filterSidebarThreads(
+  tasks: readonly SidebarThreadItem[],
   filter: TaskFilterTab,
   searchQuery: string,
-): SidebarTaskItem[] {
+): SidebarThreadItem[] {
   const query = searchQuery.trim().toLowerCase();
   return tasks.filter((task) => {
-    const settled = isSettledTaskState(task.state);
+    const settled = isSettledThreadState(task.state);
     if (filter === "active" && settled) {
       return false;
     }
@@ -107,7 +107,7 @@ export function filterSidebarTasks(
     }
     if (query.length > 0) {
       const matchesTitle = task.title.toLowerCase().includes(query);
-      const matchesId = task.task_id.toLowerCase().includes(query);
+      const matchesId = task.thread_id.toLowerCase().includes(query);
       const matchesState = task.state.toLowerCase().includes(query);
       return matchesTitle || matchesId || matchesState;
     }
@@ -116,27 +116,27 @@ export function filterSidebarTasks(
 }
 
 export interface ProjectEventFoldResult {
-  tasks: SidebarTaskItem[];
+  tasks: SidebarThreadItem[];
   needsRefresh: boolean;
   affectedTaskId?: string;
 }
 
-export interface SidebarTasksState {
-  tasks: SidebarTaskItem[];
+export interface SidebarThreadsState {
+  tasks: SidebarThreadItem[];
   refreshNonce: number;
 }
 
-export type SidebarTasksAction =
+export type SidebarThreadsAction =
   | { type: "CLEAR" }
-  | { type: "MERGE"; incoming: readonly TaskSummaryView[] }
-  | { type: "CLEAR_UNREAD"; taskId: string }
+  | { type: "MERGE"; incoming: readonly ThreadSummaryView[] }
+  | { type: "CLEAR_UNREAD"; threadId: string }
   | {
       type: "STREAM_EVENT";
       event: StreamEvent;
       selectedTaskId: string | null;
     };
 
-export const INITIAL_SIDEBAR_TASKS_STATE: SidebarTasksState = {
+export const INITIAL_SIDEBAR_TASKS_STATE: SidebarThreadsState = {
   tasks: [],
   refreshNonce: 0,
 };
@@ -146,10 +146,10 @@ export const INITIAL_SIDEBAR_TASKS_STATE: SidebarTasksState = {
  * Increments `refreshNonce` whenever a project SSE event signals `needsRefresh`,
  * avoiding impure variable mutations inside `setState` updaters under React 18/19.
  */
-export function sidebarTasksReducer(
-  state: SidebarTasksState,
-  action: SidebarTasksAction,
-): SidebarTasksState {
+export function sidebarThreadsReducer(
+  state: SidebarThreadsState,
+  action: SidebarThreadsAction,
+): SidebarThreadsState {
   switch (action.type) {
     case "CLEAR":
       return state.tasks.length === 0 && state.refreshNonce === 0
@@ -163,7 +163,7 @@ export function sidebarTasksReducer(
     case "CLEAR_UNREAD":
       return {
         ...state,
-        tasks: clearTaskUnread(state.tasks, action.taskId),
+        tasks: clearTaskUnread(state.tasks, action.threadId),
       };
     case "STREAM_EVENT": {
       const folded = applyProjectStreamEvent(
@@ -190,11 +190,11 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 
 function extractTaskIdFromEvent(event: StreamEvent): string | undefined {
   const data = asRecord(event.data);
-  if (data && typeof data.task_id === "string" && data.task_id.trim().length > 0) {
-    return data.task_id.trim();
+  if (data && typeof data.thread_id === "string" && data.thread_id.trim().length > 0) {
+    return data.thread_id.trim();
   }
   if (
-    event.type.startsWith("task.") &&
+    event.type.startsWith("thread.") &&
     typeof event.subject_id === "string" &&
     event.subject_id.trim().length > 0
   ) {
@@ -209,22 +209,22 @@ function inferStateFromEvent(event: StreamEvent): string | undefined {
     return data.state.trim();
   }
   switch (event.type) {
-    case "task.created":
+    case "thread.created":
       return "open";
-    case "task.started":
-    case "task.restarted":
+    case "thread.started":
+    case "thread.restarted":
       return "running";
-    case "task.completed":
+    case "thread.completed":
       return "completed";
-    case "task.cancelled":
-    case "task.canceled":
+    case "thread.cancelled":
+    case "thread.canceled":
       return "cancelled";
-    case "task.failed":
+    case "thread.failed":
       return "failed";
-    case "task.question_asked":
-    case "task.asked":
+    case "thread.question_asked":
+    case "thread.asked":
       return "waiting_for_reply";
-    case "task.replied":
+    case "thread.replied":
       return "running";
     default:
       return undefined;
@@ -236,16 +236,16 @@ function inferStateFromEvent(event: StreamEvent): string | undefined {
  * Updates task state badges, lifecycle versions, titles, and unread counts for non-selected tasks.
  */
 export function applyProjectStreamEvent(
-  tasks: readonly SidebarTaskItem[],
+  tasks: readonly SidebarThreadItem[],
   event: StreamEvent,
   selectedTaskId: string | null,
 ): ProjectEventFoldResult {
-  const taskId = extractTaskIdFromEvent(event);
-  if (!taskId) {
+  const threadId = extractTaskIdFromEvent(event);
+  if (!threadId) {
     return { tasks: [...tasks], needsRefresh: false };
   }
 
-  const idx = tasks.findIndex((t) => t.task_id === taskId);
+  const idx = tasks.findIndex((t) => t.thread_id === threadId);
   const inferredState = inferStateFromEvent(event);
   const data = asRecord(event.data);
   const newTitle =
@@ -260,33 +260,33 @@ export function applyProjectStreamEvent(
       : undefined;
 
   if (idx === -1) {
-    if (event.type === "task.created") {
-      const created: SidebarTaskItem = {
-        task_id: taskId,
-        title: newTitle ?? taskId,
+    if (event.type === "thread.created") {
+      const created: SidebarThreadItem = {
+        thread_id: threadId,
+        title: newTitle ?? threadId,
         state: inferredState ?? "open",
         content_version: 1,
         lifecycle_version: event.subject_version ?? 1,
         ...(newExecution ? { current_execution: newExecution } : {}),
-        unreadCount: taskId === selectedTaskId ? 0 : 1,
+        unreadCount: threadId === selectedTaskId ? 0 : 1,
         lastEventAt: event.at,
       };
       return {
         tasks: [created, ...tasks],
         needsRefresh: newTitle === undefined,
-        affectedTaskId: taskId,
+        affectedTaskId: threadId,
       };
     }
     return {
       tasks: [...tasks],
-      needsRefresh: event.type.startsWith("task."),
-      affectedTaskId: taskId,
+      needsRefresh: event.type.startsWith("thread."),
+      affectedTaskId: threadId,
     };
   }
 
   const current = tasks[idx]!;
-  const isSelected = taskId === selectedTaskId;
-  const updated: SidebarTaskItem = {
+  const isSelected = threadId === selectedTaskId;
+  const updated: SidebarThreadItem = {
     ...current,
     ...(newTitle ? { title: newTitle } : {}),
     ...(inferredState ? { state: inferredState } : {}),
@@ -304,6 +304,6 @@ export function applyProjectStreamEvent(
   return {
     tasks: next,
     needsRefresh: false,
-    affectedTaskId: taskId,
+    affectedTaskId: threadId,
   };
 }

@@ -276,7 +276,7 @@ func (a *Adapter) jobManifest(prepared preparedWorkload, identity reconcile.Effe
 		KodemaURL:   a.kodemaURL,
 		ExecutionID: identity.ExecutionID,
 		ActionName:  prepared.actionName,
-		TaskID:      prepared.taskID,
+		ThreadID:    prepared.threadID,
 		CAFile:      caFile,
 		GitURL:      prepared.gitURL,
 		Toolbox:     prepared.toolboxImage != "",

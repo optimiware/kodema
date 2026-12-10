@@ -28,12 +28,12 @@ import (
 //
 //  1. Pure reviewer: project-scoped operational reads + approve/reject on
 //     role/reviewer succeed; mutations and role/operator approvals stay forbidden.
-//  2. Pure operator: inbox + task.read + task.start on a failed open task
+//  2. Pure operator: inbox + thread.read + thread.start on a failed open task
 //     succeed; non-failed starts, mutations, and role/reviewer approvals stay
 //     forbidden.
 //  3. Roleless enabled service (roles: []): project-scoped operational reads,
-//     task.inbox (showing only service/<id> items), execution.request.resolve,
-//     and task.reply on service/<id> succeed; mutations, human-role requests,
+//     thread.inbox (showing only service/<id> items), execution.request.resolve,
+//     and thread.reply on service/<id> succeed; mutations, human-role requests,
 //     and other-service requests stay forbidden.
 //  4. Disabled principals, unauthenticated callers, cross-project callers,
 //     cross-tenant callers, and execution principals retain fail-closed denial.
@@ -189,10 +189,10 @@ func TestProjectReadBoundaryAndRoleMutations(t *testing.T) {
 	// retry), one open task with a running execution and one with a succeeded
 	// execution (operator must be denied forbidden), and one waiting task
 	// assigned to service/svc-roleless.
-	failedTaskID, failedTaskVer := createTaskWithExecutionState(t, h, scope, containerPipeID, "Failed build", engine.ExecutionFailed, "task-failed")
-	runningTaskID, runningTaskVer := createTaskWithExecutionState(t, h, scope, containerPipeID, "Running build", engine.ExecutionRunning, "task-running")
-	succeededTaskID, succeededTaskVer := createTaskWithExecutionState(t, h, scope, containerPipeID, "Succeeded build", engine.ExecutionSucceeded, "task-succeeded")
-	waitingTaskID, waitingTaskVer, waitingQID, waitingQVer := createWaitingServiceTask(t, h, containerPipeID, "service/svc-roleless", "task-waiting")
+	failedThreadID, failedTaskVer := createTaskWithExecutionState(t, h, scope, containerPipeID, "Failed build", engine.ExecutionFailed, "task-failed")
+	runningThreadID, runningTaskVer := createTaskWithExecutionState(t, h, scope, containerPipeID, "Running build", engine.ExecutionRunning, "task-running")
+	succeededThreadID, succeededTaskVer := createTaskWithExecutionState(t, h, scope, containerPipeID, "Succeeded build", engine.ExecutionSucceeded, "task-succeeded")
+	waitingThreadID, waitingTaskVer, waitingQID, waitingQVer := createWaitingServiceTask(t, h, containerPipeID, "service/svc-roleless", "task-waiting")
 
 	// Register an execution principal for fail-closed checks.
 	execPrincipal := identity.Principal{
@@ -208,7 +208,7 @@ func TestProjectReadBoundaryAndRoleMutations(t *testing.T) {
 		Principal:   execPrincipal,
 		ExecutionID: execPrincipal.ExecutionID,
 		ActionID:    id.ActionID(reviewPassAction),
-		Permission:  authorize.ExecOwnTaskContent,
+		Permission:  authorize.ExecOwnThreadContent,
 		Deadline:    fixedNow.Add(time.Hour),
 	}
 	h.buildRouter(t)
@@ -217,15 +217,15 @@ func TestProjectReadBoundaryAndRoleMutations(t *testing.T) {
 	// 1. Pure reviewer: project reads + approve/reject on role/reviewer
 	// -------------------------------------------------------------------------
 	t.Run("pure reviewer reads, logs, approves and rejects while mutations stay forbidden", func(t *testing.T) {
-		assertAllProjectReadsAllowed(t, h, "token-reviewer", failedTaskID, containerPipeID, reviewPassExec, reviewPassAction, "bind-1")
+		assertAllProjectReadsAllowed(t, h, "token-reviewer", failedThreadID, containerPipeID, reviewPassExec, reviewPassAction, "bind-1")
 
-		// Inbox lists the reviewer's pending requests and never leaks failed_task
+		// Inbox lists the reviewer's pending requests and never leaks failed_thread
 		// or service-assigned items.
-		inboxRaw, err := h.invoke(t, "token-reviewer", "task.inbox", `{}`, map[string]string{"project": testProject})
+		inboxRaw, err := h.invoke(t, "token-reviewer", "thread.inbox", `{}`, map[string]string{"project": testProject})
 		if err != nil {
-			t.Fatalf("reviewer task.inbox: %v", err)
+			t.Fatalf("reviewer thread.inbox: %v", err)
 		}
-		var inboxResult api.TaskInboxResult
+		var inboxResult api.ThreadInboxResult
 		decodeResult(t, inboxRaw, &inboxResult)
 		if len(inboxResult.Items) != 2 {
 			t.Fatalf("reviewer inbox items = %d; want 2 role/reviewer requests: %+v", len(inboxResult.Items), inboxResult.Items)
@@ -272,7 +272,7 @@ func TestProjectReadBoundaryAndRoleMutations(t *testing.T) {
 		assertForbiddenVersion(t, h, "token-reviewer", "pipeline.start", `{"inputs":{}}`, 1, map[string]string{
 			"project": testProject, "pipeline": containerPipeID,
 		})
-		assertForbidden(t, h, "token-reviewer", "task.create", jsonBody(t, map[string]any{
+		assertForbidden(t, h, "token-reviewer", "thread.create", jsonBody(t, map[string]any{
 			"title": "denied", "description": "denied", "pipeline_id": containerPipeID,
 		}), map[string]string{"project": testProject})
 		assertForbidden(t, h, "token-reviewer", "secret.write", `{"value":"nope"}`, map[string]string{
@@ -291,44 +291,44 @@ func TestProjectReadBoundaryAndRoleMutations(t *testing.T) {
 	})
 
 	// -------------------------------------------------------------------------
-	// 2. Pure operator: inbox + task.read + failed task.start retry
+	// 2. Pure operator: inbox + thread.read + failed thread.start retry
 	// -------------------------------------------------------------------------
 	t.Run("pure operator reads and retries failed task while non-failed start and mutations stay forbidden", func(t *testing.T) {
-		assertAllProjectReadsAllowed(t, h, "token-operator", failedTaskID, containerPipeID, operatorGateExec, operatorGateAction, "bind-1")
+		assertAllProjectReadsAllowed(t, h, "token-operator", failedThreadID, containerPipeID, operatorGateExec, operatorGateAction, "bind-1")
 
-		// Operator reads the failed task and retries it via task.start.
-		readRaw, err := h.invoke(t, "token-operator", "task.read", `{}`, map[string]string{"task": failedTaskID})
+		// Operator reads the failed task and retries it via thread.start.
+		readRaw, err := h.invoke(t, "token-operator", "thread.read", `{}`, map[string]string{"thread": failedThreadID})
 		if err != nil {
-			t.Fatalf("operator task.read: %v", err)
+			t.Fatalf("operator thread.read: %v", err)
 		}
-		var taskView api.TaskReadResult
+		var taskView api.ThreadReadResult
 		decodeResult(t, readRaw, &taskView)
 		if taskView.LifecycleVersion != failedTaskVer {
-			t.Fatalf("task.read lifecycle_version = %d; want %d", taskView.LifecycleVersion, failedTaskVer)
+			t.Fatalf("thread.read lifecycle_version = %d; want %d", taskView.LifecycleVersion, failedTaskVer)
 		}
-		if _, err := h.invokeVersion(t, "token-operator", "task.start", `{}`, taskView.LifecycleVersion, map[string]string{
-			"task": failedTaskID,
+		if _, err := h.invokeVersion(t, "token-operator", "thread.start", `{}`, taskView.LifecycleVersion, map[string]string{
+			"thread": failedThreadID,
 		}); err != nil {
-			t.Fatalf("operator task.start on failed open task: %v", err)
+			t.Fatalf("operator thread.start on failed open task: %v", err)
 		}
 
 		// Operator cannot start a non-failed open task or a waiting task.
-		assertForbiddenVersionKey(t, h, "token-operator", "task.start", `{}`, runningTaskVer, "key-start-running", map[string]string{
-			"task": runningTaskID,
+		assertForbiddenVersionKey(t, h, "token-operator", "thread.start", `{}`, runningTaskVer, "key-start-running", map[string]string{
+			"thread": runningThreadID,
 		})
-		assertForbiddenVersionKey(t, h, "token-operator", "task.start", `{}`, succeededTaskVer, "key-start-succeeded", map[string]string{
-			"task": succeededTaskID,
+		assertForbiddenVersionKey(t, h, "token-operator", "thread.start", `{}`, succeededTaskVer, "key-start-succeeded", map[string]string{
+			"thread": succeededThreadID,
 		})
-		if _, err := invokeVersionKey(t, h, "token-operator", "task.start", `{}`, waitingTaskVer, "key-start-waiting", map[string]string{
-			"task": waitingTaskID,
+		if _, err := invokeVersionKey(t, h, "token-operator", "thread.start", `{}`, waitingTaskVer, "key-start-waiting", map[string]string{
+			"thread": waitingThreadID,
 		}); err == nil {
-			t.Fatal("operator task.start on waiting task unexpectedly succeeded")
+			t.Fatal("operator thread.start on waiting task unexpectedly succeeded")
 		} else if class, ok := fault.ClassOf(err); !ok || (class != fault.Forbidden && class != fault.VersionConflict) {
-			t.Fatalf("operator task.start on waiting task = %v; want forbidden or version_conflict", err)
+			t.Fatalf("operator thread.start on waiting task = %v; want forbidden or version_conflict", err)
 		}
 
 		// Operator cannot mutate tasks/pipelines or answer role/reviewer requests.
-		assertForbidden(t, h, "token-operator", "task.create", jsonBody(t, map[string]any{
+		assertForbidden(t, h, "token-operator", "thread.create", jsonBody(t, map[string]any{
 			"title": "denied", "description": "denied", "pipeline_id": containerPipeID,
 		}), map[string]string{"project": testProject})
 		assertForbidden(t, h, "token-operator", "pipeline.apply", jsonBody(t, map[string]any{
@@ -346,14 +346,14 @@ func TestProjectReadBoundaryAndRoleMutations(t *testing.T) {
 	// 3. Roleless enabled service (roles: []): reads, inbox, resolve & reply
 	// -------------------------------------------------------------------------
 	t.Run("roleless enabled service polls inbox, reads project state, and answers assigned requests/questions", func(t *testing.T) {
-		assertAllProjectReadsAllowed(t, h, "token-roleless-svc", failedTaskID, containerPipeID, serviceGateExec, serviceGateAction, "bind-1")
+		assertAllProjectReadsAllowed(t, h, "token-roleless-svc", failedThreadID, containerPipeID, serviceGateExec, serviceGateAction, "bind-1")
 
 		// Inbox returns ONLY items explicitly assigned to service/svc-roleless.
-		inboxRaw, err := h.invoke(t, "token-roleless-svc", "task.inbox", `{}`, map[string]string{"project": testProject})
+		inboxRaw, err := h.invoke(t, "token-roleless-svc", "thread.inbox", `{}`, map[string]string{"project": testProject})
 		if err != nil {
-			t.Fatalf("roleless service task.inbox: %v", err)
+			t.Fatalf("roleless service thread.inbox: %v", err)
 		}
-		var inboxResult api.TaskInboxResult
+		var inboxResult api.ThreadInboxResult
 		decodeResult(t, inboxRaw, &inboxResult)
 		if len(inboxResult.Items) != 2 {
 			t.Fatalf("roleless service inbox items = %d; want 2 (1 request + 1 waiting task): %+v", len(inboxResult.Items), inboxResult.Items)
@@ -366,11 +366,11 @@ func TestProjectReadBoundaryAndRoleMutations(t *testing.T) {
 
 		// Another roleless service sees nothing and cannot resolve svc-roleless's
 		// request or reply to its question.
-		otherInboxRaw, err := h.invoke(t, "token-other-svc", "task.inbox", `{}`, map[string]string{"project": testProject})
+		otherInboxRaw, err := h.invoke(t, "token-other-svc", "thread.inbox", `{}`, map[string]string{"project": testProject})
 		if err != nil {
-			t.Fatalf("other roleless service task.inbox: %v", err)
+			t.Fatalf("other roleless service thread.inbox: %v", err)
 		}
-		var otherInbox api.TaskInboxResult
+		var otherInbox api.ThreadInboxResult
 		decodeResult(t, otherInboxRaw, &otherInbox)
 		if len(otherInbox.Items) != 0 {
 			t.Fatalf("svc-other saw items = %+v; want empty", otherInbox.Items)
@@ -379,11 +379,11 @@ func TestProjectReadBoundaryAndRoleMutations(t *testing.T) {
 			"expected_action_version": 2,
 			"decision":                "pass",
 		}), map[string]string{"execution": serviceGateExec, "action": serviceGateAction})
-		assertForbiddenVersion(t, h, "token-other-svc", "task.reply", jsonBody(t, map[string]any{
+		assertForbiddenVersion(t, h, "token-other-svc", "thread.reply", jsonBody(t, map[string]any{
 			"question_id":               waitingQID,
 			"expected_question_version": waitingQVer,
 			"answer":                    "wrong service",
-		}), waitingTaskVer, map[string]string{"task": waitingTaskID})
+		}), waitingTaskVer, map[string]string{"thread": waitingThreadID})
 
 		// Exact assigned roleless service resolves its service/<id> request.
 		inspected, err := h.invoke(t, "token-roleless-svc", "execution.inspect", `{}`, map[string]string{"execution": serviceGateExec})
@@ -403,12 +403,12 @@ func TestProjectReadBoundaryAndRoleMutations(t *testing.T) {
 		}
 
 		// Exact assigned roleless service replies to its waiting task question.
-		if _, err := h.invokeVersion(t, "token-roleless-svc", "task.reply", jsonBody(t, map[string]any{
+		if _, err := h.invokeVersion(t, "token-roleless-svc", "thread.reply", jsonBody(t, map[string]any{
 			"question_id":               waitingQID,
 			"expected_question_version": waitingQVer,
 			"answer":                    "automated response",
-		}), waitingTaskVer, map[string]string{"task": waitingTaskID}); err != nil {
-			t.Fatalf("roleless service task.reply: %v", err)
+		}), waitingTaskVer, map[string]string{"thread": waitingThreadID}); err != nil {
+			t.Fatalf("roleless service thread.reply: %v", err)
 		}
 
 		// Roleless service cannot answer human-role requests or mutate anything.
@@ -419,7 +419,7 @@ func TestProjectReadBoundaryAndRoleMutations(t *testing.T) {
 		assertForbidden(t, h, "token-roleless-svc", "pipeline.apply", jsonBody(t, map[string]any{
 			"yaml": base64.StdEncoding.EncodeToString([]byte("actions:\n  - name: a\n    image: " + pinnedImage + "\n    commands: [echo]\n")),
 		}), map[string]string{"project": testProject, "pipeline": "denied-svc"})
-		assertForbidden(t, h, "token-roleless-svc", "task.create", jsonBody(t, map[string]any{
+		assertForbidden(t, h, "token-roleless-svc", "thread.create", jsonBody(t, map[string]any{
 			"title": "denied", "description": "denied", "pipeline_id": containerPipeID,
 		}), map[string]string{"project": testProject})
 		assertForbidden(t, h, "token-roleless-svc", "secret.write", `{"value":"nope"}`, map[string]string{
@@ -437,7 +437,7 @@ func TestProjectReadBoundaryAndRoleMutations(t *testing.T) {
 	// 4. Pure admin: can read project state, still cannot approve role/operator
 	// -------------------------------------------------------------------------
 	t.Run("pure admin has project read visibility without implicit approval authority", func(t *testing.T) {
-		assertAllProjectReadsAllowed(t, h, "token-admin-only", failedTaskID, containerPipeID, operatorGateExec, operatorGateAction, "bind-1")
+		assertAllProjectReadsAllowed(t, h, "token-admin-only", failedThreadID, containerPipeID, operatorGateExec, operatorGateAction, "bind-1")
 		assertForbidden(t, h, "token-admin-only", "execution.request.resolve", jsonBody(t, map[string]any{
 			"expected_action_version": 2,
 			"decision":                "pass",
@@ -451,8 +451,8 @@ func TestProjectReadBoundaryAndRoleMutations(t *testing.T) {
 	t.Run("disabled, unauthenticated, cross-project, cross-tenant, and execution callers fail closed", func(t *testing.T) {
 		// Disabled principals are refused Forbidden.
 		for _, tok := range []string{"token-disabled-human", "token-disabled-svc"} {
-			assertForbidden(t, h, tok, "task.inbox", `{}`, map[string]string{"project": testProject})
-			assertForbidden(t, h, tok, "task.read", `{}`, map[string]string{"task": failedTaskID})
+			assertForbidden(t, h, tok, "thread.inbox", `{}`, map[string]string{"project": testProject})
+			assertForbidden(t, h, tok, "thread.read", `{}`, map[string]string{"thread": failedThreadID})
 			assertForbidden(t, h, tok, "execution.inspect", `{}`, map[string]string{"execution": operatorGateExec})
 			assertForbidden(t, h, tok, "pipeline.list", `{}`, map[string]string{"project": testProject})
 			assertForbidden(t, h, tok, "secret.metadata.list", `{}`, map[string]string{"project": testProject})
@@ -460,8 +460,8 @@ func TestProjectReadBoundaryAndRoleMutations(t *testing.T) {
 		}
 
 		// Cross-project caller in the same tenant fails closed on every read.
-		assertDeniedScope(t, h, "token-cross-project", "task.inbox", `{}`, map[string]string{"project": testProject})
-		assertDeniedScope(t, h, "token-cross-project", "task.read", `{}`, map[string]string{"task": failedTaskID})
+		assertDeniedScope(t, h, "token-cross-project", "thread.inbox", `{}`, map[string]string{"project": testProject})
+		assertDeniedScope(t, h, "token-cross-project", "thread.read", `{}`, map[string]string{"thread": failedThreadID})
 		assertDeniedScope(t, h, "token-cross-project", "execution.inspect", `{}`, map[string]string{"execution": operatorGateExec})
 		assertDeniedScope(t, h, "token-cross-project", "pipeline.list", `{}`, map[string]string{"project": testProject})
 		assertDeniedScope(t, h, "token-cross-project", "secret.metadata.list", `{}`, map[string]string{"project": testProject})
@@ -470,7 +470,7 @@ func TestProjectReadBoundaryAndRoleMutations(t *testing.T) {
 		// Cross-tenant caller (even with an identical project name) never sees
 		// tenant-a's entities: ID-targeted reads fail closed and tenant-scoped
 		// lists stay empty.
-		assertDeniedScope(t, h, "token-cross-tenant", "task.read", `{}`, map[string]string{"task": failedTaskID})
+		assertDeniedScope(t, h, "token-cross-tenant", "thread.read", `{}`, map[string]string{"thread": failedThreadID})
 		assertDeniedScope(t, h, "token-cross-tenant", "execution.inspect", `{}`, map[string]string{"execution": operatorGateExec})
 		crossTenantPipesRaw, err := h.invoke(t, "token-cross-tenant", "pipeline.list", `{}`, map[string]string{"project": testProject})
 		if err != nil {
@@ -500,7 +500,7 @@ func TestProjectReadBoundaryAndRoleMutations(t *testing.T) {
 
 		// Execution principal does not gain broad project read access.
 		assertForbidden(t, h, "token-exec", "execution.list", `{}`, map[string]string{"project": testProject})
-		assertForbidden(t, h, "token-exec", "task.inbox", `{}`, map[string]string{"project": testProject})
+		assertForbidden(t, h, "token-exec", "thread.inbox", `{}`, map[string]string{"project": testProject})
 		assertForbidden(t, h, "token-exec", "pipeline.list", `{}`, map[string]string{"project": testProject})
 		assertForbidden(t, h, "token-exec", "secret.metadata.list", `{}`, map[string]string{"project": testProject})
 		assertForbidden(t, h, "token-exec", "service.list", `{}`, map[string]string{"project": testProject})
@@ -513,7 +513,7 @@ func assertAllProjectReadsAllowed(
 	t *testing.T,
 	h *harness,
 	token string,
-	taskID, pipelineID, executionID, actionID, bindingID string,
+	threadID, pipelineID, executionID, actionID, bindingID string,
 ) {
 	t.Helper()
 	checks := []struct {
@@ -528,10 +528,10 @@ func assertAllProjectReadsAllowed(
 		{"secret.metadata.read", `{}`, map[string]string{"project": testProject, "secret": "APP_SECRET"}},
 		{"secret.metadata.list", `{}`, map[string]string{"project": testProject}},
 		{"service.list", `{}`, map[string]string{"project": testProject}},
-		{"task.read", `{}`, map[string]string{"task": taskID}},
-		{"task.list", `{}`, map[string]string{"project": testProject}},
-		{"task.history", `{}`, map[string]string{"task": taskID}},
-		{"task.inbox", `{}`, map[string]string{"project": testProject}},
+		{"thread.read", `{}`, map[string]string{"thread": threadID}},
+		{"thread.list", `{}`, map[string]string{"project": testProject}},
+		{"thread.history", `{}`, map[string]string{"thread": threadID}},
+		{"thread.inbox", `{}`, map[string]string{"project": testProject}},
 		{"execution.inspect", `{}`, map[string]string{"execution": executionID}},
 		{"execution.list", `{}`, map[string]string{"project": testProject}},
 		{"event.read", `{}`, map[string]string{"project": testProject}},
@@ -705,16 +705,16 @@ func createTaskWithExecutionState(
 	key string,
 ) (string, uint64) {
 	t.Helper()
-	created, err := h.invokeKey(t, testToken, "task.create_and_start", jsonBody(t, map[string]any{
+	created, err := h.invokeKey(t, testToken, "thread.create_and_start", jsonBody(t, map[string]any{
 		"title":       title,
 		"description": title,
 		"pipeline_id": pipelineID,
 		"inputs":      map[string]string{},
 	}), key, map[string]string{"project": testProject})
 	if err != nil {
-		t.Fatalf("task.create_and_start %s: %v", title, err)
+		t.Fatalf("thread.create_and_start %s: %v", title, err)
 	}
-	var res api.TaskCreateAndStartResult
+	var res api.ThreadCreateAndStartResult
 	decodeResult(t, created, &res)
 
 	if _, err := h.store.Execute(context.Background(), scope, store.Unit{
@@ -729,31 +729,31 @@ func createTaskWithExecutionState(
 	}); err != nil {
 		t.Fatalf("mark execution %s %s: %v", res.ExecutionID, execState, err)
 	}
-	return res.TaskID, res.LifecycleVersion
+	return res.ThreadID, res.LifecycleVersion
 }
 
 func createWaitingServiceTask(t *testing.T, h *harness, pipelineID, assignee, key string) (string, uint64, string, uint64) {
 	t.Helper()
-	created, err := h.invokeKey(t, testToken, "task.create_and_start", jsonBody(t, map[string]any{
+	created, err := h.invokeKey(t, testToken, "thread.create_and_start", jsonBody(t, map[string]any{
 		"title":       "Service handoff",
 		"description": "Ask roleless service",
 		"pipeline_id": pipelineID,
 		"inputs":      map[string]string{},
 	}), key, map[string]string{"project": testProject})
 	if err != nil {
-		t.Fatalf("task.create_and_start service handoff: %v", err)
+		t.Fatalf("thread.create_and_start service handoff: %v", err)
 	}
-	var res api.TaskCreateAndStartResult
+	var res api.ThreadCreateAndStartResult
 	decodeResult(t, created, &res)
 
-	asked, err := h.invokeVersion(t, testToken, "task.ask", jsonBody(t, map[string]any{
+	asked, err := h.invokeVersion(t, testToken, "thread.ask", jsonBody(t, map[string]any{
 		"question":   "Need automated classification",
 		"assignment": assignee,
-	}), res.LifecycleVersion, map[string]string{"task": res.TaskID})
+	}), res.LifecycleVersion, map[string]string{"thread": res.ThreadID})
 	if err != nil {
-		t.Fatalf("task.ask %s: %v", assignee, err)
+		t.Fatalf("thread.ask %s: %v", assignee, err)
 	}
-	var askRes api.TaskAskResult
+	var askRes api.ThreadAskResult
 	decodeResult(t, asked, &askRes)
-	return res.TaskID, askRes.LifecycleVersion, askRes.QuestionID, askRes.QuestionVersion
+	return res.ThreadID, askRes.LifecycleVersion, askRes.QuestionID, askRes.QuestionVersion
 }

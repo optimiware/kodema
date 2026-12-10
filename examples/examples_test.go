@@ -53,7 +53,7 @@ var requiredPipelines = []string{
 	"plain.yaml",
 	"external-harness.yaml",
 	"planned-review.yaml",
-	"task-handoff.yaml",
+	"thread-handoff.yaml",
 	"service-response.yaml",
 	"push-test.yaml",
 	"build.yaml",
@@ -134,7 +134,7 @@ func TestExampleInventoryCoversYAMLSpellingsAndDeletions(t *testing.T) {
 	})
 }
 
-// TestPlainExampleIsTaskFreeContainerWork checks the plain, task-free example:
+// TestPlainExampleIsTaskFreeContainerWork checks the plain, thread-free example:
 // no task, no declared inputs, ordinary container actions only.
 func TestPlainExampleIsTaskFreeContainerWork(t *testing.T) {
 	const rel = "pipelines/plain.yaml"
@@ -145,7 +145,7 @@ func TestPlainExampleIsTaskFreeContainerWork(t *testing.T) {
 	}
 	for _, action := range decoded.Actions {
 		if actionKind(t, rel, action) != "container" {
-			t.Fatalf("%s action %q must be a container action for task-free work", rel, action.Name)
+			t.Fatalf("%s action %q must be a container action for thread-free work", rel, action.Name)
 		}
 		if len(action.Container.Commands) == 0 {
 			t.Fatalf("%s action %q declares no commands", rel, action.Name)
@@ -215,12 +215,12 @@ func TestPlannedReviewDeclaresApprovalRequest(t *testing.T) {
 
 // TestTaskHandoffReferencesDurableContext checks that the task handoff example
 // is ordinary container work: it persists durable context first and then asks
-// through the task-ask operation using KODEMA_TASK and durable references. An
+// through the task-ask operation using KODEMA_THREAD and durable references. An
 // ask is a conversation message that cancels the current execution; it creates
 // no request action, carries no approval evidence, and cannot rely on
 // disposable workspace state.
 func TestTaskHandoffReferencesDurableContext(t *testing.T) {
-	const rel = "pipelines/task-handoff.yaml"
+	const rel = "pipelines/thread-handoff.yaml"
 	decoded := decodeExample(t, rel)
 	if len(decoded.Actions) < 2 {
 		t.Fatalf("%s declares %d actions; want a persist action and an ask action", rel, len(decoded.Actions))
@@ -255,30 +255,30 @@ func TestTaskHandoffReferencesDurableContext(t *testing.T) {
 	}
 	ask := decoded.Actions[len(decoded.Actions)-1]
 	commands := strings.Join(ask.Container.Commands, "\n")
-	if !strings.Contains(commands, "$KODEMA_TASK") {
-		t.Fatalf("%s ask action must target the current task through $KODEMA_TASK", rel)
+	if !strings.Contains(commands, "$KODEMA_THREAD") {
+		t.Fatalf("%s ask action must target the current task through $KODEMA_THREAD", rel)
 	}
 	// The handoff fixture explicitly exercises the low-level `kodema call`
-	// wire contract (`task.read` + `task.ask`), while documenting the ergonomic
-	// `kodema task ask` shortcut in its header comments.
-	if !strings.Contains(commands, "kodema call task.ask") {
-		t.Fatalf("%s ask action must invoke the served operation as `kodema call task.ask`", rel)
+	// wire contract (`thread.read` + `thread.ask`), while documenting the ergonomic
+	// `kodema thread ask` shortcut in its header comments.
+	if !strings.Contains(commands, "kodema call thread.ask") {
+		t.Fatalf("%s ask action must invoke the served operation as `kodema call thread.ask`", rel)
 	}
 	if strings.Contains(commands, "task ask") {
-		t.Fatalf("%s ask action commands must stay on the explicit `kodema call task.ask` form pinned by the codec tests", rel)
+		t.Fatalf("%s ask action commands must stay on the explicit `kodema call thread.ask` form pinned by the codec tests", rel)
 	}
-	// /kodema/task.json carries no lifecycle version, so the example must read
+	// /kodema/thread.json carries no lifecycle version, so the example must read
 	// the current task first and pass the returned version as expected-version.
-	if !strings.Contains(commands, `kodema call task.read`) {
-		t.Fatalf("%s ask action must read the current task with `kodema call task.read`; /kodema/task.json carries no lifecycle version", rel)
+	if !strings.Contains(commands, `kodema call thread.read`) {
+		t.Fatalf("%s ask action must read the current task with `kodema call thread.read`; /kodema/thread.json carries no lifecycle version", rel)
 	}
-	if !strings.Contains(commands, `--expected-version="$task_version"`) {
+	if !strings.Contains(commands, `--expected-version="$thread_version"`) {
 		t.Fatalf("%s ask action must pass the read task version as --expected-version", rel)
 	}
 	if !strings.Contains(commands, "--input=") {
 		t.Fatalf("%s ask action must pass its JSON input with --input=<json>", rel)
 	}
-	for _, field := range []string{`"task_id"`, `"question"`, `"assignment"`, `"references"`} {
+	for _, field := range []string{`"thread_id"`, `"question"`, `"assignment"`, `"references"`} {
 		if !strings.Contains(commands, field) {
 			t.Fatalf("%s ask action input must carry the %s field", rel, field)
 		}
@@ -290,8 +290,8 @@ func TestTaskHandoffReferencesDurableContext(t *testing.T) {
 	}
 	// A stable key derived from the task and the durable context makes an
 	// identical retry converge instead of asking twice.
-	if !strings.Contains(commands, `--idempotency-key="ask:${KODEMA_TASK}:$(cat /kodema/outputs/persist/context_commit)"`) {
-		t.Fatalf("%s ask action must derive a stable --idempotency-key from $KODEMA_TASK and the durable context commit", rel)
+	if !strings.Contains(commands, `--idempotency-key="ask:${KODEMA_THREAD}:$(cat /kodema/outputs/persist/context_commit)"`) {
+		t.Fatalf("%s ask action must derive a stable --idempotency-key from $KODEMA_THREAD and the durable context commit", rel)
 	}
 	for _, output := range persist.Container.Outputs {
 		materialized := "/kodema/outputs/" + string(persist.Name) + "/" + string(output)
@@ -302,7 +302,7 @@ func TestTaskHandoffReferencesDurableContext(t *testing.T) {
 	if !strings.Contains(body, "requires a task-associated execution") {
 		t.Fatalf("%s must state that it requires a task-associated execution", rel)
 	}
-	for _, marker := range []string{"/api/v1/tasks/", "/ask"} {
+	for _, marker := range []string{"/api/v1/threads/", "/ask"} {
 		if !strings.Contains(body, marker) {
 			t.Fatalf("%s must document the task-ask operation (%q)", rel, marker)
 		}
@@ -323,37 +323,37 @@ func TestTaskHandoffReferencesDurableContext(t *testing.T) {
 //
 // kodema renders JSON by writing the exact result body, while the default
 // table rendering writes `lifecycle_version<TAB>7`. The example's extraction
-// expression only matches the JSON spelling, so the task.read invocation must
-// pin JSON output; without that pin task_version stays empty, the action exits
+// expression only matches the JSON spelling, so the thread.read invocation must
+// pin JSON output; without that pin thread_version stays empty, the action exits
 // with "the current task version is unavailable" and the ask is never sent.
 func TestExampleHandoffReadsVersionFromJSONOutput(t *testing.T) {
-	const rel = "pipelines/task-handoff.yaml"
+	const rel = "pipelines/thread-handoff.yaml"
 	decoded := decodeExample(t, rel)
 	ask := decoded.Actions[len(decoded.Actions)-1]
 	commands := strings.Join(ask.Container.Commands, "\n")
 
-	readIndex := strings.Index(commands, "kodema call task.read")
+	readIndex := strings.Index(commands, "kodema call thread.read")
 	if readIndex < 0 {
-		t.Fatalf("%s must read the current task with `kodema call task.read`", rel)
+		t.Fatalf("%s must read the current task with `kodema call thread.read`", rel)
 	}
-	if askIndex := strings.Index(commands, "kodema call task.ask"); askIndex < 0 || askIndex < readIndex {
+	if askIndex := strings.Index(commands, "kodema call thread.ask"); askIndex < 0 || askIndex < readIndex {
 		t.Fatalf("%s must read the task before asking for it", rel)
 	}
 
 	// The table format is the CLI default, so an unpinned read renders the
 	// version in a form the extraction expression cannot match.
-	if !strings.Contains(commands, "KODEMA_OUTPUT=json kodema call task.read") {
-		t.Fatalf("%s task.read must pin JSON output with KODEMA_OUTPUT=json; the default table rendering carries no matchable lifecycle_version", rel)
+	if !strings.Contains(commands, "KODEMA_OUTPUT=json kodema call thread.read") {
+		t.Fatalf("%s thread.read must pin JSON output with KODEMA_OUTPUT=json; the default table rendering carries no matchable lifecycle_version", rel)
 	}
 
 	script := handoffReadSedScript(t, rel, commands)
 	jsonOutput := renderKodemaTaskRead(t, cli.OutputJSON)
 	if got := runSed(t, script, jsonOutput); got != "7" {
-		t.Fatalf("%s sed %q on the real task.read JSON %q = %q; want \"7\"", rel, script, jsonOutput, got)
+		t.Fatalf("%s sed %q on the real thread.read JSON %q = %q; want \"7\"", rel, script, jsonOutput, got)
 	}
 	tableOutput := renderKodemaTaskRead(t, cli.OutputTable)
 	if !strings.Contains(tableOutput, "lifecycle_version\t7") {
-		t.Fatalf("task.read table rendering %q does not carry the lifecycle_version row; the fixture is wrong", tableOutput)
+		t.Fatalf("thread.read table rendering %q does not carry the lifecycle_version row; the fixture is wrong", tableOutput)
 	}
 	if got := runSed(t, script, tableOutput); got != "" {
 		t.Fatalf("%s sed %q matched the default table rendering %q (= %q); the JSON pin is load-bearing", rel, script, tableOutput, got)
@@ -361,7 +361,7 @@ func TestExampleHandoffReadsVersionFromJSONOutput(t *testing.T) {
 }
 
 // taskReadTransport answers one canned operation result, so the real kodema
-// call path can render a task.read result without a server.
+// call path can render a thread.read result without a server.
 type taskReadTransport struct{ result api.Result }
 
 // Invoke returns the canned result.
@@ -369,13 +369,13 @@ func (transport taskReadTransport) Invoke(context.Context, api.Invocation) (api.
 	return transport.result, nil
 }
 
-// renderKodemaTaskRead renders a real task.read result through the real
+// renderKodemaTaskRead renders a real thread.read result through the real
 // `kodema call` path, including the real output renderer and public codec.
 func renderKodemaTaskRead(t *testing.T, format cli.OutputFormat) string {
 	t.Helper()
-	codec := exampleOperationCodec(t, "task.read")
-	body, err := codec.EncodeResult(api.TaskReadResult{
-		TaskID:           "task-handoff-1",
+	codec := exampleOperationCodec(t, "thread.read")
+	body, err := codec.EncodeResult(api.ThreadReadResult{
+		ThreadID:         "task-handoff-1",
 		Title:            "Continue the durable handoff",
 		State:            "open",
 		ContentVersion:   3,
@@ -383,15 +383,15 @@ func renderKodemaTaskRead(t *testing.T, format cli.OutputFormat) string {
 		Initiator:        "human-1",
 	})
 	if err != nil {
-		t.Fatalf("encode task.read result: %v", err)
+		t.Fatalf("encode thread.read result: %v", err)
 	}
 	var out, errOut bytes.Buffer
 	code := cli.Run(context.Background(),
 		cli.Config{ServerURL: "http://127.0.0.1:8080", Output: format},
-		[]string{"call", "task.read", `--input={"task_id":"task-handoff-1"}`},
-		cli.Ports{Client: taskReadTransport{result: api.Result{Operation: "task.read", Body: body}}, Out: &out, Err: &errOut})
+		[]string{"call", "thread.read", `--input={"thread_id":"task-handoff-1"}`},
+		cli.Ports{Client: taskReadTransport{result: api.Result{Operation: "thread.read", Body: body}}, Out: &out, Err: &errOut})
 	if code != cli.ExitSuccess {
-		t.Fatalf("render task.read as %s: exit %d: %s", format, code, errOut.String())
+		t.Fatalf("render thread.read as %s: exit %d: %s", format, code, errOut.String())
 	}
 	return out.String()
 }
@@ -403,12 +403,12 @@ func handoffReadSedScript(t *testing.T, rel, commands string) string {
 	const marker = "sed -n '"
 	start := strings.Index(commands, marker)
 	if start < 0 {
-		t.Fatalf("%s task.read must extract the version with `sed -n`", rel)
+		t.Fatalf("%s thread.read must extract the version with `sed -n`", rel)
 	}
 	start += len(marker)
 	end := strings.IndexByte(commands[start:], '\'')
 	if end < 0 {
-		t.Fatalf("%s task.read has an unterminated sed program", rel)
+		t.Fatalf("%s thread.read has an unterminated sed program", rel)
 	}
 	return commands[start : start+end]
 }
@@ -435,7 +435,7 @@ var kodemaInvocation = regexp.MustCompile(`(?:^|[\s;&|(${])kodema[ \t]+([A-Za-z0
 var kodemaCallOperation = regexp.MustCompile(`(?:^|[\s;&|(${])kodema[ \t]+call[ \t]+([A-Za-z0-9_.-]+)`)
 
 // TestExampleKodemaInvocationsMatchRealCLI rejects any example that teaches a
-// kodema subcommand the real CLI does not dispatch. `kodema task ask` is the
+// kodema subcommand the real CLI does not dispatch. `kodema thread ask` is the
 // concrete case: the CLI exposes served operations only through `call`,
 // and `call` must name a registered public operation.
 func TestExampleKodemaInvocationsMatchRealCLI(t *testing.T) {

@@ -21,9 +21,9 @@ import (
 	"github.com/optimiware/kodema/internal/control/secret"
 	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	tenancyadmin "github.com/optimiware/kodema/internal/control/tenancy/admin"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/token"
 	"github.com/optimiware/kodema/internal/control/verify"
 	"github.com/optimiware/kodema/internal/id"
@@ -70,7 +70,7 @@ type Dependencies struct {
 	// Credentials is the real service-credential administration service.
 	Credentials CredentialAdministration
 	// Tasks is the real task-operation service.
-	Tasks TaskOperations
+	Tasks ThreadOperations
 	// Inbox is the real inbox query service.
 	Inbox InboxQueries
 	// Requests is the real request-resolution service.
@@ -103,7 +103,7 @@ type Dependencies struct {
 	// dependency_unavailable while repository.list still lists Git bindings.
 	Repositories RepositoryProvisioner
 	// IDs allocates the identities the handlers themselves must mint: the
-	// execution principal of a task-free start and a verification identity.
+	// execution principal of a thread-free start and a verification identity.
 	IDs IdentitySource
 	// TenantKeys mints the encrypted derivation key of a tenant creation or key
 	// rotation. It is the KMS boundary; the handlers never see plaintext.
@@ -111,10 +111,10 @@ type Dependencies struct {
 	// ActionTimeout is the installation default action timeout used by the
 	// pipeline.start admission. It must be positive.
 	ActionTimeout time.Duration
-	// OnTaskComment is an optional best-effort post-commit hook notified when a
-	// fresh (non-replayed) task.comment commits so the live thread room receives
+	// OnThreadComment is an optional best-effort post-commit hook notified when a
+	// fresh (non-replayed) thread.comment commits so the live thread room receives
 	// a matching chat frame without coupling PostgreSQL commits to NATS health.
-	OnTaskComment func(scope tenancy.Scope, taskID id.TaskID, contentVersion uint64, principal identity.Principal, body string, refs []string)
+	OnThreadComment func(scope tenancy.Scope, threadID id.ThreadID, contentVersion uint64, principal identity.Principal, body string, refs []string)
 }
 
 // TenancyAdmin is the tenancy administration command surface.
@@ -194,18 +194,18 @@ type CredentialAdministration interface {
 	Revoke(context.Context, token.ServiceCredentialRevokeCommand) (token.RevokeResult, error)
 }
 
-// TaskOperations is the task command and read surface.
-type TaskOperations interface {
-	Create(context.Context, task.CreateCommand) (task.CreateResult, error)
-	Edit(context.Context, task.EditCommand) (task.EditResult, error)
-	Start(context.Context, task.StartCommand) (task.StartResult, error)
-	Restart(context.Context, task.RestartCommand) (task.RestartResult, error)
-	Ask(context.Context, task.AskCommand) (task.AskResult, error)
-	Reply(context.Context, task.ReplyCommand) (task.ReplyResult, error)
-	Cancel(context.Context, task.CancelCommand) (task.CancelResult, error)
-	Complete(context.Context, task.CompleteCommand) (task.CompleteResult, error)
-	History(context.Context, task.HistoryCommand) (task.HistoryPage, error)
-	Read(context.Context, task.ReadCommand) (task.Task, error)
+// ThreadOperations is the task command and read surface.
+type ThreadOperations interface {
+	Create(context.Context, thread.CreateCommand) (thread.CreateResult, error)
+	Edit(context.Context, thread.EditCommand) (thread.EditResult, error)
+	Start(context.Context, thread.StartCommand) (thread.StartResult, error)
+	Restart(context.Context, thread.RestartCommand) (thread.RestartResult, error)
+	Ask(context.Context, thread.AskCommand) (thread.AskResult, error)
+	Reply(context.Context, thread.ReplyCommand) (thread.ReplyResult, error)
+	Cancel(context.Context, thread.CancelCommand) (thread.CancelResult, error)
+	Complete(context.Context, thread.CompleteCommand) (thread.CompleteResult, error)
+	History(context.Context, thread.HistoryCommand) (thread.HistoryPage, error)
+	Read(context.Context, thread.ReadCommand) (thread.Thread, error)
 }
 
 // InboxQueries is the read-only inbox query surface.

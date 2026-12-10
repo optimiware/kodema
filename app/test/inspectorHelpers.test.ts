@@ -2,18 +2,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildStartPipelinePlan } from "../src/features/inspector/inspectorHelpers.js";
 
-test("buildStartPipelinePlan targets task.start with task lifecycle_version when an active task is loaded", () => {
+test("buildStartPipelinePlan targets thread.start with task lifecycle_version when an active task is loaded", () => {
   const plan = buildStartPipelinePlan({
     projectId: "prj_1",
-    taskId: "tsk_42",
+    threadId: "tsk_42",
     taskDetail: { lifecycle_version: 5 },
     selectedPipeline: { pipeline_id: "pip_review", version: 2 },
   });
 
   assert.deepEqual(plan, {
-    operation: "task.start",
-    path: "/api/v1/tasks/{task}/start",
-    params: { path: { task: "tsk_42" } },
+    operation: "thread.start",
+    path: "/api/v1/threads/{thread}/start",
+    params: { path: { thread: "tsk_42" } },
     body: {
       expected_version: 5,
       input: {
@@ -23,10 +23,10 @@ test("buildStartPipelinePlan targets task.start with task lifecycle_version when
   });
 });
 
-test("buildStartPipelinePlan targets pipeline.start with selectedPipeline.version and no inputs.task_id when standalone", () => {
+test("buildStartPipelinePlan targets pipeline.start with selectedPipeline.version and no inputs.thread_id when standalone", () => {
   const plan = buildStartPipelinePlan({
     projectId: "prj_1",
-    taskId: null,
+    threadId: null,
     taskDetail: null,
     selectedPipeline: { pipeline_id: "pip_nightly", version: 7 },
   });
@@ -49,7 +49,7 @@ test("buildStartPipelinePlan returns null when pipeline or project context is mi
   assert.equal(
     buildStartPipelinePlan({
       projectId: "prj_1",
-      taskId: "tsk_42",
+      threadId: "tsk_42",
       taskDetail: { lifecycle_version: 1 },
       selectedPipeline: null,
     }),
@@ -58,7 +58,7 @@ test("buildStartPipelinePlan returns null when pipeline or project context is mi
   assert.equal(
     buildStartPipelinePlan({
       projectId: null,
-      taskId: null,
+      threadId: null,
       taskDetail: null,
       selectedPipeline: { pipeline_id: "pip_1", version: 1 },
     }),

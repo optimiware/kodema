@@ -45,7 +45,7 @@ func TestGitReadVerifyShape(t *testing.T) {
 	if api.ResourceOperation("git.ref.read").Valid() {
 		t.Fatal("git.ref.read was added as a resource operation")
 	}
-	for _, name := range []string{"", "git.ref.read", "git.ref.delete", "git.read.all", "task.create"} {
+	for _, name := range []string{"", "git.ref.read", "git.ref.delete", "git.read.all", "thread.create"} {
 		if api.ResourceOperation(name).Valid() {
 			t.Errorf("resource operation %q accepted", name)
 		}

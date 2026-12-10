@@ -27,7 +27,7 @@ package services
 // empty conversation.
 //
 // The native row exercises the execution-initiated ask path: the workload's
-// admitted ExecOwnTaskAsk permission authorizes its own task.ask without a
+// admitted ExecOwnThreadAsk permission authorizes its own thread.ask without a
 // human/service grant. The external row and the restore-failure rows keep the
 // operator-ask path as a separate positive and control case.
 
@@ -105,39 +105,39 @@ func agentApply(t *testing.T, harness *factory.Harness, name string, document ag
 }
 
 // agentReadTask reads one task through the served edge.
-func agentReadTask(t *testing.T, harness *factory.Harness, token, taskID string) api.TaskReadResult {
+func agentReadTask(t *testing.T, harness *factory.Harness, token, threadID string) api.ThreadReadResult {
 	t.Helper()
-	result := harness.MustREST(token, "task.read", api.TaskReadRequest{TaskID: taskID}, nil, "")
-	var read api.TaskReadResult
+	result := harness.MustREST(token, "thread.read", api.ThreadReadRequest{ThreadID: threadID}, nil, "")
+	var read api.ThreadReadResult
 	harness.Decode(result, &read)
 	return read
 }
 
 // agentCreateTask creates one open task bound to the pipeline.
-func agentCreateTask(t *testing.T, harness *factory.Harness, pipelineID, name string) api.TaskCreateResult {
+func agentCreateTask(t *testing.T, harness *factory.Harness, pipelineID, name string) api.ThreadCreateResult {
 	t.Helper()
-	var created api.TaskCreateResult
-	harness.Decode(harness.MustREST(harness.ProjectToken, "task.create", api.TaskCreateRequest{
+	var created api.ThreadCreateResult
+	harness.Decode(harness.MustREST(harness.ProjectToken, "thread.create", api.ThreadCreateRequest{
 		ProjectID:  factory.ProjectID,
 		Title:      name,
 		PipelineID: pipelineID,
 	}, nil, "create-"+name), &created)
-	if created.TaskID == "" || created.LifecycleVersion == 0 {
-		t.Fatalf("task.create returned %+v; want a committed task", created)
+	if created.ThreadID == "" || created.LifecycleVersion == 0 {
+		t.Fatalf("thread.create returned %+v; want a committed task", created)
 	}
 	return created
 }
 
 // agentStartTask starts one open task at its current lifecycle version.
-func agentStartTask(t *testing.T, harness *factory.Harness, taskID string) string {
+func agentStartTask(t *testing.T, harness *factory.Harness, threadID string) string {
 	t.Helper()
-	read := agentReadTask(t, harness, harness.ProjectToken, taskID)
-	var started api.TaskStartResult
-	harness.Decode(harness.MustREST(harness.ProjectToken, "task.start", api.TaskStartRequest{
-		TaskID: taskID,
-	}, &read.LifecycleVersion, "start-"+taskID), &started)
+	read := agentReadTask(t, harness, harness.ProjectToken, threadID)
+	var started api.ThreadStartResult
+	harness.Decode(harness.MustREST(harness.ProjectToken, "thread.start", api.ThreadStartRequest{
+		ThreadID: threadID,
+	}, &read.LifecycleVersion, "start-"+threadID), &started)
 	if started.ExecutionID == "" {
-		t.Fatalf("task.start returned %+v; want a queued execution", started)
+		t.Fatalf("thread.start returned %+v; want a queued execution", started)
 	}
 	return started.ExecutionID
 }
@@ -146,18 +146,18 @@ func agentStartTask(t *testing.T, harness *factory.Harness, taskID string) strin
 func agentCreateAndStart(t *testing.T, harness *factory.Harness, pipelineID, name string) (string, string) {
 	t.Helper()
 	created := agentCreateTask(t, harness, pipelineID, name)
-	return created.TaskID, agentStartTask(t, harness, created.TaskID)
+	return created.ThreadID, agentStartTask(t, harness, created.ThreadID)
 }
 
-// agentWaitTaskState waits for the served task state and fails early with the
+// agentWaitThreadState waits for the served task state and fails early with the
 // execution logs when the current execution settles while the expected state is
 // still pending.
-func agentWaitTaskState(t *testing.T, harness *factory.Harness, token, taskID, want string) api.TaskReadResult {
+func agentWaitThreadState(t *testing.T, harness *factory.Harness, token, threadID, want string) api.ThreadReadResult {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Minute)
-	var last api.TaskReadResult
+	var last api.ThreadReadResult
 	for time.Now().Before(deadline) {
-		last = agentReadTask(t, harness, token, taskID)
+		last = agentReadTask(t, harness, token, threadID)
 		if last.State == want {
 			return last
 		}
@@ -175,13 +175,13 @@ func agentWaitTaskState(t *testing.T, harness *factory.Harness, token, taskID, w
 						logs = agentActionLogs(t, harness, execution.ExecutionID, action.ActionID)
 					}
 					t.Fatalf("task %s state %q while waiting for %q; execution %s state %q failure %+v logs=%s",
-						taskID, last.State, want, execution.ExecutionID, execution.State, execution.Failure, logs)
+						threadID, last.State, want, execution.ExecutionID, execution.State, execution.Failure, logs)
 				}
 			}
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	t.Fatalf("task %s state %q did not reach %q within 2m (last %+v)", taskID, last.State, want, last)
+	t.Fatalf("task %s state %q did not reach %q within 2m (last %+v)", threadID, last.State, want, last)
 	return last
 }
 
@@ -195,37 +195,37 @@ func actionByNameOrEmpty(execution api.ExecutionInspectResult, name string) api.
 	return api.ExecutionAction{}
 }
 
-// agentAsk publishes one human task.ask that references the durable checkpoint.
-func agentAsk(t *testing.T, harness *factory.Harness, taskID, reference string) api.TaskReadResult {
+// agentAsk publishes one human thread.ask that references the durable checkpoint.
+func agentAsk(t *testing.T, harness *factory.Harness, threadID, reference string) api.ThreadReadResult {
 	t.Helper()
-	read := agentReadTask(t, harness, harness.ProjectToken, taskID)
-	harness.MustREST(harness.EngineerToken, "task.ask", api.TaskAskRequest{
-		TaskID:     taskID,
+	read := agentReadTask(t, harness, harness.ProjectToken, threadID)
+	harness.MustREST(harness.EngineerToken, "thread.ask", api.ThreadAskRequest{
+		ThreadID:   threadID,
 		Question:   agentFixtureQuestion,
 		Assignment: agentFixtureAssignment,
 		References: []string{reference},
-	}, &read.LifecycleVersion, "ask-"+taskID)
-	return agentWaitTaskState(t, harness, harness.ProjectToken, taskID, "waiting")
+	}, &read.LifecycleVersion, "ask-"+threadID)
+	return agentWaitThreadState(t, harness, harness.ProjectToken, threadID, "waiting")
 }
 
 // agentReply replies to the outstanding question as the assigned reviewer. The
 // answer is the durable checkpoint reference, so the fresh execution's admitted
 // conversation carries it into the restoring action.
-func agentReply(t *testing.T, harness *factory.Harness, taskID, reference string) api.TaskReplyResult {
+func agentReply(t *testing.T, harness *factory.Harness, threadID, reference string) api.ThreadReplyResult {
 	t.Helper()
-	read := agentWaitTaskState(t, harness, harness.ProjectToken, taskID, "waiting")
+	read := agentWaitThreadState(t, harness, harness.ProjectToken, threadID, "waiting")
 	if read.Question == nil {
-		t.Fatalf("waiting task %s has no outstanding question: %+v", taskID, read)
+		t.Fatalf("waiting task %s has no outstanding question: %+v", threadID, read)
 	}
-	var replied api.TaskReplyResult
-	harness.Decode(harness.MustREST(harness.ReviewerToken, "task.reply", api.TaskReplyRequest{
-		TaskID:                  taskID,
+	var replied api.ThreadReplyResult
+	harness.Decode(harness.MustREST(harness.ReviewerToken, "thread.reply", api.ThreadReplyRequest{
+		ThreadID:                threadID,
 		QuestionID:              read.Question.QuestionID,
 		ExpectedQuestionVersion: read.Question.Version,
 		Answer:                  reference,
-	}, &read.LifecycleVersion, "reply-"+taskID), &replied)
+	}, &read.LifecycleVersion, "reply-"+threadID), &replied)
 	if replied.ExecutionID == "" {
-		t.Fatalf("task.reply returned %+v; want a fresh execution", replied)
+		t.Fatalf("thread.reply returned %+v; want a fresh execution", replied)
 	}
 	return replied
 }
@@ -288,7 +288,7 @@ func agentCACommand(harness *factory.Harness) string {
 
 // agentWorkloadCommand renders the exact workload invocation. The credential and
 // checkpoint capability are mounted file paths, never argv. allowedTools names
-// the native tools the run may request; task.ask is added only for the
+// the native tools the run may request; thread.ask is added only for the
 // execution-initiated handoff row.
 func agentWorkloadCommand(checkpointURL, mode string, failAfterRun bool, allowedTools ...string) string {
 	command := agentFixtureBinary +
@@ -300,7 +300,7 @@ func agentWorkloadCommand(checkpointURL, mode string, failAfterRun bool, allowed
 		" -ca-file /workspace/fixture-ca.pem" +
 		" -marker-file " + agentShellQuote(agentFixtureMarker) +
 		" -project " + agentShellQuote(factory.ProjectID) +
-		" -task \"$KODEMA_TASK\"" +
+		" -task \"$KODEMA_THREAD\"" +
 		" -execution \"$KODEMA_EXECUTION\"" +
 		" -model " + agentShellQuote(factory.ModelAlias)
 	if len(allowedTools) == 0 {
@@ -410,7 +410,7 @@ func agentRecordCheckpoint(record session.Record) agent.Checkpoint {
 	}
 	return agent.Checkpoint{
 		Version:     agent.CheckpointVersion,
-		TaskID:      record.TaskID,
+		ThreadID:    record.ThreadID,
 		ExecutionID: record.ExecutionID,
 		Messages:    messages,
 		CreatedAt:   record.CreatedAt,
@@ -529,7 +529,7 @@ func agentModelExchangeWithTools(name, toolCallID string, reply factory.ModelRep
 	}
 }
 
-// agentAskToolPrompt renders the native task.ask handoff arguments.
+// agentAskToolPrompt renders the native thread.ask handoff arguments.
 func agentAskToolPrompt(question, assignment string) string {
 	arguments, err := json.Marshal(map[string]string{
 		"question":   question,
@@ -541,9 +541,9 @@ func agentAskToolPrompt(question, assignment string) string {
 	return string(arguments)
 }
 
-// agentAskToolCallReply scripts one native task.ask handoff call.
+// agentAskToolCallReply scripts one native thread.ask handoff call.
 func agentAskToolCallReply(callID, question, assignment string) factory.ModelReply {
-	provider, err := agent.ProviderToolName("task.ask")
+	provider, err := agent.ProviderToolName("thread.ask")
 	if err != nil {
 		panic(err)
 	}
@@ -594,23 +594,23 @@ func agentFinalReply(content string) factory.ModelReply {
 
 // agentRunHandoff drives the supported human handoff and returns the fresh
 // execution. It asserts the question references the durable checkpoint.
-func agentRunHandoff(t *testing.T, harness *factory.Harness, taskID, reference string) api.TaskReplyResult {
+func agentRunHandoff(t *testing.T, harness *factory.Harness, threadID, reference string) api.ThreadReplyResult {
 	t.Helper()
-	task := agentAsk(t, harness, taskID, reference)
+	task := agentAsk(t, harness, threadID, reference)
 	if task.Question == nil || len(task.Question.References) != 1 || task.Question.References[0] != reference {
 		t.Fatalf("question references = %+v; want the checkpoint %q", task.Question, reference)
 	}
-	return agentReply(t, harness, taskID, reference)
+	return agentReply(t, harness, threadID, reference)
 }
 
-// agentWaitWorkloadAsk waits for an execution-initiated task.ask and returns the
+// agentWaitWorkloadAsk waits for an execution-initiated thread.ask and returns the
 // waiting task with its durable checkpoint reference. The operator publishes
 // nothing: the workload's own mounted execution credential asks.
-func agentWaitWorkloadAsk(t *testing.T, harness *factory.Harness, taskID string) api.TaskReadResult {
+func agentWaitWorkloadAsk(t *testing.T, harness *factory.Harness, threadID string) api.ThreadReadResult {
 	t.Helper()
-	task := agentWaitTaskState(t, harness, harness.ProjectToken, taskID, "waiting")
+	task := agentWaitThreadState(t, harness, harness.ProjectToken, threadID, "waiting")
 	if task.Question == nil {
-		t.Fatalf("waiting task %s has no outstanding question: %+v", taskID, task)
+		t.Fatalf("waiting task %s has no outstanding question: %+v", threadID, task)
 	}
 	if len(task.Question.References) != 1 {
 		t.Fatalf("workload question references = %+v; want one durable checkpoint", task.Question.References)
@@ -631,7 +631,7 @@ func TestFactoryNativeAgentHandoffRestoresCheckpoint(t *testing.T) {
 	const askCall = "call-native-ask-1"
 	const firstArguments = `{"path":"agent-note","content":"attempt one"}`
 	const restoredAnswer = "restored after handoff"
-	nativeTools := []string{"workspace.write", "task.ask"}
+	nativeTools := []string{"workspace.write", "thread.ask"}
 	fixture := factory.NewModelFixture(t,
 		agentModelExchangeWithTools("native-tool-call", "", agentToolCallReply(firstCall, firstArguments), nativeTools...),
 		agentModelExchangeWithTools("native-workload-ask", firstCall, agentAskToolCallReply(askCall, agentFixtureQuestion, agentFixtureAssignment), nativeTools...),
@@ -640,11 +640,11 @@ func TestFactoryNativeAgentHandoffRestoresCheckpoint(t *testing.T) {
 	)
 	harness, service, workload := agentStartFixture(t, fixture)
 	applied := agentApply(t, harness, "agent-native-handoff", agentPipeline(harness, workload.Image().Reference, service.WorkloadURL(), "native", false, nativeTools...))
-	taskID, firstExecutionID := agentCreateAndStart(t, harness, applied.PipelineID, "agent-native-handoff")
+	threadID, firstExecutionID := agentCreateAndStart(t, harness, applied.PipelineID, "agent-native-handoff")
 
-	// No operator publishes the ask: the workload's native task.ask handoff
+	// No operator publishes the ask: the workload's native thread.ask handoff
 	// does it with its own execution credential and the checkpoint reference.
-	asked := agentWaitWorkloadAsk(t, harness, taskID)
+	asked := agentWaitWorkloadAsk(t, harness, threadID)
 	if asked.Question.Assignment != agentFixtureAssignment {
 		t.Fatalf("workload question assignment = %q; want %q", asked.Question.Assignment, agentFixtureAssignment)
 	}
@@ -657,7 +657,7 @@ func TestFactoryNativeAgentHandoffRestoresCheckpoint(t *testing.T) {
 	}
 	first := waitExecutionSettled(t, harness, firstExecutionID)
 	if first.State != "cancelled" {
-		t.Fatalf("asking execution state = %q; want cancelled by its own task.ask (%+v)", first.State, first.Failure)
+		t.Fatalf("asking execution state = %q; want cancelled by its own thread.ask (%+v)", first.State, first.Failure)
 	}
 
 	port := agentCheckpointPort(t, service)
@@ -665,9 +665,9 @@ func TestFactoryNativeAgentHandoffRestoresCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restore first checkpoint through the real port: %v", err)
 	}
-	if firstCheckpoint.TaskID != taskID || firstCheckpoint.ExecutionID != firstExecutionID {
+	if firstCheckpoint.ThreadID != threadID || firstCheckpoint.ExecutionID != firstExecutionID {
 		t.Fatalf("first checkpoint identity = task %q execution %q; want %q/%q",
-			firstCheckpoint.TaskID, firstCheckpoint.ExecutionID, taskID, firstExecutionID)
+			firstCheckpoint.ThreadID, firstCheckpoint.ExecutionID, threadID, firstExecutionID)
 	}
 	if len(firstCheckpoint.Completed) != 1 {
 		t.Fatalf("first checkpoint completed effects = %v; want one durable effect", firstCheckpoint.Completed)
@@ -675,7 +675,7 @@ func TestFactoryNativeAgentHandoffRestoresCheckpoint(t *testing.T) {
 	agentRequireCorrelatedTool(t, firstCheckpoint, firstCall, "wrote")
 	agentRequireNoCredentialInEvidence(t, harness, service, fmt.Sprintf("%+v", firstCheckpoint), fmt.Sprintf("%+v", asked))
 
-	replied := agentReply(t, harness, taskID, reference)
+	replied := agentReply(t, harness, threadID, reference)
 	second := waitExecutionSettled(t, harness, replied.ExecutionID)
 	if second.State != "succeeded" {
 		t.Fatalf("restored execution state = %q; want succeeded (failure %+v, logs=%s)",
@@ -699,7 +699,7 @@ func TestFactoryNativeAgentHandoffRestoresCheckpoint(t *testing.T) {
 	if restoredOutput.Content != restoredAnswer {
 		t.Fatalf("restored agent content = %q; want %q", restoredOutput.Content, restoredAnswer)
 	}
-	if done := agentReadTask(t, harness, harness.ProjectToken, taskID); done.State != "done" || done.CurrentExecution != replied.ExecutionID {
+	if done := agentReadTask(t, harness, harness.ProjectToken, threadID); done.State != "done" || done.CurrentExecution != replied.ExecutionID {
 		t.Fatalf("task after restore = state %q execution %q; want done/%q", done.State, done.CurrentExecution, replied.ExecutionID)
 	}
 
@@ -757,7 +757,7 @@ func TestFactoryExternalAgentHandoffRestoresCheckpoint(t *testing.T) {
 	)
 	harness, service, workload := agentStartFixture(t, fixture)
 	applied := agentApply(t, harness, "agent-external-handoff", agentPipeline(harness, workload.Image().Reference, service.WorkloadURL(), "external", true))
-	taskID, firstExecutionID := agentCreateAndStart(t, harness, applied.PipelineID, "agent-external-handoff")
+	threadID, firstExecutionID := agentCreateAndStart(t, harness, applied.PipelineID, "agent-external-handoff")
 	first := waitExecutionSettled(t, harness, firstExecutionID)
 	if first.State != "failed" {
 		t.Fatalf("first execution state = %q; want the labelled handoff boundary failure (%+v)", first.State, first.Failure)
@@ -789,7 +789,7 @@ func TestFactoryExternalAgentHandoffRestoresCheckpoint(t *testing.T) {
 	}
 	agentRequireCorrelatedTool(t, firstCheckpoint, firstCall, "wrote")
 
-	replied := agentRunHandoff(t, harness, taskID, reference)
+	replied := agentRunHandoff(t, harness, threadID, reference)
 	second := waitExecutionSettled(t, harness, replied.ExecutionID)
 	if second.State != "succeeded" {
 		t.Fatalf("restored external execution state = %q; want succeeded (failure %+v, logs=%s)",
@@ -867,9 +867,9 @@ func TestFactoryAgentCheckpointRestoreFailures(t *testing.T) {
 			case "corrupt":
 				reference = agentSeedCorruptCheckpoint(t, service.Root())
 			case "expired":
-				reference = agentSeedExpiredCheckpoint(t, service.Root(), created.TaskID, "exec-expired-agent")
+				reference = agentSeedExpiredCheckpoint(t, service.Root(), created.ThreadID, "exec-expired-agent")
 			}
-			replied := agentRunHandoff(t, harness, created.TaskID, reference)
+			replied := agentRunHandoff(t, harness, created.ThreadID, reference)
 			execution := waitExecutionSettled(t, harness, replied.ExecutionID)
 			if execution.State != "failed" {
 				logs := agentActionLogs(t, harness, replied.ExecutionID, actionByName(t, execution, agentFixtureAction).ActionID)
@@ -880,7 +880,7 @@ func TestFactoryAgentCheckpointRestoreFailures(t *testing.T) {
 			if !strings.Contains(logs, testCase.wantDetail) {
 				t.Fatalf("retained logs do not name %q: %s", testCase.wantDetail, logs)
 			}
-			if task := agentReadTask(t, harness, harness.ProjectToken, created.TaskID); task.State != "open" || task.CurrentExecution != replied.ExecutionID {
+			if task := agentReadTask(t, harness, harness.ProjectToken, created.ThreadID); task.State != "open" || task.CurrentExecution != replied.ExecutionID {
 				t.Fatalf("failed restore task = state %q execution %q; want open/%q", task.State, task.CurrentExecution, replied.ExecutionID)
 			}
 		})
@@ -892,7 +892,7 @@ func TestFactoryAgentCheckpointRestoreFailures(t *testing.T) {
 
 // agentSeedExpiredCheckpoint writes one real session record whose opted-in raw
 // transcript is already past its retention window.
-func agentSeedExpiredCheckpoint(t *testing.T, root, taskID, executionID string) string {
+func agentSeedExpiredCheckpoint(t *testing.T, root, threadID, executionID string) string {
 	t.Helper()
 	storage, err := agentapp.NewCheckpointStorage(agentapp.StorageConfig{Root: root})
 	if err != nil {
@@ -904,7 +904,7 @@ func agentSeedExpiredCheckpoint(t *testing.T, root, taskID, executionID string) 
 	}
 	record := session.Record{
 		Version:     session.RefVersion,
-		TaskID:      taskID,
+		ThreadID:    threadID,
 		ExecutionID: executionID,
 		SessionID:   session.SessionID("sess-expired-agent"),
 		Messages:    []session.Message{{Role: "user", Content: "expired transcript"}},

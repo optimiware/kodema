@@ -56,8 +56,8 @@ func TestE2E_InstallationAccess(t *testing.T) {
 		api.ExecutionListRequest{ProjectID: instance.projectID})
 	instance.requireAllowed(t, harness.PersonaEngineer, api.MethodGet, "execution.list",
 		api.ExecutionListRequest{ProjectID: instance.projectID})
-	instance.requireAllowed(t, harness.PersonaReviewer, api.MethodGet, "task.inbox",
-		api.TaskInboxRequest{ProjectID: instance.projectID})
+	instance.requireAllowed(t, harness.PersonaReviewer, api.MethodGet, "thread.inbox",
+		api.ThreadInboxRequest{ProjectID: instance.projectID})
 	instance.requireAllowed(t, harness.PersonaReviewer, api.MethodGet, "execution.list",
 		api.ExecutionListRequest{ProjectID: instance.projectID})
 	instance.requireAllowed(t, harness.PersonaOperator, api.MethodGet, "execution.list",
@@ -72,8 +72,8 @@ func TestE2E_InstallationAccess(t *testing.T) {
 			Operations:       []string{"git.read"},
 			ReportableEvents: []string{"git.ref.updated"},
 		})
-	instance.requireForbidden(t, harness.PersonaReviewer, api.MethodPost, "task.create",
-		api.TaskCreateRequest{ProjectID: instance.projectID, Title: "w49-preflight-refused-task"})
+	instance.requireForbidden(t, harness.PersonaReviewer, api.MethodPost, "thread.create",
+		api.ThreadCreateRequest{ProjectID: instance.projectID, Title: "w49-preflight-refused-task"})
 	instance.requireForbidden(t, harness.PersonaOperator, api.MethodPut, "secret.write",
 		api.SecretWriteRequest{ProjectID: instance.projectID, SecretID: "W49_PREFLIGHT_REFUSED", Value: "refused"})
 

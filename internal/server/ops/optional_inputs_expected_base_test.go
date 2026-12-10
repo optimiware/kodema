@@ -273,7 +273,7 @@ actions:
 	decodeResult(t, appliedRes, &applied)
 
 	// Create and start task with explicit auto:refs/heads/main (as --expected-base-from-ref sends).
-	createdRes, err := h.invokeKey(t, testToken, "task.create_and_start", jsonBody(t, map[string]any{
+	createdRes, err := h.invokeKey(t, testToken, "thread.create_and_start", jsonBody(t, map[string]any{
 		"title":       "Deliver feature",
 		"pipeline_id": applied.PipelineID,
 		"inputs": map[string]string{
@@ -282,9 +282,9 @@ actions:
 		},
 	}), "task-start-1", map[string]string{"project": testProject})
 	if err != nil {
-		t.Fatalf("task.create_and_start: %v", err)
+		t.Fatalf("thread.create_and_start: %v", err)
 	}
-	var created api.TaskCreateAndStartResult
+	var created api.ThreadCreateAndStartResult
 	decodeResult(t, createdRes, &created)
 
 	exec1Raw, err := h.invoke(t, testToken, "execution.inspect", `{}`, map[string]string{"execution": created.ExecutionID})
@@ -301,13 +301,13 @@ actions:
 	// while exec1 remains permanently pinned to shaBase1.
 	reportVerifiedGitPush(t, h, svcToken, resourceID, "git-push-2", refMain, shaBase1, shaHead2)
 
-	restartedRes, err := h.invokeVersion(t, testToken, "task.restart", jsonBody(t, map[string]any{
+	restartedRes, err := h.invokeVersion(t, testToken, "thread.restart", jsonBody(t, map[string]any{
 		"reason": "rebase onto latest main",
-	}), created.LifecycleVersion, map[string]string{"task": created.TaskID})
+	}), created.LifecycleVersion, map[string]string{"thread": created.ThreadID})
 	if err != nil {
-		t.Fatalf("task.restart: %v", err)
+		t.Fatalf("thread.restart: %v", err)
 	}
-	var restarted api.TaskRestartResult
+	var restarted api.ThreadRestartResult
 	decodeResult(t, restartedRes, &restarted)
 
 	exec2Raw, err := h.invoke(t, testToken, "execution.inspect", `{}`, map[string]string{"execution": restarted.ExecutionID})
@@ -455,7 +455,7 @@ actions:
 		t.Fatalf("stored execution inputs[expected_base] = %q; want %q", view.Inputs["expected_base"], shaBase1)
 	}
 
-	// 2. task.create_and_start with explicit expected_base: auto:refs/heads/main
+	// 2. thread.create_and_start with explicit expected_base: auto:refs/heads/main
 	// (matching CLI --expected-base-from-ref) and no repository input resolves shaHead2
 	// after main advances, while the first execution remains pinned to shaBase1.
 	reportVerifiedGitPush(t, h, svcToken, defaultResourceID, "git-push-2", refMain, shaBase1, shaHead2)
@@ -470,7 +470,7 @@ actions:
 	var applied api.PipelineApplyResult
 	decodeResult(t, appliedRes, &applied)
 
-	createdRes, err := h.invokeKey(t, testToken, "task.create_and_start", jsonBody(t, map[string]any{
+	createdRes, err := h.invokeKey(t, testToken, "thread.create_and_start", jsonBody(t, map[string]any{
 		"title":       "Deliver on project default repo",
 		"pipeline_id": applied.PipelineID,
 		"inputs": map[string]string{
@@ -478,9 +478,9 @@ actions:
 		},
 	}), "task-start-default-repo", map[string]string{"project": testProject})
 	if err != nil {
-		t.Fatalf("task.create_and_start without repository input: %v", err)
+		t.Fatalf("thread.create_and_start without repository input: %v", err)
 	}
-	var created api.TaskCreateAndStartResult
+	var created api.ThreadCreateAndStartResult
 	decodeResult(t, createdRes, &created)
 
 	exec2Raw, err := h.invoke(t, testToken, "execution.inspect", `{}`, map[string]string{"execution": created.ExecutionID})

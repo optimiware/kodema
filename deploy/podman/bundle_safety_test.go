@@ -595,7 +595,7 @@ func TestReleaseSmokePreflightMatchesTheTest(t *testing.T) {
 			t.Fatalf("the preflight section still claims %q", wrong)
 		}
 	}
-	for _, phrase := range []string{"execution.list", "resource.binding.register", "task.create", "secret.write", "public `forbidden`"} {
+	for _, phrase := range []string{"execution.list", "resource.binding.register", "thread.create", "secret.write", "public `forbidden`"} {
 		if !strings.Contains(preflight, phrase) {
 			t.Fatalf("the preflight section does not describe the real refusal check %q", phrase)
 		}
@@ -696,7 +696,7 @@ func TestRunbookProtectedTaskUsesKodemaCLI(t *testing.T) {
 	section := quickstartSection(t, "Run a first protected task")
 	for _, want := range []string{
 		"kodema pipeline apply",
-		"kodema task run",
+		"kodema thread run",
 		"kodema inbox",
 		"kodema approve",
 		"kodema watch",

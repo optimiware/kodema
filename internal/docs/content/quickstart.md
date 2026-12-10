@@ -34,9 +34,9 @@ Containers and agents call Kodema's LLM proxy (`/llm/<provider>/*`) and never ho
 
 ```sh
 kodema agent up --kind opencode --model <provider/model>
-kodema task create --title "Add health endpoint"
-kodema task prompt <task-id> "Implement /healthz with tests" --mode implement
-kodema task chat <task-id>              # interactive task thread alternative
+kodema thread create --title "Add health endpoint"
+kodema thread prompt <task-id> "Implement /healthz with tests" --mode implement
+kodema thread chat <task-id>              # interactive task thread alternative
 ```
 
 **Connected user harness (MCP PM & Orchestrator):**

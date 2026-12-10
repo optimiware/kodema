@@ -136,7 +136,7 @@ func cloneSnapshot(in *definition.Snapshot) *definition.Snapshot {
 		Inputs:     in.Inputs(),
 		Runtime:    in.Runtime(),
 		Task:       task,
-		TaskID:     in.TaskID(),
+		ThreadID:   in.ThreadID(),
 		TaskFiles:  in.TaskFiles(),
 	})
 }

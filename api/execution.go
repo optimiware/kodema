@@ -337,9 +337,9 @@ func (usage ExecutionModelUsage) Validate() error {
 	return nil
 }
 
-// ExecutionInspectResult is the execution.inspect result. TaskID is empty for a
-// task-free pipeline execution. PipelineID is the optional stored-pipeline
-// identity: it is empty (and omitted from the wire) for a task-free inline
+// ExecutionInspectResult is the execution.inspect result. ThreadID is empty for a
+// thread-free pipeline execution. PipelineID is the optional stored-pipeline
+// identity: it is empty (and omitted from the wire) for a thread-free inline
 // execution, never fabricated. StartedBy, Inputs, Trigger and CreatedAt expose
 // credential-free execution provenance. ModelUsage is present when the
 // execution has attributed model gateway or LLM proxy calls. Failure is present
@@ -347,7 +347,7 @@ func (usage ExecutionModelUsage) Validate() error {
 // of the outcome.
 type ExecutionInspectResult struct {
 	ExecutionID   string               `json:"execution_id"`
-	TaskID        string               `json:"task_id,omitempty" schema:"id"`
+	ThreadID      string               `json:"thread_id,omitempty" schema:"id"`
 	PipelineID    string               `json:"pipeline_id,omitempty"`
 	StartedBy     string               `json:"started_by,omitempty" schema:"id"`
 	Inputs        map[string]string    `json:"inputs,omitempty"`
@@ -392,8 +392,8 @@ func (result ExecutionInspectResult) Validate() error {
 	if !validID(result.ExecutionID) {
 		return invalid("execution_id is invalid")
 	}
-	if result.TaskID != "" && !validID(result.TaskID) {
-		return invalid("task_id is invalid")
+	if result.ThreadID != "" && !validID(result.ThreadID) {
+		return invalid("thread_id is invalid")
 	}
 	if result.PipelineID != "" && !validID(result.PipelineID) {
 		return invalid("pipeline_id is invalid")
@@ -444,7 +444,7 @@ func (result ExecutionInspectResult) Validate() error {
 // supplies it.
 type ExecutionListRequest struct {
 	ProjectID  string `json:"project_id,omitempty" schema:"id"`
-	TaskID     string `json:"task_id,omitempty" schema:"id"`
+	ThreadID   string `json:"thread_id,omitempty" schema:"id"`
 	PipelineID string `json:"pipeline_id,omitempty" schema:"id"`
 	State      string `json:"state,omitempty"`
 	Page       *Page  `json:"page,omitempty"`
@@ -455,8 +455,8 @@ func (request ExecutionListRequest) Validate() error {
 	if request.ProjectID != "" && !validID(request.ProjectID) {
 		return invalid("project_id is invalid")
 	}
-	if request.TaskID != "" && !validID(request.TaskID) {
-		return invalid("task_id is invalid")
+	if request.ThreadID != "" && !validID(request.ThreadID) {
+		return invalid("thread_id is invalid")
 	}
 	if request.PipelineID != "" && !validID(request.PipelineID) {
 		return invalid("pipeline_id is invalid")
@@ -470,13 +470,13 @@ func (request ExecutionListRequest) Validate() error {
 	return nil
 }
 
-// ExecutionSummary is one scoped execution observation. TaskID is empty for a
-// task-free pipeline execution and PipelineID is the optional stored-pipeline
-// identity: it is empty (and omitted from the wire) for a task-free inline
+// ExecutionSummary is one scoped execution observation. ThreadID is empty for a
+// thread-free pipeline execution and PipelineID is the optional stored-pipeline
+// identity: it is empty (and omitted from the wire) for a thread-free inline
 // execution, never fabricated.
 type ExecutionSummary struct {
 	ExecutionID string     `json:"execution_id"`
-	TaskID      string     `json:"task_id,omitempty" schema:"id"`
+	ThreadID    string     `json:"thread_id,omitempty" schema:"id"`
 	PipelineID  string     `json:"pipeline_id,omitempty"`
 	StartedBy   string     `json:"started_by,omitempty" schema:"id"`
 	CreatedAt   *time.Time `json:"created_at,omitempty"`
@@ -513,8 +513,8 @@ func (summary ExecutionSummary) Validate() error {
 	if !validID(summary.ExecutionID) {
 		return invalid("execution_id is invalid")
 	}
-	if summary.TaskID != "" && !validID(summary.TaskID) {
-		return invalid("task_id is invalid")
+	if summary.ThreadID != "" && !validID(summary.ThreadID) {
+		return invalid("thread_id is invalid")
 	}
 	if summary.PipelineID != "" && !validID(summary.PipelineID) {
 		return invalid("pipeline_id is invalid")

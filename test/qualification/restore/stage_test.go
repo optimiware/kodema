@@ -3,7 +3,7 @@ package restorequal
 // Q03 stage-destination guard and command-planner tests. The stage drill may
 // restore only into a new database explicitly named kodema-restore-<run-id> on
 // the same instance as the managed database, and may drop only that exact
-// run-created database (docs/tasks/finish-plan.md).
+// run-created database (docs/threads/finish-plan.md).
 //
 // Credentials are read only from environment variable names; the planner never
 // carries a value, so neither argv nor an error can leak one.

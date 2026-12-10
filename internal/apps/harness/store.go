@@ -47,7 +47,7 @@ func acquireStoreLock(path string) func() {
 	}
 }
 
-// FileStateStore persists task_id -> session_id mappings and per-action
+// FileStateStore persists thread_id -> session_id mappings and per-action
 // completion records atomically on disk using temp+fsync+rename+dir-fsync
 // and advisory flock(2) lock files.
 type FileStateStore struct {
@@ -69,7 +69,7 @@ func NewFileStateStore(directory string) (*FileStateStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve harness state store directory: %w", err)
 	}
-	tasksDir := filepath.Join(abs, "tasks")
+	tasksDir := filepath.Join(abs, "threads")
 	actionsDir := filepath.Join(abs, "actions")
 	if err := os.MkdirAll(tasksDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create harness tasks state directory: %w", err)
@@ -86,40 +86,40 @@ func NewFileStateStore(directory string) (*FileStateStore, error) {
 
 // LoadTask reads the durable task -> session record. A missing record returns
 // (zero, false, nil).
-func (store *FileStateStore) LoadTask(ctx context.Context, tenant id.TenantID, project id.ProjectID, taskID string) (TaskState, bool, error) {
+func (store *FileStateStore) LoadTask(ctx context.Context, tenant id.TenantID, project id.ProjectID, threadID string) (ThreadState, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return TaskState{}, false, err
+		return ThreadState{}, false, err
 	}
 	if err := validateScope(tenant, project); err != nil {
-		return TaskState{}, false, err
+		return ThreadState{}, false, err
 	}
-	if !ValidSafePathSlug(taskID) {
-		return TaskState{}, false, fmt.Errorf("harness task id %q is invalid", taskID)
+	if !ValidSafePathSlug(threadID) {
+		return ThreadState{}, false, fmt.Errorf("harness task id %q is invalid", threadID)
 	}
-	path := store.taskPath(tenant, project, taskID)
+	path := store.taskPath(tenant, project, threadID)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return TaskState{}, false, nil
+		return ThreadState{}, false, nil
 	}
 	if err != nil {
-		return TaskState{}, false, fmt.Errorf("read harness task state: %w", err)
+		return ThreadState{}, false, fmt.Errorf("read harness task state: %w", err)
 	}
-	var state TaskState
+	var state ThreadState
 	if err := json.Unmarshal(data, &state); err != nil {
-		return TaskState{}, false, fmt.Errorf("decode harness task state: %w", err)
+		return ThreadState{}, false, fmt.Errorf("decode harness task state: %w", err)
 	}
-	if state.TenantID != tenant || state.ProjectID != project || state.TaskID != taskID {
-		return TaskState{}, false, fmt.Errorf("harness task state scope does not match its slot")
+	if state.TenantID != tenant || state.ProjectID != project || state.ThreadID != threadID {
+		return ThreadState{}, false, fmt.Errorf("harness task state scope does not match its slot")
 	}
 	state.UpdatedAt = servicekit.NormalizedTime(state.UpdatedAt)
 	if err := state.Validate(); err != nil {
-		return TaskState{}, false, fmt.Errorf("invalid harness task state: %w", err)
+		return ThreadState{}, false, fmt.Errorf("invalid harness task state: %w", err)
 	}
 	return state, true, nil
 }
 
 // SaveTask atomically persists one task -> session record.
-func (store *FileStateStore) SaveTask(ctx context.Context, state TaskState) error {
+func (store *FileStateStore) SaveTask(ctx context.Context, state ThreadState) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -127,7 +127,7 @@ func (store *FileStateStore) SaveTask(ctx context.Context, state TaskState) erro
 	if err := state.Validate(); err != nil {
 		return err
 	}
-	path := store.taskPath(state.TenantID, state.ProjectID, state.TaskID)
+	path := store.taskPath(state.TenantID, state.ProjectID, state.ThreadID)
 	return store.withLock(path, func() error {
 		return store.writeJSON(store.tasksDir, path, state)
 	})
@@ -185,8 +185,8 @@ func (store *FileStateStore) SaveAction(ctx context.Context, record ActionRecord
 	})
 }
 
-func (store *FileStateStore) taskPath(tenant id.TenantID, project id.ProjectID, taskID string) string {
-	sum := sha256.Sum256([]byte(string(tenant) + "\x00" + string(project) + "\x00" + taskID))
+func (store *FileStateStore) taskPath(tenant id.TenantID, project id.ProjectID, threadID string) string {
+	sum := sha256.Sum256([]byte(string(tenant) + "\x00" + string(project) + "\x00" + threadID))
 	return filepath.Join(store.tasksDir, hex.EncodeToString(sum[:])+".json")
 }
 

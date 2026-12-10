@@ -98,7 +98,7 @@ const (
 	testServiceID   = "service-1"
 	testExecutionID = "execution-1"
 	testActionID    = "action-1"
-	testTaskID      = "task-1"
+	testThreadID    = "task-1"
 )
 
 // errAborted is a stable injected failure for tests that do not care which
@@ -172,7 +172,7 @@ func defaultReceipt(t *testing.T) receipt.Record {
 	t.Helper()
 	return receiptRecord(t,
 		"receipt-1",
-		keyFor(testTenantID, testProjectID, testPrincipalID, "task.create", "caller-1"),
+		keyFor(testTenantID, testProjectID, testPrincipalID, "thread.create", "caller-1"),
 		`{"task":"task-1"}`,
 		`{"execution_id":"execution-1"}`,
 	)
@@ -233,7 +233,7 @@ func actionValues(version uint64, state string) map[string]any {
 }
 
 func taskValues(lifecycleVersion uint64, state string) map[string]any {
-	values := insertValues("tasks")
+	values := insertValues("threads")
 	values["lifecycle_version"] = lifecycleVersion
 	values["state"] = state
 	return values
@@ -255,7 +255,7 @@ func insertValues(table string) map[string]any {
 	case "pipelines":
 		yaml := []byte("name: build\non:\n  push:\n    branches: [main]\n")
 		return map[string]any{"name": "build", "yaml": yaml, "yaml_sha256": sha256Sum(yaml), "version": uint64(1)}
-	case "tasks":
+	case "threads":
 		return map[string]any{
 			"content_version":   uint64(1),
 			"lifecycle_version": uint64(1),
@@ -263,8 +263,8 @@ func insertValues(table string) map[string]any {
 			"initiator_id":      testPrincipalID,
 			"title":             "task",
 		}
-	case "task_messages":
-		return map[string]any{"task_id": testTaskID, "author_id": testPrincipalID, "at": fixedTime(), "body": "hello"}
+	case "thread_messages":
+		return map[string]any{"thread_id": testThreadID, "author_id": testPrincipalID, "at": fixedTime(), "body": "hello"}
 	case "executions":
 		return map[string]any{
 			"version":      uint64(1),

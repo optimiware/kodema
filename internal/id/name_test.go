@@ -76,7 +76,7 @@ func TestEnvNamesRejectReservedContext(t *testing.T) {
 		}
 	}
 
-	reserved := []string{"KODEMA_URL", "KODEMA_EXECUTION", "KODEMA_ACTION", "KODEMA_TASK"}
+	reserved := []string{"KODEMA_URL", "KODEMA_EXECUTION", "KODEMA_ACTION", "KODEMA_THREAD"}
 	for _, input := range reserved {
 		if _, err := ParseEnvName(input); !errors.Is(err, ErrInvalidName) {
 			t.Fatalf("ParseEnvName(%q) error = %v, want ErrInvalidName for reserved context", input, err)

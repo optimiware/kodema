@@ -152,7 +152,7 @@ func TestMCPToolsCallYAMLEnvelopeBound(t *testing.T) {
 		{"pipeline.apply", api.MaxYAMLRequestBytes},
 		{"pipeline.update", api.MaxYAMLRequestBytes},
 		{"pipeline.start", api.MaxYAMLRequestBytes},
-		{"task.read", api.MaxRequestBytes},
+		{"thread.read", api.MaxRequestBytes},
 	}
 
 	for _, testCase := range cases {

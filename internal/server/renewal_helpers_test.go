@@ -261,15 +261,15 @@ func (shared *renewalShared) controller() store.Controller {
 }
 
 // startRenewalTask creates and starts one task in a project.
-func startRenewalTask(t *testing.T, handler http.Handler, token, projectID, pipelineID, key string, inputs map[string]string) api.TaskCreateAndStartResult {
+func startRenewalTask(t *testing.T, handler http.Handler, token, projectID, pipelineID, key string, inputs map[string]string) api.ThreadCreateAndStartResult {
 	t.Helper()
 	recorder, result, publicError := restCall(t, handler, http.MethodPost,
-		"/api/v1/projects/"+projectID+"/tasks/create-and-start", token,
-		api.TaskCreateAndStartRequest{Title: "renewal", PipelineID: pipelineID, Inputs: inputs}, nil, key)
+		"/api/v1/projects/"+projectID+"/threads/create-and-start", token,
+		api.ThreadCreateAndStartRequest{Title: "renewal", PipelineID: pipelineID, Inputs: inputs}, nil, key)
 	if recorder.Code != api.HTTPStatusSuccess {
-		t.Fatalf("task.create_and_start status=%d error=%+v", recorder.Code, publicError)
+		t.Fatalf("thread.create_and_start status=%d error=%+v", recorder.Code, publicError)
 	}
-	return decodeBody[api.TaskCreateAndStartResult](t, result)
+	return decodeBody[api.ThreadCreateAndStartResult](t, result)
 }
 
 // renewalStartContainer starts one single-container execution that stays

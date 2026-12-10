@@ -40,7 +40,7 @@ func TestResourceOperationVocabulary(t *testing.T) {
 	if !api.ResourceOperationGitRefUpdate.Valid() || !api.ResourceOperationGitRead.Valid() {
 		t.Error("a declared resource operation reported invalid")
 	}
-	for _, name := range []string{"", "git.ref.delete", "git.ref.read", "task.create", "resource.report", "Git.Ref.Update"} {
+	for _, name := range []string{"", "git.ref.delete", "git.ref.read", "thread.create", "resource.report", "Git.Ref.Update"} {
 		if api.ResourceOperation(name).Valid() {
 			t.Errorf("resource operation %q accepted", name)
 		}
@@ -115,7 +115,7 @@ func TestVerifyRequestSchema(t *testing.T) {
 		}},
 		{"invalid resource", api.VerifyRequest{ActorCredential: "k", ResourceID: "res/1", Operation: "git.ref.update"}},
 		{"empty resource", api.VerifyRequest{ActorCredential: "k", Operation: "git.ref.update"}},
-		{"public operation", api.VerifyRequest{ActorCredential: "k", ResourceID: "res-1", Operation: "task.create"}},
+		{"public operation", api.VerifyRequest{ActorCredential: "k", ResourceID: "res-1", Operation: "thread.create"}},
 		{"empty operation", api.VerifyRequest{ActorCredential: "k", ResourceID: "res-1"}},
 		{"service approval", api.VerifyRequest{
 			ActorCredential: "k", ResourceID: "res-1", Operation: "git.ref.update", Approval: "service/svc-1",

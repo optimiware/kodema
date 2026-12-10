@@ -3,7 +3,7 @@ package email_test
 // Contract tests: email-to-task intake.
 //
 // One externally identified RFC822 message creates and starts exactly one
-// diagnostic task through the public `task.create_and_start` operation. The
+// diagnostic task through the public `thread.create_and_start` operation. The
 // tests below exercise the concrete entry point:
 //
 //	email.IntakeEmail(ctx, email.EmailIntakeConfig, io.Reader) (email.EmailIntakeResult, error)
@@ -83,7 +83,7 @@ func emailMessage(messageID, subject, body string, extraHeaders ...string) strin
 // request, so tests inspect the exact served DTO and not a private fake shape.
 type emailInvocation struct {
 	invocation api.Invocation
-	request    api.TaskCreateAndStartRequest
+	request    api.ThreadCreateAndStartRequest
 }
 
 type emailReceipt struct {
@@ -99,7 +99,7 @@ type emailFakeHandler struct {
 	mu          sync.Mutex
 	invocations []emailInvocation
 	receipts    map[string]emailReceipt
-	committed   []api.TaskCreateAndStartResult
+	committed   []api.ThreadCreateAndStartResult
 	loseNext    bool
 	// failWith makes the public call fail after the invocation is recorded, so
 	// a test can drive the handler-failure pass-through with fixed error text.
@@ -122,7 +122,7 @@ func (handler *emailFakeHandler) Invoke(_ context.Context, invocation api.Invoca
 	if err != nil {
 		return api.Result{}, err
 	}
-	request, ok := decoded.(api.TaskCreateAndStartRequest)
+	request, ok := decoded.(api.ThreadCreateAndStartRequest)
 	if !ok {
 		return api.Result{}, fmt.Errorf("email intake request decoded as %T", decoded)
 	}
@@ -145,8 +145,8 @@ func (handler *emailFakeHandler) Invoke(_ context.Context, invocation api.Invoca
 		return result, nil
 	}
 
-	committed := api.TaskCreateAndStartResult{
-		TaskID:           fmt.Sprintf("task-email-%d", len(handler.committed)+1),
+	committed := api.ThreadCreateAndStartResult{
+		ThreadID:         fmt.Sprintf("task-email-%d", len(handler.committed)+1),
 		ExecutionID:      fmt.Sprintf("execution-email-%d", len(handler.committed)+1),
 		LifecycleVersion: 1,
 	}
@@ -163,7 +163,7 @@ func (handler *emailFakeHandler) Invoke(_ context.Context, invocation api.Invoca
 	if handler.loseNext {
 		handler.loseNext = false
 		// The public receipt committed; only the response was lost.
-		return api.Result{}, errors.New("simulated lost task.create_and_start response")
+		return api.Result{}, errors.New("simulated lost thread.create_and_start response")
 	}
 	return result, nil
 }
@@ -174,10 +174,10 @@ func (handler *emailFakeHandler) recorded() []emailInvocation {
 	return append([]emailInvocation(nil), handler.invocations...)
 }
 
-func (handler *emailFakeHandler) commits() []api.TaskCreateAndStartResult {
+func (handler *emailFakeHandler) commits() []api.ThreadCreateAndStartResult {
 	handler.mu.Lock()
 	defer handler.mu.Unlock()
-	return append([]api.TaskCreateAndStartResult(nil), handler.committed...)
+	return append([]api.ThreadCreateAndStartResult(nil), handler.committed...)
 }
 
 func (handler *emailFakeHandler) invocationCount() int {
@@ -201,7 +201,7 @@ func TestEmailCreatesAndStartsDiagnosticTask(t *testing.T) {
 	if result.MessageID != testCanonicalMessageID {
 		t.Fatalf("result message identity = %q; want the canonical %q", result.MessageID, testCanonicalMessageID)
 	}
-	if result.TaskID == "" || result.ExecutionID == "" || result.LifecycleVersion == 0 {
+	if result.ThreadID == "" || result.ExecutionID == "" || result.LifecycleVersion == 0 {
 		t.Fatalf("result = %+v; want the created task, execution and lifecycle version", result)
 	}
 
@@ -210,8 +210,8 @@ func TestEmailCreatesAndStartsDiagnosticTask(t *testing.T) {
 		t.Fatalf("public invocations = %d; want exactly one create-and-start", len(recorded))
 	}
 	call := recorded[0]
-	if call.invocation.Operation != "task.create_and_start" {
-		t.Fatalf("operation = %q; want task.create_and_start", call.invocation.Operation)
+	if call.invocation.Operation != "thread.create_and_start" {
+		t.Fatalf("operation = %q; want thread.create_and_start", call.invocation.Operation)
 	}
 	if err := call.invocation.Request.Validate(); err != nil {
 		t.Fatalf("public envelope is invalid: %v", err)
@@ -267,8 +267,8 @@ func TestEmailCreatesAndStartsDiagnosticTask(t *testing.T) {
 
 	// The subject contributes to the content fingerprint, so the same identity
 	// with a different subject is a different request under the same key.
-	if handler.commits()[0].TaskID != result.TaskID {
-		t.Fatalf("committed task %q != returned task %q", handler.commits()[0].TaskID, result.TaskID)
+	if handler.commits()[0].ThreadID != result.ThreadID {
+		t.Fatalf("committed task %q != returned task %q", handler.commits()[0].ThreadID, result.ThreadID)
 	}
 }
 
@@ -293,9 +293,9 @@ func TestEmailRedeliveryAfterResponseLossUsesSameTask(t *testing.T) {
 	if err != nil {
 		t.Fatalf("redelivery: %v", err)
 	}
-	if result.TaskID != committed.TaskID || result.ExecutionID != committed.ExecutionID {
+	if result.ThreadID != committed.ThreadID || result.ExecutionID != committed.ExecutionID {
 		t.Fatalf("redelivery result = %s/%s; want the committed %s/%s",
-			result.TaskID, result.ExecutionID, committed.TaskID, committed.ExecutionID)
+			result.ThreadID, result.ExecutionID, committed.ThreadID, committed.ExecutionID)
 	}
 	if got := len(handler.commits()); got != 1 {
 		t.Fatalf("committed tasks = %d; want no second task after redelivery", got)
@@ -339,8 +339,8 @@ func TestEmailChangedContentSameMessageIDRefused(t *testing.T) {
 			if !errors.Is(err, email.ErrEmailContentChanged) {
 				t.Fatalf("changed content error = %v; want ErrEmailContentChanged", err)
 			}
-			if changed.TaskID != "" || changed.ExecutionID != "" {
-				t.Fatalf("changed content returned task %s/%s; want no task", changed.TaskID, changed.ExecutionID)
+			if changed.ThreadID != "" || changed.ExecutionID != "" {
+				t.Fatalf("changed content returned task %s/%s; want no task", changed.ThreadID, changed.ExecutionID)
 			}
 		})
 	}
@@ -359,8 +359,8 @@ func TestEmailChangedContentSameMessageIDRefused(t *testing.T) {
 		}
 	}
 	commits := handler.commits()
-	if len(commits) != 1 || commits[0].TaskID != first.TaskID {
-		t.Fatalf("committed tasks = %+v; want only the original %s", commits, first.TaskID)
+	if len(commits) != 1 || commits[0].ThreadID != first.ThreadID {
+		t.Fatalf("committed tasks = %+v; want only the original %s", commits, first.ThreadID)
 	}
 }
 
@@ -1525,9 +1525,9 @@ func TestEmailMessageIDCanonicalization(t *testing.T) {
 	if err != nil {
 		t.Fatalf("plain Message-ID: %v", err)
 	}
-	if plain.TaskID != first.TaskID || plain.ExecutionID != first.ExecutionID {
+	if plain.ThreadID != first.ThreadID || plain.ExecutionID != first.ExecutionID {
 		t.Fatalf("plain identity converged to %s/%s; want the committed %s/%s",
-			plain.TaskID, plain.ExecutionID, first.TaskID, first.ExecutionID)
+			plain.ThreadID, plain.ExecutionID, first.ThreadID, first.ExecutionID)
 	}
 	if got := len(handler.commits()); got != 1 {
 		t.Fatalf("committed tasks = %d; want no second task for the canonical replay", got)
@@ -1742,9 +1742,9 @@ func TestEmailCRLFRedeliveryUsesSameReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LF redelivery: %v", err)
 	}
-	if retry.TaskID != committed.TaskID || retry.ExecutionID != committed.ExecutionID {
+	if retry.ThreadID != committed.ThreadID || retry.ExecutionID != committed.ExecutionID {
 		t.Fatalf("LF redelivery converged to %s/%s; want the committed %s/%s",
-			retry.TaskID, retry.ExecutionID, committed.TaskID, committed.ExecutionID)
+			retry.ThreadID, retry.ExecutionID, committed.ThreadID, committed.ExecutionID)
 	}
 	if got := len(handler.commits()); got != 1 {
 		t.Fatalf("committed tasks = %d; want no second task after the LF redelivery", got)
@@ -1814,9 +1814,9 @@ func TestEmailMboxEnvelopeIsIgnoredExactlyOnce(t *testing.T) {
 			first = result
 			continue
 		}
-		if result.TaskID != first.TaskID || result.ExecutionID != first.ExecutionID {
+		if result.ThreadID != first.ThreadID || result.ExecutionID != first.ExecutionID {
 			t.Fatalf("variant %d converged to %s/%s; want %s/%s",
-				index, result.TaskID, result.ExecutionID, first.TaskID, first.ExecutionID)
+				index, result.ThreadID, result.ExecutionID, first.ThreadID, first.ExecutionID)
 		}
 	}
 	if got := len(handler.commits()); got != 1 {

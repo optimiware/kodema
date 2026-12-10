@@ -1,20 +1,20 @@
 [
   {
-    "name": "task-free",
+    "name": "thread-free",
     "task": null,
     "present": false,
-    "task_id": ""
+    "thread_id": ""
   },
   {
     "name": "empty-task",
     "task": "",
     "present": true,
-    "task_id": "task-empty"
+    "thread_id": "task-empty"
   },
   {
     "name": "opaque-task",
     "task": "eyJ0aXRsZSI6Im9wYXF1ZSJ9",
     "present": true,
-    "task_id": "task-1"
+    "thread_id": "task-1"
   }
 ]

@@ -13,18 +13,18 @@
 //
 //	task.CreatePort.Create   tasks insert; optional nested start rows
 //	task.StartPort.Start     executions + actions insert, tasks update
-//	task.AskPort.Ask         tasks question columns/state, task_messages append
+//	task.AskPort.Ask         tasks question columns/state, thread_messages append
 //	                         for the question, executions cancel, action
 //	                         staged-output discard
-//	task.ReplyPort.Reply     tasks reopen/clear question, task_messages append
+//	task.ReplyPort.Reply     tasks reopen/clear question, thread_messages append
 //	                         for the answer, executions + actions insert (one
 //	                         fresh queued execution)
 //	task.CancelPort.Cancel   tasks cancel, executions cancel + credential clear,
 //	                         action staged-output discard
-//	task.EditPort.Edit       tasks content/lifecycle columns, task_messages
+//	task.EditPort.Edit       tasks content/lifecycle columns, thread_messages
 //	                         append for a comment
 //	task.ProgressPort.Apply  tasks state=done at the current execution guard
-//	task.Reader              tasks + task_messages + executions (history)
+//	task.Reader              tasks + thread_messages + executions (history)
 //	inbox.QueryPort.Query    tasks + executions + actions (read-only merge)
 //	pipeline.ChangePort      pipelines insert/update/delete with the exact YAML
 //	                         bytes and the push_triggers projection
@@ -60,7 +60,7 @@
 //     be true; a retried stale progress is a version_conflict.
 //   - AskUnit carries no asked-by identity or time; the adapter uses the
 //     receipt's principal and commit time for tasks.question_asked_by/at.
-//   - task_messages has an id column but task.Message has no identity;
+//   - thread_messages has an id column but task.Message has no identity;
 //     comment edits, asks and replies derive bounded, version-prefixed message
 //     row ids from their committed content/lifecycle version and receipt id so
 //     equal-timestamp messages stay in causal order in (at, id) scans.

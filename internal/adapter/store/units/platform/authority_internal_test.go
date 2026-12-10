@@ -75,17 +75,17 @@ func TestAuthorityLocksVersionedChecksAndTaskLifecycleVersion(t *testing.T) {
 	s := memory.NewWithClock(func() time.Time { return time.Unix(0, 0).UTC() })
 	scope := tenancy.Scope{TenantID: "tenant-a", ProjectID: "project-a"}
 
-	// CheckTaskVersion must guard tasks.lifecycle_version via Expect, never
+	// CheckThreadVersion must guard tasks.lifecycle_version via Expect, never
 	// ExpectVersion (tasks has no version column).
 	locks, err := authorityLocks(context.Background(), s, s, scope, []authorize.AuthorityRead{{
 		Operation:       "task.transition",
-		Check:           authorize.CheckTaskVersion,
+		Check:           authorize.CheckThreadVersion,
 		Scope:           scope,
 		TargetID:        "task-1",
 		ExpectedVersion: 4,
 	}}, authorityFacts{})
 	if err != nil {
-		t.Fatalf("authorityLocks CheckTaskVersion: %v", err)
+		t.Fatalf("authorityLocks CheckThreadVersion: %v", err)
 	}
 	if len(locks) != 1 {
 		t.Fatalf("locks = %d; want 1", len(locks))
@@ -104,7 +104,7 @@ func TestAuthorityLocksVersionedChecksAndTaskLifecycleVersion(t *testing.T) {
 	// non-zero ExpectedVersion.
 	versionedChecks := []authorize.AuthorityCheck{
 		authorize.CheckBindingVersion,
-		authorize.CheckTaskVersion,
+		authorize.CheckThreadVersion,
 		authorize.CheckExecutionVersion,
 		authorize.CheckPipelineVersion,
 	}

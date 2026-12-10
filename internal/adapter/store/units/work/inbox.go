@@ -12,8 +12,8 @@ import (
 	"github.com/optimiware/kodema/internal/control/inbox"
 	"github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/fault"
@@ -75,14 +75,14 @@ func (adapter *Inbox) Query(ctx context.Context, query inbox.Query) (inbox.Page,
 		}
 		entries = append(entries, requestItems...)
 	}
-	if selected[inbox.KindWaitingTask] {
+	if selected[inbox.KindWaitingThread] {
 		waiting, err := adapter.waitingTaskItems(ctx, query.Scope, query.Principal)
 		if err != nil {
 			return inbox.Page{}, err
 		}
 		entries = append(entries, waiting...)
 	}
-	if selected[inbox.KindFailedTask] {
+	if selected[inbox.KindFailedThread] {
 		failed, err := adapter.failedTaskItems(ctx, query.Scope, query.Principal)
 		if err != nil {
 			return inbox.Page{}, err
@@ -160,7 +160,7 @@ func (adapter *Inbox) requestItems(ctx context.Context, scope tenancy.Scope, pri
 	}
 	type cachedExecution struct {
 		snapshot snapshotdoc.Admitted
-		taskID   id.TaskID
+		threadID id.ThreadID
 	}
 	type refHeadKey struct {
 		resource string
@@ -204,7 +204,7 @@ func (adapter *Inbox) requestItems(ctx context.Context, scope tenancy.Scope, pri
 			}
 			exec = cachedExecution{
 				snapshot: snapshot,
-				taskID:   id.TaskID(textValue(executionRow, "task_id")),
+				threadID: id.ThreadID(textValue(executionRow, "thread_id")),
 			}
 			admitted[executionID] = exec
 		}
@@ -221,7 +221,7 @@ func (adapter *Inbox) requestItems(ctx context.Context, scope tenancy.Scope, pri
 		}
 		item := inbox.Item{
 			Kind:        inbox.KindRequest,
-			TaskID:      exec.taskID,
+			ThreadID:    exec.threadID,
 			ExecutionID: executionID,
 			ActionID:    id.ActionID(textValue(row, "id")),
 			Assignment:  assignment,
@@ -353,8 +353,8 @@ func decodeJSONInto(data []byte, target any) error {
 // principal.
 func (adapter *Inbox) waitingTaskItems(ctx context.Context, scope tenancy.Scope, principal identity.Principal) ([]inboxEntry, error) {
 	rows, err := scanAll(ctx, adapter.scanner, scope, store.ScanQuery{
-		Table:   "tasks",
-		Equals:  map[string]any{"state": string(task.StateWaiting)},
+		Table:   "threads",
+		Equals:  map[string]any{"state": string(thread.StateWaiting)},
 		OrderBy: []store.Order{{Column: "id"}},
 		Limit:   store.MaxQueryLimit,
 	})
@@ -375,17 +375,17 @@ func (adapter *Inbox) waitingTaskItems(ctx context.Context, scope tenancy.Scope,
 			return nil, err
 		}
 		item := inbox.Item{
-			Kind:             inbox.KindWaitingTask,
-			TaskID:           id.TaskID(textValue(row, "id")),
+			Kind:             inbox.KindWaitingThread,
+			ThreadID:         id.ThreadID(textValue(row, "id")),
 			Assignment:       assignment,
-			QuestionID:       task.QuestionID(textValue(row, "question_id")),
+			QuestionID:       thread.QuestionID(textValue(row, "question_id")),
 			Question:         textValue(row, "question_body"),
 			References:       references,
 			Version:          versionValue(row, "question_version"),
 			LifecycleVersion: versionValue(row, "lifecycle_version"),
 			At:               timeValue(row, "question_at"),
 		}
-		entries = append(entries, inboxEntry{item: item, identity: string(item.TaskID)})
+		entries = append(entries, inboxEntry{item: item, identity: string(item.ThreadID)})
 	}
 	return entries, nil
 }
@@ -402,8 +402,8 @@ func (adapter *Inbox) failedTaskItems(ctx context.Context, scope tenancy.Scope, 
 		return nil, nil
 	}
 	rows, err := scanAll(ctx, adapter.scanner, scope, store.ScanQuery{
-		Table:   "tasks",
-		Equals:  map[string]any{"state": string(task.StateOpen)},
+		Table:   "threads",
+		Equals:  map[string]any{"state": string(thread.StateOpen)},
 		OrderBy: []store.Order{{Column: "id"}},
 		Limit:   store.MaxQueryLimit,
 	})
@@ -433,12 +433,12 @@ func (adapter *Inbox) failedTaskItems(ctx context.Context, scope tenancy.Scope, 
 			continue
 		}
 		item := inbox.Item{
-			Kind:    inbox.KindFailedTask,
-			TaskID:  id.TaskID(textValue(row, "id")),
-			Version: versionValue(row, "lifecycle_version"),
-			At:      timeValue(execution, "created_at"),
+			Kind:     inbox.KindFailedThread,
+			ThreadID: id.ThreadID(textValue(row, "id")),
+			Version:  versionValue(row, "lifecycle_version"),
+			At:       timeValue(execution, "created_at"),
 		}
-		entries = append(entries, inboxEntry{item: item, identity: string(item.TaskID)})
+		entries = append(entries, inboxEntry{item: item, identity: string(item.ThreadID)})
 	}
 	return entries, nil
 }

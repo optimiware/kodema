@@ -7,7 +7,7 @@
 # URL or repository configuration.
 W49_WORKSPACE=${SMOKE_WORKSPACE:-/workspace}
 W49_TOKEN=${SMOKE_TOKEN_PATH:-/kodema/secrets/KODEMA_TOKEN}
-W49_TASK_FILE=${SMOKE_TASK_FILE:-/kodema/task.json}
+W49_TASK_FILE=${SMOKE_TASK_FILE:-/kodema/thread.json}
 W49_INPUTS=${SMOKE_INPUTS_ROOT:-/kodema/inputs}
 W49_OUTPUTS=${SMOKE_OUTPUTS_ROOT:-/kodema/outputs}
 W49_CA=${SMOKE_CA_FILE:-}
@@ -85,7 +85,7 @@ w49_require_api_token() {
 w49_require_context() {
 	test -n "${KODEMA_EXECUTION:-}"
 	test -s "$W49_TASK_FILE"
-	test -n "${KODEMA_TASK:-}"
+	test -n "${KODEMA_THREAD:-}"
 }
 
 w49_remote_commit() {

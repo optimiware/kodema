@@ -134,7 +134,7 @@ export interface KodemaDesktopBridge {
   /**
    * Executes a single buffered HTTP(S) request in the Electron main process using the configured
    * CA bundle and origin-scoped Bearer token. Supports GET requests with JSON envelopes (e.g.
-   * `execution.logs.read`, filtered `task.list`) and avoids cross-origin CORS restrictions.
+   * `execution.logs.read`, filtered `thread.list`) and avoids cross-origin CORS restrictions.
    */
   request(req: KodemaMainRequest): Promise<KodemaMainResponse>;
   /**

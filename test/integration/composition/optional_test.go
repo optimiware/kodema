@@ -60,7 +60,7 @@ func TestOptionalCapabilitiesFailClosed(t *testing.T) {
 	}
 
 	// The rest of the composition still serves authorized reads.
-	environment.mustInvoke(projectToken, "task.inbox", api.TaskInboxRequest{ProjectID: projectID}, nil, "")
+	environment.mustInvoke(projectToken, "thread.inbox", api.ThreadInboxRequest{ProjectID: projectID}, nil, "")
 }
 
 // TestProductionProfileRefusesDevAdapters proves the same app.New entry refuses

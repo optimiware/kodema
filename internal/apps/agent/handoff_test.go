@@ -14,11 +14,11 @@ import (
 
 func askCall(question, assignment string) agent.ToolRequest {
 	arguments, _ := json.Marshal(map[string]string{"question": question, "assignment": assignment})
-	return agent.ToolRequest{Name: "task.ask", Arguments: arguments}
+	return agent.ToolRequest{Name: "thread.ask", Arguments: arguments}
 }
 
 // TestAskSavesCheckpointBeforePublishing proves the handoff order: durable
-// context first, then one versioned/keyed task.ask, then exit without a model
+// context first, then one versioned/keyed thread.ask, then exit without a model
 // call and without a tool effect.
 func TestAskSavesCheckpointBeforePublishing(t *testing.T) {
 	log := &eventLog{}
@@ -36,9 +36,9 @@ func TestAskSavesCheckpointBeforePublishing(t *testing.T) {
 		Public: public, Clock: fakeClock{at: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "continue the task"}},
-		Tools:    []string{"task.ask"},
+		Tools:    []string{"thread.ask"},
 	})
 	if err != nil {
 		t.Fatalf("ask handoff: %v", err)
@@ -50,7 +50,7 @@ func TestAskSavesCheckpointBeforePublishing(t *testing.T) {
 		t.Fatalf("model calls = %d; want 1 (the run exits after asking)", model.callCount())
 	}
 	if tool.callCount() != 0 {
-		t.Fatalf("task.ask was forwarded to ToolPort %d times", tool.callCount())
+		t.Fatalf("thread.ask was forwarded to ToolPort %d times", tool.callCount())
 	}
 	if public.callCount() != 1 {
 		t.Fatalf("public calls = %d; want 1", public.callCount())
@@ -59,32 +59,32 @@ func TestAskSavesCheckpointBeforePublishing(t *testing.T) {
 		t.Fatalf("checkpoint saves = %d; want the handoff context", checkpoints.saveCount())
 	}
 	invocation := public.invocationAt(0)
-	if invocation.Operation != "task.ask" {
-		t.Fatalf("operation = %q; want task.ask", invocation.Operation)
+	if invocation.Operation != "thread.ask" {
+		t.Fatalf("operation = %q; want thread.ask", invocation.Operation)
 	}
 	if err := invocation.Validate(); err != nil {
-		t.Fatalf("task.ask invocation is not a valid public envelope: %v", err)
+		t.Fatalf("thread.ask invocation is not a valid public envelope: %v", err)
 	}
 	if invocation.Request.ExpectedVersion == nil || *invocation.Request.ExpectedVersion != 7 {
 		t.Fatalf("expected version = %v; want 7", invocation.Request.ExpectedVersion)
 	}
 	if invocation.Request.IdempotencyKey == "" {
-		t.Fatal("task.ask has no idempotency key")
+		t.Fatal("thread.ask has no idempotency key")
 	}
 	input, err := decodeAskInput(t, invocation.Request.Input, "tsk-1")
 	if err != nil {
-		t.Fatalf("task.ask input does not match the public codec: %v", err)
+		t.Fatalf("thread.ask input does not match the public codec: %v", err)
 	}
 	if len(input.References) != 1 || input.References[0] != checkpoints.refAt(0) {
-		t.Fatalf("task.ask references = %v; want the durable checkpoint %q", input.References, checkpoints.refAt(0))
+		t.Fatalf("thread.ask references = %v; want the durable checkpoint %q", input.References, checkpoints.refAt(0))
 	}
-	if input.TaskID != "tsk-1" || input.Question != "Which branch?" || input.Assignment != "role/engineer" {
-		t.Fatalf("task.ask input = %+v", input)
+	if input.ThreadID != "tsk-1" || input.Question != "Which branch?" || input.Assignment != "role/engineer" {
+		t.Fatalf("thread.ask input = %+v", input)
 	}
-	if log.index("checkpoint.save") < 0 || log.index("public:task.ask") < 0 {
+	if log.index("checkpoint.save") < 0 || log.index("public:thread.ask") < 0 {
 		t.Fatalf("missing handoff events: %v", log.snapshot())
 	}
-	if log.index("checkpoint.save") > log.index("public:task.ask") {
+	if log.index("checkpoint.save") > log.index("public:thread.ask") {
 		t.Fatalf("ask was published before the checkpoint: %v", log.snapshot())
 	}
 }
@@ -102,9 +102,9 @@ func TestAskRequiresTaskVersion(t *testing.T) {
 		Public: public, Clock: fakeClock{at: time.Now()},
 	})
 	_, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "go"}},
-		Tools:    []string{"task.ask"},
+		Tools:    []string{"thread.ask"},
 	})
 	if err == nil {
 		t.Fatal("unversioned ask was accepted")
@@ -131,9 +131,9 @@ func TestAskSaveFailureDoesNotPublish(t *testing.T) {
 		Public: public, Clock: fakeClock{at: time.Now()},
 	})
 	_, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "go"}},
-		Tools:    []string{"task.ask"},
+		Tools:    []string{"thread.ask"},
 	})
 	if err == nil {
 		t.Fatal("ask with an unsaved checkpoint was published")
@@ -160,9 +160,9 @@ func TestAskPublishFailureDoesNotRetry(t *testing.T) {
 		Public: public, Clock: fakeClock{at: time.Now()},
 	})
 	_, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "go"}},
-		Tools:    []string{"task.ask"},
+		Tools:    []string{"thread.ask"},
 	})
 	if err == nil {
 		t.Fatal("ask publish failure was not reported")
@@ -184,10 +184,10 @@ func TestAskPublishFailureDoesNotRetry(t *testing.T) {
 
 func TestAskArgumentsAreBounded(t *testing.T) {
 	cases := map[string]agent.ToolRequest{
-		"missing question": {Name: "task.ask", Arguments: json.RawMessage(`{"assignment":"role/engineer"}`)},
+		"missing question": {Name: "thread.ask", Arguments: json.RawMessage(`{"assignment":"role/engineer"}`)},
 		"long question":    askCall(strings.Repeat("q", agent.MaxQuestionBytes+1), "role/engineer"),
 		"missing assignment": {
-			Name:      "task.ask",
+			Name:      "thread.ask",
 			Arguments: json.RawMessage(`{"question":"why?"}`),
 		},
 	}
@@ -205,9 +205,9 @@ func TestAskArgumentsAreBounded(t *testing.T) {
 				Public: public, Clock: fakeClock{at: time.Now()},
 			})
 			_, err := runtime.Run(context.Background(), agent.RunInput{
-				TaskID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
+				ThreadID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
 				Messages: []agent.Message{{Role: "user", Content: "go"}},
-				Tools:    []string{"task.ask"},
+				Tools:    []string{"thread.ask"},
 			})
 			if err == nil {
 				t.Fatalf("invalid ask arguments were accepted")
@@ -248,9 +248,9 @@ func TestAskRejectsMalformedAssignments(t *testing.T) {
 				Public: public, Clock: fakeClock{at: time.Now()},
 			})
 			outcome, err := runtime.Run(context.Background(), agent.RunInput{
-				TaskID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
+				ThreadID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
 				Messages: []agent.Message{{Role: "user", Content: "go"}},
-				Tools:    []string{"task.ask"},
+				Tools:    []string{"thread.ask"},
 			})
 			if err == nil {
 				t.Fatalf("assignment %q was accepted: %+v", testCase.assignment, outcome)
@@ -284,7 +284,7 @@ func TestFreshExecutionRestoresContext(t *testing.T) {
 				Public: &fakePublic{}, Clock: fakeClock{at: time.Now()}, RetainRaw: retainRaw,
 			})
 			firstOutcome, err := first.Run(context.Background(), agent.RunInput{
-				TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+				ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 				Messages: []agent.Message{{Role: "user", Content: "start the task"}},
 			})
 			if err != nil || firstOutcome.Status != agent.OutcomeSucceeded {
@@ -298,7 +298,7 @@ func TestFreshExecutionRestoresContext(t *testing.T) {
 				Public: &fakePublic{}, Clock: fakeClock{at: time.Now()}, RetainRaw: retainRaw,
 			})
 			secondOutcome, err := second.Run(context.Background(), agent.RunInput{
-				TaskID: "tsk-1", ExecutionID: "exec-2", TaskVersion: 8, Model: "fixture-model",
+				ThreadID: "tsk-1", ExecutionID: "exec-2", TaskVersion: 8, Model: "fixture-model",
 				Messages:   []agent.Message{{Role: "user", Content: "the reply"}},
 				RestoreRef: ref,
 			})
@@ -331,8 +331,8 @@ func TestFreshExecutionRestoresContext(t *testing.T) {
 				t.Fatalf("fresh reply missing from the request: %+v", request.Messages)
 			}
 			final := checkpoints.checkpointAt(checkpoints.saveCount() - 1)
-			if final.ExecutionID != "exec-2" || final.TaskID != "tsk-1" {
-				t.Fatalf("fresh checkpoint identity = %q/%q", final.TaskID, final.ExecutionID)
+			if final.ExecutionID != "exec-2" || final.ThreadID != "tsk-1" {
+				t.Fatalf("fresh checkpoint identity = %q/%q", final.ThreadID, final.ExecutionID)
 			}
 		})
 	}
@@ -348,7 +348,7 @@ func TestFreshExecutionDoesNotInheritAuthority(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	firstOutcome, err := first.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "start"}},
 	})
 	if err != nil {
@@ -358,7 +358,7 @@ func TestFreshExecutionDoesNotInheritAuthority(t *testing.T) {
 	public := &fakePublic{}
 	tool := &fakeTool{}
 	secondModel := &fakeModel{responses: []agent.ModelResponse{{
-		ToolCalls:    []agent.ToolRequest{{Name: "task.reply", Arguments: json.RawMessage(`{"decision":"pass"}`)}},
+		ToolCalls:    []agent.ToolRequest{{Name: "thread.reply", Arguments: json.RawMessage(`{"decision":"pass"}`)}},
 		Usage:        agent.Usage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2},
 		FinishReason: "tool_calls",
 	}}}
@@ -367,9 +367,9 @@ func TestFreshExecutionDoesNotInheritAuthority(t *testing.T) {
 		Public: public, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := second.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
 		Messages:   []agent.Message{{Role: "user", Content: "the reply"}},
-		Tools:      []string{"task.reply"},
+		Tools:      []string{"thread.reply"},
 		RestoreRef: firstOutcome.CheckpointRef,
 	})
 	if err == nil {
@@ -403,7 +403,7 @@ func TestInvalidDurableReferencesAreRefused(t *testing.T) {
 				Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 			})
 			_, err := runtime.Run(context.Background(), agent.RunInput{
-				TaskID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
+				ThreadID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
 				Messages:   []agent.Message{{Role: "user", Content: "continue"}},
 				RestoreRef: ref,
 			})
@@ -428,7 +428,7 @@ func TestInvalidDurableReferencesAreRefused(t *testing.T) {
 			Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 		})
 		_, err := runtime.Run(context.Background(), agent.RunInput{
-			TaskID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
+			ThreadID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
 			Messages:   []agent.Message{{Role: "user", Content: "continue"}},
 			RestoreRef: "kodema-checkpoint/v1/ctx-missing",
 		})
@@ -451,7 +451,7 @@ func TestInvalidDurableReferencesAreRefused(t *testing.T) {
 			Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 		})
 		firstOutcome, err := first.Run(context.Background(), agent.RunInput{
-			TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+			ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 			Messages: []agent.Message{{Role: "user", Content: "start"}},
 		})
 		if err != nil {
@@ -463,7 +463,7 @@ func TestInvalidDurableReferencesAreRefused(t *testing.T) {
 			Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 		})
 		_, err = second.Run(context.Background(), agent.RunInput{
-			TaskID: "tsk-2", ExecutionID: "exec-2", Model: "fixture-model",
+			ThreadID: "tsk-2", ExecutionID: "exec-2", Model: "fixture-model",
 			Messages:   []agent.Message{{Role: "user", Content: "continue"}},
 			RestoreRef: firstOutcome.CheckpointRef,
 		})

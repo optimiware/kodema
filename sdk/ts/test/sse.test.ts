@@ -294,7 +294,7 @@ describe("SSEParser & streamSSE", () => {
       id: "evt_1",
       cursor: "cur_1",
       sequence: 1,
-      type: "task.created",
+      type: "thread.created",
       at: "2026-12-09T12:00:00Z",
       scope: { tenant_id: "ten_1", project_id: "prj_alpha" },
       source: { kind: "human", principal_id: "usr_alice" },
@@ -312,7 +312,7 @@ describe("SSEParser & streamSSE", () => {
           [
             encoder.encode("id: cur_0\n\n"),
             encoder.encode(
-              `id: cur_1\nevent: task.created\ndata: ${JSON.stringify(sampleEvent)}\n\n`,
+              `id: cur_1\nevent: thread.created\ndata: ${JSON.stringify(sampleEvent)}\n\n`,
             ),
           ],
           { "X-Kodema-Event-Cursor": "cur_0" },
@@ -323,7 +323,7 @@ describe("SSEParser & streamSSE", () => {
     const received: StreamEvent[] = [];
     for await (const evt of streamProjectEvents(client, "prj_alpha", {
       since: "cur_0",
-      types: ["task.created", "execution.started"],
+      types: ["thread.created", "execution.started"],
       reconnect: false,
     })) {
       received.push(evt);
@@ -337,7 +337,7 @@ describe("SSEParser & streamSSE", () => {
     );
     assert.equal(url.searchParams.get("since"), "cur_0");
     assert.deepEqual(url.searchParams.getAll("type"), [
-      "task.created",
+      "thread.created",
       "execution.started",
     ]);
     assert.ok(

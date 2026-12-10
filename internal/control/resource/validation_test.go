@@ -127,7 +127,7 @@ func TestRegisterBindingRefusesNonLifecycleReportDeclarations(t *testing.T) {
 		want   fault.Class
 	}{
 		{name: "service declared report type", events: []string{"git.ref.updated"}, want: ""},
-		{name: "lifecycle task event", events: []string{"task.created"}, want: fault.InvalidInput},
+		{name: "lifecycle task event", events: []string{"thread.created"}, want: fault.InvalidInput},
 		{name: "lifecycle execution event", events: []string{"execution.queued"}, want: fault.InvalidInput},
 		{name: "lifecycle verified report", events: []string{"resource.verified"}, want: fault.InvalidInput},
 		{name: "lifecycle custom observation", events: []string{"observation.custom"}, want: fault.InvalidInput},
@@ -208,8 +208,8 @@ func TestOperationsVocabularyIsFrozenAndDefensive(t *testing.T) {
 	if _, err := resource.ParseOperation("git.read"); err != nil {
 		t.Fatalf("ParseOperation(git.read): %v", err)
 	}
-	if _, err := resource.ParseOperation("task.create"); err == nil {
-		t.Fatal("ParseOperation(task.create) accepted a public operation as a resource operation")
+	if _, err := resource.ParseOperation("thread.create"); err == nil {
+		t.Fatal("ParseOperation(thread.create) accepted a public operation as a resource operation")
 	}
 	if resource.Operation("").Valid() {
 		t.Fatal("empty resource operation is valid")

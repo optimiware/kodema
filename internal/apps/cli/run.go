@@ -100,8 +100,8 @@ func RunWithDeps(ctx context.Context, config Config, args []string, ports Ports,
 		return runReject(ctx, config, args[1:], ports, deps)
 	case "revise":
 		return runRevise(ctx, config, args[1:], ports, deps)
-	case "task":
-		return runTask(ctx, config, args[1:], ports, deps)
+	case "thread":
+		return runThread(ctx, config, args[1:], ports, deps)
 	case "service":
 		return runService(ctx, config, args[1:], ports, deps)
 	case "agent":

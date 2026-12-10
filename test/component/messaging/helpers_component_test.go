@@ -37,7 +37,7 @@ func eventEnvelope(t *testing.T, scope tenancy.Scope, eventID id.EventID) event.
 	t.Helper()
 	envelope := event.Envelope{
 		ID:             eventID,
-		Type:           event.TypeTaskCreated,
+		Type:           event.TypeThreadCreated,
 		Source:         event.Source{Kind: event.SourceShell, PrincipalID: id.PrincipalID("human-1")},
 		At:             testNow(),
 		Scope:          scope,

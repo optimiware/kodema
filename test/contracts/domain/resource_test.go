@@ -47,7 +47,7 @@ func TestResourceVocabularyOrder(t *testing.T) {
 			t.Errorf("resource.ParseOperation(%q) = %q, %v", operation, parsed, err)
 		}
 	}
-	for _, name := range []string{"", "git.ref.read", "git.ref.delete", "resource.report", "task.start"} {
+	for _, name := range []string{"", "git.ref.read", "git.ref.delete", "resource.report", "thread.start"} {
 		if resource.Operation(name).Valid() {
 			t.Errorf("resource.Operation(%q) reported valid", name)
 		}

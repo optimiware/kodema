@@ -18,7 +18,7 @@ import {
   type InspectorTab,
 } from "@/features/inspector/InspectorDrawer";
 import { Sidebar } from "@/features/sidebar/Sidebar";
-import type { SidebarTaskItem } from "@/features/sidebar/sidebarState";
+import type { SidebarThreadItem } from "@/features/sidebar/sidebarState";
 import { ThreadRoom } from "@/features/thread/ThreadRoom";
 
 export function App() {
@@ -29,7 +29,7 @@ export function App() {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
     null,
   );
-  const [selectedTask, setSelectedTask] = useState<SidebarTaskItem | null>(
+  const [selectedTask, setSelectedTask] = useState<SidebarThreadItem | null>(
     null,
   );
   const [threadFrames, setThreadFrames] = useState<readonly ThreadFrame[]>([]);
@@ -46,8 +46,8 @@ export function App() {
     setSelectedKvUri(null);
   }, []);
 
-  const handleSelectTask = useCallback((task: SidebarTaskItem | null) => {
-    const nextTaskId = task?.task_id ?? null;
+  const handleSelectTask = useCallback((task: SidebarThreadItem | null) => {
+    const nextTaskId = task?.thread_id ?? null;
     if (selectedTaskIdRef.current !== nextTaskId) {
       selectedTaskIdRef.current = nextTaskId;
       setSelectedKvUri(null);
@@ -156,7 +156,7 @@ export function App() {
             connected={isConnected}
             defaultProjectId={auth.config.defaultProjectId}
             selectedProjectId={selectedProjectId}
-            selectedTaskId={selectedTask?.task_id ?? null}
+            selectedTaskId={selectedTask?.thread_id ?? null}
             onSelectProject={handleSelectProject}
             onSelectTask={handleSelectTask}
             taskRefreshNonce={taskRefreshNonce}
@@ -175,7 +175,7 @@ export function App() {
             <InspectorDrawer
               client={auth.client}
               projectId={selectedProjectId}
-              taskId={selectedTask?.task_id ?? null}
+              threadId={selectedTask?.thread_id ?? null}
               frames={threadFrames}
               activeTab={inspectorTab}
               onTabChange={setInspectorTab}

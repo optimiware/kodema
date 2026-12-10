@@ -1,7 +1,7 @@
 # Two-Stage Multi-Pipeline Task (Stage 2 of 2): Integrate
 #
 # Transitions atomically from `implement-stage.yaml` on the same task via:
-#   kodema task start <task-id> --pipeline integrate-stage \
+#   kodema thread start <task-id> --pipeline integrate-stage \
 #     --input repository=shop/web --input resource_id=git-shop-web \
 #     --input target_ref=refs/heads/main \
 #     --input-from-output branch=push.branch
@@ -9,7 +9,7 @@
 # When main advances while this stage waits at `review` (or during `build`),
 # supersede the active execution cleanly without faking a `decision=fail`
 # rejection and without re-running Stage 1:
-#   kodema task restart <task-id> --reason "rebase onto latest main"
+#   kodema thread restart <task-id> --reason "rebase onto latest main"
 #
 # The `merge` request action delegates durable, serialized ref integration to
 # `service/merge-coordinator` (`kodema services --kind merge_coordinator`),

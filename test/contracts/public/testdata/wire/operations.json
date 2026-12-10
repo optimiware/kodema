@@ -351,7 +351,7 @@
       }
     },
     {
-      "operation": "task.create",
+      "operation": "thread.create",
       "request": {
         "title": "Ship the wire vocabulary",
         "description": "Add typed DTOs",
@@ -365,18 +365,18 @@
         }
       },
       "result": {
-        "task_id": "tsk-1",
+        "thread_id": "tsk-1",
         "content_version": 1,
         "lifecycle_version": 1
       }
     },
     {
-      "operation": "task.read",
+      "operation": "thread.read",
       "request": {
-        "task_id": "tsk-1"
+        "thread_id": "tsk-1"
       },
       "result": {
-        "task_id": "tsk-1",
+        "thread_id": "tsk-1",
         "title": "Ship the wire vocabulary",
         "description": "Add typed DTOs",
         "state": "waiting",
@@ -418,11 +418,11 @@
       }
     },
     {
-      "operation": "task.edit",
+      "operation": "thread.edit",
       "request": {
         "title": "Ship the wire vocabulary v2",
         "description": "Add typed DTOs",
-        "task_id": "tsk-1",
+        "thread_id": "tsk-1",
         "metadata": {
           "stage": "review"
         }
@@ -433,14 +433,14 @@
       }
     },
     {
-      "operation": "task.comment",
+      "operation": "thread.comment",
       "request": {
         "body": "Looks good",
         "references": [
           "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "https://svc.example/restore/ctx-1"
         ],
-        "task_id": "tsk-1"
+        "thread_id": "tsk-1"
       },
       "result": {
         "content_version": 3,
@@ -448,22 +448,22 @@
       }
     },
     {
-      "operation": "task.select_pipeline",
+      "operation": "thread.select_pipeline",
       "request": {
         "pipeline_id": "pipe-1",
         "inputs": {
           "branch": "main"
         },
-        "task_id": "tsk-1"
+        "thread_id": "tsk-1"
       },
       "result": {
         "lifecycle_version": 2
       }
     },
     {
-      "operation": "task.start",
+      "operation": "thread.start",
       "request": {
-        "task_id": "tsk-1",
+        "thread_id": "tsk-1",
         "pipeline_id": "pipe-2",
         "inputs": {
           "branch": "work/task-1"
@@ -475,9 +475,9 @@
       }
     },
     {
-      "operation": "task.restart",
+      "operation": "thread.restart",
       "request": {
-        "task_id": "tsk-1",
+        "thread_id": "tsk-1",
         "reason": "rebase onto latest main",
         "pipeline_id": "pipe-2",
         "inputs": {
@@ -491,7 +491,7 @@
       }
     },
     {
-      "operation": "task.create_and_start",
+      "operation": "thread.create_and_start",
       "request": {
         "title": "Ship it",
         "description": "Create and admit in one commit",
@@ -505,13 +505,13 @@
         }
       },
       "result": {
-        "task_id": "tsk-2",
+        "thread_id": "tsk-2",
         "execution_id": "exe-2",
         "lifecycle_version": 1
       }
     },
     {
-      "operation": "task.ask",
+      "operation": "thread.ask",
       "request": {
         "question": "Which branch?",
         "assignment": "role/reviewer",
@@ -519,7 +519,7 @@
           "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "https://svc.example/restore/ctx-1"
         ],
-        "task_id": "tsk-1"
+        "thread_id": "tsk-1"
       },
       "result": {
         "lifecycle_version": 4,
@@ -528,12 +528,12 @@
       }
     },
     {
-      "operation": "task.reply",
+      "operation": "thread.reply",
       "request": {
         "question_id": "qst-1",
         "expected_question_version": 1,
         "answer": "main",
-        "task_id": "tsk-1"
+        "thread_id": "tsk-1"
       },
       "result": {
         "execution_id": "exe-3",
@@ -542,18 +542,18 @@
       }
     },
     {
-      "operation": "task.cancel",
+      "operation": "thread.cancel",
       "request": {
-        "task_id": "tsk-1"
+        "thread_id": "tsk-1"
       },
       "result": {
         "lifecycle_version": 6
       }
     },
     {
-      "operation": "task.complete",
+      "operation": "thread.complete",
       "request": {
-        "task_id": "tsk-1",
+        "thread_id": "tsk-1",
         "reason": "all stages verified"
       },
       "result": {
@@ -561,12 +561,12 @@
       }
     },
     {
-      "operation": "task.history",
+      "operation": "thread.history",
       "request": {
         "page": {
           "limit": 2
         },
-        "task_id": "tsk-1"
+        "thread_id": "tsk-1"
       },
       "result": {
         "entries": [
@@ -608,11 +608,11 @@
       }
     },
     {
-      "operation": "task.inbox",
+      "operation": "thread.inbox",
       "request": {
         "kinds": [
           "request",
-          "waiting_task"
+          "waiting_thread"
         ],
         "page": {
           "limit": 2
@@ -623,7 +623,7 @@
         "items": [
           {
             "kind": "request",
-            "task_id": "tsk-1",
+            "thread_id": "tsk-1",
             "execution_id": "exe-1",
             "action_id": "act-1",
             "assignment": "role/reviewer",
@@ -648,8 +648,8 @@
             ]
           },
           {
-            "kind": "waiting_task",
-            "task_id": "tsk-2",
+            "kind": "waiting_thread",
+            "thread_id": "tsk-2",
             "assignment": "service/svc-1",
             "question_id": "qst-1",
             "question": "Which base should the merge use?",
@@ -661,8 +661,8 @@
             "at": "2026-01-02T03:05:05Z"
           },
           {
-            "kind": "failed_task",
-            "task_id": "tsk-3",
+            "kind": "failed_thread",
+            "thread_id": "tsk-3",
             "version": 4,
             "at": "2026-01-02T03:06:05Z"
           }
@@ -677,7 +677,7 @@
       },
       "result": {
         "execution_id": "exe-1",
-        "task_id": "tsk-1",
+        "thread_id": "tsk-1",
         "pipeline_id": "pipe-1",
         "started_by": "prn-1",
         "inputs": {
@@ -748,7 +748,7 @@
     {
       "operation": "execution.list",
       "request": {
-        "task_id": "tsk-1",
+        "thread_id": "tsk-1",
         "pipeline_id": "pipe-1",
         "state": "running",
         "page": {
@@ -760,7 +760,7 @@
         "executions": [
           {
             "execution_id": "exe-1",
-            "task_id": "tsk-1",
+            "thread_id": "tsk-1",
             "pipeline_id": "pipe-1",
             "started_by": "prn-1",
             "created_at": "2026-01-02T03:00:00Z",
@@ -861,14 +861,14 @@
           "limit": 2
         },
         "types": [
-          "task.created"
+          "thread.created"
         ]
       },
       "result": {
         "events": [
           {
             "id": "evt-0001",
-            "type": "task.created",
+            "type": "thread.created",
             "source": {
               "kind": "shell",
               "principal_id": "prn-1"
@@ -892,7 +892,7 @@
       "request": {
         "project_id": "prj-1",
         "types": [
-          "task.created"
+          "thread.created"
         ],
         "cursor": "djEKMA"
       },
@@ -1157,7 +1157,7 @@
       }
     },
     {
-      "operation": "task.list",
+      "operation": "thread.list",
       "request": {
         "project_id": "prj-1",
         "status": "open",
@@ -1166,9 +1166,9 @@
         }
       },
       "result": {
-        "tasks": [
+        "threads": [
           {
-            "task_id": "tsk-1",
+            "thread_id": "tsk-1",
             "title": "Ship release",
             "state": "open",
             "selected_pipeline": "pipe-1",

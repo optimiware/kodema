@@ -160,7 +160,7 @@ func (s *Store) authorityLocks(ctx context.Context, reads []authorize.AuthorityR
 				return nil, err
 			}
 			add(lock)
-		case authorize.CheckTaskVersion:
+		case authorize.CheckThreadVersion:
 			lock, err := versionedLock(read, tableTasks, "lifecycle_version")
 			if err != nil {
 				return nil, err

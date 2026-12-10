@@ -122,9 +122,9 @@ func TestBuildMaterializationTaskPresence(t *testing.T) {
 	scope := projectScope("tenant-a", "project-a")
 	resolver := &fakeSecretResolver{values: map[id.SecretName]string{"DB_PASSWORD": "value"}}
 
-	t.Run("task-free omits task file", func(t *testing.T) {
+	t.Run("thread-free omits task file", func(t *testing.T) {
 		request := testPrepareRequest()
-		request.TaskID = ""
+		request.ThreadID = ""
 		request.Task = nil
 		materialization, err := workspace.BuildMaterialization(context.Background(), request, buildConfig(scope, resolver))
 		if err != nil {
@@ -148,7 +148,7 @@ func TestBuildMaterializationTaskPresence(t *testing.T) {
 
 	t.Run("snapshot without task id", func(t *testing.T) {
 		request := testPrepareRequest()
-		request.TaskID = ""
+		request.ThreadID = ""
 		_, err := workspace.BuildMaterialization(context.Background(), request, buildConfig(scope, resolver))
 		requireClass(t, err, fault.InvalidInput)
 	})
@@ -414,13 +414,13 @@ func TestBuildMaterializationOnlyProvidedOutputs(t *testing.T) {
 }
 
 func TestBuildTaskFilesAndMaterialization(t *testing.T) {
-	t.Run("task-free returns nil", func(t *testing.T) {
+	t.Run("thread-free returns nil", func(t *testing.T) {
 		files, err := workspace.BuildTaskFiles("", "ignored", "ignored", map[string]string{"a": "b"})
 		if err != nil {
-			t.Fatalf("BuildTaskFiles task-free: %v", err)
+			t.Fatalf("BuildTaskFiles thread-free: %v", err)
 		}
 		if files != nil {
-			t.Fatalf("BuildTaskFiles task-free = %v; want nil", files)
+			t.Fatalf("BuildTaskFiles thread-free = %v; want nil", files)
 		}
 	})
 
@@ -458,7 +458,7 @@ func TestBuildTaskFilesAndMaterialization(t *testing.T) {
 		if got := string(fileByPath(t, materialization, workspace.TaskDescriptionPath).Data); got != "Details with UTF-8 ✓ and A -> B" {
 			t.Fatalf("description = %q", got)
 		}
-		if got := string(fileByPath(t, materialization, workspace.TaskMetadataPath).Data); got != `{"a":"1","b":"2"}` {
+		if got := string(fileByPath(t, materialization, workspace.ThreadMetadataPath).Data); got != `{"a":"1","b":"2"}` {
 			t.Fatalf("metadata.json = %q; want deterministic JSON", got)
 		}
 		wantSpec := `{"id":"task-1","title":"Ship feature","description":"Details with UTF-8 ✓ and A -> B","metadata":{"a":"1","b":"2"}}`
@@ -468,7 +468,7 @@ func TestBuildTaskFilesAndMaterialization(t *testing.T) {
 		for _, path := range []string{
 			workspace.TaskTitlePath,
 			workspace.TaskDescriptionPath,
-			workspace.TaskMetadataPath,
+			workspace.ThreadMetadataPath,
 			workspace.TaskSpecPath,
 		} {
 			file := fileByPath(t, materialization, path)
@@ -478,9 +478,9 @@ func TestBuildTaskFilesAndMaterialization(t *testing.T) {
 		}
 	})
 
-	t.Run("task-free rejects stray task files", func(t *testing.T) {
+	t.Run("thread-free rejects stray task files", func(t *testing.T) {
 		request := testPrepareRequest()
-		request.TaskID = ""
+		request.ThreadID = ""
 		request.Task = nil
 		request.TaskFiles = map[string][]byte{workspace.TaskTitleFile: []byte("stray")}
 		scope := projectScope("tenant-a", "project-a")

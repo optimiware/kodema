@@ -109,7 +109,7 @@ func TestCompositionNeverRendersCredentialsOrSecretValues(t *testing.T) {
 	environment.decode(issuedResult, &issued)
 
 	// A normal task flow plus a custom event.
-	environment.mustInvoke(projectToken, "task.create_and_start", api.TaskCreateAndStartRequest{
+	environment.mustInvoke(projectToken, "thread.create_and_start", api.ThreadCreateAndStartRequest{
 		ProjectID:  projectID,
 		Title:      "scan task",
 		PipelineID: pipelineID,

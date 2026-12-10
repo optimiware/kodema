@@ -385,7 +385,7 @@ func TestScopeIDAddressedRegistrySweep(t *testing.T) {
 	// secret-project (which memberHuman does NOT belong to).
 	seedIDResources := func(projectID, suffix string) map[string]string {
 		scope := tenancy.Scope{TenantID: testTenant, ProjectID: id.ProjectID(projectID)}
-		taskID := "task-sweep-" + suffix
+		threadID := "task-sweep-" + suffix
 		execID := "execution-sweep-" + suffix
 		svcID := "service-sweep-" + suffix
 		resID := "resource-sweep-" + suffix
@@ -393,8 +393,8 @@ func TestScopeIDAddressedRegistrySweep(t *testing.T) {
 		if _, err := h.store.Execute(context.Background(), scope, store.Unit{
 			Writes: []store.Write{
 				{
-					Table:  "tasks",
-					ID:     taskID,
+					Table:  "threads",
+					ID:     threadID,
 					Insert: true,
 					Values: map[string]any{
 						"content_version":   int64(1),
@@ -459,7 +459,7 @@ func TestScopeIDAddressedRegistrySweep(t *testing.T) {
 			t.Fatalf("seed ID resources in %s: %v", projectID, err)
 		}
 		return map[string]string{
-			"task":      taskID,
+			"thread":    threadID,
 			"execution": execID,
 			"service":   svcID,
 			"binding":   bindID,

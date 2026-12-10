@@ -69,8 +69,8 @@ type CommandDeps struct {
 	PreparePipelineYAML    func(data []byte, localBaseDir string) (rendered []byte, hasGitTemplates bool, err error)
 	ListPipelineTemplates  func() []PipelineTemplateSummary
 	ShowPipelineTemplate   func(ref string) (PipelineTemplateDetail, bool)
-	// ChatSyncInterval overrides the periodic task.read sync interval used by
-	// `kodema task chat` and `--watch`. A non-positive value uses the default.
+	// ChatSyncInterval overrides the periodic thread.read sync interval used by
+	// `kodema thread chat` and `--watch`. A non-positive value uses the default.
 	ChatSyncInterval time.Duration
 	Agent            *AgentRuntime
 }

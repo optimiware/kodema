@@ -15,7 +15,6 @@ import (
 
 	"github.com/optimiware/kodema/internal/control/kv"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/fault"
@@ -35,7 +34,7 @@ const (
 // thread room settler.
 type threadSettlerConfig struct {
 	Bus           thread.ThreadBus
-	Tasks         threadTaskReader
+	Tasks         threadEntityReader
 	Store         store.Executor
 	KV            kv.ObjectStore
 	Clock         Clock
@@ -47,20 +46,20 @@ type threadSettlerConfig struct {
 
 type settleJob struct {
 	room  thread.Room
-	state task.State
+	state thread.State
 }
 
 // threadSettler archives settled task thread rooms to immutable content-addressed
-// KV objects, appends a single deterministic summary comment to task_messages,
+// KV objects, appends a single deterministic summary comment to thread_messages,
 // broadcasts the final settled decision frame, and purges the live room.
 //
 // It is triggered asynchronously post-commit from all three task settlement
-// paths (task.complete, task.cancel, and taskSettlement/task.Progress), never
+// paths (thread.complete, thread.cancel, and taskSettlement/thread.Progress), never
 // blocks or rolls back Postgres task transitions, and converges idempotently
 // across multiple replicas.
 type threadSettler struct {
 	bus           thread.ThreadBus
-	tasks         threadTaskReader
+	tasks         threadEntityReader
 	store         store.Executor
 	kv            kv.ObjectStore
 	clock         Clock
@@ -73,7 +72,7 @@ type threadSettler struct {
 	mu       sync.Mutex
 	closed   bool
 	inFlight map[thread.Room]struct{}
-	pending  map[thread.Room]task.State
+	pending  map[thread.Room]thread.State
 	queue    chan settleJob
 
 	closeOnce sync.Once
@@ -122,7 +121,7 @@ func newThreadSettler(cfg threadSettlerConfig) (*threadSettler, error) {
 		ctx:           ctx,
 		cancel:        cancel,
 		inFlight:      make(map[thread.Room]struct{}),
-		pending:       make(map[thread.Room]task.State),
+		pending:       make(map[thread.Room]thread.State),
 		queue:         make(chan settleJob, queueSize),
 	}
 	for range workers {
@@ -134,12 +133,12 @@ func newThreadSettler(cfg threadSettlerConfig) (*threadSettler, error) {
 
 // Trigger schedules asynchronous thread room settlement for one terminal task.
 // It never blocks the caller and coalesces duplicate triggers for the same
-// (scope, taskID) while a settlement is already queued or in flight.
-func (s *threadSettler) Trigger(scope tenancy.Scope, taskID id.TaskID, state task.State) {
+// (scope, threadID) while a settlement is already queued or in flight.
+func (s *threadSettler) Trigger(scope tenancy.Scope, threadID id.ThreadID, state thread.State) {
 	if s == nil {
 		return
 	}
-	room := thread.Room{Scope: scope, TaskID: taskID}
+	room := thread.Room{Scope: scope, ThreadID: threadID}
 	if err := room.Validate(); err != nil {
 		return
 	}
@@ -164,7 +163,7 @@ func (s *threadSettler) Trigger(scope tenancy.Scope, taskID id.TaskID, state tas
 		s.logger.Warn("thread settlement queue full; dropping settlement trigger",
 			"tenant_id", string(scope.TenantID),
 			"project_id", string(scope.ProjectID),
-			"task_id", string(taskID))
+			"thread_id", string(threadID))
 	}
 }
 
@@ -208,11 +207,11 @@ func (s *threadSettler) worker() {
 		current := job
 		for {
 			runCtx, cancel := context.WithTimeout(s.ctx, defaultThreadSettleTimeout)
-			if err := s.SettleNow(runCtx, current.room.Scope, current.room.TaskID, current.state); err != nil && s.ctx.Err() == nil {
+			if err := s.SettleNow(runCtx, current.room.Scope, current.room.ThreadID, current.state); err != nil && s.ctx.Err() == nil {
 				s.logger.Warn("thread room settlement failed",
 					"tenant_id", string(current.room.Scope.TenantID),
 					"project_id", string(current.room.Scope.ProjectID),
-					"task_id", string(current.room.TaskID),
+					"thread_id", string(current.room.ThreadID),
 					"error", err)
 			}
 			cancel()
@@ -234,20 +233,20 @@ func (s *threadSettler) worker() {
 }
 
 // SettleNow synchronously archives a settled task's thread room to KV, records
-// one deterministic summary message in task_messages, broadcasts the final
+// one deterministic summary message in thread_messages, broadcasts the final
 // settled decision frame, and purges the live room. It is idempotent across
 // retries and concurrent replicas.
-func (s *threadSettler) SettleNow(ctx context.Context, scope tenancy.Scope, taskID id.TaskID, state task.State) error {
+func (s *threadSettler) SettleNow(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, state thread.State) error {
 	if s == nil {
 		return fault.New(fault.InternalFailure, "thread settler is nil")
 	}
-	room := thread.Room{Scope: scope, TaskID: taskID}
+	room := thread.Room{Scope: scope, ThreadID: threadID}
 	if err := room.Validate(); err != nil {
 		return err
 	}
 
 	// 1. Read authoritative task state from durable store.
-	taskView, err := s.tasks.Get(ctx, scope, taskID)
+	taskView, err := s.tasks.Get(ctx, scope, threadID)
 	if err != nil {
 		return err
 	}
@@ -265,8 +264,8 @@ func (s *threadSettler) SettleNow(ctx context.Context, scope tenancy.Scope, task
 	// Check ONLY whether this lifecycle version's deterministic archive row
 	// already exists so neither forged comments nor earlier lifecycle stages
 	// can skip or hijack archival.
-	archiveMsgID := threadArchiveMessageID(scope, taskID, taskView.LifecycleVersion)
-	if _, readErr := s.store.Read(ctx, scope, "task_messages", archiveMsgID); readErr == nil {
+	archiveMsgID := threadArchiveMessageID(scope, threadID, taskView.LifecycleVersion)
+	if _, readErr := s.store.Read(ctx, scope, "thread_messages", archiveMsgID); readErr == nil {
 		s.purgeBestEffort(ctx, room)
 		return nil
 	} else if class, ok := fault.ClassOf(readErr); !ok || class != fault.NotFound {
@@ -280,7 +279,7 @@ func (s *threadSettler) SettleNow(ctx context.Context, scope tenancy.Scope, task
 		s.logger.Warn("thread room read failed during settlement",
 			"tenant_id", string(scope.TenantID),
 			"project_id", string(scope.ProjectID),
-			"task_id", string(taskID),
+			"thread_id", string(threadID),
 			"error", err)
 		return err
 	}
@@ -326,7 +325,7 @@ func (s *threadSettler) SettleNow(ctx context.Context, scope tenancy.Scope, task
 
 	// 5. Persist archive refs directly on the task row's thread_archive_refs
 	// column (idempotent by lifecycle_version; never writes a synthetic
-	// task_messages row).
+	// thread_messages row).
 	summaryBody := fmt.Sprintf("Thread room archived on task %s (%d frames).", resolvedState, len(sorted))
 	if err := s.recordArchiveRefs(ctx, scope, taskView, archiveRefs); err != nil {
 		return err
@@ -377,7 +376,7 @@ func (s *threadSettler) putArchiveChunk(ctx context.Context, scope tenancy.Scope
 	return kv.Metadata{}, err
 }
 
-func hasArchiveStage(stages []task.ThreadArchiveStage, lifecycleVersion uint64) bool {
+func hasArchiveStage(stages []thread.ThreadArchiveStage, lifecycleVersion uint64) bool {
 	for _, stage := range stages {
 		if stage.LifecycleVersion == lifecycleVersion && len(stage.Refs) > 0 {
 			return true
@@ -389,7 +388,7 @@ func hasArchiveStage(stages []task.ThreadArchiveStage, lifecycleVersion uint64) 
 func (s *threadSettler) recordArchiveRefs(
 	ctx context.Context,
 	scope tenancy.Scope,
-	taskView task.Task,
+	taskView thread.Thread,
 	archiveRefs []string,
 ) error {
 	if hasArchiveStage(taskView.ThreadArchiveRefs, taskView.LifecycleVersion) {
@@ -402,9 +401,9 @@ func (s *threadSettler) recordArchiveRefs(
 		if hasArchiveStage(current.ThreadArchiveRefs, taskView.LifecycleVersion) {
 			return nil
 		}
-		updated := make([]task.ThreadArchiveStage, 0, len(current.ThreadArchiveRefs)+1)
+		updated := make([]thread.ThreadArchiveStage, 0, len(current.ThreadArchiveRefs)+1)
 		updated = append(updated, current.ThreadArchiveRefs...)
-		updated = append(updated, task.ThreadArchiveStage{
+		updated = append(updated, thread.ThreadArchiveStage{
 			LifecycleVersion: taskView.LifecycleVersion,
 			Refs:             append([]string(nil), archiveRefs...),
 		})
@@ -427,11 +426,11 @@ func (s *threadSettler) recordArchiveRefs(
 			"thread_archive_refs": encoded,
 		}
 		lock := store.Lock{
-			Table: "tasks",
+			Table: "threads",
 			IDs:   []string{string(current.ID)},
 		}
 		write := store.Write{
-			Table:  "tasks",
+			Table:  "threads",
 			ID:     string(current.ID),
 			Values: values,
 		}
@@ -465,13 +464,13 @@ func (s *threadSettler) publishSettledDecision(
 	ctx context.Context,
 	room thread.Room,
 	lifecycleVersion uint64,
-	state task.State,
+	state thread.State,
 	now time.Time,
 	body string,
 	refs []string,
 ) {
 	frame := thread.Frame{
-		ID:     settledDecisionFrameID(room.TaskID, lifecycleVersion),
+		ID:     settledDecisionFrameID(room.ThreadID, lifecycleVersion),
 		TS:     now,
 		Kind:   thread.KindDecision,
 		Author: thread.SystemAuthor,
@@ -487,7 +486,7 @@ func (s *threadSettler) publishSettledDecision(
 		s.logger.Warn("thread settled decision frame publish failed",
 			"tenant_id", string(room.Scope.TenantID),
 			"project_id", string(room.Scope.ProjectID),
-			"task_id", string(room.TaskID),
+			"thread_id", string(room.ThreadID),
 			"error", err)
 	}
 }
@@ -497,29 +496,29 @@ func (s *threadSettler) purgeBestEffort(ctx context.Context, room thread.Room) {
 		s.logger.Warn("thread room purge failed",
 			"tenant_id", string(room.Scope.TenantID),
 			"project_id", string(room.Scope.ProjectID),
-			"task_id", string(room.TaskID),
+			"thread_id", string(room.ThreadID),
 			"error", err)
 	}
 }
 
-func threadArchiveMessageIDPrefix(scope tenancy.Scope, taskID id.TaskID) string {
+func threadArchiveMessageIDPrefix(scope tenancy.Scope, threadID id.ThreadID) string {
 	hasher := sha256.New()
 	hasher.Write([]byte("task-message:thread-archive:"))
 	hasher.Write([]byte(scope.TenantID))
 	hasher.Write([]byte{0})
 	hasher.Write([]byte(scope.ProjectID))
 	hasher.Write([]byte{0})
-	hasher.Write([]byte(taskID))
+	hasher.Write([]byte(threadID))
 	sum := hasher.Sum(nil)
 	return "tmsg-thread-archive-" + hex.EncodeToString(sum[:12]) + "-v"
 }
 
-func threadArchiveMessageID(scope tenancy.Scope, taskID id.TaskID, lifecycleVersion uint64) string {
-	return threadArchiveMessageIDPrefix(scope, taskID) + strconv.FormatUint(lifecycleVersion, 10)
+func threadArchiveMessageID(scope tenancy.Scope, threadID id.ThreadID, lifecycleVersion uint64) string {
+	return threadArchiveMessageIDPrefix(scope, threadID) + strconv.FormatUint(lifecycleVersion, 10)
 }
 
-func settledDecisionFrameID(taskID id.TaskID, lifecycleVersion uint64) string {
-	candidate := fmt.Sprintf("settled-%s-v%d", taskID, lifecycleVersion)
+func settledDecisionFrameID(threadID id.ThreadID, lifecycleVersion uint64) string {
+	candidate := fmt.Sprintf("settled-%s-v%d", threadID, lifecycleVersion)
 	if len(candidate) <= thread.MaxIDBytes {
 		return candidate
 	}

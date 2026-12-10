@@ -55,7 +55,7 @@ const deliveryActionTimeout = "1h"
 
 // deliveryPipelineDoc is one API-posted delivery pipeline. It deliberately
 // carries no repository, service or on.push binding: these recipes are plain
-// task-free pipelines and must run with the optional services disabled.
+// thread-free pipelines and must run with the optional services disabled.
 type deliveryPipelineDoc struct {
 	Inputs  []string            `yaml:"inputs,omitempty"`
 	Env     map[string]string   `yaml:"env,omitempty"`

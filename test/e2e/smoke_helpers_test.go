@@ -180,18 +180,18 @@ func (instance *live) smokeReadLogsResult(ctx context.Context, token harness.Sec
 	return nil, fmt.Errorf("retained %s log of action %s did not finish within 64 pages", stream, actionID)
 }
 
-// smokeWaitTaskState polls task.read until the task reaches want. A 401/403
+// smokeWaitThreadState polls thread.read until the task reaches want. A 401/403
 // aborts immediately with the classified credential/authority error.
-func (instance *live) smokeWaitTaskState(ctx context.Context, t *testing.T, token harness.Secret, taskID, want string, timeout time.Duration) api.TaskReadResult {
+func (instance *live) smokeWaitThreadState(ctx context.Context, t *testing.T, token harness.Secret, threadID, want string, timeout time.Duration) api.ThreadReadResult {
 	t.Helper()
-	task, _, err := smoke.Wait(ctx, 250*time.Millisecond, timeout, "task.read", func(ctx context.Context) (api.TaskReadResult, error) {
-		return instance.smokeTaskReadResult(ctx, token, taskID)
-	}, func(task api.TaskReadResult) bool {
+	task, _, err := smoke.Wait(ctx, 250*time.Millisecond, timeout, "thread.read", func(ctx context.Context) (api.ThreadReadResult, error) {
+		return instance.smokeThreadReadResult(ctx, token, threadID)
+	}, func(task api.ThreadReadResult) bool {
 		return task.State == want
 	})
 	if err != nil {
 		encoded, _ := json.Marshal(task)
-		t.Fatalf("task %s did not reach state %q within %s: %v; last=%s", taskID, want, timeout, err, encoded)
+		t.Fatalf("task %s did not reach state %q within %s: %v; last=%s", threadID, want, timeout, err, encoded)
 	}
 	return task
 }
@@ -236,19 +236,19 @@ func (instance *live) smokeExecutionIDs(ctx context.Context, t *testing.T, token
 }
 
 // smokeScopedExecutionIDs reads the execution identities attributed to one task
-// or stored pipeline, following pagination. A task-free inline execution has
+// or stored pipeline, following pagination. A thread-free inline execution has
 // neither attribution and returns scoped=false: there is no scoped list to
 // read. The S1/AC04 settlement proof deliberately starts from a stored pipeline
 // and fails if scoped is false, so the list-level check always runs live.
-func (instance *live) smokeScopedExecutionIDs(ctx context.Context, t *testing.T, token harness.Secret, taskID, pipelineID string) (ids []string, scoped bool) {
+func (instance *live) smokeScopedExecutionIDs(ctx context.Context, t *testing.T, token harness.Secret, threadID, pipelineID string) (ids []string, scoped bool) {
 	t.Helper()
-	if taskID == "" && pipelineID == "" {
+	if threadID == "" && pipelineID == "" {
 		return nil, false
 	}
 	ids = []string{}
 	cursor := ""
 	for range 64 {
-		request := api.ExecutionListRequest{ProjectID: instance.projectID, TaskID: taskID, PipelineID: pipelineID}
+		request := api.ExecutionListRequest{ProjectID: instance.projectID, ThreadID: threadID, PipelineID: pipelineID}
 		if cursor != "" {
 			request.Page = &api.Page{Cursor: cursor, Limit: api.MaxPageLimit}
 		}
@@ -333,7 +333,7 @@ func (instance *live) smokeWaitEvent(ctx context.Context, t *testing.T, token ha
 	return api.Event{}
 }
 
-// smokeStartInline starts one inline task-free document as the given persona.
+// smokeStartInline starts one inline thread-free document as the given persona.
 func (instance *live) smokeStartInline(ctx context.Context, t *testing.T, token harness.Secret, document []byte, key string) api.PipelineStartResult {
 	t.Helper()
 	result := instance.smokeCall(ctx, t, token, api.MethodPost, "pipeline.start", api.PipelineStartRequest{
@@ -354,70 +354,70 @@ func (instance *live) smokeApplyPipeline(ctx context.Context, t *testing.T, toke
 	return decodeResult[api.PipelineApplyResult](t, result)
 }
 
-// smokeTaskReadResult reads one task as the given persona.
-func (instance *live) smokeTaskReadResult(ctx context.Context, token harness.Secret, taskID string) (api.TaskReadResult, error) {
-	result, err := instance.invoke(ctx, token, api.MethodGet, "task.read", api.TaskReadRequest{TaskID: taskID}, "", nil)
+// smokeThreadReadResult reads one task as the given persona.
+func (instance *live) smokeThreadReadResult(ctx context.Context, token harness.Secret, threadID string) (api.ThreadReadResult, error) {
+	result, err := instance.invoke(ctx, token, api.MethodGet, "thread.read", api.ThreadReadRequest{ThreadID: threadID}, "", nil)
 	if err != nil {
-		classified, _ := smoke.Classify("task.read", err)
-		return api.TaskReadResult{}, classified
+		classified, _ := smoke.Classify("thread.read", err)
+		return api.ThreadReadResult{}, classified
 	}
-	var task api.TaskReadResult
+	var task api.ThreadReadResult
 	if err := decodeResultBody(result, &task); err != nil {
-		return api.TaskReadResult{}, fmt.Errorf("decode task.read: %w", err)
+		return api.ThreadReadResult{}, fmt.Errorf("decode thread.read: %w", err)
 	}
 	return task, nil
 }
 
 // smokeTaskRead reads one task as the given persona.
-func (instance *live) smokeTaskRead(ctx context.Context, t *testing.T, token harness.Secret, taskID string) api.TaskReadResult {
+func (instance *live) smokeTaskRead(ctx context.Context, t *testing.T, token harness.Secret, threadID string) api.ThreadReadResult {
 	t.Helper()
-	result := instance.smokeCall(ctx, t, token, api.MethodGet, "task.read", api.TaskReadRequest{TaskID: taskID}, "", nil)
-	return decodeResult[api.TaskReadResult](t, result)
+	result := instance.smokeCall(ctx, t, token, api.MethodGet, "thread.read", api.ThreadReadRequest{ThreadID: threadID}, "", nil)
+	return decodeResult[api.ThreadReadResult](t, result)
 }
 
 // smokeTaskInbox reads the named inbox kinds for the given persona.
-func (instance *live) smokeTaskInbox(ctx context.Context, t *testing.T, token harness.Secret, kinds ...string) api.TaskInboxResult {
+func (instance *live) smokeTaskInbox(ctx context.Context, t *testing.T, token harness.Secret, kinds ...string) api.ThreadInboxResult {
 	t.Helper()
-	result := instance.smokeCall(ctx, t, token, api.MethodGet, "task.inbox", api.TaskInboxRequest{
+	result := instance.smokeCall(ctx, t, token, api.MethodGet, "thread.inbox", api.ThreadInboxRequest{
 		ProjectID: instance.projectID,
 		Kinds:     kinds,
 	}, "", nil)
-	return decodeResult[api.TaskInboxResult](t, result)
+	return decodeResult[api.ThreadInboxResult](t, result)
 }
 
 // smokeTaskCreateAndStart creates and starts one task as the given persona.
-func (instance *live) smokeTaskCreateAndStart(ctx context.Context, t *testing.T, token harness.Secret, request api.TaskCreateAndStartRequest, key string) api.TaskCreateAndStartResult {
+func (instance *live) smokeTaskCreateAndStart(ctx context.Context, t *testing.T, token harness.Secret, request api.ThreadCreateAndStartRequest, key string) api.ThreadCreateAndStartResult {
 	t.Helper()
-	result := instance.smokeCall(ctx, t, token, api.MethodPost, "task.create_and_start", request, key, nil)
-	return decodeResult[api.TaskCreateAndStartResult](t, result)
+	result := instance.smokeCall(ctx, t, token, api.MethodPost, "thread.create_and_start", request, key, nil)
+	return decodeResult[api.ThreadCreateAndStartResult](t, result)
 }
 
 // smokeTaskAsk asks the outstanding task question.
-func (instance *live) smokeTaskAsk(ctx context.Context, t *testing.T, token harness.Secret, request api.TaskAskRequest, expected *uint64, key string) api.TaskAskResult {
+func (instance *live) smokeTaskAsk(ctx context.Context, t *testing.T, token harness.Secret, request api.ThreadAskRequest, expected *uint64, key string) api.ThreadAskResult {
 	t.Helper()
-	result := instance.smokeCall(ctx, t, token, api.MethodPost, "task.ask", request, key, expected)
-	return decodeResult[api.TaskAskResult](t, result)
+	result := instance.smokeCall(ctx, t, token, api.MethodPost, "thread.ask", request, key, expected)
+	return decodeResult[api.ThreadAskResult](t, result)
 }
 
 // smokeTaskReply answers the outstanding task question.
-func (instance *live) smokeTaskReply(ctx context.Context, t *testing.T, token harness.Secret, request api.TaskReplyRequest, expected *uint64, key string) api.TaskReplyResult {
+func (instance *live) smokeTaskReply(ctx context.Context, t *testing.T, token harness.Secret, request api.ThreadReplyRequest, expected *uint64, key string) api.ThreadReplyResult {
 	t.Helper()
-	result := instance.smokeCall(ctx, t, token, api.MethodPost, "task.reply", request, key, expected)
-	return decodeResult[api.TaskReplyResult](t, result)
+	result := instance.smokeCall(ctx, t, token, api.MethodPost, "thread.reply", request, key, expected)
+	return decodeResult[api.ThreadReplyResult](t, result)
 }
 
 // smokeTaskComment appends one durable conversation comment.
-func (instance *live) smokeTaskComment(ctx context.Context, t *testing.T, token harness.Secret, request api.TaskCommentRequest, expected *uint64, key string) api.TaskCommentResult {
+func (instance *live) smokeTaskComment(ctx context.Context, t *testing.T, token harness.Secret, request api.ThreadCommentRequest, expected *uint64, key string) api.ThreadCommentResult {
 	t.Helper()
-	result := instance.smokeCall(ctx, t, token, api.MethodPost, "task.comment", request, key, expected)
-	return decodeResult[api.TaskCommentResult](t, result)
+	result := instance.smokeCall(ctx, t, token, api.MethodPost, "thread.comment", request, key, expected)
+	return decodeResult[api.ThreadCommentResult](t, result)
 }
 
 // smokeTaskStart starts the task's selected pipeline.
-func (instance *live) smokeTaskStart(ctx context.Context, t *testing.T, token harness.Secret, request api.TaskStartRequest, expected *uint64, key string) api.TaskStartResult {
+func (instance *live) smokeTaskStart(ctx context.Context, t *testing.T, token harness.Secret, request api.ThreadStartRequest, expected *uint64, key string) api.ThreadStartResult {
 	t.Helper()
-	result := instance.smokeCall(ctx, t, token, api.MethodPost, "task.start", request, key, expected)
-	return decodeResult[api.TaskStartResult](t, result)
+	result := instance.smokeCall(ctx, t, token, api.MethodPost, "thread.start", request, key, expected)
+	return decodeResult[api.ThreadStartResult](t, result)
 }
 
 // smokeResolve resolves one running request action. The envelope expected
@@ -440,7 +440,7 @@ func (instance *live) smokeRequireForbidden(ctx context.Context, t *testing.T, t
 }
 
 // smokeFindRequestInbox finds the inbox item for one exact request action.
-func smokeFindRequestInbox(inbox api.TaskInboxResult, executionID, actionID string) (api.InboxItem, bool) {
+func smokeFindRequestInbox(inbox api.ThreadInboxResult, executionID, actionID string) (api.InboxItem, bool) {
 	for _, item := range inbox.Items {
 		if item.Kind == "request" && item.ExecutionID == executionID && item.ActionID == actionID {
 			return item, true
@@ -449,20 +449,20 @@ func smokeFindRequestInbox(inbox api.TaskInboxResult, executionID, actionID stri
 	return api.InboxItem{}, false
 }
 
-// smokeFindWaitingTask finds the waiting_task item for one task.
-func smokeFindWaitingTask(inbox api.TaskInboxResult, taskID string) (api.InboxItem, bool) {
+// smokeFindWaitingTask finds the waiting_thread item for one task.
+func smokeFindWaitingTask(inbox api.ThreadInboxResult, threadID string) (api.InboxItem, bool) {
 	for _, item := range inbox.Items {
-		if item.Kind == "waiting_task" && item.TaskID == taskID {
+		if item.Kind == "waiting_thread" && item.ThreadID == threadID {
 			return item, true
 		}
 	}
 	return api.InboxItem{}, false
 }
 
-// smokeFindFailedTask finds the failed_task item for one task.
-func smokeFindFailedTask(inbox api.TaskInboxResult, taskID string) (api.InboxItem, bool) {
+// smokeFindFailedTask finds the failed_thread item for one task.
+func smokeFindFailedTask(inbox api.ThreadInboxResult, threadID string) (api.InboxItem, bool) {
 	for _, item := range inbox.Items {
-		if item.Kind == "failed_task" && item.TaskID == taskID {
+		if item.Kind == "failed_thread" && item.ThreadID == threadID {
 			return item, true
 		}
 	}
@@ -572,19 +572,19 @@ func (instance *live) smokeCancelCurrent(ctx context.Context, token harness.Secr
 
 // smokeCancelTaskCurrent cancels one open or waiting task at its current
 // lifecycle version, re-reading after a version conflict.
-func (instance *live) smokeCancelTaskCurrent(ctx context.Context, taskID string, lifecycleVersion uint64) error {
-	key := "w49-cleanup-task-" + taskID
+func (instance *live) smokeCancelTaskCurrent(ctx context.Context, threadID string, lifecycleVersion uint64) error {
+	key := "w49-cleanup-task-" + threadID
 	current := lifecycleVersion
 	for attempt := range 5 {
-		_, err := instance.invoke(ctx, instance.token, api.MethodPost, "task.cancel", api.TaskCancelRequest{TaskID: taskID}, key+"-"+strconv.Itoa(attempt), &current)
+		_, err := instance.invoke(ctx, instance.token, api.MethodPost, "thread.cancel", api.ThreadCancelRequest{ThreadID: threadID}, key+"-"+strconv.Itoa(attempt), &current)
 		if err == nil {
 			return nil
 		}
 		if publicErrorCode(err) != api.CodeVersionConflict {
-			classified, _ := smoke.Classify("task.cancel", err)
+			classified, _ := smoke.Classify("thread.cancel", err)
 			return classified
 		}
-		refreshed, readErr := instance.smokeTaskReadResult(ctx, instance.token, taskID)
+		refreshed, readErr := instance.smokeThreadReadResult(ctx, instance.token, threadID)
 		if readErr != nil {
 			return readErr
 		}
@@ -593,7 +593,7 @@ func (instance *live) smokeCancelTaskCurrent(ctx context.Context, taskID string,
 		}
 		current = refreshed.LifecycleVersion
 	}
-	return fmt.Errorf("task.cancel %s did not converge on a current lifecycle version", taskID)
+	return fmt.Errorf("thread.cancel %s did not converge on a current lifecycle version", threadID)
 }
 
 // smokeCleanupTask settles a waiting/open task and then cancels and waits for
@@ -601,7 +601,7 @@ func (instance *live) smokeCancelTaskCurrent(ctx context.Context, taskID string,
 // A failed scenario may have queued a fresh execution after a reply or retry;
 // that execution is only asynchronously cancelled, so the cleanup reads the
 // complete history plus the current execution and waits on each one.
-func (instance *live) smokeCleanupTask(t *testing.T, taskID, executionID string) {
+func (instance *live) smokeCleanupTask(t *testing.T, threadID, executionID string) {
 	t.Helper()
 	owned := map[string]bool{}
 	add := func(ids []string) {
@@ -614,16 +614,16 @@ func (instance *live) smokeCleanupTask(t *testing.T, taskID, executionID string)
 	add([]string{executionID})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	task, err := instance.smokeTaskReadResult(ctx, instance.token, taskID)
+	task, err := instance.smokeThreadReadResult(ctx, instance.token, threadID)
 	cancel()
 	if err != nil {
-		t.Errorf("cleanup: read task %s for owned execution ids: %v", taskID, err)
+		t.Errorf("cleanup: read task %s for owned execution ids: %v", threadID, err)
 	} else {
 		add(smoke.ExecutionIDs(task))
 		if task.State == "open" || task.State == "waiting" {
 			cancelCtx, cancelCancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			if err := instance.smokeCancelTaskCurrent(cancelCtx, taskID, task.LifecycleVersion); err != nil {
-				t.Errorf("cleanup: cancel task %s: %v", taskID, err)
+			if err := instance.smokeCancelTaskCurrent(cancelCtx, threadID, task.LifecycleVersion); err != nil {
+				t.Errorf("cleanup: cancel task %s: %v", threadID, err)
 			}
 			cancelCancel()
 		}
@@ -632,10 +632,10 @@ func (instance *live) smokeCleanupTask(t *testing.T, taskID, executionID string)
 	// Re-read even after a failed task cancel so an execution queued by the
 	// failing scenario is included in the wait set.
 	refreshCtx, cancelRefresh := context.WithTimeout(context.Background(), 2*time.Minute)
-	refreshed, err := instance.smokeTaskReadResult(refreshCtx, instance.token, taskID)
+	refreshed, err := instance.smokeThreadReadResult(refreshCtx, instance.token, threadID)
 	cancelRefresh()
 	if err != nil {
-		t.Errorf("cleanup: re-read task %s for owned execution ids: %v", taskID, err)
+		t.Errorf("cleanup: re-read task %s for owned execution ids: %v", threadID, err)
 	} else {
 		add(smoke.ExecutionIDs(refreshed))
 	}

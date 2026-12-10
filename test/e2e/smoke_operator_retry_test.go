@@ -13,10 +13,10 @@ import (
 	"github.com/optimiware/kodema/test/e2e/internal/smoke"
 )
 
-// testReleaseSmokeOperatorRetry is S4. A task-free pipeline fails its first
+// testReleaseSmokeOperatorRetry is S4. A thread-free pipeline fails its first
 // execution with a deliberate non-zero exit; the engineer appends an explicit
 // durable repair comment; the operator-only persona discovers the failed task
-// through its inbox and starts a fresh attempt with task.start. The retry runs
+// through its inbox and starts a fresh attempt with thread.start. The retry runs
 // from action zero in a fresh workspace, preserves the failed history, and an
 // identical start replay converges on the same second execution.
 func testReleaseSmokeOperatorRetry(t *testing.T, instance *live, names smoke.Names, probe string, recordScenario bool) api.ExecutionInspectResult {
@@ -50,13 +50,13 @@ func testReleaseSmokeOperatorRetry(t *testing.T, instance *live, names smoke.Nam
 		t.Fatalf("build the S4 operator-retry pipeline: %v", err)
 	}
 	applied := instance.smokeApplyPipeline(ctx, t, engineer, pipelineName, document, names.Key("apply"))
-	created := instance.smokeTaskCreateAndStart(ctx, t, engineer, api.TaskCreateAndStartRequest{
+	created := instance.smokeTaskCreateAndStart(ctx, t, engineer, api.ThreadCreateAndStartRequest{
 		ProjectID:  instance.projectID,
 		Title:      "W49 operator retry " + names.Run,
 		PipelineID: applied.PipelineID,
 	}, names.Key("create"))
 	t.Cleanup(func() {
-		instance.smokeCleanupTask(t, created.TaskID, created.ExecutionID)
+		instance.smokeCleanupTask(t, created.ThreadID, created.ExecutionID)
 	})
 
 	instance.smokeWaitComplete(ctx, t, engineer, created.ExecutionID, 6*time.Minute)
@@ -76,7 +76,7 @@ func testReleaseSmokeOperatorRetry(t *testing.T, instance *live, names smoke.Nam
 		t.Fatalf("deliberate failure marker: %v", err)
 	}
 
-	task := instance.smokeTaskRead(ctx, t, engineer, created.TaskID)
+	task := instance.smokeTaskRead(ctx, t, engineer, created.ThreadID)
 	if task.State != "open" {
 		t.Fatalf("failed task state = %q; want open", task.State)
 	}
@@ -90,47 +90,47 @@ func testReleaseSmokeOperatorRetry(t *testing.T, instance *live, names smoke.Nam
 		t.Fatalf("a failed task carries an automatic question: %+v", task.Question)
 	}
 
-	operatorInbox := instance.smokeTaskInbox(ctx, t, operator, "failed_task")
-	discovered, ok := smokeFindFailedTask(operatorInbox, created.TaskID)
+	operatorInbox := instance.smokeTaskInbox(ctx, t, operator, "failed_thread")
+	discovered, ok := smokeFindFailedTask(operatorInbox, created.ThreadID)
 	if !ok {
-		t.Fatalf("operator inbox has no failed_task for %q: %+v", created.TaskID, operatorInbox.Items)
+		t.Fatalf("operator inbox has no failed_thread for %q: %+v", created.ThreadID, operatorInbox.Items)
 	}
 	if discovered.Version != task.LifecycleVersion {
-		t.Fatalf("failed_task version = %d; want the task lifecycle version %d", discovered.Version, task.LifecycleVersion)
+		t.Fatalf("failed_thread version = %d; want the task lifecycle version %d", discovered.Version, task.LifecycleVersion)
 	}
 	// Project-scoped reads are open to every project member, so the operator
 	// can inspect the failed task directly while engineer-only task mutations
 	// stay forbidden.
-	operatorTask := instance.smokeTaskRead(ctx, t, operator, created.TaskID)
-	if operatorTask.TaskID != created.TaskID || operatorTask.State != "open" || operatorTask.CurrentExecution != created.ExecutionID {
-		t.Fatalf("operator task.read = %+v; want open task %q with current execution %q",
-			operatorTask, created.TaskID, created.ExecutionID)
+	operatorTask := instance.smokeTaskRead(ctx, t, operator, created.ThreadID)
+	if operatorTask.ThreadID != created.ThreadID || operatorTask.State != "open" || operatorTask.CurrentExecution != created.ExecutionID {
+		t.Fatalf("operator thread.read = %+v; want open task %q with current execution %q",
+			operatorTask, created.ThreadID, created.ExecutionID)
 	}
-	instance.smokeRequireForbidden(ctx, t, operator, api.MethodPatch, "task.edit",
-		api.TaskEditRequest{TaskID: created.TaskID, Title: "operator-refused-edit"}, names.Key("operator-edit"))
+	instance.smokeRequireForbidden(ctx, t, operator, api.MethodPatch, "thread.edit",
+		api.ThreadEditRequest{ThreadID: created.ThreadID, Title: "operator-refused-edit"}, names.Key("operator-edit"))
 
-	commented := instance.smokeTaskComment(ctx, t, engineer, api.TaskCommentRequest{
-		TaskID: created.TaskID,
-		Body:   repairMarker,
+	commented := instance.smokeTaskComment(ctx, t, engineer, api.ThreadCommentRequest{
+		ThreadID: created.ThreadID,
+		Body:     repairMarker,
 	}, &task.ContentVersion, names.Key("comment"))
 	if commented.ContentVersion <= task.ContentVersion {
 		t.Fatalf("comment content version = %d; want > %d", commented.ContentVersion, task.ContentVersion)
 	}
 
-	refreshedInbox := instance.smokeTaskInbox(ctx, t, operator, "failed_task")
-	retryItem, ok := smokeFindFailedTask(refreshedInbox, created.TaskID)
+	refreshedInbox := instance.smokeTaskInbox(ctx, t, operator, "failed_thread")
+	retryItem, ok := smokeFindFailedTask(refreshedInbox, created.ThreadID)
 	if !ok {
-		t.Fatalf("operator inbox has no failed_task after the repair comment: %+v", refreshedInbox.Items)
+		t.Fatalf("operator inbox has no failed_thread after the repair comment: %+v", refreshedInbox.Items)
 	}
 
-	startRequest := api.TaskStartRequest{TaskID: created.TaskID}
+	startRequest := api.ThreadStartRequest{ThreadID: created.ThreadID}
 	retried := instance.smokeTaskStart(ctx, t, operator, startRequest, &retryItem.Version, names.Key("start"))
 	if retried.ExecutionID == created.ExecutionID {
 		t.Fatalf("operator retry reused the failed execution %q", created.ExecutionID)
 	}
 	replayed := instance.smokeTaskStart(ctx, t, operator, startRequest, &retryItem.Version, names.Key("start"))
 	if err := smoke.CheckReplayConverged(retried, replayed); err != nil {
-		t.Fatalf("identical task.start replay: %v", err)
+		t.Fatalf("identical thread.start replay: %v", err)
 	}
 
 	second := instance.smokeWaitComplete(ctx, t, engineer, retried.ExecutionID, 6*time.Minute)
@@ -161,7 +161,7 @@ func testReleaseSmokeOperatorRetry(t *testing.T, instance *live, names smoke.Nam
 		t.Fatalf("retry changed the failed action: before=%+v after=%+v", firstAction, unchangedAction)
 	}
 
-	finalTask := instance.smokeWaitTaskState(ctx, t, engineer, created.TaskID, "done", 30*time.Second)
+	finalTask := instance.smokeWaitThreadState(ctx, t, engineer, created.ThreadID, "done", 30*time.Second)
 	if finalTask.CurrentExecution != retried.ExecutionID {
 		t.Fatalf("task current execution = %q; want %q", finalTask.CurrentExecution, retried.ExecutionID)
 	}
@@ -172,7 +172,7 @@ func testReleaseSmokeOperatorRetry(t *testing.T, instance *live, names smoke.Nam
 	finished := time.Now().UTC()
 	if recordScenario {
 		instance.recordScenario(t, "OperatorRetry", probe, &second, started, finished, map[string]any{
-			"task_id":      created.TaskID,
+			"thread_id":    created.ThreadID,
 			"action_id":    secondAction.ActionID,
 			"workspace_id": second.Cleanup.WorkspaceID,
 		})

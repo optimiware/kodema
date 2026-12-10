@@ -115,7 +115,7 @@ func TestHelpAndZeroArgCommandSummary(t *testing.T) {
 	if out.Len() != 0 {
 		t.Fatalf("zero-arg stdout = %q; want empty", out.String())
 	}
-	for _, want := range []string{"usage error: a command is required", "Commands:", "logs", "inbox", "approve", "reject", "task", "whoami", "member", "mcp"} {
+	for _, want := range []string{"usage error: a command is required", "Commands:", "logs", "inbox", "approve", "reject", "thread", "whoami", "member", "mcp"} {
 		if !strings.Contains(errOut.String(), want) {
 			t.Fatalf("zero-arg stderr missing %q:\n%s", want, errOut.String())
 		}
@@ -129,9 +129,9 @@ func TestHelpAndZeroArgCommandSummary(t *testing.T) {
 		{"help", "inbox"},
 		{"help", "approve"},
 		{"help", "reject"},
-		{"help", "task"},
-		{"help", "task", "create"},
-		{"help", "task", "run"},
+		{"help", "thread"},
+		{"help", "thread", "create"},
+		{"help", "thread", "run"},
 		{"help", "whoami"},
 		{"help", "member"},
 		{"help", "member", "grant"},
@@ -145,8 +145,8 @@ func TestHelpAndZeroArgCommandSummary(t *testing.T) {
 		{"inbox", "--help"},
 		{"approve", "-h"},
 		{"reject", "--help"},
-		{"task", "--help"},
-		{"task", "create", "-h"},
+		{"thread", "--help"},
+		{"thread", "create", "-h"},
 		{"whoami", "-h"},
 		{"member", "revoke", "--help"},
 		{"mcp", "install", "-h"},
@@ -705,15 +705,15 @@ func TestRunInboxApproveAndReject(t *testing.T) {
 		const shaDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 			switch inv.Operation {
-			case "task.inbox":
-				var req api.TaskInboxRequest
+			case "thread.inbox":
+				var req api.ThreadInboxRequest
 				if err := json.Unmarshal(inv.Request.Input, &req); err != nil {
 					t.Fatalf("decode req: %v", err)
 				}
 				if req.ProjectID != "env-proj" {
 					t.Fatalf("project_id = %q; want env-proj", req.ProjectID)
 				}
-				body, _ := json.Marshal(api.TaskInboxResult{
+				body, _ := json.Marshal(api.ThreadInboxResult{
 					Items: []api.InboxItem{
 						{
 							Kind:        "request",
@@ -728,8 +728,8 @@ func TestRunInboxApproveAndReject(t *testing.T) {
 							At:      testNow(),
 						},
 						{
-							Kind:             "waiting_task",
-							TaskID:           "task-9",
+							Kind:             "waiting_thread",
+							ThreadID:         "task-9",
 							Assignment:       "role/engineer",
 							QuestionID:       "q-1",
 							Question:         "Which target cluster?",
@@ -739,8 +739,8 @@ func TestRunInboxApproveAndReject(t *testing.T) {
 							At:               testNow(),
 						},
 						{
-							Kind:             "waiting_task",
-							TaskID:           "task-10",
+							Kind:             "waiting_thread",
+							ThreadID:         "task-10",
 							Assignment:       "role/engineer",
 							QuestionID:       "q-2",
 							Question:         "Proceed without refs?",
@@ -754,7 +754,7 @@ func TestRunInboxApproveAndReject(t *testing.T) {
 			case "execution.inspect":
 				body, _ := json.Marshal(map[string]any{
 					"execution_id": "exec-1",
-					"task_id":      "task-77",
+					"thread_id":    "task-77",
 					"state":        "running",
 					"version":      4,
 					"actions": []map[string]any{
@@ -779,7 +779,7 @@ func TestRunInboxApproveAndReject(t *testing.T) {
 		for _, want := range []string{
 			"KIND", "TASK", "EXECUTION", "ACTION", "VERSION", "PROMPT/SUMMARY",
 			"request", "task-77", "exec-1", "approve-release (act-review)", "3", shaDigest,
-			"waiting_task", "task-9", "1 (task:2)", "Which target cluster?", "refs: commit=abc123def456, digest=sha256:9999",
+			"waiting_thread", "task-9", "1 (task:2)", "Which target cluster?", "refs: commit=abc123def456, digest=sha256:9999",
 			"task-10", "Proceed without refs?",
 		} {
 			if !strings.Contains(rendered, want) {
@@ -942,26 +942,26 @@ func TestRunTaskCommands(t *testing.T) {
 				t.Fatalf("call %d missing idempotency_key", idx)
 			}
 			if idx == 0 {
-				if inv.Operation != "task.create" {
-					t.Fatalf("op = %s; want task.create", inv.Operation)
+				if inv.Operation != "thread.create" {
+					t.Fatalf("op = %s; want thread.create", inv.Operation)
 				}
-				var req api.TaskCreateRequest
+				var req api.ThreadCreateRequest
 				_ = json.Unmarshal(inv.Request.Input, &req)
 				if req.ProjectID != "proj-1" || req.Title != "Add metrics" || req.Description != "Prometheus" || req.PipelineID != "pipe-1" {
 					t.Fatalf("create req = %+v", req)
 				}
-				body, _ := json.Marshal(api.TaskCreateResult{TaskID: "task-1", ContentVersion: 1, LifecycleVersion: 1})
+				body, _ := json.Marshal(api.ThreadCreateResult{ThreadID: "task-1", ContentVersion: 1, LifecycleVersion: 1})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
 			}
-			if inv.Operation != "task.create_and_start" {
-				t.Fatalf("op = %s; want task.create_and_start", inv.Operation)
+			if inv.Operation != "thread.create_and_start" {
+				t.Fatalf("op = %s; want thread.create_and_start", inv.Operation)
 			}
-			var req api.TaskCreateAndStartRequest
+			var req api.ThreadCreateAndStartRequest
 			_ = json.Unmarshal(inv.Request.Input, &req)
 			if req.ProjectID != "proj-1" || req.Title != "Deploy" || req.PipelineID != "pipe-deploy" {
 				t.Fatalf("run req = %+v", req)
 			}
-			body, _ := json.Marshal(api.TaskCreateAndStartResult{TaskID: "task-2", ExecutionID: "exec-2", LifecycleVersion: 1})
+			body, _ := json.Marshal(api.ThreadCreateAndStartResult{ThreadID: "task-2", ExecutionID: "exec-2", LifecycleVersion: 1})
 			return api.Result{Operation: inv.Operation, Body: body}, nil
 		}}
 
@@ -969,7 +969,7 @@ func TestRunTaskCommands(t *testing.T) {
 		cfg := testConfig()
 		cfg.Output = cli.OutputTable
 		if code := cli.Run(context.Background(), cfg, []string{
-			"task", "create", "--project", "proj-1", "--title", "Add metrics", "--description", "Prometheus", "--pipeline", "pipe-1",
+			"thread", "create", "--project", "proj-1", "--title", "Add metrics", "--description", "Prometheus", "--pipeline", "pipe-1",
 		}, ports); code != cli.ExitSuccess {
 			t.Fatalf("task create exit = %d; stderr=%q", code, errOut.String())
 		}
@@ -979,7 +979,7 @@ func TestRunTaskCommands(t *testing.T) {
 
 		out.Reset()
 		if code := cli.Run(context.Background(), cfg, []string{
-			"task", "run", "--project", "proj-1", "--title", "Deploy", "--pipeline", "pipe-deploy",
+			"thread", "run", "--project", "proj-1", "--title", "Deploy", "--pipeline", "pipe-deploy",
 		}, ports); code != cli.ExitSuccess {
 			t.Fatalf("task run exit = %d; stderr=%q", code, errOut.String())
 		}
@@ -989,15 +989,15 @@ func TestRunTaskCommands(t *testing.T) {
 	})
 
 	t.Run("task show start reply cancel", func(t *testing.T) {
-		readBody, _ := json.Marshal(api.TaskReadResult{
-			TaskID:           "task-42",
+		readBody, _ := json.Marshal(api.ThreadReadResult{
+			ThreadID:         "task-42",
 			Title:            "Investigate latency",
 			State:            "waiting",
 			ContentVersion:   2,
 			LifecycleVersion: 5,
 			SelectedPipeline: "pipe-debug",
 			Initiator:        "oidc-1234",
-			Question: &api.TaskQuestion{
+			Question: &api.ThreadQuestion{
 				QuestionID: "q-9",
 				Body:       "Restart staging?",
 				Assignment: "role/operator",
@@ -1007,30 +1007,30 @@ func TestRunTaskCommands(t *testing.T) {
 		})
 		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 			switch inv.Operation {
-			case "task.read":
+			case "thread.read":
 				return api.Result{Operation: inv.Operation, Body: readBody}, nil
-			case "task.start":
+			case "thread.start":
 				if inv.Request.ExpectedVersion == nil || *inv.Request.ExpectedVersion != 5 || inv.Request.IdempotencyKey == "" {
-					t.Fatalf("task.start envelope = %+v", inv.Request)
+					t.Fatalf("thread.start envelope = %+v", inv.Request)
 				}
-				body, _ := json.Marshal(api.TaskStartResult{ExecutionID: "exec-99", LifecycleVersion: 6})
+				body, _ := json.Marshal(api.ThreadStartResult{ExecutionID: "exec-99", LifecycleVersion: 6})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
-			case "task.reply":
+			case "thread.reply":
 				if inv.Request.ExpectedVersion == nil || *inv.Request.ExpectedVersion != 5 || inv.Request.IdempotencyKey == "" {
-					t.Fatalf("task.reply envelope = %+v", inv.Request)
+					t.Fatalf("thread.reply envelope = %+v", inv.Request)
 				}
-				var req api.TaskReplyRequest
+				var req api.ThreadReplyRequest
 				_ = json.Unmarshal(inv.Request.Input, &req)
-				if req.TaskID != "task-42" || req.QuestionID != "q-9" || req.ExpectedQuestionVersion != 3 || req.Answer != "yes, proceed" {
-					t.Fatalf("task.reply req = %+v", req)
+				if req.ThreadID != "task-42" || req.QuestionID != "q-9" || req.ExpectedQuestionVersion != 3 || req.Answer != "yes, proceed" {
+					t.Fatalf("thread.reply req = %+v", req)
 				}
-				body, _ := json.Marshal(api.TaskReplyResult{ExecutionID: "exec-100", LifecycleVersion: 6, QuestionVersion: 4})
+				body, _ := json.Marshal(api.ThreadReplyResult{ExecutionID: "exec-100", LifecycleVersion: 6, QuestionVersion: 4})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
-			case "task.cancel":
+			case "thread.cancel":
 				if inv.Request.ExpectedVersion == nil || *inv.Request.ExpectedVersion != 5 || inv.Request.IdempotencyKey == "" {
-					t.Fatalf("task.cancel envelope = %+v", inv.Request)
+					t.Fatalf("thread.cancel envelope = %+v", inv.Request)
 				}
-				body, _ := json.Marshal(api.TaskCancelResult{LifecycleVersion: 6})
+				body, _ := json.Marshal(api.ThreadCancelResult{LifecycleVersion: 6})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
 			default:
 				t.Fatalf("unexpected operation %s", inv.Operation)
@@ -1041,10 +1041,10 @@ func TestRunTaskCommands(t *testing.T) {
 		cfg := testConfig()
 		cfg.Output = cli.OutputTable
 		for _, argv := range [][]string{
-			{"task", "show", "task-42"},
-			{"task", "start", "task-42"},
-			{"task", "reply", "task-42", "--answer", "yes, proceed"},
-			{"task", "cancel", "task-42"},
+			{"thread", "show", "task-42"},
+			{"thread", "start", "task-42"},
+			{"thread", "reply", "task-42", "--answer", "yes, proceed"},
+			{"thread", "cancel", "task-42"},
 		} {
 			ports, out, errOut := testPorts(transport)
 			if code := cli.Run(context.Background(), cfg, argv, ports); code != cli.ExitSuccess {
@@ -1062,14 +1062,14 @@ func TestRunTaskCommands(t *testing.T) {
 		}
 
 		// When a waiting task question has no references, task show omits question_references.
-		noRefsBody, _ := json.Marshal(api.TaskReadResult{
-			TaskID:           "task-43",
+		noRefsBody, _ := json.Marshal(api.ThreadReadResult{
+			ThreadID:         "task-43",
 			Title:            "Check logs",
 			State:            "waiting",
 			ContentVersion:   1,
 			LifecycleVersion: 2,
 			Initiator:        "oidc-1234",
-			Question: &api.TaskQuestion{
+			Question: &api.ThreadQuestion{
 				QuestionID: "q-10",
 				Body:       "Continue?",
 				Assignment: "role/operator",
@@ -1079,7 +1079,7 @@ func TestRunTaskCommands(t *testing.T) {
 		noRefsPorts, noRefsOut, noRefsErr := testPorts(&scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 			return api.Result{Operation: inv.Operation, Body: noRefsBody}, nil
 		}})
-		if code := cli.Run(context.Background(), cfg, []string{"task", "show", "task-43"}, noRefsPorts); code != cli.ExitSuccess {
+		if code := cli.Run(context.Background(), cfg, []string{"thread", "show", "task-43"}, noRefsPorts); code != cli.ExitSuccess {
 			t.Fatalf("task show without refs exit = %d; stderr=%q", code, noRefsErr.String())
 		}
 		if strings.Contains(noRefsOut.String(), "question_references") {
@@ -1087,28 +1087,28 @@ func TestRunTaskCommands(t *testing.T) {
 		}
 	})
 
-	t.Run("task list invokes registered task.list", func(t *testing.T) {
+	t.Run("task list invokes registered thread.list", func(t *testing.T) {
 		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
-			if inv.Operation != "task.list" {
-				t.Fatalf("unexpected op %s; want task.list", inv.Operation)
+			if inv.Operation != "thread.list" {
+				t.Fatalf("unexpected op %s; want thread.list", inv.Operation)
 			}
-			var req api.TaskListRequest
+			var req api.ThreadListRequest
 			if err := json.Unmarshal(inv.Request.Input, &req); err != nil {
-				t.Fatalf("unmarshal task.list: %v", err)
+				t.Fatalf("unmarshal thread.list: %v", err)
 			}
 			if req.ProjectID != "shop" || req.Status != "open" {
-				t.Fatalf("task.list req = %+v", req)
+				t.Fatalf("thread.list req = %+v", req)
 			}
 			if req.Page != nil && req.Page.Cursor == "page-2" {
-				body, _ := json.Marshal(api.TaskListResult{
-					Tasks: []api.TaskSummaryView{{TaskID: "task-2", Title: "Second page", State: "open", ContentVersion: 1, LifecycleVersion: 1}},
+				body, _ := json.Marshal(api.ThreadListResult{
+					Tasks: []api.ThreadSummaryView{{ThreadID: "task-2", Title: "Second page", State: "open", ContentVersion: 1, LifecycleVersion: 1}},
 				})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
 			}
-			body, _ := json.Marshal(api.TaskListResult{
-				Tasks: []api.TaskSummaryView{
+			body, _ := json.Marshal(api.ThreadListResult{
+				Tasks: []api.ThreadSummaryView{
 					{
-						TaskID:           "task-1",
+						ThreadID:         "task-1",
 						Title:            "Ship v0.2",
 						State:            "open",
 						SelectedPipeline: "pipe-1",
@@ -1124,7 +1124,7 @@ func TestRunTaskCommands(t *testing.T) {
 		ports, out, errOut := testPorts(transport)
 		cfg := testConfig()
 		cfg.Output = cli.OutputTable
-		if code := cli.Run(context.Background(), cfg, []string{"task", "list", "--project", "shop", "--status", "open"}, ports); code != cli.ExitSuccess {
+		if code := cli.Run(context.Background(), cfg, []string{"thread", "list", "--project", "shop", "--status", "open"}, ports); code != cli.ExitSuccess {
 			t.Fatalf("task list exit = %d; stderr=%q", code, errOut.String())
 		}
 		if !strings.Contains(out.String(), "task-1") || !strings.Contains(out.String(), "exec-1") || !strings.Contains(out.String(), "Ship v0.2") {
@@ -2432,8 +2432,8 @@ func TestPurePersonaCLIWorkflows(t *testing.T) {
 		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 			seen = append(seen, inv.Operation)
 			switch inv.Operation {
-			case "task.inbox":
-				body, _ := json.Marshal(api.TaskInboxResult{
+			case "thread.inbox":
+				body, _ := json.Marshal(api.ThreadInboxResult{
 					Items: []api.InboxItem{{
 						Kind:        "request",
 						ExecutionID: "exec-rev-1",
@@ -2492,7 +2492,7 @@ func TestPurePersonaCLIWorkflows(t *testing.T) {
 			}
 		}
 		wantOps := []string{
-			"task.inbox",
+			"thread.inbox",
 			"execution.inspect", // inbox table enriches request rows
 			"execution.inspect",
 			"execution.inspect",
@@ -2512,19 +2512,19 @@ func TestPurePersonaCLIWorkflows(t *testing.T) {
 		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 			seen = append(seen, inv.Operation)
 			switch inv.Operation {
-			case "task.inbox":
-				body, _ := json.Marshal(api.TaskInboxResult{
+			case "thread.inbox":
+				body, _ := json.Marshal(api.ThreadInboxResult{
 					Items: []api.InboxItem{{
-						Kind:    "failed_task",
-						TaskID:  "task-failed-1",
-						Version: 4,
-						At:      testNow(),
+						Kind:     "failed_thread",
+						ThreadID: "task-failed-1",
+						Version:  4,
+						At:       testNow(),
 					}},
 				})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
-			case "task.read":
-				body, _ := json.Marshal(api.TaskReadResult{
-					TaskID:           "task-failed-1",
+			case "thread.read":
+				body, _ := json.Marshal(api.ThreadReadResult{
+					ThreadID:         "task-failed-1",
 					Title:            "Recover failed deploy",
 					State:            "open",
 					ContentVersion:   1,
@@ -2533,11 +2533,11 @@ func TestPurePersonaCLIWorkflows(t *testing.T) {
 					CurrentExecution: "exec-failed-1",
 				})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
-			case "task.start":
+			case "thread.start":
 				if inv.Request.ExpectedVersion == nil || *inv.Request.ExpectedVersion != 4 {
-					t.Fatalf("task.start expected_version = %v; want 4", inv.Request.ExpectedVersion)
+					t.Fatalf("thread.start expected_version = %v; want 4", inv.Request.ExpectedVersion)
 				}
-				body, _ := json.Marshal(api.TaskStartResult{ExecutionID: "exec-retry-2", LifecycleVersion: 5})
+				body, _ := json.Marshal(api.ThreadStartResult{ExecutionID: "exec-retry-2", LifecycleVersion: 5})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
 			default:
 				t.Fatalf("unexpected operation %s", inv.Operation)
@@ -2549,8 +2549,8 @@ func TestPurePersonaCLIWorkflows(t *testing.T) {
 		cfg.Output = cli.OutputTable
 		for _, argv := range [][]string{
 			{"inbox"},
-			{"task", "show", "task-failed-1"},
-			{"task", "start", "task-failed-1"},
+			{"thread", "show", "task-failed-1"},
+			{"thread", "start", "task-failed-1"},
 		} {
 			ports, out, errOut := testPorts(transport)
 			if code := cli.Run(context.Background(), cfg, argv, ports); code != cli.ExitSuccess {
@@ -2560,7 +2560,7 @@ func TestPurePersonaCLIWorkflows(t *testing.T) {
 				t.Fatalf("%v produced empty output", argv)
 			}
 		}
-		wantOps := []string{"task.inbox", "task.read", "task.read", "task.start"}
+		wantOps := []string{"thread.inbox", "thread.read", "thread.read", "thread.start"}
 		if strings.Join(seen, ",") != strings.Join(wantOps, ",") {
 			t.Fatalf("operator operations = %v; want %v", seen, wantOps)
 		}
@@ -2571,8 +2571,8 @@ func TestPurePersonaCLIWorkflows(t *testing.T) {
 		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 			seen = append(seen, inv.Operation)
 			switch inv.Operation {
-			case "task.inbox":
-				body, _ := json.Marshal(api.TaskInboxResult{
+			case "thread.inbox":
+				body, _ := json.Marshal(api.ThreadInboxResult{
 					Items: []api.InboxItem{{
 						Kind:        "request",
 						ExecutionID: "exec-svc-1",
@@ -2626,7 +2626,7 @@ func TestPurePersonaCLIWorkflows(t *testing.T) {
 				t.Fatalf("%v produced empty output", argv)
 			}
 		}
-		wantOps := []string{"task.inbox", "execution.inspect", "execution.inspect", "execution.request.resolve"}
+		wantOps := []string{"thread.inbox", "execution.inspect", "execution.inspect", "execution.request.resolve"}
 		if strings.Join(seen, ",") != strings.Join(wantOps, ",") {
 			t.Fatalf("service operations = %v; want %v", seen, wantOps)
 		}

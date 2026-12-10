@@ -447,7 +447,7 @@ func TestProtectedFactoryRWRefusesRewindAndDelete(t *testing.T) {
 				Image:   fixture.Image.Reference,
 				Timeout: protectedGoldenActionTimeout,
 				Commands: []string{
-					`test ! -e /kodema/task.json`,
+					`test ! -e /kodema/thread.json`,
 					`while [ ! -e ` + protectedRefRWFirstGate + ` ]; do sleep 1; done`,
 				},
 			},
@@ -462,7 +462,7 @@ func TestProtectedFactoryRWRefusesRewindAndDelete(t *testing.T) {
 				Image:   fixture.Image.Reference,
 				Timeout: protectedGoldenActionTimeout,
 				Commands: []string{
-					`test ! -e /kodema/task.json`,
+					`test ! -e /kodema/thread.json`,
 					`while [ ! -e ` + protectedRefRWSecondGate + ` ]; do sleep 1; done`,
 				},
 			},

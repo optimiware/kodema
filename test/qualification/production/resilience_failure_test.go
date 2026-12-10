@@ -592,7 +592,7 @@ func TestStageResilienceCleanupCrashAttribution(t *testing.T) {
 }
 
 // TestStageResilienceGitDependencyOutage is Q02 failure probe (g4). It stops
-// the tenant's optional Git StatefulSet, proves ordinary task-free work still
+// the tenant's optional Git StatefulSet, proves ordinary thread-free work still
 // commits and progresses without the dependency, proves the outage is visible
 // as the exact zero-replica object (not a silently recreated replacement), then
 // restores the saved replica count in body with a read-back and measures the

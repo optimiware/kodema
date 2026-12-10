@@ -52,7 +52,7 @@ func TestTaskStartWritePathLoadsThroughTheKernelEngine(t *testing.T) {
 		Insert: true,
 		Values: map[string]any{
 			"pipeline_id":  string(admitted.PipelineID),
-			"task_id":      string(snapshot.TaskID),
+			"thread_id":    string(snapshot.ThreadID),
 			"principal_id": "user-1",
 			"state":        "queued",
 			"version":      int64(1),
@@ -79,8 +79,8 @@ func TestTaskStartWritePathLoadsThroughTheKernelEngine(t *testing.T) {
 	if !bytes.Equal(aggregate.Snapshot.YAML(), snapshot.YAMLBytes()) {
 		t.Fatalf("yaml = %v; want exact %v", aggregate.Snapshot.YAML(), snapshot.YAMLBytes())
 	}
-	if aggregate.Snapshot.TaskID() != snapshot.TaskID {
-		t.Fatalf("task id = %q; want %q", aggregate.Snapshot.TaskID(), snapshot.TaskID)
+	if aggregate.Snapshot.ThreadID() != snapshot.ThreadID {
+		t.Fatalf("task id = %q; want %q", aggregate.Snapshot.ThreadID(), snapshot.ThreadID)
 	}
 	task, present := aggregate.Snapshot.Task()
 	if !present || !bytes.Equal(task, []byte("conversation\x00bytes")) {

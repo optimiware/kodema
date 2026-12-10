@@ -263,7 +263,7 @@ component `TestMain` runs `GoldenCoverageError(nil)` after the suite unless a
 | executions | execution Start/Activate | TestRequestActivationPersistsExactRowsOnPostgreSQL |
 | actions | execution Start/Activate | TestRequestActivationPersistsExactRowsOnPostgreSQL |
 | tasks | task Create/Edit | TestTaskCreateAndEditsPersistOnPostgreSQL |
-| task_messages | task EditComment | TestTaskCreateAndEditsPersistOnPostgreSQL |
+| thread_messages | task EditComment | TestTaskCreateAndEditsPersistOnPostgreSQL |
 | events | unit event insert | TestGoldenEventAndAuditRowsOnPostgreSQL |
 | audit | unit audit insert | TestGoldenEventAndAuditRowsOnPostgreSQL |
 | receipts | receipt insert/incomplete/complete | TestGoldenReceiptRowsOnPostgreSQL |
@@ -338,38 +338,38 @@ a changed written table set cannot leave the documentation stale.
 | `request.resolve.pass.nonlast` | actions, approval_decisions, audit, events, executions, receipts |
 | `secret.delete` | audit, events, receipts, secrets |
 | `secret.write` | audit, events, receipts, secrets |
-| `task.ask` | actions, audit, cleanup, events, executions, receipts, task_messages, tasks |
-| `task.ask.loser` | none |
-| `task.ask.replay` | none |
-| `task.cancel` | audit, events, receipts, tasks |
-| `task.cancel.loser` | none |
-| `task.cancel.replay` | none |
-| `task.complete` | audit, events, receipts, tasks |
-| `task.complete.replay` | none |
-| `task.create` | audit, events, receipts, tasks |
-| `task.create.loser` | none |
-| `task.create.replay` | none |
-| `task.create_and_start` | actions, audit, events, executions, receipts, tasks |
-| `task.create_and_start.loser` | none |
-| `task.create_and_start.replay` | none |
-| `task.edit.comment` | audit, receipts, task_messages, tasks |
-| `task.edit.comment.loser` | none |
-| `task.edit.comment.replay` | none |
-| `task.edit.content` | audit, receipts, tasks |
-| `task.edit.content.loser` | none |
-| `task.edit.content.replay` | none |
+| `thread.ask` | actions, audit, cleanup, events, executions, receipts, thread_messages, tasks |
+| `thread.ask.loser` | none |
+| `thread.ask.replay` | none |
+| `thread.cancel` | audit, events, receipts, tasks |
+| `thread.cancel.loser` | none |
+| `thread.cancel.replay` | none |
+| `thread.complete` | audit, events, receipts, tasks |
+| `thread.complete.replay` | none |
+| `thread.create` | audit, events, receipts, tasks |
+| `thread.create.loser` | none |
+| `thread.create.replay` | none |
+| `thread.create_and_start` | actions, audit, events, executions, receipts, tasks |
+| `thread.create_and_start.loser` | none |
+| `thread.create_and_start.replay` | none |
+| `thread.edit.comment` | audit, receipts, thread_messages, tasks |
+| `thread.edit.comment.loser` | none |
+| `thread.edit.comment.replay` | none |
+| `thread.edit.content` | audit, receipts, tasks |
+| `thread.edit.content.loser` | none |
+| `thread.edit.content.replay` | none |
 | `task.progress` | tasks |
 | `task.progress.stale` | none |
 | `task.progress.wrong_execution` | none |
-| `task.reply` | actions, audit, events, executions, receipts, task_messages, tasks |
-| `task.reply.loser` | none |
-| `task.reply.replay` | none |
-| `task.select_pipeline` | audit, receipts, tasks |
-| `task.select_pipeline.loser` | none |
-| `task.select_pipeline.replay` | none |
-| `task.start` | actions, audit, events, executions, receipts, tasks |
-| `task.start.loser` | none |
-| `task.start.replay` | none |
+| `thread.reply` | actions, audit, events, executions, receipts, thread_messages, tasks |
+| `thread.reply.loser` | none |
+| `thread.reply.replay` | none |
+| `thread.select_pipeline` | audit, receipts, tasks |
+| `thread.select_pipeline.loser` | none |
+| `thread.select_pipeline.replay` | none |
+| `thread.start` | actions, audit, events, executions, receipts, tasks |
+| `thread.start.loser` | none |
+| `thread.start.replay` | none |
 | `tenancy.membership.grant.existing` | audit, events, memberships, receipts |
 | `tenancy.membership.revoke` | audit, events, memberships, receipts |
 | `tenancy.project.create` | audit, events, projects, receipts |

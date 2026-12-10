@@ -121,17 +121,17 @@ func TestCLIInvocationInputsDecodeAtTheRESTEdge(t *testing.T) {
 		wantRequests int
 	}{
 		{
-			name:      "call task.read",
-			operation: "task.read",
+			name:      "call thread.read",
+			operation: "thread.read",
 			response:  `{}`,
-			args:      []string{"call", "task.read", `--input={"task_id":"task-1"}`},
+			args:      []string{"call", "thread.read", `--input={"thread_id":"task-1"}`},
 			check: func(t *testing.T, decoded any) {
-				request, ok := decoded.(api.TaskReadRequest)
+				request, ok := decoded.(api.ThreadReadRequest)
 				if !ok {
-					t.Fatalf("decoded %T; want api.TaskReadRequest", decoded)
+					t.Fatalf("decoded %T; want api.ThreadReadRequest", decoded)
 				}
-				if request.TaskID != "task-1" {
-					t.Fatalf("task_id = %q; want task-1", request.TaskID)
+				if request.ThreadID != "task-1" {
+					t.Fatalf("thread_id = %q; want task-1", request.ThreadID)
 				}
 			},
 			wantRequests: 1,

@@ -131,8 +131,8 @@ var DefaultSandboxDisabledLocalTools = []string{
 
 // Public operation names used by the harness service adapter.
 const (
-	OperationTaskRead          = "task.read"
-	OperationTaskComment       = "task.comment"
+	OperationThreadRead        = "thread.read"
+	OperationThreadComment     = "thread.comment"
 	OperationKVGet             = "kv.get"
 	OperationKVPut             = "kv.put"
 	OperationEventPublish      = "event.publish"
@@ -347,12 +347,12 @@ func ValidSafePathSlug(value string) bool {
 	return !strings.Contains(value, "..")
 }
 
-// TaskState persists the durable 1:1 mapping from a Kodema task ID to its
+// ThreadState persists the durable 1:1 mapping from a Kodema task ID to its
 // harness session and local worktree metadata.
-type TaskState struct {
+type ThreadState struct {
 	TenantID          id.TenantID  `json:"tenant_id"`
 	ProjectID         id.ProjectID `json:"project_id"`
-	TaskID            string       `json:"task_id"`
+	ThreadID          string       `json:"thread_id"`
 	SessionID         string       `json:"session_id"`
 	NeedsFreshSession bool         `json:"needs_fresh_session,omitempty"`
 	Repository        string       `json:"repository,omitempty"`
@@ -362,15 +362,15 @@ type TaskState struct {
 }
 
 // Validate checks scope, task identity, and session identity.
-func (state TaskState) Validate() error {
+func (state ThreadState) Validate() error {
 	if _, err := id.ParseTenantID(string(state.TenantID)); err != nil {
 		return fmt.Errorf("harness task state tenant %q is invalid: %w", state.TenantID, err)
 	}
 	if _, err := id.ParseProjectID(string(state.ProjectID)); err != nil {
 		return fmt.Errorf("harness task state project %q is invalid: %w", state.ProjectID, err)
 	}
-	if !ValidSafePathSlug(state.TaskID) {
-		return fmt.Errorf("harness task state task_id %q is invalid", state.TaskID)
+	if !ValidSafePathSlug(state.ThreadID) {
+		return fmt.Errorf("harness task state thread_id %q is invalid", state.ThreadID)
 	}
 	if strings.TrimSpace(state.SessionID) == "" {
 		return fmt.Errorf("harness task state session_id is empty")
@@ -395,7 +395,7 @@ type ActionRecord struct {
 	ProjectID     id.ProjectID      `json:"project_id"`
 	ExecutionID   string            `json:"execution_id"`
 	ActionID      string            `json:"action_id"`
-	TaskID        string            `json:"task_id,omitempty"`
+	ThreadID      string            `json:"thread_id,omitempty"`
 	SessionID     string            `json:"session_id,omitempty"`
 	Stage         string            `json:"stage,omitempty"`
 	Prompt        string            `json:"prompt,omitempty"`
@@ -440,8 +440,8 @@ func (record ActionRecord) Validate() error {
 // StateStore is the durable atomic state boundary for task->session mappings
 // and per-action idempotency records.
 type StateStore interface {
-	LoadTask(ctx context.Context, tenant id.TenantID, project id.ProjectID, taskID string) (TaskState, bool, error)
-	SaveTask(ctx context.Context, state TaskState) error
+	LoadTask(ctx context.Context, tenant id.TenantID, project id.ProjectID, threadID string) (ThreadState, bool, error)
+	SaveTask(ctx context.Context, state ThreadState) error
 	LoadAction(ctx context.Context, tenant id.TenantID, project id.ProjectID, executionID, actionID string) (ActionRecord, bool, error)
 	SaveAction(ctx context.Context, record ActionRecord) error
 }
@@ -449,7 +449,7 @@ type StateStore interface {
 // WorktreeCheckout describes one prepared isolated per-task Git worktree.
 type WorktreeCheckout struct {
 	Repository   string
-	TaskID       string
+	ThreadID     string
 	Branch       string // refs/heads/work/<task-id>
 	WorktreePath string
 	BaseCommit   string
@@ -469,9 +469,9 @@ type WorktreePushResult struct {
 // WorktreeManager manages project-scoped local Git mirrors and isolated
 // per-task worktrees checked out on refs/heads/work/<task-id>.
 type WorktreeManager interface {
-	Prepare(ctx context.Context, repository, taskID, baseRef string) (WorktreeCheckout, error)
+	Prepare(ctx context.Context, repository, threadID, baseRef string) (WorktreeCheckout, error)
 	CommitAndPush(ctx context.Context, checkout WorktreeCheckout, commitMessage string) (WorktreePushResult, error)
-	Remove(ctx context.Context, repository, taskID string) error
+	Remove(ctx context.Context, repository, threadID string) error
 }
 
 // SandboxConfig configures sandbox-mode tool policies and default ephemeral
@@ -547,7 +547,7 @@ func NormalizeSandboxConfig(cfg SandboxConfig) (SandboxConfig, error) {
 type SandboxRequest struct {
 	TenantID      id.TenantID
 	ProjectID     id.ProjectID
-	TaskID        string
+	ThreadID      string
 	ExecutionID   string
 	ActionID      string
 	Image         string
@@ -584,7 +584,7 @@ type SandboxManager interface {
 // SandboxCommitter is an optional extension of SandboxManager that commits and
 // pushes work branch changes from inside the sandbox.
 type SandboxCommitter interface {
-	CommitAndPush(ctx context.Context, lease SandboxLease, repository, taskID, commitMessage string) (WorktreePushResult, error)
+	CommitAndPush(ctx context.Context, lease SandboxLease, repository, threadID, commitMessage string) (WorktreePushResult, error)
 }
 
 // AdapterConfig is the complete configuration for one project-scoped universal

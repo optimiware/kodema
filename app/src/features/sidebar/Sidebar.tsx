@@ -33,18 +33,18 @@ import {
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
-import { NewTaskDialog } from "./NewTaskDialog";
+import { NewThreadDialog } from "./NewThreadDialog";
 import {
   INITIAL_SIDEBAR_TASKS_STATE,
-  filterSidebarTasks,
-  isSettledTaskState,
-  sidebarTasksReducer,
+  filterSidebarThreads,
+  isSettledThreadState,
+  sidebarThreadsReducer,
   taskStateBadgeVariant,
   type ProjectSseStatus,
   type ProjectView,
-  type SidebarTaskItem,
+  type SidebarThreadItem,
   type TaskFilterTab,
-  type TaskSummaryView,
+  type ThreadSummaryView,
 } from "./sidebarState";
 
 export interface SidebarProps {
@@ -54,7 +54,7 @@ export interface SidebarProps {
   selectedProjectId: string | null;
   selectedTaskId: string | null;
   onSelectProject: (projectId: string | null) => void;
-  onSelectTask: (task: SidebarTaskItem | null) => void;
+  onSelectTask: (task: SidebarThreadItem | null) => void;
   taskRefreshNonce: number;
 }
 
@@ -71,7 +71,7 @@ export function Sidebar({
   const [projects, setProjects] = useState<ProjectView[]>([]);
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [tasksState, dispatchTasks] = useReducer(
-    sidebarTasksReducer,
+    sidebarThreadsReducer,
     INITIAL_SIDEBAR_TASKS_STATE,
   );
   const tasks = tasksState.tasks;
@@ -164,7 +164,7 @@ export function Sidebar({
 
   // Load tasks for active project with request-ID & AbortController guard
   const loadTasks = useCallback(
-    async (projectId: string): Promise<TaskSummaryView[] | null> => {
+    async (projectId: string): Promise<ThreadSummaryView[] | null> => {
       tasksAbortRef.current?.abort();
       const requestId = ++tasksReqIdRef.current;
       const controller = new AbortController();
@@ -173,14 +173,14 @@ export function Sidebar({
       setTasksLoading(true);
       setSidebarError(null);
       try {
-        const res = await client.get("/api/v1/projects/{project}/tasks", {
+        const res = await client.get("/api/v1/projects/{project}/threads", {
           params: { path: { project: projectId } },
           signal: controller.signal,
         });
         if (requestId !== tasksReqIdRef.current || controller.signal.aborted) {
           return null;
         }
-        const list = res.tasks ?? [];
+        const list = res.threads ?? [];
         dispatchTasks({ type: "MERGE", incoming: list });
         return list;
       } catch (err) {
@@ -225,13 +225,13 @@ export function Sidebar({
   // Clear unread badge when selecting a task
   useEffect(() => {
     if (!selectedTaskId) return;
-    dispatchTasks({ type: "CLEAR_UNREAD", taskId: selectedTaskId });
+    dispatchTasks({ type: "CLEAR_UNREAD", threadId: selectedTaskId });
   }, [selectedTaskId]);
 
   // Keep selected task summary synced with parent if state updated via SSE
   useEffect(() => {
     if (!selectedTaskId) return;
-    const found = tasks.find((t) => t.task_id === selectedTaskId);
+    const found = tasks.find((t) => t.thread_id === selectedTaskId);
     if (found) {
       onSelectTask(found);
     }
@@ -286,7 +286,7 @@ export function Sidebar({
     let active = 0;
     let settled = 0;
     for (const t of tasks) {
-      if (isSettledTaskState(t.state)) {
+      if (isSettledThreadState(t.state)) {
         settled += 1;
       } else {
         active += 1;
@@ -296,7 +296,7 @@ export function Sidebar({
   }, [tasks]);
 
   const visibleTasks = useMemo(
-    () => filterSidebarTasks(tasks, filterTab, searchQuery),
+    () => filterSidebarThreads(tasks, filterTab, searchQuery),
     [tasks, filterTab, searchQuery],
   );
 
@@ -304,12 +304,12 @@ export function Sidebar({
     (p) => p.project_id === selectedProjectId,
   );
 
-  const handleTaskCreated = async (taskId: string) => {
+  const handleTaskCreated = async (threadId: string) => {
     if (!selectedProjectId) return;
     const list = await loadTasks(selectedProjectId);
-    const created = list?.find((t) => t.task_id === taskId);
+    const created = list?.find((t) => t.thread_id === threadId);
     if (created) {
-      dispatchTasks({ type: "CLEAR_UNREAD", taskId });
+      dispatchTasks({ type: "CLEAR_UNREAD", threadId });
       onSelectTask({ ...created, unreadCount: 0 });
     }
   };
@@ -495,13 +495,13 @@ export function Sidebar({
             </div>
           ) : (
             visibleTasks.map((task) => {
-              const isSelected = task.task_id === selectedTaskId;
+              const isSelected = task.thread_id === selectedTaskId;
               return (
                 <button
-                  key={task.task_id}
+                  key={task.thread_id}
                   type="button"
                   onClick={() => {
-                    dispatchTasks({ type: "CLEAR_UNREAD", taskId: task.task_id });
+                    dispatchTasks({ type: "CLEAR_UNREAD", threadId: task.thread_id });
                     onSelectTask(task);
                   }}
                   className={cn(
@@ -534,7 +534,7 @@ export function Sidebar({
 
                   <div className="flex items-center justify-between gap-2 pl-5">
                     <span className="truncate font-mono text-[10px] text-muted-foreground">
-                      {task.task_id}
+                      {task.thread_id}
                     </span>
                     <Badge
                       variant={taskStateBadgeVariant(task.state)}
@@ -550,12 +550,12 @@ export function Sidebar({
         </div>
       </ScrollArea>
 
-      <NewTaskDialog
+      <NewThreadDialog
         open={newTaskOpen}
         onOpenChange={setNewTaskOpen}
         client={client}
         projectId={selectedProjectId}
-        onCreated={(taskId) => void handleTaskCreated(taskId)}
+        onCreated={(threadId) => void handleTaskCreated(threadId)}
       />
     </aside>
   );

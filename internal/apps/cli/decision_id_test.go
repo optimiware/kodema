@@ -82,7 +82,7 @@ func TestCLIApproveAndInspectSurfaceDecisionID(t *testing.T) {
 			respond: func(inv api.Invocation) (api.Result, error) {
 				body, _ := json.Marshal(api.ExecutionInspectResult{
 					ExecutionID: "exec-1",
-					TaskID:      "task-1",
+					ThreadID:    "task-1",
 					State:       "succeeded",
 					Version:     3,
 					Actions: []api.ExecutionAction{{

@@ -14,8 +14,8 @@ import (
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/resource"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/token"
 	"github.com/optimiware/kodema/internal/control/trigger"
 	"github.com/optimiware/kodema/internal/control/verify"
@@ -36,7 +36,7 @@ func sampleReceipt() receipt.Record {
 			TenantID:    id.TenantID("tenant-1"),
 			ProjectID:   id.ProjectID("project-1"),
 			PrincipalID: id.PrincipalID("human-1"),
-			Operation:   "task.start",
+			Operation:   "thread.start",
 			CallerKey:   "caller-key-1",
 		},
 		ExecutionID: id.ExecutionID("exec-1"),
@@ -48,7 +48,7 @@ func sampleAudit(now time.Time) []event.Audit {
 		ID:        id.EventID("audit-1"),
 		Scope:     sampleScope(),
 		Actor:     id.PrincipalID("human-1"),
-		Operation: "task.start",
+		Operation: "thread.start",
 		At:        now,
 		Detail:    "committed",
 	}}
@@ -57,7 +57,7 @@ func sampleAudit(now time.Time) []event.Audit {
 func sampleEvents(now time.Time) []event.Envelope {
 	return []event.Envelope{{
 		ID:             id.EventID("event-1"),
-		Type:           event.TypeTaskCreated,
+		Type:           event.TypeThreadCreated,
 		Source:         event.Source{Kind: event.SourceShell, PrincipalID: id.PrincipalID("human-1")},
 		At:             now,
 		Scope:          sampleScope(),
@@ -203,9 +203,9 @@ func TestCommitUnitsCarryCompletePayload(t *testing.T) {
 		t.Fatalf("resolve unit lost decision or response: %+v", resolveUnit)
 	}
 
-	startUnit := task.StartUnit{
+	startUnit := thread.StartUnit{
 		Owner:                    scope,
-		TaskID:                   id.TaskID("task-1"),
+		ThreadID:                 id.ThreadID("task-1"),
 		ExpectedLifecycleVersion: 7,
 		ExpectedPipelineVersion:  3,
 		Snapshot:                 snapshot,
@@ -220,12 +220,12 @@ func TestCommitUnitsCarryCompletePayload(t *testing.T) {
 		t.Fatalf("task start unit lost version or snapshot: %+v", startUnit)
 	}
 
-	askUnit := task.AskUnit{
+	askUnit := thread.AskUnit{
 		Owner:                    scope,
-		TaskID:                   id.TaskID("task-1"),
+		ThreadID:                 id.ThreadID("task-1"),
 		ExpectedLifecycleVersion: 7,
 		ExpectedExecutionVersion: 2,
-		QuestionID:               task.QuestionID("question-1"),
+		QuestionID:               thread.QuestionID("question-1"),
 		Question:                 "Which candidate?",
 		Assignment:               assignment,
 		References:               []string{"git:abc123"},
@@ -240,11 +240,11 @@ func TestCommitUnitsCarryCompletePayload(t *testing.T) {
 		t.Fatalf("task ask unit lost question or references: %+v", askUnit)
 	}
 
-	replyUnit := task.ReplyUnit{
+	replyUnit := thread.ReplyUnit{
 		Owner:                    scope,
-		TaskID:                   id.TaskID("task-1"),
+		ThreadID:                 id.ThreadID("task-1"),
 		ExpectedLifecycleVersion: 7,
-		QuestionID:               task.QuestionID("question-1"),
+		QuestionID:               thread.QuestionID("question-1"),
 		ExpectedQuestionVersion:  1,
 		Assignment:               assignment,
 		Answer:                   "use abc123",
@@ -262,9 +262,9 @@ func TestCommitUnitsCarryCompletePayload(t *testing.T) {
 		t.Fatalf("task reply unit lost question version or execution id: %+v", replyUnit)
 	}
 
-	cancelUnit := task.CancelUnit{
+	cancelUnit := thread.CancelUnit{
 		Owner:                    scope,
-		TaskID:                   id.TaskID("task-1"),
+		ThreadID:                 id.ThreadID("task-1"),
 		ExpectedLifecycleVersion: 7,
 		ExpectedExecutionVersion: 2,
 		CredentialUpdate:         &credential,
@@ -419,36 +419,36 @@ func TestCommitUnitsCarryCompletePayload(t *testing.T) {
 			},
 		},
 		{
-			name:  "task.StartUnit",
+			name:  "thread.StartUnit",
 			value: startUnit,
 			fields: []string{
-				"Owner", "TaskID", "ExpectedLifecycleVersion", "ExpectedPipelineVersion",
+				"Owner", "ThreadID", "ExpectedLifecycleVersion", "ExpectedPipelineVersion",
 				"Snapshot", "NewExecutionID", "Receipt", "Audit", "Events", "Authority", "PostCommit",
 			},
 		},
 		{
-			name:  "task.AskUnit",
+			name:  "thread.AskUnit",
 			value: askUnit,
 			fields: []string{
-				"Owner", "TaskID", "ExpectedLifecycleVersion", "ExpectedExecutionVersion",
+				"Owner", "ThreadID", "ExpectedLifecycleVersion", "ExpectedExecutionVersion",
 				"QuestionID", "Question", "Assignment", "References", "CredentialUpdate",
 				"Receipt", "Audit", "Events", "Authority", "PostCommit",
 			},
 		},
 		{
-			name:  "task.ReplyUnit",
+			name:  "thread.ReplyUnit",
 			value: replyUnit,
 			fields: []string{
-				"Owner", "TaskID", "ExpectedLifecycleVersion", "QuestionID", "ExpectedQuestionVersion",
+				"Owner", "ThreadID", "ExpectedLifecycleVersion", "QuestionID", "ExpectedQuestionVersion",
 				"Assignment", "Answer", "Initiator", "ExpectedPipelineVersion", "Snapshot",
 				"NewExecutionID", "Receipt", "Audit", "Events", "Authority", "PostCommit",
 			},
 		},
 		{
-			name:  "task.CancelUnit",
+			name:  "thread.CancelUnit",
 			value: cancelUnit,
 			fields: []string{
-				"Owner", "TaskID", "ExpectedLifecycleVersion", "ExpectedExecutionVersion",
+				"Owner", "ThreadID", "ExpectedLifecycleVersion", "ExpectedExecutionVersion",
 				"CredentialUpdate", "Receipt", "Audit", "Events", "Authority", "PostCommit",
 			},
 		},
@@ -503,7 +503,7 @@ func TestInboxQueryAndPage(t *testing.T) {
 	query := inbox.Query{
 		Scope:     sampleScope(),
 		Principal: identityPrincipal(),
-		Kinds:     []inbox.Kind{inbox.KindRequest, inbox.KindWaitingTask, inbox.KindFailedTask},
+		Kinds:     []inbox.Kind{inbox.KindRequest, inbox.KindWaitingThread, inbox.KindFailedThread},
 		Cursor:    "cursor-1",
 		Limit:     50,
 	}
@@ -513,7 +513,7 @@ func TestInboxQueryAndPage(t *testing.T) {
 	page := inbox.Page{
 		Items: []inbox.Item{{
 			Kind:        inbox.KindRequest,
-			TaskID:      id.TaskID("task-1"),
+			ThreadID:    id.ThreadID("task-1"),
 			ExecutionID: id.ExecutionID("exec-1"),
 			ActionID:    id.ActionID("action-1"),
 			Assignment:  mustAssignment(t, "role/reviewer"),
@@ -545,20 +545,20 @@ func TestCommitUnitPortSignatures(t *testing.T) {
 	if _, err := resolve.Resolve(ctx, request.ResolveUnit{At: now}); err != nil {
 		t.Fatal(err)
 	}
-	var start task.StartPort = fakeTaskStart{}
-	if _, err := start.Start(ctx, task.StartUnit{}); err != nil {
+	var start thread.StartPort = fakeTaskStart{}
+	if _, err := start.Start(ctx, thread.StartUnit{}); err != nil {
 		t.Fatal(err)
 	}
-	var ask task.AskPort = fakeTaskAsk{}
-	if _, err := ask.Ask(ctx, task.AskUnit{}); err != nil {
+	var ask thread.AskPort = fakeTaskAsk{}
+	if _, err := ask.Ask(ctx, thread.AskUnit{}); err != nil {
 		t.Fatal(err)
 	}
-	var reply task.ReplyPort = fakeTaskReply{}
-	if _, err := reply.Reply(ctx, task.ReplyUnit{}); err != nil {
+	var reply thread.ReplyPort = fakeTaskReply{}
+	if _, err := reply.Reply(ctx, thread.ReplyUnit{}); err != nil {
 		t.Fatal(err)
 	}
-	var cancel task.CancelPort = fakeTaskCancel{}
-	if _, err := cancel.Cancel(ctx, task.CancelUnit{}); err != nil {
+	var cancel thread.CancelPort = fakeTaskCancel{}
+	if _, err := cancel.Cancel(ctx, thread.CancelUnit{}); err != nil {
 		t.Fatal(err)
 	}
 	var mutation token.MutationPort = fakeTokenMutation{}

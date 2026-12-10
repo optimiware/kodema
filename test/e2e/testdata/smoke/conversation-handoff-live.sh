@@ -15,7 +15,7 @@ ready=${SMOKE_READY_MARKER:?}
 project=${SMOKE_PROJECT:?}
 ready_key=${SMOKE_READY_KEY:?}
 workspace=${SMOKE_WORKSPACE:-/workspace}
-task_file=${SMOKE_TASK_FILE:-/kodema/task.json}
+task_file=${SMOKE_TASK_FILE:-/kodema/thread.json}
 token_file=${SMOKE_TOKEN_PATH:-/kodema/secrets/KODEMA_TOKEN}
 scratch=$workspace/e1-scratch
 test -f "$task_file"
@@ -33,7 +33,7 @@ then
 		exit 1
 	}
 	printf '%s\n' "$restoration"
-	# Keep the task open long enough for the identical task.reply replay to
+	# Keep the task open long enough for the identical thread.reply replay to
 	# converge on this execution rather than on a completed task.
 	sleep 5
 	exit 0

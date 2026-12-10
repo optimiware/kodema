@@ -764,7 +764,7 @@ func TestStreamSubjectsMatchAdapterSubjectBuilders(t *testing.T) {
 				InvalidationsStreamSubjects, invalidations)
 		}
 		if scope.ProjectScoped() {
-			threadSubj, err := broker.ThreadSubject(scope, id.TaskID("task-1"))
+			threadSubj, err := broker.ThreadSubject(scope, id.ThreadID("task-1"))
 			if err != nil {
 				t.Fatalf("ThreadSubject(%+v): %v", scope, err)
 			}
@@ -772,7 +772,7 @@ func TestStreamSubjectsMatchAdapterSubjectBuilders(t *testing.T) {
 				t.Fatalf("threads filter %q does not capture adapter subject %q",
 					ThreadsStreamSubjects, threadSubj)
 			}
-			liveSubj, err := broker.ThreadLiveSubject(scope, id.TaskID("task-1"))
+			liveSubj, err := broker.ThreadLiveSubject(scope, id.ThreadID("task-1"))
 			if err != nil {
 				t.Fatalf("ThreadLiveSubject(%+v): %v", scope, err)
 			}

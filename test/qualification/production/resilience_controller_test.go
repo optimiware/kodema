@@ -10,7 +10,7 @@ import (
 )
 
 // TestStageResilienceControllerPodDeletion is Q02 resilience probe (a). It
-// starts a longer task-free inline execution through the public API, deletes
+// starts a longer thread-free inline execution through the public API, deletes
 // the kodema controller pod from kodema-system while the execution runs, and
 // measures the replacement's Ready time and public API availability. The
 // execution must converge without replay: the workload's side-effect marker

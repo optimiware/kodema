@@ -11,8 +11,8 @@ import (
 
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
@@ -37,12 +37,12 @@ type authorityResolver struct {
 
 // authorityContext carries the implicit row identity a commit unit supplies to
 // its authority reads. The real task service addresses the task it mutates
-// through the unit rather than through each task_version read, and a
+// through the unit rather than through each thread_version read, and a
 // pipeline-apply unit that creates a new pipeline has no row to name yet. Both
 // are legitimate service-emitted shapes; any other unresolved target remains
 // invalid_input.
 type authorityContext struct {
-	TaskID      id.TaskID
+	ThreadID    id.ThreadID
 	NewPipeline bool
 }
 
@@ -170,7 +170,7 @@ func (resolver authorityResolver) locks(ctx context.Context, reads []authorize.A
 				return nil, err
 			}
 			add(lock)
-		case authorize.CheckTaskVersion:
+		case authorize.CheckThreadVersion:
 			lock, pinned, err := taskVersionAuthorityLock(read, target)
 			if err != nil {
 				return nil, err
@@ -203,7 +203,7 @@ func (resolver authorityResolver) locks(ctx context.Context, reads []authorize.A
 			// Ownership is the row's immutable tenant/project scope, so a
 			// scoped existence lock is the guard.
 			add(store.Lock{Table: "resources", IDs: []string{read.TargetID}})
-		case authorize.CheckFailedTaskOperatorStart:
+		case authorize.CheckFailedThreadOperatorStart:
 			pins, err := resolver.failedTaskOperatorStartLocks(ctx, read, target)
 			if err != nil {
 				return nil, err
@@ -293,7 +293,7 @@ func lockIdentity(lock store.Lock) string {
 	return lock.Table + "\x00" + scopeFlag + "\x00" + strings.Join(lock.IDs, "\x00")
 }
 
-// taskVersionAuthorityLock resolves the task row a task_version read addresses.
+// taskVersionAuthorityLock resolves the task row a thread_version read addresses.
 // The real task service names the task through the unit, not the read, so an
 // empty TargetID resolves against the unit's task. A zero ExpectedVersion is
 // the service's explicit no-lifecycle-precondition shape for content and
@@ -303,7 +303,7 @@ func lockIdentity(lock store.Lock) string {
 func taskVersionAuthorityLock(read authorize.AuthorityRead, target authorityContext) (store.Lock, bool, error) {
 	identity := read.TargetID
 	if identity == "" {
-		identity = string(target.TaskID)
+		identity = string(target.ThreadID)
 	}
 	if identity == "" {
 		return store.Lock{}, false, fault.New(fault.InvalidInput, fmt.Sprintf("authority check %q must name its target row", read.Check))
@@ -311,7 +311,7 @@ func taskVersionAuthorityLock(read authorize.AuthorityRead, target authorityCont
 	if read.ExpectedVersion == 0 {
 		return store.Lock{}, false, nil
 	}
-	return store.Lock{Table: "tasks", IDs: []string{identity}, Expect: map[string]any{"lifecycle_version": read.ExpectedVersion}}, true, nil
+	return store.Lock{Table: "threads", IDs: []string{identity}, Expect: map[string]any{"lifecycle_version": read.ExpectedVersion}}, true, nil
 }
 
 // versionedAuthorityLock builds the guarded lock of one versioned authority
@@ -789,7 +789,7 @@ func hasAuthorityRole(roles []tenancy.Role, wanted tenancy.Role) bool {
 // failedTaskOperatorStartLocks re-evaluates the conditional operator retry
 // inside the start transaction and returns the pins of the two rows it read.
 //
-// The operator role holds task.start only for an OPEN task whose CURRENT
+// The operator role holds thread.start only for an OPEN task whose CURRENT
 // execution is FAILED. The read names the observed current execution in
 // TargetID and its observed version in ExpectedVersion. The store therefore
 // re-reads the task state and that execution row atomically with the commit and
@@ -805,17 +805,17 @@ func hasAuthorityRole(roles []tenancy.Role, wanted tenancy.Role) bool {
 // The returned pins assert the exact rows this read observed, so a concurrent
 // transition of either row is a version_conflict and the unit commits nothing.
 func (resolver authorityResolver) failedTaskOperatorStartLocks(ctx context.Context, read authorize.AuthorityRead, target authorityContext) ([]store.Lock, error) {
-	if target.TaskID == "" {
+	if target.ThreadID == "" {
 		return nil, fault.New(fault.InvalidInput, "an operator start read must name its task")
 	}
-	taskRow, err := resolver.executor.Read(ctx, read.Scope, "tasks", string(target.TaskID))
+	taskRow, err := resolver.executor.Read(ctx, read.Scope, "threads", string(target.ThreadID))
 	if err != nil {
 		if class, ok := fault.ClassOf(err); ok && class == fault.NotFound {
 			return nil, fault.New(fault.VersionConflict, "the task row is missing")
 		}
 		return nil, err
 	}
-	if textValue(taskRow, "state") != string(task.StateOpen) {
+	if textValue(taskRow, "state") != string(thread.StateOpen) {
 		return nil, fault.New(fault.Forbidden, "the operator retry requires an open task")
 	}
 	if read.TargetID == "" {
@@ -846,12 +846,12 @@ func (resolver authorityResolver) failedTaskOperatorStartLocks(ctx context.Conte
 	}
 	return []store.Lock{
 		{
-			Table: "tasks",
-			IDs:   []string{string(target.TaskID)},
+			Table: "threads",
+			IDs:   []string{string(target.ThreadID)},
 			// The tasks row is versioned by lifecycle_version, not by a
 			// generic version column; the unit's own task lock also pins it.
 			Expect: map[string]any{
-				"state":             string(task.StateOpen),
+				"state":             string(thread.StateOpen),
 				"lifecycle_version": versionValue(taskRow, "lifecycle_version"),
 			},
 		},
@@ -864,9 +864,9 @@ func (resolver authorityResolver) failedTaskOperatorStartLocks(ctx context.Conte
 	}, nil
 }
 
-// requireOperatorStartCondition refuses a task.start unit whose actor holds
+// requireOperatorStartCondition refuses a thread.start unit whose actor holds
 // only the conditional operator grant but which omits the
-// failed_task_operator_start read.
+// failed_thread_operator_start read.
 //
 // The registry admits the operator role at the grant stage, so a commit path
 // that forgets the conditional read would otherwise start an operator's retry
@@ -875,10 +875,10 @@ func (resolver authorityResolver) failedTaskOperatorStartLocks(ctx context.Conte
 // never commit without the check. An engineer (or engineer-and-operator) actor
 // and a service actor with the engineer role are unchanged.
 //
-// The guard applies to every unit that carries a task.start membership read,
-// including the task.reply unit that carries the initiator's start authority, so
+// The guard applies to every unit that carries a thread.start membership read,
+// including the thread.reply unit that carries the initiator's start authority, so
 // a reply cannot create a fresh execution for an operator-only initiator. It
-// reads the task.start membership read itself rather than the last read's
+// reads the thread.start membership read itself rather than the last read's
 // operation, because a mixed unit (a reply) appends further reads after it.
 func requireOperatorStartCondition(ctx context.Context, executor store.Executor, scanner store.Scanner, scope tenancy.Scope, reads []authorize.AuthorityRead) error {
 	resolver := authorityResolver{executor: executor, scanner: scanner}
@@ -890,11 +890,11 @@ func (resolver authorityResolver) requireOperatorStartCondition(ctx context.Cont
 	hasConditional := false
 	actor := id.PrincipalID("")
 	for _, read := range reads {
-		if read.Operation != "task.start" {
+		if read.Operation != "thread.start" {
 			continue
 		}
 		declaresStart = true
-		if read.Check == authorize.CheckFailedTaskOperatorStart {
+		if read.Check == authorize.CheckFailedThreadOperatorStart {
 			hasConditional = true
 		}
 		if read.Check == authorize.CheckMembership && read.PrincipalID != "" {
@@ -905,14 +905,14 @@ func (resolver authorityResolver) requireOperatorStartCondition(ctx context.Cont
 		return nil
 	}
 	if actor == "" {
-		return fault.New(fault.Forbidden, "a task.start unit carries no initiating principal")
+		return fault.New(fault.Forbidden, "a thread.start unit carries no initiating principal")
 	}
 	roles, err := resolver.actorRoles(ctx, scope, actor)
 	if err != nil {
 		return err
 	}
 	if hasAuthorityRole(roles, tenancy.RoleOperator) && !hasAuthorityRole(roles, tenancy.RoleEngineer) {
-		return fault.New(fault.Forbidden, "an operator-only task.start requires the failed_task_operator_start check")
+		return fault.New(fault.Forbidden, "an operator-only thread.start requires the failed_thread_operator_start check")
 	}
 	return nil
 }
@@ -923,7 +923,7 @@ func (resolver authorityResolver) requireOperatorStartCondition(ctx context.Cont
 func withoutFailedTaskOperatorStart(reads []authorize.AuthorityRead) []authorize.AuthorityRead {
 	filtered := make([]authorize.AuthorityRead, 0, len(reads))
 	for _, read := range reads {
-		if read.Check == authorize.CheckFailedTaskOperatorStart {
+		if read.Check == authorize.CheckFailedThreadOperatorStart {
 			continue
 		}
 		filtered = append(filtered, read)

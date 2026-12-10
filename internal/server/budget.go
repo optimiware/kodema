@@ -57,8 +57,8 @@ func (reader *scopedBudgetReader) ReadExecutionBudget(
 		return gateway.ExecutionBudgetContext{}, err
 	}
 
-	if rawTaskID, ok := row.Values["task_id"].(string); ok && rawTaskID != "" {
-		result.TaskID = id.TaskID(rawTaskID)
+	if rawThreadID, ok := row.Values["thread_id"].(string); ok && rawThreadID != "" {
+		result.ThreadID = id.ThreadID(rawThreadID)
 	}
 
 	if rawSnap, exists := row.Values["snapshot"]; exists && rawSnap != nil {
@@ -71,8 +71,8 @@ func (reader *scopedBudgetReader) ReadExecutionBudget(
 			if decErr != nil {
 				return gateway.ExecutionBudgetContext{}, fault.Wrap(fault.InternalFailure, "execution snapshot is corrupt", decErr)
 			}
-			if result.TaskID == "" && admitted.Snapshot.TaskID != "" {
-				result.TaskID = admitted.Snapshot.TaskID
+			if result.ThreadID == "" && admitted.Snapshot.ThreadID != "" {
+				result.ThreadID = admitted.Snapshot.ThreadID
 			}
 			if admitted.Snapshot.Budget != nil {
 				result.Pipeline = budgetLimitsFromDefinition(admitted.Snapshot.Budget)
@@ -113,15 +113,15 @@ func (reader *scopedBudgetReader) actionIndex(ctx context.Context, scope tenancy
 	}
 }
 
-func (reader *scopedBudgetReader) ReadTaskExecutions(
+func (reader *scopedBudgetReader) ReadThreadExecutions(
 	ctx context.Context,
 	scope tenancy.Scope,
-	taskID id.TaskID,
+	threadID id.ThreadID,
 ) ([]id.ExecutionID, error) {
-	if reader == nil || reader.scanner == nil || !scope.ProjectScoped() || taskID == "" {
+	if reader == nil || reader.scanner == nil || !scope.ProjectScoped() || threadID == "" {
 		return nil, nil
 	}
-	return gateway.QueryTaskExecutionIDs(ctx, reader.scanner, scope, taskID)
+	return gateway.QueryThreadExecutionIDs(ctx, reader.scanner, scope, threadID)
 }
 
 func (reader *scopedBudgetReader) ReadUsageTotals(

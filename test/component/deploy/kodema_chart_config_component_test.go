@@ -283,7 +283,7 @@ func TestKodemaChartModelsDefaultProvidersOverrideAndServerParity(t *testing.T) 
 					"maxTokens":  250000,
 					"maxCostUSD": 2.50,
 				},
-				"defaultTask": map[string]any{
+				"defaultThread": map[string]any{
 					"maxTokens":  1000000,
 					"maxCostUSD": 10.0,
 				},
@@ -359,7 +359,7 @@ func TestKodemaChartModelsDefaultProvidersOverrideAndServerParity(t *testing.T) 
 		if len(cfg.Models) != 1 {
 			t.Errorf("profile %s loaded %d models, want 1", profile, len(cfg.Models))
 		}
-		if cfg.Budgets.DefaultExecution.MaxTokens != 250000 || cfg.Budgets.DefaultTask.MaxCostUSD != 10.0 || len(cfg.Budgets.Pricing) != 1 {
+		if cfg.Budgets.DefaultExecution.MaxTokens != 250000 || cfg.Budgets.DefaultThread.MaxCostUSD != 10.0 || len(cfg.Budgets.Pricing) != 1 {
 			t.Errorf("profile %s unexpected budgets: %+v", profile, cfg.Budgets)
 		}
 		if len(cfg.SecretRules) != 3 {

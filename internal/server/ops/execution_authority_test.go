@@ -39,7 +39,7 @@ func (reader *executionFacts) install(executionID id.ExecutionID, admitted autho
 	reader.byID[executionID] = admitted
 }
 
-// runningExecution creates one real task-free execution through the router and
+// runningExecution creates one real thread-free execution through the router and
 // promotes its relational rows to a running execution with a running container
 // action and a future deadline. It returns the execution id, action id and the
 // current execution version.

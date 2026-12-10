@@ -49,13 +49,13 @@ func SeedDurable(t testing.TB, shard *pgtest.Shard) DurableSnapshot {
 	shard.SeedVerification(ctx, scope, "verification-1", "binding-1", "resource-1")
 	shard.SeedPipeline(ctx, scope, "pipeline-1", "build", []byte("name: build\nsteps: []\n"), 3, `["main"]`)
 	shard.SeedTask(ctx, scope, "task-1", "open", 2, "pipeline-1")
-	shard.SeedTaskMessage(ctx, scope, "message-1", "task-1", "principal-1", "please build")
+	shard.SeedThreadMessage(ctx, scope, "message-1", "task-1", "principal-1", "please build")
 	shard.SeedExecution(ctx, scope, "execution-1", "queued", 1, "task-1", "pipeline-1")
 	shard.SeedActionNamed(ctx, scope, "action-1", "execution-1", "build", 0, "pending", 1)
 	shard.SeedRequestAction(ctx, scope, "action-2", "execution-1", "approve", "pending", 1,
 		[]byte(`{"assignment":"principal-1"}`), []byte(`{"subject":"deploy"}`),
 		"pass", "principal-1", pgtest.FixtureTime)
-	shard.SeedReceipt(ctx, scope, "receipt-1", "principal-1", "task.start", "caller-1", "content-1", "result-1")
+	shard.SeedReceipt(ctx, scope, "receipt-1", "principal-1", "thread.start", "caller-1", "content-1", "result-1")
 	shard.SeedEvent(ctx, scope, "event-row-1", "execution.completed", "execution-1", 1)
 	return SnapshotDurable(t, shard)
 }
@@ -72,7 +72,7 @@ func SnapshotDurable(t testing.TB, shard *pgtest.Shard) DurableSnapshot {
 		Bindings:         query(t, ctx, db, 4, `SELECT id, resource_id, service_id, version::text FROM resource_bindings ORDER BY id`),
 		Verifications:    query(t, ctx, db, 6, `SELECT id, binding_id, resource_id, operation, result, approved::text FROM verifications ORDER BY id`),
 		Pipelines:        query(t, ctx, db, 4, `SELECT id, name, encode(yaml_sha256, 'hex'), version::text FROM pipelines ORDER BY id`),
-		Conversations:    query(t, ctx, db, 4, `SELECT id, task_id, author_id, body FROM task_messages ORDER BY id`),
+		Conversations:    query(t, ctx, db, 4, `SELECT id, thread_id, author_id, body FROM thread_messages ORDER BY id`),
 		Decisions:        query(t, ctx, db, 3, `SELECT id, request_decision, request_actor FROM actions WHERE request_decision IS NOT NULL ORDER BY id`),
 		Receipts:         query(t, ctx, db, 4, `SELECT id, operation, caller_key, result FROM receipts ORDER BY id`),
 		QueuedExecutions: query(t, ctx, db, 3, `SELECT id, state, version::text FROM executions WHERE state = 'queued' ORDER BY id`),

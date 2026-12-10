@@ -40,7 +40,7 @@ func TestPrepareMaterializesConfinedActivationSnapshot(t *testing.T) {
 
 	assertHostFile(t, fx.hostPath(t, "/kodema/inputs/input-a"), "line1\nline2")
 	assertHostFile(t, fx.hostPath(t, "/kodema/outputs/build/out-a"), "out")
-	assertHostFile(t, fx.hostPath(t, "/kodema/task.json"), `{"id":"task-1"}`)
+	assertHostFile(t, fx.hostPath(t, "/kodema/thread.json"), `{"id":"task-1"}`)
 	assertHostFile(t, fx.hostPath(t, "/kodema/secrets/API_KEY"), "s3cr3t")
 	assertHostFile(t, fx.hostPath(t, "/kodema/secrets/KODEMA_TOKEN"), "tok-abc")
 
@@ -111,7 +111,7 @@ func TestSpawnRequestCarriesGeneratedScriptAndReservedContext(t *testing.T) {
 		"KODEMA_URL=" + testKodemaURL,
 		"KODEMA_EXECUTION=exec-1",
 		"KODEMA_ACTION=build",
-		"KODEMA_TASK=task-1",
+		"KODEMA_THREAD=task-1",
 	}
 	if !slices.Equal(spawn.Env, wantEnv) {
 		t.Fatalf("spawn env = %q; want %q", spawn.Env, wantEnv)
@@ -150,16 +150,16 @@ func TestSpawnRequestCarriesGeneratedScriptAndReservedContext(t *testing.T) {
 	}
 }
 
-// TestPrepareOmitsTaskContextWhenTaskFree proves a task-free execution writes no
-// task file and omits KODEMA_TASK.
-func TestPrepareOmitsTaskContextWhenTaskFree(t *testing.T) {
+// TestPrepareOmitsThreadContextWhenTaskFree proves a thread-free execution writes no
+// task file and omits KODEMA_THREAD.
+func TestPrepareOmitsThreadContextWhenTaskFree(t *testing.T) {
 	fx := newFixture(t)
-	fx.request.TaskID = ""
+	fx.request.ThreadID = ""
 	fx.request.Task = nil
 
 	prepareTestWorkload(t, fx.adapter, fx.request)
-	assertNoPath(t, fx.hostPath(t, "/kodema/task.json"))
-	assertNoPath(t, fx.hostPath(t, "/kodema/task"))
+	assertNoPath(t, fx.hostPath(t, "/kodema/thread.json"))
+	assertNoPath(t, fx.hostPath(t, "/kodema/thread"))
 
 	startTestWorkload(t, fx.adapter, fx.request.Identity, fx.request.WorkspaceID)
 	spawn := fx.executor.spawnRequests()[0]
@@ -170,14 +170,14 @@ func TestPrepareOmitsTaskContextWhenTaskFree(t *testing.T) {
 		"KODEMA_ACTION=build",
 	}
 	if !slices.Equal(spawn.Env, wantEnv) {
-		t.Fatalf("task-free env = %q; want %q", spawn.Env, wantEnv)
+		t.Fatalf("thread-free env = %q; want %q", spawn.Env, wantEnv)
 	}
 }
 
 // TestPrepareMaterializesTaskSpecFiles proves task-bound executions materialize
-// read-only /kodema/task/{title,description,metadata.json,spec.json} alongside
-// /kodema/task.json, detect changed task-spec content on retry, and refuse
-// stray task files when task-free.
+// read-only /kodema/thread/{title,description,metadata.json,spec.json} alongside
+// /kodema/thread.json, detect changed task-spec content on retry, and refuse
+// stray task files when thread-free.
 func TestPrepareMaterializesTaskSpecFiles(t *testing.T) {
 	taskFiles, err := workspace.BuildTaskFiles(
 		"task-1",
@@ -198,7 +198,7 @@ func TestPrepareMaterializesTaskSpecFiles(t *testing.T) {
 	assertHostFile(t, fx.hostPath(t, workspace.TaskPath), "[]")
 	assertHostFile(t, fx.hostPath(t, workspace.TaskTitlePath), "Fix issue 40")
 	assertHostFile(t, fx.hostPath(t, workspace.TaskDescriptionPath), "Materialize task spec into workloads.")
-	assertHostFile(t, fx.hostPath(t, workspace.TaskMetadataPath), `{"area":"runtime","priority":"p1"}`)
+	assertHostFile(t, fx.hostPath(t, workspace.ThreadMetadataPath), `{"area":"runtime","priority":"p1"}`)
 	assertHostFile(t, fx.hostPath(t, workspace.TaskSpecPath), `{"id":"task-1","title":"Fix issue 40","description":"Materialize task spec into workloads.","metadata":{"area":"runtime","priority":"p1"}}`)
 
 	// Changing task spec content for the same workload identity is refused.
@@ -206,15 +206,15 @@ func TestPrepareMaterializesTaskSpecFiles(t *testing.T) {
 	changed.TaskFiles = map[string][]byte{
 		workspace.TaskTitleFile:       []byte("Mutated title"),
 		workspace.TaskDescriptionFile: taskFiles[workspace.TaskDescriptionFile],
-		workspace.TaskMetadataFile:    taskFiles[workspace.TaskMetadataFile],
+		workspace.ThreadMetadataFile:  taskFiles[workspace.ThreadMetadataFile],
 		workspace.TaskSpecFile:        taskFiles[workspace.TaskSpecFile],
 	}
 	_, err = fx.adapter.Prepare(context.Background(), changed)
 	assertRefusedClass(t, err, fault.ChangedIdempotencyContent)
 
-	// Task-free request carrying stray task files is refused before writing.
+	// Thread-free request carrying stray task files is refused before writing.
 	fxFree := newFixture(t)
-	fxFree.request.TaskID = ""
+	fxFree.request.ThreadID = ""
 	fxFree.request.Task = nil
 	fxFree.request.TaskFiles = taskFiles
 	_, err = fxFree.adapter.Prepare(context.Background(), fxFree.request)
@@ -337,7 +337,7 @@ func TestPrepareRefusesTraversalSymlinkAndReservedCollision(t *testing.T) {
 // a start and a later retry completes the same identity.
 func TestPrepareRefusesPartialPreparation(t *testing.T) {
 	fx := newFixture(t)
-	fx.files.injectBefore("WriteFile", "/kodema/task.json", errors.New("disk full"))
+	fx.files.injectBefore("WriteFile", "/kodema/thread.json", errors.New("disk full"))
 
 	_, err := fx.adapter.Prepare(context.Background(), fx.request)
 	if err == nil {
@@ -355,9 +355,9 @@ func TestPrepareRefusesPartialPreparation(t *testing.T) {
 		t.Fatal("partial preparation spawned a process")
 	}
 
-	fx.files.clear("WriteFile", "/kodema/task.json")
+	fx.files.clear("WriteFile", "/kodema/thread.json")
 	prepareTestWorkload(t, fx.adapter, fx.request)
-	assertHostFile(t, fx.hostPath(t, "/kodema/task.json"), `{"id":"task-1"}`)
+	assertHostFile(t, fx.hostPath(t, "/kodema/thread.json"), `{"id":"task-1"}`)
 	if fx.executor.spawnCount() != 0 {
 		t.Fatal("re-preparation spawned a process")
 	}

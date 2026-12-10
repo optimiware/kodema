@@ -126,7 +126,7 @@ type mergeTestFixture struct {
 	adapter     *merge.Adapter
 }
 
-func newMergeTestFixture(t *testing.T, inbox func(api.TaskInboxRequest) (api.TaskInboxResult, error), inspect func(api.ExecutionInspectRequest) (api.ExecutionInspectResult, error)) *mergeTestFixture {
+func newMergeTestFixture(t *testing.T, inbox func(api.ThreadInboxRequest) (api.ThreadInboxResult, error), inspect func(api.ExecutionInspectRequest) (api.ExecutionInspectResult, error)) *mergeTestFixture {
 	t.Helper()
 	log := &callLog{}
 	handler := &fakeHandler{log: log}
@@ -149,9 +149,9 @@ func newMergeTestFixture(t *testing.T, inbox func(api.TaskInboxRequest) (api.Tas
 	return &mergeTestFixture{handler: handler, store: store, effects: effects, clock: clock, coordinator: coordinator, adapter: adapter}
 }
 
-func singleMergeItem(item api.InboxItem) func(api.TaskInboxRequest) (api.TaskInboxResult, error) {
-	return func(api.TaskInboxRequest) (api.TaskInboxResult, error) {
-		return api.TaskInboxResult{Items: []api.InboxItem{item}}, nil
+func singleMergeItem(item api.InboxItem) func(api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
+	return func(api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
+		return api.ThreadInboxResult{Items: []api.InboxItem{item}}, nil
 	}
 }
 
@@ -415,8 +415,8 @@ func TestMergeAdapterLostResolveResponseConverges(t *testing.T) {
 		return mergeInspect("exec-1", "action-1", 2, "succeeded", "pass"), nil
 	}
 	restartedHandler := &fakeHandler{log: &callLog{}}
-	restartedHandler.inboxFunc = func(api.TaskInboxRequest) (api.TaskInboxResult, error) {
-		return api.TaskInboxResult{}, nil
+	restartedHandler.inboxFunc = func(api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
+		return api.ThreadInboxResult{}, nil
 	}
 	restartedHandler.inspectFunc = settledInspect
 	restarted := newMergeTestAdapter(t, restartedHandler, &fakeEventSource{}, fixture.clock, fixture.coordinator)
@@ -452,8 +452,8 @@ func TestMergeAdapterKeepsPendingAssignmentWhileRequestRuns(t *testing.T) {
 	}
 
 	runningHandler := &fakeHandler{log: &callLog{}}
-	runningHandler.inboxFunc = func(api.TaskInboxRequest) (api.TaskInboxResult, error) {
-		return api.TaskInboxResult{}, nil
+	runningHandler.inboxFunc = func(api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
+		return api.ThreadInboxResult{}, nil
 	}
 	runningHandler.inspectFunc = func(api.ExecutionInspectRequest) (api.ExecutionInspectResult, error) {
 		return mergeInspect("exec-1", "action-1", 1, "running", ""), nil
@@ -513,8 +513,8 @@ func TestMergeAdapterFailSettlementUnblocksSubsequentMerge(t *testing.T) {
 			second.Subject = mergeSubject(mergeSubjectFields("shop/web", "refs/heads/work/merge-1", "base-1111111", "candidate-3333333"))
 
 			fixture := newMergeTestFixture(t,
-				func(api.TaskInboxRequest) (api.TaskInboxResult, error) {
-					return api.TaskInboxResult{Items: []api.InboxItem{first, second}}, nil
+				func(api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
+					return api.ThreadInboxResult{Items: []api.InboxItem{first, second}}, nil
 				},
 				func(req api.ExecutionInspectRequest) (api.ExecutionInspectResult, error) {
 					if req.ExecutionID == second.ExecutionID {

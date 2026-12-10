@@ -78,12 +78,12 @@ func (handler *publicHandler) ServeHTTP(writer http.ResponseWriter, request *htt
 			}
 		}
 		if handler.threadRoom != nil {
-			if projectID, taskID, ok := api.ParseTaskThreadStreamPath(request.URL.Path); ok {
-				handler.threadRoom.ServeThreadStream(writer, request, projectID, taskID)
+			if projectID, threadID, ok := api.ParseThreadStreamPath(request.URL.Path); ok {
+				handler.threadRoom.ServeThreadStream(writer, request, projectID, threadID)
 				return
 			}
-			if projectID, taskID, ok := api.ParseTaskThreadPath(request.URL.Path); ok {
-				handler.threadRoom.ServeThreadPublish(writer, request, projectID, taskID)
+			if projectID, threadID, ok := api.ParseThreadFramesPath(request.URL.Path); ok {
+				handler.threadRoom.ServeThreadPublish(writer, request, projectID, threadID)
 				return
 			}
 		}

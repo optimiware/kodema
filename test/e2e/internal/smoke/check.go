@@ -162,9 +162,9 @@ func CheckExecutionContinued(before, after api.ExecutionInspectResult) error {
 	if after.ExecutionID != before.ExecutionID {
 		return fmt.Errorf("settlement returned execution %q; want the continued %q", after.ExecutionID, before.ExecutionID)
 	}
-	if after.TaskID != before.TaskID || after.PipelineID != before.PipelineID {
+	if after.ThreadID != before.ThreadID || after.PipelineID != before.PipelineID {
 		return fmt.Errorf("execution attribution changed from task %q pipeline %q to task %q pipeline %q",
-			before.TaskID, before.PipelineID, after.TaskID, after.PipelineID)
+			before.ThreadID, before.PipelineID, after.ThreadID, after.PipelineID)
 	}
 	if after.Version <= before.Version {
 		return fmt.Errorf("execution version is %d after; want > the %d observed before the settlement (a restart resets it)", after.Version, before.Version)
@@ -289,7 +289,7 @@ func CheckFreshActionIDs(first, fresh api.ExecutionInspectResult) error {
 
 // CheckBodyMessage requires one exact durable message body authored by want in
 // the task conversation.
-func CheckBodyMessage(messages []api.TaskMessage, body, want string) error {
+func CheckBodyMessage(messages []api.ThreadMessage, body, want string) error {
 	for _, message := range messages {
 		if message.Body == body && message.Author == want {
 			return nil

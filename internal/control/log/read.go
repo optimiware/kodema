@@ -236,7 +236,7 @@ func confirmPrincipalGrant(principal identity.Principal, actor authorize.Princip
 }
 
 // confirmOwnTask binds an execution principal to its own task's current
-// execution. A foreign execution, a stale previous execution, a task-free
+// execution. A foreign execution, a stale previous execution, a thread-free
 // execution or an execution outside the scope is refused Forbidden before the
 // sink is asked for any content.
 func (reader *Reader) confirmOwnTask(ctx context.Context, scope tenancy.Scope, executionID id.ExecutionID, principal identity.Principal) error {
@@ -255,7 +255,7 @@ func (reader *Reader) confirmOwnTask(ctx context.Context, scope tenancy.Scope, e
 		}
 		return fault.Wrap(fault.InternalFailure, "execution ownership read failed", err)
 	}
-	if binding.TaskID == "" || binding.CurrentExecution == "" {
+	if binding.ThreadID == "" || binding.CurrentExecution == "" {
 		return fault.New(fault.Forbidden, "execution principal may read only its own task's current execution")
 	}
 	if binding.CurrentExecution != principal.ExecutionID {

@@ -48,13 +48,13 @@ func (c *threadTestClock) Sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func testThreadRoom(tenant, project, taskID string) thread.Room {
+func testThreadRoom(tenant, project, threadID string) thread.Room {
 	return thread.Room{
 		Scope: tenancy.Scope{
 			TenantID:  id.TenantID(tenant),
 			ProjectID: id.ProjectID(project),
 		},
-		TaskID: id.TaskID(taskID),
+		ThreadID: id.ThreadID(threadID),
 	}
 }
 

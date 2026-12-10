@@ -10,23 +10,23 @@ import (
 	"github.com/optimiware/kodema/internal/id"
 )
 
-// commitReads is the authority-read set of one task.edit commit: a current
+// commitReads is the authority-read set of one thread.edit commit: a current
 // membership fact and the expected task version.
 func commitReads(t *testing.T) []authorize.AuthorityRead {
 	t.Helper()
-	required := operationNamed(t, "task.edit").Requires
+	required := operationNamed(t, "thread.edit").Requires
 	return []authorize.AuthorityRead{
 		{
-			Operation:   "task.edit",
+			Operation:   "thread.edit",
 			Required:    required,
 			Check:       authorize.CheckMembership,
 			Scope:       projectScope(),
 			PrincipalID: testPrincipal,
 		},
 		{
-			Operation:       "task.edit",
+			Operation:       "thread.edit",
 			Required:        required,
-			Check:           authorize.CheckTaskVersion,
+			Check:           authorize.CheckThreadVersion,
 			Scope:           projectScope(),
 			PrincipalID:     testPrincipal,
 			TargetID:        testTask,
@@ -44,7 +44,7 @@ func commitFacts() []authorize.AuthorityFact {
 			Allowed:     true,
 		},
 		{
-			Check:       authorize.CheckTaskVersion,
+			Check:       authorize.CheckThreadVersion,
 			Scope:       projectScope(),
 			PrincipalID: testPrincipal,
 			TargetID:    testTask,
@@ -106,7 +106,7 @@ func TestConfirmRefusesFactsOutsideTheRead(t *testing.T) {
 			return []authorize.AuthorityFact{facts[1], facts[0]}
 		}},
 		{"wrong check", func(facts []authorize.AuthorityFact) []authorize.AuthorityFact {
-			facts[0].Check = authorize.CheckTaskVersion
+			facts[0].Check = authorize.CheckThreadVersion
 			return facts
 		}},
 		{"wrong scope", func(facts []authorize.AuthorityFact) []authorize.AuthorityFact {

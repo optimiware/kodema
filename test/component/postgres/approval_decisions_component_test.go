@@ -15,7 +15,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/verify"
 	"github.com/optimiware/kodema/internal/engine/flow"
 	"github.com/optimiware/kodema/internal/fault"
@@ -24,7 +24,7 @@ import (
 )
 
 const approvalDecisionComponentPipelineYAML = `inputs: [repository]
-completes_task: false
+completes_thread: false
 actions:
   - name: review
     request: role/engineer
@@ -91,7 +91,7 @@ func TestMigration0009IncrementalUpgradeAndRLSIsolationOnPostgreSQL(t *testing.T
 	now := pgtest.FixtureTime
 	if _, err := pgtest.ExecSQL(ctx, shard.Admin(),
 		`INSERT INTO approval_decisions
-		 (id, tenant_id, project_id, task_id, execution_id, action_id, assignment, operation, resource_id, subject, approver, resolved_at, expires_at, revoked_at, revoked_reason, version)
+		 (id, tenant_id, project_id, thread_id, execution_id, action_id, assignment, operation, resource_id, subject, approver, resolved_at, expires_at, revoked_at, revoked_reason, version)
 		 VALUES ('dec_pg_rls_1', 'tenant-1', 'project-1', NULL, $1, $2, 'role/reviewer', 'git.ref.update', 'res-1', '{"operation":{"kind":"literal","literal":"git.ref.update"}}'::jsonb, 'principal-1', $3, $4, NULL, NULL, 1)`,
 		string(execID), string(actionID), now, now.Add(72*time.Hour)); err != nil {
 		t.Fatalf("seed approval_decisions row: %v", err)
@@ -117,7 +117,7 @@ func TestMigration0009IncrementalUpgradeAndRLSIsolationOnPostgreSQL(t *testing.T
 	//    - service/<id> assignment rejected (23514)
 	_, err = pgtest.ExecSQL(ctx, shard.Admin(),
 		`INSERT INTO approval_decisions
-		 (id, tenant_id, project_id, task_id, execution_id, action_id, assignment, operation, resource_id, subject, approver, resolved_at, expires_at, revoked_at, revoked_reason, version)
+		 (id, tenant_id, project_id, thread_id, execution_id, action_id, assignment, operation, resource_id, subject, approver, resolved_at, expires_at, revoked_at, revoked_reason, version)
 		 VALUES ('dec_pg_chk_svc', 'tenant-1', 'project-1', NULL, $1, $2, 'service/merge-coordinator', 'git.ref.update', 'res-1', '{}'::jsonb, 'principal-1', $3, $4, NULL, NULL, 1)`,
 		string(execID), string(actionID), now, now.Add(time.Hour))
 	pgtest.RequireSQLState(t, err, "23514", "approval_decisions_assignment_role rejects service/<id>")
@@ -125,7 +125,7 @@ func TestMigration0009IncrementalUpgradeAndRLSIsolationOnPostgreSQL(t *testing.T
 	//    - expires_at <= resolved_at rejected (23514)
 	_, err = pgtest.ExecSQL(ctx, shard.Admin(),
 		`INSERT INTO approval_decisions
-		 (id, tenant_id, project_id, task_id, execution_id, action_id, assignment, operation, resource_id, subject, approver, resolved_at, expires_at, revoked_at, revoked_reason, version)
+		 (id, tenant_id, project_id, thread_id, execution_id, action_id, assignment, operation, resource_id, subject, approver, resolved_at, expires_at, revoked_at, revoked_reason, version)
 		 VALUES ('dec_pg_chk_exp', 'tenant-1', 'project-1', NULL, $1, $2, 'role/reviewer', 'git.ref.update', 'res-1', '{}'::jsonb, 'principal-1', $3, $3, NULL, NULL, 1)`,
 		string(execID), string(actionID), now)
 	pgtest.RequireSQLState(t, err, "23514", "approval_decisions_expiry rejects expires_at <= resolved_at")
@@ -139,7 +139,7 @@ func TestMigration0009IncrementalUpgradeAndRLSIsolationOnPostgreSQL(t *testing.T
 // TestApprovalDecisionPersistReadAndCancelRevocationOnPostgreSQL exercises the
 // full real-PostgreSQL commit path: resolving a human role request atomically
 // persists approval_decisions, DecisionReader reads it cleanly under RLS, and
-// task.cancel atomically revokes it in PostgreSQL.
+// thread.cancel atomically revokes it in PostgreSQL.
 func TestApprovalDecisionPersistReadAndCancelRevocationOnPostgreSQL(t *testing.T) {
 	ctx := context.Background()
 	env := newServiceEnv(t)
@@ -177,7 +177,7 @@ func TestApprovalDecisionPersistReadAndCancelRevocationOnPostgreSQL(t *testing.T
 	if err != nil {
 		t.Fatalf("pipeline apply: %v%s", err, pgtest.CauseText(err))
 	}
-	created, err := env.task.Create(ctx, task.CreateCommand{
+	created, err := env.thread.Create(ctx, thread.CreateCommand{
 		Actor:      actor,
 		Scope:      env.scope,
 		Title:      "Task with cross-exec approval decision",
@@ -249,20 +249,20 @@ func TestApprovalDecisionPersistReadAndCancelRevocationOnPostgreSQL(t *testing.T
 	if err != nil {
 		t.Fatalf("ReadDecision: %v%s", err, pgtest.CauseText(err))
 	}
-	if !decCtx.Found || decCtx.Decision.TaskID != created.TaskID || decCtx.TaskState != "open" || !decCtx.Decision.RevokedAt.IsZero() {
+	if !decCtx.Found || decCtx.Decision.ThreadID != created.ThreadID || decCtx.ThreadState != "open" || !decCtx.Decision.RevokedAt.IsZero() {
 		t.Fatalf("ReadDecision = %+v", decCtx)
 	}
 
 	// Cancelling the task atomically revokes the approval_decisions row on PostgreSQL!
-	if _, err := env.task.Cancel(ctx, task.CancelCommand{
+	if _, err := env.thread.Cancel(ctx, thread.CancelCommand{
 		Actor:                    actor,
 		Scope:                    env.scope,
-		TaskID:                   created.TaskID,
+		ThreadID:                 created.ThreadID,
 		ExpectedLifecycleVersion: created.LifecycleVersion,
 		CallerKey:                "cancel-approval-dec-task",
 		Content:                  integrationContent("cancel-approval-dec-task"),
 	}); err != nil {
-		t.Fatalf("task.Cancel: %v%s", err, pgtest.CauseText(err))
+		t.Fatalf("thread.Cancel: %v%s", err, pgtest.CauseText(err))
 	}
 
 	afterCancel, err := decisionReader.ReadDecision(ctx, verify.DecisionQuery{
@@ -274,8 +274,8 @@ func TestApprovalDecisionPersistReadAndCancelRevocationOnPostgreSQL(t *testing.T
 	if err != nil {
 		t.Fatalf("ReadDecision after cancel: %v", err)
 	}
-	if !afterCancel.Found || afterCancel.Decision.RevokedAt.IsZero() || afterCancel.Decision.RevokedReason != "task_cancelled" || afterCancel.TaskState != "cancelled" {
-		t.Fatalf("ReadDecision after cancel = %+v; want revoked_reason=task_cancelled & task_state=cancelled", afterCancel)
+	if !afterCancel.Found || afterCancel.Decision.RevokedAt.IsZero() || afterCancel.Decision.RevokedReason != "thread_cancelled" || afterCancel.ThreadState != "cancelled" {
+		t.Fatalf("ReadDecision after cancel = %+v; want revoked_reason=thread_cancelled & task_state=cancelled", afterCancel)
 	}
 
 	// Cross-project lookup returns Found=false (never leaks existence).

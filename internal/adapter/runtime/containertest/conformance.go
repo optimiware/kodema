@@ -172,7 +172,7 @@ func runActivationTests(t *testing.T, factory Factory) {
 		fx := factory(t, Options{})
 		req := fx.Request()
 		taskFiles, err := workspace.BuildTaskFiles(
-			req.TaskID,
+			req.ThreadID,
 			"Conformance title",
 			"Conformance description",
 			map[string]string{"b": "2", "a": "1"},
@@ -207,7 +207,7 @@ func runActivationTests(t *testing.T, factory Factory) {
 			workspace.TaskPath:             `{"id":"task-1"}`,
 			workspace.TaskTitlePath:        "Conformance title",
 			workspace.TaskDescriptionPath:  "Conformance description",
-			workspace.TaskMetadataPath:     `{"a":"1","b":"2"}`,
+			workspace.ThreadMetadataPath:   `{"a":"1","b":"2"}`,
 			workspace.TaskSpecPath:         `{"id":"task-1","title":"Conformance title","description":"Conformance description","metadata":{"a":"1","b":"2"}}`,
 			container.WorkloadScriptPath:   wantScript,
 		}
@@ -255,10 +255,10 @@ func runActivationTests(t *testing.T, factory Factory) {
 		}
 	})
 
-	t.Run("task-free workload omits task files and KODEMA_TASK and refuses stray TaskFiles", func(t *testing.T) {
+	t.Run("thread-free workload omits task files and KODEMA_THREAD and refuses stray TaskFiles", func(t *testing.T) {
 		fx := factory(t, Options{})
 		req := fx.Request()
-		req.TaskID = ""
+		req.ThreadID = ""
 		req.Task = nil
 		req.TaskFiles = nil
 
@@ -267,21 +267,21 @@ func runActivationTests(t *testing.T, factory Factory) {
 		w := fx.InspectLaunched(t, req.Identity)
 
 		if _, ok := w.ActivationFiles[workspace.TaskPath]; ok {
-			t.Fatalf("task-free workload materialized %q", workspace.TaskPath)
+			t.Fatalf("thread-free workload materialized %q", workspace.TaskPath)
 		}
 		for path := range w.ActivationFiles {
 			if strings.HasPrefix(path, workspace.TaskRoot+"/") {
-				t.Fatalf("task-free workload materialized %q", path)
+				t.Fatalf("thread-free workload materialized %q", path)
 			}
 		}
-		if _, ok := w.Env[id.EnvTask]; ok {
-			t.Fatalf("task-free workload injected %s", id.EnvTask)
+		if _, ok := w.Env[id.EnvThread]; ok {
+			t.Fatalf("thread-free workload injected %s", id.EnvThread)
 		}
 
-		// Stray TaskFiles on a task-free request must be refused.
+		// Stray TaskFiles on a thread-free request must be refused.
 		fx2 := factory(t, Options{})
 		req2 := fx2.Request()
-		req2.TaskID = ""
+		req2.ThreadID = ""
 		req2.Task = nil
 		taskFiles, err := workspace.BuildTaskFiles("task-1", "t", "d", nil)
 		if err != nil {
@@ -289,13 +289,13 @@ func runActivationTests(t *testing.T, factory Factory) {
 		}
 		req2.TaskFiles = taskFiles
 		_, err = fx2.Client().Prepare(context.Background(), req2)
-		requireFault(t, err, fault.InvalidInput, "stray TaskFiles when task-free")
+		requireFault(t, err, fault.InvalidInput, "stray TaskFiles when thread-free")
 	})
 
 	t.Run("idempotent Prepare retry and ChangedIdempotencyContent on mutations", func(t *testing.T) {
 		fx := factory(t, Options{})
 		base := fx.Request()
-		taskFiles, err := workspace.BuildTaskFiles(base.TaskID, "orig-title", "orig-desc", map[string]string{"k": "v"})
+		taskFiles, err := workspace.BuildTaskFiles(base.ThreadID, "orig-title", "orig-desc", map[string]string{"k": "v"})
 		if err != nil {
 			t.Fatalf("BuildTaskFiles: %v", err)
 		}
@@ -316,7 +316,7 @@ func runActivationTests(t *testing.T, factory Factory) {
 				r.TaskFiles = map[string][]byte{
 					workspace.TaskTitleFile:       []byte("changed-title"),
 					workspace.TaskDescriptionFile: taskFiles[workspace.TaskDescriptionFile],
-					workspace.TaskMetadataFile:    taskFiles[workspace.TaskMetadataFile],
+					workspace.ThreadMetadataFile:  taskFiles[workspace.ThreadMetadataFile],
 					workspace.TaskSpecFile:        taskFiles[workspace.TaskSpecFile],
 				}
 			}},
@@ -380,7 +380,7 @@ func runActivationTests(t *testing.T, factory Factory) {
 			}},
 			{"empty credential", func(r *reconcile.PrepareRequest) { r.Credential = "" }},
 			{"invalid action name", func(r *reconcile.PrepareRequest) { r.ActionName = "not a slug" }},
-			{"invalid task id", func(r *reconcile.PrepareRequest) { r.TaskID = "../escape" }},
+			{"invalid task id", func(r *reconcile.PrepareRequest) { r.ThreadID = "../escape" }},
 			{"reserved secret name", func(r *reconcile.PrepareRequest) {
 				r.Secrets = append(r.Secrets, reconcile.SecretValue{Name: id.SecretTokenName, Value: "spoofed"})
 			}},
@@ -464,7 +464,7 @@ func runEnvironmentTests(t *testing.T, factory Factory) {
 			id.EnvURL + "=" + fx.KodemaURL(),
 			id.EnvExecution + "=" + string(req.Identity.ExecutionID),
 			id.EnvAction + "=" + string(req.ActionName),
-			id.EnvTask + "=" + string(req.TaskID),
+			id.EnvThread + "=" + string(req.ThreadID),
 		}
 		if !slices.Equal(w.EnvList, wantEnv) {
 			t.Fatalf("EnvList = %v\nwant      %v", w.EnvList, wantEnv)

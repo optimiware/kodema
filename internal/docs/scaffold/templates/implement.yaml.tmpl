@@ -1,11 +1,11 @@
 # Stage 1 of 3: Implement
 #
 # Checks out the repository onto a task-scoped work branch
-# (`refs/heads/work/$KODEMA_TASK`), runs your implementation step, pushes the
+# (`refs/heads/work/$KODEMA_THREAD`), runs your implementation step, pushes the
 # work branch, and records `branch`, `candidate`, and `summary_key` (KV) outputs.
 #
-# Why `completes_task: false`?
-#   Intermediate SDLC stages set `completes_task: false` so succeeding leaves
+# Why `completes_thread: false`?
+#   Intermediate SDLC stages set `completes_thread: false` so succeeding leaves
 #   the task `open` for Stage 2 (`verify-and-merge`) and lets `kodema revise`
 #   loop back cleanly on the same task without closing it prematurely.
 #
@@ -15,7 +15,7 @@
 #     with `kodema harness exec -- opencode run ...` (or `claude -p ...`).
 #   - Persistent local agent (`kodema agent up`): replace this container action
 #     with `request: service/opencode-{{ .ProjectExample }}` (or drive turns
-#     interactively with `kodema task prompt --mode implement`).
+#     interactively with `kodema thread prompt --mode implement`).
 #
 # Flow: implement (container) -> outputs.{branch,candidate,summary_key}
 inputs:
@@ -29,7 +29,7 @@ inputs:
     default: {{ .TargetRef }}
   - key: spec_key
     required: false
-completes_task: false
+completes_thread: false
 # Optional active LLM execution budget (enforced live by Kodema's LLM proxy):
 # budget:
 #   max_tokens: 300000
@@ -61,7 +61,7 @@ actions:
         # Check out base_ref, then resume `work/<task-id>` if this is a
         # revision pass (`kodema revise`) or branch cleanly from base_ref.
         base_ref="$(kodema step in base_ref)"
-        branch_id="${KODEMA_TASK:-$KODEMA_EXECUTION}"
+        branch_id="${KODEMA_THREAD:-$KODEMA_EXECUTION}"
         work_ref="refs/heads/work/${branch_id}"
         kodema step checkout /workspace/repo --ref "$base_ref"
         if git -C /workspace/repo fetch origin "$work_ref" 2>/dev/null; then
@@ -79,7 +79,7 @@ actions:
         # Option A — In-container coding agent via Kodema's loopback LLM proxy
         # (rotation-safe, zero raw API keys in containers):
         #   cd /workspace/repo && kodema harness exec -- \
-        #     opencode run "Implement /workspace/spec.md (and any feedback in /kodema/task.json)"
+        #     opencode run "Implement /workspace/spec.md (and any feedback in /kodema/thread.json)"
         #   # Or with Claude Code:
         #   # cd /workspace/repo && kodema harness exec -- \
         #   #   claude -p "Implement /workspace/spec.md and run unit tests"
@@ -88,11 +88,11 @@ actions:
         #   Replace this container action with a request action assigned to
         #   `request: service/opencode-{{ .ProjectExample }}` (see `examples/agentic-sdlc/pattern-b-worktree-sdlc.yaml`),
         #   or drive turns interactively with:
-        #     kodema task prompt <task-id> "Implement the spec" --mode implement --repo {{ .RepoExample }}
-        echo "implement dry-run: checked out work/${KODEMA_TASK:-$KODEMA_EXECUTION} at $(git -C /workspace/repo rev-parse --short HEAD)"
+        #     kodema thread prompt <task-id> "Implement the spec" --mode implement --repo {{ .RepoExample }}
+        echo "implement dry-run: checked out work/${KODEMA_THREAD:-$KODEMA_EXECUTION} at $(git -C /workspace/repo rev-parse --short HEAD)"
       - |
         # Push the work branch and emit outputs for Stage 2 (`verify-and-merge`).
-        branch_id="${KODEMA_TASK:-$KODEMA_EXECUTION}"
+        branch_id="${KODEMA_THREAD:-$KODEMA_EXECUTION}"
         work_ref="refs/heads/work/${branch_id}"
         base_ref="$(kodema step in base_ref)"
         kodema step push-work /workspace/repo --branch "$work_ref" --no-outputs

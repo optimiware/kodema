@@ -5,11 +5,11 @@ package domaincontract
 // A waiting task's inbox item must expose what the exact outstanding assignee
 // needs to answer without a second read:
 //
-//   - the question identity (task.QuestionID, the value task.reply names),
+//   - the question identity (thread.QuestionID, the value thread.reply names),
 //   - the question body and its durable references,
 //   - the task lifecycle version the reply names as its expected task version.
 //
-// Item.Version is the QUESTION version, the value task.reply names as its
+// Item.Version is the QUESTION version, the value thread.reply names as its
 // expected question version. Visibility is NOT widened: only the exact
 // outstanding assignee sees the item — a human currently holding the assigned
 // role, or the exact assigned service id. Admin does not inherit Reviewer, and
@@ -23,8 +23,8 @@ import (
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/inbox"
 	"github.com/optimiware/kodema/internal/control/request"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/id"
 )
 
@@ -33,10 +33,10 @@ func TestWaitingInboxItemExposesQuestion(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	assignment := roleAssignment(t, tenancy.RoleReviewer)
 	item := inbox.Item{
-		Kind:             inbox.KindWaitingTask,
-		TaskID:           id.TaskID("task-1"),
+		Kind:             inbox.KindWaitingThread,
+		ThreadID:         id.ThreadID("task-1"),
 		Assignment:       assignment,
-		QuestionID:       task.QuestionID("question-1"),
+		QuestionID:       thread.QuestionID("question-1"),
 		Question:         "Which base should the merge use?",
 		References:       []string{"sha256:1111111111111111111111111111111111111111111111111111111111111111"},
 		Version:          7,  // question version
@@ -44,7 +44,7 @@ func TestWaitingInboxItemExposesQuestion(t *testing.T) {
 		At:               now,
 	}
 
-	if item.QuestionID != task.QuestionID("question-1") {
+	if item.QuestionID != thread.QuestionID("question-1") {
 		t.Errorf("waiting item question id = %q; want question-1", item.QuestionID)
 	}
 	if item.Question == "" || len(item.References) != 1 {
@@ -62,8 +62,8 @@ func TestWaitingInboxItemExposesQuestion(t *testing.T) {
 
 	// The reply names exactly these values; a different question id type would
 	// force a lossy conversion at the public edge.
-	if got := reflect.TypeOf(item.QuestionID); got != reflect.TypeOf(task.QuestionID("")) {
-		t.Errorf("inbox question id type = %v; want task.QuestionID", got)
+	if got := reflect.TypeOf(item.QuestionID); got != reflect.TypeOf(thread.QuestionID("")) {
+		t.Errorf("inbox question id type = %v; want thread.QuestionID", got)
 	}
 }
 
@@ -72,7 +72,7 @@ func TestWaitingInboxItemExposesQuestion(t *testing.T) {
 func TestWaitingItemFieldsAreAdditive(t *testing.T) {
 	typ := reflect.TypeOf(inbox.Item{})
 	for _, field := range []string{
-		"Kind", "TaskID", "ExecutionID", "ActionID", "Assignment", "Version", "At",
+		"Kind", "ThreadID", "ExecutionID", "ActionID", "Assignment", "Version", "At",
 		"QuestionID", "Question", "References", "LifecycleVersion",
 	} {
 		if _, ok := typ.FieldByName(field); !ok {
@@ -95,8 +95,8 @@ func TestNonWaitingItemsCarryNoQuestion(t *testing.T) {
 		At:          now,
 	}
 	failedItem := inbox.Item{
-		Kind:        inbox.KindFailedTask,
-		TaskID:      id.TaskID("task-2"),
+		Kind:        inbox.KindFailedThread,
+		ThreadID:    id.ThreadID("task-2"),
 		ExecutionID: id.ExecutionID("execution-2"),
 		Version:     9,
 		At:          now,
@@ -116,14 +116,14 @@ func TestNonWaitingItemsCarryNoQuestion(t *testing.T) {
 // check that keeps a service holding a role from seeing a role-assigned item.
 func TestWaitingItemVisibilityUnchanged(t *testing.T) {
 	reviewerItem := inbox.Item{
-		Kind:       inbox.KindWaitingTask,
-		TaskID:     id.TaskID("task-role"),
+		Kind:       inbox.KindWaitingThread,
+		ThreadID:   id.ThreadID("task-role"),
 		Assignment: roleAssignment(t, tenancy.RoleReviewer),
 		Version:    4,
 	}
 	serviceItem := inbox.Item{
-		Kind:       inbox.KindWaitingTask,
-		TaskID:     id.TaskID("task-service"),
+		Kind:       inbox.KindWaitingThread,
+		ThreadID:   id.ThreadID("task-service"),
 		Assignment: serviceAssignment(t, "service-a"),
 		Version:    5,
 	}

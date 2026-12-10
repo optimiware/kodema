@@ -255,7 +255,7 @@ type EventSource interface {
 
 // Public operations and service decisions used by the adapters.
 const (
-	OperationInbox   = "task.inbox"
+	OperationInbox   = "thread.inbox"
 	OperationInspect = "execution.inspect"
 	OperationResolve = "execution.request.resolve"
 	DecisionPass     = "pass"
@@ -267,11 +267,11 @@ const (
 // handler is therefore the exact type the public edge decodes, so a private
 // member such as the legacy tenant_id/limit/cursor inbox shape cannot reappear.
 type (
-	// InboxInput is the served task.inbox request: an optional project_id, the
+	// InboxInput is the served thread.inbox request: an optional project_id, the
 	// optional kinds list and the optional page.
-	InboxInput = api.TaskInboxRequest
-	// InboxResult is the served task.inbox result.
-	InboxResult = api.TaskInboxResult
+	InboxInput = api.ThreadInboxRequest
+	// InboxResult is the served thread.inbox result.
+	InboxResult = api.ThreadInboxResult
 	// InspectInput is the served execution.inspect request.
 	InspectInput = api.ExecutionInspectRequest
 	// InspectResult is the served execution.inspect result.

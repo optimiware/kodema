@@ -19,7 +19,7 @@ import (
 	"github.com/optimiware/kodema/internal/id"
 )
 
-// inlineSnapshot builds the exact task-free admitted snapshot of one inline
+// inlineSnapshot builds the exact thread-free admitted snapshot of one inline
 // start. The store never re-derives admission from YAML.
 func inlineSnapshot(t *testing.T, yaml []byte, inputs map[id.InputKey]string) pipeline.Snapshot {
 	t.Helper()
@@ -101,8 +101,8 @@ func TestInlineStartPersistsPipelineLessSnapshot(t *testing.T) {
 	if row.Values["pipeline_id"] != nil {
 		t.Fatalf("inline pipeline_id = %v; want NULL", row.Values["pipeline_id"])
 	}
-	if row.Values["task_id"] != nil {
-		t.Fatalf("inline task_id = %v; want NULL", row.Values["task_id"])
+	if row.Values["thread_id"] != nil {
+		t.Fatalf("inline thread_id = %v; want NULL", row.Values["thread_id"])
 	}
 	snapshotData, ok := row.Values["snapshot"].([]byte)
 	if !ok {
@@ -147,8 +147,8 @@ func TestInlineStartPersistsPipelineLessSnapshot(t *testing.T) {
 	if view.PipelineID != "" {
 		t.Fatalf("inline view pipeline = %q; want empty", view.PipelineID)
 	}
-	if view.TaskID != "" {
-		t.Fatalf("inline view task = %q; want empty", view.TaskID)
+	if view.ThreadID != "" {
+		t.Fatalf("inline view task = %q; want empty", view.ThreadID)
 	}
 }
 

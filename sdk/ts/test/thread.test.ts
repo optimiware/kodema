@@ -9,7 +9,7 @@ import {
   postThreadFrame,
   PresenceTracker,
   reconcileFrames,
-  streamTaskThread,
+  streamThread,
   type DeltaBatch,
   type LiveFrame,
   type PresenceEntry,
@@ -63,7 +63,7 @@ describe("#140 Thread Room network helpers", () => {
     assert.equal(captured.length, 1);
     assert.equal(
       captured[0]!.url,
-      "https://127.0.0.1:8443/api/v1/projects/prj_1/tasks/tsk_42/thread",
+      "https://127.0.0.1:8443/api/v1/projects/prj_1/threads/tsk_42/frames",
     );
     assert.equal(captured[0]!.init?.method, "POST");
     assert.equal(captured[0]!.init?.credentials, "include");
@@ -118,7 +118,7 @@ describe("#140 Thread Room network helpers", () => {
     assert.deepEqual(result, { ts: "2026-12-09T12:00:02Z" });
     assert.equal(
       seenUrl,
-      "https://127.0.0.1:8443/api/v1/projects/prj_1/tasks/tsk_42/thread?ephemeral=true",
+      "https://127.0.0.1:8443/api/v1/projects/prj_1/threads/tsk_42/frames?ephemeral=true",
     );
     assert.deepEqual(seenBody, {
       kind: "presence",
@@ -128,7 +128,7 @@ describe("#140 Thread Room network helpers", () => {
     assert.equal("author" in (seenBody ?? {}), false, "server derives author; must not send unknown field");
   });
 
-  it("streamTaskThread yields frame, caught_up, live, live_overflow, settled, updates after_seq on reconnect, and stops on settled", async () => {
+  it("streamThread yields frame, caught_up, live, live_overflow, settled, updates after_seq on reconnect, and stops on settled", async () => {
     const requestedUrls: string[] = [];
     let attempt = 0;
 
@@ -188,7 +188,7 @@ describe("#140 Thread Room network helpers", () => {
     });
 
     const events: ThreadStreamEvent[] = [];
-    for await (const evt of streamTaskThread(client, "prj_1", "tsk_42", {
+    for await (const evt of streamThread(client, "prj_1", "tsk_42", {
       afterSeq: 10,
       live: true,
       sleep: async () => {},
@@ -199,11 +199,11 @@ describe("#140 Thread Room network helpers", () => {
     assert.equal(attempt, 2, "must stop cleanly on settled without a 3rd connect");
     assert.equal(
       requestedUrls[0],
-      "https://127.0.0.1:8443/api/v1/projects/prj_1/tasks/tsk_42/thread/stream?after_seq=10&live=true",
+      "https://127.0.0.1:8443/api/v1/projects/prj_1/threads/tsk_42/stream?after_seq=10&live=true",
     );
     assert.equal(
       requestedUrls[1],
-      "https://127.0.0.1:8443/api/v1/projects/prj_1/tasks/tsk_42/thread/stream?after_seq=11&live=true",
+      "https://127.0.0.1:8443/api/v1/projects/prj_1/threads/tsk_42/stream?after_seq=11&live=true",
     );
 
     const expectedSettled = {
@@ -237,7 +237,7 @@ describe("#140 Thread Room network helpers", () => {
     });
   });
 
-  it("streamTaskThread synchronizes Last-Event-ID with caught_up.last_seq on reconnect and rejects invalid IDs / fractional afterSeq", async () => {
+  it("streamThread synchronizes Last-Event-ID with caught_up.last_seq on reconnect and rejects invalid IDs / fractional afterSeq", async () => {
     const requestedUrls: string[] = [];
     const seenLastEventIds: Array<string | null> = [];
     let attempt = 0;
@@ -280,7 +280,7 @@ describe("#140 Thread Room network helpers", () => {
       },
     });
 
-    for await (const _evt of streamTaskThread(client, "prj_1", "tsk_42", {
+    for await (const _evt of streamThread(client, "prj_1", "tsk_42", {
       afterSeq: 10,
       sleep: async () => {},
     })) {
@@ -290,7 +290,7 @@ describe("#140 Thread Room network helpers", () => {
     assert.equal(attempt, 2);
     assert.equal(
       requestedUrls[1],
-      "https://127.0.0.1:8443/api/v1/projects/prj_1/tasks/tsk_42/thread/stream?after_seq=50&live=true",
+      "https://127.0.0.1:8443/api/v1/projects/prj_1/threads/tsk_42/stream?after_seq=50&live=true",
     );
     assert.equal(seenLastEventIds[0], null);
     assert.equal(
@@ -302,7 +302,7 @@ describe("#140 Thread Room network helpers", () => {
     // Reject fractional/negative/non-safe-integer afterSeq
     for (const badSeq of [1.5, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
       await assert.rejects(async () => {
-        for await (const _evt of streamTaskThread(client, "prj_1", "tsk_42", {
+        for await (const _evt of streamThread(client, "prj_1", "tsk_42", {
           afterSeq: badSeq,
         })) {
           // no-op
@@ -310,7 +310,7 @@ describe("#140 Thread Room network helpers", () => {
       }, RangeError);
     }
 
-    // Reject path-traversal projectId / taskId
+    // Reject path-traversal projectId / threadId
     for (const badId of ["", ".", "..", "../etc", "a/b"]) {
       await assert.rejects(
         () => postThreadFrame(client, badId, "tsk_42", { kind: "chat", body: "x" }),
@@ -321,7 +321,7 @@ describe("#140 Thread Room network helpers", () => {
         TypeError,
       );
       await assert.rejects(async () => {
-        for await (const _evt of streamTaskThread(client, badId, "tsk_42")) {
+        for await (const _evt of streamThread(client, badId, "tsk_42")) {
           // no-op
         }
       }, TypeError);

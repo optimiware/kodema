@@ -160,7 +160,7 @@ func TestGatewayHTTP2MultiplexingUnbufferedSSEAndHeaders(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 
 			rc := http.NewResponseController(w)
-			_, _ = io.WriteString(w, "id: cursor-00042\nevent: task.created\ndata: {\"seq\":42}\n\n")
+			_, _ = io.WriteString(w, "id: cursor-00042\nevent: thread.created\ndata: {\"seq\":42}\n\n")
 			_ = rc.Flush()
 
 			select {
@@ -176,7 +176,7 @@ func TestGatewayHTTP2MultiplexingUnbufferedSSEAndHeaders(t *testing.T) {
 			case <-r.Context().Done():
 				return
 			}
-		case "/api/v1/projects/proj-1/tasks":
+		case "/api/v1/projects/proj-1/threads":
 			if r.Method == http.MethodPost {
 				mu.Lock()
 				gotPostCount++
@@ -248,7 +248,7 @@ func TestGatewayHTTP2MultiplexingUnbufferedSSEAndHeaders(t *testing.T) {
 	// Chunk 1 must arrive immediately while the upstream handler is still blocked on releaseChunk2.
 	reader := bufio.NewReader(sseResp.Body)
 	chunk1 := readSSEBlock(t, reader, 2*time.Second)
-	wantChunk1 := "id: cursor-00042\nevent: task.created\ndata: {\"seq\":42}"
+	wantChunk1 := "id: cursor-00042\nevent: thread.created\ndata: {\"seq\":42}"
 	if chunk1 != wantChunk1 {
 		t.Fatalf("chunk 1 = %q; want %q", chunk1, wantChunk1)
 	}
@@ -260,7 +260,7 @@ func TestGatewayHTTP2MultiplexingUnbufferedSSEAndHeaders(t *testing.T) {
 		wg.Add(2)
 		go func(idx int) {
 			defer wg.Done()
-			req, reqErr := http.NewRequestWithContext(sseCtx, http.MethodPost, baseURL+"/api/v1/projects/proj-1/tasks", strings.NewReader(fmt.Sprintf(`{"n":%d}`, idx)))
+			req, reqErr := http.NewRequestWithContext(sseCtx, http.MethodPost, baseURL+"/api/v1/projects/proj-1/threads", strings.NewReader(fmt.Sprintf(`{"n":%d}`, idx)))
 			if reqErr != nil {
 				errCh <- reqErr
 				return
@@ -280,7 +280,7 @@ func TestGatewayHTTP2MultiplexingUnbufferedSSEAndHeaders(t *testing.T) {
 		}(i)
 		go func(idx int) {
 			defer wg.Done()
-			req, reqErr := http.NewRequestWithContext(sseCtx, http.MethodGet, baseURL+"/api/v1/projects/proj-1/tasks", nil)
+			req, reqErr := http.NewRequestWithContext(sseCtx, http.MethodGet, baseURL+"/api/v1/projects/proj-1/threads", nil)
 			if reqErr != nil {
 				errCh <- reqErr
 				return

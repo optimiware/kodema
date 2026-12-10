@@ -34,7 +34,7 @@ func TestRequestResolveWholeRowsOnPostgreSQL(t *testing.T) {
 	}
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "executions", map[string]any{"id": string(executionID)}, map[string]any{
 		"id": string(executionID), "tenant_id": "tenant-1", "project_id": "project-1",
-		"pipeline_id": pgtest.NullValue, "task_id": pgtest.NullValue,
+		"pipeline_id": pgtest.NullValue, "thread_id": pgtest.NullValue,
 		"principal_id": "execution-principal-1", "state": "succeeded", "version": int64(2),
 		"yaml_sha256": seededRequestYAMLSHA(), "snapshot": pgtest.GoldenJSONOf(rawJSON(runningRequestDocument(t))),
 		"token_nonce": pgtest.NullValue, "token_expires_at": pgtest.NullValue,
@@ -53,7 +53,7 @@ func TestRequestResolveWholeRowsOnPostgreSQL(t *testing.T) {
 	})
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "approval_decisions", map[string]any{"id": string(resolved.DecisionID)}, map[string]any{
 		"id": string(resolved.DecisionID), "tenant_id": "tenant-1", "project_id": "project-1",
-		"task_id": pgtest.NullValue, "execution_id": string(executionID), "action_id": string(actionID),
+		"thread_id": pgtest.NullValue, "execution_id": string(executionID), "action_id": string(actionID),
 		"assignment": "role/engineer", "operation": pgtest.NullValue, "resource_id": pgtest.NullValue,
 		"subject":  `{"ref":{"kind":"literal","literal":"refs/heads/main"}}`,
 		"approver": "principal-1", "resolved_at": env.now, "expires_at": env.now.Add(request.DefaultDecisionTTL),

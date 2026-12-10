@@ -72,8 +72,8 @@ func TestJetStreamThreadRoomLifecycle(t *testing.T) {
 	bus := adapter.ThreadBus()
 
 	room := thread.Room{
-		Scope:  projectScope(),
-		TaskID: id.TaskID("task-thread-1"),
+		Scope:    projectScope(),
+		ThreadID: id.ThreadID("task-thread-1"),
 	}
 
 	// Reading an empty room returns immediately without hanging.

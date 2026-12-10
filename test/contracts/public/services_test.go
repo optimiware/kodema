@@ -187,13 +187,13 @@ func TestIndependentServiceAdapters(t *testing.T) {
 // TestServiceAdapterWireTypesAreServedDeclarations pins the service package's
 // wire alignment: every adapter request/result name is an alias of the exact
 // served api declaration, never a private lookalike with its own members. The
-// task.inbox case matters because a private InboxInput that marshals
-// tenant_id, limit and cursor is refused by the strict task.inbox codec (the
+// thread.inbox case matters because a private InboxInput that marshals
+// tenant_id, limit and cursor is refused by the strict thread.inbox codec (the
 // served input carries project_id, kinds and page).
 func TestServiceAdapterWireTypesAreServedDeclarations(t *testing.T) {
 	pairs := map[string][2]reflect.Type{
-		"inbox input":    {reflect.TypeOf(servicekit.InboxInput{}), reflect.TypeOf(api.TaskInboxRequest{})},
-		"inbox result":   {reflect.TypeOf(servicekit.InboxResult{}), reflect.TypeOf(api.TaskInboxResult{})},
+		"inbox input":    {reflect.TypeOf(servicekit.InboxInput{}), reflect.TypeOf(api.ThreadInboxRequest{})},
+		"inbox result":   {reflect.TypeOf(servicekit.InboxResult{}), reflect.TypeOf(api.ThreadInboxResult{})},
 		"inspect input":  {reflect.TypeOf(servicekit.InspectInput{}), reflect.TypeOf(api.ExecutionInspectRequest{})},
 		"inspect result": {reflect.TypeOf(servicekit.InspectResult{}), reflect.TypeOf(api.ExecutionInspectResult{})},
 		"resolve input":  {reflect.TypeOf(servicekit.ResolveInput{}), reflect.TypeOf(api.ExecutionRequestResolveRequest{})},
@@ -206,37 +206,37 @@ func TestServiceAdapterWireTypesAreServedDeclarations(t *testing.T) {
 
 	var codec api.OperationCodec
 	for _, candidate := range api.OperationCodecs() {
-		if candidate.Operation == "task.inbox" {
+		if candidate.Operation == "thread.inbox" {
 			codec = candidate
 			break
 		}
 	}
 	if codec.Operation == "" {
-		t.Fatal("task.inbox codec is missing")
+		t.Fatal("thread.inbox codec is missing")
 	}
 	encoded, err := codec.EncodeRequest(servicekit.InboxInput{ProjectID: "project-1"})
 	if err != nil {
-		t.Fatalf("task.inbox refused the service inbox input: %v", err)
+		t.Fatalf("thread.inbox refused the service inbox input: %v", err)
 	}
 	var wire map[string]json.RawMessage
 	if err := json.Unmarshal(encoded, &wire); err != nil {
-		t.Fatalf("task.inbox input is not a JSON object: %v", err)
+		t.Fatalf("thread.inbox input is not a JSON object: %v", err)
 	}
 	for _, legacy := range []string{"tenant_id", "limit", "cursor"} {
 		if _, present := wire[legacy]; present {
-			t.Errorf("task.inbox input carries the private member %q: %s", legacy, encoded)
+			t.Errorf("thread.inbox input carries the private member %q: %s", legacy, encoded)
 		}
 	}
 	if string(wire["project_id"]) != `"project-1"` {
-		t.Errorf("task.inbox project_id = %s; want \"project-1\"", wire["project_id"])
+		t.Errorf("thread.inbox project_id = %s; want \"project-1\"", wire["project_id"])
 	}
 	decoded, err := codec.DecodeRequest(encoded)
 	if err != nil {
-		t.Fatalf("task.inbox refused its own encoded service input: %v", err)
+		t.Fatalf("thread.inbox refused its own encoded service input: %v", err)
 	}
-	request, ok := decoded.(api.TaskInboxRequest)
+	request, ok := decoded.(api.ThreadInboxRequest)
 	if !ok || request.ProjectID != "project-1" {
-		t.Fatalf("decoded task.inbox request = %#v; want project-1", decoded)
+		t.Fatalf("decoded thread.inbox request = %#v; want project-1", decoded)
 	}
 }
 

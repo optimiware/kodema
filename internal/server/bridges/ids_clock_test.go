@@ -35,9 +35,9 @@ func TestIDsAllocateDistinctTypedIdentities(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPrincipalID: %v", err)
 	}
-	task, err := ids.NewTaskID()
+	task, err := ids.NewThreadID()
 	if err != nil {
-		t.Fatalf("NewTaskID: %v", err)
+		t.Fatalf("NewThreadID: %v", err)
 	}
 	question, err := ids.NewQuestionID()
 	if err != nil {

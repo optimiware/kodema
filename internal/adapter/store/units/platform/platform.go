@@ -56,7 +56,7 @@ const (
 	verificationsTable     = "verifications"
 	approvalDecisionsTable = store.ApprovalDecisionsTable
 	secretsTable           = "secrets"
-	tasksTable             = "tasks"
+	tasksTable             = "threads"
 	pipelinesTable         = "pipelines"
 	idColumn               = "id"
 	principalColumn        = "principal_id"
@@ -81,7 +81,7 @@ const (
 	requestResolvedAtCol   = "request_resolved_at"
 	executionIDColumn      = "execution_id"
 	actionIDColumn         = "action_id"
-	taskIDColumn           = "task_id"
+	threadIDColumn         = "thread_id"
 	serviceIDColumn        = "service_id"
 	bindingIDColumn        = "binding_id"
 	resourceIDColumn       = "resource_id"
@@ -409,7 +409,7 @@ func authorityLocks(
 			add(lock)
 		case authorize.CheckResourceOwnership:
 			add(store.Lock{Table: resourcesTable, IDs: []string{read.TargetID}})
-		case authorize.CheckTaskVersion:
+		case authorize.CheckThreadVersion:
 			lock, err := versionedAuthorityLock(read, tasksTable, lifecycleVersionColumn)
 			if err != nil {
 				return nil, err

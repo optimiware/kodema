@@ -464,22 +464,22 @@ func TestKVEndToEndWorkloadToDownstreamAnd16MiBPayload(t *testing.T) {
 	}
 
 	pipeID := applyPipeline(t, h)
-	createdTask, err := h.invokeKey(t, testToken, "task.create", jsonBody(t, map[string]any{
+	createdTask, err := h.invokeKey(t, testToken, "thread.create", jsonBody(t, map[string]any{
 		"title":       "Plan & review via KV",
 		"pipeline_id": pipeID,
 		"metadata":    map[string]string{"plan_key": planKey},
 	}), "key-task-kv-e2e", map[string]string{"project": testProject})
 	if err != nil {
-		t.Fatalf("task.create with plan_key metadata: %v", err)
+		t.Fatalf("thread.create with plan_key metadata: %v", err)
 	}
-	var taskRes api.TaskCreateResult
+	var taskRes api.ThreadCreateResult
 	decodeResult(t, createdTask, &taskRes)
 
-	readTaskRaw, err := h.invoke(t, "tok-e2e-rev", "task.read", `{}`, map[string]string{"task": taskRes.TaskID})
+	readTaskRaw, err := h.invoke(t, "tok-e2e-rev", "thread.read", `{}`, map[string]string{"thread": taskRes.ThreadID})
 	if err != nil {
-		t.Fatalf("reviewer task.read: %v", err)
+		t.Fatalf("reviewer thread.read: %v", err)
 	}
-	var taskView api.TaskReadResult
+	var taskView api.ThreadReadResult
 	decodeResult(t, readTaskRaw, &taskView)
 	if taskView.Metadata["plan_key"] != planKey {
 		t.Fatalf("task.metadata[plan_key] = %q; want %q", taskView.Metadata["plan_key"], planKey)
@@ -544,7 +544,7 @@ func TestKVEndToEndWorkloadToDownstreamAnd16MiBPayload(t *testing.T) {
 
 	// Regular non-KV operations STILL enforce their tight 1 MiB envelope bound!
 	bigNonKV := bytes.Repeat([]byte(" "), api.MaxRequestBytes+1)
-	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+testProject+"/tasks", bytes.NewReader(bigNonKV))
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+testProject+"/threads", bytes.NewReader(bigNonKV))
 	req2.Header.Set("Authorization", "Bearer "+testToken)
 	rec2 := httptest.NewRecorder()
 	edge.ServeHTTP(rec2, req2)

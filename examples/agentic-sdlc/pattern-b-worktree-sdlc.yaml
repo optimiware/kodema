@@ -22,7 +22,7 @@ inputs:
     default: refs/heads/main
   - key: expected_base
     default: auto
-completes_task: false
+completes_thread: false
 budget:
   max_tokens: 400000
   max_cost_usd: 8.0

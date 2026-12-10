@@ -61,7 +61,7 @@ func testExamplePipelineInvocations(t *testing.T, tools map[string]api.MCPTool) 
 	if invocations == 0 {
 		t.Fatal("no example invokes a served operation; the pipeline example set is empty or the extractor missed every call")
 	}
-	for _, required := range []string{"task.read", "task.ask"} {
+	for _, required := range []string{"thread.read", "thread.ask"} {
 		if !invoked[required] {
 			t.Fatalf("the shipped examples no longer exercise %q; the documented request/response examples regressed", required)
 		}
@@ -81,8 +81,8 @@ func testDocumentedRoutes(t *testing.T, tools map[string]api.MCPTool) {
 			required: []string{
 				"execution.action.outputs",
 				"execution.request.resolve",
-				"task.ask",
-				"task.reply",
+				"thread.ask",
+				"thread.reply",
 				"actor.verify",
 				"execution.inspect",
 			},

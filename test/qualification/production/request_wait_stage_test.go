@@ -32,7 +32,7 @@ import (
 // not a failure), and the credential capture polls the execution/action-labelled
 // Secret for a bounded 60 s because the public running state can precede the
 // adapter's Secret write. A refusal names its public operation: the attempt-4
-// stage run failed on an unlabelled task.inbox invalid_input that turned out to
+// stage run failed on an unlabelled thread.inbox invalid_input that turned out to
 // be a page limit above the served inbox bound; a later attempt-4 run failed
 // the capture on a single unlucky Secret read; the third attempt-4 run failed a
 // 1-minute workload predicate that required the completed pre-wait Job and Pod

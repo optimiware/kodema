@@ -8,12 +8,12 @@ repair=${SMOKE_REPAIR_MARKER:?}
 success=${SMOKE_SUCCESS_MARKER:?}
 failure=${SMOKE_FAILURE_MARKER:?}
 scratch=/workspace/retry-scratch
-test -f /kodema/task.json
+test -f /kodema/thread.json
 if python3 - "$repair" <<'PY'
 import json
 import sys
 
-messages = json.load(open("/kodema/task.json"))
+messages = json.load(open("/kodema/thread.json"))
 want = sys.argv[1]
 raise SystemExit(0 if any(isinstance(m, dict) and m.get("body") == want for m in messages) else 1)
 PY
@@ -23,7 +23,7 @@ then
 		exit 1
 	}
 	printf '%s\n' "$success"
-	# Keep the task open long enough for the identical task.start replay to
+	# Keep the task open long enough for the identical thread.start replay to
 	# converge on this execution rather than on a completed task.
 	sleep 5
 	exit 0

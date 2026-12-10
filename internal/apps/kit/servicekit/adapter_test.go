@@ -41,12 +41,12 @@ func newAdapterFixtureForService(t *testing.T, kind servicekit.ServiceKind, serv
 	t.Helper()
 	log := &callLog{}
 	handler := &fakeHandler{log: log}
-	handler.inboxFunc = func(api.TaskInboxRequest) (api.TaskInboxResult, error) {
+	handler.inboxFunc = func(api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
 		items := make([]api.InboxItem, 0, len(requests))
 		for _, request := range requests {
 			items = append(items, request.inboxItem())
 		}
-		return api.TaskInboxResult{Items: items}, nil
+		return api.ThreadInboxResult{Items: items}, nil
 	}
 	handler.inspectFunc = func(input api.ExecutionInspectRequest) (api.ExecutionInspectResult, error) {
 		for _, request := range requests {
@@ -76,7 +76,7 @@ func (fixture *adapterFixture) run(t *testing.T) error {
 	return fixture.adapter.RunOnce(context.Background())
 }
 
-func inboxCursor(input api.TaskInboxRequest) string {
+func inboxCursor(input api.ThreadInboxRequest) string {
 	if input.Page == nil {
 		return ""
 	}
@@ -114,16 +114,16 @@ func runBounded(t *testing.T, adapter *servicekit.Adapter) error {
 }
 
 // TestServedBoundaryAcceptsServedDTOs is fixture sanity evidence: the scripted
-// boundary accepts a correctly shaped served task.inbox request and returns a
+// boundary accepts a correctly shaped served thread.inbox request and returns a
 // result the real codec decodes. It proves the red adapter tests fail on the
 // missing implementation, not on a broken fake.
 func TestServedBoundaryAcceptsServedDTOs(t *testing.T) {
 	request := validServedRequest()
 	handler := &fakeHandler{log: &callLog{}}
-	handler.inboxFunc = func(api.TaskInboxRequest) (api.TaskInboxResult, error) {
-		return api.TaskInboxResult{Items: []api.InboxItem{request.inboxItem()}}, nil
+	handler.inboxFunc = func(api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
+		return api.ThreadInboxResult{Items: []api.InboxItem{request.inboxItem()}}, nil
 	}
-	input, err := json.Marshal(api.TaskInboxRequest{
+	input, err := json.Marshal(api.ThreadInboxRequest{
 		ProjectID: string(testProject),
 		Kinds:     []string{"request"},
 		Page:      &api.Page{Limit: api.DefaultPageLimit},
@@ -136,19 +136,19 @@ func TestServedBoundaryAcceptsServedDTOs(t *testing.T) {
 		Request:   api.Request{Input: input},
 	})
 	if err != nil {
-		t.Fatalf("served boundary refused a valid task.inbox request: %v", err)
+		t.Fatalf("served boundary refused a valid thread.inbox request: %v", err)
 	}
 	codec, ok := servedCodecs[servicekit.OperationInbox]
 	if !ok {
-		t.Fatal("task.inbox codec is missing")
+		t.Fatal("thread.inbox codec is missing")
 	}
 	decoded, err := codec.DecodeResult(result.Body)
 	if err != nil {
 		t.Fatalf("decode served inbox result: %v", err)
 	}
-	inbox, ok := decoded.(api.TaskInboxResult)
+	inbox, ok := decoded.(api.ThreadInboxResult)
 	if !ok {
-		t.Fatalf("decoded inbox result has type %T; want api.TaskInboxResult", decoded)
+		t.Fatalf("decoded inbox result has type %T; want api.ThreadInboxResult", decoded)
 	}
 	if len(inbox.Items) != 1 || inbox.Items[0].ExecutionID != request.executionID {
 		t.Fatalf("served inbox items = %+v; want the fixture request", inbox.Items)
@@ -160,7 +160,7 @@ func TestAdapterStartupResolvesRetainedRequest(t *testing.T) {
 	fixture := newAdapterFixture(t, servicekit.KindEmail, request)
 
 	// No notification at all: the startup current-request scan must still find
-	// the retained request through the served task.inbox operation.
+	// the retained request through the served thread.inbox operation.
 	if err := fixture.run(t); err != nil {
 		t.Fatalf("RunOnce: %v", err)
 	}
@@ -233,18 +233,18 @@ func TestAdapterStopsRepeatingInboxCursors(t *testing.T) {
 
 		fixture := newAdapterFixture(t, servicekit.KindEmail, first, second)
 		calls := 0
-		fixture.handler.inboxFunc = func(input api.TaskInboxRequest) (api.TaskInboxResult, error) {
+		fixture.handler.inboxFunc = func(input api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
 			calls++
 			if calls > 10 {
-				return api.TaskInboxResult{}, fmt.Errorf("the scan did not stop a repeating cursor")
+				return api.ThreadInboxResult{}, fmt.Errorf("the scan did not stop a repeating cursor")
 			}
 			switch inboxCursor(input) {
 			case "":
-				return api.TaskInboxResult{Items: []api.InboxItem{first.inboxItem()}, NextCursor: "page-a"}, nil
+				return api.ThreadInboxResult{Items: []api.InboxItem{first.inboxItem()}, NextCursor: "page-a"}, nil
 			case "page-a":
-				return api.TaskInboxResult{Items: []api.InboxItem{second.inboxItem()}, NextCursor: "page-a"}, nil
+				return api.ThreadInboxResult{Items: []api.InboxItem{second.inboxItem()}, NextCursor: "page-a"}, nil
 			}
-			return api.TaskInboxResult{}, fmt.Errorf("unexpected cursor %q", inboxCursor(input))
+			return api.ThreadInboxResult{}, fmt.Errorf("unexpected cursor %q", inboxCursor(input))
 		}
 
 		if err := runBounded(t, fixture.adapter); err != nil {
@@ -266,20 +266,20 @@ func TestAdapterStopsRepeatingInboxCursors(t *testing.T) {
 
 		fixture := newAdapterFixture(t, servicekit.KindEmail, first, second, third)
 		calls := 0
-		fixture.handler.inboxFunc = func(input api.TaskInboxRequest) (api.TaskInboxResult, error) {
+		fixture.handler.inboxFunc = func(input api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
 			calls++
 			if calls > 10 {
-				return api.TaskInboxResult{}, fmt.Errorf("the scan did not stop a cursor cycle")
+				return api.ThreadInboxResult{}, fmt.Errorf("the scan did not stop a cursor cycle")
 			}
 			switch inboxCursor(input) {
 			case "":
-				return api.TaskInboxResult{Items: []api.InboxItem{first.inboxItem()}, NextCursor: "page-a"}, nil
+				return api.ThreadInboxResult{Items: []api.InboxItem{first.inboxItem()}, NextCursor: "page-a"}, nil
 			case "page-a":
-				return api.TaskInboxResult{Items: []api.InboxItem{second.inboxItem()}, NextCursor: "page-b"}, nil
+				return api.ThreadInboxResult{Items: []api.InboxItem{second.inboxItem()}, NextCursor: "page-b"}, nil
 			case "page-b":
-				return api.TaskInboxResult{Items: []api.InboxItem{third.inboxItem()}, NextCursor: "page-a"}, nil
+				return api.ThreadInboxResult{Items: []api.InboxItem{third.inboxItem()}, NextCursor: "page-a"}, nil
 			}
-			return api.TaskInboxResult{}, fmt.Errorf("unexpected cursor %q", inboxCursor(input))
+			return api.ThreadInboxResult{}, fmt.Errorf("unexpected cursor %q", inboxCursor(input))
 		}
 
 		if err := runBounded(t, fixture.adapter); err != nil {
@@ -314,14 +314,14 @@ func TestAdapterFollowsInboxCursorAcrossPages(t *testing.T) {
 	second.actionID = "action-2"
 
 	fixture := newAdapterFixture(t, servicekit.KindEmail, first, second)
-	fixture.handler.inboxFunc = func(input api.TaskInboxRequest) (api.TaskInboxResult, error) {
+	fixture.handler.inboxFunc = func(input api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
 		switch inboxCursor(input) {
 		case "":
-			return api.TaskInboxResult{Items: []api.InboxItem{first.inboxItem()}, NextCursor: "page-2"}, nil
+			return api.ThreadInboxResult{Items: []api.InboxItem{first.inboxItem()}, NextCursor: "page-2"}, nil
 		case "page-2":
-			return api.TaskInboxResult{Items: []api.InboxItem{second.inboxItem()}}, nil
+			return api.ThreadInboxResult{Items: []api.InboxItem{second.inboxItem()}}, nil
 		}
-		return api.TaskInboxResult{}, fmt.Errorf("unexpected cursor %q", inboxCursor(input))
+		return api.ThreadInboxResult{}, fmt.Errorf("unexpected cursor %q", inboxCursor(input))
 	}
 
 	if err := fixture.run(t); err != nil {
@@ -764,8 +764,8 @@ func TestAdapterIdempotencyKeyBoundedForLongScope(t *testing.T) {
 	request.actionID = long
 
 	handler := &fakeHandler{log: &callLog{}}
-	handler.inboxFunc = func(api.TaskInboxRequest) (api.TaskInboxResult, error) {
-		return api.TaskInboxResult{Items: []api.InboxItem{request.inboxItem()}}, nil
+	handler.inboxFunc = func(api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
+		return api.ThreadInboxResult{Items: []api.InboxItem{request.inboxItem()}}, nil
 	}
 	handler.inspectFunc = func(api.ExecutionInspectRequest) (api.ExecutionInspectResult, error) {
 		return request.inspectResult(), nil
@@ -963,7 +963,7 @@ func TestAdapterRunScansAtStartupAndPeriodically(t *testing.T) {
 }
 
 // TestResponderUsesServedInboxCodec proves the responder discovers and decodes
-// the real served task.inbox request/result pair. The scripted boundary uses
+// the real served thread.inbox request/result pair. The scripted boundary uses
 // the real operation codecs, so the legacy flat tenant_id/page request is
 // refused as an unknown field and the legacy "assignments" result decodes to
 // zero items.
@@ -995,7 +995,7 @@ func TestResponderUsesServedInboxCodec(t *testing.T) {
 		mismatch := newAdapterFixture(t, servicekit.KindResponder, request)
 		mismatch.handler.resultOperation = servicekit.OperationInspect
 		if err := mismatch.run(t); err == nil {
-			t.Fatal("RunOnce accepted a task.inbox result that claimed another operation")
+			t.Fatal("RunOnce accepted a thread.inbox result that claimed another operation")
 		}
 		if mismatch.handler.resolveCount() != 0 {
 			t.Fatal("a mismatched result operation still produced an answer")
@@ -1046,7 +1046,7 @@ func TestResponderRejectsMalformedInboxResult(t *testing.T) {
 				servicekit.OperationInbox: json.RawMessage(body),
 			}
 			if err := fixture.run(t); err == nil {
-				t.Fatalf("RunOnce accepted a malformed task.inbox result: %s", body)
+				t.Fatalf("RunOnce accepted a malformed thread.inbox result: %s", body)
 			}
 			if inspects := fixture.handler.inspectCalls(); len(inspects) != 0 {
 				t.Fatalf("inspect calls = %d; want none before the inbox result decodes", len(inspects))
@@ -1068,10 +1068,10 @@ func TestResponderUsesBothCurrentVersions(t *testing.T) {
 	request.executionVersion = 4
 	request.actionVersion = 7
 	fixture := newAdapterFixture(t, servicekit.KindResponder, request)
-	fixture.handler.inboxFunc = func(api.TaskInboxRequest) (api.TaskInboxResult, error) {
+	fixture.handler.inboxFunc = func(api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
 		item := request.inboxItem()
 		item.Version = 2 // the scanned action version is stale
-		return api.TaskInboxResult{Items: []api.InboxItem{item}}, nil
+		return api.ThreadInboxResult{Items: []api.InboxItem{item}}, nil
 	}
 
 	if err := fixture.run(t); err != nil {
@@ -1179,7 +1179,7 @@ func TestResponderRejectsOtherServiceAndHumanAssignment(t *testing.T) {
 
 // TestResponderScopeIsExactServiceRequest proves the scope filter is an exact,
 // case-sensitive request assignment to the adapter's own service. Case
-// variants, suffix near-misses and a waiting_task item assigned to the same
+// variants, suffix near-misses and a waiting_thread item assigned to the same
 // service are never inspected or resolved.
 func TestResponderScopeIsExactServiceRequest(t *testing.T) {
 	ours := validServedRequest()
@@ -1206,8 +1206,8 @@ func TestResponderScopeIsExactServiceRequest(t *testing.T) {
 	shortSuffix.assignment = "service/responder-sv"
 
 	waiting := api.InboxItem{
-		Kind:             "waiting_task",
-		TaskID:           "task-1",
+		Kind:             "waiting_thread",
+		ThreadID:         "task-1",
 		Assignment:       "service/responder-svc",
 		QuestionID:       "question-1",
 		Question:         "proceed?",
@@ -1217,8 +1217,8 @@ func TestResponderScopeIsExactServiceRequest(t *testing.T) {
 	}
 
 	fixture := newAdapterFixtureForService(t, servicekit.KindResponder, id.PrincipalID("responder-svc"), ours)
-	fixture.handler.inboxFunc = func(api.TaskInboxRequest) (api.TaskInboxResult, error) {
-		return api.TaskInboxResult{Items: []api.InboxItem{
+	fixture.handler.inboxFunc = func(api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
+		return api.ThreadInboxResult{Items: []api.InboxItem{
 			ours.inboxItem(),
 			caseVariant.inboxItem(),
 			upperID.inboxItem(),
@@ -1361,8 +1361,8 @@ func TestAdapterFailResolutionSanitizesDiagnosticNote(t *testing.T) {
 	request := validServedRequest()
 	log := &callLog{}
 	handler := &fakeHandler{log: log}
-	handler.inboxFunc = func(api.TaskInboxRequest) (api.TaskInboxResult, error) {
-		return api.TaskInboxResult{Items: []api.InboxItem{request.inboxItem()}}, nil
+	handler.inboxFunc = func(api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
+		return api.ThreadInboxResult{Items: []api.InboxItem{request.inboxItem()}}, nil
 	}
 	handler.inspectFunc = func(api.ExecutionInspectRequest) (api.ExecutionInspectResult, error) {
 		return request.inspectResult(), nil
@@ -1445,12 +1445,12 @@ func TestAdapterRunWakesImmediatelyOnLiveSSEEvent(t *testing.T) {
 	handler := &fakeHandler{log: log, resolved: make(chan struct{}, 4)}
 
 	arrived := make(chan struct{})
-	handler.inboxFunc = func(api.TaskInboxRequest) (api.TaskInboxResult, error) {
+	handler.inboxFunc = func(api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
 		select {
 		case <-arrived:
-			return api.TaskInboxResult{Items: []api.InboxItem{request.inboxItem()}}, nil
+			return api.ThreadInboxResult{Items: []api.InboxItem{request.inboxItem()}}, nil
 		default:
-			return api.TaskInboxResult{}, nil
+			return api.ThreadInboxResult{}, nil
 		}
 	}
 	handler.inspectFunc = func(api.ExecutionInspectRequest) (api.ExecutionInspectResult, error) {
@@ -1520,8 +1520,8 @@ func (streamer *failingNextEventStreamer) Close() error { return nil }
 func TestAdapterRunEventStreamBacksOffOnImmediateNextFailure(t *testing.T) {
 	log := &callLog{}
 	handler := &fakeHandler{log: log}
-	handler.inboxFunc = func(api.TaskInboxRequest) (api.TaskInboxResult, error) {
-		return api.TaskInboxResult{}, nil
+	handler.inboxFunc = func(api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
+		return api.ThreadInboxResult{}, nil
 	}
 	streamer := &failingNextEventStreamer{dialCh: make(chan time.Time, 8)}
 	config := validAdapterConfig(handler, &fakeEventSource{}, &fakeClock{now: testNow})

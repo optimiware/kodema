@@ -12,7 +12,7 @@ import (
 // prepareContextExecution builds a queued execution whose snapshot carries
 // literal pipeline env defaults and a task identity, and whose build action
 // overrides one default and adds one action-only entry.
-func prepareContextExecution(executionID, workspaceID string, taskID id.TaskID, task []byte, taskFiles map[string][]byte) engine.Execution {
+func prepareContextExecution(executionID, workspaceID string, threadID id.ThreadID, task []byte, taskFiles map[string][]byte) engine.Execution {
 	build := containerAction("act-build", "build", 0, time.Hour)
 	build.Container.Definition.Env = []definition.EnvVar{
 		{Name: "BUILD_MODE", Value: "action-release"},
@@ -45,7 +45,7 @@ func prepareContextExecution(executionID, workspaceID string, taskID id.TaskID, 
 			YAML:      []byte("name: prepare-context\n"),
 			Inputs:    map[string]string{"repository": "example/repo"},
 			Task:      task,
-			TaskID:    taskID,
+			ThreadID:  threadID,
 			TaskFiles: taskFiles,
 		}),
 		Actions:       []engine.Action{build},
@@ -79,8 +79,8 @@ func TestPrepareRequestCarriesPrepareContext(t *testing.T) {
 	if request.ActionName == id.ActionName(request.Identity.ActionID) {
 		t.Fatalf("prepare action name = %q; must be the slug, not the action id %q", request.ActionName, request.Identity.ActionID)
 	}
-	if request.TaskID != id.TaskID("task-1") {
-		t.Fatalf("prepare task id = %q; want task-1", request.TaskID)
+	if request.ThreadID != id.ThreadID("task-1") {
+		t.Fatalf("prepare task id = %q; want task-1", request.ThreadID)
 	}
 	if string(request.TaskFiles["title"]) != "Implement issue 40" {
 		t.Fatalf("prepare task files = %v; want title=%q", request.TaskFiles, "Implement issue 40")
@@ -130,10 +130,10 @@ func TestPrepareRequestCarriesPrepareContext(t *testing.T) {
 	}
 }
 
-// TestPrepareRequestOmitsTaskIDWhenTaskFree proves a task-free execution sends
+// TestPrepareRequestOmitsThreadIDWhenTaskFree proves a thread-free execution sends
 // an empty task identity and no task bytes.
-func TestPrepareRequestOmitsTaskIDWhenTaskFree(t *testing.T) {
-	execution := prepareContextExecution("exec-prepare-task-free", "ws-prepare-task-free", "", nil, nil)
+func TestPrepareRequestOmitsThreadIDWhenTaskFree(t *testing.T) {
+	execution := prepareContextExecution("exec-prepare-thread-free", "ws-prepare-thread-free", "", nil, nil)
 	h := newHarness(t, execution)
 
 	h.reconcileUntil("build running", 8, func(candidate engine.Execution) bool {
@@ -144,13 +144,13 @@ func TestPrepareRequestOmitsTaskIDWhenTaskFree(t *testing.T) {
 	if request.ActionName != id.ActionName("build") {
 		t.Fatalf("prepare action name = %q; want build", request.ActionName)
 	}
-	if request.TaskID != "" {
-		t.Fatalf("task-free prepare task id = %q; want empty", request.TaskID)
+	if request.ThreadID != "" {
+		t.Fatalf("thread-free prepare task id = %q; want empty", request.ThreadID)
 	}
 	if len(request.Task) != 0 {
-		t.Fatalf("task-free prepare task bytes = %q; want none", request.Task)
+		t.Fatalf("thread-free prepare task bytes = %q; want none", request.Task)
 	}
 	if len(request.TaskFiles) != 0 {
-		t.Fatalf("task-free prepare task files = %v; want none", request.TaskFiles)
+		t.Fatalf("thread-free prepare task files = %v; want none", request.TaskFiles)
 	}
 }

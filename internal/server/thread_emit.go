@@ -16,7 +16,6 @@ import (
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/identity"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/fault"
@@ -49,7 +48,7 @@ type threadEmitItem struct {
 }
 
 type threadEmitComment struct {
-	taskID         id.TaskID
+	threadID       id.ThreadID
 	contentVersion uint64
 	principal      identity.Principal
 	body           string
@@ -117,19 +116,19 @@ func newThreadEmitter(cfg threadEmitterConfig) (*threadEmitter, error) {
 	return emitter, nil
 }
 
-// EmitTaskComment enqueues a committed task.comment for asynchronous projection
+// EmitThreadComment enqueues a committed thread.comment for asynchronous projection
 // into the task's live thread room as a durable chat frame with authoritative
 // author and normalized KV URI refs. It never blocks callers and degrades
 // gracefully if NATS/ThreadBus is unavailable.
-func (e *threadEmitter) EmitTaskComment(
+func (e *threadEmitter) EmitThreadComment(
 	scope tenancy.Scope,
-	taskID id.TaskID,
+	threadID id.ThreadID,
 	contentVersion uint64,
 	principal identity.Principal,
 	body string,
 	refs []string,
 ) {
-	if e == nil || !scope.ProjectScoped() || scope.Validate() != nil || taskID == "" || strings.TrimSpace(body) == "" {
+	if e == nil || !scope.ProjectScoped() || scope.Validate() != nil || threadID == "" || strings.TrimSpace(body) == "" {
 		return
 	}
 	e.mu.RLock()
@@ -144,7 +143,7 @@ func (e *threadEmitter) EmitTaskComment(
 		at = time.Now().UTC()
 	}
 	comment := &threadEmitComment{
-		taskID:         taskID,
+		threadID:       threadID,
 		contentVersion: contentVersion,
 		principal:      principal,
 		body:           body,
@@ -155,7 +154,7 @@ func (e *threadEmitter) EmitTaskComment(
 	case e.queue <- threadEmitItem{scope: scope, comment: comment}:
 	default:
 		e.logger.Warn("thread emitter queue full; dropping task comment projection",
-			"task_id", string(taskID),
+			"thread_id", string(threadID),
 			"content_version", contentVersion,
 			"tenant_id", string(scope.TenantID),
 			"project_id", string(scope.ProjectID))
@@ -254,7 +253,7 @@ func (e *threadEmitter) worker() {
 }
 
 func (e *threadEmitter) handleComment(ctx context.Context, scope tenancy.Scope, comment threadEmitComment) {
-	parsedTaskID, err := id.ParseTaskID(string(comment.taskID))
+	parsedThreadID, err := id.ParseThreadID(string(comment.threadID))
 	if err != nil {
 		return
 	}
@@ -264,14 +263,14 @@ func (e *threadEmitter) handleComment(ctx context.Context, scope tenancy.Scope, 
 	}
 	refs := normalizeEmitterRefs(comment.refs)
 	meta := map[string]string{
-		"event": "task.comment",
+		"event": "thread.comment",
 	}
-	frameID := fmt.Sprintf("comment-%s-v%d", parsedTaskID, comment.contentVersion)
+	frameID := fmt.Sprintf("comment-%s-v%d", parsedThreadID, comment.contentVersion)
 	if len(frameID) > thread.MaxIDBytes {
 		sum := sha256.Sum256([]byte(frameID))
 		frameID = "comment-" + hex.EncodeToString(sum[:24])
 	}
-	room := thread.Room{Scope: scope, TaskID: parsedTaskID}
+	room := thread.Room{Scope: scope, ThreadID: parsedThreadID}
 	frame := thread.Frame{
 		ID:     frameID,
 		TS:     comment.at.UTC(),
@@ -283,7 +282,7 @@ func (e *threadEmitter) handleComment(ctx context.Context, scope tenancy.Scope, 
 	}
 	if _, err := e.bus.PublishFrame(ctx, room, frame); err != nil {
 		e.logger.Warn("thread comment frame publish failed",
-			"task_id", string(parsedTaskID),
+			"thread_id", string(parsedThreadID),
 			"content_version", comment.contentVersion,
 			"tenant_id", string(scope.TenantID),
 			"project_id", string(scope.ProjectID),
@@ -293,31 +292,31 @@ func (e *threadEmitter) handleComment(ctx context.Context, scope tenancy.Scope, 
 
 func (e *threadEmitter) handleEvent(ctx context.Context, scope tenancy.Scope, env event.Envelope) {
 	switch env.Type {
-	case event.TypeTaskQuestion:
-		e.emitTaskQuestionEvent(ctx, scope, env)
+	case event.TypeThreadQuestion:
+		e.emitThreadQuestionEvent(ctx, scope, env)
 
-	case event.TypeTaskReply:
+	case event.TypeThreadReply:
 		e.emitTaskReplyEvent(ctx, scope, env)
 
-	case event.TypeTaskCompleted:
+	case event.TypeThreadCompleted:
 		if e.settler == nil {
 			return
 		}
-		taskID, err := id.ParseTaskID(env.SubjectID)
+		threadID, err := id.ParseThreadID(env.SubjectID)
 		if err != nil {
 			return
 		}
-		e.settler.Trigger(scope, taskID, task.StateDone)
+		e.settler.Trigger(scope, threadID, thread.StateDone)
 
-	case event.TypeTaskCancelled:
+	case event.TypeThreadCancelled:
 		if e.settler == nil {
 			return
 		}
-		taskID, err := id.ParseTaskID(env.SubjectID)
+		threadID, err := id.ParseThreadID(env.SubjectID)
 		if err != nil {
 			return
 		}
-		e.settler.Trigger(scope, taskID, task.StateCancelled)
+		e.settler.Trigger(scope, threadID, thread.StateCancelled)
 
 	case event.TypeExecutionStarted,
 		event.TypeExecutionSucceeded,
@@ -334,7 +333,7 @@ func (e *threadEmitter) handleEvent(ctx context.Context, scope tenancy.Scope, en
 }
 
 type emitterEventPayload struct {
-	TaskID        string                 `json:"task_id,omitempty"`
+	ThreadID      string                 `json:"thread_id,omitempty"`
 	ExecutionID   string                 `json:"execution_id,omitempty"`
 	ActionID      string                 `json:"action_id,omitempty"`
 	QuestionID    string                 `json:"question_id,omitempty"`
@@ -375,8 +374,8 @@ func (e *threadEmitter) emitExecutionEvent(ctx context.Context, scope tenancy.Sc
 	if execID == "" {
 		execID = env.SubjectID
 	}
-	taskID := e.resolveTaskID(ctx, scope, payload.TaskID, execID)
-	if taskID == "" {
+	threadID := e.resolveThreadID(ctx, scope, payload.ThreadID, execID)
+	if threadID == "" {
 		return
 	}
 
@@ -395,7 +394,7 @@ func (e *threadEmitter) emitExecutionEvent(ctx context.Context, scope tenancy.Sc
 	body := formatExecutionBody(execID, state, payload.FailureKind, payload.Reason)
 	refs := extractThreadRefs(payload)
 
-	e.publishSystemFrame(ctx, scope, taskID, env, thread.KindCI, body, refs, meta)
+	e.publishSystemFrame(ctx, scope, threadID, env, thread.KindCI, body, refs, meta)
 }
 
 func (e *threadEmitter) emitActionTransitionEvent(ctx context.Context, scope tenancy.Scope, env event.Envelope) {
@@ -425,8 +424,8 @@ func (e *threadEmitter) emitActionTransitionEvent(ctx context.Context, scope ten
 		execID = env.SubjectID
 	}
 
-	taskID := e.resolveTaskID(ctx, scope, payload.TaskID, execID)
-	if taskID == "" {
+	threadID := e.resolveThreadID(ctx, scope, payload.ThreadID, execID)
+	if threadID == "" {
 		return
 	}
 
@@ -441,7 +440,7 @@ func (e *threadEmitter) emitActionTransitionEvent(ctx context.Context, scope ten
 	body := formatActionBody(actionID, execID, payload.State)
 	refs := extractThreadRefs(payload)
 
-	e.publishSystemFrame(ctx, scope, taskID, env, thread.KindCI, body, refs, meta)
+	e.publishSystemFrame(ctx, scope, threadID, env, thread.KindCI, body, refs, meta)
 }
 
 func (e *threadEmitter) emitRequestResolvedEvent(ctx context.Context, scope tenancy.Scope, env event.Envelope) {
@@ -450,8 +449,8 @@ func (e *threadEmitter) emitRequestResolvedEvent(ctx context.Context, scope tena
 	if execID == "" {
 		execID = env.SubjectID
 	}
-	taskID := e.resolveTaskID(ctx, scope, payload.TaskID, execID)
-	if taskID == "" {
+	threadID := e.resolveThreadID(ctx, scope, payload.ThreadID, execID)
+	if threadID == "" {
 		return
 	}
 
@@ -481,11 +480,11 @@ func (e *threadEmitter) emitRequestResolvedEvent(ctx context.Context, scope tena
 	refs := extractThreadRefs(payload)
 	author := formatEmitterAuthor(payload.ActorKind, id.PrincipalID(payload.Actor))
 
-	e.publishAuthoredFrame(ctx, scope, taskID, env, thread.KindDecision, author, nil, body, refs, meta)
+	e.publishAuthoredFrame(ctx, scope, threadID, env, thread.KindDecision, author, nil, body, refs, meta)
 }
 
-func (e *threadEmitter) emitTaskQuestionEvent(ctx context.Context, scope tenancy.Scope, env event.Envelope) {
-	taskID, err := id.ParseTaskID(env.SubjectID)
+func (e *threadEmitter) emitThreadQuestionEvent(ctx context.Context, scope tenancy.Scope, env event.Envelope) {
+	threadID, err := id.ParseThreadID(env.SubjectID)
 	if err != nil {
 		return
 	}
@@ -504,11 +503,11 @@ func (e *threadEmitter) emitTaskQuestionEvent(ctx context.Context, scope tenancy
 	}
 	refs := normalizeEmitterRefs(payload.References)
 	author := formatEmitterAuthor(payload.ActorKind, env.Source.PrincipalID)
-	e.publishAuthoredFrame(ctx, scope, taskID, env, thread.KindChat, author, mentions, body, refs, meta)
+	e.publishAuthoredFrame(ctx, scope, threadID, env, thread.KindChat, author, mentions, body, refs, meta)
 }
 
 func (e *threadEmitter) emitTaskReplyEvent(ctx context.Context, scope tenancy.Scope, env event.Envelope) {
-	taskID, err := id.ParseTaskID(env.SubjectID)
+	threadID, err := id.ParseThreadID(env.SubjectID)
 	if err != nil {
 		return
 	}
@@ -522,7 +521,7 @@ func (e *threadEmitter) emitTaskReplyEvent(ctx context.Context, scope tenancy.Sc
 	setThreadMeta(meta, "question_id", payload.QuestionID)
 	setThreadMeta(meta, "execution_id", payload.ExecutionID)
 	author := formatEmitterAuthor(payload.ActorKind, env.Source.PrincipalID)
-	e.publishAuthoredFrame(ctx, scope, taskID, env, thread.KindChat, author, nil, body, nil, meta)
+	e.publishAuthoredFrame(ctx, scope, threadID, env, thread.KindChat, author, nil, body, nil, meta)
 }
 
 func formatEmitterAuthor(kind identity.PrincipalKind, principalID id.PrincipalID) string {
@@ -573,9 +572,9 @@ func normalizeEmitterRefs(rawRefs []string) []string {
 	return out
 }
 
-func (e *threadEmitter) resolveTaskID(ctx context.Context, scope tenancy.Scope, payloadTaskID, execID string) id.TaskID {
-	if payloadTaskID != "" {
-		if parsed, err := id.ParseTaskID(payloadTaskID); err == nil {
+func (e *threadEmitter) resolveThreadID(ctx context.Context, scope tenancy.Scope, payloadThreadID, execID string) id.ThreadID {
+	if payloadThreadID != "" {
+		if parsed, err := id.ParseThreadID(payloadThreadID); err == nil {
 			return parsed
 		}
 	}
@@ -587,10 +586,10 @@ func (e *threadEmitter) resolveTaskID(ctx context.Context, scope tenancy.Scope, 
 		return ""
 	}
 	info, err := e.executions.ReadExecutionInfo(ctx, parsedExec)
-	if err != nil || info.Scope != scope || info.TaskID == "" {
+	if err != nil || info.Scope != scope || info.ThreadID == "" {
 		return ""
 	}
-	if parsed, err := id.ParseTaskID(string(info.TaskID)); err == nil {
+	if parsed, err := id.ParseThreadID(string(info.ThreadID)); err == nil {
 		return parsed
 	}
 	return ""
@@ -599,20 +598,20 @@ func (e *threadEmitter) resolveTaskID(ctx context.Context, scope tenancy.Scope, 
 func (e *threadEmitter) publishSystemFrame(
 	ctx context.Context,
 	scope tenancy.Scope,
-	taskID id.TaskID,
+	threadID id.ThreadID,
 	env event.Envelope,
 	kind thread.Kind,
 	body string,
 	refs []string,
 	meta map[string]string,
 ) {
-	e.publishAuthoredFrame(ctx, scope, taskID, env, kind, thread.SystemAuthor, nil, body, refs, meta)
+	e.publishAuthoredFrame(ctx, scope, threadID, env, kind, thread.SystemAuthor, nil, body, refs, meta)
 }
 
 func (e *threadEmitter) publishAuthoredFrame(
 	ctx context.Context,
 	scope tenancy.Scope,
-	taskID id.TaskID,
+	threadID id.ThreadID,
 	env event.Envelope,
 	kind thread.Kind,
 	author string,
@@ -632,7 +631,7 @@ func (e *threadEmitter) publishAuthoredFrame(
 	if author == "" {
 		author = thread.SystemAuthor
 	}
-	room := thread.Room{Scope: scope, TaskID: taskID}
+	room := thread.Room{Scope: scope, ThreadID: threadID}
 	frame := thread.Frame{
 		ID:       emitterEventFrameID(env.ID),
 		TS:       ts,
@@ -649,17 +648,17 @@ func (e *threadEmitter) publishAuthoredFrame(
 			"event_type", string(env.Type),
 			"tenant_id", string(scope.TenantID),
 			"project_id", string(scope.ProjectID),
-			"task_id", string(taskID),
+			"thread_id", string(threadID),
 			"error", err)
 	}
 }
 
 func isThreadRelevantEvent(t event.Type) bool {
 	switch t {
-	case event.TypeTaskQuestion,
-		event.TypeTaskReply,
-		event.TypeTaskCompleted,
-		event.TypeTaskCancelled,
+	case event.TypeThreadQuestion,
+		event.TypeThreadReply,
+		event.TypeThreadCompleted,
+		event.TypeThreadCancelled,
 		event.TypeExecutionStarted,
 		event.TypeExecutionSucceeded,
 		event.TypeExecutionFailed,
@@ -742,32 +741,32 @@ func formatRequestResolvedBody(actionID, outcome, actor, note string) string {
 	return base
 }
 
-// threadConversationReader adapts thread.ThreadBus to task.ThreadSnapshotReader
+// threadConversationReader adapts thread.ThreadBus to thread.ThreadSnapshotReader
 // so execution admission snapshots bounded conversational frames from the live
-// thread room into /kodema/task.json, falling back gracefully when unavailable.
+// thread room into /kodema/thread.json, falling back gracefully when unavailable.
 type threadConversationReader struct {
 	bus thread.ThreadBus
 }
 
-func newThreadConversationReader(bus thread.ThreadBus) task.ThreadSnapshotReader {
+func newThreadConversationReader(bus thread.ThreadBus) thread.ThreadSnapshotReader {
 	if bus == nil {
 		return nil
 	}
 	return &threadConversationReader{bus: bus}
 }
 
-func (r *threadConversationReader) ReadRecentMessages(ctx context.Context, scope tenancy.Scope, taskID id.TaskID, limit int) ([]task.Message, error) {
+func (r *threadConversationReader) ReadRecentMessages(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, limit int) ([]thread.Message, error) {
 	if r == nil || r.bus == nil {
 		return nil, nil
 	}
-	frames, err := r.bus.ReadFrames(ctx, thread.Room{Scope: scope, TaskID: taskID}, 0, 0)
+	frames, err := r.bus.ReadFrames(ctx, thread.Room{Scope: scope, ThreadID: threadID}, 0, 0)
 	if err != nil || len(frames) == 0 {
 		return nil, err
 	}
-	out := make([]task.Message, 0, len(frames))
+	out := make([]thread.Message, 0, len(frames))
 	for _, frame := range frames {
 		// Exclude high-volume system CI lifecycle frames and settled markers so
-		// /kodema/task.json carries the conversational timeline cleanly.
+		// /kodema/thread.json carries the conversational timeline cleanly.
 		if frame.Kind == thread.KindCI {
 			continue
 		}
@@ -777,7 +776,7 @@ func (r *threadConversationReader) ReadRecentMessages(ctx context.Context, scope
 		if strings.TrimSpace(frame.Body) == "" && len(frame.Refs) == 0 {
 			continue
 		}
-		out = append(out, task.Message{
+		out = append(out, thread.Message{
 			Author:     stripThreadAuthorPrefix(frame.Author),
 			At:         frame.TS,
 			Body:       frame.Body,

@@ -49,7 +49,7 @@ type MessageRequest struct {
 	Agent           string
 	ExecutionID     string
 	ActionID        string
-	TaskID          string
+	ThreadID        string
 	DisabledTools   []string
 	MCPServers      map[string]harness.MCPServerConfig
 	ProxyPathPrefix string

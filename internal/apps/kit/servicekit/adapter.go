@@ -289,20 +289,20 @@ func DrainEventSource(ctx context.Context, source EventSource) error {
 }
 
 // scanInbox requests one positive page of current request items through the
-// served task.inbox operation.
-func (adapter *Adapter) scanInbox(ctx context.Context, cursor string) (api.TaskInboxResult, error) {
-	request := api.TaskInboxRequest{
+// served thread.inbox operation.
+func (adapter *Adapter) scanInbox(ctx context.Context, cursor string) (api.ThreadInboxResult, error) {
+	request := api.ThreadInboxRequest{
 		ProjectID: string(adapter.project),
 		Kinds:     []string{RequestInboxKind},
 		Page:      &api.Page{Limit: api.DefaultPageLimit, Cursor: cursor},
 	}
 	decoded, err := InvokePublicOperation(ctx, adapter.handler, OperationInbox, request, nil, "")
 	if err != nil {
-		return api.TaskInboxResult{}, err
+		return api.ThreadInboxResult{}, err
 	}
-	page, ok := decoded.(api.TaskInboxResult)
+	page, ok := decoded.(api.ThreadInboxResult)
 	if !ok {
-		return api.TaskInboxResult{}, fmt.Errorf("task.inbox returned an unexpected %T", decoded)
+		return api.ThreadInboxResult{}, fmt.Errorf("thread.inbox returned an unexpected %T", decoded)
 	}
 	return page, nil
 }

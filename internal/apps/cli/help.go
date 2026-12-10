@@ -82,14 +82,14 @@ Flags:
 	"inbox": {
 		usage:   "kodema inbox [--project <id>] [--kind <kind>] [--wide] [--wait] [--output <table|json>]",
 		summary: "List or wait for pending request approvals, waiting tasks, and failed tasks",
-		description: `Queries task.inbox for the project (defaulting to --project, KODEMA_PROJECT, or 'kodema use')
+		description: `Queries thread.inbox for the project (defaulting to --project, KODEMA_PROJECT, or 'kodema use')
 and renders a table of actionable items (KIND, TASK, EXECUTION, ACTION, VERSION, PROMPT/SUMMARY).
 Stale git.ref.update requests whose target ref has moved are marked with a STALE badge.
 With --wait, blocks on the project live event stream until at least one actionable item appears.
 
 Flags:
   --project <id>         Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
-  --kind <kind>          Filter by inbox kind (request, waiting_task, failed_task; repeatable)
+  --kind <kind>          Filter by inbox kind (request, waiting_thread, failed_thread; repeatable)
   -w, --wide             Do not truncate long subject values or question text
   --wait                 Block until an actionable inbox item is present or arrives
   --output <table|json>  Output format`,
@@ -132,31 +132,31 @@ Flags:
   --reason, --feedback <text>     Required revision feedback (persisted as note and task message)
   --output <k=v>                  Declared request response output pair (repeatable)`,
 	},
-	"task": {
-		usage:   "kodema task <subcommand> [arguments]",
+	"thread": {
+		usage:   "kodema thread <subcommand> [arguments]",
 		summary: "Create, run, list, inspect, comment on, start, restart, prompt, chat, ask, reply to, complete, and cancel tasks",
 		description: `Subcommands:
-  create    kodema task create --project <id> --title <t> [--parent <task-id>] [--description <d>] [--pipeline <name|id>] [--input <k=v>] [--expected-base-from-ref <ref>] [--meta|--metadata <k=v>]
-  run       kodema task run --project <id> --title <t> --pipeline <name|id> [--parent <task-id>] [--description <d>] [--input <k=v>] [--expected-base-from-ref <ref>] [--meta|--metadata <k=v>] [--completes-task=false|--no-complete]
-  list      kodema task list --project <id> [--state <state>] [--parent <task-id>]
-  show      kodema task show <task-id> [--expand-refs] [--project <id>] [--output <text|table|json>]
-  post      kodema task post <task-id> [--kind chat|prompt|agent|diff|ci|decision] [<body> | --stdin] [--ref <uri>...] [--mention <target>...] [--project <id>]
-  watch     kodema task watch <task-id> [--project <id>] [--after-seq <n>] [--no-live] [--expand-refs] [--output <text|json>]
-  thread    kodema task thread <post|watch> ... (alias for task post / task watch)
-  comment   kodema task comment <task-id> [<body> | --stdin] [--ref <uri>...] [--project <id>] [--output <text|json>]
-  start     kodema task start <task-id> [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--completes-task=false|--no-complete] [--expected-version <v>]
-  restart   kodema task restart <task-id> [--reason <text>] [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--completes-task=false|--no-complete] [--expected-version <v>]
-  prompt    kodema task prompt <task-id> [message] [--stdin] [--service <svc>] [--mode chat|plan|implement|fix] [--pipeline <name>] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--no-watch]
-  chat      kodema task chat <task-id> [--service <svc>] [--mode chat|plan|implement|fix] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--watch]
-  ask       kodema task ask [<task-id>] --question <text> --to <assignment> [--ref <ref>...]
-  reply     kodema task reply <task-id> --answer <text>
-  complete  kodema task complete <task-id> [--version <v>] [--reason <text>]
-  cancel    kodema task cancel <task-id> [--expected-version <v>]`,
+  create    kodema thread create --project <id> --title <t> [--parent <task-id>] [--description <d>] [--pipeline <name|id>] [--input <k=v>] [--expected-base-from-ref <ref>] [--meta|--metadata <k=v>]
+  run       kodema thread run --project <id> --title <t> --pipeline <name|id> [--parent <task-id>] [--description <d>] [--input <k=v>] [--expected-base-from-ref <ref>] [--meta|--metadata <k=v>] [--completes-thread=false|--no-complete]
+  list      kodema thread list --project <id> [--state <state>] [--parent <task-id>]
+  show      kodema thread show <task-id> [--expand-refs] [--project <id>] [--output <text|table|json>]
+  post      kodema thread post <task-id> [--kind chat|prompt|agent|diff|ci|decision] [<body> | --stdin] [--ref <uri>...] [--mention <target>...] [--project <id>]
+  watch     kodema thread watch <task-id> [--project <id>] [--after-seq <n>] [--no-live] [--expand-refs] [--output <text|json>]
+  thread    kodema thread <post|watch> ... (alias for task post / task watch)
+  comment   kodema thread comment <task-id> [<body> | --stdin] [--ref <uri>...] [--project <id>] [--output <text|json>]
+  start     kodema thread start <task-id> [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--completes-thread=false|--no-complete] [--expected-version <v>]
+  restart   kodema thread restart <task-id> [--reason <text>] [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--completes-thread=false|--no-complete] [--expected-version <v>]
+  prompt    kodema thread prompt <task-id> [message] [--stdin] [--service <svc>] [--mode chat|plan|implement|fix] [--pipeline <name>] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--no-watch]
+  chat      kodema thread chat <task-id> [--service <svc>] [--mode chat|plan|implement|fix] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--watch]
+  ask       kodema thread ask [<task-id>] --question <text> --to <assignment> [--ref <ref>...]
+  reply     kodema thread reply <task-id> --answer <text>
+  complete  kodema thread complete <task-id> [--version <v>] [--reason <text>]
+  cancel    kodema thread cancel <task-id> [--expected-version <v>]`,
 	},
-	"task create": {
-		usage:   "kodema task create [--project <id>] --title <t> [--parent <task-id>] [--description <d>] [--pipeline <name|id>] [--input <k=v>] [--expected-base-from-ref <ref>] [--meta <k=v>]",
+	"thread create": {
+		usage:   "kodema thread create [--project <id>] --title <t> [--parent <task-id>] [--description <d>] [--pipeline <name|id>] [--input <k=v>] [--expected-base-from-ref <ref>] [--meta <k=v>]",
 		summary: "Create an open task in a project",
-		description: `Invokes task.create with an auto-generated idempotency key.
+		description: `Invokes thread.create with an auto-generated idempotency key.
 
 Flags:
   --project <id>                  Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
@@ -168,10 +168,10 @@ Flags:
   --expected-base-from-ref <ref>  Resolve expected_base from <ref> HEAD at admission (e.g. main or refs/heads/main)
   --meta, --metadata <k=v>        Task metadata string key=value pair (repeatable)`,
 	},
-	"task run": {
-		usage:   "kodema task run [--project <id>] --title <t> --pipeline <name|id> [--parent <task-id>] [--description <d>] [--input <k=v>] [--expected-base-from-ref <ref>] [--meta <k=v>] [--completes-task=false|--no-complete]",
+	"thread run": {
+		usage:   "kodema thread run [--project <id>] --title <t> --pipeline <name|id> [--parent <task-id>] [--description <d>] [--input <k=v>] [--expected-base-from-ref <ref>] [--meta <k=v>] [--completes-thread=false|--no-complete]",
 		summary: "Create and immediately start a task on a pipeline",
-		description: `Invokes task.create_and_start with an auto-generated idempotency key.
+		description: `Invokes thread.create_and_start with an auto-generated idempotency key.
 Accepts either a stored pipeline ID (pipeline-...) or a pipeline name (resolved via pipeline.list).
 
 Flags:
@@ -183,33 +183,33 @@ Flags:
   --input <k=v>                   Pipeline input key=value pair (repeatable)
   --expected-base-from-ref <ref>  Resolve expected_base from <ref> HEAD at admission (e.g. main or refs/heads/main)
   --meta, --metadata <k=v>        Task metadata string key=value pair (repeatable)
-  --completes-task <bool>         Override whether execution success marks the task done
-  --no-complete                   Keep the task open after execution success (alias for --completes-task=false)`,
+  --completes-thread <bool>         Override whether execution success marks the task done
+  --no-complete                   Keep the task open after execution success (alias for --completes-thread=false)`,
 	},
-	"task list": {
-		usage:       "kodema task list [--project <id>] [--state <state>] [--parent <task-id>]",
+	"thread list": {
+		usage:       "kodema thread list [--project <id>] [--state <state>] [--parent <task-id>]",
 		summary:     "List tasks in a project",
 		description: `Lists tasks for --project (or KODEMA_PROJECT / 'kodema use'), optionally filtered by --state and/or --parent.`,
 	},
-	"task show": {
-		usage:   "kodema task show <task-id> [--expand-refs] [--project <id>] [--output <text|table|json>]",
+	"thread show": {
+		usage:   "kodema thread show <task-id> [--expand-refs] [--project <id>] [--output <text|table|json>]",
 		summary: "Read a task's state, versions, outstanding question, and chronological message thread",
-		description: `Invokes task.read for <task-id> and renders the task metadata alongside its
+		description: `Invokes thread.read for <task-id> and renders the task metadata alongside its
 chronological conversation thread ([timestamp] <author>: <body> plus indented
 refs: lines). Pass --expand-refs to fetch and display referenced kv:// bodies
 inline (missing or unreadable refs are reported inline without failing).
---output json prints the full task.read payload.
+--output json prints the full thread.read payload.
 
 Flags:
   --expand-refs             Fetch and print referenced kv:// payloads inline
   --project, -p <id>        Project ID for --expand-refs KV lookups (defaults to KODEMA_PROJECT)
   --output <text|table|json> Output format`,
 	},
-	"task post": {
-		usage:   "kodema task post <task-id> [--kind chat|prompt|agent|diff|ci|decision] [<body> | --stdin] [--ref <uri>...] [--mention <target>...] [--meta <k=v>...] [--project <id>] [--output <text|json>]",
+	"thread post": {
+		usage:   "kodema thread post <task-id> [--kind chat|prompt|agent|diff|ci|decision] [<body> | --stdin] [--ref <uri>...] [--mention <target>...] [--meta <k=v>...] [--project <id>] [--output <text|json>]",
 		summary: "Publish a typed durable frame to a task's live thread timeline",
 		description: `Publishes a durable frame (chat, prompt, agent, diff, ci, or decision) to
-POST /api/v1/projects/{project}/tasks/{task}/thread. KV references in any
+POST /api/v1/projects/{project}/threads/{thread}/frames. KV references in any
 supported form (kv:sha256:<hex>, kv://sha256:<hex>) are canonicalized to
 kv://sha256:<hex>.
 
@@ -223,11 +223,11 @@ Flags:
   --id <frame-id>           Optional caller-supplied deduplication frame ID
   --output <text|json>      Output format`,
 	},
-	"task watch": {
-		usage:   "kodema task watch <task-id> [--project <id>] [--after-seq <n>] [--no-live] [--expand-refs] [--output <text|json>]",
+	"thread watch": {
+		usage:   "kodema thread watch <task-id> [--project <id>] [--after-seq <n>] [--no-live] [--expand-refs] [--output <text|json>]",
 		summary: "Stream a task's live thread timeline over SSE",
 		description: `Streams durable frames and live delta/presence events from
-GET /api/v1/projects/{project}/tasks/{task}/thread/stream. Stops cleanly once
+GET /api/v1/projects/{project}/threads/{thread}/stream. Stops cleanly once
 the task settles and its timeline is archived.
 
 Flags:
@@ -237,19 +237,12 @@ Flags:
   --expand-refs             Fetch and print referenced kv:// payloads inline
   --output <text|json>      Output format (json emits NDJSON events)`,
 	},
-	"task thread": {
-		usage:   "kodema task thread <post|watch> [arguments]",
-		summary: "Publish typed frames to or watch a task's live thread timeline",
-		description: `Subcommands:
-  post   kodema task thread post <task-id> --kind chat|prompt|agent|diff|ci|decision [<body> | --stdin] [--ref <uri>...]
-  watch  kodema task thread watch <task-id> [--after-seq <n>] [--no-live] [--expand-refs]`,
-	},
-	"task comment": {
-		usage:   "kodema task comment <task-id> [<body> | --stdin] [--ref <uri>...] [-p|--project <id>] [--expected-version <v>] [--output <text|json>]",
+	"thread comment": {
+		usage:   "kodema thread comment <task-id> [<body> | --stdin] [--ref <uri>...] [-p|--project <id>] [--expected-version <v>] [--output <text|json>]",
 		summary: "Append a durable comment and optional references to a task thread",
-		description: `Posts a comment to <task-id> via task.comment with an auto-generated
+		description: `Posts a comment to <task-id> via thread.comment with an auto-generated
 idempotency key. When --expected-version is omitted, reads the current
-content_version via task.read and retries up to 3 times on version_conflict.
+content_version via thread.read and retries up to 3 times on version_conflict.
 
 Flags:
   --ref, --reference <uri>  Durable reference URI (repeatable, e.g. kv://sha256:...)
@@ -259,10 +252,10 @@ Flags:
   --idempotency-key <key>   Explicit idempotency key
   --output <text|json>      Output format`,
 	},
-	"task start": {
-		usage:   "kodema task start <task-id> [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--expected-version <v>]",
+	"thread start": {
+		usage:   "kodema thread start <task-id> [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--expected-version <v>]",
 		summary: "Start a new execution for an existing task, optionally switching pipeline stage and inputs",
-		description: `Reads the current lifecycle version when --expected-version is omitted and invokes task.start.
+		description: `Reads the current lifecycle version when --expected-version is omitted and invokes thread.start.
 Passing --pipeline switches the task's selected pipeline atomically (including transitioning a
 completed stage to a new pipeline stage). Passing --input or --input-from-output updates inputs
 atomically in the same transaction.
@@ -277,8 +270,8 @@ Flags:
   --idempotency-key <key>                 Explicit idempotency key
   --output <table|json>                   Output format`,
 	},
-	"task restart": {
-		usage:   "kodema task restart <task-id> [--reason <text>] [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--expected-version <v>]",
+	"thread restart": {
+		usage:   "kodema thread restart <task-id> [--reason <text>] [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--expected-version <v>]",
 		summary: "Supersede any active execution on an open task and queue a fresh attempt",
 		description: `Atomically cancels any active nonterminal execution on <task-id> as superseded
 (recording --reason without fabricating a review rejection), optionally switches
@@ -296,11 +289,11 @@ Flags:
   --idempotency-key <key>                 Explicit idempotency key
   --output <table|json>                   Output format`,
 	},
-	"task ask": {
-		usage:   "kodema task ask [<task-id>] --question <text> --to <role/<role>|service/<id>> [--ref <ref>...]",
+	"thread ask": {
+		usage:   "kodema thread ask [<task-id>] --question <text> --to <role/<role>|service/<id>> [--ref <ref>...]",
 		summary: "Pause a task with a question and optional durable references",
-		description: `Invokes task.ask with an auto-generated idempotency key. Defaults <task-id> to
-$KODEMA_TASK and reads the current lifecycle version via task.read when
+		description: `Invokes thread.ask with an auto-generated idempotency key. Defaults <task-id> to
+$KODEMA_THREAD and reads the current lifecycle version via thread.read when
 --expected-version is omitted.
 
 Flags:
@@ -311,20 +304,20 @@ Flags:
   --idempotency-key <key>       Explicit idempotency key
   --output <table|json>         Output format`,
 	},
-	"task reply": {
-		usage:       "kodema task reply <task-id> --answer <text>",
+	"thread reply": {
+		usage:       "kodema thread reply <task-id> --answer <text>",
 		summary:     "Answer a waiting task's outstanding question and resume execution",
-		description: `Reads the waiting question ID and versions from task.read when omitted and invokes task.reply.`,
+		description: `Reads the waiting question ID and versions from thread.read when omitted and invokes thread.reply.`,
 	},
-	"task cancel": {
-		usage:       "kodema task cancel <task-id> [--expected-version <v>]",
+	"thread cancel": {
+		usage:       "kodema thread cancel <task-id> [--expected-version <v>]",
 		summary:     "Cancel a task",
-		description: `Reads the current lifecycle version when --expected-version is omitted and invokes task.cancel.`,
+		description: `Reads the current lifecycle version when --expected-version is omitted and invokes thread.cancel.`,
 	},
-	"task complete": {
-		usage:   "kodema task complete <task-id> [--version <v>] [--reason <text>]",
+	"thread complete": {
+		usage:   "kodema thread complete <task-id> [--version <v>] [--reason <text>]",
 		summary: "Explicitly mark an open task done",
-		description: `Reads the current lifecycle version when --version / --expected-version is omitted and invokes task.complete.
+		description: `Reads the current lifecycle version when --version / --expected-version is omitted and invokes thread.complete.
 
 Flags:
   --version, --expected-version <v>  Task lifecycle version (auto-fetched when omitted)
@@ -332,10 +325,10 @@ Flags:
   --idempotency-key <key>            Explicit idempotency key
   --output <table|json>              Output format`,
 	},
-	"task prompt": {
-		usage:   "kodema task prompt <task-id> [message] [--stdin] [--service <svc>] [--mode chat|plan|implement|fix] [--pipeline <name>] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--no-watch] [-p|--project <id>] [--output json|text]",
+	"thread prompt": {
+		usage:   "kodema thread prompt <task-id> [message] [--stdin] [--service <svc>] [--mode chat|plan|implement|fix] [--pipeline <name>] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--no-watch] [-p|--project <id>] [--output json|text]",
 		summary: "Post a prompt message to a task, run one agent or pipeline turn, and tail live progress",
-		description: `Posts [message] (or stdin with --stdin) to <task-id> via task.comment with
+		description: `Posts [message] (or stdin with --stdin) to <task-id> via thread.comment with
 optimistic-concurrency retry, ensures a single-turn harness pipeline for --service
 (auto-selecting when a single enabled project service exists) or starts --pipeline,
 and tails live project SSE events until the turn reaches a terminal state unless
@@ -353,8 +346,8 @@ Flags:
   -p, --project <id>          Project ID (defaults to global --project or KODEMA_PROJECT)
   --output <text|json>        Output format (default: text)`,
 	},
-	"task chat": {
-		usage:   "kodema task chat <task-id> [--service <svc>] [--mode chat|plan|implement|fix] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--watch] [-p|--project <id>]",
+	"thread chat": {
+		usage:   "kodema thread chat <task-id> [--service <svc>] [--mode chat|plan|implement|fix] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--watch] [-p|--project <id>]",
 		summary: "Open an interactive or watch-only live conversation loop on a task thread",
 		description: `Displays the task header and existing conversation messages, subscribes to the
 task's live thread room (streaming chat, prompt, agent, diff, CI, decision,
@@ -1193,12 +1186,12 @@ Flags:
 		usage:   "kodema step push-work [dir] [--repo <name>] [--branch <ref>] [--no-outputs] [--root <dir>]",
 		summary: "Push HEAD to a work branch and emit branch and commit outputs",
 		description: `Validates HEAD in [dir] (default: .), pushes HEAD:<branch-ref> to $KODEMA_GIT_URL/<repo>
-(defaulting branch to refs/heads/work/$KODEMA_TASK), and writes branch and commit to
+(defaulting branch to refs/heads/work/$KODEMA_THREAD), and writes branch and commit to
 <root>/outputs/$KODEMA_ACTION/{branch,commit} unless --no-outputs is set.
 
 Flags:
   --repo <name>     Repository path under $KODEMA_GIT_URL (default: <root>/inputs/repository)
-  --branch <ref>    Target branch (default: refs/heads/work/$KODEMA_TASK)
+  --branch <ref>    Target branch (default: refs/heads/work/$KODEMA_THREAD)
   --no-outputs      Do not write branch and commit output files
   --root <dir>      Materialized runtime root directory (default: /kodema)`,
 	},
@@ -1431,7 +1424,7 @@ Getting Started:
   whoami      Show current principal identity, scope, and roles
 
 Daily Workflow:
-  task        Create, run, list, show, start, ask, reply to, and cancel tasks
+  thread      Create, run, list, show, post, watch, start, ask, reply to, and cancel threads
   inbox       List pending approvals, waiting tasks, and failed tasks
   approve     Approve a waiting execution request action
   reject      Reject a waiting execution request action

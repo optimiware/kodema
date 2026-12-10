@@ -151,7 +151,7 @@ func TestTaskUpdateRequiresExpectVersionGuard(t *testing.T) {
 	defer func() { _ = tx.Rollback(context.Background()) }()
 
 	if err := WriteRow(context.Background(), tx, scope, store.Write{
-		Table:  "tasks",
+		Table:  "threads",
 		ID:     "task-1",
 		Values: map[string]any{"state": "waiting"},
 	}); err == nil {
@@ -164,7 +164,7 @@ func TestTaskUpdateRequiresExpectVersionGuard(t *testing.T) {
 	}
 
 	if err := WriteRow(context.Background(), tx, scope, store.Write{
-		Table:  "tasks",
+		Table:  "threads",
 		ID:     "task-1",
 		Expect: map[string]any{"lifecycle_version": uint64(1)},
 		Values: map[string]any{"state": "waiting"},
@@ -172,7 +172,7 @@ func TestTaskUpdateRequiresExpectVersionGuard(t *testing.T) {
 		t.Fatalf("lifecycle-version task update: %v", err)
 	}
 	if err := WriteRow(context.Background(), tx, scope, store.Write{
-		Table:  "tasks",
+		Table:  "threads",
 		ID:     "task-1",
 		Expect: map[string]any{"content_version": uint64(2)},
 		Values: map[string]any{"title": "edited"},
@@ -180,7 +180,7 @@ func TestTaskUpdateRequiresExpectVersionGuard(t *testing.T) {
 		t.Fatalf("content-version task update: %v", err)
 	}
 	if err := WriteRow(context.Background(), tx, scope, store.Write{
-		Table:  "tasks",
+		Table:  "threads",
 		ID:     "task-1",
 		Expect: map[string]any{"question_version": uint64(3)},
 		Values: map[string]any{"question_body": "answered"},
@@ -311,7 +311,7 @@ func TestGuardedLockRefusesInvalidGuardSurface(t *testing.T) {
 		scope tenancy.Scope
 		lock  store.Lock
 	}{
-		{"version guard on a versionless table", testProjectScope(), store.Lock{Table: "tasks", IDs: []string{"task-1"}, ExpectVersion: 2}},
+		{"version guard on a versionless table", testProjectScope(), store.Lock{Table: "threads", IDs: []string{"task-1"}, ExpectVersion: 2}},
 		{"guard names several rows", testProjectScope(), store.Lock{Table: "executions", IDs: []string{testExecutionID, "execution-2"}, ExpectVersion: 2}},
 		{"tenant-wide guard on a root table", testTenantScope(), store.Lock{Table: "tenants", IDs: []string{testTenantID}, TenantWide: true}},
 		{"tenant-wide guard on a project-required table", testProjectScope(), store.Lock{Table: "executions", IDs: []string{testExecutionID}, TenantWide: true}},
@@ -431,7 +431,7 @@ func TestWriteExpectNilRendersIsNullAndMatchesInEmulator(t *testing.T) {
 		defer func() { _ = tx.Rollback(context.Background()) }()
 
 		if err := WriteRow(context.Background(), tx, scope, store.Write{
-			Table: "tasks",
+			Table: "threads",
 			ID:    "task-1",
 			Expect: map[string]any{
 				"current_execution_id": nil,
@@ -446,7 +446,7 @@ func TestWriteExpectNilRendersIsNullAndMatchesInEmulator(t *testing.T) {
 		}
 
 		if err := WriteRow(context.Background(), tx, scope, store.Write{
-			Table:  "tasks",
+			Table:  "threads",
 			ID:     "task-1",
 			Delete: true,
 			Expect: map[string]any{
@@ -484,7 +484,7 @@ func TestWriteExpectNilRendersIsNullAndMatchesInEmulator(t *testing.T) {
 		ctx := context.Background()
 		db := newEmuDB("kodema_runtime", testTime())
 		scope := testProjectScope()
-		db.seed("tasks", map[string]any{
+		db.seed("threads", map[string]any{
 			"id":                   "task-null",
 			"tenant_id":            testTenantID,
 			"project_id":           testProjectID,
@@ -494,7 +494,7 @@ func TestWriteExpectNilRendersIsNullAndMatchesInEmulator(t *testing.T) {
 			"lifecycle_version":    int64(1),
 			"current_execution_id": nil,
 		})
-		db.seed("tasks", map[string]any{
+		db.seed("threads", map[string]any{
 			"id":                   "task-bound",
 			"tenant_id":            testTenantID,
 			"project_id":           testProjectID,
@@ -510,7 +510,7 @@ func TestWriteExpectNilRendersIsNullAndMatchesInEmulator(t *testing.T) {
 			"project_id":   testProjectID,
 			"version":      int64(1),
 			"state":        "queued",
-			"task_id":      nil,
+			"thread_id":    nil,
 			"workspace_id": "ws-1",
 		})
 
@@ -520,7 +520,7 @@ func TestWriteExpectNilRendersIsNullAndMatchesInEmulator(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Begin raw emulator conn: %v", err)
 		}
-		eqRows, err := rawConn.Query(ctx, "SELECT id FROM tasks WHERE current_execution_id = $1", nil)
+		eqRows, err := rawConn.Query(ctx, "SELECT id FROM threads WHERE current_execution_id = $1", nil)
 		if err != nil {
 			t.Fatalf("raw = nil query: %v", err)
 		}
@@ -528,7 +528,7 @@ func TestWriteExpectNilRendersIsNullAndMatchesInEmulator(t *testing.T) {
 			t.Fatal("emulator matched NULL = NULL with ordinary '='")
 		}
 		_ = eqRows.Close()
-		distinctRows, err := rawConn.Query(ctx, "SELECT id FROM tasks WHERE current_execution_id IS NOT DISTINCT FROM $1", nil)
+		distinctRows, err := rawConn.Query(ctx, "SELECT id FROM threads WHERE current_execution_id IS NOT DISTINCT FROM $1", nil)
 		if err != nil {
 			t.Fatalf("raw IS NOT DISTINCT FROM nil query: %v", err)
 		}
@@ -543,7 +543,7 @@ func TestWriteExpectNilRendersIsNullAndMatchesInEmulator(t *testing.T) {
 		// UPDATE with Expect nil refuses a row whose column is non-NULL.
 		_, err = ExecuteUnit(ctx, connector, scope, store.Unit{
 			Writes: []store.Write{{
-				Table: "tasks",
+				Table: "threads",
 				ID:    "task-bound",
 				Expect: map[string]any{
 					"current_execution_id": nil,
@@ -557,7 +557,7 @@ func TestWriteExpectNilRendersIsNullAndMatchesInEmulator(t *testing.T) {
 		// UPDATE with Expect nil succeeds when the column is NULL.
 		if _, err := ExecuteUnit(ctx, connector, scope, store.Unit{
 			Writes: []store.Write{{
-				Table: "tasks",
+				Table: "threads",
 				ID:    "task-null",
 				Expect: map[string]any{
 					"current_execution_id": nil,
@@ -571,7 +571,7 @@ func TestWriteExpectNilRendersIsNullAndMatchesInEmulator(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("ExecuteUnit update Expect nil: %v", err)
 		}
-		updated := emuRowInScope(db, "tasks", "task-null", scope)
+		updated := emuRowInScope(db, "threads", "task-null", scope)
 		if updated == nil || emuString(updated.values["current_execution_id"]) != testExecutionID {
 			t.Fatalf("updated task-null = %+v; want current_execution_id=%q", updated, testExecutionID)
 		}
@@ -579,7 +579,7 @@ func TestWriteExpectNilRendersIsNullAndMatchesInEmulator(t *testing.T) {
 		// Re-running the same Expect nil UPDATE now conflicts because the column is non-NULL.
 		_, err = ExecuteUnit(ctx, connector, scope, store.Unit{
 			Writes: []store.Write{{
-				Table: "tasks",
+				Table: "threads",
 				ID:    "task-null",
 				Expect: map[string]any{
 					"current_execution_id": nil,
@@ -593,7 +593,7 @@ func TestWriteExpectNilRendersIsNullAndMatchesInEmulator(t *testing.T) {
 		// DELETE with Expect nil refuses a row whose column is non-NULL.
 		_, err = ExecuteUnit(ctx, connector, scope, store.Unit{
 			Writes: []store.Write{{
-				Table:  "tasks",
+				Table:  "threads",
 				ID:     "task-bound",
 				Delete: true,
 				Expect: map[string]any{
@@ -611,7 +611,7 @@ func TestWriteExpectNilRendersIsNullAndMatchesInEmulator(t *testing.T) {
 				ID:            testExecutionID,
 				Delete:        true,
 				ExpectVersion: 1,
-				Expect:        map[string]any{"task_id": nil},
+				Expect:        map[string]any{"thread_id": nil},
 			}},
 		}); err != nil {
 			t.Fatalf("ExecuteUnit delete Expect nil on executions: %v", err)

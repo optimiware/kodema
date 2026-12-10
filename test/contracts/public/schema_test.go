@@ -513,9 +513,9 @@ func TestOperationInputSchemaServiceRequiredFieldsMatchRuntime(t *testing.T) {
 // additionalProperties of type string instead of an untyped object.
 func TestOperationInputSchemaAdvertisesStringMapValues(t *testing.T) {
 	for _, operation := range []string{
-		"task.create",
-		"task.create_and_start",
-		"task.edit",
+		"thread.create",
+		"thread.create_and_start",
+		"thread.edit",
 		"resource.binding.register",
 		"resource.binding.update",
 	} {

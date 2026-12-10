@@ -49,11 +49,11 @@ func TestSmokeChecks(t *testing.T) {
 	})
 
 	t.Run("replay creating a second execution", func(t *testing.T) {
-		first := api.TaskStartResult{ExecutionID: "execution-1", LifecycleVersion: 3}
+		first := api.ThreadStartResult{ExecutionID: "execution-1", LifecycleVersion: 3}
 		if err := smoke.CheckReplayConverged(first, first); err != nil {
 			t.Fatalf("an identical replay was refused: %v", err)
 		}
-		second := api.TaskStartResult{ExecutionID: "execution-2", LifecycleVersion: 4}
+		second := api.ThreadStartResult{ExecutionID: "execution-2", LifecycleVersion: 4}
 		if err := smoke.CheckReplayConverged(first, second); err == nil {
 			t.Fatal("a replay that returned a different execution was accepted")
 		}
@@ -97,7 +97,7 @@ func TestSmokeChecks(t *testing.T) {
 			t.Fatal("a settlement that reset the execution version was accepted")
 		}
 		reattributed := after
-		reattributed.TaskID = "task-1"
+		reattributed.ThreadID = "task-1"
 		if err := smoke.CheckExecutionContinued(before, reattributed); err == nil {
 			t.Fatal("a settlement that reattributed the execution was accepted")
 		}
@@ -182,7 +182,7 @@ func TestSmokeChecks(t *testing.T) {
 	})
 
 	t.Run("durable answer message", func(t *testing.T) {
-		messages := []api.TaskMessage{{Author: "oidc-reviewer", Body: "w49-answer"}}
+		messages := []api.ThreadMessage{{Author: "oidc-reviewer", Body: "w49-answer"}}
 		if err := smoke.CheckBodyMessage(messages, "w49-answer", "oidc-reviewer"); err != nil {
 			t.Fatalf("the exact durable answer was refused: %v", err)
 		}

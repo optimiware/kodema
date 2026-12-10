@@ -87,11 +87,11 @@ func (port *CheckpointPort) Save(ctx context.Context, checkpoint agent.Checkpoin
 	if err != nil {
 		return "", err
 	}
-	sessionID := checkpointSessionID(checkpoint.TaskID, checkpoint.ExecutionID)
+	sessionID := checkpointSessionID(checkpoint.ThreadID, checkpoint.ExecutionID)
 	revision := port.revision(sessionID)
 	record := session.Record{
 		Version:     session.RefVersion,
-		TaskID:      checkpoint.TaskID,
+		ThreadID:    checkpoint.ThreadID,
 		ExecutionID: checkpoint.ExecutionID,
 		SessionID:   sessionID,
 		Revision:    revision,
@@ -155,7 +155,7 @@ func (port *CheckpointPort) Restore(ctx context.Context, ref string) (agent.Chec
 	port.advance(record.SessionID, record.Revision)
 	checkpoint := agent.Checkpoint{
 		Version:     agent.CheckpointVersion,
-		TaskID:      record.TaskID,
+		ThreadID:    record.ThreadID,
 		ExecutionID: record.ExecutionID,
 		Messages:    agentMessages(record.Messages),
 		Completed:   state.Completed,
@@ -171,8 +171,8 @@ func (port *CheckpointPort) Restore(ctx context.Context, ref string) (agent.Chec
 }
 
 // checkpointSessionID derives one stable, bounded session identity.
-func checkpointSessionID(taskID, executionID string) session.SessionID {
-	sum := sha256.Sum256([]byte(taskID + "\x00" + executionID))
+func checkpointSessionID(threadID, executionID string) session.SessionID {
+	sum := sha256.Sum256([]byte(threadID + "\x00" + executionID))
 	return session.SessionID("sess-" + hex.EncodeToString(sum[:]))
 }
 

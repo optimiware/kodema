@@ -59,10 +59,10 @@ type fakeHandler struct {
 	log *callLog
 
 	mu               sync.Mutex
-	inboxFunc        func(api.TaskInboxRequest) (api.TaskInboxResult, error)
+	inboxFunc        func(api.ThreadInboxRequest) (api.ThreadInboxResult, error)
 	inspectFunc      func(api.ExecutionInspectRequest) (api.ExecutionInspectResult, error)
 	resolveFunc      func(api.ExecutionRequestResolveRequest, api.Request, int) error
-	inboxInputs      []api.TaskInboxRequest
+	inboxInputs      []api.ThreadInboxRequest
 	inspectInputs    []api.ExecutionInspectRequest
 	resolves         []resolveRecord
 	resultOperation  string
@@ -84,7 +84,7 @@ func (handler *fakeHandler) Invoke(_ context.Context, invocation api.Invocation)
 		return api.Result{}, err
 	}
 	switch input := decoded.(type) {
-	case api.TaskInboxRequest:
+	case api.ThreadInboxRequest:
 		handler.mu.Lock()
 		handler.inboxInputs = append(handler.inboxInputs, input)
 		inboxFunc := handler.inboxFunc
@@ -95,7 +95,7 @@ func (handler *fakeHandler) Invoke(_ context.Context, invocation api.Invocation)
 		}
 		handler.log.add("inbox:" + cursor)
 		if inboxFunc == nil {
-			return handler.respond(invocation.Operation, api.TaskInboxResult{})
+			return handler.respond(invocation.Operation, api.ThreadInboxResult{})
 		}
 		result, err := inboxFunc(input)
 		if err != nil {
@@ -185,10 +185,10 @@ func (handler *fakeHandler) respond(operation string, value any) (api.Result, er
 	return api.Result{Operation: identity, Body: body}, nil
 }
 
-func (handler *fakeHandler) inboxCalls() []api.TaskInboxRequest {
+func (handler *fakeHandler) inboxCalls() []api.ThreadInboxRequest {
 	handler.mu.Lock()
 	defer handler.mu.Unlock()
-	return append([]api.TaskInboxRequest(nil), handler.inboxInputs...)
+	return append([]api.ThreadInboxRequest(nil), handler.inboxInputs...)
 }
 
 func (handler *fakeHandler) inspectCalls() []api.ExecutionInspectRequest {

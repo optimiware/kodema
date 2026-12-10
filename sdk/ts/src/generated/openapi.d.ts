@@ -336,8 +336,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** task.inbox */
-        get: operations["task.inbox"];
+        /** thread.inbox */
+        get: operations["thread.inbox"];
         put?: never;
         post?: never;
         delete?: never;
@@ -612,25 +612,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/projects/{project}/tasks": {
+    "/api/v1/projects/{project}/threads": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** task.list */
-        get: operations["task.list"];
+        /** thread.list */
+        get: operations["thread.list"];
         put?: never;
-        /** task.create */
-        post: operations["task.create"];
+        /** thread.create */
+        post: operations["thread.create"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/projects/{project}/tasks/create-and-start": {
+    "/api/v1/projects/{project}/threads/create-and-start": {
         parameters: {
             query?: never;
             header?: never;
@@ -639,15 +639,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** task.create_and_start */
-        post: operations["task.create_and_start"];
+        /** thread.create_and_start */
+        post: operations["thread.create_and_start"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/projects/{project}/tasks/{task}/thread": {
+    "/api/v1/projects/{project}/threads/{thread}/frames": {
         parameters: {
             query?: never;
             header?: never;
@@ -667,7 +667,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/projects/{project}/tasks/{task}/thread/stream": {
+    "/api/v1/projects/{project}/threads/{thread}/stream": {
         parameters: {
             query?: never;
             header?: never;
@@ -825,177 +825,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/tasks/{task}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** task.read */
-        get: operations["task.read"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /** task.edit */
-        patch: operations["task.edit"];
-        trace?: never;
-    };
-    "/api/v1/tasks/{task}/ask": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** task.ask */
-        post: operations["task.ask"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/tasks/{task}/cancel": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** task.cancel */
-        post: operations["task.cancel"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/tasks/{task}/comments": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** task.comment */
-        post: operations["task.comment"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/tasks/{task}/complete": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** task.complete */
-        post: operations["task.complete"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/tasks/{task}/history": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** task.history */
-        get: operations["task.history"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/tasks/{task}/pipeline": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /** task.select_pipeline */
-        put: operations["task.select_pipeline"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/tasks/{task}/reply": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** task.reply */
-        post: operations["task.reply"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/tasks/{task}/restart": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** task.restart */
-        post: operations["task.restart"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/tasks/{task}/start": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** task.start */
-        post: operations["task.start"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/tenants": {
         parameters: {
             query?: never;
@@ -1042,6 +871,177 @@ export interface paths {
         put?: never;
         /** tenant.rotate_key */
         post: operations["tenant.rotate_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/threads/{thread}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** thread.read */
+        get: operations["thread.read"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** thread.edit */
+        patch: operations["thread.edit"];
+        trace?: never;
+    };
+    "/api/v1/threads/{thread}/ask": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** thread.ask */
+        post: operations["thread.ask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/threads/{thread}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** thread.cancel */
+        post: operations["thread.cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/threads/{thread}/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** thread.comment */
+        post: operations["thread.comment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/threads/{thread}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** thread.complete */
+        post: operations["thread.complete"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/threads/{thread}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** thread.history */
+        get: operations["thread.history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/threads/{thread}/pipeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** thread.select_pipeline */
+        put: operations["thread.select_pipeline"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/threads/{thread}/reply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** thread.reply */
+        post: operations["thread.reply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/threads/{thread}/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** thread.restart */
+        post: operations["thread.restart"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/threads/{thread}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** thread.start */
+        post: operations["thread.start"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1278,7 +1278,7 @@ export interface components {
             pipeline_id?: string;
             started_by?: string;
             state: string;
-            task_id?: string;
+            thread_id?: string;
             trigger?: components["schemas"]["ExecutionTrigger"];
             version: number;
         };
@@ -1287,7 +1287,7 @@ export interface components {
             pipeline_id?: string;
             project_id?: string;
             state?: string;
-            task_id?: string;
+            thread_id?: string;
         };
         ExecutionListResult: {
             executions: components["schemas"]["ExecutionSummary"][];
@@ -1346,7 +1346,7 @@ export interface components {
             pipeline_id?: string;
             started_by?: string;
             state: string;
-            task_id?: string;
+            thread_id?: string;
             version: number;
         };
         ExecutionTrigger: {
@@ -1372,7 +1372,7 @@ export interface components {
             stale?: boolean;
             stale_reason?: string;
             subject?: components["schemas"]["Subject"];
-            task_id?: string;
+            thread_id?: string;
             version: number;
         };
         KVGetRequest: {
@@ -1888,219 +1888,6 @@ export interface components {
             name: string;
             value: string;
         };
-        TaskAskRequest: {
-            assignment: string;
-            question: string;
-            references?: string[];
-            task_id?: string;
-        };
-        TaskAskResult: {
-            lifecycle_version: number;
-            question_id?: string;
-            question_version: number;
-        };
-        TaskCancelRequest: {
-            task_id?: string;
-        };
-        TaskCancelResult: {
-            lifecycle_version: number;
-        };
-        TaskCommentRequest: {
-            body: string;
-            references?: string[];
-            task_id?: string;
-        };
-        TaskCommentResult: {
-            content_version: number;
-            lifecycle_version: number;
-        };
-        TaskCompleteRequest: {
-            reason?: string;
-            task_id?: string;
-        };
-        TaskCompleteResult: {
-            lifecycle_version: number;
-        };
-        TaskCreateAndStartRequest: {
-            completes_task?: boolean;
-            description?: string;
-            inputs?: {
-                [key: string]: string;
-            };
-            metadata?: {
-                [key: string]: string;
-            };
-            parent_id?: string;
-            pipeline_id: string;
-            project_id?: string;
-            title: string;
-        };
-        TaskCreateAndStartResult: {
-            execution_id: string;
-            lifecycle_version: number;
-            task_id: string;
-        };
-        TaskCreateRequest: {
-            description?: string;
-            inputs?: {
-                [key: string]: string;
-            };
-            metadata?: {
-                [key: string]: string;
-            };
-            parent_id?: string;
-            pipeline_id?: string;
-            project_id?: string;
-            title: string;
-        };
-        TaskCreateResult: {
-            content_version: number;
-            lifecycle_version: number;
-            task_id: string;
-        };
-        TaskEditRequest: {
-            description?: string;
-            metadata?: {
-                [key: string]: string;
-            };
-            task_id?: string;
-            title: string;
-        };
-        TaskEditResult: {
-            content_version: number;
-            lifecycle_version: number;
-        };
-        TaskHistoryEntry: {
-            /** Format: date-time */
-            at: string;
-            execution_id?: string;
-            kind: string;
-            message?: components["schemas"]["TaskMessage"];
-            question?: components["schemas"]["TaskQuestion"];
-            state?: string;
-        };
-        TaskHistoryRequest: {
-            page?: components["schemas"]["Page"];
-            task_id?: string;
-        };
-        TaskHistoryResult: {
-            entries: components["schemas"]["TaskHistoryEntry"][];
-            next_cursor?: string;
-        };
-        TaskInboxRequest: {
-            kinds?: string[];
-            page?: components["schemas"]["Page"];
-            project_id?: string;
-        };
-        TaskInboxResult: {
-            items: components["schemas"]["InboxItem"][];
-            next_cursor?: string;
-        };
-        TaskListRequest: {
-            page?: components["schemas"]["Page"];
-            parent_id?: string;
-            project_id?: string;
-            status?: string;
-        };
-        TaskListResult: {
-            next_cursor?: string;
-            tasks: components["schemas"]["TaskSummaryView"][];
-        };
-        TaskMessage: {
-            /** Format: date-time */
-            at: string;
-            author: string;
-            body: string;
-            references?: string[];
-        };
-        TaskQuestion: {
-            assignment: string;
-            body: string;
-            question_id: string;
-            references?: string[];
-            version: number;
-        };
-        TaskReadRequest: {
-            task_id?: string;
-        };
-        TaskReadResult: {
-            content_version: number;
-            current_execution?: string;
-            description?: string;
-            execution_history?: string[];
-            initiator: string;
-            inputs?: {
-                [key: string]: string;
-            };
-            lifecycle_version: number;
-            messages?: components["schemas"]["TaskMessage"][];
-            metadata?: {
-                [key: string]: string;
-            };
-            parent_id?: string;
-            question?: components["schemas"]["TaskQuestion"];
-            selected_pipeline?: string;
-            state: string;
-            task_id: string;
-            title: string;
-        };
-        TaskReplyRequest: {
-            answer: string;
-            expected_question_version: number;
-            question_id: string;
-            task_id?: string;
-        };
-        TaskReplyResult: {
-            execution_id?: string;
-            lifecycle_version: number;
-            question_version: number;
-        };
-        TaskRestartRequest: {
-            completes_task?: boolean;
-            inputs?: {
-                [key: string]: string;
-            };
-            pipeline_id?: string;
-            reason?: string;
-            task_id?: string;
-        };
-        TaskRestartResult: {
-            execution_id: string;
-            lifecycle_version: number;
-            superseded_execution?: string;
-        };
-        TaskSelectPipelineRequest: {
-            inputs?: {
-                [key: string]: string;
-            };
-            pipeline_id: string;
-            task_id?: string;
-        };
-        TaskSelectPipelineResult: {
-            lifecycle_version: number;
-        };
-        TaskStartRequest: {
-            completes_task?: boolean;
-            inputs?: {
-                [key: string]: string;
-            };
-            pipeline_id?: string;
-            task_id?: string;
-        };
-        TaskStartResult: {
-            execution_id: string;
-            lifecycle_version: number;
-        };
-        TaskSummaryView: {
-            content_version: number;
-            current_execution?: string;
-            lifecycle_version: number;
-            parent_id?: string;
-            selected_pipeline?: string;
-            state: string;
-            task_id: string;
-            title: string;
-        };
         TenantCreateRequest: {
             name: string;
             tenant_id: string;
@@ -2117,8 +1904,90 @@ export interface components {
             key_version: number;
             tenant_version: number;
         };
+        ThreadAskRequest: {
+            assignment: string;
+            question: string;
+            references?: string[];
+            thread_id?: string;
+        };
+        ThreadAskResult: {
+            lifecycle_version: number;
+            question_id?: string;
+            question_version: number;
+        };
+        ThreadCancelRequest: {
+            thread_id?: string;
+        };
+        ThreadCancelResult: {
+            lifecycle_version: number;
+        };
         ThreadCaughtUpEvent: {
             last_seq: number;
+        };
+        ThreadCommentRequest: {
+            body: string;
+            references?: string[];
+            thread_id?: string;
+        };
+        ThreadCommentResult: {
+            content_version: number;
+            lifecycle_version: number;
+        };
+        ThreadCompleteRequest: {
+            reason?: string;
+            thread_id?: string;
+        };
+        ThreadCompleteResult: {
+            lifecycle_version: number;
+        };
+        ThreadCreateAndStartRequest: {
+            completes_thread?: boolean;
+            description?: string;
+            inputs?: {
+                [key: string]: string;
+            };
+            metadata?: {
+                [key: string]: string;
+            };
+            parent_id?: string;
+            pipeline_id: string;
+            project_id?: string;
+            title: string;
+        };
+        ThreadCreateAndStartResult: {
+            execution_id: string;
+            lifecycle_version: number;
+            thread_id: string;
+        };
+        ThreadCreateRequest: {
+            description?: string;
+            inputs?: {
+                [key: string]: string;
+            };
+            metadata?: {
+                [key: string]: string;
+            };
+            parent_id?: string;
+            pipeline_id?: string;
+            project_id?: string;
+            title: string;
+        };
+        ThreadCreateResult: {
+            content_version: number;
+            lifecycle_version: number;
+            thread_id: string;
+        };
+        ThreadEditRequest: {
+            description?: string;
+            metadata?: {
+                [key: string]: string;
+            };
+            thread_id?: string;
+            title: string;
+        };
+        ThreadEditResult: {
+            content_version: number;
+            lifecycle_version: number;
         };
         ThreadFrame: {
             author: string;
@@ -2135,6 +2004,42 @@ export interface components {
             /** Format: date-time */
             ts: string;
         };
+        ThreadHistoryEntry: {
+            /** Format: date-time */
+            at: string;
+            execution_id?: string;
+            kind: string;
+            message?: components["schemas"]["ThreadMessage"];
+            question?: components["schemas"]["ThreadQuestion"];
+            state?: string;
+        };
+        ThreadHistoryRequest: {
+            page?: components["schemas"]["Page"];
+            thread_id?: string;
+        };
+        ThreadHistoryResult: {
+            entries: components["schemas"]["ThreadHistoryEntry"][];
+            next_cursor?: string;
+        };
+        ThreadInboxRequest: {
+            kinds?: string[];
+            page?: components["schemas"]["Page"];
+            project_id?: string;
+        };
+        ThreadInboxResult: {
+            items: components["schemas"]["InboxItem"][];
+            next_cursor?: string;
+        };
+        ThreadListRequest: {
+            page?: components["schemas"]["Page"];
+            parent_id?: string;
+            project_id?: string;
+            status?: string;
+        };
+        ThreadListResult: {
+            next_cursor?: string;
+            threads: components["schemas"]["ThreadSummaryView"][];
+        };
         ThreadLiveFrame: {
             author: string;
             body?: string;
@@ -2148,6 +2053,13 @@ export interface components {
         };
         ThreadLiveOverflowEvent: {
             dropped: number;
+        };
+        ThreadMessage: {
+            /** Format: date-time */
+            at: string;
+            author: string;
+            body: string;
+            references?: string[];
         };
         ThreadPublishRequest: {
             body?: string;
@@ -2166,10 +2078,98 @@ export interface components {
             /** Format: date-time */
             ts: string;
         };
+        ThreadQuestion: {
+            assignment: string;
+            body: string;
+            question_id: string;
+            references?: string[];
+            version: number;
+        };
+        ThreadReadRequest: {
+            thread_id?: string;
+        };
+        ThreadReadResult: {
+            content_version: number;
+            current_execution?: string;
+            description?: string;
+            execution_history?: string[];
+            initiator: string;
+            inputs?: {
+                [key: string]: string;
+            };
+            lifecycle_version: number;
+            messages?: components["schemas"]["ThreadMessage"][];
+            metadata?: {
+                [key: string]: string;
+            };
+            parent_id?: string;
+            question?: components["schemas"]["ThreadQuestion"];
+            selected_pipeline?: string;
+            state: string;
+            thread_id: string;
+            title: string;
+        };
+        ThreadReplyRequest: {
+            answer: string;
+            expected_question_version: number;
+            question_id: string;
+            thread_id?: string;
+        };
+        ThreadReplyResult: {
+            execution_id?: string;
+            lifecycle_version: number;
+            question_version: number;
+        };
+        ThreadRestartRequest: {
+            completes_thread?: boolean;
+            inputs?: {
+                [key: string]: string;
+            };
+            pipeline_id?: string;
+            reason?: string;
+            thread_id?: string;
+        };
+        ThreadRestartResult: {
+            execution_id: string;
+            lifecycle_version: number;
+            superseded_execution?: string;
+        };
+        ThreadSelectPipelineRequest: {
+            inputs?: {
+                [key: string]: string;
+            };
+            pipeline_id: string;
+            thread_id?: string;
+        };
+        ThreadSelectPipelineResult: {
+            lifecycle_version: number;
+        };
         ThreadSettledEvent: {
             archive_ref?: string;
             last_seq?: number;
             state?: string;
+        };
+        ThreadStartRequest: {
+            completes_thread?: boolean;
+            inputs?: {
+                [key: string]: string;
+            };
+            pipeline_id?: string;
+            thread_id?: string;
+        };
+        ThreadStartResult: {
+            execution_id: string;
+            lifecycle_version: number;
+        };
+        ThreadSummaryView: {
+            content_version: number;
+            current_execution?: string;
+            lifecycle_version: number;
+            parent_id?: string;
+            selected_pipeline?: string;
+            state: string;
+            thread_id: string;
+            title: string;
         };
         ToolInvokeRequest: {
             arguments: Record<string, never>;
@@ -3267,7 +3267,7 @@ export interface operations {
                 /** @description Alias for since; if both are supplied they must agree. */
                 after?: string;
                 /** @description Repeatable canonical lifecycle event type filter. */
-                type?: ("task.created" | "task.question" | "task.reply" | "task.cancelled" | "task.completed" | "execution.queued" | "execution.started" | "execution.succeeded" | "execution.failed" | "execution.cancelled" | "action.transition" | "action.requested" | "request.resolved" | "config.changed" | "service.changed" | "resource.verified" | "observation.custom" | "execution.cleanup" | "pipeline.start_refused" | "model.budget_exceeded")[];
+                type?: ("thread.created" | "thread.question" | "thread.reply" | "thread.cancelled" | "thread.completed" | "execution.queued" | "execution.started" | "execution.succeeded" | "execution.failed" | "execution.cancelled" | "action.transition" | "action.requested" | "request.resolved" | "config.changed" | "service.changed" | "resource.verified" | "observation.custom" | "execution.cleanup" | "pipeline.start_refused" | "model.budget_exceeded")[];
             };
             header?: {
                 /** @description Standard EventSource reconnect cursor; takes precedence over since and after. */
@@ -3445,7 +3445,7 @@ export interface operations {
             503: components["responses"]["DependencyUnavailableError"];
         };
     };
-    "task.inbox": {
+    "thread.inbox": {
         parameters: {
             query?: never;
             header?: never;
@@ -3460,21 +3460,21 @@ export interface operations {
                 "application/json": {
                     expected_version?: number;
                     idempotency_key?: string;
-                    input?: components["schemas"]["TaskInboxRequest"];
+                    input?: components["schemas"]["ThreadInboxRequest"];
                 };
             };
         };
         responses: {
-            /** @description Successful task.inbox operation result envelope. */
+            /** @description Successful thread.inbox operation result envelope. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": {
-                        body: components["schemas"]["TaskInboxResult"];
+                        body: components["schemas"]["ThreadInboxResult"];
                         /** @constant */
-                        operation: "task.inbox";
+                        operation: "thread.inbox";
                         replayed?: boolean;
                     };
                 };
@@ -4613,7 +4613,7 @@ export interface operations {
             503: components["responses"]["DependencyUnavailableError"];
         };
     };
-    "task.list": {
+    "thread.list": {
         parameters: {
             query?: never;
             header?: never;
@@ -4628,21 +4628,21 @@ export interface operations {
                 "application/json": {
                     expected_version?: number;
                     idempotency_key?: string;
-                    input?: components["schemas"]["TaskListRequest"];
+                    input?: components["schemas"]["ThreadListRequest"];
                 };
             };
         };
         responses: {
-            /** @description Successful task.list operation result envelope. */
+            /** @description Successful thread.list operation result envelope. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": {
-                        body: components["schemas"]["TaskListResult"];
+                        body: components["schemas"]["ThreadListResult"];
                         /** @constant */
-                        operation: "task.list";
+                        operation: "thread.list";
                         replayed?: boolean;
                     };
                 };
@@ -4661,7 +4661,7 @@ export interface operations {
             503: components["responses"]["DependencyUnavailableError"];
         };
     };
-    "task.create": {
+    "thread.create": {
         parameters: {
             query?: never;
             header?: never;
@@ -4676,21 +4676,21 @@ export interface operations {
                 "application/json": {
                     expected_version?: number;
                     idempotency_key: string;
-                    input: components["schemas"]["TaskCreateRequest"];
+                    input: components["schemas"]["ThreadCreateRequest"];
                 };
             };
         };
         responses: {
-            /** @description Successful task.create operation result envelope. */
+            /** @description Successful thread.create operation result envelope. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": {
-                        body: components["schemas"]["TaskCreateResult"];
+                        body: components["schemas"]["ThreadCreateResult"];
                         /** @constant */
-                        operation: "task.create";
+                        operation: "thread.create";
                         replayed?: boolean;
                     };
                 };
@@ -4709,7 +4709,7 @@ export interface operations {
             503: components["responses"]["DependencyUnavailableError"];
         };
     };
-    "task.create_and_start": {
+    "thread.create_and_start": {
         parameters: {
             query?: never;
             header?: never;
@@ -4724,21 +4724,21 @@ export interface operations {
                 "application/json": {
                     expected_version?: number;
                     idempotency_key: string;
-                    input: components["schemas"]["TaskCreateAndStartRequest"];
+                    input: components["schemas"]["ThreadCreateAndStartRequest"];
                 };
             };
         };
         responses: {
-            /** @description Successful task.create_and_start operation result envelope. */
+            /** @description Successful thread.create_and_start operation result envelope. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": {
-                        body: components["schemas"]["TaskCreateAndStartResult"];
+                        body: components["schemas"]["ThreadCreateAndStartResult"];
                         /** @constant */
-                        operation: "task.create_and_start";
+                        operation: "thread.create_and_start";
                         replayed?: boolean;
                     };
                 };
@@ -4767,8 +4767,8 @@ export interface operations {
             path: {
                 /** @description Target project identifier. */
                 project: string;
-                /** @description Target task identifier. */
-                task: string;
+                /** @description Target thread identifier. */
+                thread: string;
             };
             cookie?: never;
         };
@@ -4812,8 +4812,8 @@ export interface operations {
             path: {
                 /** @description Target project identifier. */
                 project: string;
-                /** @description Target task identifier. */
-                task: string;
+                /** @description Target thread identifier. */
+                thread: string;
             };
             cookie?: never;
         };
@@ -5310,534 +5310,6 @@ export interface operations {
             503: components["responses"]["DependencyUnavailableError"];
         };
     };
-    "task.read": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Route parameter bound to input field "task_id". */
-                task: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: {
-            content: {
-                "application/json": {
-                    expected_version?: number;
-                    idempotency_key?: string;
-                    input?: components["schemas"]["TaskReadRequest"];
-                };
-            };
-        };
-        responses: {
-            /** @description Successful task.read operation result envelope. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        body: components["schemas"]["TaskReadResult"];
-                        /** @constant */
-                        operation: "task.read";
-                        replayed?: boolean;
-                    };
-                };
-            };
-            400: components["responses"]["InvalidInputError"];
-            401: components["responses"]["UnauthenticatedError"];
-            403: components["responses"]["ForbiddenError"];
-            404: components["responses"]["NotFoundError"];
-            408: components["responses"]["DeadlineExpiredError"];
-            409: components["responses"]["VersionConflictError"];
-            422: components["responses"]["ChangedIdempotencyContentError"];
-            429: components["responses"]["BudgetExceededError"];
-            500: components["responses"]["InternalFailureError"];
-            501: components["responses"]["UnsupportedCapabilityError"];
-            502: components["responses"]["UncertainExternalEffectError"];
-            503: components["responses"]["DependencyUnavailableError"];
-        };
-    };
-    "task.edit": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Route parameter bound to input field "task_id". */
-                task: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    expected_version: number;
-                    idempotency_key: string;
-                    input: components["schemas"]["TaskEditRequest"];
-                };
-            };
-        };
-        responses: {
-            /** @description Successful task.edit operation result envelope. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        body: components["schemas"]["TaskEditResult"];
-                        /** @constant */
-                        operation: "task.edit";
-                        replayed?: boolean;
-                    };
-                };
-            };
-            400: components["responses"]["InvalidInputError"];
-            401: components["responses"]["UnauthenticatedError"];
-            403: components["responses"]["ForbiddenError"];
-            404: components["responses"]["NotFoundError"];
-            408: components["responses"]["DeadlineExpiredError"];
-            409: components["responses"]["VersionConflictError"];
-            422: components["responses"]["ChangedIdempotencyContentError"];
-            429: components["responses"]["BudgetExceededError"];
-            500: components["responses"]["InternalFailureError"];
-            501: components["responses"]["UnsupportedCapabilityError"];
-            502: components["responses"]["UncertainExternalEffectError"];
-            503: components["responses"]["DependencyUnavailableError"];
-        };
-    };
-    "task.ask": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Route parameter bound to input field "task_id". */
-                task: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    expected_version: number;
-                    idempotency_key: string;
-                    input: components["schemas"]["TaskAskRequest"];
-                };
-            };
-        };
-        responses: {
-            /** @description Successful task.ask operation result envelope. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        body: components["schemas"]["TaskAskResult"];
-                        /** @constant */
-                        operation: "task.ask";
-                        replayed?: boolean;
-                    };
-                };
-            };
-            400: components["responses"]["InvalidInputError"];
-            401: components["responses"]["UnauthenticatedError"];
-            403: components["responses"]["ForbiddenError"];
-            404: components["responses"]["NotFoundError"];
-            408: components["responses"]["DeadlineExpiredError"];
-            409: components["responses"]["VersionConflictError"];
-            422: components["responses"]["ChangedIdempotencyContentError"];
-            429: components["responses"]["BudgetExceededError"];
-            500: components["responses"]["InternalFailureError"];
-            501: components["responses"]["UnsupportedCapabilityError"];
-            502: components["responses"]["UncertainExternalEffectError"];
-            503: components["responses"]["DependencyUnavailableError"];
-        };
-    };
-    "task.cancel": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Route parameter bound to input field "task_id". */
-                task: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    expected_version: number;
-                    idempotency_key: string;
-                    input: components["schemas"]["TaskCancelRequest"];
-                };
-            };
-        };
-        responses: {
-            /** @description Successful task.cancel operation result envelope. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        body: components["schemas"]["TaskCancelResult"];
-                        /** @constant */
-                        operation: "task.cancel";
-                        replayed?: boolean;
-                    };
-                };
-            };
-            400: components["responses"]["InvalidInputError"];
-            401: components["responses"]["UnauthenticatedError"];
-            403: components["responses"]["ForbiddenError"];
-            404: components["responses"]["NotFoundError"];
-            408: components["responses"]["DeadlineExpiredError"];
-            409: components["responses"]["VersionConflictError"];
-            422: components["responses"]["ChangedIdempotencyContentError"];
-            429: components["responses"]["BudgetExceededError"];
-            500: components["responses"]["InternalFailureError"];
-            501: components["responses"]["UnsupportedCapabilityError"];
-            502: components["responses"]["UncertainExternalEffectError"];
-            503: components["responses"]["DependencyUnavailableError"];
-        };
-    };
-    "task.comment": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Route parameter bound to input field "task_id". */
-                task: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    expected_version: number;
-                    idempotency_key: string;
-                    input: components["schemas"]["TaskCommentRequest"];
-                };
-            };
-        };
-        responses: {
-            /** @description Successful task.comment operation result envelope. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        body: components["schemas"]["TaskCommentResult"];
-                        /** @constant */
-                        operation: "task.comment";
-                        replayed?: boolean;
-                    };
-                };
-            };
-            400: components["responses"]["InvalidInputError"];
-            401: components["responses"]["UnauthenticatedError"];
-            403: components["responses"]["ForbiddenError"];
-            404: components["responses"]["NotFoundError"];
-            408: components["responses"]["DeadlineExpiredError"];
-            409: components["responses"]["VersionConflictError"];
-            422: components["responses"]["ChangedIdempotencyContentError"];
-            429: components["responses"]["BudgetExceededError"];
-            500: components["responses"]["InternalFailureError"];
-            501: components["responses"]["UnsupportedCapabilityError"];
-            502: components["responses"]["UncertainExternalEffectError"];
-            503: components["responses"]["DependencyUnavailableError"];
-        };
-    };
-    "task.complete": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Route parameter bound to input field "task_id". */
-                task: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    expected_version: number;
-                    idempotency_key: string;
-                    input: components["schemas"]["TaskCompleteRequest"];
-                };
-            };
-        };
-        responses: {
-            /** @description Successful task.complete operation result envelope. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        body: components["schemas"]["TaskCompleteResult"];
-                        /** @constant */
-                        operation: "task.complete";
-                        replayed?: boolean;
-                    };
-                };
-            };
-            400: components["responses"]["InvalidInputError"];
-            401: components["responses"]["UnauthenticatedError"];
-            403: components["responses"]["ForbiddenError"];
-            404: components["responses"]["NotFoundError"];
-            408: components["responses"]["DeadlineExpiredError"];
-            409: components["responses"]["VersionConflictError"];
-            422: components["responses"]["ChangedIdempotencyContentError"];
-            429: components["responses"]["BudgetExceededError"];
-            500: components["responses"]["InternalFailureError"];
-            501: components["responses"]["UnsupportedCapabilityError"];
-            502: components["responses"]["UncertainExternalEffectError"];
-            503: components["responses"]["DependencyUnavailableError"];
-        };
-    };
-    "task.history": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Route parameter bound to input field "task_id". */
-                task: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: {
-            content: {
-                "application/json": {
-                    expected_version?: number;
-                    idempotency_key?: string;
-                    input?: components["schemas"]["TaskHistoryRequest"];
-                };
-            };
-        };
-        responses: {
-            /** @description Successful task.history operation result envelope. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        body: components["schemas"]["TaskHistoryResult"];
-                        /** @constant */
-                        operation: "task.history";
-                        replayed?: boolean;
-                    };
-                };
-            };
-            400: components["responses"]["InvalidInputError"];
-            401: components["responses"]["UnauthenticatedError"];
-            403: components["responses"]["ForbiddenError"];
-            404: components["responses"]["NotFoundError"];
-            408: components["responses"]["DeadlineExpiredError"];
-            409: components["responses"]["VersionConflictError"];
-            422: components["responses"]["ChangedIdempotencyContentError"];
-            429: components["responses"]["BudgetExceededError"];
-            500: components["responses"]["InternalFailureError"];
-            501: components["responses"]["UnsupportedCapabilityError"];
-            502: components["responses"]["UncertainExternalEffectError"];
-            503: components["responses"]["DependencyUnavailableError"];
-        };
-    };
-    "task.select_pipeline": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Route parameter bound to input field "task_id". */
-                task: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    expected_version: number;
-                    idempotency_key: string;
-                    input: components["schemas"]["TaskSelectPipelineRequest"];
-                };
-            };
-        };
-        responses: {
-            /** @description Successful task.select_pipeline operation result envelope. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        body: components["schemas"]["TaskSelectPipelineResult"];
-                        /** @constant */
-                        operation: "task.select_pipeline";
-                        replayed?: boolean;
-                    };
-                };
-            };
-            400: components["responses"]["InvalidInputError"];
-            401: components["responses"]["UnauthenticatedError"];
-            403: components["responses"]["ForbiddenError"];
-            404: components["responses"]["NotFoundError"];
-            408: components["responses"]["DeadlineExpiredError"];
-            409: components["responses"]["VersionConflictError"];
-            422: components["responses"]["ChangedIdempotencyContentError"];
-            429: components["responses"]["BudgetExceededError"];
-            500: components["responses"]["InternalFailureError"];
-            501: components["responses"]["UnsupportedCapabilityError"];
-            502: components["responses"]["UncertainExternalEffectError"];
-            503: components["responses"]["DependencyUnavailableError"];
-        };
-    };
-    "task.reply": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Route parameter bound to input field "task_id". */
-                task: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    expected_version: number;
-                    idempotency_key: string;
-                    input: components["schemas"]["TaskReplyRequest"];
-                };
-            };
-        };
-        responses: {
-            /** @description Successful task.reply operation result envelope. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        body: components["schemas"]["TaskReplyResult"];
-                        /** @constant */
-                        operation: "task.reply";
-                        replayed?: boolean;
-                    };
-                };
-            };
-            400: components["responses"]["InvalidInputError"];
-            401: components["responses"]["UnauthenticatedError"];
-            403: components["responses"]["ForbiddenError"];
-            404: components["responses"]["NotFoundError"];
-            408: components["responses"]["DeadlineExpiredError"];
-            409: components["responses"]["VersionConflictError"];
-            422: components["responses"]["ChangedIdempotencyContentError"];
-            429: components["responses"]["BudgetExceededError"];
-            500: components["responses"]["InternalFailureError"];
-            501: components["responses"]["UnsupportedCapabilityError"];
-            502: components["responses"]["UncertainExternalEffectError"];
-            503: components["responses"]["DependencyUnavailableError"];
-        };
-    };
-    "task.restart": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Route parameter bound to input field "task_id". */
-                task: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    expected_version: number;
-                    idempotency_key: string;
-                    input: components["schemas"]["TaskRestartRequest"];
-                };
-            };
-        };
-        responses: {
-            /** @description Successful task.restart operation result envelope. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        body: components["schemas"]["TaskRestartResult"];
-                        /** @constant */
-                        operation: "task.restart";
-                        replayed?: boolean;
-                    };
-                };
-            };
-            400: components["responses"]["InvalidInputError"];
-            401: components["responses"]["UnauthenticatedError"];
-            403: components["responses"]["ForbiddenError"];
-            404: components["responses"]["NotFoundError"];
-            408: components["responses"]["DeadlineExpiredError"];
-            409: components["responses"]["VersionConflictError"];
-            422: components["responses"]["ChangedIdempotencyContentError"];
-            429: components["responses"]["BudgetExceededError"];
-            500: components["responses"]["InternalFailureError"];
-            501: components["responses"]["UnsupportedCapabilityError"];
-            502: components["responses"]["UncertainExternalEffectError"];
-            503: components["responses"]["DependencyUnavailableError"];
-        };
-    };
-    "task.start": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Route parameter bound to input field "task_id". */
-                task: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    expected_version: number;
-                    idempotency_key: string;
-                    input: components["schemas"]["TaskStartRequest"];
-                };
-            };
-        };
-        responses: {
-            /** @description Successful task.start operation result envelope. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        body: components["schemas"]["TaskStartResult"];
-                        /** @constant */
-                        operation: "task.start";
-                        replayed?: boolean;
-                    };
-                };
-            };
-            400: components["responses"]["InvalidInputError"];
-            401: components["responses"]["UnauthenticatedError"];
-            403: components["responses"]["ForbiddenError"];
-            404: components["responses"]["NotFoundError"];
-            408: components["responses"]["DeadlineExpiredError"];
-            409: components["responses"]["VersionConflictError"];
-            422: components["responses"]["ChangedIdempotencyContentError"];
-            429: components["responses"]["BudgetExceededError"];
-            500: components["responses"]["InternalFailureError"];
-            501: components["responses"]["UnsupportedCapabilityError"];
-            502: components["responses"]["UncertainExternalEffectError"];
-            503: components["responses"]["DependencyUnavailableError"];
-        };
-    };
     "tenant.create": {
         parameters: {
             query?: never;
@@ -6009,6 +5481,534 @@ export interface operations {
                         body: components["schemas"]["TenantRotateKeyResult"];
                         /** @constant */
                         operation: "tenant.rotate_key";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "thread.read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "thread_id". */
+                thread: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    expected_version?: number;
+                    idempotency_key?: string;
+                    input?: components["schemas"]["ThreadReadRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful thread.read operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["ThreadReadResult"];
+                        /** @constant */
+                        operation: "thread.read";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "thread.edit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "thread_id". */
+                thread: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version: number;
+                    idempotency_key: string;
+                    input: components["schemas"]["ThreadEditRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful thread.edit operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["ThreadEditResult"];
+                        /** @constant */
+                        operation: "thread.edit";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "thread.ask": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "thread_id". */
+                thread: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version: number;
+                    idempotency_key: string;
+                    input: components["schemas"]["ThreadAskRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful thread.ask operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["ThreadAskResult"];
+                        /** @constant */
+                        operation: "thread.ask";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "thread.cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "thread_id". */
+                thread: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version: number;
+                    idempotency_key: string;
+                    input: components["schemas"]["ThreadCancelRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful thread.cancel operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["ThreadCancelResult"];
+                        /** @constant */
+                        operation: "thread.cancel";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "thread.comment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "thread_id". */
+                thread: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version: number;
+                    idempotency_key: string;
+                    input: components["schemas"]["ThreadCommentRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful thread.comment operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["ThreadCommentResult"];
+                        /** @constant */
+                        operation: "thread.comment";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "thread.complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "thread_id". */
+                thread: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version: number;
+                    idempotency_key: string;
+                    input: components["schemas"]["ThreadCompleteRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful thread.complete operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["ThreadCompleteResult"];
+                        /** @constant */
+                        operation: "thread.complete";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "thread.history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "thread_id". */
+                thread: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    expected_version?: number;
+                    idempotency_key?: string;
+                    input?: components["schemas"]["ThreadHistoryRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful thread.history operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["ThreadHistoryResult"];
+                        /** @constant */
+                        operation: "thread.history";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "thread.select_pipeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "thread_id". */
+                thread: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version: number;
+                    idempotency_key: string;
+                    input: components["schemas"]["ThreadSelectPipelineRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful thread.select_pipeline operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["ThreadSelectPipelineResult"];
+                        /** @constant */
+                        operation: "thread.select_pipeline";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "thread.reply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "thread_id". */
+                thread: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version: number;
+                    idempotency_key: string;
+                    input: components["schemas"]["ThreadReplyRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful thread.reply operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["ThreadReplyResult"];
+                        /** @constant */
+                        operation: "thread.reply";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "thread.restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "thread_id". */
+                thread: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version: number;
+                    idempotency_key: string;
+                    input: components["schemas"]["ThreadRestartRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful thread.restart operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["ThreadRestartResult"];
+                        /** @constant */
+                        operation: "thread.restart";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "thread.start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "thread_id". */
+                thread: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version: number;
+                    idempotency_key: string;
+                    input: components["schemas"]["ThreadStartRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful thread.start operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["ThreadStartResult"];
+                        /** @constant */
+                        operation: "thread.start";
                         replayed?: boolean;
                     };
                 };

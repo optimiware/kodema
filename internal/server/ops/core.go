@@ -57,7 +57,7 @@ func (codec wireCodec) Validate(raw json.RawMessage) error {
 // by the DTO exactly once.
 //
 // pipeline.start is the one operation with two registered REST bindings and an
-// exclusive stored/inline selection: an inline document selects the task-free
+// exclusive stored/inline selection: an inline document selects the thread-free
 // alternate binding, whose route derives only the project. Synthesizing a
 // canonical pipeline id would turn one inline selection into two. Every other
 // call keeps the canonical binding and behavior unchanged.
@@ -83,7 +83,7 @@ func inputCodec(codec api.OperationCodec) ops.Codec {
 
 // preliminaryRoute returns the binding the router must use to validate a raw
 // body it cannot bind to concrete path parameters. An inline pipeline.start
-// document is validated against the alternate task-free binding so no stored
+// document is validated against the alternate thread-free binding so no stored
 // pipeline id is synthesized; every other body uses the canonical binding.
 func preliminaryRoute(codec api.OperationCodec, body json.RawMessage) (api.Route, bool) {
 	canonical, ok := api.LookupRoute(codec.Operation)

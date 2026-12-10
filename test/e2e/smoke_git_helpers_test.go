@@ -332,18 +332,18 @@ func (instance *live) smokePipelineExecutions(ctx context.Context, t *testing.T,
 // inbox.
 func (instance *live) smokeWaitRequestInbox(ctx context.Context, t *testing.T, token harness.Secret, executionID, actionID string, timeout time.Duration) api.InboxItem {
 	t.Helper()
-	item, _, err := smoke.Wait(ctx, 250*time.Millisecond, timeout, "task.inbox", func(ctx context.Context) (api.InboxItem, error) {
-		result, err := instance.invoke(ctx, token, api.MethodGet, "task.inbox", api.TaskInboxRequest{
+	item, _, err := smoke.Wait(ctx, 250*time.Millisecond, timeout, "thread.inbox", func(ctx context.Context) (api.InboxItem, error) {
+		result, err := instance.invoke(ctx, token, api.MethodGet, "thread.inbox", api.ThreadInboxRequest{
 			ProjectID: instance.projectID,
 			Kinds:     []string{"request"},
 		}, "", nil)
 		if err != nil {
-			classified, _ := smoke.Classify("task.inbox", err)
+			classified, _ := smoke.Classify("thread.inbox", err)
 			return api.InboxItem{}, classified
 		}
-		var inbox api.TaskInboxResult
+		var inbox api.ThreadInboxResult
 		if err := decodeResultBody(result, &inbox); err != nil {
-			return api.InboxItem{}, fmt.Errorf("decode task.inbox: %w", err)
+			return api.InboxItem{}, fmt.Errorf("decode thread.inbox: %w", err)
 		}
 		found, ok := smokeFindRequestInbox(inbox, executionID, actionID)
 		if !ok {

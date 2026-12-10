@@ -5,7 +5,7 @@
 // lifecycles, per-task mutex serialization, session reuse/fresh policies,
 // loopback LLM proxy with per-turn attribution and credential isolation,
 // live progress event streaming, secret-redacted KV transcript persistence,
-// and best-effort task.comment write-back—behind the minimal Driver interface.
+// and best-effort thread.comment write-back—behind the minimal Driver interface.
 package harness
 
 import (
@@ -112,7 +112,7 @@ func (b TurnProxyBinding) IsBudgetExceeded() bool {
 type TurnRequest struct {
 	ExecutionID         string
 	ActionID            string
-	TaskID              string
+	ThreadID            string
 	Mode                Mode
 	Prompt              string
 	SessionID           string

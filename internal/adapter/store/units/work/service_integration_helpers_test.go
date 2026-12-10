@@ -22,8 +22,8 @@ import (
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/trigger"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/fault"
@@ -48,18 +48,18 @@ type integrationIDs struct {
 	receipt   int
 }
 
-func (ids *integrationIDs) NewTaskID() (id.TaskID, error) {
+func (ids *integrationIDs) NewThreadID() (id.ThreadID, error) {
 	ids.mu.Lock()
 	defer ids.mu.Unlock()
 	ids.task++
-	return id.TaskID(fmt.Sprintf("task-%d", ids.task)), nil
+	return id.ThreadID(fmt.Sprintf("task-%d", ids.task)), nil
 }
 
-func (ids *integrationIDs) NewQuestionID() (task.QuestionID, error) {
+func (ids *integrationIDs) NewQuestionID() (thread.QuestionID, error) {
 	ids.mu.Lock()
 	defer ids.mu.Unlock()
 	ids.question++
-	return task.QuestionID(fmt.Sprintf("question-%d", ids.question)), nil
+	return thread.QuestionID(fmt.Sprintf("question-%d", ids.question)), nil
 }
 
 func (ids *integrationIDs) NewExecutionID() (id.ExecutionID, error) {
@@ -148,7 +148,7 @@ func newStoreExecutionReader(t *testing.T, store *memory.Store) storeExecutionRe
 	return storeExecutionReader{reader: reader}
 }
 
-func (reader storeExecutionReader) Get(ctx context.Context, scope tenancy.Scope, identity id.ExecutionID) (task.ExecutionView, error) {
+func (reader storeExecutionReader) Get(ctx context.Context, scope tenancy.Scope, identity id.ExecutionID) (thread.ExecutionView, error) {
 	return reader.reader.Get(ctx, scope, identity)
 }
 
@@ -157,9 +157,9 @@ func (reader storeExecutionReader) Get(ctx context.Context, scope tenancy.Scope,
 // the service's read and the adapter's commit.
 type recordingPorts struct {
 	mu      sync.Mutex
-	asks    []task.AskUnit
-	cancels []task.CancelUnit
-	replies []task.ReplyUnit
+	asks    []thread.AskUnit
+	cancels []thread.CancelUnit
+	replies []thread.ReplyUnit
 	hook    func()
 }
 
@@ -177,39 +177,39 @@ func (ports *recordingPorts) enter() func() {
 	return hook
 }
 
-func (ports *recordingPorts) lastAsk() task.AskUnit {
+func (ports *recordingPorts) lastAsk() thread.AskUnit {
 	ports.mu.Lock()
 	defer ports.mu.Unlock()
 	if len(ports.asks) == 0 {
-		return task.AskUnit{}
+		return thread.AskUnit{}
 	}
 	return ports.asks[len(ports.asks)-1]
 }
 
-func (ports *recordingPorts) lastCancel() task.CancelUnit {
+func (ports *recordingPorts) lastCancel() thread.CancelUnit {
 	ports.mu.Lock()
 	defer ports.mu.Unlock()
 	if len(ports.cancels) == 0 {
-		return task.CancelUnit{}
+		return thread.CancelUnit{}
 	}
 	return ports.cancels[len(ports.cancels)-1]
 }
 
-func (ports *recordingPorts) lastReply() task.ReplyUnit {
+func (ports *recordingPorts) lastReply() thread.ReplyUnit {
 	ports.mu.Lock()
 	defer ports.mu.Unlock()
 	if len(ports.replies) == 0 {
-		return task.ReplyUnit{}
+		return thread.ReplyUnit{}
 	}
 	return ports.replies[len(ports.replies)-1]
 }
 
 type recordingAskPort struct {
-	inner task.AskPort
+	inner thread.AskPort
 	ports *recordingPorts
 }
 
-func (port recordingAskPort) Ask(ctx context.Context, unit task.AskUnit) (task.AskResult, error) {
+func (port recordingAskPort) Ask(ctx context.Context, unit thread.AskUnit) (thread.AskResult, error) {
 	port.ports.mu.Lock()
 	port.ports.asks = append(port.ports.asks, unit)
 	port.ports.mu.Unlock()
@@ -220,11 +220,11 @@ func (port recordingAskPort) Ask(ctx context.Context, unit task.AskUnit) (task.A
 }
 
 type recordingCancelPort struct {
-	inner task.CancelPort
+	inner thread.CancelPort
 	ports *recordingPorts
 }
 
-func (port recordingCancelPort) Cancel(ctx context.Context, unit task.CancelUnit) (task.CancelResult, error) {
+func (port recordingCancelPort) Cancel(ctx context.Context, unit thread.CancelUnit) (thread.CancelResult, error) {
 	port.ports.mu.Lock()
 	port.ports.cancels = append(port.ports.cancels, unit)
 	port.ports.mu.Unlock()
@@ -235,11 +235,11 @@ func (port recordingCancelPort) Cancel(ctx context.Context, unit task.CancelUnit
 }
 
 type recordingReplyPort struct {
-	inner task.ReplyPort
+	inner thread.ReplyPort
 	ports *recordingPorts
 }
 
-func (port recordingReplyPort) Reply(ctx context.Context, unit task.ReplyUnit) (task.ReplyResult, error) {
+func (port recordingReplyPort) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.ReplyResult, error) {
 	port.ports.mu.Lock()
 	port.ports.replies = append(port.ports.replies, unit)
 	port.ports.mu.Unlock()
@@ -250,11 +250,11 @@ func (port recordingReplyPort) Reply(ctx context.Context, unit task.ReplyUnit) (
 }
 
 type recordingStartPort struct {
-	inner task.StartPort
+	inner thread.StartPort
 	ports *recordingPorts
 }
 
-func (port recordingStartPort) Start(ctx context.Context, unit task.StartUnit) (task.StartResult, error) {
+func (port recordingStartPort) Start(ctx context.Context, unit thread.StartUnit) (thread.StartResult, error) {
 	if hook := port.ports.enter(); hook != nil {
 		hook()
 	}
@@ -276,8 +276,8 @@ func (admission integrationAdmission) Admit(ctx context.Context, request pipelin
 	snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
 		YAML:         current.YAML,
 		Inputs:       request.Inputs,
-		TaskID:       request.Task.TaskID,
-		Conversation: request.Task.Conversation,
+		ThreadID:     request.Thread.ThreadID,
+		Conversation: request.Thread.Conversation,
 	})
 	if err != nil {
 		return pipeline.AdmissionResult{}, err
@@ -302,7 +302,7 @@ func (admission integrationAdmission) Admit(ctx context.Context, request pipelin
 type realServiceEnv struct {
 	fixture    *fixture
 	scope      tenancy.Scope
-	service    *task.Service
+	service    *thread.Service
 	management *pipeline.Management
 	ids        *integrationIDs
 	principals integrationPrincipals
@@ -316,7 +316,7 @@ func newRealServiceEnv(t *testing.T) *realServiceEnv {
 
 // newRealServiceEnvWith builds the same real-service environment with an
 // optional admission factory (for a request-only flow).
-func newRealServiceEnvWith(t *testing.T, admission func(*fixture, tenancy.Scope) task.Admission) *realServiceEnv {
+func newRealServiceEnvWith(t *testing.T, admission func(*fixture, tenancy.Scope) thread.Admission) *realServiceEnv {
 	t.Helper()
 	return newRealServiceEnvConfigured(t, admission, nil)
 }
@@ -333,7 +333,7 @@ func newRealServiceEnvWithExecutor(t *testing.T, wrap func(store.Executor) store
 
 // newRealServiceEnvConfigured builds the shared environment from the optional
 // admission and executor wrappers.
-func newRealServiceEnvConfigured(t *testing.T, admission func(*fixture, tenancy.Scope) task.Admission, wrap func(store.Executor) store.Executor) *realServiceEnv {
+func newRealServiceEnvConfigured(t *testing.T, admission func(*fixture, tenancy.Scope) thread.Admission, wrap func(store.Executor) store.Executor) *realServiceEnv {
 	t.Helper()
 	fixture := newFixture(t)
 	scope := testScope()
@@ -350,11 +350,11 @@ func newRealServiceEnvConfigured(t *testing.T, admission func(*fixture, tenancy.
 	ids := &integrationIDs{}
 	aggregates := executionstore.New(fixture.store, fixture.store)
 	ports := &recordingPorts{}
-	admitted := task.Admission(integrationAdmission{pipelines: fixture.pipelines, scope: scope})
+	admitted := thread.Admission(integrationAdmission{pipelines: fixture.pipelines, scope: scope})
 	if admission != nil {
 		admitted = admission(fixture, scope)
 	}
-	taskPorts := fixture.task
+	taskPorts := fixture.thread
 	if wrap != nil {
 		wrapped, err := NewTask(wrap(fixture.store), fixture.store)
 		if err != nil {
@@ -362,14 +362,14 @@ func newRealServiceEnvConfigured(t *testing.T, admission func(*fixture, tenancy.
 		}
 		taskPorts = wrapped
 	}
-	service, err := task.NewService(task.ServiceConfig{
+	service, err := thread.NewService(thread.ServiceConfig{
 		Clock:          integrationClock{now: testNow},
 		IDs:            ids,
 		Authorizer:     allowAuthorizer{},
 		Authority:      confirmAuthority{},
 		Principals:     principals,
 		Pipelines:      fixture.pipelines,
-		Reader:         fixture.task,
+		Reader:         fixture.thread,
 		Executions:     newStoreExecutionReader(t, fixture.store),
 		Aggregates:     aggregates,
 		Admission:      admitted,
@@ -384,7 +384,7 @@ func newRealServiceEnvConfigured(t *testing.T, admission func(*fixture, tenancy.
 		DefaultTimeout: 5 * time.Minute,
 	})
 	if err != nil {
-		t.Fatalf("task.NewService: %v", err)
+		t.Fatalf("thread.NewService: %v", err)
 	}
 	management, err := pipeline.NewManagement(pipeline.ManagementConfig{
 		Clock:      integrationClock{now: testNow},

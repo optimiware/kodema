@@ -22,7 +22,7 @@ import (
 // ThreadPublishOptions configures one thread room frame publication.
 type ThreadPublishOptions struct {
 	ProjectID string
-	TaskID    string
+	ThreadID  string
 	Ephemeral bool
 	Request   api.ThreadPublishRequest
 }
@@ -30,12 +30,12 @@ type ThreadPublishOptions struct {
 // ThreadStreamRequest selects one task's live thread room SSE stream.
 type ThreadStreamRequest struct {
 	ProjectID   string
-	TaskID      string
+	ThreadID    string
 	AfterSeq    uint64
 	IncludeLive bool
 }
 
-// ThreadStreamEvent is one decoded SSE event from GET /api/v1/projects/{project}/tasks/{task}/thread/stream.
+// ThreadStreamEvent is one decoded SSE event from GET /api/v1/projects/{project}/threads/{thread}/stream.
 type ThreadStreamEvent struct {
 	Type     string                       // api.ThreadSSEEventFrame | Live | CaughtUp | Settled | LiveOverflow
 	Frame    *api.ThreadFrame             // set when Type == api.ThreadSSEEventFrame
@@ -76,7 +76,7 @@ var (
 )
 
 // PublishThreadFrame publishes one durable room frame or ephemeral live frame to
-// POST /api/v1/projects/{project}/tasks/{task}/thread (with ?ephemeral=true when
+// POST /api/v1/projects/{project}/threads/{thread}/frames (with ?ephemeral=true when
 // opts.Ephemeral is set).
 //
 // Transient dependency failures (network errors or HTTP 503 dependency_unavailable)
@@ -168,7 +168,7 @@ func (transport *HTTPTransport) prepareThreadPublish(opts ThreadPublishOptions) 
 	if transport == nil {
 		return nil, nil, fault.New(fault.InvalidInput, "the HTTP transport is nil")
 	}
-	path, err := api.TaskThreadPath(opts.ProjectID, opts.TaskID)
+	path, err := api.ThreadFramesPath(opts.ProjectID, opts.ThreadID)
 	if err != nil {
 		return nil, nil, fault.New(fault.InvalidInput, publicMessage(err))
 	}
@@ -231,7 +231,7 @@ func (transport *HTTPTransport) decodeThreadPublishResponse(response *http.Respo
 	return result, nil
 }
 
-// StreamThread connects to GET /api/v1/projects/{project}/tasks/{task}/thread/stream
+// StreamThread connects to GET /api/v1/projects/{project}/threads/{thread}/stream
 // and returns a sequence-resuming, deduplicating ThreadStream.
 //
 // Authentication, authorization, scope visibility, and parameter errors fail
@@ -253,7 +253,7 @@ func (transport *HTTPTransport) StreamThread(ctx context.Context, request Thread
 	if transport == nil {
 		return nil, fault.New(fault.InvalidInput, "the HTTP transport is nil")
 	}
-	path, err := api.TaskThreadStreamPath(request.ProjectID, request.TaskID)
+	path, err := api.ThreadStreamPath(request.ProjectID, request.ThreadID)
 	if err != nil {
 		return nil, fault.New(fault.InvalidInput, publicMessage(err))
 	}

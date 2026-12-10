@@ -43,7 +43,7 @@ func TestDecodeOperationRequestEnvelopeBoundaries(t *testing.T) {
 		{"pipeline.update", api.MaxYAMLRequestBytes},
 		{"pipeline.start", api.MaxYAMLRequestBytes},
 		{"kv.put", api.MaxKVRequestBytes},
-		{"task.create", api.MaxRequestBytes},
+		{"thread.create", api.MaxRequestBytes},
 		{"pipeline.read", api.MaxRequestBytes},
 		{"kv.get", api.MaxRequestBytes},
 	}
@@ -114,7 +114,7 @@ func TestDecodeMCPToolsCallEnvelopeBoundaries(t *testing.T) {
 	}{
 		{"kv.put", api.MaxKVRequestBytes},
 		{"pipeline.start", api.MaxYAMLRequestBytes},
-		{"task.create", api.MaxRequestBytes},
+		{"thread.create", api.MaxRequestBytes},
 	}
 	for _, testCase := range cases {
 		body := mcpToolsCallBody(t, testCase.name, arguments)
@@ -162,15 +162,15 @@ func TestDecodeMCPToolsCallEnvelopeBoundaries(t *testing.T) {
 // TestDecodeOperationRequestValidatesEnvelope pins that the envelope decoder
 // refuses an unknown operation and the shared envelope validation failures.
 func TestDecodeOperationRequestValidatesEnvelope(t *testing.T) {
-	if _, err := api.DecodeOperationRequest("task.create", []byte(`{"input":{}}`)); err != nil {
-		t.Fatalf("valid minimal task.create envelope refused: %v", err)
+	if _, err := api.DecodeOperationRequest("thread.create", []byte(`{"input":{}}`)); err != nil {
+		t.Fatalf("valid minimal thread.create envelope refused: %v", err)
 	}
 	_, err := api.DecodeOperationRequest("task.unknown", []byte(`{"input":{}}`))
 	requireInvalidInput(t, err, "an unknown operation")
 	if !strings.Contains(err.Error(), "unknown operation") {
 		t.Errorf("unknown operation refusal = %q; want an unknown operation reason", err)
 	}
-	_, err = api.DecodeOperationRequest("task.create", []byte("not json"))
+	_, err = api.DecodeOperationRequest("thread.create", []byte("not json"))
 	requireInvalidInput(t, err, "a non-JSON body")
 	for name, body := range map[string]string{
 		"zero expected version":    `{"input":{},"expected_version":0}`,
@@ -178,8 +178,8 @@ func TestDecodeOperationRequestValidatesEnvelope(t *testing.T) {
 		"non-object input":         `{"input":[]}`,
 		"unknown envelope member":  `{"input":{},"unexpected":true}`,
 	} {
-		_, err := api.DecodeOperationRequest("task.create", []byte(body))
-		requireInvalidInput(t, err, "task.create with "+name)
+		_, err := api.DecodeOperationRequest("thread.create", []byte(body))
+		requireInvalidInput(t, err, "thread.create with "+name)
 	}
 }
 
@@ -271,7 +271,7 @@ func TestDecodeRouteRequestRequiresRegisteredBinding(t *testing.T) {
 			Operation: "pipeline.apply", Method: api.MethodPost, Path: alternate.Path,
 		},
 		"unknown operation": {
-			Operation: "task.unknown", Method: api.MethodPost, Path: "/api/v1/tasks",
+			Operation: "task.unknown", Method: api.MethodPost, Path: "/api/v1/threads",
 		},
 	} {
 		_, err := api.DecodeRouteRequest(route, json.RawMessage(`{"pipeline_id":"pipe-1"}`),
@@ -368,15 +368,15 @@ func TestYAMLOperationsAndRoutesReturnCopies(t *testing.T) {
 		t.Fatalf("YAMLOperations() = %v; want %v", got, want)
 	}
 	mutated := api.YAMLOperations()
-	mutated[0] = "task.create"
+	mutated[0] = "thread.create"
 	// The appended slice is discarded here and below: only its write into any
 	// spare capacity of the returned backing array could reach a later read.
 	_ = append(mutated, "pipeline.delete")
 	if got := api.YAMLOperations(); !reflect.DeepEqual(got, want) {
 		t.Errorf("YAMLOperations() after caller mutation = %v; want the unchanged %v", got, want)
 	}
-	if got := api.MaxEnvelopeBytes("task.create"); got != api.MaxRequestBytes {
-		t.Errorf("MaxEnvelopeBytes(task.create) after caller mutation = %d; want %d", got, api.MaxRequestBytes)
+	if got := api.MaxEnvelopeBytes("thread.create"); got != api.MaxRequestBytes {
+		t.Errorf("MaxEnvelopeBytes(thread.create) after caller mutation = %d; want %d", got, api.MaxRequestBytes)
 	}
 	if got := api.MaxEnvelopeBytes("pipeline.apply"); got != api.MaxYAMLRequestBytes {
 		t.Errorf("MaxEnvelopeBytes(pipeline.apply) after caller mutation = %d; want %d", got, api.MaxYAMLRequestBytes)
@@ -416,8 +416,8 @@ func TestYAMLOperationsAndRoutesReturnCopies(t *testing.T) {
 // checks are zero refusals, not <= 1 refusals.
 func TestWaitingInboxItemVersionOne(t *testing.T) {
 	item := api.InboxItem{
-		Kind:             "waiting_task",
-		TaskID:           "tsk-1",
+		Kind:             "waiting_thread",
+		ThreadID:         "tsk-1",
 		Assignment:       "role/reviewer",
 		QuestionID:       "qst-1",
 		Question:         "Why?",
@@ -428,8 +428,8 @@ func TestWaitingInboxItemVersionOne(t *testing.T) {
 	if err := item.Validate(); err != nil {
 		t.Fatalf("waiting item with version 1 and lifecycle version 1 refused: %v", err)
 	}
-	if err := (api.TaskInboxResult{Items: []api.InboxItem{item}}).Validate(); err != nil {
-		t.Fatalf("task.inbox result with a version-1 waiting item refused: %v", err)
+	if err := (api.ThreadInboxResult{Items: []api.InboxItem{item}}).Validate(); err != nil {
+		t.Fatalf("thread.inbox result with a version-1 waiting item refused: %v", err)
 	}
 }
 

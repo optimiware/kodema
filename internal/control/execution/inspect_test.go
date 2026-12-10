@@ -22,7 +22,7 @@ func pendingCleanupView(scope tenancy.Scope) execution.View {
 	return execution.View{
 		Owner:         scope,
 		ExecutionID:   id.ExecutionID("exec-1"),
-		TaskID:        id.TaskID("task-1"),
+		ThreadID:      id.ThreadID("task-1"),
 		PipelineID:    "pipeline-1",
 		State:         engine.ExecutionFailed,
 		Version:       7,
@@ -169,7 +169,7 @@ func TestListPassesFilterAndReturnsPage(t *testing.T) {
 	fixture := newTestService(t)
 	scope := projectScope("tenant-1", "project-1")
 	filter := execution.ListFilter{
-		TaskID:     id.TaskID("task-1"),
+		ThreadID:   id.ThreadID("task-1"),
 		PipelineID: "pipeline-1",
 		State:      engine.ExecutionRunning,
 		Limit:      25,

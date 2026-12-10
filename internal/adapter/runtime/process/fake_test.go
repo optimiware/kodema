@@ -68,7 +68,7 @@ func testPrepareRequest() reconcile.PrepareRequest {
 		Identity:    testIdentity(),
 		WorkspaceID: testWorkspaceID(),
 		ActionName:  "build",
-		TaskID:      "task-1",
+		ThreadID:    "task-1",
 		Container:   testContainer(),
 		Secrets: []reconcile.SecretValue{
 			{Name: "API_KEY", Value: "s3cr3t"},

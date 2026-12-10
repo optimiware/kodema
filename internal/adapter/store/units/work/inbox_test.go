@@ -16,8 +16,8 @@ import (
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/fault"
@@ -37,14 +37,14 @@ func operator() identity.Principal {
 }
 
 // seedWaitingTask inserts one waiting task with an operator-assigned question.
-func (f *fixture) seedWaitingTask(t *testing.T, scope tenancy.Scope, taskID id.TaskID, at time.Time) {
+func (f *fixture) seedWaitingTask(t *testing.T, scope tenancy.Scope, threadID id.ThreadID, at time.Time) {
 	t.Helper()
-	f.seedWaitingTaskAssigned(t, scope, taskID, request.Assignment{Kind: request.AssignmentRole, Role: tenancy.RoleOperator}, at)
+	f.seedWaitingTaskAssigned(t, scope, threadID, request.Assignment{Kind: request.AssignmentRole, Role: tenancy.RoleOperator}, at)
 }
 
 // seedWaitingTaskAssigned inserts one waiting task with the supplied question
 // assignment.
-func (f *fixture) seedWaitingTaskAssigned(t *testing.T, scope tenancy.Scope, taskID id.TaskID, assignment request.Assignment, at time.Time) {
+func (f *fixture) seedWaitingTaskAssigned(t *testing.T, scope tenancy.Scope, threadID id.ThreadID, assignment request.Assignment, at time.Time) {
 	t.Helper()
 	encodedAssignment, err := jsonColumn(assignment)
 	if err != nil {
@@ -56,8 +56,8 @@ func (f *fixture) seedWaitingTaskAssigned(t *testing.T, scope tenancy.Scope, tas
 	}
 	_, err = f.store.Execute(context.Background(), scope, store.Unit{
 		Writes: []store.Write{{
-			Table:  "tasks",
-			ID:     string(taskID),
+			Table:  "threads",
+			ID:     string(threadID),
 			Insert: true,
 			Values: map[string]any{
 				"content_version":     int64(1),
@@ -108,13 +108,13 @@ func (f *fixture) seedRequestAction(t *testing.T, scope tenancy.Scope, actionID 
 
 // seedFailedTask inserts one open task whose current execution failed. The
 // execution's created_at is the supplied at, which is the projection's At.
-func (f *fixture) seedFailedTask(t *testing.T, scope tenancy.Scope, taskID id.TaskID, executionID id.ExecutionID, at time.Time) {
+func (f *fixture) seedFailedTask(t *testing.T, scope tenancy.Scope, threadID id.ThreadID, executionID id.ExecutionID, at time.Time) {
 	t.Helper()
-	f.seedExecutionForPrincipalAt(t, scope, executionID, taskID, testPrincipal, string(engine.ExecutionFailed), 3, at)
+	f.seedExecutionForPrincipalAt(t, scope, executionID, threadID, testPrincipal, string(engine.ExecutionFailed), 3, at)
 	_, err := f.store.Execute(context.Background(), scope, store.Unit{
 		Writes: []store.Write{{
-			Table:  "tasks",
-			ID:     string(taskID),
+			Table:  "threads",
+			ID:     string(threadID),
 			Insert: true,
 			Values: map[string]any{
 				"content_version":      int64(1),
@@ -152,7 +152,7 @@ func TestInboxQueryCollectsAssignedKinds(t *testing.T) {
 	for _, item := range page.Items {
 		seen[item.Kind] = true
 	}
-	for _, kind := range []inbox.Kind{inbox.KindRequest, inbox.KindWaitingTask, inbox.KindFailedTask} {
+	for _, kind := range []inbox.Kind{inbox.KindRequest, inbox.KindWaitingThread, inbox.KindFailedThread} {
 		if !seen[kind] {
 			t.Fatalf("missing inbox kind %q: %+v", kind, page.Items)
 		}
@@ -166,15 +166,15 @@ func TestInboxQueryCollectsAssignedKinds(t *testing.T) {
 			if item.Version != 1 || !item.At.Equal(testNow.Add(time.Minute)) {
 				t.Fatalf("request item facts = %+v", item)
 			}
-		case inbox.KindWaitingTask:
-			if item.TaskID != "task-waiting" || item.Version != 1 || item.Assignment.Role != tenancy.RoleOperator {
+		case inbox.KindWaitingThread:
+			if item.ThreadID != "task-waiting" || item.Version != 1 || item.Assignment.Role != tenancy.RoleOperator {
 				t.Fatalf("waiting item = %+v", item)
 			}
-		case inbox.KindFailedTask:
-			// A failed_task item names only the task. It must not carry an
+		case inbox.KindFailedThread:
+			// A failed_thread item names only the task. It must not carry an
 			// execution/action identity, because the public encoder refuses
 			// that shape.
-			if item.TaskID != "task-failed" {
+			if item.ThreadID != "task-failed" {
 				t.Fatalf("failed item = %+v", item)
 			}
 			if item.ExecutionID != "" || item.ActionID != "" {
@@ -186,11 +186,11 @@ func TestInboxQueryCollectsAssignedKinds(t *testing.T) {
 		}
 	}
 	// A kind filter returns only that kind.
-	filtered, err := fixture.inbox.Query(context.Background(), inbox.Query{Scope: scope, Principal: operator(), Kinds: []inbox.Kind{inbox.KindWaitingTask}, Limit: 10})
+	filtered, err := fixture.inbox.Query(context.Background(), inbox.Query{Scope: scope, Principal: operator(), Kinds: []inbox.Kind{inbox.KindWaitingThread}, Limit: 10})
 	if err != nil {
 		t.Fatalf("filtered Query: %v", err)
 	}
-	if len(filtered.Items) != 1 || filtered.Items[0].Kind != inbox.KindWaitingTask {
+	if len(filtered.Items) != 1 || filtered.Items[0].Kind != inbox.KindWaitingThread {
 		t.Fatalf("kind filter returned %+v", filtered.Items)
 	}
 }
@@ -199,7 +199,7 @@ func TestInboxPaginationStability(t *testing.T) {
 	fixture := newFixture(t)
 	scope := testScope()
 	for index := range 3 {
-		fixture.seedWaitingTask(t, scope, id.TaskID("task-"+string(rune('a'+index))), testNow.Add(time.Duration(index)*time.Minute))
+		fixture.seedWaitingTask(t, scope, id.ThreadID("task-"+string(rune('a'+index))), testNow.Add(time.Duration(index)*time.Minute))
 	}
 	var (
 		items  []inbox.Item
@@ -221,12 +221,12 @@ func TestInboxPaginationStability(t *testing.T) {
 			fixture.seedWaitingTask(t, scope, "task-late", testNow.Add(10*time.Minute))
 		}
 	}
-	seen := make(map[id.TaskID]bool)
+	seen := make(map[id.ThreadID]bool)
 	for _, item := range items {
-		if seen[item.TaskID] {
-			t.Fatalf("inbox repeated task %q", item.TaskID)
+		if seen[item.ThreadID] {
+			t.Fatalf("inbox repeated task %q", item.ThreadID)
 		}
-		seen[item.TaskID] = true
+		seen[item.ThreadID] = true
 	}
 	if len(items) != 4 || !seen["task-late"] {
 		t.Fatalf("paged items = %+v", items)
@@ -272,7 +272,7 @@ func TestInboxWaitingItemExposesQuestionProjection(t *testing.T) {
 	}
 	for _, item := range page.Items {
 		switch item.Kind {
-		case inbox.KindWaitingTask:
+		case inbox.KindWaitingThread:
 			if item.QuestionID != "question-1" {
 				t.Errorf("waiting question id = %q; want question-1", item.QuestionID)
 			}
@@ -299,7 +299,7 @@ func TestInboxWaitingItemExposesQuestionProjection(t *testing.T) {
 			if item.QuestionID != "" || item.Question != "" || item.References != nil || item.LifecycleVersion != 0 {
 				t.Errorf("request item carries a question projection: %+v", item)
 			}
-		case inbox.KindFailedTask:
+		case inbox.KindFailedThread:
 			if item.QuestionID != "" || item.Question != "" || item.References != nil || item.LifecycleVersion != 0 {
 				t.Errorf("failed-task item carries a question projection: %+v", item)
 			}
@@ -320,7 +320,7 @@ func TestInboxWaitingItemCorruptReferencesFailsClosed(t *testing.T) {
 	fixture.seedWaitingTask(t, scope, "task-waiting", testNow)
 	if _, err := fixture.store.Execute(context.Background(), scope, store.Unit{
 		Writes: []store.Write{{
-			Table:         "tasks",
+			Table:         "threads",
 			ID:            "task-waiting",
 			ExpectVersion: 0,
 			Expect:        map[string]any{"lifecycle_version": int64(3)},
@@ -353,7 +353,7 @@ func TestInboxExcludesDomainRejectionsFromOperatorFailedTasks(t *testing.T) {
 	fixture := newFixture(t)
 	scope := testScope()
 
-	seedFailed := func(taskID id.TaskID, execID id.ExecutionID, at time.Time, failure *engine.Failure) {
+	seedFailed := func(threadID id.ThreadID, execID id.ExecutionID, at time.Time, failure *engine.Failure) {
 		t.Helper()
 		var failureBytes any
 		if failure != nil {
@@ -363,14 +363,14 @@ func TestInboxExcludesDomainRejectionsFromOperatorFailedTasks(t *testing.T) {
 			}
 			failureBytes = encoded
 		}
-		fixture.seedTaskRow(t, scope, taskID, string(task.StateOpen), execID, 2)
+		fixture.seedTaskRow(t, scope, threadID, string(thread.StateOpen), execID, 2)
 		if _, err := fixture.store.Execute(context.Background(), scope, store.Unit{
 			Writes: []store.Write{{
 				Table:  "executions",
 				ID:     string(execID),
 				Insert: true,
 				Values: map[string]any{
-					"task_id":      string(taskID),
+					"thread_id":    string(threadID),
 					"principal_id": "exec-principal-" + string(execID),
 					"state":        string(engine.ExecutionFailed),
 					"version":      int64(2),
@@ -407,10 +407,10 @@ func TestInboxExcludesDomainRejectionsFromOperatorFailedTasks(t *testing.T) {
 		Kind: engine.FailureRuntime, Reason: "answer_rejected", Detail: "rejected",
 	})
 
-	got := collectFailedTaskIDs(t, fixture, operator(), []inbox.Kind{inbox.KindFailedTask}, 10)
-	want := []id.TaskID{"task-exit", "task-oom", "task-timeout", "task-fail-decision"}
+	got := collectFailedThreadIDs(t, fixture, operator(), []inbox.Kind{inbox.KindFailedThread}, 10)
+	want := []id.ThreadID{"task-exit", "task-oom", "task-timeout", "task-fail-decision"}
 	if !slices.Equal(got, want) {
-		t.Fatalf("operator failed_task inbox = %v; want %v", got, want)
+		t.Fatalf("operator failed_thread inbox = %v; want %v", got, want)
 	}
 }
 
@@ -473,7 +473,7 @@ func TestInboxAssignmentVisibilityIsKindAware(t *testing.T) {
 			page, err := fixture.inbox.Query(context.Background(), inbox.Query{
 				Scope:     scope,
 				Principal: testCase.principal,
-				Kinds:     []inbox.Kind{inbox.KindWaitingTask, inbox.KindRequest},
+				Kinds:     []inbox.Kind{inbox.KindWaitingThread, inbox.KindRequest},
 				Limit:     10,
 			})
 			if err != nil {
@@ -482,8 +482,8 @@ func TestInboxAssignmentVisibilityIsKindAware(t *testing.T) {
 			got := make([]string, 0, len(page.Items))
 			for _, item := range page.Items {
 				switch item.Kind {
-				case inbox.KindWaitingTask:
-					got = append(got, string(item.TaskID))
+				case inbox.KindWaitingThread:
+					got = append(got, string(item.ThreadID))
 					if testCase.principal.Kind == identity.KindService && item.Assignment.Kind == request.AssignmentRole {
 						t.Fatalf("a service received a role-assigned waiting item: %+v", item)
 					}
@@ -519,20 +519,20 @@ func queryInbox(t *testing.T, fixture *fixture, principal identity.Principal, ki
 	return page
 }
 
-// collectFailedTaskIDs walks every page and returns the failed_task task ids in
+// collectFailedThreadIDs walks every page and returns the failed_thread task ids in
 // page order. An empty kinds list asks for every kind, so non-failed items are
 // ignored.
-func collectFailedTaskIDs(t *testing.T, fixture *fixture, principal identity.Principal, kinds []inbox.Kind, limit int) []id.TaskID {
+func collectFailedThreadIDs(t *testing.T, fixture *fixture, principal identity.Principal, kinds []inbox.Kind, limit int) []id.ThreadID {
 	t.Helper()
 	var (
-		ids    []id.TaskID
+		ids    []id.ThreadID
 		cursor string
 	)
 	for {
 		page := queryInbox(t, fixture, principal, kinds, limit, cursor)
 		for _, item := range page.Items {
-			if item.Kind == inbox.KindFailedTask {
-				ids = append(ids, item.TaskID)
+			if item.Kind == inbox.KindFailedThread {
+				ids = append(ids, item.ThreadID)
 			}
 		}
 		if page.NextCursor == "" {
@@ -547,7 +547,7 @@ func collectFailedTaskIDs(t *testing.T, fixture *fixture, principal identity.Pri
 
 // seedTaskRow inserts one task row with the supplied state and current
 // execution pointer. An empty execution id seeds no pointer.
-func (f *fixture) seedTaskRow(t *testing.T, scope tenancy.Scope, taskID id.TaskID, state string, current id.ExecutionID, lifecycleVersion uint64) {
+func (f *fixture) seedTaskRow(t *testing.T, scope tenancy.Scope, threadID id.ThreadID, state string, current id.ExecutionID, lifecycleVersion uint64) {
 	t.Helper()
 	values := map[string]any{
 		"content_version":   int64(1),
@@ -561,35 +561,35 @@ func (f *fixture) seedTaskRow(t *testing.T, scope tenancy.Scope, taskID id.TaskI
 		values["current_execution_id"] = string(current)
 	}
 	if _, err := f.store.Execute(context.Background(), scope, store.Unit{
-		Writes: []store.Write{{Table: "tasks", ID: string(taskID), Insert: true, Values: values}},
+		Writes: []store.Write{{Table: "threads", ID: string(threadID), Insert: true, Values: values}},
 	}); err != nil {
-		t.Fatalf("seed task %q: %v", taskID, err)
+		t.Fatalf("seed task %q: %v", threadID, err)
 	}
 }
 
 // updateTask advances one task row under its explicit lifecycle guard.
-func (f *fixture) updateTask(t *testing.T, scope tenancy.Scope, taskID id.TaskID, lifecycleVersion uint64, values map[string]any) {
+func (f *fixture) updateTask(t *testing.T, scope tenancy.Scope, threadID id.ThreadID, lifecycleVersion uint64, values map[string]any) {
 	t.Helper()
 	if _, err := f.store.Execute(context.Background(), scope, store.Unit{
 		Writes: []store.Write{{
-			Table:  "tasks",
-			ID:     string(taskID),
+			Table:  "threads",
+			ID:     string(threadID),
 			Expect: map[string]any{"lifecycle_version": int64(lifecycleVersion)},
 			Values: values,
 		}},
 	}); err != nil {
-		t.Fatalf("update task %q: %v", taskID, err)
+		t.Fatalf("update task %q: %v", threadID, err)
 	}
 }
 
 // assertPublicInboxItem proves the store projection satisfies the declared
-// public inbox schema. A failed_task item that carries an execution identity is
+// public inbox schema. A failed_thread item that carries an execution identity is
 // refused here exactly as the public result encoder refuses it.
 func assertPublicInboxItem(t *testing.T, item inbox.Item) {
 	t.Helper()
 	public := api.InboxItem{
 		Kind:             string(item.Kind),
-		TaskID:           string(item.TaskID),
+		ThreadID:         string(item.ThreadID),
 		ExecutionID:      string(item.ExecutionID),
 		ActionID:         string(item.ActionID),
 		Assignment:       item.Assignment.String(),
@@ -644,7 +644,7 @@ func publicOutputs(outputs []id.OutputKey) []string {
 	return public
 }
 
-// TestInboxFailedTaskProjection proves the failed_task projection carries only
+// TestInboxFailedTaskProjection proves the failed_thread projection carries only
 // the task identity, its lifecycle version and a nonzero execution timestamp.
 // The public schema refuses any execution/action identity and any question
 // projection on this kind.
@@ -654,34 +654,34 @@ func TestInboxFailedTaskProjection(t *testing.T) {
 	failedAt := testNow.Add(3 * time.Minute)
 	fixture.seedFailedTask(t, scope, "task-failed", "execution-failed", failedAt)
 
-	page := queryInbox(t, fixture, operator(), []inbox.Kind{inbox.KindFailedTask}, 10, "")
+	page := queryInbox(t, fixture, operator(), []inbox.Kind{inbox.KindFailedThread}, 10, "")
 	if len(page.Items) != 1 {
-		t.Fatalf("failed_task items = %+v; want one", page.Items)
+		t.Fatalf("failed_thread items = %+v; want one", page.Items)
 	}
 	item := page.Items[0]
-	if item.Kind != inbox.KindFailedTask || item.TaskID != "task-failed" {
-		t.Fatalf("failed_task identity = %+v", item)
+	if item.Kind != inbox.KindFailedThread || item.ThreadID != "task-failed" {
+		t.Fatalf("failed_thread identity = %+v", item)
 	}
 	if item.ExecutionID != "" {
-		t.Errorf("failed_task execution_id = %q; the public schema refuses an execution identity", item.ExecutionID)
+		t.Errorf("failed_thread execution_id = %q; the public schema refuses an execution identity", item.ExecutionID)
 	}
 	if item.ActionID != "" {
-		t.Errorf("failed_task action_id = %q; the public schema refuses an action identity", item.ActionID)
+		t.Errorf("failed_thread action_id = %q; the public schema refuses an action identity", item.ActionID)
 	}
 	if item.Assignment != (request.Assignment{}) {
-		t.Errorf("failed_task assignment = %+v; want none", item.Assignment)
+		t.Errorf("failed_thread assignment = %+v; want none", item.Assignment)
 	}
 	if item.Version != 2 {
-		t.Errorf("failed_task Version = %d; want the task lifecycle version 2", item.Version)
+		t.Errorf("failed_thread Version = %d; want the task lifecycle version 2", item.Version)
 	}
 	if item.At.IsZero() {
-		t.Errorf("failed_task At is zero; want the failed execution's created_at")
+		t.Errorf("failed_thread At is zero; want the failed execution's created_at")
 	}
 	if !item.At.Equal(failedAt) {
-		t.Errorf("failed_task At = %s; want %s", item.At, failedAt)
+		t.Errorf("failed_thread At = %s; want %s", item.At, failedAt)
 	}
 	if item.QuestionID != "" || item.Question != "" || len(item.References) != 0 || item.LifecycleVersion != 0 {
-		t.Errorf("failed_task carries a question projection: %+v", item)
+		t.Errorf("failed_thread carries a question projection: %+v", item)
 	}
 	assertPublicInboxItem(t, item)
 }
@@ -711,9 +711,9 @@ func TestInboxFailedTasksRequireHumanOperator(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			page := queryInbox(t, fixture, testCase.principal, []inbox.Kind{inbox.KindFailedTask}, 10, "")
+			page := queryInbox(t, fixture, testCase.principal, []inbox.Kind{inbox.KindFailedThread}, 10, "")
 			if len(page.Items) != testCase.want {
-				t.Fatalf("failed_task items = %+v; want %d", page.Items, testCase.want)
+				t.Fatalf("failed_thread items = %+v; want %d", page.Items, testCase.want)
 			}
 		})
 	}
@@ -733,33 +733,33 @@ func TestInboxFailedTaskFilteringBeforePagination(t *testing.T) {
 	// The earlier failed tasks must be filtered out before the Limit=1 slice:
 	// the reviewer's only visible item is the later waiting task.
 	page := queryInbox(t, fixture, reviewer, nil, 1, "")
-	if len(page.Items) != 1 || page.Items[0].Kind != inbox.KindWaitingTask || page.Items[0].TaskID != "task-waiting-reviewer" {
+	if len(page.Items) != 1 || page.Items[0].Kind != inbox.KindWaitingThread || page.Items[0].ThreadID != "task-waiting-reviewer" {
 		t.Fatalf("reviewer first page = %+v; want only the waiting task", page.Items)
 	}
 	if page.NextCursor != "" {
 		t.Fatalf("reviewer cursor = %q; want none: an unauthorized failed task must not enter the cursor", page.NextCursor)
 	}
 
-	for _, kinds := range [][]inbox.Kind{{inbox.KindFailedTask}, nil, {}} {
+	for _, kinds := range [][]inbox.Kind{{inbox.KindFailedThread}, nil, {}} {
 		page := queryInbox(t, fixture, reviewer, kinds, 1, "")
 		if page.NextCursor != "" {
 			t.Fatalf("reviewer kinds=%v cursor = %q; want none", kinds, page.NextCursor)
 		}
-		if got := collectFailedTaskIDs(t, fixture, reviewer, kinds, 1); len(got) != 0 {
+		if got := collectFailedThreadIDs(t, fixture, reviewer, kinds, 1); len(got) != 0 {
 			t.Fatalf("reviewer kinds=%v saw failed tasks %v", kinds, got)
 		}
 	}
 
 	operatorPrincipal := operator()
-	explicit := collectFailedTaskIDs(t, fixture, operatorPrincipal, []inbox.Kind{inbox.KindFailedTask}, 1)
-	if !slices.Equal(explicit, []id.TaskID{"task-failed-early", "task-failed-late"}) {
-		t.Fatalf("operator explicit failed_task ids = %v; want [task-failed-early task-failed-late]", explicit)
+	explicit := collectFailedThreadIDs(t, fixture, operatorPrincipal, []inbox.Kind{inbox.KindFailedThread}, 1)
+	if !slices.Equal(explicit, []id.ThreadID{"task-failed-early", "task-failed-late"}) {
+		t.Fatalf("operator explicit failed_thread ids = %v; want [task-failed-early task-failed-late]", explicit)
 	}
-	defaultKinds := collectFailedTaskIDs(t, fixture, operatorPrincipal, nil, 1)
+	defaultKinds := collectFailedThreadIDs(t, fixture, operatorPrincipal, nil, 1)
 	if !slices.Equal(defaultKinds, explicit) {
 		t.Fatalf("operator default-kind ids = %v; want %v", defaultKinds, explicit)
 	}
-	emptyKinds := collectFailedTaskIDs(t, fixture, operatorPrincipal, []inbox.Kind{}, 1)
+	emptyKinds := collectFailedThreadIDs(t, fixture, operatorPrincipal, []inbox.Kind{}, 1)
 	if !slices.Equal(emptyKinds, explicit) {
 		t.Fatalf("operator empty-kind ids = %v; want %v", emptyKinds, explicit)
 	}
@@ -773,22 +773,22 @@ func TestInboxFailedTasksUseCurrentPrincipal(t *testing.T) {
 	fixture.seedFailedTask(t, testScope(), "task-failed", "execution-failed", testNow.Add(time.Minute))
 
 	principal := operator()
-	if got := collectFailedTaskIDs(t, fixture, principal, []inbox.Kind{inbox.KindFailedTask}, 10); !slices.Equal(got, []id.TaskID{"task-failed"}) {
+	if got := collectFailedThreadIDs(t, fixture, principal, []inbox.Kind{inbox.KindFailedThread}, 10); !slices.Equal(got, []id.ThreadID{"task-failed"}) {
 		t.Fatalf("operator failed tasks = %v; want [task-failed]", got)
 	}
 
 	principal.Roles = []tenancy.Role{tenancy.RoleReviewer}
-	if got := collectFailedTaskIDs(t, fixture, principal, []inbox.Kind{inbox.KindFailedTask}, 10); len(got) != 0 {
+	if got := collectFailedThreadIDs(t, fixture, principal, []inbox.Kind{inbox.KindFailedThread}, 10); len(got) != 0 {
 		t.Fatalf("reviewer-role failed tasks = %v; want none after operator role removal", got)
 	}
 
 	principal.Roles = []tenancy.Role{tenancy.RoleReviewer, tenancy.RoleOperator}
-	if got := collectFailedTaskIDs(t, fixture, principal, []inbox.Kind{inbox.KindFailedTask}, 10); !slices.Equal(got, []id.TaskID{"task-failed"}) {
+	if got := collectFailedThreadIDs(t, fixture, principal, []inbox.Kind{inbox.KindFailedThread}, 10); !slices.Equal(got, []id.ThreadID{"task-failed"}) {
 		t.Fatalf("reinstated operator failed tasks = %v; want [task-failed]", got)
 	}
 
 	principal.Roles = nil
-	if got := collectFailedTaskIDs(t, fixture, principal, []inbox.Kind{inbox.KindFailedTask}, 10); len(got) != 0 {
+	if got := collectFailedThreadIDs(t, fixture, principal, []inbox.Kind{inbox.KindFailedThread}, 10); len(got) != 0 {
 		t.Fatalf("roleless human failed tasks = %v; want none", got)
 	}
 }
@@ -811,46 +811,46 @@ func TestInboxFailedTaskCurrentExecutionOnly(t *testing.T) {
 		{name: "cancelled", state: string(engine.ExecutionCancelled)},
 		{name: "queued", state: string(engine.ExecutionQueued)},
 	} {
-		taskID := id.TaskID("task-current-" + state.name)
+		threadID := id.ThreadID("task-current-" + state.name)
 		executionID := id.ExecutionID("execution-current-" + state.name)
-		fixture.seedExecution(t, scope, executionID, taskID, state.state, 1)
-		fixture.seedTaskRow(t, scope, taskID, string(task.StateOpen), executionID, 2)
+		fixture.seedExecution(t, scope, executionID, threadID, state.state, 1)
+		fixture.seedTaskRow(t, scope, threadID, string(thread.StateOpen), executionID, 2)
 	}
 
 	// A historical failure is not enough: the current execution runs.
 	fixture.seedExecution(t, scope, "execution-historical-failed", "task-historical", string(engine.ExecutionFailed), 3)
 	fixture.seedExecution(t, scope, "execution-historical-current", "task-historical", string(engine.ExecutionRunning), 1)
-	fixture.seedTaskRow(t, scope, "task-historical", string(task.StateOpen), "execution-historical-current", 2)
+	fixture.seedTaskRow(t, scope, "task-historical", string(thread.StateOpen), "execution-historical-current", 2)
 
 	// No current execution.
-	fixture.seedTaskRow(t, scope, "task-no-execution", string(task.StateOpen), "", 2)
+	fixture.seedTaskRow(t, scope, "task-no-execution", string(thread.StateOpen), "", 2)
 
 	// A failed current execution does not lift a waiting/done/cancelled task
 	// into the operator inbox.
 	for _, state := range []struct {
 		name  string
-		state task.State
+		state thread.State
 	}{
-		{name: "waiting", state: task.StateWaiting},
-		{name: "done", state: task.StateDone},
-		{name: "cancelled", state: task.StateCancelled},
+		{name: "waiting", state: thread.StateWaiting},
+		{name: "done", state: thread.StateDone},
+		{name: "cancelled", state: thread.StateCancelled},
 	} {
-		taskID := id.TaskID("task-" + state.name)
+		threadID := id.ThreadID("task-" + state.name)
 		executionID := id.ExecutionID("execution-" + state.name + "-failed")
-		fixture.seedExecution(t, scope, executionID, taskID, string(engine.ExecutionFailed), 3)
-		fixture.seedTaskRow(t, scope, taskID, string(state.state), executionID, 2)
+		fixture.seedExecution(t, scope, executionID, threadID, string(engine.ExecutionFailed), 3)
+		fixture.seedTaskRow(t, scope, threadID, string(state.state), executionID, 2)
 	}
 
-	want := []id.TaskID{"task-current-failed"}
-	if got := collectFailedTaskIDs(t, fixture, operator(), []inbox.Kind{inbox.KindFailedTask}, 10); !slices.Equal(got, want) {
+	want := []id.ThreadID{"task-current-failed"}
+	if got := collectFailedThreadIDs(t, fixture, operator(), []inbox.Kind{inbox.KindFailedThread}, 10); !slices.Equal(got, want) {
 		t.Fatalf("eligible failed tasks = %v; want %v", got, want)
 	}
 
 	// A retry replaces the current execution pointer: the old failure is
 	// history, not an inbox item.
 	fixture.seedFailedTask(t, scope, "task-retry", "execution-retry-failed", testNow.Add(2*time.Minute))
-	want = []id.TaskID{"task-current-failed", "task-retry"}
-	if got := collectFailedTaskIDs(t, fixture, operator(), []inbox.Kind{inbox.KindFailedTask}, 10); !slices.Equal(got, want) {
+	want = []id.ThreadID{"task-current-failed", "task-retry"}
+	if got := collectFailedThreadIDs(t, fixture, operator(), []inbox.Kind{inbox.KindFailedThread}, 10); !slices.Equal(got, want) {
 		t.Fatalf("failed tasks before retry = %v; want %v", got, want)
 	}
 	fixture.seedExecution(t, scope, "execution-retry-running", "task-retry", string(engine.ExecutionRunning), 1)
@@ -858,30 +858,30 @@ func TestInboxFailedTaskCurrentExecutionOnly(t *testing.T) {
 		"current_execution_id": string("execution-retry-running"),
 		"lifecycle_version":    int64(3),
 	})
-	want = []id.TaskID{"task-current-failed"}
-	if got := collectFailedTaskIDs(t, fixture, operator(), []inbox.Kind{inbox.KindFailedTask}, 10); !slices.Equal(got, want) {
+	want = []id.ThreadID{"task-current-failed"}
+	if got := collectFailedThreadIDs(t, fixture, operator(), []inbox.Kind{inbox.KindFailedThread}, 10); !slices.Equal(got, want) {
 		t.Fatalf("failed tasks after retry = %v; want %v (historical failure is not eligible)", got, want)
 	}
 
 	// Cancelling an open failed task settles it out of the inbox.
 	fixture.seedFailedTask(t, scope, "task-cancel", "execution-cancel-failed", testNow.Add(3*time.Minute))
-	want = []id.TaskID{"task-current-failed", "task-cancel"}
-	if got := collectFailedTaskIDs(t, fixture, operator(), []inbox.Kind{inbox.KindFailedTask}, 10); !slices.Equal(got, want) {
+	want = []id.ThreadID{"task-current-failed", "task-cancel"}
+	if got := collectFailedThreadIDs(t, fixture, operator(), []inbox.Kind{inbox.KindFailedThread}, 10); !slices.Equal(got, want) {
 		t.Fatalf("failed tasks before cancel = %v; want %v", got, want)
 	}
 	fixture.updateTask(t, scope, "task-cancel", 2, map[string]any{
-		"state":             string(task.StateCancelled),
+		"state":             string(thread.StateCancelled),
 		"lifecycle_version": int64(3),
 	})
-	want = []id.TaskID{"task-current-failed"}
-	if got := collectFailedTaskIDs(t, fixture, operator(), []inbox.Kind{inbox.KindFailedTask}, 10); !slices.Equal(got, want) {
+	want = []id.ThreadID{"task-current-failed"}
+	if got := collectFailedThreadIDs(t, fixture, operator(), []inbox.Kind{inbox.KindFailedThread}, 10); !slices.Equal(got, want) {
 		t.Fatalf("failed tasks after cancel = %v; want %v", got, want)
 	}
 }
 
-// TestInboxRequestItemPopulatesTaskID pins that a task-backed execution's
-// running request action carries its task_id in the inbox projection.
-func TestInboxRequestItemPopulatesTaskID(t *testing.T) {
+// TestInboxRequestItemPopulatesThreadID pins that a task-backed execution's
+// running request action carries its thread_id in the inbox projection.
+func TestInboxRequestItemPopulatesThreadID(t *testing.T) {
 	fixture := newFixture(t)
 	scope := testScope()
 	assignment := request.Assignment{Kind: request.AssignmentRole, Role: tenancy.RoleReviewer}
@@ -890,7 +890,7 @@ func TestInboxRequestItemPopulatesTaskID(t *testing.T) {
 	})
 	fixture.seedRequestProjection(t, scope, requestProjection{
 		executionID: "exec-task-backed",
-		taskID:      "task-42",
+		threadID:    "task-42",
 		actionID:    "act-review-42",
 		name:        "review",
 		assignment:  assignment,
@@ -909,8 +909,8 @@ func TestInboxRequestItemPopulatesTaskID(t *testing.T) {
 		t.Fatalf("items = %+v; want 1", page.Items)
 	}
 	item := page.Items[0]
-	if item.TaskID != "task-42" || item.ExecutionID != "exec-task-backed" || item.ActionID != "act-review-42" {
-		t.Fatalf("item = %+v; want task_id=task-42 execution_id=exec-task-backed action_id=act-review-42", item)
+	if item.ThreadID != "task-42" || item.ExecutionID != "exec-task-backed" || item.ActionID != "act-review-42" {
+		t.Fatalf("item = %+v; want thread_id=task-42 execution_id=exec-task-backed action_id=act-review-42", item)
 	}
 	assertPublicInboxItem(t, item)
 }
@@ -919,7 +919,7 @@ func TestInboxRequestItemPopulatesTaskID(t *testing.T) {
 // carries an admitted snapshot declaring the request action.
 type requestProjection struct {
 	executionID id.ExecutionID
-	taskID      id.TaskID
+	threadID    id.ThreadID
 	actionID    id.ActionID
 	name        id.ActionName
 	assignment  request.Assignment
@@ -997,8 +997,8 @@ func (f *fixture) seedRequestProjection(t *testing.T, scope tenancy.Scope, seed 
 		t.Fatalf("encode resolved subject: %v", err)
 	}
 	var taskValue any
-	if seed.taskID != "" {
-		taskValue = string(seed.taskID)
+	if seed.threadID != "" {
+		taskValue = string(seed.threadID)
 	}
 	if _, err := f.store.Execute(context.Background(), scope, store.Unit{
 		Writes: []store.Write{
@@ -1008,7 +1008,7 @@ func (f *fixture) seedRequestProjection(t *testing.T, scope tenancy.Scope, seed 
 				Insert: true,
 				Values: map[string]any{
 					"pipeline_id":      testPipeline,
-					"task_id":          taskValue,
+					"thread_id":        taskValue,
 					"principal_id":     testPrincipal,
 					"state":            string(engine.ExecutionRunning),
 					"version":          int64(1),
@@ -1072,7 +1072,7 @@ func operatorRequestSeed(executionID id.ExecutionID, actionID id.ActionID, at ti
 // TestRequestInboxItemIsSelfSufficient proves a request inbox item carries the
 // immutable resolved subject, the declared response output names and the action
 // deadline, so the exact assignee can decide without a second read. A
-// waiting_task or failed_task item carries neither request field.
+// waiting_thread or failed_thread item carries neither request field.
 func TestRequestInboxItemIsSelfSufficient(t *testing.T) {
 	fixture := newFixture(t)
 	scope := testScope()
@@ -1111,13 +1111,13 @@ func TestRequestInboxItemIsSelfSufficient(t *testing.T) {
 				t.Errorf("request item carries the waiting question projection: %+v", item)
 			}
 			assertPublicInboxItem(t, item)
-		case inbox.KindWaitingTask:
+		case inbox.KindWaitingThread:
 			if item.Subject != nil || len(item.Outputs) != 0 {
-				t.Errorf("waiting_task item carries the request-only projection: %+v", item)
+				t.Errorf("waiting_thread item carries the request-only projection: %+v", item)
 			}
-		case inbox.KindFailedTask:
+		case inbox.KindFailedThread:
 			if item.Subject != nil || len(item.Outputs) != 0 {
-				t.Errorf("failed_task item carries the request-only projection: %+v", item)
+				t.Errorf("failed_thread item carries the request-only projection: %+v", item)
 			}
 		}
 	}
@@ -1443,9 +1443,9 @@ func TestInboxQueryServesThePublicMaximumPage(t *testing.T) {
 	scope := testScope()
 	total := api.MaxPageLimit + 1
 	for index := range total {
-		fixture.seedWaitingTask(t, scope, id.TaskID(fmt.Sprintf("task-page-%03d", index)), testNow.Add(time.Duration(index)*time.Minute))
+		fixture.seedWaitingTask(t, scope, id.ThreadID(fmt.Sprintf("task-page-%03d", index)), testNow.Add(time.Duration(index)*time.Minute))
 	}
-	kinds := []inbox.Kind{inbox.KindWaitingTask}
+	kinds := []inbox.Kind{inbox.KindWaitingThread}
 
 	for _, limit := range []int{100, 101, api.MaxPageLimit} {
 		page := queryInbox(t, fixture, operator(), kinds, limit, "")
@@ -1453,8 +1453,8 @@ func TestInboxQueryServesThePublicMaximumPage(t *testing.T) {
 			t.Fatalf("limit %d first page has %d items; want %d", limit, len(page.Items), limit)
 		}
 		last := fmt.Sprintf("task-page-%03d", limit-1)
-		if string(page.Items[len(page.Items)-1].TaskID) != last {
-			t.Fatalf("limit %d first page last item = %q; want %q", limit, page.Items[len(page.Items)-1].TaskID, last)
+		if string(page.Items[len(page.Items)-1].ThreadID) != last {
+			t.Fatalf("limit %d first page last item = %q; want %q", limit, page.Items[len(page.Items)-1].ThreadID, last)
 		}
 		if page.NextCursor == "" {
 			t.Fatalf("limit %d first page has no cursor with %d more rows", limit, total-limit)
@@ -1468,7 +1468,7 @@ func TestInboxQueryServesThePublicMaximumPage(t *testing.T) {
 		}
 		next := queryInbox(t, fixture, operator(), kinds, limit, page.NextCursor)
 		wantNext := fmt.Sprintf("task-page-%03d", limit)
-		if len(next.Items) == 0 || string(next.Items[0].TaskID) != wantNext {
+		if len(next.Items) == 0 || string(next.Items[0].ThreadID) != wantNext {
 			t.Fatalf("limit %d next page starts at %+v; want %q", limit, next.Items, wantNext)
 		}
 		if limit == api.MaxPageLimit && (len(next.Items) != 1 || next.NextCursor != "") {
@@ -1507,14 +1507,14 @@ func TestInboxMaximumPageWalkIsComplete(t *testing.T) {
 	scope := testScope()
 	total := api.MaxPageLimit + 1
 	for index := range total {
-		fixture.seedWaitingTask(t, scope, id.TaskID(fmt.Sprintf("task-walk-%03d", index)), testNow.Add(time.Duration(index)*time.Minute))
+		fixture.seedWaitingTask(t, scope, id.ThreadID(fmt.Sprintf("task-walk-%03d", index)), testNow.Add(time.Duration(index)*time.Minute))
 	}
 	seen := make([]string, 0, total)
 	cursor := ""
 	for {
-		page := queryInbox(t, fixture, operator(), []inbox.Kind{inbox.KindWaitingTask}, api.MaxPageLimit, cursor)
+		page := queryInbox(t, fixture, operator(), []inbox.Kind{inbox.KindWaitingThread}, api.MaxPageLimit, cursor)
 		for _, item := range page.Items {
-			seen = append(seen, string(item.TaskID))
+			seen = append(seen, string(item.ThreadID))
 		}
 		if page.NextCursor == "" {
 			break
@@ -1527,10 +1527,10 @@ func TestInboxMaximumPageWalkIsComplete(t *testing.T) {
 	if len(seen) != total {
 		t.Fatalf("walk served %d rows; want %d", len(seen), total)
 	}
-	for index, taskID := range seen {
+	for index, threadID := range seen {
 		want := fmt.Sprintf("task-walk-%03d", index)
-		if taskID != want {
-			t.Fatalf("walk row %d = %q; want %q", index, taskID, want)
+		if threadID != want {
+			t.Fatalf("walk row %d = %q; want %q", index, threadID, want)
 		}
 	}
 }

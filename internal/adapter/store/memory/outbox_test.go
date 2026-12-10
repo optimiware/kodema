@@ -23,7 +23,7 @@ func commitEvents(t *testing.T, s *Store, scope tenancy.Scope, ids ...string) {
 	t.Helper()
 	envelopes := make([]event.Envelope, 0, len(ids))
 	for _, identity := range ids {
-		envelopes = append(envelopes, defaultEvent(scope, identity, event.TypeTaskCreated, "task-1"))
+		envelopes = append(envelopes, defaultEvent(scope, identity, event.TypeThreadCreated, "task-1"))
 	}
 	mustExecute(t, s, scope, store.Unit{Events: envelopes})
 }
@@ -65,7 +65,7 @@ func TestOutboxReturnsLateLowerSequenceRow(t *testing.T) {
 	s.state.sequence = 6
 	s.state.events = append(s.state.events, CommittedEvent{
 		Sequence: 6,
-		Envelope: defaultEvent(projectScope(), "event-6", event.TypeTaskCreated, "task-1"),
+		Envelope: defaultEvent(projectScope(), "event-6", event.TypeThreadCreated, "task-1"),
 	})
 	s.mu.Unlock()
 
@@ -81,7 +81,7 @@ func TestOutboxReturnsLateLowerSequenceRow(t *testing.T) {
 	s.mu.Lock()
 	s.state.events = append(s.state.events, CommittedEvent{
 		Sequence: 5,
-		Envelope: defaultEvent(projectScope(), "event-5", event.TypeTaskCreated, "task-1"),
+		Envelope: defaultEvent(projectScope(), "event-5", event.TypeThreadCreated, "task-1"),
 	})
 	s.mu.Unlock()
 

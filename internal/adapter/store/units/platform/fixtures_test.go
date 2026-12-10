@@ -163,7 +163,7 @@ func seedExecution(t *testing.T, s *memory.Store, scope tenancy.Scope, identity 
 	t.Helper()
 	mustInsert(t, s, scope, "executions", string(identity), map[string]any{
 		"pipeline_id":      nil,
-		"task_id":          nil,
+		"thread_id":        nil,
 		"principal_id":     string(principal),
 		"state":            state,
 		"version":          uint64(1),

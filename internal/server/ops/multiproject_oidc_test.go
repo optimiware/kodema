@@ -227,10 +227,10 @@ func TestMultiProjectTenantScopedHumanOIDC(t *testing.T) {
 			"eng-start-"+proj, map[string]string{"project": proj}); err != nil {
 			t.Fatalf("engineer pipeline.start in %s: %v", proj, err)
 		}
-		if _, err := invoke("jwt-engineer", "task.create",
+		if _, err := invoke("jwt-engineer", "thread.create",
 			`{"title":"demo task"}`,
 			"eng-task-"+proj, map[string]string{"project": proj}); err != nil {
-			t.Fatalf("engineer task.create in %s: %v", proj, err)
+			t.Fatalf("engineer thread.create in %s: %v", proj, err)
 		}
 	}
 
@@ -273,10 +273,10 @@ func TestMultiProjectTenantScopedHumanOIDC(t *testing.T) {
 		"ta-start-demo2", map[string]string{"project": "demo2"}); err != nil {
 		t.Fatalf("tenant-admin pipeline.start in demo2: %v", err)
 	}
-	if _, err := invoke("jwt-tenant-admin", "task.create",
+	if _, err := invoke("jwt-tenant-admin", "thread.create",
 		`{"title":"admin task"}`,
 		"ta-task-demo2", map[string]string{"project": "demo2"}); err != nil {
-		t.Fatalf("tenant-admin task.create in demo2: %v", err)
+		t.Fatalf("tenant-admin thread.create in demo2: %v", err)
 	}
 	if _, err := invoke("jwt-tenant-admin", "service.create",
 		`{"service_id":"demo-bot","roles":["engineer"]}`,
@@ -509,7 +509,7 @@ func TestMultiProjectTenantScopedIDAddressedOperations(t *testing.T) {
 	// 1. Engineer starts an execution and creates a task in BOTH project-local
 	// and demo2, then exercises ID-addressed execution & task operations via
 	// REST and MCP.
-	var demo2ExecID, demo2ActionID, demo2TaskID string
+	var demo2ExecID, demo2ActionID, demo2ThreadID string
 	for _, proj := range []string{"project-local", "demo2"} {
 		appliedRes, err := invoke("jwt-engineer", "pipeline.apply",
 			`{"name":"hello","yaml":"`+yamlDoc+`"}`,
@@ -564,42 +564,42 @@ func TestMultiProjectTenantScopedIDAddressedOperations(t *testing.T) {
 		}
 
 		// Task create -> read (REST + MCP) -> edit -> comment -> select_pipeline -> start -> history
-		taskRes, err := invoke("jwt-engineer", "task.create",
+		taskRes, err := invoke("jwt-engineer", "thread.create",
 			`{"title":"task in `+proj+`"}`,
 			"id92-task-"+proj, nil, map[string]string{"project": proj})
 		if err != nil {
-			t.Fatalf("task.create in %s: %v", proj, err)
+			t.Fatalf("thread.create in %s: %v", proj, err)
 		}
-		var createdTask api.TaskCreateResult
+		var createdTask api.ThreadCreateResult
 		decodeResult(t, taskRes, &createdTask)
 
-		taskRec := callREST("jwt-engineer", http.MethodGet, "/api/v1/tasks/"+createdTask.TaskID, "")
+		taskRec := callREST("jwt-engineer", http.MethodGet, "/api/v1/threads/"+createdTask.ThreadID, "")
 		if taskRec.status != http.StatusOK {
-			t.Fatalf("REST task.read in %s = %d %s; want 200", proj, taskRec.status, taskRec.body.String())
+			t.Fatalf("REST thread.read in %s = %d %s; want 200", proj, taskRec.status, taskRec.body.String())
 		}
-		if _, mcpErr := callMCP("jwt-engineer", "task_read", map[string]any{"task_id": createdTask.TaskID}, ""); mcpErr != "" {
-			t.Fatalf("MCP task_read in %s failed: %s", proj, mcpErr)
+		if _, mcpErr := callMCP("jwt-engineer", "thread_read", map[string]any{"thread_id": createdTask.ThreadID}, ""); mcpErr != "" {
+			t.Fatalf("MCP thread_read in %s failed: %s", proj, mcpErr)
 		}
 
 		v1 := createdTask.ContentVersion
-		if _, err := invoke("jwt-engineer", "task.edit",
-			`{"title":"edited `+proj+`"}`, "id92-edit-"+proj, &v1, map[string]string{"task": createdTask.TaskID}); err != nil {
-			t.Fatalf("task.edit in %s: %v", proj, err)
+		if _, err := invoke("jwt-engineer", "thread.edit",
+			`{"title":"edited `+proj+`"}`, "id92-edit-"+proj, &v1, map[string]string{"thread": createdTask.ThreadID}); err != nil {
+			t.Fatalf("thread.edit in %s: %v", proj, err)
 		}
 		v2 := uint64(2)
-		if _, err := invoke("jwt-engineer", "task.comment",
-			`{"body":"hello `+proj+`"}`, "id92-comment-"+proj, &v2, map[string]string{"task": createdTask.TaskID}); err != nil {
-			t.Fatalf("task.comment in %s: %v", proj, err)
+		if _, err := invoke("jwt-engineer", "thread.comment",
+			`{"body":"hello `+proj+`"}`, "id92-comment-"+proj, &v2, map[string]string{"thread": createdTask.ThreadID}); err != nil {
+			t.Fatalf("thread.comment in %s: %v", proj, err)
 		}
 		lv1 := createdTask.LifecycleVersion
-		if _, err := invoke("jwt-engineer", "task.start",
+		if _, err := invoke("jwt-engineer", "thread.start",
 			jsonBody(t, map[string]any{"pipeline_id": pipe.PipelineID}),
-			"id92-task-start-"+proj, &lv1, map[string]string{"task": createdTask.TaskID}); err != nil {
-			t.Fatalf("task.start in %s: %v", proj, err)
+			"id92-task-start-"+proj, &lv1, map[string]string{"thread": createdTask.ThreadID}); err != nil {
+			t.Fatalf("thread.start in %s: %v", proj, err)
 		}
-		if _, err := invoke("jwt-engineer", "task.history", `{}`, "", nil,
-			map[string]string{"task": createdTask.TaskID}); err != nil {
-			t.Fatalf("task.history in %s: %v", proj, err)
+		if _, err := invoke("jwt-engineer", "thread.history", `{}`, "", nil,
+			map[string]string{"thread": createdTask.ThreadID}); err != nil {
+			t.Fatalf("thread.history in %s: %v", proj, err)
 		}
 
 		// execution.cancel on the standalone execution
@@ -612,7 +612,7 @@ func TestMultiProjectTenantScopedIDAddressedOperations(t *testing.T) {
 		if proj == "demo2" {
 			demo2ExecID = started.ExecutionID
 			demo2ActionID = actionID
-			demo2TaskID = createdTask.TaskID
+			demo2ThreadID = createdTask.ThreadID
 		}
 	}
 
@@ -764,12 +764,12 @@ func TestMultiProjectTenantScopedIDAddressedOperations(t *testing.T) {
 
 	// 4. Seed a task and execution in secret-project (where engineer & reviewer
 	// have NO membership, and tenant-admin has ONLY tenant-wide RoleAdmin).
-	secretTaskRes, err := h.invokeKey(t, "token-admin", "task.create",
+	secretTaskRes, err := h.invokeKey(t, "token-admin", "thread.create",
 		`{"title":"secret task"}`, "id92-secret-task", map[string]string{"project": "secret-project"})
 	if err != nil {
 		t.Fatalf("seed secret-project task: %v", err)
 	}
-	var secretTask api.TaskCreateResult
+	var secretTask api.ThreadCreateResult
 	decodeResult(t, secretTaskRes, &secretTask)
 	secretExecRes, err := h.invokeKey(t, "token-admin", "pipeline.start",
 		`{"yaml":"`+yamlDoc+`"}`, "id92-secret-exec", map[string]string{"project": "secret-project"})
@@ -784,8 +784,8 @@ func TestMultiProjectTenantScopedIDAddressedOperations(t *testing.T) {
 	for _, probe := range []struct {
 		op, param, id string
 	}{
-		{"task.read", "task", secretTask.TaskID},
-		{"task.read", "task", "task-does-not-exist"},
+		{"thread.read", "thread", secretTask.ThreadID},
+		{"thread.read", "thread", "task-does-not-exist"},
 		{"execution.inspect", "execution", secretExec.ExecutionID},
 		{"execution.inspect", "execution", "execution-does-not-exist"},
 	} {
@@ -798,16 +798,16 @@ func TestMultiProjectTenantScopedIDAddressedOperations(t *testing.T) {
 	// Tenant-admin can read and start secretTask in secret-project via
 	// tenant-wide RoleAdmin (operational superset); secretTask has no selected
 	// pipeline so the authorized call reaches input validation (invalid_input).
-	if _, err := invoke("jwt-tenant-admin", "task.read", `{}`, "", nil,
-		map[string]string{"task": secretTask.TaskID}); err != nil {
-		t.Fatalf("tenant-admin task.read in secret-project: %v", err)
+	if _, err := invoke("jwt-tenant-admin", "thread.read", `{}`, "", nil,
+		map[string]string{"thread": secretTask.ThreadID}); err != nil {
+		t.Fatalf("tenant-admin thread.read in secret-project: %v", err)
 	}
 	sv1 := secretTask.LifecycleVersion
-	if _, err := invoke("jwt-tenant-admin", "task.start", `{}`, "id92-ta-start-secret", &sv1,
-		map[string]string{"task": secretTask.TaskID}); err == nil {
-		t.Fatal("tenant-admin task.start in secret-project unexpectedly succeeded without a selected pipeline")
+	if _, err := invoke("jwt-tenant-admin", "thread.start", `{}`, "id92-ta-start-secret", &sv1,
+		map[string]string{"thread": secretTask.ThreadID}); err == nil {
+		t.Fatal("tenant-admin thread.start in secret-project unexpectedly succeeded without a selected pipeline")
 	} else if class, ok := fault.ClassOf(err); !ok || class != fault.InvalidInput {
-		t.Fatalf("tenant-admin task.start in secret-project = %v; want invalid_input", err)
+		t.Fatalf("tenant-admin thread.start in secret-project = %v; want invalid_input", err)
 	}
 
 	// 5. Zero-membership OIDC user gets uniform unauthenticated for both
@@ -815,8 +815,8 @@ func TestMultiProjectTenantScopedIDAddressedOperations(t *testing.T) {
 	for _, probe := range []struct {
 		op, param, id string
 	}{
-		{"task.read", "task", demo2TaskID},
-		{"task.read", "task", "task-does-not-exist"},
+		{"thread.read", "thread", demo2ThreadID},
+		{"thread.read", "thread", "task-does-not-exist"},
 		{"execution.inspect", "execution", demo2ExecID},
 		{"execution.inspect", "execution", "execution-does-not-exist"},
 	} {

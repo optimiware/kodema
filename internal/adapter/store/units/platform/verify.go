@@ -491,7 +491,7 @@ func optionalAssignment(assignment request.Assignment) any {
 //
 // It reads one persisted immutable approval decision in the verification scope
 // together with the current task state and actor linkage facts (the calling
-// execution's task_id, or whether a service actor currently holds an active
+// execution's thread_id, or whether a service actor currently holds an active
 // unexpired running request action on the decision's execution or task).
 type DecisionReader struct {
 	executor store.Executor
@@ -534,8 +534,8 @@ func (reader *DecisionReader) ReadDecision(ctx context.Context, query verify.Dec
 		Found:    true,
 		Decision: decision,
 	}
-	if decision.TaskID != "" {
-		taskRow, err := reader.executor.Read(ctx, query.Scope, tasksTable, string(decision.TaskID))
+	if decision.ThreadID != "" {
+		taskRow, err := reader.executor.Read(ctx, query.Scope, tasksTable, string(decision.ThreadID))
 		if err != nil {
 			if class, ok := fault.ClassOf(err); !ok || class != fault.NotFound {
 				return verify.DecisionContext{}, err
@@ -545,7 +545,7 @@ func (reader *DecisionReader) ReadDecision(ctx context.Context, query verify.Dec
 			if err != nil {
 				return verify.DecisionContext{}, err
 			}
-			result.TaskState = state
+			result.ThreadState = state
 		}
 	}
 	switch query.Actor.Kind {
@@ -557,11 +557,11 @@ func (reader *DecisionReader) ReadDecision(ctx context.Context, query verify.Dec
 					return verify.DecisionContext{}, err
 				}
 			} else {
-				taskID, err := nullableTextValue(execRow, taskIDColumn)
+				threadID, err := nullableTextValue(execRow, threadIDColumn)
 				if err != nil {
 					return verify.DecisionContext{}, err
 				}
-				result.ActorTaskID = id.TaskID(taskID)
+				result.ActorThreadID = id.ThreadID(threadID)
 			}
 		}
 	case identity.KindService:
@@ -591,7 +591,7 @@ func decodeApprovalDecisionRow(row store.Row, scope tenancy.Scope) (verify.Appro
 	if err != nil {
 		return verify.ApprovalDecision{}, err
 	}
-	taskID, err := nullableTextValue(row, taskIDColumn)
+	threadID, err := nullableTextValue(row, threadIDColumn)
 	if err != nil {
 		return verify.ApprovalDecision{}, err
 	}
@@ -654,7 +654,7 @@ func decodeApprovalDecisionRow(row store.Row, scope tenancy.Scope) (verify.Appro
 	return verify.ApprovalDecision{
 		ID:            id.DecisionID(decisionID),
 		Scope:         rowScope,
-		TaskID:        id.TaskID(taskID),
+		ThreadID:      id.ThreadID(threadID),
 		ExecutionID:   id.ExecutionID(executionID),
 		ActionID:      id.ActionID(actionID),
 		Assignment:    assignment,
@@ -673,7 +673,7 @@ func decodeApprovalDecisionRow(row store.Row, scope tenancy.Scope) (verify.Appro
 // isServiceAssignedToDecision reports whether the service actor currently owns
 // an active, unexpired running `request: service/<actor.ID>` action in
 // query.Scope on either decision.ExecutionID or any running execution belonging
-// to decision.TaskID.
+// to decision.ThreadID.
 func (reader *DecisionReader) isServiceAssignedToDecision(ctx context.Context, query verify.DecisionQuery, decision verify.ApprovalDecision) (bool, error) {
 	if query.Actor.ID == "" {
 		return false, nil
@@ -695,14 +695,14 @@ func (reader *DecisionReader) isServiceAssignedToDecision(ctx context.Context, q
 			}
 		}
 	}
-	if decision.TaskID != "" {
+	if decision.ThreadID != "" {
 		cursor := ""
 		for {
 			page, err := reader.scanner.Query(ctx, query.Scope, store.ScanQuery{
 				Table: executionsTable,
 				Equals: map[string]any{
-					taskIDColumn: string(decision.TaskID),
-					stateColumn:  runningExecutionState,
+					threadIDColumn: string(decision.ThreadID),
+					stateColumn:    runningExecutionState,
 				},
 				OrderBy: []store.Order{{Column: idColumn}},
 				After:   cursor,

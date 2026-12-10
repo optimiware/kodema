@@ -324,7 +324,7 @@ func TestIngressRefusesLifecycleTypeImpersonation(t *testing.T) {
 		eventType string
 		wantClass fault.Class
 	}{
-		{"task lifecycle", "task.created", fault.Forbidden},
+		{"task lifecycle", "thread.created", fault.Forbidden},
 		{"request resolution", "request.resolved", fault.Forbidden},
 		{"trusted verified report", "resource.verified", fault.Forbidden},
 		{"canonical request activation", "action.requested", fault.Forbidden},
@@ -587,7 +587,7 @@ func TestIngressUnitValidateRefusals(t *testing.T) {
 		mutate func(*event.IngressUnit)
 	}{
 		{"wrong event type", func(unit *event.IngressUnit) {
-			unit.Event.Type = event.TypeTaskCreated
+			unit.Event.Type = event.TypeThreadCreated
 		}},
 		{"verified report type on an observation", func(unit *event.IngressUnit) {
 			unit.Event.Type = event.TypeVerifiedReport
@@ -612,7 +612,7 @@ func TestIngressUnitValidateRefusals(t *testing.T) {
 			unit.ExecutionID = ""
 		}},
 		{"receipt operation mismatch", func(unit *event.IngressUnit) {
-			unit.Receipt.Key.Operation = "task.create"
+			unit.Receipt.Key.Operation = "thread.create"
 		}},
 		{"receipt principal mismatch", func(unit *event.IngressUnit) {
 			unit.Receipt.Key.PrincipalID = otherPrincipal
@@ -627,7 +627,7 @@ func TestIngressUnitValidateRefusals(t *testing.T) {
 			unit.Authority = unit.Authority[:1]
 		}},
 		{"authority operation mismatch", func(unit *event.IngressUnit) {
-			unit.Authority[0].Operation = "task.create"
+			unit.Authority[0].Operation = "thread.create"
 		}},
 		{"execution running target mismatch", func(unit *event.IngressUnit) {
 			unit.Authority[1].TargetID = "exec-2"
@@ -636,7 +636,7 @@ func TestIngressUnitValidateRefusals(t *testing.T) {
 			unit.Audit = nil
 		}},
 		{"audit operation mismatch", func(unit *event.IngressUnit) {
-			unit.Audit[0].Operation = "task.create"
+			unit.Audit[0].Operation = "thread.create"
 		}},
 		{"empty post-commit", func(unit *event.IngressUnit) {
 			unit.PostCommit = nil

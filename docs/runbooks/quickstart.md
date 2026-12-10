@@ -142,8 +142,8 @@ task:
 
 ```sh
 kodema pipeline apply hello.yaml          # prints the pipeline id
-kodema task run --title "First task" --pipeline <pipeline-id>
-kodema task list
+kodema thread run --title "First task" --pipeline <pipeline-id>
+kodema thread list
 ```
 
 ## Sign in as a person
@@ -359,12 +359,12 @@ thread, and approve its proposed changes from the inbox:
 
 3. **Prompt or chat interactively on a shared task thread:**
    ```sh
-   kodema task create --title "Add Pomodoro timer endpoint"
-   kodema task prompt <task-id> "Outline the API and tests" --mode plan --repo pomodoro
-   kodema task chat <task-id> --mode implement --repo pomodoro
+   kodema thread create --title "Add Pomodoro timer endpoint"
+   kodema thread prompt <task-id> "Outline the API and tests" --mode plan --repo pomodoro
+   kodema thread chat <task-id> --mode implement --repo pomodoro
    ```
    Every turn persists a secret-redacted transcript in project KV and appends a
-   concise comment to the task thread (`kodema task show <task-id> --expand-refs`).
+   concise comment to the task thread (`kodema thread show <task-id> --expand-refs`).
    When a pipeline waits at a human gate, review and approve it from the inbox:
 
    ```sh
@@ -398,12 +398,12 @@ collaborate with it as your **PM & Orchestrator**:
    - Store specs and design plans in the project KV store (`kv_put` / `kv_get`,
      returning immutable `kv:sha256:...` keys).
    - Apply pipelines (`pipeline_apply`) and create/start multi-stage tasks
-     (`task_create`, `task_create_and_start`, `task_start` with
-     `completes_task: false`).
+     (`thread_create`, `thread_create_and_start`, `thread_start` with
+     `completes_thread: false`).
    - Inspect runs, token usage, and logs (`execution_inspect`,
-     `execution_logs_read`), answer agent questions (`task_reply`), resolve
+     `execution_logs_read`), answer agent questions (`thread_reply`), resolve
      review gates (`execution_request_resolve` with `pass`, `revise`, or
-     `fail`), and close finished work (`task_complete`).
+     `fail`), and close finished work (`thread_complete`).
 
 3. **Graduate smoothly to 24/7 automation:**
    The exact same tasks, KV keys, and pipelines transition directly from

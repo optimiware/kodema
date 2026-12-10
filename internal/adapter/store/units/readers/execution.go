@@ -5,13 +5,13 @@ import (
 
 	executionstore "github.com/optimiware/kodema/internal/adapter/store/units/execution"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
 
-// ExecutionReader is the store-backed task.ExecutionReader.
+// ExecutionReader is the store-backed thread.ExecutionReader.
 //
 // It reads the execution aggregate through the shared execution-store codec, so
 // the version, state and persisted stop/cleanup evidence are decoded exactly as
@@ -31,32 +31,32 @@ func NewExecutionReader(executor store.Executor, scanner store.Scanner) (*Execut
 	return &ExecutionReader{store: executionstore.New(executor, scanner)}, nil
 }
 
-var _ task.ExecutionReader = (*ExecutionReader)(nil)
+var _ thread.ExecutionReader = (*ExecutionReader)(nil)
 
 // Get returns one scoped execution view. An execution owned by another tenant
 // or project is not_found, never returned.
-func (reader *ExecutionReader) Get(ctx context.Context, scope tenancy.Scope, executionID id.ExecutionID) (task.ExecutionView, error) {
+func (reader *ExecutionReader) Get(ctx context.Context, scope tenancy.Scope, executionID id.ExecutionID) (thread.ExecutionView, error) {
 	if err := ctx.Err(); err != nil {
-		return task.ExecutionView{}, err
+		return thread.ExecutionView{}, err
 	}
 	if err := scope.Validate(); err != nil {
-		return task.ExecutionView{}, err
+		return thread.ExecutionView{}, err
 	}
 	if _, err := id.ParseExecutionID(string(executionID)); err != nil {
-		return task.ExecutionView{}, err
+		return thread.ExecutionView{}, err
 	}
 	execution, admitted, err := reader.store.LoadWithAdmitted(ctx, scope, executionID)
 	if err != nil {
-		return task.ExecutionView{}, err
+		return thread.ExecutionView{}, err
 	}
-	return task.ExecutionView{
+	return thread.ExecutionView{
 		ID:      execution.ID,
 		Version: execution.Version,
 		State:   execution.State,
 		// The execution store owns the one persisted stop-evidence derivation,
 		// so the task service's dispatch decision and the Shell predecessor
 		// barrier used by queued discovery and activation cannot drift.
-		StopEvidence:  executionstore.StopEvidence(execution),
-		CompletesTask: admitted.Snapshot.CompletesTask,
+		StopEvidence:    executionstore.StopEvidence(execution),
+		CompletesThread: admitted.Snapshot.CompletesThread,
 	}, nil
 }

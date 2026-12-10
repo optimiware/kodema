@@ -29,7 +29,7 @@ func TestExecuteUnitCommitsStateReceiptAuditAndEventsTogether(t *testing.T) {
 		},
 		Writes: []store.Write{
 			{Table: "actions", ID: "action-1", Insert: true, Values: unitValues("actions")},
-			{Table: "tasks", ID: "task-1", Insert: true, Values: unitValues("tasks")},
+			{Table: "threads", ID: "task-1", Insert: true, Values: unitValues("threads")},
 			{Table: "executions", ID: testExecutionID, Insert: true, Values: unitValues("executions")},
 		},
 		Receipt: &record,
@@ -62,7 +62,7 @@ func TestExecuteUnitCommitsStateReceiptAuditAndEventsTogether(t *testing.T) {
 		t.Error("executions must be locked before cleanup")
 	}
 
-	tasksWrite := indexOfTable(calls, "tasks", "insert")
+	tasksWrite := indexOfTable(calls, "threads", "insert")
 	executionsWrite := indexOfTable(calls, "executions", "insert")
 	actionsWrite := indexOfTable(calls, "actions", "insert")
 	if tasksWrite < 0 || executionsWrite < 0 || actionsWrite < 0 {
@@ -499,10 +499,10 @@ func c01Units() []c01Unit {
 		{name: "execution transition", tables: []string{"executions", "actions"}},
 		{name: "request activation", tables: []string{"executions", "actions"}},
 		{name: "request resolve", tables: []string{"executions", "actions"}},
-		{name: "task start", tables: []string{"tasks", "executions", "actions"}},
-		{name: "task ask", tables: []string{"tasks", "task_messages", "executions", "actions"}},
-		{name: "task reply", tables: []string{"tasks", "task_messages", "executions", "actions"}},
-		{name: "task cancel", tables: []string{"tasks", "executions", "actions"}},
+		{name: "task start", tables: []string{"threads", "executions", "actions"}},
+		{name: "task ask", tables: []string{"threads", "thread_messages", "executions", "actions"}},
+		{name: "task reply", tables: []string{"threads", "thread_messages", "executions", "actions"}},
+		{name: "task cancel", tables: []string{"threads", "executions", "actions"}},
 		{name: "token mutation", tables: []string{"services"}},
 		{name: "binding change", tables: []string{"resource_bindings"}},
 		{name: "verified report", tables: []string{"verifications"}},
@@ -536,7 +536,7 @@ func unitValues(table string) map[string]any {
 	case "pipelines":
 		yaml := []byte("name: build\non: push\n")
 		return map[string]any{"name": "build", "yaml": yaml, "yaml_sha256": testDigest(yaml), "version": uint64(1)}
-	case "tasks":
+	case "threads":
 		return map[string]any{
 			"content_version":   uint64(1),
 			"lifecycle_version": uint64(1),
@@ -544,12 +544,12 @@ func unitValues(table string) map[string]any {
 			"initiator_id":      testPrincipalID,
 			"title":             "task",
 		}
-	case "task_messages":
-		return map[string]any{"task_id": "task-1", "author_id": testPrincipalID, "at": testTime(), "body": "hello"}
+	case "thread_messages":
+		return map[string]any{"thread_id": "task-1", "author_id": testPrincipalID, "at": testTime(), "body": "hello"}
 	case "executions":
 		return map[string]any{
 			"pipeline_id":  "pipeline-1",
-			"task_id":      "task-1",
+			"thread_id":    "task-1",
 			"principal_id": testPrincipalID,
 			"state":        "queued",
 			"version":      uint64(1),
@@ -1132,9 +1132,9 @@ func TestLockRowsMultiLockSameTableSortsByIDAndCanonicalKey(t *testing.T) {
 		}
 		defer func() { _ = tx.Rollback(context.Background()) }()
 		locks := []store.Lock{
-			{Table: "tasks", IDs: []string{"task-c"}},
-			{Table: "tasks", IDs: []string{"task-a"}},
-			{Table: "tasks", IDs: []string{"task-b"}},
+			{Table: "threads", IDs: []string{"task-c"}},
+			{Table: "threads", IDs: []string{"task-a"}},
+			{Table: "threads", IDs: []string{"task-b"}},
 		}
 		if err := LockRows(context.Background(), tx, testProjectScope(), locks); err != nil {
 			t.Fatalf("LockRows: %v", err)

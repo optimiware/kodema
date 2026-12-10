@@ -47,11 +47,11 @@ type taskLockEntry struct {
 }
 
 // Adapter is Kodema's universal per-project agentic harness service adapter.
-// It uses ONLY public Kodema APIs (task.inbox, execution.inspect, task.read,
-// task.comment, kv.get, kv.put, event.publish, execution.request.resolve, and
+// It uses ONLY public Kodema APIs (thread.inbox, execution.inspect, thread.read,
+// thread.comment, kv.get, kv.put, event.publish, execution.request.resolve, and
 // the project HTTP SSE event stream), delegates turn execution and abort to
 // any Driver implementation (OpenCode, Claude Code, Codex, Pi), maintains
-// persistent task_id -> session_id mappings and isolated per-task Git worktrees
+// persistent thread_id -> session_id mappings and isolated per-task Git worktrees
 // or ephemeral MCP sandboxes, and enforces per-turn loopback LLM proxying.
 type Adapter struct {
 	kind                servicekit.ServiceKind
@@ -82,7 +82,7 @@ type Adapter struct {
 
 	mu         sync.Mutex
 	active     map[string]*activeTurn    // "execID/actionID" -> turn
-	taskLocks  map[string]*taskLockEntry // taskID -> refcounted 1-buffered semaphore
+	taskLocks  map[string]*taskLockEntry // threadID -> refcounted 1-buffered semaphore
 	turnWG     sync.WaitGroup
 	abortWG    sync.WaitGroup
 	scanSignal chan struct{}
@@ -91,7 +91,7 @@ type Adapter struct {
 type activeTurn struct {
 	executionID string
 	actionID    string
-	taskID      string
+	threadID    string
 	cancel      context.CancelFunc
 
 	mu           sync.Mutex
@@ -381,7 +381,7 @@ func (a *Adapter) dispatchTurnAsync(ctx context.Context, item api.InboxItem) {
 	turn := &activeTurn{
 		executionID: item.ExecutionID,
 		actionID:    item.ActionID,
-		taskID:      item.TaskID,
+		threadID:    item.ThreadID,
 		cancel:      cancel,
 	}
 	a.active[key] = turn
@@ -411,7 +411,7 @@ func (a *Adapter) dispatchTurnAsync(ctx context.Context, item api.InboxItem) {
 				"driver", a.driver.Name(),
 				"execution_id", item.ExecutionID,
 				"action_id", item.ActionID,
-				"task_id", turn.taskID,
+				"thread_id", turn.threadID,
 				"error", err,
 			)
 		}
@@ -437,8 +437,8 @@ func (a *Adapter) runEventStreamLoop(ctx context.Context) {
 				"execution.cancelled",
 				"execution.failed",
 				"execution.succeeded",
-				"task.cancelled",
-				"task.completed",
+				"thread.cancelled",
+				"thread.completed",
 			},
 		})
 		if err != nil {
@@ -527,15 +527,15 @@ func (a *Adapter) handleStreamEvent(evt api.StreamEvent) {
 			execID = data.ExecutionID
 		}
 		a.cancelByExecution(execID)
-	case "task.cancelled", "task.completed":
-		taskID := evt.SubjectID
+	case "thread.cancelled", "thread.completed":
+		threadID := evt.SubjectID
 		var data struct {
-			TaskID string `json:"task_id"`
+			ThreadID string `json:"thread_id"`
 		}
-		if len(evt.Data) > 0 && json.Unmarshal(evt.Data, &data) == nil && data.TaskID != "" {
-			taskID = data.TaskID
+		if len(evt.Data) > 0 && json.Unmarshal(evt.Data, &data) == nil && data.ThreadID != "" {
+			threadID = data.ThreadID
 		}
-		a.cancelByTask(taskID)
+		a.cancelByTask(threadID)
 	}
 }
 
@@ -596,11 +596,11 @@ func (a *Adapter) cancelByExecution(executionID string) {
 	a.cancelMatchingTurns(func(t *activeTurn) bool { return t.executionID == executionID })
 }
 
-func (a *Adapter) cancelByTask(taskID string) {
-	if taskID == "" {
+func (a *Adapter) cancelByTask(threadID string) {
+	if threadID == "" {
 		return
 	}
-	a.cancelMatchingTurns(func(t *activeTurn) bool { return t.taskID == taskID })
+	a.cancelMatchingTurns(func(t *activeTurn) bool { return t.threadID == threadID })
 }
 
 func (a *Adapter) abortAllActive() {
@@ -618,7 +618,7 @@ func (a *Adapter) executeTurn(ctx context.Context, scanned api.InboxItem) error 
 	turn := &activeTurn{
 		executionID: scanned.ExecutionID,
 		actionID:    scanned.ActionID,
-		taskID:      scanned.TaskID,
+		threadID:    scanned.ThreadID,
 		cancel:      cancel,
 	}
 	a.active[key] = turn
@@ -666,16 +666,16 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		return nil
 	}
 
-	commentTaskID := current.TaskID
-	if commentTaskID == "" {
-		commentTaskID = scanned.TaskID
+	commentThreadID := current.ThreadID
+	if commentThreadID == "" {
+		commentThreadID = scanned.ThreadID
 	}
-	taskID := commentTaskID
-	if taskID == "" {
-		taskID = "exec-" + scanned.ExecutionID
+	threadID := commentThreadID
+	if threadID == "" {
+		threadID = "exec-" + scanned.ExecutionID
 	}
 	a.mu.Lock()
-	turn.taskID = taskID
+	turn.threadID = threadID
 	a.mu.Unlock()
 
 	// 2. Parse and validate the typed request subject before resuming or running.
@@ -729,7 +729,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		case ActionStagePushed:
 			return a.finishTurnAfterPush(
 				callCtx, scanned, current, action, subject,
-				taskID, commentTaskID, existing.SessionID, existing.Branch, existing.Candidate,
+				threadID, commentThreadID, existing.SessionID, existing.Branch, existing.Candidate,
 				existing.Prompt, existing.ResponseText, existing.ToolSummary, existing.Pushed, "",
 			)
 		}
@@ -737,7 +737,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 
 	// 5. Serialize concurrent turns for the same task, and register the turn
 	// with the local LLM proxy ONLY after acquiring the task lock.
-	releaseTask, err := a.acquireTaskLock(callCtx, taskID)
+	releaseTask, err := a.acquireTaskLock(callCtx, threadID)
 	if err != nil {
 		return err
 	}
@@ -750,9 +750,9 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 	defer unregisterProxy()
 
 	// 6. Fetch task spec/conversation, live thread room working memory, and referenced KV blobs.
-	var taskInfo *api.TaskReadResult
-	if commentTaskID != "" {
-		readTask, taskErr := a.readTask(turnRunCtx, commentTaskID)
+	var taskInfo *api.ThreadReadResult
+	if commentThreadID != "" {
+		readTask, taskErr := a.readTask(turnRunCtx, commentThreadID)
 		if taskErr == nil {
 			taskInfo = &readTask
 		}
@@ -762,8 +762,8 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		threadLastSeq uint64
 		threadSettled bool
 	)
-	if a.thread != nil && commentTaskID != "" {
-		threadMemory, threadLastSeq, threadSettled = a.readThreadMemory(turnRunCtx, commentTaskID)
+	if a.thread != nil && commentThreadID != "" {
+		threadMemory, threadLastSeq, threadSettled = a.readThreadMemory(turnRunCtx, commentThreadID)
 	}
 	var planContent, feedbackContent string
 	if subject.PlanKey != "" {
@@ -781,7 +781,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		transcriptKey := a.recordTurnTranscript(callCtx, transcriptInput{
 			ExecutionID: scanned.ExecutionID,
 			ActionID:    scanned.ActionID,
-			TaskID:      commentTaskID,
+			ThreadID:    commentThreadID,
 			Mode:        subject.Mode,
 			SessionID:   sessionID,
 			Prompt:      prompt,
@@ -790,7 +790,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			Status:      TurnStatusFailed,
 			ErrorText:   errText,
 		})
-		if a.thread != nil && commentTaskID != "" {
+		if a.thread != nil && commentThreadID != "" {
 			body := formatTurnComment(subject.Mode, TurnStatusFailed, RedactSecrets(response), RedactSecrets(errText))
 			agentReq := BuildAgentRequest(
 				body,
@@ -799,7 +799,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				sessionID,
 				deterministicThreadFrameID("agent-failed", scanned.ExecutionID, scanned.ActionID),
 			)
-			a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentTaskID, false, agentReq)
+			a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentThreadID, false, agentReq)
 		}
 	}
 	isTurnDeadlineTimeout := func() bool {
@@ -834,12 +834,12 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		if subject.Repository != "" {
 			checkout = WorktreeCheckout{
 				Repository: subject.Repository,
-				TaskID:     taskID,
-				Branch:     "refs/heads/work/" + taskID,
+				ThreadID:   threadID,
+				Branch:     "refs/heads/work/" + threadID,
 			}
 		}
 		if a.needsSandbox(subject) {
-			sandboxReq, reqErr := a.buildSandboxRequest(scanned, subject, taskID, remaining)
+			sandboxReq, reqErr := a.buildSandboxRequest(scanned, subject, threadID, remaining)
 			if reqErr != nil {
 				recordFailedTurn("", "", "", nil, reqErr.Error())
 				return reqErr
@@ -899,11 +899,11 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			"driver", a.driver.Name(),
 			"execution_id", scanned.ExecutionID,
 			"action_id", scanned.ActionID,
-			"task_id", taskID,
+			"thread_id", threadID,
 			"repository", subject.Repository,
 			"base_ref", subject.BaseRef,
 		)
-		checkout, err = a.worktrees.Prepare(turnRunCtx, subject.Repository, taskID, subject.BaseRef)
+		checkout, err = a.worktrees.Prepare(turnRunCtx, subject.Repository, threadID, subject.BaseRef)
 		if err != nil {
 			if callCtx.Err() != nil {
 				recordTimeoutIfDeadlineExceeded("", "", "", nil, fmt.Sprintf("turn timed out while preparing task worktree: %v", err))
@@ -911,7 +911,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			}
 			if errors.Is(err, ErrBaseRefUnborn) {
 				redactedErr := RedactSecrets(err.Error())
-				a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, "", string(subject.Mode), "worktree_failed", redactedErr, 0)
+				a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, threadID, "", string(subject.Mode), "worktree_failed", redactedErr, 0)
 				recordFailedTurn("", "", "", nil, err.Error())
 				note := truncateString("worktree_base_ref_unborn: "+redactedErr, maxResolveNoteBytes)
 				if resolveErr := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionFail, nil, note); resolveErr == nil {
@@ -920,7 +920,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 						ProjectID:   a.project,
 						ExecutionID: scanned.ExecutionID,
 						ActionID:    scanned.ActionID,
-						TaskID:      taskID,
+						ThreadID:    threadID,
 						Stage:       ActionStageResolved,
 						Resolved:    true,
 						UpdatedAt:   a.clock.Now(),
@@ -938,7 +938,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 	}
 
 	// 8. Determine session reuse vs fresh session from durable task state.
-	existingTaskState, hasTaskState, err := a.store.LoadTask(turnRunCtx, a.tenant, a.project, taskID)
+	existingThreadState, hasThreadState, err := a.store.LoadTask(turnRunCtx, a.tenant, a.project, threadID)
 	if err != nil {
 		if callCtx.Err() != nil {
 			recordTimeoutIfDeadlineExceeded("", "", "", nil, fmt.Sprintf("turn timed out loading task state: %v", err))
@@ -949,7 +949,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		return wrapped
 	}
 
-	resumeSessionID, freshSession, freshReason := resolveSessionChoice(existingTaskState, hasTaskState, subject)
+	resumeSessionID, freshSession, freshReason := resolveSessionChoice(existingThreadState, hasThreadState, subject)
 	if !freshSession && resumeSessionID != "" {
 		turn.setSessionID(resumeSessionID)
 	}
@@ -973,7 +973,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		turn.setSessionID(sid)
 		unbindSession = a.proxy.BindSession(sid, scanned.ExecutionID, scanned.ActionID)
 		sessionBindMu.Unlock()
-		a.saveTaskSessionState(context.WithoutCancel(callCtx), taskID, sid, existingTaskState, hasTaskState, subject, checkout, false)
+		a.saveTaskSessionState(context.WithoutCancel(callCtx), threadID, sid, existingThreadState, hasThreadState, subject, checkout, false)
 	}
 	defer func() {
 		sessionBindMu.Lock()
@@ -989,14 +989,14 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		bindSession(resumeSessionID)
 		a.logger.Info("harness reusing session",
 			"driver", a.driver.Name(),
-			"task_id", taskID,
+			"thread_id", threadID,
 			"session_id", resumeSessionID,
 			"mode", string(subject.Mode),
 		)
 	} else {
 		a.logger.Info("harness starting fresh session",
 			"driver", a.driver.Name(),
-			"task_id", taskID,
+			"thread_id", threadID,
 			"mode", string(subject.Mode),
 			"reason", freshReason,
 		)
@@ -1004,7 +1004,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 
 	if deathErr := getSandboxDeath(); deathErr != nil && callCtx.Err() == nil {
 		turn.abortDriver(a.driver)
-		return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, commentTaskID, turn.getSessionID(), "", deathErr)
+		return a.handleSandboxFailure(callCtx, scanned, current, action, subject, threadID, commentThreadID, turn.getSessionID(), "", deathErr)
 	}
 	if callCtx.Err() != nil {
 		timedOut := isTurnDeadlineTimeout()
@@ -1017,9 +1017,9 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 
 	// 9. Build turn prompt & TurnRequest.
 	prompt := buildPrompt(a.driver.Name(), subject, taskInfo, current, checkout, planContent, feedbackContent, threadMemory)
-	sessionTitle := "kodema:" + taskID
+	sessionTitle := "kodema:" + threadID
 	if taskInfo != nil && strings.TrimSpace(taskInfo.Title) != "" {
-		sessionTitle = fmt.Sprintf("kodema:%s %s", taskID, strings.TrimSpace(taskInfo.Title))
+		sessionTitle = fmt.Sprintf("kodema:%s %s", threadID, strings.TrimSpace(taskInfo.Title))
 	}
 
 	var mcpServers map[string]MCPServerConfig
@@ -1037,7 +1037,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 	turnReq := TurnRequest{
 		ExecutionID:         scanned.ExecutionID,
 		ActionID:            scanned.ActionID,
-		TaskID:              taskID,
+		ThreadID:            threadID,
 		Mode:                subject.Mode,
 		Prompt:              prompt,
 		SessionID:           resumeSessionID,
@@ -1057,19 +1057,19 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		turnReq.DisabledTools = append([]string(nil), a.sandbox.DisabledLocalTools...)
 	}
 
-	a.publishProgress(turnRunCtx, scanned.ExecutionID, scanned.ActionID, taskID, turn.getSessionID(), string(subject.Mode), "started", "", 0)
+	a.publishProgress(turnRunCtx, scanned.ExecutionID, scanned.ActionID, threadID, turn.getSessionID(), string(subject.Mode), "started", "", 0)
 
 	// 10. Execute turn via Driver with live event streaming -> event.publish,
 	// plus live thread room presence, coalesced deltas, and mid-flight steer/pause watching.
 	var deltaCoalescer *DeltaCoalescer
 	var closeDeltaOnce sync.Once
 	closeDelta := func() {}
-	if a.thread != nil && commentTaskID != "" {
-		a.publishThreadFrameBestEffort(turnRunCtx, commentTaskID, true, BuildPresenceRequest("running", scanned.ExecutionID, string(subject.Mode)))
+	if a.thread != nil && commentThreadID != "" {
+		a.publishThreadFrameBestEffort(turnRunCtx, commentThreadID, true, BuildPresenceRequest("running", scanned.ExecutionID, string(subject.Mode)))
 		defer func() {
 			idleCtx, cancelIdle := context.WithTimeout(context.WithoutCancel(callCtx), defaultThreadPublishTimeout)
 			defer cancelIdle()
-			a.publishThreadFrameBestEffort(idleCtx, commentTaskID, true, BuildPresenceRequest("idle", scanned.ExecutionID, string(subject.Mode)))
+			a.publishThreadFrameBestEffort(idleCtx, commentThreadID, true, BuildPresenceRequest("idle", scanned.ExecutionID, string(subject.Mode)))
 		}()
 		deltaCoalescer = NewDeltaCoalescer(DeltaCoalescerConfig{
 			Publish: func(pubCtx context.Context, req api.ThreadPublishRequest) error {
@@ -1077,7 +1077,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				defer cancel()
 				_, pubErr := a.thread.PublishThreadFrame(pubTimeoutCtx, client.ThreadPublishOptions{
 					ProjectID: string(a.project),
-					TaskID:    commentTaskID,
+					ThreadID:  commentThreadID,
 					Ephemeral: true,
 					Request:   req,
 				})
@@ -1085,7 +1085,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 					a.logger.Warn("harness best-effort thread delta publish failed",
 						"driver", a.driver.Name(),
 						"execution_id", scanned.ExecutionID,
-						"task_id", commentTaskID,
+						"thread_id", commentThreadID,
 						"error", pubErr,
 					)
 				}
@@ -1121,7 +1121,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			if seq > maxLiveStreamEvents {
 				return
 			}
-			a.publishProgress(turnRunCtx, scanned.ExecutionID, scanned.ActionID, taskID, sid, string(subject.Mode), phase, detail, seq)
+			a.publishProgress(turnRunCtx, scanned.ExecutionID, scanned.ActionID, threadID, sid, string(subject.Mode), phase, detail, seq)
 		}
 		switch evt.Type {
 		case TurnEventText:
@@ -1178,12 +1178,12 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		)
 		watchedSeq.Store(currentSeq)
 
-		if a.thread != nil && commentTaskID != "" && !threadSettled {
+		if a.thread != nil && commentThreadID != "" && !threadSettled {
 			var watchCtx context.Context
 			watchCtx, cancelWatch = context.WithCancel(attemptCtx)
 			opened, watchErr := a.thread.StreamThread(watchCtx, client.ThreadStreamRequest{
 				ProjectID:   string(a.project),
-				TaskID:      commentTaskID,
+				ThreadID:    commentThreadID,
 				AfterSeq:    currentSeq,
 				IncludeLive: false,
 			})
@@ -1194,7 +1194,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 					a.logger.Warn("harness best-effort mid-turn thread watch failed",
 						"driver", a.driver.Name(),
 						"execution_id", scanned.ExecutionID,
-						"task_id", commentTaskID,
+						"thread_id", commentThreadID,
 						"error", watchErr,
 					)
 				}
@@ -1236,7 +1236,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 							a.logger.Warn("harness reached max mid-turn steer limit; ignoring steer directive",
 								"driver", a.driver.Name(),
 								"execution_id", scanned.ExecutionID,
-								"task_id", commentTaskID,
+								"thread_id", commentThreadID,
 								"max_steers", maxSteersPerTurn,
 								"seq", frame.Seq,
 							)
@@ -1307,7 +1307,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				a.logger.Warn("harness reached max mid-turn steer limit; stopping steer loop",
 					"driver", a.driver.Name(),
 					"execution_id", scanned.ExecutionID,
-					"task_id", commentTaskID,
+					"thread_id", commentThreadID,
 					"max_steers", maxSteersPerTurn,
 				)
 				break
@@ -1323,7 +1323,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				turnReq.FreshSession = true
 				turnReq.Prompt = finalPrompt
 			}
-			a.publishProgress(turnRunCtx, scanned.ExecutionID, scanned.ActionID, taskID, sid, string(subject.Mode), "steered", RedactSecrets(directive.body), 0)
+			a.publishProgress(turnRunCtx, scanned.ExecutionID, scanned.ActionID, threadID, sid, string(subject.Mode), "steered", RedactSecrets(directive.body), 0)
 			continue
 		}
 		break
@@ -1338,19 +1338,19 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 
 	if paused {
 		if sessionID != "" {
-			a.saveTaskSessionState(context.WithoutCancel(callCtx), taskID, sessionID, existingTaskState, hasTaskState, subject, checkout, false)
+			a.saveTaskSessionState(context.WithoutCancel(callCtx), threadID, sessionID, existingThreadState, hasThreadState, subject, checkout, false)
 		}
 		ackBody := "Paused as requested."
 		if pauseReason != "" {
 			ackBody = fmt.Sprintf("Paused as requested: %s", RedactSecrets(pauseReason))
 		}
-		return a.finishTurnAfterPush(callCtx, scanned, current, action, subject, taskID, commentTaskID, sessionID, "", "", prompt, ackBody, resp.ToolSummary, false, "paused")
+		return a.finishTurnAfterPush(callCtx, scanned, current, action, subject, threadID, commentThreadID, sessionID, "", "", prompt, ackBody, resp.ToolSummary, false, "paused")
 	}
 
 	if err != nil {
 		if deathErr := getSandboxDeath(); deathErr != nil && callCtx.Err() == nil {
 			turn.abortDriver(a.driver)
-			return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, commentTaskID, sessionID, prompt, deathErr)
+			return a.handleSandboxFailure(callCtx, scanned, current, action, subject, threadID, commentThreadID, sessionID, prompt, deathErr)
 		}
 		if callCtx.Err() != nil {
 			timedOut := isTurnDeadlineTimeout()
@@ -1365,18 +1365,18 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				"driver", a.driver.Name(),
 				"execution_id", scanned.ExecutionID,
 				"action_id", scanned.ActionID,
-				"task_id", taskID,
+				"thread_id", threadID,
 				"session_id", sessionID,
 				"mode", string(subject.Mode),
 				"error", err,
 			)
 			redactedErr := RedactSecrets(err.Error())
-			a.markTaskNeedsFreshSession(context.WithoutCancel(callCtx), taskID, sessionID, subject, checkout)
-			a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, sessionID, string(subject.Mode), "budget_exceeded", redactedErr, 0)
+			a.markTaskNeedsFreshSession(context.WithoutCancel(callCtx), threadID, sessionID, subject, checkout)
+			a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, threadID, sessionID, string(subject.Mode), "budget_exceeded", redactedErr, 0)
 			transcriptKey := a.recordTurnTranscript(callCtx, transcriptInput{
 				ExecutionID: scanned.ExecutionID,
 				ActionID:    scanned.ActionID,
-				TaskID:      commentTaskID,
+				ThreadID:    commentThreadID,
 				Mode:        subject.Mode,
 				SessionID:   sessionID,
 				Prompt:      prompt,
@@ -1385,7 +1385,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				Status:      TurnStatusBudgetExceeded,
 				ErrorText:   err.Error(),
 			})
-			if a.thread != nil && commentTaskID != "" {
+			if a.thread != nil && commentThreadID != "" {
 				body := formatTurnComment(subject.Mode, TurnStatusBudgetExceeded, RedactSecrets(resp.Text), redactedErr)
 				agentReq := BuildAgentRequest(
 					body,
@@ -1394,7 +1394,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 					sessionID,
 					deterministicThreadFrameID("agent-budget", scanned.ExecutionID, scanned.ActionID),
 				)
-				a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentTaskID, false, agentReq)
+				a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentThreadID, false, agentReq)
 			}
 			note := truncateString("budget_exceeded: "+redactedErr, maxResolveNoteBytes)
 			if resolveErr := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionFail, nil, note); resolveErr == nil {
@@ -1403,7 +1403,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 					ProjectID:   a.project,
 					ExecutionID: scanned.ExecutionID,
 					ActionID:    scanned.ActionID,
-					TaskID:      taskID,
+					ThreadID:    threadID,
 					SessionID:   sessionID,
 					Stage:       ActionStageResolved,
 					Resolved:    true,
@@ -1419,19 +1419,19 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			"driver", a.driver.Name(),
 			"execution_id", scanned.ExecutionID,
 			"action_id", scanned.ActionID,
-			"task_id", taskID,
+			"thread_id", threadID,
 			"session_id", sessionID,
 			"mode", string(subject.Mode),
 			"error", err,
 		)
-		a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, sessionID, string(subject.Mode), "failed", RedactSecrets(err.Error()), 0)
+		a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, threadID, sessionID, string(subject.Mode), "failed", RedactSecrets(err.Error()), 0)
 		recordFailedTurn(sessionID, prompt, resp.Text, resp.ToolSummary, err.Error())
 		return err
 	}
 
 	if deathErr := getSandboxDeath(); deathErr != nil && callCtx.Err() == nil {
 		turn.abortDriver(a.driver)
-		return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, commentTaskID, sessionID, prompt, deathErr)
+		return a.handleSandboxFailure(callCtx, scanned, current, action, subject, threadID, commentThreadID, sessionID, prompt, deathErr)
 	}
 	if callCtx.Err() != nil {
 		timedOut := isTurnDeadlineTimeout()
@@ -1443,28 +1443,28 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 	}
 
 	if sessionID != "" {
-		a.saveTaskSessionState(context.WithoutCancel(callCtx), taskID, sessionID, existingTaskState, hasTaskState, subject, checkout, false)
+		a.saveTaskSessionState(context.WithoutCancel(callCtx), threadID, sessionID, existingThreadState, hasThreadState, subject, checkout, false)
 	}
 
 	// 11. For mutating modes, commit & push changes to refs/heads/work/<task-id>.
 	var branch, candidate string
 	var pushed bool
 	if subject.Mode.MutatesCode() && a.executionMode == ExecutionModeSandbox && hasSandbox {
-		commitMsg := fmt.Sprintf("%s(%s): %s", a.driver.Name(), subject.Mode, taskID)
+		commitMsg := fmt.Sprintf("%s(%s): %s", a.driver.Name(), subject.Mode, threadID)
 		if taskInfo != nil && strings.TrimSpace(taskInfo.Title) != "" {
-			commitMsg = fmt.Sprintf("%s(%s): %s (%s)", a.driver.Name(), subject.Mode, strings.TrimSpace(taskInfo.Title), taskID)
+			commitMsg = fmt.Sprintf("%s(%s): %s (%s)", a.driver.Name(), subject.Mode, strings.TrimSpace(taskInfo.Title), threadID)
 		}
 		var pushRes WorktreePushResult
 		var pushErr error
 		if committer, ok := a.sandboxes.(SandboxCommitter); ok {
-			pushRes, pushErr = committer.CommitAndPush(turnRunCtx, sandboxLease, subject.Repository, taskID, commitMsg)
+			pushRes, pushErr = committer.CommitAndPush(turnRunCtx, sandboxLease, subject.Repository, threadID, commitMsg)
 		} else {
-			pushRes, pushErr = CommitAndPushViaSandboxMCP(turnRunCtx, sandboxLease, subject.Repository, taskID, commitMsg, a.sandboxRT)
+			pushRes, pushErr = CommitAndPushViaSandboxMCP(turnRunCtx, sandboxLease, subject.Repository, threadID, commitMsg, a.sandboxRT)
 		}
 		if pushErr != nil {
 			if deathErr := getSandboxDeath(); deathErr != nil && callCtx.Err() == nil {
 				turn.abortDriver(a.driver)
-				return a.handleSandboxFailure(callCtx, scanned, current, action, subject, taskID, commentTaskID, sessionID, prompt, deathErr)
+				return a.handleSandboxFailure(callCtx, scanned, current, action, subject, threadID, commentThreadID, sessionID, prompt, deathErr)
 			}
 			if callCtx.Err() != nil {
 				timedOut := isTurnDeadlineTimeout()
@@ -1481,7 +1481,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		candidate = pushRes.Candidate
 		pushed = true
 
-		if a.thread != nil && commentTaskID != "" && (pushRes.Committed || pushRes.Candidate != "") {
+		if a.thread != nil && commentThreadID != "" && (pushRes.Committed || pushRes.Candidate != "") {
 			baseCommit := pushRes.BaseCommit
 			if baseCommit == "" {
 				baseCommit = checkout.BaseCommit
@@ -1495,7 +1495,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				pushRes.LinesDeleted,
 				deterministicThreadFrameID("diff", scanned.ExecutionID, scanned.ActionID),
 			)
-			a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentTaskID, false, diffReq)
+			a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentThreadID, false, diffReq)
 		}
 
 		if err := a.store.SaveAction(context.WithoutCancel(callCtx), ActionRecord{
@@ -1503,7 +1503,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			ProjectID:    a.project,
 			ExecutionID:  scanned.ExecutionID,
 			ActionID:     scanned.ActionID,
-			TaskID:       taskID,
+			ThreadID:     threadID,
 			SessionID:    sessionID,
 			Stage:        ActionStagePushed,
 			Prompt:       RedactSecrets(prompt),
@@ -1517,9 +1517,9 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			return fmt.Errorf("persist harness pushed checkpoint: %w", err)
 		}
 	} else if subject.Mode.MutatesCode() && checkout.WorktreePath != "" {
-		commitMsg := fmt.Sprintf("%s(%s): %s", a.driver.Name(), subject.Mode, taskID)
+		commitMsg := fmt.Sprintf("%s(%s): %s", a.driver.Name(), subject.Mode, threadID)
 		if taskInfo != nil && strings.TrimSpace(taskInfo.Title) != "" {
-			commitMsg = fmt.Sprintf("%s(%s): %s (%s)", a.driver.Name(), subject.Mode, strings.TrimSpace(taskInfo.Title), taskID)
+			commitMsg = fmt.Sprintf("%s(%s): %s (%s)", a.driver.Name(), subject.Mode, strings.TrimSpace(taskInfo.Title), threadID)
 		}
 		pushRes, pushErr := a.worktrees.CommitAndPush(turnRunCtx, checkout, commitMsg)
 		if pushErr != nil {
@@ -1538,7 +1538,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		candidate = pushRes.Candidate
 		pushed = true
 
-		if a.thread != nil && commentTaskID != "" && (pushRes.Committed || pushRes.Candidate != "") {
+		if a.thread != nil && commentThreadID != "" && (pushRes.Committed || pushRes.Candidate != "") {
 			baseCommit := pushRes.BaseCommit
 			if baseCommit == "" {
 				baseCommit = checkout.BaseCommit
@@ -1552,7 +1552,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				pushRes.LinesDeleted,
 				deterministicThreadFrameID("diff", scanned.ExecutionID, scanned.ActionID),
 			)
-			a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentTaskID, false, diffReq)
+			a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentThreadID, false, diffReq)
 		}
 
 		if err := a.store.SaveAction(context.WithoutCancel(callCtx), ActionRecord{
@@ -1560,7 +1560,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			ProjectID:    a.project,
 			ExecutionID:  scanned.ExecutionID,
 			ActionID:     scanned.ActionID,
-			TaskID:       taskID,
+			ThreadID:     threadID,
 			SessionID:    sessionID,
 			Stage:        ActionStagePushed,
 			Prompt:       RedactSecrets(prompt),
@@ -1577,10 +1577,10 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		branch = checkout.Branch
 	}
 
-	return a.finishTurnAfterPush(callCtx, scanned, current, action, subject, taskID, commentTaskID, sessionID, branch, candidate, prompt, resp.Text, resp.ToolSummary, pushed, "")
+	return a.finishTurnAfterPush(callCtx, scanned, current, action, subject, threadID, commentThreadID, sessionID, branch, candidate, prompt, resp.Text, resp.ToolSummary, pushed, "")
 }
 
-func resolveSessionChoice(existing TaskState, found bool, subject Subject) (sessionID string, fresh bool, reason string) {
+func resolveSessionChoice(existing ThreadState, found bool, subject Subject) (sessionID string, fresh bool, reason string) {
 	hasExisting := found && strings.TrimSpace(existing.SessionID) != ""
 	switch subject.Session {
 	case SessionFresh:
@@ -1606,8 +1606,8 @@ func resolveSessionChoice(existing TaskState, found bool, subject Subject) (sess
 
 func (a *Adapter) saveTaskSessionState(
 	ctx context.Context,
-	taskID, sessionID string,
-	existing TaskState,
+	threadID, sessionID string,
+	existing ThreadState,
 	hadExisting bool,
 	subject Subject,
 	checkout WorktreeCheckout,
@@ -1628,10 +1628,10 @@ func (a *Adapter) saveTaskSessionState(
 	if branch == "" && hadExisting {
 		branch = existing.Branch
 	}
-	state := TaskState{
+	state := ThreadState{
 		TenantID:          a.tenant,
 		ProjectID:         a.project,
-		TaskID:            taskID,
+		ThreadID:          threadID,
 		SessionID:         sessionID,
 		NeedsFreshSession: needsFresh,
 		Repository:        repo,
@@ -1644,11 +1644,11 @@ func (a *Adapter) saveTaskSessionState(
 
 func (a *Adapter) markTaskNeedsFreshSession(
 	ctx context.Context,
-	taskID, sessionID string,
+	threadID, sessionID string,
 	subject Subject,
 	checkout WorktreeCheckout,
 ) {
-	state, found, err := a.store.LoadTask(ctx, a.tenant, a.project, taskID)
+	state, found, err := a.store.LoadTask(ctx, a.tenant, a.project, threadID)
 	if err != nil {
 		return
 	}
@@ -1656,10 +1656,10 @@ func (a *Adapter) markTaskNeedsFreshSession(
 		if strings.TrimSpace(sessionID) == "" {
 			return
 		}
-		state = TaskState{
+		state = ThreadState{
 			TenantID:     a.tenant,
 			ProjectID:    a.project,
-			TaskID:       taskID,
+			ThreadID:     threadID,
 			SessionID:    sessionID,
 			Repository:   subject.Repository,
 			WorktreePath: checkout.WorktreePath,
@@ -1681,7 +1681,7 @@ func (a *Adapter) needsSandbox(subject Subject) bool {
 func (a *Adapter) buildSandboxRequest(
 	scanned api.InboxItem,
 	subject Subject,
-	taskID string,
+	threadID string,
 	timeout time.Duration,
 ) (SandboxRequest, error) {
 	image := strings.TrimSpace(subject.SandboxImage)
@@ -1705,12 +1705,12 @@ func (a *Adapter) buildSandboxRequest(
 	}
 	workBranch := ""
 	if subject.Repository != "" {
-		workBranch = "refs/heads/work/" + taskID
+		workBranch = "refs/heads/work/" + threadID
 	}
 	return SandboxRequest{
 		TenantID:    a.tenant,
 		ProjectID:   a.project,
-		TaskID:      taskID,
+		ThreadID:    threadID,
 		ExecutionID: scanned.ExecutionID,
 		ActionID:    scanned.ActionID,
 		Image:       image,
@@ -1731,22 +1731,22 @@ func (a *Adapter) handleSandboxFailure(
 	current api.ExecutionInspectResult,
 	action api.ExecutionAction,
 	subject Subject,
-	taskID, commentTaskID, sessionID, prompt string,
+	threadID, commentThreadID, sessionID, prompt string,
 	deathErr error,
 ) error {
 	redactedErr := RedactSecrets(deathErr.Error())
-	a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, taskID, sessionID, string(subject.Mode), "sandbox_failed", redactedErr, 0)
+	a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, threadID, sessionID, string(subject.Mode), "sandbox_failed", redactedErr, 0)
 	transcriptKey := a.recordTurnTranscript(callCtx, transcriptInput{
 		ExecutionID: scanned.ExecutionID,
 		ActionID:    scanned.ActionID,
-		TaskID:      commentTaskID,
+		ThreadID:    commentThreadID,
 		Mode:        subject.Mode,
 		SessionID:   sessionID,
 		Prompt:      prompt,
 		Status:      TurnStatusFailed,
 		ErrorText:   deathErr.Error(),
 	})
-	if a.thread != nil && commentTaskID != "" {
+	if a.thread != nil && commentThreadID != "" {
 		body := formatTurnComment(subject.Mode, TurnStatusFailed, "", redactedErr)
 		agentReq := BuildAgentRequest(
 			body,
@@ -1755,7 +1755,7 @@ func (a *Adapter) handleSandboxFailure(
 			sessionID,
 			deterministicThreadFrameID("agent-sandbox-failed", scanned.ExecutionID, scanned.ActionID),
 		)
-		a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentTaskID, false, agentReq)
+		a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentThreadID, false, agentReq)
 	}
 	note := truncateString("sandbox_terminated: "+redactedErr, maxResolveNoteBytes)
 	if resolveErr := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionFail, nil, note); resolveErr == nil {
@@ -1764,7 +1764,7 @@ func (a *Adapter) handleSandboxFailure(
 			ProjectID:   a.project,
 			ExecutionID: scanned.ExecutionID,
 			ActionID:    scanned.ActionID,
-			TaskID:      taskID,
+			ThreadID:    threadID,
 			SessionID:   sessionID,
 			Stage:       ActionStageResolved,
 			Resolved:    true,
@@ -1783,14 +1783,14 @@ func (a *Adapter) finishTurnAfterPush(
 	current api.ExecutionInspectResult,
 	action api.ExecutionAction,
 	subject Subject,
-	taskID, commentTaskID, sessionID, branch, candidate, prompt, responseText string,
+	threadID, commentThreadID, sessionID, branch, candidate, prompt, responseText string,
 	toolSummary []string,
 	pushed bool,
 	resolveNote string,
 ) error {
 	var kvKey string
 	if needsKVOutput(scanned.Outputs) {
-		markdown := RedactSecrets(formatMarkdown(a.driver.Name(), subject.Mode, taskID, sessionID, branch, candidate, responseText))
+		markdown := RedactSecrets(formatMarkdown(a.driver.Name(), subject.Mode, threadID, sessionID, branch, candidate, responseText))
 		kvRes, kvErr := a.kvPut(callCtx, []byte(markdown), "text/markdown; charset=utf-8")
 		if kvErr != nil {
 			if callCtx.Err() != nil {
@@ -1804,7 +1804,7 @@ func (a *Adapter) finishTurnAfterPush(
 	transcriptKey := a.recordTurnTranscript(callCtx, transcriptInput{
 		ExecutionID: scanned.ExecutionID,
 		ActionID:    scanned.ActionID,
-		TaskID:      commentTaskID,
+		ThreadID:    commentThreadID,
 		Mode:        subject.Mode,
 		SessionID:   sessionID,
 		Prompt:      prompt,
@@ -1815,7 +1815,7 @@ func (a *Adapter) finishTurnAfterPush(
 		Status:      TurnStatusCompleted,
 	})
 
-	if a.thread != nil && commentTaskID != "" {
+	if a.thread != nil && commentThreadID != "" {
 		agentSummary := strings.TrimSpace(responseText)
 		if agentSummary == "" {
 			agentSummary = fmt.Sprintf("[%s] Turn completed.", subject.Mode)
@@ -1827,7 +1827,7 @@ func (a *Adapter) finishTurnAfterPush(
 			sessionID,
 			deterministicThreadFrameID("agent", scanned.ExecutionID, scanned.ActionID),
 		)
-		a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentTaskID, false, agentReq)
+		a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentThreadID, false, agentReq)
 	}
 
 	outputs := buildOutputs(scanned.Outputs, subject, sessionID, branch, candidate, kvKey, transcriptKey)
@@ -1837,7 +1837,7 @@ func (a *Adapter) finishTurnAfterPush(
 		ProjectID:     a.project,
 		ExecutionID:   scanned.ExecutionID,
 		ActionID:      scanned.ActionID,
-		TaskID:        taskID,
+		ThreadID:      threadID,
 		SessionID:     sessionID,
 		Stage:         ActionStageOutputsReady,
 		Prompt:        RedactSecrets(prompt),
@@ -1865,7 +1865,7 @@ func (a *Adapter) finishTurnAfterPush(
 		progressPhase = resolveNote
 		progressDetail = ""
 	}
-	a.publishProgress(callCtx, scanned.ExecutionID, scanned.ActionID, taskID, sessionID, string(subject.Mode), progressPhase, progressDetail, 0)
+	a.publishProgress(callCtx, scanned.ExecutionID, scanned.ActionID, threadID, sessionID, string(subject.Mode), progressPhase, progressDetail, 0)
 
 	if err := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionPass, outputs, resolveNote); err != nil {
 		return err
@@ -1874,7 +1874,7 @@ func (a *Adapter) finishTurnAfterPush(
 		"driver", a.driver.Name(),
 		"execution_id", scanned.ExecutionID,
 		"action_id", scanned.ActionID,
-		"task_id", taskID,
+		"thread_id", threadID,
 		"session_id", sessionID,
 		"mode", string(subject.Mode),
 		"decision", servicekit.DecisionPass,
@@ -1888,12 +1888,12 @@ func (a *Adapter) finishTurnAfterPush(
 	return nil
 }
 
-func (a *Adapter) acquireTaskLock(ctx context.Context, taskID string) (func(), error) {
+func (a *Adapter) acquireTaskLock(ctx context.Context, threadID string) (func(), error) {
 	a.mu.Lock()
-	entry, ok := a.taskLocks[taskID]
+	entry, ok := a.taskLocks[threadID]
 	if !ok {
 		entry = &taskLockEntry{sem: make(chan struct{}, 1)}
-		a.taskLocks[taskID] = entry
+		a.taskLocks[threadID] = entry
 	}
 	entry.refs++
 	a.mu.Unlock()
@@ -1901,8 +1901,8 @@ func (a *Adapter) acquireTaskLock(ctx context.Context, taskID string) (func(), e
 	releaseRef := func() {
 		a.mu.Lock()
 		entry.refs--
-		if entry.refs == 0 && a.taskLocks[taskID] == entry {
-			delete(a.taskLocks, taskID)
+		if entry.refs == 0 && a.taskLocks[threadID] == entry {
+			delete(a.taskLocks, threadID)
 		}
 		a.mu.Unlock()
 	}
@@ -1926,7 +1926,7 @@ func (a *Adapter) scanAssignedRequests(ctx context.Context) ([]api.InboxItem, er
 	wantAssignment := "service/" + string(a.serviceID)
 
 	for {
-		decoded, err := servicekit.InvokePublicOperation(ctx, a.handler, servicekit.OperationInbox, api.TaskInboxRequest{
+		decoded, err := servicekit.InvokePublicOperation(ctx, a.handler, servicekit.OperationInbox, api.ThreadInboxRequest{
 			ProjectID: string(a.project),
 			Kinds:     []string{servicekit.RequestInboxKind},
 			Page:      &api.Page{Limit: api.DefaultPageLimit, Cursor: cursor},
@@ -1934,9 +1934,9 @@ func (a *Adapter) scanAssignedRequests(ctx context.Context) ([]api.InboxItem, er
 		if err != nil {
 			return nil, err
 		}
-		page, ok := decoded.(api.TaskInboxResult)
+		page, ok := decoded.(api.ThreadInboxResult)
 		if !ok {
-			return nil, fmt.Errorf("task.inbox returned unexpected %T", decoded)
+			return nil, fmt.Errorf("thread.inbox returned unexpected %T", decoded)
 		}
 		for _, item := range page.Items {
 			if item.Kind == servicekit.RequestInboxKind && item.Assignment == wantAssignment {
@@ -1952,16 +1952,16 @@ func (a *Adapter) scanAssignedRequests(ctx context.Context) ([]api.InboxItem, er
 	return items, nil
 }
 
-func (a *Adapter) readTask(ctx context.Context, taskID string) (api.TaskReadResult, error) {
-	decoded, err := servicekit.InvokePublicOperation(ctx, a.handler, OperationTaskRead, api.TaskReadRequest{
-		TaskID: taskID,
+func (a *Adapter) readTask(ctx context.Context, threadID string) (api.ThreadReadResult, error) {
+	decoded, err := servicekit.InvokePublicOperation(ctx, a.handler, OperationThreadRead, api.ThreadReadRequest{
+		ThreadID: threadID,
 	}, nil, "")
 	if err != nil {
-		return api.TaskReadResult{}, err
+		return api.ThreadReadResult{}, err
 	}
-	res, ok := decoded.(api.TaskReadResult)
+	res, ok := decoded.(api.ThreadReadResult)
 	if !ok {
-		return api.TaskReadResult{}, fmt.Errorf("task.read returned unexpected %T", decoded)
+		return api.ThreadReadResult{}, fmt.Errorf("thread.read returned unexpected %T", decoded)
 	}
 	return res, nil
 }
@@ -2011,7 +2011,7 @@ func (a *Adapter) kvPut(ctx context.Context, data []byte, contentType string) (a
 	return out, nil
 }
 
-func (a *Adapter) publishProgress(ctx context.Context, executionID, actionID, taskID, sessionID, mode, phase, detail string, seq int64) {
+func (a *Adapter) publishProgress(ctx context.Context, executionID, actionID, threadID, sessionID, mode, phase, detail string, seq int64) {
 	if ctx == nil || ctx.Err() != nil {
 		return
 	}
@@ -2020,7 +2020,7 @@ func (a *Adapter) publishProgress(ctx context.Context, executionID, actionID, ta
 		Service     string `json:"service"`
 		ExecutionID string `json:"execution_id"`
 		ActionID    string `json:"action_id"`
-		TaskID      string `json:"task_id,omitempty"`
+		ThreadID    string `json:"thread_id,omitempty"`
 		SessionID   string `json:"session_id,omitempty"`
 		Mode        string `json:"mode,omitempty"`
 		Phase       string `json:"phase"`
@@ -2031,7 +2031,7 @@ func (a *Adapter) publishProgress(ctx context.Context, executionID, actionID, ta
 		Service:     string(a.serviceID),
 		ExecutionID: executionID,
 		ActionID:    actionID,
-		TaskID:      taskID,
+		ThreadID:    threadID,
 		SessionID:   sessionID,
 		Mode:        mode,
 		Phase:       phase,
@@ -2196,7 +2196,7 @@ func buildOutputs(declared []string, subject Subject, sessionID, branch, candida
 func buildPrompt(
 	driverName string,
 	subject Subject,
-	task *api.TaskReadResult,
+	task *api.ThreadReadResult,
 	exec api.ExecutionInspectResult,
 	checkout WorktreeCheckout,
 	planContent string,
@@ -2207,8 +2207,8 @@ func buildPrompt(
 	fmt.Fprintf(&b, "# Kodema Harness Turn (%s)\n\n", driverName)
 	fmt.Fprintf(&b, "- Mode: `%s`\n", subject.Mode)
 	fmt.Fprintf(&b, "- Execution: `%s`\n", exec.ExecutionID)
-	if exec.TaskID != "" {
-		fmt.Fprintf(&b, "- Task: `%s`\n", exec.TaskID)
+	if exec.ThreadID != "" {
+		fmt.Fprintf(&b, "- Task: `%s`\n", exec.ThreadID)
 	}
 	if subject.Repository != "" {
 		fmt.Fprintf(&b, "- Repository: `%s`\n", subject.Repository)
@@ -2277,8 +2277,8 @@ func buildPrompt(
 	return b.String()
 }
 
-func (a *Adapter) readThreadMemory(ctx context.Context, taskID string) (memory string, lastSeq uint64, settled bool) {
-	if a.thread == nil || strings.TrimSpace(taskID) == "" {
+func (a *Adapter) readThreadMemory(ctx context.Context, threadID string) (memory string, lastSeq uint64, settled bool) {
+	if a.thread == nil || strings.TrimSpace(threadID) == "" {
 		return "", 0, false
 	}
 	readCtx, cancel := context.WithTimeout(ctx, defaultThreadMemoryReadTimeout)
@@ -2286,7 +2286,7 @@ func (a *Adapter) readThreadMemory(ctx context.Context, taskID string) (memory s
 
 	stream, err := a.thread.StreamThread(readCtx, client.ThreadStreamRequest{
 		ProjectID:   string(a.project),
-		TaskID:      taskID,
+		ThreadID:    threadID,
 		AfterSeq:    0,
 		IncludeLive: false,
 	})
@@ -2294,7 +2294,7 @@ func (a *Adapter) readThreadMemory(ctx context.Context, taskID string) (memory s
 		if ctx.Err() == nil {
 			a.logger.Warn("harness best-effort thread memory replay failed",
 				"driver", a.driver.Name(),
-				"task_id", taskID,
+				"thread_id", threadID,
 				"error", err,
 			)
 		}
@@ -2309,7 +2309,7 @@ func (a *Adapter) readThreadMemory(ctx context.Context, taskID string) (memory s
 			if !errors.Is(nextErr, io.EOF) && ctx.Err() == nil {
 				a.logger.Warn("harness best-effort thread memory stream ended early",
 					"driver", a.driver.Name(),
-					"task_id", taskID,
+					"thread_id", threadID,
 					"error", nextErr,
 				)
 			}
@@ -2338,22 +2338,22 @@ func (a *Adapter) readThreadMemory(ctx context.Context, taskID string) (memory s
 	return BuildThreadMemoryContext(frames, DefaultThreadMemoryBudgetBytes), lastSeq, false
 }
 
-func (a *Adapter) publishThreadFrameBestEffort(ctx context.Context, taskID string, ephemeral bool, req api.ThreadPublishRequest) {
-	if a.thread == nil || strings.TrimSpace(taskID) == "" {
+func (a *Adapter) publishThreadFrameBestEffort(ctx context.Context, threadID string, ephemeral bool, req api.ThreadPublishRequest) {
+	if a.thread == nil || strings.TrimSpace(threadID) == "" {
 		return
 	}
 	pubCtx, cancel := context.WithTimeout(ctx, defaultThreadPublishTimeout)
 	defer cancel()
 	_, err := a.thread.PublishThreadFrame(pubCtx, client.ThreadPublishOptions{
 		ProjectID: string(a.project),
-		TaskID:    taskID,
+		ThreadID:  threadID,
 		Ephemeral: ephemeral,
 		Request:   req,
 	})
 	if err != nil && ctx.Err() == nil {
 		a.logger.Warn("harness best-effort thread publish failed",
 			"driver", a.driver.Name(),
-			"task_id", taskID,
+			"thread_id", threadID,
 			"kind", req.Kind,
 			"ephemeral", ephemeral,
 			"error", err,
@@ -2374,9 +2374,9 @@ func buildSteerPrompt(directiveBody string) string {
 	return fmt.Sprintf("## Mid-Turn Steering Instruction\n\n%s\n\nIncorporate this steering instruction and continue the current task.", body)
 }
 
-func formatMarkdown(driverName string, mode Mode, taskID, sessionID, branch, candidate, responseText string) string {
+func formatMarkdown(driverName string, mode Mode, threadID, sessionID, branch, candidate, responseText string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Harness %s Report (%s, %s)\n\n", mode, driverName, taskID)
+	fmt.Fprintf(&b, "# Harness %s Report (%s, %s)\n\n", mode, driverName, threadID)
 	fmt.Fprintf(&b, "- Session: `%s`\n", sessionID)
 	if branch != "" {
 		fmt.Fprintf(&b, "- Branch: `%s`\n", branch)

@@ -47,7 +47,7 @@ func TestExecutionListOrderAndFiltersOnPostgreSQL(t *testing.T) {
 	action := pipeline.AdmittedAction{Index: 0, Name: "run", Kind: definition.ActionKindContainer, Timeout: time.Minute, Container: &container}
 	for index, item := range []struct{ id, task string }{{"exec-a", "task-1"}, {"exec-b", "task-1"}, {"exec-c", "task-2"}} {
 		at := pgtest.FixtureTime.Add(time.Duration(index) * time.Minute)
-		snapshotWithTask, err := pipeline.NewSnapshot(pipeline.SnapshotInput{YAML: []byte("actions:\n  - name: run\n    image: " + integrationImage + "\n"), TaskID: id.TaskID(item.task)})
+		snapshotWithTask, err := pipeline.NewSnapshot(pipeline.SnapshotInput{YAML: []byte("actions:\n  - name: run\n    image: " + integrationImage + "\n"), ThreadID: id.ThreadID(item.task)})
 		if err != nil {
 			t.Fatalf("NewSnapshot: %v", err)
 		}
@@ -69,7 +69,7 @@ func TestExecutionListOrderAndFiltersOnPostgreSQL(t *testing.T) {
 		{"exec-e", "task-3", "pipeline-2", "failed"},
 	} {
 		at := pgtest.FixtureTime.Add(time.Duration(10+index) * time.Minute)
-		snapshotOther, err := pipeline.NewSnapshot(pipeline.SnapshotInput{YAML: []byte("actions:\n  - name: run\n    image: " + integrationImage + "\n"), TaskID: id.TaskID(item.task)})
+		snapshotOther, err := pipeline.NewSnapshot(pipeline.SnapshotInput{YAML: []byte("actions:\n  - name: run\n    image: " + integrationImage + "\n"), ThreadID: id.ThreadID(item.task)})
 		if err != nil {
 			t.Fatalf("NewSnapshot: %v", err)
 		}
@@ -107,7 +107,7 @@ func TestExecutionListOrderAndFiltersOnPostgreSQL(t *testing.T) {
 	if len(third.Items) != 1 || third.Items[0].ExecutionID != "exec-e" || third.Next != "" {
 		t.Fatalf("execution page 3 = %v next=%q; want only exec-e", viewIDs(third.Items), third.Next)
 	}
-	byTask, err := store.List(ctx, scope, execution.ListFilter{TaskID: "task-1", Limit: 10})
+	byTask, err := store.List(ctx, scope, execution.ListFilter{ThreadID: "task-1", Limit: 10})
 	if err != nil || fmt.Sprint(viewIDs(byTask.Items)) != "[exec-a exec-b]" {
 		t.Fatalf("task filter = %v, err=%v; want exec-a,exec-b", viewIDs(byTask.Items), err)
 	}
@@ -160,7 +160,7 @@ func TestPipelinesListOrderOnPostgreSQL(t *testing.T) {
 // TestExecutionListExposesRequestProjectionOnPostgreSQL proves the list page
 // carries the same request action projection as a direct inspection: the
 // immutable subject and exact assignment on a request action, and an empty
-// optional pipeline identity for a task-free inline execution. Neither field is
+// optional pipeline identity for a thread-free inline execution. Neither field is
 // dropped or fabricated while paging.
 func TestExecutionListExposesRequestProjectionOnPostgreSQL(t *testing.T) {
 	ctx := context.Background()
@@ -240,8 +240,8 @@ func TestExecutionListExposesRequestProjectionOnPostgreSQL(t *testing.T) {
 		view := page.Items[0]
 		refs[string(view.ExecutionID)] = view
 		if view.ExecutionID == "exec-inline" {
-			if view.PipelineID != "" || view.TaskID != "" {
-				t.Fatalf("inline list view identity = pipeline %q task %q; want both empty", view.PipelineID, view.TaskID)
+			if view.PipelineID != "" || view.ThreadID != "" {
+				t.Fatalf("inline list view identity = pipeline %q task %q; want both empty", view.PipelineID, view.ThreadID)
 			}
 		}
 		if view.ExecutionID == "exec-request" {
@@ -273,9 +273,9 @@ func TestExecutionListExposesRequestProjectionOnPostgreSQL(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Inspect %s: %v%s", executionID, err, pgtest.CauseText(err))
 		}
-		if inspected.PipelineID != listed.PipelineID || inspected.TaskID != listed.TaskID {
+		if inspected.PipelineID != listed.PipelineID || inspected.ThreadID != listed.ThreadID {
 			t.Fatalf("%s identity: inspect pipeline=%q task=%q list pipeline=%q task=%q",
-				executionID, inspected.PipelineID, inspected.TaskID, listed.PipelineID, listed.TaskID)
+				executionID, inspected.PipelineID, inspected.ThreadID, listed.PipelineID, listed.ThreadID)
 		}
 		if len(inspected.Actions) != len(listed.Actions) {
 			t.Fatalf("%s action count: inspect=%d list=%d", executionID, len(inspected.Actions), len(listed.Actions))

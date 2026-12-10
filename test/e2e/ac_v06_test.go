@@ -16,10 +16,10 @@ import (
 
 // TestE2E_AC21V06Capabilities exercises the v0.6.0 capabilities end-to-end
 // against a real installation:
-//   - #40: /kodema/task/{title,description,metadata.json,spec.json} read-only
+//   - #40: /kodema/thread/{title,description,metadata.json,spec.json} read-only
 //     materialization inside a live container workload;
-//   - #48: atomic multi-stage task.start (pipeline switch + output handoff)
-//     and task.restart superseding an active waiting execution cleanly;
+//   - #48: atomic multi-stage thread.start (pipeline switch + output handoff)
+//     and thread.restart superseding an active waiting execution cleanly;
 //   - #38 & #46: human OIDC event.subscribe and live HTTP SSE event streaming
 //     with Last-Event-ID / since cursor resume and zero duplicates;
 //   - #43: first-class project.list (caller-tenant default) and repository.list.
@@ -139,11 +139,11 @@ func TestE2E_AC21V06Capabilities(t *testing.T) {
 	}
 	_ = stream2.Close()
 
-	// 4. Verify #40 (/kodema/task/* materialization) + #48 (multi-stage
-	//    task.start + task.restart superseding an active execution) in real
+	// 4. Verify #40 (/kodema/thread/* materialization) + #48 (multi-stage
+	//    thread.start + thread.restart superseding an active execution) in real
 	//    Podman workloads.
 	taskTitle := "AC21 v0.6 task " + instance.runID
-	taskDesc := "Verify /kodema/task materialization and multi-stage restart."
+	taskDesc := "Verify /kodema/thread materialization and multi-stage restart."
 	stageToken := "token-" + instance.runID
 
 	stage1YAML, err := (harness.Document{
@@ -153,11 +153,11 @@ func TestE2E_AC21V06Capabilities(t *testing.T) {
 			Timeout: "5m",
 			Outputs: []string{"stage_token"},
 			Commands: []string{
-				fmt.Sprintf(`test "$(cat /kodema/task/title)" = %q`, taskTitle),
-				fmt.Sprintf(`test "$(cat /kodema/task/description)" = %q`, taskDesc),
-				`test "$(cat /kodema/task/metadata.json)" = '{"area":"e2e","release":"0.6.0"}'`,
-				`test ! -w /kodema/task/title && test ! -w /kodema/task/spec.json`,
-				`cat /kodema/task/spec.json`,
+				fmt.Sprintf(`test "$(cat /kodema/thread/title)" = %q`, taskTitle),
+				fmt.Sprintf(`test "$(cat /kodema/thread/description)" = %q`, taskDesc),
+				`test "$(cat /kodema/thread/metadata.json)" = '{"area":"e2e","release":"0.6.0"}'`,
+				`test ! -w /kodema/thread/title && test ! -w /kodema/thread/spec.json`,
+				`cat /kodema/thread/spec.json`,
 				fmt.Sprintf(`printf '%%s\n' %q > /kodema/outputs/stage1/stage_token`, stageToken),
 			},
 		}},
@@ -197,14 +197,14 @@ func TestE2E_AC21V06Capabilities(t *testing.T) {
 	p2 := instance.applyPipeline(t, "ac21-stage2-"+instance.runID, stage2YAML, instance.key("ac21-p2"))
 	p3 := instance.applyPipeline(t, "ac21-stage3-"+instance.runID, stage3YAML, instance.key("ac21-p3"))
 
-	createRes := instance.smokeCall(ctx, t, engineer, api.MethodPost, "task.create_and_start", api.TaskCreateAndStartRequest{
+	createRes := instance.smokeCall(ctx, t, engineer, api.MethodPost, "thread.create_and_start", api.ThreadCreateAndStartRequest{
 		ProjectID:   instance.projectID,
 		Title:       taskTitle,
 		Description: taskDesc,
 		Metadata:    map[string]string{"release": "0.6.0", "area": "e2e"},
 		PipelineID:  p1.PipelineID,
 	}, instance.key("ac21-create"), nil)
-	created := decodeResult[api.TaskCreateAndStartResult](t, createRes)
+	created := decodeResult[api.ThreadCreateAndStartResult](t, createRes)
 	t.Cleanup(func() {
 		instance.smokeCleanupExecution(t, engineer, created.ExecutionID)
 	})
@@ -223,19 +223,19 @@ func TestE2E_AC21V06Capabilities(t *testing.T) {
 		Metadata    map[string]string `json:"metadata"`
 	}
 	if err := json.Unmarshal(stage1Log, &specDoc); err != nil {
-		t.Fatalf("parse /kodema/task/spec.json from stage1 stdout (%q): %v", string(stage1Log), err)
+		t.Fatalf("parse /kodema/thread/spec.json from stage1 stdout (%q): %v", string(stage1Log), err)
 	}
-	if specDoc.ID != created.TaskID || specDoc.Title != taskTitle || specDoc.Description != taskDesc || specDoc.Metadata["release"] != "0.6.0" {
-		t.Fatalf("spec.json = %+v; want id=%q title=%q", specDoc, created.TaskID, taskTitle)
+	if specDoc.ID != created.ThreadID || specDoc.Title != taskTitle || specDoc.Description != taskDesc || specDoc.Metadata["release"] != "0.6.0" {
+		t.Fatalf("spec.json = %+v; want id=%q title=%q", specDoc, created.ThreadID, taskTitle)
 	}
 
 	// Stage 1 succeeded -> task transitions to done; read current lifecycle version
 	// and atomically start Stage 2 on the same task with a new pipeline and input.
-	var taskAfterStage1 api.TaskReadResult
+	var taskAfterStage1 api.ThreadReadResult
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
-		readRes := instance.smokeCall(ctx, t, engineer, api.MethodGet, "task.read", api.TaskReadRequest{TaskID: created.TaskID}, "", nil)
-		taskAfterStage1 = decodeResult[api.TaskReadResult](t, readRes)
+		readRes := instance.smokeCall(ctx, t, engineer, api.MethodGet, "thread.read", api.ThreadReadRequest{ThreadID: created.ThreadID}, "", nil)
+		taskAfterStage1 = decodeResult[api.ThreadReadResult](t, readRes)
 		if taskAfterStage1.State == "done" {
 			break
 		}
@@ -246,12 +246,12 @@ func TestE2E_AC21V06Capabilities(t *testing.T) {
 	}
 
 	stage2Lifecycle := taskAfterStage1.LifecycleVersion
-	stage2Res := instance.smokeCall(ctx, t, engineer, api.MethodPost, "task.start", api.TaskStartRequest{
-		TaskID:     created.TaskID,
+	stage2Res := instance.smokeCall(ctx, t, engineer, api.MethodPost, "thread.start", api.ThreadStartRequest{
+		ThreadID:   created.ThreadID,
 		PipelineID: p2.PipelineID,
 		Inputs:     map[string]string{"carried": stage1Action.Outputs["stage_token"]},
 	}, instance.key("ac21-stage2-start"), &stage2Lifecycle)
-	stage2Started := decodeResult[api.TaskStartResult](t, stage2Res)
+	stage2Started := decodeResult[api.ThreadStartResult](t, stage2Res)
 	t.Cleanup(func() {
 		instance.smokeCleanupExecution(t, engineer, stage2Started.ExecutionID)
 	})
@@ -261,13 +261,13 @@ func TestE2E_AC21V06Capabilities(t *testing.T) {
 
 	// Atomically restart the task onto Stage 3 while Stage 2 is waiting!
 	restartVer := stage2Started.LifecycleVersion
-	restartRes := instance.smokeCall(ctx, t, engineer, api.MethodPost, "task.restart", api.TaskRestartRequest{
-		TaskID:     created.TaskID,
+	restartRes := instance.smokeCall(ctx, t, engineer, api.MethodPost, "thread.restart", api.ThreadRestartRequest{
+		ThreadID:   created.ThreadID,
 		Reason:     "superseded in ac21 e2e",
 		PipelineID: p3.PipelineID,
 		Inputs:     map[string]string{"carried": stage1Action.Outputs["stage_token"]},
 	}, instance.key("ac21-stage3-restart"), &restartVer)
-	restarted := decodeResult[api.TaskRestartResult](t, restartRes)
+	restarted := decodeResult[api.ThreadRestartResult](t, restartRes)
 	t.Cleanup(func() {
 		instance.smokeCleanupExecution(t, engineer, restarted.ExecutionID)
 	})
@@ -289,8 +289,8 @@ func TestE2E_AC21V06Capabilities(t *testing.T) {
 	stage3Log := instance.smokeReadLogs(ctx, t, engineer, restarted.ExecutionID, stage3Action.ActionID, "stdout")
 	requireLogContains(t, "stage3", stage3Log, "ac21-stage3-ok")
 
-	finalTaskRes := instance.smokeCall(ctx, t, engineer, api.MethodGet, "task.read", api.TaskReadRequest{TaskID: created.TaskID}, "", nil)
-	finalTask := decodeResult[api.TaskReadResult](t, finalTaskRes)
+	finalTaskRes := instance.smokeCall(ctx, t, engineer, api.MethodGet, "thread.read", api.ThreadReadRequest{ThreadID: created.ThreadID}, "", nil)
+	finalTask := decodeResult[api.ThreadReadResult](t, finalTaskRes)
 	if len(finalTask.ExecutionHistory) != 3 ||
 		finalTask.ExecutionHistory[0] != created.ExecutionID ||
 		finalTask.ExecutionHistory[1] != stage2Started.ExecutionID ||
@@ -301,8 +301,8 @@ func TestE2E_AC21V06Capabilities(t *testing.T) {
 
 	finished := time.Now().UTC()
 	instance.recordScenario(t, "AC21V06Capabilities", "TestE2E_AC21V06Capabilities", &stage3View, started, finished, map[string]any{
-		"task_id":  created.TaskID,
-		"event_id": pub2.EventID,
+		"thread_id": created.ThreadID,
+		"event_id":  pub2.EventID,
 	})
 }
 

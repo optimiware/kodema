@@ -248,7 +248,7 @@ func (client *API) Invoke(ctx context.Context, call Call) (api.Result, error) {
 }
 
 // selectRoute resolves the one declared binding a call must use. pipeline.start
-// has two bindings; an inline task-free selection uses the alternate
+// has two bindings; an inline thread-free selection uses the alternate
 // executions route, while a stored selection keeps the canonical route.
 func selectRoute(method api.Method, operation string, input any) (api.Route, error) {
 	route, ok := api.LookupRoute(operation)

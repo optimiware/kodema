@@ -3,7 +3,7 @@
 // records, concrete native Git merge/rebase effects, observe-only recovery,
 // and the public-API request adapter.
 //
-// It calls public APIs only (task.inbox, execution.inspect,
+// It calls public APIs only (thread.inbox, execution.inspect,
 // execution.request.resolve) and never approves, reviews, or accesses the
 // factory database.
 package merge

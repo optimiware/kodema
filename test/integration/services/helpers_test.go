@@ -227,20 +227,20 @@ func waitExecutionSettled(t *testing.T, harness *factory.Harness, executionID st
 }
 
 // inboxRequests reads the request-kind inbox for one principal through the
-// served task.inbox operation.
-func inboxRequests(t *testing.T, harness *factory.Harness, token string) api.TaskInboxResult {
+// served thread.inbox operation.
+func inboxRequests(t *testing.T, harness *factory.Harness, token string) api.ThreadInboxResult {
 	t.Helper()
-	result := harness.MustREST(token, "task.inbox", api.TaskInboxRequest{
+	result := harness.MustREST(token, "thread.inbox", api.ThreadInboxRequest{
 		ProjectID: factory.ProjectID,
 		Kinds:     []string{"request"},
 	}, nil, "")
-	var inbox api.TaskInboxResult
+	var inbox api.ThreadInboxResult
 	harness.Decode(result, &inbox)
 	return inbox
 }
 
 // findRequestInbox returns the inbox item for one exact request action.
-func findRequestInbox(inbox api.TaskInboxResult, executionID, actionID string) (api.InboxItem, bool) {
+func findRequestInbox(inbox api.ThreadInboxResult, executionID, actionID string) (api.InboxItem, bool) {
 	for _, item := range inbox.Items {
 		if item.Kind == "request" && item.ExecutionID == executionID && item.ActionID == actionID {
 			return item, true

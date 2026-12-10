@@ -71,7 +71,7 @@ type preparedWorkload struct {
 	role            string
 	digest          string
 	actionName      id.ActionName
-	taskID          id.TaskID
+	threadID        id.ThreadID
 	image           string
 	env             []definition.EnvVar
 	caches          []preparedCache
@@ -168,7 +168,7 @@ func (a *Adapter) containerSpec(prepared preparedWorkload, identity reconcile.Ef
 		KodemaURL:   a.kodemaURL,
 		ExecutionID: identity.ExecutionID,
 		ActionName:  prepared.actionName,
-		TaskID:      prepared.taskID,
+		ThreadID:    prepared.threadID,
 		CAFile:      caFile,
 		GitURL:      prepared.gitURL,
 		Toolbox:     prepared.hasToolbox,

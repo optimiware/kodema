@@ -16,7 +16,7 @@ const (
 	otherTenant    = id.TenantID("tenant-b")
 	otherProject   = id.ProjectID("project-b")
 	otherPrincipal = id.PrincipalID("principal-b")
-	testOperation  = "task.create"
+	testOperation  = "thread.create"
 	testCallerKey  = "caller-key-1"
 
 	contentHashOne = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
@@ -43,7 +43,7 @@ func committedRecord() receipt.Record {
 		ID:          id.ReceiptID("receipt-1"),
 		Key:         testKey(),
 		ContentHash: contentHashOne,
-		Result:      []byte(`{"task_id":"task-1"}`),
+		Result:      []byte(`{"thread_id":"task-1"}`),
 		ExecutionID: id.ExecutionID("exec-1"),
 		At:          fixedNow,
 	}
@@ -55,7 +55,7 @@ func committedRecord() receipt.Record {
 func retryCandidate() receipt.Record {
 	record := committedRecord()
 	record.ID = id.ReceiptID("receipt-2")
-	record.Result = []byte(`{"task_id":"task-2"}`)
+	record.Result = []byte(`{"thread_id":"task-2"}`)
 	record.ExecutionID = id.ExecutionID("exec-2")
 	record.At = fixedNow.Add(time.Minute)
 	return record

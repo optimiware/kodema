@@ -22,8 +22,8 @@ import (
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/token"
 	"github.com/optimiware/kodema/internal/engine"
 	kernelengine "github.com/optimiware/kodema/internal/engine/reconcile"
@@ -331,12 +331,12 @@ func (gate *settlementGate) releaseGate() {
 // taskCurrentExecution reports the current execution recorded in the captured
 // page for one task. The value is read after the captured channel is closed, so
 // it is the exact page snapshot the settlement loop later observes.
-func (gate *settlementGate) taskCurrentExecution(taskID id.TaskID) string {
+func (gate *settlementGate) taskCurrentExecution(threadID id.ThreadID) string {
 	for _, row := range gate.page.Rows {
-		if row.Table != "tasks" {
+		if row.Table != "threads" {
 			continue
 		}
-		if value, ok := row.Values["id"].(string); !ok || value != string(taskID) {
+		if value, ok := row.Values["id"].(string); !ok || value != string(threadID) {
 			continue
 		}
 		value, _ := row.Values["current_execution_id"].(string)
@@ -354,11 +354,11 @@ type settlementProbe struct {
 	scanner    store.Scanner
 	controller store.Controller
 
-	mu      sync.Mutex
-	watched id.ExecutionID
-	taskID  id.TaskID
-	passes  int
-	gate    *settlementGate
+	mu       sync.Mutex
+	watched  id.ExecutionID
+	threadID id.ThreadID
+	passes   int
+	gate     *settlementGate
 }
 
 var (
@@ -382,13 +382,13 @@ func (probe *settlementProbe) watchExecution(executionID id.ExecutionID) {
 	probe.mu.Unlock()
 }
 
-// armTaskGate holds the next settlement open-task page that contains taskID.
+// armTaskGate holds the next settlement open-task page that contains threadID.
 // The page snapshot is taken before the gate blocks, so the test can commit a
 // newer task state while the settlement loop still observes the older page.
-func (probe *settlementProbe) armTaskGate(taskID id.TaskID) *settlementGate {
+func (probe *settlementProbe) armTaskGate(threadID id.ThreadID) *settlementGate {
 	gate := &settlementGate{captured: make(chan struct{}), release: make(chan struct{})}
 	probe.mu.Lock()
-	probe.taskID = taskID
+	probe.threadID = threadID
 	probe.gate = gate
 	probe.mu.Unlock()
 	return gate
@@ -429,12 +429,12 @@ func (probe *settlementProbe) Query(ctx context.Context, scope tenancy.Scope, qu
 // takeTaskGate disarms and returns the gate when query is the settlement
 // open-task page and page carries the watched task.
 func (probe *settlementProbe) takeTaskGate(query store.ScanQuery, page store.QueryPage) *settlementGate {
-	if query.Table != "tasks" || query.Equals["state"] != string(task.StateOpen) {
+	if query.Table != "threads" || query.Equals["state"] != string(thread.StateOpen) {
 		return nil
 	}
 	probe.mu.Lock()
 	defer probe.mu.Unlock()
-	if probe.gate == nil || probe.taskID == "" || !pageHasTask(page, probe.taskID) {
+	if probe.gate == nil || probe.threadID == "" || !pageHasTask(page, probe.threadID) {
 		return nil
 	}
 	gate := probe.gate
@@ -471,12 +471,12 @@ func (probe *settlementProbe) Execute(ctx context.Context, executionID string, u
 }
 
 // pageHasTask reports whether one page carries the task row.
-func pageHasTask(page store.QueryPage, taskID id.TaskID) bool {
+func pageHasTask(page store.QueryPage, threadID id.ThreadID) bool {
 	for _, row := range page.Rows {
-		if row.Table != "tasks" {
+		if row.Table != "threads" {
 			continue
 		}
-		if value, ok := row.Values["id"].(string); ok && value == string(taskID) {
+		if value, ok := row.Values["id"].(string); ok && value == string(threadID) {
 			return true
 		}
 	}

@@ -37,7 +37,7 @@ func TestProcessRuntimeManifestEnvironmentPermissionsAndExit(t *testing.T) {
 		`stat -c '%a' "$RESOURCE_ROOT/kodema/secrets/API_KEY" >> "$PWD/modes.txt"`,
 		`stat -c '%a' "$RESOURCE_ROOT/script" >> "$PWD/modes.txt"`,
 		`cat "$RESOURCE_ROOT/kodema/inputs/input-a" > "$PWD/input-copy.txt"`,
-		`cat "$RESOURCE_ROOT/kodema/task.json" > "$PWD/task-copy.json"`,
+		`cat "$RESOURCE_ROOT/kodema/thread.json" > "$PWD/task-copy.json"`,
 		`cat "$RESOURCE_ROOT/kodema/secrets/API_KEY"`,
 		`cat "$RESOURCE_ROOT/kodema/secrets/KODEMA_TOKEN"`,
 		`echo done > "$PWD/done.txt"`,
@@ -61,7 +61,7 @@ func TestProcessRuntimeManifestEnvironmentPermissionsAndExit(t *testing.T) {
 		"/kodema/inputs/input-a",
 		"/kodema/secrets/API_KEY",
 		"/kodema/secrets/KODEMA_TOKEN",
-		"/kodema/task.json",
+		"/kodema/thread.json",
 	} {
 		host := filepath.Join(resourceRoot, logical)
 		info, err := os.Lstat(host)
@@ -104,7 +104,7 @@ func TestProcessRuntimeManifestEnvironmentPermissionsAndExit(t *testing.T) {
 		"KODEMA_URL=" + testKodemaURL,
 		"KODEMA_EXECUTION=" + string(identity.ExecutionID),
 		"KODEMA_ACTION=build",
-		"KODEMA_TASK=task-1",
+		"KODEMA_THREAD=task-1",
 	} {
 		if !strings.Contains(env, want+"\n") && !strings.Contains(env, want) {
 			t.Fatalf("environment is missing %q:\n%s", want, env)

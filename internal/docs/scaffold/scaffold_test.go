@@ -25,8 +25,8 @@ func TestRenderDefaults(t *testing.T) {
 		byName[f.Name] = string(f.Content)
 	}
 
-	if !strings.Contains(byName["implement.yaml"], "completes_task: false") {
-		t.Fatalf("implement.yaml missing completes_task: false")
+	if !strings.Contains(byName["implement.yaml"], "completes_thread: false") {
+		t.Fatalf("implement.yaml missing completes_thread: false")
 	}
 	if !strings.Contains(byName["implement.yaml"], "  - repository\n") {
 		t.Fatalf("default implement.yaml should keep repository as a required input")
@@ -36,9 +36,9 @@ func TestRenderDefaults(t *testing.T) {
 		!strings.Contains(byName["verify-and-merge.yaml"], "default: auto") {
 		t.Fatalf("verify-and-merge.yaml missing expected built-in templates or expected_base: auto")
 	}
-	if !strings.Contains(byName["build-and-publish.yaml"], "completes_task: true") ||
+	if !strings.Contains(byName["build-and-publish.yaml"], "completes_thread: true") ||
 		!strings.Contains(byName["build-and-publish.yaml"], "kodema step in build.artifact") {
-		t.Fatalf("build-and-publish.yaml missing completes_task: true or build.artifact read")
+		t.Fatalf("build-and-publish.yaml missing completes_thread: true or build.artifact read")
 	}
 	if !strings.Contains(byName["README.md"], "Same-execution review + rebase/merge") {
 		t.Fatalf("README.md missing same-execution review + rebase/merge guidance")

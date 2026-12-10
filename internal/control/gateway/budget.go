@@ -90,7 +90,7 @@ func (pricing ModelPricing) Validate() error {
 // recorded model_usage rows.
 type BudgetConfig struct {
 	DefaultExecution BudgetLimits   `json:"default_execution,omitempty"`
-	DefaultTask      BudgetLimits   `json:"default_task,omitempty"`
+	DefaultThread    BudgetLimits   `json:"default_thread,omitempty"`
 	Pricing          []ModelPricing `json:"pricing,omitempty"`
 }
 
@@ -99,7 +99,7 @@ func (config BudgetConfig) Validate() error {
 	if err := config.DefaultExecution.Validate(); err != nil {
 		return err
 	}
-	if err := config.DefaultTask.Validate(); err != nil {
+	if err := config.DefaultThread.Validate(); err != nil {
 		return err
 	}
 	seen := make(map[string]bool, len(config.Pricing))
@@ -120,7 +120,7 @@ func (config BudgetConfig) Validate() error {
 // admitted pipeline/action budgets of one running execution.
 type ExecutionBudgetContext struct {
 	ExecutionID       id.ExecutionID
-	TaskID            id.TaskID
+	ThreadID          id.ThreadID
 	Pipeline          BudgetLimits
 	Action            BudgetLimits
 	SiblingExecutions []id.ExecutionID
@@ -143,7 +143,7 @@ type UsageSummaryRow struct {
 // verified project scope.
 type BudgetReader interface {
 	ReadExecutionBudget(ctx context.Context, scope tenancy.Scope, executionID id.ExecutionID, actionID id.ActionID) (ExecutionBudgetContext, error)
-	ReadTaskExecutions(ctx context.Context, scope tenancy.Scope, taskID id.TaskID) ([]id.ExecutionID, error)
+	ReadThreadExecutions(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID) ([]id.ExecutionID, error)
 	ReadUsageTotals(ctx context.Context, scope tenancy.Scope, executionIDs []id.ExecutionID) ([]UsageSummaryRow, error)
 }
 
@@ -155,7 +155,7 @@ type BudgetExceededEvent struct {
 	PrincipalID id.PrincipalID
 	ExecutionID id.ExecutionID
 	ActionID    id.ActionID
-	TaskID      id.TaskID
+	ThreadID    id.ThreadID
 	Model       string
 	ScopeKind   string // "action", "execution", or "task"
 	LimitKind   string // "tokens" or "cost_usd"
@@ -283,16 +283,16 @@ func (tracker *BudgetTracker) CheckAndAcquire(ctx context.Context, req BudgetChe
 	}
 	execLimit := tracker.config.DefaultExecution.Stricter(execCtx.Pipeline)
 	taskLimit := BudgetLimits{}
-	if execCtx.TaskID != "" {
-		taskLimit = tracker.config.DefaultTask
+	if execCtx.ThreadID != "" {
+		taskLimit = tracker.config.DefaultThread
 	}
 	if !actionLimit.Active() && !execLimit.Active() && !taskLimit.Active() {
 		return noop, nil
 	}
 
 	gateKey := fmt.Sprintf("exec:%s/%s/%s", req.Scope.TenantID, req.Scope.ProjectID, req.ExecutionID)
-	if execCtx.TaskID != "" && taskLimit.Active() {
-		gateKey = fmt.Sprintf("task:%s/%s/%s", req.Scope.TenantID, req.Scope.ProjectID, execCtx.TaskID)
+	if execCtx.ThreadID != "" && taskLimit.Active() {
+		gateKey = fmt.Sprintf("task:%s/%s/%s", req.Scope.TenantID, req.Scope.ProjectID, execCtx.ThreadID)
 	}
 	release, err := tracker.acquireGate(ctx, gateKey)
 	if err != nil {
@@ -301,7 +301,7 @@ func (tracker *BudgetTracker) CheckAndAcquire(ctx context.Context, req BudgetChe
 
 	actionCostActive := req.ActionID != "" && actionLimit.MaxCostUSD > 0
 	execCostActive := execLimit.MaxCostUSD > 0
-	taskCostActive := execCtx.TaskID != "" && taskLimit.MaxCostUSD > 0
+	taskCostActive := execCtx.ThreadID != "" && taskLimit.MaxCostUSD > 0
 	anyCostActive := actionCostActive || execCostActive || taskCostActive
 	if anyCostActive {
 		if _, ok := tracker.lookupPricing(req.Scope, req.Model, req.UpstreamModel); !ok {
@@ -312,8 +312,8 @@ func (tracker *BudgetTracker) CheckAndAcquire(ctx context.Context, req BudgetChe
 	}
 
 	execIDs := []id.ExecutionID{req.ExecutionID}
-	if execCtx.TaskID != "" && taskLimit.Active() {
-		siblings, err := tracker.reader.ReadTaskExecutions(ctx, req.Scope, execCtx.TaskID)
+	if execCtx.ThreadID != "" && taskLimit.Active() {
+		siblings, err := tracker.reader.ReadThreadExecutions(ctx, req.Scope, execCtx.ThreadID)
 		if err != nil {
 			release()
 			if ctx.Err() != nil {
@@ -399,7 +399,7 @@ func (tracker *BudgetTracker) CheckAndAcquire(ctx context.Context, req BudgetChe
 			PrincipalID: req.PrincipalID,
 			ExecutionID: req.ExecutionID,
 			ActionID:    req.ActionID,
-			TaskID:      execCtx.TaskID,
+			ThreadID:    execCtx.ThreadID,
 			Model:       req.Model,
 			ScopeKind:   scopeKind,
 			LimitKind:   limitKind,
@@ -418,7 +418,7 @@ func (tracker *BudgetTracker) CheckAndAcquire(ctx context.Context, req BudgetChe
 	if err := checkScope("execution", true, execCostActive, execTokens, execCostUSD, execLimit); err != nil {
 		return noop, err
 	}
-	if err := checkScope("task", execCtx.TaskID != "", taskCostActive, taskTokens, taskCostUSD, taskLimit); err != nil {
+	if err := checkScope("task", execCtx.ThreadID != "", taskCostActive, taskTokens, taskCostUSD, taskLimit); err != nil {
 		return noop, err
 	}
 
@@ -633,11 +633,11 @@ func (reader *StoreBudgetReader) ReadExecutionBudget(_ context.Context, _ tenanc
 	}, nil
 }
 
-func (reader *StoreBudgetReader) ReadTaskExecutions(ctx context.Context, scope tenancy.Scope, taskID id.TaskID) ([]id.ExecutionID, error) {
-	if reader == nil || reader.Scanner == nil || !scope.ProjectScoped() || taskID == "" {
+func (reader *StoreBudgetReader) ReadThreadExecutions(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID) ([]id.ExecutionID, error) {
+	if reader == nil || reader.Scanner == nil || !scope.ProjectScoped() || threadID == "" {
 		return nil, nil
 	}
-	return QueryTaskExecutionIDs(ctx, reader.Scanner, scope, taskID)
+	return QueryThreadExecutionIDs(ctx, reader.Scanner, scope, threadID)
 }
 
 func (reader *StoreBudgetReader) ReadUsageTotals(ctx context.Context, scope tenancy.Scope, executionIDs []id.ExecutionID) ([]UsageSummaryRow, error) {
@@ -647,10 +647,10 @@ func (reader *StoreBudgetReader) ReadUsageTotals(ctx context.Context, scope tena
 	return QueryModelUsageRows(ctx, reader.Scanner, scope, executionIDs)
 }
 
-// QueryTaskExecutionIDs reads all execution IDs belonging to taskID within the
+// QueryThreadExecutionIDs reads all execution IDs belonging to threadID within the
 // verified project scope.
-func QueryTaskExecutionIDs(ctx context.Context, scanner store.Scanner, scope tenancy.Scope, taskID id.TaskID) ([]id.ExecutionID, error) {
-	if scanner == nil || !scope.ProjectScoped() || taskID == "" {
+func QueryThreadExecutionIDs(ctx context.Context, scanner store.Scanner, scope tenancy.Scope, threadID id.ThreadID) ([]id.ExecutionID, error) {
+	if scanner == nil || !scope.ProjectScoped() || threadID == "" {
 		return nil, nil
 	}
 	var (
@@ -660,7 +660,7 @@ func QueryTaskExecutionIDs(ctx context.Context, scanner store.Scanner, scope ten
 	for {
 		page, err := scanner.Query(ctx, scope, store.ScanQuery{
 			Table:   "executions",
-			Equals:  map[string]any{"task_id": string(taskID)},
+			Equals:  map[string]any{"thread_id": string(threadID)},
 			OrderBy: []store.Order{{Column: "created_at"}, {Column: "id"}},
 			After:   after,
 			Limit:   store.MaxQueryLimit,
@@ -781,7 +781,7 @@ func (recorder *StoreBudgetEventRecorder) RecordBudgetExceeded(ctx context.Conte
 	payload, err := json.Marshal(struct {
 		ExecutionID string  `json:"execution_id"`
 		ActionID    string  `json:"action_id,omitempty"`
-		TaskID      string  `json:"task_id,omitempty"`
+		ThreadID    string  `json:"thread_id,omitempty"`
 		Model       string  `json:"model,omitempty"`
 		ScopeKind   string  `json:"scope_kind"`
 		LimitKind   string  `json:"limit_kind"`
@@ -792,7 +792,7 @@ func (recorder *StoreBudgetEventRecorder) RecordBudgetExceeded(ctx context.Conte
 	}{
 		ExecutionID: string(ev.ExecutionID),
 		ActionID:    string(ev.ActionID),
-		TaskID:      string(ev.TaskID),
+		ThreadID:    string(ev.ThreadID),
 		Model:       ev.Model,
 		ScopeKind:   ev.ScopeKind,
 		LimitKind:   ev.LimitKind,
@@ -805,8 +805,8 @@ func (recorder *StoreBudgetEventRecorder) RecordBudgetExceeded(ctx context.Conte
 		return err
 	}
 	subjectID := string(ev.ExecutionID)
-	if ev.ScopeKind == "task" && ev.TaskID != "" {
-		subjectID = string(ev.TaskID)
+	if ev.ScopeKind == "task" && ev.ThreadID != "" {
+		subjectID = string(ev.ThreadID)
 	}
 	envelope := event.Envelope{
 		ID:        eventID,

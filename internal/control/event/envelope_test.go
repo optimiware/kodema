@@ -48,7 +48,7 @@ func TestNewEnvelopeCanonicalizesInputAlias(t *testing.T) {
 // TestNewEnvelopeRejectsUnknownType asserts an unregistered lifecycle name is
 // refused rather than stored as an event type.
 func TestNewEnvelopeRejectsUnknownType(t *testing.T) {
-	cases := []event.Type{"", "bogus", "task.created.extra", "git.ref.updated"}
+	cases := []event.Type{"", "bogus", "thread.created.extra", "git.ref.updated"}
 	for _, eventType := range cases {
 		t.Run(string(eventType), func(t *testing.T) {
 			_, err := event.NewEnvelope(id.EventID("event-1"), testSource(), testScope(), fixedNow, event.EnvelopeInput{
@@ -109,7 +109,7 @@ func TestNewEnvelopeReportTypeSeparation(t *testing.T) {
 		},
 		{
 			name:       "lifecycle event with report type",
-			eventType:  event.TypeTaskCreated,
+			eventType:  event.TypeThreadCreated,
 			reportType: "git.ref.updated",
 			wantClass:  fault.InvalidInput,
 		},

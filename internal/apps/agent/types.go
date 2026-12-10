@@ -260,9 +260,9 @@ func validToolFunctionName(name string) bool {
 }
 
 // Provider function names accept only [A-Za-z0-9_-], while native Kodema tool
-// names are dotted operation names such as "task.ask". The translation
+// names are dotted operation names such as "thread.ask". The translation
 // below is reversible and collision-free; a naive dot-to-underscore alias is
-// not, because "task.ask" and "task_ask" would merge.
+// not, because "thread.ask" and "thread_ask" would merge.
 const (
 	// ProviderToolNamePrefix marks a translated native tool name.
 	ProviderToolNamePrefix = "kd_"

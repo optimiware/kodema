@@ -16,7 +16,7 @@ import (
 	pgtest "github.com/optimiware/kodema/test/support/infrastructure/postgres"
 )
 
-// inlineRESTStart posts one inline-YAML pipeline.start to the task-free
+// inlineRESTStart posts one inline-YAML pipeline.start to the thread-free
 // alternate REST binding (/api/v1/projects/{project}/executions). The shared
 // factory edge helper only expands canonical routes, so this file carries its
 // own raw request path and leaves factory routing untouched.
@@ -90,7 +90,7 @@ func inlineScopedCount(t *testing.T, harness *factory.Harness, query string, arg
 }
 
 // TestInlineTaskFreeStart proves a real-stack inline-YAML start on the
-// task-free executions route persists the exact document and hash, creates no
+// thread-free executions route persists the exact document and hash, creates no
 // pipeline or task row, reports the execution version and replays to the same
 // execution over MCP.
 func TestInlineTaskFreeStart(t *testing.T) {
@@ -128,7 +128,7 @@ func TestInlineTaskFreeStart(t *testing.T) {
 	if count := inlineScopedCount(t, harness, "SELECT count(*) FROM pipelines"); count != 0 {
 		t.Fatalf("inline start created %d pipeline rows; want none", count)
 	}
-	if count := inlineScopedCount(t, harness, "SELECT count(*) FROM executions WHERE id = $1 AND pipeline_id IS NULL AND task_id IS NULL", first.ExecutionID); count != 1 {
+	if count := inlineScopedCount(t, harness, "SELECT count(*) FROM executions WHERE id = $1 AND pipeline_id IS NULL AND thread_id IS NULL", first.ExecutionID); count != 1 {
 		t.Fatalf("inline execution row pipeline/task null count = %d; want 1", count)
 	}
 	tasks, err := harness.TaskCount(ctx)
@@ -139,7 +139,7 @@ func TestInlineTaskFreeStart(t *testing.T) {
 		t.Fatalf("inline start created %d task rows; want none", tasks)
 	}
 
-	// A task-free inline execution has no pipeline or task identity, so the
+	// A thread-free inline execution has no pipeline or task identity, so the
 	// inspection projection omits pipeline_id instead of fabricating one, while
 	// execution.list reports the same empty identity.
 	inspected := harness.MustREST(harness.ProjectToken, "execution.inspect", api.ExecutionInspectRequest{
@@ -150,8 +150,8 @@ func TestInlineTaskFreeStart(t *testing.T) {
 	if view.ExecutionID != first.ExecutionID {
 		t.Fatalf("inline inspect execution = %q; want %q", view.ExecutionID, first.ExecutionID)
 	}
-	if view.PipelineID != "" || view.TaskID != "" {
-		t.Fatalf("inline inspect identity = pipeline %q task %q; want both empty", view.PipelineID, view.TaskID)
+	if view.PipelineID != "" || view.ThreadID != "" {
+		t.Fatalf("inline inspect identity = pipeline %q task %q; want both empty", view.PipelineID, view.ThreadID)
 	}
 	if bytes.Contains(inspected.Body, []byte(`"pipeline_id"`)) {
 		t.Fatalf("inline execution.inspect carries a fabricated pipeline_id: %s", inspected.Body)

@@ -724,7 +724,7 @@ func extraOpenAPIEndpoints(projector *schemaProjector) []openAPIExtraEndpoint {
 			}(),
 		},
 		{
-			path:        "/api/v1/projects/{project}/tasks/{task}/thread",
+			path:        "/api/v1/projects/{project}/threads/{thread}/frames",
 			method:      MethodPost,
 			operationID: "task.thread.publish",
 			summary:     "Publish a durable frame or ephemeral live pulse to a task thread room",
@@ -732,7 +732,7 @@ func extraOpenAPIEndpoints(projector *schemaProjector) []openAPIExtraEndpoint {
 			tag:         "thread",
 			parameters: []any{
 				openAPIPathParam("project", "Target project identifier.", routePathParamSchema("project")),
-				openAPIPathParam("task", "Target task identifier.", routePathParamSchema("task")),
+				openAPIPathParam("thread", "Target thread identifier.", routePathParamSchema("thread")),
 				openAPIQueryParam("ephemeral", "When true, publishes an ephemeral live frame (delta or presence) over Core NATS without JetStream persistence.", map[string]any{
 					"type": "boolean",
 				}),
@@ -765,7 +765,7 @@ func extraOpenAPIEndpoints(projector *schemaProjector) []openAPIExtraEndpoint {
 			},
 		},
 		{
-			path:        "/api/v1/projects/{project}/tasks/{task}/thread/stream",
+			path:        "/api/v1/projects/{project}/threads/{thread}/stream",
 			method:      MethodGet,
 			operationID: "task.thread.stream",
 			summary:     "Stream durable frames and live pulses for a task thread room over SSE",
@@ -773,7 +773,7 @@ func extraOpenAPIEndpoints(projector *schemaProjector) []openAPIExtraEndpoint {
 			tag:         "thread",
 			parameters: []any{
 				openAPIPathParam("project", "Target project identifier.", routePathParamSchema("project")),
-				openAPIPathParam("task", "Target task identifier.", routePathParamSchema("task")),
+				openAPIPathParam("thread", "Target thread identifier.", routePathParamSchema("thread")),
 				openAPIQueryParam("after_seq", "Resume strictly after this durable thread sequence number.", map[string]any{
 					"type":    "integer",
 					"minimum": 0,

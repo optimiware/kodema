@@ -30,9 +30,9 @@ import (
 	"github.com/optimiware/kodema/internal/control/secret"
 	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	tenancyadmin "github.com/optimiware/kodema/internal/control/tenancy/admin"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/token"
 	"github.com/optimiware/kodema/internal/control/verify"
 	"github.com/optimiware/kodema/internal/fault"
@@ -102,17 +102,17 @@ func (source *sequenceIDs) NewRowID() (string, error) {
 	return source.bump("membership"), nil
 }
 
-func (source *sequenceIDs) NewTaskID() (id.TaskID, error) {
+func (source *sequenceIDs) NewThreadID() (id.ThreadID, error) {
 	source.mu.Lock()
 	defer source.mu.Unlock()
-	return id.TaskID(source.bump("task")), nil
+	return id.ThreadID(source.bump("task")), nil
 }
 
-func (source *sequenceIDs) NewQuestionID() (task.QuestionID, error) {
+func (source *sequenceIDs) NewQuestionID() (thread.QuestionID, error) {
 	source.mu.Lock()
 	defer source.mu.Unlock()
 	source.questions++
-	return task.QuestionID(fmt.Sprintf("question-%d", source.questions)), nil
+	return thread.QuestionID(fmt.Sprintf("question-%d", source.questions)), nil
 }
 
 func (source *sequenceIDs) NewExecutionID() (id.ExecutionID, error) {
@@ -332,7 +332,7 @@ type harness struct {
 	services     *service.Admin
 	tokenManager *token.Manager
 	credentials  *token.CredentialAdmin
-	taskService  *task.Service
+	taskService  *thread.Service
 	inboxQuery   *inbox.Service
 	requests     *shellrequest.Service
 	verifier     *verify.Verifier
@@ -530,7 +530,7 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatalf("token.NewCredentialAdmin: %v", err)
 	}
-	taskService, err := task.NewService(task.ServiceConfig{
+	taskService, err := thread.NewService(thread.ServiceConfig{
 		Clock:          clock,
 		IDs:            ids,
 		Authorizer:     authorize.NewMatrix(),
@@ -552,7 +552,7 @@ func newHarness(t *testing.T) *harness {
 		DefaultTimeout: 5 * time.Minute,
 	})
 	if err != nil {
-		t.Fatalf("task.NewService: %v", err)
+		t.Fatalf("thread.NewService: %v", err)
 	}
 	inboxService, err := inbox.NewService(inbox.ServiceConfig{
 		Authorizer: authorize.NewMatrix(),

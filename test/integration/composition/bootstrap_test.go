@@ -48,7 +48,7 @@ func TestBootstrapSeedsAdminAndAuthenticatesDevTokens(t *testing.T) {
 
 	// Both the tenant-wide and project-scoped development tokens authenticate.
 	environment.mustInvoke(adminToken, "membership.list", api.MembershipListRequest{ProjectID: projectID}, nil, "")
-	environment.mustInvoke(projectToken, "task.inbox", api.TaskInboxRequest{ProjectID: projectID}, nil, "")
+	environment.mustInvoke(projectToken, "thread.inbox", api.ThreadInboxRequest{ProjectID: projectID}, nil, "")
 }
 
 // TestUnauthenticatedForgedAndExpiredTokensAreRefused proves the transport
@@ -79,7 +79,7 @@ func TestUnauthenticatedForgedAndExpiredTokensAreRefused(t *testing.T) {
 				t.Fatalf("REST code = %q; want %q", publicError.Code, api.CodeUnauthenticated)
 			}
 
-			_, mcpError, err := environment.mcpCall(testCase.token, "task.inbox", api.TaskInboxRequest{ProjectID: projectID}, nil, "")
+			_, mcpError, err := environment.mcpCall(testCase.token, "thread.inbox", api.ThreadInboxRequest{ProjectID: projectID}, nil, "")
 			if err != nil {
 				t.Fatalf("MCP call: %v", err)
 			}
@@ -106,20 +106,20 @@ func TestProjectScopeIsolationIsUniformNotFound(t *testing.T) {
 	}, nil, "project-create-two")
 	environment.grantEngineer("admin-2", otherID)
 
-	created := environment.mustInvoke(otherToken, "task.create", api.TaskCreateRequest{
+	created := environment.mustInvoke(otherToken, "thread.create", api.ThreadCreateRequest{
 		ProjectID: otherID,
 		Title:     "other project task",
 	}, nil, "other-task-create")
-	var task api.TaskCreateResult
+	var task api.ThreadCreateResult
 	environment.decode(created, &task)
 
 	// The project-1 principal reading the project-2 task id is uniformly
 	// not_found over both transports.
-	restError := environment.restError(projectToken, "task.read", api.TaskReadRequest{TaskID: task.TaskID}, nil, "")
+	restError := environment.restError(projectToken, "thread.read", api.ThreadReadRequest{ThreadID: task.ThreadID}, nil, "")
 	if restError.Code != api.CodeNotFound {
 		t.Fatalf("REST foreign-project read code = %q; want %q", restError.Code, api.CodeNotFound)
 	}
-	_, mcpError, err := environment.mcpCall(projectToken, "task.read", api.TaskReadRequest{TaskID: task.TaskID}, nil, "")
+	_, mcpError, err := environment.mcpCall(projectToken, "thread.read", api.ThreadReadRequest{ThreadID: task.ThreadID}, nil, "")
 	if err != nil {
 		t.Fatalf("MCP foreign-project read: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestProjectScopeIsolationIsUniformNotFound(t *testing.T) {
 
 	// A principal in another tenant is refused the same way; the existence of
 	// the project is never disclosed.
-	_, foreignError, err := environment.mcpCall(foreignToken, "task.read", api.TaskReadRequest{TaskID: task.TaskID}, nil, "")
+	_, foreignError, err := environment.mcpCall(foreignToken, "thread.read", api.ThreadReadRequest{ThreadID: task.ThreadID}, nil, "")
 	if err != nil {
 		t.Fatalf("MCP foreign-tenant read: %v", err)
 	}

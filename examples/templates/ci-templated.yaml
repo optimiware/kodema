@@ -18,7 +18,7 @@ actions:
     uses: kodema/opencode@v1
     with:
       image: registry.example.com/kodema/opencode@sha256:49f756463ad9dcfb9b6ade54d7d6f15476e7214f46a65b4b0c55d46845b12f70
-      prompt: "Implement the task described in /kodema/task/spec.json and verify unit tests pass."
+      prompt: "Implement the task described in /kodema/thread/spec.json and verify unit tests pass."
     caches:
       - go-mod
       - go-build

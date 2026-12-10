@@ -58,11 +58,11 @@ func Run(ctx context.Context, config Config) error {
 
 	run := config.Run
 	// A native handoff needs the task's current lifecycle version as the
-	// task.ask expected version. The caller may not know it, so read the task
+	// thread.ask expected version. The caller may not know it, so read the task
 	// once when the run may ask. The version guard stays in the runtime: an
 	// unreadable task never produces a versionless ask.
-	if run.TaskVersion == 0 && allowsTool(run.Tools, "task.ask") {
-		version, err := readTaskLifecycleVersion(ctx, config.Transport, run.TaskID)
+	if run.TaskVersion == 0 && allowsTool(run.Tools, "thread.ask") {
+		version, err := readTaskLifecycleVersion(ctx, config.Transport, run.ThreadID)
 		if err != nil {
 			return err
 		}
@@ -168,16 +168,16 @@ func allowsTool(tools []string, name string) bool {
 }
 
 // readTaskLifecycleVersion reads the served task and returns its current
-// lifecycle version. It is the version a task.ask must carry as
+// lifecycle version. It is the version a thread.ask must carry as
 // expected_version, so an unreadable or mismatched task fails the run instead
 // of publishing a versionless ask.
-func readTaskLifecycleVersion(ctx context.Context, transport client.Transport, taskID string) (uint64, error) {
-	input, err := json.Marshal(api.TaskReadRequest{TaskID: taskID})
+func readTaskLifecycleVersion(ctx context.Context, transport client.Transport, threadID string) (uint64, error) {
+	input, err := json.Marshal(api.ThreadReadRequest{ThreadID: threadID})
 	if err != nil {
-		return 0, fault.Wrap(fault.InternalFailure, "task.read input could not be encoded", err)
+		return 0, fault.Wrap(fault.InternalFailure, "thread.read input could not be encoded", err)
 	}
 	result, err := transport.Invoke(ctx, api.Invocation{
-		Operation: "task.read",
+		Operation: "thread.read",
 		Request:   api.Request{Input: input},
 	})
 	if err != nil {
@@ -189,15 +189,15 @@ func readTaskLifecycleVersion(ctx context.Context, transport client.Transport, t
 		}
 		return 0, fault.Wrap(fault.DependencyUnavailable, "task read failed", err)
 	}
-	var task api.TaskReadResult
-	if err := decodePublicResult(result, "task.read", &task); err != nil {
+	var task api.ThreadReadResult
+	if err := decodePublicResult(result, "thread.read", &task); err != nil {
 		return 0, err
 	}
 	if err := task.Validate(); err != nil {
-		return 0, fault.Wrap(fault.InternalFailure, "task.read result is invalid", err)
+		return 0, fault.Wrap(fault.InternalFailure, "thread.read result is invalid", err)
 	}
-	if task.TaskID != taskID {
-		return 0, fault.New(fault.InternalFailure, "task.read returned another task")
+	if task.ThreadID != threadID {
+		return 0, fault.New(fault.InternalFailure, "thread.read returned another task")
 	}
 	return task.LifecycleVersion, nil
 }

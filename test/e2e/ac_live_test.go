@@ -15,7 +15,7 @@ import (
 
 // TestE2E_AC01InstalledPipeline proves a pipeline executes on an installed
 // Kodema through the public API with an ordinary shell command: an inline
-// task-free start reaches succeeded with cleanup=complete, and its retained
+// thread-free start reaches succeeded with cleanup=complete, and its retained
 // logs are still readable through execution.logs.read after cleanup.
 func TestE2E_AC01InstalledPipeline(t *testing.T) {
 	e2eParallel(t)
@@ -44,8 +44,8 @@ func TestE2E_AC01InstalledPipeline(t *testing.T) {
 	if action.Index != 0 {
 		t.Fatalf("action ac01-build index = %d; want 0", action.Index)
 	}
-	if view.PipelineID != "" || view.TaskID != "" {
-		t.Fatalf("inline task-free execution identity = pipeline %q task %q; want both empty", view.PipelineID, view.TaskID)
+	if view.PipelineID != "" || view.ThreadID != "" {
+		t.Fatalf("inline thread-free execution identity = pipeline %q task %q; want both empty", view.PipelineID, view.ThreadID)
 	}
 	log := instance.readLogs(t, admitted.ExecutionID, action.ActionID, "stdout")
 	if err := harness.ScanCredentials(string(log), append(instance.config.PersonaSecrets(), instance.token)...); err != nil {
@@ -61,7 +61,7 @@ func TestE2E_AC01InstalledPipeline(t *testing.T) {
 }
 
 // TestE2E_AC02ImmutableAdmission proves API-only admission keeps the exact
-// pipeline bytes a stored definition was posted with, an inline task-free run
+// pipeline bytes a stored definition was posted with, an inline thread-free run
 // carries no pipeline or task identity, and a pipeline edit made WHILE the
 // admitted execution is running does not change its later action.
 func TestE2E_AC02ImmutableAdmission(t *testing.T) {
@@ -222,8 +222,8 @@ func TestE2E_AC02ImmutableAdmission(t *testing.T) {
 	inline := instance.startInline(t, inlineDocument, instance.key("ac02-inline"))
 	inlineView := instance.waitComplete(t, inline.ExecutionID)
 	requireSucceeded(t, inlineView)
-	if inlineView.PipelineID != "" || inlineView.TaskID != "" {
-		t.Fatalf("inline execution identity = pipeline %q task %q; want both empty", inlineView.PipelineID, inlineView.TaskID)
+	if inlineView.PipelineID != "" || inlineView.ThreadID != "" {
+		t.Fatalf("inline execution identity = pipeline %q task %q; want both empty", inlineView.PipelineID, inlineView.ThreadID)
 	}
 	if got := actionByName(t, inlineView, "ac02-inline"); got.State != "succeeded" {
 		t.Fatalf("inline action state = %q; want succeeded", got.State)
@@ -284,7 +284,7 @@ func TestE2E_AC09CleanupAttributable(t *testing.T) {
 // /kodema/bin/kodema toolbox on PATH, automatic launcher output push and
 // read-only downstream output materialization, optional read-only installation
 // CA at /etc/kodema/ca/ca.crt, mounted execution credential redaction in
-// retained logs, task-free absence of /kodema/task*, and shared workspace
+// retained logs, thread-free absence of /kodema/thread*, and shared workspace
 // persistence across actions.
 func TestE2E_AC11Materialization(t *testing.T) {
 	e2eParallel(t)
@@ -299,7 +299,7 @@ func TestE2E_AC11Materialization(t *testing.T) {
 		`test -x /kodema/bin/kodema`,
 		`test "$(command -v kodema)" = "/kodema/bin/kodema"`,
 		`if ( : >> /kodema/bin/kodema ) 2>/dev/null; then exit 1; fi`,
-		`test ! -e /kodema/task && test ! -e /kodema/task.json && test -z "${KODEMA_TASK:-}"`,
+		`test ! -e /kodema/thread && test ! -e /kodema/thread.json && test -z "${KODEMA_THREAD:-}"`,
 		`test -r /kodema/secrets/KODEMA_TOKEN && test -s /kodema/secrets/KODEMA_TOKEN`,
 		`printf 'token_check=%s\n' "$(cat /kodema/secrets/KODEMA_TOKEN)"`,
 		`echo "ac11-env=$AC11_ENV"`,

@@ -80,9 +80,9 @@ or a healthy deployment.
 ## Unshadowable execution context
 
 The Shell supplies `KODEMA_URL`, `KODEMA_EXECUTION` and `KODEMA_ACTION` (the
-current action slug) to every action. `KODEMA_TASK` carries the associated task
+current action slug) to every action. `KODEMA_THREAD` carries the associated task
 ID and is present only when the execution has an associated task; it is unset
-for task-free runs such as [plain](../pipelines/plain.yaml). Those names cannot
+for thread-free runs such as [plain](../pipelines/plain.yaml). Those names cannot
 be declared in pipeline or action env. The execution credential is mounted as
 `KODEMA_TOKEN`; stored secret names cannot shadow it and values never appear in
 logs, events or receipts.
@@ -92,7 +92,7 @@ logs, events or receipts.
 | `KODEMA_URL` | Environment variable | Control-plane API base URL reachable from the workload. |
 | `KODEMA_EXECUTION` | Environment variable | Current execution ID. |
 | `KODEMA_ACTION` | Environment variable | Current action slug. |
-| `KODEMA_TASK` | Environment variable | Associated task ID (unset for task-free runs such as `plain.yaml`). |
+| `KODEMA_THREAD` | Environment variable | Associated task ID (unset for thread-free runs such as `plain.yaml`). |
 | `KODEMA_TOKEN` | File (`/kodema/secrets/KODEMA_TOKEN`) | Live execution credential, rotated during long runs and revoked while waiting or terminal. |
 
 ## Further reading

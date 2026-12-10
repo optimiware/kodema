@@ -19,7 +19,6 @@ import (
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/kv"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
@@ -105,23 +104,23 @@ func (r *fakeThreadAuthorityReader) setPrincipal(pid id.PrincipalID, isService, 
 
 type fakeThreadTaskReader struct {
 	mu    sync.RWMutex
-	tasks map[thread.Room]task.Task
+	tasks map[thread.Room]thread.Thread
 }
 
-func (r *fakeThreadTaskReader) Get(_ context.Context, scope tenancy.Scope, taskID id.TaskID) (task.Task, error) {
+func (r *fakeThreadTaskReader) Get(_ context.Context, scope tenancy.Scope, threadID id.ThreadID) (thread.Thread, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	t, ok := r.tasks[thread.Room{Scope: scope, TaskID: taskID}]
+	t, ok := r.tasks[thread.Room{Scope: scope, ThreadID: threadID}]
 	if !ok {
-		return task.Task{}, fault.New(fault.NotFound, "task not found")
+		return thread.Thread{}, fault.New(fault.NotFound, "task not found")
 	}
 	return t, nil
 }
 
-func (r *fakeThreadTaskReader) put(t task.Task) {
+func (r *fakeThreadTaskReader) put(t thread.Thread) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.tasks[thread.Room{Scope: t.Scope, TaskID: t.ID}] = t
+	r.tasks[thread.Room{Scope: t.Scope, ThreadID: t.ID}] = t
 }
 
 type fakeThreadExecutionReader struct {
@@ -268,21 +267,21 @@ func newThreadHTTPFixture(t *testing.T, keepalive time.Duration) *threadHTTPFixt
 		},
 	}
 
-	tasks := &fakeThreadTaskReader{tasks: map[thread.Room]task.Task{}}
-	tasks.put(task.Task{
-		ID: "task-1", Scope: scopeA, Title: "Active task", State: task.StateOpen, ContentVersion: 1, LifecycleVersion: 1,
+	tasks := &fakeThreadTaskReader{tasks: map[thread.Room]thread.Thread{}}
+	tasks.put(thread.Thread{
+		ID: "task-1", Scope: scopeA, Title: "Active task", State: thread.StateOpen, ContentVersion: 1, LifecycleVersion: 1,
 	})
-	tasks.put(task.Task{
-		ID: "task-settled", Scope: scopeA, Title: "Settled task", State: task.StateDone, ContentVersion: 2, LifecycleVersion: 2,
+	tasks.put(thread.Thread{
+		ID: "task-settled", Scope: scopeA, Title: "Settled task", State: thread.StateDone, ContentVersion: 2, LifecycleVersion: 2,
 	})
-	tasks.put(task.Task{
-		ID: "task-b", Scope: scopeB, Title: "Foreign task", State: task.StateOpen, ContentVersion: 1, LifecycleVersion: 1,
+	tasks.put(thread.Thread{
+		ID: "task-b", Scope: scopeB, Title: "Foreign task", State: thread.StateOpen, ContentVersion: 1, LifecycleVersion: 1,
 	})
 
 	executions := &fakeThreadExecutionReader{execs: map[id.ExecutionID]threadExecutionInfo{}}
-	executions.set(threadExecutionInfo{ID: "exec-1", Scope: scopeA, TaskID: "task-1", State: engine.ExecutionRunning})
-	executions.set(threadExecutionInfo{ID: "exec-other", Scope: scopeA, TaskID: "task-other", State: engine.ExecutionRunning})
-	executions.set(threadExecutionInfo{ID: "exec-done", Scope: scopeA, TaskID: "task-1", State: engine.ExecutionSucceeded})
+	executions.set(threadExecutionInfo{ID: "exec-1", Scope: scopeA, ThreadID: "task-1", State: engine.ExecutionRunning})
+	executions.set(threadExecutionInfo{ID: "exec-other", Scope: scopeA, ThreadID: "task-other", State: engine.ExecutionRunning})
+	executions.set(threadExecutionInfo{ID: "exec-done", Scope: scopeA, ThreadID: "task-1", State: engine.ExecutionSucceeded})
 
 	kvStore := newFakeThreadKVStore()
 	handler, err := newThreadRoomHandler(threadRoomConfig{
@@ -324,24 +323,24 @@ func newThreadHTTPFixture(t *testing.T, keepalive time.Duration) *threadHTTPFixt
 func TestThreadHTTP_AuthAndAuthorizationInvariants(t *testing.T) {
 	f := newThreadHTTPFixture(t, 15*time.Second)
 
-	post := func(token, project, taskID, query, body string) *httptest.ResponseRecorder {
-		url := "/api/v1/projects/" + project + "/tasks/" + taskID + "/thread" + query
+	post := func(token, project, threadID, query, body string) *httptest.ResponseRecorder {
+		url := "/api/v1/projects/" + project + "/threads/" + threadID + "/frames" + query
 		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(body))
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
 		rec := httptest.NewRecorder()
-		f.handler.ServeThreadPublish(rec, req, project, taskID)
+		f.handler.ServeThreadPublish(rec, req, project, threadID)
 		return rec
 	}
-	getStream := func(token, project, taskID, query string) *httptest.ResponseRecorder {
-		url := "/api/v1/projects/" + project + "/tasks/" + taskID + "/thread/stream" + query
+	getStream := func(token, project, threadID, query string) *httptest.ResponseRecorder {
+		url := "/api/v1/projects/" + project + "/threads/" + threadID + "/stream" + query
 		req := httptest.NewRequest(http.MethodGet, url, nil)
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
 		rec := httptest.NewRecorder()
-		f.handler.ServeThreadStream(rec, req, project, taskID)
+		f.handler.ServeThreadStream(rec, req, project, threadID)
 		return rec
 	}
 
@@ -428,7 +427,7 @@ func TestThreadHTTP_AuthAndAuthorizationInvariants(t *testing.T) {
 		t.Fatalf("exec POST status = %d; body=%s", recExec.Code, recExec.Body.String())
 	}
 
-	frames, err := f.bus.ReadFrames(context.Background(), thread.Room{Scope: f.scopeA, TaskID: "task-1"}, 0, 0)
+	frames, err := f.bus.ReadFrames(context.Background(), thread.Room{Scope: f.scopeA, ThreadID: "task-1"}, 0, 0)
 	if err != nil {
 		t.Fatalf("ReadFrames: %v", err)
 	}
@@ -451,7 +450,7 @@ func TestThreadHTTP_AuthAndAuthorizationInvariants(t *testing.T) {
 	if ephRes.ID != "" || ephRes.Seq != 0 || !ephRes.TS.Equal(f.clock.Now()) {
 		t.Fatalf("ephRes = %+v; want empty ID/Seq and ts=%s", ephRes, f.clock.Now())
 	}
-	framesAfterEph, _ := f.bus.ReadFrames(context.Background(), thread.Room{Scope: f.scopeA, TaskID: "task-1"}, 0, 0)
+	framesAfterEph, _ := f.bus.ReadFrames(context.Background(), thread.Room{Scope: f.scopeA, ThreadID: "task-1"}, 0, 0)
 	if len(framesAfterEph) != 3 {
 		t.Fatalf("ephemeral publish leaked into durable frames: len = %d", len(framesAfterEph))
 	}
@@ -495,13 +494,13 @@ func TestThreadHTTP_SettledStreamServesKVArchiveAndFallbacks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("thread.ArchiveRef: %v", err)
 	}
-	f.tasks.put(task.Task{
-		ID: "task-settled", Scope: f.scopeA, Title: "Settled", State: task.StateDone,
-		Messages: []task.Message{{Author: "system", At: f.clock.Now(), Body: "archived", References: []string{archiveRef}}},
+	f.tasks.put(thread.Thread{
+		ID: "task-settled", Scope: f.scopeA, Title: "Settled", State: thread.StateDone,
+		Messages: []thread.Message{{Author: "system", At: f.clock.Now(), Body: "archived", References: []string{archiveRef}}},
 	})
 
 	// Read-only viewer can stream settled task with Last-Event-ID=1 (receives seq 2, caught_up, settled).
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-a/tasks/task-settled/thread/stream?after_seq=0", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-a/threads/task-settled/stream?after_seq=0", nil)
 	req.Header.Set("Authorization", "Bearer tok-viewer")
 	req.Header.Set("Last-Event-ID", "1")
 	rec := httptest.NewRecorder()
@@ -534,12 +533,12 @@ func TestThreadHTTP_SettledStreamServesKVArchiveAndFallbacks(t *testing.T) {
 		t.Fatalf("settled = %+v; want state=done archiveRef=%q lastSeq=2", settled, archiveRef)
 	}
 
-	// Fallback to synthesized task.Messages when no KV archive and no bus frames exist.
-	f.tasks.put(task.Task{
-		ID: "task-fallback", Scope: f.scopeA, Title: "Fallback", State: task.StateCancelled,
-		Messages: []task.Message{{Author: "human-eng", At: f.clock.Now(), Body: "legacy message"}},
+	// Fallback to synthesized thread.Messages when no KV archive and no bus frames exist.
+	f.tasks.put(thread.Thread{
+		ID: "task-fallback", Scope: f.scopeA, Title: "Fallback", State: thread.StateCancelled,
+		Messages: []thread.Message{{Author: "human-eng", At: f.clock.Now(), Body: "legacy message"}},
 	})
-	reqFB := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-a/tasks/task-fallback/thread/stream", nil)
+	reqFB := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-a/threads/task-fallback/stream", nil)
 	reqFB.Header.Set("Authorization", "Bearer tok-viewer")
 	recFB := httptest.NewRecorder()
 	f.handler.ServeThreadStream(recFB, reqFB, "proj-a", "task-fallback")
@@ -555,15 +554,15 @@ func TestThreadHTTP_SettledStreamServesKVArchiveAndFallbacks(t *testing.T) {
 func TestThreadHTTP_ActiveStreamLiveSettlementInvalidationAndKeepaliveRevocation(t *testing.T) {
 	f := newThreadHTTPFixture(t, 40*time.Millisecond)
 	ctx := context.Background()
-	room := thread.Room{Scope: f.scopeA, TaskID: "task-1"}
+	room := thread.Room{Scope: f.scopeA, ThreadID: "task-1"}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if projectID, taskID, ok := api.ParseTaskThreadStreamPath(r.URL.Path); ok {
-			f.handler.ServeThreadStream(w, r, projectID, taskID)
+		if projectID, threadID, ok := api.ParseThreadStreamPath(r.URL.Path); ok {
+			f.handler.ServeThreadStream(w, r, projectID, threadID)
 			return
 		}
-		if projectID, taskID, ok := api.ParseTaskThreadPath(r.URL.Path); ok {
-			f.handler.ServeThreadPublish(w, r, projectID, taskID)
+		if projectID, threadID, ok := api.ParseThreadFramesPath(r.URL.Path); ok {
+			f.handler.ServeThreadPublish(w, r, projectID, threadID)
 			return
 		}
 		http.NotFound(w, r)
@@ -577,7 +576,7 @@ func TestThreadHTTP_ActiveStreamLiveSettlementInvalidationAndKeepaliveRevocation
 		t.Fatalf("PublishFrame pre-1: %v", err)
 	}
 
-	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/projects/proj-a/tasks/task-1/thread/stream?live=true", nil)
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/projects/proj-a/threads/task-1/stream?live=true", nil)
 	req.Header.Set("Authorization", "Bearer tok-viewer")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -615,7 +614,7 @@ func TestThreadHTTP_ActiveStreamLiveSettlementInvalidationAndKeepaliveRevocation
 	}
 
 	// 2. Fail-closed invalidation terminates open SSE stream immediately.
-	reqInv, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/projects/proj-a/tasks/task-1/thread/stream?after_seq=10", nil)
+	reqInv, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/projects/proj-a/threads/task-1/stream?after_seq=10", nil)
 	reqInv.Header.Set("Authorization", "Bearer tok-viewer")
 	respInv, err := http.DefaultClient.Do(reqInv)
 	if err != nil {
@@ -650,7 +649,7 @@ func TestThreadHTTP_ActiveStreamLiveSettlementInvalidationAndKeepaliveRevocation
 	}
 
 	// 3. Keepalive revalidation terminates SSE stream when credential is revoked.
-	reqRev, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/projects/proj-a/tasks/task-1/thread/stream?after_seq=10", nil)
+	reqRev, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/projects/proj-a/threads/task-1/stream?after_seq=10", nil)
 	reqRev.Header.Set("Authorization", "Bearer tok-viewer")
 	respRev, err := http.DefaultClient.Do(reqRev)
 	if err != nil {
@@ -681,10 +680,10 @@ func TestThreadHTTP_ActiveStreamLiveSettlementInvalidationAndKeepaliveRevocation
 func TestThreadHTTP_RejectsForgedSettledDecisionFrames(t *testing.T) {
 	f := newThreadHTTPFixture(t, 15*time.Second)
 	ctx := context.Background()
-	room := thread.Room{Scope: f.scopeA, TaskID: "task-1"}
+	room := thread.Room{Scope: f.scopeA, ThreadID: "task-1"}
 
 	post := func(query, body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-a/tasks/task-1/thread"+query, strings.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-a/threads/task-1/frames"+query, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer tok-eng")
 		rec := httptest.NewRecorder()
 		f.handler.ServeThreadPublish(rec, req, "proj-a", "task-1")
@@ -709,16 +708,16 @@ func TestThreadHTTP_RejectsForgedSettledDecisionFrames(t *testing.T) {
 	// 2. Even if forged frames exist directly on the bus, ServeThreadStream MUST NOT
 	// emit event: settled or close the stream until a genuine system settled frame arrives.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		projectID, taskID, ok := api.ParseTaskThreadStreamPath(r.URL.Path)
+		projectID, threadID, ok := api.ParseThreadStreamPath(r.URL.Path)
 		if !ok {
 			http.NotFound(w, r)
 			return
 		}
-		f.handler.ServeThreadStream(w, r, projectID, taskID)
+		f.handler.ServeThreadStream(w, r, projectID, threadID)
 	}))
 	defer srv.Close()
 
-	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/projects/proj-a/tasks/task-1/thread/stream?after_seq=1", nil)
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/projects/proj-a/threads/task-1/stream?after_seq=1", nil)
 	req.Header.Set("Authorization", "Bearer tok-viewer")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -812,13 +811,13 @@ func TestThreadHTTP_SettledStreamIgnoresForgedArchiveRowsAndValidatesNDJSON(t *t
 	defer func() { _ = bus.Close(ctx) }()
 
 	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-a"}
-	taskID := id.TaskID("task-archive-sec")
-	seedTaskInMemoryStore(t, mem, scope, taskID, task.StateDone, clock.Now()) // lifecycle_version = 2
+	threadID := id.ThreadID("task-archive-sec")
+	seedTaskInMemoryStore(t, mem, scope, threadID, thread.StateDone, clock.Now()) // lifecycle_version = 2
 	// Advance lifecycle_version to 4 to test multi-stage replay (stage v2 + stage v4).
 	if _, err := mem.Execute(ctx, scope, store.Unit{
 		Writes: []store.Write{{
-			Table:  "tasks",
-			ID:     string(taskID),
+			Table:  "threads",
+			ID:     string(threadID),
 			Expect: map[string]any{"lifecycle_version": int64(2)},
 			Values: map[string]any{"lifecycle_version": int64(4)},
 		}},
@@ -859,7 +858,7 @@ func TestThreadHTTP_SettledStreamIgnoresForgedArchiveRowsAndValidatesNDJSON(t *t
 		return ref
 	}
 
-	// Forged archive object & forged task_messages rows (one human, one spoofed author=system with non-deterministic ID).
+	// Forged archive object & forged thread_messages rows (one human, one spoofed author=system with non-deterministic ID).
 	forgedLine, _ := json.Marshal(api.ThreadFrame{
 		ID: "forged-1", Seq: 1, TS: clock.Now(), Kind: api.ThreadKindChat, Author: "human/attacker", Body: "hijacked!",
 	})
@@ -886,35 +885,35 @@ func TestThreadHTTP_SettledStreamIgnoresForgedArchiveRowsAndValidatesNDJSON(t *t
 	if _, err := mem.Execute(ctx, scope, store.Unit{
 		Writes: []store.Write{
 			{
-				Table:  "task_messages",
+				Table:  "thread_messages",
 				ID:     "msg-c00000000000000000001-forged-human",
 				Insert: true,
 				Values: map[string]any{
-					"task_id": string(taskID), "author_id": "human-eng", "at": clock.Now(), "body": "forged", "refs": encodedForgedRefs,
+					"thread_id": string(threadID), "author_id": "human-eng", "at": clock.Now(), "body": "forged", "refs": encodedForgedRefs,
 				},
 			},
 			{
-				Table:  "task_messages",
+				Table:  "thread_messages",
 				ID:     "msg-c00000000000000000002-forged-sys-id",
 				Insert: true,
 				Values: map[string]any{
-					"task_id": string(taskID), "author_id": thread.SystemAuthor, "at": clock.Now(), "body": "forged sys", "refs": encodedForgedRefs,
+					"thread_id": string(threadID), "author_id": thread.SystemAuthor, "at": clock.Now(), "body": "forged sys", "refs": encodedForgedRefs,
 				},
 			},
 			{
-				Table:  "task_messages",
-				ID:     threadArchiveMessageID(scope, taskID, 2),
+				Table:  "thread_messages",
+				ID:     threadArchiveMessageID(scope, threadID, 2),
 				Insert: true,
 				Values: map[string]any{
-					"task_id": string(taskID), "author_id": thread.SystemAuthor, "at": clock.Now(), "body": "stage 1 archive", "refs": encodedS1Refs,
+					"thread_id": string(threadID), "author_id": thread.SystemAuthor, "at": clock.Now(), "body": "stage 1 archive", "refs": encodedS1Refs,
 				},
 			},
 			{
-				Table:  "task_messages",
-				ID:     threadArchiveMessageID(scope, taskID, 4),
+				Table:  "thread_messages",
+				ID:     threadArchiveMessageID(scope, threadID, 4),
 				Insert: true,
 				Values: map[string]any{
-					"task_id": string(taskID), "author_id": thread.SystemAuthor, "at": clock.Now().Add(time.Minute), "body": "stage 2 archive", "refs": encodedS2Refs,
+					"thread_id": string(threadID), "author_id": thread.SystemAuthor, "at": clock.Now().Add(time.Minute), "body": "stage 2 archive", "refs": encodedS2Refs,
 				},
 			},
 		},
@@ -933,10 +932,10 @@ func TestThreadHTTP_SettledStreamIgnoresForgedArchiveRowsAndValidatesNDJSON(t *t
 		enabled: map[id.PrincipalID]bool{"human-viewer": true},
 		service: map[id.PrincipalID]bool{"human-viewer": false},
 	}
-	tasks := &fakeThreadTaskReader{tasks: map[thread.Room]task.Task{}}
-	tasks.put(task.Task{
-		ID: taskID, Scope: scope, Title: "Archived", State: task.StateDone, LifecycleVersion: 4,
-		Messages: []task.Message{{Author: "human-eng", At: clock.Now(), Body: "forged", References: []string{forgedRef}}},
+	tasks := &fakeThreadTaskReader{tasks: map[thread.Room]thread.Thread{}}
+	tasks.put(thread.Thread{
+		ID: threadID, Scope: scope, Title: "Archived", State: thread.StateDone, LifecycleVersion: 4,
+		Messages: []thread.Message{{Author: "human-eng", At: clock.Now(), Body: "forged", References: []string{forgedRef}}},
 	})
 	handler, err := newThreadRoomHandler(threadRoomConfig{
 		Principals: principals,
@@ -955,10 +954,10 @@ func TestThreadHTTP_SettledStreamIgnoresForgedArchiveRowsAndValidatesNDJSON(t *t
 	}
 	defer func() { _ = handler.Close(ctx) }()
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-a/tasks/"+string(taskID)+"/thread/stream", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-a/threads/"+string(threadID)+"/thread/stream", nil)
 	req.Header.Set("Authorization", "Bearer tok-viewer")
 	rec := httptest.NewRecorder()
-	handler.ServeThreadStream(rec, req, "proj-a", string(taskID))
+	handler.ServeThreadStream(rec, req, "proj-a", string(threadID))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d; body=%s", rec.Code, rec.Body.String())
 	}
@@ -1026,7 +1025,7 @@ func TestThreadHTTP_CloseConcurrentWithServeThreadStreamAndBlockingSubscribe(t *
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-a/tasks/task-1/thread/stream", nil)
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-a/threads/task-1/stream", nil)
 			req.Header.Set("Authorization", "Bearer tok-viewer")
 			rec := httptest.NewRecorder()
 			handler.ServeThreadStream(rec, req, "proj-a", "task-1")
@@ -1049,7 +1048,7 @@ func TestThreadHTTP_CloseConcurrentWithServeThreadStreamAndBlockingSubscribe(t *
 	wg.Wait()
 
 	// Post-close ServeThreadStream must immediately return 503 DependencyUnavailable.
-	reqAfter := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-a/tasks/task-1/thread/stream", nil)
+	reqAfter := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-a/threads/task-1/stream", nil)
 	reqAfter.Header.Set("Authorization", "Bearer tok-viewer")
 	recAfter := httptest.NewRecorder()
 	handler.ServeThreadStream(recAfter, reqAfter, "proj-a", "task-1")
@@ -1107,7 +1106,7 @@ func TestThreadHTTP_CredentialValidityExpiryForServiceAndExecution(t *testing.T)
 
 	// 1. Expired service credential and missing/errored execution credential refused with 401 before SSE starts.
 	validity.set("svc-bot", f.clock.Now().Add(-time.Second))
-	reqExpiredSvc := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-a/tasks/task-1/thread/stream", nil)
+	reqExpiredSvc := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-a/threads/task-1/stream", nil)
 	reqExpiredSvc.Header.Set("Authorization", "Bearer tok-svc")
 	recExpiredSvc := httptest.NewRecorder()
 	handler.ServeThreadStream(recExpiredSvc, reqExpiredSvc, "proj-a", "task-1")
@@ -1115,7 +1114,7 @@ func TestThreadHTTP_CredentialValidityExpiryForServiceAndExecution(t *testing.T)
 		t.Fatalf("expired service stream status = %d; want 401 (%s)", recExpiredSvc.Code, recExpiredSvc.Body.String())
 	}
 
-	reqMissingExec := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-a/tasks/task-1/thread/stream", nil)
+	reqMissingExec := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-a/threads/task-1/stream", nil)
 	reqMissingExec.Header.Set("Authorization", "Bearer tok-exec-1")
 	recMissingExec := httptest.NewRecorder()
 	handler.ServeThreadStream(recMissingExec, reqMissingExec, "proj-a", "task-1")
@@ -1125,19 +1124,19 @@ func TestThreadHTTP_CredentialValidityExpiryForServiceAndExecution(t *testing.T)
 
 	// 2. Execution credential with short expiry stops streaming immediately and never emits frames past expiresAt.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		projectID, taskID, ok := api.ParseTaskThreadStreamPath(r.URL.Path)
+		projectID, threadID, ok := api.ParseThreadStreamPath(r.URL.Path)
 		if !ok {
 			http.NotFound(w, r)
 			return
 		}
-		handler.ServeThreadStream(w, r, projectID, taskID)
+		handler.ServeThreadStream(w, r, projectID, threadID)
 	}))
 	defer srv.Close()
 
 	// Set expiry far enough in real-timer terms (10s) so expiryTimer doesn't fire first;
 	// advancing f.clock past expiresAt exercises the per-frame isExpired() guard directly!
 	validity.set("exec-p-1", f.clock.Now().Add(10*time.Second))
-	reqExec, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/projects/proj-a/tasks/task-1/thread/stream", nil)
+	reqExec, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/projects/proj-a/threads/task-1/stream", nil)
 	reqExec.Header.Set("Authorization", "Bearer tok-exec-1")
 	respExec, err := http.DefaultClient.Do(reqExec)
 	if err != nil {
@@ -1154,7 +1153,7 @@ func TestThreadHTTP_CredentialValidityExpiryForServiceAndExecution(t *testing.T)
 
 	// Advance clock past expiresAt, then publish a frame; per-frame isExpired() guard MUST drop it and close stream!
 	f.clock.Advance(15 * time.Second)
-	if _, err := f.bus.PublishFrame(context.Background(), thread.Room{Scope: f.scopeA, TaskID: "task-1"}, thread.Frame{
+	if _, err := f.bus.PublishFrame(context.Background(), thread.Room{Scope: f.scopeA, ThreadID: "task-1"}, thread.Frame{
 		ID: "after-expiry-frame", TS: f.clock.Now(), Kind: thread.KindChat, Author: "human/human-eng", Body: "secret-after-expiry",
 	}); err != nil {
 		t.Fatalf("PublishFrame after expiry: %v", err)
@@ -1179,7 +1178,7 @@ func TestThreadHTTP_CredentialValidityExpiryForServiceAndExecution(t *testing.T)
 
 	// 3. Service credential with real short expiry terminates automatically via expiryTimer.
 	validity.set("svc-bot", f.clock.Now().Add(50*time.Millisecond))
-	reqSvc, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/projects/proj-a/tasks/task-1/thread/stream?after_seq=10", nil)
+	reqSvc, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/projects/proj-a/threads/task-1/stream?after_seq=10", nil)
 	reqSvc.Header.Set("Authorization", "Bearer tok-svc")
 	respSvc, err := http.DefaultClient.Do(reqSvc)
 	if err != nil {
@@ -1228,9 +1227,9 @@ func TestThreadHTTP_DefaultPollIntervalAndPostSubscribeSettledRecheck(t *testing
 	}
 
 	// 2. Post-subscribe TOCTOU recheck: task settles between initial Get and Subscribe returning.
-	room := thread.Room{Scope: f.scopeA, TaskID: "task-race-settle"}
-	f.tasks.put(task.Task{
-		ID: "task-race-settle", Scope: f.scopeA, Title: "Racing settle", State: task.StateOpen, LifecycleVersion: 1,
+	room := thread.Room{Scope: f.scopeA, ThreadID: "task-race-settle"}
+	f.tasks.put(thread.Thread{
+		ID: "task-race-settle", Scope: f.scopeA, Title: "Racing settle", State: thread.StateOpen, LifecycleVersion: 1,
 	})
 	if _, err := f.bus.PublishFrame(context.Background(), room, thread.Frame{
 		ID: "race-f1", TS: f.clock.Now(), Kind: thread.KindChat, Author: "human/human-eng", Body: "before settle",
@@ -1242,8 +1241,8 @@ func TestThreadHTTP_DefaultPollIntervalAndPostSubscribeSettledRecheck(t *testing
 		ThreadBus: f.bus,
 		onSubscribe: func() {
 			// Task settles concurrently before Subscribe returns!
-			f.tasks.put(task.Task{
-				ID: "task-race-settle", Scope: f.scopeA, Title: "Racing settle", State: task.StateDone, LifecycleVersion: 2,
+			f.tasks.put(thread.Thread{
+				ID: "task-race-settle", Scope: f.scopeA, Title: "Racing settle", State: thread.StateDone, LifecycleVersion: 2,
 			})
 		},
 	}
@@ -1262,7 +1261,7 @@ func TestThreadHTTP_DefaultPollIntervalAndPostSubscribeSettledRecheck(t *testing
 	}
 	defer func() { _ = raceHandler.Close(context.Background()) }()
 
-	reqRace := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-a/tasks/task-race-settle/thread/stream", nil)
+	reqRace := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-a/threads/task-race-settle/stream", nil)
 	reqRace.Header.Set("Authorization", "Bearer tok-viewer")
 	recRace := httptest.NewRecorder()
 	raceHandler.ServeThreadStream(recRace, reqRace, "proj-a", "task-race-settle")
@@ -1275,8 +1274,8 @@ func TestThreadHTTP_DefaultPollIntervalAndPostSubscribeSettledRecheck(t *testing
 	}
 
 	// 3. Fallback poll detects settlement even if the bus drops the settled decision frame.
-	f.tasks.put(task.Task{
-		ID: "task-poll-settle", Scope: f.scopeA, Title: "Poll settle", State: task.StateOpen, LifecycleVersion: 1,
+	f.tasks.put(thread.Thread{
+		ID: "task-poll-settle", Scope: f.scopeA, Title: "Poll settle", State: thread.StateOpen, LifecycleVersion: 1,
 	})
 	pollHandler, err := newThreadRoomHandler(threadRoomConfig{
 		Principals:   f.principals,
@@ -1295,16 +1294,16 @@ func TestThreadHTTP_DefaultPollIntervalAndPostSubscribeSettledRecheck(t *testing
 	defer func() { _ = pollHandler.Close(context.Background()) }()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		projectID, taskID, ok := api.ParseTaskThreadStreamPath(r.URL.Path)
+		projectID, threadID, ok := api.ParseThreadStreamPath(r.URL.Path)
 		if !ok {
 			http.NotFound(w, r)
 			return
 		}
-		pollHandler.ServeThreadStream(w, r, projectID, taskID)
+		pollHandler.ServeThreadStream(w, r, projectID, threadID)
 	}))
 	defer srv.Close()
 
-	reqPoll, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/projects/proj-a/tasks/task-poll-settle/thread/stream", nil)
+	reqPoll, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/projects/proj-a/threads/task-poll-settle/stream", nil)
 	reqPoll.Header.Set("Authorization", "Bearer tok-viewer")
 	respPoll, err := http.DefaultClient.Do(reqPoll)
 	if err != nil {
@@ -1315,8 +1314,8 @@ func TestThreadHTTP_DefaultPollIntervalAndPostSubscribeSettledRecheck(t *testing
 	go func() {
 		time.Sleep(25 * time.Millisecond)
 		// Mark task settled WITHOUT publishing any settled frame on the bus.
-		f.tasks.put(task.Task{
-			ID: "task-poll-settle", Scope: f.scopeA, Title: "Poll settle", State: task.StateDone, LifecycleVersion: 2,
+		f.tasks.put(thread.Thread{
+			ID: "task-poll-settle", Scope: f.scopeA, Title: "Poll settle", State: thread.StateDone, LifecycleVersion: 2,
 		})
 	}()
 
@@ -1350,10 +1349,10 @@ func TestThreadHTTP_MultiStageSettledMergesUnpurgedStage2Frames(t *testing.T) {
 	}
 	defer func() { _ = handler.Close(context.Background()) }()
 
-	taskID := id.TaskID("task-ms-inflight")
-	room := thread.Room{Scope: f.scopeA, TaskID: taskID}
+	threadID := id.ThreadID("task-ms-inflight")
+	room := thread.Room{Scope: f.scopeA, ThreadID: threadID}
 
-	// Archive Stage 1 (LifecycleVersion = 2) into KV + deterministic system task_messages row.
+	// Archive Stage 1 (LifecycleVersion = 2) into KV + deterministic system thread_messages row.
 	stage1Frame := api.ThreadFrame{
 		ID:     "ms-s1-f1",
 		Seq:    1,
@@ -1396,11 +1395,11 @@ func TestThreadHTTP_MultiStageSettledMergesUnpurgedStage2Frames(t *testing.T) {
 	}
 	if _, err := memStore.Execute(context.Background(), f.scopeA, store.Unit{
 		Writes: []store.Write{{
-			Table:  "task_messages",
-			ID:     threadArchiveMessageID(f.scopeA, taskID, 2),
+			Table:  "thread_messages",
+			ID:     threadArchiveMessageID(f.scopeA, threadID, 2),
 			Insert: true,
 			Values: map[string]any{
-				"task_id":   string(taskID),
+				"thread_id": string(threadID),
 				"author_id": thread.SystemAuthor,
 				"at":        f.clock.Now(),
 				"body":      "stage 1 archive",
@@ -1418,18 +1417,18 @@ func TestThreadHTTP_MultiStageSettledMergesUnpurgedStage2Frames(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("PublishFrame stage2: %v", err)
 	}
-	f.tasks.put(task.Task{
-		ID:               taskID,
+	f.tasks.put(thread.Thread{
+		ID:               threadID,
 		Scope:            f.scopeA,
 		Title:            "Multi-stage in-flight",
-		State:            task.StateDone,
+		State:            thread.StateDone,
 		LifecycleVersion: 4,
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-a/tasks/task-ms-inflight/thread/stream", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-a/threads/task-ms-inflight/stream", nil)
 	req.Header.Set("Authorization", "Bearer tok-viewer")
 	rec := httptest.NewRecorder()
-	handler.ServeThreadStream(rec, req, "proj-a", string(taskID))
+	handler.ServeThreadStream(rec, req, "proj-a", string(threadID))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d; body=%s", rec.Code, rec.Body.String())
 	}

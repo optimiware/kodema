@@ -490,8 +490,8 @@ func TestE2E_AC07Identity(t *testing.T) {
 		api.ExecutionListRequest{ProjectID: instance.projectID})
 	instance.requireAllowed(t, harness.PersonaEngineer, api.MethodGet, "execution.list",
 		api.ExecutionListRequest{ProjectID: instance.projectID})
-	instance.requireAllowed(t, harness.PersonaReviewer, api.MethodGet, "task.inbox",
-		api.TaskInboxRequest{ProjectID: instance.projectID})
+	instance.requireAllowed(t, harness.PersonaReviewer, api.MethodGet, "thread.inbox",
+		api.ThreadInboxRequest{ProjectID: instance.projectID})
 	instance.requireAllowed(t, harness.PersonaReviewer, api.MethodGet, "execution.list",
 		api.ExecutionListRequest{ProjectID: instance.projectID})
 	instance.requireAllowed(t, harness.PersonaOperator, api.MethodGet, "execution.list",
@@ -506,8 +506,8 @@ func TestE2E_AC07Identity(t *testing.T) {
 			Operations:       []string{"git.read"},
 			ReportableEvents: []string{"git.ref.updated"},
 		})
-	instance.requireForbidden(t, harness.PersonaReviewer, api.MethodPost, "task.create",
-		api.TaskCreateRequest{ProjectID: instance.projectID, Title: "ac07-refused-task"})
+	instance.requireForbidden(t, harness.PersonaReviewer, api.MethodPost, "thread.create",
+		api.ThreadCreateRequest{ProjectID: instance.projectID, Title: "ac07-refused-task"})
 	instance.requireForbidden(t, harness.PersonaOperator, api.MethodPut, "secret.write",
 		api.SecretWriteRequest{ProjectID: instance.projectID, SecretID: "AC07_REFUSED_SECRET", Value: "refused"})
 	// The installation administrator persona explicitly holds engineer, reviewer
@@ -565,7 +565,7 @@ func TestE2E_AC07Identity(t *testing.T) {
 	instance.record(t, "AC07", "7.4", "TestE2E_AC07Identity", nil, started, finished, nil)
 }
 
-// TestE2E_AC10OptionalCapabilities proves a plain task-free pipeline runs with
+// TestE2E_AC10OptionalCapabilities proves a plain thread-free pipeline runs with
 // no Git, gateway, agent or stored pipeline row, and that the documented test
 // profile's disabled model and tool surfaces fail closed rather than silently
 // succeeding. The Git surface is enabled on this installation, so the Git arm
@@ -591,8 +591,8 @@ func TestE2E_AC10OptionalCapabilities(t *testing.T) {
 	admitted := instance.smokeStartInline(ctx, t, engineer, document, instance.key("ac10-plain"))
 	final := instance.smokeWaitComplete(ctx, t, engineer, admitted.ExecutionID, 6*time.Minute)
 	requireSucceeded(t, final)
-	if final.PipelineID != "" || final.TaskID != "" {
-		t.Fatalf("plain execution identity = pipeline %q task %q; want both empty", final.PipelineID, final.TaskID)
+	if final.PipelineID != "" || final.ThreadID != "" {
+		t.Fatalf("plain execution identity = pipeline %q task %q; want both empty", final.PipelineID, final.ThreadID)
 	}
 	if len(final.Actions) != 1 || final.Actions[0].Name != "ac10-plain" {
 		t.Fatalf("plain execution actions = %+v; want exactly ac10-plain", final.Actions)
@@ -791,8 +791,8 @@ func TestE2E_AC19AuthorizationVerification(t *testing.T) {
 		api.ExecutionListRequest{ProjectID: instance.projectID})
 	instance.requireAllowed(t, harness.PersonaOperator, api.MethodGet, "pipeline.list",
 		api.PipelineListRequest{ProjectID: instance.projectID})
-	instance.requireForbidden(t, harness.PersonaReviewer, api.MethodPost, "task.create",
-		api.TaskCreateRequest{ProjectID: instance.projectID, Title: "ac19-refused-task"})
+	instance.requireForbidden(t, harness.PersonaReviewer, api.MethodPost, "thread.create",
+		api.ThreadCreateRequest{ProjectID: instance.projectID, Title: "ac19-refused-task"})
 	instance.requireForbidden(t, harness.PersonaOperator, api.MethodPut, "secret.write",
 		api.SecretWriteRequest{ProjectID: instance.projectID, SecretID: "AC19_REFUSED_SECRET", Value: "refused"})
 	instance.requireForbidden(t, harness.PersonaEngineer, api.MethodPost, "resource.binding.register",

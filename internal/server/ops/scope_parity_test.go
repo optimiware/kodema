@@ -38,21 +38,21 @@ func TestScopeRules(t *testing.T) {
 	foreignTask := createTaskInProjectB(t, h)
 
 	t.Run("foreign row is not_found", func(t *testing.T) {
-		_, err := h.invoke(t, testToken, "task.read", `{}`, map[string]string{"task": foreignTask})
+		_, err := h.invoke(t, testToken, "thread.read", `{}`, map[string]string{"thread": foreignTask})
 		if class, ok := fault.ClassOf(err); !ok || class != fault.NotFound {
 			t.Fatalf("foreign task read = %v; want not_found", err)
 		}
 	})
 
 	t.Run("tenant-wide principal resolves owning project by resource id", func(t *testing.T) {
-		read, err := h.invoke(t, "token-admin", "task.read", `{}`, map[string]string{"task": foreignTask})
+		read, err := h.invoke(t, "token-admin", "thread.read", `{}`, map[string]string{"thread": foreignTask})
 		if err != nil {
 			t.Fatalf("tenant-wide id-only read: %v", err)
 		}
-		var result api.TaskReadResult
+		var result api.ThreadReadResult
 		decodeResult(t, read, &result)
-		if result.TaskID != foreignTask {
-			t.Fatalf("task_id = %q; want %q", result.TaskID, foreignTask)
+		if result.ThreadID != foreignTask {
+			t.Fatalf("thread_id = %q; want %q", result.ThreadID, foreignTask)
 		}
 	})
 
@@ -75,7 +75,7 @@ func TestScopeRules(t *testing.T) {
 		otherProject := tenancy.Scope{TenantID: "tenant-b", ProjectID: "project-z"}
 		if _, err := h.store.Execute(context.Background(), otherProject, store.Unit{
 			Writes: []store.Write{{
-				Table:  "tasks",
+				Table:  "threads",
 				ID:     "task-other-tenant",
 				Insert: true,
 				Values: map[string]any{
@@ -90,7 +90,7 @@ func TestScopeRules(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed foreign tenant task: %v", err)
 		}
-		_, err := h.invoke(t, "token-admin", "task.read", `{}`, map[string]string{"task": "task-other-tenant"})
+		_, err := h.invoke(t, "token-admin", "thread.read", `{}`, map[string]string{"thread": "task-other-tenant"})
 		if class, ok := fault.ClassOf(err); !ok || class != fault.NotFound {
 			t.Fatalf("foreign-tenant task read = %v; want not_found", err)
 		}
@@ -101,9 +101,9 @@ func TestScopeRules(t *testing.T) {
 		if class, ok := fault.ClassOf(err); !ok || class != fault.InvalidInput {
 			t.Fatalf("tenant-wide actor.verify = %v; want invalid_input", err)
 		}
-		_, err = h.invoke(t, "token-admin", "task.read", `{}`, nil)
+		_, err = h.invoke(t, "token-admin", "thread.read", `{}`, nil)
 		if class, ok := fault.ClassOf(err); !ok || class != fault.InvalidInput {
-			t.Fatalf("tenant-wide MCP task.read without task_id = %v; want invalid_input", err)
+			t.Fatalf("tenant-wide MCP thread.read without thread_id = %v; want invalid_input", err)
 		}
 	})
 
@@ -117,9 +117,9 @@ func TestScopeRules(t *testing.T) {
 	})
 
 	t.Run("route parameter fills an omitted field", func(t *testing.T) {
-		read, err := h.invoke(t, testToken, "task.read", `{}`, map[string]string{"task": foreignTask})
+		read, err := h.invoke(t, testToken, "thread.read", `{}`, map[string]string{"thread": foreignTask})
 		// The engineer is project-scoped, so the row is foreign; the point is
-		// that the route supplied task_id and the handler reached the service.
+		// that the route supplied thread_id and the handler reached the service.
 		if class, ok := fault.ClassOf(err); !ok || class != fault.NotFound {
 			t.Fatalf("route-filled read = %v; want not_found (service reached)", err)
 		}
@@ -127,14 +127,14 @@ func TestScopeRules(t *testing.T) {
 	})
 
 	t.Run("canonical field disagrees with the route", func(t *testing.T) {
-		_, err := h.invoke(t, testToken, "task.read", `{"task_id":"task-other"}`, map[string]string{"task": foreignTask})
+		_, err := h.invoke(t, testToken, "thread.read", `{"thread_id":"task-other"}`, map[string]string{"thread": foreignTask})
 		if class, ok := fault.ClassOf(err); !ok || class != fault.InvalidInput {
 			t.Fatalf("route/body disagreement = %v; want invalid_input", err)
 		}
 	})
 
 	t.Run("route-named body field disagrees", func(t *testing.T) {
-		_, err := h.invoke(t, testToken, "task.read", `{"task":"task-other"}`, map[string]string{"task": foreignTask})
+		_, err := h.invoke(t, testToken, "thread.read", `{"thread":"task-other"}`, map[string]string{"thread": foreignTask})
 		if class, ok := fault.ClassOf(err); !ok || class != fault.InvalidInput {
 			t.Fatalf("route/body disagreement = %v; want invalid_input", err)
 		}
@@ -145,7 +145,7 @@ func TestScopeRules(t *testing.T) {
 // result body.
 func TestRESTAndMCPParity(t *testing.T) {
 	h := newHarness(t)
-	taskID := createTaskInProjectB(t, h)
+	threadID := createTaskInProjectB(t, h)
 
 	restEdge, err := httpapi.NewEdge(h.router)
 	if err != nil {
@@ -160,7 +160,7 @@ func TestRESTAndMCPParity(t *testing.T) {
 	}
 
 	// The tenant-wide admin names the project; both edges address project-b.
-	restRequest, err := http.NewRequest(http.MethodGet, "/api/v1/tasks/"+taskID, bytes.NewReader([]byte(`{}`)))
+	restRequest, err := http.NewRequest(http.MethodGet, "/api/v1/threads/"+threadID, bytes.NewReader([]byte(`{}`)))
 	if err != nil {
 		t.Fatalf("build REST request: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestRESTAndMCPParity(t *testing.T) {
 		t.Fatalf("decode REST result: %v", err)
 	}
 
-	arguments, err := json.Marshal(map[string]any{"input": map[string]any{"task_id": taskID}})
+	arguments, err := json.Marshal(map[string]any{"input": map[string]any{"thread_id": threadID}})
 	if err != nil {
 		t.Fatalf("marshal MCP arguments: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestRESTAndMCPParity(t *testing.T) {
 		"jsonrpc": "2.0",
 		"id":      1,
 		"method":  "tools/call",
-		"params":  map[string]any{"name": "task.read", "arguments": json.RawMessage(arguments)},
+		"params":  map[string]any{"name": "thread.read", "arguments": json.RawMessage(arguments)},
 	})
 	if err != nil {
 		t.Fatalf("marshal MCP request: %v", err)
@@ -486,15 +486,15 @@ func TestTenantScopedEnforcingServiceVerifyAndReportScope(t *testing.T) {
 // createTaskInProjectB creates one task in project-b as the tenant-wide admin.
 func createTaskInProjectB(t *testing.T, h *harness) string {
 	t.Helper()
-	created, err := h.invoke(t, "token-engineer-b", "task.create", jsonBody(t, map[string]any{
+	created, err := h.invoke(t, "token-engineer-b", "thread.create", jsonBody(t, map[string]any{
 		"title": "foreign task",
 	}), map[string]string{"project": "project-b"})
 	if err != nil {
-		t.Fatalf("task.create in project-b: %v", err)
+		t.Fatalf("thread.create in project-b: %v", err)
 	}
-	var result api.TaskCreateResult
+	var result api.ThreadCreateResult
 	decodeResult(t, created, &result)
-	return result.TaskID
+	return result.ThreadID
 }
 
 // responseRecorder is an in-process http.ResponseWriter.

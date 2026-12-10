@@ -111,7 +111,7 @@ func (s *Store) Load(ctx context.Context, scope tenancy.Scope, executionID id.Ex
 
 // LoadWithAdmitted returns both the scoped kernel execution aggregate and its
 // decoded admitted snapshot document so callers (such as task execution
-// readers) can observe admission-time settings like CompletesTask without
+// readers) can observe admission-time settings like CompletesThread without
 // re-reading the execution row.
 func (s *Store) LoadWithAdmitted(ctx context.Context, scope tenancy.Scope, executionID id.ExecutionID) (engine.Execution, snapshotdoc.Admitted, error) {
 	if err := ctx.Err(); err != nil {
@@ -591,8 +591,8 @@ func (s *Store) List(ctx context.Context, scope tenancy.Scope, filter execution.
 		After:   filter.Cursor,
 		Limit:   limit,
 	}
-	if filter.TaskID != "" {
-		query.Equals["task_id"] = string(filter.TaskID)
+	if filter.ThreadID != "" {
+		query.Equals["thread_id"] = string(filter.ThreadID)
 	}
 	if filter.PipelineID != "" {
 		query.Equals["pipeline_id"] = string(filter.PipelineID)
@@ -635,7 +635,7 @@ func view(scope tenancy.Scope, row store.Row, aggregate engine.Execution, admitt
 	if err != nil {
 		return execution.View{}, err
 	}
-	taskID, err := rowString(row.Values, "task_id")
+	threadID, err := rowString(row.Values, "thread_id")
 	if err != nil {
 		return execution.View{}, err
 	}
@@ -661,7 +661,7 @@ func view(scope tenancy.Scope, row store.Row, aggregate engine.Execution, admitt
 	projection := execution.View{
 		Owner:         scope,
 		ExecutionID:   aggregate.ID,
-		TaskID:        id.TaskID(taskID),
+		ThreadID:      id.ThreadID(threadID),
 		PipelineID:    pipeline.PipelineID(pipelineID),
 		StartedBy:     admitted.StartedBy,
 		Inputs:        inputs,
@@ -674,8 +674,8 @@ func view(scope tenancy.Scope, row store.Row, aggregate engine.Execution, admitt
 		Cleanup:       aggregate.Cleanup,
 		Failure:       aggregate.Failure,
 	}
-	if aggregate.Snapshot != nil && projection.TaskID == "" {
-		projection.TaskID = aggregate.Snapshot.TaskID()
+	if aggregate.Snapshot != nil && projection.ThreadID == "" {
+		projection.ThreadID = aggregate.Snapshot.ThreadID()
 	}
 	projection.Actions = make([]execution.ActionView, 0, len(aggregate.Actions))
 	for _, action := range aggregate.Actions {

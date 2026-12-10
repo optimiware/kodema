@@ -44,7 +44,7 @@ func TestHTTPTransportPublishThreadFrameRoomAndEphemeral(t *testing.T) {
 
 		res, err := tr.PublishThreadFrame(context.Background(), client.ThreadPublishOptions{
 			ProjectID: "proj-1",
-			TaskID:    "task-1",
+			ThreadID:  "task-1",
 			Request: api.ThreadPublishRequest{
 				ID:       "frame-1",
 				Kind:     api.ThreadKindChat,
@@ -68,8 +68,8 @@ func TestHTTPTransportPublishThreadFrameRoomAndEphemeral(t *testing.T) {
 		if reqs[0].method != http.MethodPost {
 			t.Fatalf("method = %q; want POST", reqs[0].method)
 		}
-		if reqs[0].url.Path != "/api/v1/projects/proj-1/tasks/task-1/thread" {
-			t.Fatalf("path = %q; want /api/v1/projects/proj-1/tasks/task-1/thread", reqs[0].url.Path)
+		if reqs[0].url.Path != "/api/v1/projects/proj-1/threads/task-1/frames" {
+			t.Fatalf("path = %q; want /api/v1/projects/proj-1/threads/task-1/frames", reqs[0].url.Path)
 		}
 		if reqs[0].url.RawQuery != "" {
 			t.Fatalf("query = %q; want empty", reqs[0].url.RawQuery)
@@ -113,7 +113,7 @@ func TestHTTPTransportPublishThreadFrameRoomAndEphemeral(t *testing.T) {
 
 		res, err := tr.PublishThreadFrame(context.Background(), client.ThreadPublishOptions{
 			ProjectID: "proj-1",
-			TaskID:    "task-1",
+			ThreadID:  "task-1",
 			Ephemeral: true,
 			Request: api.ThreadPublishRequest{
 				Kind: api.ThreadLiveKindDelta,
@@ -132,8 +132,8 @@ func TestHTTPTransportPublishThreadFrameRoomAndEphemeral(t *testing.T) {
 		if len(reqs) != 1 {
 			t.Fatalf("requests = %d; want 1", len(reqs))
 		}
-		if reqs[0].url.Path != "/api/v1/projects/proj-1/tasks/task-1/thread" {
-			t.Fatalf("path = %q; want /api/v1/projects/proj-1/tasks/task-1/thread", reqs[0].url.Path)
+		if reqs[0].url.Path != "/api/v1/projects/proj-1/threads/task-1/frames" {
+			t.Fatalf("path = %q; want /api/v1/projects/proj-1/threads/task-1/frames", reqs[0].url.Path)
 		}
 		if reqs[0].url.Query().Get("ephemeral") != "true" {
 			t.Fatalf("query = %q; want ephemeral=true", reqs[0].url.RawQuery)
@@ -176,7 +176,7 @@ func TestHTTPTransportPublishThreadFrameRetryRules(t *testing.T) {
 
 		res, err := tr.PublishThreadFrame(context.Background(), client.ThreadPublishOptions{
 			ProjectID: "proj-1",
-			TaskID:    "task-1",
+			ThreadID:  "task-1",
 			Request: api.ThreadPublishRequest{
 				ID:   "msg-1",
 				Kind: api.ThreadKindAgent,
@@ -240,7 +240,7 @@ func TestHTTPTransportPublishThreadFrameRetryRules(t *testing.T) {
 
 				_, err := tr.PublishThreadFrame(context.Background(), client.ThreadPublishOptions{
 					ProjectID: "proj-1",
-					TaskID:    "task-1",
+					ThreadID:  "task-1",
 					Request: api.ThreadPublishRequest{
 						Kind: api.ThreadKindChat,
 						Body: "non-idempotent",
@@ -290,7 +290,7 @@ func TestHTTPTransportPublishThreadFrameRetryRules(t *testing.T) {
 
 				_, err := tr.PublishThreadFrame(context.Background(), client.ThreadPublishOptions{
 					ProjectID: "proj-1",
-					TaskID:    "task-1",
+					ThreadID:  "task-1",
 					Ephemeral: true,
 					Request: api.ThreadPublishRequest{
 						Kind: api.ThreadLiveKindPresence,
@@ -395,7 +395,7 @@ func TestHTTPTransportPublishThreadFrameErrorPropagationAndRedirects(t *testing.
 
 			_, err := tr.PublishThreadFrame(context.Background(), client.ThreadPublishOptions{
 				ProjectID: "proj-1",
-				TaskID:    "task-1",
+				ThreadID:  "task-1",
 				Request: api.ThreadPublishRequest{
 					ID:   "msg-err",
 					Kind: api.ThreadKindChat,
@@ -420,7 +420,7 @@ func TestHTTPTransportPublishThreadFrameErrorPropagationAndRedirects(t *testing.
 func TestHTTPTransportPublishThreadFrameValidation(t *testing.T) {
 	validOpts := client.ThreadPublishOptions{
 		ProjectID: "proj-1",
-		TaskID:    "task-1",
+		ThreadID:  "task-1",
 		Request: api.ThreadPublishRequest{
 			ID:   "f1",
 			Kind: api.ThreadKindChat,
@@ -443,7 +443,7 @@ func TestHTTPTransportPublishThreadFrameValidation(t *testing.T) {
 			},
 			opts: client.ThreadPublishOptions{
 				ProjectID: "../escape",
-				TaskID:    "task-1",
+				ThreadID:  "task-1",
 				Request:   api.ThreadPublishRequest{Kind: api.ThreadKindChat, Body: "hi"},
 			},
 		},
@@ -457,7 +457,7 @@ func TestHTTPTransportPublishThreadFrameValidation(t *testing.T) {
 			},
 			opts: client.ThreadPublishOptions{
 				ProjectID: "proj-1",
-				TaskID:    "",
+				ThreadID:  "",
 				Request:   api.ThreadPublishRequest{Kind: api.ThreadKindChat, Body: "hi"},
 			},
 		},
@@ -471,7 +471,7 @@ func TestHTTPTransportPublishThreadFrameValidation(t *testing.T) {
 			},
 			opts: client.ThreadPublishOptions{
 				ProjectID: "proj-1",
-				TaskID:    "task-1",
+				ThreadID:  "task-1",
 				Request:   api.ThreadPublishRequest{Kind: "bogus"},
 			},
 		},
@@ -485,7 +485,7 @@ func TestHTTPTransportPublishThreadFrameValidation(t *testing.T) {
 			},
 			opts: client.ThreadPublishOptions{
 				ProjectID: "proj-1",
-				TaskID:    "task-1",
+				ThreadID:  "task-1",
 				Ephemeral: true,
 				Request:   api.ThreadPublishRequest{ID: "not-allowed", Kind: api.ThreadLiveKindDelta, Body: "x"},
 			},
@@ -613,7 +613,7 @@ func TestHTTPTransportStreamThreadAllEventTypesAndSettledNoReconnect(t *testing.
 	defer cancel()
 	stream, err := tr.StreamThread(ctx, client.ThreadStreamRequest{
 		ProjectID:   "proj-1",
-		TaskID:      "task-1",
+		ThreadID:    "task-1",
 		AfterSeq:    0,
 		IncludeLive: true,
 	})
@@ -622,7 +622,7 @@ func TestHTTPTransportStreamThreadAllEventTypesAndSettledNoReconnect(t *testing.
 	}
 	defer stream.Close()
 
-	if gotURL != "https://api.kodema.example/api/v1/projects/proj-1/tasks/task-1/thread/stream?live=true" {
+	if gotURL != "https://api.kodema.example/api/v1/projects/proj-1/threads/task-1/stream?live=true" {
 		t.Fatalf("initial URL = %q; want live=true without after_seq", gotURL)
 	}
 	if gotLastID != "" {
@@ -791,7 +791,7 @@ func TestHTTPTransportStreamThreadReconnectDedupeAndAuthRefresh(t *testing.T) {
 	defer cancel()
 	stream, err := tr.StreamThread(ctx, client.ThreadStreamRequest{
 		ProjectID:   "proj-1",
-		TaskID:      "task-1",
+		ThreadID:    "task-1",
 		AfterSeq:    5,
 		IncludeLive: false,
 	})
@@ -897,7 +897,7 @@ func TestHTTPTransportStreamThreadCaughtUpAdvancesSeqAcrossReconnect(t *testing.
 	defer cancel()
 	stream, err := tr.StreamThread(ctx, client.ThreadStreamRequest{
 		ProjectID: "proj-1",
-		TaskID:    "task-1",
+		ThreadID:  "task-1",
 	})
 	if err != nil {
 		t.Fatalf("StreamThread: %v", err)
@@ -995,7 +995,7 @@ func TestHTTPTransportStreamThreadPermanentAndRetryableErrors(t *testing.T) {
 			defer cancel()
 			_, err := tr.StreamThread(ctx, client.ThreadStreamRequest{
 				ProjectID: "proj-1",
-				TaskID:    "task-1",
+				ThreadID:  "task-1",
 			})
 			if class, ok := fault.ClassOf(err); !ok || class != tc.wantClass {
 				t.Fatalf("err = %v (class=%v); want %v", err, class, tc.wantClass)
@@ -1023,7 +1023,7 @@ func TestHTTPTransportStreamThreadEdgeCasesAndBackoff(t *testing.T) {
 		}
 		_, err := tr.StreamThread(context.Background(), client.ThreadStreamRequest{
 			ProjectID: "proj-1",
-			TaskID:    "../bad",
+			ThreadID:  "../bad",
 		})
 		if class, ok := fault.ClassOf(err); !ok || class != fault.InvalidInput {
 			t.Fatalf("err = %v (class=%v); want invalid_input", err, class)
@@ -1072,7 +1072,7 @@ func TestHTTPTransportStreamThreadEdgeCasesAndBackoff(t *testing.T) {
 				}
 				_, err := tr.StreamThread(context.Background(), client.ThreadStreamRequest{
 					ProjectID: "proj-1",
-					TaskID:    "task-1",
+					ThreadID:  "task-1",
 				})
 				if class, ok := fault.ClassOf(err); !ok || class != fault.InternalFailure {
 					t.Fatalf("err = %v (class=%v); want internal_failure", err, class)
@@ -1103,7 +1103,7 @@ func TestHTTPTransportStreamThreadEdgeCasesAndBackoff(t *testing.T) {
 		}
 		stream, err := tr.StreamThread(context.Background(), client.ThreadStreamRequest{
 			ProjectID: "proj-1",
-			TaskID:    "task-1",
+			ThreadID:  "task-1",
 		})
 		if err != nil {
 			t.Fatalf("StreamThread: %v", err)
@@ -1168,7 +1168,7 @@ func TestHTTPTransportStreamThreadEdgeCasesAndBackoff(t *testing.T) {
 		defer cancel()
 		stream, err := tr.StreamThread(ctx, client.ThreadStreamRequest{
 			ProjectID: "proj-1",
-			TaskID:    "task-1",
+			ThreadID:  "task-1",
 		})
 		if err != nil {
 			t.Fatalf("StreamThread: %v", err)
@@ -1219,7 +1219,7 @@ func TestHTTPTransportStreamThreadCancelAndCloseConcurrency(t *testing.T) {
 
 		stream, err := tr.StreamThread(context.Background(), client.ThreadStreamRequest{
 			ProjectID: "proj-1",
-			TaskID:    "task-1",
+			ThreadID:  "task-1",
 		})
 		if err != nil {
 			t.Fatalf("StreamThread: %v", err)
@@ -1277,7 +1277,7 @@ func TestHTTPTransportStreamThreadCancelAndCloseConcurrency(t *testing.T) {
 
 		stream, err := tr.StreamThread(context.Background(), client.ThreadStreamRequest{
 			ProjectID: "proj-1",
-			TaskID:    "task-1",
+			ThreadID:  "task-1",
 		})
 		if err != nil {
 			t.Fatalf("StreamThread: %v", err)
@@ -1335,7 +1335,7 @@ func TestHTTPTransportStreamThreadCancelAndCloseConcurrency(t *testing.T) {
 
 		stream, err := tr.StreamThread(context.Background(), client.ThreadStreamRequest{
 			ProjectID: "proj-1",
-			TaskID:    "task-1",
+			ThreadID:  "task-1",
 		})
 		if err != nil {
 			t.Fatalf("StreamThread: %v", err)

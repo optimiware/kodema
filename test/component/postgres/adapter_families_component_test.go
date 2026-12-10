@@ -171,11 +171,11 @@ func TestOwnershipReaderAdapterOnPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ownership: %v%s", err, pgtest.CauseText(err))
 	}
-	if ownership.TaskID != "task-1" || ownership.CurrentExecution != "execution-1" {
+	if ownership.ThreadID != "task-1" || ownership.CurrentExecution != "execution-1" {
 		t.Fatalf("ownership = %+v; want task-1/execution-1", ownership)
 	}
 	if _, err := reader.Ownership(ctx, scope, "execution-2"); !adapterClass(err, fault.NotFound) {
-		t.Fatalf("task-free execution error = %v; want not_found", err)
+		t.Fatalf("thread-free execution error = %v; want not_found", err)
 	}
 	if _, err := reader.Ownership(ctx, pgtest.Scope("tenant-2", "project-2"), "execution-1"); !adapterClass(err, fault.NotFound) {
 		t.Fatalf("cross-scope ownership error = %v; want not_found", err)
@@ -322,7 +322,7 @@ func TestPlatformExecutionReaderAdapterOnPostgreSQL(t *testing.T) {
 	shard.SeedExecution(ctx, scope, "execution-1", "running", 3, "", "")
 	deadline := pgtest.FixtureTime.Add(2 * time.Minute)
 	shard.SeedRunningAction(ctx, scope, "action-1", "execution-1", 0, deadline)
-	reader, err := platform.NewExecutionReader(adapterController(t, shard), fixedPermission{permission: authorize.ExecOwnTaskContent})
+	reader, err := platform.NewExecutionReader(adapterController(t, shard), fixedPermission{permission: authorize.ExecOwnThreadContent})
 	if err != nil {
 		t.Fatalf("NewExecutionReader: %v", err)
 	}
@@ -333,7 +333,7 @@ func TestPlatformExecutionReaderAdapterOnPostgreSQL(t *testing.T) {
 	if admitted.ExecutionID != "execution-1" || admitted.ActionID != "action-1" ||
 		admitted.Principal.ID != "principal-1" || admitted.Principal.Kind != identity.KindExecution ||
 		!admitted.Principal.Enabled || admitted.Principal.Scope != scope || admitted.Principal.Version != 3 ||
-		admitted.Permission != authorize.ExecOwnTaskContent || !admitted.Deadline.Equal(deadline) {
+		admitted.Permission != authorize.ExecOwnThreadContent || !admitted.Deadline.Equal(deadline) {
 		t.Fatalf("admitted execution = %+v; want exact execution/action/principal facts", admitted)
 	}
 	if _, err := reader.ReadExecution(ctx, "execution-missing"); !adapterClass(err, fault.NotFound) {
@@ -418,15 +418,15 @@ func TestInboxAdapterOnPostgreSQL(t *testing.T) {
 			if item.Version != 1 || item.ActionID != "action-1" {
 				t.Fatalf("request item = %+v; want action-1 at version 1", item)
 			}
-		case inbox.KindWaitingTask:
-			if item.TaskID != "task-1" || item.Version != 1 {
+		case inbox.KindWaitingThread:
+			if item.ThreadID != "task-1" || item.Version != 1 {
 				t.Fatalf("waiting item = %+v; want task-1 at question version 1", item)
 			}
-		case inbox.KindFailedTask:
-			if item.TaskID != "task-2" || item.Version != 4 {
+		case inbox.KindFailedThread:
+			if item.ThreadID != "task-2" || item.Version != 4 {
 				t.Fatalf("failed item = %+v; want task-2 at lifecycle version 4", item)
 			}
-			// A failed_task item names only the task; the execution
+			// A failed_thread item names only the task; the execution
 			// identity stays local to the authoritative state lookup.
 			if item.ExecutionID != "" || item.ActionID != "" || item.QuestionID != "" ||
 				item.Question != "" || len(item.References) != 0 || item.LifecycleVersion != 0 ||
@@ -435,7 +435,7 @@ func TestInboxAdapterOnPostgreSQL(t *testing.T) {
 			}
 		}
 	}
-	if !seen[inbox.KindRequest] || !seen[inbox.KindWaitingTask] || !seen[inbox.KindFailedTask] {
+	if !seen[inbox.KindRequest] || !seen[inbox.KindWaitingThread] || !seen[inbox.KindFailedThread] {
 		t.Fatalf("inbox kinds = %v; want all three", seen)
 	}
 	// A human without the operator role never sees a failed task, even in the
@@ -444,7 +444,7 @@ func TestInboxAdapterOnPostgreSQL(t *testing.T) {
 	reviewerOnly.ID = "principal-reviewer"
 	reviewerOnly.Roles = []tenancy.Role{tenancy.RoleReviewer}
 	if page, err := adapter.Query(ctx, inbox.Query{
-		Scope: scope, Principal: reviewerOnly, Kinds: []inbox.Kind{inbox.KindFailedTask},
+		Scope: scope, Principal: reviewerOnly, Kinds: []inbox.Kind{inbox.KindFailedThread},
 	}); err != nil {
 		t.Fatalf("reviewer-only Inbox.Query: %v%s", err, pgtest.CauseText(err))
 	} else if len(page.Items) != 0 {
@@ -465,7 +465,7 @@ func TestInboxAdapterOnPostgreSQL(t *testing.T) {
 			t.Fatalf("paged inbox returned %d items for limit 2", len(page.Items))
 		}
 		for _, item := range page.Items {
-			key := string(item.Kind) + "/" + string(item.TaskID) + "/" + string(item.ActionID)
+			key := string(item.Kind) + "/" + string(item.ThreadID) + "/" + string(item.ActionID)
 			paged[key]++
 			orderedKeys = append(orderedKeys, key)
 		}
@@ -480,7 +480,7 @@ func TestInboxAdapterOnPostgreSQL(t *testing.T) {
 	if len(paged) != 3 || pages != 2 {
 		t.Fatalf("paged inbox = %v over %d pages; want 3 unique items over 2 pages", paged, pages)
 	}
-	if fmt.Sprint(orderedKeys) != "[request//action-1 waiting_task/task-1/ failed_task/task-2/]" {
+	if fmt.Sprint(orderedKeys) != "[request//action-1 waiting_thread/task-1/ failed_thread/task-2/]" {
 		t.Fatalf("paged inbox order = %v; want request,waiting,failed at one instant", orderedKeys)
 	}
 	for key, count := range paged {
@@ -655,7 +655,7 @@ func TestEngineAdapterOnPostgreSQL(t *testing.T) {
 	// derived: applyPipelineAndCreateTask creates the first task of the
 	// deterministic integrationIDs generator, and the pipeline generator of
 	// newServiceEnv always allocates pipeline-1.
-	const taskID = id.TaskID("task-1")
+	const threadID = id.ThreadID("task-1")
 	engine := executionstore.NewEngine(adapterController(t, env.shard))
 	loaded, err := engine.Load(ctx, executionID)
 	if err != nil {
@@ -696,7 +696,7 @@ func TestEngineAdapterOnPostgreSQL(t *testing.T) {
 		`SELECT count(*)::text FROM events WHERE type = 'execution.started' AND subject_id = $1`,
 		1, "engine lifecycle event", string(executionID))
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "executions", map[string]any{"id": string(executionID)},
-		engineExecutionRow(taskID, executionID, "running", 2))
+		engineExecutionRow(threadID, executionID, "running", 2))
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "actions", map[string]any{"id": string(actionID)}, map[string]any{
 		"id": string(actionID), "execution_id": string(executionID), "tenant_id": "tenant-1", "project_id": "project-1",
 		"index": int64(0), "name": "build", "kind": "container", "state": "running", "version": int64(2),
@@ -738,11 +738,11 @@ func TestEngineAdapterOnPostgreSQL(t *testing.T) {
 // task service admitted and started: the digest, snapshot and workspace id are
 // the exact values the product derives from the admitted YAML and the execution
 // id. The row carries no credential, so the nonce and expiry are NULL.
-func engineExecutionRow(taskID id.TaskID, executionID id.ExecutionID, state string, version int64) map[string]any {
+func engineExecutionRow(threadID id.ThreadID, executionID id.ExecutionID, state string, version int64) map[string]any {
 	yaml := integrationPipelineYAML("echo v1")
 	return map[string]any{
 		"id": string(executionID), "tenant_id": "tenant-1", "project_id": "project-1",
-		"pipeline_id": "pipeline-1", "task_id": string(taskID),
+		"pipeline_id": "pipeline-1", "thread_id": string(threadID),
 		"principal_id": "execution-principal-1", "state": state, "version": version,
 		"yaml_sha256": pgtest.SHA256(yaml),
 		"snapshot": admittedSnapshot(admittedSnapshotWant{
@@ -763,7 +763,7 @@ func TestEngineCommitCleanupIntentOnPostgreSQL(t *testing.T) {
 	ctx := context.Background()
 	env := newServiceEnv(t)
 	executionID := startedExecution(t, env)
-	const taskID = id.TaskID("task-1")
+	const threadID = id.ThreadID("task-1")
 	engine := executionstore.NewEngine(adapterController(t, env.shard))
 	actionID := snapshotdoc.DeriveActionID(executionID, 0)
 	workspaceID := snapshotdoc.DeriveWorkspaceID(executionID)
@@ -799,7 +799,7 @@ func TestEngineCommitCleanupIntentOnPostgreSQL(t *testing.T) {
 		"state": "pending", "attempts": int64(0), "last_error": pgtest.NullValue, "next_retry_at": pgtest.FixtureTime,
 	})
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "executions", map[string]any{"id": string(executionID)},
-		engineExecutionRow(taskID, executionID, "cancelled", 2))
+		engineExecutionRow(threadID, executionID, "cancelled", 2))
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "actions", map[string]any{"id": string(actionID)}, map[string]any{
 		"id": string(actionID), "execution_id": string(executionID), "tenant_id": "tenant-1", "project_id": "project-1",
 		"index": int64(0), "name": "build", "kind": "container", "state": "cancelled", "version": int64(2),

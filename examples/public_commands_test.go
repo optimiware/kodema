@@ -33,10 +33,10 @@ const servedInputMarker = `--input="$(printf '`
 // TestTaskHandoffExampleUsesServedCodecs pins that every request body embedded
 // in the task handoff example decodes through the real public codecs. The
 // example teaches an operator how to call the served API, so a body that only
-// looks like a task request (for example `task`/`assignee` member names) is
+// looks like a task request (for example `thread`/`assignee` member names) is
 // a broken recipe: the strict codec would refuse it before any effect.
 func TestTaskHandoffExampleUsesServedCodecs(t *testing.T) {
-	const rel = "pipelines/task-handoff.yaml"
+	const rel = "pipelines/thread-handoff.yaml"
 	invocations := exampleServedInvocations(t, rel)
 	if len(invocations) == 0 {
 		t.Fatalf("%s embeds no `kodema call` request body", rel)
@@ -85,7 +85,7 @@ func TestTaskHandoffExampleUsesServedCodecs(t *testing.T) {
 			}
 		})
 	}
-	for _, operation := range []string{"task.read", "task.ask"} {
+	for _, operation := range []string{"thread.read", "thread.ask"} {
 		if !seen[operation] {
 			t.Fatalf("%s must embed a served %s request body", rel, operation)
 		}
@@ -94,11 +94,11 @@ func TestTaskHandoffExampleUsesServedCodecs(t *testing.T) {
 
 // TestExampleHandoffRetainsDurableReferencesAndVersion pins the handoff
 // invariants alongside the served request field names: the example persists
-// durable context first, reads the task lifecycle version from task.read (the
+// durable context first, reads the task lifecycle version from thread.read (the
 // task.json snapshot has none), asks with that exact expected version and
 // carries only durable commit/digest references.
 func TestExampleHandoffRetainsDurableReferencesAndVersion(t *testing.T) {
-	const rel = "pipelines/task-handoff.yaml"
+	const rel = "pipelines/thread-handoff.yaml"
 	decoded := decodeExample(t, rel)
 	if len(decoded.Actions) < 2 {
 		t.Fatalf("%s declares %d actions; want a persist action and an ask action", rel, len(decoded.Actions))
@@ -114,48 +114,48 @@ func TestExampleHandoffRetainsDurableReferencesAndVersion(t *testing.T) {
 	invocations := exampleServedInvocations(t, rel)
 	var askInvocation *servedInvocation
 	for index := range invocations {
-		if invocations[index].Operation == "task.ask" {
+		if invocations[index].Operation == "thread.ask" {
 			askInvocation = &invocations[index]
 			break
 		}
 	}
 	if askInvocation == nil {
-		t.Fatalf("%s embeds no task.ask request body", rel)
+		t.Fatalf("%s embeds no thread.ask request body", rel)
 	}
-	value, err := api.DecodeMCPOperationRequest("task.ask", json.RawMessage(askInvocation.Body))
+	value, err := api.DecodeMCPOperationRequest("thread.ask", json.RawMessage(askInvocation.Body))
 	if err != nil {
-		t.Fatalf("%s task.ask body %s does not decode through the served codec: %v", rel, askInvocation.Body, err)
+		t.Fatalf("%s thread.ask body %s does not decode through the served codec: %v", rel, askInvocation.Body, err)
 	}
-	request, ok := value.(api.TaskAskRequest)
+	request, ok := value.(api.ThreadAskRequest)
 	if !ok {
-		t.Fatalf("%s task.ask codec returned %T; want api.TaskAskRequest", rel, value)
+		t.Fatalf("%s thread.ask codec returned %T; want api.ThreadAskRequest", rel, value)
 	}
-	if request.TaskID == "" {
-		t.Fatalf("%s task.ask body must name the current task as task_id", rel)
+	if request.ThreadID == "" {
+		t.Fatalf("%s thread.ask body must name the current task as thread_id", rel)
 	}
 	if !strings.HasPrefix(request.Assignment, "role/") && !strings.HasPrefix(request.Assignment, "service/") {
-		t.Fatalf("%s task.ask assignment %q must use the role/<role> or service/<id> grammar", rel, request.Assignment)
+		t.Fatalf("%s thread.ask assignment %q must use the role/<role> or service/<id> grammar", rel, request.Assignment)
 	}
 	if len(request.References) != 2 {
-		t.Fatalf("%s task.ask references = %v; want the durable commit and digest references", rel, request.References)
+		t.Fatalf("%s thread.ask references = %v; want the durable commit and digest references", rel, request.References)
 	}
 	if !strings.HasPrefix(request.References[0], "commit=") || !strings.HasPrefix(request.References[1], "digest=") {
-		t.Fatalf("%s task.ask references = %v; want commit= then digest=", rel, request.References)
+		t.Fatalf("%s thread.ask references = %v; want commit= then digest=", rel, request.References)
 	}
 	// The printf argument order is the only binding between a durable value and
 	// its reference: commit takes the pushed context commit and digest takes the
 	// admitted digest input. A swapped argument pair must fail here.
 	if len(askInvocation.Arguments) != 3 {
-		t.Fatalf("%s task.ask printf has %d arguments; want task id, context commit and digest", rel, len(askInvocation.Arguments))
+		t.Fatalf("%s thread.ask printf has %d arguments; want task id, context commit and digest", rel, len(askInvocation.Arguments))
 	}
 	wantArguments := []string{
-		"$KODEMA_TASK",
+		"$KODEMA_THREAD",
 		"$(cat /kodema/outputs/persist/context_commit)",
 		"$(cat /kodema/inputs/digest)",
 	}
 	for index, want := range wantArguments {
 		if askInvocation.Arguments[index] != want {
-			t.Fatalf("%s task.ask printf argument %d = %q; want %q (commit <- context_commit output, digest <- digest input)", rel, index, askInvocation.Arguments[index], want)
+			t.Fatalf("%s thread.ask printf argument %d = %q; want %q (commit <- context_commit output, digest <- digest input)", rel, index, askInvocation.Arguments[index], want)
 		}
 	}
 
@@ -174,31 +174,31 @@ func TestExampleHandoffRetainsDurableReferencesAndVersion(t *testing.T) {
 		}
 	}
 	if !strings.Contains(commands, "/kodema/inputs/digest") {
-		t.Fatalf("%s task.ask must pass the admitted durable input /kodema/inputs/digest", rel)
+		t.Fatalf("%s thread.ask must pass the admitted durable input /kodema/inputs/digest", rel)
 	}
 	if !strings.Contains(commands, "/kodema/outputs/persist/context_commit") {
-		t.Fatalf("%s task.ask must pass the durable output /kodema/outputs/persist/context_commit", rel)
+		t.Fatalf("%s thread.ask must pass the durable output /kodema/outputs/persist/context_commit", rel)
 	}
-	readIndex := strings.Index(commands, "kodema call task.read")
-	askIndex := strings.Index(commands, "kodema call task.ask")
+	readIndex := strings.Index(commands, "kodema call thread.read")
+	askIndex := strings.Index(commands, "kodema call thread.ask")
 	if readIndex < 0 || askIndex < 0 || readIndex > askIndex {
 		t.Fatalf("%s must read the task before asking for it", rel)
 	}
 	if !strings.Contains(commands, `"lifecycle_version"`) {
 		t.Fatalf("%s must read the task lifecycle_version before asking", rel)
 	}
-	if !strings.Contains(commands, `--expected-version="$task_version"`) {
-		t.Fatalf("%s task.ask must pass the version read from task.read as --expected-version", rel)
+	if !strings.Contains(commands, `--expected-version="$thread_version"`) {
+		t.Fatalf("%s thread.ask must pass the version read from thread.read as --expected-version", rel)
 	}
-	if strings.Contains(commands, "/kodema/task.json") {
-		t.Fatalf("%s must not read the lifecycle version from the versionless /kodema/task.json snapshot", rel)
+	if strings.Contains(commands, "/kodema/thread.json") {
+		t.Fatalf("%s must not read the lifecycle version from the versionless /kodema/thread.json snapshot", rel)
 	}
-	if !strings.Contains(commands, `--idempotency-key="ask:${KODEMA_TASK}:$(cat /kodema/outputs/persist/context_commit)"`) {
-		t.Fatalf("%s task.ask must derive a stable --idempotency-key from $KODEMA_TASK and the durable context commit", rel)
+	if !strings.Contains(commands, `--idempotency-key="ask:${KODEMA_THREAD}:$(cat /kodema/outputs/persist/context_commit)"`) {
+		t.Fatalf("%s thread.ask must derive a stable --idempotency-key from $KODEMA_THREAD and the durable context commit", rel)
 	}
 	for _, disposable := range []string{"/workspace/", "file://", "/tmp/", "/var/tmp/"} {
 		if strings.Contains(commands, disposable) {
-			t.Fatalf("%s task.ask references disposable path %q; handoffs carry durable references", rel, disposable)
+			t.Fatalf("%s thread.ask references disposable path %q; handoffs carry durable references", rel, disposable)
 		}
 	}
 }
@@ -375,7 +375,7 @@ func renderServedInput(t *testing.T, rel, action, operation, format string, argu
 // the codecs only need a valid non-empty value to exercise the wire shape.
 func exampleArgumentValue(argument string, index int) string {
 	switch {
-	case argument == "$KODEMA_TASK":
+	case argument == "$KODEMA_THREAD":
 		return "task-handoff-1"
 	case strings.Contains(argument, "context_commit"):
 		return "0123456789abcdef0123456789abcdef01234567"
@@ -390,7 +390,7 @@ func exampleArgumentValue(argument string, index int) string {
 // field. The example bodies carry the same value, so REST binding agrees.
 func exampleRouteValue(field string) string {
 	switch field {
-	case "task_id":
+	case "thread_id":
 		return "task-handoff-1"
 	default:
 		return "example-route-value"
@@ -519,7 +519,7 @@ func TestAgentServiceConventionsUseServedCodecs(t *testing.T) {
 // taught in examples and runbooks are dispatched by the real CLI and decode
 // cleanly through the served MCP and REST codecs.
 func TestModernOnboardingCommandsAndCodecs(t *testing.T) {
-	for _, subcommand := range []string{"init", "use", "repo", "pipeline", "task", "agent", "step", "harness", "sandbox", "kv", "context", "docs"} {
+	for _, subcommand := range []string{"init", "use", "repo", "pipeline", "thread", "agent", "step", "harness", "sandbox", "kv", "context", "docs"} {
 		if !realKodemaSubcommand(t, subcommand) {
 			t.Fatalf("real CLI does not recognize documented subcommand %q", subcommand)
 		}
@@ -558,18 +558,18 @@ func TestModernOnboardingCommandsAndCodecs(t *testing.T) {
 		t.Fatalf("DecodeRESTRequest(repository.protect): %v", err)
 	}
 
-	commentBody, err := json.Marshal(api.TaskCommentRequest{
-		TaskID:     "task-thread-1",
+	commentBody, err := json.Marshal(api.ThreadCommentRequest{
+		ThreadID:   "task-thread-1",
 		Body:       "Focus on empty-cart edge cases",
 		References: []string{"kv://kv:sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
 	})
 	if err != nil {
-		t.Fatalf("marshal task.comment: %v", err)
+		t.Fatalf("marshal thread.comment: %v", err)
 	}
-	if _, err := api.DecodeMCPOperationRequest("task.comment", commentBody); err != nil {
-		t.Fatalf("DecodeMCPOperationRequest(task.comment): %v", err)
+	if _, err := api.DecodeMCPOperationRequest("thread.comment", commentBody); err != nil {
+		t.Fatalf("DecodeMCPOperationRequest(thread.comment): %v", err)
 	}
-	if _, err := api.DecodeRESTRequest("task.comment", commentBody, map[string]string{"task": "task-thread-1"}); err != nil {
-		t.Fatalf("DecodeRESTRequest(task.comment): %v", err)
+	if _, err := api.DecodeRESTRequest("thread.comment", commentBody, map[string]string{"thread": "task-thread-1"}); err != nil {
+		t.Fatalf("DecodeRESTRequest(thread.comment): %v", err)
 	}
 }

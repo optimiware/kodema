@@ -802,7 +802,7 @@ func SchemaDesign() Schema {
 					column("tenant_id", "text", false),
 					column("project_id", "text", false),
 					column("pipeline_id", "text", true),
-					column("task_id", "text", true),
+					column("thread_id", "text", true),
 					column("principal_id", "text", false),
 					column("state", "text", false),
 					column("version", "bigint", false),
@@ -817,7 +817,7 @@ func SchemaDesign() Schema {
 				ForeignKeys: []ForeignKey{
 					foreignKey("executions_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
 					foreignKey("executions_project", []string{"tenant_id", "project_id"}, "projects", []string{"tenant_id", "id"}),
-					foreignKey("executions_task", []string{"tenant_id", "project_id", "task_id"}, "tasks", []string{"tenant_id", "project_id", "id"}),
+					foreignKey("executions_thread", []string{"tenant_id", "project_id", "thread_id"}, "threads", []string{"tenant_id", "project_id", "id"}),
 				},
 				Unique: []UniqueConstraint{
 					unique("executions_scope_id", false, "tenant_id", "project_id", "id"),
@@ -889,7 +889,7 @@ func SchemaDesign() Schema {
 				ForceRowLevelSecurity: true,
 			},
 			{
-				Name:       "tasks",
+				Name:       "threads",
 				PrimaryKey: primaryKey("id"),
 				Columns: []Column{
 					column("id", "text", false),
@@ -918,31 +918,31 @@ func SchemaDesign() Schema {
 					column("created_at", "timestamptz", false),
 				},
 				ForeignKeys: []ForeignKey{
-					foreignKey("tasks_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
-					foreignKey("tasks_project", []string{"tenant_id", "project_id"}, "projects", []string{"tenant_id", "id"}),
-					foreignKey("tasks_parent", []string{"tenant_id", "project_id", "parent_id"}, "tasks", []string{"tenant_id", "project_id", "id"}),
+					foreignKey("threads_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
+					foreignKey("threads_project", []string{"tenant_id", "project_id"}, "projects", []string{"tenant_id", "id"}),
+					foreignKey("threads_parent", []string{"tenant_id", "project_id", "parent_id"}, "threads", []string{"tenant_id", "project_id", "id"}),
 				},
 				Unique: []UniqueConstraint{
-					unique("tasks_scope_id", false, "tenant_id", "project_id", "id"),
+					unique("threads_scope_id", false, "tenant_id", "project_id", "id"),
 				},
 				Checks: []Check{
-					check("tasks_state", "state IN ('open', 'waiting', 'done', 'cancelled')"),
-					check("tasks_question_pair", "(question_id IS NULL) = (question_version IS NULL)"),
-					check("tasks_no_self_parent", "parent_id IS NULL OR parent_id <> id"),
+					check("threads_state", "state IN ('open', 'waiting', 'done', 'cancelled')"),
+					check("threads_question_pair", "(question_id IS NULL) = (question_version IS NULL)"),
+					check("threads_no_self_parent", "parent_id IS NULL OR parent_id <> id"),
 				},
 				Indexes: []Index{
-					index("tasks_scope_state", false, "", "tenant_id", "project_id", "state"),
-					index("tasks_scope_parent", false, "", "tenant_id", "project_id", "parent_id"),
+					index("threads_scope_state", false, "", "tenant_id", "project_id", "state"),
+					index("threads_scope_parent", false, "", "tenant_id", "project_id", "parent_id"),
 				},
 				RowLevelSecurity:      true,
 				ForceRowLevelSecurity: true,
 			},
 			{
-				Name:       "task_messages",
+				Name:       "thread_messages",
 				PrimaryKey: primaryKey("id"),
 				Columns: []Column{
 					column("id", "text", false),
-					column("task_id", "text", false),
+					column("thread_id", "text", false),
 					column("tenant_id", "text", false),
 					column("project_id", "text", false),
 					column("author_id", "text", false),
@@ -951,9 +951,9 @@ func SchemaDesign() Schema {
 					column("refs", "jsonb", true),
 				},
 				ForeignKeys: []ForeignKey{
-					foreignKey("task_messages_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
-					foreignKey("task_messages_project", []string{"tenant_id", "project_id"}, "projects", []string{"tenant_id", "id"}),
-					foreignKey("task_messages_task", []string{"tenant_id", "project_id", "task_id"}, "tasks", []string{"tenant_id", "project_id", "id"}),
+					foreignKey("thread_messages_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
+					foreignKey("thread_messages_project", []string{"tenant_id", "project_id"}, "projects", []string{"tenant_id", "id"}),
+					foreignKey("thread_messages_thread", []string{"tenant_id", "project_id", "thread_id"}, "threads", []string{"tenant_id", "project_id", "id"}),
 				},
 				RowLevelSecurity:      true,
 				ForceRowLevelSecurity: true,
@@ -1275,7 +1275,7 @@ func SchemaDesign() Schema {
 					column("id", "text", false),
 					column("tenant_id", "text", false),
 					column("project_id", "text", false),
-					column("task_id", "text", true),
+					column("thread_id", "text", true),
 					column("execution_id", "text", false),
 					column("action_id", "text", false),
 					column("assignment", "text", false),
@@ -1292,7 +1292,7 @@ func SchemaDesign() Schema {
 				ForeignKeys: []ForeignKey{
 					foreignKey("approval_decisions_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
 					foreignKey("approval_decisions_project", []string{"tenant_id", "project_id"}, "projects", []string{"tenant_id", "id"}),
-					foreignKey("approval_decisions_task", []string{"tenant_id", "project_id", "task_id"}, "tasks", []string{"tenant_id", "project_id", "id"}),
+					foreignKey("approval_decisions_thread", []string{"tenant_id", "project_id", "thread_id"}, "threads", []string{"tenant_id", "project_id", "id"}),
 					foreignKey("approval_decisions_execution", []string{"tenant_id", "project_id", "execution_id"}, "executions", []string{"tenant_id", "project_id", "id"}),
 					foreignKey("approval_decisions_action", []string{"tenant_id", "project_id", "action_id"}, "actions", []string{"tenant_id", "project_id", "id"}),
 				},
@@ -1306,7 +1306,7 @@ func SchemaDesign() Schema {
 					check("approval_decisions_revocation_pair", "(revoked_at IS NULL) = (revoked_reason IS NULL)"),
 				},
 				Indexes: []Index{
-					index("approval_decisions_scope_task", false, "", "tenant_id", "project_id", "task_id"),
+					index("approval_decisions_scope_thread", false, "", "tenant_id", "project_id", "thread_id"),
 					index("approval_decisions_scope_execution", false, "", "tenant_id", "project_id", "execution_id"),
 				},
 				RowLevelSecurity:      true,
@@ -1739,7 +1739,7 @@ func (guard DeadlineGuard) Validate() error {
 
 // lockOrder is the single order every multi-table commit acquires locks in. It
 // names every table written by an atomic commit unit plus the ownership
-// parents those units lock first: task_messages (task ask/reply) and
+// parents those units lock first: thread_messages (task ask/reply) and
 // verifications (verified report) are included so no commit unit can acquire a
 // row outside the declared order. cleanup is the durable execution-cleanup
 // child and is locked after its execution parent.
@@ -1751,8 +1751,8 @@ func lockOrder() []string {
 		"services",
 		"resource_bindings",
 		"pipelines",
-		"tasks",
-		"task_messages",
+		"threads",
+		"thread_messages",
 		"executions",
 		"actions",
 		"cleanup",

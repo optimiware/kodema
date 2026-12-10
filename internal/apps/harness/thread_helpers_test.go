@@ -233,12 +233,12 @@ func TestGitWorktreeCommitAndPushNumstatFailureIsBestEffort(t *testing.T) {
 	}
 
 	repo := "org/repo.git"
-	taskID := "task-best-effort"
+	threadID := "task-best-effort"
 	checkout := WorktreeCheckout{
 		Repository:   repo,
-		TaskID:       taskID,
-		Branch:       "refs/heads/work/" + taskID,
-		WorktreePath: filepath.Join(mgr.worktreesDir, safeRepoSlug(repo), taskID),
+		ThreadID:     threadID,
+		Branch:       "refs/heads/work/" + threadID,
+		WorktreePath: filepath.Join(mgr.worktreesDir, safeRepoSlug(repo), threadID),
 		BaseCommit:   baseSHA,
 	}
 

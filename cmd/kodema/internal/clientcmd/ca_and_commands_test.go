@@ -68,7 +68,7 @@ func TestKodactlCAFileTrustsBothOIDCAndAPITransports(t *testing.T) {
 			_, _ = writer.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`))
 		default:
 			recorder.record(request)
-			payload, _ := json.Marshal(api.Result{Operation: "task.read", Body: json.RawMessage(`{"task_id":"task-1"}`)})
+			payload, _ := json.Marshal(api.Result{Operation: "thread.read", Body: json.RawMessage(`{"thread_id":"task-1"}`)})
 			writer.Header().Set("Content-Type", api.MediaType)
 			writer.WriteHeader(api.HTTPStatusSuccess)
 			_, _ = writer.Write(payload)
@@ -140,7 +140,7 @@ func TestKodactlCAFileTrustsBothOIDCAndAPITransports(t *testing.T) {
 	code, _, stderr = runEntry(t, []string{
 		"--url", apiServer.URL,
 		"--session", sessionPath,
-		"call", "task.read", `--input={"task_id":"task-1"}`,
+		"call", "thread.read", `--input={"thread_id":"task-1"}`,
 	}, deps)
 	if code != cli.ExitSuccess {
 		t.Fatalf("REST call with KODEMA_CA_FILE exit = %d; stderr=%q", code, stderr)
@@ -214,7 +214,7 @@ func TestKodactlRefusesInvalidCAFileBeforeNetwork(t *testing.T) {
 			code := run(context.Background(), []string{
 				"--ca-file", tc.path,
 				"--server", "https://kodema.example.com",
-				"call", "task.read",
+				"call", "thread.read",
 			}, &stdout, &stderr, deps)
 			if code != cli.ExitUsage {
 				t.Fatalf("exit = %d; want %d (stderr=%q)", code, cli.ExitUsage, stderr.String())

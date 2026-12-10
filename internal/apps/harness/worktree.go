@@ -139,15 +139,15 @@ func validateRemoteBaseURL(raw string) (string, error) {
 // Prepare ensures the project-scoped bare mirror is up to date and checks out
 // (or resumes) an isolated per-(repository, task) git worktree on
 // refs/heads/work/<task-id>.
-func (m *GitWorktreeManager) Prepare(ctx context.Context, repository, taskID, baseRef string) (WorktreeCheckout, error) {
+func (m *GitWorktreeManager) Prepare(ctx context.Context, repository, threadID, baseRef string) (WorktreeCheckout, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if !servicekit.ValidRepository(repository) {
 		return WorktreeCheckout{}, fmt.Errorf("repository %q is invalid", repository)
 	}
-	if !ValidSafePathSlug(taskID) {
-		return WorktreeCheckout{}, fmt.Errorf("task id %q is invalid for worktree", taskID)
+	if !ValidSafePathSlug(threadID) {
+		return WorktreeCheckout{}, fmt.Errorf("task id %q is invalid for worktree", threadID)
 	}
 	if baseRef == "" {
 		baseRef = DefaultBaseRef
@@ -159,7 +159,7 @@ func (m *GitWorktreeManager) Prepare(ctx context.Context, repository, taskID, ba
 	repoSlug := safeRepoSlug(repository)
 	mirrorPath := filepath.Join(m.reposDir, repoSlug+".git")
 	repoWorktreesDir := filepath.Join(m.worktreesDir, repoSlug)
-	worktreePath := filepath.Join(repoWorktreesDir, taskID)
+	worktreePath := filepath.Join(repoWorktreesDir, threadID)
 	if !isContainedPath(m.reposDir, mirrorPath) ||
 		!isContainedPath(m.worktreesDir, repoWorktreesDir) ||
 		!isContainedPath(repoWorktreesDir, worktreePath) {
@@ -172,7 +172,7 @@ func (m *GitWorktreeManager) Prepare(ctx context.Context, repository, taskID, ba
 		return WorktreeCheckout{}, err
 	}
 
-	branchShort := "work/" + taskID
+	branchShort := "work/" + threadID
 	branchRef := "refs/heads/" + branchShort
 
 	mu := m.mirrorLock(repoSlug)
@@ -190,7 +190,7 @@ func (m *GitWorktreeManager) Prepare(ctx context.Context, repository, taskID, ba
 	if m.worktreeHealthy(ctx, worktreePath, mirrorPath, branchRef) {
 		return WorktreeCheckout{
 			Repository:   repository,
-			TaskID:       taskID,
+			ThreadID:     threadID,
 			Branch:       branchRef,
 			WorktreePath: worktreePath,
 			BaseCommit:   baseCommit,
@@ -217,7 +217,7 @@ func (m *GitWorktreeManager) Prepare(ctx context.Context, repository, taskID, ba
 
 	return WorktreeCheckout{
 		Repository:   repository,
-		TaskID:       taskID,
+		ThreadID:     threadID,
 		Branch:       branchRef,
 		WorktreePath: worktreePath,
 		BaseCommit:   baseCommit,
@@ -233,15 +233,15 @@ func (m *GitWorktreeManager) CommitAndPush(ctx context.Context, checkout Worktre
 	if !servicekit.ValidRepository(checkout.Repository) {
 		return WorktreePushResult{}, fmt.Errorf("checkout repository %q is invalid", checkout.Repository)
 	}
-	if !ValidSafePathSlug(checkout.TaskID) {
-		return WorktreePushResult{}, fmt.Errorf("checkout task id %q is invalid", checkout.TaskID)
+	if !ValidSafePathSlug(checkout.ThreadID) {
+		return WorktreePushResult{}, fmt.Errorf("checkout task id %q is invalid", checkout.ThreadID)
 	}
-	expectedBranch := "refs/heads/work/" + checkout.TaskID
+	expectedBranch := "refs/heads/work/" + checkout.ThreadID
 	if checkout.Branch != expectedBranch {
 		return WorktreePushResult{}, fmt.Errorf("checkout branch %q does not match %q", checkout.Branch, expectedBranch)
 	}
 	repoSlug := safeRepoSlug(checkout.Repository)
-	expectedWorktree := filepath.Join(m.worktreesDir, repoSlug, checkout.TaskID)
+	expectedWorktree := filepath.Join(m.worktreesDir, repoSlug, checkout.ThreadID)
 	if !isContainedPath(m.worktreesDir, checkout.WorktreePath) || filepath.Clean(checkout.WorktreePath) != expectedWorktree {
 		return WorktreePushResult{}, fmt.Errorf("checkout worktree path escapes expected repository task worktree")
 	}
@@ -265,7 +265,7 @@ func (m *GitWorktreeManager) CommitAndPush(ctx context.Context, checkout Worktre
 		if _, err := m.require(ctx, checkout.WorktreePath, nil, nil, "add", "-A"); err != nil {
 			return WorktreePushResult{}, fmt.Errorf("stage task worktree changes: %w", err)
 		}
-		msg := sanitizeCommitMessage(commitMessage, "harness: apply changes for "+checkout.TaskID)
+		msg := sanitizeCommitMessage(commitMessage, "harness: apply changes for "+checkout.ThreadID)
 		commitEnv := []string{
 			"GIT_AUTHOR_NAME=" + m.authorName,
 			"GIT_AUTHOR_EMAIL=" + m.authorEmail,
@@ -341,17 +341,17 @@ func ParseGitDiffNumstat(output string) (filesChanged, linesAdded, linesDeleted 
 }
 
 // Remove deletes an isolated task worktree cleanly.
-func (m *GitWorktreeManager) Remove(ctx context.Context, repository, taskID string) error {
+func (m *GitWorktreeManager) Remove(ctx context.Context, repository, threadID string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if !servicekit.ValidRepository(repository) || !ValidSafePathSlug(taskID) {
+	if !servicekit.ValidRepository(repository) || !ValidSafePathSlug(threadID) {
 		return fmt.Errorf("invalid repository or task id")
 	}
 	repoSlug := safeRepoSlug(repository)
 	mirrorPath := filepath.Join(m.reposDir, repoSlug+".git")
 	repoWorktreesDir := filepath.Join(m.worktreesDir, repoSlug)
-	worktreePath := filepath.Join(repoWorktreesDir, taskID)
+	worktreePath := filepath.Join(repoWorktreesDir, threadID)
 	if !isContainedPath(m.reposDir, mirrorPath) ||
 		!isContainedPath(m.worktreesDir, repoWorktreesDir) ||
 		!isContainedPath(repoWorktreesDir, worktreePath) {
