@@ -3,6 +3,7 @@ import test from "node:test";
 import { createOptimisticFrame, type ThreadFrame } from "@kodema/sdk";
 import {
   INITIAL_THREAD_ROOM_STATE,
+  foldThreadTimeline,
   threadRoomReducer,
 } from "../src/features/thread/threadState.js";
 
@@ -140,4 +141,88 @@ test("threadRoomReducer handles live_overflow and settled archival state", () =>
   assert.equal(state.settledInfo?.archive_ref, "kv://sha256:abcdef0123456789");
   assert.equal(state.deltas.length, 0);
   assert.equal(state.presence.length, 0);
+});
+
+test("foldThreadTimeline collapses duplicate execution and action CI frames in place", () => {
+  const frames: ThreadFrame[] = [
+    sampleFrame({ id: "f1", seq: 1, kind: "chat", body: "Start review" }),
+    sampleFrame({
+      id: "f2",
+      seq: 2,
+      ts: "2026-12-09T12:01:00Z",
+      kind: "ci",
+      author: "system",
+      body: "Execution execution-aaa running",
+      meta: { event: "execution.started", execution_id: "execution-aaa", state: "running" },
+    }),
+    sampleFrame({
+      id: "f3",
+      seq: 3,
+      ts: "2026-12-09T12:01:01Z",
+      kind: "ci",
+      author: "system",
+      body: "Action act-1 transitioned to running",
+      meta: {
+        event: "action.transition",
+        execution_id: "execution-aaa",
+        action_id: "act-1",
+        kind: "container",
+        state: "running",
+      },
+    }),
+    sampleFrame({ id: "f4", seq: 4, kind: "agent", author: "service/opencode", body: "Working..." }),
+    sampleFrame({
+      id: "f5",
+      seq: 5,
+      ts: "2026-12-09T12:02:00Z",
+      kind: "ci",
+      author: "system",
+      body: "Execution execution-aaa cancelled",
+      meta: { event: "execution.cancelled", execution_id: "execution-aaa", state: "cancelled" },
+    }),
+    sampleFrame({
+      id: "f6",
+      seq: 6,
+      ts: "2026-12-09T12:02:01Z",
+      kind: "ci",
+      author: "system",
+      body: "Action act-1 transitioned to cancelled",
+      meta: {
+        event: "action.transition",
+        execution_id: "execution-aaa",
+        action_id: "act-1",
+        kind: "container",
+        state: "cancelled",
+      },
+    }),
+    // Standalone external CI frame without execution_id stays a normal frame
+    sampleFrame({
+      id: "f7",
+      seq: 7,
+      kind: "ci",
+      author: "service/ci",
+      body: "External check ok",
+      meta: { check: "lint", status: "pass" },
+    }),
+  ];
+
+  const items = foldThreadTimeline(frames);
+  // Expect: chat(f1), execution(execution-aaa anchored at f2), agent(f4), standalone ci(f7)
+  assert.equal(items.length, 4);
+  assert.equal(items[0]?.type, "frame");
+  assert.equal(items[1]?.type, "execution");
+  assert.equal(items[2]?.type, "frame");
+  assert.equal(items[3]?.type, "frame");
+
+  if (items[1]?.type === "execution") {
+    assert.equal(items[1].execution.executionId, "execution-aaa");
+    assert.equal(items[1].execution.status, "cancelled");
+    assert.equal(items[1].execution.eventCount, 4);
+    assert.equal(items[1].execution.startedAt, "2026-12-09T12:01:00Z");
+    assert.equal(items[1].execution.updatedAt, "2026-12-09T12:02:01Z");
+    assert.equal(items[1].execution.steps.length, 1);
+    assert.equal(items[1].execution.steps[0]?.actionId, "act-1");
+    assert.equal(items[1].execution.steps[0]?.state, "cancelled");
+    assert.equal(items[1].execution.steps[0]?.kind, "container");
+  }
 });

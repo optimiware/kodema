@@ -45,10 +45,12 @@ import {
   type SidebarThreadItem,
 } from "@/features/sidebar/sidebarState";
 import { formatAuthorDisplay, isSamePrincipal } from "@/lib/authorDisplay";
+import { ExecutionRunCard } from "./ExecutionRunCard";
 import { MarkdownBody } from "./MarkdownBody";
 import { ThreadFrameRow } from "./ThreadFrameRow";
 import {
   INITIAL_THREAD_ROOM_STATE,
+  foldThreadTimeline,
   threadRoomReducer,
   type ThreadDisplayFrame,
 } from "./threadState";
@@ -258,6 +260,11 @@ export function ThreadRoom({
       scrollToBottom("auto");
     }
   }, [state.frames.length, state.deltas, scrollToBottom]);
+
+  const timelineItems = useMemo(
+    () => foldThreadTimeline(state.frames),
+    [state.frames],
+  );
 
   // Build candidate handles for `@` mention autocomplete from live project services,
   // active presence, and thread participants.
@@ -551,16 +558,25 @@ export function ThreadRoom({
                 )}
               </div>
             ) : (
-              state.frames.map((frame) => (
-                <ThreadFrameRow
-                  key={frame.id}
-                  frame={frame}
-                  currentPrincipalId={currentPrincipalId}
-                  onSelectKvRef={onSelectKvRef}
-                  onRetryOptimistic={handleRetryOptimistic}
-                  onDismissOptimistic={handleDismissOptimistic}
-                />
-              ))
+              timelineItems.map((item) =>
+                item.type === "execution" ? (
+                  <ExecutionRunCard
+                    key={`exec:${item.execution.executionId}`}
+                    client={client}
+                    execution={item.execution}
+                    onSelectKvRef={onSelectKvRef}
+                  />
+                ) : (
+                  <ThreadFrameRow
+                    key={item.frame.id}
+                    frame={item.frame}
+                    currentPrincipalId={currentPrincipalId}
+                    onSelectKvRef={onSelectKvRef}
+                    onRetryOptimistic={handleRetryOptimistic}
+                    onDismissOptimistic={handleDismissOptimistic}
+                  />
+                ),
+              )
             )}
 
             {/* Live Streaming Agent Token Deltas */}
@@ -572,10 +588,10 @@ export function ThreadRoom({
               return (
                 <div
                   key={batch.key}
-                  className="flex gap-3 rounded-lg border border-emerald-500/25 bg-emerald-500/5 px-2.5 py-2"
+                  className="flex gap-3 rounded-[2px] border border-border border-l-2 border-l-emerald-400 bg-card/70 px-2.5 py-2"
                 >
-                  <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-emerald-500/35 bg-emerald-500/15 text-emerald-300">
-                    <Bot className="size-4 animate-pulse" />
+                  <div className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-[3px] border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+                    <Bot className="size-3.5 animate-pulse" />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">

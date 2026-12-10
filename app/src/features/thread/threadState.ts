@@ -234,3 +234,158 @@ export function threadRoomReducer(
       return state;
   }
 }
+
+export interface ExecutionStepSummary {
+  actionId: string;
+  kind?: string;
+  state: string;
+  latestBody?: string;
+  updatedAt: string;
+  refs: string[];
+}
+
+export interface FoldedExecutionEntry {
+  executionId: string;
+  anchorFrameId: string;
+  status: string;
+  startedAt: string;
+  updatedAt: string;
+  eventCount: number;
+  steps: ExecutionStepSummary[];
+  refs: string[];
+}
+
+export type ThreadTimelineItem =
+  | { type: "frame"; frame: ThreadDisplayFrame }
+  | { type: "execution"; execution: FoldedExecutionEntry };
+
+function inferCiFrameState(frame: ThreadDisplayFrame): string {
+  const raw = (
+    frame.meta?.state ||
+    frame.meta?.status ||
+    frame.meta?.conclusion ||
+    ""
+  )
+    .trim()
+    .toLowerCase();
+  if (raw) return raw;
+  const ev = (frame.meta?.event || "").trim().toLowerCase();
+  if (ev.endsWith(".succeeded")) return "succeeded";
+  if (ev.endsWith(".failed")) return "failed";
+  if (ev.endsWith(".cancelled") || ev.endsWith(".canceled")) return "cancelled";
+  if (ev.endsWith(".started")) return "running";
+  if (ev.endsWith(".queued")) return "queued";
+  return "running";
+}
+
+function isExecutionLevelEvent(frame: ThreadDisplayFrame): boolean {
+  const ev = (frame.meta?.event || "").trim().toLowerCase();
+  if (ev.startsWith("execution.")) return true;
+  return !frame.meta?.action_id;
+}
+
+/**
+ * Folds append-only `kind: "ci"` lifecycle frames sharing `meta.execution_id`
+ * into a single in-place execution card anchored at the execution's first
+ * appearance in the thread, with deduplicated per-action step states.
+ */
+export function foldThreadTimeline(
+  frames: readonly ThreadDisplayFrame[],
+): ThreadTimelineItem[] {
+  const items: ThreadTimelineItem[] = [];
+  const executionsById = new Map<
+    string,
+    {
+      entry: FoldedExecutionEntry;
+      hasExecutionLevelStatus: boolean;
+      stepMap: Map<string, ExecutionStepSummary>;
+      refSet: Set<string>;
+    }
+  >();
+
+  for (const frame of frames) {
+    const executionId =
+      frame.kind === "ci" ? frame.meta?.execution_id?.trim() : "";
+
+    if (!executionId) {
+      items.push({ type: "frame", frame });
+      continue;
+    }
+
+    const frameState = inferCiFrameState(frame);
+    const execLevel = isExecutionLevelEvent(frame);
+    const actionId = frame.meta?.action_id?.trim() || "";
+    const actionKind = frame.meta?.kind?.trim() || undefined;
+
+    let bucket = executionsById.get(executionId);
+    if (!bucket) {
+      const entry: FoldedExecutionEntry = {
+        executionId,
+        anchorFrameId: frame.id,
+        status: frameState,
+        startedAt: frame.ts,
+        updatedAt: frame.ts,
+        eventCount: 0,
+        steps: [],
+        refs: [],
+      };
+      bucket = {
+        entry,
+        hasExecutionLevelStatus: execLevel,
+        stepMap: new Map(),
+        refSet: new Set(),
+      };
+      executionsById.set(executionId, bucket);
+      items.push({ type: "execution", execution: entry });
+    }
+
+    bucket.entry.eventCount += 1;
+    bucket.entry.updatedAt = frame.ts;
+
+    if (execLevel) {
+      bucket.entry.status = frameState;
+      bucket.hasExecutionLevelStatus = true;
+    } else if (!bucket.hasExecutionLevelStatus) {
+      bucket.entry.status = frameState;
+    }
+
+    if (frame.refs) {
+      for (const ref of frame.refs) {
+        if (!bucket.refSet.has(ref)) {
+          bucket.refSet.add(ref);
+          bucket.entry.refs.push(ref);
+        }
+      }
+    }
+
+    if (actionId) {
+      let step = bucket.stepMap.get(actionId);
+      if (!step) {
+        step = {
+          actionId,
+          kind: actionKind,
+          state: frameState,
+          latestBody: frame.body,
+          updatedAt: frame.ts,
+          refs: [],
+        };
+        bucket.stepMap.set(actionId, step);
+        bucket.entry.steps.push(step);
+      } else {
+        step.state = frameState;
+        if (actionKind) step.kind = actionKind;
+        if (frame.body) step.latestBody = frame.body;
+        step.updatedAt = frame.ts;
+      }
+      if (frame.refs) {
+        for (const ref of frame.refs) {
+          if (!step.refs.includes(ref)) {
+            step.refs.push(ref);
+          }
+        }
+      }
+    }
+  }
+
+  return items;
+}
