@@ -31,7 +31,7 @@
 #
 # Flow: persist (container) -> ask (container, invokes thread.read + thread.ask)
 # Run:  kodema pipeline apply examples/pipelines/thread-handoff.yaml
-#       kodema thread run --title "Clarify migration" --pipeline task-handoff \
+#       kodema thread run --title "Clarify migration" --pipeline thread-handoff \
 #         --input commit=<sha> --input digest=sha256:<64-hex>
 inputs:
   - commit

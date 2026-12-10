@@ -48,11 +48,11 @@ Added:
   `claude`/`codex`/`pi` (with `--provider`, `--harness-bin`, `--harness-arg`,
   and `--max-concurrency`), paired with offline `status [--all] [--kind]`,
   `logs`, and `down`.
-- **Shared task threads, `kodema thread comment`, and interactive `prompt`/`chat` loop (#136, #137):**
-  Added `thread.comment` (`kodema thread comment`), chronological thread rendering
-  and `--expand-refs` inline KV inspection on `kodema thread show`, `mode: chat`
-  plus automatic secret-redacted KV transcript and `thread.comment` write-back on
-  harness turns, and interactive `kodema thread prompt` / `kodema thread chat`
+- **Shared task threads, `kodema task comment`, and interactive `prompt`/`chat` loop (#136, #137):**
+  Added `task.comment` (`kodema task comment`), chronological thread rendering
+  and `--expand-refs` inline KV inspection on `kodema task show`, `mode: chat`
+  plus automatic secret-redacted KV transcript and `task.comment` write-back on
+  harness turns, and interactive `kodema task prompt` / `kodema task chat`
   (with live SSE streaming, `--watch`, `/note`, `/mode`, `/run`, `/status`, and
   `/quit`).
 - **Zero-config onboarding (`kodema init`, `kodema use`, and declarative `kodema repo`) (#129, #134):**
@@ -70,7 +70,7 @@ Changed:
   while preserving four-eyes `reviewer` separation, enabled `engineer`
   self-service for projects, project repositories, and project-scoped services,
   allowed all human roles on `membership.list` and `admin`/`reviewer`/`operator`
-  on `thread.comment`, added tenant-scoped `/api/v1/memberships`, and defaulted
+  on `task.comment`, added tenant-scoped `/api/v1/memberships`, and defaulted
   `kodema member` commands to tenant scope unless `--project`/`-p` is explicitly
   passed.
 - **Separate `ServiceMaxTTL` from execution `MaxTTL` and credential CLI ergonomics (#127):**
@@ -138,7 +138,7 @@ Fixed:
 
 Fixed:
 
-- **Eliminate spurious `version_conflict` on `thread.complete` during post-terminal cleanup:**
+- **Eliminate spurious `version_conflict` on `task.complete` during post-terminal cleanup:**
   `task.Service.Complete` now retries with the refreshed execution version
   (preserving `CheckExecutionVersion` and the store's atomic execution lock)
   when an already-terminal current execution advances its version due to
@@ -210,8 +210,8 @@ Added:
     per-execution, and per-task LLM budgets (`budget.max_tokens` /
     `budget.max_cost_usd`, migration `0007`).
   - **Decoupled task completion, 3-way review decisions, and task hierarchy.**
-    Pipelines can set `completes_thread: false` and finish tasks explicitly via
-    `thread.complete` (`kodema thread complete`), review requests support 3-way
+    Pipelines can set `completes_task: false` and finish tasks explicitly via
+    `task.complete` (`kodema task complete`), review requests support 3-way
     `pass | revise | fail` decisions with conversation feedback and
     `role/operator` inbox exclusion, and tasks support an optional `parent_id`
     hierarchy (migration `0008`).
@@ -230,7 +230,7 @@ Added:
     cancellation cutoff.
   - Per-project OpenCode service adapter
     (`kodema services --kind opencode --mode worktree`) with durable
-    `thread_id -> opencode_session_id` mapping, hardened per-task Git worktrees,
+    `task_id -> opencode_session_id` mapping, hardened per-task Git worktrees,
     content-addressed KV outputs, and SSE `AbortSession` cancellation.
 - **OpenCode Brain + ephemeral MCP tool sandboxes (`--mode brain`):**
   - `kodema sandbox serve` (`os.Root`-jailed authenticated HTTP MCP server
@@ -255,7 +255,7 @@ Added:
 
 Fixed:
 
-- Stabilize `thread.restart` reconcile test execution version synchronization.
+- Stabilize `task.restart` reconcile test execution version synchronization.
 - Align PostgreSQL component golden rows, factory `AllowStale` fixtures, MCP
   `initialize` credential-prefix scan, and Podman harness ephemeral port-bind
   retries with v0.7.0.
@@ -292,18 +292,18 @@ Added:
     gaps, zero duplicates) sharing REST auth, visibility, and expiry rules.
   - `kodema events [--follow]`, `kodema watch --project <id> [--until request]`,
     `kodema inbox --wait`, and multi-action `kodema logs --follow <execution-id>`.
-- **Multi-stage task transitions and clean `thread.restart`:**
-  - `thread.start` (`kodema thread start <task-id> --pipeline <name|id> --input ... --input-from-output <k>=<action>.<out>`)
+- **Multi-stage task transitions and clean `task.restart`:**
+  - `task.start` (`kodema task start <task-id> --pipeline <name|id> --input ... --input-from-output <k>=<action>.<out>`)
     atomically switches pipelines and inputs across stages on one task,
     including transitioning from `done`.
-  - `thread.restart` (`kodema thread restart <task-id> [--pipeline ...] [--input ...] [--input-from-output ...] [--reason "..."]`)
+  - `task.restart` (`kodema task restart <task-id> [--pipeline ...] [--input ...] [--input-from-output ...] [--reason "..."]`)
     atomically cancels a running or waiting execution with Kernel
     `CancelSuperseded` (`superseded`) and starts a fresh attempt once the
     predecessor stop settles.
   - Two-stage agent pipeline recipes under `examples/pipelines/`.
 - **Stale approval detection and approval guards.** Verified `git.ref.updated`
   events automatically mark pending `git.ref.update` requests stale in
-  `thread.inbox` (`STALE` badge + superseding commit/reason in `kodema inbox`).
+  `task.inbox` (`STALE` badge + superseding commit/reason in `kodema inbox`).
   `kodema approve` refuses stale requests by default unless `--allow-stale` is
   supplied and supports `--candidate <sha>` confirmation.
 - **Opt-in disjoint rebase approval in `kodema git serve`.** Repositories can
@@ -313,10 +313,10 @@ Added:
   when intervening target-ref commits touch strictly disjoint paths and
   per-commit raw diffs/modes match byte-for-byte.
 - **Read-only task specification materialization.** Every task-associated
-  container action receives `/kodema/thread/title`, `/kodema/thread/description`,
-  `/kodema/thread/metadata.json`, and `/kodema/thread/spec.json` (immutable at
+  container action receives `/kodema/task/title`, `/kodema/task/description`,
+  `/kodema/task/metadata.json`, and `/kodema/task/spec.json` (immutable at
   admission across process, Podman, and Kubernetes runtimes) alongside
-  `/kodema/thread.json`.
+  `/kodema/task.json`.
 
 Fixed:
 
@@ -327,7 +327,7 @@ Fixed:
   hints in `kodema inspect` and `kodema watch`.
 - Fix `kodema up` identity-mismatch preflight guard and tenant-scoped local
   workload secrets across multi-project installations.
-- Document `kodema thread create/run --meta`/`--metadata`, align metadata JSON
+- Document `kodema task create/run --meta`/`--metadata`, align metadata JSON
   Schema (`additionalProperties: {"type": "string"}`) and docs, display the
   active server URL in `kodema whoami`, and attach actionable client-side hints
   on project-scope JWT mismatch without falling through an explicit
@@ -385,9 +385,9 @@ Fixed:
   exits so logs are readable while downstream request actions wait for
   approval, and fix `kodema logs` action selection on failed or timed-out
   pipelines.
-- Preserve `thread.ask` questions and durable references across `thread.reply` in
-  `/kodema/thread.json`, `thread.read`, `thread.history`, `kodema inbox`, and
-  `kodema thread show`, and derive version-prefixed `thread_messages` row IDs so
+- Preserve `task.ask` questions and durable references across `task.reply` in
+  `/kodema/task.json`, `task.read`, `task.history`, `kodema inbox`, and
+  `kodema task show`, and derive version-prefixed `task_messages` row IDs so
   equal-timestamp messages keep causal order in `(at, id)` scans.
 - Surface bounded container stderr and actionable `kodema logs` hints on
   `kodema run` failure, and detect service-assigned request waits.
@@ -419,7 +419,7 @@ Changed:
 
 - Kodema is one binary. `kodactl` is gone: its commands are `kodema`'s, under
   the same names (`kodema run`, `kodema login`, `kodema inbox`, `kodema
-  approve`, `kodema logs`, `kodema thread`, `kodema pipeline`, `kodema call`,
+  approve`, `kodema logs`, `kodema task`, `kodema pipeline`, `kodema call`,
   `kodema mcp`). Two are renamed: `kodactl status` is `kodema session`, because
   `kodema status` inspects the local installation, and `kodactl helper` is
   `kodema git credential`. A release has one archive per platform,
@@ -588,7 +588,7 @@ Added:
   See the [quickstart](docs/runbooks/quickstart.md).
 - `kodactl run <file>`: runs a pipeline file, follows it to its end and prints
   its output and outcome.
-- `kodactl`: help, `whoami`, `inbox`, `approve`, `reject`, `logs`, `thread`,
+- `kodactl`: help, `whoami`, `inbox`, `approve`, `reject`, `logs`, `task`,
   `member`, `--ca-file`, and an MCP stdio bridge with `mcp install`.
 - MCP over Streamable HTTP that standard clients accept: protocol version
   negotiation, `notifications/initialized`, tool descriptions, `content` and

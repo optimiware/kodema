@@ -9,7 +9,7 @@ Pipelines are ordered sequences of actions executed one at a time inside a singl
 - Every action has a finite timeout (Go duration from `1m` to `720h` / 30 days, defaulting to the installation default).
 - Admission snapshots exact YAML bytes and resolves container images to immutable digests; later edits to the pipeline do not change an admitted execution.
 - Only succeeded actions produce downstream outputs. Action failure stops the execution and cancels remaining actions with `upstream_failed`; explicit cancellation cancels remaining actions with `requested`.
-- By default, a task's execution succeeding marks an open task `done`. Set top-level `completes_thread: false` (or pass `--completes-thread=false` / `--no-complete` on `task run`/`task start`/`task restart`) for intermediate SDLC stages so the task stays `open` until explicit `thread.complete` (or a final stage with `completes_thread: true`).
+- By default, a thread's execution succeeding marks an open thread `done`. Set top-level `completes_thread: false` (or pass `--completes-thread=false` / `--no-complete` on `thread run`/`thread start`/`thread restart`) for intermediate SDLC stages so the thread stays `open` until explicit `thread.complete` (or a final stage with `completes_thread: true`).
 
 ## Schema
 

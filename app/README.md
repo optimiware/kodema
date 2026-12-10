@@ -24,7 +24,7 @@ npm run dev:web     # Launch Vite renderer in a browser (single-origin proxy to 
 
 ## Connecting to `kodema up`
 
-Source your local stack environment before launching Electron so the main process automatically trusts `KODEMA_CA_FILE` and picks up `KODEMA_URL` / `KODEMA_TOKEN`:
+Source your local stack environment before launching Electron so the main process automatically trusts `KODEMA_CA_FILE` and picks up `KODEMA_URL` / `KODEMA_CREDENTIAL_FILE` (or `KODEMA_TOKEN` if explicitly exported):
 
 ```bash
 source <kodema-state-dir>/env.sh

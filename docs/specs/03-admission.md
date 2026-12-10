@@ -12,7 +12,7 @@ Compile-time `uses:` templates (`kodema/*@v1` built-ins, CLI-offline local `./` 
 
 | Location | Supported fields |
 |---|---|
-| Pipeline | `inputs` (string keys or `{key|name, kind?, required?|optional?, default?}` specs), literal `env`, optional `scripts`, optional `budget`, ordered `actions`; optional `repository`, `service`, `on.push`, `completes_task` |
+| Pipeline | `inputs` (string keys or `{key|name, kind?, required?|optional?, default?}` specs), literal `env`, optional `scripts`, optional `budget`, ordered `actions`; optional `repository`, `service`, `on.push`, `completes_thread` |
 | Container action | `name`, `image`, `commands`, literal `env`, `secrets`, `timeout`, optional `outputs`, optional `caches`, optional `scripts`, optional bounded `resources` (`memory`, `cpu`), optional `budget` |
 | Request action | `name`, `request`, `subject`, `timeout`, optional response `outputs` |
 
@@ -20,7 +20,7 @@ Legacy string-only `inputs` entries remain required string inputs with no defaul
 
 Exactly one action kind is present. Actions are nonempty and uniquely named; no condition, parallel action, dependency declaration, loop, join, skipped state, or dynamic request insertion is supported. Runtime requirements from the admitted model must be supported by the selected adapter; C01 records their exact supported encoding rather than inventing ad hoc YAML extensions.
 
-Environment values are literals. Action values override pipeline defaults; neither can shadow `KODEMA_URL`, `KODEMA_EXECUTION`, `KODEMA_ACTION`, or `KODEMA_TASK`. Secret name `KODEMA_TOKEN` is reserved. Paths/slugs/keys cannot escape their materialization roots.
+Environment values are literals. Action values override pipeline defaults; neither can shadow `KODEMA_URL`, `KODEMA_EXECUTION`, `KODEMA_ACTION`, or `KODEMA_THREAD`. Secret name `KODEMA_TOKEN` is reserved. Paths/slugs/keys cannot escape their materialization roots.
 
 ## 2. Subject references
 

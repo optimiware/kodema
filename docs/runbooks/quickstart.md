@@ -149,8 +149,11 @@ kodema thread list
 ## Sign in as a person
 
 `env.sh` exports `KODEMA_CREDENTIAL_FILE` pointing at the administrator token
-that `kodema up` wrote (which takes precedence over a saved human session). To
-act as one of the personas, unset it and sign in:
+that `kodema up` wrote. Both CLI commands and `kodema mcp install` share one
+credential precedence order (`--credential-file` / `--session` > mounted
+execution token > `KODEMA_TOKEN` > ambient `KODEMA_CREDENTIAL_FILE` vs saved
+human session, printing a stderr warning whenever an ambient credential shadows
+your human session). To act as one of the personas, unset it and sign in:
 
 ```sh
 unset KODEMA_CREDENTIAL_FILE
@@ -222,6 +225,7 @@ with `kodema repo`:
 
 ```sh
 kodema init pomodoro                     # creates project + governed repo "pomodoro" and sets active project
+kodema init staging --no-use             # provision another project without switching active context
 kodema repo create api                   # creates "pomodoro/api" (resource git-pomodoro-api)
 kodema repo create proto --open          # prototype repo without a default-branch approval gate
 kodema repo protect pomodoro/proto --branch main --reviewer reviewer
@@ -341,6 +345,8 @@ thread, and approve its proposed changes from the inbox:
 
    ```sh
    printf '%s' "$ANTHROPIC_API_KEY" | kodema secret set ANTHROPIC_API_KEY --stdin
+   # Or store once tenant-wide as a fallback for all projects (tenant admin only):
+   printf '%s' "$ANTHROPIC_API_KEY" | kodema secret set ANTHROPIC_API_KEY --stdin --tenant-wide
    # or OPENAI_API_KEY / OPENCODE_API_KEY, or --value-file <path>
    ```
 
@@ -357,20 +363,23 @@ thread, and approve its proposed changes from the inbox:
    kodema agent logs --kind claude -f                        # offline log tail/follow
    ```
 
-3. **Prompt or chat interactively on a shared task thread:**
+3. **Prompt, post, watch, or chat interactively on a shared thread:**
    ```sh
    kodema thread create --title "Add Pomodoro timer endpoint"
-   kodema thread prompt <task-id> "Outline the API and tests" --mode plan --repo pomodoro
-   kodema thread chat <task-id> --mode implement --repo pomodoro
+   kodema thread prompt <thread-id> "Outline the API and tests" --mode plan --repo pomodoro
+   kodema thread post <thread-id> --kind chat "Looks great — proceed to implementation"
+   kodema thread watch <thread-id> --expand-refs
+   kodema thread chat <thread-id> --mode implement --repo pomodoro
    ```
-   Every turn persists a secret-redacted transcript in project KV and appends a
-   concise comment to the task thread (`kodema thread show <task-id> --expand-refs`).
+   Every turn persists a secret-redacted transcript in project KV and publishes a
+   single `#140` `agent` frame referencing canonical `kv://sha256:<hex>` onto the
+   thread timeline (`kodema thread show <thread-id> --expand-refs`).
    When a pipeline waits at a human gate, review and approve it from the inbox:
 
    ```sh
    kodema inbox
-   kodema approve <execution-id>      # or: kodema revise / kodema reject
-   kodema agent down --kind claude    # offline clean shutdown when done
+   kodema approve <execution-id> --note "LGTM"   # or: kodema revise / kodema reject
+   kodema agent down --kind claude               # offline clean shutdown when done
    ```
 
 ## Onboard your AI harness as PM & Orchestrator (zero local app builds)

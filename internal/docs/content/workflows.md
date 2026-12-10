@@ -9,8 +9,8 @@ Use a `request` action in pipeline YAML when human or service sign-off is part o
 3. A responder inspects the inbox and settles the request with one of three decisions:
    ```sh
    kodema inbox
-   # Approve (mints immutable decision_id):
-   kodema approve <execution-id> [--candidate <sha>] [--comment "..."] [--output key=val]
+   # Approve (mints immutable decision_id; --note is an alias for --comment):
+   kodema approve <execution-id> [--candidate <sha>] [--comment|--note "..."] [--output key=val]
    # Request domain revision (appends feedback to task messages; does NOT alert role/operator inbox):
    kodema revise <execution-id> --reason "Handle nil pointer on empty cart" [--output key=val]
    # Hard rejection (fails execution and surfaces failed task to role/operator):
@@ -95,7 +95,7 @@ A Kodema task doubles as a shared, durable conversation thread between teammates
   kodema thread chat <task-id> [--service <svc>] [--mode chat|plan|implement|fix] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--watch]
   ```
   Displays the existing thread, streams live teammate comments and agent turn events over SSE (read-only with `--watch`), and accepts interactive commands:
-  - `<message>` or `@agent <msg>` — post comment and run one turn in the active mode (default `mode: chat`, conversing over `Task.Messages` and optional repo context without pushing a branch)
+  - `<message>` or `@agent <msg>` — post prompt and run one turn in the active mode (default `mode: chat`, conversing over the thread timeline and optional repo context without pushing a branch)
   - `/note <msg>` — post a human comment only without starting a turn
   - `/mode <chat|plan|implement|fix>` — switch the active turn mode
   - `/run <pipeline> [k=v...]` — start a stored pipeline on the task and tail progress

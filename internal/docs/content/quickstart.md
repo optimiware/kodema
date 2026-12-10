@@ -14,29 +14,33 @@ Starts the local control plane, Git companion, LLM proxy, and Podman runtime wit
 ## 2. Bootstrap a project and repo
 
 ```sh
-kodema init myapp
+kodema init myapp              # pass --no-use to keep your current active project
 ```
 
-Creates project `myapp`, provisions default repo `myapp` (`main`), and sets the active project (`kodema use`). `main` is protected by default (execution + reviewer approval); pass `--open` for an unprotected `main` while prototyping (upgrade later with `kodema repo protect myapp`).
+Creates project `myapp`, provisions default repo `myapp` (`main`), and sets the active project (`kodema use`, unless `--no-use`). `main` is protected by default (execution + reviewer approval); pass `--open` for an unprotected `main` while prototyping (upgrade later with `kodema repo protect myapp`).
 
 ## 3. Set an LLM provider key
 
 ```sh
 printf '%s' "$ANTHROPIC_API_KEY" | kodema secret set ANTHROPIC_API_KEY --stdin
+# Share across all projects in your tenant (tenant admin only):
+printf '%s' "$ANTHROPIC_API_KEY" | kodema secret set ANTHROPIC_API_KEY --stdin --tenant-wide
 # Alternatives: OPENAI_API_KEY or OPENCODE_API_KEY (or --value-file <path>)
 ```
 
-Containers and agents call Kodema's LLM proxy (`/llm/<provider>/*`) and never hold raw provider keys.
+Containers and agents call Kodema's LLM proxy (`/llm/<provider>/*`) and never hold raw provider keys. Project secrets override tenant-wide secrets of the same name.
 
 ## 4. Drive work: local agent CLI or MCP harness
 
-**Local agent CLI loop** (`--kind opencode|claude|codex|pi` — pushes work to `refs/heads/work/<task-id>`):
+**Local agent CLI loop** (`--kind opencode|claude|codex|pi` — pushes work to `refs/heads/work/<thread-id>`):
 
 ```sh
 kodema agent up --kind opencode --model <provider/model>
 kodema thread create --title "Add health endpoint"
-kodema thread prompt <task-id> "Implement /healthz with tests" --mode implement
-kodema thread chat <task-id>              # interactive task thread alternative
+kodema thread prompt <thread-id> "Implement /healthz with tests" --mode implement
+kodema thread post <thread-id> --kind chat "Check edge cases"
+kodema thread watch <thread-id> --expand-refs
+kodema thread chat <thread-id>            # interactive thread alternative
 ```
 
 **Connected user harness (MCP PM & Orchestrator):**

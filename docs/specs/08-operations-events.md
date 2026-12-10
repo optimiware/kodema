@@ -6,13 +6,14 @@ Source: [events](../../KODEMA.md#events-and-operations), [push](../../KODEMA.md#
 
 Every application operation has one typed schema, authorization rule, shared handler binding, result schema, and error mapping. REST and MCP JSON-RPC decode into the same operation invocation. The client commands of `kodema` use REST through `client`. NATS never submits operations.
 
-C01/C03 freeze the complete 61-operation inventory and 1:1 REST/MCP parity before builders start. Required families:
+C01/C03 freeze the complete 66-operation canonical inventory (plus 12 alternate bindings) and 1:1 REST/MCP parity, published as OpenAPI 3.1 (`api/openapi.yaml` and `GET /api/v1/openapi.json`). Required families:
 
 - Tenant/project/membership, authenticated `principal.whoami` discovery, project listing (defaulting `tenant_id` from the caller's tenant), resource binding administration/listing, and managed Git repository onboarding/listing/policy management (`repository.create`, `repository.list`, `repository.grant`, `repository.protect`).
-- Pipeline apply/read/list/update/delete and immutable execution start.
-- Secret metadata read/list, write and delete; service account create/list/update/enable/disable and credential lifecycle.
-- Task create/read/list/edit/comment/select/start/restart/create-and-start/ask/reply/cancel/history/inbox.
-- Execution inspect/list/cancel, action outputs and request resolution, retained logs.
+- Pipeline apply/read/list/update/delete and immutable execution start (plus `POST /api/v1/projects/{project}/pipelines/render` for compile-time template rendering).
+- Secret metadata read/list, write and delete (project-scoped and tenant-scoped alternate routes `/api/v1/secrets...`); service account create/list/update/enable/disable and credential lifecycle.
+- Thread create/read/list/edit/comment/select/start/restart/create-and-start/ask/reply/complete/cancel/history/inbox, plus live thread room frames (`POST /api/v1/projects/{project}/threads/{thread}/frames`) and SSE stream (`GET /api/v1/projects/{project}/threads/{thread}/stream`).
+- Project immutable KV store (`kv.put`, `kv.get`).
+- Execution inspect/list/cancel, action outputs and request resolution (`pass|revise|fail`), retained logs.
 - Actor/approval verification, custom event publication, verified resource reporting, authorized event reads/subscription setup.
 - Optional configured model/tool surfaces with the same authorizer.
 
@@ -22,14 +23,18 @@ Product-fixed endpoints:
 |---|---|
 | `PUT /api/v1/executions/{execution}/actions/{action}/outputs` | Stage container outputs |
 | `POST /api/v1/executions/{execution}/actions/{action}/resolve` | Settle assigned request |
-| `POST /api/v1/tasks/{task}/ask` | Atomic conversation handoff |
-| `POST /api/v1/tasks/{task}/reply` | Reply and queue fresh execution |
+| `POST /api/v1/threads/{thread}/ask` | Atomic conversation handoff |
+| `POST /api/v1/threads/{thread}/reply` | Reply and queue fresh execution (when a pipeline is selected) |
+| `POST /api/v1/projects/{project}/threads/{thread}/frames` | Publish durable thread frame or ephemeral live pulse |
+| `GET /api/v1/projects/{project}/threads/{thread}/stream` | Stream thread room frames and live pulses over SSE |
+| `POST /api/v1/projects/{project}/pipelines/render` | Render compile-time pipeline `uses:` templates |
+| `GET /api/v1/openapi.json` | Canonical OpenAPI 3.1.0 contract (generated from `api/openapi.go`, checked against `api/openapi.yaml`) |
 | `POST /api/v1/verify` | Service-plus-actor facts |
 | `GET /api/v1/executions/{execution}` | Inspect recorded execution/evidence |
 
 Other routes are implementation decisions frozen in C03. Expected versions and idempotency keys have one consistent transport representation; REST `GET` routes accept an empty request body as `{}` while non-`GET` methods continue to require an explicit JSON object body. Unknown fields/operations and oversized input are refused. Authenticate before resource lookup exposes scoped information; map error codes consistently. Credential issuance returns secrets only in its authorized response, never general reads.
 
-The MCP Streamable HTTP edge (`/mcp`) negotiates MCP protocol versions (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`, with `2025-06-18` fallback for other `202x-xx-xx` revisions), reports the running Kodema version in `serverInfo.version`, returns concise Kodema instructions in `initialize` (`instructions`), serves embedded version-matched Kodema documentation via `resources/list`, `resources/templates/list`, `resources/read` (`kodema://docs/<topic>`), `prompts/list`, and `prompts/get` without altering the 61-operation tool catalog, accepts `ping` (`{}`) and JSON-RPC notifications (`notifications/initialized`, `notifications/cancelled` -> `202 Accepted` with empty body), returns `405 Method Not Allowed` (`Allow: POST`) on `GET`/`DELETE /mcp`, and responds `401 Unauthorized` with `WWW-Authenticate: Bearer` (plus RFC 9728 `resource_metadata` pointing to `/.well-known/oauth-protected-resource` when discovery is configured) on unauthenticated `initialize`, `tools/list`, `tools/call`, `resources/*`, and `prompts/*` requests. `tools/list` advertises underscore-sanitized tool names (`^[A-Za-z0-9_-]{1,64}$`) with descriptions, `tools/call` accepts both underscore and canonical dotted operation names and both flat top-level arguments and the canonical `api.Request` envelope, `EncodeMCPResult` emits standard MCP `CallToolResult` (`content` + `structuredContent`), and domain/authorization refusals from `tools/call` return `CallToolResult` with `isError: true` carrying the structured `api.Error` (keeping JSON-RPC errors for protocol errors, `unauthenticated`, and `internal_failure`).
+The MCP Streamable HTTP edge (`/mcp`) negotiates MCP protocol versions (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`, with `2025-06-18` fallback for other `202x-xx-xx` revisions), reports the running Kodema version in `serverInfo.version`, returns concise Kodema instructions in `initialize` (`instructions`), serves embedded version-matched Kodema documentation via `resources/list`, `resources/templates/list`, `resources/read` (`kodema://docs/<topic>`), `prompts/list`, and `prompts/get` without altering the 66-operation tool catalog, accepts `ping` (`{}`) and JSON-RPC notifications (`notifications/initialized`, `notifications/cancelled` -> `202 Accepted` with empty body), returns `405 Method Not Allowed` (`Allow: POST`) on `GET`/`DELETE /mcp`, and responds `401 Unauthorized` with `WWW-Authenticate: Bearer` (plus RFC 9728 `resource_metadata` pointing to `/.well-known/oauth-protected-resource` when discovery is configured) on unauthenticated `initialize`, `tools/list`, `tools/call`, `resources/*`, and `prompts/*` requests. `tools/list` advertises underscore-sanitized tool names (`^[A-Za-z0-9_-]{1,64}$`) with descriptions, `tools/call` accepts both underscore and canonical dotted operation names and both flat top-level arguments and the canonical `api.Request` envelope, `EncodeMCPResult` emits standard MCP `CallToolResult` (`content` + `structuredContent`), and domain/authorization refusals from `tools/call` return `CallToolResult` with `isError: true` carrying the structured `api.Error` (keeping JSON-RPC errors for protocol errors, `unauthenticated`, and `internal_failure`).
 
 REST handler tests use in-process request/recorder objects; MCP tests use message fixtures and a fake dispatcher. Before G2 neither edge is connected to real capabilities. Schema parity tests enumerate the operation registry and ensure neither edge invents grants or hidden operations.
 
@@ -43,7 +48,7 @@ NATS subject scope/source derives from identity. Separate Shell-owned facts and 
 
 ### Project HTTP Server-Sent Events stream (CLI, TUI, Web UI)
 
-Alongside the 61 JSON RPC routes and `/mcp`, the public HTTP edge exposes an authorized, read-only Server-Sent Events (`text/event-stream`) stream for one project at:
+Alongside the 66 JSON RPC routes (plus 12 alternate bindings) and `/mcp`, the public HTTP edge exposes authorized, read-only Server-Sent Events (`text/event-stream`) streams for a project's event feed and for individual thread rooms (`GET /api/v1/projects/{project}/threads/{thread}/stream`), starting with:
 
 `GET /api/v1/projects/{project}/events/stream`
 

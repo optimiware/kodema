@@ -284,8 +284,10 @@ Then follow the [Podman bundle runbook](docs/runbooks/podman-quickstart.md) to
 | Path | Contents |
 |---|---|
 | `cmd/kodema` | The one binary: the installation (`up`, `serve`, `git serve`, `auth`, `agent`, `services`, `migrate`, `bootstrap-admin`), the client (`init`, `use`, `run`, `login`, `inbox`, `approve`, `logs`, ...) and the toolbox of a container action (`step`, `harness exec`, `output push`, `git credential`). |
-| `api`, `client` | The public API declarations and the Go client. |
-| `internal` | The Control Plane (execution engine, domain capabilities, adapters, transports, server composition) and first-party apps (`cli`, `git`, `agent`, services, `sandbox`, `up`). |
+| `api`, `client` | The public API declarations, canonical OpenAPI 3.1 contract (`api/openapi.yaml`), and Go client. |
+| `sdk/ts` | Typed TypeScript UI SDK generated from `api/openapi.yaml` (REST envelopes, project & thread SSE streams, frame reconciliation). |
+| `app` | Electron Desktop UI built strictly on `@kodema/sdk` (multiplayer thread rooms, inspector, human-in-the-loop approvals/replies, KV artifact viewer). |
+| `internal` | The Control Plane (execution engine, domain capabilities, adapters, transports, server composition) and first-party apps (`cli`, `git`, `agent`, `harness`, `merge`, `email`, `auth`, `up`). |
 | `deploy` | The image, the Helm charts, the Podman bundle and the OpenTofu roots per cloud. |
 | [`examples`](examples/README.md) | Contract-tested example pipelines, Agentic SDLC patterns, delivery recipes, and knowledge files. |
 | `test` | Contract, component, integration, e2e and qualification suites. |

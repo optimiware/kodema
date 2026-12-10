@@ -177,9 +177,10 @@ verification using `kodema step checkout` + `kodema step capture` and a human
   `kodema agent logs -f`, and interact via `kodema thread chat <task-id>` or
   `kodema thread prompt <task-id> "..."`.
 - **Session & worktree isolation:** Reuses one durable session per `thread_id`
-  across `plan`, `implement`, `revise`, and `ai_review`, isolates each task in
-  its own local Git worktree (`refs/heads/work/<task-id>`), and writes
-  secret-redacted transcripts back to KV + task comments automatically.
+  across `plan`, `implement`, `revise`, and `ai_review`, isolates each thread in
+  its own local Git worktree (`refs/heads/work/<thread-id>`), uploads
+  secret-redacted transcripts to project KV, and publishes a single `#140`
+  `agent` frame referencing `kv://sha256:<hex>` directly to the thread timeline.
 - **Attributed LLM proxy:** Routes LLM calls through Kodema's attributed
   `kodsvc.` proxy with `X-Kodema-Execution` and `X-Kodema-Action` headers,
   enforcing pipeline/task budgets and aborting turns immediately on execution
