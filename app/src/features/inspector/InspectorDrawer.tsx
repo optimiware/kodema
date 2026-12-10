@@ -1072,8 +1072,10 @@ export function InspectorDrawer({
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    if (manualKvInput.trim()) {
-                      onSelectKvUri(manualKvInput.trim());
+                    const raw = manualKvInput.trim();
+                    if (raw) {
+                      const parsed = parseKvUri(raw);
+                      onSelectKvUri(parsed ? parsed.uri : raw);
                     }
                   }}
                   className="flex gap-1.5"

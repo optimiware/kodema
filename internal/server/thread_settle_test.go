@@ -653,3 +653,68 @@ func TestThreadSettler_MultiStageReopenAndResettlement(t *testing.T) {
 		t.Fatalf("stage keys v2=%v v4=%v; want 2 distinct archive objects", keysV2, keysV4)
 	}
 }
+
+func TestThreadSettler_DuplicateSettleUsesThreadArchiveRefsIdempotency(t *testing.T) {
+	ctx := context.Background()
+	clock := newThreadTestClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	mem := memory.NewWithClock(clock.Now)
+	taskAdapter, err := work.NewTask(mem, mem)
+	if err != nil {
+		t.Fatalf("work.NewTask: %v", err)
+	}
+	kvBackend, err := kv.NewStoreBackend(mem)
+	if err != nil {
+		t.Fatalf("kv.NewStoreBackend: %v", err)
+	}
+	bus := newInMemoryThreadBus(clock)
+	defer func() { _ = bus.Close(ctx) }()
+
+	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
+	threadID := id.ThreadID("task-dup-settle")
+	room := thread.Room{Scope: scope, ThreadID: threadID}
+	seedTaskInMemoryStore(t, mem, scope, threadID, thread.StateDone, clock.Now())
+
+	if _, err := bus.PublishFrame(ctx, room, thread.Frame{
+		ID: "orig-1", TS: clock.Now(), Kind: thread.KindChat, Author: "human/alice", Body: "hello",
+	}); err != nil {
+		t.Fatalf("PublishFrame: %v", err)
+	}
+
+	settler, err := newThreadSettler(threadSettlerConfig{
+		Bus:   bus,
+		Tasks: taskAdapter,
+		Store: mem,
+		KV:    kvBackend,
+		Clock: clock,
+	})
+	if err != nil {
+		t.Fatalf("newThreadSettler: %v", err)
+	}
+	defer func() { _ = settler.Close(ctx) }()
+
+	if err := settler.SettleNow(ctx, scope, threadID, thread.StateDone); err != nil {
+		t.Fatalf("first SettleNow: %v", err)
+	}
+
+	// Attach a subscriber after purge and trigger a duplicate SettleNow.
+	// Because threads.thread_archive_refs already records lifecycle_version=2,
+	// the duplicate settlement must return cleanly without publishing a bogus
+	// "no thread frames" decision frame.
+	sub, err := bus.Subscribe(ctx, room, thread.SubscribeOptions{AfterSeq: 100})
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer func() { _ = sub.Close(ctx) }()
+	if evt := <-sub.Events(); evt.Kind != thread.StreamEventCaughtUp {
+		t.Fatalf("initial evt = %+v; want caught_up", evt)
+	}
+
+	if err := settler.SettleNow(ctx, scope, threadID, thread.StateDone); err != nil {
+		t.Fatalf("duplicate SettleNow: %v", err)
+	}
+	select {
+	case evt := <-sub.Events():
+		t.Fatalf("duplicate SettleNow unexpectedly published event: %+v", evt)
+	case <-time.After(100 * time.Millisecond):
+	}
+}

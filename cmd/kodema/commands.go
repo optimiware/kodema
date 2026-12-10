@@ -256,7 +256,7 @@ func runAgentEntry(ctx context.Context, args []string, stdout, stderr io.Writer)
 	baseURL := flags.String("base-url", envOr("KODEMA_BASE_URL", ""), "public base URL")
 	credentialFile := flags.String("credential-file", envOr("KODEMA_CREDENTIAL_FILE", ""), "mounted execution credential file")
 	project := flags.String("project", envOr("KODEMA_PROJECT", ""), "project identity")
-	task := flags.String("thread", envOr("KODEMA_THREAD", ""), "task identity")
+	threadFlag := flags.String("thread", envOr("KODEMA_THREAD", ""), "thread identity")
 	execution := flags.String("execution", envOr("KODEMA_EXECUTION", ""), "execution identity")
 	model := flags.String("model", envOr("KODEMA_MODEL", ""), "model identity")
 	knowledgeRoot := flags.String("knowledge-root", envOr("KODEMA_KNOWLEDGE_ROOT", ""), "rooted knowledge directory")
@@ -276,8 +276,8 @@ func runAgentEntry(ctx context.Context, args []string, stdout, stderr io.Writer)
 		usage(stderr, fmt.Sprintf("unexpected argument %q", flags.Arg(0)))
 		return 2
 	}
-	if strings.TrimSpace(*task) == "" || strings.TrimSpace(*execution) == "" || strings.TrimSpace(*model) == "" || len(messages) == 0 {
-		usage(stderr, "agent requires --task, --execution, --model and at least one --message")
+	if strings.TrimSpace(*threadFlag) == "" || strings.TrimSpace(*execution) == "" || strings.TrimSpace(*model) == "" || len(messages) == 0 {
+		usage(stderr, "agent requires --thread, --execution, --model and at least one --message")
 		return 2
 	}
 	if strings.TrimSpace(*project) == "" {
@@ -298,7 +298,7 @@ func runAgentEntry(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return 2
 	}
 	runInput := agent.RunInput{
-		ThreadID:    *task,
+		ThreadID:    *threadFlag,
 		ExecutionID: *execution,
 		Model:       *model,
 		Knowledge:   knowledge,

@@ -434,10 +434,11 @@ func runTaskComment(ctx context.Context, config Config, args []string, ports Por
 	if strings.TrimSpace(body) == "" {
 		return usage(ports.Err, "task comment body is empty")
 	}
+	normalizedRefs := normalizeCLIReferences(refFlags)
 	req := api.ThreadCommentRequest{
 		ThreadID:   threadID,
 		Body:       body,
-		References: normalizeCLIReferences(refFlags),
+		References: normalizedRefs,
 	}
 	if err := req.Validate(); err != nil {
 		return usage(ports.Err, publicMessage(err))
@@ -447,7 +448,7 @@ func runTaskComment(ctx context.Context, config Config, args []string, ports Por
 		return failure(ports.Err, err)
 	}
 	if len(input) > api.MaxRequestBytes {
-		return usage(ports.Err, fmt.Sprintf("task comment request is %d bytes; at most %d are allowed", len(input), api.MaxRequestBytes))
+		return usage(ports.Err, fmt.Sprintf("thread comment request is %d bytes; at most %d are allowed", len(input), api.MaxRequestBytes))
 	}
 	key, err := makeIdempotencyKey(idempotencyKeyFlag, "thread.comment", deps.Login.Random)
 	if err != nil {
@@ -468,7 +469,7 @@ func runTaskComment(ctx context.Context, config Config, args []string, ports Por
 		return failure(ports.Err, fmt.Errorf("no public client is configured"))
 	}
 
-	result, commented, err := postTaskComment(ctx, ports, deps, threadID, body, refFlags, expectedVer, key)
+	result, commented, err := postTaskComment(ctx, ports, deps, threadID, body, normalizedRefs, expectedVer, key)
 	if err != nil {
 		return failure(ports.Err, err)
 	}

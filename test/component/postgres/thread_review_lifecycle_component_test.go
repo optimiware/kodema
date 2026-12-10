@@ -207,7 +207,7 @@ func TestTaskParentIDConstraintsAndRefusalsOnPostgreSQL(t *testing.T) {
 	// Seed a second project and a foreign parent task inside it.
 	env.shard.SeedProject(ctx, "tenant-1", "project-2")
 	if _, err := pgtest.ExecSQL(ctx, env.shard.Admin(),
-		`INSERT INTO tasks (id, tenant_id, project_id, content_version, lifecycle_version, state, initiator_id, title, created_at)
+		`INSERT INTO threads (id, tenant_id, project_id, content_version, lifecycle_version, state, initiator_id, title, created_at)
 		 VALUES ('task-foreign-proj', 'tenant-1', 'project-2', 1, 1, 'open', 'principal-1', 'Foreign project parent', $1)`,
 		pgtest.FixtureTime); err != nil {
 		t.Fatalf("seed foreign project task: %v", err)
@@ -236,7 +236,7 @@ func TestTaskParentIDConstraintsAndRefusalsOnPostgreSQL(t *testing.T) {
 		t.Fatalf("create child: %v%s", err, pgtest.CauseText(err))
 	}
 	childRow := scopedRow(t, ctx, env.runtime, env.scope, 1,
-		`SELECT parent_id FROM tasks WHERE id = $1`, string(child.ThreadID))
+		`SELECT parent_id FROM threads WHERE id = $1`, string(child.ThreadID))
 	if childRow[0] != string(parent.ThreadID) {
 		t.Fatalf("child parent_id = %q; want %q", childRow[0], parent.ThreadID)
 	}
@@ -284,19 +284,19 @@ func TestTaskParentIDConstraintsAndRefusalsOnPostgreSQL(t *testing.T) {
 	// nonexistent and cross-project parents (SQLSTATE 23503), and
 	// threads_no_self_parent CHECK rejects self-parenting (SQLSTATE 23514).
 	_, err = pgtest.ExecSQL(ctx, env.shard.Admin(),
-		`INSERT INTO tasks (id, tenant_id, project_id, parent_id, content_version, lifecycle_version, state, initiator_id, title, created_at)
+		`INSERT INTO threads (id, tenant_id, project_id, parent_id, content_version, lifecycle_version, state, initiator_id, title, created_at)
 		 VALUES ('task-fk-missing', 'tenant-1', 'project-1', 'task-missing-fk', 1, 1, 'open', 'principal-1', 'Missing FK', $1)`,
 		pgtest.FixtureTime)
 	pgtest.RequireSQLState(t, err, "23503", "threads_parent FK rejects nonexistent parent_id")
 
 	_, err = pgtest.ExecSQL(ctx, env.shard.Admin(),
-		`INSERT INTO tasks (id, tenant_id, project_id, parent_id, content_version, lifecycle_version, state, initiator_id, title, created_at)
+		`INSERT INTO threads (id, tenant_id, project_id, parent_id, content_version, lifecycle_version, state, initiator_id, title, created_at)
 		 VALUES ('task-fk-cross', 'tenant-1', 'project-1', 'task-foreign-proj', 1, 1, 'open', 'principal-1', 'Cross-project FK', $1)`,
 		pgtest.FixtureTime)
 	pgtest.RequireSQLState(t, err, "23503", "threads_parent composite FK rejects cross-project parent_id")
 
 	_, err = pgtest.ExecSQL(ctx, env.shard.Admin(),
-		`INSERT INTO tasks (id, tenant_id, project_id, parent_id, content_version, lifecycle_version, state, initiator_id, title, created_at)
+		`INSERT INTO threads (id, tenant_id, project_id, parent_id, content_version, lifecycle_version, state, initiator_id, title, created_at)
 		 VALUES ('task-chk-self', 'tenant-1', 'project-1', 'task-chk-self', 1, 1, 'open', 'principal-1', 'Self parent CHECK', $1)`,
 		pgtest.FixtureTime)
 	pgtest.RequireSQLState(t, err, "23514", "threads_no_self_parent CHECK rejects parent_id = id")

@@ -115,8 +115,8 @@ required regression test.
   promoted to `TestControllerReadProductionShapeOnPostgreSQL`.
 - Observation for the work-adapter owner (not a P1): an ask without references
   stores the JSON value `null` in the nullable jsonb column
-  `tasks.question_references` (`jsonColumn(nil)` in
-  `internal/shell/store/units/work/task.go`), whereas an unasked task holds SQL
+  `threads.question_references` (`jsonColumn(nil)` in
+  `internal/adapter/store/units/work/thread.go`), whereas an unasked thread holds SQL
   NULL. The reader decodes both to an empty list, so behavior is correct, but the
   column has two spellings of "no references". The earlier helper conflated them
   because the driver decoded a jsonb `null` to Go `nil`; the golden helper now
@@ -262,8 +262,8 @@ component `TestMain` runs `GoldenCoverageError(nil)` after the suite unless a
 | pipelines | pipeline Apply | TestPipelinePushTriggersPersistOnPostgreSQL |
 | executions | execution Start/Activate | TestRequestActivationPersistsExactRowsOnPostgreSQL |
 | actions | execution Start/Activate | TestRequestActivationPersistsExactRowsOnPostgreSQL |
-| tasks | task Create/Edit | TestTaskCreateAndEditsPersistOnPostgreSQL |
-| thread_messages | task EditComment | TestTaskCreateAndEditsPersistOnPostgreSQL |
+| threads | thread Create/Edit | TestTaskCreateAndEditsPersistOnPostgreSQL |
+| thread_messages | thread EditComment | TestTaskCreateAndEditsPersistOnPostgreSQL |
 | events | unit event insert | TestGoldenEventAndAuditRowsOnPostgreSQL |
 | audit | unit audit insert | TestGoldenEventAndAuditRowsOnPostgreSQL |
 | receipts | receipt insert/incomplete/complete | TestGoldenReceiptRowsOnPostgreSQL |
@@ -338,36 +338,36 @@ a changed written table set cannot leave the documentation stale.
 | `request.resolve.pass.nonlast` | actions, approval_decisions, audit, events, executions, receipts |
 | `secret.delete` | audit, events, receipts, secrets |
 | `secret.write` | audit, events, receipts, secrets |
-| `thread.ask` | actions, audit, cleanup, events, executions, receipts, thread_messages, tasks |
+| `thread.ask` | actions, audit, cleanup, events, executions, receipts, thread_messages, threads |
 | `thread.ask.loser` | none |
 | `thread.ask.replay` | none |
-| `thread.cancel` | audit, events, receipts, tasks |
+| `thread.cancel` | audit, events, receipts, threads |
 | `thread.cancel.loser` | none |
 | `thread.cancel.replay` | none |
-| `thread.complete` | audit, events, receipts, tasks |
+| `thread.complete` | audit, events, receipts, threads |
 | `thread.complete.replay` | none |
-| `thread.create` | audit, events, receipts, tasks |
+| `thread.create` | audit, events, receipts, threads |
 | `thread.create.loser` | none |
 | `thread.create.replay` | none |
-| `thread.create_and_start` | actions, audit, events, executions, receipts, tasks |
+| `thread.create_and_start` | actions, audit, events, executions, receipts, threads |
 | `thread.create_and_start.loser` | none |
 | `thread.create_and_start.replay` | none |
-| `thread.edit.comment` | audit, receipts, thread_messages, tasks |
+| `thread.edit.comment` | audit, receipts, thread_messages, threads |
 | `thread.edit.comment.loser` | none |
 | `thread.edit.comment.replay` | none |
-| `thread.edit.content` | audit, receipts, tasks |
+| `thread.edit.content` | audit, receipts, threads |
 | `thread.edit.content.loser` | none |
 | `thread.edit.content.replay` | none |
-| `task.progress` | tasks |
+| `task.progress` | threads |
 | `task.progress.stale` | none |
 | `task.progress.wrong_execution` | none |
-| `thread.reply` | actions, audit, events, executions, receipts, thread_messages, tasks |
+| `thread.reply` | actions, audit, events, executions, receipts, thread_messages, threads |
 | `thread.reply.loser` | none |
 | `thread.reply.replay` | none |
-| `thread.select_pipeline` | audit, receipts, tasks |
+| `thread.select_pipeline` | audit, receipts, threads |
 | `thread.select_pipeline.loser` | none |
 | `thread.select_pipeline.replay` | none |
-| `thread.start` | actions, audit, events, executions, receipts, tasks |
+| `thread.start` | actions, audit, events, executions, receipts, threads |
 | `thread.start.loser` | none |
 | `thread.start.replay` | none |
 | `tenancy.membership.grant.existing` | audit, events, memberships, receipts |

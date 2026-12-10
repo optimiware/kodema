@@ -534,7 +534,7 @@ func hoistGlobalFlags(args []string) []string {
 	}
 	isGitConfigure := subcmd == "git" && subcmdIdx+1 < len(args) && args[subcmdIdx+1] == "configure"
 	isRepoCreate := (subcmd == "repo" || subcmd == "repository") && subcmdIdx+1 < len(args) && args[subcmdIdx+1] == "create"
-	isDecisionCmd := subcmd == "approve" || subcmd == "reject"
+	isDecisionCmd := subcmd == "approve" || subcmd == "reject" || subcmd == "revise"
 
 	leading := make([]string, 0, len(args))
 	leading = append(leading, args[:subcmdIdx]...)

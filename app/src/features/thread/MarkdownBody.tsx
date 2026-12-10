@@ -91,7 +91,7 @@ function renderInline(
   onSelectKvRef?: (kvUri: string) => void,
 ): ReactNode[] {
   const tokenRegex =
-    /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\bkv:\/\/[a-zA-Z0-9._:/-]+\b|(?:^|[\s(])@[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63})/g;
+    /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\b(?:thread-archive:)?(?:kv:\/\/[a-zA-Z0-9._:/-]+|kv:sha256:[0-9a-f]{64})\b|(?:^|[\s(])@[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,63})/g;
   const parts: ReactNode[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -124,7 +124,11 @@ function renderInline(
           {token.slice(1, -1)}
         </em>,
       );
-    } else if (token.startsWith("kv://")) {
+    } else if (
+      token.startsWith("kv://") ||
+      token.startsWith("kv:") ||
+      token.startsWith("thread-archive:")
+    ) {
       const parsed = parseKvUri(token);
       if (parsed && onSelectKvRef) {
         parts.push(

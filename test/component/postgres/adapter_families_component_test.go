@@ -158,7 +158,7 @@ func TestOwnershipReaderAdapterOnPostgreSQL(t *testing.T) {
 	shard.SeedTask(ctx, scope, "task-1", "open", 2, "")
 	shard.SeedExecution(ctx, scope, "execution-1", "running", 2, "task-1", "")
 	if _, err := pgtest.ExecSQL(ctx, shard.Admin(),
-		`UPDATE tasks SET current_execution_id = 'execution-1' WHERE id = 'task-1'`); err != nil {
+		`UPDATE threads SET current_execution_id = 'execution-1' WHERE id = 'task-1'`); err != nil {
 		t.Fatalf("set current execution: %v", err)
 	}
 	shard.SeedExecution(ctx, scope, "execution-2", "queued", 1, "", "")

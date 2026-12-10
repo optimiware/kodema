@@ -261,9 +261,14 @@ func (s *threadSettler) SettleNow(ctx context.Context, scope tenancy.Scope, thre
 		resolvedState = state
 	}
 
-	// Check ONLY whether this lifecycle version's deterministic archive row
-	// already exists so neither forged comments nor earlier lifecycle stages
-	// can skip or hijack archival.
+	// Check whether this lifecycle version has already been archived, either on
+	// the threads.thread_archive_refs column (0011+) or via a legacy synthetic
+	// thread_messages row, so duplicate settlement triggers never re-read an
+	// already-purged live room and publish a bogus empty decision frame.
+	if hasArchiveStage(taskView.ThreadArchiveRefs, taskView.LifecycleVersion) {
+		s.purgeBestEffort(ctx, room)
+		return nil
+	}
 	archiveMsgID := threadArchiveMessageID(scope, threadID, taskView.LifecycleVersion)
 	if _, readErr := s.store.Read(ctx, scope, "thread_messages", archiveMsgID); readErr == nil {
 		s.purgeBestEffort(ctx, room)

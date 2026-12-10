@@ -62,7 +62,7 @@ func TestNonOwnerForcedRLS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin unscoped: %v", err)
 	}
-	unscoped, err := pgtest.QueryRowsCount(ctx, conn, `SELECT count(*) FROM tasks`)
+	unscoped, err := pgtest.QueryRowsCount(ctx, conn, `SELECT count(*) FROM threads`)
 	if err != nil {
 		t.Fatalf("unscoped count: %v", err)
 	}
@@ -84,20 +84,20 @@ func TestNonOwnerForcedRLS(t *testing.T) {
 	// A write whose row scope differs from the transaction scope is refused by
 	// the policy's WITH CHECK.
 	_, err = pgtest.AdapterScopedExec(ctx, runtime, scope1,
-		`INSERT INTO tasks (id, tenant_id, project_id, content_version, lifecycle_version, state, initiator_id, title, created_at)
+		`INSERT INTO threads (id, tenant_id, project_id, content_version, lifecycle_version, state, initiator_id, title, created_at)
 		 VALUES ('task-cross','tenant-2','project-2',1,1,'open','principal-1','cross',now())`)
 	pgtest.RequireRLSViolation(t, err, "cross-scope insert")
 	pgtest.RequireRowCount(t, ctx, shard.Admin(),
-		`SELECT count(*)::text FROM tasks WHERE id = 'task-cross'`, 0, "cross-scope insert rows")
+		`SELECT count(*)::text FROM threads WHERE id = 'task-cross'`, 0, "cross-scope insert rows")
 	// An update of another tenant's row affects zero rows.
-	affected, err := pgtest.AdapterScopedExec(ctx, runtime, scope1, `UPDATE tasks SET state = 'done' WHERE id = 'task-2'`)
+	affected, err := pgtest.AdapterScopedExec(ctx, runtime, scope1, `UPDATE threads SET state = 'done' WHERE id = 'task-2'`)
 	if err != nil {
 		t.Fatalf("cross-scope update: %v", err)
 	}
 	if affected != 0 {
 		t.Fatalf("cross-scope update affected %d rows; want 0", affected)
 	}
-	state, err := pgtest.ScalarString(ctx, shard.Admin(), `SELECT state FROM tasks WHERE id = 'task-2'`)
+	state, err := pgtest.ScalarString(ctx, shard.Admin(), `SELECT state FROM threads WHERE id = 'task-2'`)
 	if err != nil || state != "open" {
 		t.Fatalf("task-2 state = %q, err=%v; want unchanged open", state, err)
 	}
@@ -144,7 +144,7 @@ func TestCompositeOwnershipConstraints(t *testing.T) {
 	env := newServiceEnvOnShard(t, shard, nil)
 	// task-1 is already seeded above; keep the service's generated ids clear.
 	env.ids.restore(integrationIDsSnapshot{task: 100})
-	const committedRows = `SELECT ((SELECT count(*) FROM tasks) + (SELECT count(*) FROM receipts) +
+	const committedRows = `SELECT ((SELECT count(*) FROM threads) + (SELECT count(*) FROM receipts) +
 		(SELECT count(*) FROM audit) + (SELECT count(*) FROM events))::text`
 	committed, err := pgtest.ScalarInt(ctx, shard.Admin(), committedRows)
 	if err != nil {
@@ -174,7 +174,7 @@ func TestCompositeOwnershipConstraints(t *testing.T) {
 		t.Fatalf("same-scope membership: %v%s", err, pgtest.CauseText(err))
 	}
 	if _, err := pgtest.ExecSQL(ctx, shard.Admin(),
-		`INSERT INTO tasks (id, tenant_id, project_id, content_version, lifecycle_version, state, pipeline_id, initiator_id, title, created_at)
+		`INSERT INTO threads (id, tenant_id, project_id, content_version, lifecycle_version, state, pipeline_id, initiator_id, title, created_at)
 		 VALUES ('task-same','tenant-1','project-1',1,1,'open','pipeline-1','principal-1','same',now())`); err != nil {
 		t.Fatalf("same-scope task: %v%s", err, pgtest.CauseText(err))
 	}
@@ -217,7 +217,7 @@ func TestSystemRoleGrantsAreLeastPrivilege(t *testing.T) {
 	shard.SeedTask(ctx, scope, "task-1", "open", 1, "")
 	for _, privilege := range []string{"SELECT", "DELETE"} {
 		grant, err := pgtest.ScalarString(ctx, shard.Admin(),
-			`SELECT has_table_privilege($1, 'tasks', $2)::text`, store.SchemaDesign().RuntimeRole, privilege)
+			`SELECT has_table_privilege($1, 'threads', $2)::text`, store.SchemaDesign().RuntimeRole, privilege)
 		if err != nil || grant != "true" {
 			t.Fatalf("runtime role %s grant on tasks = %q, err=%v; want true", privilege, grant, err)
 		}
@@ -238,7 +238,7 @@ func TestSystemRoleGrantsAreLeastPrivilege(t *testing.T) {
 	if err != nil || count != 1 {
 		t.Fatalf("controller executions = %d, err=%v; want 1", count, err)
 	}
-	_, err = pgtest.AdapterScopedExec(ctx, controller, scope, `SELECT count(*) FROM tasks`)
+	_, err = pgtest.AdapterScopedExec(ctx, controller, scope, `SELECT count(*) FROM threads`)
 	pgtest.RequirePermissionDenied(t, err, "controller read tasks")
 	// The controller has execution-bound INSERT on events and audit, but
 	// no UPDATE/DELETE on either and no SELECT on audit.
@@ -265,7 +265,7 @@ func TestSystemRoleGrantsAreLeastPrivilege(t *testing.T) {
 	if err != nil || count != 2 {
 		t.Fatalf("publisher events = %d, err=%v; want 2 (seeded plus controller insert)", count, err)
 	}
-	_, err = pgtest.AdapterScopedExec(ctx, publisher, scope, `SELECT count(*) FROM tasks`)
+	_, err = pgtest.AdapterScopedExec(ctx, publisher, scope, `SELECT count(*) FROM threads`)
 	pgtest.RequirePermissionDenied(t, err, "publisher read tasks")
 	if _, err := pgtest.AdapterScopedExec(ctx, publisher, scope,
 		`UPDATE events SET publish_state = 'published' WHERE id = 'event-1'`); err != nil {
@@ -348,7 +348,7 @@ func TestPooledConnectionScopeReset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store begin scope1: %v", err)
 	}
-	firstRows, err := first.Query(ctx, store.Query{SQL: `SELECT count(*) FROM tasks`})
+	firstRows, err := first.Query(ctx, store.Query{SQL: `SELECT count(*) FROM threads`})
 	if err != nil {
 		t.Fatalf("store scope1 query: %v", err)
 	}
@@ -367,7 +367,7 @@ func TestPooledConnectionScopeReset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store begin scope2: %v", err)
 	}
-	result, err := second.Query(ctx, store.Query{SQL: `SELECT count(*) FROM tasks`})
+	result, err := second.Query(ctx, store.Query{SQL: `SELECT count(*) FROM threads`})
 	if err != nil {
 		t.Fatalf("store scope2 query: %v", err)
 	}
@@ -409,7 +409,7 @@ func requirePooledScopeReset(ctx context.Context, t *testing.T, runtime *pgdrive
 		`SELECT COALESCE(current_setting('kodema.tenant_id', true), ''),
 		        COALESCE(current_setting('kodema.project_id', true), ''),
 		        count(*)::text
-		 FROM tasks`)
+		 FROM threads`)
 	if err != nil {
 		t.Fatalf("read pooled scope: %v", err)
 	}

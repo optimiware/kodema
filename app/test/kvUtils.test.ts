@@ -73,7 +73,7 @@ test("extractKvRefsFromFrames deduplicates valid SHA-256 refs and ignores commit
       ts: "2026-12-09T12:00:00Z",
       author: "agent-1",
       kind: "diff",
-      body: `Uploaded patch at kv://sha256:${DIGEST_B} and log kv://kv:sha256:${DIGEST_C}`,
+      body: `Uploaded patch at kv://sha256:${DIGEST_B}, raw key kv:sha256:${DIGEST_A}, and log kv://kv:sha256:${DIGEST_C}`,
       refs: [
         `kv://sha256:${DIGEST_B}`,
         "commit:deadbeef1234",
@@ -92,13 +92,13 @@ test("extractKvRefsFromFrames deduplicates valid SHA-256 refs and ignores commit
   ];
 
   const refs = extractKvRefsFromFrames(frames);
-  assert.equal(refs.length, 3);
+  assert.equal(refs.length, 4);
   assert.deepEqual(
     refs.map((r) => r.apiKey),
-    [`kv:sha256:${DIGEST_B}`, `kv:sha256:${DIGEST_C}`, `kv:sha256:${DIGEST_D}`],
+    [`kv:sha256:${DIGEST_B}`, `kv:sha256:${DIGEST_A}`, `kv:sha256:${DIGEST_C}`, `kv:sha256:${DIGEST_D}`],
   );
   assert.equal(refs[0]?.sourceFrameKind, "diff");
-  assert.equal(refs[2]?.sourceFrameKind, "ci");
+  assert.equal(refs[3]?.sourceFrameKind, "ci");
 });
 
 test("decodeKvContent prefers text and falls back to UTF-8 base64 decoding", () => {

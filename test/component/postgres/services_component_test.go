@@ -425,7 +425,7 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 	startReplay.Finish(map[string]int{})
 	env.ids.restore(saved)
 	startedCurrent := scopedRow(t, ctx, env.runtime, env.scope, 2,
-		`SELECT current_execution_id, execution_history::text FROM tasks WHERE id = $1`, string(created.ThreadID))
+		`SELECT current_execution_id, execution_history::text FROM threads WHERE id = $1`, string(created.ThreadID))
 	if startedCurrent[0] != string(started.ExecutionID) {
 		t.Fatalf("tasks.current_execution_id after start = %q; want %q", startedCurrent[0], started.ExecutionID)
 	}
@@ -558,7 +558,7 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 	askReplay.Finish(map[string]int{})
 	env.ids.restore(saved)
 	askedAssignment := scopedRow(t, ctx, env.runtime, env.scope, 1,
-		`SELECT question_assignment::text FROM tasks WHERE id = $1`, string(created.ThreadID))
+		`SELECT question_assignment::text FROM threads WHERE id = $1`, string(created.ThreadID))
 	if !jsonEqual(askedAssignment[0], `{"kind":"role","role":"engineer"}`) {
 		t.Fatalf("durable question_assignment = %s; want role/engineer", askedAssignment[0])
 	}
@@ -572,7 +572,7 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 		t.Fatalf("task reply: %v (execution=%q)", err, replied.ExecutionID)
 	}
 	repliedCurrent := scopedRow(t, ctx, env.runtime, env.scope, 2,
-		`SELECT current_execution_id, execution_history::text FROM tasks WHERE id = $1`, string(created.ThreadID))
+		`SELECT current_execution_id, execution_history::text FROM threads WHERE id = $1`, string(created.ThreadID))
 	if repliedCurrent[0] != string(replied.ExecutionID) {
 		t.Fatalf("tasks.current_execution_id after reply = %q; want %q", repliedCurrent[0], replied.ExecutionID)
 	}
@@ -695,7 +695,7 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 	requireReplayOf(t, "task cancel replay", cancelled, cancelledAgain)
 	cancelReplay.Finish(map[string]int{})
 	env.ids.restore(saved)
-	state, err := pgtest.ScalarString(ctx, env.shard.Admin(), `SELECT state FROM tasks WHERE id = $1`, string(created.ThreadID))
+	state, err := pgtest.ScalarString(ctx, env.shard.Admin(), `SELECT state FROM threads WHERE id = $1`, string(created.ThreadID))
 	if err != nil || state != string(thread.StateCancelled) {
 		t.Fatalf("final task state = %q, err=%v; want cancelled", state, err)
 	}
@@ -739,7 +739,7 @@ func TestTaskCreateAndEditsPersistOnPostgreSQL(t *testing.T) {
 	}
 	createdRow := scopedRow(t, ctx, env.runtime, env.scope, 7,
 		`SELECT title, description, metadata::text, inputs::text, content_version::text,
-		        lifecycle_version::text, state FROM tasks WHERE id = $1`, string(created.ThreadID))
+		        lifecycle_version::text, state FROM threads WHERE id = $1`, string(created.ThreadID))
 	if createdRow[0] != "Original title" || createdRow[1] != "Original description" ||
 		createdRow[4] != "1" || createdRow[5] != "1" || createdRow[6] != "open" {
 		t.Fatalf("created task row = %v; want title/description/content 1/lifecycle 1/open", createdRow)
@@ -748,7 +748,7 @@ func TestTaskCreateAndEditsPersistOnPostgreSQL(t *testing.T) {
 		t.Fatalf("created task metadata/inputs = %q/%q; want the submitted JSON", createdRow[2], createdRow[3])
 	}
 	initiator := scopedRow(t, ctx, env.runtime, env.scope, 1,
-		`SELECT initiator_id FROM tasks WHERE id = $1`, string(created.ThreadID))
+		`SELECT initiator_id FROM threads WHERE id = $1`, string(created.ThreadID))
 	if initiator[0] != "principal-1" {
 		t.Fatalf("created task initiator = %q; want principal-1", initiator[0])
 	}
@@ -809,7 +809,7 @@ func TestTaskCreateAndEditsPersistOnPostgreSQL(t *testing.T) {
 		t.Fatalf("task edit content: %v%s", err, pgtest.CauseText(err))
 	}
 	editedRow := scopedRow(t, ctx, env.runtime, env.scope, 4,
-		`SELECT title, description, metadata::text, content_version::text FROM tasks WHERE id = $1`, string(created.ThreadID))
+		`SELECT title, description, metadata::text, content_version::text FROM threads WHERE id = $1`, string(created.ThreadID))
 	if editedRow[0] != "Edited title" || editedRow[1] != "Edited description" || editedRow[3] != "2" ||
 		!jsonEqual(editedRow[2], `{"ticket":"ABC-2"}`) {
 		t.Fatalf("edited task row = %v; want edited title/description/metadata at content 2", editedRow)
@@ -858,7 +858,7 @@ func TestTaskCreateAndEditsPersistOnPostgreSQL(t *testing.T) {
 		t.Fatalf("task edit comment: %v%s", err, pgtest.CauseText(err))
 	}
 	commentedRow := scopedRow(t, ctx, env.runtime, env.scope, 2,
-		`SELECT content_version::text, title FROM tasks WHERE id = $1`, string(created.ThreadID))
+		`SELECT content_version::text, title FROM threads WHERE id = $1`, string(created.ThreadID))
 	if commentedRow[0] != "3" || commentedRow[1] != "Edited title" {
 		t.Fatalf("commented task row = %v; want content 3 and the edited title", commentedRow)
 	}

@@ -367,7 +367,7 @@ export function ThreadRoom({
     () =>
       state.presence.filter(
         (p) =>
-          p.author !== currentPrincipalId &&
+          !isSamePrincipal(p.author, currentPrincipalId) &&
           (p.status?.toLowerCase() === "typing" ||
             p.meta?.status?.toLowerCase() === "typing"),
       ),

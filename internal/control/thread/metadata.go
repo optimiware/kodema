@@ -2,7 +2,6 @@ package thread
 
 import (
 	"encoding/json"
-	"fmt"
 	"slices"
 
 	"github.com/optimiware/kodema/internal/control/pipeline"
@@ -63,10 +62,111 @@ func conversationBytes(messages []Message, additions ...*Message) ([]byte, error
 	if err != nil {
 		return nil, fault.Wrap(fault.InternalFailure, "task conversation cannot be encoded", err)
 	}
-	if len(encoded) > maxConversationBytes {
-		return nil, fault.New(fault.InvalidInput, fmt.Sprintf("task conversation is %d bytes; at most %d are allowed", len(encoded), maxConversationBytes))
+	if len(encoded) <= maxConversationBytes {
+		return encoded, nil
 	}
-	return encoded, nil
+
+	// Keep the newest suffix of messages that fits within maxConversationBytes
+	// so large thread rooms never brick thread.start, thread.restart, or
+	// thread.reply admission.
+	return boundedConversationBytes(combined)
+}
+
+func boundedConversationBytes(combined []Message) ([]byte, error) {
+	// Accumulate marshaled elements from newest to oldest until the next older
+	// element would push the JSON array over maxConversationBytes.
+	kept := make([][]byte, 0, len(combined))
+	totalBytes := 2 // "[]"
+	for i := len(combined) - 1; i >= 0; i-- {
+		elem, err := json.Marshal(combined[i])
+		if err != nil {
+			return nil, fault.Wrap(fault.InternalFailure, "thread conversation cannot be encoded", err)
+		}
+		extra := len(elem)
+		if len(kept) > 0 {
+			extra++ // comma separator
+		}
+		if totalBytes+extra > maxConversationBytes {
+			break
+		}
+		kept = append(kept, elem)
+		totalBytes += extra
+	}
+
+	if len(kept) == 0 {
+		// Even the newest single message exceeded maxConversationBytes (e.g. a
+		// 48 KiB frame with JSON escaping). Truncate its Body (and References
+		// only if still over budget) so the newest message still fits.
+		newest := combined[len(combined)-1]
+		newest.References = append([]string(nil), newest.References...)
+		trimmed, err := fitSingleConversationMessage(newest)
+		if err != nil {
+			return nil, err
+		}
+		return trimmed, nil
+	}
+
+	// Reverse kept elements back into chronological order and assemble JSON.
+	out := make([]byte, 0, totalBytes)
+	out = append(out, '[')
+	for i := len(kept) - 1; i >= 0; i-- {
+		if i < len(kept)-1 {
+			out = append(out, ',')
+		}
+		out = append(out, kept[i]...)
+	}
+	out = append(out, ']')
+	return out, nil
+}
+
+func fitSingleConversationMessage(msg Message) ([]byte, error) {
+	// Binary search the longest UTF-8-valid prefix of msg.Body that fits within
+	// maxConversationBytes when marshaled as a 1-element JSON array.
+	marshalOne := func(candidate Message) ([]byte, error) {
+		encoded, err := json.Marshal([]Message{candidate})
+		if err != nil {
+			return nil, fault.Wrap(fault.InternalFailure, "thread conversation cannot be encoded", err)
+		}
+		return encoded, nil
+	}
+
+	// First check if trimming References is needed even with an empty Body.
+	probe := msg
+	probe.Body = ""
+	emptyBodyEncoded, err := marshalOne(probe)
+	if err != nil {
+		return nil, err
+	}
+	for len(emptyBodyEncoded) > maxConversationBytes && len(probe.References) > 0 {
+		probe.References = probe.References[:len(probe.References)-1]
+		emptyBodyEncoded, err = marshalOne(probe)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(emptyBodyEncoded) > maxConversationBytes {
+		return []byte(emptyConversationJSON), nil
+	}
+	msg.References = probe.References
+
+	lo, hi := 0, len(msg.Body)
+	best := emptyBodyEncoded
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		candidate := msg
+		candidate.Body = truncateEventUTF8(msg.Body, mid)
+		encoded, err := marshalOne(candidate)
+		if err != nil {
+			return nil, err
+		}
+		if len(encoded) <= maxConversationBytes {
+			best = encoded
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	return best, nil
 }
 
 // questionMessage projects an outstanding question into its durable

@@ -149,8 +149,8 @@ func pipelineHistoryRows(ctx context.Context, t *testing.T, env *serviceEnv, his
 	t.Helper()
 	rows := make(map[string]string)
 	for _, key := range []string{
-		"tasks/" + string(history.started.ThreadID),
-		"tasks/" + string(history.selected.ThreadID),
+		"threads/" + string(history.started.ThreadID),
+		"threads/" + string(history.selected.ThreadID),
 		"executions/" + string(history.started.ExecutionID),
 	} {
 		table, identity, _ := strings.Cut(key, "/")
@@ -285,7 +285,7 @@ func TestStartRacingPipelineDeleteWritesNothingOnPostgreSQL(t *testing.T) {
 	requireRowsUnchanged(ctx, t, env.shard, before, "a start that lost the race with the delete")
 	requireNoExecutionRows(t, ctx, env)
 	row, err := pgtest.QueryOne(ctx, env.shard.Admin(), 2,
-		`SELECT lifecycle_version::text, COALESCE(current_execution_id, '<null>') FROM tasks WHERE id = $1`, string(created))
+		`SELECT lifecycle_version::text, COALESCE(current_execution_id, '<null>') FROM threads WHERE id = $1`, string(created))
 	if err != nil || row[0] != "1" || row[1] != "<null>" {
 		t.Fatalf("task after the refused start = %v, err=%v; want lifecycle 1 and no current execution", row, err)
 	}

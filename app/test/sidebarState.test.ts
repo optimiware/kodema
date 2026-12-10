@@ -221,3 +221,9 @@ test("sidebarThreadsReducer increments refreshNonce purely when SSE event needsR
   state = sidebarThreadsReducer(state, { type: "CLEAR" });
   assert.deepEqual(state, INITIAL_SIDEBAR_TASKS_STATE);
 });
+
+test("taskStateBadgeVariant maps succeeded and queued execution states", () => {
+  assert.equal(taskStateBadgeVariant("succeeded"), "success");
+  assert.equal(taskStateBadgeVariant("queued"), "warning");
+  assert.equal(taskStateBadgeVariant("cancelled"), "destructive");
+});

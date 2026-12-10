@@ -1,8 +1,10 @@
 package thread_test
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/fault"
+	"github.com/optimiware/kodema/internal/id"
 )
 
 // requirePresentEmptyConversation asserts the admission input the task service
@@ -417,6 +420,82 @@ func TestTaskAdmissionsPassTitleDescriptionAndMetadata(t *testing.T) {
 		}
 		if !reflect.DeepEqual(unit.Snapshot.Metadata, value.Metadata) {
 			t.Fatalf("reply snapshot metadata = %+v; want %+v", unit.Snapshot.Metadata, value.Metadata)
+		}
+	})
+}
+
+type stubSnapshotReader struct {
+	messages []thread.Message
+}
+
+func (s stubSnapshotReader) ReadRecentMessages(context.Context, tenancy.Scope, id.ThreadID, int) ([]thread.Message, error) {
+	return s.messages, nil
+}
+
+// TestConversationSnapshotBoundsLargeThreadRoom proves that thread.start and
+// thread.reply succeed even when the thread room exceeds 64 KiB of messages,
+// keeping the newest messages within the 64 KiB admission budget.
+func TestConversationSnapshotBoundsLargeThreadRoom(t *testing.T) {
+	t.Run("trims older frames to stay within 64 KiB", func(t *testing.T) {
+		env := newTestEnv(t)
+		actor := humanActor(engineerPrincipal, tenancy.RoleEngineer)
+		env.reader.put(openTaskWithoutExecution())
+
+		// 3 frames of 30 KiB each (~90 KiB total > 64 KiB limit).
+		big1 := strings.Repeat("a", 30<<10)
+		big2 := strings.Repeat("b", 30<<10)
+		big3 := strings.Repeat("c", 30<<10)
+		cfg := env.config
+		cfg.ThreadSnapshots = stubSnapshotReader{messages: []thread.Message{
+			{Author: "svc-1", At: testNow, Body: big1},
+			{Author: "svc-1", At: testNow.Add(time.Second), Body: big2},
+			{Author: "svc-1", At: testNow.Add(2 * time.Second), Body: big3},
+		}}
+		svc, err := thread.NewService(cfg)
+		requireNoError(t, err, "NewService")
+
+		_, err = svc.Start(t.Context(), startCommand(actor, 4))
+		requireNoError(t, err, "Start with >64 KiB room")
+
+		admitted := env.admission.requestsSnapshot()[0]
+		if len(admitted.Thread.Conversation) > 64<<10 {
+			t.Fatalf("admitted conversation = %d bytes; want <= 65536", len(admitted.Thread.Conversation))
+		}
+		var decoded []thread.Message
+		if err := json.Unmarshal(admitted.Thread.Conversation, &decoded); err != nil {
+			t.Fatalf("unmarshal admitted conversation: %v", err)
+		}
+		if len(decoded) != 2 || decoded[0].Body != big2 || decoded[1].Body != big3 {
+			t.Fatalf("decoded kept %d messages; want newest 2 (big2, big3)", len(decoded))
+		}
+	})
+
+	t.Run("truncates a single oversized message UTF-8 safely", func(t *testing.T) {
+		env := newTestEnv(t)
+		actor := humanActor(engineerPrincipal, tenancy.RoleEngineer)
+		env.reader.put(openTaskWithoutExecution())
+
+		huge := strings.Repeat("é", 40<<10) // 80 KiB UTF-8
+		cfg := env.config
+		cfg.ThreadSnapshots = stubSnapshotReader{messages: []thread.Message{
+			{Author: "svc-1", At: testNow, Body: huge},
+		}}
+		svc, err := thread.NewService(cfg)
+		requireNoError(t, err, "NewService")
+
+		_, err = svc.Start(t.Context(), startCommand(actor, 4))
+		requireNoError(t, err, "Start with single >64 KiB frame")
+
+		admitted := env.admission.requestsSnapshot()[0]
+		if len(admitted.Thread.Conversation) > 64<<10 {
+			t.Fatalf("admitted conversation = %d bytes; want <= 65536", len(admitted.Thread.Conversation))
+		}
+		var decoded []thread.Message
+		if err := json.Unmarshal(admitted.Thread.Conversation, &decoded); err != nil {
+			t.Fatalf("unmarshal admitted conversation: %v", err)
+		}
+		if len(decoded) != 1 || len(decoded[0].Body) == 0 {
+			t.Fatalf("decoded = %d messages; want 1 truncated message", len(decoded))
 		}
 	})
 }

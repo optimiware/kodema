@@ -201,6 +201,23 @@ func TestGlobalFlagsAcceptedAfterSubcommand(t *testing.T) {
 		t.Fatalf("approve args = %v; want %v", gotArgs, wantApproveArgs)
 	}
 
+	// On revise, `--output k=v` also stays with revise while `--output json` is hoisted.
+	stdout.Reset()
+	stderr.Reset()
+	code = run(context.Background(), []string{
+		"revise", "exec-1", "--output", "feedback=fix-tests", "--output", "json",
+	}, &stdout, &stderr, deps)
+	if code != 0 {
+		t.Fatalf("revise exit = %d; stderr=%s", code, stderr.String())
+	}
+	if gotConfig.Output != cli.OutputJSON {
+		t.Fatalf("revise config.Output = %q; want json", gotConfig.Output)
+	}
+	wantReviseArgs := []string{"revise", "exec-1", "--output", "feedback=fix-tests"}
+	if strings.Join(gotArgs, "|") != strings.Join(wantReviseArgs, "|") {
+		t.Fatalf("revise args = %v; want %v", gotArgs, wantReviseArgs)
+	}
+
 	// On repo create, `--trusted-origin` stays with repo create while `--project` is hoisted.
 	stdout.Reset()
 	stderr.Reset()

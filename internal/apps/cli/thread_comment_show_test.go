@@ -17,6 +17,7 @@ import (
 func TestCLITaskComment(t *testing.T) {
 	t.Run("positional body and repeatable refs in text and json output", func(t *testing.T) {
 		const kvRef = "kv://kv:sha256:1111111111111111111111111111111111111111111111111111111111111111"
+		const wantKVRef = "kv://sha256:1111111111111111111111111111111111111111111111111111111111111111"
 		const branchRef = "branch://refs/heads/work/task-1"
 
 		var gotReq api.ThreadCommentRequest
@@ -64,8 +65,8 @@ func TestCLITaskComment(t *testing.T) {
 		if gotReq.ThreadID != "task-1" || gotReq.Body != "Looks good to ship" {
 			t.Fatalf("thread.comment request = %+v", gotReq)
 		}
-		if len(gotReq.References) != 2 || gotReq.References[0] != kvRef || gotReq.References[1] != branchRef {
-			t.Fatalf("thread.comment refs = %v", gotReq.References)
+		if len(gotReq.References) != 2 || gotReq.References[0] != wantKVRef || gotReq.References[1] != branchRef {
+			t.Fatalf("thread.comment refs = %v; want [%s %s]", gotReq.References, wantKVRef, branchRef)
 		}
 		if gotExpected == nil || *gotExpected != 4 {
 			t.Fatalf("expected_version = %v; want 4", gotExpected)

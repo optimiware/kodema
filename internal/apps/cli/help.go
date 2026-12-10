@@ -1291,7 +1291,7 @@ Subcommands:
   logs    kodema agent logs [name] [--project <proj>] [--kind <kind>] [--component all|opencode|service] [--opencode] [--lines <n>] [-f|--follow]
   down    kodema agent down [name] [--project <proj>] [--kind <kind>] [--output table|json]
 
-Note: 'kodema agent --task ...' runs a bounded native-agent container workload.`,
+Note: 'kodema agent --thread ...' runs a bounded native-agent container workload.`,
 	},
 	"agent up": {
 		usage:   "kodema agent up [name] [--kind opencode|claude|codex|pi] [--project <proj>] [--repo <repo>] [--model <model>] [--provider <name>] [--agent <agent>] [--harness-bin <path>] [--harness-arg <arg>] [--max-concurrency <n>] [--tenant <id>] [--git-url <url>] [--ttl <dur>] [--opencode-port <port>] [--proxy-port <port>] [--opencode-bin <path>] [--state-dir <dir>] [--output table|json]",

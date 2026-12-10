@@ -102,7 +102,7 @@ func (s *Shard) SeedResource(ctx context.Context, scope tenancy.Scope, id string
 // SeedTask inserts one task row with the given state and lifecycle version.
 func (s *Shard) SeedTask(ctx context.Context, scope tenancy.Scope, id, state string, lifecycleVersion int64, pipelineID string) {
 	s.T.Helper()
-	s.exec(ctx, `INSERT INTO tasks (id, tenant_id, project_id, content_version, lifecycle_version, state, pipeline_id,
+	s.exec(ctx, `INSERT INTO threads (id, tenant_id, project_id, content_version, lifecycle_version, state, pipeline_id,
 		current_execution_id, initiator_id, title, description, metadata, inputs, execution_history, created_at)
 		VALUES ($1,$2,$3,1,$4,$5,$6,NULL,$7,$8,NULL,'{}'::jsonb,'{}'::jsonb,'[]'::jsonb,$9)`,
 		id, scope.TenantID, scope.ProjectID, lifecycleVersion, state, NullString(pipelineID), "principal-1", "Task "+id, FixtureTime)
@@ -261,7 +261,7 @@ func (s *Shard) SeedRequestAction(ctx context.Context, scope tenancy.Scope, id, 
 // SeedWaitingTask inserts one waiting task whose question is assigned.
 func (s *Shard) SeedWaitingTask(ctx context.Context, scope tenancy.Scope, id string, lifecycleVersion int64, assignment []byte) {
 	s.T.Helper()
-	s.exec(ctx, `INSERT INTO tasks (id, tenant_id, project_id, content_version, lifecycle_version, state, pipeline_id,
+	s.exec(ctx, `INSERT INTO threads (id, tenant_id, project_id, content_version, lifecycle_version, state, pipeline_id,
 		current_execution_id, initiator_id, title, description, metadata, inputs, execution_history,
 		question_id, question_body, question_assignment, question_version, question_asked_by, question_at, created_at)
 		VALUES ($1,$2,$3,1,$4,'waiting',NULL,NULL,'principal-1','Task','', '{}'::jsonb,'{}'::jsonb,'[]'::jsonb,
@@ -272,7 +272,7 @@ func (s *Shard) SeedWaitingTask(ctx context.Context, scope tenancy.Scope, id str
 // SeedFailedTask inserts one open task whose current execution failed.
 func (s *Shard) SeedFailedTask(ctx context.Context, scope tenancy.Scope, id string, lifecycleVersion int64, executionID string) {
 	s.T.Helper()
-	s.exec(ctx, `INSERT INTO tasks (id, tenant_id, project_id, content_version, lifecycle_version, state, pipeline_id,
+	s.exec(ctx, `INSERT INTO threads (id, tenant_id, project_id, content_version, lifecycle_version, state, pipeline_id,
 		current_execution_id, initiator_id, title, description, metadata, inputs, execution_history, created_at)
 		VALUES ($1,$2,$3,1,$4,'open',NULL,$5,'principal-1','Task','', '{}'::jsonb,'{}'::jsonb,'[]'::jsonb,$6)`,
 		id, scope.TenantID, scope.ProjectID, lifecycleVersion, executionID, FixtureTime)

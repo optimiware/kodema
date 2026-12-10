@@ -571,7 +571,7 @@ func TestLockOrderSerializesOppositeAcquisition(t *testing.T) {
 	if _, err := holder.Exec(ctx, `BEGIN`); err != nil {
 		t.Fatalf("holder begin: %v", err)
 	}
-	if _, err := holder.Exec(ctx, `SELECT id FROM tasks WHERE id = $1 FOR UPDATE`, "task-1"); err != nil {
+	if _, err := holder.Exec(ctx, `SELECT id FROM threads WHERE id = $1 FOR UPDATE`, "task-1"); err != nil {
 		t.Fatalf("holder lock tasks: %v", err)
 	}
 	released := false
@@ -652,7 +652,7 @@ func requireLockWaiters(t *testing.T, ctx context.Context, shard *pgtest.Shard, 
 	var tasksWait, execWait int64
 	for {
 		rows, err := observer.Query(ctx, `SELECT
-			count(*) FILTER (WHERE query LIKE '%FROM tasks%'),
+			count(*) FILTER (WHERE query LIKE '%FROM threads%'),
 			count(*) FILTER (WHERE query LIKE '%FROM executions%')
 			FROM pg_stat_activity
 			WHERE datname = current_database() AND wait_event_type = 'Lock'
@@ -704,7 +704,7 @@ func requireDeadlockMapping(t *testing.T, ctx context.Context, shard *pgtest.Sha
 	defer func() { _ = txB.Rollback(context.WithoutCancel(ctx)) }()
 
 	if _, err := txA.Exec(ctx, store.Statement{
-		SQL: `SELECT id FROM tasks WHERE id = $1 FOR UPDATE`, Args: []any{"task-1"},
+		SQL: `SELECT id FROM threads WHERE id = $1 FOR UPDATE`, Args: []any{"task-1"},
 	}); err != nil {
 		t.Fatalf("session A lock tasks: %v", err)
 	}
@@ -729,7 +729,7 @@ func requireDeadlockMapping(t *testing.T, ctx context.Context, shard *pgtest.Sha
 		defer wg.Done()
 		<-start
 		_, errB = txB.Exec(ctx, store.Statement{
-			SQL: `SELECT id FROM tasks WHERE id = $1 FOR UPDATE`, Args: []any{"task-1"},
+			SQL: `SELECT id FROM threads WHERE id = $1 FOR UPDATE`, Args: []any{"task-1"},
 		})
 	}()
 	close(start)

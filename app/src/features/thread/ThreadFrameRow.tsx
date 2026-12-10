@@ -216,14 +216,18 @@ function CiFrameCard({
     rawStatus === "pass" ||
     rawStatus === "passed" ||
     rawStatus === "success" ||
+    rawStatus === "succeeded" ||
     rawStatus === "ok";
   const isFail =
     rawStatus === "fail" ||
     rawStatus === "failed" ||
     rawStatus === "failure" ||
-    rawStatus === "error";
+    rawStatus === "error" ||
+    rawStatus === "cancelled" ||
+    rawStatus === "canceled";
   const isRunning =
     rawStatus === "running" ||
+    rawStatus === "queued" ||
     rawStatus === "pending" ||
     rawStatus === "in_progress";
 
@@ -329,12 +333,22 @@ function DecisionBanner({
     frame.meta?.outcome ||
     frame.meta?.decision ||
     frame.meta?.state ||
+    frame.meta?.verdict ||
     "decision"
   ).toLowerCase();
   const isApproved =
-    outcome === "approved" || outcome === "approve" || outcome === "completed";
+    outcome === "approved" ||
+    outcome === "approve" ||
+    outcome === "completed" ||
+    outcome === "pass" ||
+    outcome === "done";
   const isRejected =
-    outcome === "rejected" || outcome === "reject" || outcome === "cancelled";
+    outcome === "rejected" ||
+    outcome === "reject" ||
+    outcome === "cancelled" ||
+    outcome === "canceled" ||
+    outcome === "fail";
+  const isRevise = outcome === "revise";
 
   return (
     <div
@@ -344,7 +358,9 @@ function DecisionBanner({
           ? "border-emerald-500/35 bg-emerald-500/10"
           : isRejected
             ? "border-destructive/40 bg-destructive/10"
-            : "border-violet-500/35 bg-violet-500/10",
+            : isRevise
+              ? "border-amber-500/35 bg-amber-500/10"
+              : "border-violet-500/35 bg-violet-500/10",
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -356,7 +372,9 @@ function DecisionBanner({
                 ? "text-emerald-300"
                 : isRejected
                   ? "text-rose-300"
-                  : "text-violet-300",
+                  : isRevise
+                    ? "text-amber-300"
+                    : "text-violet-300",
             )}
           />
           <span className="text-xs font-semibold tracking-tight text-foreground">
@@ -368,7 +386,9 @@ function DecisionBanner({
                 ? "success"
                 : isRejected
                   ? "destructive"
-                  : "outline"
+                  : isRevise
+                    ? "warning"
+                    : "outline"
             }
             className="text-[10px] uppercase"
           >

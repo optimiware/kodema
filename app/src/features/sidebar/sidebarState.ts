@@ -32,12 +32,18 @@ export function taskStateBadgeVariant(
   state: string,
 ): "success" | "warning" | "destructive" | "secondary" | "outline" {
   const normalized = state.trim().toLowerCase();
-  if (normalized === "done" || normalized === "completed" || normalized === "complete") {
+  if (
+    normalized === "done" ||
+    normalized === "completed" ||
+    normalized === "complete" ||
+    normalized === "succeeded"
+  ) {
     return "success";
   }
   if (
     normalized === "waiting" ||
     normalized === "running" ||
+    normalized === "queued" ||
     normalized === "in_progress" ||
     normalized === "waiting_for_reply" ||
     normalized === "waiting_for_approval" ||

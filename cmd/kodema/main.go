@@ -32,7 +32,7 @@ const installationText = `installation commands:
   serve         run the Shell composition (--profile development, test or production)
   auth serve    run the built-in OIDC provider and social login broker
   auth principal-id  derive the human principal id for an OIDC issuer and subject
-  agent         manage local agentic harnesses (up|status|logs|down) or run one native-agent run (--task)
+  agent         manage local agentic harnesses (up|status|logs|down) or run one native-agent run (--thread)
   services      run one independent service adapter
   migrate       apply database migrations and set role passwords (administrator)
   bootstrap-admin  create the first tenant and administrator from an OIDC token

@@ -27,7 +27,7 @@ const KV_SHA256_EXACT_REGEX =
   /^(?:thread-archive:)?(?:kv:\/\/(?:kv:)?|kv:)?(sha256:([0-9a-f]{64}))$/;
 
 const KV_URI_INLINE_REGEX =
-  /\b(?:thread-archive:)?kv:\/\/(?:kv:)?sha256:[0-9a-f]{64}\b/g;
+  /\b(?:thread-archive:)?(?:kv:\/\/(?:kv:)?|kv:)sha256:[0-9a-f]{64}\b/g;
 
 /**
  * Strictly parses and normalizes a Kodema SHA-256 KV reference (`kv://sha256:<64-hex>`,
