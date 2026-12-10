@@ -6,8 +6,10 @@ import {
   applyProjectStreamEvent,
   clearTaskUnread,
   filterSidebarThreads,
+  groupSidebarThreadsHierarchy,
   isSettledThreadState,
   sidebarThreadsReducer,
+  taskStateBadgeVariant,
   type SidebarThreadItem,
 } from "../src/features/sidebar/sidebarState.js";
 
@@ -44,24 +46,36 @@ test("applyProjectStreamEvent updates state and increments unread only for non-s
     makeTask({ thread_id: "tsk_2", title: "Review PR #147", state: "running" }),
   ];
 
-  // Event on non-selected task increments unread and updates state
+  // Event on non-selected thread increments unread and updates state (thread.question -> waiting)
   const folded1 = applyProjectStreamEvent(
     initial,
     makeEvent({
       subject_id: "tsk_1",
-      type: "thread.started",
+      type: "thread.question",
       subject_version: 2,
     }),
     "tsk_2",
   );
   assert.equal(folded1.needsRefresh, false);
-  assert.equal(folded1.tasks[0]?.state, "running");
+  assert.equal(folded1.tasks[0]?.state, "waiting");
   assert.equal(folded1.tasks[0]?.lifecycle_version, 2);
   assert.equal(folded1.tasks[0]?.unreadCount, 1);
 
-  // Event on selected task keeps unread at 0
-  const folded2 = applyProjectStreamEvent(
+  // thread.reply transitions back to open
+  const foldedReply = applyProjectStreamEvent(
     folded1.tasks,
+    makeEvent({
+      subject_id: "tsk_1",
+      type: "thread.reply",
+      subject_version: 3,
+    }),
+    "tsk_2",
+  );
+  assert.equal(foldedReply.tasks[0]?.state, "open");
+
+  // Event on selected thread keeps unread at 0 and maps thread.completed -> done
+  const folded2 = applyProjectStreamEvent(
+    foldedReply.tasks,
     makeEvent({
       subject_id: "tsk_2",
       type: "thread.completed",
@@ -69,8 +83,19 @@ test("applyProjectStreamEvent updates state and increments unread only for non-s
     }),
     "tsk_2",
   );
-  assert.equal(folded2.tasks[1]?.state, "completed");
+  assert.equal(folded2.tasks[1]?.state, "done");
   assert.equal(folded2.tasks[1]?.unreadCount, 0);
+
+  // execution.* event without thread_id requests refresh
+  const foldedExec = applyProjectStreamEvent(
+    folded2.tasks,
+    makeEvent({
+      type: "execution.started",
+      subject_id: "exec_99",
+    }),
+    "tsk_2",
+  );
+  assert.equal(foldedExec.needsRefresh, true);
 
   // Clearing unread resets counter
   const cleared = clearTaskUnread(folded2.tasks, "tsk_1");
@@ -108,8 +133,29 @@ test("filterSidebarThreads filters by status tabs and instant search query", () 
     }),
   ];
 
+  assert.equal(isSettledThreadState("done"), true);
   assert.equal(isSettledThreadState("completed"), true);
-  assert.equal(isSettledThreadState("running"), false);
+  assert.equal(isSettledThreadState("cancelled"), true);
+  assert.equal(isSettledThreadState("waiting"), false);
+  assert.equal(isSettledThreadState("open"), false);
+  assert.equal(taskStateBadgeVariant("done"), "success");
+  assert.equal(taskStateBadgeVariant("waiting"), "warning");
+  assert.equal(taskStateBadgeVariant("cancelled"), "destructive");
+  assert.equal(taskStateBadgeVariant("open"), "outline");
+
+  const hierarchy = groupSidebarThreadsHierarchy([
+    makeTask({ thread_id: "child_1", parent_id: "epic_1", title: "Child 1" }),
+    makeTask({ thread_id: "epic_1", title: "Epic 1" }),
+    makeTask({ thread_id: "orphan_1", parent_id: "missing_epic", title: "Orphan" }),
+  ]);
+  assert.deepEqual(
+    hierarchy.map((h) => [h.item.thread_id, h.depth]),
+    [
+      ["epic_1", 0],
+      ["child_1", 1],
+      ["orphan_1", 0],
+    ],
+  );
 
   assert.equal(filterSidebarThreads(tasks, "all", "").length, 3);
   assert.deepEqual(
@@ -143,11 +189,11 @@ test("sidebarThreadsReducer increments refreshNonce purely when SSE event needsR
   assert.equal(state.tasks[0]?.thread_id, "tsk_new");
   assert.equal(state.refreshNonce, 1);
 
-  // Subsequent update on existing task does not bump refreshNonce
+  // Subsequent update on existing thread does not bump refreshNonce
   state = sidebarThreadsReducer(state, {
     type: "STREAM_EVENT",
     event: makeEvent({
-      type: "thread.started",
+      type: "thread.question",
       subject_id: "tsk_new",
       subject_version: 2,
       data: { title: "Hydrated title" },
@@ -155,7 +201,7 @@ test("sidebarThreadsReducer increments refreshNonce purely when SSE event needsR
     selectedTaskId: null,
   });
   assert.equal(state.tasks[0]?.title, "Hydrated title");
-  assert.equal(state.tasks[0]?.state, "running");
+  assert.equal(state.tasks[0]?.state, "waiting");
   assert.equal(state.refreshNonce, 1);
 
   // Event for an unknown thread.completed triggers another refreshNonce bump

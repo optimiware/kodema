@@ -340,6 +340,16 @@ func runTaskShow(ctx context.Context, config Config, args []string, ports Ports,
 			fmt.Fprintf(ports.Out, "question_references\t%s\n", refs)
 		}
 	}
+	if projectID := resolveProject(projectFlag, config, ports, deps); projectID != "" {
+		if children, childErr := fetchThreadChildrenBestEffort(ctx, ports, projectID, threadID); childErr == nil && len(children) > 0 {
+			fmt.Fprintln(ports.Out, "\nchildren:")
+			tw := tabwriter.NewWriter(ports.Out, 0, 0, 2, ' ', 0)
+			for _, child := range children {
+				fmt.Fprintf(tw, "  %s\t%s\t%s\n", orDash(child.ThreadID), orDash(child.State), singleLine(child.Title, 80))
+			}
+			_ = tw.Flush()
+		}
+	}
 	var expander *kvRefExpander
 	if expandRefsFlag {
 		expander = &kvRefExpander{
@@ -1698,37 +1708,113 @@ func runTaskList(ctx context.Context, config Config, args []string, ports Ports,
 	return renderTaskListTable(ports, api.Result{Operation: "thread.list", Body: body})
 }
 
+func fetchThreadChildrenBestEffort(ctx context.Context, ports Ports, projectID, parentID string) ([]api.ThreadSummaryView, error) {
+	if ports.Client == nil || strings.TrimSpace(projectID) == "" || strings.TrimSpace(parentID) == "" {
+		return nil, nil
+	}
+	input, err := json.Marshal(api.ThreadListRequest{
+		ProjectID: projectID,
+		ParentID:  parentID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	res, err := ports.Client.Invoke(ctx, api.Invocation{
+		Operation: "thread.list",
+		Request:   api.Request{Input: input},
+	})
+	if err != nil {
+		return nil, err
+	}
+	var listed api.ThreadListResult
+	if err := json.Unmarshal(res.Body, &listed); err != nil {
+		return nil, err
+	}
+	return listed.Tasks, nil
+}
+
 func renderTaskListTable(ports Ports, result api.Result) int {
+	type listRow struct {
+		ThreadID         string `json:"thread_id"`
+		ID               string `json:"id"`
+		ParentID         string `json:"parent_id"`
+		Title            string `json:"title"`
+		State            string `json:"state"`
+		SelectedPipeline string `json:"selected_pipeline"`
+		PipelineID       string `json:"pipeline_id"`
+		CurrentExecution string `json:"current_execution"`
+		LifecycleVersion uint64 `json:"lifecycle_version"`
+	}
 	var body struct {
-		Tasks []struct {
-			ThreadID         string `json:"thread_id"`
-			ID               string `json:"id"`
-			Title            string `json:"title"`
-			State            string `json:"state"`
-			SelectedPipeline string `json:"selected_pipeline"`
-			PipelineID       string `json:"pipeline_id"`
-			CurrentExecution string `json:"current_execution"`
-			LifecycleVersion uint64 `json:"lifecycle_version"`
-		} `json:"threads"`
+		Tasks []listRow `json:"threads"`
 	}
 	if len(result.Body) > 0 {
 		if err := json.Unmarshal(result.Body, &body); err != nil {
 			return renderTableFallback(ports, result)
 		}
 	}
-	tw := tabwriter.NewWriter(ports.Out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "TASK\tSTATE\tPIPELINE\tEXECUTION\tTITLE")
+	// Group 1-level parent_id hierarchy so parents appear before their children.
+	idSet := make(map[string]struct{}, len(body.Tasks))
 	for _, item := range body.Tasks {
+		tid := item.ThreadID
+		if tid == "" {
+			tid = item.ID
+		}
+		if tid != "" {
+			idSet[tid] = struct{}{}
+		}
+	}
+	childrenByParent := make(map[string][]listRow)
+	var roots []listRow
+	for _, item := range body.Tasks {
+		tid := item.ThreadID
+		if tid == "" {
+			tid = item.ID
+		}
+		parent := strings.TrimSpace(item.ParentID)
+		if parent != "" && parent != tid {
+			if _, ok := idSet[parent]; ok {
+				childrenByParent[parent] = append(childrenByParent[parent], item)
+				continue
+			}
+		}
+		roots = append(roots, item)
+	}
+	type orderedRow struct {
+		row   listRow
+		child bool
+	}
+	ordered := make([]orderedRow, 0, len(body.Tasks))
+	for _, root := range roots {
+		ordered = append(ordered, orderedRow{row: root})
+		tid := root.ThreadID
+		if tid == "" {
+			tid = root.ID
+		}
+		for _, child := range childrenByParent[tid] {
+			ordered = append(ordered, orderedRow{row: child, child: true})
+		}
+	}
+
+	tw := tabwriter.NewWriter(ports.Out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "THREAD\tPARENT\tSTATE\tPIPELINE\tEXECUTION\tTITLE")
+	for _, entry := range ordered {
+		item := entry.row
 		id := item.ThreadID
 		if id == "" {
 			id = item.ID
+		}
+		displayID := orDash(id)
+		if entry.child {
+			displayID = "  " + displayID
 		}
 		pipeline := item.SelectedPipeline
 		if pipeline == "" {
 			pipeline = item.PipelineID
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
-			orDash(id),
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
+			displayID,
+			orDash(item.ParentID),
 			orDash(item.State),
 			orDash(pipeline),
 			orDash(item.CurrentExecution),

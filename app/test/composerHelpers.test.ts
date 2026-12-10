@@ -60,3 +60,12 @@ test("detectMentionTrigger and detectSlashTrigger match active cursor tokens", (
   assert.equal(detectSlashTrigger("hello /st", 9), null);
   assert.deepEqual(extractMentions("@one (@two) email@skip.io"), ["one", "two"]);
 });
+
+test("mentions and mention triggers preserve slash-qualified @service/<id> and @human/<id>", () => {
+  const parsed = parseComposerInput("Ping @service/opencode-pomodoro and @human/alice");
+  assert.ok(parsed);
+  assert.deepEqual(parsed.mentions, ["service/opencode-pomodoro", "human/alice"]);
+
+  const trigger = detectMentionTrigger("hey @service/open", 17);
+  assert.deepEqual(trigger, { query: "service/open", startIndex: 4, endIndex: 17 });
+});

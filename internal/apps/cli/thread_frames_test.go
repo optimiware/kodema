@@ -163,4 +163,95 @@ func TestThreadPostWatchAndUnifiedShow(t *testing.T) {
 			t.Fatalf("show stdout = %q", rendered)
 		}
 	})
+
+	t.Run("thread list renders PARENT column and orders parent before children", func(t *testing.T) {
+		tr := &fakeThreadTransport{
+			invokeFn: func(_ context.Context, inv api.Invocation) (api.Result, error) {
+				body, _ := json.Marshal(api.ThreadListResult{
+					Tasks: []api.ThreadSummaryView{
+						{ThreadID: "thr-child", ParentID: "thr-epic", Title: "Child task", State: "open"},
+						{ThreadID: "thr-epic", Title: "Parent epic", State: "open"},
+					},
+				})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			},
+		}
+		ports, out, errOut := testPorts(tr)
+		code := cli.Run(context.Background(), testConfig(), []string{
+			"thread", "list", "--project", "proj-1", "--output", "table",
+		}, ports)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
+		}
+		rendered := out.String()
+		if !strings.Contains(rendered, "PARENT") {
+			t.Fatalf("thread list missing PARENT column:\n%s", rendered)
+		}
+		epicIdx := strings.Index(rendered, "thr-epic")
+		childIdx := strings.Index(rendered, "thr-child")
+		if epicIdx < 0 || childIdx < 0 || epicIdx > childIdx {
+			t.Fatalf("expected parent thr-epic before child thr-child:\n%s", rendered)
+		}
+	})
+
+	t.Run("thread show renders children summary", func(t *testing.T) {
+		tr := &fakeThreadTransport{
+			invokeFn: func(_ context.Context, inv api.Invocation) (api.Result, error) {
+				switch inv.Operation {
+				case "thread.read":
+					body, _ := json.Marshal(api.ThreadReadResult{
+						ThreadID: "thr-epic", Title: "Parent epic", State: "open", ContentVersion: 1, LifecycleVersion: 1,
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "thread.list":
+					body, _ := json.Marshal(api.ThreadListResult{
+						Tasks: []api.ThreadSummaryView{
+							{ThreadID: "thr-child-1", ParentID: "thr-epic", Title: "Sub-item 1", State: "waiting"},
+						},
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				default:
+					return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{}`)}, nil
+				}
+			},
+		}
+		ports, out, errOut := testPorts(tr)
+		code := cli.Run(context.Background(), testConfig(), []string{
+			"thread", "show", "thr-epic", "--project", "proj-1", "--output", "text",
+		}, ports)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
+		}
+		rendered := out.String()
+		if !strings.Contains(rendered, "children:") || !strings.Contains(rendered, "thr-child-1") {
+			t.Fatalf("thread show missing children summary:\n%s", rendered)
+		}
+	})
+
+	t.Run("inspect clearly marks running request action as waiting", func(t *testing.T) {
+		tr := &fakeThreadTransport{
+			invokeFn: func(_ context.Context, inv api.Invocation) (api.Result, error) {
+				body, _ := json.Marshal(api.ExecutionInspectResult{
+					ExecutionID: "exec-1",
+					State:       "running",
+					Version:     2,
+					Actions: []api.ExecutionAction{
+						{Index: 0, ActionID: "act-rev", Name: "review", Kind: "request", State: "running", Version: 1, Assignment: "role/reviewer"},
+					},
+				})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			},
+		}
+		ports, out, errOut := testPorts(tr)
+		code := cli.Run(context.Background(), testConfig(), []string{
+			"inspect", "exec-1", "--output", "table",
+		}, ports)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
+		}
+		rendered := out.String()
+		if !strings.Contains(rendered, "waiting_on") || !strings.Contains(rendered, "review (role/reviewer)") || !strings.Contains(rendered, "waiting (request)") {
+			t.Fatalf("inspect output missing waiting request signal:\n%s", rendered)
+		}
+	})
 }

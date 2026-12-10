@@ -59,7 +59,7 @@ func TestRenderWhoamiServerResultAndTaskListTable(t *testing.T) {
 	if code != ExitSuccess {
 		t.Fatalf("renderTaskListTable exit = %d; stderr=%q", code, tableErr.String())
 	}
-	for _, want := range []string{"TASK", "STATE", "PIPELINE", "EXECUTION", "TITLE", "task-10", "open", "pipe-1", "exec-5", "Ship kodema"} {
+	for _, want := range []string{"THREAD", "PARENT", "STATE", "PIPELINE", "EXECUTION", "TITLE", "task-10", "open", "pipe-1", "exec-5", "Ship kodema"} {
 		if !strings.Contains(tableOut.String(), want) {
 			t.Fatalf("thread.list table missing %q:\n%s", want, tableOut.String())
 		}

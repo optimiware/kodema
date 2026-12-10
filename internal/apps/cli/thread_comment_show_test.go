@@ -288,6 +288,8 @@ func TestCLITaskShowThreadAndExpandRefs(t *testing.T) {
 			switch inv.Operation {
 			case "thread.read":
 				return api.Result{Operation: inv.Operation, Body: taskBody}, nil
+			case "thread.list":
+				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"threads":[]}`)}, nil
 			case "kv.get":
 				kvCalls++
 				return api.Result{Operation: inv.Operation, Body: kvGetBody}, nil
@@ -333,6 +335,8 @@ func TestCLITaskShowThreadAndExpandRefs(t *testing.T) {
 			switch inv.Operation {
 			case "thread.read":
 				return api.Result{Operation: inv.Operation, Body: taskBody}, nil
+			case "thread.list":
+				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"threads":[]}`)}, nil
 			case "kv.get":
 				var req api.KVGetRequest
 				_ = json.Unmarshal(inv.Request.Input, &req)
@@ -435,6 +439,8 @@ func TestCLITaskShowThreadAndExpandRefs(t *testing.T) {
 				}
 				b, _ := json.Marshal(res)
 				return api.Result{Operation: inv.Operation, Body: b}, nil
+			case "thread.list":
+				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"threads":[]}`)}, nil
 			default:
 				t.Fatalf("unexpected operation %s", inv.Operation)
 				return api.Result{}, nil

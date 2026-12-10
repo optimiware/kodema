@@ -37,7 +37,7 @@ export interface ParsedComposerSubmission {
   meta?: Record<string, string>;
 }
 
-const MENTION_REGEX = /(?:^|[\s(])@([a-zA-Z0-9][a-zA-Z0-9._:-]{0,63})/g;
+const MENTION_REGEX = /(?:^|[\s(])@([a-zA-Z0-9][a-zA-Z0-9._:/-]{0,63})/g;
 
 /**
  * Extracts unique `@mention` handles from a message body (preserving first-seen order).
@@ -134,7 +134,7 @@ export function detectMentionTrigger(
 ): MentionTriggerMatch | null {
   const safeCursor = Math.max(0, Math.min(cursorPos, text.length));
   const before = text.slice(0, safeCursor);
-  const match = /(?:^|[\s(])@([a-zA-Z0-9._:-]*)$/.exec(before);
+  const match = /(?:^|[\s(])@([a-zA-Z0-9._:/-]*)$/.exec(before);
   if (!match) {
     return null;
   }

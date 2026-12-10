@@ -20,6 +20,7 @@ import {
 import { Sidebar } from "@/features/sidebar/Sidebar";
 import type { SidebarThreadItem } from "@/features/sidebar/sidebarState";
 import { ThreadRoom } from "@/features/thread/ThreadRoom";
+import { formatAuthorDisplay } from "@/lib/authorDisplay";
 
 export function App() {
   const auth = useAuthSession();
@@ -87,9 +88,12 @@ export function App() {
               className="inline-flex items-center gap-1.5 rounded-md transition-opacity hover:opacity-85 cursor-pointer"
             >
               {isConnected && auth.whoami ? (
-                <Badge variant="success">
+                <Badge
+                  variant="success"
+                  title={auth.whoami.principal_id}
+                >
                   <ShieldCheck className="size-3" />
-                  {auth.whoami.principal_id}
+                  {formatAuthorDisplay(auth.whoami.principal_id).label}
                 </Badge>
               ) : auth.status === "connecting" ? (
                 <Badge variant="secondary">
@@ -176,6 +180,7 @@ export function App() {
               client={auth.client}
               projectId={selectedProjectId}
               threadId={selectedTask?.thread_id ?? null}
+              currentPrincipalId={auth.whoami?.principal_id ?? null}
               frames={threadFrames}
               activeTab={inspectorTab}
               onTabChange={setInspectorTab}

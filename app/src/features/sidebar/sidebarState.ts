@@ -13,6 +13,7 @@ export interface SidebarThreadItem extends ThreadSummaryView {
 }
 
 const SETTLED_TASK_STATES = new Set([
+  "done",
   "completed",
   "complete",
   "cancelled",
@@ -31,10 +32,11 @@ export function taskStateBadgeVariant(
   state: string,
 ): "success" | "warning" | "destructive" | "secondary" | "outline" {
   const normalized = state.trim().toLowerCase();
-  if (normalized === "completed" || normalized === "complete") {
+  if (normalized === "done" || normalized === "completed" || normalized === "complete") {
     return "success";
   }
   if (
+    normalized === "waiting" ||
     normalized === "running" ||
     normalized === "in_progress" ||
     normalized === "waiting_for_reply" ||
@@ -55,6 +57,52 @@ export function taskStateBadgeVariant(
     return "outline";
   }
   return "secondary";
+}
+
+export interface HierarchicalSidebarThread {
+  item: SidebarThreadItem;
+  depth: 0 | 1;
+}
+
+/**
+ * Orders sidebar threads with 1-level parent_id hierarchy: top-level roots
+ * appear first, each immediately followed by its direct children (depth 1).
+ * Threads whose parent_id is not present in the current list remain at depth 0
+ * so filtered views never drop child threads.
+ */
+export function groupSidebarThreadsHierarchy(
+  threads: readonly SidebarThreadItem[],
+): HierarchicalSidebarThread[] {
+  const byId = new Set<string>();
+  for (const item of threads) {
+    byId.add(item.thread_id);
+  }
+  const childrenByParent = new Map<string, SidebarThreadItem[]>();
+  const roots: SidebarThreadItem[] = [];
+  for (const item of threads) {
+    const parentId = item.parent_id?.trim();
+    if (parentId && parentId !== item.thread_id && byId.has(parentId)) {
+      const bucket = childrenByParent.get(parentId);
+      if (bucket) {
+        bucket.push(item);
+      } else {
+        childrenByParent.set(parentId, [item]);
+      }
+    } else {
+      roots.push(item);
+    }
+  }
+  const out: HierarchicalSidebarThread[] = [];
+  for (const root of roots) {
+    out.push({ item: root, depth: 0 });
+    const children = childrenByParent.get(root.thread_id);
+    if (children) {
+      for (const child of children) {
+        out.push({ item: child, depth: 1 });
+      }
+    }
+  }
+  return out;
 }
 
 export function mergeTaskList(
@@ -211,21 +259,21 @@ function inferStateFromEvent(event: StreamEvent): string | undefined {
   switch (event.type) {
     case "thread.created":
       return "open";
-    case "thread.started":
-    case "thread.restarted":
-      return "running";
+    case "thread.question":
+    case "thread.question_asked":
+    case "thread.asked":
+      return "waiting";
+    case "thread.reply":
+    case "thread.replied":
+      return "open";
     case "thread.completed":
-      return "completed";
+      return "done";
     case "thread.cancelled":
     case "thread.canceled":
       return "cancelled";
-    case "thread.failed":
-      return "failed";
-    case "thread.question_asked":
-    case "thread.asked":
-      return "waiting_for_reply";
-    case "thread.replied":
-      return "running";
+    case "thread.started":
+    case "thread.restarted":
+      return "open";
     default:
       return undefined;
   }
@@ -242,7 +290,11 @@ export function applyProjectStreamEvent(
 ): ProjectEventFoldResult {
   const threadId = extractTaskIdFromEvent(event);
   if (!threadId) {
-    return { tasks: [...tasks], needsRefresh: false };
+    const executionRelated =
+      event.type.startsWith("execution.") ||
+      event.type === "request.resolved" ||
+      event.type === "action.requested";
+    return { tasks: [...tasks], needsRefresh: executionRelated };
   }
 
   const idx = tasks.findIndex((t) => t.thread_id === threadId);

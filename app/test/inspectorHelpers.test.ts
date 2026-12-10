@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildStartPipelinePlan } from "../src/features/inspector/inspectorHelpers.js";
+import {
+  buildStartPipelinePlan,
+  parsePipelineInputsText,
+} from "../src/features/inspector/inspectorHelpers.js";
 
 test("buildStartPipelinePlan targets thread.start with task lifecycle_version when an active task is loaded", () => {
   const plan = buildStartPipelinePlan({
@@ -64,4 +67,30 @@ test("buildStartPipelinePlan returns null when pipeline or project context is mi
     }),
     null,
   );
+});
+
+test("parsePipelineInputsText parses key=value lines and JSON objects and feeds buildStartPipelinePlan", () => {
+  assert.deepEqual(parsePipelineInputsText(""), {});
+  assert.deepEqual(
+    parsePipelineInputsText("# comment\nrepository=shop/web\nmode = implement"),
+    { inputs: { repository: "shop/web", mode: "implement" } },
+  );
+  assert.deepEqual(
+    parsePipelineInputsText('{"repository":"shop/web","base_ref":"main"}'),
+    { inputs: { repository: "shop/web", base_ref: "main" } },
+  );
+  assert.ok(parsePipelineInputsText("not-a-pair").error);
+  assert.ok(parsePipelineInputsText('{"count": 42}').error);
+
+  const plan = buildStartPipelinePlan({
+    projectId: "prj_1",
+    threadId: "thr_9",
+    taskDetail: { lifecycle_version: 3 },
+    selectedPipeline: { pipeline_id: "pip_impl", version: 1 },
+    inputs: { repository: "shop/web" },
+  });
+  assert.deepEqual(plan?.body.input, {
+    pipeline_id: "pip_impl",
+    inputs: { repository: "shop/web" },
+  });
 });

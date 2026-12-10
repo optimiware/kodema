@@ -44,6 +44,7 @@ import {
   taskStateBadgeVariant,
   type SidebarThreadItem,
 } from "@/features/sidebar/sidebarState";
+import { formatAuthorDisplay, isSamePrincipal } from "@/lib/authorDisplay";
 import { MarkdownBody } from "./MarkdownBody";
 import { ThreadFrameRow } from "./ThreadFrameRow";
 import {
@@ -62,7 +63,6 @@ export interface ThreadRoomProps {
 }
 
 const NEAR_BOTTOM_PX = 84;
-const DEFAULT_MENTION_AGENTS = ["agent", "reviewer", "engineer", "operator"];
 
 export function ThreadRoom({
   client,
@@ -78,12 +78,41 @@ export function ThreadRoom({
   );
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [unreadBelowCount, setUnreadBelowCount] = useState(0);
+  const [projectServices, setProjectServices] = useState<string[]>([]);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
   isNearBottomRef.current = isNearBottom;
 
   const threadId = task?.thread_id ?? null;
+
+  // Populate live `@` mention targets from registered project services.
+  useEffect(() => {
+    if (!projectId) {
+      setProjectServices([]);
+      return;
+    }
+    const controller = new AbortController();
+    const loadServices = async () => {
+      try {
+        const res = await client.get("/api/v1/projects/{project}/services", {
+          params: { path: { project: projectId } },
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        const handles = (res.services ?? [])
+          .filter((svc) => svc.state === "enabled")
+          .map((svc) => `service/${svc.service_id}`);
+        setProjectServices(handles);
+      } catch {
+        if (!controller.signal.aborted) {
+          setProjectServices([]);
+        }
+      }
+    };
+    void loadServices();
+    return () => controller.abort();
+  }, [client, projectId]);
 
   // Notify parent (for Inspector KV artifact list) whenever committed frames update
   useEffect(() => {
@@ -230,24 +259,29 @@ export function ThreadRoom({
     }
   }, [state.frames.length, state.deltas, scrollToBottom]);
 
-  // Build candidate handles for `@` mention autocomplete
+  // Build candidate handles for `@` mention autocomplete from live project services,
+  // active presence, and thread participants.
   const mentionParticipants = useMemo(() => {
     const set = new Set<string>();
+    for (const svc of projectServices) {
+      set.add(svc);
+    }
     for (const entry of state.presence) {
-      if (entry.author && entry.author !== currentPrincipalId) {
+      if (entry.author && !isSamePrincipal(entry.author, currentPrincipalId)) {
         set.add(entry.author);
       }
     }
     for (const frame of state.frames) {
-      if (frame.author && frame.author !== currentPrincipalId) {
+      if (
+        frame.author &&
+        frame.author !== "system" &&
+        !isSamePrincipal(frame.author, currentPrincipalId)
+      ) {
         set.add(frame.author);
       }
     }
-    for (const fallback of DEFAULT_MENTION_AGENTS) {
-      set.add(fallback);
-    }
     return Array.from(set);
-  }, [state.presence, state.frames, currentPrincipalId]);
+  }, [projectServices, state.presence, state.frames, currentPrincipalId]);
 
   const publishOptimisticFrame = useCallback(
     async (
@@ -390,7 +424,10 @@ export function ThreadRoom({
           {state.presence.length > 0 && (
             <div
               title={state.presence
-                .map((p) => `${p.author}${p.status ? ` (${p.status})` : ""}`)
+                .map((p) => {
+                  const display = formatAuthorDisplay(p.author, currentPrincipalId);
+                  return `${display.label}${p.status ? ` (${p.status})` : ""}`;
+                })
                 .join(", ")}
               className="flex items-center gap-1.5 rounded-full border border-border bg-muted/40 px-2.5 py-0.5 text-[11px] text-muted-foreground"
             >
@@ -525,6 +562,7 @@ export function ThreadRoom({
                 <ThreadFrameRow
                   key={frame.id}
                   frame={frame}
+                  currentPrincipalId={currentPrincipalId}
                   onSelectKvRef={onSelectKvRef}
                   onRetryOptimistic={handleRetryOptimistic}
                   onDismissOptimistic={handleDismissOptimistic}
@@ -533,33 +571,42 @@ export function ThreadRoom({
             )}
 
             {/* Live Streaming Agent Token Deltas */}
-            {state.deltas.map((batch) => (
-              <div
-                key={batch.key}
-                className="flex gap-3 rounded-lg border border-emerald-500/25 bg-emerald-500/5 px-2.5 py-2"
-              >
-                <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-emerald-500/35 bg-emerald-500/15 text-emerald-300">
-                  <Bot className="size-4 animate-pulse" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-foreground">
-                      {batch.author}
-                    </span>
-                    <Badge variant="success" className="px-1.5 py-0 text-[10px]">
-                      streaming…
-                    </Badge>
+            {state.deltas.map((batch) => {
+              const deltaAuthor = formatAuthorDisplay(
+                batch.author,
+                currentPrincipalId,
+              );
+              return (
+                <div
+                  key={batch.key}
+                  className="flex gap-3 rounded-lg border border-emerald-500/25 bg-emerald-500/5 px-2.5 py-2"
+                >
+                  <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-emerald-500/35 bg-emerald-500/15 text-emerald-300">
+                    <Bot className="size-4 animate-pulse" />
                   </div>
-                  <div className="mt-1">
-                    <MarkdownBody
-                      text={batch.text}
-                      onSelectKvRef={onSelectKvRef}
-                    />
-                    <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-emerald-400 align-middle" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="text-xs font-semibold text-foreground"
+                        title={deltaAuthor.title}
+                      >
+                        {deltaAuthor.label}
+                      </span>
+                      <Badge variant="success" className="px-1.5 py-0 text-[10px]">
+                        streaming…
+                      </Badge>
+                    </div>
+                    <div className="mt-1">
+                      <MarkdownBody
+                        text={batch.text}
+                        onSelectKvRef={onSelectKvRef}
+                      />
+                      <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-emerald-400 align-middle" />
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </ScrollArea>
 
@@ -590,7 +637,9 @@ export function ThreadRoom({
             <span className="size-1.5 animate-bounce rounded-full bg-emerald-400 [animation-delay:300ms]" />
           </span>
           <span>
-            {typingParticipants.map((p) => p.author).join(", ")}{" "}
+            {typingParticipants
+              .map((p) => formatAuthorDisplay(p.author, currentPrincipalId).label)
+              .join(", ")}{" "}
             {typingParticipants.length === 1 ? "is" : "are"} typing…
           </span>
         </div>

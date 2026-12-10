@@ -4,6 +4,8 @@ import {
   type KodemaClient,
 } from "@kodema/sdk";
 import {
+  AlertCircle,
+  CornerDownRight,
   FolderKanban,
   Hash,
   Plus,
@@ -37,6 +39,7 @@ import { NewThreadDialog } from "./NewThreadDialog";
 import {
   INITIAL_SIDEBAR_TASKS_STATE,
   filterSidebarThreads,
+  groupSidebarThreadsHierarchy,
   isSettledThreadState,
   sidebarThreadsReducer,
   taskStateBadgeVariant,
@@ -494,8 +497,11 @@ export function Sidebar({
                   : "No tasks match your filter."}
             </div>
           ) : (
-            visibleTasks.map((task) => {
+            groupSidebarThreadsHierarchy(visibleTasks).map(({ item: task, depth }) => {
               const isSelected = task.thread_id === selectedTaskId;
+              const settled = isSettledThreadState(task.state);
+              const isRunning = !settled && Boolean(task.current_execution);
+              const isWaiting = task.state.trim().toLowerCase() === "waiting";
               return (
                 <button
                   key={task.thread_id}
@@ -505,7 +511,8 @@ export function Sidebar({
                     onSelectTask(task);
                   }}
                   className={cn(
-                    "group flex w-full flex-col gap-1 rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer",
+                    "group flex w-full flex-col gap-1 rounded-lg border py-2 pr-2.5 text-left transition-colors cursor-pointer",
+                    depth === 1 ? "pl-6" : "pl-2.5",
                     isSelected
                       ? "border-primary/40 bg-accent text-accent-foreground"
                       : "border-transparent hover:bg-accent/50",
@@ -513,7 +520,23 @@ export function Sidebar({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-1.5">
-                      <Hash className="size-3.5 shrink-0 text-muted-foreground" />
+                      {depth === 1 ? (
+                        <CornerDownRight className="size-3 shrink-0 text-muted-foreground/70" />
+                      ) : (
+                        <Hash className="size-3.5 shrink-0 text-muted-foreground" />
+                      )}
+                      {isRunning && (
+                        <span
+                          title={`Active execution: ${task.current_execution}`}
+                          className="size-1.5 shrink-0 rounded-full bg-emerald-400 animate-pulse"
+                        />
+                      )}
+                      {isWaiting && (
+                        <AlertCircle
+                          className="size-3 shrink-0 text-amber-400"
+                          aria-label="Waiting for input"
+                        />
+                      )}
                       <span
                         className={cn(
                           "truncate text-xs",

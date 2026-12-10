@@ -249,6 +249,15 @@ func renderExecutionInspectTable(out io.Writer, result api.Result) error {
 	if state := inspected.effectiveState(); state != "" {
 		fmt.Fprintf(summary, "state\t%s\n", state)
 	}
+	for _, action := range inspected.Actions {
+		if action.Kind == "request" && action.effectiveState() == "running" {
+			label := orDash(action.Name)
+			if action.Assignment != "" {
+				label += " (" + action.Assignment + ")"
+			}
+			fmt.Fprintf(summary, "waiting_on\t%s\n", label)
+		}
+	}
 	if inspected.Version > 0 {
 		fmt.Fprintf(summary, "version\t%d\n", inspected.Version)
 	}
@@ -331,12 +340,16 @@ func renderExecutionInspectTable(out io.Writer, result api.Result) error {
 		tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(tw, "INDEX\tACTION\tNAME\tKIND\tSTATE\tVERSION\tDETAIL")
 		for _, action := range inspected.Actions {
+			displayState := orDash(action.effectiveState())
+			if action.Kind == "request" && action.effectiveState() == "running" {
+				displayState = "waiting (request)"
+			}
 			fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%d\t%s\n",
 				action.Index,
 				orDash(action.ActionID),
 				orDash(action.Name),
 				orDash(action.Kind),
-				orDash(action.effectiveState()),
+				displayState,
 				action.Version,
 				formatInspectedActionDetail(action),
 			)

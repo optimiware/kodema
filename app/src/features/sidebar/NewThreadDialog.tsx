@@ -3,9 +3,10 @@ import {
   type KodemaClient,
   type components,
 } from "@kodema/sdk";
-import { Loader2, Play, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, Loader2, Play, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { parsePipelineInputsText } from "@/features/inspector/inspectorHelpers";
 import {
   Dialog,
   DialogContent,
@@ -47,6 +48,8 @@ export function NewThreadDialog({
   const [description, setDescription] = useState("");
   const [pipelineId, setPipelineId] = useState<string>(NO_PIPELINE_VALUE);
   const [startImmediately, setStartImmediately] = useState(false);
+  const [showInputs, setShowInputs] = useState(false);
+  const [inputsText, setInputsText] = useState("");
   const [pipelines, setPipelines] = useState<PipelineSummary[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -82,6 +85,8 @@ export function NewThreadDialog({
     setDescription("");
     setPipelineId(NO_PIPELINE_VALUE);
     setStartImmediately(false);
+    setShowInputs(false);
+    setInputsText("");
     setError(null);
   };
 
@@ -90,7 +95,13 @@ export function NewThreadDialog({
     if (!projectId) return;
     const trimmedTitle = title.trim();
     if (!trimmedTitle) {
-      setError("Task title is required.");
+      setError("Thread title is required.");
+      return;
+    }
+
+    const parsedInputs = parsePipelineInputsText(inputsText);
+    if (parsedInputs.error) {
+      setError(parsedInputs.error);
       return;
     }
 
@@ -112,6 +123,7 @@ export function NewThreadDialog({
                   ? { description: description.trim() }
                   : {}),
                 pipeline_id: selectedPipeline,
+                ...(parsedInputs.inputs ? { inputs: parsedInputs.inputs } : {}),
               },
             },
           },
@@ -129,6 +141,7 @@ export function NewThreadDialog({
                 ? { description: description.trim() }
                 : {}),
               ...(selectedPipeline ? { pipeline_id: selectedPipeline } : {}),
+              ...(parsedInputs.inputs ? { inputs: parsedInputs.inputs } : {}),
             },
           },
         });
@@ -232,17 +245,44 @@ export function NewThreadDialog({
           </div>
 
           {pipelineId !== NO_PIPELINE_VALUE && (
-            <label className="flex items-center gap-2 rounded-md border border-border/70 bg-muted/20 px-3 py-2 text-xs text-foreground cursor-pointer">
-              <input
-                type="checkbox"
-                checked={startImmediately}
-                onChange={(e) => setStartImmediately(e.target.checked)}
-                className="accent-primary"
-                disabled={submitting}
-              />
-              <Play className="size-3.5 text-emerald-400" />
-              <span>Start pipeline execution immediately</span>
-            </label>
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 rounded-md border border-border/70 bg-muted/20 px-3 py-2 text-xs text-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={startImmediately}
+                  onChange={(e) => setStartImmediately(e.target.checked)}
+                  className="accent-primary"
+                  disabled={submitting}
+                />
+                <Play className="size-3.5 text-emerald-400" />
+                <span>Start pipeline execution immediately</span>
+              </label>
+
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowInputs((prev) => !prev)}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  {showInputs ? (
+                    <ChevronDown className="size-3.5" />
+                  ) : (
+                    <ChevronRight className="size-3.5" />
+                  )}
+                  Pipeline Inputs (optional)
+                </button>
+                {showInputs && (
+                  <Textarea
+                    value={inputsText}
+                    onChange={(e) => setInputsText(e.target.value)}
+                    placeholder={"repository=shop/web\nmode=implement\n# or JSON: {\"repository\":\"shop/web\"}"}
+                    rows={3}
+                    className="font-mono text-xs"
+                    disabled={submitting}
+                  />
+                )}
+              </div>
+            </div>
           )}
 
           {error && (

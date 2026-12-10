@@ -18,12 +18,14 @@ import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { parseKvUri } from "@/features/inspector/kvUtils";
+import { formatAuthorDisplay } from "@/lib/authorDisplay";
 import { cn } from "@/lib/utils";
 import { MarkdownBody } from "./MarkdownBody";
 import type { ThreadDisplayFrame } from "./threadState";
 
 export interface ThreadFrameRowProps {
   frame: ThreadDisplayFrame;
+  currentPrincipalId?: string | null;
   onSelectKvRef: (kvUri: string) => void;
   onRetryOptimistic?: (frame: ThreadDisplayFrame) => void;
   onDismissOptimistic?: (frameId: string) => void;
@@ -44,15 +46,6 @@ function colorClassForAuthor(author: string): string {
     hash = (hash * 31 + author.charCodeAt(i)) >>> 0;
   }
   return AVATAR_COLORS[hash % AVATAR_COLORS.length]!;
-}
-
-function initialsForAuthor(author: string): string {
-  const cleaned = author.replace(/^(user|agent|svc|service)[:/]/i, "").trim();
-  const parts = cleaned.split(/[\s._:-]+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0]![0]}${parts[1]![0]}`.toUpperCase();
-  }
-  return cleaned.slice(0, 2).toUpperCase() || "??";
 }
 
 function formatTime(iso: string): string {
@@ -125,11 +118,14 @@ function DiffPreviewLines({ body }: { body: string }) {
 
 function DiffFrameCard({
   frame,
+  currentPrincipalId,
   onSelectKvRef,
 }: {
   frame: ThreadDisplayFrame;
+  currentPrincipalId?: string | null;
   onSelectKvRef: (kvUri: string) => void;
 }) {
+  const authorDisplay = formatAuthorDisplay(frame.author, currentPrincipalId);
   const [expanded, setExpanded] = useState(true);
   const fileLabel =
     frame.meta?.file || frame.meta?.path || frame.meta?.files || "Patch / Diff";
@@ -167,8 +163,11 @@ function DiffFrameCard({
         </button>
 
         <div className="flex items-center gap-2">
-          <span className="text-[11px] text-muted-foreground">
-            {frame.author} · {formatTime(frame.ts)}
+          <span
+            className="text-[11px] text-muted-foreground"
+            title={authorDisplay.title}
+          >
+            {authorDisplay.label} · {formatTime(frame.ts)}
           </span>
           {firstKvRef && (
             <Button
@@ -197,11 +196,14 @@ function DiffFrameCard({
 
 function CiFrameCard({
   frame,
+  currentPrincipalId,
   onSelectKvRef,
 }: {
   frame: ThreadDisplayFrame;
+  currentPrincipalId?: string | null;
   onSelectKvRef: (kvUri: string) => void;
 }) {
+  const authorDisplay = formatAuthorDisplay(frame.author, currentPrincipalId);
   const [expanded, setExpanded] = useState(false);
   const rawStatus = (
     frame.meta?.status ||
@@ -281,8 +283,11 @@ function CiFrameCard({
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="text-[11px] text-muted-foreground">
-            {frame.author} · {formatTime(frame.ts)}
+          <span
+            className="text-[11px] text-muted-foreground"
+            title={authorDisplay.title}
+          >
+            {authorDisplay.label} · {formatTime(frame.ts)}
           </span>
           {frame.body && (
             <button
@@ -312,11 +317,14 @@ function CiFrameCard({
 
 function DecisionBanner({
   frame,
+  currentPrincipalId,
   onSelectKvRef,
 }: {
   frame: ThreadDisplayFrame;
+  currentPrincipalId?: string | null;
   onSelectKvRef: (kvUri: string) => void;
 }) {
+  const authorDisplay = formatAuthorDisplay(frame.author, currentPrincipalId);
   const outcome = (
     frame.meta?.outcome ||
     frame.meta?.decision ||
@@ -367,8 +375,11 @@ function DecisionBanner({
             {outcome}
           </Badge>
         </div>
-        <span className="text-[11px] text-muted-foreground">
-          {frame.author} · {formatTime(frame.ts)}
+        <span
+          className="text-[11px] text-muted-foreground"
+          title={authorDisplay.title}
+        >
+          {authorDisplay.label} · {formatTime(frame.ts)}
         </span>
       </div>
 
@@ -388,22 +399,42 @@ function DecisionBanner({
 
 export function ThreadFrameRow({
   frame,
+  currentPrincipalId,
   onSelectKvRef,
   onRetryOptimistic,
   onDismissOptimistic,
 }: ThreadFrameRowProps) {
   if (frame.kind === "diff") {
-    return <DiffFrameCard frame={frame} onSelectKvRef={onSelectKvRef} />;
+    return (
+      <DiffFrameCard
+        frame={frame}
+        currentPrincipalId={currentPrincipalId}
+        onSelectKvRef={onSelectKvRef}
+      />
+    );
   }
   if (frame.kind === "ci") {
-    return <CiFrameCard frame={frame} onSelectKvRef={onSelectKvRef} />;
+    return (
+      <CiFrameCard
+        frame={frame}
+        currentPrincipalId={currentPrincipalId}
+        onSelectKvRef={onSelectKvRef}
+      />
+    );
   }
   if (frame.kind === "decision") {
-    return <DecisionBanner frame={frame} onSelectKvRef={onSelectKvRef} />;
+    return (
+      <DecisionBanner
+        frame={frame}
+        currentPrincipalId={currentPrincipalId}
+        onSelectKvRef={onSelectKvRef}
+      />
+    );
   }
 
   const isAgent = frame.kind === "agent";
   const isPrompt = frame.kind === "prompt";
+  const authorDisplay = formatAuthorDisplay(frame.author, currentPrincipalId);
 
   return (
     <div
@@ -415,6 +446,7 @@ export function ThreadFrameRow({
     >
       {/* Avatar */}
       <div
+        title={authorDisplay.title}
         className={cn(
           "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border text-xs font-semibold",
           isAgent
@@ -422,14 +454,17 @@ export function ThreadFrameRow({
             : colorClassForAuthor(frame.author),
         )}
       >
-        {isAgent ? <Bot className="size-4" /> : initialsForAuthor(frame.author)}
+        {isAgent ? <Bot className="size-4" /> : authorDisplay.initials}
       </div>
 
       {/* Message Body */}
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold text-foreground">
-            {frame.author}
+          <span
+            className="text-xs font-semibold text-foreground"
+            title={authorDisplay.title}
+          >
+            {authorDisplay.label}
           </span>
 
           {isAgent && (

@@ -1026,6 +1026,8 @@ func TestRunTaskCommands(t *testing.T) {
 				}
 				body, _ := json.Marshal(api.ThreadReplyResult{ExecutionID: "exec-100", LifecycleVersion: 6, QuestionVersion: 4})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "thread.list":
+				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"threads":[]}`)}, nil
 			case "thread.cancel":
 				if inv.Request.ExpectedVersion == nil || *inv.Request.ExpectedVersion != 5 || inv.Request.IdempotencyKey == "" {
 					t.Fatalf("thread.cancel envelope = %+v", inv.Request)
@@ -2533,6 +2535,8 @@ func TestPurePersonaCLIWorkflows(t *testing.T) {
 					CurrentExecution: "exec-failed-1",
 				})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "thread.list":
+				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"threads":[]}`)}, nil
 			case "thread.start":
 				if inv.Request.ExpectedVersion == nil || *inv.Request.ExpectedVersion != 4 {
 					t.Fatalf("thread.start expected_version = %v; want 4", inv.Request.ExpectedVersion)
@@ -2560,7 +2564,7 @@ func TestPurePersonaCLIWorkflows(t *testing.T) {
 				t.Fatalf("%v produced empty output", argv)
 			}
 		}
-		wantOps := []string{"thread.inbox", "thread.read", "thread.read", "thread.start"}
+		wantOps := []string{"thread.inbox", "thread.read", "thread.list", "thread.read", "thread.start"}
 		if strings.Join(seen, ",") != strings.Join(wantOps, ",") {
 			t.Fatalf("operator operations = %v; want %v", seen, wantOps)
 		}

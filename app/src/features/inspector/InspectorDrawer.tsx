@@ -9,14 +9,19 @@ import {
   Ban,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Copy,
   FileCode2,
   Info,
   Loader2,
   Play,
   RefreshCw,
+  RotateCcw,
   Search,
+  Send,
   Terminal,
+  XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -32,13 +37,18 @@ import {
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 import {
   isSettledThreadState,
   taskStateBadgeVariant,
 } from "@/features/sidebar/sidebarState";
+import { formatAuthorDisplay } from "@/lib/authorDisplay";
 import { desktopGetWithEnvelope } from "@/lib/kodema";
 import { cn } from "@/lib/utils";
-import { buildStartPipelinePlan } from "./inspectorHelpers";
+import {
+  buildStartPipelinePlan,
+  parsePipelineInputsText,
+} from "./inspectorHelpers";
 import {
   decodeBase64Utf8,
   decodeKvContent,
@@ -61,6 +71,7 @@ export interface InspectorDrawerProps {
   client: KodemaClient;
   projectId: string | null;
   threadId: string | null;
+  currentPrincipalId?: string | null;
   frames: readonly ThreadFrame[];
   activeTab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
@@ -127,6 +138,7 @@ export function InspectorDrawer({
   client,
   projectId,
   threadId,
+  currentPrincipalId,
   frames,
   activeTab,
   onTabChange,
@@ -141,10 +153,16 @@ export function InspectorDrawer({
   const [taskLoading, setTaskLoading] = useState(false);
   const [taskError, setTaskError] = useState<string | null>(null);
   const [completeReason, setCompleteReason] = useState("");
+  const [replyAnswer, setReplyAnswer] = useState("");
   const [pipelines, setPipelines] = useState<PipelineSummaryView[]>([]);
   const [selectedPipelineId, setSelectedPipelineId] = useState("");
+  const [showPipelineInputs, setShowPipelineInputs] = useState(false);
+  const [pipelineInputsText, setPipelineInputsText] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+  const [resolveNote, setResolveNote] = useState("");
+  const [resolveBusy, setResolveBusy] = useState(false);
+  const [resolveFeedback, setResolveFeedback] = useState<string | null>(null);
 
   // Artifacts state
   const discoveredRefs = useMemo(() => extractKvRefsFromFrames(frames), [frames]);
@@ -553,14 +571,93 @@ export function InspectorDrawer({
     }
   };
 
+  const handleReplyQuestion = async () => {
+    if (!threadId || !taskDetail?.question) return;
+    const trimmed = replyAnswer.trim();
+    if (!trimmed) {
+      setActionFeedback("Error: Reply answer cannot be empty.");
+      return;
+    }
+    setActionBusy(true);
+    setActionFeedback(null);
+    try {
+      const res = await client.post("/api/v1/threads/{thread}/reply", {
+        params: { path: { thread: threadId } },
+        body: {
+          expected_version: taskDetail.lifecycle_version,
+          input: {
+            question_id: taskDetail.question.question_id,
+            expected_question_version: taskDetail.question.version,
+            answer: trimmed,
+          },
+        },
+      });
+      setReplyAnswer("");
+      setActionFeedback(
+        res.execution_id
+          ? `Reply sent (execution: ${res.execution_id}).`
+          : "Reply sent; thread reopened.",
+      );
+      onTaskMutated();
+      await loadTaskDetail();
+    } catch (err) {
+      setActionFeedback(`Error: ${formatError(err)}`);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleResolveRequest = async (
+    actionId: string,
+    actionVersion: number,
+    decision: "pass" | "revise" | "fail",
+  ) => {
+    if (!executionDetail) return;
+    setResolveBusy(true);
+    setResolveFeedback(null);
+    try {
+      const trimmedNote = resolveNote.trim();
+      await client.post("/api/v1/executions/{execution}/actions/{action}/resolve", {
+        params: {
+          path: {
+            execution: executionDetail.execution_id,
+            action: actionId,
+          },
+        },
+        body: {
+          expected_version: executionDetail.version,
+          input: {
+            expected_action_version: actionVersion,
+            decision,
+            ...(trimmedNote ? { note: trimmedNote } : {}),
+          },
+        },
+      });
+      setResolveNote("");
+      setResolveFeedback(`Resolved (${decision}).`);
+      onTaskMutated();
+      await Promise.all([loadTaskDetail(), loadExecutions()]);
+    } catch (err) {
+      setResolveFeedback(`Error: ${formatError(err)}`);
+    } finally {
+      setResolveBusy(false);
+    }
+  };
+
   const handleStartPipeline = async () => {
     const selectedPipeline =
       pipelines.find((p) => p.pipeline_id === selectedPipelineId) ?? null;
+    const parsedInputs = parsePipelineInputsText(pipelineInputsText);
+    if (parsedInputs.error) {
+      setActionFeedback(`Error: ${parsedInputs.error}`);
+      return;
+    }
     const plan = buildStartPipelinePlan({
       projectId,
       threadId,
       taskDetail,
       selectedPipeline,
+      inputs: parsedInputs.inputs,
     });
     if (!plan) return;
     setActionBusy(true);
@@ -703,8 +800,16 @@ export function InspectorDrawer({
                         </div>
                         <div>
                           <div className="text-muted-foreground">Initiator</div>
-                          <div className="truncate font-mono text-foreground">
-                            {taskDetail.initiator}
+                          <div
+                            className="truncate font-mono text-foreground"
+                            title={taskDetail.initiator}
+                          >
+                            {
+                              formatAuthorDisplay(
+                                taskDetail.initiator,
+                                currentPrincipalId,
+                              ).label
+                            }
                           </div>
                         </div>
                         <div>
@@ -780,9 +885,9 @@ export function InspectorDrawer({
                         </div>
                       )}
 
-                    {/* Pending Question */}
+                    {/* Pending Question with Inline Reply */}
                     {taskDetail.question && (
-                      <div className="space-y-1 rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5">
+                      <div className="space-y-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5">
                         <div className="flex items-center justify-between text-[11px] font-semibold text-amber-300">
                           <span>Pending Question</span>
                           <span className="font-mono">
@@ -792,6 +897,27 @@ export function InspectorDrawer({
                         <p className="text-xs text-foreground">
                           {taskDetail.question.body}
                         </p>
+                        <div className="space-y-1.5 pt-1">
+                          <Textarea
+                            value={replyAnswer}
+                            onChange={(e) => setReplyAnswer(e.target.value)}
+                            placeholder="Write your reply…"
+                            rows={2}
+                            className="text-xs"
+                            disabled={actionBusy}
+                          />
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="default"
+                            className="w-full"
+                            disabled={actionBusy || !replyAnswer.trim()}
+                            onClick={() => void handleReplyQuestion()}
+                          >
+                            <Send className="size-3.5" />
+                            Send Reply
+                          </Button>
+                        </div>
                       </div>
                     )}
 
@@ -886,6 +1012,38 @@ export function InspectorDrawer({
                           <p className="text-[11px] text-muted-foreground">
                             No pipelines registered in this project.
                           </p>
+                        )}
+                        {pipelines.length > 0 && (
+                          <div className="space-y-1.5 pt-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setShowPipelineInputs((prev) => !prev)
+                              }
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                            >
+                              {showPipelineInputs ? (
+                                <ChevronDown className="size-3.5" />
+                              ) : (
+                                <ChevronRight className="size-3.5" />
+                              )}
+                              Inputs (optional)
+                            </button>
+                            {showPipelineInputs && (
+                              <Textarea
+                                value={pipelineInputsText}
+                                onChange={(e) =>
+                                  setPipelineInputsText(e.target.value)
+                                }
+                                placeholder={
+                                  'repository=shop/web\nmode=implement\n# or JSON: {"repository":"shop/web"}'
+                                }
+                                rows={3}
+                                className="font-mono text-[11px]"
+                                disabled={actionBusy}
+                              />
+                            )}
+                          </div>
                         )}
                       </div>
 
@@ -1148,25 +1306,199 @@ export function InspectorDrawer({
                       )}
 
                       <div className="flex flex-wrap gap-1">
-                        {executionDetail.actions.map((act) => (
-                          <button
-                            key={act.action_id}
-                            type="button"
-                            onClick={() => setSelectedActionId(act.action_id)}
-                            className={cn(
-                              "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors cursor-pointer",
-                              selectedActionId === act.action_id
-                                ? "border-primary/40 bg-accent text-accent-foreground"
-                                : "border-border/60 bg-muted/20 text-muted-foreground hover:text-foreground",
-                            )}
-                          >
-                            <span className="font-mono">{act.name}</span>
-                            <span className="text-[9px] uppercase opacity-75">
-                              {act.state}
-                            </span>
-                          </button>
-                        ))}
+                        {executionDetail.actions.map((act) => {
+                          const isWaitingRequest =
+                            act.kind === "request" && act.state === "running";
+                          return (
+                            <button
+                              key={act.action_id}
+                              type="button"
+                              onClick={() => setSelectedActionId(act.action_id)}
+                              className={cn(
+                                "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors cursor-pointer",
+                                selectedActionId === act.action_id
+                                  ? "border-primary/40 bg-accent text-accent-foreground"
+                                  : isWaitingRequest
+                                    ? "border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
+                                    : "border-border/60 bg-muted/20 text-muted-foreground hover:text-foreground",
+                              )}
+                            >
+                              <span className="font-mono">{act.name}</span>
+                              <span className="text-[9px] uppercase opacity-75">
+                                {isWaitingRequest ? "waiting" : act.state}
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
+
+                      {/* Selected Action Request Gate & Outputs */}
+                      {(() => {
+                        const selectedAct =
+                          executionDetail.actions.find(
+                            (a) => a.action_id === selectedActionId,
+                          ) ?? null;
+                        if (!selectedAct) return null;
+                        const isWaitingReq =
+                          selectedAct.kind === "request" &&
+                          selectedAct.state === "running";
+                        const outputEntries = selectedAct.outputs
+                          ? Object.entries(selectedAct.outputs)
+                          : [];
+                        const subjectFields = selectedAct.subject?.fields ?? [];
+                        return (
+                          <div className="space-y-2">
+                            {isWaitingReq && (
+                              <div className="space-y-2 rounded-md border border-amber-500/35 bg-amber-500/10 p-2.5">
+                                <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-amber-300">
+                                  <span>Pending Request Gate</span>
+                                  {selectedAct.assignment && (
+                                    <span className="truncate font-mono">
+                                      {selectedAct.assignment}
+                                    </span>
+                                  )}
+                                </div>
+                                {subjectFields.length > 0 && (
+                                  <div className="divide-y divide-amber-500/20 rounded border border-amber-500/20 bg-background/40">
+                                    {subjectFields.map((field) => {
+                                      const parsedKv = parseKvUri(field.value);
+                                      return (
+                                        <div
+                                          key={field.name}
+                                          className="flex items-center justify-between gap-2 px-2 py-1 font-mono text-[11px]"
+                                        >
+                                          <span className="text-muted-foreground">
+                                            {field.name}
+                                          </span>
+                                          {parsedKv ? (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                onSelectKvUri(parsedKv.uri)
+                                              }
+                                              className="inline-flex items-center gap-1 text-sky-300 hover:underline cursor-pointer"
+                                            >
+                                              <FileCode2 className="size-3" />
+                                              {parsedKv.shortLabel}
+                                            </button>
+                                          ) : (
+                                            <span className="truncate text-foreground">
+                                              {field.value}
+                                            </span>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                                <Input
+                                  value={resolveNote}
+                                  onChange={(e) =>
+                                    setResolveNote(e.target.value)
+                                  }
+                                  placeholder="Optional approval / revision note…"
+                                  className="h-8 text-xs"
+                                  disabled={resolveBusy}
+                                />
+                                <div className="grid grid-cols-3 gap-1.5">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="default"
+                                    disabled={resolveBusy}
+                                    onClick={() =>
+                                      void handleResolveRequest(
+                                        selectedAct.action_id,
+                                        selectedAct.version,
+                                        "pass",
+                                      )
+                                    }
+                                  >
+                                    <CheckCircle2 className="size-3" />
+                                    Approve
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="secondary"
+                                    disabled={resolveBusy}
+                                    onClick={() =>
+                                      void handleResolveRequest(
+                                        selectedAct.action_id,
+                                        selectedAct.version,
+                                        "revise",
+                                      )
+                                    }
+                                  >
+                                    <RotateCcw className="size-3" />
+                                    Revise
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="destructive"
+                                    disabled={resolveBusy}
+                                    onClick={() =>
+                                      void handleResolveRequest(
+                                        selectedAct.action_id,
+                                        selectedAct.version,
+                                        "fail",
+                                      )
+                                    }
+                                  >
+                                    <XCircle className="size-3" />
+                                    Reject
+                                  </Button>
+                                </div>
+                                {resolveFeedback && (
+                                  <div className="rounded border border-border bg-muted/40 px-2 py-1 font-mono text-[10px] text-foreground">
+                                    {resolveFeedback}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {outputEntries.length > 0 && (
+                              <div className="space-y-1">
+                                <div className="text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+                                  Action Outputs
+                                </div>
+                                <div className="divide-y divide-border/60 rounded-md border border-border/70 bg-muted/20">
+                                  {outputEntries.map(([key, val]) => {
+                                    const parsedKv = parseKvUri(val);
+                                    return (
+                                      <div
+                                        key={key}
+                                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 font-mono text-[11px]"
+                                      >
+                                        <span className="text-muted-foreground">
+                                          {key}
+                                        </span>
+                                        {parsedKv ? (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              onSelectKvUri(parsedKv.uri)
+                                            }
+                                            className="inline-flex items-center gap-1 text-sky-300 hover:underline cursor-pointer"
+                                          >
+                                            <FileCode2 className="size-3" />
+                                            {parsedKv.shortLabel}
+                                          </button>
+                                        ) : (
+                                          <span className="truncate text-foreground">
+                                            {val}
+                                          </span>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {/* Log Viewer */}
