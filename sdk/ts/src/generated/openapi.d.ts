@@ -24,6 +24,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/.well-known/oauth-protected-resource": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fetch RFC 9728 OAuth 2.0 Protected Resource Metadata
+         * @description Unauthenticated RFC 9728 protected-resource metadata document advertising authorization servers and bearer token methods.
+         */
+        get: operations["discovery.oauth_protected_resource"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/bindings/{binding}": {
         parameters: {
             query?: never;
@@ -1433,6 +1453,11 @@ export interface components {
             temperature?: number;
             tools?: components["schemas"]["ChatTool"][];
         };
+        OAuthProtectedResourceMetadata: {
+            authorization_servers: string[];
+            bearer_methods_supported: string[];
+            resource: string;
+        };
         Page: {
             cursor?: string;
             limit?: number;
@@ -2312,6 +2337,34 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DiscoveryDocument"];
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            404: components["responses"]["NotFoundError"];
+            405: components["responses"]["InvalidInputError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "discovery.oauth_protected_resource": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description RFC 9728 OAuth 2.0 Protected Resource Metadata document. */
+            200: {
+                headers: {
+                    /** @description Public cache policy. */
+                    "Cache-Control"?: string;
+                    /** @description Always nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthProtectedResourceMetadata"];
                 };
             };
             400: components["responses"]["InvalidInputError"];

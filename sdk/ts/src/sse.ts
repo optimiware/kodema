@@ -1,4 +1,5 @@
 import {
+  assertValidKodemaId,
   KodemaApiError,
   type AccessTokenProvider,
   type KodemaClient,
@@ -19,10 +20,43 @@ export interface SSEEvent {
   retry?: number;
 }
 
+/** Default maximum buffered bytes for a single SSE line (8 MiB). */
+export const DEFAULT_MAX_SSE_LINE_BYTES = 8 * 1024 * 1024;
+
+/** Default maximum buffered bytes across `data:` lines of a single SSE event (8 MiB). */
+export const DEFAULT_MAX_SSE_EVENT_BYTES = 8 * 1024 * 1024;
+
 export interface SSEParserCallbacks {
   onComment?: (comment: string) => void;
   onLastEventId?: (id: string) => void;
   onRetry?: (retryMs: number) => void;
+  /** Maximum buffered UTF-8 bytes for a single SSE line. Defaults to 8 MiB. */
+  maxLineBytes?: number;
+  /** Maximum buffered UTF-8 bytes across `data:` lines of a single SSE event. Defaults to 8 MiB. */
+  maxEventBytes?: number;
+}
+
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+        continue;
+      }
+      bytes += 3;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
 }
 
 /**
@@ -30,23 +64,35 @@ export interface SSEParserCallbacks {
  *
  * Handles arbitrary `Uint8Array` chunk boundaries (including multi-byte UTF-8 sequences split
  * mid-codepoint and `\r\n` split across chunks), multi-line `data:` fields, custom `event:`
- * types, `id:` tracking (ignoring IDs containing NUL), `retry:` directives, and `: comment`
- * keepalive lines.
+ * types, `id:` tracking (ignoring IDs containing NUL), `retry:` directives, `: comment`
+ * keepalive lines, and configurable per-line/per-event memory bounds.
  */
 export class SSEParser {
   private readonly decoder = new TextDecoder("utf-8");
   private readonly callbacks: SSEParserCallbacks;
+  private readonly maxLineBytes: number;
+  private readonly maxEventBytes: number;
 
   private started = false;
   private pendingCR = false;
   private lineBuffer = "";
+  private lineBytes = 0;
   private eventType = "";
   private dataLines: string[] = [];
+  private eventBytes = 0;
   private lastEventId?: string;
   private eventRetryMs?: number;
 
   constructor(callbacks: SSEParserCallbacks = {}, initialLastEventId?: string) {
     this.callbacks = callbacks;
+    this.maxLineBytes = normalizeByteLimit(
+      callbacks.maxLineBytes,
+      DEFAULT_MAX_SSE_LINE_BYTES,
+    );
+    this.maxEventBytes = normalizeByteLimit(
+      callbacks.maxEventBytes,
+      DEFAULT_MAX_SSE_EVENT_BYTES,
+    );
     this.lastEventId = initialLastEventId;
   }
 
@@ -68,6 +114,19 @@ export class SSEParser {
   finish(): SSEEvent[] {
     const tail = this.decoder.decode();
     return tail.length > 0 ? this.consumeText(tail) : [];
+  }
+
+  private appendToLineBuffer(segment: string): void {
+    const segBytes = utf8ByteLength(segment);
+    if (this.lineBytes + segBytes > this.maxLineBytes) {
+      this.lineBuffer = "";
+      this.lineBytes = 0;
+      throw new RangeError(
+        `SSE line exceeds maximum allowed size of ${this.maxLineBytes} bytes`,
+      );
+    }
+    this.lineBuffer += segment;
+    this.lineBytes += segBytes;
   }
 
   private consumeText(raw: string): SSEEvent[] {
@@ -98,13 +157,15 @@ export class SSEParser {
       const code = text.charCodeAt(idx);
       if (code === 0x0a /* \n */ || code === 0x0d /* \r */) {
         if (idx > segmentStart) {
-          this.lineBuffer += text.slice(segmentStart, idx);
+          this.appendToLineBuffer(text.slice(segmentStart, idx));
         }
-        const emitted = this.processLine(this.lineBuffer);
+        const line = this.lineBuffer;
+        this.lineBuffer = "";
+        this.lineBytes = 0;
+        const emitted = this.processLine(line);
         if (emitted) {
           events.push(emitted);
         }
-        this.lineBuffer = "";
 
         if (code === 0x0d /* \r */) {
           if (idx + 1 < text.length) {
@@ -127,7 +188,7 @@ export class SSEParser {
     }
 
     if (segmentStart < text.length) {
-      this.lineBuffer += text.slice(segmentStart);
+      this.appendToLineBuffer(text.slice(segmentStart));
     }
 
     return events;
@@ -138,6 +199,7 @@ export class SSEParser {
       if (this.dataLines.length === 0) {
         this.eventType = "";
         this.eventRetryMs = undefined;
+        this.eventBytes = 0;
         return undefined;
       }
       const evt: SSEEvent = {
@@ -152,6 +214,7 @@ export class SSEParser {
       }
       this.eventType = "";
       this.dataLines = [];
+      this.eventBytes = 0;
       this.eventRetryMs = undefined;
       return evt;
     }
@@ -179,9 +242,22 @@ export class SSEParser {
       case "event":
         this.eventType = value;
         break;
-      case "data":
+      case "data": {
+        const addedBytes =
+          utf8ByteLength(value) + (this.dataLines.length > 0 ? 1 : 0);
+        if (this.eventBytes + addedBytes > this.maxEventBytes) {
+          this.eventType = "";
+          this.dataLines = [];
+          this.eventBytes = 0;
+          this.eventRetryMs = undefined;
+          throw new RangeError(
+            `SSE event exceeds maximum allowed size of ${this.maxEventBytes} bytes`,
+          );
+        }
         this.dataLines.push(value);
+        this.eventBytes += addedBytes;
         break;
+      }
       case "id":
         if (!value.includes("\u0000")) {
           this.lastEventId = value;
@@ -203,6 +279,18 @@ export class SSEParser {
 
     return undefined;
   }
+}
+
+function normalizeByteLimit(limit: number | undefined, fallback: number): number {
+  if (limit === undefined) {
+    return fallback;
+  }
+  if (!Number.isFinite(limit) || limit <= 0) {
+    throw new RangeError(
+      `SSE buffer limit must be a positive finite number, got ${String(limit)}`,
+    );
+  }
+  return Math.floor(limit);
 }
 
 export interface SSEReconnectInfo {
@@ -255,6 +343,18 @@ export interface SSEStreamOptions {
     baseUrl: string,
     lastEventId: string | undefined,
   ) => string;
+  /**
+   * Optional customizer for the outgoing `Last-Event-ID` header on each connection attempt.
+   * Return `undefined` or `""` to omit `Last-Event-ID`.
+   */
+  resolveLastEventId?: (
+    currentLastEventId: string | undefined,
+    isReconnect: boolean,
+  ) => string | undefined;
+  /** Maximum buffered UTF-8 bytes for a single SSE line. Defaults to 8 MiB. */
+  maxLineBytes?: number;
+  /** Maximum buffered UTF-8 bytes across `data:` lines of a single SSE event. Defaults to 8 MiB. */
+  maxEventBytes?: number;
   /** Injectable PRNG `[0, 1)` for deterministic jitter in tests. */
   random?: () => number;
   /** Injectable sleep function for deterministic tests. */
@@ -262,6 +362,7 @@ export interface SSEStreamOptions {
 }
 
 const NON_RETRYABLE_STATUSES = new Set([400, 403, 404, 405, 410, 422]);
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 function defaultIsTerminalEvent(event: SSEEvent): boolean {
   return event.event === "settled";
@@ -287,16 +388,32 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-function computeBackoffDelay(
+/**
+ * Computes a jittered exponential backoff delay clamped to `[0, min(maxMs, 2^31 - 1)]`,
+ * safely avoiding `NaN` (e.g. `0 * Infinity`) and 32-bit `setTimeout` overflow.
+ */
+export function computeBackoffDelay(
   attempt: number,
   baseMs: number,
   maxMs: number,
   factor: number,
   random: () => number,
 ): number {
-  const safeBase = Math.max(0, baseMs);
-  const safeMax = Math.max(safeBase, maxMs);
-  const raw = Math.min(safeMax, safeBase * Math.pow(factor, attempt));
+  const safeMax = Math.min(
+    MAX_TIMEOUT_MS,
+    Math.max(0, Number.isNaN(maxMs) ? 0 : maxMs),
+  );
+  const safeBase = Math.min(
+    safeMax,
+    Math.max(0, Number.isNaN(baseMs) ? 0 : baseMs),
+  );
+  if (safeBase === 0) {
+    return 0;
+  }
+  const safeFactor =
+    Number.isFinite(factor) && factor > 0 ? factor : 1;
+  const safeAttempt = Math.max(0, Number.isFinite(attempt) ? attempt : 0);
+  const raw = Math.min(safeMax, safeBase * Math.pow(safeFactor, safeAttempt));
   const jitter = 0.5 + 0.5 * Math.min(1, Math.max(0, random()));
   return Math.min(safeMax, Math.round(raw * jitter));
 }
@@ -319,7 +436,6 @@ function readChunkWithAbort(
         return;
       }
       settled = true;
-      void reader.cancel().catch(() => {});
       resolve({ done: true, value: undefined });
     };
 
@@ -444,6 +560,7 @@ export async function* streamSSE(
   const random = options.random ?? Math.random;
   const sleep = options.sleep ?? defaultSleep;
   const signal = options.signal;
+  const hasExplicitAuth = new Headers(options.headers).has("Authorization");
 
   let lastEventId = options.lastEventId;
   let serverRetryMs: number | undefined;
@@ -453,9 +570,12 @@ export async function* streamSSE(
   let isReconnect = false;
 
   while (!signal?.aborted) {
+    const effectiveLastEventId = options.resolveLastEventId
+      ? options.resolveLastEventId(lastEventId, isReconnect)
+      : lastEventId;
     const targetUrl =
       isReconnect && options.buildReconnectUrl
-        ? options.buildReconnectUrl(url, lastEventId)
+        ? options.buildReconnectUrl(url, effectiveLastEventId)
         : url;
     const authGen = options.client?.authGeneration ?? 0;
 
@@ -463,7 +583,7 @@ export async function* streamSSE(
     try {
       const headers = await resolveStreamHeaders(
         options,
-        lastEventId,
+        effectiveLastEventId,
         tokenOverride,
       );
       tokenOverride = undefined;
@@ -493,7 +613,7 @@ export async function* streamSSE(
       options.onReconnect?.({
         attempt,
         delayMs,
-        lastEventId,
+        lastEventId: effectiveLastEventId,
         reason: error,
       });
       await sleep(delayMs, signal);
@@ -502,11 +622,16 @@ export async function* streamSSE(
 
     if (response.status === 401) {
       const hasRefresh =
-        Boolean(options.client?.hasUnauthorizedHandler()) ||
-        typeof options.onUnauthorized === "function";
+        !hasExplicitAuth &&
+        (Boolean(options.client?.hasUnauthorizedHandler()) ||
+          typeof options.onUnauthorized === "function");
 
       if (hasRefresh && consecutive401s < 1 && !signal?.aborted) {
         const refresh = await runUnauthorizedRefresh(options, authGen);
+        if (signal?.aborted) {
+          await response.body?.cancel().catch(() => {});
+          return;
+        }
         if (refresh.ok) {
           await response.body?.cancel().catch(() => {});
           consecutive401s += 1;
@@ -515,11 +640,19 @@ export async function* streamSSE(
         }
       }
 
+      if (signal?.aborted) {
+        await response.body?.cancel().catch(() => {});
+        return;
+      }
+
       throw await KodemaApiError.fromResponse(response);
     }
 
     if (!response.ok) {
       const apiError = await KodemaApiError.fromResponse(response);
+      if (signal?.aborted) {
+        return;
+      }
       if (
         NON_RETRYABLE_STATUSES.has(response.status) ||
         !reconnect ||
@@ -540,27 +673,24 @@ export async function* streamSSE(
       options.onReconnect?.({
         attempt,
         delayMs,
-        lastEventId,
+        lastEventId: effectiveLastEventId,
         reason: apiError,
       });
       await sleep(delayMs, signal);
       continue;
     }
 
-    // Successful stream connection: reset backoff and 401 retry counters.
-    attempt = 0;
-    consecutive401s = 0;
-
-    const headerCursor = response.headers.get("X-Kodema-Event-Cursor")?.trim();
-    if (headerCursor && !headerCursor.includes("\u0000") && !lastEventId) {
-      lastEventId = headerCursor;
-    }
-
-    options.onOpen?.(response);
-
-    if (!response.body) {
-      if (!reconnect || attempt >= maxRetries || signal?.aborted) {
+    const contentType = response.headers.get("Content-Type") ?? "";
+    if (!contentType.toLowerCase().includes("text/event-stream")) {
+      await response.body?.cancel().catch(() => {});
+      const contentTypeError = new Error(
+        `Expected text/event-stream response, got ${contentType || "missing Content-Type"}`,
+      );
+      if (signal?.aborted) {
         return;
+      }
+      if (!reconnect || attempt >= maxRetries) {
+        throw contentTypeError;
       }
       const delayMs = computeBackoffDelay(
         attempt,
@@ -574,22 +704,70 @@ export async function* streamSSE(
       options.onReconnect?.({
         attempt,
         delayMs,
-        lastEventId,
-        reason: new Error("SSE response body was empty"),
+        lastEventId: effectiveLastEventId,
+        reason: contentTypeError,
       });
       await sleep(delayMs, signal);
       continue;
     }
 
+    const headerCursor = response.headers.get("X-Kodema-Event-Cursor")?.trim();
+    if (headerCursor && !headerCursor.includes("\u0000") && !lastEventId) {
+      lastEventId = headerCursor;
+    }
+
+    if (!response.body) {
+      const emptyBodyError = new Error("SSE response body was empty");
+      if (signal?.aborted) {
+        return;
+      }
+      if (!reconnect || attempt >= maxRetries) {
+        throw emptyBodyError;
+      }
+      const delayMs = computeBackoffDelay(
+        attempt,
+        serverRetryMs ?? initialRetryMs,
+        maxRetryMs,
+        backoffFactor,
+        random,
+      );
+      attempt += 1;
+      isReconnect = true;
+      options.onReconnect?.({
+        attempt,
+        delayMs,
+        lastEventId: effectiveLastEventId,
+        reason: emptyBodyError,
+      });
+      await sleep(delayMs, signal);
+      continue;
+    }
+
+    options.onOpen?.(response);
+
+    let receivedActivity = false;
+    const markStreamHealthy = () => {
+      if (!receivedActivity) {
+        receivedActivity = true;
+        attempt = 0;
+        consecutive401s = 0;
+      }
+    };
+
     const parser = new SSEParser(
       {
-        onComment: options.onComment,
+        onComment: (comment) => {
+          markStreamHealthy();
+          options.onComment?.(comment);
+        },
         onLastEventId: (id) => {
           lastEventId = id;
         },
         onRetry: (ms) => {
           serverRetryMs = ms;
         },
+        maxLineBytes: options.maxLineBytes,
+        maxEventBytes: options.maxEventBytes,
       },
       lastEventId,
     );
@@ -602,12 +780,15 @@ export async function* streamSSE(
       while (!signal?.aborted) {
         const { done, value } = await readChunkWithAbort(reader, signal);
         if (done) {
-          reachedEOF = true;
+          if (!signal?.aborted) {
+            reachedEOF = true;
+          }
           break;
         }
         if (value) {
           const events = parser.push(value);
           for (const evt of events) {
+            markStreamHealthy();
             if (evt.id !== undefined) {
               lastEventId = evt.id;
             }
@@ -623,6 +804,7 @@ export async function* streamSSE(
       if (!signal?.aborted) {
         const tailEvents = parser.finish();
         for (const evt of tailEvents) {
+          markStreamHealthy();
           if (evt.id !== undefined) {
             lastEventId = evt.id;
           }
@@ -636,6 +818,9 @@ export async function* streamSSE(
     } catch (error) {
       if (signal?.aborted) {
         return;
+      }
+      if (error instanceof RangeError) {
+        throw error;
       }
       streamError = error;
     } finally {
@@ -668,7 +853,9 @@ export async function* streamSSE(
     options.onReconnect?.({
       attempt,
       delayMs,
-      lastEventId,
+      lastEventId: options.resolveLastEventId
+        ? options.resolveLastEventId(lastEventId, true)
+        : lastEventId,
       reason: streamError ?? "stream closed",
     });
     await sleep(delayMs, signal);
@@ -682,9 +869,9 @@ export type ProjectEventType =
     >[number]
   | (string & {});
 
-/** Generated `StreamEvent` payload with ergonomic `data` typing. */
+/** Generated `StreamEvent` payload with `data` widened to `unknown` (matching `json.RawMessage`). */
 export type StreamEvent = Omit<components["schemas"]["StreamEvent"], "data"> & {
-  data?: Record<string, unknown>;
+  data?: unknown;
 };
 
 export interface StreamProjectEventsOptions
@@ -709,6 +896,7 @@ export async function* streamProjectEvents(
   projectId: string,
   options: StreamProjectEventsOptions = {},
 ): AsyncGenerator<StreamEvent, void, undefined> {
+  const validProjectId = assertValidKodemaId(projectId, "projectId");
   const { since, after, types, ...sseOptions } = options;
 
   const query = new URLSearchParams();
@@ -728,7 +916,7 @@ export async function* streamProjectEvents(
   }
 
   const url = client.buildUrl(
-    `/api/v1/projects/${encodeURIComponent(projectId)}/events/stream`,
+    `/api/v1/projects/${encodeURIComponent(validProjectId)}/events/stream`,
     query,
   );
 

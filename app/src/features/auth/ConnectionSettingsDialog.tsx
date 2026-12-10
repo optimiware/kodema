@@ -97,8 +97,14 @@ export function ConnectionSettingsDialog({
           </DialogTitle>
           <DialogDescription>
             Configure your Kodema control-plane URL, custom PEM CA bundle, and
-            OIDC or Bearer session. Tokens are stored via OS keychain encryption
-            and sent strictly in Authorization headers.
+            OIDC or Bearer session.{" "}
+            {auth.isElectron
+              ? auth.bootstrap?.tokenStorageBackend === "keychain"
+                ? "Tokens are stored via OS keychain encryption in Electron main and sent strictly in Authorization headers."
+                : auth.bootstrap?.tokenStorageBackend === "basic_text"
+                  ? "OS keyring encryption is unavailable on this Linux session (basic_text fallback detected); tokens are kept in memory only and never persisted in plaintext."
+                  : "OS keychain encryption is unavailable; tokens are kept in memory only in Electron main."
+              : "Tokens are kept in memory only and sent strictly in Authorization headers."}
           </DialogDescription>
         </DialogHeader>
 
@@ -443,9 +449,11 @@ export function ConnectionSettingsDialog({
                 className="h-8 font-mono text-xs"
               />
               <p className="text-[11px] text-muted-foreground">
-                Encrypted with Electron{" "}
-                <code className="font-mono">safeStorage</code> on desktop; kept
-                in memory only in browser dev mode.
+                {auth.isElectron
+                  ? auth.bootstrap?.tokenStorageBackend === "keychain"
+                    ? "Stored in Electron main via OS keychain encryption (safeStorage) and scoped to this server origin."
+                    : "Kept in Electron main memory only (OS keychain encryption unavailable on this session) and scoped to this server origin."
+                  : "Kept in memory only in browser dev mode and scoped to this server origin."}
               </p>
             </div>
             <div className="flex justify-end">

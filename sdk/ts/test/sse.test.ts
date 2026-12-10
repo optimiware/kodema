@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  computeBackoffDelay,
   KodemaApiError,
   KodemaClient,
   SSEParser,
@@ -320,7 +321,7 @@ describe("SSEParser & streamSSE", () => {
     });
 
     const received: StreamEvent[] = [];
-    for await (const evt of streamProjectEvents(client, "prj/alpha", {
+    for await (const evt of streamProjectEvents(client, "prj_alpha", {
       since: "cur_0",
       types: ["task.created", "execution.started"],
       reconnect: false,
@@ -332,7 +333,7 @@ describe("SSEParser & streamSSE", () => {
     const url = new URL(capturedUrls[0]!);
     assert.equal(
       url.pathname,
-      "/api/v1/projects/prj%2Falpha/events/stream",
+      "/api/v1/projects/prj_alpha/events/stream",
     );
     assert.equal(url.searchParams.get("since"), "cur_0");
     assert.deepEqual(url.searchParams.getAll("type"), [
@@ -404,5 +405,202 @@ describe("SSEParser & streamSSE", () => {
       2,
       "reader.cancel() must run when the consumer throws mid-stream",
     );
+  });
+
+  it("respects maxRetries and exponential backoff on non-SSE Content-Type, empty body, and immediate EOF", async () => {
+    // 1. Non-SSE Content-Type (e.g. 200 text/html login redirect page)
+    let htmlCalls = 0;
+    let htmlBodiesCanceled = 0;
+    const htmlSleeps: number[] = [];
+    await assert.rejects(
+      async () => {
+        for await (const _evt of streamSSE("/api/v1/stream", {
+          initialRetryMs: 50,
+          maxRetryMs: 1000,
+          maxRetries: 2,
+          random: () => 1,
+          sleep: async (ms) => {
+            htmlSleeps.push(ms);
+          },
+          fetch: async () => {
+            htmlCalls += 1;
+            const body = new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode("<html>login</html>"));
+              },
+              cancel() {
+                htmlBodiesCanceled += 1;
+              },
+            });
+            return new Response(body, {
+              status: 200,
+              headers: { "Content-Type": "text/html" },
+            });
+          },
+        })) {
+          // no-op
+        }
+      },
+      /Expected text\/event-stream/,
+    );
+    assert.equal(htmlCalls, 3);
+    assert.equal(htmlBodiesCanceled, 3);
+    assert.deepEqual(htmlSleeps, [50, 100]);
+
+    // 2. Missing response.body
+    let emptyCalls = 0;
+    const emptySleeps: number[] = [];
+    await assert.rejects(
+      async () => {
+        for await (const _evt of streamSSE("/api/v1/stream", {
+          initialRetryMs: 50,
+          maxRetryMs: 1000,
+          maxRetries: 2,
+          random: () => 1,
+          sleep: async (ms) => {
+            emptySleeps.push(ms);
+          },
+          fetch: async () => {
+            emptyCalls += 1;
+            return new Response(null, {
+              status: 200,
+              headers: { "Content-Type": "text/event-stream" },
+            });
+          },
+        })) {
+          // no-op
+        }
+      },
+      /empty/,
+    );
+    assert.equal(emptyCalls, 3);
+    assert.deepEqual(emptySleeps, [50, 100]);
+
+    // 3. Immediate EOF with no events or comments must not reset attempt counter
+    let eofCalls = 0;
+    const eofSleeps: number[] = [];
+    for await (const _evt of streamSSE("/api/v1/stream", {
+      initialRetryMs: 50,
+      maxRetryMs: 1000,
+      maxRetries: 2,
+      random: () => 1,
+      sleep: async (ms) => {
+        eofSleeps.push(ms);
+      },
+      fetch: async () => {
+        eofCalls += 1;
+        return sseResponse([]);
+      },
+    })) {
+      // no-op
+    }
+    assert.equal(eofCalls, 3);
+    assert.deepEqual(eofSleeps, [50, 100]);
+  });
+
+  it("returns cleanly without throwing when aborted during a 401 refresh and skips refresh on explicit Authorization", async () => {
+    const ac = new AbortController();
+    let refreshInvoked = false;
+
+    const events: SSEEvent[] = [];
+    for await (const evt of streamSSE("/api/v1/stream", {
+      signal: ac.signal,
+      onUnauthorized: async () => {
+        refreshInvoked = true;
+        ac.abort();
+        return false;
+      },
+      fetch: async () =>
+        new Response(
+          JSON.stringify({ code: "unauthenticated", message: "expired" }),
+          { status: 401, headers: { "Content-Type": "application/json" } },
+        ),
+    })) {
+      events.push(evt);
+    }
+
+    assert.equal(refreshInvoked, true);
+    assert.equal(events.length, 0);
+
+    // Explicit Authorization header must skip onUnauthorized (matching KodemaClient.fetchWithAuth)
+    let explicitRefreshCalled = false;
+    await assert.rejects(
+      async () => {
+        for await (const _evt of streamSSE("/api/v1/stream", {
+          headers: { Authorization: "Bearer pinned_tok" },
+          onUnauthorized: () => {
+            explicitRefreshCalled = true;
+            return "other_tok";
+          },
+          fetch: async () =>
+            new Response(
+              JSON.stringify({ code: "unauthenticated", message: "bad" }),
+              { status: 401, headers: { "Content-Type": "application/json" } },
+            ),
+        })) {
+          // no-op
+        }
+      },
+      (err: unknown) => err instanceof KodemaApiError && err.status === 401,
+    );
+    assert.equal(explicitRefreshCalled, false);
+  });
+
+  it("computeBackoffDelay clamps server retry values, avoids 32-bit overflow, and never returns NaN", () => {
+    assert.equal(computeBackoffDelay(10000, 0, 30_000, 2, () => 1), 0);
+    assert.equal(
+      computeBackoffDelay(0, 999_999_999_999, 30_000, 2, () => 1),
+      30_000,
+    );
+    assert.equal(
+      computeBackoffDelay(100, 500, 9_999_999_999, 2, () => 1),
+      2_147_483_647,
+    );
+    assert.equal(
+      Number.isNaN(computeBackoffDelay(10_000, 0, 1000, 2, () => 0.5)),
+      false,
+    );
+  });
+
+  it("enforces maxLineBytes and maxEventBytes limits in SSEParser and streamSSE", async () => {
+    const lineParser = new SSEParser({ maxLineBytes: 16 });
+    assert.throws(
+      () => lineParser.push("data: 12345678901234567890"),
+      RangeError,
+    );
+
+    const eventParser = new SSEParser({ maxEventBytes: 16 });
+    eventParser.push("data: 1234567890\n");
+    assert.throws(() => eventParser.push("data: 1234567890\n"), RangeError);
+
+    let streamCalls = 0;
+    await assert.rejects(
+      async () => {
+        for await (const _evt of streamSSE("/api/v1/stream", {
+          maxLineBytes: 16,
+          fetch: async () => {
+            streamCalls += 1;
+            return sseResponse([
+              new TextEncoder().encode("data: 01234567890123456789\n\n"),
+            ]);
+          },
+        })) {
+          // no-op
+        }
+      },
+      RangeError,
+    );
+    assert.equal(streamCalls, 1, "oversized SSE buffer must fail without infinite reconnect");
+  });
+
+  it("rejects invalid projectId in streamProjectEvents", async () => {
+    const client = new KodemaClient({ baseUrl: "https://127.0.0.1:8443" });
+    for (const badId of ["", ".", "..", "../secret", "prj/alpha", "prj a"]) {
+      await assert.rejects(async () => {
+        for await (const _evt of streamProjectEvents(client, badId)) {
+          // no-op
+        }
+      }, TypeError);
+    }
   });
 });

@@ -12,7 +12,14 @@ import {
   Search,
   WifiOff,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -28,16 +35,16 @@ import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 import { NewTaskDialog } from "./NewTaskDialog";
 import {
-  applyProjectStreamEvent,
-  clearTaskUnread,
+  INITIAL_SIDEBAR_TASKS_STATE,
   filterSidebarTasks,
   isSettledTaskState,
-  mergeTaskList,
+  sidebarTasksReducer,
   taskStateBadgeVariant,
   type ProjectSseStatus,
   type ProjectView,
   type SidebarTaskItem,
   type TaskFilterTab,
+  type TaskSummaryView,
 } from "./sidebarState";
 
 export interface SidebarProps {
@@ -63,7 +70,11 @@ export function Sidebar({
 }: SidebarProps) {
   const [projects, setProjects] = useState<ProjectView[]>([]);
   const [projectsLoading, setProjectsLoading] = useState(false);
-  const [tasks, setTasks] = useState<SidebarTaskItem[]>([]);
+  const [tasksState, dispatchTasks] = useReducer(
+    sidebarTasksReducer,
+    INITIAL_SIDEBAR_TASKS_STATE,
+  );
+  const tasks = tasksState.tasks;
   const [tasksLoading, setTasksLoading] = useState(false);
   const [sidebarError, setSidebarError] = useState<string | null>(null);
   const [filterTab, setFilterTab] = useState<TaskFilterTab>("all");
@@ -72,19 +83,45 @@ export function Sidebar({
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
 
+  const selectedProjectIdRef = useRef<string | null>(selectedProjectId);
+  selectedProjectIdRef.current = selectedProjectId;
   const selectedTaskIdRef = useRef<string | null>(selectedTaskId);
   selectedTaskIdRef.current = selectedTaskId;
 
-  // Load projects whenever connected
+  const projectsReqIdRef = useRef(0);
+  const projectsAbortRef = useRef<AbortController | null>(null);
+  const tasksReqIdRef = useRef(0);
+  const tasksAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      projectsAbortRef.current?.abort();
+      tasksAbortRef.current?.abort();
+    };
+  }, []);
+
+  // Load projects whenever connected (intentionally decoupled from selectedProjectId)
   const loadProjects = useCallback(async () => {
+    projectsAbortRef.current?.abort();
+    const requestId = ++projectsReqIdRef.current;
+
     if (!connected) {
       setProjects([]);
+      setProjectsLoading(false);
       return;
     }
+
+    const controller = new AbortController();
+    projectsAbortRef.current = controller;
     setProjectsLoading(true);
     setSidebarError(null);
     try {
-      const res = await client.get("/api/v1/projects");
+      const res = await client.get("/api/v1/projects", {
+        signal: controller.signal,
+      });
+      if (requestId !== projectsReqIdRef.current || controller.signal.aborted) {
+        return;
+      }
       const list = res.projects ?? [];
       setProjects(list);
 
@@ -93,9 +130,10 @@ export function Sidebar({
         return;
       }
 
+      const currentSelected = selectedProjectIdRef.current;
       const stillValid =
-        selectedProjectId &&
-        list.some((p) => p.project_id === selectedProjectId);
+        currentSelected &&
+        list.some((p) => p.project_id === currentSelected);
       if (!stillValid) {
         const preferred = defaultProjectId
           ? list.find((p) => p.project_id === defaultProjectId)
@@ -103,6 +141,9 @@ export function Sidebar({
         onSelectProject((preferred ?? list[0])!.project_id);
       }
     } catch (err) {
+      if (requestId !== projectsReqIdRef.current || controller.signal.aborted) {
+        return;
+      }
       setSidebarError(
         err instanceof KodemaApiError
           ? `${err.code}: ${err.message}`
@@ -111,26 +152,41 @@ export function Sidebar({
             : "Failed to load projects",
       );
     } finally {
-      setProjectsLoading(false);
+      if (requestId === projectsReqIdRef.current) {
+        setProjectsLoading(false);
+      }
     }
-  }, [client, connected, defaultProjectId, onSelectProject, selectedProjectId]);
+  }, [client, connected, defaultProjectId, onSelectProject]);
 
   useEffect(() => {
     void loadProjects();
   }, [loadProjects]);
 
-  // Load tasks for active project
+  // Load tasks for active project with request-ID & AbortController guard
   const loadTasks = useCallback(
-    async (projectId: string) => {
+    async (projectId: string): Promise<TaskSummaryView[] | null> => {
+      tasksAbortRef.current?.abort();
+      const requestId = ++tasksReqIdRef.current;
+      const controller = new AbortController();
+      tasksAbortRef.current = controller;
+
       setTasksLoading(true);
       setSidebarError(null);
       try {
         const res = await client.get("/api/v1/projects/{project}/tasks", {
           params: { path: { project: projectId } },
+          signal: controller.signal,
         });
+        if (requestId !== tasksReqIdRef.current || controller.signal.aborted) {
+          return null;
+        }
         const list = res.tasks ?? [];
-        setTasks((prev) => mergeTaskList(prev, list));
+        dispatchTasks({ type: "MERGE", incoming: list });
+        return list;
       } catch (err) {
+        if (requestId !== tasksReqIdRef.current || controller.signal.aborted) {
+          return null;
+        }
         setSidebarError(
           err instanceof KodemaApiError
             ? `${err.code}: ${err.message}`
@@ -138,8 +194,11 @@ export function Sidebar({
               ? err.message
               : "Failed to load tasks",
         );
+        return null;
       } finally {
-        setTasksLoading(false);
+        if (requestId === tasksReqIdRef.current) {
+          setTasksLoading(false);
+        }
       }
     },
     [client],
@@ -147,16 +206,26 @@ export function Sidebar({
 
   useEffect(() => {
     if (!connected || !selectedProjectId) {
-      setTasks([]);
+      tasksAbortRef.current?.abort();
+      tasksReqIdRef.current += 1;
+      dispatchTasks({ type: "CLEAR" });
       return;
     }
     void loadTasks(selectedProjectId);
   }, [connected, selectedProjectId, taskRefreshNonce, loadTasks]);
 
+  // Refresh task list when a project SSE event signals missing metadata (e.g. new task title)
+  useEffect(() => {
+    if (!connected || !selectedProjectId || tasksState.refreshNonce === 0) {
+      return;
+    }
+    void loadTasks(selectedProjectId);
+  }, [connected, selectedProjectId, tasksState.refreshNonce, loadTasks]);
+
   // Clear unread badge when selecting a task
   useEffect(() => {
     if (!selectedTaskId) return;
-    setTasks((prev) => clearTaskUnread(prev, selectedTaskId));
+    dispatchTasks({ type: "CLEAR_UNREAD", taskId: selectedTaskId });
   }, [selectedTaskId]);
 
   // Keep selected task summary synced with parent if state updated via SSE
@@ -194,19 +263,11 @@ export function Sidebar({
           },
         })) {
           if (controller.signal.aborted) break;
-          let shouldRefresh = false;
-          setTasks((prev) => {
-            const folded = applyProjectStreamEvent(
-              prev,
-              evt,
-              selectedTaskIdRef.current,
-            );
-            shouldRefresh = folded.needsRefresh;
-            return folded.tasks;
+          dispatchTasks({
+            type: "STREAM_EVENT",
+            event: evt,
+            selectedTaskId: selectedTaskIdRef.current,
           });
-          if (shouldRefresh) {
-            void loadTasks(selectedProjectId);
-          }
         }
       } catch {
         if (!controller.signal.aborted) {
@@ -219,7 +280,7 @@ export function Sidebar({
     return () => {
       controller.abort();
     };
-  }, [client, connected, selectedProjectId, loadTasks]);
+  }, [client, connected, selectedProjectId]);
 
   const counts = useMemo(() => {
     let active = 0;
@@ -245,14 +306,12 @@ export function Sidebar({
 
   const handleTaskCreated = async (taskId: string) => {
     if (!selectedProjectId) return;
-    await loadTasks(selectedProjectId);
-    setTasks((prev) => {
-      const created = prev.find((t) => t.task_id === taskId);
-      if (created) {
-        onSelectTask(created);
-      }
-      return clearTaskUnread(prev, taskId);
-    });
+    const list = await loadTasks(selectedProjectId);
+    const created = list?.find((t) => t.task_id === taskId);
+    if (created) {
+      dispatchTasks({ type: "CLEAR_UNREAD", taskId });
+      onSelectTask({ ...created, unreadCount: 0 });
+    }
   };
 
   return (
@@ -442,7 +501,7 @@ export function Sidebar({
                   key={task.task_id}
                   type="button"
                   onClick={() => {
-                    setTasks((prev) => clearTaskUnread(prev, task.task_id));
+                    dispatchTasks({ type: "CLEAR_UNREAD", taskId: task.task_id });
                     onSelectTask(task);
                   }}
                   className={cn(

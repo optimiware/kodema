@@ -8,41 +8,64 @@ import {
   parseKvUri,
 } from "../src/features/inspector/kvUtils.js";
 
+const DIGEST_A =
+  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const DIGEST_B = "a".repeat(64);
+const DIGEST_C = "b".repeat(64);
+const DIGEST_D = "c".repeat(64);
+
 test("parseKvUri converts kv://sha256:... to API key kv:sha256:...", () => {
-  const digest =
-    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-  const parsed = parseKvUri(`kv://sha256:${digest}`);
+  const parsed = parseKvUri(`kv://sha256:${DIGEST_A}`);
   assert.ok(parsed);
-  assert.equal(parsed.uri, `kv://sha256:${digest}`);
-  assert.equal(parsed.apiKey, `kv:sha256:${digest}`);
+  assert.equal(parsed.uri, `kv://sha256:${DIGEST_A}`);
+  assert.equal(parsed.apiKey, `kv:sha256:${DIGEST_A}`);
   assert.equal(parsed.algorithm, "sha256");
-  assert.equal(parsed.digest, digest);
+  assert.equal(parsed.digest, DIGEST_A);
   assert.equal(parsed.shortLabel, "sha256:0123456789ab…");
 });
 
-test("parseKvUri accepts already-normalized kv: and bare algorithm:digest forms", () => {
-  const fromApiKey = parseKvUri("kv:sha256:deadbeef");
+test("parseKvUri accepts kv:, bare sha256:, archive prefix, and normalizes double-prefixed kv://kv:sha256:...", () => {
+  const fromApiKey = parseKvUri(`kv:sha256:${DIGEST_A}`);
   assert.ok(fromApiKey);
-  assert.equal(fromApiKey.uri, "kv://sha256:deadbeef");
-  assert.equal(fromApiKey.apiKey, "kv:sha256:deadbeef");
+  assert.equal(fromApiKey.uri, `kv://sha256:${DIGEST_A}`);
+  assert.equal(fromApiKey.apiKey, `kv:sha256:${DIGEST_A}`);
 
-  const fromBare = parseKvUri("sha256:cafe1234");
+  const fromBare = parseKvUri(`sha256:${DIGEST_A}`);
   assert.ok(fromBare);
-  assert.equal(fromBare.uri, "kv://sha256:cafe1234");
-  assert.equal(fromBare.apiKey, "kv:sha256:cafe1234");
+  assert.equal(fromBare.uri, `kv://sha256:${DIGEST_A}`);
+  assert.equal(fromBare.apiKey, `kv:sha256:${DIGEST_A}`);
 
-  const fromArchivePrefix = parseKvUri(
-    "thread-archive:kv://sha256:e15312767425d1da",
-  );
+  const fromDoublePrefixed = parseKvUri(`kv://kv:sha256:${DIGEST_A}`);
+  assert.ok(fromDoublePrefixed);
+  assert.equal(fromDoublePrefixed.uri, `kv://sha256:${DIGEST_A}`);
+  assert.equal(fromDoublePrefixed.apiKey, `kv:sha256:${DIGEST_A}`);
+
+  const fromArchivePrefix = parseKvUri(`thread-archive:kv://sha256:${DIGEST_A}`);
   assert.ok(fromArchivePrefix);
-  assert.equal(fromArchivePrefix.uri, "kv://sha256:e15312767425d1da");
-  assert.equal(fromArchivePrefix.apiKey, "kv:sha256:e15312767425d1da");
+  assert.equal(fromArchivePrefix.uri, `kv://sha256:${DIGEST_A}`);
+  assert.equal(fromArchivePrefix.apiKey, `kv:sha256:${DIGEST_A}`);
 
-  assert.equal(parseKvUri("   "), null);
-  assert.equal(parseKvUri("https://example.com"), null);
+  const fromArchiveDoublePrefix = parseKvUri(
+    `thread-archive:kv://kv:sha256:${DIGEST_A}`,
+  );
+  assert.ok(fromArchiveDoublePrefix);
+  assert.equal(fromArchiveDoublePrefix.uri, `kv://sha256:${DIGEST_A}`);
+  assert.equal(fromArchiveDoublePrefix.apiKey, `kv:sha256:${DIGEST_A}`);
 });
 
-test("extractKvRefsFromFrames deduplicates refs from frame.refs and inline body", () => {
+test("parseKvUri rejects non-KV refs such as commit:, artifact:, short hex, and uppercase hex", () => {
+  assert.equal(parseKvUri("   "), null);
+  assert.equal(parseKvUri("https://example.com"), null);
+  assert.equal(parseKvUri("commit:0123456789abcdef"), null);
+  assert.equal(parseKvUri(`commit:${DIGEST_A}`), null);
+  assert.equal(parseKvUri("artifact:build-output.tar.gz"), null);
+  assert.equal(parseKvUri("git:def456"), null);
+  assert.equal(parseKvUri("sha256:deadbeef"), null);
+  assert.equal(parseKvUri(`kv://sha256:${"A".repeat(64)}`), null);
+  assert.equal(parseKvUri(`kv://md5:${"a".repeat(32)}`), null);
+});
+
+test("extractKvRefsFromFrames deduplicates valid SHA-256 refs and ignores commit/artifact refs", () => {
   const frames: ThreadFrame[] = [
     {
       id: "f1",
@@ -50,8 +73,13 @@ test("extractKvRefsFromFrames deduplicates refs from frame.refs and inline body"
       ts: "2026-12-09T12:00:00Z",
       author: "agent-1",
       kind: "diff",
-      body: "Uploaded patch at kv://sha256:aaaa1111 and log kv://sha256:bbbb2222",
-      refs: ["kv://sha256:aaaa1111", "https://not-a-kv-ref.example"],
+      body: `Uploaded patch at kv://sha256:${DIGEST_B} and log kv://kv:sha256:${DIGEST_C}`,
+      refs: [
+        `kv://sha256:${DIGEST_B}`,
+        "commit:deadbeef1234",
+        "artifact:test-report.xml",
+        "https://not-a-kv-ref.example",
+      ],
     },
     {
       id: "f2",
@@ -59,7 +87,7 @@ test("extractKvRefsFromFrames deduplicates refs from frame.refs and inline body"
       ts: "2026-12-09T12:01:00Z",
       author: "ci-bot",
       kind: "ci",
-      refs: ["kv://sha256:bbbb2222", "kv://sha256:cccc3333"],
+      refs: [`kv://sha256:${DIGEST_C}`, `kv://sha256:${DIGEST_D}`],
     },
   ];
 
@@ -67,7 +95,7 @@ test("extractKvRefsFromFrames deduplicates refs from frame.refs and inline body"
   assert.equal(refs.length, 3);
   assert.deepEqual(
     refs.map((r) => r.apiKey),
-    ["kv:sha256:aaaa1111", "kv:sha256:bbbb2222", "kv:sha256:cccc3333"],
+    [`kv:sha256:${DIGEST_B}`, `kv:sha256:${DIGEST_C}`, `kv:sha256:${DIGEST_D}`],
   );
   assert.equal(refs[0]?.sourceFrameKind, "diff");
   assert.equal(refs[2]?.sourceFrameKind, "ci");
@@ -76,7 +104,7 @@ test("extractKvRefsFromFrames deduplicates refs from frame.refs and inline body"
 test("decodeKvContent prefers text and falls back to UTF-8 base64 decoding", () => {
   assert.equal(
     decodeKvContent({
-      key: "kv:sha256:1",
+      key: `kv:sha256:${DIGEST_A}`,
       project_id: "p1",
       content_type: "text/plain",
       created_at: "2026-12-09T00:00:00Z",
@@ -90,7 +118,7 @@ test("decodeKvContent prefers text and falls back to UTF-8 base64 decoding", () 
 
   assert.equal(
     decodeKvContent({
-      key: "kv:sha256:2",
+      key: `kv:sha256:${DIGEST_B}`,
       project_id: "p1",
       content_type: "text/x-diff",
       created_at: "2026-12-09T00:00:00Z",

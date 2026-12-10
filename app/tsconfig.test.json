@@ -14,8 +14,13 @@
     "types": ["node"]
   },
   "include": [
+    "electron/security.ts",
+    "electron/types.ts",
+    "src/types/window.d.ts",
+    "src/lib/kodema.ts",
     "src/features/thread/threadState.ts",
     "src/features/inspector/kvUtils.ts",
+    "src/features/inspector/inspectorHelpers.ts",
     "src/features/sidebar/sidebarState.ts",
     "src/features/composer/composerHelpers.ts",
     "test/**/*.ts"

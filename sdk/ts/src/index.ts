@@ -6,6 +6,7 @@ export type {
 } from "./generated/openapi.js";
 
 export {
+  assertValidKodemaId,
   attachIdempotencyKey,
   KodemaApiError,
   KodemaClient,
@@ -26,6 +27,9 @@ export {
 } from "./client.js";
 
 export {
+  computeBackoffDelay,
+  DEFAULT_MAX_SSE_EVENT_BYTES,
+  DEFAULT_MAX_SSE_LINE_BYTES,
   SSEParser,
   streamProjectEvents,
   streamSSE,

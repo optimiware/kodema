@@ -344,6 +344,16 @@ func TestOpenAPIExtraEndpoints(t *testing.T) {
 		t.Fatalf("discovery 200 schema = %#v; want DiscoveryDocument", discSchema)
 	}
 
+	// 1b. /.well-known/oauth-protected-resource (unauthenticated)
+	prOp := paths[OAuthProtectedResourcePath].(map[string]any)["get"].(map[string]any)
+	if sec, ok := prOp["security"].([]any); !ok || len(sec) != 0 {
+		t.Fatalf("oauth protected resource endpoint security = %#v; want []", prOp["security"])
+	}
+	prSchema := prOp["responses"].(map[string]any)["200"].(map[string]any)["content"].(map[string]any)[MediaType].(map[string]any)["schema"].(map[string]any)
+	if prSchema["$ref"] != "#/components/schemas/OAuthProtectedResourceMetadata" {
+		t.Fatalf("oauth protected resource 200 schema = %#v; want OAuthProtectedResourceMetadata", prSchema)
+	}
+
 	// 2. /api/v1/openapi.json (unauthenticated)
 	oaOp := paths[OpenAPIPath].(map[string]any)["get"].(map[string]any)
 	if sec, ok := oaOp["security"].([]any); !ok || len(sec) != 0 {

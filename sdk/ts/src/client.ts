@@ -307,6 +307,27 @@ function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/, "");
 }
 
+const KODEMA_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * Validates that a Kodema resource identifier (such as `projectId` or `taskId`) conforms
+ * to Kodema's ID grammar (`/^[A-Za-z0-9_-]{1,128}$/`) and cannot traverse URL paths.
+ */
+export function assertValidKodemaId(value: string, label = "id"): string {
+  if (
+    typeof value !== "string" ||
+    value === "" ||
+    value === "." ||
+    value === ".." ||
+    !KODEMA_ID_PATTERN.test(value)
+  ) {
+    throw new TypeError(
+      `Invalid Kodema ${label}: must match /^[A-Za-z0-9_-]{1,128}$/`,
+    );
+  }
+  return value;
+}
+
 /**
  * Shallow-clones a Kodema mutating operation envelope (`{ input, ... }`) and attaches a fresh
  * `crypto.randomUUID()` `idempotency_key` if one is missing or blank. Never mutates `body`.
@@ -419,6 +440,33 @@ function assertNoBodyOnGetOrHead(
   }
 }
 
+function isRelativeUrlOnlyFailure(
+  NativeRequest: typeof Request,
+  input: string,
+  init?: RequestInit,
+): boolean {
+  try {
+    new URL(input);
+    return false;
+  } catch {
+    // Expected for relative URLs
+  }
+  try {
+    new URL(input, "http://kodema.invalid");
+  } catch {
+    return false;
+  }
+  try {
+    if (init) {
+      const { body: _ignoredBody, ...rest } = init;
+      new NativeRequest("http://kodema.invalid/", rest);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function createRelativeAwareRequestClass(): typeof Request {
   const NativeRequest = globalThis.Request;
 
@@ -444,7 +492,13 @@ function createRelativeAwareRequestClass(): typeof Request {
     try {
       return new NativeRequest(input, init);
     } catch (error) {
-      if (typeof input === "string" && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(input)) {
+      if (
+        error instanceof TypeError &&
+        typeof input === "string" &&
+        !input.startsWith("//") &&
+        !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(input) &&
+        isRelativeUrlOnlyFailure(NativeRequest, input, init)
+      ) {
         const shim: RelativeRequestShim = {
           __kodemaRelativeRequest: true,
           url: input,
@@ -460,6 +514,14 @@ function createRelativeAwareRequestClass(): typeof Request {
       throw error;
     }
   }
+
+  Object.defineProperty(KodemaRequest, Symbol.hasInstance, {
+    value(instance: unknown): boolean {
+      return (
+        instance instanceof NativeRequest || isRelativeRequestShim(instance)
+      );
+    },
+  });
 
   return KodemaRequest as unknown as typeof Request;
 }
@@ -542,10 +604,25 @@ export class KodemaClient {
     path: string,
     query?: URLSearchParams | Record<string, QueryValue>,
   ): string {
+    if (
+      typeof path !== "string" ||
+      path.startsWith("//") ||
+      path.startsWith("/\\") ||
+      path.startsWith("\\") ||
+      /[\s\r\n]/.test(path)
+    ) {
+      throw new TypeError(
+        `KodemaClient.buildUrl: invalid relative path ${JSON.stringify(path)}`,
+      );
+    }
     const normalizedPath = path.startsWith("/") ? path : `/${path}`;
-    const base = `${this.baseUrl}${normalizedPath}`;
+    const hashIdx = normalizedPath.indexOf("#");
+    const pathAndQuery =
+      hashIdx >= 0 ? normalizedPath.slice(0, hashIdx) : normalizedPath;
+    const fragment = hashIdx >= 0 ? normalizedPath.slice(hashIdx) : "";
+    const base = `${this.baseUrl}${pathAndQuery}`;
     if (!query) {
-      return base;
+      return `${base}${fragment}`;
     }
 
     const params =
@@ -572,9 +649,10 @@ export class KodemaClient {
 
     const qs = params.toString();
     if (!qs) {
-      return base;
+      return `${base}${fragment}`;
     }
-    return base.includes("?") ? `${base}&${qs}` : `${base}?${qs}`;
+    const withQuery = base.includes("?") ? `${base}&${qs}` : `${base}?${qs}`;
+    return `${withQuery}${fragment}`;
   }
 
   /**
@@ -634,8 +712,13 @@ export class KodemaClient {
     }
 
     const handler = this.onUnauthorized;
-    const promise = (async (): Promise<UnauthorizedRefreshOutcome> => {
+    let promise: Promise<UnauthorizedRefreshOutcome> | null = null;
+    promise = (async (): Promise<UnauthorizedRefreshOutcome> => {
       try {
+        // Defer past `this.refreshInFlight = promise` assignment so a synchronous
+        // throw from a non-async handler cannot run `finally` before assignment
+        // and leave `refreshInFlight` permanently poisoned.
+        await Promise.resolve();
         const result = await handler();
         if (result === false) {
           return { ok: false };
@@ -653,7 +736,9 @@ export class KodemaClient {
       } catch {
         return { ok: false };
       } finally {
-        this.refreshInFlight = null;
+        if (this.refreshInFlight === promise) {
+          this.refreshInFlight = null;
+        }
       }
     })();
 

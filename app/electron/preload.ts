@@ -9,7 +9,20 @@ import type {
   KodemaMainResponse,
   KodemaOidcLoginOptions,
   KodemaOidcLoginResult,
+  KodemaProbeResult,
+  KodemaStreamHandlers,
+  KodemaStreamOpenResult,
 } from "./types";
+
+const streamCleanups = new Map<string, () => void>();
+
+function cleanupStreamListeners(streamId: string): void {
+  const fn = streamCleanups.get(streamId);
+  if (fn) {
+    streamCleanups.delete(streamId);
+    fn();
+  }
+}
 
 const bridge: KodemaDesktopBridge = {
   isElectron: true,
@@ -24,17 +37,17 @@ const bridge: KodemaDesktopBridge = {
   pickCAFile(): Promise<string | null> {
     return ipcRenderer.invoke("kodema:pick-ca-file");
   },
-  getAccessToken(): Promise<string | null> {
-    return ipcRenderer.invoke("kodema:get-token");
-  },
   setAccessToken(token: string | null): Promise<KodemaBootstrapState> {
     return ipcRenderer.invoke("kodema:set-token", token);
   },
-  refreshAccessToken(): Promise<string | null> {
+  refreshAccessToken(): Promise<boolean> {
     return ipcRenderer.invoke("kodema:refresh-token");
   },
   discoverOidc(): Promise<KodemaDiscoveryDocument | null> {
     return ipcRenderer.invoke("kodema:discover-oidc");
+  },
+  probeConnection(targetUrl?: string): Promise<KodemaProbeResult> {
+    return ipcRenderer.invoke("kodema:probe-connection", targetUrl);
   },
   loginOidcPkce(
     options?: KodemaOidcLoginOptions,
@@ -55,6 +68,61 @@ const bridge: KodemaDesktopBridge = {
   },
   request(req: KodemaMainRequest): Promise<KodemaMainResponse> {
     return ipcRenderer.invoke("kodema:request", req);
+  },
+  async openStream(
+    streamId: string,
+    req: KodemaMainRequest,
+    handlers: KodemaStreamHandlers,
+  ): Promise<KodemaStreamOpenResult> {
+    cleanupStreamListeners(streamId);
+
+    const chunkChannel = `kodema:stream:chunk:${streamId}`;
+    const endChannel = `kodema:stream:end:${streamId}`;
+    const errorChannel = `kodema:stream:error:${streamId}`;
+
+    const onChunkListener = (
+      _event: Electron.IpcRendererEvent,
+      chunk: Uint8Array,
+    ) => {
+      handlers.onChunk(chunk);
+    };
+    const onEndListener = () => {
+      cleanupStreamListeners(streamId);
+      handlers.onEnd();
+    };
+    const onErrorListener = (
+      _event: Electron.IpcRendererEvent,
+      message: string,
+    ) => {
+      cleanupStreamListeners(streamId);
+      handlers.onError(message);
+    };
+
+    const detach = () => {
+      ipcRenderer.removeListener(chunkChannel, onChunkListener);
+      ipcRenderer.removeListener(endChannel, onEndListener);
+      ipcRenderer.removeListener(errorChannel, onErrorListener);
+    };
+
+    streamCleanups.set(streamId, detach);
+    ipcRenderer.on(chunkChannel, onChunkListener);
+    ipcRenderer.once(endChannel, onEndListener);
+    ipcRenderer.once(errorChannel, onErrorListener);
+
+    try {
+      return (await ipcRenderer.invoke(
+        "kodema:stream-open",
+        streamId,
+        req,
+      )) as KodemaStreamOpenResult;
+    } catch (err) {
+      cleanupStreamListeners(streamId);
+      throw err;
+    }
+  },
+  async abortStream(streamId: string): Promise<void> {
+    cleanupStreamListeners(streamId);
+    await ipcRenderer.invoke("kodema:stream-abort", streamId);
   },
   openExternal(url: string): Promise<void> {
     return ipcRenderer.invoke("kodema:open-external", url);

@@ -49,6 +49,29 @@ function formatApiError(err: unknown): string {
   return "Failed to reach Kodema control plane";
 }
 
+function validateExternalHttpUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\s\r\n\t\\]/.test(trimmed)) {
+    throw new TypeError("Invalid external URL");
+  }
+  const parsed = new URL(trimmed);
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new TypeError(`Refusing to open non-HTTP URL: ${parsed.protocol}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new TypeError("Refusing to open URL containing embedded credentials");
+  }
+  return parsed.toString();
+}
+
+function originOf(rawUrl: string): string | null {
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return null;
+  }
+}
+
 export function useAuthSession(): AuthSessionState {
   const isElectron = Boolean(window.kodemaDesktop?.isElectron);
 
@@ -66,20 +89,19 @@ export function useAuthSession(): AuthSessionState {
   // In non-Electron web dev mode, keep manually entered token in memory only (never localStorage or URL).
   const webTokenRef = useRef<string | null>(null);
   const activeDevicePollIdRef = useRef<string | null>(null);
+  const probeRequestIdRef = useRef(0);
 
   const client = useMemo(() => {
     return createAppKodemaClient({
       baseUrl: config.baseUrl,
-      getAccessToken: isElectron
-        ? () => window.kodemaDesktop!.getAccessToken()
-        : () => webTokenRef.current,
+      getAccessToken: isElectron ? undefined : () => webTokenRef.current,
       onUnauthorized: isElectron
         ? async () => {
             const refreshed = await window.kodemaDesktop!.refreshAccessToken();
             if (refreshed) {
               const updatedBoot = await window.kodemaDesktop!.getBootstrap();
               setBootstrap(updatedBoot);
-              return refreshed;
+              return true;
             }
             return false;
           }
@@ -87,45 +109,71 @@ export function useAuthSession(): AuthSessionState {
     });
   }, [config.baseUrl, isElectron]);
 
-  const refreshDiscovery = useCallback(
-    async (targetClient: KodemaClient) => {
-      try {
-        if (window.kodemaDesktop) {
-          const doc = await window.kodemaDesktop.discoverOidc();
-          setDiscovery(doc);
-        } else {
-          const doc = await targetClient.get("/.well-known/kodema-configuration");
-          setDiscovery(doc);
-        }
-      } catch {
-        setDiscovery(null);
+  const refreshDiscovery = useCallback(async (targetClient: KodemaClient) => {
+    try {
+      if (window.kodemaDesktop) {
+        const doc = await window.kodemaDesktop.discoverOidc();
+        setDiscovery(doc);
+      } else {
+        const doc = await targetClient.get("/.well-known/kodema-configuration");
+        setDiscovery(doc);
       }
-    },
-    [],
-  );
+    } catch {
+      setDiscovery(null);
+    }
+  }, []);
 
   const probeConnection = useCallback(
     async (overrideUrl?: string): Promise<boolean> => {
-      const targetUrl = overrideUrl ?? config.baseUrl;
+      const requestId = ++probeRequestIdRef.current;
+      const targetUrl = overrideUrl?.trim() || config.baseUrl;
       setStatus("connecting");
       setErrorText(null);
+
+      if (window.kodemaDesktop) {
+        try {
+          const result = await window.kodemaDesktop.probeConnection(targetUrl);
+          if (requestId !== probeRequestIdRef.current) return false;
+          setDiscovery(result.discovery ?? null);
+          if (result.ok && result.whoami) {
+            setWhoami(result.whoami as WhoamiResult);
+            setStatus("connected");
+            return true;
+          }
+          setWhoami(null);
+          setStatus("error");
+          setErrorText(result.error ?? "Failed to reach Kodema control plane");
+          return false;
+        } catch (err) {
+          if (requestId !== probeRequestIdRef.current) return false;
+          setWhoami(null);
+          setStatus("error");
+          setErrorText(formatApiError(err));
+          return false;
+        }
+      }
+
+      const sameOrigin =
+        originOf(targetUrl) !== null &&
+        originOf(targetUrl) === originOf(config.baseUrl);
       const probeClient =
         overrideUrl && overrideUrl !== config.baseUrl
           ? createAppKodemaClient({
               baseUrl: targetUrl,
-              getAccessToken: isElectron
-                ? () => window.kodemaDesktop!.getAccessToken()
-                : () => webTokenRef.current,
+              // Never send an existing token when probing a different origin.
+              getAccessToken: sameOrigin ? () => webTokenRef.current : undefined,
             })
           : client;
 
       try {
         const identity = await probeClient.get("/api/v1/whoami");
+        if (requestId !== probeRequestIdRef.current) return false;
         setWhoami(identity);
         setStatus("connected");
         void refreshDiscovery(probeClient);
         return true;
       } catch (err) {
+        if (requestId !== probeRequestIdRef.current) return false;
         setWhoami(null);
         setStatus("error");
         setErrorText(formatApiError(err));
@@ -133,7 +181,7 @@ export function useAuthSession(): AuthSessionState {
         return false;
       }
     },
-    [client, config.baseUrl, isElectron, refreshDiscovery],
+    [client, config.baseUrl, refreshDiscovery],
   );
 
   useEffect(() => {
@@ -188,15 +236,25 @@ export function useAuthSession(): AuthSessionState {
     async (patch: Partial<KodemaConnectionConfig>) => {
       const desktop = window.kodemaDesktop;
       if (desktop) {
-        const updated = await desktop.setConfig(patch);
-        setBootstrap(updated);
-        setConfig(updated.config);
-        await probeConnection(updated.config.baseUrl);
+        try {
+          const updated = await desktop.setConfig(patch);
+          setBootstrap(updated);
+          setConfig(updated.config);
+          await probeConnection(updated.config.baseUrl);
+        } catch (err) {
+          setErrorText(formatApiError(err));
+        }
       } else {
+        const prevOrigin = originOf(config.baseUrl);
+        const nextBaseUrl = (patch.baseUrl ?? config.baseUrl).replace(/\/+$/, "");
+        const nextOrigin = originOf(nextBaseUrl);
+        if (prevOrigin && nextOrigin && prevOrigin !== nextOrigin) {
+          webTokenRef.current = null;
+        }
         const next: KodemaConnectionConfig = {
           ...config,
           ...patch,
-          baseUrl: (patch.baseUrl ?? config.baseUrl).replace(/\/+$/, ""),
+          baseUrl: nextBaseUrl,
         };
         setConfig(next);
         await probeConnection(next.baseUrl);
@@ -274,16 +332,21 @@ export function useAuthSession(): AuthSessionState {
     }
     setAuthBusy(true);
     setErrorText(null);
+    let currentPollId: string | null = null;
     try {
       const prompt = await window.kodemaDesktop.startDeviceAuth();
+      currentPollId = prompt.pollId;
       activeDevicePollIdRef.current = prompt.pollId;
       setDevicePrompt(prompt);
 
       const result = await window.kodemaDesktop.pollDeviceAuth(prompt.pollId);
-      if (activeDevicePollIdRef.current === prompt.pollId) {
-        activeDevicePollIdRef.current = null;
-        setDevicePrompt(null);
+      // If the user cancelled or started a newer device login while polling, ignore this stale resolution.
+      if (activeDevicePollIdRef.current !== prompt.pollId) {
+        return;
       }
+
+      activeDevicePollIdRef.current = null;
+      setDevicePrompt(null);
 
       const boot = await window.kodemaDesktop.getBootstrap();
       setBootstrap(boot);
@@ -293,11 +356,22 @@ export function useAuthSession(): AuthSessionState {
         await probeConnection(boot.config.baseUrl);
       }
     } catch (err) {
-      activeDevicePollIdRef.current = null;
-      setDevicePrompt(null);
-      setErrorText(formatApiError(err));
+      if (
+        currentPollId === null ||
+        activeDevicePollIdRef.current === currentPollId
+      ) {
+        activeDevicePollIdRef.current = null;
+        setDevicePrompt(null);
+        setErrorText(formatApiError(err));
+      }
     } finally {
-      setAuthBusy(false);
+      if (
+        currentPollId === null ||
+        activeDevicePollIdRef.current === null ||
+        activeDevicePollIdRef.current === currentPollId
+      ) {
+        setAuthBusy(false);
+      }
     }
   }, [probeConnection]);
 
@@ -315,10 +389,11 @@ export function useAuthSession(): AuthSessionState {
   }, [cancelDeviceLogin]);
 
   const openExternalUrl = useCallback(async (url: string) => {
+    const validated = validateExternalHttpUrl(url);
     if (window.kodemaDesktop) {
-      await window.kodemaDesktop.openExternal(url);
+      await window.kodemaDesktop.openExternal(validated);
     } else {
-      window.open(url, "_blank", "noopener,noreferrer");
+      window.open(validated, "_blank", "noopener,noreferrer");
     }
   }, []);
 

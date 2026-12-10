@@ -204,6 +204,7 @@ func TestOpenAPISpecCoversEveryRoute(t *testing.T) {
 		unauthenticated bool
 	}{
 		{"get", api.DiscoveryPath, true},
+		{"get", api.OAuthProtectedResourcePath, true},
 		{"get", api.OpenAPIPath, true},
 		{"get", "/api/v1/projects/{project}/events/stream", false},
 		{"post", "/api/v1/projects/{project}/pipelines/render", false},

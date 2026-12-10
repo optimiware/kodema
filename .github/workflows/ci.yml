@@ -64,3 +64,29 @@ jobs:
           line="$(podman run --rm "$ref" version)"
           echo "$line"
           [[ "$line" == "kodema $(cat VERSION) (revision ${GITHUB_SHA},"* ]] || { echo "::error::the image reports another version or revision"; exit 1; }
+
+  ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install, generate, typecheck, build, and test sdk/ts
+        working-directory: sdk/ts
+        run: |
+          npm ci
+          npm run generate
+          git diff --exit-code src/generated/openapi.d.ts
+          npm run typecheck
+          npm run build
+          npm test
+      - name: Install, typecheck, test, and build app
+        working-directory: app
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build

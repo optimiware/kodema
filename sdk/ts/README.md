@@ -96,6 +96,9 @@ const deltas = new DeltaBatcher({
 
 const presence = new PresenceTracker({
   ttlMs: 45_000,
+  // Opt-in periodic expiry timer (call presence.dispose() on unmount),
+  // or omit pruneIntervalMs and call presence.prune() on your own interval.
+  pruneIntervalMs: 5_000,
   onChange: (active) => renderActiveUsers(active),
 });
 

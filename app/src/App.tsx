@@ -7,7 +7,7 @@ import {
   ShieldCheck,
   Terminal,
 } from "lucide-react";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -36,8 +36,10 @@ export function App() {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
   const [selectedKvUri, setSelectedKvUri] = useState<string | null>(null);
   const [taskRefreshNonce, setTaskRefreshNonce] = useState(0);
+  const selectedTaskIdRef = useRef<string | null>(null);
 
   const handleSelectProject = useCallback((projectId: string | null) => {
+    selectedTaskIdRef.current = null;
     setSelectedProjectId(projectId);
     setSelectedTask(null);
     setThreadFrames([]);
@@ -45,12 +47,12 @@ export function App() {
   }, []);
 
   const handleSelectTask = useCallback((task: SidebarTaskItem | null) => {
-    setSelectedTask((prev) => {
-      if (prev?.task_id !== task?.task_id) {
-        setSelectedKvUri(null);
-      }
-      return task;
-    });
+    const nextTaskId = task?.task_id ?? null;
+    if (selectedTaskIdRef.current !== nextTaskId) {
+      selectedTaskIdRef.current = nextTaskId;
+      setSelectedKvUri(null);
+    }
+    setSelectedTask(task);
   }, []);
 
   const handleSelectKvRef = useCallback((kvUri: string) => {

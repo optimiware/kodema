@@ -228,12 +228,104 @@ describe("#140 Thread Room network helpers", () => {
       raw: { dropped: 3 },
     });
     assert.deepEqual(events[4], { type: "frame", frame: frame2, id: "12" });
+    assert.equal(events[5]!.type, "settled");
     assert.deepEqual(events[5], {
       type: "settled",
       id: "12",
       settled: expectedSettled,
       raw: expectedSettled,
     });
+  });
+
+  it("streamTaskThread synchronizes Last-Event-ID with caught_up.last_seq on reconnect and rejects invalid IDs / fractional afterSeq", async () => {
+    const requestedUrls: string[] = [];
+    const seenLastEventIds: Array<string | null> = [];
+    let attempt = 0;
+
+    const frame1: ThreadFrame = {
+      id: "frm_11",
+      seq: 11,
+      ts: "2026-12-09T12:00:00Z",
+      kind: "chat",
+      author: "user:alice",
+      body: "hello",
+    };
+
+    const client = new KodemaClient({
+      baseUrl: "https://127.0.0.1:8443",
+      fetch: async (input, init) => {
+        requestedUrls.push(String(input));
+        seenLastEventIds.push(new Headers(init?.headers).get("Last-Event-ID"));
+        attempt += 1;
+        if (attempt === 1) {
+          // Frame has id: 11, then caught_up advances last_seq to 50 without an id: line.
+          return new Response(
+            streamFromText(
+              `id: 11\nevent: frame\ndata: ${JSON.stringify(frame1)}\n\n` +
+                `event: caught_up\ndata: {"last_seq":50}\n\n`,
+            ),
+            {
+              status: 200,
+              headers: { "Content-Type": "text/event-stream" },
+            },
+          );
+        }
+        return new Response(
+          streamFromText(`event: settled\ndata: {"state":"completed","last_seq":50}\n\n`),
+          {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          },
+        );
+      },
+    });
+
+    for await (const _evt of streamTaskThread(client, "prj_1", "tsk_42", {
+      afterSeq: 10,
+      sleep: async () => {},
+    })) {
+      // consume
+    }
+
+    assert.equal(attempt, 2);
+    assert.equal(
+      requestedUrls[1],
+      "https://127.0.0.1:8443/api/v1/projects/prj_1/tasks/tsk_42/thread/stream?after_seq=50&live=true",
+    );
+    assert.equal(seenLastEventIds[0], null);
+    assert.equal(
+      seenLastEventIds[1],
+      "50",
+      "reconnect Last-Event-ID must advance to highestSeq (50), not stale 11",
+    );
+
+    // Reject fractional/negative/non-safe-integer afterSeq
+    for (const badSeq of [1.5, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await assert.rejects(async () => {
+        for await (const _evt of streamTaskThread(client, "prj_1", "tsk_42", {
+          afterSeq: badSeq,
+        })) {
+          // no-op
+        }
+      }, RangeError);
+    }
+
+    // Reject path-traversal projectId / taskId
+    for (const badId of ["", ".", "..", "../etc", "a/b"]) {
+      await assert.rejects(
+        () => postThreadFrame(client, badId, "tsk_42", { kind: "chat", body: "x" }),
+        TypeError,
+      );
+      await assert.rejects(
+        () => postThreadFrame(client, "prj_1", badId, { kind: "chat", body: "x" }),
+        TypeError,
+      );
+      await assert.rejects(async () => {
+        for await (const _evt of streamTaskThread(client, badId, "tsk_42")) {
+          // no-op
+        }
+      }, TypeError);
+    }
   });
 });
 
@@ -317,6 +409,38 @@ describe("reconcileFrames", () => {
         { id: "frm_opt_b", seq: 0, pending: true },
       ],
     );
+  });
+
+  it("preserves multi-stage frames sharing seq=1 without evicting earlier stages", () => {
+    const stage1Frame1: ThreadFrame = {
+      id: "ms-s1-f1",
+      seq: 1,
+      ts: "2026-12-09T12:00:01Z",
+      kind: "chat",
+      author: "human/eng",
+      body: "stage 1 frame",
+    };
+    const stage2Frame1: ThreadFrame = {
+      id: "ms-s2-f1",
+      seq: 1,
+      ts: "2026-12-09T12:01:01Z",
+      kind: "prompt",
+      author: "human/eng",
+      body: "stage 2 frame",
+    };
+
+    const merged = reconcileFrames([stage1Frame1], [stage2Frame1]);
+    assert.deepEqual(
+      merged.map((f) => ({ id: f.id, seq: f.seq })),
+      [
+        { id: "ms-s1-f1", seq: 1 },
+        { id: "ms-s2-f1", seq: 1 },
+      ],
+    );
+
+    // Re-ingesting a duplicate id deduplicates cleanly without affecting the other stage frame.
+    const deduped = reconcileFrames(merged, [stage1Frame1]);
+    assert.equal(deduped.length, 2);
   });
 });
 
@@ -466,5 +590,51 @@ describe("PresenceTracker", () => {
     assert.equal(tracker.isActive("user:bob"), false);
     assert.deepEqual(tracker.getActive(), []);
     assert.ok(snapshots.length >= 4);
+  });
+
+  it("emits onChange when entries expire during an offline pulse and trims author in isActive/remove", () => {
+    let clock = 2_000_000;
+    const snapshots: PresenceEntry[][] = [];
+
+    const tracker = new PresenceTracker({
+      ttlMs: 10_000,
+      now: () => clock,
+      onChange: (active) => snapshots.push(active),
+    });
+
+    tracker.update({
+      kind: "presence",
+      author: "  user:alice  ",
+      ts: "2026-12-09T12:00:00Z",
+      meta: { status: "typing" },
+    });
+    assert.equal(tracker.isActive("  user:alice "), true);
+    const beforeCount = snapshots.length;
+
+    // Advance past Alice's TTL, then send an offline pulse for an unknown user.
+    clock += 15_000;
+    tracker.update({
+      kind: "presence",
+      author: "user:ghost",
+      ts: "2026-12-09T12:00:15Z",
+      meta: { status: "offline" },
+    });
+    assert.equal(
+      snapshots.length,
+      beforeCount + 1,
+      "onChange must fire when expired entries were pruned during an offline pulse",
+    );
+    assert.deepEqual(snapshots[snapshots.length - 1], []);
+
+    // Trimmed remove + pruning
+    tracker.update({
+      kind: "presence",
+      author: "user:bob",
+      ts: "2026-12-09T12:00:16Z",
+      meta: { status: "active" },
+    });
+    assert.equal(tracker.remove("  user:bob  "), true);
+    assert.equal(tracker.isActive("user:bob"), false);
+    tracker.dispose();
   });
 });

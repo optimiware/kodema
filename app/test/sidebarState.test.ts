@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { StreamEvent } from "@kodema/sdk";
 import {
+  INITIAL_SIDEBAR_TASKS_STATE,
   applyProjectStreamEvent,
   clearTaskUnread,
   filterSidebarTasks,
   isSettledTaskState,
+  sidebarTasksReducer,
   type SidebarTaskItem,
 } from "../src/features/sidebar/sidebarState.js";
 
@@ -122,4 +124,54 @@ test("filterSidebarTasks filters by status tabs and instant search query", () =>
     filterSidebarTasks(tasks, "all", "oidc").map((t) => t.task_id),
     ["tsk_a"],
   );
+});
+
+test("sidebarTasksReducer increments refreshNonce purely when SSE event needsRefresh and tolerates non-object data", () => {
+  let state = INITIAL_SIDEBAR_TASKS_STATE;
+
+  // Non-object event data (widened StreamEvent.data: unknown) must not throw
+  state = sidebarTasksReducer(state, {
+    type: "STREAM_EVENT",
+    event: makeEvent({
+      type: "task.created",
+      subject_id: "tsk_new",
+      data: "raw-string-payload",
+    }),
+    selectedTaskId: null,
+  });
+  assert.equal(state.tasks.length, 1);
+  assert.equal(state.tasks[0]?.task_id, "tsk_new");
+  assert.equal(state.refreshNonce, 1);
+
+  // Subsequent update on existing task does not bump refreshNonce
+  state = sidebarTasksReducer(state, {
+    type: "STREAM_EVENT",
+    event: makeEvent({
+      type: "task.started",
+      subject_id: "tsk_new",
+      subject_version: 2,
+      data: { title: "Hydrated title" },
+    }),
+    selectedTaskId: null,
+  });
+  assert.equal(state.tasks[0]?.title, "Hydrated title");
+  assert.equal(state.tasks[0]?.state, "running");
+  assert.equal(state.refreshNonce, 1);
+
+  // Event for an unknown task.completed triggers another refreshNonce bump
+  state = sidebarTasksReducer(state, {
+    type: "STREAM_EVENT",
+    event: makeEvent({
+      type: "task.completed",
+      subject_id: "tsk_missing",
+    }),
+    selectedTaskId: null,
+  });
+  assert.equal(state.refreshNonce, 2);
+
+  state = sidebarTasksReducer(state, { type: "CLEAR_UNREAD", taskId: "tsk_new" });
+  assert.equal(state.tasks[0]?.unreadCount, 0);
+
+  state = sidebarTasksReducer(state, { type: "CLEAR" });
+  assert.deepEqual(state, INITIAL_SIDEBAR_TASKS_STATE);
 });

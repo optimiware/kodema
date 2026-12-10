@@ -4,10 +4,19 @@ Electron + Vite + React 19 + TypeScript + Tailwind v4 + shadcn/Base UI (`@base-u
 
 ## Setup & Scripts
 
+`@kodema/app` depends on the local `@kodema/sdk` workspace package (`file:../sdk/ts`). On a fresh checkout, install and build `sdk/ts` first:
+
 ```bash
-cd app
-npm install
+# 1. Install and build @kodema/sdk
+cd sdk/ts
+npm ci
+npm run build
+
+# 2. Install, verify, and run @kodema/app
+cd ../app
+npm ci
 npm run typecheck   # Type-check renderer (tsconfig.app.json) and Electron main/preload (tsconfig.electron.json)
+npm test            # Run unit & security regression tests
 npm run build       # Build @kodema/sdk, Electron main/preload, and Vite renderer into dist/
 npm run dev         # Launch Vite + Electron desktop window
 npm run dev:web     # Launch Vite renderer in a browser (single-origin proxy to KODEMA_URL / https://127.0.0.1:8443)

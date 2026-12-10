@@ -393,4 +393,103 @@ describe("KodemaClient", () => {
 
     assert.equal(fetchCalls, 0, "fetch must not be invoked with a GET body");
   });
+
+  it("does not poison refreshInFlight when a non-async onUnauthorized throws synchronously", async () => {
+    let refreshCalls = 0;
+    let currentToken = "expired";
+
+    const client = new KodemaClient({
+      baseUrl: "https://127.0.0.1:8443",
+      getAccessToken: () => currentToken,
+      onUnauthorized: () => {
+        refreshCalls += 1;
+        if (refreshCalls === 1) {
+          throw new Error("sync failure on first refresh");
+        }
+        currentToken = "recovered";
+        return currentToken;
+      },
+      fetch: async (_input, init) => {
+        const auth = new Headers(init?.headers).get("Authorization");
+        if (auth !== "Bearer recovered") {
+          return jsonResponse(
+            { code: "unauthenticated", message: "expired" },
+            401,
+          );
+        }
+        return jsonResponse({
+          operation: "principal.whoami",
+          body: {
+            principal_id: "usr_recovered",
+            kind: "human",
+            enabled: true,
+            roles: [],
+          },
+        });
+      },
+    });
+
+    await assert.rejects(
+      () => client.get("/api/v1/whoami"),
+      (err: unknown) => err instanceof KodemaApiError && err.status === 401,
+    );
+    assert.equal(refreshCalls, 1);
+
+    // Subsequent 401 must invoke onUnauthorized again instead of returning a stuck { ok: false } promise.
+    const whoami = await client.get("/api/v1/whoami");
+    assert.equal(refreshCalls, 2);
+    assert.equal(whoami.principal_id, "usr_recovered");
+  });
+
+  it("rejects protocol-relative and whitespace paths in buildUrl and preserves #fragment before ?query", () => {
+    const client = new KodemaClient({ baseUrl: "" });
+    assert.throws(() => client.buildUrl("//evil.example/leak"), TypeError);
+    assert.throws(() => client.buildUrl("/api/v1/tasks\r\nX-Evil: 1"), TypeError);
+    assert.throws(() => client.buildUrl("/api/v1/tasks with space"), TypeError);
+    assert.throws(() => client.buildUrl("\\evil.example/leak"), TypeError);
+
+    assert.equal(
+      client.buildUrl("/api/v1/tasks#top", { limit: 10 }),
+      "/api/v1/tasks?limit=10#top",
+    );
+    assert.equal(
+      client.buildUrl("/api/v1/tasks?state=open#top", { limit: 10 }),
+      "/api/v1/tasks?state=open&limit=10#top",
+    );
+    assert.equal(client.buildUrl("/api/v1/tasks#top"), "/api/v1/tasks#top");
+  });
+
+  it("supports openapi-fetch onRequest middleware on relative URLs via Symbol.hasInstance", async () => {
+    let middlewareSawRequest = false;
+    let seenHeader: string | null = null;
+
+    const client = new KodemaClient({
+      baseUrl: "",
+      fetch: async (_input, init) => {
+        seenHeader = new Headers(init?.headers).get("X-Middleware-Tag");
+        return jsonResponse({
+          operation: "principal.whoami",
+          body: {
+            principal_id: "usr_mw",
+            kind: "human",
+            enabled: true,
+            roles: [],
+          },
+        });
+      },
+    });
+
+    client.raw.use({
+      onRequest({ request }) {
+        middlewareSawRequest = true;
+        request.headers.set("X-Middleware-Tag", "ok");
+        return request;
+      },
+    });
+
+    const whoami = await client.get("/api/v1/whoami");
+    assert.equal(middlewareSawRequest, true);
+    assert.equal(seenHeader, "ok");
+    assert.equal(whoami.principal_id, "usr_mw");
+  });
 });

@@ -121,8 +121,75 @@ export interface ProjectEventFoldResult {
   affectedTaskId?: string;
 }
 
+export interface SidebarTasksState {
+  tasks: SidebarTaskItem[];
+  refreshNonce: number;
+}
+
+export type SidebarTasksAction =
+  | { type: "CLEAR" }
+  | { type: "MERGE"; incoming: readonly TaskSummaryView[] }
+  | { type: "CLEAR_UNREAD"; taskId: string }
+  | {
+      type: "STREAM_EVENT";
+      event: StreamEvent;
+      selectedTaskId: string | null;
+    };
+
+export const INITIAL_SIDEBAR_TASKS_STATE: SidebarTasksState = {
+  tasks: [],
+  refreshNonce: 0,
+};
+
+/**
+ * Pure React reducer for sidebar task list state.
+ * Increments `refreshNonce` whenever a project SSE event signals `needsRefresh`,
+ * avoiding impure variable mutations inside `setState` updaters under React 18/19.
+ */
+export function sidebarTasksReducer(
+  state: SidebarTasksState,
+  action: SidebarTasksAction,
+): SidebarTasksState {
+  switch (action.type) {
+    case "CLEAR":
+      return state.tasks.length === 0 && state.refreshNonce === 0
+        ? state
+        : INITIAL_SIDEBAR_TASKS_STATE;
+    case "MERGE":
+      return {
+        ...state,
+        tasks: mergeTaskList(state.tasks, action.incoming),
+      };
+    case "CLEAR_UNREAD":
+      return {
+        ...state,
+        tasks: clearTaskUnread(state.tasks, action.taskId),
+      };
+    case "STREAM_EVENT": {
+      const folded = applyProjectStreamEvent(
+        state.tasks,
+        action.event,
+        action.selectedTaskId,
+      );
+      return {
+        tasks: folded.tasks,
+        refreshNonce: folded.needsRefresh
+          ? state.refreshNonce + 1
+          : state.refreshNonce,
+      };
+    }
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return undefined;
+}
+
 function extractTaskIdFromEvent(event: StreamEvent): string | undefined {
-  const data = event.data;
+  const data = asRecord(event.data);
   if (data && typeof data.task_id === "string" && data.task_id.trim().length > 0) {
     return data.task_id.trim();
   }
@@ -137,7 +204,7 @@ function extractTaskIdFromEvent(event: StreamEvent): string | undefined {
 }
 
 function inferStateFromEvent(event: StreamEvent): string | undefined {
-  const data = event.data;
+  const data = asRecord(event.data);
   if (data && typeof data.state === "string" && data.state.trim().length > 0) {
     return data.state.trim();
   }
@@ -180,7 +247,7 @@ export function applyProjectStreamEvent(
 
   const idx = tasks.findIndex((t) => t.task_id === taskId);
   const inferredState = inferStateFromEvent(event);
-  const data = event.data;
+  const data = asRecord(event.data);
   const newTitle =
     data && typeof data.title === "string" && data.title.trim().length > 0
       ? data.title.trim()

@@ -513,6 +513,7 @@ func (e openAPIExtraEndpoint) operation() map[string]any {
 // operation registry.
 func extraOpenAPIEndpoints(projector *schemaProjector) []openAPIExtraEndpoint {
 	discoveryRef := projector.projectType(reflect.TypeOf(DiscoveryDocument{}))
+	protectedResourceRef := projector.projectType(reflect.TypeOf(OAuthProtectedResourceMetadata{}))
 	streamEventRef := projector.projectType(reflect.TypeOf(StreamEvent{}))
 	pipelineRenderReqRef := projector.projectType(reflect.TypeOf(PipelineRenderRequest{}))
 	pipelineRenderResRef := projector.projectType(reflect.TypeOf(PipelineRenderResult{}))
@@ -556,6 +557,37 @@ func extraOpenAPIEndpoints(projector *schemaProjector) []openAPIExtraEndpoint {
 					},
 					"content": map[string]any{
 						MediaType: map[string]any{"schema": discoveryRef},
+					},
+				},
+				"400": openAPIErrorResponseRef(CodeInvalidInput),
+				"404": openAPIErrorResponseRef(CodeNotFound),
+				"405": openAPIErrorResponseRef(CodeInvalidInput),
+				"503": openAPIErrorResponseRef(CodeDependencyUnavailable),
+			},
+		},
+		{
+			path:            OAuthProtectedResourcePath,
+			method:          MethodGet,
+			operationID:     "discovery.oauth_protected_resource",
+			summary:         "Fetch RFC 9728 OAuth 2.0 Protected Resource Metadata",
+			description:     "Unauthenticated RFC 9728 protected-resource metadata document advertising authorization servers and bearer token methods.",
+			tag:             "discovery",
+			unauthenticated: true,
+			responses: map[string]any{
+				"200": map[string]any{
+					"description": "RFC 9728 OAuth 2.0 Protected Resource Metadata document.",
+					"headers": map[string]any{
+						"Cache-Control": map[string]any{
+							"description": "Public cache policy.",
+							"schema":      map[string]any{"type": "string"},
+						},
+						"X-Content-Type-Options": map[string]any{
+							"description": "Always nosniff.",
+							"schema":      map[string]any{"type": "string"},
+						},
+					},
+					"content": map[string]any{
+						MediaType: map[string]any{"schema": protectedResourceRef},
 					},
 				},
 				"400": openAPIErrorResponseRef(CodeInvalidInput),

@@ -7,10 +7,10 @@ export interface ParsedKvUri {
   uri: string;
   /** API path key parameter, e.g. `kv:sha256:abcd...`. */
   apiKey: string;
-  /** Digest algorithm if present (e.g. `sha256`). */
-  algorithm?: string;
-  /** Digest hex/value if present. */
-  digest?: string;
+  /** Digest algorithm (`sha256`). */
+  algorithm: "sha256";
+  /** 64-character lowercase hex SHA-256 digest. */
+  digest: string;
   /** Compact UI label, e.g. `sha256:abcd1234…`. */
   shortLabel: string;
 }
@@ -23,11 +23,19 @@ export interface DiscoveredKvRef extends ParsedKvUri {
   sourceTs: string;
 }
 
-const KV_URI_INLINE_REGEX = /\bkv:\/\/[a-zA-Z0-9._:/-]+\b/g;
+const KV_SHA256_EXACT_REGEX =
+  /^(?:thread-archive:)?(?:kv:\/\/(?:kv:)?|kv:)?(sha256:([0-9a-f]{64}))$/;
+
+const KV_URI_INLINE_REGEX =
+  /\b(?:thread-archive:)?kv:\/\/(?:kv:)?sha256:[0-9a-f]{64}\b/g;
 
 /**
- * Parses and normalizes a Kodema KV reference (`kv://sha256:<hex>`, `kv:sha256:<hex>`,
- * or bare `sha256:<hex>`) into its canonical URI and REST path parameter (`kv:sha256:...`).
+ * Strictly parses and normalizes a Kodema SHA-256 KV reference (`kv://sha256:<64-hex>`,
+ * `kv://kv:sha256:<64-hex>`, `kv:sha256:<64-hex>`, `sha256:<64-hex>`, or
+ * `thread-archive:kv://sha256:<64-hex>`) into its canonical display URI and REST path
+ * parameter (`kv:sha256:<64-hex>`).
+ *
+ * Non-KV refs such as `commit:<sha>` or `artifact:<name>` return `null`.
  */
 export function parseKvUri(raw: string): ParsedKvUri | null {
   const trimmed = raw.trim();
@@ -35,48 +43,25 @@ export function parseKvUri(raw: string): ParsedKvUri | null {
     return null;
   }
 
-  let remainder: string;
-  const embeddedKvIdx = trimmed.indexOf("kv://");
-  if (embeddedKvIdx >= 0) {
-    remainder = trimmed.slice(embeddedKvIdx + "kv://".length);
-  } else if (trimmed.startsWith("kv:")) {
-    remainder = trimmed.slice("kv:".length);
-  } else if (
-    !trimmed.includes("://") &&
-    /^[a-z0-9_-]+:[a-zA-Z0-9._-]+$/.test(trimmed)
-  ) {
-    remainder = trimmed;
-  } else {
+  const match = KV_SHA256_EXACT_REGEX.exec(trimmed);
+  if (!match) {
     return null;
   }
 
-  remainder = remainder.replace(/^\/+/, "");
-  if (!remainder) {
-    return null;
-  }
-
-  const colonIdx = remainder.indexOf(":");
-  const algorithm = colonIdx > 0 ? remainder.slice(0, colonIdx) : undefined;
-  const digest = colonIdx > 0 ? remainder.slice(colonIdx + 1) : undefined;
-
-  const shortLabel =
-    algorithm && digest
-      ? `${algorithm}:${digest.length > 12 ? `${digest.slice(0, 12)}…` : digest}`
-      : remainder.length > 20
-        ? `${remainder.slice(0, 20)}…`
-        : remainder;
+  const remainder = match[1]!;
+  const digest = match[2]!;
 
   return {
     uri: `kv://${remainder}`,
     apiKey: `kv:${remainder}`,
-    ...(algorithm ? { algorithm } : {}),
-    ...(digest ? { digest } : {}),
-    shortLabel,
+    algorithm: "sha256",
+    digest,
+    shortLabel: `sha256:${digest.slice(0, 12)}…`,
   };
 }
 
 /**
- * Extracts all unique `kv://...` artifact references from a list of thread frames
+ * Extracts all unique `kv://sha256:...` artifact references from a list of thread frames
  * (checking both `frame.refs` and inline `kv://...` occurrences in `frame.body`).
  */
 export function extractKvRefsFromFrames(

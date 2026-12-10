@@ -9,11 +9,11 @@
     "dev": "node scripts/dev.mjs",
     "dev:web": "vite",
     "build:sdk": "npm --prefix ../sdk/ts run build",
-    "build:electron": "tsc -p tsconfig.electron.json && node -e \"import('node:fs').then(fs => fs.writeFileSync('dist/electron/package.json', JSON.stringify({ type: 'commonjs' }, null, 2) + '\\n'))\"",
+    "build:electron": "node -e \"import('node:fs').then(fs => { fs.rmSync('dist/electron', { recursive: true, force: true }); fs.rmSync('dist/tsconfig.electron.tsbuildinfo', { force: true }); })\" && tsc -p tsconfig.electron.json && node -e \"import('node:fs').then(fs => fs.writeFileSync('dist/electron/package.json', JSON.stringify({ type: 'commonjs' }, null, 2) + '\\n'))\"",
     "build:renderer": "vite build",
     "build": "npm run build:sdk && npm run build:electron && npm run build:renderer",
     "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
-    "test": "tsc -p tsconfig.test.json && node --test .test-dist/test/*.test.js",
+    "test": "node -e \"import('node:fs').then(fs => fs.rmSync('.test-dist', { recursive: true, force: true }))\" && tsc -p tsconfig.test.json && node --test .test-dist/test/*.test.js",
     "preview": "vite preview"
   },
   "dependencies": {

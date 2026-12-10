@@ -1,4 +1,4 @@
-import type { KodemaClient } from "./client.js";
+import { assertValidKodemaId, type KodemaClient } from "./client.js";
 import type { components } from "./generated/openapi.js";
 import { streamSSE, type SSEEvent, type SSEStreamOptions } from "./sse.js";
 
@@ -103,7 +103,10 @@ export interface PostLivePulseResult {
 }
 
 export interface StreamTaskThreadOptions
-  extends Omit<SSEStreamOptions, "client" | "buildReconnectUrl"> {
+  extends Omit<
+    SSEStreamOptions,
+    "client" | "buildReconnectUrl" | "resolveLastEventId"
+  > {
   /** Resume strictly after this durable thread sequence number (`?after_seq=...`). */
   afterSeq?: number;
   /** Whether to include live `delta` / `presence` frames (`?live=true`). Defaults to `true`. */
@@ -111,7 +114,9 @@ export interface StreamTaskThreadOptions
 }
 
 function taskThreadPath(projectId: string, taskId: string): string {
-  return `/api/v1/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskId)}/thread`;
+  const validProjectId = assertValidKodemaId(projectId, "projectId");
+  const validTaskId = assertValidKodemaId(taskId, "taskId");
+  return `/api/v1/projects/${encodeURIComponent(validProjectId)}/tasks/${encodeURIComponent(validTaskId)}/thread`;
 }
 
 function taskThreadStreamPath(projectId: string, taskId: string): string {
@@ -215,7 +220,7 @@ function extractSeqNumber(value: unknown): number | undefined {
     const candidate = rec[key];
     if (
       typeof candidate === "number" &&
-      Number.isFinite(candidate) &&
+      Number.isSafeInteger(candidate) &&
       candidate >= 0
     ) {
       return candidate;
@@ -229,8 +234,9 @@ function extractSeqNumber(value: unknown): number | undefined {
  * `/api/v1/projects/{project}/tasks/{task}/thread/stream?after_seq=...&live=true`.
  *
  * Yields typed `ThreadStreamEvent` items (`frame`, `caught_up`, `live`, `settled`),
- * tracks the highest committed `seq` across reconnects, and stops cleanly without
- * reconnecting upon receiving `event: settled`.
+ * tracks the highest committed `seq` across reconnects (keeping `Last-Event-ID`
+ * synchronized with `after_seq`), and stops cleanly without reconnecting upon
+ * receiving `event: settled`.
  */
 export async function* streamTaskThread(
   client: KodemaClient,
@@ -239,13 +245,26 @@ export async function* streamTaskThread(
   options: StreamTaskThreadOptions = {},
 ): AsyncGenerator<ThreadStreamEvent, void, undefined> {
   const { afterSeq, live = true, isTerminalEvent, ...sseOptions } = options;
+  if (
+    afterSeq !== undefined &&
+    (!Number.isSafeInteger(afterSeq) || afterSeq < 0)
+  ) {
+    throw new RangeError(
+      `streamTaskThread: afterSeq must be a non-negative safe integer, got ${String(afterSeq)}`,
+    );
+  }
   const streamPath = taskThreadStreamPath(projectId, taskId);
 
   let highestSeq = afterSeq;
 
   const buildUrlForSeq = (seq?: number): string => {
     const query = new URLSearchParams();
-    if (seq !== undefined && Number.isFinite(seq) && seq >= 0) {
+    if (seq !== undefined) {
+      if (!Number.isSafeInteger(seq) || seq < 0) {
+        throw new RangeError(
+          `streamTaskThread: afterSeq must be a non-negative safe integer, got ${String(seq)}`,
+        );
+      }
       query.set("after_seq", String(seq));
     }
     query.set("live", String(live));
@@ -261,6 +280,19 @@ export async function* streamTaskThread(
     client,
     isTerminalEvent: terminalCheck,
     buildReconnectUrl: () => buildUrlForSeq(highestSeq),
+    resolveLastEventId: (currentLastEventId, isReconnect) => {
+      if (!isReconnect) {
+        return currentLastEventId;
+      }
+      if (
+        highestSeq !== undefined &&
+        Number.isSafeInteger(highestSeq) &&
+        highestSeq >= 0
+      ) {
+        return highestSeq > 0 ? String(highestSeq) : undefined;
+      }
+      return currentLastEventId;
+    },
   })) {
     if (evt.event === "settled") {
       const raw = safeJsonParse(evt.data);
@@ -340,7 +372,8 @@ export async function* streamTaskThread(
       const frame = JSON.parse(trimmed) as ThreadFrame;
       if (
         typeof frame.seq === "number" &&
-        Number.isFinite(frame.seq) &&
+        Number.isSafeInteger(frame.seq) &&
+        frame.seq >= 0 &&
         (highestSeq === undefined || frame.seq > highestSeq)
       ) {
         highestSeq = frame.seq;
@@ -404,10 +437,12 @@ function toCommittedFrame(frame: ReconciledThreadFrame): ReconciledThreadFrame {
 
 /**
  * Pure frame list reconciler supporting optimistic client sends, authoritative server echo
- * deduplication, out-of-order delivery, and reconnect duplicate suppression.
+ * deduplication, out-of-order delivery, multi-stage archived threads, and reconnect duplicate
+ * suppression.
  *
- * - Committed frames (`!pending && seq > 0`) are deduplicated by `id` and `seq`, and sorted
- *   ascending by `seq`.
+ * - Committed frames (`!pending && seq > 0`) are deduplicated by `id` and sorted ascending
+ *   by `(seq, ts, id)` so multi-stage settled tasks where a later stage restarts at `seq: 1`
+ *   preserve all distinct stage frames in timestamp order.
  * - Optimistic/pending frames (`pending === true || seq <= 0`) are replaced in-place as soon
  *   as an authoritative committed frame with the same `id` arrives.
  * - Remaining pending frames are placed after committed frames in their original insertion order.
@@ -425,21 +460,13 @@ export function reconcileFrames(
     : [incoming as ThreadFrame | ReconciledThreadFrame];
 
   const committedById = new Map<string, ReconciledThreadFrame>();
-  const committedIdBySeq = new Map<number, string>();
   const pendingOrder: string[] = [];
   const pendingById = new Map<string, ReconciledThreadFrame>();
 
   const ingest = (raw: ReconciledThreadFrame) => {
     if (isCommittedFrame(raw)) {
       const committed = toCommittedFrame(raw);
-      // If another frame previously occupied this exact sequence number with a different ID,
-      // prefer the latest authoritative server frame for that sequence.
-      const prevIdForSeq = committedIdBySeq.get(committed.seq);
-      if (prevIdForSeq !== undefined && prevIdForSeq !== committed.id) {
-        committedById.delete(prevIdForSeq);
-      }
       committedById.set(committed.id, committed);
-      committedIdBySeq.set(committed.seq, committed.id);
       pendingById.delete(committed.id);
       return;
     }
@@ -753,8 +780,14 @@ export interface PresenceEntry {
 }
 
 export interface PresenceTrackerOptions {
-  /** Entry TTL in milliseconds before automatic expiry. Defaults to `45_000`. */
+  /** Entry TTL in milliseconds before expiry. Defaults to `45_000`. */
   ttlMs?: number;
+  /**
+   * Optional interval in milliseconds to automatically call `prune()` and fire `onChange`
+   * when entries expire without new traffic. When omitted, callers should schedule periodic
+   * `prune()` calls themselves. Call `dispose()` to stop the interval when done.
+   */
+  pruneIntervalMs?: number;
   /** Injectable clock function returning epoch milliseconds (defaults to `Date.now`). */
   now?: () => number;
   /** Optional listener invoked whenever active presence entries change. */
@@ -785,19 +818,43 @@ function isOfflinePresence(frame: LiveFrame): boolean {
 }
 
 /**
- * Tracks active and typing participants from `#140` `presence` live frames with automatic
- * TTL expiry (default 45s).
+ * Tracks active and typing participants from `#140` `presence` live frames with TTL expiry
+ * (default 45s).
+ *
+ * Expiry is evaluated lazily on `update()`, `prune()`, `getActive()`, `isActive()`, and
+ * `remove()`. To expire idle users in the background when no new frames arrive, either
+ * schedule periodic `prune()` calls or opt in via `pruneIntervalMs` and call `dispose()`
+ * on teardown.
  */
 export class PresenceTracker {
   private readonly ttlMs: number;
   private readonly now: () => number;
   private readonly onChange?: (active: PresenceEntry[]) => void;
   private readonly entries = new Map<string, PresenceEntry>();
+  private pruneTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: PresenceTrackerOptions = {}) {
     this.ttlMs = Math.max(0, options.ttlMs ?? 45_000);
     this.now = options.now ?? (() => Date.now());
     this.onChange = options.onChange;
+
+    if (
+      options.pruneIntervalMs !== undefined &&
+      Number.isFinite(options.pruneIntervalMs) &&
+      options.pruneIntervalMs > 0
+    ) {
+      this.pruneTimer = setInterval(() => {
+        this.prune();
+      }, options.pruneIntervalMs);
+      if (
+        typeof this.pruneTimer === "object" &&
+        this.pruneTimer !== null &&
+        "unref" in this.pruneTimer &&
+        typeof this.pruneTimer.unref === "function"
+      ) {
+        this.pruneTimer.unref();
+      }
+    }
   }
 
   /**
@@ -814,11 +871,11 @@ export class PresenceTracker {
       return false;
     }
 
-    this.pruneInternal();
+    const expired = this.pruneInternal();
 
     if (isOfflinePresence(frame)) {
       const removed = this.entries.delete(author);
-      if (removed) {
+      if (removed || expired.length > 0) {
         this.emitChange();
       }
       return true;
@@ -867,17 +924,24 @@ export class PresenceTracker {
 
   /** Returns true if `author` is currently active (not expired). */
   isActive(author: string): boolean {
+    const normalized = author.trim();
     const expired = this.pruneInternal();
     if (expired.length > 0) {
       this.emitChange();
     }
-    return this.entries.has(author);
+    if (normalized.length === 0) {
+      return false;
+    }
+    return this.entries.has(normalized);
   }
 
-  /** Explicitly removes an author from presence tracking. */
+  /** Explicitly removes an author from presence tracking and prunes expired entries. */
   remove(author: string): boolean {
-    const deleted = this.entries.delete(author);
-    if (deleted) {
+    const normalized = author.trim();
+    const expired = this.pruneInternal();
+    const deleted =
+      normalized.length > 0 ? this.entries.delete(normalized) : false;
+    if (deleted || expired.length > 0) {
       this.emitChange();
     }
     return deleted;
@@ -890,6 +954,14 @@ export class PresenceTracker {
     }
     this.entries.clear();
     this.emitChange();
+  }
+
+  /** Stops any opt-in periodic prune timer created via `pruneIntervalMs`. */
+  dispose(): void {
+    if (this.pruneTimer !== null) {
+      clearInterval(this.pruneTimer);
+      this.pruneTimer = null;
+    }
   }
 
   private pruneInternal(): string[] {

@@ -33,11 +33,12 @@
   "scripts": {
     "generate": "openapi-typescript ../../api/openapi.yaml -o src/generated/openapi.d.ts",
     "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
-    "build": "tsc && node -e \"import('node:fs').then(fs => { fs.mkdirSync('dist/generated', { recursive: true }); fs.copyFileSync('src/generated/openapi.d.ts', 'dist/generated/openapi.d.ts'); })\"",
+    "build": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\" && tsc && node -e \"import('node:fs').then(fs => { fs.mkdirSync('dist/generated', { recursive: true }); fs.copyFileSync('src/generated/openapi.d.ts', 'dist/generated/openapi.d.ts'); })\"",
     "test": "tsc -p tsconfig.test.json && node --test .test-dist/test/*.test.js"
   },
   "dependencies": {
-    "openapi-fetch": "^0.13.4"
+    "openapi-fetch": "^0.13.4",
+    "openapi-typescript-helpers": "^0.0.15"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

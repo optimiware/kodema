@@ -4,14 +4,11 @@ import {
   dialog,
   ipcMain,
   safeStorage,
+  session,
   shell,
+  type IpcMainInvokeEvent,
 } from "electron";
-import {
-  createHash,
-  randomBytes,
-  randomUUID,
-  X509Certificate,
-} from "node:crypto";
+import { createHash, randomUUID, randomBytes, type X509Certificate } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -19,6 +16,17 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
+import {
+  assertHttpUrl,
+  isAllowedRendererUrl,
+  isTokenAllowedForOrigin,
+  normalizeOrigin,
+  timingSafeEqualStrings,
+  validateAndReadCAFile,
+  verifyIdTokenClaims,
+  writeFileAtomicPrivate,
+  type AllowedRendererConfig,
+} from "./security";
 import type {
   KodemaBootstrapState,
   KodemaConnectionConfig,
@@ -28,11 +36,19 @@ import type {
   KodemaMainResponse,
   KodemaOidcLoginOptions,
   KodemaOidcLoginResult,
+  KodemaProbeResult,
+  KodemaStreamOpenResult,
   KodemaTokenSource,
+  KodemaTokenStorageBackend,
 } from "./types";
 
 const DEFAULT_BASE_URL = "https://127.0.0.1:8443";
 const PKCE_TIMEOUT_MS = 3 * 60 * 1000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024; // 16 MiB
+
+const PROD_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self';";
 
 interface PersistedOidcMeta {
   issuer?: string;
@@ -44,6 +60,7 @@ interface PersistedOidcMeta {
 
 interface PersistedDesktopState {
   config?: Partial<KodemaConnectionConfig>;
+  tokenOrigin?: string;
   encryptedTokenBase64?: string;
   encryptedRefreshTokenBase64?: string;
   oidc?: PersistedOidcMeta;
@@ -56,9 +73,17 @@ interface PendingDeviceAuth {
   clientId: string;
   issuer: string;
   revocationEndpoint?: string;
+  origin: string;
   intervalSec: number;
   expiresAtMs: number;
   cancelled: boolean;
+}
+
+interface ActiveStreamEntry {
+  req: http.ClientRequest;
+  res?: http.IncomingMessage;
+  webContentsId: number;
+  cleanup: () => void;
 }
 
 let currentConfig: KodemaConnectionConfig = {
@@ -66,18 +91,63 @@ let currentConfig: KodemaConnectionConfig = {
 };
 let inMemoryToken: string | null = null;
 let inMemoryRefreshToken: string | null = null;
+let inMemoryTokenOrigin: string | null = null;
 let currentOidcMeta: PersistedOidcMeta = {};
 let signedOutExplicitly = false;
 
 let cachedCAPem: string | undefined;
 let cachedCACerts: X509Certificate[] = [];
 let cachedCAError: string | undefined;
+const approvedCAPaths = new Set<string>();
 
-let refreshInFlight: Promise<string | null> | null = null;
+let refreshInFlight: Promise<boolean> | null = null;
+let pkceLoginInFlight: Promise<KodemaOidcLoginResult> | null = null;
 const pendingDeviceAuths = new Map<string, PendingDeviceAuth>();
+const activeStreams = new Map<string, ActiveStreamEntry>();
+const hookedWebContents = new Set<number>();
 
 function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/, "");
+}
+
+function allowedRendererConfig(): AllowedRendererConfig {
+  return {
+    devServerUrl: process.env.VITE_DEV_SERVER_URL?.trim() || undefined,
+    prodIndexFilePath: path.join(__dirname, "..", "renderer", "index.html"),
+  };
+}
+
+function assertTrustedSender(event: IpcMainInvokeEvent): void {
+  const frame = event.senderFrame;
+  if (!frame) {
+    throw new Error("Refusing IPC call from missing senderFrame");
+  }
+  if (frame !== event.sender.mainFrame) {
+    throw new Error("Refusing IPC call from non-main frame");
+  }
+  if (!isAllowedRendererUrl(frame.url, allowedRendererConfig())) {
+    throw new Error("Refusing IPC call from untrusted renderer origin");
+  }
+}
+
+function getTokenStorageBackend(): KodemaTokenStorageBackend {
+  if (!safeStorage.isEncryptionAvailable()) {
+    return "memory_only";
+  }
+  if (
+    process.platform === "linux" &&
+    typeof safeStorage.getSelectedStorageBackend === "function"
+  ) {
+    const backend = safeStorage.getSelectedStorageBackend();
+    if (backend === "basic_text") {
+      return "basic_text";
+    }
+  }
+  return "keychain";
+}
+
+function canPersistEncryptedTokens(): boolean {
+  return getTokenStorageBackend() === "keychain";
 }
 
 function stateFilePath(): string {
@@ -94,11 +164,7 @@ function readPersistedState(): PersistedDesktopState {
 }
 
 function writePersistedState(state: PersistedDesktopState): void {
-  const file = stateFilePath();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(state, null, 2) + "\n", {
-    mode: 0o600,
-  });
+  writeFileAtomicPrivate(stateFilePath(), JSON.stringify(state, null, 2) + "\n");
 }
 
 function defaultCliSessionPath(): string {
@@ -219,7 +285,9 @@ function readDefaultEnvSh(): EnvShData {
     let token = values.KODEMA_TOKEN?.trim();
     if (!token && values.KODEMA_CREDENTIAL_FILE?.trim()) {
       try {
-        token = fs.readFileSync(values.KODEMA_CREDENTIAL_FILE.trim(), "utf8").trim();
+        token = fs
+          .readFileSync(values.KODEMA_CREDENTIAL_FILE.trim(), "utf8")
+          .trim();
       } catch {
         // Ignore unreadable token file
       }
@@ -238,24 +306,6 @@ function readDefaultEnvSh(): EnvShData {
   }
 }
 
-function parsePemCertificates(pem: string): X509Certificate[] {
-  const blocks = pem.match(
-    /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g,
-  );
-  if (!blocks) {
-    return [];
-  }
-  const certs: X509Certificate[] = [];
-  for (const block of blocks) {
-    try {
-      certs.push(new X509Certificate(block));
-    } catch {
-      // Ignore malformed blocks
-    }
-  }
-  return certs;
-}
-
 function reloadCABundle(caFilePath?: string): void {
   cachedCAPem = undefined;
   cachedCACerts = [];
@@ -263,45 +313,17 @@ function reloadCABundle(caFilePath?: string): void {
   if (!caFilePath || caFilePath.trim().length === 0) {
     return;
   }
-  try {
-    const pem = fs.readFileSync(caFilePath, "utf8");
-    const certs = parsePemCertificates(pem);
-    if (certs.length === 0) {
-      cachedCAError = `No valid PEM X.509 certificates found in ${caFilePath}`;
-      return;
-    }
-    cachedCAPem = pem;
-    cachedCACerts = certs;
-  } catch (err) {
-    cachedCAError =
-      err instanceof Error
-        ? `Unable to read CA file: ${err.message}`
-        : `Unable to read CA file: ${caFilePath}`;
+  const result = validateAndReadCAFile(caFilePath);
+  if (!result.ok) {
+    cachedCAError = result.error;
+    return;
   }
-}
-
-function isTrustedByConfiguredCA(certPem: string): boolean {
-  if (cachedCACerts.length === 0) {
-    return false;
-  }
-  try {
-    const leaf = new X509Certificate(certPem);
-    for (const ca of cachedCACerts) {
-      if (leaf.fingerprint256 === ca.fingerprint256) {
-        return true;
-      }
-      if (leaf.checkIssued(ca) && leaf.verify(ca.publicKey)) {
-        return true;
-      }
-    }
-  } catch {
-    return false;
-  }
-  return false;
+  cachedCAPem = result.pem;
+  cachedCACerts = result.certs;
 }
 
 function decryptStoredString(b64?: string): string | null {
-  if (!b64 || !safeStorage.isEncryptionAvailable()) {
+  if (!b64 || !canPersistEncryptedTokens()) {
     return null;
   }
   try {
@@ -315,17 +337,28 @@ function decryptStoredString(b64?: string): string | null {
 function persistCredentials(update: {
   accessToken?: string | null;
   refreshToken?: string | null;
+  tokenOrigin?: string | null;
   oidc?: PersistedOidcMeta;
   signedOut?: boolean;
 }): void {
   const persisted = readPersistedState();
+  const canEncrypt = canPersistEncryptedTokens();
+
+  if (update.tokenOrigin !== undefined) {
+    inMemoryTokenOrigin = update.tokenOrigin;
+    if (inMemoryTokenOrigin) {
+      persisted.tokenOrigin = inMemoryTokenOrigin;
+    } else {
+      delete persisted.tokenOrigin;
+    }
+  }
 
   if (update.accessToken !== undefined) {
     inMemoryToken =
       update.accessToken && update.accessToken.trim().length > 0
         ? update.accessToken.trim()
         : null;
-    if (inMemoryToken && safeStorage.isEncryptionAvailable()) {
+    if (inMemoryToken && canEncrypt) {
       persisted.encryptedTokenBase64 = safeStorage
         .encryptString(inMemoryToken)
         .toString("base64");
@@ -339,7 +372,7 @@ function persistCredentials(update: {
       update.refreshToken && update.refreshToken.trim().length > 0
         ? update.refreshToken.trim()
         : null;
-    if (inMemoryRefreshToken && safeStorage.isEncryptionAvailable()) {
+    if (inMemoryRefreshToken && canEncrypt) {
       persisted.encryptedRefreshTokenBase64 = safeStorage
         .encryptString(inMemoryRefreshToken)
         .toString("base64");
@@ -372,20 +405,35 @@ function bootstrapConfigAndToken(): void {
   const envCA = process.env.KODEMA_CA_FILE?.trim();
   const envProject = process.env.KODEMA_DEFAULT_PROJECT?.trim();
 
+  const candidateBaseUrl =
+    persisted.config?.baseUrl ||
+    envUrl ||
+    cliSession.apiUrl ||
+    envSh.apiUrl ||
+    DEFAULT_BASE_URL;
+
+  let validatedBaseUrl = DEFAULT_BASE_URL;
+  try {
+    validatedBaseUrl = trimTrailingSlash(
+      assertHttpUrl(candidateBaseUrl, { allowHttpLoopbackOnly: true }).toString(),
+    );
+  } catch {
+    validatedBaseUrl = DEFAULT_BASE_URL;
+  }
+
+  const candidateCA =
+    persisted.config?.caFilePath ||
+    envCA ||
+    cliSession.caFile ||
+    envSh.caFile ||
+    undefined;
+  if (candidateCA) {
+    approvedCAPaths.add(path.resolve(candidateCA));
+  }
+
   currentConfig = {
-    baseUrl: trimTrailingSlash(
-      persisted.config?.baseUrl ||
-        envUrl ||
-        cliSession.apiUrl ||
-        envSh.apiUrl ||
-        DEFAULT_BASE_URL,
-    ),
-    caFilePath:
-      persisted.config?.caFilePath ||
-      envCA ||
-      cliSession.caFile ||
-      envSh.caFile ||
-      undefined,
+    baseUrl: validatedBaseUrl,
+    caFilePath: candidateCA,
     defaultProjectId:
       persisted.config?.defaultProjectId ||
       envProject ||
@@ -394,30 +442,57 @@ function bootstrapConfigAndToken(): void {
   };
   reloadCABundle(currentConfig.caFilePath);
 
+  const configuredOrigin = normalizeOrigin(currentConfig.baseUrl);
+  const persistedOrigin =
+    normalizeOrigin(persisted.tokenOrigin) ??
+    normalizeOrigin(persisted.config?.baseUrl);
+
   signedOutExplicitly = Boolean(persisted.signedOutExplicitly);
-  inMemoryToken = decryptStoredString(persisted.encryptedTokenBase64);
-  inMemoryRefreshToken = decryptStoredString(
-    persisted.encryptedRefreshTokenBase64,
-  );
-  currentOidcMeta = persisted.oidc ? { ...persisted.oidc } : {};
+  if (
+    configuredOrigin &&
+    isTokenAllowedForOrigin(persistedOrigin, configuredOrigin)
+  ) {
+    inMemoryToken = decryptStoredString(persisted.encryptedTokenBase64);
+    inMemoryRefreshToken = decryptStoredString(
+      persisted.encryptedRefreshTokenBase64,
+    );
+    inMemoryTokenOrigin =
+      inMemoryToken || inMemoryRefreshToken ? configuredOrigin : null;
+    currentOidcMeta = persisted.oidc ? { ...persisted.oidc } : {};
+  } else {
+    inMemoryToken = null;
+    inMemoryRefreshToken = null;
+    inMemoryTokenOrigin = null;
+    currentOidcMeta = {};
+  }
 }
 
-function resolveAccessToken(): {
+function resolveAccessTokenForOrigin(targetOrigin: string): {
   token: string | null;
   source: KodemaTokenSource;
 } {
-  if (inMemoryToken && inMemoryToken.trim().length > 0) {
+  if (
+    inMemoryToken &&
+    inMemoryToken.trim().length > 0 &&
+    isTokenAllowedForOrigin(inMemoryTokenOrigin, targetOrigin)
+  ) {
     return { token: inMemoryToken.trim(), source: "stored" };
   }
   if (signedOutExplicitly) {
     return { token: null, source: "none" };
   }
+
+  const envOrigin = normalizeOrigin(
+    process.env.KODEMA_URL?.trim() ||
+      process.env.KODEMA_SERVER?.trim() ||
+      DEFAULT_BASE_URL,
+  );
   const envToken = process.env.KODEMA_TOKEN?.trim();
-  if (envToken) {
+  if (envToken && isTokenAllowedForOrigin(envOrigin, targetOrigin)) {
     return { token: envToken, source: "env" };
   }
   const credFile = process.env.KODEMA_CREDENTIAL_FILE?.trim();
-  if (credFile) {
+  if (credFile && isTokenAllowedForOrigin(envOrigin, targetOrigin)) {
     try {
       const fileToken = fs.readFileSync(credFile, "utf8").trim();
       if (fileToken) {
@@ -427,25 +502,36 @@ function resolveAccessToken(): {
       // Ignore unreadable credential file
     }
   }
+
   const cliSession = readCliSession();
-  if (cliSession.accessToken) {
+  const cliOrigin = normalizeOrigin(cliSession.apiUrl);
+  if (
+    cliSession.accessToken &&
+    isTokenAllowedForOrigin(cliOrigin, targetOrigin)
+  ) {
     return { token: cliSession.accessToken, source: "session" };
   }
+
   const envSh = readDefaultEnvSh();
-  if (envSh.token) {
+  const envShOrigin = normalizeOrigin(envSh.apiUrl);
+  if (envSh.token && isTokenAllowedForOrigin(envShOrigin, targetOrigin)) {
     return { token: envSh.token, source: "env.sh" };
   }
+
   return { token: null, source: "none" };
 }
 
-function resolveRefreshToken(): {
+function resolveRefreshTokenForOrigin(targetOrigin: string): {
   refreshToken: string | null;
   tokenEndpoint?: string;
   clientId?: string;
   issuer?: string;
   revocationEndpoint?: string;
 } {
-  if (inMemoryRefreshToken) {
+  if (
+    inMemoryRefreshToken &&
+    isTokenAllowedForOrigin(inMemoryTokenOrigin, targetOrigin)
+  ) {
     return {
       refreshToken: inMemoryRefreshToken,
       tokenEndpoint: currentOidcMeta.tokenEndpoint,
@@ -456,10 +542,15 @@ function resolveRefreshToken(): {
   }
   if (!signedOutExplicitly) {
     const cliSession = readCliSession();
-    if (cliSession.refreshToken) {
+    const cliOrigin = normalizeOrigin(cliSession.apiUrl);
+    if (
+      cliSession.refreshToken &&
+      isTokenAllowedForOrigin(cliOrigin, targetOrigin)
+    ) {
       return {
         refreshToken: cliSession.refreshToken,
-        tokenEndpoint: cliSession.tokenEndpoint ?? currentOidcMeta.tokenEndpoint,
+        tokenEndpoint:
+          cliSession.tokenEndpoint ?? currentOidcMeta.tokenEndpoint,
         clientId: cliSession.clientId ?? currentOidcMeta.clientId,
         issuer: cliSession.issuer ?? currentOidcMeta.issuer,
         revocationEndpoint:
@@ -471,8 +562,9 @@ function resolveRefreshToken(): {
 }
 
 function buildBootstrapState(): KodemaBootstrapState {
-  const { token, source } = resolveAccessToken();
-  const { refreshToken } = resolveRefreshToken();
+  const configuredOrigin = normalizeOrigin(currentConfig.baseUrl) ?? "";
+  const { token, source } = resolveAccessTokenForOrigin(configuredOrigin);
+  const { refreshToken } = resolveRefreshTokenForOrigin(configuredOrigin);
   const cliSession = readCliSession();
   const envSh = readDefaultEnvSh();
 
@@ -481,6 +573,7 @@ function buildBootstrapState(): KodemaBootstrapState {
     hasToken: token !== null,
     hasRefreshToken: refreshToken !== null,
     tokenSource: source,
+    tokenStorageBackend: getTokenStorageBackend(),
     caLoaded: cachedCACerts.length > 0,
     caCertCount: cachedCACerts.length,
     ...(cachedCAError ? { caError: cachedCAError } : {}),
@@ -493,8 +586,29 @@ function buildBootstrapState(): KodemaBootstrapState {
   };
 }
 
+function flattenResponseHeaders(
+  rawHeaders: http.IncomingHttpHeaders,
+): Record<string, string> {
+  const responseHeaders: Record<string, string> = {};
+  for (const [key, value] of Object.entries(rawHeaders)) {
+    if (Array.isArray(value)) {
+      responseHeaders[key] = value.join(", ");
+    } else if (typeof value === "string") {
+      responseHeaders[key] = value;
+    }
+  }
+  return responseHeaders;
+}
+
+function buildNodeTlsOptions(url: URL): { ca?: string[] } {
+  if (url.protocol === "https:" && cachedCAPem) {
+    return { ca: [...tls.rootCertificates, cachedCAPem] };
+  }
+  return {};
+}
+
 /**
- * Performs an HTTP/HTTPS request from the Electron main process using system CAs
+ * Performs a bounded HTTP/HTTPS request from the Electron main process using system CAs
  * plus the user-configured PEM CA file (strictly verified, never disabling TLS).
  */
 function performNodeHttpRequest(options: {
@@ -502,8 +616,26 @@ function performNodeHttpRequest(options: {
   method: string;
   headers?: Record<string, string>;
   body?: string;
+  timeoutMs?: number;
+  maxResponseBytes?: number;
 }): Promise<KodemaMainResponse> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const maxResponseBytes =
+    options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishResolve = (res: KodemaMainResponse) => {
+      if (settled) return;
+      settled = true;
+      resolve(res);
+    };
+    const finishReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(err instanceof Error ? err : new Error(String(err)));
+    };
+
     const headers: Record<string, string> = { ...(options.headers ?? {}) };
     const bodyBuffer =
       options.body !== undefined ? Buffer.from(options.body, "utf8") : undefined;
@@ -511,43 +643,55 @@ function performNodeHttpRequest(options: {
       headers["Content-Length"] = String(bodyBuffer.byteLength);
     }
 
-    const isHttps = options.url.protocol === "https:";
-    const transport = isHttps ? https : http;
-    const caBundle =
-      isHttps && cachedCAPem
-        ? [...tls.rootCertificates, cachedCAPem]
-        : undefined;
-
+    const transport = options.url.protocol === "https:" ? https : http;
     const nodeReq = transport.request(
       options.url,
       {
         method: options.method.toUpperCase(),
         headers,
-        ...(caBundle ? { ca: caBundle } : {}),
+        ...buildNodeTlsOptions(options.url),
       },
       (res) => {
         const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
-        res.on("end", () => {
-          const responseHeaders: Record<string, string> = {};
-          for (const [key, value] of Object.entries(res.headers)) {
-            if (Array.isArray(value)) {
-              responseHeaders[key] = value.join(", ");
-            } else if (typeof value === "string") {
-              responseHeaders[key] = value;
-            }
+        let totalBytes = 0;
+
+        res.on("data", (chunk: Buffer) => {
+          totalBytes += chunk.byteLength;
+          if (totalBytes > maxResponseBytes) {
+            res.destroy();
+            nodeReq.destroy();
+            finishReject(
+              new Error(
+                `Response exceeded maximum size of ${maxResponseBytes} bytes`,
+              ),
+            );
+            return;
           }
-          resolve({
+          chunks.push(chunk);
+        });
+
+        res.on("error", finishReject);
+        res.on("aborted", () => {
+          finishReject(new Error("Upstream HTTP response aborted"));
+        });
+        res.on("end", () => {
+          finishResolve({
             status: res.statusCode ?? 0,
             statusText: res.statusMessage ?? "",
-            headers: responseHeaders,
+            headers: flattenResponseHeaders(res.headers),
             body: Buffer.concat(chunks).toString("utf8"),
           });
         });
       },
     );
 
-    nodeReq.on("error", reject);
+    nodeReq.setTimeout(timeoutMs, () => {
+      nodeReq.destroy(
+        new Error(`HTTP request timed out after ${timeoutMs}ms`),
+      );
+    });
+    nodeReq.on("error", finishReject);
+
     if (bodyBuffer) {
       nodeReq.write(bodyBuffer);
     }
@@ -555,32 +699,49 @@ function performNodeHttpRequest(options: {
   });
 }
 
-function performMainRequest(
-  req: KodemaMainRequest,
-): Promise<KodemaMainResponse> {
-  const configuredOrigin = new URL(currentConfig.baseUrl).origin;
-  const targetUrl = /^https?:\/\//i.test(req.path)
-    ? new URL(req.path)
-    : new URL(
-        req.path.startsWith("/") ? req.path : `/${req.path}`,
-        currentConfig.baseUrl,
-      );
-
-  if (targetUrl.origin !== configuredOrigin) {
-    return Promise.reject(
-      new Error(
-        `Refusing cross-origin desktop bridge request to ${targetUrl.origin} (configured: ${configuredOrigin})`,
-      ),
+function resolveConfiguredTargetUrl(reqPath: string): URL {
+  const configured = assertHttpUrl(currentConfig.baseUrl, {
+    allowHttpLoopbackOnly: true,
+  });
+  let targetUrl: URL;
+  if (/^https?:\/\//i.test(reqPath)) {
+    targetUrl = assertHttpUrl(reqPath, { allowHttpLoopbackOnly: true });
+  } else {
+    if (
+      reqPath.startsWith("//") ||
+      reqPath.startsWith("/\\") ||
+      reqPath.startsWith("\\") ||
+      /[\s\r\n]/.test(reqPath)
+    ) {
+      throw new TypeError(`Invalid desktop request path: ${reqPath}`);
+    }
+    targetUrl = new URL(
+      reqPath.startsWith("/") ? reqPath : `/${reqPath}`,
+      configured,
     );
   }
 
+  if (targetUrl.origin !== configured.origin) {
+    throw new Error(
+      `Refusing cross-origin desktop bridge request to ${targetUrl.origin} (configured: ${configured.origin})`,
+    );
+  }
+  return targetUrl;
+}
+
+function buildAuthenticatedHeaders(
+  targetOrigin: string,
+  req: KodemaMainRequest,
+): Record<string, string> {
   const headers: Record<string, string> = { ...(req.headers ?? {}) };
-  const { token } = resolveAccessToken();
   const hasAuth = Object.keys(headers).some(
     (k) => k.toLowerCase() === "authorization",
   );
-  if (token && !hasAuth) {
-    headers.Authorization = `Bearer ${token}`;
+  if (!hasAuth) {
+    const { token } = resolveAccessTokenForOrigin(targetOrigin);
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
   }
 
   if (req.body !== undefined) {
@@ -591,6 +752,14 @@ function performMainRequest(
       headers["Content-Type"] = "application/json";
     }
   }
+  return headers;
+}
+
+function performMainRequest(
+  req: KodemaMainRequest,
+): Promise<KodemaMainResponse> {
+  const targetUrl = resolveConfiguredTargetUrl(req.path);
+  const headers = buildAuthenticatedHeaders(targetUrl.origin, req);
 
   return performNodeHttpRequest({
     url: targetUrl,
@@ -600,11 +769,219 @@ function performMainRequest(
   });
 }
 
-async function discoverOidcConfiguration(): Promise<KodemaDiscoveryDocument | null> {
-  const url = new URL(
-    "/.well-known/kodema-configuration",
-    currentConfig.baseUrl,
-  );
+function abortStreamsForWebContents(webContentsId: number): void {
+  for (const [streamId, entry] of activeStreams.entries()) {
+    if (entry.webContentsId === webContentsId) {
+      entry.cleanup();
+      activeStreams.delete(streamId);
+    }
+  }
+}
+
+function ensureWebContentsStreamCleanupHook(sender: Electron.WebContents): void {
+  const id = sender.id;
+  if (hookedWebContents.has(id)) {
+    return;
+  }
+  hookedWebContents.add(id);
+  const cleanupAll = () => {
+    abortStreamsForWebContents(id);
+  };
+  sender.once("destroyed", () => {
+    hookedWebContents.delete(id);
+    cleanupAll();
+  });
+  sender.on("render-process-gone", cleanupAll);
+  sender.on("did-start-navigation", (_e, _url, isInPlace) => {
+    if (!isInPlace) {
+      cleanupAll();
+    }
+  });
+}
+
+function openMainStream(
+  event: IpcMainInvokeEvent,
+  streamId: string,
+  req: KodemaMainRequest,
+): Promise<KodemaStreamOpenResult> {
+  if (typeof streamId !== "string" || streamId.trim().length === 0) {
+    return Promise.reject(new TypeError("streamId must be a non-empty string"));
+  }
+  if (activeStreams.has(streamId)) {
+    return Promise.reject(new Error(`Stream ${streamId} is already open`));
+  }
+
+  const targetUrl = resolveConfiguredTargetUrl(req.path);
+  const headers = buildAuthenticatedHeaders(targetUrl.origin, req);
+  const bodyBuffer =
+    req.body !== undefined ? Buffer.from(req.body, "utf8") : undefined;
+  if (bodyBuffer) {
+    headers["Content-Length"] = String(bodyBuffer.byteLength);
+  }
+
+  const sender = event.sender;
+  ensureWebContentsStreamCleanupHook(sender);
+
+  return new Promise<KodemaStreamOpenResult>((resolve, reject) => {
+    let headersResolved = false;
+    let closed = false;
+
+    const transport = targetUrl.protocol === "https:" ? https : http;
+    const nodeReq = transport.request(
+      targetUrl,
+      {
+        method: req.method.toUpperCase(),
+        headers,
+        ...buildNodeTlsOptions(targetUrl),
+      },
+      (res) => {
+        if (closed) {
+          res.destroy();
+          return;
+        }
+        const entry = activeStreams.get(streamId);
+        if (entry) {
+          entry.res = res;
+        }
+
+        const chunkChannel = `kodema:stream:chunk:${streamId}`;
+        const endChannel = `kodema:stream:end:${streamId}`;
+        const errorChannel = `kodema:stream:error:${streamId}`;
+
+        res.on("data", (chunk: Buffer) => {
+          if (closed || sender.isDestroyed()) {
+            return;
+          }
+          sender.send(
+            chunkChannel,
+            new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength),
+          );
+        });
+
+        res.on("end", () => {
+          if (closed) {
+            return;
+          }
+          closed = true;
+          activeStreams.delete(streamId);
+          if (!sender.isDestroyed()) {
+            sender.send(endChannel);
+          }
+        });
+
+        res.on("error", (err) => {
+          if (closed) {
+            return;
+          }
+          closed = true;
+          activeStreams.delete(streamId);
+          if (!sender.isDestroyed()) {
+            sender.send(
+              errorChannel,
+              err instanceof Error ? err.message : String(err),
+            );
+          }
+        });
+
+        res.on("close", () => {
+          if (closed) {
+            return;
+          }
+          closed = true;
+          activeStreams.delete(streamId);
+          if (!sender.isDestroyed()) {
+            sender.send(endChannel);
+          }
+        });
+
+        headersResolved = true;
+        resolve({
+          status: res.statusCode ?? 0,
+          statusText: res.statusMessage ?? "",
+          headers: flattenResponseHeaders(res.headers),
+        });
+      },
+    );
+
+    const cleanup = () => {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      const entry = activeStreams.get(streamId);
+      activeStreams.delete(streamId);
+      try {
+        entry?.res?.destroy();
+      } catch {
+        // ignore
+      }
+      try {
+        nodeReq.destroy();
+      } catch {
+        // ignore
+      }
+    };
+
+    activeStreams.set(streamId, {
+      req: nodeReq,
+      webContentsId: sender.id,
+      cleanup,
+    });
+
+    // Enforce connect/header timeout only until headers arrive; once open, SSE stays alive.
+    const connectTimer = setTimeout(() => {
+      if (!headersResolved && !closed) {
+        const err = new Error(
+          `SSE connection timed out after ${DEFAULT_REQUEST_TIMEOUT_MS}ms`,
+        );
+        cleanup();
+        reject(err);
+      }
+    }, DEFAULT_REQUEST_TIMEOUT_MS);
+
+    nodeReq.once("response", () => {
+      clearTimeout(connectTimer);
+    });
+
+    nodeReq.on("error", (err) => {
+      clearTimeout(connectTimer);
+      if (closed) {
+        return;
+      }
+      closed = true;
+      activeStreams.delete(streamId);
+      if (!headersResolved) {
+        reject(err);
+      } else if (!sender.isDestroyed()) {
+        sender.send(
+          `kodema:stream:error:${streamId}`,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    });
+
+    if (bodyBuffer) {
+      nodeReq.write(bodyBuffer);
+    }
+    nodeReq.end();
+  });
+}
+
+function abortMainStream(streamId: string): void {
+  const entry = activeStreams.get(streamId);
+  if (entry) {
+    entry.cleanup();
+    activeStreams.delete(streamId);
+  }
+}
+
+async function discoverOidcConfiguration(
+  baseUrlOverride?: string,
+): Promise<KodemaDiscoveryDocument | null> {
+  const base = assertHttpUrl(baseUrlOverride ?? currentConfig.baseUrl, {
+    allowHttpLoopbackOnly: true,
+  });
+  const url = new URL("/.well-known/kodema-configuration", base);
   const res = await performNodeHttpRequest({
     url,
     method: "GET",
@@ -620,9 +997,85 @@ async function discoverOidcConfiguration(): Promise<KodemaDiscoveryDocument | nu
   return parsed;
 }
 
+async function probeTargetConnection(
+  targetUrlOverride?: string,
+): Promise<KodemaProbeResult> {
+  const base = assertHttpUrl(targetUrlOverride ?? currentConfig.baseUrl, {
+    allowHttpLoopbackOnly: true,
+  });
+  const configuredOrigin = normalizeOrigin(currentConfig.baseUrl);
+  const headers: Record<string, string> = { Accept: "application/json" };
+
+  // Never send stored credentials when probing a different origin than the active session.
+  if (configuredOrigin && base.origin === configuredOrigin) {
+    const { token } = resolveAccessTokenForOrigin(base.origin);
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  }
+
+  let discovery: KodemaDiscoveryDocument | null = null;
+  const discoveryPromise = discoverOidcConfiguration(base.toString()).catch(
+    () => null,
+  );
+
+  try {
+    const whoamiUrl = new URL("/api/v1/whoami", base);
+    const res = await performNodeHttpRequest({
+      url: whoamiUrl,
+      method: "GET",
+      headers,
+    });
+    discovery = await discoveryPromise;
+
+    if (res.status >= 200 && res.status < 300) {
+      const parsed = JSON.parse(res.body) as { body?: unknown };
+      const whoami =
+        parsed && typeof parsed === "object" && "body" in parsed
+          ? parsed.body
+          : parsed;
+      return { ok: true, status: res.status, whoami, discovery };
+    }
+
+    let message = res.statusText || `HTTP ${res.status}`;
+    try {
+      const errBody = JSON.parse(res.body) as {
+        code?: string;
+        message?: string;
+      };
+      if (errBody && typeof errBody === "object") {
+        const code = typeof errBody.code === "string" ? errBody.code : "";
+        const msg = typeof errBody.message === "string" ? errBody.message : "";
+        if (code && msg) {
+          message = `${res.status} ${code}: ${msg}`;
+        } else if (msg) {
+          message = `${res.status}: ${msg}`;
+        }
+      }
+    } catch {
+      if (res.body.trim().length > 0) {
+        message = `${res.status}: ${res.body.trim()}`;
+      }
+    }
+    return { ok: false, status: res.status, discovery, error: message };
+  } catch (err) {
+    discovery = await discoveryPromise;
+    return {
+      ok: false,
+      status: 0,
+      discovery,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Failed to reach Kodema control plane",
+    };
+  }
+}
+
 interface OAuthTokenResponse {
   access_token?: string;
   refresh_token?: string;
+  id_token?: string;
   expires_in?: number;
   token_type?: string;
   error?: string;
@@ -633,9 +1086,12 @@ async function postOAuthForm(
   endpoint: string,
   params: Record<string, string>,
 ): Promise<{ status: number; data: Record<string, unknown> }> {
+  const validatedUrl = assertHttpUrl(endpoint, {
+    allowHttpLoopbackOnly: true,
+  });
   const formBody = new URLSearchParams(params).toString();
   const res = await performNodeHttpRequest({
-    url: new URL(endpoint),
+    url: validatedUrl,
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
@@ -658,6 +1114,7 @@ async function postOAuthForm(
 function saveOAuthTokenResponse(
   tokenResp: OAuthTokenResponse,
   meta: {
+    origin: string;
     issuer?: string;
     clientId?: string;
     tokenEndpoint?: string;
@@ -675,6 +1132,7 @@ function saveOAuthTokenResponse(
       : undefined;
 
   persistCredentials({
+    tokenOrigin: meta.origin,
     accessToken: tokenResp.access_token,
     ...(tokenResp.refresh_token
       ? { refreshToken: tokenResp.refresh_token }
@@ -699,42 +1157,49 @@ function saveOAuthTokenResponse(
 
 /**
  * Single-flight OIDC refresh_token exchange. Coalesces concurrent 401s onto one request.
+ * Returns `true` when refreshed, keeping raw tokens isolated in Electron main.
  */
-async function refreshAccessTokenSingleFlight(): Promise<string | null> {
+async function refreshAccessTokenSingleFlight(): Promise<boolean> {
   if (refreshInFlight) {
     return refreshInFlight;
   }
 
-  const run = (async (): Promise<string | null> => {
-    const resolved = resolveRefreshToken();
-    if (!resolved.refreshToken) {
-      return null;
-    }
-
-    let tokenEndpoint = resolved.tokenEndpoint;
-    let clientId = resolved.clientId;
-    let issuer = resolved.issuer;
-    let revocationEndpoint = resolved.revocationEndpoint;
-
-    if (!tokenEndpoint || !clientId) {
-      try {
-        const doc = await discoverOidcConfiguration();
-        if (doc) {
-          tokenEndpoint = tokenEndpoint ?? doc.token_endpoint;
-          clientId = clientId ?? doc.client_id;
-          issuer = issuer ?? doc.issuer;
-          revocationEndpoint = revocationEndpoint ?? doc.revocation_endpoint;
-        }
-      } catch {
-        return null;
-      }
-    }
-
-    if (!tokenEndpoint || !clientId) {
-      return null;
-    }
-
+  let run: Promise<boolean> | null = null;
+  run = (async (): Promise<boolean> => {
     try {
+      await Promise.resolve();
+      const targetOrigin = normalizeOrigin(currentConfig.baseUrl);
+      if (!targetOrigin) {
+        return false;
+      }
+      const resolved = resolveRefreshTokenForOrigin(targetOrigin);
+      if (!resolved.refreshToken) {
+        return false;
+      }
+
+      let tokenEndpoint = resolved.tokenEndpoint;
+      let clientId = resolved.clientId;
+      let issuer = resolved.issuer;
+      let revocationEndpoint = resolved.revocationEndpoint;
+
+      if (!tokenEndpoint || !clientId) {
+        try {
+          const doc = await discoverOidcConfiguration();
+          if (doc) {
+            tokenEndpoint = tokenEndpoint ?? doc.token_endpoint;
+            clientId = clientId ?? doc.client_id;
+            issuer = issuer ?? doc.issuer;
+            revocationEndpoint = revocationEndpoint ?? doc.revocation_endpoint;
+          }
+        } catch {
+          return false;
+        }
+      }
+
+      if (!tokenEndpoint || !clientId) {
+        return false;
+      }
+
       const { status, data } = await postOAuthForm(tokenEndpoint, {
         grant_type: "refresh_token",
         refresh_token: resolved.refreshToken,
@@ -743,29 +1208,36 @@ async function refreshAccessTokenSingleFlight(): Promise<string | null> {
 
       const tokenResp = data as unknown as OAuthTokenResponse;
       if (status < 200 || status >= 300 || !tokenResp.access_token) {
-        // Clear invalid refresh token so subsequent calls don't keep failing with invalid_grant
         if (tokenResp.error === "invalid_grant") {
           persistCredentials({ refreshToken: null });
         }
-        return null;
+        return false;
       }
 
-      const saved = saveOAuthTokenResponse(tokenResp, {
+      // Guard against config changing while refresh was in flight.
+      if (normalizeOrigin(currentConfig.baseUrl) !== targetOrigin) {
+        return false;
+      }
+
+      saveOAuthTokenResponse(tokenResp, {
+        origin: targetOrigin,
         issuer,
         clientId,
         tokenEndpoint,
         revocationEndpoint,
       });
-      return saved.accessToken;
+      return true;
     } catch {
-      return null;
+      return false;
+    } finally {
+      if (refreshInFlight === run) {
+        refreshInFlight = null;
+      }
     }
   })();
 
-  refreshInFlight = run.finally(() => {
-    refreshInFlight = null;
-  });
-  return refreshInFlight;
+  refreshInFlight = run;
+  return run;
 }
 
 function base64UrlEncode(buf: Buffer): string {
@@ -801,191 +1273,282 @@ function renderCallbackHtml(title: string, message: string, ok: boolean): string
 async function runOidcPkceLogin(
   options: KodemaOidcLoginOptions = {},
 ): Promise<KodemaOidcLoginResult> {
-  const discovery = await discoverOidcConfiguration();
-  if (!discovery) {
-    return {
-      ok: false,
-      hasRefreshToken: Boolean(inMemoryRefreshToken),
-      error: `OIDC discovery failed at ${currentConfig.baseUrl}/.well-known/kodema-configuration`,
-    };
-  }
-  if (!discovery.authorization_endpoint || !discovery.token_endpoint) {
-    return {
-      ok: false,
-      hasRefreshToken: Boolean(inMemoryRefreshToken),
-      error: "OIDC discovery document is missing authorization_endpoint or token_endpoint",
-    };
+  if (pkceLoginInFlight) {
+    return pkceLoginInFlight;
   }
 
-  const codeVerifier = base64UrlEncode(randomBytes(32));
-  const codeChallenge = base64UrlEncode(
-    createHash("sha256").update(codeVerifier).digest(),
-  );
-  const expectedState = base64UrlEncode(randomBytes(24));
-  const nonce = base64UrlEncode(randomBytes(24));
+  let run: Promise<KodemaOidcLoginResult> | null = null;
+  run = (async (): Promise<KodemaOidcLoginResult> => {
+    try {
+      await Promise.resolve();
+      const targetOrigin = normalizeOrigin(currentConfig.baseUrl);
+      if (!targetOrigin) {
+        return {
+          ok: false,
+          hasRefreshToken: Boolean(inMemoryRefreshToken),
+          error: "Configured control-plane baseUrl is invalid",
+        };
+      }
 
-  const scopes =
-    Array.isArray(discovery.scopes) && discovery.scopes.length > 0
-      ? Array.from(new Set([...discovery.scopes, "offline_access"]))
-      : ["openid", "profile", "email", "offline_access"];
+      const discovery = await discoverOidcConfiguration();
+      if (!discovery) {
+        return {
+          ok: false,
+          hasRefreshToken: Boolean(inMemoryRefreshToken),
+          error: `OIDC discovery failed at ${currentConfig.baseUrl}/.well-known/kodema-configuration`,
+        };
+      }
+      if (!discovery.authorization_endpoint || !discovery.token_endpoint) {
+        return {
+          ok: false,
+          hasRefreshToken: Boolean(inMemoryRefreshToken),
+          error:
+            "OIDC discovery document is missing authorization_endpoint or token_endpoint",
+        };
+      }
 
-  const serverRef: { current: http.Server | null } = { current: null };
-  try {
-    const callbackResult = await new Promise<{
-      code: string;
-      redirectUri: string;
-    }>((resolve, reject) => {
-      let settled = false;
-      const finish = (fn: () => void) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeout);
-        serverRef.current?.close();
-        fn();
+      const authEndpointUrl = assertHttpUrl(discovery.authorization_endpoint, {
+        allowHttpLoopbackOnly: true,
+      });
+      assertHttpUrl(discovery.token_endpoint, { allowHttpLoopbackOnly: true });
+
+      const codeVerifier = base64UrlEncode(randomBytes(32));
+      const codeChallenge = base64UrlEncode(
+        createHash("sha256").update(codeVerifier).digest(),
+      );
+      const expectedState = base64UrlEncode(randomBytes(24));
+      const nonce = base64UrlEncode(randomBytes(24));
+
+      const scopes =
+        Array.isArray(discovery.scopes) && discovery.scopes.length > 0
+          ? Array.from(new Set([...discovery.scopes, "offline_access"]))
+          : ["openid", "profile", "email", "offline_access"];
+
+      const serverRef: { current: http.Server | null } = { current: null };
+      const closeServer = () => {
+        const srv = serverRef.current;
+        if (!srv) return;
+        serverRef.current = null;
+        try {
+          srv.close();
+          srv.closeAllConnections?.();
+        } catch {
+          // ignore
+        }
       };
 
-      const timeout = setTimeout(() => {
-        finish(() =>
-          reject(new Error("Sign-in timed out waiting for browser callback")),
-        );
-      }, PKCE_TIMEOUT_MS);
+      try {
+        const callbackResult = await new Promise<{
+          code: string;
+          redirectUri: string;
+        }>((resolve, reject) => {
+          let settled = false;
+          const finish = (fn: () => void) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeout);
+            closeServer();
+            fn();
+          };
 
-      const server = http.createServer((req, res) => {
-        const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-        if (reqUrl.pathname !== "/callback") {
-          res.writeHead(404, { "Content-Type": "text/plain" });
-          res.end("Not found");
-          return;
-        }
+          const timeout = setTimeout(() => {
+            finish(() =>
+              reject(
+                new Error("Sign-in timed out waiting for browser callback"),
+              ),
+            );
+          }, PKCE_TIMEOUT_MS);
 
-        const error = reqUrl.searchParams.get("error");
-        const errorDesc = reqUrl.searchParams.get("error_description");
-        const state = reqUrl.searchParams.get("state");
-        const code = reqUrl.searchParams.get("code");
+          const server = http.createServer((req, res) => {
+            const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+            if (reqUrl.pathname !== "/callback") {
+              res.writeHead(404, {
+                "Content-Type": "text/plain",
+                Connection: "close",
+              });
+              res.end("Not found");
+              return;
+            }
 
-        if (error) {
-          res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
-          res.end(
-            renderCallbackHtml(
-              "Sign-In Failed",
-              errorDesc || error,
-              false,
-            ),
-          );
-          finish(() => reject(new Error(errorDesc || `OAuth error: ${error}`)));
-          return;
-        }
+            const error = reqUrl.searchParams.get("error");
+            const errorDesc = reqUrl.searchParams.get("error_description");
+            const state = reqUrl.searchParams.get("state");
+            const code = reqUrl.searchParams.get("code");
 
-        if (!code || state !== expectedState) {
-          res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
-          res.end(
-            renderCallbackHtml(
-              "Invalid Callback",
-              "State mismatch or missing authorization code.",
-              false,
-            ),
-          );
-          finish(() =>
-            reject(new Error("OAuth callback state mismatch or missing code")),
-          );
-          return;
-        }
+            const stateValid =
+              typeof state === "string" &&
+              timingSafeEqualStrings(state, expectedState);
 
-        const addr = server.address() as AddressInfo | null;
-        const redirectUri = `http://127.0.0.1:${addr?.port ?? 0}/callback`;
+            // Ignore invalid/spoofed requests without aborting the active login session.
+            if (!stateValid) {
+              res.writeHead(400, {
+                "Content-Type": "text/html; charset=utf-8",
+                Connection: "close",
+              });
+              res.end(
+                renderCallbackHtml(
+                  "Invalid Callback",
+                  "State mismatch. Please complete sign-in from the browser tab opened by Kodema.",
+                  false,
+                ),
+              );
+              return;
+            }
 
-        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-        res.end(
-          renderCallbackHtml(
-            "Signed in to Kodema",
-            "Authentication succeeded. You may close this browser tab and return to Kodema Desktop.",
-            true,
-          ),
-        );
-        finish(() => resolve({ code, redirectUri }));
-      });
-      serverRef.current = server;
+            if (error) {
+              res.writeHead(400, {
+                "Content-Type": "text/html; charset=utf-8",
+                Connection: "close",
+              });
+              res.end(
+                renderCallbackHtml(
+                  "Sign-In Failed",
+                  errorDesc || error,
+                  false,
+                ),
+              );
+              finish(() =>
+                reject(new Error(errorDesc || `OAuth error: ${error}`)),
+              );
+              return;
+            }
 
-      server.on("error", (err) => {
-        finish(() => reject(err));
-      });
+            if (!code) {
+              res.writeHead(400, {
+                "Content-Type": "text/html; charset=utf-8",
+                Connection: "close",
+              });
+              res.end(
+                renderCallbackHtml(
+                  "Invalid Callback",
+                  "Missing authorization code.",
+                  false,
+                ),
+              );
+              return;
+            }
 
-      server.listen(0, "127.0.0.1", () => {
-        const addr = server.address() as AddressInfo;
-        const redirectUri = `http://127.0.0.1:${addr.port}/callback`;
+            const addr = server.address() as AddressInfo | null;
+            const redirectUri = `http://127.0.0.1:${addr?.port ?? 0}/callback`;
 
-        const authUrl = new URL(discovery.authorization_endpoint);
-        authUrl.searchParams.set("response_type", "code");
-        authUrl.searchParams.set("client_id", discovery.client_id);
-        authUrl.searchParams.set("redirect_uri", redirectUri);
-        authUrl.searchParams.set("scope", scopes.join(" "));
-        authUrl.searchParams.set("code_challenge", codeChallenge);
-        authUrl.searchParams.set("code_challenge_method", "S256");
-        authUrl.searchParams.set("state", expectedState);
-        authUrl.searchParams.set("nonce", nonce);
-        if (options.promptSelectAccount) {
-          authUrl.searchParams.set("prompt", "select_account");
-        }
-        if (options.persona && options.persona.trim().length > 0) {
-          authUrl.searchParams.set("persona", options.persona.trim());
-        }
+            res.writeHead(200, {
+              "Content-Type": "text/html; charset=utf-8",
+              Connection: "close",
+            });
+            res.end(
+              renderCallbackHtml(
+                "Signed in to Kodema",
+                "Authentication succeeded. You may close this browser tab and return to Kodema Desktop.",
+                true,
+              ),
+            );
+            finish(() => resolve({ code, redirectUri }));
+          });
+          serverRef.current = server;
 
-        void shell.openExternal(authUrl.toString()).catch((err) => {
-          finish(() => reject(err));
+          server.on("error", (err) => {
+            finish(() => reject(err));
+          });
+
+          server.listen(0, "127.0.0.1", () => {
+            const addr = server.address() as AddressInfo;
+            const redirectUri = `http://127.0.0.1:${addr.port}/callback`;
+
+            const authUrl = new URL(authEndpointUrl.toString());
+            authUrl.searchParams.set("response_type", "code");
+            authUrl.searchParams.set("client_id", discovery.client_id);
+            authUrl.searchParams.set("redirect_uri", redirectUri);
+            authUrl.searchParams.set("scope", scopes.join(" "));
+            authUrl.searchParams.set("code_challenge", codeChallenge);
+            authUrl.searchParams.set("code_challenge_method", "S256");
+            authUrl.searchParams.set("state", expectedState);
+            authUrl.searchParams.set("nonce", nonce);
+            if (options.promptSelectAccount) {
+              authUrl.searchParams.set("prompt", "select_account");
+            }
+            if (options.persona && options.persona.trim().length > 0) {
+              authUrl.searchParams.set("persona", options.persona.trim());
+            }
+
+            void shell.openExternal(authUrl.toString()).catch((err) => {
+              finish(() => reject(err));
+            });
+          });
         });
-      });
-    });
 
-    const { status, data } = await postOAuthForm(discovery.token_endpoint, {
-      grant_type: "authorization_code",
-      code: callbackResult.code,
-      redirect_uri: callbackResult.redirectUri,
-      client_id: discovery.client_id,
-      code_verifier: codeVerifier,
-    });
+        const { status, data } = await postOAuthForm(discovery.token_endpoint, {
+          grant_type: "authorization_code",
+          code: callbackResult.code,
+          redirect_uri: callbackResult.redirectUri,
+          client_id: discovery.client_id,
+          code_verifier: codeVerifier,
+        });
 
-    const tokenResp = data as unknown as OAuthTokenResponse;
-    if (status < 200 || status >= 300 || !tokenResp.access_token) {
-      return {
-        ok: false,
-        hasRefreshToken: Boolean(inMemoryRefreshToken),
-        error:
-          tokenResp.error_description ||
-          tokenResp.error ||
-          `Token exchange failed (HTTP ${status})`,
-      };
+        const tokenResp = data as unknown as OAuthTokenResponse;
+        if (status < 200 || status >= 300 || !tokenResp.access_token) {
+          return {
+            ok: false,
+            hasRefreshToken: Boolean(inMemoryRefreshToken),
+            error:
+              tokenResp.error_description ||
+              tokenResp.error ||
+              `Token exchange failed (HTTP ${status})`,
+          };
+        }
+
+        if (typeof tokenResp.id_token === "string" && tokenResp.id_token.length > 0) {
+          verifyIdTokenClaims(tokenResp.id_token, {
+            nonce,
+            issuer: discovery.issuer,
+            clientId: discovery.client_id,
+          });
+        }
+
+        const saved = saveOAuthTokenResponse(tokenResp, {
+          origin: targetOrigin,
+          issuer: discovery.issuer,
+          clientId: discovery.client_id,
+          tokenEndpoint: discovery.token_endpoint,
+          revocationEndpoint: discovery.revocation_endpoint,
+        });
+
+        const mainWindow = BrowserWindow.getAllWindows()[0];
+        if (mainWindow) {
+          mainWindow.show();
+          mainWindow.focus();
+        }
+
+        return {
+          ok: true,
+          hasRefreshToken: saved.hasRefreshToken,
+          expiresAt: saved.expiresAt,
+          issuer: discovery.issuer,
+        };
+      } catch (err) {
+        closeServer();
+        return {
+          ok: false,
+          hasRefreshToken: Boolean(inMemoryRefreshToken),
+          error:
+            err instanceof Error ? err.message : "OIDC PKCE login failed",
+        };
+      }
+    } finally {
+      if (pkceLoginInFlight === run) {
+        pkceLoginInFlight = null;
+      }
     }
+  })();
 
-    const saved = saveOAuthTokenResponse(tokenResp, {
-      issuer: discovery.issuer,
-      clientId: discovery.client_id,
-      tokenEndpoint: discovery.token_endpoint,
-      revocationEndpoint: discovery.revocation_endpoint,
-    });
-
-    const mainWindow = BrowserWindow.getAllWindows()[0];
-    if (mainWindow) {
-      mainWindow.show();
-      mainWindow.focus();
-    }
-
-    return {
-      ok: true,
-      hasRefreshToken: saved.hasRefreshToken,
-      expiresAt: saved.expiresAt,
-      issuer: discovery.issuer,
-    };
-  } catch (err) {
-    serverRef.current?.close();
-    return {
-      ok: false,
-      hasRefreshToken: Boolean(inMemoryRefreshToken),
-      error: err instanceof Error ? err.message : "OIDC PKCE login failed",
-    };
-  }
+  pkceLoginInFlight = run;
+  return run;
 }
 
 async function startDeviceAuthFlow(): Promise<KodemaDeviceAuthPrompt> {
+  const targetOrigin = normalizeOrigin(currentConfig.baseUrl);
+  if (!targetOrigin) {
+    throw new Error("Configured control-plane baseUrl is invalid");
+  }
   const discovery = await discoverOidcConfiguration();
   if (!discovery || !discovery.device_authorization_endpoint) {
     throw new Error(
@@ -1033,6 +1596,15 @@ async function startDeviceAuthFlow(): Promise<KodemaDeviceAuthPrompt> {
     throw new Error("Incomplete device authorization response from issuer");
   }
 
+  const validatedVerificationUri = assertHttpUrl(verificationUri, {
+    allowHttpLoopbackOnly: true,
+  }).toString();
+  const validatedVerificationUriComplete = verificationUriComplete
+    ? assertHttpUrl(verificationUriComplete, {
+        allowHttpLoopbackOnly: true,
+      }).toString()
+    : undefined;
+
   const pollId = randomUUID();
   pendingDeviceAuths.set(pollId, {
     deviceCode,
@@ -1040,6 +1612,7 @@ async function startDeviceAuthFlow(): Promise<KodemaDeviceAuthPrompt> {
     clientId: discovery.client_id,
     issuer: discovery.issuer,
     revocationEndpoint: discovery.revocation_endpoint,
+    origin: targetOrigin,
     intervalSec: interval,
     expiresAtMs: Date.now() + expiresIn * 1000,
     cancelled: false,
@@ -1048,8 +1621,10 @@ async function startDeviceAuthFlow(): Promise<KodemaDeviceAuthPrompt> {
   return {
     pollId,
     userCode,
-    verificationUri,
-    ...(verificationUriComplete ? { verificationUriComplete } : {}),
+    verificationUri: validatedVerificationUri,
+    ...(validatedVerificationUriComplete
+      ? { verificationUriComplete: validatedVerificationUriComplete }
+      : {}),
     expiresIn,
     interval,
   };
@@ -1092,6 +1667,7 @@ async function pollDeviceAuthFlow(
 
       if (status >= 200 && status < 300 && tokenResp.access_token) {
         const saved = saveOAuthTokenResponse(tokenResp, {
+          origin: pending.origin,
           issuer: pending.issuer,
           clientId: pending.clientId,
           tokenEndpoint: pending.tokenEndpoint,
@@ -1136,7 +1712,9 @@ async function pollDeviceAuthFlow(
 }
 
 async function signOutSession(): Promise<KodemaBootstrapState> {
-  const { refreshToken, revocationEndpoint, clientId } = resolveRefreshToken();
+  const configuredOrigin = normalizeOrigin(currentConfig.baseUrl) ?? "";
+  const { refreshToken, revocationEndpoint, clientId } =
+    resolveRefreshTokenForOrigin(configuredOrigin);
   if (refreshToken && revocationEndpoint) {
     try {
       await postOAuthForm(revocationEndpoint, {
@@ -1150,6 +1728,7 @@ async function signOutSession(): Promise<KodemaBootstrapState> {
   }
 
   persistCredentials({
+    tokenOrigin: null,
     accessToken: null,
     refreshToken: null,
     oidc: {},
@@ -1159,13 +1738,27 @@ async function signOutSession(): Promise<KodemaBootstrapState> {
 }
 
 function registerIpcHandlers(): void {
-  ipcMain.handle("kodema:get-bootstrap", (): KodemaBootstrapState => {
+  ipcMain.handle("kodema:get-bootstrap", (event): KodemaBootstrapState => {
+    assertTrustedSender(event);
     return buildBootstrapState();
   });
 
   ipcMain.handle(
     "kodema:set-config",
-    (_event, patch: Partial<KodemaConnectionConfig>): KodemaBootstrapState => {
+    (event, patch: Partial<KodemaConnectionConfig>): KodemaBootstrapState => {
+      assertTrustedSender(event);
+
+      const prevOrigin = normalizeOrigin(currentConfig.baseUrl);
+      const nextBaseUrl =
+        patch.baseUrl !== undefined
+          ? trimTrailingSlash(
+              assertHttpUrl(patch.baseUrl, {
+                allowHttpLoopbackOnly: true,
+              }).toString(),
+            )
+          : currentConfig.baseUrl;
+      const nextOrigin = normalizeOrigin(nextBaseUrl);
+
       const nextCaPath =
         patch.caFilePath !== undefined
           ? patch.caFilePath.trim() || undefined
@@ -1177,51 +1770,73 @@ function registerIpcHandlers(): void {
 
       currentConfig = {
         ...currentConfig,
-        ...patch,
-        baseUrl: trimTrailingSlash(patch.baseUrl ?? currentConfig.baseUrl),
+        baseUrl: nextBaseUrl,
         caFilePath: nextCaPath,
         defaultProjectId: nextProject,
       };
       reloadCABundle(currentConfig.caFilePath);
-      const persisted = readPersistedState();
-      writePersistedState({
-        ...persisted,
-        config: currentConfig,
-      });
+
+      if (prevOrigin && nextOrigin && prevOrigin !== nextOrigin) {
+        // Prevent cross-server token leakage when switching to a different control-plane origin.
+        persistCredentials({
+          tokenOrigin: null,
+          accessToken: null,
+          refreshToken: null,
+          oidc: {},
+        });
+      } else {
+        const persisted = readPersistedState();
+        writePersistedState({
+          ...persisted,
+          config: currentConfig,
+        });
+      }
       return buildBootstrapState();
     },
   );
 
-  ipcMain.handle("kodema:pick-ca-file", async (): Promise<string | null> => {
-    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
-    const result = win
-      ? await dialog.showOpenDialog(win, {
-          title: "Select Kodema CA Certificate (PEM)",
-          properties: ["openFile"],
-          filters: [
-            { name: "PEM Certificates", extensions: ["pem", "crt", "cer"] },
-            { name: "All Files", extensions: ["*"] },
-          ],
-        })
-      : await dialog.showOpenDialog({
-          title: "Select Kodema CA Certificate (PEM)",
-          properties: ["openFile"],
-        });
-    if (result.canceled || result.filePaths.length === 0) {
-      return null;
-    }
-    return result.filePaths[0] ?? null;
-  });
-
-  ipcMain.handle("kodema:get-token", (): string | null => {
-    return resolveAccessToken().token;
-  });
+  ipcMain.handle(
+    "kodema:pick-ca-file",
+    async (event): Promise<string | null> => {
+      assertTrustedSender(event);
+      const win =
+        BrowserWindow.fromWebContents(event.sender) ??
+        BrowserWindow.getFocusedWindow() ??
+        BrowserWindow.getAllWindows()[0];
+      const result = win
+        ? await dialog.showOpenDialog(win, {
+            title: "Select Kodema CA Certificate (PEM)",
+            properties: ["openFile"],
+            filters: [
+              { name: "PEM Certificates", extensions: ["pem", "crt", "cer"] },
+            ],
+          })
+        : await dialog.showOpenDialog({
+            title: "Select Kodema CA Certificate (PEM)",
+            properties: ["openFile"],
+            filters: [
+              { name: "PEM Certificates", extensions: ["pem", "crt", "cer"] },
+            ],
+          });
+      if (result.canceled || result.filePaths.length === 0) {
+        return null;
+      }
+      const chosen = result.filePaths[0] ?? null;
+      if (chosen) {
+        approvedCAPaths.add(path.resolve(chosen));
+      }
+      return chosen;
+    },
+  );
 
   ipcMain.handle(
     "kodema:set-token",
-    (_event, token: string | null): KodemaBootstrapState => {
+    (event, token: string | null): KodemaBootstrapState => {
+      assertTrustedSender(event);
       const cleaned = token && token.trim().length > 0 ? token.trim() : null;
+      const configuredOrigin = normalizeOrigin(currentConfig.baseUrl);
       persistCredentials({
+        tokenOrigin: cleaned ? configuredOrigin : null,
         accessToken: cleaned,
         signedOut: cleaned === null,
       });
@@ -1229,63 +1844,120 @@ function registerIpcHandlers(): void {
     },
   );
 
-  ipcMain.handle("kodema:refresh-token", (): Promise<string | null> => {
+  ipcMain.handle("kodema:refresh-token", (event): Promise<boolean> => {
+    assertTrustedSender(event);
     return refreshAccessTokenSingleFlight();
   });
 
   ipcMain.handle(
     "kodema:discover-oidc",
-    (): Promise<KodemaDiscoveryDocument | null> => {
+    (event): Promise<KodemaDiscoveryDocument | null> => {
+      assertTrustedSender(event);
       return discoverOidcConfiguration();
     },
   );
 
   ipcMain.handle(
+    "kodema:probe-connection",
+    (event, targetUrl?: string): Promise<KodemaProbeResult> => {
+      assertTrustedSender(event);
+      return probeTargetConnection(targetUrl);
+    },
+  );
+
+  ipcMain.handle(
     "kodema:login-oidc-pkce",
-    (_event, options?: KodemaOidcLoginOptions): Promise<KodemaOidcLoginResult> => {
+    (
+      event,
+      options?: KodemaOidcLoginOptions,
+    ): Promise<KodemaOidcLoginResult> => {
+      assertTrustedSender(event);
       return runOidcPkceLogin(options);
     },
   );
 
-  ipcMain.handle("kodema:start-device-auth", (): Promise<KodemaDeviceAuthPrompt> => {
-    return startDeviceAuthFlow();
-  });
+  ipcMain.handle(
+    "kodema:start-device-auth",
+    (event): Promise<KodemaDeviceAuthPrompt> => {
+      assertTrustedSender(event);
+      return startDeviceAuthFlow();
+    },
+  );
 
   ipcMain.handle(
     "kodema:poll-device-auth",
-    (_event, pollId: string): Promise<KodemaOidcLoginResult> => {
+    (event, pollId: string): Promise<KodemaOidcLoginResult> => {
+      assertTrustedSender(event);
       return pollDeviceAuthFlow(pollId);
     },
   );
 
-  ipcMain.handle("kodema:cancel-device-auth", (_event, pollId: string): void => {
+  ipcMain.handle("kodema:cancel-device-auth", (event, pollId: string): void => {
+    assertTrustedSender(event);
     const pending = pendingDeviceAuths.get(pollId);
     if (pending) {
       pending.cancelled = true;
     }
   });
 
-  ipcMain.handle("kodema:sign-out", (): Promise<KodemaBootstrapState> => {
+  ipcMain.handle("kodema:sign-out", (event): Promise<KodemaBootstrapState> => {
+    assertTrustedSender(event);
     return signOutSession();
   });
 
   ipcMain.handle(
     "kodema:request",
-    (_event, req: KodemaMainRequest): Promise<KodemaMainResponse> => {
+    (event, req: KodemaMainRequest): Promise<KodemaMainResponse> => {
+      assertTrustedSender(event);
       return performMainRequest(req);
     },
   );
 
-  ipcMain.handle("kodema:open-external", async (_event, url: string) => {
-    const parsed = new URL(url);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-      throw new Error(`Refusing to open non-HTTP URL: ${parsed.protocol}`);
-    }
+  ipcMain.handle(
+    "kodema:stream-open",
+    (
+      event,
+      streamId: string,
+      req: KodemaMainRequest,
+    ): Promise<KodemaStreamOpenResult> => {
+      assertTrustedSender(event);
+      return openMainStream(event, streamId, req);
+    },
+  );
+
+  ipcMain.handle("kodema:stream-abort", (event, streamId: string): void => {
+    assertTrustedSender(event);
+    abortMainStream(streamId);
+  });
+
+  ipcMain.handle("kodema:open-external", async (event, url: string) => {
+    assertTrustedSender(event);
+    const parsed = assertHttpUrl(url, { allowHttpLoopbackOnly: false });
     await shell.openExternal(parsed.toString());
   });
 }
 
+function configureSessionSecurity(): void {
+  session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => {
+    cb(false);
+  });
+  session.defaultSession.setPermissionCheckHandler(() => false);
+
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL?.trim();
+  const cspHeader = devServerUrl
+    ? "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' ws://127.0.0.1:* ws://localhost:* http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; form-action 'self';"
+    : PROD_CSP;
+
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    const headers = { ...(details.responseHeaders ?? {}) };
+    headers["Content-Security-Policy"] = [cspHeader];
+    callback({ responseHeaders: headers });
+  });
+}
+
 function createMainWindow(): BrowserWindow {
+  const allowed = allowedRendererConfig();
+
   const win = new BrowserWindow({
     width: 1420,
     height: 880,
@@ -1302,39 +1974,40 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
-  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
-  if (devServerUrl) {
-    void win.loadURL(devServerUrl);
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const parsed = assertHttpUrl(url, { allowHttpLoopbackOnly: false });
+      void shell.openExternal(parsed.toString());
+    } catch {
+      // Ignore disallowed URLs
+    }
+    return { action: "deny" };
+  });
+
+  win.webContents.on("will-navigate", (event, url) => {
+    if (!isAllowedRendererUrl(url, allowed)) {
+      event.preventDefault();
+    }
+  });
+
+  win.webContents.on("will-redirect", (event, url) => {
+    if (!isAllowedRendererUrl(url, allowed)) {
+      event.preventDefault();
+    }
+  });
+
+  if (allowed.devServerUrl) {
+    void win.loadURL(allowed.devServerUrl);
   } else {
-    void win.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
+    void win.loadFile(allowed.prodIndexFilePath);
   }
 
   return win;
 }
 
-app.on(
-  "certificate-error",
-  (event, _webContents, url, _error, certificate, callback) => {
-    try {
-      const target = new URL(url);
-      const configured = new URL(currentConfig.baseUrl);
-      if (
-        target.origin === configured.origin &&
-        isTrustedByConfiguredCA(certificate.data)
-      ) {
-        event.preventDefault();
-        callback(true);
-        return;
-      }
-    } catch {
-      // Fall through to reject
-    }
-    callback(false);
-  },
-);
-
 void app.whenReady().then(() => {
   bootstrapConfigAndToken();
+  configureSessionSecurity();
   registerIpcHandlers();
   createMainWindow();
 
@@ -1346,6 +2019,10 @@ void app.whenReady().then(() => {
 });
 
 app.on("window-all-closed", () => {
+  for (const entry of activeStreams.values()) {
+    entry.cleanup();
+  }
+  activeStreams.clear();
   if (process.platform !== "darwin") {
     app.quit();
   }

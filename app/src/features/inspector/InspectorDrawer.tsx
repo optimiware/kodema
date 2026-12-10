@@ -18,7 +18,7 @@ import {
   Search,
   Terminal,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -38,6 +38,7 @@ import {
 } from "@/features/sidebar/sidebarState";
 import { desktopGetWithEnvelope } from "@/lib/kodema";
 import { cn } from "@/lib/utils";
+import { buildStartPipelinePlan } from "./inspectorHelpers";
 import {
   decodeBase64Utf8,
   decodeKvContent,
@@ -170,48 +171,96 @@ export function InspectorDrawer({
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsError, setLogsError] = useState<string | null>(null);
 
-  // Load Task detail
+  const pipelinesRef = useRef<PipelineSummaryView[]>([]);
+  pipelinesRef.current = pipelines;
+
+  const taskDetailReqIdRef = useRef(0);
+  const taskDetailAbortRef = useRef<AbortController | null>(null);
+  const kvReqIdRef = useRef(0);
+  const kvAbortRef = useRef<AbortController | null>(null);
+  const executionsReqIdRef = useRef(0);
+  const executionsAbortRef = useRef<AbortController | null>(null);
+  const logsReqIdRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      taskDetailAbortRef.current?.abort();
+      kvAbortRef.current?.abort();
+      executionsAbortRef.current?.abort();
+    };
+  }, []);
+
+  // Load Task detail with request-ID & AbortController guard
   const loadTaskDetail = useCallback(async () => {
+    taskDetailAbortRef.current?.abort();
+    const requestId = ++taskDetailReqIdRef.current;
+
     if (!taskId) {
       setTaskDetail(null);
+      setTaskError(null);
+      setTaskLoading(false);
       return;
     }
+
+    const controller = new AbortController();
+    taskDetailAbortRef.current = controller;
     setTaskLoading(true);
     setTaskError(null);
     try {
       const detail = await client.get("/api/v1/tasks/{task}", {
         params: { path: { task: taskId } },
+        signal: controller.signal,
       });
+      if (
+        requestId !== taskDetailReqIdRef.current ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
       setTaskDetail(detail);
       if (detail.selected_pipeline) {
-        setSelectedPipelineId((prev) => prev || detail.selected_pipeline || "");
+        setSelectedPipelineId(detail.selected_pipeline);
+      } else {
+        setSelectedPipelineId(pipelinesRef.current[0]?.pipeline_id ?? "");
       }
     } catch (err) {
+      if (
+        requestId !== taskDetailReqIdRef.current ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
       setTaskError(formatError(err));
     } finally {
-      setTaskLoading(false);
+      if (requestId === taskDetailReqIdRef.current) {
+        setTaskLoading(false);
+      }
     }
   }, [client, taskId]);
 
   useEffect(() => {
     setActionFeedback(null);
     setCompleteReason("");
+    setTaskDetail(null);
     void loadTaskDetail();
   }, [loadTaskDetail]);
 
-  // Load project pipelines for pipeline.start
+  // Load project pipelines for task.start / pipeline.start
   useEffect(() => {
     if (!projectId) {
       setPipelines([]);
+      setSelectedPipelineId("");
       return;
     }
+    const controller = new AbortController();
     let active = true;
     const load = async () => {
       try {
         const res = await client.get("/api/v1/projects/{project}/pipelines", {
           params: { path: { project: projectId } },
+          signal: controller.signal,
         });
-        if (!active) return;
+        if (!active || controller.signal.aborted) return;
         const list = res.pipelines ?? [];
         setPipelines(list);
         if (list.length > 0) {
@@ -220,27 +269,37 @@ export function InspectorDrawer({
               ? prev
               : list[0]!.pipeline_id,
           );
+        } else {
+          setSelectedPipelineId("");
         }
       } catch {
-        if (active) setPipelines([]);
+        if (active && !controller.signal.aborted) setPipelines([]);
       }
     };
     void load();
     return () => {
       active = false;
+      controller.abort();
     };
   }, [client, projectId]);
 
-  // Load selected KV artifact
+  // Load selected KV artifact with request-ID & AbortController guard
   const loadKvArtifact = useCallback(
     async (uriOrKey: string) => {
+      kvAbortRef.current?.abort();
+      const requestId = ++kvReqIdRef.current;
+
       if (!projectId) return;
       const parsed = parseKvUri(uriOrKey);
       if (!parsed) {
         setKvError(`Invalid KV URI: ${uriOrKey}`);
         setKvResult(null);
+        setKvLoading(false);
         return;
       }
+
+      const controller = new AbortController();
+      kvAbortRef.current = controller;
       setKvLoading(true);
       setKvError(null);
       try {
@@ -251,13 +310,22 @@ export function InspectorDrawer({
               key: parsed.apiKey,
             },
           },
+          signal: controller.signal,
         });
+        if (requestId !== kvReqIdRef.current || controller.signal.aborted) {
+          return;
+        }
         setKvResult(result);
       } catch (err) {
+        if (requestId !== kvReqIdRef.current || controller.signal.aborted) {
+          return;
+        }
         setKvResult(null);
         setKvError(formatError(err));
       } finally {
-        setKvLoading(false);
+        if (requestId === kvReqIdRef.current) {
+          setKvLoading(false);
+        }
       }
     },
     [client, projectId],
@@ -267,18 +335,28 @@ export function InspectorDrawer({
     if (selectedKvUri && projectId) {
       void loadKvArtifact(selectedKvUri);
     } else {
+      kvAbortRef.current?.abort();
+      kvReqIdRef.current += 1;
       setKvResult(null);
       setKvError(null);
+      setKvLoading(false);
     }
   }, [selectedKvUri, projectId, loadKvArtifact]);
 
-  // Load executions for active task
+  // Load executions for active task with request-ID & AbortController guard
   const loadExecutions = useCallback(async () => {
+    executionsAbortRef.current?.abort();
+    const requestId = ++executionsReqIdRef.current;
+
     if (!projectId || !taskId) {
       setExecutions([]);
       setSelectedExecutionId(null);
+      setExecutionsLoading(false);
       return;
     }
+
+    const controller = new AbortController();
+    executionsAbortRef.current = controller;
     setExecutionsLoading(true);
     setExecutionsError(null);
     try {
@@ -293,8 +371,15 @@ export function InspectorDrawer({
       } else {
         const res = await client.get("/api/v1/projects/{project}/executions", {
           params: { path: { project: projectId } },
+          signal: controller.signal,
         });
         list = (res.executions ?? []).filter((ex) => ex.task_id === taskId);
+      }
+      if (
+        requestId !== executionsReqIdRef.current ||
+        controller.signal.aborted
+      ) {
+        return;
       }
       setExecutions(list);
       setSelectedExecutionId((prev) =>
@@ -303,9 +388,17 @@ export function InspectorDrawer({
           : (list[0]?.execution_id ?? null),
       );
     } catch (err) {
+      if (
+        requestId !== executionsReqIdRef.current ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
       setExecutionsError(formatError(err));
     } finally {
-      setExecutionsLoading(false);
+      if (requestId === executionsReqIdRef.current) {
+        setExecutionsLoading(false);
+      }
     }
   }, [client, projectId, taskId, isElectron]);
 
@@ -320,16 +413,19 @@ export function InspectorDrawer({
     if (!selectedExecutionId) {
       setExecutionDetail(null);
       setSelectedActionId(null);
+      setExecutionDetailLoading(false);
       return;
     }
+    const controller = new AbortController();
     let active = true;
     setExecutionDetailLoading(true);
     const load = async () => {
       try {
         const detail = await client.get("/api/v1/executions/{execution}", {
           params: { path: { execution: selectedExecutionId } },
+          signal: controller.signal,
         });
-        if (!active) return;
+        if (!active || controller.signal.aborted) return;
         setExecutionDetail(detail);
         setSelectedActionId((prev) =>
           prev && detail.actions.some((a) => a.action_id === prev)
@@ -337,7 +433,7 @@ export function InspectorDrawer({
             : (detail.actions[0]?.action_id ?? null),
         );
       } catch (err) {
-        if (!active) return;
+        if (!active || controller.signal.aborted) return;
         setExecutionDetail(null);
         setExecutionsError(formatError(err));
       } finally {
@@ -347,14 +443,18 @@ export function InspectorDrawer({
     void load();
     return () => {
       active = false;
+      controller.abort();
     };
   }, [client, selectedExecutionId]);
 
-  // Load execution logs for selected action & stream via desktopGetWithEnvelope
+  // Load execution logs for selected action & stream via desktopGetWithEnvelope with request-ID guard
   const loadExecutionLogs = useCallback(async () => {
+    const requestId = ++logsReqIdRef.current;
+
     if (!selectedExecutionId || !selectedActionId) {
       setLogText("");
       setLogTruncated(false);
+      setLogsLoading(false);
       return;
     }
     if (!isElectron) {
@@ -362,6 +462,7 @@ export function InspectorDrawer({
         "Reading execution logs (`execution.logs.read`) requires the Electron desktop bridge because HTTP GET carries a JSON envelope.",
       );
       setLogText("");
+      setLogsLoading(false);
       return;
     }
     setLogsLoading(true);
@@ -376,6 +477,9 @@ export function InspectorDrawer({
         },
         "execution.logs.read",
       );
+      if (requestId !== logsReqIdRef.current) {
+        return;
+      }
       const sorted = [...(result.chunks ?? [])].sort(
         (a, b) => a.sequence - b.sequence,
       );
@@ -383,10 +487,15 @@ export function InspectorDrawer({
       setLogText(combined);
       setLogTruncated(Boolean(result.truncated));
     } catch (err) {
+      if (requestId !== logsReqIdRef.current) {
+        return;
+      }
       setLogsError(formatError(err));
       setLogText("");
     } finally {
-      setLogsLoading(false);
+      if (requestId === logsReqIdRef.current) {
+        setLogsLoading(false);
+      }
     }
   }, [selectedExecutionId, selectedActionId, logStream, isElectron]);
 
@@ -445,27 +554,28 @@ export function InspectorDrawer({
   };
 
   const handleStartPipeline = async () => {
-    if (!projectId || !selectedPipelineId) return;
+    const selectedPipeline =
+      pipelines.find((p) => p.pipeline_id === selectedPipelineId) ?? null;
+    const plan = buildStartPipelinePlan({
+      projectId,
+      taskId,
+      taskDetail,
+      selectedPipeline,
+    });
+    if (!plan) return;
     setActionBusy(true);
     setActionFeedback(null);
     try {
-      const res = await client.post(
-        "/api/v1/projects/{project}/pipelines/{pipeline}/start",
-        {
-          params: {
-            path: {
-              project: projectId,
-              pipeline: selectedPipelineId,
-            },
-          },
-          body: {
-            input: {
-              pipeline_id: selectedPipelineId,
-              ...(taskId ? { inputs: { task_id: taskId } } : {}),
-            },
-          },
-        },
-      );
+      const res =
+        plan.operation === "task.start"
+          ? await client.post(plan.path, {
+              params: plan.params,
+              body: plan.body,
+            })
+          : await client.post(plan.path, {
+              params: plan.params,
+              body: plan.body,
+            });
       setActionFeedback(`Pipeline started (execution: ${res.execution_id}).`);
       onTaskMutated();
       await loadTaskDetail();
@@ -730,7 +840,7 @@ export function InspectorDrawer({
                       {/* Start Pipeline */}
                       <div className="space-y-2 rounded-md border border-border/70 bg-muted/20 p-2.5">
                         <div className="text-[11px] font-medium text-foreground">
-                          Start Pipeline (pipeline.start)
+                          Start Pipeline ({taskId ? "task.start" : "pipeline.start"})
                         </div>
                         {pipelines.length > 0 ? (
                           <div className="flex gap-2">

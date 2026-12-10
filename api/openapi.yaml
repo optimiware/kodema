@@ -39,6 +39,38 @@ paths:
       summary: Fetch public OAuth/OIDC client discovery configuration
       tags:
         - discovery
+  /.well-known/oauth-protected-resource:
+    get:
+      description: Unauthenticated RFC 9728 protected-resource metadata document advertising authorization servers and bearer token methods.
+      operationId: discovery.oauth_protected_resource
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthProtectedResourceMetadata'
+          description: RFC 9728 OAuth 2.0 Protected Resource Metadata document.
+          headers:
+            Cache-Control:
+              description: Public cache policy.
+              schema:
+                type: string
+            X-Content-Type-Options:
+              description: Always nosniff.
+              schema:
+                type: string
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "405":
+          $ref: '#/components/responses/InvalidInputError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      security: []
+      summary: Fetch RFC 9728 OAuth 2.0 Protected Resource Metadata
+      tags:
+        - discovery
   /api/v1/bindings/{binding}:
     delete:
       operationId: resource.binding.delete
@@ -7391,6 +7423,24 @@ components:
       required:
         - messages
         - model
+      type: object
+    OAuthProtectedResourceMetadata:
+      additionalProperties: false
+      properties:
+        authorization_servers:
+          items:
+            type: string
+          type: array
+        bearer_methods_supported:
+          items:
+            type: string
+          type: array
+        resource:
+          type: string
+      required:
+        - authorization_servers
+        - bearer_methods_supported
+        - resource
       type: object
     Page:
       additionalProperties: false

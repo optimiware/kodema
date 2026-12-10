@@ -598,6 +598,7 @@ export function ThreadRoom({
 
       {/* Composer */}
       <ThreadComposer
+        key={task.task_id}
         disabled={!projectId || !taskId || isArchived}
         archivedReason={archivedReason}
         participants={mentionParticipants}

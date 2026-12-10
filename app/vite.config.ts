@@ -5,9 +5,25 @@ import { defineConfig } from "vite";
 
 const kodemaTarget = process.env.KODEMA_URL ?? "https://127.0.0.1:8443";
 
+const DEV_CSP =
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' ws://127.0.0.1:* ws://localhost:* http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; form-action 'self';";
+
+function devRelaxedCspPlugin() {
+  return {
+    name: "kodema-dev-csp",
+    apply: "serve" as const,
+    transformIndexHtml(html: string) {
+      return html.replace(
+        /<meta\s+http-equiv="Content-Security-Policy"\s+content="[^"]*"\s*\/>/,
+        `<meta http-equiv="Content-Security-Policy" content="${DEV_CSP}" />`,
+      );
+    },
+  };
+}
+
 export default defineConfig({
   base: "./",
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), devRelaxedCspPlugin()],
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "src"),
