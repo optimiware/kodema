@@ -67,11 +67,14 @@ const (
 	LiveKindDelta LiveKind = api.ThreadLiveKindDelta
 	// LiveKindPresence carries ephemeral participant presence or activity state.
 	LiveKindPresence LiveKind = api.ThreadLiveKindPresence
+	// LiveKindActivity carries ephemeral live tool or progress activity updates.
+	LiveKindActivity LiveKind = api.ThreadLiveKindActivity
 )
 
 var liveKindTable = [...]LiveKind{
 	LiveKindDelta,
 	LiveKindPresence,
+	LiveKindActivity,
 }
 
 // Valid reports whether kind is one of the declared live frame kinds.
@@ -214,7 +217,7 @@ func (f LiveFrame) Validate() error {
 		return fault.New(fault.InvalidInput, "thread live frame ts is zero")
 	}
 	if !f.Kind.Valid() {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("unknown thread live kind %q (allowed: delta, presence)", f.Kind))
+		return fault.New(fault.InvalidInput, fmt.Sprintf("unknown thread live kind %q (allowed: delta, presence, activity)", f.Kind))
 	}
 	if !validPrintableToken(f.Author, MaxAuthorBytes) {
 		return fault.New(fault.InvalidInput, "thread live frame author is invalid")

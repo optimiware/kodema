@@ -6,7 +6,6 @@ import {
   type components,
 } from "@kodema/sdk";
 import {
-  Activity,
   Ban,
   Check,
   CheckCircle2,
@@ -14,7 +13,6 @@ import {
   ChevronRight,
   Copy,
   FileCode2,
-  Info,
   Loader2,
   Play,
   RefreshCw,
@@ -50,6 +48,11 @@ import {
   isSettledThreadState,
   taskStateBadgeVariant,
 } from "@/features/sidebar/sidebarState";
+import {
+  replyToThreadQuestion,
+  resolveRequestAction,
+} from "@/features/thread/threadActions";
+import type { ActiveThreadState } from "@/features/thread/useActiveThread";
 import { formatAuthorDisplay } from "@/lib/authorDisplay";
 import { desktopGetWithEnvelope } from "@/lib/kodema";
 import { cn } from "@/lib/utils";
@@ -85,6 +88,7 @@ export interface InspectorDrawerProps {
   client: KodemaClient;
   projectId: string | null;
   threadId: string | null;
+  activeThread: ActiveThreadState;
   currentPrincipalId?: string | null;
   frames: readonly ThreadFrame[];
   activeTab: InspectorTab;
@@ -153,6 +157,7 @@ export function InspectorDrawer({
   client,
   projectId,
   threadId,
+  activeThread,
   currentPrincipalId,
   frames,
   activeTab,
@@ -164,10 +169,11 @@ export function InspectorDrawer({
 }: InspectorDrawerProps) {
   const isElectron = Boolean(window.kodemaDesktop?.isElectron);
 
-  // Overview state
-  const [taskDetail, setTaskDetail] = useState<ThreadReadResult | null>(null);
-  const [taskLoading, setTaskLoading] = useState(false);
-  const [taskError, setTaskError] = useState<string | null>(null);
+  // Overview state sourced from shared `useActiveThread` hook (no duplicate GET)
+  const taskDetail = activeThread.threadDetail;
+  const taskLoading = activeThread.loading;
+  const taskError = activeThread.error;
+  const refreshTaskDetail = activeThread.refresh;
   const [pipelines, setPipelines] = useState<PipelineSummaryView[]>([]);
   const [selectedPipelineId, setSelectedPipelineId] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
@@ -224,8 +230,6 @@ export function InspectorDrawer({
   const activeTabRef = useRef<InspectorTab>(activeTab);
   activeTabRef.current = activeTab;
 
-  const taskDetailReqIdRef = useRef(0);
-  const taskDetailAbortRef = useRef<AbortController | null>(null);
   const kvReqIdRef = useRef(0);
   const kvAbortRef = useRef<AbortController | null>(null);
   const executionsReqIdRef = useRef(0);
@@ -260,7 +264,6 @@ export function InspectorDrawer({
   useEffect(() => {
     return () => {
       clearSseRefreshTimer();
-      taskDetailAbortRef.current?.abort();
       kvAbortRef.current?.abort();
       executionsAbortRef.current?.abort();
       executionDetailAbortRef.current?.abort();
@@ -274,58 +277,20 @@ export function InspectorDrawer({
     [onSelectKvUri, onTabChange],
   );
 
-  // Load Task detail with request-ID & AbortController guard
-  const loadTaskDetail = useCallback(async () => {
-    taskDetailAbortRef.current?.abort();
-    const requestId = ++taskDetailReqIdRef.current;
-
-    if (!threadId) {
-      setTaskDetail(null);
-      setTaskError(null);
-      setTaskLoading(false);
-      return;
+  // Sync selected pipeline from shared activeThread detail
+  useEffect(() => {
+    if (taskDetail?.selected_pipeline) {
+      setSelectedPipelineId(taskDetail.selected_pipeline);
+    } else if (taskDetail) {
+      setSelectedPipelineId((prev) =>
+        prev && pipelinesRef.current.some((p) => p.pipeline_id === prev)
+          ? prev
+          : (pipelinesRef.current[0]?.pipeline_id ?? ""),
+      );
     }
+  }, [taskDetail]);
 
-    const controller = new AbortController();
-    taskDetailAbortRef.current = controller;
-    setTaskLoading(true);
-    setTaskError(null);
-    try {
-      const detail = await client.get("/api/v1/threads/{thread}", {
-        params: { path: { thread: threadId } },
-        signal: controller.signal,
-      });
-      if (
-        requestId !== taskDetailReqIdRef.current ||
-        controller.signal.aborted
-      ) {
-        return;
-      }
-      setTaskDetail(detail);
-      if (detail.selected_pipeline) {
-        setSelectedPipelineId(detail.selected_pipeline);
-      } else {
-        setSelectedPipelineId((prev) =>
-          prev && pipelinesRef.current.some((p) => p.pipeline_id === prev)
-            ? prev
-            : (pipelinesRef.current[0]?.pipeline_id ?? ""),
-        );
-      }
-    } catch (err) {
-      if (
-        requestId !== taskDetailReqIdRef.current ||
-        controller.signal.aborted
-      ) {
-        return;
-      }
-      setTaskError(formatError(err));
-    } finally {
-      if (requestId === taskDetailReqIdRef.current) {
-        setTaskLoading(false);
-      }
-    }
-  }, [client, threadId]);
-
+  // Reset inspector-local execution & transient state when switching threads
   useEffect(() => {
     clearSseRefreshTimer();
     executionsAbortRef.current?.abort();
@@ -339,8 +304,6 @@ export function InspectorDrawer({
 
     dispatchTransient({ type: "RESET_FOR_THREAD" });
     setSelectedPipelineId(pipelinesRef.current[0]?.pipeline_id ?? "");
-    setTaskDetail(null);
-    setTaskError(null);
     setExecutions([]);
     setExecutionsError(null);
     setSelectedExecutionId(null);
@@ -350,9 +313,7 @@ export function InspectorDrawer({
     setLogText("");
     setLogTruncated(false);
     setLogsError(null);
-
-    void loadTaskDetail();
-  }, [loadTaskDetail, clearSseRefreshTimer]);
+  }, [threadId, clearSseRefreshTimer]);
 
   // Load project pipelines for thread.start / pipeline.start
   useEffect(() => {
@@ -621,11 +582,14 @@ export function InspectorDrawer({
     }
 
     const pending = ssePendingRefreshRef.current;
-    pending.refreshTask = pending.refreshTask || plan.refreshTask;
     pending.refreshExecutions =
       pending.refreshExecutions || plan.refreshExecutions;
     pending.refreshExecutionDetail =
       pending.refreshExecutionDetail || plan.refreshExecutionDetail;
+
+    if (!pending.refreshExecutions && !pending.refreshExecutionDetail) {
+      return;
+    }
 
     if (sseRefreshTimerRef.current !== null) {
       clearTimeout(sseRefreshTimerRef.current);
@@ -638,9 +602,6 @@ export function InspectorDrawer({
         refreshExecutions: false,
         refreshExecutionDetail: false,
       };
-      if (toRun.refreshTask) {
-        void loadTaskDetail();
-      }
       if (toRun.refreshExecutions && activeTabRef.current === "executions") {
         void loadExecutions();
       }
@@ -651,18 +612,31 @@ export function InspectorDrawer({
   }, [
     lastProjectEvent,
     threadId,
-    loadTaskDetail,
     loadExecutions,
     loadExecutionDetail,
   ]);
+
+  const selectedAction = useMemo(
+    () =>
+      executionDetail?.actions.find((a) => a.action_id === selectedActionId) ??
+      null,
+    [executionDetail, selectedActionId],
+  );
+  const isSelectedActionRequest = selectedAction?.kind === "request";
 
   // Load execution logs for selected action & stream via desktopGetWithEnvelope with request-ID guard
   const loadExecutionLogs = useCallback(async () => {
     const requestId = ++logsReqIdRef.current;
 
-    if (!selectedExecutionId || !selectedActionId) {
+    if (
+      !selectedExecutionId ||
+      !selectedActionId ||
+      !selectedAction ||
+      selectedAction.kind === "request"
+    ) {
       setLogText("");
       setLogTruncated(false);
+      setLogsError(null);
       setLogsLoading(false);
       return;
     }
@@ -706,13 +680,29 @@ export function InspectorDrawer({
         setLogsLoading(false);
       }
     }
-  }, [selectedExecutionId, selectedActionId, logStream, isElectron]);
+  }, [selectedExecutionId, selectedActionId, selectedAction, logStream, isElectron]);
 
   useEffect(() => {
-    if (activeTab === "executions" && selectedExecutionId && selectedActionId) {
-      void loadExecutionLogs();
+    if (activeTab !== "executions" || !selectedExecutionId || !selectedActionId) {
+      return;
     }
-  }, [activeTab, selectedExecutionId, selectedActionId, logStream, loadExecutionLogs]);
+    if (!selectedAction || selectedAction.kind === "request") {
+      logsReqIdRef.current += 1;
+      setLogText("");
+      setLogTruncated(false);
+      setLogsError(null);
+      setLogsLoading(false);
+      return;
+    }
+    void loadExecutionLogs();
+  }, [
+    activeTab,
+    selectedExecutionId,
+    selectedActionId,
+    selectedAction,
+    logStream,
+    loadExecutionLogs,
+  ]);
 
   // Lifecycle mutations
   const handleCompleteTask = async () => {
@@ -735,7 +725,7 @@ export function InspectorDrawer({
         value: "Thread marked as completed.",
       });
       onTaskMutated();
-      await loadTaskDetail();
+      await refreshTaskDetail();
     } catch (err) {
       dispatchTransient({
         type: "SET_ACTION_FEEDBACK",
@@ -763,7 +753,7 @@ export function InspectorDrawer({
         value: "Thread cancelled.",
       });
       onTaskMutated();
-      await loadTaskDetail();
+      await refreshTaskDetail();
     } catch (err) {
       dispatchTransient({
         type: "SET_ACTION_FEEDBACK",
@@ -787,16 +777,12 @@ export function InspectorDrawer({
     setActionBusy(true);
     dispatchTransient({ type: "SET_ACTION_FEEDBACK", value: null });
     try {
-      const res = await client.post("/api/v1/threads/{thread}/reply", {
-        params: { path: { thread: threadId } },
-        body: {
-          expected_version: taskDetail.lifecycle_version,
-          input: {
-            question_id: taskDetail.question.question_id,
-            expected_question_version: taskDetail.question.version,
-            answer: trimmed,
-          },
-        },
+      const res = await replyToThreadQuestion(client, {
+        threadId,
+        expectedLifecycleVersion: taskDetail.lifecycle_version,
+        questionId: taskDetail.question.question_id,
+        expectedQuestionVersion: taskDetail.question.version,
+        answer: trimmed,
       });
       dispatchTransient({ type: "SET_REPLY_ANSWER", value: "" });
       dispatchTransient({
@@ -806,7 +792,7 @@ export function InspectorDrawer({
           : "Reply sent; thread reopened.",
       });
       onTaskMutated();
-      await loadTaskDetail();
+      await refreshTaskDetail();
     } catch (err) {
       dispatchTransient({
         type: "SET_ACTION_FEEDBACK",
@@ -827,22 +813,13 @@ export function InspectorDrawer({
     setResolveBusy(true);
     dispatchTransient({ type: "SET_RESOLVE_FEEDBACK", value: null });
     try {
-      const trimmedNote = resolveNote.trim();
-      await client.post("/api/v1/executions/{execution}/actions/{action}/resolve", {
-        params: {
-          path: {
-            execution: resolvedExecutionId,
-            action: actionId,
-          },
-        },
-        body: {
-          expected_version: executionDetail.version,
-          input: {
-            expected_action_version: actionVersion,
-            decision,
-            ...(trimmedNote ? { note: trimmedNote } : {}),
-          },
-        },
+      await resolveRequestAction(client, {
+        executionId: resolvedExecutionId,
+        actionId,
+        expectedActionVersion: actionVersion,
+        expectedExecutionVersion: executionDetail.version,
+        decision,
+        note: resolveNote,
       });
       dispatchTransient({ type: "SET_RESOLVE_NOTE", value: "" });
       dispatchTransient({
@@ -851,7 +828,7 @@ export function InspectorDrawer({
       });
       onTaskMutated();
       await Promise.all([
-        loadTaskDetail(),
+        refreshTaskDetail(),
         loadExecutions(),
         loadExecutionDetail(resolvedExecutionId),
       ]);
@@ -897,7 +874,7 @@ export function InspectorDrawer({
         value: `Pipeline started (execution: ${res.execution_id}).`,
       });
       onTaskMutated();
-      await loadTaskDetail();
+      await refreshTaskDetail();
     } catch (err) {
       dispatchTransient({
         type: "SET_ACTION_FEEDBACK",
@@ -936,7 +913,7 @@ export function InspectorDrawer({
             className="size-6 text-muted-foreground"
             aria-label="Refresh inspector"
             onClick={() => {
-              void loadTaskDetail();
+              void refreshTaskDetail();
               if (activeTab === "executions") {
                 void loadExecutions();
                 if (selectedExecutionId) {
@@ -1777,70 +1754,76 @@ export function InspectorDrawer({
                     </div>
 
                     {/* Log Viewer */}
-                    {selectedActionId && (
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="inline-flex items-center gap-1 rounded-md bg-muted/60 p-0.5">
-                            {(["stdout", "stderr"] as const).map((stream) => (
-                              <button
-                                key={stream}
-                                type="button"
-                                onClick={() => setLogStream(stream)}
-                                className={cn(
-                                  "rounded px-2 py-0.5 font-mono text-[10px] transition-colors cursor-pointer",
-                                  logStream === stream
-                                    ? "bg-background text-foreground shadow-xs"
-                                    : "text-muted-foreground hover:text-foreground",
-                                )}
-                              >
-                                {stream}
-                              </button>
-                            ))}
-                          </div>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            className="h-6 px-2 text-[10px]"
-                            onClick={() => void loadExecutionLogs()}
-                            disabled={logsLoading}
-                          >
-                            <RefreshCw
-                              className={cn(
-                                "size-3",
-                                logsLoading && "animate-spin",
-                              )}
-                            />
-                            Reload
-                          </Button>
+                    {selectedActionId &&
+                      (isSelectedActionRequest ? (
+                        <div className="rounded-md border border-border/70 bg-muted/20 px-2.5 py-2 text-[11px] text-muted-foreground">
+                          Request actions are human approval gates and do not
+                          produce container stdout/stderr logs.
                         </div>
-
-                        {logsError ? (
-                          <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-200">
-                            {logsError}
-                          </div>
-                        ) : (
-                          <div className="overflow-hidden rounded-md border border-border bg-zinc-950/90">
-                            <div className="flex items-center justify-between border-b border-border/60 bg-muted/20 px-2.5 py-1 text-[10px] text-muted-foreground">
-                              <span className="inline-flex items-center gap-1 font-mono">
-                                <Terminal className="size-3" />
-                                {selectedActionId} · {logStream}
-                              </span>
-                              {logTruncated && (
-                                <span className="text-amber-300">
-                                  truncated
-                                </span>
-                              )}
+                      ) : (
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="inline-flex items-center gap-1 rounded-md bg-muted/60 p-0.5">
+                              {(["stdout", "stderr"] as const).map((stream) => (
+                                <button
+                                  key={stream}
+                                  type="button"
+                                  onClick={() => setLogStream(stream)}
+                                  className={cn(
+                                    "rounded px-2 py-0.5 font-mono text-[10px] transition-colors cursor-pointer",
+                                    logStream === stream
+                                      ? "bg-background text-foreground shadow-xs"
+                                      : "text-muted-foreground hover:text-foreground",
+                                  )}
+                                >
+                                  {stream}
+                                </button>
+                              ))}
                             </div>
-                            <pre className="max-h-72 overflow-auto p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-zinc-200">
-                              {logsLoading
-                                ? "Loading logs…"
-                                : logText || "(no log output)"}
-                            </pre>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-6 px-2 text-[10px]"
+                              onClick={() => void loadExecutionLogs()}
+                              disabled={logsLoading}
+                            >
+                              <RefreshCw
+                                className={cn(
+                                  "size-3",
+                                  logsLoading && "animate-spin",
+                                )}
+                              />
+                              Reload
+                            </Button>
                           </div>
-                        )}
-                      </div>
-                    )}
+
+                          {logsError ? (
+                            <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-200">
+                              {logsError}
+                            </div>
+                          ) : (
+                            <div className="overflow-hidden rounded-md border border-border bg-zinc-950/90">
+                              <div className="flex items-center justify-between border-b border-border/60 bg-muted/20 px-2.5 py-1 text-[10px] text-muted-foreground">
+                                <span className="inline-flex items-center gap-1 font-mono">
+                                  <Terminal className="size-3" />
+                                  {selectedActionId} · {logStream}
+                                </span>
+                                {logTruncated && (
+                                  <span className="text-amber-300">
+                                    truncated
+                                  </span>
+                                )}
+                              </div>
+                              <pre className="max-h-72 overflow-auto p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-zinc-200">
+                                {logsLoading
+                                  ? "Loading logs…"
+                                  : logText || "(no log output)"}
+                              </pre>
+                            </div>
+                          )}
+                        </div>
+                      ))}
                   </>
                 ) : null}
               </div>

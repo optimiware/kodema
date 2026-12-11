@@ -144,6 +144,7 @@ type threadRoomConfig struct {
 	Bus               thread.ThreadBus
 	Clock             Clock
 	IDs               threadFrameIDSource
+	Waker             threadTurnWakeRunner
 	KeepaliveInterval time.Duration
 	PollInterval      time.Duration
 }
@@ -164,6 +165,7 @@ type threadRoomHandler struct {
 	bus               thread.ThreadBus
 	clock             Clock
 	ids               threadFrameIDSource
+	waker             threadTurnWakeRunner
 	keepaliveInterval time.Duration
 	pollInterval      time.Duration
 
@@ -215,6 +217,7 @@ func newThreadRoomHandler(cfg threadRoomConfig) (*threadRoomHandler, error) {
 		bus:               cfg.Bus,
 		clock:             cfg.Clock,
 		ids:               cfg.IDs,
+		waker:             cfg.Waker,
 		keepaliveInterval: keepalive,
 		pollInterval:      pollInterval,
 		baseCtx:           baseCtx,
@@ -385,11 +388,24 @@ func (handler *threadRoomHandler) ServeThreadPublish(writer http.ResponseWriter,
 		writeHTTPError(writer, err)
 		return
 	}
-	writeThreadJSON(writer, api.ThreadPublishResult{
+	publishResult := api.ThreadPublishResult{
 		ID:  res.ID,
 		Seq: res.Seq,
 		TS:  now,
-	})
+	}
+	if handler.waker != nil {
+		wake := handler.waker.Wake(ctx, threadWakeInput{
+			Principal: principal,
+			Scope:     scope,
+			Thread:    taskView,
+			Frame:     frame,
+			Publish:   res,
+		})
+		publishResult.TriggeredExecutionID = wake.TriggeredExecutionID
+		publishResult.WakeStatus = wake.WakeStatus
+		publishResult.WakeReason = wake.WakeReason
+	}
+	writeThreadJSON(writer, publishResult)
 }
 
 // ServeThreadStream handles GET /api/v1/projects/{project}/threads/{thread}/stream.

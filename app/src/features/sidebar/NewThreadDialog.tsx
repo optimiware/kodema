@@ -32,6 +32,8 @@ export interface NewThreadDialogProps {
   onOpenChange: (open: boolean) => void;
   client: KodemaClient;
   projectId: string | null;
+  parentId?: string | null;
+  parentTitle?: string | null;
   onCreated: (threadId: string) => void;
 }
 
@@ -42,6 +44,8 @@ export function NewThreadDialog({
   onOpenChange,
   client,
   projectId,
+  parentId = null,
+  parentTitle = null,
   onCreated,
 }: NewThreadDialogProps) {
   const [title, setTitle] = useState("");
@@ -107,6 +111,7 @@ export function NewThreadDialog({
 
     const selectedPipeline =
       pipelineId !== NO_PIPELINE_VALUE ? pipelineId : undefined;
+    const normalizedParentId = parentId?.trim() || undefined;
 
     setSubmitting(true);
     setError(null);
@@ -122,6 +127,7 @@ export function NewThreadDialog({
                 ...(description.trim()
                   ? { description: description.trim() }
                   : {}),
+                ...(normalizedParentId ? { parent_id: normalizedParentId } : {}),
                 pipeline_id: selectedPipeline,
                 ...(parsedInputs.inputs ? { inputs: parsedInputs.inputs } : {}),
               },
@@ -140,6 +146,7 @@ export function NewThreadDialog({
               ...(description.trim()
                 ? { description: description.trim() }
                 : {}),
+              ...(normalizedParentId ? { parent_id: normalizedParentId } : {}),
               ...(selectedPipeline ? { pipeline_id: selectedPipeline } : {}),
               ...(parsedInputs.inputs ? { inputs: parsedInputs.inputs } : {}),
             },
@@ -166,11 +173,26 @@ export function NewThreadDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>New Thread</DialogTitle>
+          <DialogTitle>
+            {parentId ? "New Sub-thread" : "New Thread"}
+          </DialogTitle>
           <DialogDescription>
-            Create a thread room in project{" "}
-            <span className="font-mono text-foreground">{projectId}</span>,
-            optionally attaching or starting a pipeline.
+            {parentId ? (
+              <>
+                Create a sub-thread under{" "}
+                <span className="font-medium text-foreground">
+                  {parentTitle || parentId}
+                </span>{" "}
+                in project{" "}
+                <span className="font-mono text-foreground">{projectId}</span>.
+              </>
+            ) : (
+              <>
+                Create a thread room in project{" "}
+                <span className="font-mono text-foreground">{projectId}</span>,
+                optionally attaching or starting a pipeline.
+              </>
+            )}
           </DialogDescription>
         </DialogHeader>
 

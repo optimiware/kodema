@@ -1,3 +1,4 @@
+import type { KodemaClient } from "@kodema/sdk";
 import {
   AlertCircle,
   Bot,
@@ -8,23 +9,37 @@ import {
   FileCode2,
   FileDiff,
   Gavel,
+  HelpCircle,
   Loader2,
   RotateCcw,
   Sparkles,
+  Terminal,
   Trash2,
   XCircle,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { parseKvUri } from "@/features/inspector/kvUtils";
+import { decodeKvContent, parseKvUri } from "@/features/inspector/kvUtils";
 import { formatAuthorDisplay } from "@/lib/authorDisplay";
 import { cn } from "@/lib/utils";
 import { MarkdownBody } from "./MarkdownBody";
-import type { ThreadDisplayFrame } from "./threadState";
+import {
+  correlateTranscriptSteps,
+  formatAgentWorkSummary,
+  isUnifiedDiff,
+  parseDiffFrameMeta,
+  parseTurnTranscript,
+  type ThreadDisplayFrame,
+  type TurnTranscript,
+} from "./threadState";
+
+export { isUnifiedDiff, parseDiffFrameMeta };
 
 export interface ThreadFrameRowProps {
   frame: ThreadDisplayFrame;
+  client?: KodemaClient;
+  projectId?: string | null;
   currentPrincipalId?: string | null;
   onSelectKvRef: (kvUri: string) => void;
   onRetryOptimistic?: (frame: ThreadDisplayFrame) => void;
@@ -40,7 +55,7 @@ const AVATAR_COLORS = [
   "bg-violet-500/20 text-violet-300 border-violet-500/30",
 ];
 
-function colorClassForAuthor(author: string): string {
+export function colorClassForAuthor(author: string): string {
   let hash = 0;
   for (let i = 0; i < author.length; i += 1) {
     hash = (hash * 31 + author.charCodeAt(i)) >>> 0;
@@ -127,13 +142,11 @@ function DiffFrameCard({
 }) {
   const authorDisplay = formatAuthorDisplay(frame.author, currentPrincipalId);
   const [expanded, setExpanded] = useState(true);
-  const fileLabel =
-    frame.meta?.file || frame.meta?.path || frame.meta?.files || "Patch / Diff";
-  const additions = frame.meta?.additions;
-  const deletions = frame.meta?.deletions;
+  const diffMeta = parseDiffFrameMeta(frame.meta);
   const firstKvRef = frame.refs
     ?.map((r) => parseKvUri(r))
     .find((p) => p !== null);
+  const bodyIsUnifiedDiff = frame.body ? isUnifiedDiff(frame.body) : false;
 
   return (
     <div className="my-1.5 rounded-[2px] border border-border border-l-2 border-l-sky-400 bg-card px-3 py-2">
@@ -149,15 +162,20 @@ function DiffFrameCard({
             <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
           )}
           <FileDiff className="size-4 shrink-0 text-sky-400" />
-          <span className="truncate font-mono">{fileLabel}</span>
-          {additions && (
+          <span className="truncate font-mono">{diffMeta.label}</span>
+          {diffMeta.filesLabel && (
+            <Badge variant="outline" className="px-1.5 py-0 font-mono text-[10px]">
+              {diffMeta.filesLabel}
+            </Badge>
+          )}
+          {diffMeta.additions !== undefined && (
             <span className="font-mono text-[11px] text-emerald-400">
-              +{additions}
+              +{diffMeta.additions}
             </span>
           )}
-          {deletions && (
+          {diffMeta.deletions !== undefined && (
             <span className="font-mono text-[11px] text-rose-400">
-              -{deletions}
+              -{diffMeta.deletions}
             </span>
           )}
         </button>
@@ -186,7 +204,14 @@ function DiffFrameCard({
 
       {expanded && (
         <div className="mt-2.5 space-y-2">
-          {frame.body && <DiffPreviewLines body={frame.body} />}
+          {frame.body &&
+            (bodyIsUnifiedDiff ? (
+              <DiffPreviewLines body={frame.body} />
+            ) : (
+              <p className="text-xs leading-relaxed text-muted-foreground break-words">
+                {frame.body}
+              </p>
+            ))}
           <RefChips refs={frame.refs} onSelectKvRef={onSelectKvRef} />
         </div>
       )}
@@ -419,11 +444,79 @@ function DecisionBanner({
 
 export function ThreadFrameRow({
   frame,
+  client,
+  projectId,
   currentPrincipalId,
   onSelectKvRef,
   onRetryOptimistic,
   onDismissOptimistic,
 }: ThreadFrameRowProps) {
+  const [workExpanded, setWorkExpanded] = useState(false);
+  const [transcript, setTranscript] = useState<TurnTranscript | null>(null);
+  const [transcriptLoading, setTranscriptLoading] = useState(false);
+  const [transcriptError, setTranscriptError] = useState<string | null>(null);
+  const transcriptLoadedRef = useRef(false);
+  const transcriptAbortRef = useRef<AbortController | null>(null);
+
+  const isAgent = frame.kind === "agent";
+  const workSummary = isAgent ? formatAgentWorkSummary(frame.meta) : null;
+  const transcriptKvRef = isAgent
+    ? (frame.refs?.map((r) => parseKvUri(r)).find((p) => p !== null) ?? null)
+    : null;
+
+  useEffect(() => {
+    return () => {
+      transcriptAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!workExpanded || !transcriptKvRef || !client || !projectId) {
+      return;
+    }
+    if (transcriptLoadedRef.current) {
+      return;
+    }
+
+    transcriptAbortRef.current?.abort();
+    const controller = new AbortController();
+    transcriptAbortRef.current = controller;
+    setTranscriptLoading(true);
+    setTranscriptError(null);
+
+    const load = async () => {
+      try {
+        const res = await client.get("/api/v1/projects/{project}/kv/{key}", {
+          params: {
+            path: {
+              project: projectId,
+              key: transcriptKvRef.apiKey,
+            },
+          },
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        const parsed = parseTurnTranscript(decodeKvContent(res));
+        if (!parsed) {
+          setTranscriptError("Transcript payload is not valid JSON.");
+          return;
+        }
+        transcriptLoadedRef.current = true;
+        setTranscript(parsed);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setTranscriptError(
+          err instanceof Error ? err.message : "Failed to load transcript",
+        );
+      } finally {
+        if (!controller.signal.aborted) {
+          setTranscriptLoading(false);
+        }
+      }
+    };
+    void load();
+  }, [workExpanded, transcriptKvRef, client, projectId]);
+
   if (frame.kind === "diff") {
     return (
       <DiffFrameCard
@@ -452,14 +545,17 @@ export function ThreadFrameRow({
     );
   }
 
-  const isAgent = frame.kind === "agent";
   const isPrompt = frame.kind === "prompt";
+  const isQuestion = frame.meta?.event?.trim().toLowerCase() === "thread.question";
   const authorDisplay = formatAuthorDisplay(frame.author, currentPrincipalId);
+
+  const promptQualifier = frame.meta?.mode || frame.meta?.intent;
 
   return (
     <div
       className={cn(
         "group flex gap-3 border-b border-border/40 px-2 py-3 transition-colors hover:bg-card/60",
+        isQuestion && "rounded-[2px] border-l-2 border-l-amber-400 bg-amber-500/5",
         frame.pending && !frame.failed && "opacity-75",
         frame.failed && "border-l-2 border-l-destructive bg-destructive/5",
       )}
@@ -471,7 +567,7 @@ export function ThreadFrameRow({
           "mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-[3px] border text-[10px] font-semibold",
           isAgent
             ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
-            : "border-border bg-secondary text-muted-foreground",
+            : colorClassForAuthor(frame.author),
         )}
       >
         {isAgent ? <Bot className="size-3.5" /> : authorDisplay.initials}
@@ -494,9 +590,17 @@ export function ThreadFrameRow({
             </Badge>
           )}
 
+          {isQuestion && (
+            <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
+              <HelpCircle className="size-2.5" />
+              question
+              {frame.meta?.assignment ? ` → ${frame.meta.assignment}` : ""}
+            </Badge>
+          )}
+
           {isPrompt && (
             <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
-              {frame.meta?.intent ? `prompt:${frame.meta.intent}` : "prompt"}
+              {promptQualifier ? `prompt:${promptQualifier}` : "prompt"}
             </Badge>
           )}
 
@@ -533,6 +637,99 @@ export function ThreadFrameRow({
             </span>
           )}
         </div>
+
+        {/* Durable Agent Turn Summary (collapsed by default, lazy KV transcript load) */}
+        {isAgent && workSummary && (
+          <div className="mt-1.5">
+            <button
+              type="button"
+              onClick={() => setWorkExpanded((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 rounded-[2px] border border-border/70 bg-muted/30 px-2 py-0.5 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+            >
+              {workExpanded ? (
+                <ChevronDown className="size-3 shrink-0" />
+              ) : (
+                <ChevronRight className="size-3 shrink-0" />
+              )}
+              <span>{workSummary}</span>
+            </button>
+
+            {workExpanded && (
+              <div className="mt-1.5 rounded-[2px] border border-border/70 bg-background/80 px-2.5 py-2 text-[11px]">
+                {transcriptLoading ? (
+                  <div className="flex items-center gap-1.5 font-mono text-muted-foreground">
+                    <Loader2 className="size-3 animate-spin" />
+                    Loading transcript…
+                  </div>
+                ) : transcriptError ? (
+                  <div className="flex items-center justify-between gap-2 font-mono text-rose-300">
+                    <span className="truncate">{transcriptError}</span>
+                    {transcriptKvRef && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectKvRef(transcriptKvRef.uri)}
+                        className="shrink-0 text-sky-300 hover:underline cursor-pointer"
+                      >
+                        Inspect raw
+                      </button>
+                    )}
+                  </div>
+                ) : transcript?.steps && transcript.steps.length > 0 ? (
+                  <div className="max-h-48 space-y-1 overflow-auto font-mono">
+                    {correlateTranscriptSteps(transcript.steps).map((step) => {
+                      const status = step.status.toLowerCase();
+                      const isErr = status === "error" || step.phase === "error";
+                      const isOk = status === "ok" || step.phase === "tool_result";
+                      return (
+                        <div
+                          key={step.id}
+                          className="flex items-start gap-1.5 text-[11px]"
+                        >
+                          {isErr ? (
+                            <XCircle className="mt-0.5 size-3 shrink-0 text-rose-400" />
+                          ) : isOk ? (
+                            <CheckCircle2 className="mt-0.5 size-3 shrink-0 text-emerald-400" />
+                          ) : (
+                            <Terminal className="mt-0.5 size-3 shrink-0 text-muted-foreground" />
+                          )}
+                          <span className="shrink-0 font-semibold text-foreground/90">
+                            {step.tool || step.phase}
+                          </span>
+                          {step.detail && (
+                            <span className="min-w-0 truncate text-muted-foreground">
+                              {step.detail}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : transcript?.tool_summary && transcript.tool_summary.length > 0 ? (
+                  <div className="max-h-48 space-y-1 overflow-auto font-mono text-muted-foreground">
+                    {transcript.tool_summary.map((line, idx) => (
+                      <div key={idx} className="truncate">
+                        • {line}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2 font-mono text-muted-foreground">
+                    <span>No step transcript attached.</span>
+                    {transcriptKvRef && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectKvRef(transcriptKvRef.uri)}
+                        className="shrink-0 text-sky-300 hover:underline cursor-pointer"
+                      >
+                        Open artifact
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {frame.body && (
           <div className="mt-1">

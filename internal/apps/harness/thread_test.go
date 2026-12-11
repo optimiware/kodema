@@ -2,9 +2,11 @@ package harness
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -978,4 +980,352 @@ func TestAdapterThreadMaxSteersPerTurnIgnoresExcessAndCompletes(t *testing.T) {
 		t.Fatalf("resolves = %+v; want single DecisionPass", h.resolves)
 	}
 	h.mu.Unlock()
+}
+
+type advanceableClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *advanceableClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *advanceableClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+func TestAdapterThreadLiveActivityFramesTurnStatsAndTranscript(t *testing.T) {
+	h, now := setupThreadTestFixture(t, "task-act-1", "exec-act-1", "act-act-1", ModeChat, "")
+	clk := &advanceableClock{now: now}
+	threadCli := &fakeHarnessThreadClient{}
+
+	drv := &fakeDriver{
+		name: "claude",
+		fn: func(_ context.Context, _ TurnRequest, onEvent func(TurnEvent)) (TurnResult, error) {
+			onEvent(TurnEvent{Type: TurnEventSession, SessionID: "sess-act-1"})
+			onEvent(TurnEvent{
+				Type:      TurnEventProgress,
+				SessionID: "sess-act-1",
+				Message:   "inspecting repo with token=sk-secretprogress1234567890",
+			})
+			clk.Advance(250 * time.Millisecond)
+			onEvent(TurnEvent{
+				Type:      TurnEventToolUse,
+				SessionID: "sess-act-1",
+				ToolName:  "Read",
+				ToolID:    "tool-1",
+				Message:   "README.md",
+			})
+			onEvent(TurnEvent{
+				Type:      TurnEventToolResult,
+				SessionID: "sess-act-1",
+				ToolName:  "Read",
+				ToolID:    "tool-1",
+				IsError:   false,
+				Message:   "read 42 lines",
+			})
+			clk.Advance(400 * time.Millisecond)
+			onEvent(TurnEvent{
+				Type:      TurnEventToolUse,
+				SessionID: "sess-act-1",
+				ToolName:  "Bash",
+				ToolID:    "tool-2",
+				Message:   "curl -H 'Authorization: Bearer secret-cmd-token-999' https://example.com",
+			})
+			// Omit ToolName on tool_result (Claude driver pattern) to verify ToolID correlation.
+			onEvent(TurnEvent{
+				Type:      TurnEventToolResult,
+				SessionID: "sess-act-1",
+				ToolID:    "tool-2",
+				IsError:   true,
+				Message:   "exit status 1",
+			})
+			clk.Advance(500 * time.Millisecond)
+			onEvent(TurnEvent{
+				Type:      TurnEventToolUse,
+				SessionID: "sess-act-1",
+				ToolName:  "sandbox.bash",
+				ToolID:    "tool-3",
+				Message:   "go test ./...",
+			})
+			onEvent(TurnEvent{
+				Type:      TurnEventToolResult,
+				SessionID: "sess-act-1",
+				ToolName:  "sandbox.bash",
+				ToolID:    "tool-3",
+				IsError:   false,
+			})
+			clk.Advance(300 * time.Millisecond)
+			onEvent(TurnEvent{
+				Type:      TurnEventError,
+				SessionID: "sess-act-1",
+				Message:   "transient warning hturn.0123456789abcdef0123456789abcdef",
+			})
+			return TurnResult{
+				SessionID:   "sess-act-1",
+				Text:        "Inspection complete.",
+				ToolSummary: []string{"Read", "Bash", "sandbox.bash"},
+			}, nil
+		},
+	}
+
+	store, err := NewFileStateStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStateStore: %v", err)
+	}
+	adapter, err := NewAdapter(AdapterConfig{
+		Kind:      servicekit.KindClaude,
+		ServiceID: id.PrincipalID("codex-svc"),
+		TenantID:  id.TenantID("tenant-1"),
+		ProjectID: id.ProjectID("proj-1"),
+		Handler:   h,
+		Thread:    threadCli,
+		Driver:    drv,
+		Store:     store,
+		Clock:     clk,
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+
+	if err := adapter.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	threadCli.assertAllStreamsClosed(t)
+
+	var (
+		activities []api.ThreadPublishRequest
+		agentReqs  []api.ThreadPublishRequest
+	)
+	for _, pub := range threadCli.snapshotPublished() {
+		if pub.Ephemeral {
+			if err := pub.Request.Validate(true); err != nil {
+				t.Fatalf("ephemeral frame failed Validate(true): %v (%+v)", err, pub.Request)
+			}
+			if pub.Request.Kind == api.ThreadLiveKindActivity {
+				activities = append(activities, pub.Request)
+			}
+		} else {
+			if err := pub.Request.Validate(false); err != nil {
+				t.Fatalf("durable frame failed Validate(false): %v (%+v)", err, pub.Request)
+			}
+			if pub.Request.Kind == api.ThreadKindAgent {
+				agentReqs = append(agentReqs, pub.Request)
+			}
+		}
+	}
+
+	if len(activities) != 8 {
+		t.Fatalf("activity frames = %d; want 8 (%+v)", len(activities), activities)
+	}
+	type wantAct struct {
+		phase  string
+		tool   string
+		toolID string
+		status string
+		seq    string
+	}
+	wantActs := []wantAct{
+		{"progress", "", "", "running", "1"},
+		{"tool_use", "Read", "tool-1", "running", "2"},
+		{"tool_result", "Read", "tool-1", "ok", "3"},
+		{"tool_use", "Bash", "tool-2", "running", "4"},
+		{"tool_result", "Bash", "tool-2", "error", "5"},
+		{"tool_use", "sandbox.bash", "tool-3", "running", "6"},
+		{"tool_result", "sandbox.bash", "tool-3", "ok", "7"},
+		{"error", "", "", "error", "8"},
+	}
+	for i, want := range wantActs {
+		got := activities[i]
+		if got.Meta["execution_id"] != "exec-act-1" || got.Meta["action_id"] != "act-act-1" || got.Meta["mode"] != "chat" {
+			t.Fatalf("activity[%d] correlation meta = %+v", i, got.Meta)
+		}
+		if got.Meta["phase"] != want.phase ||
+			got.Meta["tool"] != want.tool ||
+			got.Meta["tool_id"] != want.toolID ||
+			got.Meta["status"] != want.status ||
+			got.Meta["seq"] != want.seq {
+			t.Fatalf("activity[%d] meta = %+v; want %+v", i, got.Meta, want)
+		}
+		for _, secret := range []string{"sk-secretprogress1234567890", "secret-cmd-token-999", "0123456789abcdef0123456789abcdef"} {
+			if strings.Contains(got.Body, secret) {
+				t.Fatalf("activity[%d] body leaked secret %q: %q", i, secret, got.Body)
+			}
+		}
+	}
+	if !strings.Contains(activities[0].Body, "[REDACTED]") || !strings.Contains(activities[3].Body, "[REDACTED]") || !strings.Contains(activities[7].Body, "[REDACTED]") {
+		t.Fatalf("expected secret redaction markers in activity bodies: [0]=%q [3]=%q [7]=%q", activities[0].Body, activities[3].Body, activities[7].Body)
+	}
+
+	// Verify durable agent frame meta includes execution_id, duration_ms, tool_count, command_count.
+	if len(agentReqs) != 1 {
+		t.Fatalf("agent frames = %d; want 1", len(agentReqs))
+	}
+	agent := agentReqs[0]
+	if agent.Meta["execution_id"] != "exec-act-1" ||
+		agent.Meta["duration_ms"] != "1450" ||
+		agent.Meta["tool_count"] != "3" ||
+		agent.Meta["command_count"] != "2" ||
+		agent.Meta["mode"] != "chat" ||
+		agent.Meta["session_id"] != "sess-act-1" {
+		t.Fatalf("agent.Meta = %+v; want execution_id=exec-act-1 duration_ms=1450 tool_count=3 command_count=2", agent.Meta)
+	}
+
+	// Verify persisted KV TurnTranscript contains metrics and redacted steps.
+	h.mu.Lock()
+	kvPuts := append([]recordedKVPut(nil), h.kvPuts...)
+	h.mu.Unlock()
+	if len(kvPuts) != 1 {
+		t.Fatalf("kvPuts = %d; want 1", len(kvPuts))
+	}
+	rawTranscript := string(kvPuts[0].Data)
+	for _, secret := range []string{"sk-secretprogress1234567890", "secret-cmd-token-999", "0123456789abcdef0123456789abcdef"} {
+		if strings.Contains(rawTranscript, secret) {
+			t.Fatalf("KV transcript leaked secret %q: %s", secret, rawTranscript)
+		}
+	}
+	var tr TurnTranscript
+	if err := json.Unmarshal(kvPuts[0].Data, &tr); err != nil {
+		t.Fatalf("json.Unmarshal(TurnTranscript): %v", err)
+	}
+	if tr.DurationMs != 1450 || tr.ToolCount != 3 || tr.CommandCount != 2 {
+		t.Fatalf("TurnTranscript stats = (duration=%d, tools=%d, commands=%d); want (1450, 3, 2)",
+			tr.DurationMs, tr.ToolCount, tr.CommandCount)
+	}
+	if len(tr.Steps) != 8 {
+		t.Fatalf("len(TurnTranscript.Steps) = %d; want 8", len(tr.Steps))
+	}
+	for i, step := range tr.Steps {
+		if step.Seq != i+1 {
+			t.Fatalf("Steps[%d].Seq = %d; want %d", i, step.Seq, i+1)
+		}
+		if _, err := time.Parse(time.RFC3339, step.TS); err != nil {
+			t.Fatalf("Steps[%d].TS = %q is not valid RFC3339: %v", i, step.TS, err)
+		}
+	}
+	if tr.Steps[4].Tool != "Bash" || tr.Steps[4].Status != "error" || tr.Steps[4].Phase != "tool_result" {
+		t.Fatalf("Steps[4] = %+v; want correlated Bash error tool_result", tr.Steps[4])
+	}
+}
+
+func TestAdapterThreadActivityCappedAtMaxLiveStreamEventsAndTranscriptStepsCappedAt200(t *testing.T) {
+	h, now := setupThreadTestFixture(t, "task-cap-1", "exec-cap-1", "act-cap-1", ModeChat, "")
+	threadCli := &fakeHarnessThreadClient{}
+
+	const totalToolUses = 240
+	drv := &fakeDriver{
+		name: "codex",
+		fn: func(_ context.Context, _ TurnRequest, onEvent func(TurnEvent)) (TurnResult, error) {
+			onEvent(TurnEvent{Type: TurnEventSession, SessionID: "sess-cap-1"})
+			for i := 1; i <= totalToolUses; i++ {
+				tool := "Read"
+				if i%2 == 0 {
+					tool = "bash"
+				}
+				onEvent(TurnEvent{
+					Type:      TurnEventToolUse,
+					SessionID: "sess-cap-1",
+					ToolName:  tool,
+					ToolID:    "call-" + strconv.Itoa(i),
+					Message:   "step " + strconv.Itoa(i),
+				})
+			}
+			return TurnResult{SessionID: "sess-cap-1", Text: "Done."}, nil
+		},
+	}
+
+	store, err := NewFileStateStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStateStore: %v", err)
+	}
+	adapter, err := NewAdapter(AdapterConfig{
+		ServiceID: id.PrincipalID("codex-svc"),
+		TenantID:  id.TenantID("tenant-1"),
+		ProjectID: id.ProjectID("proj-1"),
+		Handler:   h,
+		Thread:    threadCli,
+		Driver:    drv,
+		Store:     store,
+		Clock:     fixedClock{now: now},
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+
+	if err := adapter.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	threadCli.assertAllStreamsClosed(t)
+
+	var (
+		activities []api.ThreadPublishRequest
+		agentReqs  []api.ThreadPublishRequest
+	)
+	for _, pub := range threadCli.snapshotPublished() {
+		if pub.Ephemeral && pub.Request.Kind == api.ThreadLiveKindActivity {
+			if err := pub.Request.Validate(true); err != nil {
+				t.Fatalf("activity frame failed Validate(true): %v", err)
+			}
+			activities = append(activities, pub.Request)
+		}
+		if !pub.Ephemeral && pub.Request.Kind == api.ThreadKindAgent {
+			agentReqs = append(agentReqs, pub.Request)
+		}
+	}
+
+	if len(activities) != maxLiveStreamEvents {
+		t.Fatalf("published activity frames = %d; want cap %d", len(activities), maxLiveStreamEvents)
+	}
+	if activities[0].Meta["seq"] != "1" || activities[len(activities)-1].Meta["seq"] != strconv.Itoa(maxLiveStreamEvents) {
+		t.Fatalf("activity seq bounds = [%q .. %q]; want [1 .. %d]",
+			activities[0].Meta["seq"], activities[len(activities)-1].Meta["seq"], maxLiveStreamEvents)
+	}
+
+	// Verify observation.custom tool_use events are also capped at maxLiveStreamEvents.
+	h.mu.Lock()
+	var progressToolUses int
+	for _, ev := range h.events {
+		if strings.Contains(string(ev.Data), `"phase":"tool_use"`) {
+			progressToolUses++
+		}
+	}
+	kvPuts := append([]recordedKVPut(nil), h.kvPuts...)
+	h.mu.Unlock()
+	if progressToolUses != maxLiveStreamEvents {
+		t.Fatalf("publishProgress tool_use events = %d; want cap %d", progressToolUses, maxLiveStreamEvents)
+	}
+
+	// Durable agent frame and KV transcript retain true uncapped counts while capping Steps at 200.
+	if len(agentReqs) != 1 {
+		t.Fatalf("agent frames = %d; want 1", len(agentReqs))
+	}
+	if agentReqs[0].Meta["tool_count"] != strconv.Itoa(totalToolUses) || agentReqs[0].Meta["command_count"] != strconv.Itoa(totalToolUses/2) {
+		t.Fatalf("agent Meta counts = %+v; want tool_count=%d command_count=%d",
+			agentReqs[0].Meta, totalToolUses, totalToolUses/2)
+	}
+	if len(kvPuts) != 1 {
+		t.Fatalf("kvPuts = %d; want 1", len(kvPuts))
+	}
+	var tr TurnTranscript
+	if err := json.Unmarshal(kvPuts[0].Data, &tr); err != nil {
+		t.Fatalf("json.Unmarshal(TurnTranscript): %v", err)
+	}
+	if tr.ToolCount != totalToolUses || tr.CommandCount != totalToolUses/2 {
+		t.Fatalf("transcript counts = (tools=%d, commands=%d); want (%d, %d)",
+			tr.ToolCount, tr.CommandCount, totalToolUses, totalToolUses/2)
+	}
+	if len(tr.Steps) != MaxTranscriptSteps {
+		t.Fatalf("len(transcript.Steps) = %d; want cap %d", len(tr.Steps), MaxTranscriptSteps)
+	}
+	if tr.Steps[0].Seq != 1 || tr.Steps[len(tr.Steps)-1].Seq != MaxTranscriptSteps {
+		t.Fatalf("transcript step seq range = [%d..%d]; want [1..%d]",
+			tr.Steps[0].Seq, tr.Steps[len(tr.Steps)-1].Seq, MaxTranscriptSteps)
+	}
 }

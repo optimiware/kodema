@@ -37,6 +37,8 @@ describe("#140 Thread Room network helpers", () => {
       id: frameId,
       seq: 7,
       ts: "2026-12-09T12:00:01Z",
+      triggered_execution_id: "exec_99",
+      wake_status: "started",
     };
 
     const client = new KodemaClient({
@@ -146,6 +148,13 @@ describe("#140 Thread Room network helpers", () => {
       ts: "2026-12-09T12:00:02Z",
       body: "Checking logs...",
     };
+    const liveActivity: LiveFrame = {
+      kind: "activity",
+      author: "execution/exec-1",
+      ts: "2026-12-09T12:00:03Z",
+      body: "go test ./...",
+      meta: { phase: "tool_use", tool: "bash", status: "running" },
+    };
     const frame2: ThreadFrame = {
       id: "frm_2",
       seq: 12,
@@ -166,6 +175,7 @@ describe("#140 Thread Room network helpers", () => {
               `id: 11\nevent: frame\ndata: ${JSON.stringify(frame1)}\n\n` +
                 `event: caught_up\ndata: {"last_seq":11}\n\n` +
                 `event: live\ndata: ${JSON.stringify(live1)}\n\n` +
+                `event: live\ndata: ${JSON.stringify(liveActivity)}\n\n` +
                 `event: live_overflow\ndata: {"dropped":3}\n\n`,
             ),
             {
@@ -212,7 +222,7 @@ describe("#140 Thread Room network helpers", () => {
       last_seq: 12,
     };
 
-    assert.equal(events.length, 6);
+    assert.equal(events.length, 7);
     assert.deepEqual(events[0], { type: "frame", frame: frame1, id: "11" });
     assert.deepEqual(events[1], {
       type: "caught_up",
@@ -221,15 +231,16 @@ describe("#140 Thread Room network helpers", () => {
       raw: { last_seq: 11 },
     });
     assert.deepEqual(events[2], { type: "live", live: live1, id: "11" });
-    assert.deepEqual(events[3], {
+    assert.deepEqual(events[3], { type: "live", live: liveActivity, id: "11" });
+    assert.deepEqual(events[4], {
       type: "live_overflow",
       dropped: 3,
       id: "11",
       raw: { dropped: 3 },
     });
-    assert.deepEqual(events[4], { type: "frame", frame: frame2, id: "12" });
-    assert.equal(events[5]!.type, "settled");
-    assert.deepEqual(events[5], {
+    assert.deepEqual(events[5], { type: "frame", frame: frame2, id: "12" });
+    assert.equal(events[6]!.type, "settled");
+    assert.deepEqual(events[6], {
       type: "settled",
       id: "12",
       settled: expectedSettled,

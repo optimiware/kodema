@@ -32,8 +32,10 @@ import { NewThreadDialog } from "./NewThreadDialog";
 import {
   INITIAL_SIDEBAR_TASKS_STATE,
   filterSidebarThreads,
+  getSidebarInboxPill,
   getSidebarThreadIndicators,
   groupSidebarThreadsHierarchy,
+  isInboxSidebarThread,
   isSettledThreadState,
   sidebarThreadsReducer,
   type InboxItem,
@@ -43,6 +45,11 @@ import {
   type TaskFilterTab,
   type ThreadSummaryView,
 } from "./sidebarState";
+
+export interface SubthreadParentTarget {
+  parentId: string;
+  parentTitle: string;
+}
 
 export interface SidebarProps {
   client: KodemaClient;
@@ -54,6 +61,9 @@ export interface SidebarProps {
   onSelectTask: (task: SidebarThreadItem | null) => void;
   taskRefreshNonce: number;
   onProjectEvent?: (event: StreamEvent) => void;
+  onTasksChange?: (tasks: readonly SidebarThreadItem[]) => void;
+  subthreadTarget?: SubthreadParentTarget | null;
+  onSubthreadTargetClear?: () => void;
 }
 
 export function Sidebar({
@@ -66,6 +76,9 @@ export function Sidebar({
   onSelectTask,
   taskRefreshNonce,
   onProjectEvent,
+  onTasksChange,
+  subthreadTarget = null,
+  onSubthreadTargetClear,
 }: SidebarProps) {
   const [projects, setProjects] = useState<ProjectView[]>([]);
   const [projectsLoading, setProjectsLoading] = useState(false);
@@ -81,6 +94,19 @@ export function Sidebar({
   const [sseStatus, setSseStatus] = useState<ProjectSseStatus>("idle");
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
+  const [dialogParent, setDialogParent] =
+    useState<SubthreadParentTarget | null>(null);
+
+  useEffect(() => {
+    if (subthreadTarget) {
+      setDialogParent(subthreadTarget);
+      setNewTaskOpen(true);
+    }
+  }, [subthreadTarget]);
+
+  useEffect(() => {
+    onTasksChange?.(tasks);
+  }, [tasks, onTasksChange]);
 
   const selectedProjectIdRef = useRef<string | null>(selectedProjectId);
   selectedProjectIdRef.current = selectedProjectId;
@@ -298,16 +324,20 @@ export function Sidebar({
   }, [client, connected, selectedProjectId]);
 
   const counts = useMemo(() => {
+    let inbox = 0;
     let active = 0;
     let settled = 0;
     for (const t of tasks) {
+      if (isInboxSidebarThread(t)) {
+        inbox += 1;
+      }
       if (isSettledThreadState(t.state)) {
         settled += 1;
       } else {
         active += 1;
       }
     }
-    return { all: tasks.length, active, settled };
+    return { all: tasks.length, inbox, active, settled };
   }, [tasks]);
 
   const visibleTasks = useMemo(
@@ -423,7 +453,11 @@ export function Sidebar({
           aria-label="New thread"
           title="New thread"
           disabled={!connected || !selectedProjectId}
-          onClick={() => setNewTaskOpen(true)}
+          onClick={() => {
+            setDialogParent(null);
+            onSubthreadTargetClear?.();
+            setNewTaskOpen(true);
+          }}
         >
           <Plus className="size-3.5" />
         </Button>
@@ -443,10 +477,11 @@ export function Sidebar({
           />
         </div>
 
-        <div className="grid grid-cols-3 text-[11px]">
+        <div className="grid grid-cols-4 text-[11px]">
           {(
             [
               ["all", "All", counts.all],
+              ["inbox", "Inbox", counts.inbox],
               ["active", "Active", counts.active],
               ["settled", "Settled", counts.settled],
             ] as const
@@ -463,7 +498,16 @@ export function Sidebar({
               )}
             >
               <span>{label}</span>
-              <span className="font-mono text-[10px] opacity-60">{count}</span>
+              <span
+                className={cn(
+                  "font-mono text-[10px]",
+                  tabKey === "inbox" && count > 0
+                    ? "text-amber-400"
+                    : "opacity-60",
+                )}
+              >
+                {count}
+              </span>
             </button>
           ))}
         </div>
@@ -503,7 +547,9 @@ export function Sidebar({
                 isWaitingQuestion,
                 isWaitingApproval,
               } = getSidebarThreadIndicators(task);
+              const inboxPill = getSidebarInboxPill(task);
               const isWaiting = isWaitingApproval || isWaitingQuestion;
+              const isFailedRetry = Boolean(task.hasFailedRetryInbox);
               return (
                 <button
                   key={task.thread_id}
@@ -525,22 +571,28 @@ export function Sidebar({
                     <span
                       title={
                         isWaitingApproval
-                          ? "Waiting for approval gate"
+                          ? task.hasStaleRequest
+                            ? "Waiting for approval gate (stale)"
+                            : "Waiting for approval gate"
                           : isWaitingQuestion
                             ? "Waiting for reply"
-                            : showRunningPulse
-                              ? `Active execution: ${task.current_execution}`
-                              : task.state
+                            : isFailedRetry
+                              ? "Failed run — retry available"
+                              : showRunningPulse
+                                ? `Active execution: ${task.current_execution}`
+                                : task.state
                       }
                       className={cn(
                         "size-1.5 shrink-0 rounded-full",
                         isWaiting
                           ? "bg-amber-400"
-                          : showRunningPulse
-                            ? "bg-emerald-400 animate-pulse"
-                            : settled
-                              ? "bg-muted-foreground/30"
-                              : "bg-muted-foreground/60",
+                          : isFailedRetry
+                            ? "bg-rose-400"
+                            : showRunningPulse
+                              ? "bg-emerald-400 animate-pulse"
+                              : settled
+                                ? "bg-muted-foreground/30"
+                                : "bg-muted-foreground/60",
                       )}
                     />
                     <span
@@ -548,7 +600,7 @@ export function Sidebar({
                         "truncate text-xs",
                         task.unreadCount > 0 && !isSelected
                           ? "font-semibold text-foreground"
-                          : settled
+                          : settled && !isFailedRetry
                             ? "text-muted-foreground"
                             : "font-normal",
                       )}
@@ -563,21 +615,33 @@ export function Sidebar({
                         {task.unreadCount > 99 ? "99+" : task.unreadCount}
                       </span>
                     )}
-                    {isWaitingApproval ? (
+                    {inboxPill?.stale && (
                       <span
-                        title="Pending pipeline approval gate"
-                        className="font-mono text-[10px] text-amber-400"
+                        title="Pending approval target has moved (stale)"
+                        className="rounded-[2px] border border-rose-500/40 bg-rose-500/15 px-1 py-0.5 font-mono text-[9px] leading-none text-rose-300"
                       >
-                        approval
+                        stale
                       </span>
-                    ) : isWaitingQuestion ? (
+                    )}
+                    {inboxPill && (
                       <span
-                        title="Waiting for reply"
-                        className="font-mono text-[10px] text-amber-400"
+                        title={
+                          inboxPill.label === "approve"
+                            ? "Pending pipeline approval gate"
+                            : inboxPill.label === "reply"
+                              ? "Waiting for reply"
+                              : "Failed run — retry available"
+                        }
+                        className={cn(
+                          "font-mono text-[10px]",
+                          inboxPill.label === "retry"
+                            ? "text-rose-400"
+                            : "text-amber-400",
+                        )}
                       >
-                        wait
+                        {inboxPill.label}
                       </span>
-                    ) : null}
+                    )}
                   </div>
                 </button>
               );
@@ -588,9 +652,17 @@ export function Sidebar({
 
       <NewThreadDialog
         open={newTaskOpen}
-        onOpenChange={setNewTaskOpen}
+        onOpenChange={(open) => {
+          setNewTaskOpen(open);
+          if (!open) {
+            setDialogParent(null);
+            onSubthreadTargetClear?.();
+          }
+        }}
         client={client}
         projectId={selectedProjectId}
+        parentId={dialogParent?.parentId ?? null}
+        parentTitle={dialogParent?.parentTitle ?? null}
         onCreated={(threadId) => void handleTaskCreated(threadId)}
       />
     </aside>

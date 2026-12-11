@@ -1,10 +1,20 @@
 import type { PostThreadFrameInput, ThreadFrameKind } from "@kodema/sdk";
 
+export type SlashCommandName =
+  | "/chat"
+  | "/plan"
+  | "/implement"
+  | "/fix"
+  | "/ask"
+  | "/steer"
+  | "/pause";
+
 export interface SlashCommandSpec {
-  command: "/chat" | "/steer" | "/pause";
+  command: SlashCommandName;
   label: string;
   description: string;
-  kind: ThreadFrameKind;
+  kind: ThreadFrameKind | "ask";
+  activeRunOnly?: boolean;
 }
 
 export const SLASH_COMMANDS: readonly SlashCommandSpec[] = [
@@ -15,24 +25,150 @@ export const SLASH_COMMANDS: readonly SlashCommandSpec[] = [
     kind: "chat",
   },
   {
+    command: "/plan",
+    label: "/plan",
+    description: "Prompt an agent in planning mode",
+    kind: "prompt",
+  },
+  {
+    command: "/implement",
+    label: "/implement",
+    description: "Prompt an agent in implementation mode",
+    kind: "prompt",
+  },
+  {
+    command: "/fix",
+    label: "/fix",
+    description: "Prompt an agent in bug-fix mode",
+    kind: "prompt",
+  },
+  {
+    command: "/ask",
+    label: "/ask @assignee <question>",
+    description: "Ask a blocking question assigned to a role or service",
+    kind: "ask",
+  },
+  {
     command: "/steer",
     label: "/steer",
     description: "Send a high-priority steering prompt to active agents",
     kind: "prompt",
+    activeRunOnly: true,
   },
   {
     command: "/pause",
     label: "/pause",
     description: "Request agents to pause and await reviewer guidance",
     kind: "prompt",
+    activeRunOnly: true,
   },
 ];
+
+export const STANDARD_ROLE_MENTIONS = [
+  "role/reviewer",
+  "role/operator",
+  "role/engineer",
+] as const;
+
+export type MentionCategory = "agents" | "people" | "roles";
+
+export interface MentionOption {
+  handle: string;
+  label: string;
+  category: MentionCategory;
+}
+
+export interface MentionGroup {
+  category: MentionCategory;
+  title: "Agents" | "People" | "Roles";
+  options: MentionOption[];
+}
+
+export function classifyMentionHandle(handle: string): MentionCategory {
+  const lower = handle.trim().toLowerCase();
+  if (lower.startsWith("service/") || lower.startsWith("agent/")) {
+    return "agents";
+  }
+  if (lower.startsWith("role/")) {
+    return "roles";
+  }
+  return "people";
+}
+
+function normalizeMentionOption(item: string | MentionOption): MentionOption | null {
+  if (typeof item === "string") {
+    const handle = item.trim();
+    if (!handle) return null;
+    return {
+      handle,
+      label: handle,
+      category: classifyMentionHandle(handle),
+    };
+  }
+  const handle = item.handle.trim();
+  if (!handle) return null;
+  return {
+    handle,
+    label: item.label.trim() || handle,
+    category: item.category,
+  };
+}
+
+/**
+ * Filters, deduplicates, and groups `@` mention candidates into Agents, People,
+ * and Roles in deterministic display order.
+ */
+export function groupMentionOptions(
+  candidates: readonly (string | MentionOption)[],
+  query: string,
+  maxPerGroup = 6,
+): MentionGroup[] {
+  const q = query.trim().toLowerCase();
+  const seen = new Set<string>();
+  const buckets: Record<MentionCategory, MentionOption[]> = {
+    agents: [],
+    people: [],
+    roles: [],
+  };
+
+  for (const raw of candidates) {
+    const option = normalizeMentionOption(raw);
+    if (!option) continue;
+    const key = option.handle.toLowerCase();
+    if (seen.has(key)) continue;
+    if (
+      q.length > 0 &&
+      !key.includes(q) &&
+      !option.label.toLowerCase().includes(q)
+    ) {
+      continue;
+    }
+    seen.add(key);
+    if (buckets[option.category].length < maxPerGroup) {
+      buckets[option.category].push(option);
+    }
+  }
+
+  const ordered: MentionGroup[] = [
+    { category: "agents", title: "Agents", options: buckets.agents },
+    { category: "people", title: "People", options: buckets.people },
+    { category: "roles", title: "Roles", options: buckets.roles },
+  ];
+
+  return ordered.filter((group) => group.options.length > 0);
+}
+
+export interface ParsedAskCommand {
+  assignment: string;
+  question: string;
+}
 
 export interface ParsedComposerSubmission {
   kind: ThreadFrameKind;
   body: string;
   mentions: string[];
   meta?: Record<string, string>;
+  ask?: ParsedAskCommand;
 }
 
 const MENTION_REGEX = /(?:^|[\s(])@([a-zA-Z0-9][a-zA-Z0-9._:/-]{0,63})/g;
@@ -55,9 +191,19 @@ export function extractMentions(text: string): string[] {
   return mentions;
 }
 
+const MODE_SLASH_COMMANDS: ReadonlyArray<{
+  prefix: "/plan" | "/implement" | "/fix";
+  mode: "plan" | "implement" | "fix";
+}> = [
+  { prefix: "/plan", mode: "plan" },
+  { prefix: "/implement", mode: "implement" },
+  { prefix: "/fix", mode: "fix" },
+];
+
 /**
- * Parses composer input, interpreting `/chat`, `/steer`, and `/pause` slash commands
- * and extracting `@mentions`. Returns `null` when the submission is empty.
+ * Parses composer input, interpreting `/chat`, `/plan`, `/implement`, `/fix`,
+ * `/ask @<assignee> <question>`, `/steer`, and `/pause` slash commands and
+ * extracting `@mentions`. Returns `null` when the submission is empty or incomplete.
  */
 export function parseComposerInput(raw: string): ParsedComposerSubmission | null {
   const trimmed = raw.trim();
@@ -89,6 +235,39 @@ export function parseComposerInput(raw: string): ParsedComposerSubmission | null
     body = arg;
   } else if (trimmed === "/chat") {
     return null;
+  } else if (trimmed === "/ask" || trimmed.startsWith("/ask ")) {
+    const match =
+      /^\/ask\s+@?([a-zA-Z0-9][a-zA-Z0-9._:/-]{0,63})\s+([\s\S]+)$/.exec(
+        trimmed,
+      );
+    if (!match) {
+      return null;
+    }
+    const assignment = match[1]!.trim();
+    const question = match[2]!.trim();
+    if (!assignment || !question) {
+      return null;
+    }
+    return {
+      kind: "chat",
+      body: question,
+      mentions: extractMentions(`@${assignment} ${question}`),
+      ask: { assignment, question },
+    };
+  } else {
+    for (const spec of MODE_SLASH_COMMANDS) {
+      if (trimmed === spec.prefix) {
+        return null;
+      }
+      if (trimmed.startsWith(`${spec.prefix} `)) {
+        const arg = trimmed.slice(spec.prefix.length).trim();
+        if (!arg) return null;
+        kind = "prompt";
+        body = arg;
+        meta = { mode: spec.mode };
+        break;
+      }
+    }
   }
 
   const mentions = extractMentions(body);

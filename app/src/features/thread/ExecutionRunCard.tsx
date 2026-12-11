@@ -109,9 +109,19 @@ export function ExecutionRunCard({
   const [logsError, setLogsError] = useState<string | null>(null);
 
   const logsReqIdRef = useRef(0);
+  const detailReqIdRef = useRef(0);
+  const detailAbortRef = useRef<AbortController | null>(null);
 
   const isElectron =
     typeof window !== "undefined" && Boolean(window.kodemaDesktop);
+
+  useEffect(() => {
+    return () => {
+      detailAbortRef.current?.abort();
+      detailReqIdRef.current += 1;
+      logsReqIdRef.current += 1;
+    };
+  }, []);
 
   // Keep a default selected step when steps arrive
   useEffect(() => {
@@ -121,21 +131,32 @@ export function ExecutionRunCard({
   }, [execution.steps, selectedActionId]);
 
   const loadExecutionDetail = useCallback(async () => {
+    detailAbortRef.current?.abort();
+    const reqId = ++detailReqIdRef.current;
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
     setDetailLoading(true);
     try {
       const res = await client.get("/api/v1/executions/{execution}", {
         params: { path: { execution: execution.executionId } },
+        signal: controller.signal,
       });
-      setDetail(res);
-      if (!selectedActionId && res.actions && res.actions.length > 0) {
-        setSelectedActionId(res.actions[0]!.action_id);
+      if (reqId !== detailReqIdRef.current || controller.signal.aborted) {
+        return;
       }
+      setDetail(res);
+      setSelectedActionId((prev) =>
+        prev ||
+        (res.actions && res.actions.length > 0 ? res.actions[0]!.action_id : null),
+      );
     } catch {
       // Non-fatal: folded frame metadata still renders
     } finally {
-      setDetailLoading(false);
+      if (reqId === detailReqIdRef.current) {
+        setDetailLoading(false);
+      }
     }
-  }, [client, execution.executionId, selectedActionId]);
+  }, [client, execution.executionId]);
 
   const loadStepLogs = useCallback(
     async (actionId: string, stream: "stdout" | "stderr") => {
@@ -210,12 +231,20 @@ export function ExecutionRunCard({
     loadStepLogs,
   ]);
 
-  const hasWaitingRequest = inspectedActions.some(
-    (a) => a.kind === "request" && a.state === "running",
-  );
-  const effectiveStatus = hasWaitingRequest
-    ? "waiting"
-    : detail?.state || execution.status;
+  const rawExecState = detail?.state || execution.status;
+  const rawExecCat = statusCategory(rawExecState);
+  const isTerminalExec = rawExecCat === "pass" || rawExecCat === "fail";
+  const hasWaitingRequest =
+    !isTerminalExec &&
+    (inspectedActions.some(
+      (a) => a.kind === "request" && a.state === "running",
+    ) ||
+      execution.steps.some(
+        (s) =>
+          s.kind === "request" &&
+          (s.state === "running" || s.state === "waiting"),
+      ));
+  const effectiveStatus = hasWaitingRequest ? "waiting" : rawExecState;
   const cat = statusCategory(effectiveStatus);
 
   const stepDisplayList =
@@ -235,7 +264,8 @@ export function ExecutionRunCard({
           actionId: s.actionId,
           label: s.actionId,
           kind: s.kind || "step",
-          state: s.state,
+          state:
+            s.kind === "request" && s.state === "running" ? "waiting" : s.state,
           assignment: undefined as string | undefined,
           outputs: undefined as Record<string, string> | undefined,
         }));

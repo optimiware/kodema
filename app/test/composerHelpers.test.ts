@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  SLASH_COMMANDS,
+  STANDARD_ROLE_MENTIONS,
   buildThreadPublishInput,
+  classifyMentionHandle,
   detectMentionTrigger,
   detectSlashTrigger,
   extractMentions,
+  groupMentionOptions,
   parseComposerInput,
 } from "../src/features/composer/composerHelpers.js";
 
@@ -68,4 +72,119 @@ test("mentions and mention triggers preserve slash-qualified @service/<id> and @
 
   const trigger = detectMentionTrigger("hey @service/open", 17);
   assert.deepEqual(trigger, { query: "service/open", startIndex: 4, endIndex: 17 });
+});
+
+test("parseComposerInput handles /plan, /implement, /fix mode prompts and /ask @assignee <question>", () => {
+  const expectedCommands = [
+    "/chat",
+    "/plan",
+    "/implement",
+    "/fix",
+    "/ask",
+    "/steer",
+    "/pause",
+  ];
+  assert.deepEqual(
+    SLASH_COMMANDS.map((c) => c.command),
+    expectedCommands,
+  );
+  assert.equal(
+    SLASH_COMMANDS.find((c) => c.command === "/steer")?.activeRunOnly,
+    true,
+  );
+  assert.equal(
+    SLASH_COMMANDS.find((c) => c.command === "/pause")?.activeRunOnly,
+    true,
+  );
+
+  // Incomplete slash commands return null
+  assert.equal(parseComposerInput("/plan"), null);
+  assert.equal(parseComposerInput("/implement   "), null);
+  assert.equal(parseComposerInput("/fix"), null);
+  assert.equal(parseComposerInput("/ask"), null);
+  assert.equal(parseComposerInput("/ask @role/reviewer"), null);
+  assert.equal(parseComposerInput("/ask @role/reviewer   "), null);
+
+  // /plan, /implement, /fix -> prompt with meta.mode
+  const plan = parseComposerInput("/plan @service/opencode design the retry queue");
+  assert.ok(plan);
+  assert.equal(plan.kind, "prompt");
+  assert.equal(plan.body, "@service/opencode design the retry queue");
+  assert.deepEqual(plan.mentions, ["service/opencode"]);
+  assert.deepEqual(plan.meta, { mode: "plan" });
+
+  const impl = parseComposerInput("/implement add unit tests");
+  assert.ok(impl);
+  assert.equal(impl.kind, "prompt");
+  assert.equal(impl.body, "add unit tests");
+  assert.deepEqual(impl.meta, { mode: "implement" });
+
+  const fix = parseComposerInput("/fix @service/opencode resolve null deref");
+  assert.ok(fix);
+  assert.equal(fix.kind, "prompt");
+  assert.equal(fix.body, "@service/opencode resolve null deref");
+  assert.deepEqual(fix.meta, { mode: "fix" });
+
+  // /ask @assignee <question>
+  const ask = parseComposerInput("/ask @role/reviewer Should we cut the release branch?");
+  assert.ok(ask);
+  assert.deepEqual(ask.ask, {
+    assignment: "role/reviewer",
+    question: "Should we cut the release branch?",
+  });
+  assert.deepEqual(ask.mentions, ["role/reviewer"]);
+
+  // /ask without leading @ also works
+  const askBare = parseComposerInput("/ask service/opencode Which DB schema?");
+  assert.ok(askBare);
+  assert.deepEqual(askBare.ask, {
+    assignment: "service/opencode",
+    question: "Which DB schema?",
+  });
+});
+
+test("groupMentionOptions classifies and groups candidates into Agents, People, and Roles with deduplication and filtering", () => {
+  assert.equal(classifyMentionHandle("service/opencode"), "agents");
+  assert.equal(classifyMentionHandle("role/reviewer"), "roles");
+  assert.equal(classifyMentionHandle("human/alice"), "people");
+  assert.deepEqual(STANDARD_ROLE_MENTIONS, [
+    "role/reviewer",
+    "role/operator",
+    "role/engineer",
+  ]);
+
+  const groups = groupMentionOptions(
+    [
+      "human/alice",
+      "service/opencode",
+      "role/reviewer",
+      "service/opencode", // duplicate
+      { handle: "human/oidc-1234567890abcdef", label: "oidc-12345678", category: "people" },
+      "role/operator",
+    ],
+    "",
+  );
+
+  assert.deepEqual(
+    groups.map((g) => [g.title, g.options.map((o) => o.handle)]),
+    [
+      ["Agents", ["service/opencode"]],
+      ["People", ["human/alice", "human/oidc-1234567890abcdef"]],
+      ["Roles", ["role/reviewer", "role/operator"]],
+    ],
+  );
+
+  // Query filters across handle and display label and drops empty groups
+  const filtered = groupMentionOptions(
+    [
+      "service/opencode",
+      { handle: "human/oidc-1234567890abcdef", label: "oidc-12345678", category: "people" },
+      "role/reviewer",
+    ],
+    "rev",
+  );
+  assert.deepEqual(
+    filtered.map((g) => [g.title, g.options.map((o) => o.handle)]),
+    [["Roles", ["role/reviewer"]]],
+  );
 });

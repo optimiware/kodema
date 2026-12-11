@@ -72,6 +72,9 @@ export interface PostThreadFrameResult {
   id: string;
   seq: number;
   ts: string;
+  triggered_execution_id?: string;
+  wake_status?: string;
+  wake_reason?: string;
 }
 
 /**

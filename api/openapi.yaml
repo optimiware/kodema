@@ -9447,6 +9447,7 @@ components:
           enum:
             - delta
             - presence
+            - activity
           type: string
         meta:
           additionalProperties:
@@ -9506,6 +9507,7 @@ components:
             - decision
             - delta
             - presence
+            - activity
           type: string
         mentions:
           items:
@@ -9529,8 +9531,14 @@ components:
           type: string
         seq:
           type: integer
+        triggered_execution_id:
+          type: string
         ts:
           format: date-time
+          type: string
+        wake_reason:
+          type: string
+        wake_status:
           type: string
       required:
         - ts

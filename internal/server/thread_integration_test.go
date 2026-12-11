@@ -1232,3 +1232,574 @@ func TestThreadRoom_AppServeShutdownClosesOpenSSEPromptly(t *testing.T) {
 		t.Fatal("App.Serve hung during shutdown with open thread SSE stream")
 	}
 }
+
+func TestThreadRoom_MentionToWakeEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	tenantID := id.TenantID("tenant-wake")
+	projID := id.ProjectID("proj-wake")
+	scope := tenancy.Scope{TenantID: tenantID, ProjectID: projID}
+
+	const (
+		adminToken    = "dev-wake-admin"
+		engToken      = "dev-wake-eng"
+		reviewerToken = "dev-wake-reviewer"
+		viewerToken   = "dev-wake-viewer"
+	)
+
+	clock := bridges.NewSystemClock()
+	memStore := memory.NewWithClock(clock.Now)
+	broker, err := newInProcessBroker(clock)
+	if err != nil {
+		t.Fatalf("newInProcessBroker: %v", err)
+	}
+	rt := &fakeRuntime{}
+
+	cfg := Config{
+		Profile: ProfileDevelopment,
+		Installation: installation.Config{
+			Environment: installation.EnvironmentDevelopment,
+			State:       installation.StateMemory,
+			Messaging:   installation.MessagingMemory,
+			Runtime:     installation.RuntimeProcess,
+			Keys:        installation.KeyEphemeral,
+			PublicURL:   "http://127.0.0.1:8080",
+		},
+		InstallationID: "inst-wake-e2e",
+		DataDir:        t.TempDir(),
+		LoopInterval:   10 * time.Millisecond,
+		Dev: &DevelopmentConfig{
+			Bootstrap: &Bootstrap{
+				TenantID:       tenantID,
+				TenantName:     "Wake Tenant",
+				ProjectID:      projID,
+				ProjectName:    "Wake Project",
+				AdminPrincipal: "human-admin",
+			},
+			Tokens: []DevToken{
+				{
+					Credential: adminToken,
+					Principal: identity.Principal{
+						ID:      "human-admin",
+						Kind:    identity.KindHuman,
+						Scope:   tenancy.Scope{TenantID: tenantID},
+						Roles:   []tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer},
+						Enabled: true,
+						Version: 1,
+					},
+					ExpiresAt: time.Now().Add(2 * time.Hour),
+				},
+				{
+					Credential: engToken,
+					Principal: identity.Principal{
+						ID:      "human-eng",
+						Kind:    identity.KindHuman,
+						Scope:   scope,
+						Roles:   []tenancy.Role{tenancy.RoleEngineer},
+						Enabled: true,
+						Version: 1,
+					},
+					ExpiresAt: time.Now().Add(2 * time.Hour),
+				},
+				{
+					Credential: reviewerToken,
+					Principal: identity.Principal{
+						ID:      "human-reviewer",
+						Kind:    identity.KindHuman,
+						Scope:   scope,
+						Roles:   []tenancy.Role{tenancy.RoleReviewer},
+						Enabled: true,
+						Version: 1,
+					},
+					ExpiresAt: time.Now().Add(2 * time.Hour),
+				},
+				{
+					Credential: viewerToken,
+					Principal: identity.Principal{
+						ID:      "human-viewer",
+						Kind:    identity.KindHuman,
+						Scope:   scope,
+						Roles:   []tenancy.Role{tenancy.RoleViewer},
+						Enabled: true,
+						Version: 1,
+					},
+					ExpiresAt: time.Now().Add(2 * time.Hour),
+				},
+			},
+		},
+		Adapters: &Adapters{
+			Store:       memStore,
+			Scanner:     memStore,
+			Controller:  memStore.Controller(),
+			Outbox:      memStore,
+			Credentials: memStore,
+			Publisher:   broker,
+			Invalidator: broker,
+			Runtime:     rt,
+			Workspace:   rt,
+			Clock:       clock,
+		},
+	}
+
+	app, err := New(ctx, cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := app.start(ctx); err != nil {
+		t.Fatalf("app.start: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := app.Close(context.Background()); closeErr != nil {
+			t.Errorf("app.Close: %v", closeErr)
+		}
+	})
+
+	srv := httptest.NewServer(app.Handler())
+	t.Cleanup(srv.Close)
+
+	newClient := func(tok string) *client.HTTPTransport {
+		return &client.HTTPTransport{
+			BaseURL:      srv.URL,
+			RoundTripper: srv.Client().Transport,
+			Source:       &staticEventStreamCredSource{kind: client.KindSession, token: tok, exp: time.Now().Add(time.Hour)},
+			Retry:        client.RetryPolicy{MaxAttempts: 1, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond},
+		}
+	}
+
+	adminClient := newClient(adminToken)
+	engClient := newClient(engToken)
+	reviewerClient := newClient(reviewerToken)
+	viewerClient := newClient(viewerToken)
+
+	invoke := func(tb testing.TB, tr *client.HTTPTransport, op string, body any, key string, version *uint64) []byte {
+		tb.Helper()
+		raw, err := json.Marshal(body)
+		if err != nil {
+			tb.Fatalf("marshal %s: %v", op, err)
+		}
+		res, err := tr.Invoke(ctx, api.Invocation{
+			Operation: op,
+			Request: api.Request{
+				Input:           raw,
+				IdempotencyKey:  key,
+				ExpectedVersion: version,
+			},
+		})
+		if err != nil {
+			tb.Fatalf("invoke %s: %v", op, err)
+		}
+		return res.Body
+	}
+
+	// Grant memberships for Engineer, Reviewer, and Viewer in proj-wake.
+	invoke(t, adminClient, "membership.grant", map[string]any{
+		"project_id": string(projID), "principal_id": "human-eng", "roles": []string{"engineer"},
+	}, "k-mem-eng", nil)
+	invoke(t, adminClient, "membership.grant", map[string]any{
+		"project_id": string(projID), "principal_id": "human-reviewer", "roles": []string{"reviewer"},
+	}, "k-mem-reviewer", nil)
+	invoke(t, adminClient, "membership.grant", map[string]any{
+		"project_id": string(projID), "principal_id": "human-viewer", "roles": []string{"viewer"},
+	}, "k-mem-viewer", nil)
+
+	// Create project services: coder (enabled), svc-beta (enabled), svc-alpha (enabled),
+	// svc-disabled (disabled), git (enforcing service for repo bindings), and bot-poster (enabled with token).
+	createSvc := func(svcID string, roles []string) api.ServiceCreateResult {
+		raw := invoke(t, adminClient, "service.create", api.ServiceCreateRequest{
+			ProjectID: string(projID),
+			ServiceID: svcID,
+			Roles:     roles,
+		}, "k-svc-"+svcID, nil)
+		var out api.ServiceCreateResult
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("decode service.create(%s): %v", svcID, err)
+		}
+		return out
+	}
+
+	coderSvc := createSvc("coder", []string{})
+	createSvc("svc-beta", []string{})
+	createSvc("svc-alpha", []string{})
+	disabledSvc := createSvc("svc-disabled", []string{})
+	invoke(t, adminClient, "service.disable", api.ServiceDisableRequest{
+		ServiceID: "svc-disabled",
+	}, "k-disable-svc", &disabledSvc.Version)
+	createSvc("git", []string{"viewer"})
+	botSvc := createSvc("bot-poster", []string{})
+
+	issueToken := func(svcID string, ver uint64) string {
+		raw := invoke(t, adminClient, "service.credential.issue", api.ServiceCredentialIssueRequest{
+			ServiceID:  svcID,
+			TTLSeconds: 3600,
+		}, "k-cred-"+svcID, &ver)
+		var out api.ServiceCredentialIssueResult
+		if err := json.Unmarshal(raw, &out); err != nil || out.Token == nil || *out.Token == "" {
+			t.Fatalf("decode service.credential.issue(%s): %v (%+v)", svcID, err, out)
+		}
+		return *out.Token
+	}
+
+	coderToken := issueToken("coder", coderSvc.Version)
+	coderClient := newClient(coderToken)
+	botToken := issueToken("bot-poster", botSvc.Version)
+	botClient := newClient(botToken)
+
+	createTask := func(tb testing.TB, title, key string) api.ThreadCreateResult {
+		tb.Helper()
+		raw := invoke(tb, engClient, "thread.create", map[string]any{
+			"project_id": string(projID),
+			"title":      title,
+		}, key, nil)
+		var out api.ThreadCreateResult
+		if err := json.Unmarshal(raw, &out); err != nil {
+			tb.Fatalf("decode thread.create: %v", err)
+		}
+		return out
+	}
+
+	readTask := func(tb testing.TB, threadID string) api.ThreadReadResult {
+		tb.Helper()
+		raw := invoke(tb, engClient, "thread.read", map[string]any{"thread_id": threadID}, "", nil)
+		var out api.ThreadReadResult
+		if err := json.Unmarshal(raw, &out); err != nil {
+			tb.Fatalf("decode thread.read: %v", err)
+		}
+		return out
+	}
+
+	inspectExec := func(tb testing.TB, execID string) api.ExecutionInspectResult {
+		tb.Helper()
+		raw := invoke(tb, engClient, "execution.inspect", map[string]any{"execution_id": execID}, "", nil)
+		var out api.ExecutionInspectResult
+		if err := json.Unmarshal(raw, &out); err != nil {
+			tb.Fatalf("decode execution.inspect: %v", err)
+		}
+		return out
+	}
+
+	readPipeline := func(tb testing.TB, pipelineID string) api.PipelineReadResult {
+		tb.Helper()
+		raw := invoke(tb, engClient, "pipeline.read", map[string]any{
+			"project_id":  string(projID),
+			"pipeline_id": pipelineID,
+		}, "", nil)
+		var out api.PipelineReadResult
+		if err := json.Unmarshal(raw, &out); err != nil {
+			tb.Fatalf("decode pipeline.read: %v", err)
+		}
+		return out
+	}
+
+	t.Run("happy_path_idempotency_busy_and_followup_turn_with_mode_implement", func(t *testing.T) {
+		created := createTask(t, "Mention wake happy path", "k-wake-happy")
+
+		// 1. Human engineer posts @service/coder chat frame -> starts turn execution.
+		pub1, err := engClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
+			ProjectID: string(projID),
+			ThreadID:  created.ThreadID,
+			Request: api.ThreadPublishRequest{
+				ID:       "wake-happy-1",
+				Kind:     api.ThreadKindChat,
+				Mentions: []string{"@service/coder"},
+				Body:     "Hello coder, please check this",
+			},
+		})
+		if err != nil {
+			t.Fatalf("PublishThreadFrame 1: %v", err)
+		}
+		if pub1.WakeStatus != thread.WakeStatusStarted || pub1.TriggeredExecutionID == "" || pub1.WakeReason != "" {
+			t.Fatalf("pub1 = %+v; want wake_status=started with triggered_execution_id", pub1)
+		}
+
+		// Wait until the turn request action is running.
+		var inspected api.ExecutionInspectResult
+		eventually(t, 5*time.Second, func() bool {
+			inspected = inspectExec(t, pub1.TriggeredExecutionID)
+			return inspected.State == "running" && len(inspected.Actions) == 1 && inspected.Actions[0].State == "running"
+		})
+		if inspected.StartedBy != "human-eng" {
+			t.Fatalf("StartedBy = %q; want human-eng (caller's own principal)", inspected.StartedBy)
+		}
+		if inspected.Inputs["mode"] != "chat" || inspected.Inputs["session"] != "reuse" {
+			t.Fatalf("turn 1 inputs = %v; want mode=chat session=reuse", inspected.Inputs)
+		}
+		if _, hasRepo := inspected.Inputs["repository"]; hasRepo {
+			t.Fatalf("turn 1 unexpectedly set repository with zero bindings: %v", inspected.Inputs)
+		}
+		pipeView := readPipeline(t, inspected.PipelineID)
+		if pipeView.Name != "_kodema-turn-coder" {
+			t.Fatalf("pipeline name = %q; want _kodema-turn-coder", pipeView.Name)
+		}
+
+		// 2. Duplicate frame.ID MUST NOT spawn a second execution and MUST return the same execution ID.
+		pubDup, err := engClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
+			ProjectID: string(projID),
+			ThreadID:  created.ThreadID,
+			Request: api.ThreadPublishRequest{
+				ID:       "wake-happy-1",
+				Kind:     api.ThreadKindChat,
+				Mentions: []string{"@service/coder"},
+				Body:     "Hello coder, please check this",
+			},
+		})
+		if err != nil {
+			t.Fatalf("PublishThreadFrame duplicate: %v", err)
+		}
+		if pubDup.WakeStatus != thread.WakeStatusStarted || pubDup.TriggeredExecutionID != pub1.TriggeredExecutionID {
+			t.Fatalf("duplicate publish = %+v; want started %q", pubDup, pub1.TriggeredExecutionID)
+		}
+		if taskView := readTask(t, created.ThreadID); len(taskView.ExecutionHistory) != 1 {
+			t.Fatalf("ExecutionHistory after duplicate = %v; want 1 execution", taskView.ExecutionHistory)
+		}
+
+		// 3. New frame while execution is active -> 200 OK with wake_status: "busy" and zero extra executions.
+		pubBusy, err := engClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
+			ProjectID: string(projID),
+			ThreadID:  created.ThreadID,
+			Request: api.ThreadPublishRequest{
+				ID:       "wake-busy-2",
+				Kind:     api.ThreadKindChat,
+				Mentions: []string{"service/coder"},
+				Body:     "another message while running",
+			},
+		})
+		if err != nil {
+			t.Fatalf("PublishThreadFrame busy: %v", err)
+		}
+		if pubBusy.WakeStatus != thread.WakeStatusBusy || pubBusy.TriggeredExecutionID != "" || pubBusy.WakeReason == "" {
+			t.Fatalf("busy publish = %+v; want wake_status=busy with reason", pubBusy)
+		}
+		if taskView := readTask(t, created.ThreadID); len(taskView.ExecutionHistory) != 1 {
+			t.Fatalf("ExecutionHistory after busy = %v; want 1 execution", taskView.ExecutionHistory)
+		}
+
+		// 4. Resolve Turn 1 as coder service -> completes_thread: false keeps thread open!
+		resolved := false
+		for range 20 {
+			cur := inspectExec(t, pub1.TriggeredExecutionID)
+			act := cur.Actions[0]
+			ver := cur.Version
+			resolveInput, _ := json.Marshal(api.ExecutionRequestResolveRequest{
+				ExecutionID:           pub1.TriggeredExecutionID,
+				ActionID:              act.ActionID,
+				ExpectedActionVersion: act.Version,
+				Decision:              "pass",
+			})
+			_, resolveErr := coderClient.Invoke(ctx, api.Invocation{
+				Operation: "execution.request.resolve",
+				Request: api.Request{
+					Input:           resolveInput,
+					ExpectedVersion: &ver,
+					IdempotencyKey:  "k-resolve-turn-1",
+				},
+			})
+			if class, ok := fault.ClassOf(resolveErr); ok && class == fault.VersionConflict {
+				continue
+			}
+			if resolveErr != nil {
+				t.Fatalf("resolve turn 1: %v", resolveErr)
+			}
+			resolved = true
+			break
+		}
+		if !resolved {
+			t.Fatal("failed to resolve turn 1 request")
+		}
+		eventually(t, 5*time.Second, func() bool {
+			return inspectExec(t, pub1.TriggeredExecutionID).State == "succeeded"
+		})
+		if afterTurn1 := readTask(t, created.ThreadID); afterTurn1.State != "open" {
+			t.Fatalf("thread state after completes_thread=false turn = %q; want open", afterTurn1.State)
+		}
+
+		// 5. Follow-up prompt frame with meta.mode=implement -> wakes Turn 2 cleanly!
+		pub2, err := engClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
+			ProjectID: string(projID),
+			ThreadID:  created.ThreadID,
+			Request: api.ThreadPublishRequest{
+				ID:       "wake-impl-3",
+				Kind:     api.ThreadKindPrompt,
+				Mentions: []string{"service/coder"},
+				Body:     "Implement the fix now",
+				Meta:     map[string]string{"mode": "implement", "session": "fresh"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("PublishThreadFrame turn 2: %v", err)
+		}
+		if pub2.WakeStatus != thread.WakeStatusStarted || pub2.TriggeredExecutionID == "" || pub2.TriggeredExecutionID == pub1.TriggeredExecutionID {
+			t.Fatalf("pub2 = %+v; want new started execution", pub2)
+		}
+		inspected2 := inspectExec(t, pub2.TriggeredExecutionID)
+		if inspected2.Inputs["mode"] != "implement" || inspected2.Inputs["session"] != "fresh" {
+			t.Fatalf("turn 2 inputs = %v; want mode=implement session=fresh", inspected2.Inputs)
+		}
+	})
+
+	t.Run("rbac_denial_and_service_anti_loop", func(t *testing.T) {
+		created := createTask(t, "RBAC and anti-loop thread", "k-wake-rbac")
+
+		// Reviewer posts chat mentioning @service/coder -> 200 OK (chat preserved), wake_status: "denied".
+		revRes, err := reviewerClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
+			ProjectID: string(projID),
+			ThreadID:  created.ThreadID,
+			Request: api.ThreadPublishRequest{
+				ID:       "wake-rev-1",
+				Kind:     api.ThreadKindChat,
+				Mentions: []string{"service/coder"},
+				Body:     "reviewer comment",
+			},
+		})
+		if err != nil {
+			t.Fatalf("reviewer PublishThreadFrame: %v", err)
+		}
+		if revRes.WakeStatus != thread.WakeStatusDenied || revRes.WakeReason == "" || revRes.TriggeredExecutionID != "" {
+			t.Fatalf("reviewer wake result = %+v; want denied with concise reason", revRes)
+		}
+
+		// Viewer HTTP publish stays 403 Forbidden; direct waker check under Viewer principal returns denied.
+		_, viewerErr := viewerClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
+			ProjectID: string(projID),
+			ThreadID:  created.ThreadID,
+			Request:   api.ThreadPublishRequest{Kind: api.ThreadKindChat, Mentions: []string{"service/coder"}, Body: "viewer"},
+		})
+		if class, ok := fault.ClassOf(viewerErr); !ok || class != fault.Forbidden {
+			t.Fatalf("viewer HTTP publish err = %v (class=%v); want forbidden", viewerErr, class)
+		}
+		viewerWake := app.threadRoom.waker.Wake(ctx, threadWakeInput{
+			Principal: identity.Principal{
+				ID: "human-viewer", Kind: identity.KindHuman, Scope: scope,
+				Roles: []tenancy.Role{tenancy.RoleViewer}, Enabled: true, Version: 1,
+			},
+			Scope:   scope,
+			Thread:  thread.Thread{ID: id.ThreadID(created.ThreadID), Scope: scope, State: thread.StateOpen, LifecycleVersion: created.LifecycleVersion},
+			Frame:   thread.Frame{ID: "wake-viewer-direct", Kind: thread.KindChat, Mentions: []string{"service/coder"}, Body: "viewer"},
+			Publish: thread.PublishResult{ID: "wake-viewer-direct", Seq: 99},
+		})
+		if viewerWake.WakeStatus != thread.WakeStatusDenied || viewerWake.WakeReason == "" || viewerWake.TriggeredExecutionID != "" {
+			t.Fatalf("viewer direct wake = %+v; want denied with concise reason", viewerWake)
+		}
+
+		// Service principal posting chat with service mention MUST NOT wake (loop-proof).
+		svcRes, err := botClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
+			ProjectID: string(projID),
+			ThreadID:  created.ThreadID,
+			Request: api.ThreadPublishRequest{
+				ID:       "wake-svc-loop-1",
+				Kind:     api.ThreadKindChat,
+				Mentions: []string{"service/coder"},
+				Body:     "service-authored chat",
+			},
+		})
+		if err != nil {
+			t.Fatalf("service PublishThreadFrame: %v", err)
+		}
+		if svcRes.WakeStatus != "" || svcRes.TriggeredExecutionID != "" {
+			t.Fatalf("service wake result = %+v; want empty wake_status", svcRes)
+		}
+
+		if taskView := readTask(t, created.ThreadID); len(taskView.ExecutionHistory) != 0 {
+			t.Fatalf("ExecutionHistory after denied/service posts = %v; want 0", taskView.ExecutionHistory)
+		}
+	})
+
+	t.Run("multi_mention_first_enabled_determinism", func(t *testing.T) {
+		created := createTask(t, "Multi mention determinism", "k-wake-multi")
+
+		res, err := engClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
+			ProjectID: string(projID),
+			ThreadID:  created.ThreadID,
+			Request: api.ThreadPublishRequest{
+				ID:       "wake-multi-1",
+				Kind:     api.ThreadKindChat,
+				Mentions: []string{"service/svc-disabled", "@service/svc-beta", "service/svc-alpha"},
+				Body:     "who is up?",
+			},
+		})
+		if err != nil {
+			t.Fatalf("PublishThreadFrame multi-mention: %v", err)
+		}
+		if res.WakeStatus != thread.WakeStatusStarted || res.TriggeredExecutionID == "" {
+			t.Fatalf("multi-mention result = %+v; want started", res)
+		}
+		inspected := inspectExec(t, res.TriggeredExecutionID)
+		pipeView := readPipeline(t, inspected.PipelineID)
+		if pipeView.Name != "_kodema-turn-svc-beta" {
+			t.Fatalf("selected pipeline = %q; want _kodema-turn-svc-beta (disabled skipped, first enabled picked)", pipeView.Name)
+		}
+	})
+
+	t.Run("sole_repo_auto_resolution_and_ambiguity_omission", func(t *testing.T) {
+		registerGitBinding := func(bindingID, resourceID, repoName string) {
+			invoke(t, adminClient, "resource.binding.register", api.ResourceBindingRegisterRequest{
+				ProjectID:        string(projID),
+				BindingID:        bindingID,
+				ResourceID:       resourceID,
+				EnforcingService: "git",
+				TrustedOrigins:   []string{"https://git.local"},
+				Operations:       []string{string(api.ResourceOperationGitRead), string(api.ResourceOperationGitRefUpdate)},
+				ReportableEvents: []string{"git.ref.updated"},
+				Metadata:         map[string]string{"kind": "git", "repository": repoName},
+			}, "k-bind-"+bindingID, nil)
+		}
+
+		// 1. Only git-admin registered -> repository omitted cleanly.
+		registerGitBinding("git-admin", "git-admin", "admin")
+		tZero := createTask(t, "Zero non-admin repos", "k-wake-repo-0")
+		resZero, err := engClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
+			ProjectID: string(projID),
+			ThreadID:  tZero.ThreadID,
+			Request: api.ThreadPublishRequest{
+				ID:       "wake-repo-zero",
+				Kind:     api.ThreadKindChat,
+				Mentions: []string{"service/coder"},
+				Body:     "check repo",
+			},
+		})
+		if err != nil || resZero.WakeStatus != thread.WakeStatusStarted {
+			t.Fatalf("zero repo wake = (%+v, %v); want started", resZero, err)
+		}
+		if _, hasRepo := inspectExec(t, resZero.TriggeredExecutionID).Inputs["repository"]; hasRepo {
+			t.Fatalf("expected repository omitted with only git-admin")
+		}
+
+		// 2. Register sole non-admin Git repo "shop/web" -> auto-resolved cleanly!
+		registerGitBinding("bind-web", "git-shop-web", "shop/web")
+		tSole := createTask(t, "Sole non-admin repo", "k-wake-repo-1")
+		resSole, err := engClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
+			ProjectID: string(projID),
+			ThreadID:  tSole.ThreadID,
+			Request: api.ThreadPublishRequest{
+				ID:       "wake-repo-sole",
+				Kind:     api.ThreadKindChat,
+				Mentions: []string{"service/coder"},
+				Body:     "check sole repo",
+			},
+		})
+		if err != nil || resSole.WakeStatus != thread.WakeStatusStarted {
+			t.Fatalf("sole repo wake = (%+v, %v); want started", resSole, err)
+		}
+		if gotRepo := inspectExec(t, resSole.TriggeredExecutionID).Inputs["repository"]; gotRepo != "shop/web" {
+			t.Fatalf("sole repo input = %q; want shop/web", gotRepo)
+		}
+
+		// 3. Register a second non-admin Git repo "shop/api" (neither matches proj-wake) -> ambiguous, omitted cleanly!
+		registerGitBinding("bind-api", "git-shop-api", "shop/api")
+		tMulti := createTask(t, "Multiple non-admin repos", "k-wake-repo-2")
+		resMulti, err := engClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
+			ProjectID: string(projID),
+			ThreadID:  tMulti.ThreadID,
+			Request: api.ThreadPublishRequest{
+				ID:       "wake-repo-multi",
+				Kind:     api.ThreadKindChat,
+				Mentions: []string{"service/coder"},
+				Body:     "check multi repo",
+			},
+		})
+		if err != nil || resMulti.WakeStatus != thread.WakeStatusStarted {
+			t.Fatalf("multi repo wake = (%+v, %v); want started", resMulti, err)
+		}
+		if gotRepo, hasRepo := inspectExec(t, resMulti.TriggeredExecutionID).Inputs["repository"]; hasRepo {
+			t.Fatalf("expected repository omitted when ambiguous; got %q", gotRepo)
+		}
+	})
+}

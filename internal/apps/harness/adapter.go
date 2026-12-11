@@ -42,6 +42,155 @@ type threadControlDirective struct {
 	seq    uint64
 }
 
+type turnMetricsSnapshot struct {
+	DurationMs   int64
+	ToolCount    int
+	CommandCount int
+	Steps        []TranscriptStep
+}
+
+func (m turnMetricsSnapshot) agentStats(executionID string) AgentTurnStats {
+	return AgentTurnStats{
+		ExecutionID:  executionID,
+		DurationMs:   m.DurationMs,
+		ToolCount:    m.ToolCount,
+		CommandCount: m.CommandCount,
+	}
+}
+
+const maxTrackedToolNames = 1024
+
+type turnTelemetry struct {
+	startedAt time.Time
+	clock     servicekit.Clock
+
+	mu            sync.Mutex
+	activitySeq   int
+	toolCount     int
+	commandCount  int
+	steps         []TranscriptStep
+	toolNamesByID map[string]string
+}
+
+func newTurnTelemetry(clock servicekit.Clock) *turnTelemetry {
+	var started time.Time
+	if clock != nil {
+		started = clock.Now()
+	}
+	return &turnTelemetry{
+		startedAt:     started,
+		clock:         clock,
+		toolNamesByID: make(map[string]string),
+	}
+}
+
+func (t *turnTelemetry) record(phase, toolName, toolID, status, detail, ts string) (seq int, resolvedTool string) {
+	cleanPhase := strings.TrimSpace(RedactSecrets(sanitizeThreadText(phase)))
+	cleanTool := strings.TrimSpace(RedactSecrets(sanitizeThreadText(toolName)))
+	cleanToolID := strings.TrimSpace(RedactSecrets(sanitizeThreadText(toolID)))
+	cleanStatus := strings.TrimSpace(RedactSecrets(sanitizeThreadText(status)))
+	cleanDetail := truncateUTF8WithEllipsis(
+		strings.TrimSpace(RedactSecrets(sanitizeThreadText(detail))),
+		MaxActivityBodyBytes,
+		threadMemoryEllipsisSuffix,
+	)
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	t.activitySeq++
+	seq = t.activitySeq
+
+	if cleanPhase == "tool_use" {
+		t.toolCount++
+		if isCommandTool(cleanTool) {
+			t.commandCount++
+		}
+		if cleanToolID != "" && cleanTool != "" && len(t.toolNamesByID) < maxTrackedToolNames {
+			t.toolNamesByID[cleanToolID] = cleanTool
+		}
+	} else if cleanPhase == "tool_result" && cleanTool == "" && cleanToolID != "" {
+		cleanTool = t.toolNamesByID[cleanToolID]
+	}
+
+	if len(t.steps) < MaxTranscriptSteps {
+		t.steps = append(t.steps, TranscriptStep{
+			Seq:    seq,
+			Phase:  cleanPhase,
+			Tool:   cleanTool,
+			ToolID: cleanToolID,
+			Detail: cleanDetail,
+			Status: cleanStatus,
+			TS:     ts,
+		})
+	}
+	return seq, cleanTool
+}
+
+func (t *turnTelemetry) snapshot() turnMetricsSnapshot {
+	if t == nil {
+		return turnMetricsSnapshot{}
+	}
+	var durationMs int64
+	if t.clock != nil && !t.startedAt.IsZero() {
+		durationMs = max(int64(0), t.clock.Now().Sub(t.startedAt).Milliseconds())
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var stepsCopy []TranscriptStep
+	if len(t.steps) > 0 {
+		stepsCopy = make([]TranscriptStep, len(t.steps))
+		copy(stepsCopy, t.steps)
+	}
+	return turnMetricsSnapshot{
+		DurationMs:   durationMs,
+		ToolCount:    t.toolCount,
+		CommandCount: t.commandCount,
+		Steps:        stepsCopy,
+	}
+}
+
+func isCommandTool(toolName string) bool {
+	name := strings.ToLower(strings.TrimSpace(toolName))
+	if name == "" {
+		return false
+	}
+	if isExactCommandToolName(name) {
+		return true
+	}
+	for _, sep := range []string{"__", ".", "/", ":"} {
+		if idx := strings.LastIndex(name, sep); idx >= 0 && idx+len(sep) < len(name) {
+			if isExactCommandToolName(name[idx+len(sep):]) {
+				return true
+			}
+		}
+	}
+	if after, ok := strings.CutPrefix(name, "sandbox_"); ok {
+		if isExactCommandToolName(after) {
+			return true
+		}
+	}
+	return false
+}
+
+func isExactCommandToolName(name string) bool {
+	switch name {
+	case "bash",
+		"shell",
+		"exec",
+		"run_command",
+		"run_shell_command",
+		"execute_command",
+		"command_execution",
+		"sandbox_exec",
+		"sandbox_bash",
+		"sandbox_shell":
+		return true
+	default:
+		return false
+	}
+}
+
 type taskLockEntry struct {
 	sem  chan struct{}
 	refs int
@@ -727,7 +876,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			"thread_id", threadID,
 			"error", err,
 		)
-		return a.failTurnTerminally(callCtx, scanned, current, action, "", threadID, commentThreadID, "", "", "", nil, "invalid_subject: ", err, err.Error())
+		return a.failTurnTerminally(callCtx, scanned, current, action, "", threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, "invalid_subject: ", err, err.Error())
 	}
 
 	if found {
@@ -756,7 +905,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			return a.finishTurnAfterPush(
 				callCtx, scanned, current, action, subject,
 				threadID, commentThreadID, existing.SessionID, existing.Branch, existing.Candidate,
-				existing.Prompt, existing.ResponseText, existing.ToolSummary, existing.Pushed, "",
+				existing.Prompt, existing.ResponseText, existing.ToolSummary, turnMetricsSnapshot{}, existing.Pushed, "",
 			)
 		}
 	}
@@ -803,18 +952,24 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		}
 	}
 
+	var telemetry *turnTelemetry
 	recordFailedTurn := func(sessionID, prompt, response string, toolSummary []string, errText string) {
+		metrics := telemetry.snapshot()
 		transcriptKey := a.recordTurnTranscript(callCtx, transcriptInput{
-			ExecutionID: scanned.ExecutionID,
-			ActionID:    scanned.ActionID,
-			ThreadID:    commentThreadID,
-			Mode:        subject.Mode,
-			SessionID:   sessionID,
-			Prompt:      prompt,
-			Response:    response,
-			ToolSummary: toolSummary,
-			Status:      TurnStatusFailed,
-			ErrorText:   errText,
+			ExecutionID:  scanned.ExecutionID,
+			ActionID:     scanned.ActionID,
+			ThreadID:     commentThreadID,
+			Mode:         subject.Mode,
+			SessionID:    sessionID,
+			Prompt:       prompt,
+			Response:     response,
+			ToolSummary:  toolSummary,
+			Status:       TurnStatusFailed,
+			ErrorText:    errText,
+			DurationMs:   metrics.DurationMs,
+			ToolCount:    metrics.ToolCount,
+			CommandCount: metrics.CommandCount,
+			Steps:        metrics.Steps,
 		})
 		if a.thread != nil && commentThreadID != "" {
 			body := formatTurnComment(subject.Mode, TurnStatusFailed, RedactSecrets(errText))
@@ -824,6 +979,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				subject.Mode,
 				sessionID,
 				deterministicThreadFrameID("agent-failed", scanned.ExecutionID, scanned.ActionID),
+				metrics.agentStats(scanned.ExecutionID),
 			)
 			a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentThreadID, false, agentReq)
 		}
@@ -867,7 +1023,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		if a.needsSandbox(subject) {
 			sandboxReq, reqErr := a.buildSandboxRequest(scanned, subject, threadID, remaining)
 			if reqErr != nil {
-				return a.failTurnTerminally(callCtx, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, "sandbox_config_error: ", reqErr, reqErr.Error())
+				return a.failTurnTerminally(callCtx, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, "sandbox_config_error: ", reqErr, reqErr.Error())
 			}
 			lease, acqErr := a.sandboxes.Acquire(turnRunCtx, sandboxReq)
 			if acqErr != nil {
@@ -876,7 +1032,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 					return nil
 				}
 				wrapped := fmt.Errorf("acquire ephemeral sandbox: %w", acqErr)
-				return a.handleTurnFailure(callCtx, existing, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, wrapped, "")
+				return a.handleTurnFailure(callCtx, existing, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, wrapped, "")
 			}
 			sandboxLease = lease
 			hasSandbox = true
@@ -916,7 +1072,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 	} else if subject.Repository != "" {
 		if a.worktrees == nil {
 			wtErr := fmt.Errorf("harness request names repository %q but no worktree manager is configured", subject.Repository)
-			return a.failTurnTerminally(callCtx, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, "worktree_config_error: ", wtErr, wtErr.Error())
+			return a.failTurnTerminally(callCtx, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, "worktree_config_error: ", wtErr, wtErr.Error())
 		}
 		a.logger.Info("harness preparing task worktree",
 			"driver", a.driver.Name(),
@@ -956,7 +1112,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				return fmt.Errorf("prepare task worktree: %w", err)
 			}
 			wrapped := fmt.Errorf("prepare task worktree: %w", err)
-			return a.handleTurnFailure(callCtx, existing, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, wrapped, "")
+			return a.handleTurnFailure(callCtx, existing, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, wrapped, "")
 		}
 	}
 
@@ -1027,7 +1183,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 
 	if deathErr := getSandboxDeath(); deathErr != nil && callCtx.Err() == nil {
 		turn.abortDriver(a.driver)
-		return a.handleSandboxFailure(callCtx, scanned, current, action, subject, threadID, commentThreadID, turn.getSessionID(), "", deathErr)
+		return a.handleSandboxFailure(callCtx, scanned, current, action, subject, threadID, commentThreadID, turn.getSessionID(), "", turnMetricsSnapshot{}, deathErr)
 	}
 	if callCtx.Err() != nil {
 		timedOut := isTurnDeadlineTimeout()
@@ -1130,7 +1286,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		defer closeDelta()
 	}
 
-	var liveEventSeq atomic.Int64
+	telemetry = newTurnTelemetry(a.clock)
 	onEvent := func(evt TurnEvent) {
 		if sid := strings.TrimSpace(evt.SessionID); sid != "" {
 			bindSession(sid)
@@ -1139,12 +1295,27 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		if sid == "" {
 			sid = turn.getSessionID()
 		}
-		publish := func(phase, detail string) {
-			seq := liveEventSeq.Add(1)
+		emitActivity := func(phase, toolName, toolID, status, detail, progressPhase, progressDetail string) {
+			ts := a.clock.Now().UTC().Format(time.RFC3339)
+			seq, resolvedTool := telemetry.record(phase, toolName, toolID, status, detail, ts)
 			if seq > maxLiveStreamEvents {
 				return
 			}
-			a.publishProgress(turnRunCtx, scanned.ExecutionID, scanned.ActionID, threadID, sid, string(subject.Mode), phase, detail, seq)
+			a.publishProgress(turnRunCtx, scanned.ExecutionID, scanned.ActionID, threadID, sid, string(subject.Mode), progressPhase, progressDetail, int64(seq))
+			if a.thread != nil && commentThreadID != "" && turnRunCtx.Err() == nil {
+				actReq := BuildActivityRequest(ActivityFrameInput{
+					ExecutionID: scanned.ExecutionID,
+					ActionID:    scanned.ActionID,
+					Mode:        subject.Mode,
+					Phase:       phase,
+					Tool:        resolvedTool,
+					ToolID:      toolID,
+					Status:      status,
+					Seq:         seq,
+					Detail:      detail,
+				})
+				a.publishThreadFrameBestEffort(turnRunCtx, commentThreadID, true, actReq)
+			}
 		}
 		switch evt.Type {
 		case TurnEventText:
@@ -1156,28 +1327,48 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				deltaCoalescer.Push(text)
 			}
 		case TurnEventToolUse:
-			detail := strings.TrimSpace(evt.ToolName)
+			toolName := strings.TrimSpace(evt.ToolName)
+			progressDetail := toolName
 			if evt.Message != "" {
-				if detail != "" {
-					detail += ": " + evt.Message
+				if progressDetail != "" {
+					progressDetail += ": " + evt.Message
 				} else {
-					detail = evt.Message
+					progressDetail = evt.Message
 				}
 			}
-			publish("tool_use", detail)
-		case TurnEventToolResult:
-			detail := strings.TrimSpace(evt.ToolName)
-			if evt.IsError {
-				detail += " (error)"
+			actDetail := strings.TrimSpace(evt.Message)
+			if actDetail == "" {
+				actDetail = strings.TrimSpace(evt.Text)
 			}
-			publish("tool_result", detail)
+			emitActivity("tool_use", toolName, evt.ToolID, "running", actDetail, "tool_use", progressDetail)
+		case TurnEventToolResult:
+			toolName := strings.TrimSpace(evt.ToolName)
+			progressDetail := toolName
+			status := "ok"
+			if evt.IsError {
+				progressDetail += " (error)"
+				status = "error"
+			}
+			actDetail := strings.TrimSpace(evt.Message)
+			if actDetail == "" {
+				actDetail = strings.TrimSpace(evt.Text)
+			}
+			emitActivity("tool_result", toolName, evt.ToolID, status, actDetail, "tool_result", progressDetail)
 		case TurnEventProgress:
 			if msg := strings.TrimSpace(evt.Message); msg != "" {
-				publish("progress", msg)
+				status := "running"
+				if evt.IsError {
+					status = "error"
+				}
+				emitActivity("progress", "", "", status, msg, "progress", msg)
 			}
 		case TurnEventError:
-			if msg := strings.TrimSpace(evt.Message); msg != "" {
-				publish("stream_error", msg)
+			msg := strings.TrimSpace(evt.Message)
+			if msg == "" {
+				msg = strings.TrimSpace(evt.Text)
+			}
+			if msg != "" {
+				emitActivity("error", evt.ToolName, evt.ToolID, "error", msg, "stream_error", msg)
 			}
 		}
 	}
@@ -1367,13 +1558,13 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		if pauseReason != "" {
 			ackBody = fmt.Sprintf("Paused as requested: %s", RedactSecrets(pauseReason))
 		}
-		return a.finishTurnAfterPush(callCtx, scanned, current, action, subject, threadID, commentThreadID, sessionID, "", "", prompt, ackBody, resp.ToolSummary, false, "paused")
+		return a.finishTurnAfterPush(callCtx, scanned, current, action, subject, threadID, commentThreadID, sessionID, "", "", prompt, ackBody, resp.ToolSummary, telemetry.snapshot(), false, "paused")
 	}
 
 	if err != nil {
 		if deathErr := getSandboxDeath(); deathErr != nil && callCtx.Err() == nil {
 			turn.abortDriver(a.driver)
-			return a.handleSandboxFailure(callCtx, scanned, current, action, subject, threadID, commentThreadID, sessionID, prompt, deathErr)
+			return a.handleSandboxFailure(callCtx, scanned, current, action, subject, threadID, commentThreadID, sessionID, prompt, telemetry.snapshot(), deathErr)
 		}
 		if callCtx.Err() != nil {
 			timedOut := isTurnDeadlineTimeout()
@@ -1394,19 +1585,24 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				"error", err,
 			)
 			redactedErr := RedactSecrets(err.Error())
+			metrics := telemetry.snapshot()
 			a.markTaskNeedsFreshSession(context.WithoutCancel(callCtx), threadID, sessionID, subject, checkout)
 			a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, threadID, sessionID, string(subject.Mode), "budget_exceeded", redactedErr, 0)
 			transcriptKey := a.recordTurnTranscript(callCtx, transcriptInput{
-				ExecutionID: scanned.ExecutionID,
-				ActionID:    scanned.ActionID,
-				ThreadID:    commentThreadID,
-				Mode:        subject.Mode,
-				SessionID:   sessionID,
-				Prompt:      prompt,
-				Response:    resp.Text,
-				ToolSummary: resp.ToolSummary,
-				Status:      TurnStatusBudgetExceeded,
-				ErrorText:   err.Error(),
+				ExecutionID:  scanned.ExecutionID,
+				ActionID:     scanned.ActionID,
+				ThreadID:     commentThreadID,
+				Mode:         subject.Mode,
+				SessionID:    sessionID,
+				Prompt:       prompt,
+				Response:     resp.Text,
+				ToolSummary:  resp.ToolSummary,
+				Status:       TurnStatusBudgetExceeded,
+				ErrorText:    err.Error(),
+				DurationMs:   metrics.DurationMs,
+				ToolCount:    metrics.ToolCount,
+				CommandCount: metrics.CommandCount,
+				Steps:        metrics.Steps,
 			})
 			if a.thread != nil && commentThreadID != "" {
 				body := formatTurnComment(subject.Mode, TurnStatusBudgetExceeded, redactedErr)
@@ -1416,6 +1612,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 					subject.Mode,
 					sessionID,
 					deterministicThreadFrameID("agent-budget", scanned.ExecutionID, scanned.ActionID),
+					metrics.agentStats(scanned.ExecutionID),
 				)
 				a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentThreadID, false, agentReq)
 			}
@@ -1440,12 +1637,12 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			return err
 		}
 		proxyNonTransient, _ := proxyBinding.LastNonTransientError()
-		return a.handleTurnFailure(callCtx, existing, scanned, current, action, subject.Mode, threadID, commentThreadID, sessionID, prompt, resp.Text, resp.ToolSummary, err, proxyNonTransient)
+		return a.handleTurnFailure(callCtx, existing, scanned, current, action, subject.Mode, threadID, commentThreadID, sessionID, prompt, resp.Text, resp.ToolSummary, telemetry.snapshot(), err, proxyNonTransient)
 	}
 
 	if deathErr := getSandboxDeath(); deathErr != nil && callCtx.Err() == nil {
 		turn.abortDriver(a.driver)
-		return a.handleSandboxFailure(callCtx, scanned, current, action, subject, threadID, commentThreadID, sessionID, prompt, deathErr)
+		return a.handleSandboxFailure(callCtx, scanned, current, action, subject, threadID, commentThreadID, sessionID, prompt, telemetry.snapshot(), deathErr)
 	}
 	if callCtx.Err() != nil {
 		timedOut := isTurnDeadlineTimeout()
@@ -1478,7 +1675,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		if pushErr != nil {
 			if deathErr := getSandboxDeath(); deathErr != nil && callCtx.Err() == nil {
 				turn.abortDriver(a.driver)
-				return a.handleSandboxFailure(callCtx, scanned, current, action, subject, threadID, commentThreadID, sessionID, prompt, deathErr)
+				return a.handleSandboxFailure(callCtx, scanned, current, action, subject, threadID, commentThreadID, sessionID, prompt, telemetry.snapshot(), deathErr)
 			}
 			if callCtx.Err() != nil {
 				timedOut := isTurnDeadlineTimeout()
@@ -1489,7 +1686,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				return nil
 			}
 			wrapped := fmt.Errorf("commit and push task branch from sandbox: %w", pushErr)
-			return a.handleTurnFailure(callCtx, existing, scanned, current, action, subject.Mode, threadID, commentThreadID, sessionID, prompt, resp.Text, resp.ToolSummary, wrapped, "")
+			return a.handleTurnFailure(callCtx, existing, scanned, current, action, subject.Mode, threadID, commentThreadID, sessionID, prompt, resp.Text, resp.ToolSummary, telemetry.snapshot(), wrapped, "")
 		}
 		branch = pushRes.Branch
 		candidate = pushRes.Candidate
@@ -1546,7 +1743,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 				return nil
 			}
 			wrapped := fmt.Errorf("commit and push task branch: %w", pushErr)
-			return a.handleTurnFailure(callCtx, existing, scanned, current, action, subject.Mode, threadID, commentThreadID, sessionID, prompt, resp.Text, resp.ToolSummary, wrapped, "")
+			return a.handleTurnFailure(callCtx, existing, scanned, current, action, subject.Mode, threadID, commentThreadID, sessionID, prompt, resp.Text, resp.ToolSummary, telemetry.snapshot(), wrapped, "")
 		}
 		branch = pushRes.Branch
 		candidate = pushRes.Candidate
@@ -1591,7 +1788,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		branch = checkout.Branch
 	}
 
-	return a.finishTurnAfterPush(callCtx, scanned, current, action, subject, threadID, commentThreadID, sessionID, branch, candidate, prompt, resp.Text, resp.ToolSummary, pushed, "")
+	return a.finishTurnAfterPush(callCtx, scanned, current, action, subject, threadID, commentThreadID, sessionID, branch, candidate, prompt, resp.Text, resp.ToolSummary, telemetry.snapshot(), pushed, "")
 }
 
 func resolveSessionChoice(existing ThreadState, found bool, subject Subject) (sessionID string, fresh bool, reason string) {
@@ -1689,7 +1886,10 @@ func (a *Adapter) needsSandbox(subject Subject) bool {
 	if subject.Mode.MutatesCode() {
 		return true
 	}
-	return strings.TrimSpace(subject.SandboxImage) != ""
+	if strings.TrimSpace(subject.SandboxImage) != "" {
+		return true
+	}
+	return strings.TrimSpace(subject.Repository) != "" && strings.TrimSpace(a.sandbox.DefaultSandboxImage) != ""
 }
 
 func (a *Adapter) buildSandboxRequest(
@@ -1746,19 +1946,24 @@ func (a *Adapter) handleSandboxFailure(
 	action api.ExecutionAction,
 	subject Subject,
 	threadID, commentThreadID, sessionID, prompt string,
+	metrics turnMetricsSnapshot,
 	deathErr error,
 ) error {
 	redactedErr := RedactSecrets(deathErr.Error())
 	a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, threadID, sessionID, string(subject.Mode), "sandbox_failed", redactedErr, 0)
 	transcriptKey := a.recordTurnTranscript(callCtx, transcriptInput{
-		ExecutionID: scanned.ExecutionID,
-		ActionID:    scanned.ActionID,
-		ThreadID:    commentThreadID,
-		Mode:        subject.Mode,
-		SessionID:   sessionID,
-		Prompt:      prompt,
-		Status:      TurnStatusFailed,
-		ErrorText:   deathErr.Error(),
+		ExecutionID:  scanned.ExecutionID,
+		ActionID:     scanned.ActionID,
+		ThreadID:     commentThreadID,
+		Mode:         subject.Mode,
+		SessionID:    sessionID,
+		Prompt:       prompt,
+		Status:       TurnStatusFailed,
+		ErrorText:    deathErr.Error(),
+		DurationMs:   metrics.DurationMs,
+		ToolCount:    metrics.ToolCount,
+		CommandCount: metrics.CommandCount,
+		Steps:        metrics.Steps,
 	})
 	if a.thread != nil && commentThreadID != "" {
 		body := formatTurnComment(subject.Mode, TurnStatusFailed, redactedErr)
@@ -1768,6 +1973,7 @@ func (a *Adapter) handleSandboxFailure(
 			subject.Mode,
 			sessionID,
 			deterministicThreadFrameID("agent-sandbox-failed", scanned.ExecutionID, scanned.ActionID),
+			metrics.agentStats(scanned.ExecutionID),
 		)
 		a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentThreadID, false, agentReq)
 	}
@@ -1801,6 +2007,7 @@ func (a *Adapter) handleTurnFailure(
 	mode Mode,
 	threadID, commentThreadID, sessionID, prompt, responseText string,
 	toolSummary []string,
+	metrics turnMetricsSnapshot,
 	turnErr error,
 	proxyNonTransient string,
 ) error {
@@ -1820,7 +2027,7 @@ func (a *Adapter) handleTurnFailure(
 		)
 		return a.failTurnTerminally(
 			callCtx, scanned, current, action, mode,
-			threadID, commentThreadID, sessionID, prompt, responseText, toolSummary,
+			threadID, commentThreadID, sessionID, prompt, responseText, toolSummary, metrics,
 			"turn_failed: ", turnErr, detail,
 		)
 	}
@@ -1841,7 +2048,7 @@ func (a *Adapter) handleTurnFailure(
 		)
 		return a.failTurnTerminally(
 			callCtx, scanned, current, action, mode,
-			threadID, commentThreadID, sessionID, prompt, responseText, toolSummary,
+			threadID, commentThreadID, sessionID, prompt, responseText, toolSummary, metrics,
 			"turn_failed: ", turnErr, exhaustedDetail,
 		)
 	}
@@ -1869,6 +2076,7 @@ func (a *Adapter) failTurnTerminally(
 	mode Mode,
 	threadID, commentThreadID, sessionID, prompt, responseText string,
 	toolSummary []string,
+	metrics turnMetricsSnapshot,
 	notePrefix string,
 	rawErr error,
 	detailText string,
@@ -1876,16 +2084,20 @@ func (a *Adapter) failTurnTerminally(
 	redactedDetail := RedactSecrets(detailText)
 	a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, threadID, sessionID, string(mode), "failed", redactedDetail, 0)
 	transcriptKey := a.recordTurnTranscript(callCtx, transcriptInput{
-		ExecutionID: scanned.ExecutionID,
-		ActionID:    scanned.ActionID,
-		ThreadID:    commentThreadID,
-		Mode:        mode,
-		SessionID:   sessionID,
-		Prompt:      prompt,
-		Response:    responseText,
-		ToolSummary: toolSummary,
-		Status:      TurnStatusFailed,
-		ErrorText:   detailText,
+		ExecutionID:  scanned.ExecutionID,
+		ActionID:     scanned.ActionID,
+		ThreadID:     commentThreadID,
+		Mode:         mode,
+		SessionID:    sessionID,
+		Prompt:       prompt,
+		Response:     responseText,
+		ToolSummary:  toolSummary,
+		Status:       TurnStatusFailed,
+		ErrorText:    detailText,
+		DurationMs:   metrics.DurationMs,
+		ToolCount:    metrics.ToolCount,
+		CommandCount: metrics.CommandCount,
+		Steps:        metrics.Steps,
 	})
 	if a.thread != nil && commentThreadID != "" {
 		body := formatTurnComment(mode, TurnStatusFailed, redactedDetail)
@@ -1895,6 +2107,7 @@ func (a *Adapter) failTurnTerminally(
 			mode,
 			sessionID,
 			deterministicThreadFrameID("agent-failed", scanned.ExecutionID, scanned.ActionID),
+			metrics.agentStats(scanned.ExecutionID),
 		)
 		a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentThreadID, false, agentReq)
 	}
@@ -1964,6 +2177,7 @@ func (a *Adapter) finishTurnAfterPush(
 	subject Subject,
 	threadID, commentThreadID, sessionID, branch, candidate, prompt, responseText string,
 	toolSummary []string,
+	metrics turnMetricsSnapshot,
 	pushed bool,
 	resolveNote string,
 ) error {
@@ -1981,17 +2195,21 @@ func (a *Adapter) finishTurnAfterPush(
 	}
 
 	transcriptKey := a.recordTurnTranscript(callCtx, transcriptInput{
-		ExecutionID: scanned.ExecutionID,
-		ActionID:    scanned.ActionID,
-		ThreadID:    commentThreadID,
-		Mode:        subject.Mode,
-		SessionID:   sessionID,
-		Prompt:      prompt,
-		Response:    responseText,
-		ToolSummary: toolSummary,
-		Branch:      branch,
-		Candidate:   candidate,
-		Status:      TurnStatusCompleted,
+		ExecutionID:  scanned.ExecutionID,
+		ActionID:     scanned.ActionID,
+		ThreadID:     commentThreadID,
+		Mode:         subject.Mode,
+		SessionID:    sessionID,
+		Prompt:       prompt,
+		Response:     responseText,
+		ToolSummary:  toolSummary,
+		Branch:       branch,
+		Candidate:    candidate,
+		Status:       TurnStatusCompleted,
+		DurationMs:   metrics.DurationMs,
+		ToolCount:    metrics.ToolCount,
+		CommandCount: metrics.CommandCount,
+		Steps:        metrics.Steps,
 	})
 
 	if a.thread != nil && commentThreadID != "" {
@@ -2005,6 +2223,7 @@ func (a *Adapter) finishTurnAfterPush(
 			subject.Mode,
 			sessionID,
 			deterministicThreadFrameID("agent", scanned.ExecutionID, scanned.ActionID),
+			metrics.agentStats(scanned.ExecutionID),
 		)
 		a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentThreadID, false, agentReq)
 	}

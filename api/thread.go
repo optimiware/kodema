@@ -49,6 +49,7 @@ const (
 const (
 	ThreadLiveKindDelta    = "delta"
 	ThreadLiveKindPresence = "presence"
+	ThreadLiveKindActivity = "activity"
 )
 
 // Server-Sent Events (SSE) event names emitted by the task thread stream.
@@ -81,6 +82,7 @@ var threadKinds = [...]string{
 var threadLiveKinds = [...]string{
 	ThreadLiveKindDelta,
 	ThreadLiveKindPresence,
+	ThreadLiveKindActivity,
 }
 
 // ValidThreadKind reports whether kind is a declared durable thread frame kind.
@@ -165,9 +167,12 @@ type ThreadPublishRequest struct {
 // ThreadPublishResult is the JSON response returned when publishing a durable
 // thread frame (ID, Seq, TS) or an ephemeral live frame (TS).
 type ThreadPublishResult struct {
-	ID  string    `json:"id,omitempty"`
-	Seq uint64    `json:"seq,omitempty"`
-	TS  time.Time `json:"ts"`
+	ID                   string    `json:"id,omitempty"`
+	Seq                  uint64    `json:"seq,omitempty"`
+	TS                   time.Time `json:"ts"`
+	TriggeredExecutionID string    `json:"triggered_execution_id,omitempty"`
+	WakeStatus           string    `json:"wake_status,omitempty"` // "", "started", "busy", "denied", "error"
+	WakeReason           string    `json:"wake_reason,omitempty"`
 }
 
 // ThreadCaughtUpEvent is the SSE "caught_up" payload signaling that replay has

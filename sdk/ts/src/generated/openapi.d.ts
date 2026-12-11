@@ -2080,7 +2080,7 @@ export interface components {
             author: string;
             body?: string;
             /** @enum {string} */
-            kind: "delta" | "presence";
+            kind: "delta" | "presence" | "activity";
             meta?: {
                 [key: string]: string;
             };
@@ -2101,7 +2101,7 @@ export interface components {
             body?: string;
             id?: string;
             /** @enum {string} */
-            kind: "chat" | "prompt" | "agent" | "diff" | "ci" | "decision" | "delta" | "presence";
+            kind: "chat" | "prompt" | "agent" | "diff" | "ci" | "decision" | "delta" | "presence" | "activity";
             mentions?: string[];
             meta?: {
                 [key: string]: string;
@@ -2111,8 +2111,11 @@ export interface components {
         ThreadPublishResult: {
             id?: string;
             seq?: number;
+            triggered_execution_id?: string;
             /** Format: date-time */
             ts: string;
+            wake_reason?: string;
+            wake_status?: string;
         };
         ThreadQuestion: {
             assignment: string;

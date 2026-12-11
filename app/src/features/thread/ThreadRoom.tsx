@@ -6,6 +6,7 @@ import {
   postLivePulse,
   postThreadFrame,
   streamThread,
+  type DeltaBatch,
   type KodemaClient,
   type ThreadFrame,
 } from "@kodema/sdk";
@@ -13,14 +14,23 @@ import {
   AlertTriangle,
   Archive,
   ArrowDown,
+  ArrowUp,
   Bot,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   FileCode2,
+  Gavel,
+  GitBranchPlus,
   Hash,
+  HelpCircle,
+  Loader2,
   MessageSquareText,
-  Radio,
   RefreshCw,
-  Users,
+  RotateCcw,
+  Terminal,
   X,
+  XCircle,
 } from "lucide-react";
 import {
   useCallback,
@@ -32,12 +42,21 @@ import {
 } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
+  STANDARD_ROLE_MENTIONS,
   buildThreadPublishInput,
+  classifyMentionHandle,
+  parseComposerInput,
+  type MentionOption,
   type ParsedComposerSubmission,
 } from "@/features/composer/composerHelpers";
-import { ThreadComposer } from "@/features/composer/ThreadComposer";
+import {
+  ThreadComposer,
+  type ComposerActiveRunInfo,
+  type ComposerIdleRunInfo,
+} from "@/features/composer/ThreadComposer";
 import { parseKvUri } from "@/features/inspector/kvUtils";
 import {
   isSettledThreadState,
@@ -45,34 +64,83 @@ import {
   type SidebarThreadItem,
 } from "@/features/sidebar/sidebarState";
 import { formatAuthorDisplay, isSamePrincipal } from "@/lib/authorDisplay";
+import { cn } from "@/lib/utils";
 import { ExecutionRunCard } from "./ExecutionRunCard";
 import { MarkdownBody } from "./MarkdownBody";
-import { ThreadFrameRow } from "./ThreadFrameRow";
+import {
+  askThreadQuestion,
+  replyToThreadQuestion,
+  resolveRequestAction,
+  type RequestDecision,
+} from "./threadActions";
+import { ThreadFrameRow, colorClassForAuthor } from "./ThreadFrameRow";
 import {
   INITIAL_THREAD_ROOM_STATE,
   foldThreadTimeline,
+  isTerminalExecutionState,
+  partitionPresence,
+  summarizeActivitySteps,
   threadRoomReducer,
+  type LiveActivityBucket,
   type ThreadDisplayFrame,
 } from "./threadState";
+import type { ActiveThreadState } from "./useActiveThread";
 
 export interface ThreadRoomProps {
   client: KodemaClient;
   projectId: string | null;
   task: SidebarThreadItem | null;
+  activeThread: ActiveThreadState;
   currentPrincipalId: string;
   onSelectKvRef: (kvUri: string) => void;
   onFramesChange?: (frames: readonly ThreadFrame[]) => void;
+  onTaskMutated: () => void;
+  onNavigateToThread?: (threadId: string) => void;
+  onCreateSubthread?: (parentId: string, parentTitle: string) => void;
+  onOpenPipelineRun?: () => void;
+}
+
+interface ComposerNotice {
+  tone: "warning" | "error" | "info";
+  message: string;
 }
 
 const NEAR_BOTTOM_PX = 84;
+const PRESENCE_HEARTBEAT_MS = 20_000;
+const TYPING_THROTTLE_MS = 3_000;
+const TYPING_IDLE_REVERT_MS = 4_000;
+
+function formatApiError(err: unknown, fallback: string): string {
+  if (err instanceof KodemaApiError) {
+    return `${err.code}: ${err.message}`;
+  }
+  if (err instanceof Error) {
+    return err.message;
+  }
+  return fallback;
+}
+
+function normalizeMemberHandle(principalId: string): string {
+  const trimmed = principalId.trim();
+  if (!trimmed) return "";
+  if (/^(human|service|role|agent)\//i.test(trimmed)) {
+    return trimmed;
+  }
+  return `human/${trimmed}`;
+}
 
 export function ThreadRoom({
   client,
   projectId,
   task,
+  activeThread,
   currentPrincipalId,
   onSelectKvRef,
   onFramesChange,
+  onTaskMutated,
+  onNavigateToThread,
+  onCreateSubthread,
+  onOpenPipelineRun,
 }: ThreadRoomProps) {
   const [state, dispatch] = useReducer(
     threadRoomReducer,
@@ -81,20 +149,55 @@ export function ThreadRoom({
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [unreadBelowCount, setUnreadBelowCount] = useState(0);
   const [projectServices, setProjectServices] = useState<string[]>([]);
+  const [projectMembers, setProjectMembers] = useState<string[]>([]);
+  const [projectRoles, setProjectRoles] = useState<string[]>([]);
+
+  // Collapsible brief, live activity fold state, inline HITL controls & notices
+  const [briefExpanded, setBriefExpanded] = useState(true);
+  const [collapsedActivityKeys, setCollapsedActivityKeys] = useState<
+    Record<string, boolean>
+  >({});
+  const [inlineResolveNote, setInlineResolveNote] = useState("");
+  const [allowStale, setAllowStale] = useState(false);
+  const [inlineResolveBusy, setInlineResolveBusy] = useState(false);
+  const [inlineResolveError, setInlineResolveError] = useState<string | null>(
+    null,
+  );
+  const [composerReplyMode, setComposerReplyMode] = useState<"reply" | "chat">(
+    "reply",
+  );
+  const [composerNotice, setComposerNotice] = useState<ComposerNotice | null>(
+    null,
+  );
+  const [quickRunBusy, setQuickRunBusy] = useState(false);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
   isNearBottomRef.current = isNearBottom;
 
-  const threadId = task?.thread_id ?? null;
+  const isTypingRef = useRef(false);
+  const lastTypingPulseAtRef = useRef(0);
+  const typingIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Populate live `@` mention targets from registered project services.
+  const threadId = task?.thread_id ?? null;
+  const threadDetail = activeThread.threadDetail;
+  const effectiveState =
+    state.settledInfo?.state ?? threadDetail?.state ?? task?.state ?? "open";
+  const isArchived =
+    state.settledInfo !== null || isSettledThreadState(effectiveState);
+  const isArchivedRef = useRef(isArchived);
+  isArchivedRef.current = isArchived;
+
+  // Populate live `@` mention targets from enabled project services & project memberships
   useEffect(() => {
     if (!projectId) {
       setProjectServices([]);
+      setProjectMembers([]);
+      setProjectRoles([]);
       return;
     }
     const controller = new AbortController();
+
     const loadServices = async () => {
       try {
         const res = await client.get("/api/v1/projects/{project}/services", {
@@ -112,11 +215,58 @@ export function ThreadRoom({
         }
       }
     };
-    void loadServices();
+
+    const loadMemberships = async () => {
+      try {
+        const res = await client.get("/api/v1/projects/{project}/memberships", {
+          params: { path: { project: projectId } },
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        const members: string[] = [];
+        const roles = new Set<string>();
+        for (const m of res.memberships ?? []) {
+          const handle = normalizeMemberHandle(m.principal_id);
+          if (handle) {
+            members.push(handle);
+          }
+          for (const r of m.roles ?? []) {
+            const cleanRole = r.trim();
+            if (cleanRole) {
+              roles.add(
+                cleanRole.startsWith("role/") ? cleanRole : `role/${cleanRole}`,
+              );
+            }
+          }
+        }
+        setProjectMembers(members);
+        setProjectRoles(Array.from(roles));
+      } catch {
+        // Graceful fallback if caller lacks membership.list permission
+        if (!controller.signal.aborted) {
+          setProjectMembers([]);
+          setProjectRoles([]);
+        }
+      }
+    };
+
+    void Promise.all([loadServices(), loadMemberships()]);
     return () => controller.abort();
   }, [client, projectId]);
 
-  // Notify parent (for Inspector KV artifact list) whenever committed frames update
+  // Reset thread-scoped UI state when switching threads
+  useEffect(() => {
+    setBriefExpanded(true);
+    setCollapsedActivityKeys({});
+    setInlineResolveNote("");
+    setAllowStale(false);
+    setInlineResolveError(null);
+    setComposerReplyMode("reply");
+    setComposerNotice(null);
+    setQuickRunBusy(false);
+  }, [threadId]);
+
+  // Notify parent (for Inspector KV artifact list) whenever frames update
   useEffect(() => {
     onFramesChange?.(state.frames);
   }, [state.frames, onFramesChange]);
@@ -140,6 +290,103 @@ export function ThreadRoom({
       setUnreadBelowCount(0);
     }
   }, []);
+
+  // True Presence Lifecycle: viewing on mount + every 20s while visible,
+  // typing throttled + 4s idle revert to viewing, best-effort left on switch/unmount.
+  const sendPresencePulse = useCallback(
+    (status: "viewing" | "typing" | "left") => {
+      if (!projectId || !threadId) return;
+      void postLivePulse(client, projectId, threadId, {
+        kind: "presence",
+        meta: { status },
+      }).catch(() => {
+        // Ephemeral presence pulses are best-effort
+      });
+    },
+    [client, projectId, threadId],
+  );
+
+  const clearTypingIdleTimer = useCallback(() => {
+    if (typingIdleTimerRef.current !== null) {
+      clearTimeout(typingIdleTimerRef.current);
+      typingIdleTimerRef.current = null;
+    }
+  }, []);
+
+  const revertTypingToViewing = useCallback(() => {
+    clearTypingIdleTimer();
+    const wasTyping = isTypingRef.current;
+    isTypingRef.current = false;
+    lastTypingPulseAtRef.current = 0;
+    if (wasTyping && !isArchivedRef.current) {
+      sendPresencePulse("viewing");
+    }
+  }, [clearTypingIdleTimer, sendPresencePulse]);
+
+  useEffect(() => {
+    if (!projectId || !threadId) {
+      return;
+    }
+
+    const sendHeartbeat = () => {
+      if (isArchivedRef.current) return;
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        return;
+      }
+      sendPresencePulse(isTypingRef.current ? "typing" : "viewing");
+    };
+
+    sendHeartbeat();
+
+    const intervalId = setInterval(sendHeartbeat, PRESENCE_HEARTBEAT_MS);
+    const onVisibilityChange = () => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "visible" &&
+        !isArchivedRef.current
+      ) {
+        sendPresencePulse(isTypingRef.current ? "typing" : "viewing");
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+
+    return () => {
+      clearInterval(intervalId);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+      clearTypingIdleTimer();
+      isTypingRef.current = false;
+      lastTypingPulseAtRef.current = 0;
+      if (!isArchivedRef.current) {
+        sendPresencePulse("left");
+      }
+    };
+  }, [projectId, threadId, sendPresencePulse, clearTypingIdleTimer]);
+
+  const handleTypingPulse = useCallback(() => {
+    if (!projectId || !threadId || isArchivedRef.current) return;
+    isTypingRef.current = true;
+    const now = Date.now();
+    if (now - lastTypingPulseAtRef.current >= TYPING_THROTTLE_MS) {
+      lastTypingPulseAtRef.current = now;
+      sendPresencePulse("typing");
+    }
+    clearTypingIdleTimer();
+    typingIdleTimerRef.current = setTimeout(() => {
+      typingIdleTimerRef.current = null;
+      if (isTypingRef.current && !isArchivedRef.current) {
+        isTypingRef.current = false;
+        lastTypingPulseAtRef.current = 0;
+        sendPresencePulse("viewing");
+      }
+    }, TYPING_IDLE_REVERT_MS);
+  }, [projectId, threadId, sendPresencePulse, clearTypingIdleTimer]);
 
   // Subscribe to `#148` live thread stream
   useEffect(() => {
@@ -217,6 +464,8 @@ export function ThreadRoom({
                 deltaBatcher.push(evt.live);
               } else if (evt.live.kind === "presence") {
                 presenceTracker.update(evt.live);
+              } else if (evt.live.kind === "activity") {
+                dispatch({ type: "ACTIVITY_RECEIVED", live: evt.live });
               }
               break;
             case "live_overflow":
@@ -254,41 +503,294 @@ export function ThreadRoom({
     };
   }, [client, projectId, threadId]);
 
-  // Stick to bottom when new frames or streaming deltas arrive while near bottom
+  // Stick to bottom when new frames, deltas, or live activity arrive while near bottom
   useEffect(() => {
     if (isNearBottomRef.current) {
       scrollToBottom("auto");
     }
-  }, [state.frames.length, state.deltas, scrollToBottom]);
+  }, [state.frames.length, state.deltas, state.activities, scrollToBottom]);
 
   const timelineItems = useMemo(
     () => foldThreadTimeline(state.frames),
     [state.frames],
   );
 
-  // Build candidate handles for `@` mention autocomplete from live project services,
-  // active presence, and thread participants.
-  const mentionParticipants = useMemo(() => {
-    const set = new Set<string>();
-    for (const svc of projectServices) {
-      set.add(svc);
-    }
-    for (const entry of state.presence) {
-      if (entry.author && !isSamePrincipal(entry.author, currentPrincipalId)) {
-        set.add(entry.author);
+  // Merge live streaming deltas + live tool/command activities into unified agent blocks
+  const liveAgentStreams = useMemo(() => {
+    const activityList = Object.values(state.activities);
+    const pairedKeys = new Set<string>();
+    const combined: Array<{
+      key: string;
+      author: string;
+      batch: DeltaBatch | null;
+      activity: LiveActivityBucket | null;
+    }> = [];
+
+    for (const batch of state.deltas) {
+      const batchExecId = batch.meta?.execution_id?.trim();
+      let matched: LiveActivityBucket | null = null;
+      for (const bucket of activityList) {
+        if (pairedKeys.has(bucket.key)) continue;
+        if (bucket.author !== batch.author) continue;
+        if (batchExecId && bucket.executionId && bucket.executionId !== batchExecId) {
+          continue;
+        }
+        matched = bucket;
+        pairedKeys.add(bucket.key);
+        break;
       }
+      combined.push({
+        key: batch.key,
+        author: batch.author,
+        batch,
+        activity: matched,
+      });
+    }
+
+    for (const bucket of activityList) {
+      if (pairedKeys.has(bucket.key)) continue;
+      combined.push({
+        key: `act:${bucket.key}`,
+        author: bucket.author,
+        batch: null,
+        activity: bucket,
+      });
+    }
+
+    return combined;
+  }, [state.deltas, state.activities]);
+
+  // Partition active presence into online Humans and active Agents
+  const partitionedPresence = useMemo(
+    () => partitionPresence(state.presence),
+    [state.presence],
+  );
+
+  // Build grouped `@` mention options: Agents, People, Roles
+  const mentionParticipants = useMemo<MentionOption[]>(() => {
+    const out: MentionOption[] = [];
+    const seen = new Set<string>();
+
+    const addOption = (rawHandle: string) => {
+      const handle = rawHandle.trim();
+      if (!handle || handle === "system") return;
+      if (isSamePrincipal(handle, currentPrincipalId)) return;
+      const key = handle.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      const category = classifyMentionHandle(handle);
+      const display = formatAuthorDisplay(handle, currentPrincipalId);
+      out.push({
+        handle,
+        label:
+          category === "people" && display.label !== handle
+            ? display.label
+            : handle,
+        category,
+      });
+    };
+
+    for (const svc of projectServices) addOption(svc);
+    for (const member of projectMembers) addOption(member);
+    for (const entry of state.presence) {
+      if (entry.author) addOption(entry.author);
     }
     for (const frame of state.frames) {
+      if (frame.author) addOption(frame.author);
+    }
+    for (const role of STANDARD_ROLE_MENTIONS) addOption(role);
+    for (const role of projectRoles) addOption(role);
+
+    return out;
+  }, [
+    projectServices,
+    projectMembers,
+    projectRoles,
+    state.presence,
+    state.frames,
+    currentPrincipalId,
+  ]);
+
+  // Inline HITL data: pending inbox request & waiting question
+  const pendingRequestItem = useMemo(() => {
+    if (isArchived) return null;
+    return (
+      activeThread.inboxItems.find(
+        (item) =>
+          item.kind.trim().toLowerCase() === "request" &&
+          Boolean(item.execution_id) &&
+          Boolean(item.action_id),
+      ) ?? null
+    );
+  }, [activeThread.inboxItems, isArchived]);
+
+  const waitingQuestionInboxItem = useMemo(
+    () =>
+      activeThread.inboxItems.find(
+        (item) => item.kind.trim().toLowerCase() === "waiting_thread",
+      ) ?? null,
+    [activeThread.inboxItems],
+  );
+
+  const activeQuestion = useMemo(() => {
+    if (isArchived || effectiveState.trim().toLowerCase() !== "waiting") {
+      return null;
+    }
+    if (threadDetail?.question) {
+      return {
+        questionId: threadDetail.question.question_id,
+        questionVersion: threadDetail.question.version,
+        lifecycleVersion: threadDetail.lifecycle_version,
+        assignment: threadDetail.question.assignment,
+        body: threadDetail.question.body,
+        references: threadDetail.question.references ?? [],
+      };
+    }
+    if (
+      waitingQuestionInboxItem?.question_id &&
+      waitingQuestionInboxItem.question &&
+      waitingQuestionInboxItem.lifecycle_version
+    ) {
+      return {
+        questionId: waitingQuestionInboxItem.question_id,
+        questionVersion: waitingQuestionInboxItem.version,
+        lifecycleVersion: waitingQuestionInboxItem.lifecycle_version,
+        assignment: waitingQuestionInboxItem.assignment ?? "",
+        body: waitingQuestionInboxItem.question,
+        references: waitingQuestionInboxItem.references ?? [],
+      };
+    }
+    return null;
+  }, [isArchived, effectiveState, threadDetail, waitingQuestionInboxItem]);
+
+  useEffect(() => {
+    setInlineResolveNote("");
+    setAllowStale(false);
+    setInlineResolveError(null);
+  }, [pendingRequestItem?.action_id, pendingRequestItem?.execution_id]);
+
+  useEffect(() => {
+    setComposerReplyMode("reply");
+  }, [activeQuestion?.questionId]);
+
+  const handleInlineResolveRequest = async (decision: RequestDecision) => {
+    if (
+      !pendingRequestItem ||
+      !pendingRequestItem.execution_id ||
+      !pendingRequestItem.action_id
+    ) {
+      return;
+    }
+    setInlineResolveBusy(true);
+    setInlineResolveError(null);
+    try {
+      await resolveRequestAction(client, {
+        executionId: pendingRequestItem.execution_id,
+        actionId: pendingRequestItem.action_id,
+        expectedActionVersion: pendingRequestItem.version,
+        decision,
+        note: inlineResolveNote,
+        allowStale: Boolean(pendingRequestItem.stale && allowStale),
+      });
+      setInlineResolveNote("");
+      setAllowStale(false);
+      onTaskMutated();
+      await activeThread.refresh();
+    } catch (err) {
+      setInlineResolveError(formatApiError(err, "Failed to resolve request"));
+    } finally {
+      setInlineResolveBusy(false);
+    }
+  };
+
+  // Detect active execution vs idle open thread for slim 1-line Composer State Strip.
+  // `current_execution` stays populated after terminal `completes_thread: false` or
+  // failed runs, so check timeline state & inbox failure markers before treating it active.
+  const activeExecutionId =
+    threadDetail?.current_execution ?? task?.current_execution ?? null;
+  const currentExecutionEntry = useMemo(() => {
+    if (!activeExecutionId) return null;
+    for (let i = timelineItems.length - 1; i >= 0; i -= 1) {
+      const item = timelineItems[i]!;
       if (
-        frame.author &&
-        frame.author !== "system" &&
-        !isSamePrincipal(frame.author, currentPrincipalId)
+        item.type === "execution" &&
+        item.execution.executionId === activeExecutionId
       ) {
-        set.add(frame.author);
+        return item.execution;
       }
     }
-    return Array.from(set);
-  }, [projectServices, state.presence, state.frames, currentPrincipalId]);
+    return null;
+  }, [activeExecutionId, timelineItems]);
+  const hasFailedInbox = Boolean(
+    task?.hasFailedRetryInbox ||
+      activeThread.inboxItems.some(
+        (item) => item.kind.trim().toLowerCase() === "failed_thread",
+      ),
+  );
+  const isCurrentExecutionActive = Boolean(
+    activeExecutionId &&
+      !hasFailedInbox &&
+      (!currentExecutionEntry ||
+        !isTerminalExecutionState(currentExecutionEntry.status)),
+  );
+  const hasActiveExecution = Boolean(
+    !isArchived &&
+      (isCurrentExecutionActive ||
+        partitionedPresence.agents.length > 0 ||
+        liveAgentStreams.length > 0),
+  );
+
+  const activeRunInfo = useMemo<ComposerActiveRunInfo | null>(() => {
+    if (!hasActiveExecution) return null;
+    const primaryAgent = partitionedPresence.agents[0];
+    const primaryStream = liveAgentStreams[0];
+    const rawAuthor = primaryAgent?.author || primaryStream?.author;
+    const agentLabel = rawAuthor
+      ? formatAuthorDisplay(rawAuthor, currentPrincipalId).label
+      : "agent";
+    const mode =
+      primaryAgent?.meta?.mode ||
+      primaryStream?.activity?.mode ||
+      primaryStream?.batch?.meta?.mode ||
+      primaryAgent?.status ||
+      undefined;
+    return { agentLabel, mode };
+  }, [
+    hasActiveExecution,
+    partitionedPresence.agents,
+    liveAgentStreams,
+    currentPrincipalId,
+  ]);
+
+  const lastRunFailed = useMemo(() => {
+    if (
+      task?.hasFailedRetryInbox ||
+      activeThread.inboxItems.some(
+        (item) => item.kind.trim().toLowerCase() === "failed_thread",
+      )
+    ) {
+      return true;
+    }
+    for (let i = timelineItems.length - 1; i >= 0; i -= 1) {
+      const item = timelineItems[i]!;
+      if (item.type === "execution") {
+        const s = item.execution.status.trim().toLowerCase();
+        return s === "failed" || s === "error" || s === "timed_out";
+      }
+    }
+    return false;
+  }, [task?.hasFailedRetryInbox, activeThread.inboxItems, timelineItems]);
+
+  const idleRunInfo = useMemo<ComposerIdleRunInfo | null>(() => {
+    if (
+      isArchived ||
+      hasActiveExecution ||
+      effectiveState.trim().toLowerCase() !== "open"
+    ) {
+      return null;
+    }
+    return { lastRunFailed };
+  }, [isArchived, hasActiveExecution, effectiveState, lastRunFailed]);
 
   const publishOptimisticFrame = useCallback(
     async (
@@ -309,13 +811,29 @@ export function ThreadRoom({
           seq: ack.seq,
           ts: ack.ts,
         });
+
+        const wakeStatus = ack.wake_status?.trim().toLowerCase();
+        if (wakeStatus === "started") {
+          setComposerNotice(null);
+          onTaskMutated();
+        } else if (wakeStatus === "denied") {
+          setComposerNotice({
+            tone: "warning",
+            message: `Agent wake denied${ack.wake_reason ? `: ${ack.wake_reason}` : "."}`,
+          });
+        } else if (wakeStatus === "busy") {
+          setComposerNotice({
+            tone: "info",
+            message: `Agent is already busy${ack.wake_reason ? `: ${ack.wake_reason}` : "."}`,
+          });
+        } else if (wakeStatus === "error") {
+          setComposerNotice({
+            tone: "error",
+            message: `Failed to wake agent${ack.wake_reason ? `: ${ack.wake_reason}` : "."}`,
+          });
+        }
       } catch (err) {
-        const msg =
-          err instanceof KodemaApiError
-            ? `${err.code}: ${err.message}`
-            : err instanceof Error
-              ? err.message
-              : "Failed to publish frame";
+        const msg = formatApiError(err, "Failed to publish frame");
         dispatch({
           type: "OPTIMISTIC_FAILED",
           id: optFrame.id,
@@ -323,12 +841,78 @@ export function ThreadRoom({
         });
       }
     },
-    [client, projectId, threadId],
+    [client, projectId, threadId, onTaskMutated],
+  );
+
+  const isReplyingToQuestion = Boolean(
+    activeQuestion && composerReplyMode === "reply",
   );
 
   const handleComposerSend = useCallback(
-    async (parsed: ParsedComposerSubmission) => {
-      if (!projectId || !threadId) return;
+    async (parsed: ParsedComposerSubmission): Promise<boolean | void> => {
+      if (!projectId || !threadId) return false;
+      revertTypingToViewing();
+      setComposerNotice(null);
+
+      // Handle `/ask @<assignee> <question>` via `thread.ask`
+      if (parsed.ask) {
+        const lifecycleVersion =
+          threadDetail?.lifecycle_version ?? task?.lifecycle_version;
+        if (lifecycleVersion === undefined) {
+          setComposerNotice({
+            tone: "error",
+            message: "Thread metadata is still loading; try /ask again.",
+          });
+          return false;
+        }
+        try {
+          await askThreadQuestion(client, {
+            threadId,
+            expectedLifecycleVersion: lifecycleVersion,
+            assignment: parsed.ask.assignment,
+            question: parsed.ask.question,
+          });
+          onTaskMutated();
+          await activeThread.refresh();
+          scrollToBottom("smooth");
+          return true;
+        } catch (err) {
+          setComposerNotice({
+            tone: "error",
+            message: formatApiError(err, "Failed to post question"),
+          });
+          return false;
+        }
+      }
+
+      // Handle waiting-question Reply & Reopen mode (plain reply -> `thread.reply`)
+      if (
+        isReplyingToQuestion &&
+        activeQuestion &&
+        parsed.kind === "chat" &&
+        !parsed.meta
+      ) {
+        try {
+          await replyToThreadQuestion(client, {
+            threadId,
+            expectedLifecycleVersion: activeQuestion.lifecycleVersion,
+            questionId: activeQuestion.questionId,
+            expectedQuestionVersion: activeQuestion.questionVersion,
+            answer: parsed.body,
+          });
+          onTaskMutated();
+          await activeThread.refresh();
+          scrollToBottom("smooth");
+          return true;
+        } catch (err) {
+          setComposerNotice({
+            tone: "error",
+            message: formatApiError(err, "Failed to submit reply"),
+          });
+          return false;
+        }
+      }
+
       const optimistic = createOptimisticFrame({
         author: currentPrincipalId || "you",
         kind: parsed.kind,
@@ -338,10 +922,76 @@ export function ThreadRoom({
       });
       dispatch({ type: "OPTIMISTIC_ADD", frame: optimistic });
       scrollToBottom("smooth");
-      await publishOptimisticFrame(optimistic, parsed);
+      void publishOptimisticFrame(optimistic, parsed);
+      return true;
     },
-    [projectId, threadId, currentPrincipalId, publishOptimisticFrame, scrollToBottom],
+    [
+      projectId,
+      threadId,
+      revertTypingToViewing,
+      threadDetail?.lifecycle_version,
+      task?.lifecycle_version,
+      client,
+      onTaskMutated,
+      activeThread,
+      scrollToBottom,
+      isReplyingToQuestion,
+      activeQuestion,
+      currentPrincipalId,
+      publishOptimisticFrame,
+    ],
   );
+
+  const handleQuickPause = useCallback(() => {
+    const parsed = parseComposerInput("/pause");
+    if (!parsed) return;
+    void handleComposerSend(parsed);
+  }, [handleComposerSend]);
+
+  const handleQuickRun = useCallback(async () => {
+    if (!threadId) return;
+    const selectedPipeline =
+      threadDetail?.selected_pipeline ?? task?.selected_pipeline;
+    if (lastRunFailed && selectedPipeline && threadDetail) {
+      setQuickRunBusy(true);
+      setComposerNotice(null);
+      try {
+        await client.post("/api/v1/threads/{thread}/start", {
+          params: { path: { thread: threadId } },
+          body: {
+            expected_version: threadDetail.lifecycle_version,
+            input: {
+              pipeline_id: selectedPipeline,
+              ...(threadDetail.inputs &&
+              Object.keys(threadDetail.inputs).length > 0
+                ? { inputs: threadDetail.inputs }
+                : {}),
+            },
+          },
+        });
+        onTaskMutated();
+        await activeThread.refresh();
+      } catch (err) {
+        setComposerNotice({
+          tone: "error",
+          message: formatApiError(err, "Failed to retry pipeline"),
+        });
+      } finally {
+        setQuickRunBusy(false);
+      }
+      return;
+    }
+    onOpenPipelineRun?.();
+  }, [
+    threadId,
+    threadDetail,
+    task?.selected_pipeline,
+    lastRunFailed,
+    client,
+    onTaskMutated,
+    activeThread,
+    onOpenPipelineRun,
+  ]);
 
   const handleRetryOptimistic = useCallback(
     (frame: ThreadDisplayFrame) => {
@@ -360,16 +1010,6 @@ export function ThreadRoom({
     dispatch({ type: "OPTIMISTIC_DISMISS", id: frameId });
   }, []);
 
-  const handleTypingPulse = useCallback(() => {
-    if (!projectId || !threadId) return;
-    void postLivePulse(client, projectId, threadId, {
-      kind: "presence",
-      meta: { status: "typing" },
-    }).catch(() => {
-      // Ephemeral presence pulses are best-effort
-    });
-  }, [client, projectId, threadId]);
-
   const typingParticipants = useMemo(
     () =>
       state.presence.filter(
@@ -381,15 +1021,24 @@ export function ThreadRoom({
     [state.presence, currentPrincipalId],
   );
 
-  const isArchived =
-    state.settledInfo !== null || (task ? isSettledThreadState(task.state) : false);
   const archivedArchiveRef = state.settledInfo?.archive_ref;
   const parsedArchiveRef = archivedArchiveRef
     ? parseKvUri(archivedArchiveRef)
     : null;
   const archivedReason = isArchived
-    ? `This thread is settled (${state.settledInfo?.state ?? task?.state ?? "archived"}) and locked in read-only mode.`
+    ? `This thread is settled (${effectiveState}) and locked in read-only mode.`
     : null;
+
+  const parentId = task?.parent_id ?? threadDetail?.parent_id ?? null;
+  const briefMetadataEntries = useMemo(
+    () =>
+      threadDetail?.metadata ? Object.entries(threadDetail.metadata) : [],
+    [threadDetail?.metadata],
+  );
+  const hasBrief = Boolean(
+    threadDetail &&
+      (threadDetail.description?.trim() || briefMetadataEntries.length > 0),
+  );
 
   if (!projectId || !task) {
     return (
@@ -410,32 +1059,98 @@ export function ThreadRoom({
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-background">
       {/* Thread Header (h-10 aligned with Sidebar & Inspector) */}
-      <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-border px-4">
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
         <div className="flex min-w-0 items-center gap-2">
+          {parentId && onNavigateToThread && (
+            <button
+              type="button"
+              title={`Parent thread: ${parentId}`}
+              onClick={() => onNavigateToThread(parentId)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-[2px] border border-border/80 bg-muted/30 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+            >
+              <ArrowUp className="size-2.5" />
+              Parent
+            </button>
+          )}
           <Hash className="size-3.5 shrink-0 text-muted-foreground" />
           <h1 className="truncate text-xs font-semibold tracking-tight">
             {task.title}
           </h1>
-          <Badge variant={taskStateBadgeVariant(task.state)}>
-            {state.settledInfo?.state ?? task.state}
+          <Badge variant={taskStateBadgeVariant(effectiveState)}>
+            {effectiveState}
           </Badge>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2.5">
-          {/* Active Participants */}
-          {state.presence.length > 0 && (
-            <div
-              title={state.presence
-                .map((p) => {
-                  const display = formatAuthorDisplay(p.author, currentPrincipalId);
-                  return `${display.label}${p.status ? ` (${p.status})` : ""}`;
-                })
-                .join(", ")}
-              className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground"
-            >
-              <Users className="size-3 text-emerald-400" />
-              <span>{state.presence.length}</span>
+        <div className="flex shrink-0 items-center gap-2">
+          {/* Multiplayer Presence Strip: Online Humans + Active Agents */}
+          {partitionedPresence.humans.length > 0 && (
+            <div className="flex items-center gap-1" aria-label="Online humans">
+              {partitionedPresence.humans.slice(0, 4).map((p) => {
+                const display = formatAuthorDisplay(p.author, currentPrincipalId);
+                const isTyping =
+                  p.status?.toLowerCase() === "typing" ||
+                  p.meta?.status?.toLowerCase() === "typing";
+                return (
+                  <span
+                    key={p.author}
+                    title={`${display.label}${p.status ? ` (${p.status})` : ""}`}
+                    className={cn(
+                      "relative inline-flex size-5 items-center justify-center rounded-[3px] border text-[9px] font-semibold",
+                      colorClassForAuthor(p.author),
+                    )}
+                  >
+                    {display.initials}
+                    {isTyping && (
+                      <span className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-emerald-400" />
+                    )}
+                  </span>
+                );
+              })}
+              {partitionedPresence.humans.length > 4 && (
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  +{partitionedPresence.humans.length - 4}
+                </span>
+              )}
             </div>
+          )}
+
+          {partitionedPresence.agents.length > 0 && (
+            <div className="flex items-center gap-1" aria-label="Active agents">
+              {partitionedPresence.agents.slice(0, 2).map((p) => {
+                const display = formatAuthorDisplay(p.author, currentPrincipalId);
+                const qualifier = p.meta?.mode || p.status;
+                return (
+                  <span
+                    key={p.author}
+                    title={`${display.title}${qualifier ? ` (${qualifier})` : ""}`}
+                    className="inline-flex items-center gap-1 rounded-[2px] border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300"
+                  >
+                    <Bot className="size-3 shrink-0" />
+                    <span className="max-w-24 truncate">{display.label}</span>
+                    {qualifier && (
+                      <span className="text-emerald-200/75">· {qualifier}</span>
+                    )}
+                  </span>
+                );
+              })}
+              {partitionedPresence.agents.length > 2 && (
+                <span className="font-mono text-[10px] text-emerald-300">
+                  +{partitionedPresence.agents.length - 2}
+                </span>
+              )}
+            </div>
+          )}
+
+          {onCreateSubthread && (
+            <button
+              type="button"
+              onClick={() => onCreateSubthread(task.thread_id, task.title)}
+              title="Create a sub-thread under this thread"
+              className="inline-flex items-center gap-1 rounded-[2px] border border-border/80 bg-transparent px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+            >
+              <GitBranchPlus className="size-3" />
+              <span className="hidden sm:inline">+ Sub-thread</span>
+            </button>
           )}
 
           {/* Stream Status */}
@@ -504,8 +1219,8 @@ export function ThreadRoom({
               .
             </span>
           </div>
-          {archivedArchiveRef && (
-            parsedArchiveRef ? (
+          {archivedArchiveRef &&
+            (parsedArchiveRef ? (
               <Button
                 type="button"
                 size="sm"
@@ -520,8 +1235,7 @@ export function ThreadRoom({
               <Badge variant="outline" className="font-mono text-[10px]">
                 archive: {archivedArchiveRef}
               </Badge>
-            )
-          )}
+            ))}
         </div>
       )}
 
@@ -539,7 +1253,64 @@ export function ThreadRoom({
               </div>
             )}
 
-            {state.frames.length === 0 && state.deltas.length === 0 ? (
+            {/* Collapsible Thread Brief (above frame #1) */}
+            {hasBrief && threadDetail && (
+              <div className="mb-2 rounded-[2px] border border-border bg-card/60">
+                <button
+                  type="button"
+                  onClick={() => setBriefExpanded((prev) => !prev)}
+                  className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors hover:bg-accent/40 cursor-pointer"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    {briefExpanded ? (
+                      <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                    ) : (
+                      <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <span className="font-semibold tracking-tight text-foreground">
+                      Brief
+                    </span>
+                    {threadDetail.selected_pipeline && (
+                      <Badge
+                        variant="outline"
+                        className="px-1.5 py-0 font-mono text-[10px]"
+                      >
+                        {threadDetail.selected_pipeline}
+                      </Badge>
+                    )}
+                  </div>
+                  <span className="font-mono text-[10px] text-muted-foreground">
+                    {briefExpanded ? "Collapse" : "Expand"}
+                  </span>
+                </button>
+                {briefExpanded && (
+                  <div className="space-y-2 border-t border-border/60 px-3 py-2.5">
+                    {threadDetail.description?.trim() && (
+                      <MarkdownBody
+                        text={threadDetail.description}
+                        onSelectKvRef={onSelectKvRef}
+                        className="text-xs"
+                      />
+                    )}
+                    {briefMetadataEntries.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {briefMetadataEntries.map(([k, v]) => (
+                          <span
+                            key={k}
+                            className="inline-flex items-center gap-1 rounded-[2px] border border-border/70 bg-muted/30 px-1.5 py-0.5 font-mono text-[10px]"
+                          >
+                            <span className="text-muted-foreground">{k}:</span>
+                            <span className="text-foreground">{v}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {state.frames.length === 0 && liveAgentStreams.length === 0 ? (
               <div className="flex flex-col items-center justify-center gap-2 py-16 text-center text-xs text-muted-foreground">
                 {state.streamStatus === "connecting" ||
                 state.streamStatus === "replaying" ? (
@@ -570,6 +1341,8 @@ export function ThreadRoom({
                   <ThreadFrameRow
                     key={item.frame.id}
                     frame={item.frame}
+                    client={client}
+                    projectId={projectId}
                     currentPrincipalId={currentPrincipalId}
                     onSelectKvRef={onSelectKvRef}
                     onRetryOptimistic={handleRetryOptimistic}
@@ -579,22 +1352,27 @@ export function ThreadRoom({
               )
             )}
 
-            {/* Live Streaming Agent Token Deltas */}
-            {state.deltas.map((batch) => {
+            {/* Live Streaming Agent Token Deltas + Folded Live Tool/Command Activity */}
+            {liveAgentStreams.map(({ key, author, batch, activity }) => {
               const deltaAuthor = formatAuthorDisplay(
-                batch.author,
+                author,
                 currentPrincipalId,
               );
+              const activitySummary = activity
+                ? summarizeActivitySteps(activity.steps)
+                : null;
+              const isStepsCollapsed = Boolean(collapsedActivityKeys[key]);
+              const streamMode = activity?.mode || batch?.meta?.mode;
               return (
                 <div
-                  key={batch.key}
+                  key={key}
                   className="flex gap-3 rounded-[2px] border border-border border-l-2 border-l-emerald-400 bg-card/70 px-2.5 py-2"
                 >
                   <div className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-[3px] border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
                     <Bot className="size-3.5 animate-pulse" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span
                         className="text-xs font-semibold text-foreground"
                         title={deltaAuthor.title}
@@ -602,16 +1380,84 @@ export function ThreadRoom({
                         {deltaAuthor.label}
                       </span>
                       <Badge variant="success" className="px-1.5 py-0 text-[10px]">
-                        streaming…
+                        {batch?.text ? "streaming…" : "working…"}
                       </Badge>
+                      {streamMode && (
+                        <Badge
+                          variant="outline"
+                          className="px-1.5 py-0 font-mono text-[10px]"
+                        >
+                          {streamMode}
+                        </Badge>
+                      )}
                     </div>
-                    <div className="mt-1">
-                      <MarkdownBody
-                        text={batch.text}
-                        onSelectKvRef={onSelectKvRef}
-                      />
-                      <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-emerald-400 align-middle" />
-                    </div>
+
+                    {activity && activity.steps.length > 0 && activitySummary && (
+                      <div className="mt-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCollapsedActivityKeys((prev) => ({
+                              ...prev,
+                              [key]: !prev[key],
+                            }))
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-[2px] border border-border/70 bg-muted/30 px-2 py-0.5 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+                        >
+                          {isStepsCollapsed ? (
+                            <ChevronRight className="size-3 shrink-0" />
+                          ) : (
+                            <ChevronDown className="size-3 shrink-0" />
+                          )}
+                          <span>{activitySummary.label}</span>
+                        </button>
+
+                        {!isStepsCollapsed && (
+                          <div className="mt-1.5 max-h-40 space-y-1 overflow-auto rounded-[2px] border border-border/60 bg-background/70 px-2.5 py-1.5 font-mono text-[11px]">
+                            {activity.steps.map((step) => {
+                              const st = step.status.toLowerCase();
+                              const isErr = st === "error" || step.phase === "error";
+                              const isRunning = st === "running";
+                              const isOk = st === "ok";
+                              return (
+                                <div
+                                  key={step.id}
+                                  className="flex items-start gap-1.5"
+                                >
+                                  {isRunning ? (
+                                    <Loader2 className="mt-0.5 size-3 shrink-0 animate-spin text-amber-400" />
+                                  ) : isErr ? (
+                                    <XCircle className="mt-0.5 size-3 shrink-0 text-rose-400" />
+                                  ) : isOk ? (
+                                    <CheckCircle2 className="mt-0.5 size-3 shrink-0 text-emerald-400" />
+                                  ) : (
+                                    <Terminal className="mt-0.5 size-3 shrink-0 text-muted-foreground" />
+                                  )}
+                                  <span className="shrink-0 font-semibold text-foreground/90">
+                                    {step.tool || step.phase}
+                                  </span>
+                                  {step.detail && (
+                                    <span className="min-w-0 truncate text-muted-foreground">
+                                      {step.detail}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {batch && batch.text && (
+                      <div className="mt-1">
+                        <MarkdownBody
+                          text={batch.text}
+                          onSelectKvRef={onSelectKvRef}
+                        />
+                        <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-emerald-400 align-middle" />
+                      </div>
+                    )}
                   </div>
                 </div>
               );
@@ -654,12 +1500,262 @@ export function ThreadRoom({
         </div>
       )}
 
+      {/* Inline Human-in-the-Loop Strip: Pending Request Gate */}
+      {pendingRequestItem && (
+        <div className="space-y-2 border-t border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-amber-200">
+              <Gavel className="size-3.5 shrink-0 text-amber-400" />
+              <span className="font-semibold">Approval Required</span>
+              {pendingRequestItem.assignment && (
+                <Badge variant="warning" className="font-mono text-[10px]">
+                  {pendingRequestItem.assignment}
+                </Badge>
+              )}
+            </div>
+            {pendingRequestItem.action_id && (
+              <span className="font-mono text-[10px] text-muted-foreground">
+                {pendingRequestItem.action_id}
+              </span>
+            )}
+          </div>
+
+          {pendingRequestItem.subject?.fields &&
+            pendingRequestItem.subject.fields.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {pendingRequestItem.subject.fields.map((field) => {
+                  const parsedKv = parseKvUri(field.value);
+                  return (
+                    <span
+                      key={field.name}
+                      className="inline-flex items-center gap-1 rounded-[2px] border border-amber-500/25 bg-background/60 px-2 py-0.5 font-mono text-[11px]"
+                    >
+                      <span className="text-muted-foreground">
+                        {field.name}:
+                      </span>
+                      {parsedKv ? (
+                        <button
+                          type="button"
+                          onClick={() => onSelectKvRef(parsedKv.uri)}
+                          className="inline-flex items-center gap-1 text-sky-300 hover:underline cursor-pointer"
+                        >
+                          <FileCode2 className="size-3" />
+                          {parsedKv.shortLabel}
+                        </button>
+                      ) : (
+                        <span className="max-w-52 truncate text-foreground">
+                          {field.value}
+                        </span>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+
+          {pendingRequestItem.stale && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-[11px] text-rose-200">
+              <div className="flex items-center gap-1.5">
+                <AlertTriangle className="size-3.5 shrink-0 text-rose-300" />
+                <span>
+                  Stale:{" "}
+                  {pendingRequestItem.stale_reason ||
+                    "Target ref changed after this approval was staged."}
+                  {pendingRequestItem.current_ref_commit && (
+                    <>
+                      {" "}
+                      (current ref{" "}
+                      <code className="font-mono">
+                        {pendingRequestItem.current_ref_commit.slice(0, 12)}
+                      </code>
+                      )
+                    </>
+                  )}
+                </span>
+              </div>
+              <label className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[10px] text-rose-100 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowStale}
+                  onChange={(e) => setAllowStale(e.target.checked)}
+                  disabled={inlineResolveBusy}
+                  className="accent-rose-400"
+                />
+                Allow stale
+              </label>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Input
+              value={inlineResolveNote}
+              onChange={(e) => setInlineResolveNote(e.target.value)}
+              placeholder="Optional approval / revision note…"
+              className="h-7 min-w-44 flex-1 bg-background/80 text-xs"
+              disabled={inlineResolveBusy}
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              className="h-7 px-2.5 text-[11px]"
+              disabled={
+                inlineResolveBusy ||
+                (Boolean(pendingRequestItem.stale) && !allowStale)
+              }
+              title={
+                pendingRequestItem.stale && !allowStale
+                  ? "Check 'Allow stale' to approve a stale request"
+                  : undefined
+              }
+              onClick={() => void handleInlineResolveRequest("pass")}
+            >
+              <CheckCircle2 className="size-3" />
+              Approve
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="h-7 px-2.5 text-[11px]"
+              disabled={inlineResolveBusy}
+              onClick={() => void handleInlineResolveRequest("revise")}
+            >
+              <RotateCcw className="size-3" />
+              Revise
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              className="h-7 px-2.5 text-[11px]"
+              disabled={inlineResolveBusy}
+              onClick={() => void handleInlineResolveRequest("fail")}
+            >
+              <XCircle className="size-3" />
+              Reject
+            </Button>
+          </div>
+
+          {inlineResolveError && (
+            <div className="font-mono text-[11px] text-rose-300">
+              {inlineResolveError}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Inline Human-in-the-Loop Strip: Waiting Question */}
+      {activeQuestion && (
+        <div className="space-y-1.5 border-t border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2 text-amber-200">
+              <HelpCircle className="size-3.5 shrink-0 text-amber-400" />
+              <span className="font-semibold">Waiting for Reply</span>
+              {activeQuestion.assignment && (
+                <Badge variant="warning" className="font-mono text-[10px]">
+                  {activeQuestion.assignment}
+                </Badge>
+              )}
+            </div>
+            <div className="inline-flex items-center gap-0.5 rounded-[2px] border border-amber-500/30 bg-background/60 p-0.5 font-mono text-[10px]">
+              <button
+                type="button"
+                onClick={() => setComposerReplyMode("reply")}
+                className={cn(
+                  "rounded-[2px] px-2 py-0.5 transition-colors cursor-pointer",
+                  composerReplyMode === "reply"
+                    ? "bg-amber-500/25 text-amber-100"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Reply &amp; Reopen
+              </button>
+              <button
+                type="button"
+                onClick={() => setComposerReplyMode("chat")}
+                className={cn(
+                  "rounded-[2px] px-2 py-0.5 transition-colors cursor-pointer",
+                  composerReplyMode === "chat"
+                    ? "bg-accent text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Chat comment
+              </button>
+            </div>
+          </div>
+
+          <p className="text-xs leading-relaxed text-foreground">
+            {activeQuestion.body}
+          </p>
+
+          {activeQuestion.references.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {activeQuestion.references.map((ref) => {
+                const parsed = parseKvUri(ref);
+                if (!parsed) return null;
+                return (
+                  <button
+                    key={ref}
+                    type="button"
+                    onClick={() => onSelectKvRef(parsed.uri)}
+                    className="inline-flex items-center gap-1 rounded-[2px] border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-300 hover:bg-sky-500/20 cursor-pointer"
+                  >
+                    <FileCode2 className="size-3" />
+                    {parsed.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Subtle Non-Blocking Composer / Wake-Status Notice */}
+      {composerNotice && (
+        <div
+          className={cn(
+            "flex items-center justify-between gap-2 border-t px-4 py-1.5 text-xs",
+            composerNotice.tone === "error"
+              ? "border-destructive/40 bg-destructive/10 text-rose-200"
+              : composerNotice.tone === "warning"
+                ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
+                : "border-border bg-muted/40 text-muted-foreground",
+          )}
+        >
+          <span className="truncate font-mono text-[11px]">
+            {composerNotice.message}
+          </span>
+          <button
+            type="button"
+            aria-label="Dismiss notice"
+            onClick={() => setComposerNotice(null)}
+            className="rounded p-0.5 opacity-75 hover:opacity-100 cursor-pointer"
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Composer */}
       <ThreadComposer
         key={task.thread_id}
         disabled={!projectId || !threadId || isArchived}
         archivedReason={archivedReason}
         participants={mentionParticipants}
+        hasActiveExecution={hasActiveExecution}
+        activeRun={activeRunInfo}
+        idleRun={idleRunInfo}
+        quickActionBusy={quickRunBusy}
+        onQuickPause={handleQuickPause}
+        onQuickRun={() => void handleQuickRun()}
+        placeholder={
+          isReplyingToQuestion
+            ? "Write your reply to answer and reopen this thread…"
+            : undefined
+        }
+        submitLabel={isReplyingToQuestion ? "Reply & Reopen" : "Send"}
         onSend={handleComposerSend}
         onTypingPulse={handleTypingPulse}
       />

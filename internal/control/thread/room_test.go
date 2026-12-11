@@ -24,7 +24,7 @@ func TestKindsAndLiveKinds(t *testing.T) {
 		t.Errorf("invalid Kind reported valid")
 	}
 
-	for _, k := range []LiveKind{LiveKindDelta, LiveKindPresence} {
+	for _, k := range []LiveKind{LiveKindDelta, LiveKindPresence, LiveKindActivity} {
 		if !k.Valid() {
 			t.Errorf("LiveKind(%q).Valid() = false; want true", k)
 		}

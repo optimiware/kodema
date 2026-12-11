@@ -4,13 +4,24 @@ export type ProjectView = components["schemas"]["ProjectView"];
 export type ThreadSummaryView = components["schemas"]["ThreadSummaryView"];
 export type InboxItem = components["schemas"]["InboxItem"];
 
-export type TaskFilterTab = "all" | "active" | "settled";
+export type TaskFilterTab = "all" | "inbox" | "active" | "settled";
+
+export type SidebarInboxKind = "request" | "waiting_thread" | "failed_thread";
 
 export type ProjectSseStatus = "idle" | "connecting" | "connected" | "reconnecting" | "error";
 
 export interface SidebarThreadItem extends ThreadSummaryView {
   unreadCount: number;
   hasPendingRequest?: boolean;
+  hasStaleRequest?: boolean;
+  hasWaitingQuestionInbox?: boolean;
+  hasFailedRetryInbox?: boolean;
+  inboxKinds?: SidebarInboxKind[];
+}
+
+export interface SidebarInboxPill {
+  label: "approve" | "reply" | "retry";
+  stale?: boolean;
 }
 
 export interface SidebarThreadIndicators {
@@ -172,6 +183,72 @@ export function groupSidebarThreadsHierarchy(
   return out;
 }
 
+const ARCHIVED_NO_RETRY_STATES = new Set([
+  "done",
+  "completed",
+  "complete",
+  "cancelled",
+  "canceled",
+  "settled",
+  "archived",
+  "closed",
+]);
+
+export function isInboxSidebarThread(
+  task: Pick<
+    SidebarThreadItem,
+    "hasPendingRequest" | "hasWaitingQuestionInbox" | "hasFailedRetryInbox"
+  >,
+): boolean {
+  return Boolean(
+    task.hasPendingRequest ||
+      task.hasWaitingQuestionInbox ||
+      task.hasFailedRetryInbox,
+  );
+}
+
+export function getSidebarInboxPill(
+  task: Pick<
+    SidebarThreadItem,
+    | "state"
+    | "hasPendingRequest"
+    | "hasStaleRequest"
+    | "hasWaitingQuestionInbox"
+    | "hasFailedRetryInbox"
+  >,
+): SidebarInboxPill | null {
+  const settled = isSettledThreadState(task.state);
+  if (!settled && task.hasPendingRequest) {
+    return {
+      label: "approve",
+      ...(task.hasStaleRequest ? { stale: true } : {}),
+    };
+  }
+  if (
+    !settled &&
+    (task.hasWaitingQuestionInbox ||
+      task.state.trim().toLowerCase() === "waiting")
+  ) {
+    return { label: "reply" };
+  }
+  if (task.hasFailedRetryInbox) {
+    return { label: "retry" };
+  }
+  return null;
+}
+
+function buildInboxKinds(flags: {
+  hasPendingRequest: boolean;
+  hasWaitingQuestionInbox: boolean;
+  hasFailedRetryInbox: boolean;
+}): SidebarInboxKind[] {
+  const kinds: SidebarInboxKind[] = [];
+  if (flags.hasPendingRequest) kinds.push("request");
+  if (flags.hasWaitingQuestionInbox) kinds.push("waiting_thread");
+  if (flags.hasFailedRetryInbox) kinds.push("failed_thread");
+  return kinds;
+}
+
 function mergeTaskList(
   existing: readonly SidebarThreadItem[],
   incoming: readonly ThreadSummaryView[],
@@ -184,49 +261,118 @@ function mergeTaskList(
 
   let pendingRequestThreadIds: Set<string> | null = null;
   let pendingRequestExecIds: Set<string> | null = null;
+  let staleRequestThreadIds: Set<string> | null = null;
+  let staleRequestExecIds: Set<string> | null = null;
+  let waitingThreadIds: Set<string> | null = null;
+  let failedThreadIds: Set<string> | null = null;
+
   if (inboxItems !== undefined) {
     pendingRequestThreadIds = new Set<string>();
     pendingRequestExecIds = new Set<string>();
+    staleRequestThreadIds = new Set<string>();
+    staleRequestExecIds = new Set<string>();
+    waitingThreadIds = new Set<string>();
+    failedThreadIds = new Set<string>();
+
     for (const item of inboxItems) {
-      if (item.kind.trim().toLowerCase() !== "request") {
-        continue;
-      }
+      const kind = item.kind.trim().toLowerCase();
       const tid = item.thread_id?.trim();
-      if (tid) {
-        pendingRequestThreadIds.add(tid);
-      }
       const eid = item.execution_id?.trim();
-      if (eid) {
-        pendingRequestExecIds.add(eid);
+
+      if (kind === "request") {
+        if (tid) {
+          pendingRequestThreadIds.add(tid);
+          if (item.stale) staleRequestThreadIds.add(tid);
+        }
+        if (eid) {
+          pendingRequestExecIds.add(eid);
+          if (item.stale) staleRequestExecIds.add(eid);
+        }
+      } else if (kind === "waiting_thread") {
+        if (tid) {
+          waitingThreadIds.add(tid);
+        }
+      } else if (kind === "failed_thread") {
+        if (tid) {
+          failedThreadIds.add(tid);
+        }
       }
     }
   }
 
   return incoming.map((task) => {
     const prev = prevById.get(task.thread_id);
+    const normalizedState = task.state.trim().toLowerCase();
     const settled = isSettledThreadState(task.state);
+    const archivedNoRetry = ARCHIVED_NO_RETRY_STATES.has(normalizedState);
+
     let hasPendingRequest = false;
-    if (!settled) {
-      if (pendingRequestThreadIds && pendingRequestExecIds) {
+    let hasStaleRequest = false;
+    let hasWaitingQuestionInbox = false;
+    let hasFailedRetryInbox = false;
+
+    if (
+      pendingRequestThreadIds &&
+      pendingRequestExecIds &&
+      staleRequestThreadIds &&
+      staleRequestExecIds &&
+      waitingThreadIds &&
+      failedThreadIds
+    ) {
+      if (!settled) {
         hasPendingRequest =
           pendingRequestThreadIds.has(task.thread_id) ||
           Boolean(
             task.current_execution &&
               pendingRequestExecIds.has(task.current_execution),
           );
-      } else if (
-        prev?.hasPendingRequest &&
-        task.current_execution &&
-        (!prev.current_execution ||
-          prev.current_execution === task.current_execution)
-      ) {
-        hasPendingRequest = true;
+        if (hasPendingRequest) {
+          hasStaleRequest =
+            staleRequestThreadIds.has(task.thread_id) ||
+            Boolean(
+              task.current_execution &&
+                staleRequestExecIds.has(task.current_execution),
+            );
+        }
+        hasWaitingQuestionInbox = waitingThreadIds.has(task.thread_id);
+      }
+      if (!archivedNoRetry) {
+        hasFailedRetryInbox = failedThreadIds.has(task.thread_id);
+      }
+    } else if (prev) {
+      if (!settled) {
+        if (
+          prev.hasPendingRequest &&
+          task.current_execution &&
+          (!prev.current_execution ||
+            prev.current_execution === task.current_execution)
+        ) {
+          hasPendingRequest = true;
+          hasStaleRequest = Boolean(prev.hasStaleRequest);
+        }
+        if (prev.hasWaitingQuestionInbox && normalizedState === "waiting") {
+          hasWaitingQuestionInbox = true;
+        }
+      }
+      if (!archivedNoRetry && prev.hasFailedRetryInbox) {
+        hasFailedRetryInbox = true;
       }
     }
+
+    const inboxKinds = buildInboxKinds({
+      hasPendingRequest,
+      hasWaitingQuestionInbox,
+      hasFailedRetryInbox,
+    });
+
     return {
       ...task,
       unreadCount: prev?.unreadCount ?? 0,
       ...(hasPendingRequest ? { hasPendingRequest: true } : {}),
+      ...(hasStaleRequest ? { hasStaleRequest: true } : {}),
+      ...(hasWaitingQuestionInbox ? { hasWaitingQuestionInbox: true } : {}),
+      ...(hasFailedRetryInbox ? { hasFailedRetryInbox: true } : {}),
+      ...(inboxKinds.length > 0 ? { inboxKinds } : {}),
     };
   });
 }
@@ -254,6 +400,9 @@ export function filterSidebarThreads(
   const query = searchQuery.trim().toLowerCase();
   return tasks.filter((task) => {
     const settled = isSettledThreadState(task.state);
+    if (filter === "inbox" && !isInboxSidebarThread(task)) {
+      return false;
+    }
     if (filter === "active" && settled) {
       return false;
     }
@@ -602,14 +751,18 @@ export function applyProjectStreamEvent(
   }
 
   let nextHasPendingRequest = Boolean(current.hasPendingRequest);
+  let nextHasStaleRequest = Boolean(current.hasStaleRequest);
   if (nextSettled) {
     nextHasPendingRequest = false;
+    nextHasStaleRequest = false;
   } else if (isTerminalExec || isCleanupExec) {
     if (matchesCurrentExecution) {
       nextHasPendingRequest = false;
+      nextHasStaleRequest = false;
     }
   } else if (eventType === "thread.question" && !executionId) {
     nextHasPendingRequest = false;
+    nextHasStaleRequest = false;
   } else if (isReqActivated) {
     if (!executionId || !nextCurrentExecution || nextCurrentExecution === executionId) {
       nextHasPendingRequest = true;
@@ -617,6 +770,7 @@ export function applyProjectStreamEvent(
   } else if (isReqResolved) {
     if (!executionId || !nextCurrentExecution || nextCurrentExecution === executionId) {
       nextHasPendingRequest = false;
+      nextHasStaleRequest = false;
     }
   } else if (
     isActiveExec &&
@@ -625,11 +779,39 @@ export function applyProjectStreamEvent(
     executionId !== current.current_execution
   ) {
     nextHasPendingRequest = false;
+    nextHasStaleRequest = false;
   }
+
+  let nextHasWaitingQuestionInbox = Boolean(current.hasWaitingQuestionInbox);
+  if (
+    nextSettled ||
+    eventType === "thread.reply" ||
+    eventType === "thread.replied"
+  ) {
+    nextHasWaitingQuestionInbox = false;
+  }
+
+  let nextHasFailedRetryInbox = Boolean(current.hasFailedRetryInbox);
+  if (
+    ARCHIVED_NO_RETRY_STATES.has(nextState.trim().toLowerCase()) ||
+    isActiveExec
+  ) {
+    nextHasFailedRetryInbox = false;
+  }
+
+  const nextInboxKinds = buildInboxKinds({
+    hasPendingRequest: nextHasPendingRequest,
+    hasWaitingQuestionInbox: nextHasWaitingQuestionInbox,
+    hasFailedRetryInbox: nextHasFailedRetryInbox,
+  });
 
   const {
     current_execution: _prevExec,
     hasPendingRequest: _prevReq,
+    hasStaleRequest: _prevStale,
+    hasWaitingQuestionInbox: _prevWait,
+    hasFailedRetryInbox: _prevFail,
+    inboxKinds: _prevKinds,
     ...restCurrent
   } = current;
 
@@ -639,6 +821,12 @@ export function applyProjectStreamEvent(
     state: nextState,
     ...(nextCurrentExecution ? { current_execution: nextCurrentExecution } : {}),
     ...(nextHasPendingRequest ? { hasPendingRequest: true } : {}),
+    ...(nextHasPendingRequest && nextHasStaleRequest
+      ? { hasStaleRequest: true }
+      : {}),
+    ...(nextHasWaitingQuestionInbox ? { hasWaitingQuestionInbox: true } : {}),
+    ...(nextHasFailedRetryInbox ? { hasFailedRetryInbox: true } : {}),
+    ...(nextInboxKinds.length > 0 ? { inboxKinds: nextInboxKinds } : {}),
     ...(eventType.startsWith("thread.") &&
     typeof event.subject_version === "number" &&
     event.subject_version > current.lifecycle_version

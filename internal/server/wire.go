@@ -793,6 +793,22 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		return nil, err
 	}
 
+	threadWaker, err := newThreadTurnWaker(threadTurnWakerConfig{
+		Services:       identityAdapter,
+		Bindings:       bindingService,
+		PipelineReader: pipelinesAdapter,
+		Pipelines:      pipelineManagement,
+		Tasks:          taskAdapter,
+		Threads:        taskService,
+		Executions:     execReader,
+		Receipts:       receiptLookup,
+		Authority:      identityAdapter,
+		IDs:            ids,
+	})
+	if err != nil {
+		return nil, err
+	}
+
 	threadRoomHandler, err := newThreadRoomHandler(threadRoomConfig{
 		Principals: principals,
 		Scopes:     ownership,
@@ -806,6 +822,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		Bus:        environment.threadBus,
 		Clock:      clock,
 		IDs:        ids,
+		Waker:      threadWaker,
 	})
 	if err != nil {
 		return nil, err

@@ -6,8 +6,10 @@ import {
   applyProjectStreamEvent,
   clearTaskUnread,
   filterSidebarThreads,
+  getSidebarInboxPill,
   getSidebarThreadIndicators,
   groupSidebarThreadsHierarchy,
+  isInboxSidebarThread,
   isRequestActivatedEvent,
   isRequestResolvedEvent,
   isSettledThreadState,
@@ -479,4 +481,107 @@ test("waiting approval request-gate state tracks inbox MERGE, SSE action.request
     isWaitingApproval: false,
     showRunningPulse: false,
   });
+});
+
+test("sidebarState retains request (with stale), waiting_thread, and failed_thread inbox items, supports Inbox tab, and computes concise pills", () => {
+  const inboxItems: InboxItem[] = [
+    {
+      kind: "request",
+      at: "2026-12-10T12:00:00Z",
+      version: 2,
+      thread_id: "tsk_approve",
+      execution_id: "exec_1",
+      action_id: "act_1",
+      assignment: "role/reviewer",
+      stale: true,
+      stale_reason: "branch head advanced",
+    },
+    {
+      kind: "waiting_thread",
+      at: "2026-12-10T12:01:00Z",
+      version: 1,
+      lifecycle_version: 3,
+      thread_id: "tsk_wait",
+      assignment: "role/reviewer",
+      question_id: "q_1",
+      question: "Proceed with schema change?",
+    },
+    {
+      kind: "failed_thread",
+      at: "2026-12-10T12:02:00Z",
+      version: 4,
+      thread_id: "tsk_fail",
+      assignment: "role/operator",
+    },
+  ];
+
+  const merged = sidebarThreadsReducer(INITIAL_SIDEBAR_TASKS_STATE, {
+    type: "MERGE",
+    incoming: [
+      makeTask({ thread_id: "tsk_approve", state: "open", current_execution: "exec_1" }),
+      makeTask({ thread_id: "tsk_wait", state: "waiting" }),
+      makeTask({ thread_id: "tsk_fail", state: "open" }),
+      makeTask({ thread_id: "tsk_plain", state: "open" }),
+      makeTask({ thread_id: "tsk_done", state: "done" }),
+    ],
+    inboxItems,
+  });
+
+  const byId = new Map(merged.tasks.map((t) => [t.thread_id, t]));
+  const approveTask = byId.get("tsk_approve")!;
+  const waitTask = byId.get("tsk_wait")!;
+  const failTask = byId.get("tsk_fail")!;
+  const plainTask = byId.get("tsk_plain")!;
+  const doneTask = byId.get("tsk_done")!;
+
+  assert.equal(approveTask.hasPendingRequest, true);
+  assert.equal(approveTask.hasStaleRequest, true);
+  assert.deepEqual(approveTask.inboxKinds, ["request"]);
+  assert.deepEqual(getSidebarInboxPill(approveTask), { label: "approve", stale: true });
+
+  assert.equal(waitTask.hasWaitingQuestionInbox, true);
+  assert.deepEqual(waitTask.inboxKinds, ["waiting_thread"]);
+  assert.deepEqual(getSidebarInboxPill(waitTask), { label: "reply" });
+
+  assert.equal(failTask.hasFailedRetryInbox, true);
+  assert.deepEqual(failTask.inboxKinds, ["failed_thread"]);
+  assert.deepEqual(getSidebarInboxPill(failTask), { label: "retry" });
+
+  assert.equal(isInboxSidebarThread(plainTask), false);
+  assert.equal(getSidebarInboxPill(plainTask), null);
+  assert.equal(isInboxSidebarThread(doneTask), false);
+
+  // Inbox tab returns only role-inbox threads
+  assert.deepEqual(
+    filterSidebarThreads(merged.tasks, "inbox", "").map((t) => t.thread_id),
+    ["tsk_approve", "tsk_wait", "tsk_fail"],
+  );
+  // Search composes with Inbox tab
+  assert.deepEqual(
+    filterSidebarThreads(merged.tasks, "inbox", "tsk_fail").map((t) => t.thread_id),
+    ["tsk_fail"],
+  );
+
+  // SSE thread.reply clears waiting_thread flag, execution.started clears failed_thread flag
+  const afterReply = sidebarThreadsReducer(merged, {
+    type: "STREAM_EVENT",
+    event: makeEvent({ type: "thread.reply", subject_id: "tsk_wait", subject_version: 4 }),
+    selectedTaskId: null,
+  });
+  const waitAfter = afterReply.tasks.find((t) => t.thread_id === "tsk_wait")!;
+  assert.equal(waitAfter.hasWaitingQuestionInbox, undefined);
+  assert.equal(isInboxSidebarThread(waitAfter), false);
+
+  const afterRetryStart = sidebarThreadsReducer(afterReply, {
+    type: "STREAM_EVENT",
+    event: makeEvent({
+      type: "execution.started",
+      subject_id: "exec_retry",
+      data: { thread_id: "tsk_fail", execution_id: "exec_retry" },
+    }),
+    selectedTaskId: null,
+  });
+  const failAfter = afterRetryStart.tasks.find((t) => t.thread_id === "tsk_fail")!;
+  assert.equal(failAfter.hasFailedRetryInbox, undefined);
+  assert.equal(isInboxSidebarThread(failAfter), false);
 });

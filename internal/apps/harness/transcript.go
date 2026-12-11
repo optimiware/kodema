@@ -15,44 +15,68 @@ const (
 	defaultWriteBackTimeout = 15 * time.Second
 	maxCommentBodyBytes     = 4096
 
+	// MaxTranscriptSteps caps the number of structured tool/progress steps
+	// retained in a persisted TurnTranscript.
+	MaxTranscriptSteps = 200
+
 	// Turn status values recorded in TurnTranscript.
 	TurnStatusCompleted      = "completed"
 	TurnStatusFailed         = "failed"
 	TurnStatusBudgetExceeded = "budget_exceeded"
 )
 
+// TranscriptStep records one secret-redacted tool or progress step observed
+// during a harness turn.
+type TranscriptStep struct {
+	Seq    int    `json:"seq"`
+	Phase  string `json:"phase"` // "tool_use" | "tool_result" | "progress" | "error"
+	Tool   string `json:"tool,omitempty"`
+	ToolID string `json:"tool_id,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	Status string `json:"status,omitempty"` // "running" | "ok" | "error"
+	TS     string `json:"ts,omitempty"`     // RFC3339 timestamp
+}
+
 // TurnTranscript is the structured, secret-redacted JSON transcript artifact
 // persisted in project KV after every harness turn finishes.
 type TurnTranscript struct {
-	Driver      string   `json:"driver,omitempty"`
-	Mode        string   `json:"mode"`
-	SessionID   string   `json:"session_id,omitempty"`
-	ExecutionID string   `json:"execution_id,omitempty"`
-	ActionID    string   `json:"action_id,omitempty"`
-	ThreadID    string   `json:"thread_id,omitempty"`
-	Prompt      string   `json:"prompt"`
-	Response    string   `json:"response,omitempty"`
-	ToolSummary []string `json:"tool_summary,omitempty"`
-	Branch      string   `json:"branch,omitempty"`
-	Candidate   string   `json:"candidate,omitempty"`
-	Status      string   `json:"status"`
-	Error       string   `json:"error,omitempty"`
-	RecordedAt  string   `json:"recorded_at,omitempty"`
+	Driver       string           `json:"driver,omitempty"`
+	Mode         string           `json:"mode"`
+	SessionID    string           `json:"session_id,omitempty"`
+	ExecutionID  string           `json:"execution_id,omitempty"`
+	ActionID     string           `json:"action_id,omitempty"`
+	ThreadID     string           `json:"thread_id,omitempty"`
+	Prompt       string           `json:"prompt"`
+	Response     string           `json:"response,omitempty"`
+	ToolSummary  []string         `json:"tool_summary,omitempty"`
+	Branch       string           `json:"branch,omitempty"`
+	Candidate    string           `json:"candidate,omitempty"`
+	Status       string           `json:"status"`
+	Error        string           `json:"error,omitempty"`
+	DurationMs   int64            `json:"duration_ms,omitempty"`
+	ToolCount    int              `json:"tool_count,omitempty"`
+	CommandCount int              `json:"command_count,omitempty"`
+	Steps        []TranscriptStep `json:"steps,omitempty"`
+	RecordedAt   string           `json:"recorded_at,omitempty"`
 }
 
 type transcriptInput struct {
-	ExecutionID string
-	ActionID    string
-	ThreadID    string
-	Mode        Mode
-	SessionID   string
-	Prompt      string
-	Response    string
-	ToolSummary []string
-	Branch      string
-	Candidate   string
-	Status      string
-	ErrorText   string
+	ExecutionID  string
+	ActionID     string
+	ThreadID     string
+	Mode         Mode
+	SessionID    string
+	Prompt       string
+	Response     string
+	ToolSummary  []string
+	Branch       string
+	Candidate    string
+	Status       string
+	ErrorText    string
+	DurationMs   int64
+	ToolCount    int
+	CommandCount int
+	Steps        []TranscriptStep
 }
 
 const (
@@ -165,6 +189,54 @@ func RedactSlice(items []string) []string {
 	return out
 }
 
+func redactTranscriptSteps(steps []TranscriptStep) []TranscriptStep {
+	if len(steps) == 0 {
+		return nil
+	}
+	n := min(len(steps), MaxTranscriptSteps)
+	out := make([]TranscriptStep, n)
+	for i := 0; i < n; i++ {
+		s := steps[i]
+		out[i] = TranscriptStep{
+			Seq:    s.Seq,
+			Phase:  strings.TrimSpace(RedactSecrets(sanitizeThreadText(s.Phase))),
+			Tool:   strings.TrimSpace(RedactSecrets(sanitizeThreadText(s.Tool))),
+			ToolID: strings.TrimSpace(RedactSecrets(sanitizeThreadText(s.ToolID))),
+			Detail: truncateUTF8WithEllipsis(
+				strings.TrimSpace(RedactSecrets(sanitizeThreadText(s.Detail))),
+				MaxActivityBodyBytes,
+				threadMemoryEllipsisSuffix,
+			),
+			Status: strings.TrimSpace(RedactSecrets(sanitizeThreadText(s.Status))),
+			TS:     strings.TrimSpace(RedactSecrets(sanitizeThreadText(s.TS))),
+		}
+	}
+	return out
+}
+
+func buildTranscript(driver string, recordedAt time.Time, in transcriptInput) TurnTranscript {
+	return TurnTranscript{
+		Driver:       driver,
+		Mode:         string(in.Mode),
+		SessionID:    RedactSecrets(in.SessionID),
+		ExecutionID:  RedactSecrets(in.ExecutionID),
+		ActionID:     RedactSecrets(in.ActionID),
+		ThreadID:     RedactSecrets(in.ThreadID),
+		Prompt:       RedactSecrets(in.Prompt),
+		Response:     RedactSecrets(in.Response),
+		ToolSummary:  RedactSlice(in.ToolSummary),
+		Branch:       RedactSecrets(in.Branch),
+		Candidate:    RedactSecrets(in.Candidate),
+		Status:       in.Status,
+		Error:        RedactSecrets(in.ErrorText),
+		DurationMs:   max(int64(0), in.DurationMs),
+		ToolCount:    max(0, in.ToolCount),
+		CommandCount: max(0, in.CommandCount),
+		Steps:        redactTranscriptSteps(in.Steps),
+		RecordedAt:   recordedAt.UTC().Format(time.RFC3339),
+	}
+}
+
 // recordTurnTranscript stores the secret-redacted JSON transcript artifact in
 // project KV and returns its canonical KV key. Conversation visibility is
 // published exclusively through #140 live thread frames (no duplicate
@@ -173,22 +245,7 @@ func (a *Adapter) recordTurnTranscript(ctx context.Context, in transcriptInput) 
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultWriteBackTimeout)
 	defer cancel()
 
-	transcript := TurnTranscript{
-		Driver:      a.driver.Name(),
-		Mode:        string(in.Mode),
-		SessionID:   RedactSecrets(in.SessionID),
-		ExecutionID: in.ExecutionID,
-		ActionID:    in.ActionID,
-		ThreadID:    in.ThreadID,
-		Prompt:      RedactSecrets(in.Prompt),
-		Response:    RedactSecrets(in.Response),
-		ToolSummary: RedactSlice(in.ToolSummary),
-		Branch:      RedactSecrets(in.Branch),
-		Candidate:   RedactSecrets(in.Candidate),
-		Status:      in.Status,
-		Error:       RedactSecrets(in.ErrorText),
-		RecordedAt:  a.clock.Now().UTC().Format(time.RFC3339),
-	}
+	transcript := buildTranscript(a.driver.Name(), a.clock.Now(), in)
 
 	var transcriptKey string
 	encoded, err := json.Marshal(transcript)

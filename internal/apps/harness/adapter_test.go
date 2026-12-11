@@ -1162,3 +1162,283 @@ func TestAdapterTransientTurnFailuresRetryWithinCapThenFailTerminally(t *testing
 		}
 	})
 }
+
+type fakeSandboxManager struct {
+	mu          sync.Mutex
+	acquired    []SandboxRequest
+	released    []SandboxLease
+	committed   int
+	endpointURL string
+	token       string
+}
+
+var (
+	_ SandboxManager   = (*fakeSandboxManager)(nil)
+	_ SandboxCommitter = (*fakeSandboxManager)(nil)
+)
+
+func (m *fakeSandboxManager) Acquire(_ context.Context, req SandboxRequest) (SandboxLease, error) {
+	m.mu.Lock()
+	m.acquired = append(m.acquired, req)
+	endpoint := m.endpointURL
+	if endpoint == "" {
+		endpoint = "http://10.0.0.42:8090/mcp"
+	}
+	token := m.token
+	if token == "" {
+		token = "sandbox-ephemeral-token"
+	}
+	m.mu.Unlock()
+	return SandboxLease{
+		SandboxID:    "sbox-test-1",
+		ExecutionID:  "sbox-exec-1",
+		EndpointURL:  endpoint,
+		HealthURL:    strings.TrimSuffix(endpoint, "/mcp") + "/healthz",
+		BearerToken:  token,
+		WorkspaceDir: "/workspace",
+	}, nil
+}
+
+func (m *fakeSandboxManager) Release(_ context.Context, lease SandboxLease) error {
+	m.mu.Lock()
+	m.released = append(m.released, lease)
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *fakeSandboxManager) CommitAndPush(_ context.Context, _ SandboxLease, _, threadID, _ string) (WorktreePushResult, error) {
+	m.mu.Lock()
+	m.committed++
+	m.mu.Unlock()
+	return WorktreePushResult{
+		Branch:    "refs/heads/work/" + threadID,
+		Candidate: strings.Repeat("c", 40),
+		Committed: true,
+	}, nil
+}
+
+func TestAdapterNeedsSandbox(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name         string
+		defaultImage string
+		subject      Subject
+		want         bool
+	}{
+		{
+			name:         "chat with repository and default sandbox image acquires sandbox",
+			defaultImage: "golang:1.24",
+			subject:      Subject{Mode: ModeChat, Repository: "acme/app"},
+			want:         true,
+		},
+		{
+			name:         "chat without repository does not acquire sandbox",
+			defaultImage: "golang:1.24",
+			subject:      Subject{Mode: ModeChat},
+			want:         false,
+		},
+		{
+			name:         "chat without default sandbox image does not acquire sandbox",
+			defaultImage: "",
+			subject:      Subject{Mode: ModeChat, Repository: "acme/app"},
+			want:         false,
+		},
+		{
+			name:         "chat with explicit subject sandbox_image acquires sandbox",
+			defaultImage: "",
+			subject:      Subject{Mode: ModeChat, SandboxImage: "alpine:3.20"},
+			want:         true,
+		},
+		{
+			name:         "plan with repository and default sandbox image acquires sandbox",
+			defaultImage: "golang:1.24",
+			subject:      Subject{Mode: ModePlan, Repository: "acme/app"},
+			want:         true,
+		},
+		{
+			name:         "mutating mode always requires sandbox",
+			defaultImage: "",
+			subject:      Subject{Mode: ModeImplement, Repository: "acme/app"},
+			want:         true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := &Adapter{
+				sandbox: SandboxConfig{DefaultSandboxImage: tc.defaultImage},
+			}
+			if got := a.needsSandbox(tc.subject); got != tc.want {
+				t.Fatalf("needsSandbox(%+v) with defaultImage=%q = %v; want %v", tc.subject, tc.defaultImage, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAdapterChatModeWithSandboxDoesNotCommitOrPush(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	h := newMockHandler()
+	h.task = api.ThreadReadResult{
+		ThreadID:         "task-chat-sbox-1",
+		Title:            "Inspect failing tests",
+		State:            "open",
+		ContentVersion:   1,
+		LifecycleVersion: 1,
+		Initiator:        "human-alice",
+	}
+	subj := makeSubject("mode", "chat", "repository", "acme/app")
+	deadline := now.Add(10 * time.Minute)
+	h.inboxItems = []api.InboxItem{{
+		Kind:        servicekit.RequestInboxKind,
+		ThreadID:    "task-chat-sbox-1",
+		ExecutionID: "exec-chat-sbox-1",
+		ActionID:    "act-chat-sbox-1",
+		Assignment:  "service/codex-svc",
+		Version:     1,
+		At:          deadline,
+		Subject:     subj,
+		Outputs:     []string{OutputBranch, OutputCandidate, OutputTranscriptKey, OutputSessionID},
+	}}
+	h.executions["exec-chat-sbox-1"] = api.ExecutionInspectResult{
+		ExecutionID: "exec-chat-sbox-1",
+		ThreadID:    "task-chat-sbox-1",
+		State:       "running",
+		Version:     1,
+		Cleanup:     api.ExecutionCleanup{State: "none"},
+		Actions: []api.ExecutionAction{{
+			ActionID:   "act-chat-sbox-1",
+			Name:       "chat",
+			Kind:       "request",
+			State:      "running",
+			Assignment: "service/codex-svc",
+			Version:    1,
+			Deadline:   &deadline,
+			Subject:    subj,
+		}},
+	}
+
+	sboxMgr := &fakeSandboxManager{
+		endpointURL: "http://10.0.0.42:8090/mcp",
+		token:       "sandbox-tok-chat",
+	}
+	threadCli := &fakeHarnessThreadClient{}
+
+	drv := &fakeDriver{
+		name: "codex",
+		fn: func(_ context.Context, req TurnRequest, onEvent func(TurnEvent)) (TurnResult, error) {
+			if req.Mode != ModeChat {
+				return TurnResult{}, fmt.Errorf("req.Mode = %q; want chat", req.Mode)
+			}
+			if req.Mode.MutatesCode() {
+				return TurnResult{}, fmt.Errorf("chat mode unexpectedly reports MutatesCode() == true")
+			}
+			if req.Workdir != "" {
+				return TurnResult{}, fmt.Errorf("req.Workdir = %q; want empty in sandbox mode", req.Workdir)
+			}
+			mcp, ok := req.MCPServers["sandbox"]
+			if !ok || !mcp.Enabled || mcp.URL != "http://10.0.0.42:8090/mcp" {
+				return TurnResult{}, fmt.Errorf("expected enabled sandbox MCP server in chat turn, got %+v", req.MCPServers)
+			}
+			onEvent(TurnEvent{Type: TurnEventSession, SessionID: "sess-chat-sbox-1"})
+			onEvent(TurnEvent{Type: TurnEventToolUse, SessionID: "sess-chat-sbox-1", ToolName: "sandbox_exec", ToolID: "cmd-1", Message: "go test ./..."})
+			onEvent(TurnEvent{Type: TurnEventToolResult, SessionID: "sess-chat-sbox-1", ToolName: "sandbox_exec", ToolID: "cmd-1", IsError: false})
+			return TurnResult{
+				SessionID:   "sess-chat-sbox-1",
+				Text:        "Ran diagnostic tests inside the sandbox; all green.",
+				ToolSummary: []string{"sandbox_exec"},
+			}, nil
+		},
+	}
+
+	store, err := NewFileStateStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStateStore: %v", err)
+	}
+	adapter, err := NewAdapter(AdapterConfig{
+		Kind:          servicekit.KindCodex,
+		ServiceID:     id.PrincipalID("codex-svc"),
+		TenantID:      id.TenantID("tenant-1"),
+		ProjectID:     id.ProjectID("project-1"),
+		ExecutionMode: ExecutionModeSandbox,
+		Sandbox: SandboxConfig{
+			DefaultSandboxImage: "golang:1.24",
+		},
+		Handler:   h,
+		Thread:    threadCli,
+		Driver:    drv,
+		Store:     store,
+		Sandboxes: sboxMgr,
+		Clock:     fixedClock{now: now},
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+
+	if err := adapter.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	threadCli.assertAllStreamsClosed(t)
+
+	sboxMgr.mu.Lock()
+	acquired := append([]SandboxRequest(nil), sboxMgr.acquired...)
+	released := append([]SandboxLease(nil), sboxMgr.released...)
+	committed := sboxMgr.committed
+	sboxMgr.mu.Unlock()
+
+	if len(acquired) != 1 {
+		t.Fatalf("sandbox Acquire calls = %d; want 1", len(acquired))
+	}
+	if acquired[0].Image != "golang:1.24" || acquired[0].Repository != "acme/app" {
+		t.Fatalf("sandbox Acquire req = %+v; want image=golang:1.24 repo=acme/app", acquired[0])
+	}
+	if len(released) != 1 {
+		t.Fatalf("sandbox Release calls = %d; want 1", len(released))
+	}
+	if committed != 0 {
+		t.Fatalf("sandbox CommitAndPush calls = %d; want 0 in chat mode", committed)
+	}
+
+	h.mu.Lock()
+	resolves := append([]api.ExecutionRequestResolveRequest(nil), h.resolves...)
+	h.mu.Unlock()
+	if len(resolves) != 1 || resolves[0].Decision != servicekit.DecisionPass {
+		t.Fatalf("resolves = %+v; want single DecisionPass", resolves)
+	}
+	if resolves[0].Outputs[OutputBranch] != "" || resolves[0].Outputs[OutputCandidate] != "" {
+		t.Fatalf("chat mode must not emit branch/candidate outputs, got %+v", resolves[0].Outputs)
+	}
+	if resolves[0].Outputs[OutputSessionID] != "sess-chat-sbox-1" || resolves[0].Outputs[OutputTranscriptKey] == "" {
+		t.Fatalf("expected session_id and transcript_key outputs, got %+v", resolves[0].Outputs)
+	}
+
+	var (
+		activityCount int
+		agentReq      *api.ThreadPublishRequest
+	)
+	for _, pub := range threadCli.snapshotPublished() {
+		if pub.Ephemeral && pub.Request.Kind == api.ThreadLiveKindActivity {
+			activityCount++
+		}
+		if !pub.Ephemeral {
+			if pub.Request.Kind == api.ThreadKindDiff {
+				t.Fatalf("chat mode must not emit durable diff frame, got %+v", pub.Request)
+			}
+			if pub.Request.Kind == api.ThreadKindAgent {
+				reqCopy := pub.Request
+				agentReq = &reqCopy
+			}
+		}
+	}
+	if activityCount != 2 {
+		t.Fatalf("activity frames = %d; want 2 (tool_use + tool_result)", activityCount)
+	}
+	if agentReq == nil {
+		t.Fatal("expected durable agent frame")
+	}
+	if agentReq.Meta["execution_id"] != "exec-chat-sbox-1" || agentReq.Meta["tool_count"] != "1" || agentReq.Meta["command_count"] != "1" {
+		t.Fatalf("agentReq.Meta = %+v; want execution_id=exec-chat-sbox-1 tool_count=1 command_count=1", agentReq.Meta)
+	}
+}

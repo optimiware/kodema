@@ -124,6 +124,7 @@ func TestThreadKinds(t *testing.T) {
 	liveKinds := []string{
 		ThreadLiveKindDelta,
 		ThreadLiveKindPresence,
+		ThreadLiveKindActivity,
 	}
 	for _, kind := range liveKinds {
 		if !ValidThreadLiveKind(kind) {
@@ -249,6 +250,18 @@ func TestThreadPublishRequestValidate(t *testing.T) {
 	}
 	if err := liveReq.Validate(false); err == nil {
 		t.Fatalf("live request Validate(false) succeeded; want error")
+	}
+
+	activityReq := ThreadPublishRequest{
+		Kind: ThreadLiveKindActivity,
+		Body: "go test ./...",
+		Meta: map[string]string{"phase": "tool_use", "tool": "bash"},
+	}
+	if err := activityReq.Validate(true); err != nil {
+		t.Fatalf("activity live request Validate(true): %v", err)
+	}
+	if err := activityReq.Validate(false); err == nil {
+		t.Fatalf("activity request Validate(false) succeeded; want error")
 	}
 
 	// Ephemeral publish must reject ID, Mentions, and Refs.
@@ -462,6 +475,17 @@ func TestThreadFrameAndLiveFrameValidationBounds(t *testing.T) {
 	}
 	if err := validLive.Validate(); err != nil {
 		t.Fatalf("valid live frame failed: %v", err)
+	}
+
+	validActivity := ThreadLiveFrame{
+		TS:     now,
+		Kind:   ThreadLiveKindActivity,
+		Author: "execution/exec-1",
+		Body:   "running tests",
+		Meta:   map[string]string{"phase": "tool_use", "tool": "bash", "status": "running"},
+	}
+	if err := validActivity.Validate(); err != nil {
+		t.Fatalf("valid activity live frame failed: %v", err)
 	}
 
 	liveProbe := ThreadLiveFrame{TS: now, Kind: ThreadLiveKindDelta, Author: "execution/exec-1", Body: "x"}
