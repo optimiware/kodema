@@ -454,12 +454,36 @@ func TestScopeIDAddressedRegistrySweep(t *testing.T) {
 						"created_at":        fixedNow,
 					},
 				},
+				{
+					Table:  "turns",
+					ID:     "turn-sweep-" + suffix,
+					Insert: true,
+					Values: map[string]any{
+						"thread_id":       threadID,
+						"service_id":      svcID,
+						"invoked_by":      "admin-1",
+						"frame_id":        "frm-" + suffix,
+						"admission_seq":   int64(1),
+						"mode":            "chat",
+						"session_policy":  "reuse",
+						"prompt":          "hello",
+						"pinned_context":  []byte(`{}`),
+						"state":           "queued",
+						"version":         int64(1),
+						"attempt":         int64(0),
+						"deadline":        fixedNow,
+						"input_confirmed": true,
+						"created_at":      fixedNow,
+						"updated_at":      fixedNow,
+					},
+				},
 			},
 		}); err != nil {
 			t.Fatalf("seed ID resources in %s: %v", projectID, err)
 		}
 		return map[string]string{
 			"thread":    threadID,
+			"turn":      "turn-sweep-" + suffix,
 			"execution": execID,
 			"service":   svcID,
 			"binding":   bindID,

@@ -157,21 +157,32 @@ func (question ThreadQuestion) Validate() error {
 // content: messages, inputs, metadata, initiator, current execution, execution
 // history and the outstanding question, so thread.reply needs no second read.
 type ThreadReadResult struct {
-	ThreadID         string            `json:"thread_id"`
-	ParentID         string            `json:"parent_id,omitempty" schema:"id"`
-	Title            string            `json:"title"`
-	Description      string            `json:"description,omitempty"`
-	State            string            `json:"state"`
-	ContentVersion   uint64            `json:"content_version" schema:"version"`
-	LifecycleVersion uint64            `json:"lifecycle_version" schema:"version"`
-	SelectedPipeline string            `json:"selected_pipeline,omitempty" schema:"id"`
-	Inputs           map[string]string `json:"inputs,omitempty"`
-	Metadata         map[string]string `json:"metadata,omitempty"`
-	Initiator        string            `json:"initiator" schema:"id"`
-	Messages         []ThreadMessage   `json:"messages,omitempty"`
-	ExecutionHistory []string          `json:"execution_history,omitempty" schema:"ids"`
-	CurrentExecution string            `json:"current_execution,omitempty" schema:"id"`
-	Question         *ThreadQuestion   `json:"question,omitempty"`
+	ThreadID             string            `json:"thread_id"`
+	ParentID             string            `json:"parent_id,omitempty" schema:"id"`
+	Title                string            `json:"title"`
+	Description          string            `json:"description,omitempty"`
+	State                string            `json:"state"`
+	ContentVersion       uint64            `json:"content_version" schema:"version"`
+	LifecycleVersion     uint64            `json:"lifecycle_version" schema:"version"`
+	SelectedPipeline     string            `json:"selected_pipeline,omitempty" schema:"id"`
+	Inputs               map[string]string `json:"inputs,omitempty"`
+	Metadata             map[string]string `json:"metadata,omitempty"`
+	Initiator            string            `json:"initiator" schema:"id"`
+	Messages             []ThreadMessage   `json:"messages,omitempty"`
+	ExecutionHistory     []string          `json:"execution_history,omitempty" schema:"ids"`
+	CurrentExecution     string            `json:"current_execution,omitempty" schema:"id"`
+	WriterExecutionID    string            `json:"writer_execution_id,omitempty" schema:"id"`
+	SettledAt            *time.Time        `json:"settled_at,omitempty"`
+	SettledReason        string            `json:"settled_reason,omitempty"`
+	LastActivityAt       *time.Time        `json:"last_activity_at,omitempty"`
+	TopicKind            string            `json:"topic_kind,omitempty"`
+	TopicKey             string            `json:"topic_key,omitempty"`
+	RepositoryResourceID string            `json:"repository_resource_id,omitempty"`
+	WorkRef              string            `json:"work_ref,omitempty"`
+	PlanRef              string            `json:"plan_ref,omitempty"`
+	PlanRevision         uint64            `json:"plan_revision,omitempty"`
+	SummaryRef           string            `json:"summary_ref,omitempty"`
+	Question             *ThreadQuestion   `json:"question,omitempty"`
 }
 
 // Validate checks the task identity, content, state, versions, conversation,
@@ -818,7 +829,7 @@ func (result ThreadListResult) Validate() error {
 }
 
 // taskStates is the durable task state vocabulary.
-var taskStates = []string{"open", "waiting", "done", "cancelled"}
+var taskStates = []string{"open", "waiting", "done", "cancelled", "settled"}
 
 // validThreadState reports whether state is a declared task state.
 func validThreadState(state string) bool {

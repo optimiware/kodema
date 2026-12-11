@@ -239,6 +239,15 @@ var wantRoutes = []wantRoute{
 	{"thread.history", api.MethodGet, "/api/v1/threads/{thread}/history"},
 	{"thread.inbox", api.MethodGet, "/api/v1/projects/{project}/inbox"},
 
+	{"turn.list", api.MethodGet, "/api/v1/threads/{thread}/turns"},
+	{"turn.read", api.MethodGet, "/api/v1/turns/{turn}"},
+	{"turn.claim", api.MethodPost, "/api/v1/turns/{turn}/claim"},
+	{"turn.heartbeat", api.MethodPost, "/api/v1/turns/{turn}/heartbeat"},
+	{"turn.complete", api.MethodPost, "/api/v1/turns/{turn}/complete"},
+	{"turn.fail", api.MethodPost, "/api/v1/turns/{turn}/fail"},
+	{"turn.cancel", api.MethodPost, "/api/v1/turns/{turn}/cancel"},
+	{"turn.control", api.MethodPost, "/api/v1/turns/{turn}/control"},
+
 	{"execution.inspect", api.MethodGet, "/api/v1/executions/{execution}"},
 	{"execution.list", api.MethodGet, "/api/v1/projects/{project}/executions"},
 	{"execution.cancel", api.MethodPost, "/api/v1/executions/{execution}/cancel"},
@@ -282,8 +291,8 @@ var fixedRoutes = []fixedRoute{
 // invented operation, and the registry schema names.
 func TestRouteInventoryAndOperationParity(t *testing.T) {
 	operations := authorize.Operations()
-	if len(operations) != 66 {
-		t.Fatalf("the operation registry has %d operations; the public contract pins 66", len(operations))
+	if len(operations) != 74 {
+		t.Fatalf("the operation registry has %d operations; the public contract pins 74", len(operations))
 	}
 	if len(wantRoutes) != len(operations) {
 		t.Fatalf("pinned route table has %d rows; the registry has %d operations", len(wantRoutes), len(operations))
@@ -355,7 +364,7 @@ func TestRoutePathsAndFixedEndpoints(t *testing.T) {
 	allowedParams := map[string]bool{
 		"tenant": true, "project": true, "principal": true, "binding": true,
 		"pipeline": true, "secret": true, "service": true, "thread": true,
-		"execution": true, "action": true, "model": true, "tool": true,
+		"turn": true, "execution": true, "action": true, "model": true, "tool": true,
 		"key": true,
 	}
 	seen := make(map[string]bool, len(wantRoutes))

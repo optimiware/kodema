@@ -34,6 +34,13 @@ func EventTypes() []string {
 		"execution.cleanup",
 		"pipeline.start_refused",
 		"model.budget_exceeded",
+		"turn.queued",
+		"turn.claimed",
+		"turn.completed",
+		"turn.failed",
+		"turn.cancelled",
+		"turn.expired",
+		"turn.steered",
 	}
 }
 

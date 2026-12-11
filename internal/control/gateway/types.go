@@ -277,8 +277,10 @@ type UsageRecord struct {
 	ID            UsageID
 	Scope         tenancy.Scope
 	PrincipalID   id.PrincipalID
+	ThreadID      id.ThreadID
 	ExecutionID   id.ExecutionID
 	ActionID      id.ActionID
+	TurnID        string
 	Model         string
 	UpstreamModel string
 	Outcome       UsageOutcome
@@ -289,10 +291,15 @@ type UsageRecord struct {
 
 // Unit builds the one-row usage commit unit. It carries no receipt, lock,
 // audit row or event because model.invoke has receipt policy none. An empty
-// ExecutionID or ActionID is written as SQL NULL, never as an empty string.
+// ThreadID, ExecutionID, ActionID, or TurnID is written as SQL NULL, never as
+// an empty string.
 func (record UsageRecord) Unit() (store.Unit, error) {
 	if err := record.validate(); err != nil {
 		return store.Unit{}, err
+	}
+	var threadID any
+	if record.ThreadID != "" {
+		threadID = string(record.ThreadID)
 	}
 	var executionID any
 	if record.ExecutionID != "" {
@@ -302,6 +309,10 @@ func (record UsageRecord) Unit() (store.Unit, error) {
 	if record.ActionID != "" {
 		actionID = string(record.ActionID)
 	}
+	var turnID any
+	if record.TurnID != "" {
+		turnID = record.TurnID
+	}
 	return store.Unit{
 		Writes: []store.Write{{
 			Table:  UsageTable,
@@ -309,8 +320,10 @@ func (record UsageRecord) Unit() (store.Unit, error) {
 			Insert: true,
 			Values: map[string]any{
 				"principal_id":      string(record.PrincipalID),
+				"thread_id":         threadID,
 				"execution_id":      executionID,
 				"action_id":         actionID,
+				"turn_id":           turnID,
 				"model":             record.Model,
 				"upstream_model":    record.UpstreamModel,
 				"outcome":           string(record.Outcome),
@@ -344,6 +357,11 @@ func (record UsageRecord) validate() error {
 	if _, err := id.ParsePrincipalID(string(record.PrincipalID)); err != nil {
 		return fault.Wrap(fault.InvalidInput, "usage record principal id is invalid", err)
 	}
+	if record.ThreadID != "" {
+		if _, err := id.ParseThreadID(string(record.ThreadID)); err != nil {
+			return fault.Wrap(fault.InvalidInput, "usage record thread id is invalid", err)
+		}
+	}
 	if record.ExecutionID != "" {
 		if _, err := id.ParseExecutionID(string(record.ExecutionID)); err != nil {
 			return fault.Wrap(fault.InvalidInput, "usage record execution id is invalid", err)
@@ -352,6 +370,14 @@ func (record UsageRecord) validate() error {
 	if record.ActionID != "" {
 		if _, err := id.ParseActionID(string(record.ActionID)); err != nil {
 			return fault.Wrap(fault.InvalidInput, "usage record action id is invalid", err)
+		}
+	}
+	if record.TurnID != "" {
+		if !id.Valid(record.TurnID) {
+			return fault.New(fault.InvalidInput, "usage record turn id is invalid")
+		}
+		if record.ExecutionID != "" || record.ActionID != "" {
+			return fault.New(fault.InvalidInput, "usage record cannot attribute both execution/action and turn")
 		}
 	}
 	if record.Model == "" {

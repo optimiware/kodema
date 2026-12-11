@@ -140,6 +140,16 @@ var operationCases = []operationCase{
 	{operation: "thread.history", request: api.ThreadHistoryRequest{}, result: api.ThreadHistoryResult{}},
 	{operation: "thread.inbox", request: api.ThreadInboxRequest{}, result: api.ThreadInboxResult{}, enums: []enumProbe{{"kinds", `["everything"]`}}},
 
+	// Disposable read-only agent turns rooted in threads.
+	{operation: "turn.list", request: api.TurnListRequest{}, result: api.TurnListResult{}},
+	{operation: "turn.read", request: api.TurnReadRequest{}, result: api.TurnReadResult{}},
+	{operation: "turn.claim", request: api.TurnClaimRequest{}, result: api.TurnClaimResult{}},
+	{operation: "turn.heartbeat", request: api.TurnHeartbeatRequest{}, result: api.TurnHeartbeatResult{}},
+	{operation: "turn.complete", request: api.TurnCompleteRequest{}, result: api.TurnCompleteResult{}},
+	{operation: "turn.fail", request: api.TurnFailRequest{}, result: api.TurnFailResult{}},
+	{operation: "turn.cancel", request: api.TurnCancelRequest{}, result: api.TurnCancelResult{}},
+	{operation: "turn.control", request: api.TurnControlRequest{}, result: api.TurnControlResult{}, enums: []enumProbe{{"intent", `"abort"`}}},
+
 	// Executions, outputs, request resolution and retained logs.
 	{operation: "execution.inspect", request: api.ExecutionInspectRequest{}, result: api.ExecutionInspectResult{}},
 	{operation: "execution.list", request: api.ExecutionListRequest{}, result: api.ExecutionListResult{}, identifiers: []string{"thread_id", "pipeline_id"}, enums: []enumProbe{{"state", `"sleeping"`}}},
@@ -192,6 +202,10 @@ var zeroValidResultFields = map[string]bool{
 	"secrets":             true,
 	"services":            true,
 	"threads":             true,
+	"turns":               true,
+	"attempt":             true,
+	"admission_seq":       true,
+	"input_confirmed":     true,
 	"entries":             true,
 	"items":               true,
 	"actions":             true,

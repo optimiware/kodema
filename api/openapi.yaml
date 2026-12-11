@@ -1575,6 +1575,13 @@ paths:
                 - execution.cleanup
                 - pipeline.start_refused
                 - model.budget_exceeded
+                - turn.queued
+                - turn.claimed
+                - turn.completed
+                - turn.failed
+                - turn.cancelled
+                - turn.expired
+                - turn.steered
               type: string
             type: array
           style: form
@@ -6465,6 +6472,626 @@ paths:
         - thread
       x-kodema-mcp-tool: thread_start
       x-kodema-operation: thread.start
+  /api/v1/threads/{thread}/turns:
+    get:
+      operationId: turn.list
+      parameters:
+        - description: Route parameter bound to input field "thread_id".
+          in: path
+          name: thread
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                expected_version:
+                  minimum: 1
+                  type: integer
+                idempotency_key:
+                  maxLength: 128
+                  type: string
+                input:
+                  $ref: '#/components/schemas/TurnListRequest'
+              type: object
+        required: false
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  body:
+                    $ref: '#/components/schemas/TurnListResult'
+                  operation:
+                    const: turn.list
+                    type: string
+                  replayed:
+                    type: boolean
+                required:
+                  - body
+                  - operation
+                type: object
+          description: Successful turn.list operation result envelope.
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "401":
+          $ref: '#/components/responses/UnauthenticatedError'
+        "403":
+          $ref: '#/components/responses/ForbiddenError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "408":
+          $ref: '#/components/responses/DeadlineExpiredError'
+        "409":
+          $ref: '#/components/responses/VersionConflictError'
+        "422":
+          $ref: '#/components/responses/ChangedIdempotencyContentError'
+        "429":
+          $ref: '#/components/responses/BudgetExceededError'
+        "500":
+          $ref: '#/components/responses/InternalFailureError'
+        "501":
+          $ref: '#/components/responses/UnsupportedCapabilityError'
+        "502":
+          $ref: '#/components/responses/UncertainExternalEffectError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      summary: turn.list
+      tags:
+        - turn
+      x-kodema-mcp-tool: turn_list
+      x-kodema-operation: turn.list
+  /api/v1/turns/{turn}:
+    get:
+      operationId: turn.read
+      parameters:
+        - description: Route parameter bound to input field "turn_id".
+          in: path
+          name: turn
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                expected_version:
+                  minimum: 1
+                  type: integer
+                idempotency_key:
+                  maxLength: 128
+                  type: string
+                input:
+                  $ref: '#/components/schemas/TurnReadRequest'
+              type: object
+        required: false
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  body:
+                    $ref: '#/components/schemas/TurnReadResult'
+                  operation:
+                    const: turn.read
+                    type: string
+                  replayed:
+                    type: boolean
+                required:
+                  - body
+                  - operation
+                type: object
+          description: Successful turn.read operation result envelope.
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "401":
+          $ref: '#/components/responses/UnauthenticatedError'
+        "403":
+          $ref: '#/components/responses/ForbiddenError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "408":
+          $ref: '#/components/responses/DeadlineExpiredError'
+        "409":
+          $ref: '#/components/responses/VersionConflictError'
+        "422":
+          $ref: '#/components/responses/ChangedIdempotencyContentError'
+        "429":
+          $ref: '#/components/responses/BudgetExceededError'
+        "500":
+          $ref: '#/components/responses/InternalFailureError'
+        "501":
+          $ref: '#/components/responses/UnsupportedCapabilityError'
+        "502":
+          $ref: '#/components/responses/UncertainExternalEffectError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      summary: turn.read
+      tags:
+        - turn
+      x-kodema-mcp-tool: turn_read
+      x-kodema-operation: turn.read
+  /api/v1/turns/{turn}/cancel:
+    post:
+      operationId: turn.cancel
+      parameters:
+        - description: Route parameter bound to input field "turn_id".
+          in: path
+          name: turn
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                expected_version:
+                  minimum: 1
+                  type: integer
+                idempotency_key:
+                  maxLength: 128
+                  type: string
+                input:
+                  $ref: '#/components/schemas/TurnCancelRequest'
+              required:
+                - input
+              type: object
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  body:
+                    $ref: '#/components/schemas/TurnCancelResult'
+                  operation:
+                    const: turn.cancel
+                    type: string
+                  replayed:
+                    type: boolean
+                required:
+                  - body
+                  - operation
+                type: object
+          description: Successful turn.cancel operation result envelope.
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "401":
+          $ref: '#/components/responses/UnauthenticatedError'
+        "403":
+          $ref: '#/components/responses/ForbiddenError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "408":
+          $ref: '#/components/responses/DeadlineExpiredError'
+        "409":
+          $ref: '#/components/responses/VersionConflictError'
+        "422":
+          $ref: '#/components/responses/ChangedIdempotencyContentError'
+        "429":
+          $ref: '#/components/responses/BudgetExceededError'
+        "500":
+          $ref: '#/components/responses/InternalFailureError'
+        "501":
+          $ref: '#/components/responses/UnsupportedCapabilityError'
+        "502":
+          $ref: '#/components/responses/UncertainExternalEffectError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      summary: turn.cancel
+      tags:
+        - turn
+      x-kodema-mcp-tool: turn_cancel
+      x-kodema-operation: turn.cancel
+  /api/v1/turns/{turn}/claim:
+    post:
+      operationId: turn.claim
+      parameters:
+        - description: Route parameter bound to input field "turn_id".
+          in: path
+          name: turn
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                expected_version:
+                  minimum: 1
+                  type: integer
+                idempotency_key:
+                  maxLength: 128
+                  type: string
+                input:
+                  $ref: '#/components/schemas/TurnClaimRequest'
+              required:
+                - input
+              type: object
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  body:
+                    $ref: '#/components/schemas/TurnClaimResult'
+                  operation:
+                    const: turn.claim
+                    type: string
+                  replayed:
+                    type: boolean
+                required:
+                  - body
+                  - operation
+                type: object
+          description: Successful turn.claim operation result envelope.
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "401":
+          $ref: '#/components/responses/UnauthenticatedError'
+        "403":
+          $ref: '#/components/responses/ForbiddenError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "408":
+          $ref: '#/components/responses/DeadlineExpiredError'
+        "409":
+          $ref: '#/components/responses/VersionConflictError'
+        "422":
+          $ref: '#/components/responses/ChangedIdempotencyContentError'
+        "429":
+          $ref: '#/components/responses/BudgetExceededError'
+        "500":
+          $ref: '#/components/responses/InternalFailureError'
+        "501":
+          $ref: '#/components/responses/UnsupportedCapabilityError'
+        "502":
+          $ref: '#/components/responses/UncertainExternalEffectError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      summary: turn.claim
+      tags:
+        - turn
+      x-kodema-mcp-tool: turn_claim
+      x-kodema-operation: turn.claim
+  /api/v1/turns/{turn}/complete:
+    post:
+      operationId: turn.complete
+      parameters:
+        - description: Route parameter bound to input field "turn_id".
+          in: path
+          name: turn
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                expected_version:
+                  minimum: 1
+                  type: integer
+                idempotency_key:
+                  maxLength: 128
+                  type: string
+                input:
+                  $ref: '#/components/schemas/TurnCompleteRequest'
+              required:
+                - input
+              type: object
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  body:
+                    $ref: '#/components/schemas/TurnCompleteResult'
+                  operation:
+                    const: turn.complete
+                    type: string
+                  replayed:
+                    type: boolean
+                required:
+                  - body
+                  - operation
+                type: object
+          description: Successful turn.complete operation result envelope.
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "401":
+          $ref: '#/components/responses/UnauthenticatedError'
+        "403":
+          $ref: '#/components/responses/ForbiddenError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "408":
+          $ref: '#/components/responses/DeadlineExpiredError'
+        "409":
+          $ref: '#/components/responses/VersionConflictError'
+        "422":
+          $ref: '#/components/responses/ChangedIdempotencyContentError'
+        "429":
+          $ref: '#/components/responses/BudgetExceededError'
+        "500":
+          $ref: '#/components/responses/InternalFailureError'
+        "501":
+          $ref: '#/components/responses/UnsupportedCapabilityError'
+        "502":
+          $ref: '#/components/responses/UncertainExternalEffectError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      summary: turn.complete
+      tags:
+        - turn
+      x-kodema-mcp-tool: turn_complete
+      x-kodema-operation: turn.complete
+  /api/v1/turns/{turn}/control:
+    post:
+      operationId: turn.control
+      parameters:
+        - description: Route parameter bound to input field "turn_id".
+          in: path
+          name: turn
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                expected_version:
+                  minimum: 1
+                  type: integer
+                idempotency_key:
+                  maxLength: 128
+                  type: string
+                input:
+                  $ref: '#/components/schemas/TurnControlRequest'
+              required:
+                - input
+              type: object
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  body:
+                    $ref: '#/components/schemas/TurnControlResult'
+                  operation:
+                    const: turn.control
+                    type: string
+                  replayed:
+                    type: boolean
+                required:
+                  - body
+                  - operation
+                type: object
+          description: Successful turn.control operation result envelope.
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "401":
+          $ref: '#/components/responses/UnauthenticatedError'
+        "403":
+          $ref: '#/components/responses/ForbiddenError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "408":
+          $ref: '#/components/responses/DeadlineExpiredError'
+        "409":
+          $ref: '#/components/responses/VersionConflictError'
+        "422":
+          $ref: '#/components/responses/ChangedIdempotencyContentError'
+        "429":
+          $ref: '#/components/responses/BudgetExceededError'
+        "500":
+          $ref: '#/components/responses/InternalFailureError'
+        "501":
+          $ref: '#/components/responses/UnsupportedCapabilityError'
+        "502":
+          $ref: '#/components/responses/UncertainExternalEffectError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      summary: turn.control
+      tags:
+        - turn
+      x-kodema-mcp-tool: turn_control
+      x-kodema-operation: turn.control
+  /api/v1/turns/{turn}/fail:
+    post:
+      operationId: turn.fail
+      parameters:
+        - description: Route parameter bound to input field "turn_id".
+          in: path
+          name: turn
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                expected_version:
+                  minimum: 1
+                  type: integer
+                idempotency_key:
+                  maxLength: 128
+                  type: string
+                input:
+                  $ref: '#/components/schemas/TurnFailRequest'
+              required:
+                - input
+              type: object
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  body:
+                    $ref: '#/components/schemas/TurnFailResult'
+                  operation:
+                    const: turn.fail
+                    type: string
+                  replayed:
+                    type: boolean
+                required:
+                  - body
+                  - operation
+                type: object
+          description: Successful turn.fail operation result envelope.
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "401":
+          $ref: '#/components/responses/UnauthenticatedError'
+        "403":
+          $ref: '#/components/responses/ForbiddenError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "408":
+          $ref: '#/components/responses/DeadlineExpiredError'
+        "409":
+          $ref: '#/components/responses/VersionConflictError'
+        "422":
+          $ref: '#/components/responses/ChangedIdempotencyContentError'
+        "429":
+          $ref: '#/components/responses/BudgetExceededError'
+        "500":
+          $ref: '#/components/responses/InternalFailureError'
+        "501":
+          $ref: '#/components/responses/UnsupportedCapabilityError'
+        "502":
+          $ref: '#/components/responses/UncertainExternalEffectError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      summary: turn.fail
+      tags:
+        - turn
+      x-kodema-mcp-tool: turn_fail
+      x-kodema-operation: turn.fail
+  /api/v1/turns/{turn}/heartbeat:
+    post:
+      operationId: turn.heartbeat
+      parameters:
+        - description: Route parameter bound to input field "turn_id".
+          in: path
+          name: turn
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                expected_version:
+                  minimum: 1
+                  type: integer
+                idempotency_key:
+                  maxLength: 128
+                  type: string
+                input:
+                  $ref: '#/components/schemas/TurnHeartbeatRequest'
+              required:
+                - input
+              type: object
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  body:
+                    $ref: '#/components/schemas/TurnHeartbeatResult'
+                  operation:
+                    const: turn.heartbeat
+                    type: string
+                  replayed:
+                    type: boolean
+                required:
+                  - body
+                  - operation
+                type: object
+          description: Successful turn.heartbeat operation result envelope.
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "401":
+          $ref: '#/components/responses/UnauthenticatedError'
+        "403":
+          $ref: '#/components/responses/ForbiddenError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "408":
+          $ref: '#/components/responses/DeadlineExpiredError'
+        "409":
+          $ref: '#/components/responses/VersionConflictError'
+        "422":
+          $ref: '#/components/responses/ChangedIdempotencyContentError'
+        "429":
+          $ref: '#/components/responses/BudgetExceededError'
+        "500":
+          $ref: '#/components/responses/InternalFailureError'
+        "501":
+          $ref: '#/components/responses/UnsupportedCapabilityError'
+        "502":
+          $ref: '#/components/responses/UncertainExternalEffectError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      summary: turn.heartbeat
+      tags:
+        - turn
+      x-kodema-mcp-tool: turn_heartbeat
+      x-kodema-operation: turn.heartbeat
   /api/v1/verify:
     post:
       operationId: actor.verify
@@ -7489,6 +8116,16 @@ components:
         thread_id:
           maxLength: 128
           minLength: 1
+          type: string
+        turn_attempt:
+          type: integer
+        turn_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        turn_lease_expired:
+          type: boolean
+        turn_mode:
           type: string
         version:
           minimum: 1
@@ -8732,6 +9369,10 @@ components:
     ServiceCreateRequest:
       additionalProperties: false
       properties:
+        capabilities:
+          items:
+            type: string
+          type: array
         project_id:
           maxLength: 128
           minLength: 1
@@ -8909,6 +9550,10 @@ components:
     ServiceSummaryView:
       additionalProperties: false
       properties:
+        capabilities:
+          items:
+            type: string
+          type: array
         roles:
           items:
             type: string
@@ -8929,6 +9574,10 @@ components:
     ServiceUpdateRequest:
       additionalProperties: false
       properties:
+        capabilities:
+          items:
+            type: string
+          type: array
         roles:
           items:
             type: string
@@ -9328,6 +9977,10 @@ components:
           type: array
         seq:
           type: integer
+        tool_summaries:
+          items:
+            $ref: '#/components/schemas/ThreadToolSummary'
+          type: array
         ts:
           format: date-time
           type: string
@@ -9527,19 +10180,19 @@ components:
     ThreadPublishResult:
       additionalProperties: false
       properties:
+        delivery_status:
+          type: string
         id:
           type: string
         seq:
           type: integer
-        triggered_execution_id:
-          type: string
         ts:
           format: date-time
           type: string
-        wake_reason:
-          type: string
-        wake_status:
-          type: string
+        turns:
+          items:
+            $ref: '#/components/schemas/ThreadTurnOutcome'
+          type: array
       required:
         - ts
       type: object
@@ -9599,6 +10252,9 @@ components:
           additionalProperties:
             type: string
           type: object
+        last_activity_at:
+          format: date-time
+          type: string
         lifecycle_version:
           minimum: 1
           type: integer
@@ -9614,17 +10270,40 @@ components:
           maxLength: 128
           minLength: 1
           type: string
+        plan_ref:
+          type: string
+        plan_revision:
+          type: integer
         question:
           $ref: '#/components/schemas/ThreadQuestion'
+        repository_resource_id:
+          type: string
         selected_pipeline:
           maxLength: 128
           minLength: 1
           type: string
+        settled_at:
+          format: date-time
+          type: string
+        settled_reason:
+          type: string
         state:
+          type: string
+        summary_ref:
           type: string
         thread_id:
           type: string
         title:
+          type: string
+        topic_key:
+          type: string
+        topic_kind:
+          type: string
+        work_ref:
+          type: string
+        writer_execution_id:
+          maxLength: 128
+          minLength: 1
           type: string
       required:
         - content_version
@@ -9809,6 +10488,38 @@ components:
         - thread_id
         - title
       type: object
+    ThreadToolSummary:
+      additionalProperties: false
+      properties:
+        count:
+          type: integer
+        detail:
+          type: string
+        duration_ms:
+          type: integer
+        name:
+          type: string
+        status:
+          type: string
+      required:
+        - name
+        - status
+      type: object
+    ThreadTurnOutcome:
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+        service_id:
+          type: string
+        status:
+          type: string
+        turn_id:
+          type: string
+      required:
+        - service_id
+        - status
+      type: object
     ToolInvokeRequest:
       additionalProperties: false
       properties:
@@ -9833,6 +10544,341 @@ components:
       required:
         - content
         - is_error
+      type: object
+    TurnCancelRequest:
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+        turn_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+      type: object
+    TurnCancelResult:
+      additionalProperties: false
+      properties:
+        turn:
+          $ref: '#/components/schemas/TurnView'
+      required:
+        - turn
+      type: object
+    TurnClaimRequest:
+      additionalProperties: false
+      properties:
+        claim_nonce:
+          type: string
+        pinned_context:
+          $ref: '#/components/schemas/TurnPinnedContext'
+        turn_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+      type: object
+    TurnClaimResult:
+      additionalProperties: false
+      properties:
+        claim_token:
+          type: string
+        turn:
+          $ref: '#/components/schemas/TurnView'
+      required:
+        - claim_token
+        - turn
+      type: object
+    TurnCompleteRequest:
+      additionalProperties: false
+      properties:
+        attempt:
+          type: integer
+        body:
+          type: string
+        claim_token:
+          type: string
+        command_count:
+          type: integer
+        duration_ms:
+          type: integer
+        expected_plan_revision:
+          type: integer
+        plan_ref:
+          type: string
+        refs:
+          items:
+            type: string
+          type: array
+        session_id:
+          type: string
+        tool_count:
+          type: integer
+        tool_summaries:
+          items:
+            $ref: '#/components/schemas/ThreadToolSummary'
+          type: array
+        turn_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+      required:
+        - attempt
+        - body
+        - claim_token
+      type: object
+    TurnCompleteResult:
+      additionalProperties: false
+      properties:
+        turn:
+          $ref: '#/components/schemas/TurnView'
+      required:
+        - turn
+      type: object
+    TurnControlDirectiveView:
+      additionalProperties: false
+      properties:
+        actor:
+          type: string
+        at:
+          format: date-time
+          type: string
+        body:
+          type: string
+        intent:
+          type: string
+        seq:
+          type: integer
+      required:
+        - actor
+        - at
+        - intent
+        - seq
+      type: object
+    TurnControlRequest:
+      additionalProperties: false
+      properties:
+        body:
+          type: string
+        intent:
+          type: string
+        turn_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+      required:
+        - intent
+      type: object
+    TurnControlResult:
+      additionalProperties: false
+      properties:
+        turn:
+          $ref: '#/components/schemas/TurnView'
+      required:
+        - turn
+      type: object
+    TurnFailRequest:
+      additionalProperties: false
+      properties:
+        attempt:
+          type: integer
+        claim_token:
+          type: string
+        code:
+          type: string
+        reason:
+          type: string
+        retryable:
+          type: boolean
+        turn_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+      required:
+        - attempt
+        - claim_token
+        - code
+      type: object
+    TurnFailResult:
+      additionalProperties: false
+      properties:
+        turn:
+          $ref: '#/components/schemas/TurnView'
+      required:
+        - turn
+      type: object
+    TurnHeartbeatRequest:
+      additionalProperties: false
+      properties:
+        attempt:
+          type: integer
+        claim_token:
+          type: string
+        turn_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+      required:
+        - attempt
+        - claim_token
+      type: object
+    TurnHeartbeatResult:
+      additionalProperties: false
+      properties:
+        turn:
+          $ref: '#/components/schemas/TurnView'
+      required:
+        - turn
+      type: object
+    TurnListRequest:
+      additionalProperties: false
+      properties:
+        active_only:
+          type: boolean
+        limit:
+          type: integer
+        thread_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+      type: object
+    TurnListResult:
+      additionalProperties: false
+      properties:
+        turns:
+          items:
+            $ref: '#/components/schemas/TurnView'
+          type: array
+      required:
+        - turns
+      type: object
+    TurnPinnedContext:
+      additionalProperties: false
+      properties:
+        plan_ref:
+          type: string
+        plan_revision:
+          type: integer
+        repository:
+          type: string
+        repository_resource_id:
+          type: string
+        work_commit:
+          type: string
+        work_ref:
+          type: string
+      type: object
+    TurnReadRequest:
+      additionalProperties: false
+      properties:
+        turn_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+      type: object
+    TurnReadResult:
+      additionalProperties: false
+      properties:
+        turn:
+          $ref: '#/components/schemas/TurnView'
+      required:
+        - turn
+      type: object
+    TurnResultView:
+      additionalProperties: false
+      properties:
+        command_count:
+          type: integer
+        duration_ms:
+          type: integer
+        plan_ref:
+          type: string
+        plan_revision:
+          type: integer
+        reply_frame_id:
+          type: string
+        session_id:
+          type: string
+        tool_count:
+          type: integer
+        tool_summaries:
+          items:
+            $ref: '#/components/schemas/ThreadToolSummary'
+          type: array
+      type: object
+    TurnView:
+      additionalProperties: false
+      properties:
+        admission_seq:
+          type: integer
+        attempt:
+          type: integer
+        claimed_at:
+          format: date-time
+          type: string
+        completed_at:
+          format: date-time
+          type: string
+        control_directive:
+          $ref: '#/components/schemas/TurnControlDirectiveView'
+        created_at:
+          format: date-time
+          type: string
+        deadline:
+          format: date-time
+          type: string
+        failure_code:
+          type: string
+        failure_reason:
+          type: string
+        frame_id:
+          type: string
+        input_confirmed:
+          type: boolean
+        invoked_by:
+          type: string
+        lease_expires_at:
+          format: date-time
+          type: string
+        mode:
+          type: string
+        pinned_context:
+          $ref: '#/components/schemas/TurnPinnedContext'
+        prompt:
+          type: string
+        reply_frame_id:
+          type: string
+        result:
+          $ref: '#/components/schemas/TurnResultView'
+        service_id:
+          type: string
+        session_policy:
+          type: string
+        state:
+          type: string
+        thread_id:
+          type: string
+        turn_id:
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+        version:
+          minimum: 1
+          type: integer
+      required:
+        - admission_seq
+        - attempt
+        - created_at
+        - deadline
+        - frame_id
+        - input_confirmed
+        - invoked_by
+        - mode
+        - service_id
+        - session_policy
+        - state
+        - thread_id
+        - turn_id
+        - updated_at
+        - version
       type: object
     VerifiedPrincipal:
       additionalProperties: false

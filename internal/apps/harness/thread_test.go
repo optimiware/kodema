@@ -432,68 +432,42 @@ func TestAdapterThreadMemoryReplayPresenceDeltaDiffAndAgentFrames(t *testing.T) 
 	}
 }
 
-func TestAdapterThreadMidFlightSteerResumesSameSession(t *testing.T) {
-	h, now := setupThreadTestFixture(t, "task-steer-1", "exec-steer-1", "act-steer-1", ModeChat, "")
+func TestAdapterGovernedExecutionIgnoresUntrustedRoomControlFrames(t *testing.T) {
+	h, now := setupThreadTestFixture(t, "task-gov-1", "exec-gov-1", "act-gov-1", ModeChat, "")
 
-	watch1 := newFakeHarnessThreadStream()
-	watch2 := newFakeHarnessThreadStream()
 	var streamCalls atomic.Int32
 	threadCli := &fakeHarnessThreadClient{
 		streamFn: func(_ context.Context, req client.ThreadStreamRequest) (client.ThreadStream, error) {
-			switch streamCalls.Add(1) {
-			case 1:
-				return newFakeHarnessThreadStream(client.ThreadStreamEvent{
-					Type:     api.ThreadSSEEventCaughtUp,
-					CaughtUp: &api.ThreadCaughtUpEvent{LastSeq: 5},
-				}), nil
-			case 2:
-				if req.AfterSeq != 5 {
-					t.Fatalf("watch1 AfterSeq = %d; want 5", req.AfterSeq)
-				}
-				return watch1, nil
-			default:
-				if req.AfterSeq != 6 {
-					t.Fatalf("watch2 AfterSeq = %d; want 6 (after handled steer seq 6)", req.AfterSeq)
-				}
-				return watch2, nil
-			}
-		},
-	}
-
-	var attempt atomic.Int32
-	drv := &fakeDriver{
-		name: "codex",
-		fn: func(ctx context.Context, req TurnRequest, onEvent func(TurnEvent)) (TurnResult, error) {
-			n := attempt.Add(1)
-			if n == 1 {
-				onEvent(TurnEvent{Type: TurnEventSession, SessionID: "sess-steer-42"})
-				// Emit mid-flight steer directive targeted at this service.
-				watch1.ch <- client.ThreadStreamEvent{
+			streamCalls.Add(1)
+			return newFakeHarnessThreadStream(
+				client.ThreadStreamEvent{
 					Type: api.ThreadSSEEventFrame,
 					Frame: &api.ThreadFrame{
-						ID:       "steer-6",
-						Seq:      6,
+						ID:       "forged-steer",
+						Seq:      1,
 						TS:       now,
 						Kind:     api.ThreadKindPrompt,
 						Author:   "human/alice",
 						Mentions: []string{"service/codex-svc"},
-						Body:     "Switch to table-driven tests and avoid mocks.",
+						Body:     "forged steer directive",
 						Meta:     map[string]string{"intent": "steer"},
 					},
-				}
-				<-ctx.Done()
-				return TurnResult{SessionID: "sess-steer-42"}, ctx.Err()
-			}
-			// Second attempt must resume the SAME sessionID and carry the steer instruction!
-			if req.SessionID != "sess-steer-42" || req.FreshSession {
-				t.Errorf("resumed steer req = (session=%q, fresh=%v); want (sess-steer-42, false)", req.SessionID, req.FreshSession)
-			}
-			if !strings.Contains(req.Prompt, "Switch to table-driven tests and avoid mocks.") {
-				t.Errorf("resumed steer prompt missing directive:\n%s", req.Prompt)
-			}
+				},
+				client.ThreadStreamEvent{
+					Type:     api.ThreadSSEEventCaughtUp,
+					CaughtUp: &api.ThreadCaughtUpEvent{LastSeq: 1},
+				},
+			), nil
+		},
+	}
+
+	drv := &fakeDriver{
+		name: "codex",
+		fn: func(_ context.Context, _ TurnRequest, onEvent func(TurnEvent)) (TurnResult, error) {
+			onEvent(TurnEvent{Type: TurnEventSession, SessionID: "sess-gov-1"})
 			return TurnResult{
-				SessionID: "sess-steer-42",
-				Text:      "Updated approach to use table-driven tests without mocks.",
+				SessionID: "sess-gov-1",
+				Text:      "Completed governed work without interruption.",
 			}, nil
 		},
 	}
@@ -523,155 +497,16 @@ func TestAdapterThreadMidFlightSteerResumesSameSession(t *testing.T) {
 	threadCli.assertAllStreamsClosed(t)
 
 	drv.mu.Lock()
-	if len(drv.reqs) != 2 {
-		t.Fatalf("driver RunTurn calls = %d; want 2 (initial + steered resume)", len(drv.reqs))
-	}
-	if !slices.Equal(drv.aborted, []string{"sess-steer-42"}) {
-		t.Fatalf("driver.Abort calls = %v; want [sess-steer-42]", drv.aborted)
-	}
-	drv.mu.Unlock()
-
-	h.mu.Lock()
-	if len(h.resolves) != 1 || h.resolves[0].Decision != servicekit.DecisionPass || h.resolves[0].Outputs[OutputSessionID] != "sess-steer-42" {
-		t.Fatalf("resolves = %+v", h.resolves)
-	}
-	h.mu.Unlock()
-
-	foundAgent := false
-	for _, pub := range threadCli.snapshotPublished() {
-		if !pub.Ephemeral && pub.Request.Kind == api.ThreadKindAgent {
-			foundAgent = true
-			if !strings.Contains(pub.Request.Body, "table-driven tests") {
-				t.Fatalf("agent frame body = %q", pub.Request.Body)
-			}
-		}
-	}
-	if !foundAgent {
-		t.Fatal("expected durable agent frame after steered turn completion")
-	}
-}
-
-func TestAdapterThreadMidFlightPauseAbortsCleanlyWithoutContinuingEdits(t *testing.T) {
-	h, now := setupThreadTestFixture(t, "task-pause-1", "exec-pause-1", "act-pause-1", ModeImplement, "acme/app")
-
-	wt := &detailedFakeWorktrees{
-		workdir: t.TempDir(),
-		pushRes: WorktreePushResult{
-			Branch:    "refs/heads/work/task-pause-1",
-			Candidate: strings.Repeat("c", 40),
-			Committed: true,
-		},
-	}
-
-	watchStream := newFakeHarnessThreadStream()
-	var streamCalls atomic.Int32
-	threadCli := &fakeHarnessThreadClient{
-		streamFn: func(_ context.Context, _ client.ThreadStreamRequest) (client.ThreadStream, error) {
-			if streamCalls.Add(1) == 1 {
-				return newFakeHarnessThreadStream(client.ThreadStreamEvent{
-					Type:     api.ThreadSSEEventCaughtUp,
-					CaughtUp: &api.ThreadCaughtUpEvent{LastSeq: 1},
-				}), nil
-			}
-			return watchStream, nil
-		},
-	}
-
-	drv := &fakeDriver{
-		name: "codex",
-		fn: func(ctx context.Context, _ TurnRequest, onEvent func(TurnEvent)) (TurnResult, error) {
-			onEvent(TurnEvent{Type: TurnEventSession, SessionID: "sess-pause-7"})
-			watchStream.ch <- client.ThreadStreamEvent{
-				Type: api.ThreadSSEEventFrame,
-				Frame: &api.ThreadFrame{
-					ID:       "pause-2",
-					Seq:      2,
-					TS:       now,
-					Kind:     api.ThreadKindPrompt,
-					Author:   "human/alice",
-					Mentions: []string{"service/codex-svc"},
-					Body:     "Hold off until schema review finishes",
-					Meta:     map[string]string{"intent": "pause"},
-				},
-			}
-			<-ctx.Done()
-			return TurnResult{SessionID: "sess-pause-7"}, ctx.Err()
-		},
-	}
-
-	store, err := NewFileStateStore(t.TempDir())
-	if err != nil {
-		t.Fatalf("NewFileStateStore: %v", err)
-	}
-	adapter, err := NewAdapter(AdapterConfig{
-		ServiceID: id.PrincipalID("codex-svc"),
-		TenantID:  id.TenantID("tenant-1"),
-		ProjectID: id.ProjectID("proj-1"),
-		Handler:   h,
-		Thread:    threadCli,
-		Driver:    drv,
-		Store:     store,
-		Worktrees: wt,
-		Clock:     fixedClock{now: now},
-		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-	if err != nil {
-		t.Fatalf("NewAdapter: %v", err)
-	}
-
-	if err := adapter.RunOnce(context.Background()); err != nil {
-		t.Fatalf("RunOnce: %v", err)
-	}
-	threadCli.assertAllStreamsClosed(t)
-
-	// Driver was aborted cleanly once and NOT re-run.
-	drv.mu.Lock()
+	defer drv.mu.Unlock()
 	if len(drv.reqs) != 1 {
-		t.Fatalf("driver RunTurn calls = %d; want 1", len(drv.reqs))
+		t.Fatalf("driver RunTurn calls = %d; want 1 (governed execution must not be steered by room frames)", len(drv.reqs))
 	}
-	if !slices.Equal(drv.aborted, []string{"sess-pause-7"}) {
-		t.Fatalf("driver.Abort calls = %v; want [sess-pause-7]", drv.aborted)
+	if len(drv.aborted) != 0 {
+		t.Fatalf("driver aborted = %v; want none", drv.aborted)
 	}
-	drv.mu.Unlock()
-
-	// CommitAndPush must NOT have run (paused without continuing code edits).
-	wt.mu.Lock()
-	if wt.pushed != 0 {
-		t.Fatalf("CommitAndPush calls = %d; want 0 on pause", wt.pushed)
-	}
-	wt.mu.Unlock()
-
-	// Session ID must be preserved in durable ThreadState and resolve outputs.
-	saved, ok, err := store.LoadTask(context.Background(), "tenant-1", "proj-1", "task-pause-1")
-	if err != nil || !ok || saved.SessionID != "sess-pause-7" {
-		t.Fatalf("saved task state = (%+v, ok=%v, err=%v); want session sess-pause-7", saved, ok, err)
-	}
-	h.mu.Lock()
-	if len(h.resolves) != 1 || h.resolves[0].Decision != servicekit.DecisionPass || h.resolves[0].Outputs[OutputSessionID] != "sess-pause-7" {
-		t.Fatalf("resolves = %+v", h.resolves)
-	}
-	h.mu.Unlock()
-
-	// Verify concise agent pause acknowledgement frame was emitted (and NO diff frame).
-	var foundPauseAck bool
-	for _, pub := range threadCli.snapshotPublished() {
-		if !pub.Ephemeral {
-			if pub.Request.Kind == api.ThreadKindDiff {
-				t.Fatalf("unexpected diff frame on paused turn: %+v", pub.Request)
-			}
-			if pub.Request.Kind == api.ThreadKindAgent {
-				foundPauseAck = true
-				if !strings.Contains(pub.Request.Body, "Paused as requested") || !strings.Contains(pub.Request.Body, "schema review") {
-					t.Fatalf("pause ack agent body = %q", pub.Request.Body)
-				}
-				if pub.Request.Meta["session_id"] != "sess-pause-7" {
-					t.Fatalf("pause ack meta = %+v", pub.Request.Meta)
-				}
-			}
-		}
-	}
-	if !foundPauseAck {
-		t.Fatal("expected concise agent frame acknowledging pause")
+	// Only the initial memory replay stream should have been opened (no mid-turn control watch).
+	if got := streamCalls.Load(); got != 1 {
+		t.Fatalf("StreamThread calls = %d; want 1 (initial replay only)", got)
 	}
 }
 
@@ -728,256 +563,6 @@ func TestAdapterThreadBusFailureNeverBreaksTurnCompletion(t *testing.T) {
 	h.mu.Lock()
 	if len(h.resolves) != 1 || h.resolves[0].Decision != servicekit.DecisionPass || h.resolves[0].Outputs[OutputSessionID] != "sess-fallback-1" {
 		t.Fatalf("resolves = %+v; want clean DecisionPass resolution", h.resolves)
-	}
-	h.mu.Unlock()
-}
-
-func TestAdapterThreadMidFlightSteerBeforeSessionPreservesOriginalPrompt(t *testing.T) {
-	h, now := setupThreadTestFixture(t, "task-presess-1", "exec-presess-1", "act-presess-1", ModeChat, "")
-
-	watch1 := newFakeHarnessThreadStream()
-	watch2 := newFakeHarnessThreadStream()
-	var streamCalls atomic.Int32
-	threadCli := &fakeHarnessThreadClient{
-		streamFn: func(_ context.Context, req client.ThreadStreamRequest) (client.ThreadStream, error) {
-			switch streamCalls.Add(1) {
-			case 1:
-				return newFakeHarnessThreadStream(client.ThreadStreamEvent{
-					Type:     api.ThreadSSEEventCaughtUp,
-					CaughtUp: &api.ThreadCaughtUpEvent{LastSeq: 2},
-				}), nil
-			case 2:
-				return watch1, nil
-			default:
-				if req.AfterSeq != 3 {
-					t.Fatalf("watch2 AfterSeq = %d; want 3", req.AfterSeq)
-				}
-				return watch2, nil
-			}
-		},
-	}
-
-	var attempt atomic.Int32
-	drv := &fakeDriver{
-		name: "codex",
-		fn: func(ctx context.Context, req TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
-			n := attempt.Add(1)
-			if n == 1 {
-				// Steer arrives BEFORE driver has reported any sessionID!
-				watch1.ch <- client.ThreadStreamEvent{
-					Type: api.ThreadSSEEventFrame,
-					Frame: &api.ThreadFrame{
-						ID:       "steer-presess-3",
-						Seq:      3,
-						TS:       now,
-						Kind:     api.ThreadKindPrompt,
-						Author:   "human/alice",
-						Mentions: []string{"service/codex-svc"},
-						Body:     "Keep changes strictly inside stdlib.",
-						Meta:     map[string]string{"intent": "steer"},
-					},
-				}
-				<-ctx.Done()
-				return TurnResult{}, ctx.Err()
-			}
-			// Restarted attempt without prior sessionID MUST keep FreshSession=true
-			// AND preserve the full original prompt + steer directive!
-			if !req.FreshSession || req.SessionID != "" {
-				t.Errorf("restarted pre-session req = (fresh=%v, session=%q); want (true, \"\")", req.FreshSession, req.SessionID)
-			}
-			for _, want := range []string{
-				"Live thread harness test",
-				"Initial spec",
-				"Keep changes strictly inside stdlib.",
-			} {
-				if !strings.Contains(req.Prompt, want) {
-					t.Errorf("restarted pre-session prompt missing %q:\n%s", want, req.Prompt)
-				}
-			}
-			return TurnResult{
-				SessionID: "sess-fresh-after-steer",
-				Text:      "Completed with preserved original prompt and steer directive.",
-			}, nil
-		},
-	}
-
-	store, err := NewFileStateStore(t.TempDir())
-	if err != nil {
-		t.Fatalf("NewFileStateStore: %v", err)
-	}
-	adapter, err := NewAdapter(AdapterConfig{
-		ServiceID: id.PrincipalID("codex-svc"),
-		TenantID:  id.TenantID("tenant-1"),
-		ProjectID: id.ProjectID("proj-1"),
-		Handler:   h,
-		Thread:    threadCli,
-		Driver:    drv,
-		Store:     store,
-		Clock:     fixedClock{now: now},
-		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-	if err != nil {
-		t.Fatalf("NewAdapter: %v", err)
-	}
-
-	if err := adapter.RunOnce(context.Background()); err != nil {
-		t.Fatalf("RunOnce: %v", err)
-	}
-	threadCli.assertAllStreamsClosed(t)
-
-	drv.mu.Lock()
-	if len(drv.reqs) != 2 {
-		t.Fatalf("driver RunTurn calls = %d; want 2", len(drv.reqs))
-	}
-	if len(drv.aborted) != 0 {
-		t.Fatalf("driver.Abort calls = %v; want none when pre-session", drv.aborted)
-	}
-	drv.mu.Unlock()
-
-	h.mu.Lock()
-	if len(h.resolves) != 1 || h.resolves[0].Decision != servicekit.DecisionPass || h.resolves[0].Outputs[OutputSessionID] != "sess-fresh-after-steer" {
-		t.Fatalf("resolves = %+v", h.resolves)
-	}
-	h.mu.Unlock()
-}
-
-func TestAdapterThreadMaxSteersPerTurnIgnoresExcessAndCompletes(t *testing.T) {
-	h, now := setupThreadTestFixture(t, "task-maxsteer-1", "exec-maxsteer-1", "act-maxsteer-1", ModeChat, "")
-
-	var (
-		mu             sync.Mutex
-		watchStreams   = make([]*fakeHarnessThreadStream, maxSteersPerTurn+1)
-		streamCalls    atomic.Int32
-		excessConsumed = make(chan struct{}, 1)
-	)
-	for i := range watchStreams {
-		watchStreams[i] = newFakeHarnessThreadStream()
-	}
-
-	finalStream := watchStreams[maxSteersPerTurn]
-
-	threadCli := &fakeHarnessThreadClient{
-		streamFn: func(_ context.Context, _ client.ThreadStreamRequest) (client.ThreadStream, error) {
-			call := int(streamCalls.Add(1))
-			if call == 1 {
-				return newFakeHarnessThreadStream(client.ThreadStreamEvent{
-					Type:     api.ThreadSSEEventCaughtUp,
-					CaughtUp: &api.ThreadCaughtUpEvent{LastSeq: 1},
-				}), nil
-			}
-			idx := call - 2
-			mu.Lock()
-			s := watchStreams[idx]
-			mu.Unlock()
-			return s, nil
-		},
-	}
-
-	var attempt atomic.Int32
-	drv := &fakeDriver{
-		name: "codex",
-		fn: func(ctx context.Context, _ TurnRequest, onEvent func(TurnEvent)) (TurnResult, error) {
-			n := int(attempt.Add(1))
-			onEvent(TurnEvent{Type: TurnEventSession, SessionID: "sess-max-steer"})
-			seq := uint64(n + 1)
-
-			if n <= maxSteersPerTurn {
-				watchStreams[n-1].ch <- client.ThreadStreamEvent{
-					Type: api.ThreadSSEEventFrame,
-					Frame: &api.ThreadFrame{
-						ID:       "steer-" + string(rune('a'+n)),
-						Seq:      seq,
-						TS:       now,
-						Kind:     api.ThreadKindPrompt,
-						Author:   "human/alice",
-						Mentions: []string{"service/codex-svc"},
-						Body:     "steer directive",
-						Meta:     map[string]string{"intent": "steer"},
-					},
-				}
-				<-ctx.Done()
-				return TurnResult{SessionID: "sess-max-steer"}, ctx.Err()
-			}
-
-			// Attempt maxSteersPerTurn+1 (9th attempt): send a 9th steer which
-			// MUST be ignored without cancelling attemptCtx!
-			finalStream.ch <- client.ThreadStreamEvent{
-				Type: api.ThreadSSEEventFrame,
-				Frame: &api.ThreadFrame{
-					ID:       "steer-excess-9",
-					Seq:      seq,
-					TS:       now,
-					Kind:     api.ThreadKindPrompt,
-					Author:   "human/alice",
-					Mentions: []string{"service/codex-svc"},
-					Body:     "9th steer should be ignored",
-					Meta:     map[string]string{"intent": "steer"},
-				},
-			}
-			// Wait until the watcher has drained the channel (processed the 9th steer)
-			// plus a brief margin, verifying ctx is NOT cancelled.
-			deadline := time.Now().Add(2 * time.Second)
-			for len(finalStream.ch) > 0 && time.Now().Before(deadline) {
-				time.Sleep(5 * time.Millisecond)
-			}
-			time.Sleep(20 * time.Millisecond)
-			select {
-			case excessConsumed <- struct{}{}:
-			default:
-			}
-			if ctx.Err() != nil {
-				t.Errorf("attempt %d was unexpectedly cancelled by excess steer: %v", n, ctx.Err())
-				return TurnResult{SessionID: "sess-max-steer"}, ctx.Err()
-			}
-			return TurnResult{
-				SessionID: "sess-max-steer",
-				Text:      "Finished cleanly despite excess steer.",
-			}, nil
-		},
-	}
-
-	store, err := NewFileStateStore(t.TempDir())
-	if err != nil {
-		t.Fatalf("NewFileStateStore: %v", err)
-	}
-	adapter, err := NewAdapter(AdapterConfig{
-		ServiceID: id.PrincipalID("codex-svc"),
-		TenantID:  id.TenantID("tenant-1"),
-		ProjectID: id.ProjectID("proj-1"),
-		Handler:   h,
-		Thread:    threadCli,
-		Driver:    drv,
-		Store:     store,
-		Clock:     fixedClock{now: now},
-		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-	if err != nil {
-		t.Fatalf("NewAdapter: %v", err)
-	}
-
-	if err := adapter.RunOnce(context.Background()); err != nil {
-		t.Fatalf("RunOnce must succeed when excess steer is ignored: %v", err)
-	}
-	threadCli.assertAllStreamsClosed(t)
-
-	select {
-	case <-excessConsumed:
-	default:
-		t.Fatal("final attempt did not run after maxSteersPerTurn steers")
-	}
-
-	drv.mu.Lock()
-	if len(drv.reqs) != maxSteersPerTurn+1 {
-		t.Fatalf("driver RunTurn calls = %d; want %d", len(drv.reqs), maxSteersPerTurn+1)
-	}
-	if len(drv.aborted) != maxSteersPerTurn {
-		t.Fatalf("driver.Abort calls = %d; want %d (excess 9th steer must not abort)", len(drv.aborted), maxSteersPerTurn)
-	}
-	drv.mu.Unlock()
-
-	h.mu.Lock()
-	if len(h.resolves) != 1 || h.resolves[0].Decision != servicekit.DecisionPass {
-		t.Fatalf("resolves = %+v; want single DecisionPass", h.resolves)
 	}
 	h.mu.Unlock()
 }

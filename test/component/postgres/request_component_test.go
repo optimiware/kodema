@@ -1174,9 +1174,9 @@ func seedRunningRequest(ctx context.Context, t *testing.T, shard *pgtest.Shard, 
 	}
 	actionID := id.ActionID(rows[0].ID)
 	if _, err := pgtest.ExecSQL(ctx, shard.Admin(),
-		`INSERT INTO executions (id, tenant_id, project_id, pipeline_id, thread_id, principal_id, state, version,
+		`INSERT INTO executions (id, tenant_id, project_id, pipeline_id, principal_id, state, version,
 		 yaml_sha256, snapshot, token_nonce, token_expires_at, workspace_id, created_at)
-		 VALUES ($1,$2,$3,NULL,NULL,'execution-principal-1','running',1,$4,$5,decode(repeat('05',32),'hex'),now() + interval '1 hour',$6,now())`,
+		 VALUES ($1,$2,$3,NULL,'execution-principal-1','running',1,$4,$5,decode(repeat('05',32),'hex'),now() + interval '1 hour',$6,now())`,
 		string(executionID), scope.TenantID, scope.ProjectID, seededRequestYAMLSHA(), document, "workspace-request"); err != nil {
 		t.Fatalf("seed execution: %v", err)
 	}
@@ -1325,7 +1325,7 @@ func TestObservedResolveFailOnPostgreSQL(t *testing.T) {
 		id: resolveIDs.event, typ: "request.resolved", subject: string(executionID), version: 2,
 		principal: "principal-1",
 		data: pgtest.GoldenJSONOf(map[string]any{
-			"action_id": string(actionID), "decision": "fail", "actor": "principal-1",
+			"action_id": string(actionID), "decision": "fail", "actor": "principal-1", "actor_kind": "human",
 		}),
 	})
 	env.requireEvent(t, ctx, eventWant{
@@ -1462,10 +1462,10 @@ func TestObservedResolvePassNonLastOnPostgreSQL(t *testing.T) {
 	// running->succeeded transition at the committed action version 3, because
 	// the execution stays running.
 	env.requireEvent(t, ctx, eventWant{
-		id: resolveIDs.event, typ: "request.resolved", subject: string(executionID), version: 3,
+		id: resolveIDs.event, typ: "request.resolved", subject: string(executionID), version: 4,
 		principal: "principal-1",
 		data: pgtest.GoldenJSONOf(map[string]any{
-			"action_id": string(actionID), "decision": "pass", "actor": "principal-1",
+			"action_id": string(actionID), "decision": "pass", "actor": "principal-1", "actor_kind": "human",
 			"decision_id": string(resolved.DecisionID),
 		}),
 	})

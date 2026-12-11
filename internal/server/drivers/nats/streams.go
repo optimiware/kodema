@@ -30,9 +30,12 @@ const (
 // short-lived live facts; threads keep per-task durable rooms bounded by age,
 // total bytes, per-subject message count, and message size.
 const (
-	DefaultEventsMaxAge             = 7 * 24 * time.Hour
-	DefaultInvalidationsMaxAge      = time.Hour
-	DefaultThreadsMaxAge            = 14 * 24 * time.Hour
+	DefaultEventsMaxAge        = 7 * 24 * time.Hour
+	DefaultInvalidationsMaxAge = time.Hour
+	// DefaultThreadsMaxAge is 0 (unlimited age) so old open rooms survive
+	// without silent time-based eviction; settled rooms are explicitly purged
+	// by the retention sweeper at settled_at + 30 days.
+	DefaultThreadsMaxAge            = time.Duration(0)
 	DefaultEventsMaxBytes           = int64(4) << 30
 	DefaultInvalidationsMaxBytes    = int64(512) << 20
 	DefaultThreadsMaxBytes          = int64(2) << 30
@@ -61,6 +64,9 @@ const (
 	streamStorageFile     = jetstream.FileStorage
 	streamRetentionLimits = jetstream.LimitsPolicy
 	streamDiscardOld      = jetstream.DiscardOld
+	// streamDiscardNew enforces explicit backpressure on KODEMA_THREADS rather
+	// than silently evicting active open thread history when capacity is hit.
+	streamDiscardNew = jetstream.DiscardNew
 )
 
 // errStreamNotFound and errStreamExists are the seam's stream-administration
@@ -285,7 +291,7 @@ func threadsStreamConfig(config StreamConfig) jetstream.StreamConfig {
 		Storage:           streamStorageFile,
 		Replicas:          resolveReplicas(config.Replicas),
 		Duplicates:        retention.DuplicateWindow,
-		Discard:           streamDiscardOld,
+		Discard:           streamDiscardNew,
 		DenyDelete:        false,
 		DenyPurge:         false,
 		AllowRollup:       false,
@@ -433,7 +439,7 @@ func (retention StreamRetention) validate(kind string, defaultMaxAge time.Durati
 	if window == 0 {
 		window = DefaultDuplicateWindow
 	}
-	if window > maxAge {
+	if maxAge > 0 && window > maxAge {
 		return fault.New(fault.InvalidInput, kind+" stream duplicate window exceeds its retention age")
 	}
 	return nil

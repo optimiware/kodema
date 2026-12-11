@@ -48,14 +48,14 @@ func TestMigration0010KVStoreUpgradeRLSAndRoundTripOnPostgreSQL(t *testing.T) {
 	if len(pre) != 9 || pre[8].Name != "0009_approval_decisions.sql" {
 		t.Fatalf("pre migrations = %d ending at %q; want 9 ending at 0009_approval_decisions.sql", len(pre), pre[len(pre)-1].Name)
 	}
-	upgraded, err := runner.Apply(ctx, 0)
+	upgraded, err := runner.Apply(ctx, 10)
 	if err != nil {
 		t.Fatalf("apply incremental 0010_kv_store.sql: %v", err)
 	}
 	if len(upgraded) != 1 || upgraded[0].Name != "0010_kv_store.sql" {
 		t.Fatalf("upgraded = %+v; want [0010_kv_store.sql]", upgraded)
 	}
-	again, err := runner.Apply(ctx, 0)
+	again, err := runner.Apply(ctx, 10)
 	if err != nil || len(again) != 0 {
 		t.Fatalf("re-run after 0010 = %d (err=%v); want 0", len(again), err)
 	}

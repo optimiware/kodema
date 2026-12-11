@@ -38,9 +38,18 @@ func (broker *Broker) ThreadBus() *ThreadBus {
 	return &ThreadBus{broker: broker}
 }
 
+// ThreadFrameBrokerID returns a stable, scope- and room-qualified JetStream
+// Nats-Msg-Id for one logical frame ID. Because JetStream deduplication IDs are
+// stream-wide across all rooms in KODEMA_THREADS, qualifying by
+// (tenant, project, thread) prevents two rooms from conflating identical frame
+// IDs while preserving per-room idempotent retry semantics.
+func ThreadFrameBrokerID(room thread.Room, frameID string) string {
+	return string(room.Scope.TenantID) + "/" + string(room.Scope.ProjectID) + "/" + string(room.ThreadID) + "/" + frameID
+}
+
 // PublishFrame validates and publishes one durable thread frame to JetStream
-// using frame.ID as the deduplication identity. Retries preserve frame.ID so
-// JetStream deduplicates retries after transient broker errors.
+// using a scope- and room-qualified deduplication identity. Retries preserve
+// the same broker ID so JetStream deduplicates retries after transient errors.
 func (bus *ThreadBus) PublishFrame(ctx context.Context, room thread.Room, frame thread.Frame) (thread.PublishResult, error) {
 	if bus == nil || bus.broker == nil {
 		return thread.PublishResult{}, fault.New(fault.InvalidInput, "nats thread bus is nil")
@@ -83,7 +92,8 @@ func (bus *ThreadBus) PublishFrame(ctx context.Context, room thread.Room, frame 
 			if !ok {
 				return thread.PublishResult{}, fault.New(fault.DependencyUnavailable, "broker client does not support JetStream thread rooms")
 			}
-			ack, pubErr := tc.PublishJetStreamSeq(ctx, subject, frame.ID, payload)
+			brokerID := ThreadFrameBrokerID(room, frame.ID)
+			ack, pubErr := tc.PublishJetStreamSeq(ctx, subject, brokerID, payload)
 			if pubErr == nil {
 				return thread.PublishResult{
 					ID:        frame.ID,

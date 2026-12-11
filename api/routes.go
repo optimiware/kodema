@@ -81,6 +81,16 @@ var routeSpecs = []routeSpec{
 	{"thread.history", MethodGet, "/api/v1/threads/{thread}/history"},
 	{"thread.inbox", MethodGet, "/api/v1/projects/{project}/inbox"},
 
+	// Disposable read-only agent turns rooted in threads.
+	{"turn.list", MethodGet, "/api/v1/threads/{thread}/turns"},
+	{"turn.read", MethodGet, "/api/v1/turns/{turn}"},
+	{"turn.claim", MethodPost, "/api/v1/turns/{turn}/claim"},
+	{"turn.heartbeat", MethodPost, "/api/v1/turns/{turn}/heartbeat"},
+	{"turn.complete", MethodPost, "/api/v1/turns/{turn}/complete"},
+	{"turn.fail", MethodPost, "/api/v1/turns/{turn}/fail"},
+	{"turn.cancel", MethodPost, "/api/v1/turns/{turn}/cancel"},
+	{"turn.control", MethodPost, "/api/v1/turns/{turn}/control"},
+
 	// Executions, outputs, request resolution and retained logs.
 	{"execution.inspect", MethodGet, "/api/v1/executions/{execution}"},
 	{"execution.list", MethodGet, "/api/v1/projects/{project}/executions"},

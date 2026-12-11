@@ -358,10 +358,10 @@ Interactive commands:
   <message> or @agent <msg>   Post prompt and run a turn in the active mode
   @<service> <msg>            Post a prompt mentioning service/<service> and dispatch/route to it
   /chat <msg>                 Post a quiet human-to-human chat frame (no agent turn unless @<service> mentioned)
-  /steer <msg>                Send a mid-turn steering prompt (meta.intent=steer) without starting a duplicate pipeline
-  /pause [msg]                Send a mid-turn pause prompt (meta.intent=pause) to pause the active agent turn
+  /steer <msg>                Send an authorized targeted turn.control steer directive to the active agent turn
+  /pause [msg]                Send an authorized targeted turn.control pause directive to end the active agent turn
   /note <msg>                 Post a durable thread comment only (no agent turn)
-  /mode <chat|plan|implement|fix>  Update active turn mode
+  /mode <chat|plan>           Update active conversational turn mode (use /run <pipeline> for implement/fix)
   /run <pipeline> [k=v...]    Run a stored pipeline on the thread and tail progress
   /status                     Refresh and print thread, execution, and branch status
   /quit                       Exit cleanly and close the live streams

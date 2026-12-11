@@ -131,6 +131,16 @@ var operationCodecSpecs = map[string]operationCodecSpec{
 	"thread.history":          newOperationSpec[ThreadHistoryRequest, ThreadHistoryResult](false),
 	"thread.inbox":            newOperationSpec[ThreadInboxRequest, ThreadInboxResult](false),
 
+	// Disposable read-only agent turns rooted in threads.
+	"turn.list":      newOperationSpec[TurnListRequest, TurnListResult](false),
+	"turn.read":      newOperationSpec[TurnReadRequest, TurnReadResult](false),
+	"turn.claim":     newOperationSpec[TurnClaimRequest, TurnClaimResult](false),
+	"turn.heartbeat": newOperationSpec[TurnHeartbeatRequest, TurnHeartbeatResult](false),
+	"turn.complete":  newOperationSpec[TurnCompleteRequest, TurnCompleteResult](false),
+	"turn.fail":      newOperationSpec[TurnFailRequest, TurnFailResult](false),
+	"turn.cancel":    newOperationSpec[TurnCancelRequest, TurnCancelResult](false),
+	"turn.control":   newOperationSpec[TurnControlRequest, TurnControlResult](false),
+
 	// Executions, outputs, request resolution and retained logs.
 	"execution.inspect":         newOperationSpec[ExecutionInspectRequest, ExecutionInspectResult](false),
 	"execution.list":            newOperationSpec[ExecutionListRequest, ExecutionListResult](false),
@@ -485,6 +495,7 @@ var routeParamFields = map[string]string{
 	"secret":    "secret_id",
 	"service":   "service_id",
 	"thread":    "thread_id",
+	"turn":      "turn_id",
 	"execution": "execution_id",
 	"action":    "action_id",
 	"model":     "model",

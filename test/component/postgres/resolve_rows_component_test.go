@@ -95,7 +95,7 @@ func TestRequestResolveWholeRowsOnPostgreSQL(t *testing.T) {
 		id: resolveIDs.event, typ: "request.resolved", subject: string(executionID), version: 2,
 		principal: "principal-1",
 		data: pgtest.GoldenJSONOf(map[string]any{
-			"action_id": string(actionID), "decision": "pass", "actor": "principal-1",
+			"action_id": string(actionID), "decision": "pass", "actor": "principal-1", "actor_kind": "human",
 			"decision_id": string(resolved.DecisionID),
 		}),
 	})

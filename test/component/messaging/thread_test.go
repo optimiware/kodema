@@ -45,8 +45,8 @@ func TestJetStreamThreadRoomLifecycle(t *testing.T) {
 	if cfg.Retention != jetstream.LimitsPolicy {
 		t.Fatalf("KODEMA_THREADS retention = %v; want limits", cfg.Retention)
 	}
-	if cfg.Discard != jetstream.DiscardOld {
-		t.Fatalf("KODEMA_THREADS discard = %v; want old", cfg.Discard)
+	if cfg.Discard != jetstream.DiscardNew {
+		t.Fatalf("KODEMA_THREADS discard = %v; want new", cfg.Discard)
 	}
 	if cfg.MaxAge != natsdriver.DefaultThreadsMaxAge {
 		t.Fatalf("KODEMA_THREADS max age = %v; want %v", cfg.MaxAge, natsdriver.DefaultThreadsMaxAge)

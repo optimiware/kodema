@@ -360,7 +360,7 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("task create: %v", err)
 	}
-	startObserver := env.shard.ObserveUnit(t, "task", "start")
+	startObserver := env.shard.ObserveUnit(t, "thread", "start")
 	started, err := env.thread.Start(ctx, thread.StartCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, ExpectedLifecycleVersion: 1,
 		CallerKey: "task-start", Content: integrationContent("task-start"),
@@ -371,18 +371,19 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 	if started.LifecycleVersion != 2 {
 		t.Fatalf("start lifecycle version = %d; want 2", started.LifecycleVersion)
 	}
-	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "threads", map[string]any{"id": string(created.ThreadID)}, map[string]any{
+	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "threads", map[string]any{"id": string(created.ThreadID)}, withThreadRowDefaults(map[string]any{
 		"id": string(created.ThreadID), "tenant_id": "tenant-1", "project_id": "project-1",
 		"parent_id":       pgtest.NullValue,
 		"content_version": int64(1), "lifecycle_version": int64(2), "state": "open",
 		"pipeline_id": string(applied.PipelineID), "current_execution_id": string(started.ExecutionID),
+		"writer_execution_id": string(started.ExecutionID), "last_activity_at": pgtest.FixtureTime,
 		"initiator_id": "principal-1", "title": "Fix the build", "description": pgtest.NullValue,
 		"metadata": pgtest.NullValue, "inputs": pgtest.NullValue,
 		"execution_history": `["` + string(started.ExecutionID) + `"]`,
 		"question_id":       pgtest.NullValue, "question_body": pgtest.NullValue, "question_assignment": pgtest.NullValue,
 		"question_references": pgtest.NullValue, "question_version": pgtest.NullValue,
 		"question_asked_by": pgtest.NullValue, "question_at": pgtest.NullValue, "created_at": pgtest.FixtureTime,
-	})
+	}))
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "executions", map[string]any{"id": string(started.ExecutionID)},
 		serviceExecutionRow(applied.PipelineID, created.ThreadID, started.ExecutionID, "execution-principal-1", "queued", 1, pipelineYAML))
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "actions", map[string]any{"id": "act-1acff0a8c7ead35d55c97c8b0d5b93f4"}, map[string]any{
@@ -413,7 +414,7 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 	})
 	startObserver.Finish(map[string]int{"threads": 1, "executions": 1, "actions": 1, "receipts": 1, "audit": 1, "events": 1})
 	saved := env.ids.snapshot()
-	startReplay := env.shard.ObserveUnit(t, "task", "start.replay")
+	startReplay := env.shard.ObserveUnit(t, "thread", "start.replay")
 	startedAgain, err := env.thread.Start(ctx, thread.StartCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, ExpectedLifecycleVersion: 1,
 		CallerKey: "task-start", Content: integrationContent("task-start"),
@@ -432,7 +433,7 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 	if !jsonEqual(startedCurrent[1], `["`+string(started.ExecutionID)+`"]`) {
 		t.Fatalf("execution_history after start = %s; want only %q", startedCurrent[1], started.ExecutionID)
 	}
-	askObserver := env.shard.ObserveUnit(t, "task", "ask")
+	askObserver := env.shard.ObserveUnit(t, "thread", "ask")
 	asked, err := env.thread.Ask(ctx, thread.AskCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, ExpectedLifecycleVersion: 2,
 		Question: "Which branch?", Assignment: requestAssignment(), CallerKey: "task-ask-1",
@@ -463,17 +464,29 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 			// jsonColumn(nil) in internal/shell/store/units/work/task.go encodes it.
 			questionReferences = "null"
 		}
-		env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "threads", map[string]any{"id": string(created.ThreadID)}, map[string]any{
+		var writerExec any = pgtest.NullValue
+		var settledAt any = pgtest.NullValue
+		var settledReason any = pgtest.NullValue
+		if state == "open" && current != "" {
+			writerExec = current
+		}
+		if state == "cancelled" {
+			settledAt = pgtest.FixtureTime
+			settledReason = "cancelled"
+		}
+		env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "threads", map[string]any{"id": string(created.ThreadID)}, withThreadRowDefaults(map[string]any{
 			"id": string(created.ThreadID), "tenant_id": "tenant-1", "project_id": "project-1",
 			"parent_id":       pgtest.NullValue,
 			"content_version": int64(1), "lifecycle_version": lifecycle, "state": state,
 			"pipeline_id": string(applied.PipelineID), "current_execution_id": current,
+			"writer_execution_id": writerExec, "last_activity_at": pgtest.FixtureTime,
+			"settled_at": settledAt, "settled_reason": settledReason,
 			"initiator_id": "principal-1", "title": "Fix the build", "description": pgtest.NullValue,
 			"metadata": pgtest.NullValue, "inputs": pgtest.NullValue, "execution_history": history,
 			"question_id": questionID, "question_body": questionBody, "question_assignment": questionAssignment,
 			"question_references": questionReferences, "question_version": questionVersion,
 			"question_asked_by": askedBy, "question_at": askedAt, "created_at": pgtest.FixtureTime,
-		})
+		}))
 	}
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "executions", map[string]any{"id": string(started.ExecutionID)},
 		serviceExecutionRow(applied.PipelineID, created.ThreadID, started.ExecutionID, "execution-principal-1", "cancelled", 2, pipelineYAML))
@@ -510,7 +523,11 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 		version                        int64
 		data                           any
 	}{
-		{"event-8", "thread.question", string(created.ThreadID), "principal-1", 3, pgtest.NullValue},
+		{"event-8", "thread.question", string(created.ThreadID), "principal-1", 3,
+			pgtest.GoldenJSONOf(map[string]any{
+				"actor_kind": "human", "question_id": "question-1",
+				"question": "Which branch?", "assignment": "role/engineer",
+			})},
 		{"event-3f2cb0380832312f7f642df69b287d860dab66498c58f614889355fd244073b0", "action.transition", cancelledActionID, "system", 2,
 			pgtest.GoldenJSONOf(map[string]any{
 				"action_id": cancelledActionID, "index": 0, "kind": "container",
@@ -543,9 +560,18 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 		"project_id": "project-1", "author_id": "principal-1", "at": pgtest.FixtureTime,
 		"body": "Which branch?", "refs": pgtest.NullValue,
 	})
-	askObserver.Finish(map[string]int{"threads": 1, "thread_messages": 1, "executions": 1, "actions": 1, "cleanup": 1, "receipts": 1, "audit": 1, "events": 4})
+	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "thread_handoffs", map[string]any{"id": "msg-l00000000000000000003-5838e612b0dbb9d35ab0bbb324de4b3c"}, map[string]any{
+		"id": "msg-l00000000000000000003-5838e612b0dbb9d35ab0bbb324de4b3c", "tenant_id": "tenant-1", "project_id": "project-1",
+		"thread_id": string(created.ThreadID), "source_execution_id": string(started.ExecutionID),
+		"state": "open", "assignment": `{"kind":"role","role":"engineer"}`,
+		"question_body": "Which branch?", "references_json": "null",
+		"asked_by": "principal-1", "created_at": pgtest.FixtureTime,
+		"answer_body": pgtest.NullValue, "answer_references": pgtest.NullValue, "answered_by": pgtest.NullValue, "answered_at": pgtest.NullValue,
+		"reply_execution_id": pgtest.NullValue, "version": int64(1),
+	})
+	askObserver.Finish(map[string]int{"threads": 1, "thread_messages": 1, "thread_handoffs": 1, "executions": 1, "actions": 1, "cleanup": 1, "receipts": 1, "audit": 1, "events": 4})
 	saved = env.ids.snapshot()
-	askReplay := env.shard.ObserveUnit(t, "task", "ask.replay")
+	askReplay := env.shard.ObserveUnit(t, "thread", "ask.replay")
 	askedAgain, err := env.thread.Ask(ctx, thread.AskCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, ExpectedLifecycleVersion: 2,
 		Question: "Which branch?", Assignment: requestAssignment(), CallerKey: "task-ask-1",
@@ -562,7 +588,7 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 	if !jsonEqual(askedAssignment[0], `{"kind":"role","role":"engineer"}`) {
 		t.Fatalf("durable question_assignment = %s; want role/engineer", askedAssignment[0])
 	}
-	replyObserver := env.shard.ObserveUnit(t, "task", "reply")
+	replyObserver := env.shard.ObserveUnit(t, "thread", "reply")
 	replied, err := env.thread.Reply(ctx, thread.ReplyCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, ExpectedLifecycleVersion: 3,
 		QuestionID: current.Question.ID, ExpectedQuestionVersion: current.Question.Version, Answer: "main",
@@ -615,9 +641,14 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 	for _, row := range []struct {
 		id, eventType, subject, source string
 		version                        int64
+		data                           any
 	}{
-		{"event-10", "thread.reply", string(created.ThreadID), "principal-1", 4},
-		{"event-11", "execution.queued", string(replied.ExecutionID), "principal-1", 1},
+		{"event-10", "thread.reply", string(created.ThreadID), "principal-1", 4,
+			pgtest.GoldenJSONOf(map[string]any{
+				"actor_kind": "human", "question_id": string(current.Question.ID),
+				"answer": "main", "execution_id": string(replied.ExecutionID),
+			})},
+		{"event-11", "execution.queued", string(replied.ExecutionID), "principal-1", 1, pgtest.NullValue},
 	} {
 		env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "events", map[string]any{"id": row.id}, map[string]any{
 			"id": row.id, "tenant_id": "tenant-1", "project_id": "project-1",
@@ -625,7 +656,7 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 			"subject_id": row.subject, "subject_version": row.version,
 			"source_kind": "shell", "source_principal": row.source,
 			"correlation_id": pgtest.NullValue, "causation_id": pgtest.NullValue,
-			"at": pgtest.FixtureTime, "data": pgtest.NullValue, "publish_state": "pending",
+			"at": pgtest.FixtureTime, "data": row.data, "publish_state": "pending",
 			"publish_sequence": pgtest.GoldenDBSequence(),
 		})
 	}
@@ -636,9 +667,18 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 		"project_id": "project-1", "author_id": "principal-1", "at": pgtest.FixtureTime,
 		"body": "main", "refs": pgtest.NullValue,
 	})
-	replyObserver.Finish(map[string]int{"threads": 1, "thread_messages": 1, "executions": 1, "actions": 1, "receipts": 1, "audit": 1, "events": 2})
+	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "thread_handoffs", map[string]any{"id": "msg-l00000000000000000003-5838e612b0dbb9d35ab0bbb324de4b3c"}, map[string]any{
+		"id": "msg-l00000000000000000003-5838e612b0dbb9d35ab0bbb324de4b3c", "tenant_id": "tenant-1", "project_id": "project-1",
+		"thread_id": string(created.ThreadID), "source_execution_id": string(started.ExecutionID),
+		"state": "answered", "assignment": `{"kind":"role","role":"engineer"}`,
+		"question_body": "Which branch?", "references_json": "null",
+		"asked_by": "principal-1", "created_at": pgtest.FixtureTime,
+		"answer_body": "main", "answer_references": pgtest.NullValue, "answered_by": "principal-1", "answered_at": pgtest.FixtureTime,
+		"reply_execution_id": string(replied.ExecutionID), "version": int64(2),
+	})
+	replyObserver.Finish(map[string]int{"threads": 1, "thread_messages": 1, "thread_handoffs": 1, "executions": 1, "actions": 1, "receipts": 1, "audit": 1, "events": 2})
 	saved = env.ids.snapshot()
-	replyReplay := env.shard.ObserveUnit(t, "task", "reply.replay")
+	replyReplay := env.shard.ObserveUnit(t, "thread", "reply.replay")
 	repliedAgain, err := env.thread.Reply(ctx, thread.ReplyCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, ExpectedLifecycleVersion: 3,
 		QuestionID: current.Question.ID, ExpectedQuestionVersion: current.Question.Version, Answer: "main",
@@ -657,7 +697,7 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("second ask: %v", err)
 	}
-	cancelObserver := env.shard.ObserveUnit(t, "task", "cancel")
+	cancelObserver := env.shard.ObserveUnit(t, "thread", "cancel")
 	cancelled, err := env.thread.Cancel(ctx, thread.CancelCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, ExpectedLifecycleVersion: 5,
 		CallerKey: "task-cancel", Content: integrationContent("task-cancel"),
@@ -684,7 +724,7 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 		`["`+string(started.ExecutionID)+`","`+string(replied.ExecutionID)+`"]`)
 	cancelObserver.Finish(map[string]int{"threads": 1, "receipts": 1, "audit": 1, "events": 1})
 	saved = env.ids.snapshot()
-	cancelReplay := env.shard.ObserveUnit(t, "task", "cancel.replay")
+	cancelReplay := env.shard.ObserveUnit(t, "thread", "cancel.replay")
 	cancelledAgain, err := env.thread.Cancel(ctx, thread.CancelCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, ExpectedLifecycleVersion: 5,
 		CallerKey: "task-cancel", Content: integrationContent("task-cancel"),
@@ -727,7 +767,7 @@ func TestTaskCreateAndEditsPersistOnPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pipeline apply: %v", err)
 	}
-	createObserver := env.shard.ObserveUnit(t, "task", "create")
+	createObserver := env.shard.ObserveUnit(t, "thread", "create")
 	created, err := env.thread.Create(ctx, thread.CreateCommand{
 		Actor: actor, Scope: env.scope, Title: "Original title", Description: "Original description",
 		Metadata: []byte(`{"ticket":"ABC-1"}`), PipelineID: applied.PipelineID,
@@ -770,23 +810,24 @@ func TestTaskCreateAndEditsPersistOnPostgreSQL(t *testing.T) {
 	shardGolden := func(table string, key, want map[string]any) {
 		env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, table, key, want)
 	}
-	shardGolden("threads", map[string]any{"id": string(created.ThreadID)}, map[string]any{
+	shardGolden("threads", map[string]any{"id": string(created.ThreadID)}, withThreadRowDefaults(map[string]any{
 		"id": string(created.ThreadID), "tenant_id": "tenant-1", "project_id": "project-1",
 		"parent_id":       pgtest.NullValue,
 		"content_version": int64(1), "lifecycle_version": int64(1), "state": "open",
 		"pipeline_id": string(applied.PipelineID), "current_execution_id": pgtest.NullValue,
-		"initiator_id": "principal-1", "title": "Original title", "description": "Original description",
+		"last_activity_at": pgtest.FixtureTime,
+		"initiator_id":     "principal-1", "title": "Original title", "description": "Original description",
 		"metadata": `{"ticket":"ABC-1"}`, "inputs": `{"repository":"org/repo"}`,
 		"execution_history": pgtest.NullValue, "question_id": pgtest.NullValue,
 		"question_body": pgtest.NullValue, "question_assignment": pgtest.NullValue,
 		"question_references": pgtest.NullValue, "question_version": pgtest.NullValue,
 		"question_asked_by": pgtest.NullValue, "question_at": pgtest.NullValue,
 		"created_at": pgtest.FixtureTime,
-	})
+	}))
 
 	createObserver.Finish(map[string]int{"threads": 1, "receipts": 1, "audit": 1, "events": 1})
 	saved := env.ids.snapshot()
-	createReplay := env.shard.ObserveUnit(t, "task", "create.replay")
+	createReplay := env.shard.ObserveUnit(t, "thread", "create.replay")
 	createdAgain, err := env.thread.Create(ctx, thread.CreateCommand{
 		Actor: actor, Scope: env.scope, Title: "Original title", Description: "Original description",
 		Metadata: []byte(`{"ticket":"ABC-1"}`), PipelineID: applied.PipelineID,
@@ -799,7 +840,7 @@ func TestTaskCreateAndEditsPersistOnPostgreSQL(t *testing.T) {
 	requireReplayOf(t, "task create replay", created, createdAgain)
 	createReplay.Finish(map[string]int{})
 	env.ids.restore(saved)
-	editObserver := env.shard.ObserveUnit(t, "task", "edit.content")
+	editObserver := env.shard.ObserveUnit(t, "thread", "edit.content")
 	edited, err := env.thread.Edit(ctx, thread.EditCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, Kind: thread.EditContent,
 		ExpectedContentVersion: 1, Title: "Edited title", Description: "Edited description",
@@ -814,19 +855,20 @@ func TestTaskCreateAndEditsPersistOnPostgreSQL(t *testing.T) {
 		!jsonEqual(editedRow[2], `{"ticket":"ABC-2"}`) {
 		t.Fatalf("edited task row = %v; want edited title/description/metadata at content 2", editedRow)
 	}
-	shardGolden("threads", map[string]any{"id": string(created.ThreadID)}, map[string]any{
+	shardGolden("threads", map[string]any{"id": string(created.ThreadID)}, withThreadRowDefaults(map[string]any{
 		"id": string(created.ThreadID), "tenant_id": "tenant-1", "project_id": "project-1",
 		"parent_id":       pgtest.NullValue,
 		"content_version": int64(2), "lifecycle_version": int64(1), "state": "open",
 		"pipeline_id": string(applied.PipelineID), "current_execution_id": pgtest.NullValue,
-		"initiator_id": "principal-1", "title": "Edited title", "description": "Edited description",
+		"last_activity_at": pgtest.FixtureTime,
+		"initiator_id":     "principal-1", "title": "Edited title", "description": "Edited description",
 		"metadata": `{"ticket":"ABC-2"}`, "inputs": `{"repository":"org/repo"}`,
 		"execution_history": pgtest.NullValue, "question_id": pgtest.NullValue,
 		"question_body": pgtest.NullValue, "question_assignment": pgtest.NullValue,
 		"question_references": pgtest.NullValue, "question_version": pgtest.NullValue,
 		"question_asked_by": pgtest.NullValue, "question_at": pgtest.NullValue,
 		"created_at": pgtest.FixtureTime,
-	})
+	}))
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "receipts", map[string]any{"id": "receipt-3"},
 		serviceReceiptRow(t, "receipt-3", "thread.edit", "task-edit", pgtest.GoldenJSONOf(edited), "", nil))
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "audit", map[string]any{"id": "event-5"}, map[string]any{
@@ -835,7 +877,7 @@ func TestTaskCreateAndEditsPersistOnPostgreSQL(t *testing.T) {
 	})
 	editObserver.Finish(map[string]int{"threads": 1, "receipts": 1, "audit": 1})
 	saved = env.ids.snapshot()
-	editReplay := env.shard.ObserveUnit(t, "task", "edit.content.replay")
+	editReplay := env.shard.ObserveUnit(t, "thread", "edit.content.replay")
 	editedAgain, err := env.thread.Edit(ctx, thread.EditCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, Kind: thread.EditContent,
 		ExpectedContentVersion: 1, Title: "Edited title", Description: "Edited description",
@@ -848,7 +890,7 @@ func TestTaskCreateAndEditsPersistOnPostgreSQL(t *testing.T) {
 	editReplay.Finish(map[string]int{})
 	env.ids.restore(saved)
 
-	commentObserver := env.shard.ObserveUnit(t, "task", "edit.comment")
+	commentObserver := env.shard.ObserveUnit(t, "thread", "edit.comment")
 	commented, err := env.thread.Edit(ctx, thread.EditCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, Kind: thread.EditComment,
 		ExpectedContentVersion: 2, Body: "Comment body", References: []string{"ref-1"},
@@ -864,19 +906,20 @@ func TestTaskCreateAndEditsPersistOnPostgreSQL(t *testing.T) {
 	}
 	message := scopedRow(t, ctx, env.runtime, env.scope, 3,
 		`SELECT author_id, body, refs::text FROM thread_messages WHERE thread_id = $1`, string(created.ThreadID))
-	shardGolden("threads", map[string]any{"id": string(created.ThreadID)}, map[string]any{
+	shardGolden("threads", map[string]any{"id": string(created.ThreadID)}, withThreadRowDefaults(map[string]any{
 		"id": string(created.ThreadID), "tenant_id": "tenant-1", "project_id": "project-1",
 		"parent_id":       pgtest.NullValue,
 		"content_version": int64(3), "lifecycle_version": int64(1), "state": "open",
 		"pipeline_id": string(applied.PipelineID), "current_execution_id": pgtest.NullValue,
-		"initiator_id": "principal-1", "title": "Edited title", "description": "Edited description",
+		"last_activity_at": pgtest.FixtureTime,
+		"initiator_id":     "principal-1", "title": "Edited title", "description": "Edited description",
 		"metadata": `{"ticket":"ABC-2"}`, "inputs": `{"repository":"org/repo"}`,
 		"execution_history": pgtest.NullValue, "question_id": pgtest.NullValue,
 		"question_body": pgtest.NullValue, "question_assignment": pgtest.NullValue,
 		"question_references": pgtest.NullValue, "question_version": pgtest.NullValue,
 		"question_asked_by": pgtest.NullValue, "question_at": pgtest.NullValue,
 		"created_at": pgtest.FixtureTime,
-	})
+	}))
 	if message[0] != "principal-1" || message[1] != "Comment body" || !jsonEqual(message[2], `["ref-1"]`) {
 		t.Fatalf("task message = %v; want principal-1/Comment body/[ref-1]", message)
 	}
@@ -893,7 +936,7 @@ func TestTaskCreateAndEditsPersistOnPostgreSQL(t *testing.T) {
 	})
 	commentObserver.Finish(map[string]int{"threads": 1, "thread_messages": 1, "receipts": 1, "audit": 1})
 	saved = env.ids.snapshot()
-	commentReplay := env.shard.ObserveUnit(t, "task", "edit.comment.replay")
+	commentReplay := env.shard.ObserveUnit(t, "thread", "edit.comment.replay")
 	commentedAgain, err := env.thread.Edit(ctx, thread.EditCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, Kind: thread.EditComment,
 		ExpectedContentVersion: 2, Body: "Comment body", References: []string{"ref-1"},
@@ -912,19 +955,20 @@ func TestTaskCreateAndEditsPersistOnPostgreSQL(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("task edit empty metadata: %v%s", err, pgtest.CauseText(err))
 	}
-	shardGolden("threads", map[string]any{"id": string(created.ThreadID)}, map[string]any{
+	shardGolden("threads", map[string]any{"id": string(created.ThreadID)}, withThreadRowDefaults(map[string]any{
 		"id": string(created.ThreadID), "tenant_id": "tenant-1", "project_id": "project-1",
 		"parent_id":       pgtest.NullValue,
 		"content_version": int64(4), "lifecycle_version": int64(1), "state": "open",
 		"pipeline_id": string(applied.PipelineID), "current_execution_id": pgtest.NullValue,
-		"initiator_id": "principal-1", "title": "No metadata", "description": pgtest.NullValue,
+		"last_activity_at": pgtest.FixtureTime,
+		"initiator_id":     "principal-1", "title": "No metadata", "description": pgtest.NullValue,
 		"metadata": pgtest.NullValue, "inputs": `{"repository":"org/repo"}`,
 		"execution_history": pgtest.NullValue, "question_id": pgtest.NullValue,
 		"question_body": pgtest.NullValue, "question_assignment": pgtest.NullValue,
 		"question_references": pgtest.NullValue, "question_version": pgtest.NullValue,
 		"question_asked_by": pgtest.NullValue, "question_at": pgtest.NullValue,
 		"created_at": pgtest.FixtureTime,
-	})
+	}))
 }
 
 // jsonEqual compares two JSON documents independent of whitespace/key order.
@@ -1196,7 +1240,7 @@ func TestObservedTaskSelectPipelineOnPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("task create: %v", err)
 	}
-	observer := env.shard.ObserveUnit(t, "task", "select_pipeline")
+	observer := env.shard.ObserveUnit(t, "thread", "select_pipeline")
 	selected, err := env.thread.Edit(ctx, thread.EditCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, Kind: thread.EditSelectPipeline,
 		ExpectedLifecycleVersion: 1, PipelineID: applied.PipelineID,
@@ -1206,19 +1250,20 @@ func TestObservedTaskSelectPipelineOnPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("task select pipeline: %v%s", err, pgtest.CauseText(err))
 	}
-	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "threads", map[string]any{"id": string(created.ThreadID)}, map[string]any{
+	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "threads", map[string]any{"id": string(created.ThreadID)}, withThreadRowDefaults(map[string]any{
 		"id": string(created.ThreadID), "tenant_id": "tenant-1", "project_id": "project-1",
 		"parent_id":       pgtest.NullValue,
 		"content_version": int64(1), "lifecycle_version": int64(2), "state": "open",
 		"pipeline_id": string(applied.PipelineID), "current_execution_id": pgtest.NullValue,
-		"initiator_id": "principal-1", "title": "Select", "description": pgtest.NullValue,
+		"last_activity_at": pgtest.FixtureTime,
+		"initiator_id":     "principal-1", "title": "Select", "description": pgtest.NullValue,
 		"metadata": pgtest.NullValue, "inputs": `{"repository":"org/repo"}`,
 		"execution_history": pgtest.NullValue, "question_id": pgtest.NullValue,
 		"question_body": pgtest.NullValue, "question_assignment": pgtest.NullValue,
 		"question_references": pgtest.NullValue, "question_version": pgtest.NullValue,
 		"question_asked_by": pgtest.NullValue, "question_at": pgtest.NullValue,
 		"created_at": pgtest.FixtureTime,
-	})
+	}))
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "receipts", map[string]any{"id": "receipt-3"},
 		serviceReceiptRow(t, "receipt-3", "thread.select_pipeline", "task-select", pgtest.GoldenJSONOf(selected), "", nil))
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "audit", map[string]any{"id": "event-5"}, map[string]any{
@@ -1226,7 +1271,7 @@ func TestObservedTaskSelectPipelineOnPostgreSQL(t *testing.T) {
 		"actor": "principal-1", "operation": "thread.select_pipeline", "at": pgtest.FixtureTime, "detail": pgtest.NullValue,
 	})
 	observer.Finish(map[string]int{"threads": 1, "receipts": 1, "audit": 1})
-	replayObserver := env.shard.ObserveUnit(t, "task", "select_pipeline.replay")
+	replayObserver := env.shard.ObserveUnit(t, "thread", "select_pipeline.replay")
 	selectedAgain, err := env.thread.Edit(ctx, thread.EditCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, Kind: thread.EditSelectPipeline,
 		ExpectedLifecycleVersion: 1, PipelineID: applied.PipelineID,
@@ -1254,7 +1299,7 @@ func TestObservedTaskCreateAndStartOnPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pipeline apply: %v", err)
 	}
-	observer := env.shard.ObserveUnit(t, "task", "create_and_start")
+	observer := env.shard.ObserveUnit(t, "thread", "create_and_start")
 	created, err := env.thread.Create(ctx, thread.CreateCommand{
 		Actor: actor, Scope: env.scope, Title: "Create and start", PipelineID: applied.PipelineID,
 		Start: true, CallerKey: "task-create-start", Content: integrationContent("task-create-start"),
@@ -1262,18 +1307,19 @@ func TestObservedTaskCreateAndStartOnPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("task create and start: %v%s", err, pgtest.CauseText(err))
 	}
-	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "threads", map[string]any{"id": string(created.ThreadID)}, map[string]any{
+	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "threads", map[string]any{"id": string(created.ThreadID)}, withThreadRowDefaults(map[string]any{
 		"id": string(created.ThreadID), "tenant_id": "tenant-1", "project_id": "project-1",
 		"parent_id":       pgtest.NullValue,
 		"content_version": int64(1), "lifecycle_version": int64(2), "state": "open",
 		"pipeline_id": string(applied.PipelineID), "current_execution_id": string(created.ExecutionID),
+		"writer_execution_id": string(created.ExecutionID), "last_activity_at": pgtest.FixtureTime,
 		"initiator_id": "principal-1", "title": "Create and start", "description": pgtest.NullValue,
 		"metadata": pgtest.NullValue, "inputs": pgtest.NullValue,
 		"execution_history": `["` + string(created.ExecutionID) + `"]`,
 		"question_id":       pgtest.NullValue, "question_body": pgtest.NullValue, "question_assignment": pgtest.NullValue,
 		"question_references": pgtest.NullValue, "question_version": pgtest.NullValue,
 		"question_asked_by": pgtest.NullValue, "question_at": pgtest.NullValue, "created_at": pgtest.FixtureTime,
-	})
+	}))
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "executions", map[string]any{"id": string(created.ExecutionID)},
 		serviceExecutionRow(applied.PipelineID, created.ThreadID, created.ExecutionID, "execution-principal-1", "queued", 1, pipelineYAML))
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "actions", map[string]any{"id": "act-1acff0a8c7ead35d55c97c8b0d5b93f4"}, map[string]any{
@@ -1310,7 +1356,7 @@ func TestObservedTaskCreateAndStartOnPostgreSQL(t *testing.T) {
 		})
 	}
 	observer.Finish(map[string]int{"threads": 1, "executions": 1, "actions": 1, "receipts": 1, "audit": 1, "events": 2})
-	replayObserver := env.shard.ObserveUnit(t, "task", "create_and_start.replay")
+	replayObserver := env.shard.ObserveUnit(t, "thread", "create_and_start.replay")
 	createdAgain, err := env.thread.Create(ctx, thread.CreateCommand{
 		Actor: actor, Scope: env.scope, Title: "Create and start", PipelineID: applied.PipelineID,
 		Start: true, CallerKey: "task-create-start", Content: integrationContent("task-create-start"),
@@ -1433,7 +1479,7 @@ func TestTaskVersionLosersWriteNothingOnPostgreSQL(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("plain create setup: %v", err)
 	}
-	createLoser := env.shard.ObserveUnit(t, "task", "create.loser")
+	createLoser := env.shard.ObserveUnit(t, "thread", "create.loser")
 	_, err = env.thread.Create(ctx, thread.CreateCommand{
 		Actor: actor, Scope: env.scope, Title: "Changed", PipelineID: applied.PipelineID,
 		CallerKey: "task-create-plain", Content: integrationContent("changed-content"),
@@ -1441,7 +1487,7 @@ func TestTaskVersionLosersWriteNothingOnPostgreSQL(t *testing.T) {
 	expectChangedContent("create", err)
 	createLoser.Finish(map[string]int{})
 
-	createAndStartLoser := env.shard.ObserveUnit(t, "task", "create_and_start.loser")
+	createAndStartLoser := env.shard.ObserveUnit(t, "thread", "create_and_start.loser")
 	_, err = env.thread.Create(ctx, thread.CreateCommand{
 		Actor: actor, Scope: env.scope, Title: "Changed", PipelineID: applied.PipelineID,
 		Start: true, CallerKey: "task-create-start", Content: integrationContent("changed-content"),
@@ -1449,7 +1495,7 @@ func TestTaskVersionLosersWriteNothingOnPostgreSQL(t *testing.T) {
 	expectChangedContent("create and start", err)
 	createAndStartLoser.Finish(map[string]int{})
 
-	contentLoser := env.shard.ObserveUnit(t, "task", "edit.content.loser")
+	contentLoser := env.shard.ObserveUnit(t, "thread", "edit.content.loser")
 	_, err = env.thread.Edit(ctx, thread.EditCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, Kind: thread.EditContent,
 		ExpectedContentVersion: 99, Title: "Loser", CallerKey: "loser-content",
@@ -1458,7 +1504,7 @@ func TestTaskVersionLosersWriteNothingOnPostgreSQL(t *testing.T) {
 	expectVersionConflict("edit content", err)
 	contentLoser.Finish(map[string]int{})
 
-	commentLoser := env.shard.ObserveUnit(t, "task", "edit.comment.loser")
+	commentLoser := env.shard.ObserveUnit(t, "thread", "edit.comment.loser")
 	_, err = env.thread.Edit(ctx, thread.EditCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, Kind: thread.EditComment,
 		ExpectedContentVersion: 99, Body: "loser", CallerKey: "loser-comment",
@@ -1467,7 +1513,7 @@ func TestTaskVersionLosersWriteNothingOnPostgreSQL(t *testing.T) {
 	expectVersionConflict("edit comment", err)
 	commentLoser.Finish(map[string]int{})
 
-	startLoser := env.shard.ObserveUnit(t, "task", "start.loser")
+	startLoser := env.shard.ObserveUnit(t, "thread", "start.loser")
 	_, err = env.thread.Start(ctx, thread.StartCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, ExpectedLifecycleVersion: 99,
 		CallerKey: "loser-start", Content: integrationContent("loser-start"),
@@ -1475,7 +1521,7 @@ func TestTaskVersionLosersWriteNothingOnPostgreSQL(t *testing.T) {
 	expectVersionConflict("start", err)
 	startLoser.Finish(map[string]int{})
 
-	askLoser := env.shard.ObserveUnit(t, "task", "ask.loser")
+	askLoser := env.shard.ObserveUnit(t, "thread", "ask.loser")
 	_, err = env.thread.Ask(ctx, thread.AskCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, ExpectedLifecycleVersion: 99,
 		Question: "loser", Assignment: requestAssignment(), CallerKey: "loser-ask",
@@ -1484,7 +1530,7 @@ func TestTaskVersionLosersWriteNothingOnPostgreSQL(t *testing.T) {
 	expectVersionConflict("ask", err)
 	askLoser.Finish(map[string]int{})
 
-	cancelLoser := env.shard.ObserveUnit(t, "task", "cancel.loser")
+	cancelLoser := env.shard.ObserveUnit(t, "thread", "cancel.loser")
 	_, err = env.thread.Cancel(ctx, thread.CancelCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, ExpectedLifecycleVersion: 99,
 		CallerKey: "loser-cancel", Content: integrationContent("loser-cancel"),
@@ -1492,7 +1538,7 @@ func TestTaskVersionLosersWriteNothingOnPostgreSQL(t *testing.T) {
 	expectVersionConflict("cancel", err)
 	cancelLoser.Finish(map[string]int{})
 
-	selectLoser := env.shard.ObserveUnit(t, "task", "select_pipeline.loser")
+	selectLoser := env.shard.ObserveUnit(t, "thread", "select_pipeline.loser")
 	_, err = env.thread.Edit(ctx, thread.EditCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, Kind: thread.EditSelectPipeline,
 		ExpectedLifecycleVersion: 99, PipelineID: applied.PipelineID,
@@ -1509,7 +1555,7 @@ func TestTaskVersionLosersWriteNothingOnPostgreSQL(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ask setup: %v%s", err, pgtest.CauseText(err))
 	}
-	replyLoser := env.shard.ObserveUnit(t, "task", "reply.loser")
+	replyLoser := env.shard.ObserveUnit(t, "thread", "reply.loser")
 	_, err = env.thread.Reply(ctx, thread.ReplyCommand{
 		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, ExpectedLifecycleVersion: 99,
 		QuestionID: "question-missing", ExpectedQuestionVersion: 99, Answer: "loser",
@@ -1552,18 +1598,28 @@ func TestObservedTaskProgressOnPostgreSQL(t *testing.T) {
 		t.Fatalf("start lifecycle version = %d; want 2", started.LifecycleVersion)
 	}
 	taskRow := func(threadID id.ThreadID, title, state string, lifecycle int64, executionID id.ExecutionID) map[string]any {
-		return map[string]any{
+		var writerExec any = string(executionID)
+		var settledAt any = pgtest.NullValue
+		var settledReason any = pgtest.NullValue
+		if state == "done" {
+			writerExec = pgtest.NullValue
+			settledAt = pgtest.FixtureTime
+			settledReason = "pipeline_succeeded"
+		}
+		return withThreadRowDefaults(map[string]any{
 			"id": string(threadID), "tenant_id": "tenant-1", "project_id": "project-1",
 			"parent_id":       pgtest.NullValue,
 			"content_version": int64(1), "lifecycle_version": lifecycle, "state": state,
 			"pipeline_id": string(applied.PipelineID), "current_execution_id": string(executionID),
+			"writer_execution_id": writerExec, "last_activity_at": pgtest.FixtureTime,
+			"settled_at": settledAt, "settled_reason": settledReason,
 			"initiator_id": "principal-1", "title": title, "description": pgtest.NullValue,
 			"metadata": pgtest.NullValue, "inputs": pgtest.NullValue,
 			"execution_history": `["` + string(executionID) + `"]`,
 			"question_id":       pgtest.NullValue, "question_body": pgtest.NullValue, "question_assignment": pgtest.NullValue,
 			"question_references": pgtest.NullValue, "question_version": pgtest.NullValue,
 			"question_asked_by": pgtest.NullValue, "question_at": pgtest.NullValue, "created_at": pgtest.FixtureTime,
-		}
+		})
 	}
 	progressUnit := thread.ProgressUnit{
 		Owner: env.scope, ThreadID: created.ThreadID, ExecutionID: started.ExecutionID,
@@ -1653,7 +1709,7 @@ func TestObservedTaskCompleteOnPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("child task create: %v%s", err, pgtest.CauseText(err))
 	}
-	completeObserver := env.shard.ObserveUnit(t, "task", "complete")
+	completeObserver := env.shard.ObserveUnit(t, "thread", "complete")
 	completed, err := env.thread.Complete(ctx, thread.CompleteCommand{
 		Actor: actor, Scope: env.scope, ThreadID: child.ThreadID, ExpectedLifecycleVersion: 1,
 		Reason: "all stages passed", CallerKey: "task-complete-1", Content: integrationContent("task-complete-1"),
@@ -1661,11 +1717,12 @@ func TestObservedTaskCompleteOnPostgreSQL(t *testing.T) {
 	if err != nil || completed.LifecycleVersion != 2 {
 		t.Fatalf("task complete: %v (version=%d)", err, completed.LifecycleVersion)
 	}
-	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "threads", map[string]any{"id": string(child.ThreadID)}, map[string]any{
+	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "threads", map[string]any{"id": string(child.ThreadID)}, withThreadRowDefaults(map[string]any{
 		"id": string(child.ThreadID), "tenant_id": "tenant-1", "project_id": "project-1",
 		"parent_id":       string(parent.ThreadID),
 		"content_version": int64(1), "lifecycle_version": int64(2), "state": "done",
 		"pipeline_id": pgtest.NullValue, "current_execution_id": pgtest.NullValue,
+		"last_activity_at": pgtest.FixtureTime, "settled_at": pgtest.FixtureTime, "settled_reason": "completed",
 		"initiator_id": "principal-1", "title": "Child task", "description": pgtest.NullValue,
 		"metadata": pgtest.NullValue, "inputs": pgtest.NullValue,
 		"execution_history": pgtest.NullValue, "question_id": pgtest.NullValue,
@@ -1673,7 +1730,7 @@ func TestObservedTaskCompleteOnPostgreSQL(t *testing.T) {
 		"question_references": pgtest.NullValue, "question_version": pgtest.NullValue,
 		"question_asked_by": pgtest.NullValue, "question_at": pgtest.NullValue,
 		"created_at": pgtest.FixtureTime,
-	})
+	}))
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "receipts", map[string]any{"id": "receipt-3"},
 		serviceReceiptRow(t, "receipt-3", "thread.complete", "task-complete-1", pgtest.GoldenJSONOf(completed), "", nil))
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "audit", map[string]any{"id": "event-5"}, map[string]any{
@@ -1695,7 +1752,7 @@ func TestObservedTaskCompleteOnPostgreSQL(t *testing.T) {
 	})
 	completeObserver.Finish(map[string]int{"threads": 1, "receipts": 1, "audit": 1, "events": 1})
 	saved := env.ids.snapshot()
-	replayObserver := env.shard.ObserveUnit(t, "task", "complete.replay")
+	replayObserver := env.shard.ObserveUnit(t, "thread", "complete.replay")
 	completedAgain, err := env.thread.Complete(ctx, thread.CompleteCommand{
 		Actor: actor, Scope: env.scope, ThreadID: child.ThreadID, ExpectedLifecycleVersion: 1,
 		Reason: "all stages passed", CallerKey: "task-complete-1", Content: integrationContent("task-complete-1"),
@@ -1706,4 +1763,29 @@ func TestObservedTaskCompleteOnPostgreSQL(t *testing.T) {
 	requireReplayOf(t, "task complete replay", completed, completedAgain)
 	replayObserver.Finish(map[string]int{})
 	env.ids.restore(saved)
+}
+
+func withThreadRowDefaults(row map[string]any) map[string]any {
+	defaults := map[string]any{
+		"thread_archive_refs":    pgtest.NullValue,
+		"last_activity_at":       pgtest.NullValue,
+		"next_admission_seq":     int64(0),
+		"settled_at":             pgtest.NullValue,
+		"settled_reason":         pgtest.NullValue,
+		"purged_at":              pgtest.NullValue,
+		"topic_kind":             pgtest.NullValue,
+		"topic_key":              pgtest.NullValue,
+		"repository_resource_id": pgtest.NullValue,
+		"work_ref":               pgtest.NullValue,
+		"plan_ref":               pgtest.NullValue,
+		"plan_revision":          int64(0),
+		"summary_ref":            pgtest.NullValue,
+		"writer_execution_id":    pgtest.NullValue,
+	}
+	for k, v := range defaults {
+		if _, exists := row[k]; !exists {
+			row[k] = v
+		}
+	}
+	return row
 }

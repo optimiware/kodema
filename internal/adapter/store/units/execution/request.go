@@ -303,6 +303,12 @@ func (s *Store) Resolve(ctx context.Context, unit request.ResolveUnit) (request.
 		}
 	}
 
+	if unit.Commit.NextExecutionState.Terminal() {
+		if err := s.planClearWriterIfMatching(ctx, scope, unit.ExecutionID, &plan); err != nil {
+			return request.ResolveResult{}, err
+		}
+	}
+
 	committed, err := s.executor.Execute(ctx, scope, store.Unit{
 		Locks:   plan.locks,
 		Writes:  plan.writes,

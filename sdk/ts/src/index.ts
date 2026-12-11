@@ -42,16 +42,21 @@ export {
 } from "./sse.js";
 
 export {
+  cancelTurn,
+  controlTurn,
   createOptimisticFrame,
   createOptimisticFrameId,
   DeltaBatcher,
+  listThreadTurns,
   postLivePulse,
   postThreadFrame,
   PresenceTracker,
+  readTurn,
   reconcileFrames,
   streamThread,
   type DeltaBatch,
   type DeltaBatcherOptions,
+  type ListThreadTurnsOptions,
   type LiveFrame,
   type LiveFrameKind,
   type OptimisticThreadFrame,
@@ -71,4 +76,8 @@ export {
   type ThreadLiveOverflowEvent,
   type ThreadSettledEvent,
   type ThreadStreamEvent,
+  type ThreadToolSummary,
+  type ThreadTurnOutcome,
+  type TurnActionOptions,
+  type TurnView,
 } from "./thread.js";

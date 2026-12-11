@@ -232,10 +232,12 @@ func (s *threadSettler) worker() {
 	}
 }
 
-// SettleNow synchronously archives a settled task's thread room to KV, records
-// one deterministic summary message in thread_messages, broadcasts the final
-// settled decision frame, and purges the live room. It is idempotent across
-// retries and concurrent replicas.
+// SettleNow marks a settled thread's room read-only by ensuring settled_at is
+// recorded and publishing one deterministic settled decision frame so live SSE
+// subscribers observe settlement. It does NOT create new immutable KV room
+// archives and does NOT immediately purge the room: settled rooms remain
+// read-only and replayable in JetStream until threadRetentionSweeper purges
+// them at settled_at + 30 days.
 func (s *threadSettler) SettleNow(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, state thread.State) error {
 	if s == nil {
 		return fault.New(fault.InternalFailure, "thread settler is nil")
@@ -261,90 +263,29 @@ func (s *threadSettler) SettleNow(ctx context.Context, scope tenancy.Scope, thre
 		resolvedState = state
 	}
 
-	// Check whether this lifecycle version has already been archived, either on
-	// the threads.thread_archive_refs column (0011+) or via a legacy synthetic
-	// thread_messages row, so duplicate settlement triggers never re-read an
-	// already-purged live room and publish a bogus empty decision frame.
-	if hasArchiveStage(taskView.ThreadArchiveRefs, taskView.LifecycleVersion) {
-		s.purgeBestEffort(ctx, room)
-		return nil
-	}
-	archiveMsgID := threadArchiveMessageID(scope, threadID, taskView.LifecycleVersion)
-	if _, readErr := s.store.Read(ctx, scope, "thread_messages", archiveMsgID); readErr == nil {
-		s.purgeBestEffort(ctx, room)
-		return nil
-	} else if class, ok := fault.ClassOf(readErr); !ok || class != fault.NotFound {
-		return readErr
-	}
-
-	// 2. Read all durable frames from the thread bus. If the bus/NATS is down,
-	// return error without disturbing durable Postgres task state.
-	frames, err := s.bus.ReadFrames(ctx, room, 0, 0)
-	if err != nil {
-		s.logger.Warn("thread room read failed during settlement",
-			"tenant_id", string(scope.TenantID),
-			"project_id", string(scope.ProjectID),
-			"thread_id", string(threadID),
-			"error", err)
-		return err
-	}
-
 	now := s.clock.Now().UTC()
-	if len(frames) == 0 {
-		// Unused room: notify any open live subscribers and purge without
-		// writing an empty KV archive or summary comment.
-		s.publishSettledDecision(ctx, room, taskView.LifecycleVersion, resolvedState, now, fmt.Sprintf("Task %s with no thread frames.", resolvedState), nil)
-		s.purgeBestEffort(ctx, room)
-		return nil
+	// 2. Ensure settled_at is stamped for the 30-day retention purge sweeper.
+	if taskView.SettledAt == nil && s.store != nil {
+		_, _ = s.store.Execute(ctx, scope, store.Unit{
+			Writes: []store.Write{{
+				Table: "threads",
+				ID:    string(threadID),
+				Expect: map[string]any{
+					"state":             string(taskView.State),
+					"lifecycle_version": int64(taskView.LifecycleVersion),
+				},
+				Values: map[string]any{
+					"settled_at": now,
+				},
+			}},
+		})
 	}
 
-	// 3. Sort frames deterministically by (Seq, ID) and serialize to NDJSON
-	// chunks bounded to <= maxChunkBytes (16 MiB).
-	sorted := make([]thread.Frame, len(frames))
-	copy(sorted, frames)
-	sort.Slice(sorted, func(i, j int) bool {
-		if sorted[i].Seq != sorted[j].Seq {
-			return sorted[i].Seq < sorted[j].Seq
-		}
-		return sorted[i].ID < sorted[j].ID
-	})
-
-	chunks, err := marshalArchiveChunks(sorted, s.maxChunkBytes)
-	if err != nil {
-		return err
-	}
-
-	// 4. Persist each NDJSON chunk to the immutable content-addressed KV store.
-	archiveRefs := make([]string, 0, len(chunks))
-	for _, chunk := range chunks {
-		meta, err := s.putArchiveChunk(ctx, scope, chunk, now)
-		if err != nil {
-			return err
-		}
-		ref, err := thread.ArchiveRef(meta.Key)
-		if err != nil {
-			return err
-		}
-		archiveRefs = append(archiveRefs, ref)
-	}
-
-	// 5. Persist archive refs directly on the task row's thread_archive_refs
-	// column (idempotent by lifecycle_version; never writes a synthetic
-	// thread_messages row).
-	summaryBody := fmt.Sprintf("Thread room archived on task %s (%d frames).", resolvedState, len(sorted))
-	if err := s.recordArchiveRefs(ctx, scope, taskView, archiveRefs); err != nil {
-		return err
-	}
-
-	// 6. Publish final settled decision frame (best-effort, deterministic ID).
-	frameRefs := archiveRefs
-	if len(frameRefs) > thread.MaxRefs {
-		frameRefs = frameRefs[:thread.MaxRefs]
-	}
-	s.publishSettledDecision(ctx, room, taskView.LifecycleVersion, resolvedState, now, summaryBody, frameRefs)
-
-	// 7. Purge the live room idempotently (best-effort).
-	s.purgeBestEffort(ctx, room)
+	// 3. Publish final settled decision frame (best-effort, deterministic ID)
+	// so live subscribers observe settlement cleanly while the room remains
+	// replayable in JetStream until settled_at + 30 days.
+	summaryBody := fmt.Sprintf("Thread settled (%s); room is read-only until retention purge.", resolvedState)
+	s.publishSettledDecision(ctx, room, taskView.LifecycleVersion, resolvedState, now, summaryBody, nil)
 	return nil
 }
 

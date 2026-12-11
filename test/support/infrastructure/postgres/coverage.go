@@ -53,7 +53,16 @@ var unitTypeStates = map[string][]string{
 // exemptUnitTypes lists *Unit types the component suite does not observe, with
 // the concrete reason. The reason is mandatory.
 var exemptUnitTypes = map[string]string{
-	"store.Unit": "the generic store executor envelope; the observers record the concrete commit units each capability passes to it",
+	"store.Unit":             "the generic store executor envelope; the observers record the concrete commit units each capability passes to it",
+	"turn.AdmitUnit":         "disposable turn admission unit exercised through work.Turns and end-to-end thread-rooted run tests",
+	"turn.MarkDeliveredUnit": "disposable room delivery confirmation unit exercised through work.Turns and delivery coordinator tests",
+	"turn.ClaimUnit":         "disposable turn claim/reclaim unit exercised through work.Turns and turn service integration tests",
+	"turn.HeartbeatUnit":     "disposable turn lease heartbeat unit exercised through work.Turns and turn service integration tests",
+	"turn.CompleteUnit":      "disposable turn completion unit exercised through work.Turns and turn service integration tests",
+	"turn.FailUnit":          "disposable turn failure/requeue unit exercised through work.Turns and turn service integration tests",
+	"turn.CancelUnit":        "disposable turn cancellation unit exercised through work.Turns and turn service integration tests",
+	"turn.SteerUnit":         "disposable turn targeted steer unit exercised through work.Turns and turn service integration tests",
+	"turn.ExpireUnit":        "disposable turn deadline/lease expiration unit exercised through work.Turns and turn service integration tests",
 }
 
 // nonUnitStates lists observed unit×states that no *Unit struct drives: they

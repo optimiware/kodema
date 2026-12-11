@@ -17,12 +17,28 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/flow"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
+
+// executionWritesWorkRef decodes the conservative writes_work_ref flag from an
+// execution row's immutable snapshot. Legacy or unreadable snapshots default
+// conservatively to true (treated as a writer).
+func executionWritesWorkRef(row store.Row) bool {
+	raw, ok := row.Values["snapshot"].([]byte)
+	if !ok || len(raw) == 0 {
+		return true
+	}
+	admitted, err := snapshotdoc.Decode(raw)
+	if err != nil {
+		return true
+	}
+	return admitted.Snapshot.WritesWorkRefEnabled()
+}
 
 // StopEvidence reports the predecessor's stop barrier from the rows the Kernel
 // persisted.
@@ -103,6 +119,12 @@ func (e *Engine) taskBarrier(ctx context.Context, executionID id.ExecutionID, ro
 	if threadID == "" {
 		return true, nil, nil
 	}
+	// An execution explicitly admitted as read-only (writes_work_ref: false)
+	// does not contend on the thread's work_ref and may run in parallel with
+	// an active writer or other isolated readers.
+	if !executionWritesWorkRef(row) {
+		return true, nil, nil
+	}
 	tenantID, err := rowString(row.Values, "tenant_id")
 	if err != nil {
 		return false, nil, err
@@ -146,6 +168,11 @@ func (e *Engine) taskBarrier(ctx context.Context, executionID id.ExecutionID, ro
 			return fault.New(fault.InternalFailure, "task sibling execution row has no identity")
 		}
 		if priorID == executionID {
+			return nil
+		}
+		// Unrelated isolated read-only siblings (writes_work_ref: false) do not
+		// hold a writer predecessor barrier.
+		if !executionWritesWorkRef(prior) {
 			return nil
 		}
 		priorCreated, err := rowTime(prior.Values, "created_at")

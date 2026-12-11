@@ -486,6 +486,11 @@ func inboxItem(item inbox.Item) (api.InboxItem, error) {
 		mapped.Question = item.Question
 		mapped.References = item.References
 		mapped.LifecycleVersion = item.LifecycleVersion
+	case inbox.KindTurn:
+		mapped.TurnID = item.TurnID
+		mapped.TurnMode = item.TurnMode
+		mapped.TurnAttempt = item.TurnAttempt
+		mapped.TurnLeaseExpired = item.TurnLeaseExpired
 	}
 	return mapped, nil
 }
@@ -620,18 +625,29 @@ func currentLifecycleVersion(ctx context.Context, deps Dependencies, call ops.Au
 // taskReadResult maps one committed task onto the public read result.
 func taskReadResult(current thread.Thread) api.ThreadReadResult {
 	result := api.ThreadReadResult{
-		ThreadID:         string(current.ID),
-		ParentID:         string(current.ParentID),
-		Title:            current.Title,
-		Description:      current.Description,
-		State:            string(current.State),
-		ContentVersion:   current.ContentVersion,
-		LifecycleVersion: current.LifecycleVersion,
-		SelectedPipeline: string(current.SelectedPipeline),
-		Inputs:           inputsToWire(current.Inputs),
-		Metadata:         cloneMetadata(current.Metadata),
-		Initiator:        string(current.Initiator),
-		CurrentExecution: string(current.CurrentExecution),
+		ThreadID:             string(current.ID),
+		ParentID:             string(current.ParentID),
+		Title:                current.Title,
+		Description:          current.Description,
+		State:                string(current.State),
+		ContentVersion:       current.ContentVersion,
+		LifecycleVersion:     current.LifecycleVersion,
+		SelectedPipeline:     string(current.SelectedPipeline),
+		Inputs:               inputsToWire(current.Inputs),
+		Metadata:             cloneMetadata(current.Metadata),
+		Initiator:            string(current.Initiator),
+		CurrentExecution:     string(current.CurrentExecution),
+		WriterExecutionID:    string(current.WriterExecutionID),
+		SettledAt:            current.SettledAt,
+		SettledReason:        current.SettledReason,
+		LastActivityAt:       current.LastActivityAt,
+		TopicKind:            current.TopicKind,
+		TopicKey:             current.TopicKey,
+		RepositoryResourceID: current.RepositoryResourceID,
+		WorkRef:              current.WorkRef,
+		PlanRef:              current.PlanRef,
+		PlanRevision:         current.PlanRevision,
+		SummaryRef:           current.SummaryRef,
 	}
 	for _, message := range current.Messages {
 		result.Messages = append(result.Messages, api.ThreadMessage{

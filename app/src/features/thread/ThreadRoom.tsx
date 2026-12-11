@@ -2,13 +2,17 @@ import {
   DeltaBatcher,
   KodemaApiError,
   PresenceTracker,
+  cancelTurn,
+  controlTurn,
   createOptimisticFrame,
+  listThreadTurns,
   postLivePulse,
   postThreadFrame,
   streamThread,
   type DeltaBatch,
   type KodemaClient,
   type ThreadFrame,
+  type TurnView,
 } from "@kodema/sdk";
 import {
   AlertTriangle,
@@ -792,6 +796,69 @@ export function ThreadRoom({
     return { lastRunFailed };
   }, [isArchived, hasActiveExecution, effectiveState, lastRunFailed]);
 
+  const [activeTurns, setActiveTurns] = useState<TurnView[]>([]);
+  const [turnControlBusyId, setTurnControlBusyId] = useState<string | null>(
+    null,
+  );
+
+  const refreshActiveTurns = useCallback(async () => {
+    if (!threadId) {
+      setActiveTurns([]);
+      return;
+    }
+    try {
+      const turns = await listThreadTurns(client, threadId, {
+        activeOnly: true,
+        limit: 50,
+      });
+      setActiveTurns(turns);
+    } catch {
+      // Non-fatal: reconnect/poll will retry authoritative read.
+    }
+  }, [client, threadId]);
+
+  useEffect(() => {
+    void refreshActiveTurns();
+  }, [refreshActiveTurns, state.streamStatus, state.frames.length]);
+
+  const handleStopTurn = useCallback(
+    async (turnId: string) => {
+      setTurnControlBusyId(turnId);
+      setComposerNotice(null);
+      try {
+        await cancelTurn(client, turnId, "stopped by user");
+        await refreshActiveTurns();
+      } catch (err) {
+        setComposerNotice({
+          tone: "error",
+          message: formatApiError(err, "Failed to stop agent turn"),
+        });
+      } finally {
+        setTurnControlBusyId(null);
+      }
+    },
+    [client, refreshActiveTurns],
+  );
+
+  const handlePauseTurn = useCallback(
+    async (turnId: string, reason?: string) => {
+      setTurnControlBusyId(turnId);
+      setComposerNotice(null);
+      try {
+        await controlTurn(client, turnId, "pause", reason);
+        await refreshActiveTurns();
+      } catch (err) {
+        setComposerNotice({
+          tone: "error",
+          message: formatApiError(err, "Failed to pause agent turn"),
+        });
+      } finally {
+        setTurnControlBusyId(null);
+      }
+    },
+    [client, refreshActiveTurns],
+  );
+
   const publishOptimisticFrame = useCallback(
     async (
       optFrame: ThreadDisplayFrame,
@@ -805,32 +872,47 @@ export function ThreadRoom({
           threadId,
           buildThreadPublishInput(optFrame.id, parsed),
         );
-        dispatch({
-          type: "OPTIMISTIC_COMMITTED",
-          id: ack.id || optFrame.id,
-          seq: ack.seq,
-          ts: ack.ts,
-        });
-
-        const wakeStatus = ack.wake_status?.trim().toLowerCase();
-        if (wakeStatus === "started") {
-          setComposerNotice(null);
-          onTaskMutated();
-        } else if (wakeStatus === "denied") {
-          setComposerNotice({
-            tone: "warning",
-            message: `Agent wake denied${ack.wake_reason ? `: ${ack.wake_reason}` : "."}`,
+        if (ack.seq && ack.seq > 0) {
+          dispatch({
+            type: "OPTIMISTIC_COMMITTED",
+            id: ack.id || optFrame.id,
+            seq: ack.seq,
+            ts: ack.ts,
           });
-        } else if (wakeStatus === "busy") {
+        }
+
+        const turns = ack.turns ?? [];
+        const queued = turns.filter((t) => t.status === "queued");
+        const refused = turns.filter((t) => t.status !== "queued");
+
+        if (ack.delivery_status === "pending") {
           setComposerNotice({
             tone: "info",
-            message: `Agent is already busy${ack.wake_reason ? `: ${ack.wake_reason}` : "."}`,
+            message:
+              "Message accepted and queued for room delivery (pending broker confirmation).",
           });
-        } else if (wakeStatus === "error") {
+        } else if (refused.length > 0) {
+          const details = refused
+            .map(
+              (r) =>
+                `@${r.service_id}: ${r.status}${r.reason ? ` (${r.reason})` : ""}`,
+            )
+            .join("; ");
           setComposerNotice({
-            tone: "error",
-            message: `Failed to wake agent${ack.wake_reason ? `: ${ack.wake_reason}` : "."}`,
+            tone: refused.some((r) => r.status === "denied")
+              ? "warning"
+              : "info",
+            message:
+              queued.length > 0
+                ? `Queued ${queued.length} agent(s); refused ${details}`
+                : `Agent invocation refused: ${details}`,
           });
+        } else if (queued.length > 0) {
+          setComposerNotice(null);
+        }
+
+        if (queued.length > 0) {
+          void refreshActiveTurns();
         }
       } catch (err) {
         const msg = formatApiError(err, "Failed to publish frame");
@@ -841,7 +923,7 @@ export function ThreadRoom({
         });
       }
     },
-    [client, projectId, threadId, onTaskMutated],
+    [client, projectId, threadId, refreshActiveTurns],
   );
 
   const isReplyingToQuestion = Boolean(
@@ -913,6 +995,76 @@ export function ThreadRoom({
         }
       }
 
+      // Handle targeted /steer and /pause via explicit turn.control (never untrusted meta.intent).
+      const controlIntent = parsed.meta?.intent?.trim().toLowerCase();
+      if (controlIntent === "steer" || controlIntent === "pause") {
+        const targetService = parsed.mentions
+          .map((m) => m.replace(/^@?service\//, ""))
+          .find((s) => s.length > 0);
+        const candidates = activeTurns.filter((t) => {
+          if (targetService && t.service_id !== targetService) return false;
+          return controlIntent === "steer"
+            ? t.state === "running"
+            : t.state === "running" || t.state === "queued";
+        });
+        if (candidates.length === 0) {
+          setComposerNotice({
+            tone: "info",
+            message: targetService
+              ? `No active turn found for @${targetService} to ${controlIntent}.`
+              : `No active turn found to ${controlIntent}.`,
+          });
+          return false;
+        }
+        if (candidates.length > 1) {
+          setComposerNotice({
+            tone: "warning",
+            message: `Multiple active turns (${candidates.map((t) => `@${t.service_id}`).join(", ")}); mention @service/<id> to ${controlIntent} one.`,
+          });
+          return false;
+        }
+        const targetTurn = candidates[0]!;
+        try {
+          await controlTurn(
+            client,
+            targetTurn.turn_id,
+            controlIntent,
+            parsed.body,
+          );
+          await refreshActiveTurns();
+          setComposerNotice({
+            tone: "info",
+            message:
+              controlIntent === "steer"
+                ? `Steered @${targetTurn.service_id}.`
+                : `Paused @${targetTurn.service_id}.`,
+          });
+          return true;
+        } catch (err) {
+          setComposerNotice({
+            tone: "error",
+            message: formatApiError(
+              err,
+              `Failed to ${controlIntent} agent turn`,
+            ),
+          });
+          return false;
+        }
+      }
+
+      // /implement and /fix require explicit governed pipeline admission, never chat frame smuggling.
+      const requestedMode = parsed.meta?.mode?.trim().toLowerCase();
+      if (requestedMode === "implement" || requestedMode === "fix") {
+        if (onOpenPipelineRun) {
+          onOpenPipelineRun();
+        }
+        setComposerNotice({
+          tone: "info",
+          message: `/${requestedMode} requires explicit pipeline admission; select a project pipeline to start a governed run.`,
+        });
+        return false;
+      }
+
       const optimistic = createOptimisticFrame({
         author: currentPrincipalId || "you",
         kind: parsed.kind,
@@ -937,16 +1089,25 @@ export function ThreadRoom({
       scrollToBottom,
       isReplyingToQuestion,
       activeQuestion,
+      activeTurns,
+      refreshActiveTurns,
+      onOpenPipelineRun,
       currentPrincipalId,
       publishOptimisticFrame,
     ],
   );
 
   const handleQuickPause = useCallback(() => {
-    const parsed = parseComposerInput("/pause");
-    if (!parsed) return;
-    void handleComposerSend(parsed);
-  }, [handleComposerSend]);
+    const running = activeTurns.find((t) => t.state === "running");
+    if (running) {
+      void handlePauseTurn(running.turn_id, "paused by user");
+      return;
+    }
+    setComposerNotice({
+      tone: "info",
+      message: "No running agent turn to pause.",
+    });
+  }, [activeTurns, handlePauseTurn]);
 
   const handleQuickRun = useCallback(async () => {
     if (!threadId) return;
@@ -1712,7 +1873,62 @@ export function ThreadRoom({
         </div>
       )}
 
-      {/* Subtle Non-Blocking Composer / Wake-Status Notice */}
+      {/* Compact Active / Queued Disposable Turns Bar (targeted Stop/Pause, never locks composer) */}
+      {!isArchived && activeTurns.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 border-t border-border/60 bg-muted/20 px-4 py-1.5 text-[11px]">
+          {(() => {
+            const byService = new Map<
+              string,
+              { running?: TurnView; queued: TurnView[] }
+            >();
+            for (const t of activeTurns) {
+              const entry = byService.get(t.service_id) ?? { queued: [] };
+              if (t.state === "running") {
+                entry.running = t;
+              } else if (t.state === "queued") {
+                entry.queued.push(t);
+              }
+              byService.set(t.service_id, entry);
+            }
+            return Array.from(byService.entries()).map(([svcId, lane]) => {
+              const primary = lane.running ?? lane.queued[0];
+              if (!primary) return null;
+              const isBusy = turnControlBusyId === primary.turn_id;
+              return (
+                <div
+                  key={svcId}
+                  className="inline-flex items-center gap-1.5 rounded-[2px] border border-border/70 bg-background/80 px-2 py-0.5 font-mono"
+                >
+                  <Bot className="size-3 text-emerald-400" />
+                  <span className="font-medium text-foreground">@{svcId}</span>
+                  <Badge
+                    variant={lane.running ? "warning" : "secondary"}
+                    className="px-1 py-0 text-[9px] uppercase"
+                  >
+                    {lane.running ? "running" : "queued"}
+                  </Badge>
+                  {lane.queued.length > 0 && lane.running && (
+                    <span className="text-[10px] text-muted-foreground">
+                      +{lane.queued.length} queued
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleStopTurn(primary.turn_id)}
+                    className="ml-1 rounded px-1 text-[10px] text-rose-300 hover:bg-rose-500/15 disabled:opacity-50 cursor-pointer"
+                    title={`Stop ${primary.turn_id}`}
+                  >
+                    Stop
+                  </button>
+                </div>
+              );
+            });
+          })()}
+        </div>
+      )}
+
+      {/* Subtle Non-Blocking Composer / Turn-Status Notice */}
       {composerNotice && (
         <div
           className={cn(

@@ -302,7 +302,7 @@ func TestRealTaskServiceDispatchWaitsForPredecessorStopEvidence(t *testing.T) {
 		next         engine.ExecutionState
 		wantDispatch bool
 	}{
-		"predecessor cleanup pending":  {cleanup: engine.CleanupPending, next: engine.ExecutionRunning, wantDispatch: false},
+		"predecessor cleanup pending":  {cleanup: engine.CleanupPending, next: engine.ExecutionFailed, wantDispatch: false},
 		"predecessor cleanup complete": {cleanup: engine.CleanupComplete, next: engine.ExecutionSucceeded, wantDispatch: true},
 	}
 	for name, testCase := range cases {
@@ -347,16 +347,32 @@ func TestRealTaskServiceDoesNotDispatchOverALivePredecessor(t *testing.T) {
 			env := newTaskServiceEnv(t)
 			env.createAndStart(t)
 			env.writeStop(t, 1, 1, engine.ConfirmedStop("runtime confirmed termination"), testCase.next)
-			_, err := env.service.Start(context.Background(), thread.StartCommand{
-				Actor:                    env.actor,
-				Scope:                    env.scope,
-				ThreadID:                 env.threadID,
-				ExpectedLifecycleVersion: 2,
-				CallerKey:                "task-start-2",
-				Content:                  receipt.Content{MediaType: "application/json", Bytes: []byte(`{"start":"second"}`)},
-			})
-			if err != nil {
-				t.Fatalf("second task start: %v", err)
+			if testCase.next == engine.ExecutionRunning {
+				// Explicit restart supersedes a running writer while still
+				// respecting the live-predecessor stop barrier.
+				_, err := env.service.Restart(context.Background(), thread.RestartCommand{
+					Actor:                    env.actor,
+					Scope:                    env.scope,
+					ThreadID:                 env.threadID,
+					ExpectedLifecycleVersion: 2,
+					CallerKey:                "task-restart-2",
+					Content:                  receipt.Content{MediaType: "application/json", Bytes: []byte(`{"restart":"second"}`)},
+				})
+				if err != nil {
+					t.Fatalf("second task restart: %v", err)
+				}
+			} else {
+				_, err := env.service.Start(context.Background(), thread.StartCommand{
+					Actor:                    env.actor,
+					Scope:                    env.scope,
+					ThreadID:                 env.threadID,
+					ExpectedLifecycleVersion: 2,
+					CallerKey:                "task-start-2",
+					Content:                  receipt.Content{MediaType: "application/json", Bytes: []byte(`{"start":"second"}`)},
+				})
+				if err != nil {
+					t.Fatalf("second task start: %v", err)
+				}
 			}
 			unit := env.starts.last(t)
 			if hasDispatch(unit.PostCommit) != testCase.wantDispatch {

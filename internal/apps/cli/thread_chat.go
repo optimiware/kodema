@@ -2,10 +2,7 @@ package cli
 
 import (
 	"bufio"
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,11 +22,8 @@ import (
 )
 
 const (
-	// defaultTurnMode is the default interactive harness turn mode.
+	// defaultTurnMode is the default interactive read-only turn mode.
 	defaultTurnMode = "chat"
-
-	// turnPipelinePrefix namespaces deterministic single-turn harness pipelines.
-	turnPipelinePrefix = "_kodema-turn-"
 
 	// maxChatScannerLineBytes bounds a single interactive chat input line.
 	maxChatScannerLineBytes = 1 << 20
@@ -114,14 +108,24 @@ func resolveTurnService(ctx context.Context, ports Ports, projectID, explicit st
 	if err != nil {
 		return "", err
 	}
+	var agentEnabled []string
 	var enabled []string
 	var disabled []string
 	for _, svc := range services {
 		if svc.State == "enabled" {
 			enabled = append(enabled, svc.ServiceID)
+			for _, cap := range svc.Capabilities {
+				if cap == api.ServiceCapabilityAgent {
+					agentEnabled = append(agentEnabled, svc.ServiceID)
+					break
+				}
+			}
 		} else {
 			disabled = append(disabled, svc.ServiceID)
 		}
+	}
+	if len(agentEnabled) > 0 {
+		enabled = agentEnabled
 	}
 	sort.Strings(enabled)
 	sort.Strings(disabled)
@@ -131,177 +135,236 @@ func resolveTurnService(ctx context.Context, ports Ports, projectID, explicit st
 		return enabled[0], nil
 	case 0:
 		if len(disabled) > 0 {
-			return "", fmt.Errorf("no enabled services found in project %q (disabled: %s); enable a service or specify --service <name>",
+			return "", fmt.Errorf("no enabled agent services found in project %q (disabled: %s); enable a service or specify --service <name>",
 				projectID, strings.Join(disabled, ", "))
 		}
-		return "", fmt.Errorf("no enabled services found in project %q; create/enable an agent service or specify --service <name> or --pipeline <name>", projectID)
+		return "", fmt.Errorf("no enabled agent services found in project %q; create/enable an agent service or specify --service <name> or --pipeline <name>", projectID)
 	default:
-		return "", fmt.Errorf("multiple enabled services found in project %q (%s); specify --service <name>",
+		return "", fmt.Errorf("multiple enabled agent services found in project %q (%s); specify --service <name>",
 			projectID, strings.Join(enabled, ", "))
 	}
 }
 
-// turnPipelineName returns the deterministic single-turn harness pipeline name
-// for serviceID, staying strictly within id.MaxIDLength.
-func turnPipelineName(serviceID string) string {
-	candidate := turnPipelinePrefix + serviceID
-	if len(candidate) <= id.MaxIDLength {
-		return candidate
-	}
-	sum := sha256.Sum256([]byte(serviceID))
-	suffix := "-" + hex.EncodeToString(sum[:])[:8]
-	prefixLen := id.MaxIDLength - len(turnPipelinePrefix) - len(suffix)
-	return turnPipelinePrefix + serviceID[:prefixLen] + suffix
-}
-
-// buildTurnPipelineYAML constructs the deterministic single-turn harness
-// pipeline definition with completes_thread: false and one request action
-// targeting service/<serviceID>.
-func buildTurnPipelineYAML(serviceID string) []byte {
-	return []byte(fmt.Sprintf(`completes_thread: false
-inputs:
-  - key: mode
-    kind: string
-    required: true
-  - key: repository
-    kind: string
-    required: false
-  - key: base_ref
-    kind: string
-    required: false
-  - key: session
-    kind: string
-    required: false
-actions:
-  - name: turn
-    request: service/%s
-    timeout: 30m
-    subject:
-      mode:
-        from: inputs.mode
-      repository:
-        from: inputs.repository
-      base_ref:
-        from: inputs.base_ref
-      session:
-        from: inputs.session
-    outputs:
-      - branch
-      - candidate
-      - summary_key
-      - plan_key
-      - session_id
-`, serviceID))
-}
-
-func fetchPipelineRead(ctx context.Context, ports Ports, projectID, pipelineID string) (api.PipelineReadResult, error) {
-	req := api.PipelineReadRequest{
-		ProjectID:  projectID,
-		PipelineID: pipelineID,
-	}
-	if err := req.Validate(); err != nil {
-		return api.PipelineReadResult{}, err
-	}
-	input, err := json.Marshal(req)
+// resolveActiveTurnTarget finds the single target active turn on threadID for
+// /steer or /pause, optionally narrowed by serviceID. Refuses ambiguous or
+// missing active turns with an actionable error.
+func resolveActiveTurnTarget(ctx context.Context, ports Ports, threadID, serviceID string) (api.TurnView, error) {
+	listed, err := client.TurnList(ctx, ports.Client, api.TurnListRequest{
+		ThreadID:   threadID,
+		ActiveOnly: true,
+		Limit:      50,
+	})
 	if err != nil {
-		return api.PipelineReadResult{}, err
+		return api.TurnView{}, err
 	}
-	inv := api.Invocation{
-		Operation: "pipeline.read",
-		Request:   api.Request{Input: input},
-	}
-	if err := inv.Validate(); err != nil {
-		return api.PipelineReadResult{}, err
-	}
-	res, err := ports.Client.Invoke(ctx, inv)
-	if err != nil {
-		return api.PipelineReadResult{}, err
-	}
-	var out api.PipelineReadResult
-	if len(res.Body) > 0 {
-		if err := json.Unmarshal(res.Body, &out); err != nil {
-			return api.PipelineReadResult{}, fmt.Errorf("invalid pipeline.read response: %w", err)
+	var running []api.TurnView
+	var queued []api.TurnView
+	for _, tv := range listed.Turns {
+		if serviceID != "" && tv.ServiceID != serviceID {
+			continue
+		}
+		switch tv.State {
+		case api.TurnStateRunning:
+			running = append(running, tv)
+		case api.TurnStateQueued:
+			queued = append(queued, tv)
 		}
 	}
-	return out, nil
+	candidates := running
+	if len(candidates) == 0 {
+		candidates = queued
+	}
+	switch len(candidates) {
+	case 1:
+		return candidates[0], nil
+	case 0:
+		if serviceID != "" {
+			return api.TurnView{}, fmt.Errorf("no active turn found for service %q on thread %q", serviceID, threadID)
+		}
+		return api.TurnView{}, fmt.Errorf("no active turn found on thread %q", threadID)
+	default:
+		names := make([]string, 0, len(candidates))
+		for _, c := range candidates {
+			names = append(names, fmt.Sprintf("%s (%s)", c.TurnID, c.ServiceID))
+		}
+		return api.TurnView{}, fmt.Errorf("multiple active turns on thread %q (%s); mention @service/<id> to target one", threadID, strings.Join(names, ", "))
+	}
 }
 
-// ensureTurnPipeline ensures the deterministic single-turn harness pipeline
-// `_kodema-turn-<service>` exists with the expected YAML and returns its stored
-// pipeline ID. It checks pipeline.list + pipeline.read first to reuse an
-// existing matching pipeline without calling pipeline.apply, and uses a fresh
-// random idempotency key when creating or updating so deleting the pipeline
-// never bricks the principal via stale deterministic receipt replay.
-func ensureTurnPipeline(ctx context.Context, ports Ports, deps CommandDeps, projectID, serviceID string) (string, error) {
-	if !id.Valid(serviceID) {
-		return "", fmt.Errorf("invalid service id %q", serviceID)
+// runDisposablePromptTurn executes one-shot `kodema thread prompt` for
+// read-only chat/plan turns without synthesizing any pipeline or execution.
+func runDisposablePromptTurn(
+	ctx context.Context,
+	ports Ports,
+	deps CommandDeps,
+	projectID, threadID, serviceID, mode, repo, baseRef, sessionPolicy, message, outputFormat string,
+	noWatch bool,
+) int {
+	if mode == "implement" || mode == "fix" {
+		return failure(ports.Err, fmt.Errorf("mode %q requires explicit pipeline admission; pass --pipeline <name> instead of conversational turn invocation", mode))
 	}
-	name := turnPipelineName(serviceID)
-	yamlBytes := buildTurnPipelineYAML(serviceID)
-
-	// 1. Check whether the pipeline already exists with matching YAML.
-	if existingID, found, err := resolvePipelineIDByName(ctx, ports, projectID, name); err != nil {
-		return "", err
-	} else if found && existingID != "" {
-		existing, readErr := fetchPipelineRead(ctx, ports, projectID, existingID)
-		if readErr == nil && bytes.Equal(bytes.TrimSpace(existing.YAML), bytes.TrimSpace(yamlBytes)) {
-			return existingID, nil
-		}
-		if readErr != nil && !isNotFoundError(readErr) {
-			return "", readErr
-		}
+	tc, ok := ports.Client.(client.ThreadClient)
+	if !ok {
+		return failure(ports.Err, fmt.Errorf("conversational agent turns require live thread room support (pass --pipeline <name> for a stored pipeline execution)"))
 	}
 
-	// 2. Missing or drifted: apply with a fresh random idempotency key.
-	req := api.PipelineApplyRequest{
+	mentions := extractServiceMentions(message)
+	if len(mentions) == 0 {
+		resolvedSvc, err := resolveTurnService(ctx, ports, projectID, serviceID)
+		if err != nil {
+			return failure(ports.Err, err)
+		}
+		mentions = []string{"service/" + resolvedSvc}
+		serviceID = resolvedSvc
+	}
+	meta := map[string]string{
+		"mode":    mode,
+		"session": sessionPolicy,
+	}
+	if strings.TrimSpace(repo) != "" {
+		meta["repository"] = strings.TrimSpace(repo)
+	}
+	if strings.TrimSpace(baseRef) != "" {
+		meta["base_ref"] = strings.TrimSpace(baseRef)
+	}
+
+	frameID := makeThreadFrameID(deps.Login.Random)
+	ack, err := tc.PublishThreadFrame(ctx, client.ThreadPublishOptions{
 		ProjectID: projectID,
-		Name:      name,
-		YAML:      yamlBytes,
-	}
-	if err := req.Validate(); err != nil {
-		return "", err
-	}
-	input, err := json.Marshal(req)
-	if err != nil {
-		return "", err
-	}
-	key, err := makeIdempotencyKey("", "pipeline.apply", deps.Login.Random)
-	if err != nil {
-		return "", err
-	}
-	inv := api.Invocation{
-		Operation: "pipeline.apply",
-		Request: api.Request{
-			Input:          input,
-			IdempotencyKey: key,
+		ThreadID:  threadID,
+		Ephemeral: false,
+		Request: api.ThreadPublishRequest{
+			ID:       frameID,
+			Kind:     api.ThreadKindPrompt,
+			Mentions: mentions,
+			Body:     message,
+			Meta:     meta,
 		},
-	}
-	if err := inv.Validate(); err != nil {
-		return "", err
-	}
-	result, err := ports.Client.Invoke(ctx, inv)
+	})
 	if err != nil {
-		// On concurrent creation/update conflict, re-query pipeline.list and
-		// verify YAML to converge cleanly.
-		if isVersionConflictError(err) {
-			if existingID, found, listErr := resolvePipelineIDByName(ctx, ports, projectID, name); listErr == nil && found && existingID != "" {
-				if existing, readErr := fetchPipelineRead(ctx, ports, projectID, existingID); readErr == nil && bytes.Equal(bytes.TrimSpace(existing.YAML), bytes.TrimSpace(yamlBytes)) {
-					return existingID, nil
+		return failure(ports.Err, err)
+	}
+
+	out := newLockedWriter(ports.Out)
+	progressOut := out
+	if outputFormat == "json" {
+		progressOut = newLockedWriter(ports.Err)
+	}
+
+	var queuedTurnIDs []string
+	for _, outcome := range ack.Turns {
+		if outcome.Status == api.ThreadTurnStatusQueued && outcome.TurnID != "" {
+			queuedTurnIDs = append(queuedTurnIDs, outcome.TurnID)
+		}
+	}
+
+	if noWatch || len(queuedTurnIDs) == 0 {
+		if outputFormat == "json" {
+			payload := map[string]any{
+				"thread_id":       threadID,
+				"frame_id":        ack.ID,
+				"seq":             ack.Seq,
+				"delivery_status": ack.DeliveryStatus,
+				"service":         serviceID,
+				"mode":            mode,
+				"turns":           ack.Turns,
+			}
+			if err := json.NewEncoder(out).Encode(payload); err != nil {
+				return failure(ports.Err, err)
+			}
+		} else {
+			out.Printf("thread_id\t%s\nframe_id\t%s\n", threadID, ack.ID)
+			if ack.Seq > 0 {
+				out.Printf("seq\t%d\n", ack.Seq)
+			}
+			if ack.DeliveryStatus != "" {
+				out.Printf("delivery_status\t%s\n", ack.DeliveryStatus)
+			}
+			for _, outcome := range ack.Turns {
+				if outcome.TurnID != "" {
+					out.Printf("turn\t%s\t%s\t%s\n", outcome.ServiceID, outcome.TurnID, outcome.Status)
+				} else {
+					out.Printf("turn\t%s\t-\t%s\t%s\n", outcome.ServiceID, outcome.Status, outcome.Reason)
 				}
 			}
 		}
-		return "", err
+		if len(ack.Turns) > 0 && len(queuedTurnIDs) == 0 {
+			return ExitFailure
+		}
+		return ExitSuccess
 	}
-	var applied api.PipelineApplyResult
-	if len(result.Body) > 0 {
-		if err := json.Unmarshal(result.Body, &applied); err != nil {
-			return "", fmt.Errorf("invalid pipeline.apply response: %w", err)
+
+	if outputFormat != "json" {
+		for _, outcome := range ack.Turns {
+			if outcome.Status == api.ThreadTurnStatusQueued {
+				progressOut.Printf("queued turn %s for service/%s (mode=%s)\n", outcome.TurnID, outcome.ServiceID, mode)
+			} else {
+				progressOut.Printf("target service/%s refused: %s (%s)\n", outcome.ServiceID, outcome.Status, outcome.Reason)
+			}
 		}
 	}
-	if applied.PipelineID != "" {
-		return applied.PipelineID, nil
+
+	// Poll turn.read until every admitted turn reaches a terminal state.
+	finalTurns := make(map[string]api.TurnView, len(queuedTurnIDs))
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for len(finalTurns) < len(queuedTurnIDs) {
+		for _, tid := range queuedTurnIDs {
+			if _, done := finalTurns[tid]; done {
+				continue
+			}
+			tr, rErr := client.TurnRead(ctx, ports.Client, api.TurnReadRequest{TurnID: tid})
+			if rErr != nil {
+				return failure(ports.Err, rErr)
+			}
+			switch tr.Turn.State {
+			case api.TurnStateDone, api.TurnStateFailed, api.TurnStateCancelled, api.TurnStateExpired:
+				finalTurns[tid] = tr.Turn
+			}
+		}
+		if len(finalTurns) >= len(queuedTurnIDs) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			fmt.Fprintln(ports.Err, "prompt watch canceled")
+			return ExitFailure
+		case <-ticker.C:
+		}
 	}
-	return name, nil
+
+	orderedFinal := make([]api.TurnView, 0, len(queuedTurnIDs))
+	anyFailed := false
+	for _, tid := range queuedTurnIDs {
+		tv := finalTurns[tid]
+		orderedFinal = append(orderedFinal, tv)
+		if tv.State != api.TurnStateDone {
+			anyFailed = true
+		}
+	}
+	if outputFormat == "json" {
+		payload := map[string]any{
+			"thread_id":       threadID,
+			"frame_id":        ack.ID,
+			"seq":             ack.Seq,
+			"delivery_status": ack.DeliveryStatus,
+			"turns":           orderedFinal,
+		}
+		if err := json.NewEncoder(out).Encode(payload); err != nil {
+			return failure(ports.Err, err)
+		}
+	} else {
+		for _, tv := range orderedFinal {
+			out.Printf("turn\t%s\t%s\t%s\n", tv.ServiceID, tv.TurnID, tv.State)
+			if tv.FailureReason != "" {
+				out.Printf("error\t%s: %s\n", tv.FailureCode, tv.FailureReason)
+			}
+		}
+	}
+	if anyFailed {
+		return ExitFailure
+	}
+	return ExitSuccess
 }
 
 func validateThreadStateForTurn(taskView api.ThreadReadResult) error {
@@ -1356,41 +1419,25 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 		return failure(ports.Err, err)
 	}
 
+	if pipelineTarget == "" {
+		return runDisposablePromptTurn(ctx, ports, deps, projectID, threadID, serviceID, mode, repoFlag, baseRefFlag, sessionPolicy, message, outputFormat, noWatchFlag)
+	}
+
 	var (
 		resolvedPipeline   string
 		resolvedByName     bool
 		turnInputs         map[string]string
 		completesThreadPtr *bool
 	)
-	if pipelineTarget != "" {
-		resolvedPipeline, resolvedByName, err = resolveTaskPipelineTarget(ctx, ports, projectID, pipelineTarget)
-		if err != nil {
-			return failure(ports.Err, err)
+	resolvedPipeline, resolvedByName, err = resolveTaskPipelineTarget(ctx, ports, projectID, pipelineTarget)
+	if err != nil {
+		return failure(ports.Err, err)
+	}
+	if beforeTask.State == "done" && !resolvedByName && projectID != "" && beforeTask.SelectedPipeline != "" && resolvedPipeline != beforeTask.SelectedPipeline {
+		if byName, found, lookupErr := resolvePipelineIDByName(ctx, ports, projectID, resolvedPipeline); lookupErr == nil && found {
+			resolvedPipeline = byName
+			resolvedByName = true
 		}
-		if beforeTask.State == "done" && !resolvedByName && projectID != "" && beforeTask.SelectedPipeline != "" && resolvedPipeline != beforeTask.SelectedPipeline {
-			if byName, found, lookupErr := resolvePipelineIDByName(ctx, ports, projectID, resolvedPipeline); lookupErr == nil && found {
-				resolvedPipeline = byName
-				resolvedByName = true
-			}
-		}
-	} else {
-		serviceID, err = resolveTurnService(ctx, ports, projectID, serviceID)
-		if err != nil {
-			return failure(ports.Err, err)
-		}
-		resolvedPipeline, err = ensureTurnPipeline(ctx, ports, deps, projectID, serviceID)
-		if err != nil {
-			return failure(ports.Err, err)
-		}
-		resolvedByName = true
-		turnInputs = map[string]string{
-			"mode":       mode,
-			"repository": strings.TrimSpace(repoFlag),
-			"base_ref":   strings.TrimSpace(baseRefFlag),
-			"session":    sessionPolicy,
-		}
-		completes := false
-		completesThreadPtr = &completes
 	}
 	if err := validateTaskPipelineEligibility(beforeTask, resolvedPipeline); err != nil {
 		return failure(ports.Err, err)
@@ -2581,40 +2628,25 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 				errOut.Println("usage: /steer <message>")
 				continue
 			}
-			if !hasThreadClient {
-				errOut.Println("error: /steer requires live thread room support")
+			targetSvc := session.getServiceID()
+			if mentions := extractServiceMentions(steerMsg); len(mentions) > 0 {
+				targetSvc = strings.TrimPrefix(mentions[0], "service/")
+			}
+			targetTurn, resolveErr := resolveActiveTurnTarget(ctx, ports, threadID, targetSvc)
+			if resolveErr != nil {
+				errOut.Printf("error: %v\n", resolveErr)
 				continue
 			}
-			mentions := extractServiceMentions(steerMsg)
-			if len(mentions) == 0 {
-				if svc := session.getServiceID(); svc != "" {
-					mentions = []string{"service/" + svc}
-				}
-			}
-			frameID := makeThreadFrameID(deps.Login.Random)
-			session.recordLocalFrameID(frameID)
-			res, pubErr := threadClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
-				ProjectID: projectID,
-				ThreadID:  threadID,
-				Ephemeral: false,
-				Request: api.ThreadPublishRequest{
-					ID:       frameID,
-					Kind:     api.ThreadKindPrompt,
-					Mentions: mentions,
-					Body:     steerMsg,
-					Meta:     map[string]string{"intent": "steer"},
-				},
+			res, ctlErr := client.TurnControl(ctx, ports.Client, api.TurnControlRequest{
+				TurnID: targetTurn.TurnID,
+				Intent: "steer",
+				Body:   steerMsg,
 			})
-			if pubErr != nil {
-				if isThreadSettledError(pubErr) {
-					session.markSettled(nil)
-					errOut.Printf("error: thread is settled (read-only): %v\n", pubErr)
-				} else {
-					errOut.Printf("error: %v\n", pubErr)
-				}
+			if ctlErr != nil {
+				errOut.Printf("error: %v\n", ctlErr)
 				continue
 			}
-			out.Printf("steer sent (seq=%d)\n", res.Seq)
+			out.Printf("steer sent to turn %s (service/%s)\n", res.Turn.TurnID, res.Turn.ServiceID)
 			continue
 		}
 
@@ -2623,40 +2655,25 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 			if pauseMsg == "" {
 				pauseMsg = "pause requested"
 			}
-			if !hasThreadClient {
-				errOut.Println("error: /pause requires live thread room support")
+			targetSvc := session.getServiceID()
+			if mentions := extractServiceMentions(pauseMsg); len(mentions) > 0 {
+				targetSvc = strings.TrimPrefix(mentions[0], "service/")
+			}
+			targetTurn, resolveErr := resolveActiveTurnTarget(ctx, ports, threadID, targetSvc)
+			if resolveErr != nil {
+				errOut.Printf("error: %v\n", resolveErr)
 				continue
 			}
-			mentions := extractServiceMentions(pauseMsg)
-			if len(mentions) == 0 {
-				if svc := session.getServiceID(); svc != "" {
-					mentions = []string{"service/" + svc}
-				}
-			}
-			frameID := makeThreadFrameID(deps.Login.Random)
-			session.recordLocalFrameID(frameID)
-			res, pubErr := threadClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
-				ProjectID: projectID,
-				ThreadID:  threadID,
-				Ephemeral: false,
-				Request: api.ThreadPublishRequest{
-					ID:       frameID,
-					Kind:     api.ThreadKindPrompt,
-					Mentions: mentions,
-					Body:     pauseMsg,
-					Meta:     map[string]string{"intent": "pause"},
-				},
+			res, ctlErr := client.TurnControl(ctx, ports.Client, api.TurnControlRequest{
+				TurnID: targetTurn.TurnID,
+				Intent: "pause",
+				Body:   pauseMsg,
 			})
-			if pubErr != nil {
-				if isThreadSettledError(pubErr) {
-					session.markSettled(nil)
-					errOut.Printf("error: thread is settled (read-only): %v\n", pubErr)
-				} else {
-					errOut.Printf("error: %v\n", pubErr)
-				}
+			if ctlErr != nil {
+				errOut.Printf("error: %v\n", ctlErr)
 				continue
 			}
-			out.Printf("pause sent (seq=%d)\n", res.Seq)
+			out.Printf("paused turn %s (service/%s state=%s)\n", res.Turn.TurnID, res.Turn.ServiceID, res.Turn.State)
 			continue
 		}
 
@@ -2926,149 +2943,81 @@ func handleChatPromptTurnForService(
 	alreadyPublishedThreadFrame bool,
 	out, errOut *lockedWriter,
 ) *pendingChatTurn {
-	if session.hasActiveTurn() {
-		errOut.Println("error: a turn is already active; use /steer <msg>, /pause [msg], or wait for completion")
+	mode := session.getMode()
+	if mode == "implement" || mode == "fix" {
+		errOut.Printf("error: mode %q requires explicit pipeline admission; use /run <pipeline> [k=v...]\n", mode)
 		return nil
 	}
-	// 1. Read-only preflight before mutating the task with thread.comment.
-	_, beforeTask, err := fetchTaskRead(ctx, ports, session.threadID)
-	if err != nil {
-		errOut.Printf("error: %v\n", err)
+	if threadClient == nil {
+		errOut.Println("error: conversational turns require live thread room support (use /run <pipeline> for a stored pipeline)")
 		return nil
 	}
-	for _, msg := range session.applyTaskSync(beforeTask) {
-		_, _ = out.Write([]byte(formatThreadMessageBlock(msg)))
+	if alreadyPublishedThreadFrame {
+		// Frame was already published once by /chat with mentions; never send a
+		// second time or start a fallback execution.
+		return nil
 	}
-	session.setLocalTurnActive(true)
-	launched := false
-	defer func() {
-		if !launched {
-			session.setLocalTurnActive(false)
+
+	mentions := extractServiceMentions(promptMsg)
+	if len(mentions) == 0 {
+		targetService := strings.TrimSpace(explicitService)
+		if targetService == "" {
+			targetService = session.getServiceID()
 		}
-	}()
-	if err := validateThreadStateForTurn(beforeTask); err != nil {
-		errOut.Printf("error: %v\n", err)
-		return nil
-	}
-
-	targetService := strings.TrimSpace(explicitService)
-	if targetService == "" {
-		targetService = session.getServiceID()
-	}
-	svcID, err := resolveTurnService(ctx, ports, session.projectID, targetService)
-	if err != nil {
-		errOut.Printf("error: %v\n", err)
-		return nil
-	}
-	session.setServiceID(svcID)
-
-	pipelineID, err := ensureTurnPipeline(ctx, ports, deps, session.projectID, svcID)
-	if err != nil {
-		errOut.Printf("error: %v\n", err)
-		return nil
-	}
-	if err := validateTaskPipelineEligibility(beforeTask, pipelineID); err != nil {
-		errOut.Printf("error: %v\n", err)
-		return nil
-	}
-
-	// 1b. Publish human prompt frame to the live thread room when available;
-	// never dual-write to both /thread and legacy thread.comment. Only fall back
-	// to thread.comment when the client has no thread room support or the thread
-	// room is unavailable.
-	publishedToThread := alreadyPublishedThreadFrame
-	if threadClient != nil && !publishedToThread {
-		mentions := extractServiceMentions(promptMsg)
-		if len(mentions) == 0 && svcID != "" {
-			mentions = []string{"service/" + svcID}
-		}
-		frameID := makeThreadFrameID(deps.Login.Random)
-		session.recordLocalFrameID(frameID)
-		_, pubErr := threadClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
-			ProjectID: session.projectID,
-			ThreadID:  session.threadID,
-			Ephemeral: false,
-			Request: api.ThreadPublishRequest{
-				ID:       frameID,
-				Kind:     api.ThreadKindPrompt,
-				Mentions: mentions,
-				Body:     promptMsg,
-			},
-		})
-		if pubErr != nil {
-			if isThreadSettledError(pubErr) {
-				session.markSettled(nil)
-				errOut.Printf("error: thread is settled (read-only): %v\n", pubErr)
-				return nil
-			}
-			if !isDependencyUnavailableError(pubErr) && !isNotFoundError(pubErr) {
-				errOut.Printf("warning: thread prompt publish failed: %v\n", pubErr)
-			}
-		} else {
-			publishedToThread = true
-		}
-	}
-
-	preMsgCount := len(beforeTask.Messages)
-	anchoredAfterComment := publishedToThread
-	if !publishedToThread {
-		// Fallback only when no live thread room was available.
-		commentRes, updatedTask, err := postTaskCommentWithRetry(ctx, ports, deps, session.threadID, promptMsg, nil, &beforeTask)
+		svcID, err := resolveTurnService(ctx, ports, session.projectID, targetService)
 		if err != nil {
 			errOut.Printf("error: %v\n", err)
 			return nil
 		}
-		beforeTask = updatedTask
-		session.markLocalPost(promptMsg)
-		preMsgCount = len(beforeTask.Messages)
+		session.setServiceID(svcID)
+		mentions = []string{"service/" + svcID}
+	}
 
-		if commentRes.LifecycleVersion > 0 && commentRes.LifecycleVersion != beforeTask.LifecycleVersion {
-			_, freshTask, readErr := fetchTaskRead(ctx, ports, session.threadID)
-			if readErr != nil {
-				errOut.Printf("error: %v\n", readErr)
-				return nil
-			}
-			beforeTask = freshTask
-			if len(beforeTask.Messages) > preMsgCount {
-				preMsgCount = len(beforeTask.Messages)
-				anchoredAfterComment = true
-			}
+	meta := map[string]string{
+		"mode":    mode,
+		"session": session.sessionPolicy,
+	}
+	if strings.TrimSpace(session.repo) != "" {
+		meta["repository"] = strings.TrimSpace(session.repo)
+	}
+	if strings.TrimSpace(session.baseRef) != "" {
+		meta["base_ref"] = strings.TrimSpace(session.baseRef)
+	}
+
+	frameID := makeThreadFrameID(deps.Login.Random)
+	session.recordLocalFrameID(frameID)
+	ack, pubErr := threadClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
+		ProjectID: session.projectID,
+		ThreadID:  session.threadID,
+		Ephemeral: false,
+		Request: api.ThreadPublishRequest{
+			ID:       frameID,
+			Kind:     api.ThreadKindPrompt,
+			Mentions: mentions,
+			Body:     promptMsg,
+			Meta:     meta,
+		},
+	})
+	if pubErr != nil {
+		if isThreadSettledError(pubErr) {
+			session.markSettled(nil)
+			errOut.Printf("error: thread is settled (read-only): %v\n", pubErr)
+		} else {
+			errOut.Printf("error: %v\n", pubErr)
+		}
+		return nil
+	}
+	if ack.DeliveryStatus == api.ThreadDeliveryStatusPending {
+		out.Printf("prompt accepted (frame=%s delivery=pending)\n", ack.ID)
+	}
+	for _, outcome := range ack.Turns {
+		if outcome.Status == api.ThreadTurnStatusQueued {
+			out.Printf("turn queued (turn=%s service=%s mode=%s)\n", outcome.TurnID, outcome.ServiceID, mode)
+		} else {
+			errOut.Printf("service/%s: %s (%s)\n", outcome.ServiceID, outcome.Status, outcome.Reason)
 		}
 	}
-	if err := validateTaskPipelineEligibility(beforeTask, pipelineID); err != nil {
-		errOut.Printf("error: %v\n", err)
-		return nil
-	}
-
-	mode := session.getMode()
-	inputs := map[string]string{
-		"mode":       mode,
-		"repository": session.repo,
-		"base_ref":   session.baseRef,
-		"session":    session.sessionPolicy,
-	}
-	completes := false
-	session.clearRecentQuestion()
-	started, err := startTurnExecution(ctx, ports, deps, session.projectID, beforeTask, pipelineID, true, inputs, &completes)
-	if err != nil {
-		errOut.Printf("error: %v\n", err)
-		return nil
-	}
-	session.registerExec(started.ExecutionID)
-	out.Printf("turn started (execution=%s service=%s mode=%s)\n", started.ExecutionID, svcID, mode)
-	finalState, waitCh := session.beginTurnWait(started.ExecutionID)
-	if waitCh == nil {
-		finalizeChatTurn(ctx, ports, session, started.ExecutionID, finalState, preMsgCount, promptMsg, anchoredAfterComment, nil, out, errOut)
-		return nil
-	}
-	launched = true
-	return &pendingChatTurn{
-		execID:               started.ExecutionID,
-		waitCh:               waitCh,
-		preMsgCount:          preMsgCount,
-		postedBody:           promptMsg,
-		anchoredAfterComment: anchoredAfterComment,
-	}
+	return nil
 }
 
 func awaitChatTurn(

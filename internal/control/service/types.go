@@ -71,19 +71,44 @@ func (state State) Valid() bool {
 	return false
 }
 
+// Capability names one explicit capability declared on a service account.
+type Capability string
+
+const (
+	// CapabilityAgent marks a project-scoped service account as an eligible
+	// conversational agent harness that may be invoked via agent.invoke.
+	CapabilityAgent Capability = "agent"
+)
+
+// Valid reports whether cap is a declared service capability.
+func (cap Capability) Valid() bool {
+	return cap == CapabilityAgent
+}
+
 // Service is one service account and its current credential metadata.
 //
 // TokenNonce and TokenExpiry are both present or both absent. A present nonce
 // is at least MinTokenNonceBytes long. The token plaintext is never a field
 // here: it exists only for authorized delivery.
 type Service struct {
-	ID          ServiceID      `json:"id"`
-	Scope       tenancy.Scope  `json:"scope"`
-	State       State          `json:"state"`
-	Roles       []tenancy.Role `json:"roles"`
-	Version     uint64         `json:"version"`
-	TokenNonce  []byte         `json:"-"`
-	TokenExpiry *time.Time     `json:"-"`
+	ID           ServiceID      `json:"id"`
+	Scope        tenancy.Scope  `json:"scope"`
+	State        State          `json:"state"`
+	Roles        []tenancy.Role `json:"roles"`
+	Capabilities []Capability   `json:"capabilities,omitempty"`
+	Version      uint64         `json:"version"`
+	TokenNonce   []byte         `json:"-"`
+	TokenExpiry  *time.Time     `json:"-"`
+}
+
+// HasCapability reports whether service declares capability cap.
+func (service Service) HasCapability(cap Capability) bool {
+	for _, candidate := range service.Capabilities {
+		if candidate == cap {
+			return true
+		}
+	}
+	return false
 }
 
 // Validate checks the service identity, scope, state, roles and credential
@@ -104,6 +129,11 @@ func (service Service) Validate() error {
 		}
 		if !role.ServiceAssignable() {
 			return fault.New(fault.InvalidInput, fmt.Sprintf("service role %q is not service-assignable", role))
+		}
+	}
+	for _, cap := range service.Capabilities {
+		if !cap.Valid() {
+			return fault.New(fault.InvalidInput, fmt.Sprintf("unknown service capability %q", cap))
 		}
 	}
 	noncePresent := len(service.TokenNonce) > 0

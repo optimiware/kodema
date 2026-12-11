@@ -1084,6 +1084,142 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/threads/{thread}/turns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** turn.list */
+        get: operations["turn.list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/turns/{turn}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** turn.read */
+        get: operations["turn.read"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/turns/{turn}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** turn.cancel */
+        post: operations["turn.cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/turns/{turn}/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** turn.claim */
+        post: operations["turn.claim"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/turns/{turn}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** turn.complete */
+        post: operations["turn.complete"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/turns/{turn}/control": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** turn.control */
+        post: operations["turn.control"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/turns/{turn}/fail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** turn.fail */
+        post: operations["turn.fail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/turns/{turn}/heartbeat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** turn.heartbeat */
+        post: operations["turn.heartbeat"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/verify": {
         parameters: {
             query?: never;
@@ -1409,6 +1545,10 @@ export interface components {
             stale_reason?: string;
             subject?: components["schemas"]["Subject"];
             thread_id?: string;
+            turn_attempt?: number;
+            turn_id?: string;
+            turn_lease_expired?: boolean;
+            turn_mode?: string;
             version: number;
         };
         KVGetRequest: {
@@ -1830,6 +1970,7 @@ export interface components {
             version: number;
         };
         ServiceCreateRequest: {
+            capabilities?: string[];
             project_id?: string;
             roles: string[];
             service_id: string;
@@ -1888,12 +2029,14 @@ export interface components {
             services: components["schemas"]["ServiceSummaryView"][];
         };
         ServiceSummaryView: {
+            capabilities?: string[];
             roles: string[];
             service_id: string;
             state: string;
             version: number;
         };
         ServiceUpdateRequest: {
+            capabilities?: string[];
             roles: string[];
             service_id?: string;
         };
@@ -2037,6 +2180,7 @@ export interface components {
             };
             refs?: string[];
             seq: number;
+            tool_summaries?: components["schemas"]["ThreadToolSummary"][];
             /** Format: date-time */
             ts: string;
         };
@@ -2109,13 +2253,12 @@ export interface components {
             refs?: string[];
         };
         ThreadPublishResult: {
+            delivery_status?: string;
             id?: string;
             seq?: number;
-            triggered_execution_id?: string;
             /** Format: date-time */
             ts: string;
-            wake_reason?: string;
-            wake_status?: string;
+            turns?: components["schemas"]["ThreadTurnOutcome"][];
         };
         ThreadQuestion: {
             assignment: string;
@@ -2136,17 +2279,30 @@ export interface components {
             inputs?: {
                 [key: string]: string;
             };
+            /** Format: date-time */
+            last_activity_at?: string;
             lifecycle_version: number;
             messages?: components["schemas"]["ThreadMessage"][];
             metadata?: {
                 [key: string]: string;
             };
             parent_id?: string;
+            plan_ref?: string;
+            plan_revision?: number;
             question?: components["schemas"]["ThreadQuestion"];
+            repository_resource_id?: string;
             selected_pipeline?: string;
+            /** Format: date-time */
+            settled_at?: string;
+            settled_reason?: string;
             state: string;
+            summary_ref?: string;
             thread_id: string;
             title: string;
+            topic_key?: string;
+            topic_kind?: string;
+            work_ref?: string;
+            writer_execution_id?: string;
         };
         ThreadReplyRequest: {
             answer: string;
@@ -2210,6 +2366,19 @@ export interface components {
             thread_id: string;
             title: string;
         };
+        ThreadToolSummary: {
+            count?: number;
+            detail?: string;
+            duration_ms?: number;
+            name: string;
+            status: string;
+        };
+        ThreadTurnOutcome: {
+            reason?: string;
+            service_id: string;
+            status: string;
+            turn_id?: string;
+        };
         ToolInvokeRequest: {
             arguments: Record<string, never>;
             project_id?: string;
@@ -2218,6 +2387,139 @@ export interface components {
         ToolInvokeResult: {
             content: string;
             is_error: boolean;
+        };
+        TurnCancelRequest: {
+            reason?: string;
+            turn_id?: string;
+        };
+        TurnCancelResult: {
+            turn: components["schemas"]["TurnView"];
+        };
+        TurnClaimRequest: {
+            claim_nonce?: string;
+            pinned_context?: components["schemas"]["TurnPinnedContext"];
+            turn_id?: string;
+        };
+        TurnClaimResult: {
+            claim_token: string;
+            turn: components["schemas"]["TurnView"];
+        };
+        TurnCompleteRequest: {
+            attempt: number;
+            body: string;
+            claim_token: string;
+            command_count?: number;
+            duration_ms?: number;
+            expected_plan_revision?: number;
+            plan_ref?: string;
+            refs?: string[];
+            session_id?: string;
+            tool_count?: number;
+            tool_summaries?: components["schemas"]["ThreadToolSummary"][];
+            turn_id?: string;
+        };
+        TurnCompleteResult: {
+            turn: components["schemas"]["TurnView"];
+        };
+        TurnControlDirectiveView: {
+            actor: string;
+            /** Format: date-time */
+            at: string;
+            body?: string;
+            intent: string;
+            seq: number;
+        };
+        TurnControlRequest: {
+            body?: string;
+            intent: string;
+            turn_id?: string;
+        };
+        TurnControlResult: {
+            turn: components["schemas"]["TurnView"];
+        };
+        TurnFailRequest: {
+            attempt: number;
+            claim_token: string;
+            code: string;
+            reason?: string;
+            retryable?: boolean;
+            turn_id?: string;
+        };
+        TurnFailResult: {
+            turn: components["schemas"]["TurnView"];
+        };
+        TurnHeartbeatRequest: {
+            attempt: number;
+            claim_token: string;
+            turn_id?: string;
+        };
+        TurnHeartbeatResult: {
+            turn: components["schemas"]["TurnView"];
+        };
+        TurnListRequest: {
+            active_only?: boolean;
+            limit?: number;
+            thread_id?: string;
+        };
+        TurnListResult: {
+            turns: components["schemas"]["TurnView"][];
+        };
+        TurnPinnedContext: {
+            plan_ref?: string;
+            plan_revision?: number;
+            repository?: string;
+            repository_resource_id?: string;
+            work_commit?: string;
+            work_ref?: string;
+        };
+        TurnReadRequest: {
+            turn_id?: string;
+        };
+        TurnReadResult: {
+            turn: components["schemas"]["TurnView"];
+        };
+        TurnResultView: {
+            command_count?: number;
+            duration_ms?: number;
+            plan_ref?: string;
+            plan_revision?: number;
+            reply_frame_id?: string;
+            session_id?: string;
+            tool_count?: number;
+            tool_summaries?: components["schemas"]["ThreadToolSummary"][];
+        };
+        TurnView: {
+            admission_seq: number;
+            attempt: number;
+            /** Format: date-time */
+            claimed_at?: string;
+            /** Format: date-time */
+            completed_at?: string;
+            control_directive?: components["schemas"]["TurnControlDirectiveView"];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            deadline: string;
+            failure_code?: string;
+            failure_reason?: string;
+            frame_id: string;
+            input_confirmed: boolean;
+            invoked_by: string;
+            /** Format: date-time */
+            lease_expires_at?: string;
+            mode: string;
+            pinned_context?: components["schemas"]["TurnPinnedContext"];
+            prompt?: string;
+            reply_frame_id?: string;
+            result?: components["schemas"]["TurnResultView"];
+            service_id: string;
+            session_policy: string;
+            state: string;
+            thread_id: string;
+            turn_id: string;
+            /** Format: date-time */
+            updated_at: string;
+            version: number;
         };
         VerifiedPrincipal: {
             id: string;
@@ -3306,7 +3608,7 @@ export interface operations {
                 /** @description Alias for since; if both are supplied they must agree. */
                 after?: string;
                 /** @description Repeatable canonical lifecycle event type filter. */
-                type?: ("thread.created" | "thread.question" | "thread.reply" | "thread.cancelled" | "thread.completed" | "execution.queued" | "execution.started" | "execution.succeeded" | "execution.failed" | "execution.cancelled" | "action.transition" | "action.requested" | "request.resolved" | "config.changed" | "service.changed" | "resource.verified" | "observation.custom" | "execution.cleanup" | "pipeline.start_refused" | "model.budget_exceeded")[];
+                type?: ("thread.created" | "thread.question" | "thread.reply" | "thread.cancelled" | "thread.completed" | "execution.queued" | "execution.started" | "execution.succeeded" | "execution.failed" | "execution.cancelled" | "action.transition" | "action.requested" | "request.resolved" | "config.changed" | "service.changed" | "resource.verified" | "observation.custom" | "execution.cleanup" | "pipeline.start_refused" | "model.budget_exceeded" | "turn.queued" | "turn.claimed" | "turn.completed" | "turn.failed" | "turn.cancelled" | "turn.expired" | "turn.steered")[];
             };
             header?: {
                 /** @description Standard EventSource reconnect cursor; takes precedence over since and after. */
@@ -6237,6 +6539,390 @@ export interface operations {
                         body: components["schemas"]["ThreadStartResult"];
                         /** @constant */
                         operation: "thread.start";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "turn.list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "thread_id". */
+                thread: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    expected_version?: number;
+                    idempotency_key?: string;
+                    input?: components["schemas"]["TurnListRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful turn.list operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["TurnListResult"];
+                        /** @constant */
+                        operation: "turn.list";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "turn.read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "turn_id". */
+                turn: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    expected_version?: number;
+                    idempotency_key?: string;
+                    input?: components["schemas"]["TurnReadRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful turn.read operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["TurnReadResult"];
+                        /** @constant */
+                        operation: "turn.read";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "turn.cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "turn_id". */
+                turn: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version?: number;
+                    idempotency_key?: string;
+                    input: components["schemas"]["TurnCancelRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful turn.cancel operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["TurnCancelResult"];
+                        /** @constant */
+                        operation: "turn.cancel";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "turn.claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "turn_id". */
+                turn: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version?: number;
+                    idempotency_key?: string;
+                    input: components["schemas"]["TurnClaimRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful turn.claim operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["TurnClaimResult"];
+                        /** @constant */
+                        operation: "turn.claim";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "turn.complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "turn_id". */
+                turn: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version?: number;
+                    idempotency_key?: string;
+                    input: components["schemas"]["TurnCompleteRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful turn.complete operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["TurnCompleteResult"];
+                        /** @constant */
+                        operation: "turn.complete";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "turn.control": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "turn_id". */
+                turn: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version?: number;
+                    idempotency_key?: string;
+                    input: components["schemas"]["TurnControlRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful turn.control operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["TurnControlResult"];
+                        /** @constant */
+                        operation: "turn.control";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "turn.fail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "turn_id". */
+                turn: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version?: number;
+                    idempotency_key?: string;
+                    input: components["schemas"]["TurnFailRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful turn.fail operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["TurnFailResult"];
+                        /** @constant */
+                        operation: "turn.fail";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "turn.heartbeat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "turn_id". */
+                turn: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version?: number;
+                    idempotency_key?: string;
+                    input: components["schemas"]["TurnHeartbeatRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful turn.heartbeat operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["TurnHeartbeatResult"];
+                        /** @constant */
+                        operation: "turn.heartbeat";
                         replayed?: boolean;
                     };
                 };

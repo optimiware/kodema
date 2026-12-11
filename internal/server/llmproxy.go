@@ -39,6 +39,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/token"
+	"github.com/optimiware/kodema/internal/control/turn"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 	"github.com/optimiware/kodema/internal/server/bridges"
@@ -48,11 +49,17 @@ const (
 	// llmProxyPathPrefix is the HTTP path prefix of the streaming LLM proxy.
 	llmProxyPathPrefix = "/llm/"
 	// headerLLMProxyExecution carries the execution ID attributed to a service
-	// LLM proxy call (required for kodsvc. credentials, stripped before upstream).
+	// LLM proxy call (required for kodsvc. execution calls, stripped before upstream).
 	headerLLMProxyExecution = "X-Kodema-Execution"
 	// headerLLMProxyAction carries the active request action ID attributed to a
-	// service LLM proxy call (required for kodsvc. credentials, stripped before upstream).
+	// service LLM proxy call (required for kodsvc. execution calls, stripped before upstream).
 	headerLLMProxyAction = "X-Kodema-Action"
+	// headerLLMProxyTurn carries the active disposable turn ID attributed to a
+	// service LLM proxy call (required for kodsvc. turn calls, stripped before upstream).
+	headerLLMProxyTurn = "X-Kodema-Turn"
+	// headerLLMProxyTurnClaim carries the unguessable active claim proof for a
+	// service turn LLM proxy call (stripped before upstream, never logged).
+	headerLLMProxyTurnClaim = "X-Kodema-Turn-Claim"
 	// operationLLMProxyInvoke is the registry operation whose execution
 	// permission (ExecConfiguredModels) and live authority checks govern
 	// workload LLM proxy access.
@@ -74,6 +81,7 @@ type llmProxyDependencies struct {
 	InstallationID string
 	Controller     store.Controller
 	Executions     gateway.ExecutionReader
+	Turns          *turn.Service
 	Principals     authorize.CurrentPrincipal
 	Authority      authorize.AuthorityReader
 	Lookup         secret.NameLookup
@@ -117,6 +125,7 @@ type llmProxyHandler struct {
 	authority     authorize.AuthorityReader
 	controller    store.Controller
 	executions    gateway.ExecutionReader
+	turns         *turn.Service
 	secrets       secret.Resolver
 	store         store.Executor
 	budgets       *gateway.BudgetTracker
@@ -126,15 +135,19 @@ type llmProxyHandler struct {
 	watchInterval time.Duration
 }
 
-// admittedLLMCaller carries the verified execution/action attribution and
-// deadline for one authorized LLM proxy call (either workload kodex. or
+// admittedLLMCaller carries the verified execution/action or turn attribution
+// and deadline for one authorized LLM proxy call (either workload kodex. or
 // attributed service kodsvc.).
 type admittedLLMCaller struct {
 	Principal   identity.Principal
+	ThreadID    id.ThreadID
 	ExecutionID id.ExecutionID
 	ActionID    id.ActionID
+	TurnID      turn.TurnID
+	TurnClaim   string
 	Deadline    time.Time
 	ServiceMode bool
+	TurnMode    bool
 }
 
 // newLLMProxyHandler validates and constructs the optional streaming LLM proxy.
@@ -248,6 +261,8 @@ func newLLMProxyHandler(deps llmProxyDependencies) (http.Handler, func(context.C
 		if budgetErr != nil {
 			return nil, nil, budgetErr
 		}
+	} else if deps.Clock != nil {
+		budgets.SetClockIfUnset(deps.Clock.Now)
 	}
 
 	return &llmProxyHandler{
@@ -256,6 +271,7 @@ func newLLMProxyHandler(deps llmProxyDependencies) (http.Handler, func(context.C
 		authority:     deps.Authority,
 		controller:    deps.Controller,
 		executions:    executions,
+		turns:         deps.Turns,
 		secrets:       secrets,
 		store:         deps.Store,
 		budgets:       budgets,
@@ -408,8 +424,10 @@ func (handler *llmProxyHandler) ServeHTTP(writer http.ResponseWriter, request *h
 			releaseBudget, budgetErr := handler.budgets.CheckAndAcquire(ctx, gateway.BudgetCheckRequest{
 				Scope:         scope,
 				PrincipalID:   admitted.Principal.ID,
+				ThreadID:      admitted.ThreadID,
 				ExecutionID:   admitted.ExecutionID,
 				ActionID:      admitted.ActionID,
+				TurnID:        string(admitted.TurnID),
 				Model:         modelLabel,
 				UpstreamModel: upstreamModel,
 			})
@@ -444,9 +462,12 @@ func (handler *llmProxyHandler) ServeHTTP(writer http.ResponseWriter, request *h
 
 	callCtx, cancel := context.WithTimeout(ctx, remaining)
 	var stopWatch func()
-	if admitted.ServiceMode {
+	switch {
+	case admitted.TurnMode:
+		stopWatch = handler.startServiceTurnWatch(callCtx, cancel, credential, admitted.Principal.ID, admitted.TurnID, admitted.TurnClaim, admitted.Deadline, scope)
+	case admitted.ServiceMode:
 		stopWatch = handler.startServiceRequestWatch(callCtx, cancel, credential, admitted.Principal.ID, admitted.ExecutionID, admitted.ActionID, admitted.Deadline, scope)
-	} else {
+	default:
 		stopWatch = handler.startExecutionWatch(callCtx, cancel, admitted.Principal.ID, admitted.ExecutionID, admitted.ActionID, admitted.Deadline, scope)
 	}
 	defer stopWatch()
@@ -766,8 +787,10 @@ func (handler *llmProxyHandler) recordUsage(
 		ID:            usageID,
 		Scope:         scope,
 		PrincipalID:   admitted.Principal.ID,
+		ThreadID:      admitted.ThreadID,
 		ExecutionID:   admitted.ExecutionID,
 		ActionID:      admitted.ActionID,
+		TurnID:        string(admitted.TurnID),
 		Model:         modelLabel,
 		UpstreamModel: upstreamModel,
 		Outcome:       outcome,
@@ -833,8 +856,15 @@ func (handler *llmProxyHandler) authenticateAndAuthorize(
 		if err := handler.refreshExecutionAuthority(ctx, admitted.Principal.ID, admitted.ExecutionID, admitted.ActionID, admitted.Deadline, scope); err != nil {
 			return admittedLLMCaller{}, tenancy.Scope{}, err
 		}
+		var execThreadID id.ThreadID
+		if row, rowErr := handler.readScopedRow(ctx, scope, "executions", string(admitted.ExecutionID)); rowErr == nil {
+			if rawThread, ok := row.Values["thread_id"].(string); ok {
+				execThreadID = id.ThreadID(rawThread)
+			}
+		}
 		return admittedLLMCaller{
 			Principal:   admitted.Principal,
+			ThreadID:    execThreadID,
 			ExecutionID: admitted.ExecutionID,
 			ActionID:    admitted.ActionID,
 			Deadline:    admitted.Deadline,
@@ -859,9 +889,51 @@ func (handler *llmProxyHandler) authorizeAttributedService(
 	if !principal.Scope.ProjectScoped() {
 		return admittedLLMCaller{}, tenancy.Scope{}, fault.New(fault.Forbidden, "service LLM proxy access requires a project-scoped service account")
 	}
+
+	hasExecHeader := len(header.Values(headerLLMProxyExecution)) > 0 || len(header.Values(headerLLMProxyAction)) > 0
+	hasTurnHeader := len(header.Values(headerLLMProxyTurn)) > 0 || len(header.Values(headerLLMProxyTurnClaim)) > 0
+	if hasExecHeader && hasTurnHeader {
+		return admittedLLMCaller{}, tenancy.Scope{}, fault.New(fault.Forbidden, "service LLM proxy call cannot mix execution/action and turn attribution headers")
+	}
+
+	if hasTurnHeader {
+		if handler.turns == nil {
+			return admittedLLMCaller{}, tenancy.Scope{}, fault.New(fault.Forbidden, "turn LLM proxy attribution is not enabled")
+		}
+		rawTurn, ok := extractSingleTrimmedHeader(header, headerLLMProxyTurn)
+		if !ok {
+			return admittedLLMCaller{}, tenancy.Scope{}, fault.New(fault.Forbidden, "service turn LLM proxy calls require a single X-Kodema-Turn header")
+		}
+		rawClaim, ok := extractSingleTrimmedHeader(header, headerLLMProxyTurnClaim)
+		if !ok {
+			return admittedLLMCaller{}, tenancy.Scope{}, fault.New(fault.Forbidden, "service turn LLM proxy calls require a single X-Kodema-Turn-Claim header")
+		}
+		turnID, err := turn.ParseTurnID(rawTurn)
+		if err != nil {
+			return admittedLLMCaller{}, tenancy.Scope{}, fault.New(fault.Forbidden, "X-Kodema-Turn header is malformed")
+		}
+		activeTurn, err := handler.turns.VerifyActiveClaim(ctx, principal, principal.Scope, turnID, rawClaim)
+		if err != nil {
+			return admittedLLMCaller{}, tenancy.Scope{}, err
+		}
+		effectiveDeadline := activeTurn.Deadline
+		if activeTurn.LeaseExpiresAt != nil && activeTurn.LeaseExpiresAt.Before(effectiveDeadline) {
+			effectiveDeadline = *activeTurn.LeaseExpiresAt
+		}
+		return admittedLLMCaller{
+			Principal:   principal,
+			ThreadID:    activeTurn.ThreadID,
+			TurnID:      activeTurn.ID,
+			TurnClaim:   rawClaim,
+			Deadline:    effectiveDeadline,
+			ServiceMode: true,
+			TurnMode:    true,
+		}, principal.Scope, nil
+	}
+
 	rawExecution, ok := extractSingleTrimmedHeader(header, headerLLMProxyExecution)
 	if !ok {
-		return admittedLLMCaller{}, tenancy.Scope{}, fault.New(fault.Forbidden, "service LLM proxy calls require a single X-Kodema-Execution header")
+		return admittedLLMCaller{}, tenancy.Scope{}, fault.New(fault.Forbidden, "service LLM proxy calls require a single X-Kodema-Execution header (or X-Kodema-Turn + X-Kodema-Turn-Claim)")
 	}
 	rawAction, ok := extractSingleTrimmedHeader(header, headerLLMProxyAction)
 	if !ok {
@@ -879,8 +951,15 @@ func (handler *llmProxyHandler) authorizeAttributedService(
 	if err != nil {
 		return admittedLLMCaller{}, tenancy.Scope{}, err
 	}
+	var execThreadID id.ThreadID
+	if row, rowErr := handler.readScopedRow(ctx, principal.Scope, "executions", string(executionID)); rowErr == nil {
+		if rawThread, ok := row.Values["thread_id"].(string); ok {
+			execThreadID = id.ThreadID(rawThread)
+		}
+	}
 	return admittedLLMCaller{
 		Principal:   principal,
+		ThreadID:    execThreadID,
 		ExecutionID: executionID,
 		ActionID:    actionID,
 		Deadline:    deadline,
@@ -1116,6 +1195,60 @@ func (handler *llmProxyHandler) startServiceRequestWatch(
 					return
 				}
 				if _, err := handler.verifyServiceRequestAttribution(ctx, scope, servicePrincipalID, executionID, actionID); err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return func() {
+		once.Do(func() {
+			close(done)
+			wg.Wait()
+		})
+	}
+}
+
+func (handler *llmProxyHandler) startServiceTurnWatch(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	credential string,
+	servicePrincipalID id.PrincipalID,
+	turnID turn.TurnID,
+	claimToken string,
+	deadline time.Time,
+	scope tenancy.Scope,
+) func() {
+	done := make(chan struct{})
+	var once sync.Once
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(handler.watchInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if !deadline.IsZero() && !handler.clock.Now().Before(deadline) {
+					cancel()
+					return
+				}
+				principal, err := handler.principals.Resolve(ctx, credential)
+				if err != nil || !principal.Enabled || principal.Kind != identity.KindService ||
+					principal.ID != servicePrincipalID || principal.Scope != scope {
+					cancel()
+					return
+				}
+				if handler.turns == nil {
+					cancel()
+					return
+				}
+				if _, err := handler.turns.VerifyActiveClaim(ctx, principal, scope, turnID, claimToken); err != nil {
 					cancel()
 					return
 				}
@@ -1453,6 +1586,8 @@ var strippedOutboundHeaders = map[string]bool{
 	"X-Goog-Api-Key":      true,
 	"X-Kodema-Execution":  true,
 	"X-Kodema-Action":     true,
+	"X-Kodema-Turn":       true,
+	"X-Kodema-Turn-Claim": true,
 	"Proxy-Authorization": true,
 	"Proxy-Authenticate":  true,
 	"Cookie":              true,
@@ -1494,7 +1629,8 @@ func copySafeOutboundHeaders(dst, src http.Header, callerCredential string) {
 			}
 			if (callerCredential != "" && strings.Contains(value, callerCredential)) ||
 				strings.Contains(value, token.ExecutionPrefix) ||
-				strings.Contains(value, token.ServicePrefix) {
+				strings.Contains(value, token.ServicePrefix) ||
+				strings.Contains(value, turn.ClaimTokenPrefix) {
 				continue
 			}
 			dst.Add(canonical, value)

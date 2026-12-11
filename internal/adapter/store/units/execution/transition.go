@@ -6,6 +6,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/execution"
 	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
@@ -48,6 +49,12 @@ func (s *Store) Transition(ctx context.Context, unit execution.TransitionUnit) (
 	}
 	plan.locks = append(plan.locks, authority...)
 
+	if unit.Commit.NextExecutionState.Terminal() {
+		if err := s.planClearWriterIfMatching(ctx, scope, unit.ExecutionID, &plan); err != nil {
+			return execution.TransitionResult{}, err
+		}
+	}
+
 	committed, err := s.executor.Execute(ctx, scope, store.Unit{
 		Locks:   plan.locks,
 		Writes:  plan.writes,
@@ -67,4 +74,57 @@ func (s *Store) Transition(ctx context.Context, unit execution.TransitionUnit) (
 		return replayed, nil
 	}
 	return result, nil
+}
+
+// planClearWriterIfMatching atomically clears threads.writer_execution_id
+// guarded by the exact matching execution ID when an execution enters a
+// terminal state. A late transition of an older execution can never clear a
+// replacement writer.
+func (s *Store) planClearWriterIfMatching(ctx context.Context, scope tenancy.Scope, execID id.ExecutionID, plan *commitPlan) error {
+	execRow, readErr := s.executor.Read(ctx, scope, tableExecutions, string(execID))
+	if readErr != nil {
+		if class, ok := fault.ClassOf(readErr); ok && class == fault.NotFound {
+			return nil
+		}
+		return readErr
+	}
+	threadID, taskErr := rowString(execRow.Values, "thread_id")
+	if taskErr != nil || threadID == "" {
+		return taskErr
+	}
+	threadRow, err := s.executor.Read(ctx, scope, tableTasks, threadID)
+	if err != nil {
+		if class, ok := fault.ClassOf(err); ok && class == fault.NotFound {
+			return nil
+		}
+		return err
+	}
+	writerID, err := rowString(threadRow.Values, "writer_execution_id")
+	if err != nil || writerID != string(execID) {
+		return err
+	}
+	hasTaskLock := false
+	for _, l := range plan.locks {
+		if l.Table == tableTasks {
+			for _, idStr := range l.IDs {
+				if idStr == threadID {
+					hasTaskLock = true
+					break
+				}
+			}
+		}
+	}
+	if !hasTaskLock {
+		plan.locks = append(plan.locks, store.Lock{
+			Table: tableTasks,
+			IDs:   []string{threadID},
+		})
+	}
+	plan.writes = append(plan.writes, store.Write{
+		Table:  tableTasks,
+		ID:     threadID,
+		Expect: map[string]any{"writer_execution_id": string(execID)},
+		Values: map[string]any{"writer_execution_id": nil},
+	})
+	return nil
 }

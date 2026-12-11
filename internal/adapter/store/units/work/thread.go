@@ -122,20 +122,32 @@ func executionLock(identity id.ExecutionID, version uint64) store.Lock {
 
 // taskColumns is the decoded durable task conversation.
 type taskColumns struct {
-	parentID          id.ThreadID
-	contentVersion    uint64
-	lifecycleVersion  uint64
-	state             thread.State
-	title             string
-	description       string
-	metadata          map[string]string
-	inputs            map[id.InputKey]string
-	history           []id.ExecutionID
-	threadArchiveRefs []thread.ThreadArchiveStage
-	pipelineID        pipeline.PipelineID
-	currentExecution  id.ExecutionID
-	initiator         id.PrincipalID
-	question          *thread.Question
+	parentID             id.ThreadID
+	contentVersion       uint64
+	lifecycleVersion     uint64
+	state                thread.State
+	title                string
+	description          string
+	metadata             map[string]string
+	inputs               map[id.InputKey]string
+	history              []id.ExecutionID
+	threadArchiveRefs    []thread.ThreadArchiveStage
+	pipelineID           pipeline.PipelineID
+	currentExecution     id.ExecutionID
+	writerExecutionID    id.ExecutionID
+	settledAt            *time.Time
+	settledReason        string
+	lastActivityAt       *time.Time
+	purgedAt             *time.Time
+	topicKind            string
+	topicKey             string
+	repositoryResourceID string
+	workRef              string
+	planRef              string
+	planRevision         uint64
+	summaryRef           string
+	initiator            id.PrincipalID
+	question             *thread.Question
 }
 
 // readTaskRow reads and decodes one scoped tasks row.
@@ -152,15 +164,33 @@ func (adapter *Task) readTaskRow(ctx context.Context, scope tenancy.Scope, ident
 // decodeTaskColumns decodes the durable columns of one tasks row.
 func decodeTaskColumns(row store.Row) (taskColumns, error) {
 	columns := taskColumns{
-		parentID:         id.ThreadID(textValue(row, "parent_id")),
-		contentVersion:   versionValue(row, "content_version"),
-		lifecycleVersion: versionValue(row, "lifecycle_version"),
-		state:            thread.State(textValue(row, "state")),
-		title:            textValue(row, "title"),
-		description:      textValue(row, "description"),
-		pipelineID:       pipeline.PipelineID(textValue(row, "pipeline_id")),
-		currentExecution: id.ExecutionID(textValue(row, "current_execution_id")),
-		initiator:        id.PrincipalID(textValue(row, "initiator_id")),
+		parentID:             id.ThreadID(textValue(row, "parent_id")),
+		contentVersion:       versionValue(row, "content_version"),
+		lifecycleVersion:     versionValue(row, "lifecycle_version"),
+		state:                thread.State(textValue(row, "state")),
+		title:                textValue(row, "title"),
+		description:          textValue(row, "description"),
+		pipelineID:           pipeline.PipelineID(textValue(row, "pipeline_id")),
+		currentExecution:     id.ExecutionID(textValue(row, "current_execution_id")),
+		writerExecutionID:    id.ExecutionID(textValue(row, "writer_execution_id")),
+		settledReason:        textValue(row, "settled_reason"),
+		topicKind:            textValue(row, "topic_kind"),
+		topicKey:             textValue(row, "topic_key"),
+		repositoryResourceID: textValue(row, "repository_resource_id"),
+		workRef:              textValue(row, "work_ref"),
+		planRef:              textValue(row, "plan_ref"),
+		planRevision:         versionValue(row, "plan_revision"),
+		summaryRef:           textValue(row, "summary_ref"),
+		initiator:            id.PrincipalID(textValue(row, "initiator_id")),
+	}
+	if ts := timeValue(row, "settled_at"); !ts.IsZero() {
+		columns.settledAt = &ts
+	}
+	if ts := timeValue(row, "last_activity_at"); !ts.IsZero() {
+		columns.lastActivityAt = &ts
+	}
+	if ts := timeValue(row, "purged_at"); !ts.IsZero() {
+		columns.purgedAt = &ts
 	}
 	metadata, err := decodeJSON[map[string]string](bytesValue(row, "metadata"))
 	if err != nil {
@@ -207,23 +237,35 @@ func decodeTaskColumns(row store.Row) (taskColumns, error) {
 // taskValue shapes one decoded task row as the capability value.
 func taskValue(identity id.ThreadID, scope tenancy.Scope, columns taskColumns, messages []thread.Message) thread.Thread {
 	return thread.Thread{
-		ID:                identity,
-		ParentID:          columns.parentID,
-		Scope:             scope,
-		Title:             columns.title,
-		Description:       columns.description,
-		Metadata:          columns.metadata,
-		Messages:          messages,
-		ThreadArchiveRefs: columns.threadArchiveRefs,
-		ContentVersion:    columns.contentVersion,
-		LifecycleVersion:  columns.lifecycleVersion,
-		State:             columns.state,
-		SelectedPipeline:  columns.pipelineID,
-		Inputs:            columns.inputs,
-		Initiator:         columns.initiator,
-		ExecutionHistory:  columns.history,
-		CurrentExecution:  columns.currentExecution,
-		Question:          columns.question,
+		ID:                   identity,
+		ParentID:             columns.parentID,
+		Scope:                scope,
+		Title:                columns.title,
+		Description:          columns.description,
+		Metadata:             columns.metadata,
+		Messages:             messages,
+		ThreadArchiveRefs:    columns.threadArchiveRefs,
+		ContentVersion:       columns.contentVersion,
+		LifecycleVersion:     columns.lifecycleVersion,
+		State:                columns.state,
+		SelectedPipeline:     columns.pipelineID,
+		Inputs:               columns.inputs,
+		Initiator:            columns.initiator,
+		ExecutionHistory:     columns.history,
+		CurrentExecution:     columns.currentExecution,
+		WriterExecutionID:    columns.writerExecutionID,
+		SettledAt:            columns.settledAt,
+		SettledReason:        columns.settledReason,
+		LastActivityAt:       columns.lastActivityAt,
+		PurgedAt:             columns.purgedAt,
+		TopicKind:            columns.topicKind,
+		TopicKey:             columns.topicKey,
+		RepositoryResourceID: columns.repositoryResourceID,
+		WorkRef:              columns.workRef,
+		PlanRef:              columns.planRef,
+		PlanRevision:         columns.planRevision,
+		SummaryRef:           columns.summaryRef,
+		Question:             columns.question,
 	}
 }
 
@@ -512,12 +554,15 @@ func (adapter *Task) Create(ctx context.Context, unit thread.CreateUnit) (thread
 // creationWrites renders the tasks insert plus the optional nested start rows.
 func creationWrites(unit thread.CreateUnit) ([]store.Write, []store.Lock, error) {
 	values := map[string]any{
-		"content_version":   int64(1),
-		"lifecycle_version": int64(1),
-		"state":             string(thread.StateOpen),
-		"initiator_id":      string(unit.Initiator),
-		"title":             unit.Title,
-		"created_at":        unit.At,
+		"content_version":    int64(1),
+		"lifecycle_version":  int64(1),
+		"state":              string(thread.StateOpen),
+		"next_admission_seq": int64(0),
+		"plan_revision":      int64(0),
+		"last_activity_at":   unit.At,
+		"initiator_id":       string(unit.Initiator),
+		"title":              unit.Title,
+		"created_at":         unit.At,
 	}
 	var locks []store.Lock
 	if unit.ParentID != "" {
@@ -580,13 +625,18 @@ func creationWrites(unit thread.CreateUnit) ([]store.Write, []store.Lock, error)
 		return nil, nil, err
 	}
 	writes = append(writes, executionWrites...)
-	writes = append(writes, taskWrite(unit.ThreadID, map[string]any{"lifecycle_version": int64(1)}, map[string]any{
+	startTaskValues := map[string]any{
 		"state":                string(thread.StateOpen),
 		"lifecycle_version":    int64(2),
 		"pipeline_id":          string(start.PipelineID),
 		"current_execution_id": string(start.NewExecutionID),
 		"execution_history":    history,
-	}))
+		"last_activity_at":     start.At,
+	}
+	if start.Snapshot.WritesWorkRefEnabled() {
+		startTaskValues["writer_execution_id"] = string(start.NewExecutionID)
+	}
+	writes = append(writes, taskWrite(unit.ThreadID, map[string]any{"lifecycle_version": int64(1)}, startTaskValues))
 	if start.PipelineID != "" {
 		locks = append(locks, pipelineLock(start.PipelineID, start.ExpectedPipelineVersion))
 	}
@@ -672,6 +722,10 @@ func (adapter *Task) Start(ctx context.Context, unit thread.StartUnit) (thread.S
 		"pipeline_id":          string(unit.PipelineID),
 		"current_execution_id": string(unit.NewExecutionID),
 		"execution_history":    historyValue,
+		"last_activity_at":     unit.At,
+	}
+	if unit.Snapshot.WritesWorkRefEnabled() {
+		taskValues["writer_execution_id"] = string(unit.NewExecutionID)
 	}
 	if unit.UpdateInputs {
 		if len(unit.Inputs) > 0 {
@@ -750,6 +804,21 @@ func (adapter *Task) Start(ctx context.Context, unit thread.StartUnit) (thread.S
 	if err != nil {
 		return thread.StartResult{}, err
 	}
+	// Single-writer enforcement (after authorization checks so unauthorized
+	// callers receive 403 Forbidden): when admitting a writer (writes_work_ref=true)
+	// outside an explicit restart supersession, refuse if another nonterminal
+	// writer execution is currently occupying writer_execution_id.
+	if !replaying && unit.Snapshot.WritesWorkRefEnabled() && unit.CancelCommit == nil {
+		if curRow, readErr := adapter.readTaskRow(ctx, unit.Owner, unit.ThreadID); readErr == nil {
+			if activeWriter := id.ExecutionID(textValue(curRow, "writer_execution_id")); activeWriter != "" {
+				if writerRow, wErr := readRow(ctx, adapter.executor, unit.Owner, "executions", string(activeWriter)); wErr == nil {
+					if !engine.ExecutionState(textValue(writerRow, "state")).Terminal() {
+						return thread.StartResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("writer execution %q is already active on thread %q", activeWriter, unit.ThreadID))
+					}
+				}
+			}
+		}
+	}
 	locks = append(locks, authority...)
 	committed, err := execute(ctx, adapter.executor, unit.Owner, store.Unit{
 		Locks:   locks,
@@ -815,6 +884,8 @@ func (adapter *Task) Ask(ctx context.Context, unit thread.AskUnit) (thread.AskRe
 	values := map[string]any{
 		"state":               string(thread.StateWaiting),
 		"lifecycle_version":   int64(unit.ExpectedLifecycleVersion + 1),
+		"writer_execution_id": nil,
+		"last_activity_at":    record.At,
 		"question_id":         string(unit.QuestionID),
 		"question_body":       unit.Question,
 		"question_assignment": assignment,
@@ -827,11 +898,31 @@ func (adapter *Task) Ask(ctx context.Context, unit thread.AskUnit) (thread.AskRe
 	if len(unit.References) > 0 {
 		messageRefs = references
 	}
+	var sourceExec any
+	if unit.Commit != nil && unit.Commit.ExecutionID != "" {
+		sourceExec = string(unit.Commit.ExecutionID)
+	}
 	writes := []store.Write{
 		taskWrite(unit.ThreadID, map[string]any{
 			"state":             string(thread.StateOpen),
 			"lifecycle_version": int64(unit.ExpectedLifecycleVersion),
 		}, values),
+		{
+			Table:  store.ThreadHandoffsTable,
+			ID:     lifecycleMessageID(unit.ExpectedLifecycleVersion+1, "handoff", unit.Receipt.ID),
+			Insert: true,
+			Values: map[string]any{
+				"thread_id":           string(unit.ThreadID),
+				"source_execution_id": sourceExec,
+				"question_body":       unit.Question,
+				"assignment":          assignment,
+				"references_json":     references,
+				"asked_by":            string(record.Key.PrincipalID),
+				"state":               "open",
+				"version":             int64(1),
+				"created_at":          record.At,
+			},
+		},
 		// The asked question and its durable references are committed as a
 		// durable conversation message with the handoff so thread.read,
 		// thread.history and the post-reply /kodema/thread.json snapshot retain
@@ -968,6 +1059,7 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 	taskValues := map[string]any{
 		"state":               string(thread.StateOpen),
 		"lifecycle_version":   int64(unit.ExpectedLifecycleVersion + 1),
+		"last_activity_at":    unit.At,
 		"question_id":         nil,
 		"question_body":       nil,
 		"question_assignment": nil,
@@ -1003,7 +1095,42 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 		taskValues["pipeline_id"] = string(unit.PipelineID)
 		taskValues["current_execution_id"] = string(unit.NewExecutionID)
 		taskValues["execution_history"] = historyValue
+		if unit.Snapshot.WritesWorkRefEnabled() {
+			taskValues["writer_execution_id"] = string(unit.NewExecutionID)
+		}
 		locks = append(locks, pipelineLock(unit.PipelineID, unit.ExpectedPipelineVersion))
+	}
+	// Mark matching open scoped thread_handoffs row answered if present.
+	if openHandoffs, hErr := scanAll(ctx, adapter.scanner, unit.Owner, store.ScanQuery{
+		Table:   store.ThreadHandoffsTable,
+		Equals:  map[string]any{"thread_id": string(unit.ThreadID), "state": "open"},
+		OrderBy: []store.Order{{Column: "id"}},
+		Limit:   10,
+	}); hErr == nil {
+		var replyExecVal any
+		if admitsExecution {
+			replyExecVal = string(unit.NewExecutionID)
+		}
+		for _, handoffRow := range openHandoffs {
+			hID := textValue(handoffRow, "id")
+			hVer := versionValue(handoffRow, "version")
+			if hID == "" || hVer == 0 {
+				continue
+			}
+			writes = append(writes, store.Write{
+				Table:         store.ThreadHandoffsTable,
+				ID:            hID,
+				ExpectVersion: hVer,
+				Expect:        map[string]any{"state": "open"},
+				Values: map[string]any{
+					"state":              "answered",
+					"answer_body":        unit.Answer,
+					"answered_by":        string(record.Key.PrincipalID),
+					"answered_at":        unit.At,
+					"reply_execution_id": replyExecVal,
+				},
+			})
+		}
 	}
 	writes = append(writes, taskWrite(unit.ThreadID, map[string]any{
 		"lifecycle_version": int64(unit.ExpectedLifecycleVersion),
@@ -1147,6 +1274,10 @@ func (adapter *Task) Cancel(ctx context.Context, unit thread.CancelUnit) (thread
 	writes := []store.Write{taskWrite(unit.ThreadID, writeExpect, map[string]any{
 		"state":               string(thread.StateCancelled),
 		"lifecycle_version":   int64(unit.ExpectedLifecycleVersion + 1),
+		"writer_execution_id": nil,
+		"settled_at":          record.At,
+		"settled_reason":      "cancelled",
+		"last_activity_at":    record.At,
 		"question_id":         nil,
 		"question_body":       nil,
 		"question_assignment": nil,
@@ -1302,8 +1433,12 @@ func (adapter *Task) Complete(ctx context.Context, unit thread.CompleteUnit) (th
 		}
 	}
 	writes := []store.Write{taskWrite(unit.ThreadID, writeExpect, map[string]any{
-		"state":             string(thread.StateDone),
-		"lifecycle_version": int64(unit.ExpectedLifecycleVersion + 1),
+		"state":               string(thread.StateDone),
+		"lifecycle_version":   int64(unit.ExpectedLifecycleVersion + 1),
+		"writer_execution_id": nil,
+		"settled_at":          record.At,
+		"settled_reason":      "completed",
+		"last_activity_at":    record.At,
 	})}
 	authority, err := authorityLocks(ctx, adapter.executor, adapter.scanner, unit.Authority, authorityContext{ThreadID: unit.ThreadID})
 	if err != nil {
@@ -1492,8 +1627,11 @@ func (adapter *Task) Apply(ctx context.Context, unit thread.ProgressUnit) (threa
 	if _, err := execute(ctx, adapter.executor, unit.Owner, store.Unit{
 		Locks: []store.Lock{taskLock(unit.ThreadID, lockExpect)},
 		Writes: []store.Write{taskWrite(unit.ThreadID, writeExpect, map[string]any{
-			"state":             string(thread.StateDone),
-			"lifecycle_version": int64(unit.ExpectedLifecycleVersion + 1),
+			"state":               string(thread.StateDone),
+			"lifecycle_version":   int64(unit.ExpectedLifecycleVersion + 1),
+			"writer_execution_id": nil,
+			"settled_at":          unit.At,
+			"settled_reason":      "pipeline_succeeded",
 		})},
 	}); err != nil {
 		return thread.ProgressResult{}, err

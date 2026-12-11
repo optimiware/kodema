@@ -459,7 +459,13 @@ export function ThreadFrameRow({
   const transcriptAbortRef = useRef<AbortController | null>(null);
 
   const isAgent = frame.kind === "agent";
-  const workSummary = isAgent ? formatAgentWorkSummary(frame.meta) : null;
+  const inlineToolSummaries = isAgent ? (frame.tool_summaries ?? []) : [];
+  const workSummary = isAgent
+    ? formatAgentWorkSummary(frame.meta) ??
+      (inlineToolSummaries.length > 0
+        ? `${inlineToolSummaries.length} tool call${inlineToolSummaries.length === 1 ? "" : "s"}`
+        : null)
+    : null;
   const transcriptKvRef = isAgent
     ? (frame.refs?.map((r) => parseKvUri(r)).find((p) => p !== null) ?? null)
     : null;
@@ -656,7 +662,43 @@ export function ThreadFrameRow({
 
             {workExpanded && (
               <div className="mt-1.5 rounded-[2px] border border-border/70 bg-background/80 px-2.5 py-2 text-[11px]">
-                {transcriptLoading ? (
+                {inlineToolSummaries.length > 0 ? (
+                  <div className="max-h-48 space-y-1 overflow-auto font-mono">
+                    {inlineToolSummaries.map((tool, idx) => {
+                      const status = tool.status.toLowerCase();
+                      const isErr = status === "error" || status === "failed";
+                      const isOk = status === "ok" || status === "succeeded";
+                      return (
+                        <div
+                          key={`${tool.name}-${idx}`}
+                          className="flex items-start gap-1.5 text-[11px]"
+                        >
+                          {isErr ? (
+                            <XCircle className="mt-0.5 size-3 shrink-0 text-rose-400" />
+                          ) : isOk ? (
+                            <CheckCircle2 className="mt-0.5 size-3 shrink-0 text-emerald-400" />
+                          ) : (
+                            <Terminal className="mt-0.5 size-3 shrink-0 text-muted-foreground" />
+                          )}
+                          <span className="shrink-0 font-semibold text-foreground">
+                            {tool.name}
+                          </span>
+                          {tool.detail && (
+                            <span className="truncate text-muted-foreground">
+                              {tool.detail}
+                            </span>
+                          )}
+                          {tool.duration_ms !== undefined &&
+                            tool.duration_ms > 0 && (
+                              <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
+                                {tool.duration_ms}ms
+                              </span>
+                            )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : transcriptLoading ? (
                   <div className="flex items-center gap-1.5 font-mono text-muted-foreground">
                     <Loader2 className="size-3 animate-spin" />
                     Loading transcript…

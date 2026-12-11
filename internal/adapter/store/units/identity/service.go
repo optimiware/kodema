@@ -2,6 +2,7 @@ package identity
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -29,6 +30,10 @@ func (a *Adapter) Create(ctx context.Context, unit service.CreateUnit) (service.
 	if err != nil {
 		return service.CreateResult{}, err
 	}
+	capabilities, err := encodeCapabilities(unit.Service.Capabilities)
+	if err != nil {
+		return service.CreateResult{}, err
+	}
 	locks, err := a.authorityLocks(ctx, unit.Authority)
 	if err != nil {
 		return service.CreateResult{}, err
@@ -43,6 +48,7 @@ func (a *Adapter) Create(ctx context.Context, unit service.CreateUnit) (service.
 				"name":             string(unit.Service.ID),
 				"state":            string(unit.Service.State),
 				"roles":            roles,
+				"capabilities":     capabilities,
 				"token_nonce":      nil,
 				"token_expires_at": nil,
 				"version":          int64(unit.Service.Version),
@@ -129,6 +135,10 @@ func (a *Adapter) Update(ctx context.Context, unit service.UpdateUnit) (service.
 	if err != nil {
 		return service.UpdateResult{}, err
 	}
+	capabilities, err := encodeCapabilities(unit.Service.Capabilities)
+	if err != nil {
+		return service.UpdateResult{}, err
+	}
 	locks, err := a.authorityLocks(ctx, unit.Authority)
 	if err != nil {
 		return service.UpdateResult{}, err
@@ -146,7 +156,10 @@ func (a *Adapter) Update(ctx context.Context, unit service.UpdateUnit) (service.
 			ID:            string(unit.ServiceID),
 			ExpectVersion: unit.ExpectedVersion,
 			Expect:        map[string]any{"state": string(unit.ExpectedState)},
-			Values:        map[string]any{"roles": roles},
+			Values: map[string]any{
+				"roles":        roles,
+				"capabilities": capabilities,
+			},
 		}},
 		Receipt: &unit.Receipt,
 		Audit:   append([]event.Audit(nil), unit.Audit...),
@@ -263,6 +276,10 @@ func decodeService(row store.Row) (service.Service, error) {
 	if err != nil {
 		return service.Service{}, err
 	}
+	capabilities, err := decodeCapabilitiesFromRow(row)
+	if err != nil {
+		return service.Service{}, err
+	}
 	version, err := rowUint(row, "version")
 	if err != nil {
 		return service.Service{}, err
@@ -276,12 +293,46 @@ func decodeService(row store.Row) (service.Service, error) {
 		return service.Service{}, err
 	}
 	return service.Service{
-		ID:          service.ServiceID(identity),
-		Scope:       scope,
-		State:       service.State(state),
-		Roles:       roles,
-		Version:     version,
-		TokenNonce:  nonce,
-		TokenExpiry: expiry,
+		ID:           service.ServiceID(identity),
+		Scope:        scope,
+		State:        service.State(state),
+		Roles:        roles,
+		Capabilities: capabilities,
+		Version:      version,
+		TokenNonce:   nonce,
+		TokenExpiry:  expiry,
 	}, nil
+}
+
+func encodeCapabilities(caps []service.Capability) ([]byte, error) {
+	if len(caps) == 0 {
+		return []byte("[]"), nil
+	}
+	raw := make([]string, len(caps))
+	for i, c := range caps {
+		raw[i] = string(c)
+	}
+	return encodeJSON(raw)
+}
+
+func decodeCapabilitiesFromRow(row store.Row) ([]service.Capability, error) {
+	raw, err := rowBytes(row, "capabilities")
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var names []string
+	if err := json.Unmarshal(raw, &names); err != nil {
+		return nil, fault.Wrap(fault.InternalFailure, "service capabilities JSON is corrupt", err)
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	caps := make([]service.Capability, 0, len(names))
+	for _, n := range names {
+		caps = append(caps, service.Capability(n))
+	}
+	return caps, nil
 }

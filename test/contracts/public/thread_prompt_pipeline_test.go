@@ -4,18 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"testing"
 	"time"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/client"
 	"github.com/optimiware/kodema/internal/apps/cli"
-	"github.com/optimiware/kodema/internal/control/pipeline"
-	"github.com/optimiware/kodema/internal/engine/definition"
 )
 
 type captureTurnTransport struct {
-	applyReq api.PipelineApplyRequest
-	startReq api.ThreadStartRequest
+	published []client.ThreadPublishOptions
+	legacyOps []string
 }
 
 func (c *captureTurnTransport) Invoke(_ context.Context, inv api.Invocation) (api.Result, error) {
@@ -26,26 +26,37 @@ func (c *captureTurnTransport) Invoke(_ context.Context, inv api.Invocation) (ap
 			ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-1",
 		})
 		return api.Result{Operation: inv.Operation, Body: body}, nil
-	case "thread.comment":
-		body, _ := json.Marshal(api.ThreadCommentResult{ContentVersion: 2, LifecycleVersion: 1})
-		return api.Result{Operation: inv.Operation, Body: body}, nil
-	case "pipeline.apply":
-		_ = json.Unmarshal(inv.Request.Input, &c.applyReq)
-		body, _ := json.Marshal(api.PipelineApplyResult{PipelineID: "pipe-turn-1", Version: 1})
-		return api.Result{Operation: inv.Operation, Body: body}, nil
-	case "thread.start":
-		_ = json.Unmarshal(inv.Request.Input, &c.startReq)
-		body, _ := json.Marshal(api.ThreadStartResult{ExecutionID: "exec-1", LifecycleVersion: 2})
-		return api.Result{Operation: inv.Operation, Body: body}, nil
+	case "pipeline.apply", "thread.start", "thread.comment":
+		c.legacyOps = append(c.legacyOps, inv.Operation)
+		return api.Result{}, nil
 	default:
 		return api.Result{}, nil
 	}
 }
 
-// TestTaskPromptSingleTurnPipelineDecodesAndResolves pins that the deterministic
-// single-turn harness pipeline YAML produced by `kodema thread prompt` is accepted
-// by the real Control Plane pipeline decoder and resolves cleanly through the
-// Engine's subject resolver even when optional inputs are omitted.
+func (c *captureTurnTransport) PublishThreadFrame(_ context.Context, opts client.ThreadPublishOptions) (api.ThreadPublishResult, error) {
+	c.published = append(c.published, opts)
+	return api.ThreadPublishResult{
+		ID:             opts.Request.ID,
+		Seq:            1,
+		TS:             time.Date(2026, 12, 8, 0, 0, 1, 0, time.UTC),
+		DeliveryStatus: api.ThreadDeliveryStatusDelivered,
+		Turns: []api.ThreadTurnOutcome{{
+			ServiceID: "opencode-shop",
+			TurnID:    "turn-1",
+			Status:    api.ThreadTurnStatusQueued,
+		}},
+	}, nil
+}
+
+func (c *captureTurnTransport) StreamThread(_ context.Context, _ client.ThreadStreamRequest) (client.ThreadStream, error) {
+	return nil, io.EOF
+}
+
+// TestTaskPromptSingleTurnPipelineDecodesAndResolves pins that `kodema thread prompt`
+// without `--pipeline` sends ONE durable room prompt frame with explicit
+// `service/<id>` mention and `mode=plan`, and NEVER synthesizes a pipeline or
+// starts an execution.
 func TestTaskPromptSingleTurnPipelineDecodesAndResolves(t *testing.T) {
 	tr := &captureTurnTransport{}
 	var out, errOut bytes.Buffer
@@ -71,31 +82,17 @@ func TestTaskPromptSingleTurnPipelineDecodesAndResolves(t *testing.T) {
 	if code != cli.ExitSuccess {
 		t.Fatalf("task prompt exit = %d; stderr=%q", code, errOut.String())
 	}
-
-	if err := tr.applyReq.Validate(); err != nil {
-		t.Fatalf("pipeline.apply request invalid: %v", err)
+	if len(tr.legacyOps) != 0 {
+		t.Fatalf("unexpected legacy synthetic pipeline operations: %v", tr.legacyOps)
 	}
-	decoded, err := pipeline.Decode(tr.applyReq.YAML, pipeline.DefaultLimits)
-	if err != nil {
-		t.Fatalf("pipeline.Decode rejected generated turn YAML: %v\nYAML:\n%s", err, string(tr.applyReq.YAML))
+	if len(tr.published) != 1 {
+		t.Fatalf("published frames = %d; want 1", len(tr.published))
 	}
-	if len(decoded.Actions) != 1 || decoded.Actions[0].Request == nil {
-		t.Fatalf("decoded actions = %+v; want 1 request action", decoded.Actions)
+	req := tr.published[0].Request
+	if req.Kind != api.ThreadKindPrompt || req.Meta["mode"] != "plan" {
+		t.Fatalf("published request = %+v; want prompt with mode=plan", req)
 	}
-	action := decoded.Actions[0]
-	if action.Request.Assignment != "service/opencode-shop" {
-		t.Fatalf("request assignment = %q; want service/opencode-shop", action.Request.Assignment)
-	}
-
-	resolved, err := definition.ResolveSubject(action.Request.Subject, tr.startReq.Inputs, nil)
-	if err != nil {
-		t.Fatalf("ResolveSubject failed with CLI-supplied inputs %+v: %v", tr.startReq.Inputs, err)
-	}
-	fields := resolved.Fields()
-	if fields["mode"].Literal != "plan" {
-		t.Fatalf("resolved mode = %q; want plan", fields["mode"].Literal)
-	}
-	if fields["repository"].Literal != "" || fields["base_ref"].Literal != "" || fields["session"].Literal != "" {
-		t.Fatalf("optional fields = %+v; want empty literals when omitted", fields)
+	if len(req.Mentions) != 1 || req.Mentions[0] != "service/opencode-shop" {
+		t.Fatalf("mentions = %v; want [service/opencode-shop]", req.Mentions)
 	}
 }
