@@ -198,18 +198,23 @@ func newSharedBudgetTracker(
 	if clock != nil {
 		tracker.SetClock(clock.Now)
 	}
-	if executor != nil && reader.scanner != nil && clock != nil && newEventID != nil {
-		tracker.SetReservationStore(
-			gateway.StoreBudgetReservationStore{Executor: executor, Scanner: reader.scanner},
-			clock.Now,
-			func() (string, error) {
-				evID, err := newEventID()
-				if err != nil {
-					return "", err
-				}
-				return "bres-" + string(evID), nil
-			},
-		)
+	if executor != nil && clock != nil && newEventID != nil {
+		newReservationID := func() (string, error) {
+			evID, err := newEventID()
+			if err != nil {
+				return "", err
+			}
+			return "bres-" + string(evID), nil
+		}
+		if atomicStore, ok := executor.(gateway.AtomicBudgetReservationStore); ok {
+			tracker.SetAtomicReservationStore(atomicStore, clock.Now, newReservationID)
+		} else if reader.scanner != nil {
+			tracker.SetReservationStore(
+				gateway.StoreBudgetReservationStore{Executor: executor, Scanner: reader.scanner},
+				clock.Now,
+				newReservationID,
+			)
+		}
 	}
 	return tracker, nil
 }

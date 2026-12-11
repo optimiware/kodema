@@ -289,20 +289,58 @@ type budgetGate struct {
 	refs int
 }
 
+// BudgetHold represents one admitted in-flight budget reservation and optional
+// local concurrency gate. Exactly one terminal transition (Reconcile after
+// upstream contact + usage persistence, or Release on pre-dispatch abort)
+// executes once; further calls are idempotent no-ops.
+type BudgetHold struct {
+	once   sync.Once
+	finish func(state string)
+}
+
+// Reconcile marks the reservation reconciled after upstream contact completes
+// and usage is persisted, and releases any local concurrency gate.
+func (h *BudgetHold) Reconcile() {
+	if h == nil {
+		return
+	}
+	h.once.Do(func() {
+		if h.finish != nil {
+			h.finish("reconciled")
+		}
+	})
+}
+
+// Release marks the reservation released when a call aborts before contacting
+// any upstream provider, and releases any local concurrency gate.
+func (h *BudgetHold) Release() {
+	if h == nil {
+		return
+	}
+	h.once.Do(func() {
+		if h.finish != nil {
+			h.finish("released")
+		}
+	})
+}
+
 // BudgetTracker enforces active LLM token and USD spend budgets across both
 // the non-streaming model gateway and the streaming /llm/{provider}/* proxy.
-// Concurrent calls within the same budgeted execution or task scope are
-// serialized through a context-aware per-scope gate until usage is persisted,
-// preventing concurrent requests from racing past the budget.
+// When an AtomicBudgetReservationStore is attached, usage + active holds +
+// reservation insertion are serialized atomically in one short persistent
+// transaction that commits before dialing upstream. Without an atomic store,
+// concurrent calls on the same replica are serialized through a context-aware
+// per-scope gate until usage is persisted.
 type BudgetTracker struct {
-	config        BudgetConfig
-	scopedPricing map[scopedPricingKey]ModelPricing
-	globalPricing map[string]ModelPricing
-	reader        BudgetReader
-	events        BudgetEventRecorder
-	reservations  BudgetReservationStore
-	clock         func() time.Time
-	newID         func() (string, error)
+	config             BudgetConfig
+	scopedPricing      map[scopedPricingKey]ModelPricing
+	globalPricing      map[string]ModelPricing
+	reader             BudgetReader
+	events             BudgetEventRecorder
+	atomicReservations AtomicBudgetReservationStore
+	reservations       BudgetReservationStore
+	clock              func() time.Time
+	newID              func() (string, error)
 
 	mu    sync.Mutex
 	gates map[string]*budgetGate
@@ -331,8 +369,28 @@ func (tracker *BudgetTracker) SetClockIfUnset(clock func() time.Time) {
 	}
 }
 
-// SetReservationStore attaches a persistent cross-replica reservation store
+// SetAtomicReservationStore attaches an atomic cross-replica reservation store
 // and deterministic clock/ID source to tracker.
+func (tracker *BudgetTracker) SetAtomicReservationStore(store AtomicBudgetReservationStore, clock func() time.Time, newID func() (string, error)) {
+	if tracker == nil {
+		return
+	}
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	tracker.atomicReservations = store
+	tracker.reservations = nil
+	if clock != nil {
+		tracker.clock = clock
+	}
+	if newID != nil {
+		tracker.newID = newID
+	}
+}
+
+// SetReservationStore attaches a persistent cross-replica reservation store
+// and deterministic clock/ID source to tracker. If store (or the Executor
+// inside StoreBudgetReservationStore) also implements
+// AtomicBudgetReservationStore, atomic TryReserve is used automatically.
 func (tracker *BudgetTracker) SetReservationStore(store BudgetReservationStore, clock func() time.Time, newID func() (string, error)) {
 	if tracker == nil {
 		return
@@ -340,6 +398,21 @@ func (tracker *BudgetTracker) SetReservationStore(store BudgetReservationStore, 
 	tracker.mu.Lock()
 	defer tracker.mu.Unlock()
 	tracker.reservations = store
+	tracker.atomicReservations = nil
+	switch typed := store.(type) {
+	case AtomicBudgetReservationStore:
+		tracker.atomicReservations = typed
+	case StoreBudgetReservationStore:
+		if atomicStore, ok := typed.Executor.(AtomicBudgetReservationStore); ok {
+			tracker.atomicReservations = atomicStore
+		}
+	case *StoreBudgetReservationStore:
+		if typed != nil {
+			if atomicStore, ok := typed.Executor.(AtomicBudgetReservationStore); ok {
+				tracker.atomicReservations = atomicStore
+			}
+		}
+	}
 	if clock != nil {
 		tracker.clock = clock
 	}
@@ -349,8 +422,13 @@ func (tracker *BudgetTracker) SetReservationStore(store BudgetReservationStore, 
 }
 
 func (tracker *BudgetTracker) now() time.Time {
-	if tracker != nil && tracker.clock != nil {
-		return tracker.clock().UTC()
+	if tracker != nil {
+		tracker.mu.Lock()
+		clk := tracker.clock
+		tracker.mu.Unlock()
+		if clk != nil {
+			return clk().UTC()
+		}
 	}
 	return time.Now().UTC()
 }
@@ -405,27 +483,44 @@ func NewBudgetTracker(config BudgetConfig, models []ModelConfig, reader BudgetRe
 	}, nil
 }
 
-// CheckAndAcquire evaluates active action, execution, and task LLM budgets
-// before dialing an upstream provider. When a budget applies, it holds a
-// per-scope concurrency gate until the returned release function is invoked
-// (after model_usage is persisted). Task sibling execution IDs are refreshed
-// after acquiring the gate so concurrent sibling executions cannot race past
-// a shared task budget. When a limit is reached or exceeded, it records an
-// attributable budget_exceeded event, releases the gate immediately, and
-// returns a typed fault.BudgetExceeded error.
+// CheckAndAcquire evaluates active action, execution, turn, and thread LLM
+// budgets before dialing an upstream provider. It delegates to Acquire and
+// returns an idempotent release function that reconciles the reservation (and
+// releases any local gate) once invoked.
 func (tracker *BudgetTracker) CheckAndAcquire(ctx context.Context, req BudgetCheckRequest) (func(), error) {
 	noop := func() {}
-	if tracker == nil || tracker.reader == nil {
+	hold, err := tracker.Acquire(ctx, req)
+	if err != nil {
+		return noop, err
+	}
+	if hold == nil {
 		return noop, nil
+	}
+	return hold.Reconcile, nil
+}
+
+// Acquire evaluates active action, execution, turn, and rolling thread LLM
+// budgets before dialing an upstream provider and returns a BudgetHold whose
+// terminal transition (Reconcile after upstream contact + usage persistence, or
+// Release on pre-dispatch abort) runs at most once.
+//
+// When an AtomicBudgetReservationStore is configured, usage inspection, active
+// reservation inspection, limit evaluation, and reservation insertion execute
+// in ONE short persistent transaction that commits BEFORE Acquire returns and
+// BEFORE dialing any upstream provider. Persistence or ID allocation failures
+// fail strictly closed with fault.DependencyUnavailable.
+func (tracker *BudgetTracker) Acquire(ctx context.Context, req BudgetCheckRequest) (*BudgetHold, error) {
+	if tracker == nil || tracker.reader == nil {
+		return nil, nil
 	}
 	if req.ExecutionID != "" && req.TurnID != "" {
-		return noop, fault.New(fault.InvalidInput, "budget check cannot attribute both execution_id and turn_id")
+		return nil, fault.New(fault.InvalidInput, "budget check cannot attribute both execution_id and turn_id")
 	}
 	if req.ExecutionID == "" && req.TurnID == "" {
-		return noop, nil
+		return nil, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return noop, deadlineFault()
+		return nil, deadlineFault()
 	}
 
 	var execCtx ExecutionBudgetContext
@@ -434,12 +529,12 @@ func (tracker *BudgetTracker) CheckAndAcquire(ctx context.Context, req BudgetChe
 		execCtx, err = tracker.reader.ReadExecutionBudget(ctx, req.Scope, req.ExecutionID, req.ActionID)
 		if err != nil {
 			if ctx.Err() != nil {
-				return noop, deadlineFault()
+				return nil, deadlineFault()
 			}
 			if _, ok := fault.ClassOf(err); ok {
-				return noop, err
+				return nil, err
 			}
-			return noop, fault.Wrap(fault.DependencyUnavailable, "execution budget metadata is unavailable", err)
+			return nil, fault.Wrap(fault.DependencyUnavailable, "execution budget metadata is unavailable", err)
 		}
 	}
 	threadID := req.ThreadID
@@ -464,7 +559,91 @@ func (tracker *BudgetTracker) CheckAndAcquire(ctx context.Context, req BudgetChe
 		taskLimit = tracker.config.DefaultThread
 	}
 	if !actionLimit.Active() && !execLimit.Active() && !turnLimit.Active() && !taskLimit.Active() {
-		return noop, nil
+		return nil, nil
+	}
+
+	actionCostActive := req.ExecutionID != "" && req.ActionID != "" && actionLimit.MaxCostUSD > 0
+	execCostActive := req.ExecutionID != "" && execLimit.MaxCostUSD > 0
+	turnCostActive := req.TurnID != "" && turnLimit.MaxCostUSD > 0
+	taskCostActive := threadID != "" && taskLimit.MaxCostUSD > 0
+	anyCostActive := actionCostActive || execCostActive || turnCostActive || taskCostActive
+	if anyCostActive {
+		if _, ok := tracker.lookupPricing(req.Scope, req.Model, req.UpstreamModel); !ok {
+			return nil, fault.New(fault.UnsupportedCapability,
+				fmt.Sprintf("cost budget enforcement cannot price model %q: no matching pricing rate is configured %s", req.Model, missingPricingHint(req.Model)))
+		}
+	}
+
+	tracker.mu.Lock()
+	atomicStore := tracker.atomicReservations
+	resStore := tracker.reservations
+	newIDFn := tracker.newID
+	tracker.mu.Unlock()
+
+	plan := budgetEvalPlan{
+		req:              req,
+		threadID:         threadID,
+		actionLimit:      actionLimit,
+		execLimit:        execLimit,
+		turnLimit:        turnLimit,
+		taskLimit:        taskLimit,
+		actionCostActive: actionCostActive,
+		execCostActive:   execCostActive,
+		turnCostActive:   turnCostActive,
+		taskCostActive:   taskCostActive,
+		anyCostActive:    anyCostActive,
+	}
+
+	if atomicStore != nil {
+		if newIDFn == nil {
+			return nil, fault.New(fault.DependencyUnavailable, "budget reservation identity source is not configured")
+		}
+		now := tracker.now()
+		atomicReq := AtomicReserveRequest{
+			Scope:                   req.Scope,
+			ThreadID:                threadID,
+			ExecutionID:             req.ExecutionID,
+			ActionID:                req.ActionID,
+			TurnID:                  req.TurnID,
+			IncludeThreadExecutions: threadID != "" && taskLimit.Active(),
+			Now:                     now,
+		}
+		var (
+			evalErr       error
+			exceededEvent *BudgetExceededEvent
+		)
+		reserved, tryErr := atomicStore.TryReserve(ctx, atomicReq, func(snap BudgetUsageSnapshot) (BudgetReservation, error) {
+			res, ev, err := tracker.evaluateSnapshot(plan, snap, now, newIDFn)
+			if err != nil {
+				evalErr = err
+				exceededEvent = ev
+				return BudgetReservation{}, err
+			}
+			return res, nil
+		})
+		if exceededEvent != nil {
+			tracker.emitExceeded(ctx, *exceededEvent)
+		}
+		if evalErr != nil {
+			return nil, evalErr
+		}
+		if tryErr != nil {
+			if ctx.Err() != nil {
+				return nil, deadlineFault()
+			}
+			return nil, fault.Wrap(fault.DependencyUnavailable, "budget reservation could not be persisted", tryErr)
+		}
+		if reserved.ID == "" {
+			return nil, fault.New(fault.DependencyUnavailable, "budget reservation store returned an empty reservation id")
+		}
+		reservationID := reserved.ID
+		return &BudgetHold{
+			finish: func(state string) {
+				cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = atomicStore.CompleteReservation(cleanupCtx, req.Scope, reservationID, state, tracker.now())
+			},
+		}, nil
 	}
 
 	var gateKey string
@@ -478,20 +657,12 @@ func (tracker *BudgetTracker) CheckAndAcquire(ctx context.Context, req BudgetChe
 	}
 	releaseGate, err := tracker.acquireGate(ctx, gateKey)
 	if err != nil {
-		return noop, err
+		return nil, err
 	}
 
-	actionCostActive := req.ExecutionID != "" && req.ActionID != "" && actionLimit.MaxCostUSD > 0
-	execCostActive := req.ExecutionID != "" && execLimit.MaxCostUSD > 0
-	turnCostActive := req.TurnID != "" && turnLimit.MaxCostUSD > 0
-	taskCostActive := threadID != "" && taskLimit.MaxCostUSD > 0
-	anyCostActive := actionCostActive || execCostActive || turnCostActive || taskCostActive
-	if anyCostActive {
-		if _, ok := tracker.lookupPricing(req.Scope, req.Model, req.UpstreamModel); !ok {
-			releaseGate()
-			return noop, fault.New(fault.UnsupportedCapability,
-				fmt.Sprintf("cost budget enforcement cannot price model %q: no matching pricing rate is configured %s", req.Model, missingPricingHint(req.Model)))
-		}
+	if resStore != nil && newIDFn == nil {
+		releaseGate()
+		return nil, fault.New(fault.DependencyUnavailable, "budget reservation identity source is not configured")
 	}
 
 	// Collect all relevant usage rows (execution, sibling executions, turn, and
@@ -517,12 +688,12 @@ func (tracker *BudgetTracker) CheckAndAcquire(ctx context.Context, req BudgetChe
 			if err != nil {
 				releaseGate()
 				if ctx.Err() != nil {
-					return noop, deadlineFault()
+					return nil, deadlineFault()
 				}
 				if _, ok := fault.ClassOf(err); ok {
-					return noop, err
+					return nil, err
 				}
-				return noop, fault.Wrap(fault.DependencyUnavailable, "task sibling executions could not be read for budget enforcement", err)
+				return nil, fault.Wrap(fault.DependencyUnavailable, "task sibling executions could not be read for budget enforcement", err)
 			}
 			if len(siblings) == 0 {
 				siblings = execCtx.SiblingExecutions
@@ -533,12 +704,12 @@ func (tracker *BudgetTracker) CheckAndAcquire(ctx context.Context, req BudgetChe
 		if err != nil {
 			releaseGate()
 			if ctx.Err() != nil {
-				return noop, deadlineFault()
+				return nil, deadlineFault()
 			}
 			if _, ok := fault.ClassOf(err); ok {
-				return noop, err
+				return nil, err
 			}
-			return noop, fault.Wrap(fault.DependencyUnavailable, "model usage totals could not be read for budget enforcement", err)
+			return nil, fault.Wrap(fault.DependencyUnavailable, "model usage totals could not be read for budget enforcement", err)
 		}
 		appendUnique(execRows)
 	}
@@ -548,7 +719,7 @@ func (tracker *BudgetTracker) CheckAndAcquire(ctx context.Context, req BudgetChe
 			turnRows, err := extReader.ReadTurnUsageTotals(ctx, req.Scope, req.TurnID)
 			if err != nil {
 				releaseGate()
-				return noop, fault.Wrap(fault.DependencyUnavailable, "turn usage totals could not be read for budget enforcement", err)
+				return nil, fault.Wrap(fault.DependencyUnavailable, "turn usage totals could not be read for budget enforcement", err)
 			}
 			appendUnique(turnRows)
 		}
@@ -556,13 +727,88 @@ func (tracker *BudgetTracker) CheckAndAcquire(ctx context.Context, req BudgetChe
 			threadRows, err := extReader.ReadThreadUsageTotals(ctx, req.Scope, threadID)
 			if err != nil {
 				releaseGate()
-				return noop, fault.Wrap(fault.DependencyUnavailable, "thread usage totals could not be read for budget enforcement", err)
+				return nil, fault.Wrap(fault.DependencyUnavailable, "thread usage totals could not be read for budget enforcement", err)
 			}
 			appendUnique(threadRows)
 		}
 	}
 
 	now := tracker.now()
+	var activeRes []BudgetReservation
+	if resStore != nil {
+		var resErr error
+		activeRes, resErr = resStore.ListActiveReservations(ctx, req.Scope, threadID, req.ExecutionID, req.TurnID, now)
+		if resErr != nil {
+			releaseGate()
+			return nil, fault.Wrap(fault.DependencyUnavailable, "budget reservations could not be read", resErr)
+		}
+	}
+
+	var idAlloc func() (string, error)
+	if resStore != nil {
+		idAlloc = newIDFn
+	}
+	res, exceededEvent, evalErr := tracker.evaluateSnapshot(plan, BudgetUsageSnapshot{
+		Usage:              rows,
+		ActiveReservations: activeRes,
+	}, now, idAlloc)
+	if exceededEvent != nil {
+		tracker.emitExceeded(ctx, *exceededEvent)
+	}
+	if evalErr != nil {
+		releaseGate()
+		return nil, evalErr
+	}
+
+	var reservationID string
+	if resStore != nil {
+		if err := resStore.CreateReservation(ctx, res, now); err != nil {
+			releaseGate()
+			if ctx.Err() != nil {
+				return nil, deadlineFault()
+			}
+			return nil, fault.Wrap(fault.DependencyUnavailable, "budget reservation could not be persisted", err)
+		}
+		reservationID = res.ID
+	}
+
+	return &BudgetHold{
+		finish: func(state string) {
+			if resStore != nil && reservationID != "" {
+				cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = resStore.CompleteReservation(cleanupCtx, req.Scope, reservationID, state, tracker.now())
+				cancel()
+			}
+			releaseGate()
+		},
+	}, nil
+}
+
+type budgetEvalPlan struct {
+	req              BudgetCheckRequest
+	threadID         id.ThreadID
+	actionLimit      BudgetLimits
+	execLimit        BudgetLimits
+	turnLimit        BudgetLimits
+	taskLimit        BudgetLimits
+	actionCostActive bool
+	execCostActive   bool
+	turnCostActive   bool
+	taskCostActive   bool
+	anyCostActive    bool
+}
+
+// evaluateSnapshot is a pure budget evaluation over a consistent point-in-time
+// usage + active reservation snapshot. It performs NO store I/O so it is safe
+// to invoke inside an atomic reservation transaction.
+func (tracker *BudgetTracker) evaluateSnapshot(
+	plan budgetEvalPlan,
+	snap BudgetUsageSnapshot,
+	now time.Time,
+	newIDFn func() (string, error),
+) (BudgetReservation, *BudgetExceededEvent, error) {
+	req := plan.req
+	threadID := plan.threadID
 	threadCutoff := now.Add(-tracker.threadWindow())
 
 	var (
@@ -575,7 +821,15 @@ func (tracker *BudgetTracker) CheckAndAcquire(ctx context.Context, req BudgetChe
 		taskTokens    int64
 		taskCostUSD   float64
 	)
-	for _, row := range rows {
+
+	seenUsage := make(map[string]struct{}, len(snap.Usage))
+	for _, row := range snap.Usage {
+		if row.ID != "" {
+			if _, dup := seenUsage[row.ID]; dup {
+				continue
+			}
+			seenUsage[row.ID] = struct{}{}
+		}
 		prompt := clampNonNegative(row.PromptTokens)
 		completion := clampNonNegative(row.CompletionTokens)
 		tokens := clampNonNegative(row.TotalTokens)
@@ -594,12 +848,11 @@ func (tracker *BudgetTracker) CheckAndAcquire(ctx context.Context, req BudgetChe
 		inAction := inExec && req.ActionID != "" && row.ActionID == req.ActionID
 		inTurn := req.TurnID != "" && row.TurnID == req.TurnID
 		inThreadWindow := threadID != "" && (row.RecordedAt.IsZero() || !row.RecordedAt.Before(threadCutoff))
-		rowNeedsPrice := (inAction && actionCostActive) || (inExec && execCostActive) || (inTurn && turnCostActive) || (inThreadWindow && taskCostActive)
+		rowNeedsPrice := (inAction && plan.actionCostActive) || (inExec && plan.execCostActive) || (inTurn && plan.turnCostActive) || (inThreadWindow && plan.taskCostActive)
 
 		cost, priced := tracker.costUSD(req.Scope, row.Model, row.UpstreamModel, prompt, completion)
 		if !priced && rowNeedsPrice && (prompt > 0 || completion > 0) {
-			releaseGate()
-			return noop, fault.New(fault.UnsupportedCapability,
+			return BudgetReservation{}, nil, fault.New(fault.UnsupportedCapability,
 				fmt.Sprintf("cost budget enforcement cannot price recorded usage for model %q: no matching pricing rate is configured %s", row.Model, missingPricingHint(row.Model)))
 		}
 
@@ -621,55 +874,62 @@ func (tracker *BudgetTracker) CheckAndAcquire(ctx context.Context, req BudgetChe
 		}
 	}
 
-	// Include persistent active reservations across all replicas so concurrent
-	// requests on separate instances cannot race past shared limits.
-	tracker.mu.Lock()
-	resStore := tracker.reservations
-	newIDFn := tracker.newID
-	tracker.mu.Unlock()
-	if resStore != nil {
-		activeRes, resErr := resStore.ListActiveReservations(ctx, req.Scope, threadID, req.ExecutionID, req.TurnID, now)
-		if resErr != nil {
-			releaseGate()
-			return noop, fault.Wrap(fault.DependencyUnavailable, "budget reservations could not be read", resErr)
+	seenRes := make(map[string]struct{}, len(snap.ActiveReservations))
+	for _, res := range snap.ActiveReservations {
+		if res.ID != "" {
+			if _, dup := seenRes[res.ID]; dup {
+				continue
+			}
+			seenRes[res.ID] = struct{}{}
 		}
-		for _, res := range activeRes {
-			resCost := float64(res.ReservedCostMicros) / 1_000_000.0
-			if threadID != "" && res.ThreadID == threadID {
-				taskTokens = saturatingAddInt64(taskTokens, res.ReservedTokens)
-				taskCostUSD = safeAddCostUSD(taskCostUSD, resCost)
+		if !res.LeaseExpiresAt.IsZero() && !now.Before(res.LeaseExpiresAt) {
+			continue
+		}
+		resTokens := clampNonNegative(res.ReservedTokens)
+		resCost := float64(clampNonNegative(res.ReservedCostMicros)) / 1_000_000.0
+		if threadID != "" && (res.ThreadID == threadID || (plan.taskLimit.Active() && res.ThreadID == "" && res.ExecutionID != "")) {
+			taskTokens = saturatingAddInt64(taskTokens, resTokens)
+			taskCostUSD = safeAddCostUSD(taskCostUSD, resCost)
+		}
+		if req.ExecutionID != "" && res.ExecutionID == req.ExecutionID {
+			execTokens = saturatingAddInt64(execTokens, resTokens)
+			execCostUSD = safeAddCostUSD(execCostUSD, resCost)
+			if req.ActionID != "" && res.ActionID == req.ActionID {
+				actionTokens = saturatingAddInt64(actionTokens, resTokens)
+				actionCostUSD = safeAddCostUSD(actionCostUSD, resCost)
 			}
-			if req.ExecutionID != "" && res.ExecutionID == req.ExecutionID {
-				execTokens = saturatingAddInt64(execTokens, res.ReservedTokens)
-				execCostUSD = safeAddCostUSD(execCostUSD, resCost)
-				if req.ActionID != "" && res.ActionID == req.ActionID {
-					actionTokens = saturatingAddInt64(actionTokens, res.ReservedTokens)
-					actionCostUSD = safeAddCostUSD(actionCostUSD, resCost)
-				}
-			}
-			if req.TurnID != "" && res.TurnID == req.TurnID {
-				turnTokens = saturatingAddInt64(turnTokens, res.ReservedTokens)
-				turnCostUSD = safeAddCostUSD(turnCostUSD, resCost)
-			}
+		}
+		if req.TurnID != "" && res.TurnID == req.TurnID {
+			turnTokens = saturatingAddInt64(turnTokens, resTokens)
+			turnCostUSD = safeAddCostUSD(turnCostUSD, resCost)
 		}
 	}
 
-	checkScope := func(scopeKind string, enabled, costActive bool, usedTokens int64, usedCostUSD float64, limits BudgetLimits) error {
+	requestedTokens := clampNonNegative(req.EstimatedTokens)
+	requestedCostUSD := finiteNonNegativeFloat(req.EstimatedCostUSD)
+
+	checkScope := func(scopeKind string, enabled, costActive bool, usedTokens int64, usedCostUSD float64, limits BudgetLimits) (*BudgetExceededEvent, error) {
 		if !enabled {
-			return nil
+			return nil, nil
 		}
 		var limitKind, message string
 		switch {
 		case limits.MaxTokens > 0 && usedTokens >= limits.MaxTokens:
 			limitKind = "tokens"
 			message = fmt.Sprintf("%s LLM token budget exceeded (%d/%d tokens used)", scopeKind, usedTokens, limits.MaxTokens)
+		case limits.MaxTokens > 0 && requestedTokens > 0 && saturatingAddInt64(usedTokens, requestedTokens) > limits.MaxTokens:
+			limitKind = "tokens"
+			message = fmt.Sprintf("%s LLM token budget exceeded (%d used + %d requested > %d tokens)", scopeKind, usedTokens, requestedTokens, limits.MaxTokens)
 		case costActive && costExceeded(usedCostUSD, limits.MaxCostUSD):
 			limitKind = "cost_usd"
 			message = fmt.Sprintf("%s LLM cost budget exceeded ($%.4f/$%.4f USD used)", scopeKind, finiteNonNegativeFloat(usedCostUSD), limits.MaxCostUSD)
+		case costActive && requestedCostUSD > 0 && safeAddCostUSD(usedCostUSD, requestedCostUSD) > limits.MaxCostUSD:
+			limitKind = "cost_usd"
+			message = fmt.Sprintf("%s LLM cost budget exceeded ($%.4f used + $%.4f requested > $%.4f USD)", scopeKind, finiteNonNegativeFloat(usedCostUSD), requestedCostUSD, limits.MaxCostUSD)
 		default:
-			return nil
+			return nil, nil
 		}
-		tracker.emitExceeded(ctx, BudgetExceededEvent{
+		ev := &BudgetExceededEvent{
 			Scope:       req.Scope,
 			PrincipalID: req.PrincipalID,
 			ExecutionID: req.ExecutionID,
@@ -683,67 +943,57 @@ func (tracker *BudgetTracker) CheckAndAcquire(ctx context.Context, req BudgetChe
 			MaxTokens:   limits.MaxTokens,
 			UsedCostUSD: usedCostUSD,
 			MaxCostUSD:  limits.MaxCostUSD,
-		})
-		releaseGate()
-		return fault.New(fault.BudgetExceeded, message)
+		}
+		return ev, fault.New(fault.BudgetExceeded, message)
 	}
 
-	if err := checkScope("action", req.ExecutionID != "" && req.ActionID != "", actionCostActive, actionTokens, actionCostUSD, actionLimit); err != nil {
-		return noop, err
+	if ev, err := checkScope("action", req.ExecutionID != "" && req.ActionID != "", plan.actionCostActive, actionTokens, actionCostUSD, plan.actionLimit); err != nil {
+		return BudgetReservation{}, ev, err
 	}
-	if err := checkScope("execution", req.ExecutionID != "", execCostActive, execTokens, execCostUSD, execLimit); err != nil {
-		return noop, err
+	if ev, err := checkScope("execution", req.ExecutionID != "", plan.execCostActive, execTokens, execCostUSD, plan.execLimit); err != nil {
+		return BudgetReservation{}, ev, err
 	}
-	if err := checkScope("turn", req.TurnID != "", turnCostActive, turnTokens, turnCostUSD, turnLimit); err != nil {
-		return noop, err
+	if ev, err := checkScope("turn", req.TurnID != "", plan.turnCostActive, turnTokens, turnCostUSD, plan.turnLimit); err != nil {
+		return BudgetReservation{}, ev, err
 	}
-	if err := checkScope("thread", threadID != "", taskCostActive, taskTokens, taskCostUSD, taskLimit); err != nil {
-		return noop, err
+	if ev, err := checkScope("thread", threadID != "", plan.taskCostActive, taskTokens, taskCostUSD, plan.taskLimit); err != nil {
+		return BudgetReservation{}, ev, err
 	}
 
-	var reservationID string
-	if resStore != nil && newIDFn != nil {
-		if rid, idErr := newIDFn(); idErr == nil && rid != "" {
-			estTokens := req.EstimatedTokens
-			if estTokens <= 0 {
-				estTokens = DefaultReservationTokens
-			}
-			estCostUSD := req.EstimatedCostUSD
-			if estCostUSD <= 0 && anyCostActive {
-				if c, ok := tracker.costUSD(req.Scope, req.Model, req.UpstreamModel, estTokens, 0); ok {
-					estCostUSD = c
-				}
-			}
-			costMicros := int64(math.Ceil(finiteNonNegativeFloat(estCostUSD) * 1_000_000.0))
-			res := BudgetReservation{
-				ID:                 rid,
-				Scope:              req.Scope,
-				ThreadID:           threadID,
-				ExecutionID:        req.ExecutionID,
-				ActionID:           req.ActionID,
-				TurnID:             req.TurnID,
-				ReservedTokens:     estTokens,
-				ReservedCostMicros: costMicros,
-				State:              "active",
-				LeaseExpiresAt:     now.Add(DefaultBudgetReservationLease),
-			}
-			if err := resStore.CreateReservation(ctx, res, now); err == nil {
-				reservationID = rid
-			}
+	if newIDFn == nil {
+		return BudgetReservation{}, nil, nil
+	}
+	rid, idErr := newIDFn()
+	if idErr != nil {
+		return BudgetReservation{}, nil, fault.Wrap(fault.DependencyUnavailable, "budget reservation identity could not be allocated", idErr)
+	}
+	if rid == "" {
+		return BudgetReservation{}, nil, fault.New(fault.DependencyUnavailable, "budget reservation identity source returned an empty id")
+	}
+
+	estTokens := requestedTokens
+	if estTokens <= 0 {
+		estTokens = DefaultReservationTokens
+	}
+	estCostUSD := requestedCostUSD
+	if estCostUSD <= 0 && plan.anyCostActive {
+		if c, ok := tracker.costUSD(req.Scope, req.Model, req.UpstreamModel, estTokens, 0); ok {
+			estCostUSD = c
 		}
 	}
-
-	var releaseOnce sync.Once
-	return func() {
-		releaseOnce.Do(func() {
-			if resStore != nil && reservationID != "" {
-				cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_ = resStore.CompleteReservation(cleanupCtx, req.Scope, reservationID, "reconciled", tracker.now())
-				cancel()
-			}
-			releaseGate()
-		})
-	}, nil
+	costMicros := int64(math.Ceil(finiteNonNegativeFloat(estCostUSD) * 1_000_000.0))
+	return BudgetReservation{
+		ID:                 rid,
+		Scope:              req.Scope,
+		ThreadID:           threadID,
+		ExecutionID:        req.ExecutionID,
+		ActionID:           req.ActionID,
+		TurnID:             req.TurnID,
+		ReservedTokens:     estTokens,
+		ReservedCostMicros: costMicros,
+		State:              "active",
+		LeaseExpiresAt:     now.Add(DefaultBudgetReservationLease),
+	}, nil, nil
 }
 
 func (tracker *BudgetTracker) acquireGate(ctx context.Context, key string) (func(), error) {
@@ -1125,8 +1375,11 @@ func (s StoreBudgetReservationStore) ListActiveReservations(
 	turnID string,
 	now time.Time,
 ) ([]BudgetReservation, error) {
-	if s.Scanner == nil || !scope.ProjectScoped() {
-		return nil, nil
+	if s.Scanner == nil {
+		return nil, fault.New(fault.DependencyUnavailable, "budget reservation scanner is not configured")
+	}
+	if !scope.ProjectScoped() {
+		return nil, fault.New(fault.InvalidInput, "budget reservation requires a project scope")
 	}
 	var out []BudgetReservation
 	var after string
@@ -1181,7 +1434,7 @@ func (s StoreBudgetReservationStore) ListActiveReservations(
 
 func (s StoreBudgetReservationStore) CreateReservation(ctx context.Context, res BudgetReservation, now time.Time) error {
 	if s.Executor == nil {
-		return nil
+		return fault.New(fault.DependencyUnavailable, "budget reservation executor is not configured")
 	}
 	var threadVal, execVal, actionVal, turnVal any
 	if res.ThreadID != "" {
@@ -1220,7 +1473,7 @@ func (s StoreBudgetReservationStore) CreateReservation(ctx context.Context, res 
 
 func (s StoreBudgetReservationStore) CompleteReservation(ctx context.Context, scope tenancy.Scope, id string, state string, now time.Time) error {
 	if s.Executor == nil {
-		return nil
+		return fault.New(fault.DependencyUnavailable, "budget reservation executor is not configured")
 	}
 	_, err := s.Executor.Execute(ctx, scope, store.Unit{
 		Writes: []store.Write{{
@@ -1288,6 +1541,7 @@ func (recorder *StoreBudgetEventRecorder) RecordBudgetExceeded(ctx context.Conte
 		ExecutionID string  `json:"execution_id"`
 		ActionID    string  `json:"action_id,omitempty"`
 		ThreadID    string  `json:"thread_id,omitempty"`
+		TurnID      string  `json:"turn_id,omitempty"`
 		Model       string  `json:"model,omitempty"`
 		ScopeKind   string  `json:"scope_kind"`
 		LimitKind   string  `json:"limit_kind"`
@@ -1299,6 +1553,7 @@ func (recorder *StoreBudgetEventRecorder) RecordBudgetExceeded(ctx context.Conte
 		ExecutionID: string(ev.ExecutionID),
 		ActionID:    string(ev.ActionID),
 		ThreadID:    string(ev.ThreadID),
+		TurnID:      ev.TurnID,
 		Model:       ev.Model,
 		ScopeKind:   ev.ScopeKind,
 		LimitKind:   ev.LimitKind,
@@ -1311,7 +1566,14 @@ func (recorder *StoreBudgetEventRecorder) RecordBudgetExceeded(ctx context.Conte
 		return err
 	}
 	subjectID := string(ev.ExecutionID)
-	if ev.ScopeKind == "thread" && ev.ThreadID != "" {
+	switch {
+	case ev.ScopeKind == "thread" && ev.ThreadID != "":
+		subjectID = string(ev.ThreadID)
+	case ev.ScopeKind == "turn" && ev.TurnID != "":
+		subjectID = ev.TurnID
+	case subjectID == "" && ev.TurnID != "":
+		subjectID = ev.TurnID
+	case subjectID == "" && ev.ThreadID != "":
 		subjectID = string(ev.ThreadID)
 	}
 	envelope := event.Envelope{

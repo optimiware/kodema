@@ -156,8 +156,10 @@ func (gateway *Gateway) Invoke(ctx context.Context, invocation Invocation) (api.
 	if err := ctx.Err(); err != nil {
 		return api.ChatCompletionResponse{}, deadlineFault()
 	}
+	var budgetHold *BudgetHold
+	var upstreamDispatched bool
 	if current.execution && gateway.budgets != nil {
-		releaseBudget, err := gateway.budgets.CheckAndAcquire(ctx, BudgetCheckRequest{
+		budgetHold, err = gateway.budgets.Acquire(ctx, BudgetCheckRequest{
 			Scope:         scope,
 			PrincipalID:   current.principal.ID,
 			ExecutionID:   current.admitted.ExecutionID,
@@ -168,7 +170,13 @@ func (gateway *Gateway) Invoke(ctx context.Context, invocation Invocation) (api.
 		if err != nil {
 			return api.ChatCompletionResponse{}, err
 		}
-		defer releaseBudget()
+		defer func() {
+			if upstreamDispatched {
+				budgetHold.Reconcile()
+			} else {
+				budgetHold.Release()
+			}
+		}()
 	}
 	credential, err := gateway.resolveSecret(ctx, scope, model.SecretName)
 	if err != nil {
@@ -198,6 +206,7 @@ func (gateway *Gateway) Invoke(ctx context.Context, invocation Invocation) (api.
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Authorization", "Bearer "+credential)
 
+	upstreamDispatched = true
 	response, err := gateway.deps.Transport.RoundTrip(request)
 	if err != nil {
 		if cancelled(ctx, callCtx) {
