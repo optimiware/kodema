@@ -717,15 +717,19 @@ func TestTaskChatLiveThreadRoomRenderingAndSettledReadOnly(t *testing.T) {
 				rpcMu.Lock()
 				rpcOps = append(rpcOps, inv.Operation)
 				rpcMu.Unlock()
-				if inv.Operation == "thread.read" {
+				switch inv.Operation {
+				case "thread.read":
 					body, _ := json.Marshal(api.ThreadReadResult{
 						ThreadID: "task-room-1", Title: "Live room", State: "open",
 						ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-1",
 					})
 					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "turn.list":
+					body, _ := json.Marshal(api.TurnListResult{Turns: []api.TurnView{}})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
 				}
-				t.Fatalf("unexpected RPC %s after settled read-only", inv.Operation)
-				return api.Result{}, nil
+				t.Errorf("unexpected RPC %s after settled read-only", inv.Operation)
+				return api.Result{}, errors.New("unexpected RPC: " + inv.Operation)
 			}},
 			streamFn: func(_ context.Context, _ client.EventStreamRequest) (client.EventStream, error) {
 				return eventStream, nil
@@ -1171,5 +1175,351 @@ func TestThreadChatDisposableTurnsAndTargetedControl(t *testing.T) {
 	if len(controlCalls) != 2 || controlCalls[0].Intent != "steer" || controlCalls[0].TurnID != "turn-9" ||
 		controlCalls[1].Intent != "pause" || controlCalls[1].TurnID != "turn-9" {
 		t.Fatalf("turn.control calls = %+v; want [steer turn-9, pause turn-9]", controlCalls)
+	}
+}
+
+func TestThreadPromptReturnsActualAnswersDelayedDeliveryAndRefusedOutcomes(t *testing.T) {
+	now := time.Date(2026, 12, 11, 13, 0, 0, 0, time.UTC)
+
+	t.Run("fetches_delayed_reply_frame_body_and_reports_refused_targets", func(t *testing.T) {
+		var streamPass atomic.Int32
+		tr := &threadScriptedTransport{
+			streamingScriptedTransport: &streamingScriptedTransport{
+				scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+					switch inv.Operation {
+					case "thread.read":
+						body, _ := json.Marshal(api.ThreadReadResult{
+							ThreadID: "thr-ans-1", Title: "Prompt answers", State: "open",
+							ContentVersion: 1, LifecycleVersion: 1, Initiator: "alice",
+						})
+						return api.Result{Operation: inv.Operation, Body: body}, nil
+					case "turn.read":
+						body, _ := json.Marshal(api.TurnReadResult{
+							Turn: api.TurnView{
+								TurnID: "turn-ans-1", ThreadID: "thr-ans-1", ServiceID: "coder",
+								InvokedBy: "alice", FrameID: "frm-prompt", AdmissionSeq: 1,
+								Mode: "chat", SessionPolicy: "reuse", State: api.TurnStateDone,
+								Version: 3, Attempt: 1, Deadline: now.Add(30 * time.Minute),
+								ReplyFrameID: "turn-reply:turn-ans-1", InputConfirmed: true,
+								CreatedAt: now, UpdatedAt: now,
+							},
+						})
+						return api.Result{Operation: inv.Operation, Body: body}, nil
+					default:
+						t.Errorf("unexpected RPC %s", inv.Operation)
+						return api.Result{}, errors.New("unexpected")
+					}
+				}},
+			},
+			publishFn: func(_ context.Context, opts client.ThreadPublishOptions) (api.ThreadPublishResult, error) {
+				if len(opts.Request.Mentions) != 2 || opts.Request.Mentions[0] != "service/coder" || opts.Request.Mentions[1] != "service/git-svc" {
+					t.Errorf("mentions = %v; want [service/coder service/git-svc]", opts.Request.Mentions)
+				}
+				return api.ThreadPublishResult{
+					ID: opts.Request.ID, Seq: 1, TS: now, DeliveryStatus: api.ThreadDeliveryStatusDelivered,
+					Turns: []api.ThreadTurnOutcome{
+						{ServiceID: "coder", TurnID: "turn-ans-1", Status: api.ThreadTurnStatusQueued},
+						{ServiceID: "git-svc", Status: api.ThreadTurnStatusDenied, Reason: "service lacks agent capability"},
+					},
+				}, nil
+			},
+			threadFn: func(_ context.Context, req client.ThreadStreamRequest) (client.ThreadStream, error) {
+				if req.IncludeLive {
+					t.Errorf("expected IncludeLive=false for reply fetch")
+				}
+				pass := streamPass.Add(1)
+				if pass == 1 {
+					// Simulate delayed delivery: caught_up arrives before the reply frame lands.
+					return newTrackedThreadStream(
+						client.ThreadStreamEvent{Type: api.ThreadSSEEventCaughtUp, CaughtUp: &api.ThreadCaughtUpEvent{LastSeq: 1}},
+					), nil
+				}
+				// Pass 2 resumes after seq 1 and yields the committed reply frame.
+				if req.AfterSeq != 1 {
+					t.Errorf("pass 2 AfterSeq = %d; want 1", req.AfterSeq)
+				}
+				return newTrackedThreadStream(
+					client.ThreadStreamEvent{
+						Type: api.ThreadSSEEventFrame,
+						Frame: &api.ThreadFrame{
+							ID: "turn-reply:turn-ans-1", Seq: 2, TS: now.Add(time.Second),
+							Kind: api.ThreadKindAgent, Author: "service/coder",
+							Body: "The failure was caused by a stale lockfile.",
+							Meta: map[string]string{"turn_id": "turn-ans-1"},
+						},
+					},
+					client.ThreadStreamEvent{Type: api.ThreadSSEEventCaughtUp, CaughtUp: &api.ThreadCaughtUpEvent{LastSeq: 2}},
+				), nil
+			},
+		}
+
+		// JSON mode: includes answer text, all outcomes, refused targets, and exits non-zero because git-svc was refused.
+		ports, out, errOut := testPorts(tr)
+		code := cli.Run(context.Background(), testConfig(),
+			[]string{"thread", "prompt", "thr-ans-1", "--output", "json", "@coder @git-svc Why did CI fail?"},
+			ports,
+		)
+		if code != cli.ExitFailure {
+			t.Fatalf("exit = %d; want ExitFailure when one target refused (stderr=%q stdout=%q)", code, errOut.String(), out.String())
+		}
+		var payload struct {
+			DeliveryStatus string                  `json:"delivery_status"`
+			Outcomes       []api.ThreadTurnOutcome `json:"outcomes"`
+			Refused        []api.ThreadTurnOutcome `json:"refused"`
+			Answers        []struct {
+				TurnID string `json:"turn_id"`
+				Body   string `json:"body"`
+			} `json:"answers"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+			t.Fatalf("decode json %q: %v", out.String(), err)
+		}
+		if len(payload.Outcomes) != 2 || len(payload.Refused) != 1 || payload.Refused[0].ServiceID != "git-svc" {
+			t.Fatalf("unexpected outcomes/refused: %+v", payload)
+		}
+		if len(payload.Answers) != 1 || !strings.Contains(payload.Answers[0].Body, "stale lockfile") {
+			t.Fatalf("answers = %+v; want reply body", payload.Answers)
+		}
+	})
+}
+
+func TestThreadChatGroupedMentionsTargetedCancelAmbiguityAndReconnect(t *testing.T) {
+	now := time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC)
+
+	var (
+		mu             sync.Mutex
+		controlCalls   []api.TurnControlRequest
+		cancelCalls    []api.TurnCancelRequest
+		turnListReqs   []api.TurnListRequest
+		streamAttempts int
+	)
+
+	eventStream := newTrackedEventStream()
+	firstThreadStream := newTrackedThreadStream(
+		client.ThreadStreamEvent{
+			Type: api.ThreadSSEEventFrame,
+			Frame: &api.ThreadFrame{
+				ID: "f-1", Seq: 1, TS: now, Kind: api.ThreadKindChat,
+				Author: "human/bob", Body: "Initial note",
+			},
+		},
+		client.ThreadStreamEvent{Type: api.ThreadSSEEventCaughtUp, CaughtUp: &api.ThreadCaughtUpEvent{LastSeq: 1}},
+	)
+	secondThreadStream := newTrackedThreadStream(
+		client.ThreadStreamEvent{
+			Type: api.ThreadSSEEventFrame,
+			Frame: &api.ThreadFrame{
+				ID: "f-2", Seq: 2, TS: now.Add(time.Second), Kind: api.ThreadKindAgent,
+				Author: "service/reviewer", Body: "Recovered after reconnect!",
+			},
+		},
+		client.ThreadStreamEvent{Type: api.ThreadSSEEventCaughtUp, CaughtUp: &api.ThreadCaughtUpEvent{LastSeq: 2}},
+	)
+	reconnectedCh := make(chan struct{}, 1)
+
+	tr := &threadScriptedTransport{
+		streamingScriptedTransport: &streamingScriptedTransport{
+			scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				switch inv.Operation {
+				case "thread.read":
+					body, _ := json.Marshal(api.ThreadReadResult{
+						ThreadID: "thr-multi-1", Title: "Multiplayer", State: "open",
+						ContentVersion: 1, LifecycleVersion: 1, Initiator: "alice",
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "turn.list":
+					var req api.TurnListRequest
+					_ = json.Unmarshal(inv.Request.Input, &req)
+					mu.Lock()
+					turnListReqs = append(turnListReqs, req)
+					attempt := streamAttempts
+					mu.Unlock()
+					turns := []api.TurnView{
+						{
+							TurnID: "turn-1", ThreadID: "thr-multi-1", ServiceID: "coder",
+							InvokedBy: "alice", FrameID: "frm-1", AdmissionSeq: 1,
+							Mode: "chat", SessionPolicy: "reuse", State: api.TurnStateRunning,
+							Version: 2, Attempt: 1, Deadline: now.Add(30 * time.Minute),
+							CreatedAt: now, UpdatedAt: now,
+						},
+					}
+					if attempt >= 2 {
+						turns = append(turns, api.TurnView{
+							TurnID: "turn-2", ThreadID: "thr-multi-1", ServiceID: "reviewer",
+							InvokedBy: "alice", FrameID: "frm-1", AdmissionSeq: 2,
+							Mode: "chat", SessionPolicy: "reuse", State: api.TurnStateDone,
+							Version: 3, Attempt: 1, Deadline: now.Add(30 * time.Minute),
+							CreatedAt: now, UpdatedAt: now,
+						})
+					}
+					body, _ := json.Marshal(api.TurnListResult{Turns: turns})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "turn.control":
+					var req api.TurnControlRequest
+					_ = json.Unmarshal(inv.Request.Input, &req)
+					mu.Lock()
+					controlCalls = append(controlCalls, req)
+					mu.Unlock()
+					body, _ := json.Marshal(api.TurnControlResult{
+						Turn: api.TurnView{
+							TurnID: req.TurnID, ThreadID: "thr-multi-1", ServiceID: "coder",
+							InvokedBy: "alice", FrameID: "frm-1", AdmissionSeq: 1,
+							Mode: "chat", SessionPolicy: "reuse", State: api.TurnStateRunning,
+							Version: 3, Attempt: 1, Deadline: now.Add(30 * time.Minute),
+							CreatedAt: now, UpdatedAt: now,
+						},
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				case "turn.cancel":
+					var req api.TurnCancelRequest
+					_ = json.Unmarshal(inv.Request.Input, &req)
+					mu.Lock()
+					cancelCalls = append(cancelCalls, req)
+					mu.Unlock()
+					body, _ := json.Marshal(api.TurnCancelResult{
+						Turn: api.TurnView{
+							TurnID: req.TurnID, ThreadID: "thr-multi-1", ServiceID: "coder",
+							InvokedBy: "alice", FrameID: "frm-1", AdmissionSeq: 1,
+							Mode: "chat", SessionPolicy: "reuse", State: api.TurnStateCancelled,
+							Version: 3, Attempt: 1, Deadline: now.Add(30 * time.Minute),
+							CreatedAt: now, UpdatedAt: now,
+						},
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				default:
+					t.Errorf("unexpected RPC %s", inv.Operation)
+					return api.Result{}, errors.New("unexpected")
+				}
+			}},
+			streamFn: func(_ context.Context, _ client.EventStreamRequest) (client.EventStream, error) {
+				return eventStream, nil
+			},
+		},
+		threadFn: func(_ context.Context, req client.ThreadStreamRequest) (client.ThreadStream, error) {
+			mu.Lock()
+			streamAttempts++
+			attempt := streamAttempts
+			mu.Unlock()
+			if attempt == 1 {
+				return firstThreadStream, nil
+			}
+			if req.AfterSeq != 1 {
+				t.Errorf("reconnect AfterSeq = %d; want 1", req.AfterSeq)
+			}
+			select {
+			case reconnectedCh <- struct{}{}:
+			default:
+			}
+			return secondThreadStream, nil
+		},
+		publishFn: func(_ context.Context, opts client.ThreadPublishOptions) (api.ThreadPublishResult, error) {
+			if opts.Ephemeral {
+				return api.ThreadPublishResult{TS: now}, nil
+			}
+			return api.ThreadPublishResult{
+				ID: opts.Request.ID, Seq: 3, TS: now, DeliveryStatus: api.ThreadDeliveryStatusPending,
+				Turns: []api.ThreadTurnOutcome{
+					{ServiceID: "coder", TurnID: "turn-1", Status: api.ThreadTurnStatusQueued},
+					{ServiceID: "reviewer", Status: api.ThreadTurnStatusQueueFull, Reason: "queue full"},
+				},
+			}, nil
+		},
+	}
+
+	pr, pw := io.Pipe()
+	ports, out, errOut := testPorts(tr)
+	ports.In = pr
+
+	done := make(chan int, 1)
+	go func() {
+		done <- cli.Run(context.Background(), testConfig(), []string{
+			"thread", "chat", "thr-multi-1", "--mode", "plan", "--session", "fresh",
+		}, ports)
+	}()
+
+	// Wait briefly for initial stream seq=1, then close firstThreadStream to trigger reconnect!
+	time.Sleep(40 * time.Millisecond)
+	close(firstThreadStream.ch)
+
+	select {
+	case <-reconnectedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for threadPump reconnect")
+	}
+	time.Sleep(40 * time.Millisecond)
+
+	// Grouped mentions, /chat with mentions, ambiguous /steer & /pause, and targeted /cancel.
+	_, _ = fmt.Fprintln(pw, "@coder @reviewer inspect the race")
+	_, _ = fmt.Fprintln(pw, "/chat @coder @reviewer hello")
+	_, _ = fmt.Fprintln(pw, "/steer @coder @reviewer ambiguous")
+	_, _ = fmt.Fprintln(pw, "/pause @coder @reviewer")
+	_, _ = fmt.Fprintln(pw, "/cancel turn-1 stop just this one")
+	_, _ = fmt.Fprintln(pw, "/quit")
+	_ = pw.Close()
+
+	select {
+	case code := <-done:
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; stderr=%q stdout=%q", code, errOut.String(), out.String())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("thread chat test timed out")
+	}
+
+	// Verify grouped leading mention sent ONE prompt frame with BOTH mentions + mode/session/id.
+	var durable []client.ThreadPublishOptions
+	for _, pub := range tr.snapshotPublished() {
+		if !pub.Ephemeral {
+			durable = append(durable, pub)
+		}
+	}
+	if len(durable) != 2 {
+		t.Fatalf("durable publishes = %d; want 2 (@coder @reviewer + /chat)", len(durable))
+	}
+	firstPub := durable[0].Request
+	if firstPub.Kind != api.ThreadKindPrompt || firstPub.ID == "" ||
+		len(firstPub.Mentions) != 2 || firstPub.Mentions[0] != "service/coder" || firstPub.Mentions[1] != "service/reviewer" ||
+		firstPub.Meta["mode"] != "plan" || firstPub.Meta["session"] != "fresh" {
+		t.Fatalf("grouped mention publish = %+v", firstPub)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(controlCalls) != 0 {
+		t.Fatalf("ambiguous /steer and /pause must not call turn.control; got %+v", controlCalls)
+	}
+	if len(cancelCalls) != 1 || cancelCalls[0].TurnID != "turn-1" {
+		t.Fatalf("cancelCalls = %+v; want [turn-1]", cancelCalls)
+	}
+	// turn.list on connect + reconnect must query ActiveOnly=false.
+	hasAllTurnsQuery := false
+	for _, req := range turnListReqs {
+		if !req.ActiveOnly {
+			hasAllTurnsQuery = true
+		}
+	}
+	if !hasAllTurnsQuery {
+		t.Fatalf("expected turn.list with ActiveOnly=false on connect/reconnect; got %+v", turnListReqs)
+	}
+	stdout := out.String()
+	for _, want := range []string{
+		"Recovered after reconnect!",
+		"[turn] turn-2 (service/reviewer): done",
+		"delivery=pending",
+		"turn queued (turn=turn-1 service=coder mode=plan)",
+		"cancelled turn turn-1",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("stdout missing %q:\n%s", want, stdout)
+		}
+	}
+	stderr := errOut.String()
+	for _, want := range []string{
+		"service/reviewer: queue_full (queue full)",
+		"multiple services mentioned",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr missing %q:\n%s", want, stderr)
+		}
 	}
 }

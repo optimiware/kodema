@@ -1083,3 +1083,218 @@ func TestTriggerStartPersistsExecutionProvenance(t *testing.T) {
 		t.Fatalf("CreatedAt = %v; want %v", view.CreatedAt, testNow)
 	}
 }
+
+type failOnceStartPort struct {
+	inner trigger.StartPort
+	mu    sync.Mutex
+	err   error
+}
+
+func (p *failOnceStartPort) Start(ctx context.Context, unit trigger.StartUnit) (trigger.Result, error) {
+	p.mu.Lock()
+	err := p.err
+	p.err = nil
+	p.mu.Unlock()
+	if err != nil {
+		return trigger.Result{}, err
+	}
+	return p.inner.Start(ctx, unit)
+}
+
+// TestTriggerRealPushTopicThreadAttachmentAndReplayAfterSettlement proves the
+// complete real push-trigger path through trigger.Processor + work.Triggers:
+//   - Feature-branch git.ref.updated -> DerivePushTopic -> FindOrOpenTopicThread
+//     -> frozen ThreadID in selection receipt -> Admit(ThreadContext) ->
+//     executions.thread_id written in Triggers.Start.
+//   - Second push on the same open branch reuses the exact same open topic thread.
+//   - Causal topic settlement rejects delayed older timestamps and settles newer ones.
+//   - Replay of an unfinished selection AFTER settlement STILL attaches to the
+//     original frozen ThreadID (never minting a new thread!).
+//   - A fresh push after settlement opens a fresh topic thread cleanly.
+//   - Default-branch push stays quiet (no visible thread opened, executions.thread_id NULL).
+func TestTriggerRealPushTopicThreadAttachmentAndReplayAfterSettlement(t *testing.T) {
+	env := newRealServiceEnv(t)
+	ctx := context.Background()
+	actor := env.actor()
+	env.fixture.seedServiceWithRoles(t, env.scope, "service-1", serviceStateEnabled, 1, tenancy.RoleEngineer)
+	env.fixture.seedServiceWithRoles(t, env.scope, integrationGitService, serviceStateEnabled, 1, tenancy.RoleViewer)
+	env.fixture.seedBinding(t, env.scope, "binding-1", "repo-1", integrationGitService, 1)
+
+	featYAML := []byte("repository: repo-1\nservice: service-1\n" +
+		"on:\n  push: [refs/heads/feat/, refs/heads/main]\n" +
+		"inputs: [repository, ref, commit]\n" +
+		"actions:\n  - name: verify\n    image: registry.example.com/tools:1\n    commands:\n      - echo ok\n")
+	if _, err := env.management.Apply(ctx, pipeline.ApplyCommand{
+		Actor: actor, Scope: env.scope, Name: "feat-ci", YAML: featYAML,
+		CallerKey: "apply-feat-ci", Content: integrationContent("apply-feat-ci"),
+	}); err != nil {
+		t.Fatalf("pipeline apply: %v", err)
+	}
+
+	makePush := func(seq event.Sequence, evID id.EventID, ref, cand string) event.PendingEvent {
+		ev := integrationPushEvent(env.scope)
+		ev.ID = evID
+		ev.Data = []byte(`{"candidate":"` + cand + `","expected_base":"0000000","operation":"git.ref.update","ref":"` + ref + `","resource":"repo-1"}`)
+		return event.PendingEvent{Sequence: seq, Event: ev}
+	}
+
+	admitWithThread := func(req pipeline.AdmitRequest) (pipeline.AdmissionResult, error) {
+		snap, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
+			YAML:     req.Definition.YAML,
+			Inputs:   req.Inputs,
+			ThreadID: req.Thread.ThreadID,
+		})
+		if err != nil {
+			return pipeline.AdmissionResult{}, err
+		}
+		return pipeline.AdmissionResult{
+			PipelineID:      req.Definition.ID,
+			PipelineVersion: req.Definition.Version,
+			Snapshot:        snap,
+			Actions:         []pipeline.AdmittedAction{testAction(0)},
+		}, nil
+	}
+	admitPort := triggerAdmitFunc(admitWithThread)
+
+	triggersAdapter, err := NewTriggers(
+		env.fixture.store,
+		env.fixture.store,
+		env.fixture.store.Controller(),
+		func() time.Time { return testNow },
+		env.ids.NewEventID,
+	)
+	if err != nil {
+		t.Fatalf("NewTriggers: %v", err)
+	}
+
+	startWrapper := &failOnceStartPort{inner: triggersAdapter}
+	pending := &mutablePendingEvents{}
+	completion := &fakeCompletionPort{}
+	// Deliberately omit Topics so NewProcessor auto-discovers TopicThreadPort
+	// from Select (triggersAdapter), matching production wire.go!
+	processor, err := trigger.NewProcessor(trigger.ProcessorConfig{
+		Events:         pending,
+		Candidates:     env.fixture.pipelines,
+		Selections:     triggersAdapter,
+		Select:         triggersAdapter,
+		Admission:      admitPort,
+		Start:          startWrapper,
+		Completion:     completion,
+		Clock:          integrationClock{now: testNow},
+		IDs:            env.ids,
+		BatchSize:      10,
+		DefaultTimeout: 5 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("NewProcessor: %v", err)
+	}
+
+	// 1. Push #1 on refs/heads/feat/topic-e2e opens one topic thread and attaches execution.
+	pending.rows = []event.PendingEvent{makePush(1, "ev-feat-1", "refs/heads/feat/topic-e2e", "sha1111")}
+	res1, err := processor.Process(ctx)
+	if err != nil || len(res1.Started) != 1 {
+		t.Fatalf("push #1 = (%+v, %v); want 1 started execution", res1, err)
+	}
+	exec1Row, ok := env.fixture.storedRow(t, env.scope, "executions", string(res1.Started[0]))
+	if !ok {
+		t.Fatal("execution #1 not found")
+	}
+	thread1 := id.ThreadID(textValue(exec1Row, "thread_id"))
+	if thread1 == "" {
+		t.Fatal("execution #1 has empty thread_id; want attached topic thread")
+	}
+	threadRow, ok := env.fixture.storedRow(t, env.scope, "threads", string(thread1))
+	if !ok {
+		t.Fatalf("topic thread %q not persisted", thread1)
+	}
+	if textValue(threadRow, "topic_kind") != trigger.TopicKindGitChange || textValue(threadRow, "work_ref") != "refs/heads/feat/topic-e2e" {
+		t.Fatalf("topic thread row = %+v", threadRow.Values)
+	}
+
+	// 2. Push #2 on the SAME open feature branch attaches to the exact SAME thread1!
+	pending.rows = []event.PendingEvent{makePush(2, "ev-feat-2", "refs/heads/feat/topic-e2e", "sha2222")}
+	res2, err := processor.Process(ctx)
+	if err != nil || len(res2.Started) != 1 {
+		t.Fatalf("push #2 = (%+v, %v); want 1 started execution", res2, err)
+	}
+	exec2Row, _ := env.fixture.storedRow(t, env.scope, "executions", string(res2.Started[0]))
+	if id.ThreadID(textValue(exec2Row, "thread_id")) != thread1 {
+		t.Fatalf("push #2 thread_id = %q; want shared open topic thread %q", textValue(exec2Row, "thread_id"), thread1)
+	}
+
+	// 3. Push #3 freezes thread1 into its incomplete receipt, then fails Start transiently.
+	startWrapper.err = fault.New(fault.DependencyUnavailable, "transient start failure")
+	pending.rows = []event.PendingEvent{makePush(3, "ev-feat-3-replay", "refs/heads/feat/topic-e2e", "sha3333")}
+	res3Deferred, err := processor.Process(ctx)
+	if err != nil || len(res3Deferred.Deferred) != 1 {
+		t.Fatalf("push #3 deferred = (%+v, %v); want 1 deferred", res3Deferred, err)
+	}
+
+	// 4. Settle topic thread: delayed older event MUST NOT settle; newer green event settles cleanly!
+	topic, err := trigger.DerivePushTopic(trigger.PushTopicInput{
+		ResourceID:   "repo-1",
+		CanonicalRef: "refs/heads/feat/topic-e2e",
+	})
+	if err != nil {
+		t.Fatalf("DerivePushTopic: %v", err)
+	}
+	if _, settled, err := triggersAdapter.SettleTopicThreadIfCausal(ctx, env.scope, topic, testNow.Add(-time.Minute), true, "stale"); err != nil || settled {
+		t.Fatalf("delayed older event settled = (%v, %v); want (false, nil)", settled, err)
+	}
+	if settledID, settled, err := triggersAdapter.SettleTopicThreadIfCausal(ctx, env.scope, topic, testNow.Add(time.Minute), true, "merged"); err != nil || !settled || settledID != thread1 {
+		t.Fatalf("causal settle = (%q, %v, %v); want (%q, true, nil)", settledID, settled, err, thread1)
+	}
+
+	// 5. Replay push #3 AFTER settlement: MUST attach to original frozen thread1 (NOT a fresh thread!).
+	res3Replay, err := processor.Process(ctx)
+	if err != nil || len(res3Replay.Started) != 1 {
+		t.Fatalf("push #3 replay = (%+v, %v); want 1 started execution", res3Replay, err)
+	}
+	exec3Row, _ := env.fixture.storedRow(t, env.scope, "executions", string(res3Replay.Started[0]))
+	if id.ThreadID(textValue(exec3Row, "thread_id")) != thread1 {
+		t.Fatalf("replayed push #3 thread_id = %q; want original frozen %q", textValue(exec3Row, "thread_id"), thread1)
+	}
+	if count := env.fixture.countRows(t, env.scope, "threads", nil); count != 1 {
+		t.Fatalf("replay minted extra topic threads: count = %d; want 1", count)
+	}
+
+	// 6. Brand-new push #4 on the same branch AFTER settlement opens a fresh thread2 != thread1!
+	pending.rows = []event.PendingEvent{makePush(4, "ev-feat-4-fresh", "refs/heads/feat/topic-e2e", "sha4444")}
+	res4, err := processor.Process(ctx)
+	if err != nil || len(res4.Started) != 1 {
+		t.Fatalf("push #4 = (%+v, %v); want 1 started execution", res4, err)
+	}
+	exec4Row, _ := env.fixture.storedRow(t, env.scope, "executions", string(res4.Started[0]))
+	thread2 := id.ThreadID(textValue(exec4Row, "thread_id"))
+	if thread2 == "" || thread2 == thread1 {
+		t.Fatalf("push #4 after settlement thread_id = %q; want fresh thread != %q", thread2, thread1)
+	}
+
+	// 7. Default-branch push (refs/heads/main) keeps standalone quiet execution (thread_id NULL, no new thread).
+	pending.rows = []event.PendingEvent{makePush(5, "ev-main-1", "refs/heads/main", "sha5555")}
+	resMain, err := processor.Process(ctx)
+	if err != nil || len(resMain.Started) != 1 {
+		t.Fatalf("main push = (%+v, %v); want 1 started execution", resMain, err)
+	}
+	execMainRow, _ := env.fixture.storedRow(t, env.scope, "executions", string(resMain.Started[0]))
+	if execMainRow.Values["thread_id"] != nil {
+		t.Fatalf("default-branch execution thread_id = %v; want nil (quiet CI)", execMainRow.Values["thread_id"])
+	}
+	if count := env.fixture.countRows(t, env.scope, "threads", nil); count != 2 {
+		t.Fatalf("default-branch push unexpectedly opened a thread: total threads = %d; want 2", count)
+	}
+}
+
+type triggerAdmitFunc func(pipeline.AdmitRequest) (pipeline.AdmissionResult, error)
+
+func (fn triggerAdmitFunc) Admit(_ context.Context, req pipeline.AdmitRequest) (pipeline.AdmissionResult, error) {
+	return fn(req)
+}
+
+type mutablePendingEvents struct {
+	rows []event.PendingEvent
+}
+
+func (m *mutablePendingEvents) Pending(_ context.Context, _ event.Sequence, _ int) ([]event.PendingEvent, error) {
+	return m.rows, nil
+}

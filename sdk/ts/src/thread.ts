@@ -73,6 +73,9 @@ export type ThreadTurnOutcome = components["schemas"]["ThreadTurnOutcome"];
 /** Compact, secret-redacted tool summary attached to a turn reply frame. */
 export type ThreadToolSummary = components["schemas"]["ThreadToolSummary"];
 
+/** Immutable bounded work specification snapshotted on execution start. */
+export type ExecutionWorkOrder = components["schemas"]["ExecutionWorkOrder"];
+
 /** Public credential-free observation of one disposable agent turn. */
 export type TurnView = components["schemas"]["TurnView"];
 
@@ -823,6 +826,80 @@ export class DeltaBatcher {
       });
     }
     return copy;
+  }
+
+  /**
+   * Clears accumulated and pending delta state for one exact `turn_id` without
+   * disturbing sibling turns (even from the same author). Falls back to clearing
+   * untagged entries for `fallbackAuthor` only when no entry matches `turnId`.
+   */
+  resetTurn(turnId: string, fallbackAuthor?: string): void {
+    const cleanTurnId = turnId.trim();
+    if (!cleanTurnId) {
+      if (fallbackAuthor !== undefined) {
+        this.reset(fallbackAuthor);
+      }
+      return;
+    }
+
+    const matchEntry = (
+      key: string,
+      entry: { author: string; meta?: Record<string, string> },
+    ): boolean => {
+      const entryTurn = entry.meta?.turn_id?.trim();
+      if (entryTurn) {
+        return entryTurn === cleanTurnId;
+      }
+      if (fallbackAuthor && key === `${fallbackAuthor}:${cleanTurnId}`) {
+        return true;
+      }
+      return key.endsWith(`:${cleanTurnId}`);
+    };
+
+    let matchedAny = false;
+    for (const [key, entry] of this.pending.entries()) {
+      if (matchEntry(key, entry)) {
+        this.pending.delete(key);
+        matchedAny = true;
+      }
+    }
+    for (const [key, entry] of this.accumulated.entries()) {
+      if (matchEntry(key, entry)) {
+        this.accumulated.delete(key);
+        matchedAny = true;
+      }
+    }
+
+    if (!matchedAny && fallbackAuthor !== undefined) {
+      for (const [key, entry] of this.pending.entries()) {
+        if (entry.author === fallbackAuthor && !entry.meta?.turn_id?.trim()) {
+          this.pending.delete(key);
+        }
+      }
+      for (const [key, entry] of this.accumulated.entries()) {
+        if (entry.author === fallbackAuthor && !entry.meta?.turn_id?.trim()) {
+          this.accumulated.delete(key);
+        }
+      }
+    }
+
+    if (this.pending.size === 0) {
+      this.cancelScheduledFlush();
+    }
+  }
+
+  /**
+   * Clears delta state matching a committed `agent` frame: uses `meta.turn_id`
+   * when present so sibling turns are preserved, falling back to `frame.author`
+   * only when `turn_id` is absent.
+   */
+  resetForFrame(frame: Pick<ThreadFrame, "author" | "meta">): void {
+    const turnId = frame.meta?.turn_id?.trim();
+    if (turnId) {
+      this.resetTurn(turnId, frame.author);
+      return;
+    }
+    this.reset(frame.author);
   }
 
   /**

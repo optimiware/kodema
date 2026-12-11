@@ -90,6 +90,24 @@ type StartPort interface {
 	Start(context.Context, StartUnit) (Result, error)
 }
 
+// TopicThreadPort atomically finds or opens the single open thread for one
+// canonical trigger topic in a project scope. Concurrent callers converge on
+// the single open winner under the threads_open_topic partial unique index;
+// once a thread settles, a later event for the same topic opens a fresh thread
+// while replays of an earlier event keep the frozen ThreadID from their
+// persisted selection receipt.
+type TopicThreadPort interface {
+	FindOrOpenTopicThread(
+		ctx context.Context,
+		scope tenancy.Scope,
+		topic TopicKey,
+		title string,
+		initiator id.PrincipalID,
+		resourceID string,
+		workRef string,
+	) (id.ThreadID, bool, error)
+}
+
 // Clock supplies the commit time.
 type Clock interface {
 	Now() time.Time

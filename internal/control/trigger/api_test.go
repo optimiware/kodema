@@ -228,7 +228,7 @@ var (
 
 func TestProcessorConfigHasNoBrokerOrDispatchQueue(t *testing.T) {
 	assertFieldNames(t, reflect.TypeFor[trigger.ProcessorConfig](), []string{
-		"Events", "Candidates", "Selections", "Select", "Admission", "Start",
+		"Events", "Candidates", "Selections", "Select", "Topics", "Admission", "Start",
 		"Completion", "Clock", "IDs", "BatchSize", "DefaultTimeout", "Idle",
 	})
 	for _, field := range []string{"Broker", "NATS", "Publisher", "Queue", "Dispatch", "Subscribe"} {
@@ -249,6 +249,7 @@ func TestTriggerPortsAreSmallAndSpecific(t *testing.T) {
 	assertMethodNames(t, reflect.TypeFor[trigger.CompletionPort](), []string{"Complete"})
 	assertMethodNames(t, reflect.TypeFor[trigger.AdmissionPort](), []string{"Admit"})
 	assertMethodNames(t, reflect.TypeFor[trigger.StartPort](), []string{"Start"})
+	assertMethodNames(t, reflect.TypeFor[trigger.TopicThreadPort](), []string{"FindOrOpenTopicThread"})
 	assertMethodNames(t, reflect.TypeFor[trigger.Clock](), []string{"Now"})
 	assertMethodNames(t, reflect.TypeFor[trigger.IDSource](), []string{
 		"NewEventID", "NewExecutionID", "NewReceiptID",

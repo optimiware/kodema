@@ -56,6 +56,7 @@ export {
   streamThread,
   type DeltaBatch,
   type DeltaBatcherOptions,
+  type ExecutionWorkOrder,
   type ListThreadTurnsOptions,
   type LiveFrame,
   type LiveFrameKind,

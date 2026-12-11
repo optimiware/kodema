@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	"github.com/optimiware/kodema/internal/control/authorize"
@@ -370,6 +371,7 @@ func (adapter *Triggers) startSelected(ctx context.Context, unit trigger.StartUn
 		executionID:     unit.NewExecutionID,
 		pipelineID:      unit.PipelineID,
 		pipelineVersion: pipelineVersion,
+		threadID:        unit.Selection.ThreadID,
 		principal:       unit.ExecutionPrincipal,
 		startedBy:       unit.Initiator,
 		trigger:         triggerMetadata(unit),
@@ -679,7 +681,10 @@ func decodeSelection(row store.Row) (trigger.Result, error) {
 
 // compile-time proof that the pipeline admission service already satisfies the
 // trigger admission seam; it is not a store adapter and needs no duplicate.
-var _ trigger.AdmissionPort = (*pipeline.AdmissionService)(nil)
+var (
+	_ trigger.AdmissionPort   = (*pipeline.AdmissionService)(nil)
+	_ trigger.TopicThreadPort = (*Triggers)(nil)
+)
 
 // FindOrOpenTopicThread atomically finds the single open thread matching topic
 // in scope or creates one under the threads_open_topic partial unique index
@@ -771,4 +776,77 @@ func (adapter *Triggers) FindOrOpenTopicThread(
 		return "", false, err
 	}
 	return newID, true, nil
+}
+
+// SettleTopicThreadIfCausal settles the currently open thread for topic in
+// scope when outcomeSucceeded is true and eventOccurredAt is causally newer
+// than the thread's last_activity_at (enforced by trigger.ShouldSettleTopicOnOutcome).
+// Returns (threadID, settled, err); delayed older events return settled=false
+// without modifying the thread.
+func (adapter *Triggers) SettleTopicThreadIfCausal(
+	ctx context.Context,
+	scope tenancy.Scope,
+	topic trigger.TopicKey,
+	eventOccurredAt time.Time,
+	outcomeSucceeded bool,
+	reason string,
+) (id.ThreadID, bool, error) {
+	if err := validProjectScope(scope); err != nil {
+		return "", false, err
+	}
+	if err := topic.Validate(); err != nil {
+		return "", false, err
+	}
+	page, err := adapter.scanner.Query(ctx, scope, store.ScanQuery{
+		Table: "threads",
+		Equals: map[string]any{
+			"topic_kind": topic.Kind,
+			"topic_key":  topic.Key,
+		},
+		OrderBy: []store.Order{{Column: "created_at"}, {Column: "id"}},
+		Limit:   store.MaxQueryLimit,
+	})
+	if err != nil {
+		return "", false, err
+	}
+	for _, row := range page.Rows {
+		if row.Values["settled_at"] != nil {
+			continue
+		}
+		st := thread.State(textValue(row, "state"))
+		if st != thread.StateOpen && st != thread.StateWaiting {
+			continue
+		}
+		tid := id.ThreadID(textValue(row, "id"))
+		lastActivity := timeValue(row, "last_activity_at")
+		if lastActivity.IsZero() {
+			lastActivity = timeValue(row, "created_at")
+		}
+		if !trigger.ShouldSettleTopicOnOutcome(lastActivity, eventOccurredAt, outcomeSucceeded) {
+			return tid, false, nil
+		}
+		now := adapter.clock().UTC()
+		lifecycleVer := versionValue(row, "lifecycle_version")
+		settledReason := strings.TrimSpace(reason)
+		if settledReason == "" {
+			settledReason = "topic_outcome_succeeded"
+		}
+		_, err := adapter.executor.Execute(ctx, scope, store.Unit{
+			Writes: []store.Write{taskWrite(tid, map[string]any{
+				"lifecycle_version": int64(lifecycleVer),
+				"settled_at":        nil,
+			}, map[string]any{
+				"state":             string(thread.StateDone),
+				"lifecycle_version": int64(lifecycleVer + 1),
+				"settled_at":        now,
+				"settled_reason":    settledReason,
+				"last_activity_at":  now,
+			})},
+		})
+		if err != nil {
+			return tid, false, err
+		}
+		return tid, true, nil
+	}
+	return "", false, nil
 }

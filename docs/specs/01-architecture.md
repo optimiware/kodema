@@ -34,7 +34,7 @@ flowchart TB
 ```
 
 - **Execution Engine (`internal/engine`):** executes admitted ordered work. Pure, deterministic, stdlib-only state machine with zero knowledge of tasks, roles, Git, HTTP, SQL, NATS, identity, or agents. Task snapshot bytes reach preparation as opaque data; the Engine never interprets their fields.
-- **Control Capabilities (`internal/control`):** pure domain rules, authorization, verification, task/request lifecycles, immutable KV, secret custody, tokens, event publication intent, and push triggers. Zero infrastructure I/O (`net`, `database/sql`, `os/exec`, `crypto/tls`).
+- **Control Capabilities (`internal/control`):** pure domain rules, authorization, verification, the five work primitives (`Thread`, `Turn`, `Execution`, `Pipeline`, `Action` — see [thread-rooted primitives](thread-rooted-primitives.md)), thread/turn/request lifecycles, immutable KV, secret custody, tokens, event publication intent, and topic-rooted push triggers. Zero infrastructure I/O (`net`, `database/sql`, `os/exec`, `crypto/tls`).
 - **Adapters & Transports (`internal/adapter`, `internal/transport`):** concrete PostgreSQL/memory persistence, Process/Podman/Kubernetes runtimes, NATS/KMS/OIDC/OCI integrations, and one shared operation router behind thin REST and MCP edges. Only Control Plane adapters access the factory database.
 - **Composition (`internal/server`, `cmd/kodema`):** one explicit Control Plane composition root and CLI dispatch entrypoint.
 - **Public Contract (`api`, `client`):** stdlib-only wire DTOs/schemas (`api`) and the public REST/SSE/NATS Go client (`client`).
@@ -48,7 +48,7 @@ The repository mirrors the hexagonal Control Plane and `apps/` boundary directly
 |---|---|---|
 | Neutral & contract | `api`, `client`, `internal/id`, `internal/fault`, `internal/docs` | Public DTOs/schemas, Go client, typed IDs, error taxonomy, embedded docs |
 | Engine | `internal/engine`, `internal/engine/{definition,flow,script,reconcile,testkit}` | Root execution types, pure definition validation, ordered reducer, fail-fast script rendering, deterministic reconciler, fakes |
-| Control | `internal/control/{tenancy,resource,identity,token,service,authorize,verify,pipeline,execution,request,thread,inbox,kv,event,receipt,trigger,secret,workspace,log,store,gateway,mcpproxy}` | Pure domain capabilities, authorization/verification, store/secret/workspace contracts, optional in-process gateways |
+| Control | `internal/control/{tenancy,resource,identity,token,service,authorize,verify,pipeline,execution,request,thread,turn,inbox,kv,event,receipt,trigger,secret,workspace,log,store,gateway,mcpproxy}` | Pure domain capabilities, authorization/verification, disposable turn lifecycle, store/secret/workspace contracts, optional in-process gateways |
 | Adapter | `internal/adapter/store/{memory,postgres,storetest,units/*}`, `internal/adapter/runtime/{container,containertest,process,podman,kube}`, `internal/adapter/integration/{keys,nats,oidc,platform,registry}` | Concrete persistence and store fixtures, process/Podman/Kubernetes runtimes, infrastructure integrations |
 | Transport | `internal/transport/{ops,httpapi,mcp}` | Single operation router and thin REST, SSE, and MCP edges |
 | Server | `internal/server` (`bridges`, `drivers`, `migrate`, `ops`) | Control Plane composition root, bridges, driver wiring, migrations, operation registration |

@@ -1453,6 +1453,8 @@ export interface components {
             thread_id?: string;
             trigger?: components["schemas"]["ExecutionTrigger"];
             version: number;
+            work_order?: components["schemas"]["ExecutionWorkOrder"];
+            writes_work_ref?: boolean;
         };
         ExecutionListRequest: {
             page?: components["schemas"]["Page"];
@@ -1527,6 +1529,21 @@ export interface components {
             previous_commit?: string;
             ref?: string;
             repository?: string;
+        };
+        ExecutionWorkOrder: {
+            description?: string;
+            handoff_answer?: string;
+            instruction?: string;
+            metadata?: {
+                [key: string]: string;
+            };
+            plan_ref?: string;
+            plan_revision?: number;
+            references?: string[];
+            repository_resource_id?: string;
+            title?: string;
+            work_commit?: string;
+            work_ref?: string;
         };
         InboxItem: {
             action_id?: string;

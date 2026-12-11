@@ -12,6 +12,7 @@ import {
   type DeltaBatch,
   type KodemaClient,
   type ThreadFrame,
+  type ThreadTurnOutcome,
   type TurnView,
 } from "@kodema/sdk";
 import {
@@ -83,6 +84,10 @@ import {
   foldThreadTimeline,
   isTerminalExecutionState,
   partitionPresence,
+  partitionThreadTurns,
+  resetDeltaBatcherForTurn,
+  resolveControlTurnTarget,
+  resolveQuickPauseTarget,
   summarizeActivitySteps,
   threadRoomReducer,
   type LiveActivityBucket,
@@ -173,6 +178,8 @@ export function ThreadRoom({
   const [composerNotice, setComposerNotice] = useState<ComposerNotice | null>(
     null,
   );
+  const [turnRefreshNonce, setTurnRefreshNonce] = useState(0);
+  const deltaBatcherRef = useRef<DeltaBatcher | null>(null);
   const [quickRunBusy, setQuickRunBusy] = useState(false);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -414,6 +421,7 @@ export function ThreadRoom({
         });
       },
     });
+    deltaBatcherRef.current = deltaBatcher;
 
     const presenceTracker = new PresenceTracker({
       ttlMs: 45_000,
@@ -448,7 +456,11 @@ export function ThreadRoom({
           switch (evt.type) {
             case "frame": {
               if (evt.frame.kind === "agent") {
-                deltaBatcher.reset(evt.frame.author);
+                resetDeltaBatcherForTurn(
+                  deltaBatcher,
+                  evt.frame.meta?.turn_id,
+                  evt.frame.author,
+                );
                 dispatch({
                   type: "DELTAS_UPDATED",
                   deltas: Array.from(deltaBatcher.snapshot().values()),
@@ -462,6 +474,7 @@ export function ThreadRoom({
             }
             case "caught_up":
               dispatch({ type: "CAUGHT_UP", lastSeq: evt.lastSeq });
+              setTurnRefreshNonce((n) => n + 1);
               break;
             case "live":
               if (evt.live.kind === "delta") {
@@ -502,6 +515,9 @@ export function ThreadRoom({
     return () => {
       controller.abort();
       clearInterval(pruneTimer);
+      if (deltaBatcherRef.current === deltaBatcher) {
+        deltaBatcherRef.current = null;
+      }
       deltaBatcher.dispose();
       presenceTracker.clear();
     };
@@ -531,10 +547,19 @@ export function ThreadRoom({
     }> = [];
 
     for (const batch of state.deltas) {
+      const batchTurnId = batch.meta?.turn_id?.trim();
       const batchExecId = batch.meta?.execution_id?.trim();
       let matched: LiveActivityBucket | null = null;
       for (const bucket of activityList) {
         if (pairedKeys.has(bucket.key)) continue;
+        if (batchTurnId || bucket.turnId) {
+          if (batchTurnId && bucket.turnId && batchTurnId === bucket.turnId) {
+            matched = bucket;
+            pairedKeys.add(bucket.key);
+            break;
+          }
+          continue;
+        }
         if (bucket.author !== batch.author) continue;
         if (batchExecId && bucket.executionId && bucket.executionId !== batchExecId) {
           continue;
@@ -796,30 +821,84 @@ export function ThreadRoom({
     return { lastRunFailed };
   }, [isArchived, hasActiveExecution, effectiveState, lastRunFailed]);
 
-  const [activeTurns, setActiveTurns] = useState<TurnView[]>([]);
+  const [threadTurns, setThreadTurns] = useState<TurnView[]>([]);
+  const [refusedTurns, setRefusedTurns] = useState<
+    Array<{ frameId: string; outcome: ThreadTurnOutcome }>
+  >([]);
   const [turnControlBusyId, setTurnControlBusyId] = useState<string | null>(
     null,
   );
 
-  const refreshActiveTurns = useCallback(async () => {
+  const { active: activeTurns, terminal: terminalTurns } = useMemo(
+    () => partitionThreadTurns(threadTurns),
+    [threadTurns],
+  );
+
+  const clearTurnLiveState = useCallback((turnId: string, serviceId?: string) => {
+    const batcher = deltaBatcherRef.current;
+    if (batcher) {
+      resetDeltaBatcherForTurn(
+        batcher,
+        turnId,
+        serviceId ? `service/${serviceId}` : undefined,
+      );
+      dispatch({
+        type: "DELTAS_UPDATED",
+        deltas: Array.from(batcher.snapshot().values()),
+      });
+    }
+    dispatch({ type: "CLEAR_TURN_ACTIVITY", turnId });
+  }, []);
+
+  const refreshThreadTurns = useCallback(async () => {
     if (!threadId) {
-      setActiveTurns([]);
+      setThreadTurns([]);
       return;
     }
     try {
+      // Query ALL recent turns (active + terminal) so initial load and SSE
+      // reconnects reconcile done/failed/cancelled/expired states accurately.
       const turns = await listThreadTurns(client, threadId, {
-        activeOnly: true,
         limit: 50,
       });
-      setActiveTurns(turns);
+      setThreadTurns(turns);
+      const { terminal } = partitionThreadTurns(turns);
+      if (terminal.length > 0) {
+        const batcher = deltaBatcherRef.current;
+        for (const t of terminal) {
+          if (batcher) {
+            resetDeltaBatcherForTurn(
+              batcher,
+              t.turn_id,
+              t.service_id ? `service/${t.service_id}` : undefined,
+            );
+          }
+          dispatch({ type: "CLEAR_TURN_ACTIVITY", turnId: t.turn_id });
+        }
+        if (batcher) {
+          dispatch({
+            type: "DELTAS_UPDATED",
+            deltas: Array.from(batcher.snapshot().values()),
+          });
+        }
+      }
     } catch {
       // Non-fatal: reconnect/poll will retry authoritative read.
     }
   }, [client, threadId]);
 
   useEffect(() => {
-    void refreshActiveTurns();
-  }, [refreshActiveTurns, state.streamStatus, state.frames.length]);
+    setRefusedTurns([]);
+  }, [threadId]);
+
+  useEffect(() => {
+    void refreshThreadTurns();
+  }, [
+    refreshThreadTurns,
+    state.streamStatus,
+    state.frames.length,
+    turnRefreshNonce,
+  ]);
 
   const handleStopTurn = useCallback(
     async (turnId: string) => {
@@ -827,7 +906,8 @@ export function ThreadRoom({
       setComposerNotice(null);
       try {
         await cancelTurn(client, turnId, "stopped by user");
-        await refreshActiveTurns();
+        clearTurnLiveState(turnId);
+        await refreshThreadTurns();
       } catch (err) {
         setComposerNotice({
           tone: "error",
@@ -837,7 +917,7 @@ export function ThreadRoom({
         setTurnControlBusyId(null);
       }
     },
-    [client, refreshActiveTurns],
+    [client, clearTurnLiveState, refreshThreadTurns],
   );
 
   const handlePauseTurn = useCallback(
@@ -846,7 +926,7 @@ export function ThreadRoom({
       setComposerNotice(null);
       try {
         await controlTurn(client, turnId, "pause", reason);
-        await refreshActiveTurns();
+        await refreshThreadTurns();
       } catch (err) {
         setComposerNotice({
           tone: "error",
@@ -856,7 +936,7 @@ export function ThreadRoom({
         setTurnControlBusyId(null);
       }
     },
-    [client, refreshActiveTurns],
+    [client, refreshThreadTurns],
   );
 
   const publishOptimisticFrame = useCallback(
@@ -872,11 +952,18 @@ export function ThreadRoom({
           threadId,
           buildThreadPublishInput(optFrame.id, parsed),
         );
+        const frameId = ack.id || optFrame.id;
         if (ack.seq && ack.seq > 0) {
           dispatch({
             type: "OPTIMISTIC_COMMITTED",
-            id: ack.id || optFrame.id,
+            id: frameId,
             seq: ack.seq,
+            ts: ack.ts,
+          });
+        } else if (ack.delivery_status === "pending") {
+          dispatch({
+            type: "OPTIMISTIC_PENDING_DELIVERY",
+            id: frameId,
             ts: ack.ts,
           });
         }
@@ -885,11 +972,26 @@ export function ThreadRoom({
         const queued = turns.filter((t) => t.status === "queued");
         const refused = turns.filter((t) => t.status !== "queued");
 
+        if (refused.length > 0) {
+          setRefusedTurns((prev) => [
+            ...prev.filter((item) => item.frameId !== frameId).slice(-10),
+            ...refused.map((outcome) => ({ frameId, outcome })),
+          ]);
+        }
+
         if (ack.delivery_status === "pending") {
+          const refusedSuffix =
+            refused.length > 0
+              ? ` Refused: ${refused
+                  .map(
+                    (r) =>
+                      `@${r.service_id}: ${r.status}${r.reason ? ` (${r.reason})` : ""}`,
+                  )
+                  .join("; ")}.`
+              : "";
           setComposerNotice({
-            tone: "info",
-            message:
-              "Message accepted and queued for room delivery (pending broker confirmation).",
+            tone: refused.length > 0 ? "warning" : "info",
+            message: `Message accepted and queued for room delivery (pending broker confirmation).${refusedSuffix}`,
           });
         } else if (refused.length > 0) {
           const details = refused
@@ -911,8 +1013,8 @@ export function ThreadRoom({
           setComposerNotice(null);
         }
 
-        if (queued.length > 0) {
-          void refreshActiveTurns();
+        if (turns.length > 0) {
+          void refreshThreadTurns();
         }
       } catch (err) {
         const msg = formatApiError(err, "Failed to publish frame");
@@ -923,7 +1025,7 @@ export function ThreadRoom({
         });
       }
     },
-    [client, projectId, threadId, refreshActiveTurns],
+    [client, projectId, threadId, refreshThreadTurns],
   );
 
   const isReplyingToQuestion = Boolean(
@@ -998,32 +1100,35 @@ export function ThreadRoom({
       // Handle targeted /steer and /pause via explicit turn.control (never untrusted meta.intent).
       const controlIntent = parsed.meta?.intent?.trim().toLowerCase();
       if (controlIntent === "steer" || controlIntent === "pause") {
-        const targetService = parsed.mentions
-          .map((m) => m.replace(/^@?service\//, ""))
-          .find((s) => s.length > 0);
-        const candidates = activeTurns.filter((t) => {
-          if (targetService && t.service_id !== targetService) return false;
-          return controlIntent === "steer"
-            ? t.state === "running"
-            : t.state === "running" || t.state === "queued";
-        });
-        if (candidates.length === 0) {
+        const resolution = resolveControlTurnTarget(
+          activeTurns,
+          controlIntent,
+          parsed.mentions,
+        );
+        if (resolution.kind === "ambiguous_mentions") {
+          setComposerNotice({
+            tone: "warning",
+            message: `Multiple agents mentioned (${resolution.services.map((s) => `@${s}`).join(", ")}); specify exactly one @service/<id> to ${controlIntent}.`,
+          });
+          return false;
+        }
+        if (resolution.kind === "none") {
           setComposerNotice({
             tone: "info",
-            message: targetService
-              ? `No active turn found for @${targetService} to ${controlIntent}.`
+            message: resolution.targetService
+              ? `No active turn found for @${resolution.targetService} to ${controlIntent}.`
               : `No active turn found to ${controlIntent}.`,
           });
           return false;
         }
-        if (candidates.length > 1) {
+        if (resolution.kind === "ambiguous_turns") {
           setComposerNotice({
             tone: "warning",
-            message: `Multiple active turns (${candidates.map((t) => `@${t.service_id}`).join(", ")}); mention @service/<id> to ${controlIntent} one.`,
+            message: `Multiple active turns (${resolution.candidates.map((t) => `@${t.service_id} (${t.turn_id.slice(0, 10)})`).join(", ")}); mention @service/<id> or use per-turn controls below to ${controlIntent} one.`,
           });
           return false;
         }
-        const targetTurn = candidates[0]!;
+        const targetTurn = resolution.turn;
         try {
           await controlTurn(
             client,
@@ -1031,7 +1136,7 @@ export function ThreadRoom({
             controlIntent,
             parsed.body,
           );
-          await refreshActiveTurns();
+          await refreshThreadTurns();
           setComposerNotice({
             tone: "info",
             message:
@@ -1090,7 +1195,7 @@ export function ThreadRoom({
       isReplyingToQuestion,
       activeQuestion,
       activeTurns,
-      refreshActiveTurns,
+      refreshThreadTurns,
       onOpenPipelineRun,
       currentPrincipalId,
       publishOptimisticFrame,
@@ -1098,9 +1203,16 @@ export function ThreadRoom({
   );
 
   const handleQuickPause = useCallback(() => {
-    const running = activeTurns.find((t) => t.state === "running");
-    if (running) {
-      void handlePauseTurn(running.turn_id, "paused by user");
+    const resolution = resolveQuickPauseTarget(activeTurns);
+    if (resolution.kind === "resolved") {
+      void handlePauseTurn(resolution.turn.turn_id, "paused by user");
+      return;
+    }
+    if (resolution.kind === "ambiguous") {
+      setComposerNotice({
+        tone: "warning",
+        message: `Multiple agent turns are running (${resolution.running.map((t) => `@${t.service_id}`).join(", ")}); use the per-turn Pause button below or type /pause @<service> to target one.`,
+      });
       return;
     }
     setComposerNotice({
@@ -1873,60 +1985,144 @@ export function ThreadRoom({
         </div>
       )}
 
-      {/* Compact Active / Queued Disposable Turns Bar (targeted Stop/Pause, never locks composer) */}
-      {!isArchived && activeTurns.length > 0 && (
+      {/* Active, Refused, and Reconciled Terminal Disposable Turns Bar (per-turn Pause/Stop, never locks composer) */}
+      {(!isArchived && (activeTurns.length > 0 || refusedTurns.length > 0)) ||
+      terminalTurns.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2 border-t border-border/60 bg-muted/20 px-4 py-1.5 text-[11px]">
-          {(() => {
-            const byService = new Map<
-              string,
-              { running?: TurnView; queued: TurnView[] }
-            >();
-            for (const t of activeTurns) {
-              const entry = byService.get(t.service_id) ?? { queued: [] };
-              if (t.state === "running") {
-                entry.running = t;
-              } else if (t.state === "queued") {
-                entry.queued.push(t);
-              }
-              byService.set(t.service_id, entry);
-            }
-            return Array.from(byService.entries()).map(([svcId, lane]) => {
-              const primary = lane.running ?? lane.queued[0];
-              if (!primary) return null;
-              const isBusy = turnControlBusyId === primary.turn_id;
+          {!isArchived &&
+            activeTurns.map((turn) => {
+              const isBusy = turnControlBusyId === turn.turn_id;
+              const isRunning = turn.state === "running";
+              const sameServiceCount = activeTurns.filter(
+                (t) => t.service_id === turn.service_id,
+              ).length;
               return (
                 <div
-                  key={svcId}
+                  key={turn.turn_id}
                   className="inline-flex items-center gap-1.5 rounded-[2px] border border-border/70 bg-background/80 px-2 py-0.5 font-mono"
                 >
                   <Bot className="size-3 text-emerald-400" />
-                  <span className="font-medium text-foreground">@{svcId}</span>
+                  <span className="font-medium text-foreground">
+                    @{turn.service_id}
+                  </span>
+                  {sameServiceCount > 1 && (
+                    <span className="text-[10px] text-muted-foreground">
+                      #{turn.turn_id.slice(-6)}
+                    </span>
+                  )}
                   <Badge
-                    variant={lane.running ? "warning" : "secondary"}
+                    variant={isRunning ? "warning" : "secondary"}
                     className="px-1 py-0 text-[9px] uppercase"
                   >
-                    {lane.running ? "running" : "queued"}
+                    {turn.state}
                   </Badge>
-                  {lane.queued.length > 0 && lane.running && (
-                    <span className="text-[10px] text-muted-foreground">
-                      +{lane.queued.length} queued
-                    </span>
+                  {isRunning && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() =>
+                        void handlePauseTurn(turn.turn_id, "paused by user")
+                      }
+                      className="rounded px-1 text-[10px] text-amber-300 hover:bg-amber-500/15 disabled:opacity-50 cursor-pointer"
+                      title={`Pause ${turn.turn_id}`}
+                    >
+                      Pause
+                    </button>
                   )}
                   <button
                     type="button"
                     disabled={isBusy}
-                    onClick={() => void handleStopTurn(primary.turn_id)}
-                    className="ml-1 rounded px-1 text-[10px] text-rose-300 hover:bg-rose-500/15 disabled:opacity-50 cursor-pointer"
-                    title={`Stop ${primary.turn_id}`}
+                    onClick={() => void handleStopTurn(turn.turn_id)}
+                    className="rounded px-1 text-[10px] text-rose-300 hover:bg-rose-500/15 disabled:opacity-50 cursor-pointer"
+                    title={`Stop ${turn.turn_id}`}
                   >
                     Stop
                   </button>
                 </div>
               );
-            });
-          })()}
+            })}
+
+          {!isArchived &&
+            refusedTurns.map(({ frameId, outcome }) => (
+              <div
+                key={`refused:${frameId}:${outcome.service_id}`}
+                className="inline-flex items-center gap-1.5 rounded-[2px] border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 font-mono text-amber-200"
+                title={outcome.reason || outcome.status}
+              >
+                <AlertTriangle className="size-3 shrink-0 text-amber-400" />
+                <span>@{outcome.service_id}</span>
+                <Badge variant="warning" className="px-1 py-0 text-[9px] uppercase">
+                  {outcome.status}
+                </Badge>
+                {outcome.reason && (
+                  <span className="max-w-44 truncate text-[10px] text-amber-200/80">
+                    {outcome.reason}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  aria-label={`Dismiss refused @${outcome.service_id}`}
+                  onClick={() =>
+                    setRefusedTurns((prev) =>
+                      prev.filter(
+                        (item) =>
+                          !(
+                            item.frameId === frameId &&
+                            item.outcome.service_id === outcome.service_id
+                          ),
+                      ),
+                    )
+                  }
+                  className="rounded p-0.5 opacity-75 hover:opacity-100 cursor-pointer"
+                >
+                  <X className="size-3" />
+                </button>
+              </div>
+            ))}
+
+          {terminalTurns.slice(-4).map((turn) => {
+            const isFailed = turn.state === "failed" || turn.state === "expired";
+            const isCancelled = turn.state === "cancelled";
+            return (
+              <div
+                key={turn.turn_id}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-[2px] border px-2 py-0.5 font-mono",
+                  isFailed
+                    ? "border-rose-500/35 bg-rose-500/10 text-rose-200"
+                    : isCancelled
+                      ? "border-border/70 bg-muted/30 text-muted-foreground"
+                      : "border-emerald-500/25 bg-emerald-500/5 text-emerald-200/90",
+                )}
+                title={
+                  turn.failure_reason
+                    ? `${turn.failure_code ?? turn.state}: ${turn.failure_reason}`
+                    : `${turn.turn_id} (${turn.state})`
+                }
+              >
+                <span className="font-medium">@{turn.service_id}</span>
+                <Badge
+                  variant={
+                    isFailed
+                      ? "destructive"
+                      : isCancelled
+                        ? "secondary"
+                        : "success"
+                  }
+                  className="px-1 py-0 text-[9px] uppercase"
+                >
+                  {turn.state}
+                </Badge>
+                {isFailed && turn.failure_reason && (
+                  <span className="max-w-48 truncate text-[10px] text-rose-200/85">
+                    {turn.failure_reason}
+                  </span>
+                )}
+              </div>
+            );
+          })}
         </div>
-      )}
+      ) : null}
 
       {/* Subtle Non-Blocking Composer / Turn-Status Notice */}
       {composerNotice && (

@@ -11,7 +11,7 @@ C01/C03 freeze the complete 66-operation canonical inventory (plus 12 alternate 
 - Tenant/project/membership, authenticated `principal.whoami` discovery, project listing (defaulting `tenant_id` from the caller's tenant), resource binding administration/listing, and managed Git repository onboarding/listing/policy management (`repository.create`, `repository.list`, `repository.grant`, `repository.protect`).
 - Pipeline apply/read/list/update/delete and immutable execution start (plus `POST /api/v1/projects/{project}/pipelines/render` for compile-time template rendering).
 - Secret metadata read/list, write and delete (project-scoped and tenant-scoped alternate routes `/api/v1/secrets...`); service account create/list/update/enable/disable and credential lifecycle.
-- Thread create/read/list/edit/comment/select/start/restart/create-and-start/ask/reply/complete/cancel/history/inbox, plus live thread room frames (`POST /api/v1/projects/{project}/threads/{thread}/frames`) and SSE stream (`GET /api/v1/projects/{project}/threads/{thread}/stream`).
+- Thread create/read/list/edit/comment/select/start/restart/create-and-start/ask/reply/complete/cancel/history/inbox, live thread room frames (`POST /api/v1/projects/{project}/threads/{thread}/frames`, returning `delivery_status` and per-target `turns` admission outcomes) and SSE stream (`GET /api/v1/projects/{project}/threads/{thread}/stream`), and disposable conversational agent turns (`turn.list`, `turn.read`, `turn.claim`, `turn.heartbeat`, `turn.complete`, `turn.fail`, `turn.cancel`, `turn.control`).
 - Project immutable KV store (`kv.put`, `kv.get`).
 - Execution inspect/list/cancel, action outputs and request resolution (`pass|revise|fail`), retained logs.
 - Actor/approval verification, custom event publication, verified resource reporting, authorized event reads/subscription setup.
@@ -25,8 +25,11 @@ Product-fixed endpoints:
 | `POST /api/v1/executions/{execution}/actions/{action}/resolve` | Settle assigned request |
 | `POST /api/v1/threads/{thread}/ask` | Atomic conversation handoff |
 | `POST /api/v1/threads/{thread}/reply` | Reply and queue fresh execution (when a pipeline is selected) |
-| `POST /api/v1/projects/{project}/threads/{thread}/frames` | Publish durable thread frame or ephemeral live pulse |
+| `POST /api/v1/projects/{project}/threads/{thread}/frames` | Publish durable thread frame (admitting authorized mentioned turns and returning `delivery_status` + `turns`) or ephemeral live pulse |
 | `GET /api/v1/projects/{project}/threads/{thread}/stream` | Stream thread room frames and live pulses over SSE |
+| `GET /api/v1/threads/{thread}/turns` | List disposable agent turns (`active_only=false` returns active and terminal states) |
+| `GET /api/v1/turns/{turn}` | Read one disposable agent turn (`turn.read`) |
+| `POST /api/v1/turns/{turn}/{claim,heartbeat,complete,fail,cancel,control}` | Claim/renew/finish/cancel/steer one disposable agent turn (`turn.*`) |
 | `POST /api/v1/projects/{project}/pipelines/render` | Render compile-time pipeline `uses:` templates |
 | `GET /api/v1/openapi.json` | Canonical OpenAPI 3.1.0 contract (generated from `api/openapi.go`, checked against `api/openapi.yaml`) |
 | `POST /api/v1/verify` | Service-plus-actor facts |
@@ -83,7 +86,7 @@ Accepted effects can be reported after the actor token expires/is revoked. Repor
 
 The processor scans **accepted events in the Shell event table**, not NATS. It selects API-posted pipeline definitions with exact `on.push` ref matches and their bound repository/source. Ignore deletions and any execution-originated push, including delayed reports and cross-pipeline cases.
 
-For each `(pipeline ID, event ID)`, one common receipt freezes event content identity, first selected YAML, automatic-start service, supplied inputs, and eventual result. Definition/binding edits cannot create a different replay selection or duplicate execution. Current authority is still rechecked before a new effect; stored selection never becomes a permission cache.
+For each `(pipeline ID, event ID)`, one common receipt freezes event content identity, first selected YAML, automatic-start service, supplied inputs, derived canonical push topic (`topic_kind`, `topic_key` via `DerivePushTopic` from trusted `(resource_id, canonical_ref, pipeline_id)`), any attached `thread_id`, and eventual result. Feature-branch pushes (`git.change`, `ShouldOpenVisibleTopicThread == true`) atomically find or open the single open topic thread via `FindOrOpenTopicThread` (`threads_open_topic`), freeze its `thread_id` into the selection receipt, pass `ThreadContext` into admission, and write `executions.thread_id`; default-branch CI (`ci.branch`, `QuietOnSuccess: true`) stays quiet before failure without opening a visible thread. Definition/binding edits and subsequent thread settlements cannot change a replay selection or mint a different thread: replay always targets the frozen `thread_id` from the persisted receipt. Current authority is still rechecked before a new effect; stored selection never becomes a permission cache.
 
 Use the shared start operation. Record permanent refusal and publish its event; retry transient dependencies without skipping unfinished work. Advance the cursor only after recorded results for relevant selections. A resumable internal receipt state may record selection while external image resolution is pending; it is not another execution/start-intent lifecycle. The queued execution remains the sole dispatch record.
 

@@ -319,6 +319,94 @@ func TestRunServiceAndSecretSubcommands(t *testing.T) {
 		}
 	})
 
+	t.Run("service create/list/update --capability preserves unrelated roles and capabilities", func(t *testing.T) {
+		var (
+			createReq  api.ServiceCreateRequest
+			updateReqs []api.ServiceUpdateRequest
+		)
+		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			switch inv.Operation {
+			case "service.create":
+				if err := json.Unmarshal(inv.Request.Input, &createReq); err != nil {
+					t.Fatalf("decode service.create: %v", err)
+				}
+				body, _ := json.Marshal(api.ServiceCreateResult{ServiceID: createReq.ServiceID, Version: 1})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "service.list":
+				body, _ := json.Marshal(api.ServiceListResult{
+					Services: []api.ServiceSummaryView{
+						{ServiceID: "legacy-bot", State: "enabled", Roles: []string{"engineer"}, Capabilities: nil, Version: 2},
+						{ServiceID: "coder-bot", State: "enabled", Roles: []string{"viewer"}, Capabilities: []string{api.ServiceCapabilityAgent}, Version: 4},
+					},
+				})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "service.update":
+				var req api.ServiceUpdateRequest
+				if err := json.Unmarshal(inv.Request.Input, &req); err != nil {
+					t.Fatalf("decode service.update: %v", err)
+				}
+				updateReqs = append(updateReqs, req)
+				body, _ := json.Marshal(api.ServiceUpdateResult{Version: *inv.Request.ExpectedVersion + 1})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			default:
+				t.Fatalf("unexpected operation %s", inv.Operation)
+				return api.Result{}, nil
+			}
+		}}
+		cfg := testConfig()
+		cfg.Output = cli.OutputTable
+
+		// 1. Create with --capability agent.
+		ports, _, errOut := testPorts(transport)
+		if code := cli.Run(context.Background(), cfg, []string{"service", "create", "coder-bot", "--capability", "agent"}, ports); code != cli.ExitSuccess {
+			t.Fatalf("service create --capability exit=%d stderr=%q", code, errOut.String())
+		}
+		if len(createReq.Capabilities) != 1 || createReq.Capabilities[0] != api.ServiceCapabilityAgent {
+			t.Fatalf("service.create capabilities = %v; want [agent]", createReq.Capabilities)
+		}
+
+		// 2. List displays CAPABILITIES column.
+		ports, out, errOut := testPorts(transport)
+		if code := cli.Run(context.Background(), cfg, []string{"service", "list"}, ports); code != cli.ExitSuccess {
+			t.Fatalf("service list exit=%d stderr=%q", code, errOut.String())
+		}
+		for _, want := range []string{"CAPABILITIES", "coder-bot", "agent", "legacy-bot"} {
+			if !strings.Contains(out.String(), want) {
+				t.Fatalf("service list missing %q:\n%s", want, out.String())
+			}
+		}
+
+		// 3. Update with --capability agent preserves existing engineer role.
+		ports, _, errOut = testPorts(transport)
+		if code := cli.Run(context.Background(), cfg, []string{"service", "update", "legacy-bot", "--capability", "agent"}, ports); code != cli.ExitSuccess {
+			t.Fatalf("service update --capability exit=%d stderr=%q", code, errOut.String())
+		}
+		if len(updateReqs) != 1 {
+			t.Fatalf("updateReqs = %d; want 1", len(updateReqs))
+		}
+		if len(updateReqs[0].Roles) != 1 || updateReqs[0].Roles[0] != "engineer" {
+			t.Fatalf("service.update clobbered existing roles: %+v", updateReqs[0])
+		}
+		if len(updateReqs[0].Capabilities) != 1 || updateReqs[0].Capabilities[0] != api.ServiceCapabilityAgent {
+			t.Fatalf("service.update capabilities = %v; want [agent]", updateReqs[0].Capabilities)
+		}
+
+		// 4. Update with --role preserves existing agent capability.
+		ports, _, errOut = testPorts(transport)
+		if code := cli.Run(context.Background(), cfg, []string{"service", "update", "coder-bot", "--role", "operator"}, ports); code != cli.ExitSuccess {
+			t.Fatalf("service update --role exit=%d stderr=%q", code, errOut.String())
+		}
+		if len(updateReqs) != 2 {
+			t.Fatalf("updateReqs = %d; want 2", len(updateReqs))
+		}
+		if len(updateReqs[1].Roles) != 1 || updateReqs[1].Roles[0] != "operator" {
+			t.Fatalf("service.update roles = %v; want [operator]", updateReqs[1].Roles)
+		}
+		if len(updateReqs[1].Capabilities) != 1 || updateReqs[1].Capabilities[0] != api.ServiceCapabilityAgent {
+			t.Fatalf("service.update clobbered existing capabilities: %+v", updateReqs[1])
+		}
+	})
+
 	t.Run("service create and list --tenant-wide omit project_id and reject --project", func(t *testing.T) {
 		var sawCreate, sawList bool
 		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {

@@ -131,6 +131,7 @@ type agentStatusView struct {
 	ServiceLog     string     `json:"service_log,omitempty"`
 	StartedAt      time.Time  `json:"started_at,omitempty"`
 	StoppedAt      *time.Time `json:"stopped_at,omitempty"`
+	Warnings       []string   `json:"warnings,omitempty"`
 }
 
 type agentListStatusView struct {
@@ -926,47 +927,59 @@ func fetchCallerTenantID(ctx context.Context, ports Ports) (string, error) {
 	return tenantID, nil
 }
 
+func diagnoseExistingAgentServiceCapability(projectID string, svc api.ServiceSummaryView) string {
+	if slices.Contains(svc.Capabilities, api.ServiceCapabilityAgent) {
+		return ""
+	}
+	return fmt.Sprintf("existing service %q in project %q is missing the %q capability; conversational @%s invocations will be refused until granted (run 'kodema service update %s --project %s --capability %s' to grant it while preserving existing roles)",
+		svc.ServiceID, projectID, api.ServiceCapabilityAgent, svc.ServiceID, svc.ServiceID, projectID, api.ServiceCapabilityAgent)
+}
+
 func ensureProjectAgentService(
 	ctx context.Context,
 	ports Ports,
 	deps CommandDeps,
 	projectID, serviceID, kind string,
-) (version uint64, created bool, err error) {
+) (version uint64, created bool, warnings []string, err error) {
 	services, _, _, err := fetchAllServices(ctx, ports, projectID)
 	if err != nil {
-		return 0, false, err
+		return 0, false, nil, err
 	}
 	for _, svc := range services {
 		if svc.ServiceID == serviceID {
 			if svc.State != "" && svc.State != "enabled" {
-				return 0, false, fmt.Errorf("service %q in project %q is %s; run 'kodema service enable %s --project %s' first",
+				return 0, false, nil, fmt.Errorf("service %q in project %q is %s; run 'kodema service enable %s --project %s' first",
 					serviceID, projectID, svc.State, serviceID, projectID)
 			}
 			if svc.Version == 0 {
-				return 0, false, fmt.Errorf("service %q returned no version", serviceID)
+				return 0, false, nil, fmt.Errorf("service %q returned no version", serviceID)
 			}
-			return svc.Version, false, nil
+			if warn := diagnoseExistingAgentServiceCapability(projectID, svc); warn != "" {
+				warnings = append(warnings, warn)
+			}
+			return svc.Version, false, warnings, nil
 		}
 	}
 
-	// Create the project-scoped service with minimal privileges (roles: []).
-	// Protected branches remain governed; Track 2's @service grant supplies
-	// refs/heads/work/ write access without admin or manual git.conf edits.
+	// Create the project-scoped harness service with minimal privileges
+	// (roles: []) and explicit "agent" capability so conversational mentions
+	// are admitted without granting admin/engineer roles.
 	req := api.ServiceCreateRequest{
-		ProjectID: projectID,
-		ServiceID: serviceID,
-		Roles:     []string{},
+		ProjectID:    projectID,
+		ServiceID:    serviceID,
+		Roles:        []string{},
+		Capabilities: []string{api.ServiceCapabilityAgent},
 	}
 	if err := req.Validate(); err != nil {
-		return 0, false, err
+		return 0, false, nil, err
 	}
 	input, err := json.Marshal(req)
 	if err != nil {
-		return 0, false, err
+		return 0, false, nil, err
 	}
 	key, err := makeIdempotencyKey("", "service.create", deps.Login.Random)
 	if err != nil {
-		return 0, false, err
+		return 0, false, nil, err
 	}
 	inv := api.Invocation{
 		Operation: "service.create",
@@ -976,7 +989,7 @@ func ensureProjectAgentService(
 		},
 	}
 	if err := inv.Validate(); err != nil {
-		return 0, false, err
+		return 0, false, nil, err
 	}
 	res, err := ports.Client.Invoke(ctx, inv)
 	if err != nil {
@@ -988,27 +1001,30 @@ func ensureProjectAgentService(
 				for _, svc := range refetched {
 					if svc.ServiceID == serviceID {
 						if svc.State != "" && svc.State != "enabled" {
-							return 0, false, fmt.Errorf("service %q in project %q is %s; run 'kodema service enable %s --project %s' first",
+							return 0, false, nil, fmt.Errorf("service %q in project %q is %s; run 'kodema service enable %s --project %s' first",
 								serviceID, projectID, svc.State, serviceID, projectID)
 						}
 						if svc.Version > 0 {
-							return svc.Version, false, nil
+							if warn := diagnoseExistingAgentServiceCapability(projectID, svc); warn != "" {
+								warnings = append(warnings, warn)
+							}
+							return svc.Version, false, warnings, nil
 						}
 					}
 				}
 			}
-			return 0, false, &hintedError{
+			return 0, false, nil, &hintedError{
 				err:  fmt.Errorf("service %q already exists in another scope: %w", serviceID, err),
 				hint: fmt.Sprintf("choose a distinct agent name (for example 'kodema agent up %s')", defaultAgentServiceName(kind, projectID)),
 			}
 		}
-		return 0, false, err
+		return 0, false, nil, err
 	}
 	var out api.ServiceCreateResult
 	if err := json.Unmarshal(res.Body, &out); err != nil || out.Version == 0 {
-		return 0, false, fmt.Errorf("service.create returned an unreadable response")
+		return 0, false, nil, fmt.Errorf("service.create returned an unreadable response")
 	}
-	return out.Version, true, nil
+	return out.Version, true, nil, nil
 }
 
 type privateFileReader interface {
@@ -1277,7 +1293,12 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 	if serviceID == "" {
 		serviceID = defaultAgentServiceName(kind, projectID)
 	}
-	if err := (api.ServiceCreateRequest{ProjectID: projectID, ServiceID: serviceID, Roles: []string{}}).Validate(); err != nil {
+	if err := (api.ServiceCreateRequest{
+		ProjectID:    projectID,
+		ServiceID:    serviceID,
+		Roles:        []string{},
+		Capabilities: []string{api.ServiceCapabilityAgent},
+	}).Validate(); err != nil {
 		return usage(ports.Err, publicMessage(err))
 	}
 
@@ -1551,10 +1572,15 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 		tenantID = fetched
 	}
 
-	// 1. Create or reuse project-scoped service (minimal roles: [], never admin).
-	serviceVer, serviceCreated, err := ensureProjectAgentService(ctx, ports, deps, projectID, serviceID, kind)
+	// 1. Create or reuse project-scoped service (minimal roles: [], explicit "agent"
+	// capability for new services; diagnose missing capability on existing ones
+	// without modifying their roles or permissions).
+	serviceVer, serviceCreated, serviceWarnings, err := ensureProjectAgentService(ctx, ports, deps, projectID, serviceID, kind)
 	if err != nil {
 		return failure(ports.Err, err)
+	}
+	for _, warn := range serviceWarnings {
+		fmt.Fprintf(ports.Err, "warning: %s\n", warn)
 	}
 
 	// 2. Issue, rotate, or reuse (for non-admin engineer restart) the service credential.
@@ -1710,6 +1736,7 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 
 		view := evaluateAgentStatus(st, rt)
 		view.ServiceCreated = serviceCreated
+		view.Warnings = serviceWarnings
 		return writeAgentStatusOutput(ports, format, view)
 	}
 
@@ -1939,6 +1966,7 @@ func runAgentUp(ctx context.Context, config Config, args []string, ports Ports, 
 
 	view := evaluateAgentStatus(st, rt)
 	view.ServiceCreated = serviceCreated
+	view.Warnings = serviceWarnings
 	return writeAgentStatusOutput(ports, format, view)
 }
 
