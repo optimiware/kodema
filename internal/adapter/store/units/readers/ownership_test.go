@@ -237,20 +237,30 @@ func TestRealLogReaderReadsOwnTaskThroughOwnershipReader(t *testing.T) {
 		t.Fatalf("sink reads = %d; want one", fixture.sink.count())
 	}
 
-	// A second start makes the first execution stale; its principal may no
-	// longer read the task's retained content.
+	// A parallel read-only execution (writes_work_ref: false) runs alongside the
+	// active writer without clobbering writer/current execution ownership.
+	startParallelReaderExecution(t, fixture)
+	if _, err := fixture.reader.Read(context.Background(), fixture.readCommand()); err != nil {
+		t.Fatalf("active writer log read while parallel reader runs: %v", err)
+	}
+	if fixture.sink.count() != 2 {
+		t.Fatalf("sink reads = %d; want two", fixture.sink.count())
+	}
+
+	// A superseding writer start (cancelling the first writer) makes the first
+	// execution stale; its principal may no longer read the task's retained content.
 	startSecondExecution(t, fixture)
 	if _, err := fixture.reader.Read(context.Background(), fixture.readCommand()); !isClass(err, fault.Forbidden) {
 		t.Fatalf("stale execution log read error = %v; want forbidden", err)
 	}
-	if fixture.sink.count() != 1 {
-		t.Fatalf("sink reads after stale refusal = %d; want still one", fixture.sink.count())
+	if fixture.sink.count() != 2 {
+		t.Fatalf("sink reads after stale refusal = %d; want still two", fixture.sink.count())
 	}
 }
 
-// startSecondExecution commits a second queued execution through the real work
-// adapter, moving the task's current execution.
-func startSecondExecution(t *testing.T, fixture *logFixture) {
+// startParallelReaderExecution starts an isolated non-writer execution while
+// the first writer is still running.
+func startParallelReaderExecution(t *testing.T, fixture *logFixture) {
 	t.Helper()
 	definitionValue, err := fixture.pipes.Get(context.Background(), fixture.scope, testPipeline)
 	if err != nil {
@@ -263,8 +273,8 @@ func startSecondExecution(t *testing.T, fixture *logFixture) {
 	}
 	container := definition.Container{Image: integrationImg, Commands: []string{"echo", "ok"}}
 	record := receipt.Record{
-		ID:          "receipt-second-start",
-		Key:         receipt.Key{TenantID: fixture.scope.TenantID, ProjectID: fixture.scope.ProjectID, PrincipalID: testPrincipal, Operation: "thread.start", CallerKey: "second-start"},
+		ID:          "receipt-parallel-reader-start",
+		Key:         receipt.Key{TenantID: fixture.scope.TenantID, ProjectID: fixture.scope.ProjectID, PrincipalID: testPrincipal, Operation: "thread.start", CallerKey: "parallel-reader-start"},
 		ContentHash: contentHashA,
 		At:          testNow,
 	}
@@ -283,7 +293,59 @@ func startSecondExecution(t *testing.T, fixture *logFixture) {
 			Container: &container,
 		}},
 		Initiator:          testPrincipal,
-		ExecutionPrincipal: id.PrincipalID("execution-principal-1"),
+		ExecutionPrincipal: id.PrincipalID("execution-principal-reader"),
+		NewExecutionID:     "execution-reader",
+		At:                 testNow,
+		Receipt:            record,
+	}); err != nil {
+		t.Fatalf("start parallel reader execution: %v", err)
+	}
+}
+
+// startSecondExecution commits a superseding second writer execution through
+// the real work adapter, cancelling the first writer and moving current_execution.
+func startSecondExecution(t *testing.T, fixture *logFixture) {
+	t.Helper()
+	definitionValue, err := fixture.pipes.Get(context.Background(), fixture.scope, testPipeline)
+	if err != nil {
+		t.Fatalf("read pipeline: %v", err)
+	}
+	snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{YAML: definitionValue.YAML, ThreadID: fixture.threadID})
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	container := definition.Container{Image: integrationImg, Commands: []string{"echo", "ok"}}
+	record := receipt.Record{
+		ID:          "receipt-second-start",
+		Key:         receipt.Key{TenantID: fixture.scope.TenantID, ProjectID: fixture.scope.ProjectID, PrincipalID: testPrincipal, Operation: "thread.start", CallerKey: "second-start"},
+		ContentHash: contentHashA,
+		At:          testNow,
+	}
+	cancelCommit := flow.Commit{
+		ExecutionID:              fixture.execID,
+		ExpectedExecutionVersion: 2,
+		NextExecutionState:       engine.ExecutionCancelled,
+		Output:                   flow.OutputChange{Action: flow.OutputNone},
+		At:                       testNow,
+	}
+	if _, err := fixture.tasks.Start(context.Background(), thread.StartUnit{
+		Owner:                    fixture.scope,
+		ThreadID:                 fixture.threadID,
+		PipelineID:               testPipeline,
+		ExpectedLifecycleVersion: 3,
+		ExpectedPipelineVersion:  1,
+		ExpectedExecutionVersion: 2,
+		CancelCommit:             &cancelCommit,
+		Snapshot:                 snapshot,
+		Actions: []pipeline.AdmittedAction{{
+			Index:     0,
+			Name:      id.ActionName("run"),
+			Kind:      definition.ActionKindContainer,
+			Timeout:   time.Minute,
+			Container: &container,
+		}},
+		Initiator:          testPrincipal,
+		ExecutionPrincipal: id.PrincipalID("execution-principal-2"),
 		NewExecutionID:     "execution-2",
 		At:                 testNow,
 		Receipt:            record,
