@@ -658,6 +658,26 @@ func view(scope tenancy.Scope, row store.Row, aggregate engine.Execution, admitt
 			PreviousCommit: admitted.Trigger.PreviousCommit,
 		}
 	}
+	var writesWorkRef *bool
+	if admitted.Snapshot.WritesWorkRef != nil {
+		v := *admitted.Snapshot.WritesWorkRef
+		writesWorkRef = &v
+	}
+	var workOrder *pipeline.WorkOrder
+	if admitted.Snapshot.WorkOrder != nil {
+		cp := *admitted.Snapshot.WorkOrder
+		if len(cp.Metadata) > 0 {
+			meta := make(map[string]string, len(cp.Metadata))
+			for k, v := range cp.Metadata {
+				meta[k] = v
+			}
+			cp.Metadata = meta
+		}
+		if len(cp.References) > 0 {
+			cp.References = append([]string(nil), cp.References...)
+		}
+		workOrder = &cp
+	}
 	projection := execution.View{
 		Owner:         scope,
 		ExecutionID:   aggregate.ID,
@@ -667,6 +687,8 @@ func view(scope tenancy.Scope, row store.Row, aggregate engine.Execution, admitt
 		Inputs:        inputs,
 		Trigger:       triggerView,
 		CreatedAt:     createdAt,
+		WritesWorkRef: writesWorkRef,
+		WorkOrder:     workOrder,
 		State:         aggregate.State,
 		Version:       aggregate.Version,
 		CurrentAction: aggregate.CurrentAction,

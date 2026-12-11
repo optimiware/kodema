@@ -68,6 +68,8 @@ type View struct {
 	Inputs        map[id.InputKey]string
 	Trigger       *TriggerView
 	CreatedAt     time.Time
+	WritesWorkRef *bool
+	WorkOrder     *pipeline.WorkOrder
 	State         engine.ExecutionState
 	Version       uint64
 	CurrentAction int

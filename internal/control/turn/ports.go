@@ -185,6 +185,7 @@ type Store interface {
 	ListTurns(ctx context.Context, scope tenancy.Scope, filter ListFilter) ([]Turn, error)
 	ListAllActiveTurns(ctx context.Context, limit int) ([]Turn, error)
 	GetDeliveryByFrame(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, frameID string) (Delivery, bool, error)
+	HasPendingReplyDelivery(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, serviceID service.ServiceID) (bool, error)
 	ListPendingDeliveries(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, limit int) ([]Delivery, error)
 	ListAllPendingDeliveries(ctx context.Context, limit int) ([]Delivery, error)
 	CountPendingDeliveries(ctx context.Context, scope tenancy.Scope) (int, error)

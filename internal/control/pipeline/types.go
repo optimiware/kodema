@@ -227,6 +227,7 @@ type WorkOrder struct {
 	Metadata             map[string]string `json:"metadata,omitempty"`
 	RepositoryResourceID string            `json:"repository_resource_id,omitempty"`
 	WorkRef              string            `json:"work_ref,omitempty"`
+	WorkCommit           string            `json:"work_commit,omitempty"`
 	PlanRef              string            `json:"plan_ref,omitempty"`
 	PlanRevision         uint64            `json:"plan_revision,omitempty"`
 	Instruction          string            `json:"instruction,omitempty"`

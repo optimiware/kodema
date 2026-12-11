@@ -199,6 +199,25 @@ func (t *Turns) GetDeliveryByFrame(ctx context.Context, scope tenancy.Scope, thr
 	return decoded, true, nil
 }
 
+// HasPendingReplyDelivery reports whether the given (thread, service) lane has
+// a committed turn reply whose durable room delivery has not yet been confirmed.
+func (t *Turns) HasPendingReplyDelivery(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, serviceID service.ServiceID) (bool, error) {
+	page, err := t.scanner.Query(ctx, scope, store.ScanQuery{
+		Table: store.ThreadDeliveriesTable,
+		Equals: map[string]any{
+			"thread_id": string(threadID),
+			"state":     string(turn.DeliveryStatePending),
+			"kind":      string(turn.DeliveryKindReply),
+			"actor_id":  string(serviceID),
+		},
+		Limit: 1,
+	})
+	if err != nil {
+		return false, err
+	}
+	return len(page.Rows) > 0, nil
+}
+
 // ListPendingDeliveries lists pending deliveries for one thread (or all threads
 // in scope when threadID == "") ordered ascending by admission_order.
 func (t *Turns) ListPendingDeliveries(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, limit int) ([]turn.Delivery, error) {

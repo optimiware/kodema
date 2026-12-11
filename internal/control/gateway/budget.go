@@ -192,6 +192,37 @@ type BudgetReservation struct {
 	LeaseExpiresAt     time.Time
 }
 
+// AtomicReserveRequest scopes a single persistent atomic check-and-reserve
+// operation across model_usage and active budget_reservations.
+type AtomicReserveRequest struct {
+	Scope                   tenancy.Scope
+	ThreadID                id.ThreadID
+	ExecutionID             id.ExecutionID
+	ActionID                id.ActionID
+	TurnID                  string
+	IncludeThreadExecutions bool
+	Now                     time.Time
+}
+
+// BudgetUsageSnapshot holds the consistent point-in-time usage and active
+// reservations observed inside an atomic reservation transaction.
+type BudgetUsageSnapshot struct {
+	Usage              []UsageSummaryRow
+	ActiveReservations []BudgetReservation
+}
+
+// AtomicBudgetReservationStore atomically serializes usage inspection, active
+// hold inspection, and new reservation insertion in one short-lived persistent
+// transaction that commits before any upstream provider call starts.
+type AtomicBudgetReservationStore interface {
+	TryReserve(
+		ctx context.Context,
+		req AtomicReserveRequest,
+		evaluate func(snap BudgetUsageSnapshot) (BudgetReservation, error),
+	) (BudgetReservation, error)
+	CompleteReservation(ctx context.Context, scope tenancy.Scope, id string, state string, now time.Time) error
+}
+
 // BudgetReservationStore persists short-lived cross-replica budget reservations
 // without holding any SQL transaction open during upstream model calls.
 type BudgetReservationStore interface {

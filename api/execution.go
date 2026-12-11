@@ -337,6 +337,61 @@ func (usage ExecutionModelUsage) Validate() error {
 	return nil
 }
 
+// ExecutionWorkOrder is the immutable, bounded work specification snapshotted
+// onto a thread-rooted execution at admission so containers and service
+// workloads consume explicit instructions without consulting live chat.
+type ExecutionWorkOrder struct {
+	Title                string            `json:"title,omitempty"`
+	Description          string            `json:"description,omitempty"`
+	Metadata             map[string]string `json:"metadata,omitempty"`
+	RepositoryResourceID string            `json:"repository_resource_id,omitempty" schema:"id"`
+	WorkRef              string            `json:"work_ref,omitempty"`
+	WorkCommit           string            `json:"work_commit,omitempty"`
+	PlanRef              string            `json:"plan_ref,omitempty"`
+	PlanRevision         uint64            `json:"plan_revision,omitempty"`
+	Instruction          string            `json:"instruction,omitempty"`
+	HandoffAnswer        string            `json:"handoff_answer,omitempty"`
+	References           []string          `json:"references,omitempty"`
+}
+
+// Validate checks bounded UTF-8 fields on an admitted execution work order.
+func (wo ExecutionWorkOrder) Validate() error {
+	if wo.RepositoryResourceID != "" && !validID(wo.RepositoryResourceID) {
+		return invalid("work_order repository_resource_id is invalid")
+	}
+	for _, field := range []struct {
+		name  string
+		value string
+		limit int
+	}{
+		{"title", wo.Title, MaxSubjectValueBytes},
+		{"description", wo.Description, ThreadMaxBodyBytes},
+		{"work_ref", wo.WorkRef, MaxSubjectValueBytes},
+		{"work_commit", wo.WorkCommit, MaxSubjectValueBytes},
+		{"plan_ref", wo.PlanRef, MaxSubjectValueBytes},
+		{"instruction", wo.Instruction, ThreadMaxBodyBytes},
+		{"handoff_answer", wo.HandoffAnswer, ThreadMaxBodyBytes},
+	} {
+		if len(field.value) > field.limit {
+			return invalid("work_order %s is %d bytes; at most %d are allowed", field.name, len(field.value), field.limit)
+		}
+		if !utf8.ValidString(field.value) {
+			return invalid("work_order %s is not valid UTF-8", field.name)
+		}
+	}
+	for key, val := range wo.Metadata {
+		if !utf8.ValidString(key) || !utf8.ValidString(val) {
+			return invalid("work_order metadata must be valid UTF-8")
+		}
+	}
+	for _, ref := range wo.References {
+		if len(ref) > MaxSubjectValueBytes || !utf8.ValidString(ref) {
+			return invalid("work_order reference is invalid")
+		}
+	}
+	return nil
+}
+
 // ExecutionInspectResult is the execution.inspect result. ThreadID is empty for a
 // thread-free pipeline execution. PipelineID is the optional stored-pipeline
 // identity: it is empty (and omitted from the wire) for a thread-free inline
@@ -353,6 +408,8 @@ type ExecutionInspectResult struct {
 	Inputs        map[string]string    `json:"inputs,omitempty"`
 	Trigger       *ExecutionTrigger    `json:"trigger,omitempty"`
 	CreatedAt     *time.Time           `json:"created_at,omitempty"`
+	WritesWorkRef *bool                `json:"writes_work_ref,omitempty"`
+	WorkOrder     *ExecutionWorkOrder  `json:"work_order,omitempty"`
 	State         string               `json:"state"`
 	Version       uint64               `json:"version" schema:"version"`
 	CurrentAction int                  `json:"current_action"`
@@ -411,6 +468,11 @@ func (result ExecutionInspectResult) Validate() error {
 	}
 	if result.CreatedAt != nil && result.CreatedAt.IsZero() {
 		return invalid("created_at is zero")
+	}
+	if result.WorkOrder != nil {
+		if err := result.WorkOrder.Validate(); err != nil {
+			return err
+		}
 	}
 	if !validExecutionState(result.State) {
 		return invalid("unknown execution state %q", result.State)

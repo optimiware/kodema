@@ -82,13 +82,20 @@ func (action AdmittedAction) Validate() error {
 // ThreadContext is the optional task title/description/conversation/reference/
 // metadata carried by one admission. ThreadID is empty for a thread-free inline run.
 type ThreadContext struct {
-	ThreadID     id.ThreadID
-	ParentID     id.ThreadID
-	Title        string
-	Description  string
-	Conversation []byte
-	References   []string
-	Metadata     []byte
+	ThreadID             id.ThreadID
+	ParentID             id.ThreadID
+	Title                string
+	Description          string
+	Conversation         []byte
+	References           []string
+	Metadata             []byte
+	RepositoryResourceID string
+	WorkRef              string
+	WorkCommit           string
+	PlanRef              string
+	PlanRevision         uint64
+	Instruction          string
+	HandoffAnswer        string
 }
 
 // AdmitRequest is one admission request. Definition carries either inline YAML
@@ -226,10 +233,17 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 	var workOrder *WorkOrder
 	if request.Thread.ThreadID != "" {
 		workOrder = &WorkOrder{
-			Title:       title,
-			Description: description,
-			Metadata:    cloneMetadata(metadata),
-			References:  append([]string(nil), request.Thread.References...),
+			Title:                title,
+			Description:          description,
+			Metadata:             cloneMetadata(metadata),
+			RepositoryResourceID: request.Thread.RepositoryResourceID,
+			WorkRef:              request.Thread.WorkRef,
+			WorkCommit:           request.Thread.WorkCommit,
+			PlanRef:              request.Thread.PlanRef,
+			PlanRevision:         request.Thread.PlanRevision,
+			Instruction:          request.Thread.Instruction,
+			HandoffAnswer:        request.Thread.HandoffAnswer,
+			References:           append([]string(nil), request.Thread.References...),
 		}
 	}
 	snapshot, err := NewSnapshot(SnapshotInput{
