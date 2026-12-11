@@ -42,6 +42,19 @@ import (
 //  9. Two independent clients reloading the thread reconstruct identical
 //     conversation frames (with compact tool summaries) and run/turn states.
 func TestThreadRootedRuns_DrivingScenarioEndToEnd(t *testing.T) {
+	checkReview159ThreadLifecycle(t, "original")
+}
+
+func TestReview159CancelWithParallelReader(t *testing.T) {
+	checkReview159ThreadLifecycle(t, "cancel")
+}
+
+func TestReview159ReopenRoom(t *testing.T) {
+	checkReview159ThreadLifecycle(t, "reopen")
+}
+
+func checkReview159ThreadLifecycle(t *testing.T, scenario string) {
+	t.Helper()
 	ctx := context.Background()
 	tenantID := id.TenantID("tenant-scenario")
 	projID := id.ProjectID("proj-scenario")
@@ -378,6 +391,32 @@ actions:
 		_ = json.Unmarshal(invoke(t, aliceCli, "execution.inspect", api.ExecutionInspectRequest{ExecutionID: ciStarted.ExecutionID}, "", nil), &insp)
 		return insp.State == "running"
 	})
+	if scenario == "cancel" {
+		var before, after api.ThreadReadResult
+		_ = json.Unmarshal(invoke(t, aliceCli, "thread.read", api.ThreadReadRequest{ThreadID: created.ThreadID}, "", nil), &before)
+		if before.CurrentExecution != created.ExecutionID || before.WriterExecutionID != created.ExecutionID {
+			t.Fatalf("parallel reader clobbered active writer pointers: before current=%q writer=%q; want %q", before.CurrentExecution, before.WriterExecutionID, created.ExecutionID)
+		}
+		invoke(t, aliceCli, "thread.cancel", api.ThreadCancelRequest{ThreadID: created.ThreadID}, "k-test-cancel", &before.LifecycleVersion)
+		_ = json.Unmarshal(invoke(t, aliceCli, "thread.read", api.ThreadReadRequest{ThreadID: created.ThreadID}, "", nil), &after)
+		var writer, reader api.ExecutionInspectResult
+		_ = json.Unmarshal(invoke(t, aliceCli, "execution.inspect", api.ExecutionInspectRequest{ExecutionID: created.ExecutionID}, "", nil), &writer)
+		_ = json.Unmarshal(invoke(t, aliceCli, "execution.inspect", api.ExecutionInspectRequest{ExecutionID: ciStarted.ExecutionID}, "", nil), &reader)
+		t.Logf("thread before cancel current=%q writer=%q; after: state=%q writer_pointer=%q writer_state=%q reader_state=%q", before.CurrentExecution, before.WriterExecutionID, after.State, after.WriterExecutionID, writer.State, reader.State)
+		if after.State != "cancelled" {
+			t.Fatalf("after.State = %q; want cancelled", after.State)
+		}
+		if after.WriterExecutionID != "" {
+			t.Errorf("after.WriterExecutionID = %q; want empty after writer cancelled", after.WriterExecutionID)
+		}
+		if writer.State != "cancelled" {
+			t.Errorf("thread cancelled but active writer state=%q (orphaned!)", writer.State)
+		}
+		if reader.State != "cancelled" {
+			t.Errorf("thread cancelled but parallel reader state=%q (orphaned!)", reader.State)
+		}
+		return
+	}
 	// Finish CI pipeline while coding writer is still active!
 	rt.release(ciExecID, 0)
 	eventually(t, 5*time.Second, func() bool {
@@ -507,6 +546,87 @@ actions:
 	for i := range turnsA {
 		if turnsA[i].TurnID != turnsV[i].TurnID || turnsA[i].State != turnsV[i].State {
 			t.Fatalf("turn[%d] mismatch between reloaded clients: %+v vs %+v", i, turnsA[i], turnsV[i])
+		}
+	}
+	if scenario == "reopen" {
+		var before, after api.ThreadReadResult
+		_ = json.Unmarshal(invoke(t, aliceCli, "thread.read", api.ThreadReadRequest{ThreadID: created.ThreadID}, "", nil), &before)
+		invoke(t, aliceCli, "thread.complete", api.ThreadCompleteRequest{ThreadID: created.ThreadID}, "k-complete-stage", &before.LifecycleVersion)
+		// Wait for asynchronous room settler to publish stage 1 thread.settled decision frame.
+		eventually(t, 5*time.Second, func() bool {
+			streamCtx, cancelStream := context.WithTimeout(ctx, 2*time.Second)
+			defer cancelStream()
+			stream, err := aliceCli.StreamThread(streamCtx, client.ThreadStreamRequest{
+				ProjectID: string(projID), ThreadID: created.ThreadID, AfterSeq: 0, IncludeLive: false,
+			})
+			if err != nil {
+				return false
+			}
+			defer stream.Close()
+			for {
+				ev, err := stream.Next(streamCtx)
+				if err != nil {
+					return false
+				}
+				if ev.Type == api.ThreadSSEEventFrame && ev.Frame != nil && ev.Frame.Meta["system_event"] == "thread.settled" {
+					return true
+				}
+				if ev.Type == api.ThreadSSEEventSettled {
+					return false
+				}
+			}
+		})
+		_ = json.Unmarshal(invoke(t, aliceCli, "thread.read", api.ThreadReadRequest{ThreadID: created.ThreadID}, "", nil), &before)
+		invoke(t, aliceCli, "thread.start", api.ThreadStartRequest{ThreadID: created.ThreadID, PipelineID: codingPipe.PipelineID}, "k-reopen-stage", &before.LifecycleVersion)
+		_ = json.Unmarshal(invoke(t, aliceCli, "thread.read", api.ThreadReadRequest{ThreadID: created.ThreadID}, "", nil), &after)
+		if after.State != "open" || after.SettledAt != nil || after.SettledReason != "" {
+			t.Fatalf("reopened thread state=%q settled_at=%v settled_reason=%q; want open with nil settled_at/reason", after.State, after.SettledAt, after.SettledReason)
+		}
+		_, err := aliceCli.PublishThreadFrame(ctx, client.ThreadPublishOptions{ProjectID: string(projID), ThreadID: created.ThreadID, Request: api.ThreadPublishRequest{ID: "frm-stage2", Kind: api.ThreadKindChat, Body: "New stage"}})
+		if err != nil {
+			t.Fatalf("reopened thread state=%s settled_at=%v post=%v", after.State, after.SettledAt, err)
+		}
+		// Replay live SSE stream from seq 0 across stage 1's historical thread.settled
+		// frame: MUST NOT prematurely terminate and MUST deliver stage 2 live frames!
+		liveCtx, cancelLive := context.WithTimeout(ctx, 5*time.Second)
+		defer cancelLive()
+		liveStream, err := aliceCli.StreamThread(liveCtx, client.ThreadStreamRequest{
+			ProjectID: string(projID), ThreadID: created.ThreadID, AfterSeq: 0, IncludeLive: true,
+		})
+		if err != nil {
+			t.Fatalf("StreamThread reopened: %v", err)
+		}
+		defer liveStream.Close()
+		var sawHistoricalSettledFrame, sawStage2Frame, sawCaughtUp, sawLivePost bool
+		for {
+			ev, err := liveStream.Next(liveCtx)
+			if err != nil {
+				t.Fatalf("liveStream.Next on reopened thread failed (historicalSettled=%v stage2=%v caughtUp=%v livePost=%v): %v", sawHistoricalSettledFrame, sawStage2Frame, sawCaughtUp, sawLivePost, err)
+			}
+			if ev.Type == api.ThreadSSEEventSettled {
+				t.Fatalf("reopened open thread SSE stream terminated prematurely with settled event: %+v", ev)
+			}
+			if ev.Type == api.ThreadSSEEventFrame && ev.Frame != nil {
+				if ev.Frame.Meta["system_event"] == "thread.settled" {
+					sawHistoricalSettledFrame = true
+				}
+				if ev.Frame.ID == "frm-stage2" {
+					sawStage2Frame = true
+				}
+				if ev.Frame.ID == "frm-stage2-live" {
+					sawLivePost = true
+					break
+				}
+			}
+			if ev.Type == api.ThreadSSEEventCaughtUp {
+				sawCaughtUp = true
+				if _, err := aliceCli.PublishThreadFrame(ctx, client.ThreadPublishOptions{ProjectID: string(projID), ThreadID: created.ThreadID, Request: api.ThreadPublishRequest{ID: "frm-stage2-live", Kind: api.ThreadKindChat, Body: "Live after reopen"}}); err != nil {
+					t.Fatalf("PublishThreadFrame live after reopen: %v", err)
+				}
+			}
+		}
+		if !sawHistoricalSettledFrame || !sawStage2Frame || !sawCaughtUp || !sawLivePost {
+			t.Fatalf("reopen SSE replay flags = (historical=%v stage2=%v caughtUp=%v live=%v); want all true", sawHistoricalSettledFrame, sawStage2Frame, sawCaughtUp, sawLivePost)
 		}
 	}
 }

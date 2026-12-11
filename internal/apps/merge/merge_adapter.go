@@ -91,12 +91,17 @@ func (adapter *Adapter) RunOnce(ctx context.Context) error { return adapter.base
 func (adapter *Adapter) considerMerge(
 	ctx context.Context,
 	scanned api.InboxItem,
-	_ api.ExecutionInspectResult,
+	inspected api.ExecutionInspectResult,
 	_ api.ExecutionAction,
 	resolve servicekit.RequestResolver,
 ) error {
 	if adapter.merges == nil {
 		return fmt.Errorf("merge coordinator dependency is required")
+	}
+	if inspected.WritesWorkRef != nil && !*inspected.WritesWorkRef {
+		return resolve.Fail(ctx, servicekit.SanitizeDiagnosticNote(
+			fmt.Sprintf("execution %s is admitted with writes_work_ref=false and may not merge", scanned.ExecutionID),
+		))
 	}
 	subject, err := ParseMergeSubject(scanned.Subject)
 	if err != nil {

@@ -193,6 +193,7 @@ type EditUnit struct {
 	Inputs                   map[id.InputKey]string    `json:"inputs,omitempty"`
 	StartAuthority           id.PrincipalID            `json:"start_authority,omitempty"`
 	ExpectedPipelineVersion  uint64                    `json:"expected_pipeline_version,omitempty"`
+	ActorExecutionID         id.ExecutionID            `json:"actor_execution_id,omitempty"`
 	Receipt                  receipt.Record            `json:"receipt"`
 	Audit                    []event.Audit             `json:"audit"`
 	Events                   []event.Envelope          `json:"events"`

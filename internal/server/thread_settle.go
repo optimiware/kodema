@@ -265,8 +265,18 @@ func (s *threadSettler) SettleNow(ctx context.Context, scope tenancy.Scope, thre
 
 	now := s.clock.Now().UTC()
 	// 2. Ensure settled_at is stamped for the 30-day retention purge sweeper.
+	// If the CAS fails (e.g. thread reopened concurrently), abort WITHOUT
+	// publishing a misleading thread.settled decision frame.
 	if taskView.SettledAt == nil && s.store != nil {
-		_, _ = s.store.Execute(ctx, scope, store.Unit{
+		if _, err := s.store.Execute(ctx, scope, store.Unit{
+			Locks: []store.Lock{{
+				Table: "threads",
+				IDs:   []string{string(threadID)},
+				Expect: map[string]any{
+					"state":             string(taskView.State),
+					"lifecycle_version": int64(taskView.LifecycleVersion),
+				},
+			}},
 			Writes: []store.Write{{
 				Table: "threads",
 				ID:    string(threadID),
@@ -278,7 +288,29 @@ func (s *threadSettler) SettleNow(ctx context.Context, scope tenancy.Scope, thre
 					"settled_at": now,
 				},
 			}},
-		})
+		}); err != nil {
+			if class, ok := fault.ClassOf(err); ok && (class == fault.VersionConflict || class == fault.NotFound) {
+				return nil
+			}
+			return err
+		}
+	}
+
+	// Re-verify the thread is still settled at the exact lifecycle version
+	// before publishing the settled decision frame so a concurrent reopen never
+	// receives a stale thread.settled frame.
+	latest, err := s.tasks.Get(ctx, scope, threadID)
+	if err != nil {
+		if class, ok := fault.ClassOf(err); ok && class == fault.NotFound {
+			return nil
+		}
+		return err
+	}
+	if latest.Scope != scope || !isTaskSettled(latest.State) || latest.LifecycleVersion != taskView.LifecycleVersion {
+		return nil
+	}
+	if s.store != nil && latest.SettledAt == nil {
+		return nil
 	}
 
 	// 3. Publish final settled decision frame (best-effort, deterministic ID)
@@ -425,6 +457,7 @@ func (s *threadSettler) publishSettledDecision(
 		Meta: map[string]string{
 			"verdict":                "settled",
 			"state":                  string(state),
+			"lifecycle_version":      strconv.FormatUint(lifecycleVersion, 10),
 			threadSystemEventMetaKey: threadSystemEventSettled,
 		},
 	}

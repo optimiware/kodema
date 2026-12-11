@@ -372,3 +372,156 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifyRefusesWritesWorkRefFalseForGitRefUpdateAndDecisionPiggyback(t *testing.T) {
+	now := fixedNow
+	scope := testScope()
+	callingService := attempt().Service
+	readOnlyExec := identity.Principal{
+		ID:          "exec-principal-ro",
+		Kind:        identity.KindExecution,
+		Scope:       scope,
+		Enabled:     true,
+		Version:     1,
+		ExecutionID: id.ExecutionID("exec-ro-1"),
+	}
+	mergeService := identity.Principal{
+		ID:      id.PrincipalID("svc-merge"),
+		Kind:    identity.KindService,
+		Scope:   scope,
+		Enabled: true,
+		Version: 1,
+	}
+	falseVal := false
+	trueVal := true
+
+	newVerifier := func(t *testing.T, actor identity.Principal, ops []resource.Operation, reader verify.DecisionReader) (*verify.Verifier, *fakeRecords) {
+		t.Helper()
+		principals := newFakePrincipals()
+		principals.set(actorCredential, actor, nil)
+		bindings := &fakeBindings{}
+		b := gitBinding()
+		b.Operations = ops
+		bindings.set(b, nil)
+		records := &fakeRecords{}
+		v, err := verify.New(verify.Config{
+			Principals: principals,
+			Bindings:   bindings,
+			Evidence:   &fakeEvidence{},
+			Decisions:  reader,
+			Records:    records,
+			Clock:      &fakeClock{now: now},
+			NewID:      newIDSequence("verification"),
+		})
+		if err != nil {
+			t.Fatalf("verify.New: %v", err)
+		}
+		return v, records
+	}
+
+	t.Run("writes_work_ref=false execution denied git.ref.update directly", func(t *testing.T) {
+		v, records := newVerifier(t, readOnlyExec, []resource.Operation{resource.OperationGitRefUpdate}, nil)
+		rec, err := v.Verify(context.Background(), verify.Attempt{
+			Scope:              scope,
+			Service:            callingService,
+			Credential:         actorCredential,
+			ResourceID:         testResourceID,
+			Operation:          resource.OperationGitRefUpdate,
+			Subject:            evidenceSubject(),
+			ActionID:           id.ActionID("act-ro-1"),
+			ActorWritesWorkRef: &falseVal,
+		})
+		if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+			t.Fatalf("Verify err = %v; want forbidden", err)
+		}
+		if rec.Result != verify.ResultRefused || len(records.all()) != 1 {
+			t.Fatalf("expected durable refused record; got rec=%+v count=%d", rec, len(records.all()))
+		}
+	})
+
+	t.Run("writes_work_ref=false execution cannot piggyback on writer decision_id", func(t *testing.T) {
+		reader := &fakeDecisionReader{ctx: verify.DecisionContext{
+			Found:              true,
+			Decision:           baseApprovalDecision(now),
+			ThreadState:        "open",
+			ActorThreadID:      id.ThreadID("task-a"),
+			ActorWritesWorkRef: &falseVal,
+		}}
+		v, records := newVerifier(t, readOnlyExec, []resource.Operation{resource.OperationGitRefUpdate}, reader)
+		rec, err := v.Verify(context.Background(), verify.Attempt{
+			Scope:              scope,
+			Service:            callingService,
+			Credential:         actorCredential,
+			ResourceID:         testResourceID,
+			Operation:          resource.OperationGitRefUpdate,
+			Subject:            baseApprovalDecision(now).Subject,
+			Approval:           request.Assignment{Kind: request.AssignmentRole, Role: tenancy.RoleReviewer},
+			DecisionID:         baseApprovalDecision(now).ID,
+			ActionID:           id.ActionID("act-ro-1"),
+			ActorWritesWorkRef: &falseVal,
+		})
+		if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+			t.Fatalf("Verify piggyback err = %v; want forbidden", err)
+		}
+		if rec.Approved || rec.Result != verify.ResultRefused || len(records.all()) != 1 {
+			t.Fatalf("expected durable refused record; got rec=%+v", rec)
+		}
+	})
+
+	t.Run("service acting on decision from writes_work_ref=false execution denied git.ref.update", func(t *testing.T) {
+		reader := &fakeDecisionReader{ctx: verify.DecisionContext{
+			Found:           true,
+			Decision:        baseApprovalDecision(now),
+			ThreadState:     "open",
+			ServiceAssigned: true,
+		}}
+		v, _ := newVerifier(t, mergeService, []resource.Operation{resource.OperationGitRefUpdate}, reader)
+		rec, err := v.Verify(context.Background(), verify.Attempt{
+			Scope:                 scope,
+			Service:               callingService,
+			Credential:            actorCredential,
+			ResourceID:            testResourceID,
+			Operation:             resource.OperationGitRefUpdate,
+			Subject:               baseApprovalDecision(now).Subject,
+			Approval:              request.Assignment{Kind: request.AssignmentRole, Role: tenancy.RoleReviewer},
+			DecisionID:            baseApprovalDecision(now).ID,
+			DecisionWritesWorkRef: &falseVal,
+		})
+		if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden || rec.Result != verify.ResultRefused {
+			t.Fatalf("service verify on non-writer decision = (rec=%+v, err=%v); want refused/forbidden", rec, err)
+		}
+	})
+
+	t.Run("writes_work_ref=false execution still allowed git.read", func(t *testing.T) {
+		v, _ := newVerifier(t, readOnlyExec, []resource.Operation{resource.OperationGitRead}, nil)
+		rec, err := v.Verify(context.Background(), verify.Attempt{
+			Scope:              scope,
+			Service:            callingService,
+			Credential:         actorCredential,
+			ResourceID:         testResourceID,
+			Operation:          resource.OperationGitRead,
+			ActionID:           id.ActionID("act-ro-1"),
+			ActorWritesWorkRef: &falseVal,
+		})
+		if err != nil || rec.Result != verify.ResultApproved {
+			t.Fatalf("git.read for writes_work_ref=false = (rec=%+v, err=%v); want approved", rec, err)
+		}
+	})
+
+	t.Run("writes_work_ref=true execution allowed git.ref.update", func(t *testing.T) {
+		v, _ := newVerifier(t, readOnlyExec, []resource.Operation{resource.OperationGitRefUpdate}, nil)
+		rec, err := v.Verify(context.Background(), verify.Attempt{
+			Scope:              scope,
+			Service:            callingService,
+			Credential:         actorCredential,
+			ResourceID:         testResourceID,
+			Operation:          resource.OperationGitRefUpdate,
+			Subject:            evidenceSubject(),
+			ActionID:           id.ActionID("act-w-1"),
+			ActorWritesWorkRef: &trueVal,
+		})
+		if err != nil || rec.Result != verify.ResultApproved {
+			t.Fatalf("git.ref.update for writes_work_ref=true = (rec=%+v, err=%v); want approved", rec, err)
+		}
+	})
+}

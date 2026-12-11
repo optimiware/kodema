@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -210,8 +211,12 @@ func (service *Service) Create(ctx context.Context, command CreateCommand) (Crea
 				// A brand-new task has zero messages, so its admitted
 				// conversation is the present JSON empty array (never nil): a
 				// task-bound execution must still materialize /kodema/thread.json.
-				Conversation: []byte(emptyConversationJSON),
-				Metadata:     cloneBytes(command.Metadata),
+				Conversation:         []byte(emptyConversationJSON),
+				Metadata:             cloneBytes(command.Metadata),
+				RepositoryResourceID: firstNonEmpty(metadata["repository_resource_id"], command.Inputs["repository_resource_id"]),
+				WorkRef:              firstNonEmpty(command.Inputs["work_ref"], metadata["work_ref"]),
+				WorkCommit:           firstNonEmpty(command.Inputs["work_commit"], metadata["work_commit"]),
+				Instruction:          firstNonEmpty(command.Inputs["instruction"], command.Description),
 			},
 			CompletesThread: cloneOptionalBool(command.CompletesThread),
 			DefaultTimeout:  service.defaultTimeout,
@@ -281,7 +286,7 @@ func (service *Service) Edit(ctx context.Context, command EditCommand) (EditResu
 	if current.Scope != command.Scope {
 		return EditResult{}, fault.New(fault.NotFound, "task is not present in this scope")
 	}
-	if err := confirmExecutionBinding(actor, current); err != nil {
+	if err := service.confirmExecutionBinding(ctx, actor, current, false); err != nil {
 		return EditResult{}, err
 	}
 	requires, err := registryRequires(operation)
@@ -295,6 +300,9 @@ func (service *Service) Edit(ctx context.Context, command EditCommand) (EditResu
 		ThreadID:  command.ThreadID,
 		Kind:      command.Kind,
 		Authority: []authorize.AuthorityRead{membership},
+	}
+	if actor.Kind == identity.KindExecution {
+		unit.ActorExecutionID = actor.ExecutionID
 	}
 	switch command.Kind {
 	case EditContent:
@@ -392,6 +400,9 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 			return StartResult{}, err
 		}
 	}
+	if current.PurgedAt != nil {
+		return StartResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("thread %q has been purged and cannot be reopened", current.ID))
+	}
 	switch current.State {
 	case StateOpen:
 	case StateDone:
@@ -401,6 +412,8 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 		if !pipelineChanged {
 			return StartResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("task state %q does not permit start", current.State))
 		}
+	case StateSettled:
+		// An unpurged settled thread may be reopened by starting work.
 	default:
 		return StartResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("task state %q does not permit start", current.State))
 	}
@@ -450,18 +463,11 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 		return StartResult{}, err
 	}
 	admitted, err := service.admission.Admit(ctx, pipeline.AdmitRequest{
-		Scope:      command.Scope,
-		Actor:      actor,
-		Definition: pipeline.Definition{ID: targetPipeline},
-		Inputs:     cloneInputs(targetInputs),
-		Thread: pipeline.ThreadContext{
-			ThreadID:     current.ID,
-			ParentID:     current.ParentID,
-			Title:        current.Title,
-			Description:  current.Description,
-			Conversation: conversation,
-			Metadata:     marshalMetadata(current.Metadata),
-		},
+		Scope:           command.Scope,
+		Actor:           actor,
+		Definition:      pipeline.Definition{ID: targetPipeline},
+		Inputs:          cloneInputs(targetInputs),
+		Thread:          buildThreadContext(current, conversation, targetInputs, "", "", nil),
 		CompletesThread: cloneOptionalBool(command.CompletesThread),
 		DefaultTimeout:  service.defaultTimeout,
 	})
@@ -472,7 +478,16 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 	if err != nil {
 		return StartResult{}, err
 	}
-	dispatch := current.CurrentExecution == "" || (known && predecessor.StopEvidence.IsConfirmed())
+	dispatch := !admitted.Snapshot.WritesWorkRefEnabled() || current.CurrentExecution == "" || (known && predecessor.StopEvidence.IsConfirmed())
+	if dispatch && admitted.Snapshot.WritesWorkRefEnabled() && current.WriterExecutionID != "" && current.WriterExecutionID != current.CurrentExecution {
+		writerPred, writerKnown, err := service.predecessor(ctx, command.Scope, current.WriterExecutionID)
+		if err != nil {
+			return StartResult{}, err
+		}
+		if !writerKnown || !writerPred.StopEvidence.IsConfirmed() {
+			dispatch = false
+		}
+	}
 	// A conditional grant is completed only by the commit-boundary read. The
 	// operator retry names the observed current execution (empty when the task
 	// has none) and its observed version, so the store re-reads the task state
@@ -611,7 +626,17 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 		return RestartResult{}, err
 	}
 	now := service.clock.Now()
-	predecessor, known, err := service.predecessor(ctx, command.Scope, current.CurrentExecution)
+	targetPredecessor := current.CurrentExecution
+	if current.WriterExecutionID != "" && current.WriterExecutionID != current.CurrentExecution {
+		writerPred, writerKnown, err := service.predecessor(ctx, command.Scope, current.WriterExecutionID)
+		if err != nil {
+			return RestartResult{}, err
+		}
+		if writerKnown && !writerPred.State.Terminal() {
+			targetPredecessor = current.WriterExecutionID
+		}
+	}
+	predecessor, known, err := service.predecessor(ctx, command.Scope, targetPredecessor)
 	if err != nil {
 		return RestartResult{}, err
 	}
@@ -620,11 +645,11 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 		cancelCommit *flow.Commit
 	)
 	if known {
-		aggregate, cancelCommit, err = service.cancelReductionWithReason(ctx, command.Scope, current.CurrentExecution, flow.CancelSuperseded, command.Reason, now)
+		aggregate, cancelCommit, err = service.cancelReductionWithReason(ctx, command.Scope, targetPredecessor, flow.CancelSuperseded, command.Reason, now)
 		if err != nil {
 			return RestartResult{}, err
 		}
-		if err := ValidateCancellationCommit(aggregate.Version, current.CurrentExecution, aggregate, cancelCommit); err != nil {
+		if err := ValidateCancellationCommit(aggregate.Version, targetPredecessor, aggregate, cancelCommit); err != nil {
 			return RestartResult{}, err
 		}
 		if cancelCommit != nil {
@@ -670,18 +695,11 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 		return RestartResult{}, err
 	}
 	admitted, err := service.admission.Admit(ctx, pipeline.AdmitRequest{
-		Scope:      command.Scope,
-		Actor:      actor,
-		Definition: pipeline.Definition{ID: targetPipeline},
-		Inputs:     cloneInputs(targetInputs),
-		Thread: pipeline.ThreadContext{
-			ThreadID:     current.ID,
-			ParentID:     current.ParentID,
-			Title:        current.Title,
-			Description:  current.Description,
-			Conversation: conversation,
-			Metadata:     marshalMetadata(current.Metadata),
-		},
+		Scope:           command.Scope,
+		Actor:           actor,
+		Definition:      pipeline.Definition{ID: targetPipeline},
+		Inputs:          cloneInputs(targetInputs),
+		Thread:          buildThreadContext(current, conversation, targetInputs, command.Reason, "", nil),
 		CompletesThread: cloneOptionalBool(command.CompletesThread),
 		DefaultTimeout:  service.defaultTimeout,
 	})
@@ -694,7 +712,7 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 		newAuthorityRead(operation, requires, authorize.CheckPipelineVersion, command.Scope, command.Actor.ID, string(admitted.PipelineID), admitted.PipelineVersion),
 	)
 	if known {
-		authority = append(authority, newAuthorityRead(operation, requires, authorize.CheckExecutionVersion, command.Scope, command.Actor.ID, string(current.CurrentExecution), aggregate.Version))
+		authority = append(authority, newAuthorityRead(operation, requires, authorize.CheckExecutionVersion, command.Scope, command.Actor.ID, string(targetPredecessor), aggregate.Version))
 	}
 	hash := admitted.Snapshot.YAMLSHA256
 	record, audit, err := service.operationRecord(command.Scope, command.Actor.ID, string(operation), command.CallerKey, command.Content, now, newExecutionID, &hash)
@@ -713,7 +731,7 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 			return RestartResult{}, err
 		}
 	}
-	dispatch := current.CurrentExecution == "" || (cancelCommit == nil && known && predecessor.StopEvidence.IsConfirmed())
+	dispatch := !admitted.Snapshot.WritesWorkRefEnabled() || targetPredecessor == "" || (cancelCommit == nil && known && predecessor.StopEvidence.IsConfirmed())
 	effects := []event.PostCommitEffect{{Kind: event.PostPublishEvent}}
 	if dispatch {
 		effects = append(effects, event.PostCommitEffect{Kind: event.PostDispatch, Target: string(newExecutionID)})
@@ -783,7 +801,7 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 	if current.Scope != command.Scope {
 		return AskResult{}, fault.New(fault.NotFound, "task is not present in this scope")
 	}
-	if err := confirmExecutionBinding(actor, current); err != nil {
+	if err := service.confirmExecutionBinding(ctx, actor, current, false); err != nil {
 		return AskResult{}, err
 	}
 	switch current.State {
@@ -814,7 +832,19 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 		return AskResult{}, err
 	}
 	now := service.clock.Now()
-	_, known, err := service.predecessor(ctx, command.Scope, current.CurrentExecution)
+	targetExec := current.CurrentExecution
+	if actor.Kind == identity.KindExecution {
+		targetExec = actor.ExecutionID
+	} else if current.WriterExecutionID != "" && current.WriterExecutionID != current.CurrentExecution {
+		writerView, writerKnown, err := service.predecessor(ctx, command.Scope, current.WriterExecutionID)
+		if err != nil {
+			return AskResult{}, err
+		}
+		if writerKnown && !writerView.State.Terminal() {
+			targetExec = current.WriterExecutionID
+		}
+	}
+	_, known, err := service.predecessor(ctx, command.Scope, targetExec)
 	if err != nil {
 		return AskResult{}, err
 	}
@@ -832,15 +862,18 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 		References:               cloneStrings(command.References),
 		CredentialUpdate:         &token.Credential{},
 	}
+	if actor.Kind == identity.KindExecution {
+		unit.ActorExecutionID = actor.ExecutionID
+	}
 	var aggregate engine.Execution
 	if known {
-		aggregate, unit.Commit, err = service.cancelReduction(ctx, command.Scope, current.CurrentExecution, now)
+		aggregate, unit.Commit, err = service.cancelReduction(ctx, command.Scope, targetExec, now)
 		if err != nil {
 			return AskResult{}, err
 		}
 		unit.ExpectedExecutionVersion = aggregate.Version
-		authority = append(authority, newAuthorityRead(operation, requires, authorize.CheckExecutionVersion, command.Scope, command.Actor.ID, string(current.CurrentExecution), aggregate.Version))
-		if err := ValidateCancellationCommit(unit.ExpectedExecutionVersion, current.CurrentExecution, aggregate, unit.Commit); err != nil {
+		authority = append(authority, newAuthorityRead(operation, requires, authorize.CheckExecutionVersion, command.Scope, command.Actor.ID, string(targetExec), aggregate.Version))
+		if err := ValidateCancellationCommit(unit.ExpectedExecutionVersion, targetExec, aggregate, unit.Commit); err != nil {
 			return AskResult{}, err
 		}
 	}
@@ -998,19 +1031,16 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 			completesThread = cloneOptionalBool(predecessor.CompletesThread)
 		}
 	}
+	var handoffRefs []string
+	if current.Question != nil && len(current.Question.References) > 0 {
+		handoffRefs = cloneStrings(current.Question.References)
+	}
 	admitted, err := service.admission.Admit(ctx, pipeline.AdmitRequest{
-		Scope:      command.Scope,
-		Actor:      initiatorPrincipal,
-		Definition: pipeline.Definition{ID: current.SelectedPipeline},
-		Inputs:     cloneInputs(current.Inputs),
-		Thread: pipeline.ThreadContext{
-			ThreadID:     current.ID,
-			ParentID:     current.ParentID,
-			Title:        current.Title,
-			Description:  current.Description,
-			Conversation: conversation,
-			Metadata:     marshalMetadata(current.Metadata),
-		},
+		Scope:           command.Scope,
+		Actor:           initiatorPrincipal,
+		Definition:      pipeline.Definition{ID: current.SelectedPipeline},
+		Inputs:          cloneInputs(current.Inputs),
+		Thread:          buildThreadContext(current, conversation, current.Inputs, "", command.Answer, handoffRefs),
 		CompletesThread: completesThread,
 		DefaultTimeout:  service.defaultTimeout,
 	})
@@ -1132,6 +1162,56 @@ func (service *Service) Cancel(ctx context.Context, command CancelCommand) (Canc
 			return CancelResult{}, err
 		}
 	}
+	// Cancel every other nonterminal execution on this thread (including an
+	// active writer distinct from CurrentExecution and any parallel readers)
+	// in the same atomic commit unit so thread.cancel never orphans running work.
+	type additionalAggregate struct {
+		pre    engine.Execution
+		commit *flow.Commit
+	}
+	var additionalAggs []additionalAggregate
+	seenExecs := map[id.ExecutionID]struct{}{}
+	if current.CurrentExecution != "" {
+		seenExecs[current.CurrentExecution] = struct{}{}
+	}
+	extraCandidates := make([]id.ExecutionID, 0, len(current.ExecutionHistory)+1)
+	if current.WriterExecutionID != "" {
+		extraCandidates = append(extraCandidates, current.WriterExecutionID)
+	}
+	extraCandidates = append(extraCandidates, current.ExecutionHistory...)
+	for _, candidateID := range extraCandidates {
+		if candidateID == "" {
+			continue
+		}
+		if _, seen := seenExecs[candidateID]; seen {
+			continue
+		}
+		seenExecs[candidateID] = struct{}{}
+		view, candidateKnown, err := service.predecessor(ctx, command.Scope, candidateID)
+		if err != nil {
+			return CancelResult{}, err
+		}
+		if !candidateKnown || view.State.Terminal() {
+			continue
+		}
+		extraPre, extraCommit, err := service.cancelReduction(ctx, command.Scope, candidateID, now)
+		if err != nil {
+			return CancelResult{}, err
+		}
+		if err := ValidateCancellationCommit(extraPre.Version, candidateID, extraPre, extraCommit); err != nil {
+			return CancelResult{}, err
+		}
+		if extraCommit == nil {
+			continue
+		}
+		unit.AdditionalCancels = append(unit.AdditionalCancels, ExecutionCancel{
+			ExecutionID:              candidateID,
+			ExpectedExecutionVersion: extraPre.Version,
+			Commit:                   extraCommit,
+		})
+		authority = append(authority, newAuthorityRead(operation, requires, authorize.CheckExecutionVersion, command.Scope, command.Actor.ID, string(candidateID), extraPre.Version))
+		additionalAggs = append(additionalAggs, additionalAggregate{pre: extraPre, commit: extraCommit})
+	}
 	record, audit, err := service.operationRecord(command.Scope, command.Actor.ID, string(operation), command.CallerKey, command.Content, now, "", nil)
 	if err != nil {
 		return CancelResult{}, err
@@ -1143,6 +1223,12 @@ func (service *Service) Cancel(ctx context.Context, command CancelCommand) (Canc
 	events := []event.Envelope{cancelled}
 	if unit.Commit != nil {
 		events, err = event.AppendLifecycleProjection(events, event.NewExecutionPreImage(command.Scope, aggregate), *unit.Commit)
+		if err != nil {
+			return CancelResult{}, err
+		}
+	}
+	for _, extra := range additionalAggs {
+		events, err = event.AppendLifecycleProjection(events, event.NewExecutionPreImage(command.Scope, extra.pre), *extra.commit)
 		if err != nil {
 			return CancelResult{}, err
 		}
@@ -1206,8 +1292,35 @@ func (service *Service) Complete(ctx context.Context, command CompleteCommand) (
 	if err != nil {
 		return CompleteResult{}, err
 	}
-	if current.State == StateOpen && known && !predecessor.State.Terminal() {
-		return CompleteResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("cannot complete task while current execution %q is %q", predecessor.ID, predecessor.State))
+	if current.State == StateOpen {
+		if known && !predecessor.State.Terminal() {
+			return CompleteResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("cannot complete task while current execution %q is %q", predecessor.ID, predecessor.State))
+		}
+		seenExecs := map[id.ExecutionID]struct{}{}
+		if current.CurrentExecution != "" {
+			seenExecs[current.CurrentExecution] = struct{}{}
+		}
+		extraChecks := make([]id.ExecutionID, 0, len(current.ExecutionHistory)+1)
+		if current.WriterExecutionID != "" {
+			extraChecks = append(extraChecks, current.WriterExecutionID)
+		}
+		extraChecks = append(extraChecks, current.ExecutionHistory...)
+		for _, execID := range extraChecks {
+			if execID == "" {
+				continue
+			}
+			if _, seen := seenExecs[execID]; seen {
+				continue
+			}
+			seenExecs[execID] = struct{}{}
+			view, viewKnown, err := service.predecessor(ctx, command.Scope, execID)
+			if err != nil {
+				return CompleteResult{}, err
+			}
+			if viewKnown && !view.State.Terminal() {
+				return CompleteResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("cannot complete task while execution %q is %q", view.ID, view.State))
+			}
+		}
 	}
 	record, audit, err := service.operationRecord(command.Scope, command.Actor.ID, string(operation), command.CallerKey, command.Content, now, "", nil)
 	if err != nil {
@@ -1341,7 +1454,7 @@ func (service *Service) History(ctx context.Context, command HistoryCommand) (Hi
 		if current.Scope != command.Scope {
 			return HistoryPage{}, fault.New(fault.NotFound, "task is not present in this scope")
 		}
-		if err := confirmExecutionBinding(actor, current); err != nil {
+		if err := service.confirmExecutionBinding(ctx, actor, current, true); err != nil {
 			return HistoryPage{}, err
 		}
 	}
@@ -1394,7 +1507,7 @@ func (service *Service) Read(ctx context.Context, command ReadCommand) (Thread, 
 		if current.Scope != command.Scope {
 			return Thread{}, fault.New(fault.NotFound, "task is not present in this scope")
 		}
-		if err := confirmExecutionBinding(actor, current); err != nil {
+		if err := service.confirmExecutionBinding(ctx, actor, current, true); err != nil {
 			return Thread{}, err
 		}
 	}
@@ -1523,17 +1636,81 @@ func (service *Service) confirmActor(ctx context.Context, actor authorize.Princi
 }
 
 // confirmExecutionBinding refuses an execution actor unless the re-read
-// principal is the target task's current execution in the same scope. An
-// execution may act only on the task it is running, so a foreign or stale
-// execution can neither ask on, edit, comment on nor read another thread.
-func confirmExecutionBinding(principal identity.Principal, current Thread) error {
+// principal is bound to the target task in the same scope. For write-oriented
+// own-task operations (allowParallelReader == false: thread.edit, thread.ask),
+// when an active writer_execution_id is present ONLY that writer execution is
+// accepted (falling back to current_execution_id when writer_execution_id is
+// unset). For read-oriented operations (allowParallelReader == true:
+// thread.read, thread.history), the active writer, current execution, or a
+// parallel nonterminal execution in the thread's history alongside an active
+// writer is accepted.
+func (service *Service) confirmExecutionBinding(ctx context.Context, principal identity.Principal, current Thread, allowParallelReader bool) error {
 	if principal.Kind != identity.KindExecution {
 		return nil
 	}
-	if principal.Scope != current.Scope || principal.ExecutionID == "" || principal.ExecutionID != current.CurrentExecution {
+	if principal.Scope != current.Scope || principal.ExecutionID == "" {
+		return fault.New(fault.Forbidden, "execution principal is not bound to this task")
+	}
+	if !allowParallelReader {
+		if current.WriterExecutionID != "" {
+			if principal.ExecutionID == current.WriterExecutionID {
+				return nil
+			}
+			return fault.New(fault.Forbidden, "execution principal is not the task's active writer execution")
+		}
+		if principal.ExecutionID == current.CurrentExecution {
+			return nil
+		}
 		return fault.New(fault.Forbidden, "execution principal is not the task's current execution")
 	}
-	return nil
+	if principal.ExecutionID == current.CurrentExecution || (current.WriterExecutionID != "" && principal.ExecutionID == current.WriterExecutionID) {
+		return nil
+	}
+	if current.WriterExecutionID != "" && slices.Contains(current.ExecutionHistory, principal.ExecutionID) {
+		view, known, err := service.predecessor(ctx, current.Scope, principal.ExecutionID)
+		if err != nil {
+			return err
+		}
+		if known && !view.State.Terminal() {
+			return nil
+		}
+	}
+	return fault.New(fault.Forbidden, "execution principal is not an active execution of this task")
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func buildThreadContext(
+	current Thread,
+	conversation []byte,
+	inputs map[id.InputKey]string,
+	explicitInstruction string,
+	handoffAnswer string,
+	references []string,
+) pipeline.ThreadContext {
+	return pipeline.ThreadContext{
+		ThreadID:             current.ID,
+		ParentID:             current.ParentID,
+		Title:                current.Title,
+		Description:          current.Description,
+		Conversation:         conversation,
+		References:           cloneStrings(references),
+		Metadata:             marshalMetadata(current.Metadata),
+		RepositoryResourceID: firstNonEmpty(current.RepositoryResourceID, current.Metadata["repository_resource_id"], inputs["repository_resource_id"]),
+		WorkRef:              firstNonEmpty(current.WorkRef, inputs["work_ref"], current.Metadata["work_ref"]),
+		WorkCommit:           firstNonEmpty(inputs["work_commit"], current.Metadata["work_commit"]),
+		PlanRef:              current.PlanRef,
+		PlanRevision:         current.PlanRevision,
+		Instruction:          firstNonEmpty(explicitInstruction, inputs["instruction"], current.Description),
+		HandoffAnswer:        handoffAnswer,
+	}
 }
 
 // initiatorStartRead confirms the task initiator's current start authority

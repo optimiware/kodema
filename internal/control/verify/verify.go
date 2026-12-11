@@ -51,15 +51,17 @@ type Config struct {
 // identity: it is the action-deadline authority-read target and the recorded
 // verification action, never an approval-matching key.
 type Attempt struct {
-	Scope      tenancy.Scope
-	Service    identity.Principal
-	Credential string
-	ResourceID resource.ResourceID
-	Operation  resource.Operation
-	Subject    Subject
-	Approval   request.Assignment
-	DecisionID id.DecisionID
-	ActionID   id.ActionID
+	Scope                 tenancy.Scope
+	Service               identity.Principal
+	Credential            string
+	ResourceID            resource.ResourceID
+	Operation             resource.Operation
+	Subject               Subject
+	Approval              request.Assignment
+	DecisionID            id.DecisionID
+	ActionID              id.ActionID
+	ActorWritesWorkRef    *bool
+	DecisionWritesWorkRef *bool
 }
 
 // Verifier orchestrates one actor verification attempt. It holds only its
@@ -331,6 +333,12 @@ func authorizeCallingService(input Attempt, binding resource.Binding) error {
 	return nil
 }
 
+// isRefWriteOperation reports whether a resource operation mutates repository
+// refs and therefore requires writes_work_ref=true for execution-scoped actors.
+func isRefWriteOperation(op resource.Operation) bool {
+	return op == resource.OperationGitRefUpdate
+}
+
 // authorizeActor checks the current actor state and, when approval is
 // requested, that the actor is eligible to carry approval evidence. Without a
 // decision_id, only an execution actor may carry same-execution approval
@@ -343,6 +351,14 @@ func authorizeActor(input Attempt, actor identity.Principal) error {
 	}
 	if !actor.Scope.Contains(input.Scope) {
 		return fault.New(fault.Forbidden, "actor is outside the verification scope")
+	}
+	if isRefWriteOperation(input.Operation) {
+		if actor.Kind == identity.KindExecution && input.ActorWritesWorkRef != nil && !*input.ActorWritesWorkRef {
+			return fault.New(fault.Forbidden, "execution admitted with writes_work_ref=false is not permitted to update repository refs")
+		}
+		if input.DecisionID != "" && input.DecisionWritesWorkRef != nil && !*input.DecisionWritesWorkRef {
+			return fault.New(fault.Forbidden, "approval decision belongs to an execution admitted with writes_work_ref=false")
+		}
 	}
 	if input.Approval != (request.Assignment{}) {
 		if input.DecisionID == "" {
@@ -449,6 +465,17 @@ func matchesDecisionApproval(input Attempt, actor identity.Principal, decisionCt
 	}
 	if decision.ThreadID != "" {
 		if decisionCtx.ThreadState == "" || decisionCtx.ThreadState == "cancelled" {
+			return false
+		}
+	}
+	if isRefWriteOperation(input.Operation) {
+		if input.ActorWritesWorkRef != nil && !*input.ActorWritesWorkRef {
+			return false
+		}
+		if decisionCtx.ActorWritesWorkRef != nil && !*decisionCtx.ActorWritesWorkRef {
+			return false
+		}
+		if input.DecisionWritesWorkRef != nil && !*input.DecisionWritesWorkRef {
 			return false
 		}
 	}

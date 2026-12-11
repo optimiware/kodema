@@ -590,6 +590,7 @@ func TestThreadHTTP_ActiveStreamLiveSettlementInvalidationAndKeepaliveRevocation
 		_ = f.bus.PublishLive(ctx, room, thread.LiveFrame{
 			TS: f.clock.Now(), Kind: thread.LiveKindDelta, Author: "execution/exec-1", Body: "streaming...",
 		})
+		f.tasks.put(thread.Thread{ID: "task-1", Scope: f.scopeA, State: thread.StateDone, LifecycleVersion: 2})
 		_, _ = f.bus.PublishFrame(ctx, room, thread.Frame{
 			ID:     settledDecisionFrameID("task-1", 1),
 			TS:     f.clock.Now(),
@@ -761,6 +762,7 @@ func TestThreadHTTP_RejectsForgedSettledDecisionFrames(t *testing.T) {
 			Body:   "stream survived forged frames",
 		})
 		// Finally, genuine system settled frame closes the stream.
+		f.tasks.put(thread.Thread{ID: "task-1", Scope: f.scopeA, State: thread.StateDone, LifecycleVersion: 2})
 		_, _ = f.bus.PublishFrame(ctx, room, thread.Frame{
 			ID:     settledDecisionFrameID("task-1", 1),
 			TS:     f.clock.Now(),
@@ -1639,6 +1641,100 @@ func TestThreadHTTP_LiveFalseClosesAfterCaughtUp(t *testing.T) {
 			_ = resp.Body.Close()
 		}
 	})
+}
+
+func TestThreadHTTP_ReopenedThreadSSESurvivesHistoricalSettledFrame(t *testing.T) {
+	ctx := context.Background()
+	f := newThreadHTTPFixture(t, 15*time.Second)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if projectID, threadID, ok := api.ParseThreadStreamPath(r.URL.Path); ok {
+			f.handler.ServeThreadStream(w, r, projectID, threadID)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	room := thread.Room{Scope: f.scopeA, ThreadID: "task-reopen-sse"}
+	// Stage 1 published a historical thread.settled decision frame, then stage 2
+	// reopened the thread back to StateOpen.
+	if _, err := f.bus.PublishFrame(ctx, room, thread.Frame{
+		ID:     settledDecisionFrameID("task-reopen-sse", 2),
+		TS:     f.clock.Now(),
+		Kind:   thread.KindDecision,
+		Author: thread.SystemAuthor,
+		Body:   "Stage 1 settled",
+		Meta: map[string]string{
+			"verdict":                "settled",
+			"state":                  "done",
+			"lifecycle_version":      "2",
+			threadSystemEventMetaKey: threadSystemEventSettled,
+		},
+	}); err != nil {
+		t.Fatalf("publish historical settled frame: %v", err)
+	}
+	f.tasks.put(thread.Thread{
+		ID:               "task-reopen-sse",
+		Scope:            f.scopeA,
+		Title:            "Reopened SSE room",
+		State:            thread.StateOpen,
+		LifecycleVersion: 3,
+	})
+
+	streamCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(streamCtx, http.MethodGet, srv.URL+"/api/v1/projects/proj-a/threads/task-reopen-sse/stream?after_seq=0&live=true", nil)
+	req.Header.Set("Authorization", "Bearer tok-viewer")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET reopened stream: %v", err)
+	}
+	defer resp.Body.Close()
+
+	scanner := bufio.NewScanner(resp.Body)
+	sawCaughtUp := false
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.Contains(line, "event: settled") {
+			t.Fatal("open reopened thread SSE emitted settled on historical stage-1 frame")
+		}
+		if strings.Contains(line, "event: caught_up") {
+			sawCaughtUp = true
+			break
+		}
+	}
+	if !sawCaughtUp {
+		t.Fatal("reopened SSE stream closed before caught_up")
+	}
+
+	// Publish a live frame after caught_up and confirm the stream is still open!
+	if _, err := f.bus.PublishFrame(ctx, room, thread.Frame{
+		ID:     "frm-stage2-live",
+		TS:     f.clock.Now().Add(time.Second),
+		Kind:   thread.KindChat,
+		Author: "human/human-eng",
+		Body:   "stage 2 live message",
+	}); err != nil {
+		t.Fatalf("publish live frame: %v", err)
+	}
+	gotLive := make(chan bool, 1)
+	go func() {
+		for scanner.Scan() {
+			if strings.Contains(scanner.Text(), "stage 2 live message") {
+				gotLive <- true
+				return
+			}
+		}
+		gotLive <- false
+	}()
+	select {
+	case ok := <-gotLive:
+		if !ok {
+			t.Fatal("reopened SSE stream closed before receiving live stage-2 message")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for live stage-2 message on reopened SSE stream")
+	}
 }
 
 func TestThreadHTTP_RejectsReservedControlAndCorrelationMetaAndIDs(t *testing.T) {

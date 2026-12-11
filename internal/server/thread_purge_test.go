@@ -148,3 +148,105 @@ func TestThreadRetentionSweeper_InactivitySettleGuardsAnd30DayPurgePreservesUsag
 		t.Fatalf("model_usage row did not survive turn/thread purge: %v", err)
 	}
 }
+
+func TestThreadRetentionSweeper_PurgeFencedAgainstConcurrentReopenAndInactivityRace(t *testing.T) {
+	ctx := context.Background()
+	scope := tenancy.Scope{TenantID: "tenant-fence", ProjectID: "proj-fence"}
+	t0 := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	clk := &mutableTestClock{now: t0}
+	mem := memory.New()
+
+	if _, err := mem.Execute(ctx, tenancy.Scope{TenantID: scope.TenantID}, store.Unit{
+		Writes: []store.Write{
+			{Table: "tenants", ID: string(scope.TenantID), Insert: true, Values: map[string]any{"name": "Acme", "version": int64(1), "derivation_key": []byte(`{"version":1}`), "created_at": t0}},
+			{Table: "projects", ID: string(scope.ProjectID), Insert: true, Values: map[string]any{"name": "App", "version": int64(1), "created_at": t0}},
+		},
+	}); err != nil {
+		t.Fatalf("seed tenant/project: %v", err)
+	}
+	settledAt := t0
+	if _, err := mem.Execute(ctx, scope, store.Unit{
+		Writes: []store.Write{
+			{Table: "threads", ID: "thr-reopened", Insert: true, Values: map[string]any{
+				"content_version": int64(1), "lifecycle_version": int64(2), "state": string(thread.StateDone),
+				"initiator_id": "alice", "title": "Reopened Thread", "next_admission_seq": int64(0),
+				"plan_revision": int64(0), "settled_at": settledAt, "settled_reason": "completed",
+				"last_activity_at": t0, "created_at": t0,
+			}},
+		},
+	}); err != nil {
+		t.Fatalf("seed thread: %v", err)
+	}
+
+	turnStore, _ := work.NewTurns(mem, mem, func(context.Context) ([]tenancy.Scope, error) {
+		return []tenancy.Scope{scope}, nil
+	})
+	bus := newInMemoryThreadBus(clk)
+	defer func() { _ = bus.Close(ctx) }()
+	room := thread.Room{Scope: scope, ThreadID: "thr-reopened"}
+	if _, err := bus.PublishFrame(ctx, room, thread.Frame{
+		ID: "frm-stage1", TS: t0, Kind: thread.KindChat, Author: "human/alice", Body: "stage 1",
+	}); err != nil {
+		t.Fatalf("PublishFrame stage 1: %v", err)
+	}
+
+	// Capture stale pre-reopen row snapshot (as if purge sweeper scanned it right before reopen).
+	staleRow, err := mem.Read(ctx, scope, "threads", "thr-reopened")
+	if err != nil {
+		t.Fatalf("Read stale row: %v", err)
+	}
+
+	// Advance past retention window, then reopen the thread and post stage 2 activity!
+	clk.advance(35 * 24 * time.Hour)
+	if _, err := mem.Execute(ctx, scope, store.Unit{
+		Writes: []store.Write{{
+			Table:  "threads",
+			ID:     "thr-reopened",
+			Expect: map[string]any{"lifecycle_version": int64(2), "purged_at": nil},
+			Values: map[string]any{
+				"state":             string(thread.StateOpen),
+				"lifecycle_version": int64(3),
+				"settled_at":        nil,
+				"settled_reason":    nil,
+				"last_activity_at":  clk.Now(),
+			},
+		}},
+	}); err != nil {
+		t.Fatalf("reopen thread: %v", err)
+	}
+	if _, err := bus.PublishFrame(ctx, room, thread.Frame{
+		ID: "frm-stage2", TS: clk.Now(), Kind: thread.KindChat, Author: "human/alice", Body: "stage 2 live",
+	}); err != nil {
+		t.Fatalf("PublishFrame stage 2: %v", err)
+	}
+
+	sweeper, err := newThreadRetentionSweeper(threadRetentionConfig{
+		Store:         mem,
+		Scanner:       mem,
+		TurnStore:     turnStore,
+		Bus:           bus,
+		Scopes:        func(context.Context) ([]tenancy.Scope, error) { return []tenancy.Scope{scope}, nil },
+		Clock:         clk,
+		SweepInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("newThreadRetentionSweeper: %v", err)
+	}
+	defer func() { _ = sweeper.Close(context.Background()) }()
+
+	// Delayed purge job carrying the stale pre-reopen row MUST fail and MUST NOT wipe the reopened room!
+	if err := sweeper.PurgeThreadNow(ctx, scope, "thr-reopened", thread.StateDone, staleRow); err == nil {
+		t.Fatal("stale PurgeThreadNow succeeded against a reopened thread")
+	}
+	frames, err := bus.ReadFrames(ctx, room, 0, 100)
+	if err != nil {
+		t.Fatalf("ReadFrames: %v", err)
+	}
+	if len(frames) != 2 {
+		t.Fatalf("reopened room lost frames after fenced purge: got %d frames, want 2", len(frames))
+	}
+	rowAfter, _ := mem.Read(ctx, scope, "threads", "thr-reopened")
+	if rowAfter.Values["purged_at"] != nil || rowAfter.Values["state"] != string(thread.StateOpen) {
+		t.Fatalf("reopened thread corrupted by fenced purge: %+v", rowAfter.Values)
+	}
+}

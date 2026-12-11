@@ -781,6 +781,57 @@ func TestUnrelatedWorkProgressesWhileTheBarrierHolds(t *testing.T) {
 	}
 }
 
+// TestBarrierPreservesPriorWriterStopEvidenceAndAllowsParallelReader proves
+// that even after threads.writer_execution_id is cleared on cancel, a successor
+// writer STILL waits for the prior writer's confirmed stop evidence, while a
+// parallel writes_work_ref=false reader is immediately runnable!
+func TestBarrierPreservesPriorWriterStopEvidenceAndAllowsParallelReader(t *testing.T) {
+	engineState, adapter, backend := newEngine(t)
+	scope := projectScope()
+	const threadID id.ThreadID = "task-writer-barrier"
+
+	// 1. Start and activate writer 1, then cancel with unconfirmed stop evidence.
+	startTaskExecution(t, adapter, backend, scope, threadID, "exec-writer-1", testNow, containerAction())
+	actionID := activateStartedWorkload(t, adapter, scope, "exec-writer-1", testNow, "workload-w1")
+	version := cancelWithPendingStop(t, adapter, scope, "exec-writer-1", actionID, testNow.Add(time.Second), "workload-w1")
+
+	// 2. Admit a parallel read-only execution (writes_work_ref: false) AND a
+	//    replacement writer execution (writes_work_ref: true) on the same thread.
+	falseVal := false
+	seedPipeline(t, backend, scope, 3)
+	roUnit := startUnit(scope, "exec-reader-parallel", "exec-reader-parallel", containerAction())
+	roSnap, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
+		YAML:          []byte("kind: Pipeline\nversion: 1\n"),
+		ThreadID:      threadID,
+		Conversation:  []byte("[]"),
+		WritesWorkRef: &falseVal,
+	})
+	if err != nil {
+		t.Fatalf("NewSnapshot(ro): %v", err)
+	}
+	roUnit.Snapshot = roSnap
+	roUnit.At = testNow.Add(2 * time.Second)
+	if _, err := adapter.Start(context.Background(), roUnit); err != nil {
+		t.Fatalf("start parallel reader: %v", err)
+	}
+	startTaskExecution(t, adapter, backend, scope, threadID, "exec-writer-2", testNow.Add(3*time.Second), containerAction())
+
+	// 3. Reader MUST be confirmed immediately (not blocked by prior writer),
+	//    while replacement writer MUST remain blocked until prior writer stop is confirmed!
+	if !barrierConfirmed(t, engineState, "exec-reader-parallel") {
+		t.Fatal("parallel writes_work_ref=false reader was blocked by prior writer stop barrier")
+	}
+	if barrierConfirmed(t, engineState, "exec-writer-2") {
+		t.Fatal("replacement writer bypassed prior writer's unconfirmed stop evidence")
+	}
+
+	// 4. Once prior writer stop evidence is confirmed, replacement writer is released.
+	confirmStopBarrier(t, adapter, scope, "exec-writer-1", actionID, version, 3, testNow.Add(4*time.Second))
+	if !barrierConfirmed(t, engineState, "exec-writer-2") {
+		t.Fatal("replacement writer stayed blocked after prior writer stop evidence was confirmed")
+	}
+}
+
 // barrierConfirmed evaluates the predecessor barrier of one execution from its
 // current row, the same way the activation commit does.
 func barrierConfirmed(t *testing.T, engineState *Engine, executionID id.ExecutionID) bool {

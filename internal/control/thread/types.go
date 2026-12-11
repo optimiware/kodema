@@ -197,6 +197,7 @@ type AskUnit struct {
 	References               []string                  `json:"references,omitempty"`
 	CredentialUpdate         *token.Credential         `json:"credential_update,omitempty"`
 	Commit                   *flow.Commit              `json:"commit,omitempty"`
+	ActorExecutionID         id.ExecutionID            `json:"actor_execution_id,omitempty"`
 	Receipt                  receipt.Record            `json:"receipt"`
 	Audit                    []event.Audit             `json:"audit"`
 	Events                   []event.Envelope          `json:"events"`
@@ -246,12 +247,23 @@ type ReplyResult struct {
 	Replayed         bool           `json:"replayed"`
 }
 
+// ExecutionCancel carries the Kernel cancel reduction for one additional
+// nonterminal execution on a cancelled thread (such as a parallel reader or an
+// active writer distinct from CurrentExecution).
+type ExecutionCancel struct {
+	ExecutionID              id.ExecutionID `json:"execution_id"`
+	ExpectedExecutionVersion uint64         `json:"expected_execution_version"`
+	Commit                   *flow.Commit   `json:"commit,omitempty"`
+}
+
 // CancelUnit is the complete atomic task-cancellation commit unit.
 //
 // Commit is the Kernel cancel reduction for the task's non-terminal current
 // execution (`flow.CancelFact`). It is nil when the task has no execution or
 // its current execution is already terminal: a terminal predecessor row is
-// preserved, never rewritten.
+// preserved, never rewritten. AdditionalCancels carries Kernel cancel
+// reductions for every other nonterminal execution on the thread (such as
+// parallel readers or an active writer distinct from CurrentExecution).
 type CancelUnit struct {
 	Owner                    tenancy.Scope             `json:"owner"`
 	ThreadID                 id.ThreadID               `json:"thread_id"`
@@ -259,6 +271,7 @@ type CancelUnit struct {
 	ExpectedExecutionVersion uint64                    `json:"expected_execution_version"`
 	CredentialUpdate         *token.Credential         `json:"credential_update,omitempty"`
 	Commit                   *flow.Commit              `json:"commit,omitempty"`
+	AdditionalCancels        []ExecutionCancel         `json:"additional_cancels,omitempty"`
 	Receipt                  receipt.Record            `json:"receipt"`
 	Audit                    []event.Audit             `json:"audit"`
 	Events                   []event.Envelope          `json:"events"`
