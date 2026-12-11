@@ -135,6 +135,8 @@ type TurnRequest struct {
 	ActionID            string
 	ThreadID            string
 	Mode                Mode
+	ReadOnly            bool
+	ReadOnlyWorkspace   *ReadOnlyWorkspace
 	Prompt              string
 	SessionID           string
 	FreshSession        bool
@@ -146,6 +148,12 @@ type TurnRequest struct {
 	MCPServers          map[string]MCPServerConfig
 	PerTurnProxyRouting bool
 	Proxy               TurnProxyBinding
+}
+
+// IsReadOnly reports whether this turn must be strictly enforced as read-only
+// at the driver boundary (disposable chat/plan turns or explicit ReadOnly).
+func (req TurnRequest) IsReadOnly() bool {
+	return req.ReadOnly || req.Mode == ModeChat || req.Mode == ModePlan
 }
 
 // TurnResult is the final output returned by Driver.RunTurn.

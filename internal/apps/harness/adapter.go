@@ -203,32 +203,34 @@ type taskLockEntry struct {
 // persistent thread_id -> session_id mappings and isolated per-task Git worktrees
 // or ephemeral MCP sandboxes, and enforces per-turn loopback LLM proxying.
 type Adapter struct {
-	kind                servicekit.ServiceKind
-	serviceID           id.PrincipalID
-	tenant              id.TenantID
-	project             id.ProjectID
-	executionMode       ExecutionMode
-	sandbox             SandboxConfig
-	handler             api.Handler
-	stream              client.EventStreamer
-	thread              client.ThreadClient
-	events              servicekit.EventSource
-	driver              Driver
-	store               StateStore
-	worktrees           WorktreeManager
-	sandboxes           SandboxManager
-	proxy               *LLMProxy
-	perTurnProxyRouting bool
-	sandboxRT           http.RoundTripper
-	clock               servicekit.Clock
-	rescan              time.Duration
-	maxConcurrency      int
-	maxTurnAttempts     int
-	model               string
-	agent               string
-	logger              *slog.Logger
+	kind                  servicekit.ServiceKind
+	serviceID             id.PrincipalID
+	tenant                id.TenantID
+	project               id.ProjectID
+	executionMode         ExecutionMode
+	sandbox               SandboxConfig
+	handler               api.Handler
+	stream                client.EventStreamer
+	thread                client.ThreadClient
+	events                servicekit.EventSource
+	driver                Driver
+	store                 StateStore
+	worktrees             WorktreeManager
+	sandboxes             SandboxManager
+	proxy                 *LLMProxy
+	perTurnProxyRouting   bool
+	sandboxRT             http.RoundTripper
+	clock                 servicekit.Clock
+	rescan                time.Duration
+	turnHeartbeatInterval time.Duration
+	maxConcurrency        int
+	maxTurnAttempts       int
+	model                 string
+	agent                 string
+	logger                *slog.Logger
 
-	turnSlots chan struct{}
+	turnSlots           chan struct{}
+	disposableTurnSlots chan struct{}
 
 	mu             sync.Mutex
 	active         map[string]*activeTurn    // "execID/actionID" -> turn
@@ -385,13 +387,26 @@ func NewAdapter(config AdapterConfig) (*Adapter, error) {
 		rescan = servicekit.DefaultRescanInterval
 	}
 	maxConc := config.MaxConcurrentTurns
-	if config.Proxy != nil && !config.PerTurnProxyRouting {
+	sharedStaticProxy := config.Proxy != nil && !config.PerTurnProxyRouting
+	if sharedStaticProxy {
 		if maxConc > 1 {
 			return nil, fmt.Errorf("harness adapter with shared static-URL LLM proxy requires MaxConcurrentTurns <= 1 unless PerTurnProxyRouting is enabled")
 		}
 		maxConc = 1
 	} else if maxConc <= 0 {
 		maxConc = defaultMaxConcurrency
+	}
+	turnSlots := make(chan struct{}, maxConc)
+	disposableTurnSlots := turnSlots
+	if !sharedStaticProxy {
+		// Isolate disposable read-only chat/plan concurrency from governed
+		// writer slots so a writer and chat turns run concurrently without
+		// artificial serialization when per-turn proxy routing is available.
+		disposableTurnSlots = make(chan struct{}, max(defaultMaxConcurrency, maxConc))
+	}
+	hbInterval := config.TurnHeartbeatInterval
+	if hbInterval <= 0 {
+		hbInterval = defaultTurnHeartbeatInterval
 	}
 	maxTurnAttempts := config.MaxTurnAttempts
 	if maxTurnAttempts <= 0 {
@@ -402,35 +417,37 @@ func NewAdapter(config AdapterConfig) (*Adapter, error) {
 		logger = slog.Default()
 	}
 	return &Adapter{
-		kind:                kind,
-		serviceID:           config.ServiceID,
-		tenant:              config.TenantID,
-		project:             config.ProjectID,
-		executionMode:       execMode,
-		sandbox:             sandboxCfg,
-		handler:             config.Handler,
-		stream:              config.Stream,
-		thread:              config.Thread,
-		events:              config.Events,
-		driver:              config.Driver,
-		store:               config.Store,
-		worktrees:           config.Worktrees,
-		sandboxes:           config.Sandboxes,
-		proxy:               config.Proxy,
-		perTurnProxyRouting: config.PerTurnProxyRouting,
-		sandboxRT:           config.SandboxRoundTripper,
-		clock:               config.Clock,
-		rescan:              rescan,
-		maxConcurrency:      maxConc,
-		maxTurnAttempts:     maxTurnAttempts,
-		model:               strings.TrimSpace(config.Model),
-		agent:               strings.TrimSpace(config.Agent),
-		logger:              logger,
-		turnSlots:           make(chan struct{}, maxConc),
-		active:              make(map[string]*activeTurn),
-		taskLocks:           make(map[string]*taskLockEntry),
-		failedAttempts:      make(map[string]int),
-		scanSignal:          make(chan struct{}, 1),
+		kind:                  kind,
+		serviceID:             config.ServiceID,
+		tenant:                config.TenantID,
+		project:               config.ProjectID,
+		executionMode:         execMode,
+		sandbox:               sandboxCfg,
+		handler:               config.Handler,
+		stream:                config.Stream,
+		thread:                config.Thread,
+		events:                config.Events,
+		driver:                config.Driver,
+		store:                 config.Store,
+		worktrees:             config.Worktrees,
+		sandboxes:             config.Sandboxes,
+		proxy:                 config.Proxy,
+		perTurnProxyRouting:   config.PerTurnProxyRouting,
+		sandboxRT:             config.SandboxRoundTripper,
+		clock:                 config.Clock,
+		rescan:                rescan,
+		turnHeartbeatInterval: hbInterval,
+		maxConcurrency:        maxConc,
+		maxTurnAttempts:       maxTurnAttempts,
+		model:                 strings.TrimSpace(config.Model),
+		agent:                 strings.TrimSpace(config.Agent),
+		logger:                logger,
+		turnSlots:             turnSlots,
+		disposableTurnSlots:   disposableTurnSlots,
+		active:                make(map[string]*activeTurn),
+		taskLocks:             make(map[string]*taskLockEntry),
+		failedAttempts:        make(map[string]int),
+		scanSignal:            make(chan struct{}, 1),
 	}, nil
 }
 
@@ -562,9 +579,13 @@ func (a *Adapter) dispatchTurnAsync(ctx context.Context, item api.InboxItem) {
 			a.mu.Unlock()
 		}()
 
+		slots := a.turnSlots
+		if isDisposable {
+			slots = a.disposableTurnSlots
+		}
 		select {
-		case a.turnSlots <- struct{}{}:
-			defer func() { <-a.turnSlots }()
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
 		case <-turnCtx.Done():
 			return
 		}
@@ -609,6 +630,9 @@ func (a *Adapter) runEventStreamLoop(ctx context.Context) {
 				"execution.succeeded",
 				"thread.cancelled",
 				"thread.completed",
+				"turn.queued",
+				"turn.cancelled",
+				"turn.expired",
 			},
 		})
 		if err != nil {
@@ -915,6 +939,20 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		return a.failTurnTerminally(callCtx, scanned, current, action, "", threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, "invalid_subject: ", err, err.Error())
 	}
 
+	writesAllowed := writesWorkRefAllowed(current)
+	if !writesAllowed && subject.Mode.MutatesCode() {
+		refusedErr := fmt.Errorf("execution %q forbids writing to work ref (writes_work_ref=false); refusing mutating mode %q", current.ExecutionID, subject.Mode)
+		a.logger.Error("harness turn rejected because execution forbids work ref writes; failing request",
+			"driver", a.driver.Name(),
+			"execution_id", scanned.ExecutionID,
+			"action_id", scanned.ActionID,
+			"thread_id", threadID,
+			"mode", string(subject.Mode),
+			"error", refusedErr,
+		)
+		return a.failTurnTerminally(callCtx, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, "writes_work_ref_forbidden: ", refusedErr, refusedErr.Error())
+	}
+
 	if found {
 		stage := existing.Stage
 		if stage == "" {
@@ -960,17 +998,23 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 	proxyBinding, unregisterProxy := a.proxy.RegisterTurn(turnRunCtx, scanned.ExecutionID, scanned.ActionID)
 	defer unregisterProxy()
 
-	// 6. Fetch task spec/conversation, live thread room working memory, and referenced KV blobs.
+	// 6. When the execution carries an immutable admitted WorkOrder, build the
+	// governed workload prompt strictly from that WorkOrder and explicitly
+	// referenced KV blobs — NEVER consult live JetStream room memory or live
+	// thread messages so later room chat can never alter writer instructions.
+	// Keep backward-compatible fallback only for legacy executions with WorkOrder == nil.
 	var taskInfo *api.ThreadReadResult
-	if commentThreadID != "" {
-		readTask, taskErr := a.readTask(turnRunCtx, commentThreadID)
-		if taskErr == nil {
-			taskInfo = &readTask
-		}
-	}
 	var threadMemory string
-	if a.thread != nil && commentThreadID != "" {
-		threadMemory, _, _ = a.readThreadMemory(turnRunCtx, commentThreadID)
+	if current.WorkOrder == nil {
+		if commentThreadID != "" {
+			readTask, taskErr := a.readTask(turnRunCtx, commentThreadID)
+			if taskErr == nil {
+				taskInfo = &readTask
+			}
+		}
+		if a.thread != nil && commentThreadID != "" {
+			threadMemory, _, _ = a.readThreadMemory(turnRunCtx, commentThreadID)
+		}
 	}
 	var planContent, feedbackContent string
 	if subject.PlanKey != "" {
@@ -1228,9 +1272,15 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 
 	// 9. Build turn prompt & TurnRequest.
 	prompt := buildPrompt(a.driver.Name(), subject, taskInfo, current, checkout, planContent, feedbackContent, threadMemory)
+	titleForLabel := ""
+	if current.WorkOrder != nil && strings.TrimSpace(current.WorkOrder.Title) != "" {
+		titleForLabel = strings.TrimSpace(current.WorkOrder.Title)
+	} else if taskInfo != nil && strings.TrimSpace(taskInfo.Title) != "" {
+		titleForLabel = strings.TrimSpace(taskInfo.Title)
+	}
 	sessionTitle := "kodema:" + threadID
-	if taskInfo != nil && strings.TrimSpace(taskInfo.Title) != "" {
-		sessionTitle = fmt.Sprintf("kodema:%s %s", threadID, strings.TrimSpace(taskInfo.Title))
+	if titleForLabel != "" {
+		sessionTitle = fmt.Sprintf("kodema:%s %s", threadID, titleForLabel)
 	}
 
 	var mcpServers map[string]MCPServerConfig
@@ -1516,13 +1566,14 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		a.saveTaskSessionState(context.WithoutCancel(callCtx), threadID, sessionID, existingThreadState, hasThreadState, subject, checkout, false)
 	}
 
-	// 11. For mutating modes, commit & push changes to refs/heads/work/<task-id>.
+	// 11. For mutating modes authorized to write the work ref, commit & push
+	// changes to refs/heads/work/<task-id>.
 	var branch, candidate string
 	var pushed bool
-	if subject.Mode.MutatesCode() && a.executionMode == ExecutionModeSandbox && hasSandbox {
+	if subject.Mode.MutatesCode() && writesAllowed && a.executionMode == ExecutionModeSandbox && hasSandbox {
 		commitMsg := fmt.Sprintf("%s(%s): %s", a.driver.Name(), subject.Mode, threadID)
-		if taskInfo != nil && strings.TrimSpace(taskInfo.Title) != "" {
-			commitMsg = fmt.Sprintf("%s(%s): %s (%s)", a.driver.Name(), subject.Mode, strings.TrimSpace(taskInfo.Title), threadID)
+		if titleForLabel != "" {
+			commitMsg = fmt.Sprintf("%s(%s): %s (%s)", a.driver.Name(), subject.Mode, titleForLabel, threadID)
 		}
 		var pushRes WorktreePushResult
 		var pushErr error
@@ -1586,10 +1637,10 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		}); err != nil {
 			return fmt.Errorf("persist harness pushed checkpoint: %w", err)
 		}
-	} else if subject.Mode.MutatesCode() && checkout.WorktreePath != "" {
+	} else if subject.Mode.MutatesCode() && writesAllowed && checkout.WorktreePath != "" {
 		commitMsg := fmt.Sprintf("%s(%s): %s", a.driver.Name(), subject.Mode, threadID)
-		if taskInfo != nil && strings.TrimSpace(taskInfo.Title) != "" {
-			commitMsg = fmt.Sprintf("%s(%s): %s (%s)", a.driver.Name(), subject.Mode, strings.TrimSpace(taskInfo.Title), threadID)
+		if titleForLabel != "" {
+			commitMsg = fmt.Sprintf("%s(%s): %s (%s)", a.driver.Name(), subject.Mode, titleForLabel, threadID)
 		}
 		pushRes, pushErr := a.worktrees.CommitAndPush(turnRunCtx, checkout, commitMsg)
 		if pushErr != nil {
@@ -2451,6 +2502,10 @@ func buildOutputs(declared []string, subject Subject, sessionID, branch, candida
 	return outputs
 }
 
+func writesWorkRefAllowed(exec api.ExecutionInspectResult) bool {
+	return exec.WritesWorkRef == nil || *exec.WritesWorkRef
+}
+
 func buildPrompt(
 	driverName string,
 	subject Subject,
@@ -2478,25 +2533,80 @@ func buildPrompt(
 		fmt.Fprintf(&b, "- Work Branch: `%s`\n", checkout.Branch)
 	}
 
-	if task != nil {
-		fmt.Fprintf(&b, "\n## Task Specification\n\n### %s\n", task.Title)
-		if strings.TrimSpace(task.Description) != "" {
-			fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(task.Description))
+	if exec.WorkOrder != nil {
+		wo := exec.WorkOrder
+		fmt.Fprintf(&b, "\n## Admitted Work Order\n")
+		if strings.TrimSpace(wo.Title) != "" {
+			fmt.Fprintf(&b, "\n### %s\n", strings.TrimSpace(wo.Title))
 		}
-		if len(task.Messages) > 0 {
-			fmt.Fprintf(&b, "\n### Conversation\n")
-			for _, msg := range task.Messages {
-				if len(msg.References) > 0 {
-					fmt.Fprintf(&b, "- **%s** (%s): %s [refs: %s]\n", msg.Author, msg.At.UTC().Format(time.RFC3339), msg.Body, strings.Join(msg.References, ", "))
+		if strings.TrimSpace(wo.Description) != "" {
+			fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(wo.Description))
+		}
+		if wo.RepositoryResourceID != "" || wo.WorkRef != "" || wo.WorkCommit != "" || wo.PlanRef != "" {
+			fmt.Fprintf(&b, "\n### Pinned Context\n")
+			if wo.RepositoryResourceID != "" {
+				fmt.Fprintf(&b, "- Repository Resource: `%s`\n", wo.RepositoryResourceID)
+			}
+			if wo.WorkRef != "" {
+				fmt.Fprintf(&b, "- Work Ref: `%s`\n", wo.WorkRef)
+			}
+			if wo.WorkCommit != "" {
+				fmt.Fprintf(&b, "- Pinned Commit: `%s`\n", wo.WorkCommit)
+			}
+			if wo.PlanRef != "" {
+				if wo.PlanRevision > 0 {
+					fmt.Fprintf(&b, "- Plan Ref: `%s` (revision %d)\n", wo.PlanRef, wo.PlanRevision)
 				} else {
-					fmt.Fprintf(&b, "- **%s** (%s): %s\n", msg.Author, msg.At.UTC().Format(time.RFC3339), msg.Body)
+					fmt.Fprintf(&b, "- Plan Ref: `%s`\n", wo.PlanRef)
 				}
 			}
 		}
-	}
+		if len(wo.Metadata) > 0 {
+			keys := make([]string, 0, len(wo.Metadata))
+			for k := range wo.Metadata {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			fmt.Fprintf(&b, "\n### Metadata\n")
+			for _, k := range keys {
+				fmt.Fprintf(&b, "- `%s`: %s\n", k, wo.Metadata[k])
+			}
+		}
+		if strings.TrimSpace(wo.Instruction) != "" {
+			fmt.Fprintf(&b, "\n### Instruction\n\n%s\n", strings.TrimSpace(wo.Instruction))
+		}
+		if strings.TrimSpace(wo.HandoffAnswer) != "" {
+			fmt.Fprintf(&b, "\n### Handoff Answer\n\n%s\n", strings.TrimSpace(wo.HandoffAnswer))
+		}
+		if len(wo.References) > 0 {
+			fmt.Fprintf(&b, "\n### References\n")
+			for _, ref := range wo.References {
+				if strings.TrimSpace(ref) != "" {
+					fmt.Fprintf(&b, "- `%s`\n", strings.TrimSpace(ref))
+				}
+			}
+		}
+	} else {
+		if task != nil {
+			fmt.Fprintf(&b, "\n## Task Specification\n\n### %s\n", task.Title)
+			if strings.TrimSpace(task.Description) != "" {
+				fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(task.Description))
+			}
+			if len(task.Messages) > 0 {
+				fmt.Fprintf(&b, "\n### Conversation\n")
+				for _, msg := range task.Messages {
+					if len(msg.References) > 0 {
+						fmt.Fprintf(&b, "- **%s** (%s): %s [refs: %s]\n", msg.Author, msg.At.UTC().Format(time.RFC3339), msg.Body, strings.Join(msg.References, ", "))
+					} else {
+						fmt.Fprintf(&b, "- **%s** (%s): %s\n", msg.Author, msg.At.UTC().Format(time.RFC3339), msg.Body)
+					}
+				}
+			}
+		}
 
-	if strings.TrimSpace(threadMemory) != "" {
-		fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(threadMemory))
+		if strings.TrimSpace(threadMemory) != "" {
+			fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(threadMemory))
+		}
 	}
 
 	if strings.TrimSpace(planContent) != "" {

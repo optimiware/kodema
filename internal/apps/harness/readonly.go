@@ -30,17 +30,72 @@ const (
 	// ReadOnlyPolicyUnsupported means the driver cannot enforce read-only
 	// isolation and must fail explicitly rather than run unguarded tools.
 	ReadOnlyPolicyUnsupported ReadOnlyToolPolicy = "unsupported"
+
+	// ReadOnlyMCPServerName is the canonical MCP server name exposed for
+	// confined read-only disposable turns.
+	ReadOnlyMCPServerName = "kodema_ro"
+
+	// Allowlisted read-only tool names served over ReadOnlyWorkspace.
+	ReadOnlyToolReadFile = "read_file"
+	ReadOnlyToolGlob     = "glob"
+	ReadOnlyToolGrep     = "grep"
+	ReadOnlyToolGitLog   = "git_log"
+	ReadOnlyToolGitDiff  = "git_diff"
+
+	// gitEmptyTreeHash is Git's well-known empty tree object hash used to diff
+	// root commits that have no parent (target~1).
+	gitEmptyTreeHash = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 )
 
+// ReadOnlyAllowedToolNames returns the exact allowlisted read-only tool names
+// exposed over a ReadOnlyWorkspace.
+func ReadOnlyAllowedToolNames(hasGit bool) []string {
+	if hasGit {
+		return []string{
+			ReadOnlyToolReadFile,
+			ReadOnlyToolGlob,
+			ReadOnlyToolGrep,
+			ReadOnlyToolGitLog,
+			ReadOnlyToolGitDiff,
+		}
+	}
+	return []string{
+		ReadOnlyToolReadFile,
+		ReadOnlyToolGlob,
+		ReadOnlyToolGrep,
+	}
+}
+
 // DriverReadOnlyPolicy returns the enforced read-only execution boundary for
-// each supported harness driver.
+// each supported harness driver. Unknown drivers return
+// ReadOnlyPolicyUnsupported so unguarded tools are never executed.
 func DriverReadOnlyPolicy(driverName string) ReadOnlyToolPolicy {
 	switch strings.ToLower(strings.TrimSpace(driverName)) {
-	case "opencode", "claude", "codex", "pi":
+	case "opencode", "claude", "codex":
 		return ReadOnlyPolicyConfinedTools
-	default:
+	case "pi":
 		return ReadOnlyPolicyTextOnly
+	default:
+		return ReadOnlyPolicyUnsupported
 	}
+}
+
+// ReadOnlyCheckout describes an ephemeral, detached, read-only checkout pinned
+// to an exact commit SHA for one disposable turn.
+type ReadOnlyCheckout struct {
+	Repository string
+	WorkRef    string
+	Commit     string
+	Dir        string
+	Cleanup    func() error
+}
+
+// ReadOnlyWorktreeManager is an optional extension of WorktreeManager that
+// resolves refs and materializes ephemeral immutable detached checkouts at a
+// pinned commit SHA isolated from writer worktrees.
+type ReadOnlyWorktreeManager interface {
+	ResolveRef(ctx context.Context, repository, ref string) (string, error)
+	PrepareReadOnly(ctx context.Context, repository, commitSHA, turnID string) (ReadOnlyCheckout, error)
 }
 
 // ReadOnlyWorkspace provides a strictly confined, read-only view of a pinned
@@ -95,9 +150,23 @@ func (w *ReadOnlyWorkspace) PinnedCommit() string {
 	return w.pinnedSHA
 }
 
+// Dir returns the canonicalized confined root directory of the read-only
+// workspace, or "" when no repository is attached.
+func (w *ReadOnlyWorkspace) Dir() string {
+	if w == nil {
+		return ""
+	}
+	return w.realRoot
+}
+
 // HasRepository reports whether a confined repository tree is attached.
 func (w *ReadOnlyWorkspace) HasRepository() bool {
 	return w != nil && w.realRoot != ""
+}
+
+// HasGitRepo reports whether the confined workspace contains a Git checkout.
+func (w *ReadOnlyWorkspace) HasGitRepo() bool {
+	return w != nil && w.hasGitRepo
 }
 
 // resolveConfined resolves relPath strictly inside w.realRoot, rejecting
@@ -286,36 +355,94 @@ func (w *ReadOnlyWorkspace) GitLog(ctx context.Context, limit int) (string, erro
 	if rev == "" {
 		rev = "HEAD"
 	}
-	return w.runSafeReadOnlyGit(ctx, "log", fmt.Sprintf("-n%d", limit), "--oneline", "--no-decorate", rev)
+	if !validReadOnlyGitRev(rev) {
+		return "", fmt.Errorf("invalid pinned git revision %q", rev)
+	}
+	return w.runSafeReadOnlyGit(ctx, "log", fmt.Sprintf("-n%d", limit), "--oneline", "--no-decorate", rev, "--")
 }
 
 // GitDiff implements the allowlisted git_diff tool between two pinned commits
-// with external diff helpers, hooks, and credentials disabled.
+// with external diff helpers, hooks, and credentials disabled. When pinnedSHA
+// is set, both baseRev and targetRev are strictly confined to commits reachable
+// from pinnedSHA so concurrent writer advances can never leak into a read-only
+// turn.
 func (w *ReadOnlyWorkspace) GitDiff(ctx context.Context, baseRev, targetRev string) (string, error) {
 	if w == nil || !w.hasGitRepo {
 		return "", errors.New("no git repository attached to this read-only turn")
 	}
 	base := strings.TrimSpace(baseRev)
 	target := strings.TrimSpace(targetRev)
-	if target == "" {
+	if target == "" || (w.pinnedSHA != "" && strings.EqualFold(target, "HEAD")) {
 		target = w.pinnedSHA
 	}
 	if target == "" {
 		target = "HEAD"
 	}
-	args := []string{"diff", "--no-ext-diff", "--no-textconv"}
-	if base != "" {
-		args = append(args, base+".."+target)
-	} else {
-		args = append(args, target+"~1.."+target)
+	if !validReadOnlyGitRev(target) {
+		return "", fmt.Errorf("invalid target git revision %q", target)
 	}
-	return w.runSafeReadOnlyGit(ctx, args...)
+	if base != "" && !validReadOnlyGitRev(base) {
+		return "", fmt.Errorf("invalid base git revision %q", base)
+	}
+	if w.pinnedSHA != "" {
+		if !validReadOnlyGitRev(w.pinnedSHA) {
+			return "", fmt.Errorf("invalid pinned git revision %q", w.pinnedSHA)
+		}
+		if target != w.pinnedSHA {
+			if err := w.assertReachableFromPinned(ctx, target); err != nil {
+				return "", err
+			}
+		}
+		if base != "" && base != w.pinnedSHA {
+			if err := w.assertReachableFromPinned(ctx, base); err != nil {
+				return "", err
+			}
+		}
+	}
+	if base == "" {
+		if _, err := w.runSafeReadOnlyGit(ctx, "rev-parse", "--verify", target+"~1^{commit}"); err == nil {
+			base = target + "~1"
+		} else {
+			base = gitEmptyTreeHash
+		}
+	}
+	return w.runSafeReadOnlyGit(ctx, "diff", "--no-ext-diff", "--no-textconv", base, target, "--")
+}
+
+func (w *ReadOnlyWorkspace) assertReachableFromPinned(ctx context.Context, rev string) error {
+	if _, err := w.runSafeReadOnlyGit(ctx, "merge-base", "--is-ancestor", rev, w.pinnedSHA); err != nil {
+		return fmt.Errorf("git revision %q is outside pinned commit %q", rev, w.pinnedSHA)
+	}
+	return nil
+}
+
+// validReadOnlyGitRev validates a single commit/rev expression (e.g. SHA,
+// HEAD, rev~1, rev^1) while rejecting option injection, ranges, reflogs, and
+// control/whitespace characters.
+func validReadOnlyGitRev(value string) bool {
+	if value == "" || len(value) > 256 {
+		return false
+	}
+	if strings.HasPrefix(value, "-") || strings.HasPrefix(value, "/") || strings.HasSuffix(value, "/") {
+		return false
+	}
+	if strings.Contains(value, "..") || strings.Contains(value, "@{") || strings.ContainsAny(value, " \t\r\n\x00*?[]\\:=") {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] <= 0x20 || value[i] == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 func (w *ReadOnlyWorkspace) runSafeReadOnlyGit(ctx context.Context, gitArgs ...string) (string, error) {
 	args := append([]string{
 		"-C", w.realRoot,
 		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"-c", "core.sshCommand=/bin/false",
 		"-c", "credential.helper=",
 		"-c", "protocol.ext.allow=never",
 	}, gitArgs...)

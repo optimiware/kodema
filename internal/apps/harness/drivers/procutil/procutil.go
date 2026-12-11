@@ -502,6 +502,59 @@ func BuildCLIEnv(baseEnv []string, driverName string, proxy harness.TurnProxyBin
 	return out
 }
 
+// readOnlyStrippedEnvKeys lists VCS/Git/SSH push credentials and registry
+// publish tokens stripped from read-only CLI turns in addition to BuildCLIEnv's
+// LLM/Kodema/proxy stripping. All GIT_* and SSH_* variables are also stripped
+// unconditionally before injecting safe non-interactive Git defaults.
+var readOnlyStrippedEnvKeys = map[string]bool{
+	"GITHUB_TOKEN":         true,
+	"GH_TOKEN":             true,
+	"GH_ENTERPRISE_TOKEN":  true,
+	"GITLAB_TOKEN":         true,
+	"GL_TOKEN":             true,
+	"BITBUCKET_TOKEN":      true,
+	"GITEA_TOKEN":          true,
+	"NPM_TOKEN":            true,
+	"NODE_AUTH_TOKEN":      true,
+	"PYPI_TOKEN":           true,
+	"TWINE_PASSWORD":       true,
+	"CARGO_REGISTRY_TOKEN": true,
+	"DOCKER_AUTH_CONFIG":   true,
+	"NETRC":                true,
+	"KUBECONFIG":           true,
+}
+
+func isReadOnlyStrippedEnvKey(key string) bool {
+	upper := strings.ToUpper(key)
+	if strings.HasPrefix(upper, "GIT_") || strings.HasPrefix(upper, "SSH_") {
+		return true
+	}
+	return readOnlyStrippedEnvKeys[key] || readOnlyStrippedEnvKeys[upper]
+}
+
+// BuildReadOnlyCLIEnv constructs a strictly sanitized child environment for
+// read-only chat/plan turns: strips all LLM/Kodema/proxy vars (via BuildCLIEnv)
+// plus Git/SSH/VCS push credentials and registry tokens, and pins Git to
+// non-interactive, hook-free, SSH-disabled settings.
+func BuildReadOnlyCLIEnv(baseEnv []string, driverName string, proxy harness.TurnProxyBinding) []string {
+	cliEnv := BuildCLIEnv(baseEnv, driverName, proxy)
+	out := make([]string, 0, len(cliEnv)+4)
+	for _, entry := range cliEnv {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok || isReadOnlyStrippedEnvKey(key) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	out = append(out,
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_SSH_COMMAND=/bin/false",
+	)
+	return out
+}
+
 // HasBudgetExceededMarker reports whether an error message or stderr text
 // explicitly indicates a Kodema budget_exceeded rejection (without matching
 // bare transient upstream HTTP 429 rate-limit messages).

@@ -42,17 +42,19 @@ type Session struct {
 
 // MessageRequest is one prompt turn submitted to an OpenCode session.
 type MessageRequest struct {
-	Directory       string
-	Prompt          string
-	Mode            harness.Mode
-	Model           string
-	Agent           string
-	ExecutionID     string
-	ActionID        string
-	ThreadID        string
-	DisabledTools   []string
-	MCPServers      map[string]harness.MCPServerConfig
-	ProxyPathPrefix string
+	Directory            string
+	Prompt               string
+	Mode                 harness.Mode
+	ReadOnly             bool
+	AllowedReadOnlyTools []string
+	Model                string
+	Agent                string
+	ExecutionID          string
+	ActionID             string
+	ThreadID             string
+	DisabledTools        []string
+	MCPServers           map[string]harness.MCPServerConfig
+	ProxyPathPrefix      string
 }
 
 // MessageResponse is the assistant output returned by OpenCode for one turn.
@@ -370,6 +372,33 @@ func mapDisabledToolsToPermissions(disabled []string) []permissionRule {
 	return rules
 }
 
+func buildReadOnlyPermissions(allowedTools []string) []permissionRule {
+	rules := []permissionRule{
+		{Action: "*", Resource: "*", Effect: "deny"},
+	}
+	if len(allowedTools) == 0 {
+		return rules
+	}
+	seen := make(map[string]struct{}, len(allowedTools))
+	cleaned := make([]string, 0, len(allowedTools))
+	for _, raw := range allowedTools {
+		tool := strings.TrimSpace(raw)
+		if tool == "" || tool == "*" {
+			continue
+		}
+		if _, exists := seen[tool]; exists {
+			continue
+		}
+		seen[tool] = struct{}{}
+		cleaned = append(cleaned, tool)
+	}
+	sort.Strings(cleaned)
+	for _, tool := range cleaned {
+		rules = append(rules, permissionRule{Action: tool, Resource: "*", Effect: "allow"})
+	}
+	return rules
+}
+
 // SendMessage submits one prompt turn to an existing OpenCode v2 session,
 // waits for the session to reach idle, and returns the assembled assistant response.
 func (c *HTTPClient) SendMessage(ctx context.Context, sessionID string, msg MessageRequest) (MessageResponse, error) {
@@ -419,7 +448,13 @@ func (c *HTTPClient) SendMessage(ctx context.Context, sessionID string, msg Mess
 			return MessageResponse{}, classifyHTTPError("switch model", status, body)
 		}
 	}
-	if perms := mapDisabledToolsToPermissions(msg.DisabledTools); len(perms) > 0 {
+	var perms []permissionRule
+	if msg.ReadOnly {
+		perms = buildReadOnlyPermissions(msg.AllowedReadOnlyTools)
+	} else {
+		perms = mapDisabledToolsToPermissions(msg.DisabledTools)
+	}
+	if len(perms) > 0 {
 		status, body, err := c.doRequest(ctx, http.MethodPatch, []string{"api", "session", sessionID}, nil, map[string][]permissionRule{"permissions": perms}, nil, maxControlBytes, "update session permissions")
 		if err != nil {
 			return MessageResponse{}, err
@@ -430,11 +465,13 @@ func (c *HTTPClient) SendMessage(ctx context.Context, sessionID string, msg Mess
 	}
 
 	extraHeaders := map[string]string{}
-	if msg.ExecutionID != "" {
-		extraHeaders["X-Kodema-Execution"] = msg.ExecutionID
-	}
-	if msg.ActionID != "" {
-		extraHeaders["X-Kodema-Action"] = msg.ActionID
+	if !msg.ReadOnly {
+		if msg.ExecutionID != "" {
+			extraHeaders["X-Kodema-Execution"] = msg.ExecutionID
+		}
+		if msg.ActionID != "" {
+			extraHeaders["X-Kodema-Action"] = msg.ActionID
+		}
 	}
 	if msg.ProxyPathPrefix != "" {
 		extraHeaders["X-Kodema-Proxy-Turn-Path"] = msg.ProxyPathPrefix

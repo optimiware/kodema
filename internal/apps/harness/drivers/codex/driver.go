@@ -99,6 +99,7 @@ func (d *Driver) Abort(ctx context.Context, sessionID string) error {
 // RunTurn invokes Codex headlessly, parses its JSON-line event stream live,
 // and returns the assembled response, thread/session ID, and tool summary.
 func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent func(harness.TurnEvent)) (harness.TurnResult, error) {
+	readOnly := req.IsReadOnly()
 	var args []string
 	var initialSession string
 	resuming := !req.FreshSession && strings.TrimSpace(req.SessionID) != ""
@@ -122,7 +123,46 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 	if model != "" {
 		args = append(args, "-m", model)
 	}
-	args = append(args, d.extraArgs...)
+
+	workdir := strings.TrimSpace(req.Workdir)
+	var roMCPToken string
+	if readOnly {
+		args = append(args, sanitizeReadOnlyExtraArgs(d.extraArgs)...)
+		if workdir == "" {
+			emptyDir, err := os.MkdirTemp("", "kodema-codex-ro-*")
+			if err != nil {
+				return harness.TurnResult{}, fmt.Errorf("create ephemeral codex read-only dir: %w", err)
+			}
+			if err := os.Chmod(emptyDir, 0o700); err != nil {
+				_ = os.RemoveAll(emptyDir)
+				return harness.TurnResult{}, fmt.Errorf("chmod ephemeral codex read-only dir: %w", err)
+			}
+			defer func() { _ = os.RemoveAll(emptyDir) }()
+			workdir = emptyDir
+		}
+
+		args = append(args,
+			"--sandbox", "read-only",
+			"-c", `approval_policy="never"`,
+			"-c", `web_search="disabled"`,
+			"-c", `features.shell_tool=false`,
+			"-c", `shell_environment_policy.inherit="none"`,
+			"-c", `mcp_servers={}`,
+		)
+		if roCfg, ok := req.MCPServers[harness.ReadOnlyMCPServerName]; ok && roCfg.Enabled && strings.TrimSpace(roCfg.URL) != "" {
+			quotedURL, err := json.Marshal(strings.TrimSpace(roCfg.URL))
+			if err != nil {
+				return harness.TurnResult{}, fmt.Errorf("encode codex read-only mcp url: %w", err)
+			}
+			args = append(args, "-c", fmt.Sprintf("mcp_servers.%s.url=%s", harness.ReadOnlyMCPServerName, string(quotedURL)))
+			if tok := extractBearerToken(roCfg.Headers); tok != "" {
+				roMCPToken = tok
+				args = append(args, "-c", fmt.Sprintf(`mcp_servers.%s.bearer_token_env_var="KODEMA_RO_MCP_TOKEN"`, harness.ReadOnlyMCPServerName))
+			}
+		}
+	} else {
+		args = append(args, d.extraArgs...)
+	}
 	if resuming {
 		args = append(args, initialSession)
 	}
@@ -132,9 +172,17 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 	if d.environ != nil {
 		baseEnv = d.environ()
 	}
-	env := procutil.BuildCLIEnv(baseEnv, d.Name(), req.Proxy)
+	var env []string
+	if readOnly {
+		env = procutil.BuildReadOnlyCLIEnv(baseEnv, d.Name(), req.Proxy)
+	} else {
+		env = procutil.BuildCLIEnv(baseEnv, d.Name(), req.Proxy)
+	}
 	if d.codexHome != "" {
 		env = append(env, "CODEX_HOME="+d.codexHome)
+	}
+	if roMCPToken != "" {
+		env = append(env, "KODEMA_RO_MCP_TOKEN="+roMCPToken)
 	}
 
 	state := &streamState{
@@ -146,7 +194,7 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 	outcome, runErr := d.tracker.Run(ctx, procutil.RunSpec{
 		Binary:         d.binary,
 		Args:           args,
-		Workdir:        req.Workdir,
+		Workdir:        workdir,
 		Env:            env,
 		Stdin:          strings.NewReader(req.Prompt),
 		InitialSession: initialSession,
@@ -465,4 +513,52 @@ func validateSessionID(sid string) error {
 		return fmt.Errorf("codex session id %q is invalid", sid)
 	}
 	return nil
+}
+
+func sanitizeReadOnlyExtraArgs(extra []string) []string {
+	if len(extra) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(extra))
+	for i := 0; i < len(extra); i++ {
+		arg := extra[i]
+		name, hasEq := arg, false
+		if idx := strings.IndexByte(arg, '='); idx >= 0 {
+			name = arg[:idx]
+			hasEq = true
+		}
+		switch name {
+		case "--full-auto",
+			"--dangerously-bypass-approvals-and-sandbox",
+			"--yolo",
+			"--search",
+			"--oss":
+			continue
+		case "--sandbox", "-s",
+			"--ask-for-approval", "-a",
+			"--add-dir",
+			"--cd", "-C",
+			"--config", "-c",
+			"--enable",
+			"--profile", "-p":
+			if !hasEq && i+1 < len(extra) {
+				i++
+			}
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
+func extractBearerToken(headers map[string]string) string {
+	for k, v := range headers {
+		if strings.EqualFold(strings.TrimSpace(k), "Authorization") {
+			trimmed := strings.TrimSpace(v)
+			if len(trimmed) >= len("Bearer ") && strings.EqualFold(trimmed[:len("Bearer ")], "Bearer ") {
+				return strings.TrimSpace(trimmed[len("Bearer "):])
+			}
+		}
+	}
+	return ""
 }

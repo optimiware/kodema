@@ -3,6 +3,7 @@ package opencode
 import (
 	"context"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -62,12 +63,52 @@ func (d *Driver) Abort(ctx context.Context, sessionID string) error {
 }
 
 // RunTurn executes one turn against OpenCode v2: creates/reuses the session,
-// attaches/detaches any sandbox MCP servers, optionally streams SSE events,
+// attaches/detaches any sandbox or read-only MCP servers, optionally streams
+// SSE events, enforces read-only session permissions for chat/plan turns,
 // submits the prompt, and returns the assembled response and tool summary.
 func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent func(harness.TurnEvent)) (harness.TurnResult, error) {
+	readOnly := req.IsReadOnly()
+	workdir := strings.TrimSpace(req.Workdir)
+	if readOnly && workdir == "" {
+		emptyDir, err := os.MkdirTemp("", "kodema-opencode-ro-*")
+		if err != nil {
+			return harness.TurnResult{}, fmt.Errorf("create ephemeral opencode read-only dir: %w", err)
+		}
+		if err := os.Chmod(emptyDir, 0o700); err != nil {
+			_ = os.RemoveAll(emptyDir)
+			return harness.TurnResult{}, fmt.Errorf("chmod ephemeral opencode read-only dir: %w", err)
+		}
+		defer func() { _ = os.RemoveAll(emptyDir) }()
+		workdir = emptyDir
+	}
+
+	mcpServers := req.MCPServers
+	var allowedReadOnlyTools []string
+	if readOnly {
+		// In read-only mode, NEVER attach writer/sandbox/ambient MCP servers;
+		// allow ONLY the confined kodema_ro MCP server if supplied.
+		mcpServers = nil
+		if roCfg, ok := req.MCPServers[harness.ReadOnlyMCPServerName]; ok && roCfg.Enabled && strings.TrimSpace(roCfg.URL) != "" {
+			roCfg.Name = harness.ReadOnlyMCPServerName
+			if strings.TrimSpace(roCfg.Directory) == "" {
+				roCfg.Directory = workdir
+			}
+			mcpServers = map[string]harness.MCPServerConfig{
+				harness.ReadOnlyMCPServerName: roCfg,
+			}
+			hasGit := true
+			if req.ReadOnlyWorkspace != nil {
+				hasGit = req.ReadOnlyWorkspace.HasGitRepo()
+			}
+			for _, tool := range harness.ReadOnlyAllowedToolNames(hasGit) {
+				allowedReadOnlyTools = append(allowedReadOnlyTools, harness.ReadOnlyMCPServerName+"_"+tool)
+			}
+		}
+	}
+
 	sessionID := strings.TrimSpace(req.SessionID)
 	if req.FreshSession || sessionID == "" {
-		created, err := d.client.CreateSession(ctx, req.Workdir, req.SessionTitle)
+		created, err := d.client.CreateSession(ctx, workdir, req.SessionTitle)
 		if err != nil {
 			return harness.TurnResult{}, fmt.Errorf("create opencode session: %w", err)
 		}
@@ -81,10 +122,10 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 		})
 	}
 
-	if len(req.MCPServers) > 0 {
+	if len(mcpServers) > 0 {
 		if mcpClient, ok := d.client.(MCPClient); ok {
-			names := make([]string, 0, len(req.MCPServers))
-			for name := range req.MCPServers {
+			names := make([]string, 0, len(mcpServers))
+			for name := range mcpServers {
 				names = append(names, name)
 			}
 			sort.Strings(names)
@@ -95,10 +136,10 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 				}
 			}()
 			for _, name := range names {
-				cfg := req.MCPServers[name]
+				cfg := mcpServers[name]
 				d.detachOrphans(ctx, mcpClient, cfg.Name)
 				if err := mcpClient.AttachMCPServer(ctx, sessionID, cfg); err != nil {
-					return harness.TurnResult{SessionID: sessionID}, fmt.Errorf("attach sandbox MCP server: %w", err)
+					return harness.TurnResult{SessionID: sessionID}, fmt.Errorf("attach MCP server %q: %w", cfg.Name, err)
 				}
 				attached = append(attached, cfg.Name)
 			}
@@ -129,16 +170,20 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 	}
 
 	msgReq := MessageRequest{
-		Directory:     req.Workdir,
-		Prompt:        req.Prompt,
-		Mode:          req.Mode,
-		Model:         req.Model,
-		Agent:         req.Agent,
-		ExecutionID:   req.ExecutionID,
-		ActionID:      req.ActionID,
-		ThreadID:      req.ThreadID,
-		DisabledTools: req.DisabledTools,
-		MCPServers:    req.MCPServers,
+		Directory:            workdir,
+		Prompt:               req.Prompt,
+		Mode:                 req.Mode,
+		ReadOnly:             readOnly,
+		AllowedReadOnlyTools: allowedReadOnlyTools,
+		Model:                req.Model,
+		Agent:                req.Agent,
+		ThreadID:             req.ThreadID,
+		DisabledTools:        req.DisabledTools,
+		MCPServers:           mcpServers,
+	}
+	if !readOnly {
+		msgReq.ExecutionID = req.ExecutionID
+		msgReq.ActionID = req.ActionID
 	}
 	if req.PerTurnProxyRouting && req.Proxy.TurnPrefix != "" {
 		msgReq.ProxyPathPrefix = req.Proxy.TurnPrefix

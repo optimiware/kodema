@@ -113,6 +113,7 @@ func (d *Driver) Abort(ctx context.Context, sessionID string) error {
 // RunTurn invokes Pi headlessly, parses its JSON-line event stream live, and
 // returns the assembled response, session ID, and tool summary.
 func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent func(harness.TurnEvent)) (harness.TurnResult, error) {
+	readOnly := req.IsReadOnly()
 	var sessionID string
 	if !req.FreshSession && strings.TrimSpace(req.SessionID) != "" {
 		sid := strings.TrimSpace(req.SessionID)
@@ -163,13 +164,37 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 		defer func() { _ = os.RemoveAll(agentDir) }()
 		args = append(args, "--agent-dir", agentDir, "--offline")
 	}
-	args = append(args, d.extraArgs...)
+
+	workdir := strings.TrimSpace(req.Workdir)
+	if readOnly {
+		args = append(args, sanitizeReadOnlyExtraArgs(d.extraArgs)...)
+		args = append(args, "--no-tools", "--no-extensions", "--no-skills")
+		if workdir == "" {
+			emptyDir, err := os.MkdirTemp("", "kodema-pi-ro-*")
+			if err != nil {
+				return harness.TurnResult{}, fmt.Errorf("create ephemeral pi read-only dir: %w", err)
+			}
+			if err := os.Chmod(emptyDir, 0o700); err != nil {
+				_ = os.RemoveAll(emptyDir)
+				return harness.TurnResult{}, fmt.Errorf("chmod ephemeral pi read-only dir: %w", err)
+			}
+			defer func() { _ = os.RemoveAll(emptyDir) }()
+			workdir = emptyDir
+		}
+	} else {
+		args = append(args, d.extraArgs...)
+	}
 
 	var baseEnv []string
 	if d.environ != nil {
 		baseEnv = d.environ()
 	}
-	env := procutil.BuildCLIEnv(baseEnv, d.Name(), req.Proxy)
+	var env []string
+	if readOnly {
+		env = procutil.BuildReadOnlyCLIEnv(baseEnv, d.Name(), req.Proxy)
+	} else {
+		env = procutil.BuildCLIEnv(baseEnv, d.Name(), req.Proxy)
+	}
 
 	state := &streamState{
 		sessionID:   sessionID,
@@ -188,7 +213,7 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 	outcome, runErr := d.tracker.Run(ctx, procutil.RunSpec{
 		Binary:         d.binary,
 		Args:           args,
-		Workdir:        req.Workdir,
+		Workdir:        workdir,
 		Env:            env,
 		Stdin:          strings.NewReader(req.Prompt),
 		InitialSession: sessionID,
@@ -626,4 +651,37 @@ func createEphemeralAgentDir(proxy harness.TurnProxyBinding, provider string) (s
 		return "", fmt.Errorf("write ephemeral pi models.json: %w", err)
 	}
 	return agentDir, nil
+}
+
+func sanitizeReadOnlyExtraArgs(extra []string) []string {
+	if len(extra) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(extra))
+	for i := 0; i < len(extra); i++ {
+		arg := extra[i]
+		name, hasEq := arg, false
+		if idx := strings.IndexByte(arg, '='); idx >= 0 {
+			name = arg[:idx]
+			hasEq = true
+		}
+		switch name {
+		case "--no-tools",
+			"--no-extensions",
+			"--no-skills":
+			continue
+		case "--tools",
+			"--extension", "-e",
+			"--skill",
+			"--agent-dir",
+			"--session",
+			"--session-dir":
+			if !hasEq && i+1 < len(extra) {
+				i++
+			}
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out
 }
