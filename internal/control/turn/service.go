@@ -257,11 +257,11 @@ func (s *Service) AdmitFrame(ctx context.Context, cmd AdmitFrameCommand) (AdmitR
 					}
 				}
 			} else {
-				// Load current active/queued turns in this thread to evaluate per-lane queue bounds.
+				// Load all current active/queued turns in this thread to evaluate per-lane queue bounds.
 				activeTurns, err := s.store.ListTurns(ctx, cmd.Scope, ListFilter{
 					ThreadID:   cmd.ThreadID,
 					ActiveOnly: true,
-					Limit:      500,
+					IncludeAll: true,
 				})
 				if err != nil {
 					return AdmitResult{}, err
@@ -448,7 +448,7 @@ func replayDelivery(existing Delivery, actorID id.PrincipalID, contentHash [32]b
 		return AdmitResult{}, fault.New(fault.ChangedIdempotencyContent, "frame id is already occupied by a different actor or payload")
 	}
 	status := api.ThreadDeliveryStatusPending
-	if existing.State == DeliveryStateDelivered {
+	if existing.State == DeliveryStateDelivered || (existing.State == DeliveryStatePurged && existing.BrokerSeq > 0) {
 		status = api.ThreadDeliveryStatusDelivered
 	}
 	return AdmitResult{
@@ -597,7 +597,7 @@ func (s *Service) ListClaimableForService(ctx context.Context, scope tenancy.Sco
 	active, err := s.store.ListTurns(ctx, scope, ListFilter{
 		ServiceID:  serviceID,
 		ActiveOnly: true,
-		Limit:      500,
+		IncludeAll: true,
 	})
 	if err != nil {
 		return nil, err
@@ -642,9 +642,18 @@ func (s *Service) ListClaimableForService(ctx context.Context, scope tenancy.Sco
 			continue
 		}
 		// No running turn: only the FIFO head (lowest admission_seq) may be claimed,
-		// and only once its input frame is confirmed in the room and deadline has not elapsed.
+		// and only once its input frame is confirmed in the room, no preceding
+		// completed turn's reply delivery is still pending in this lane, and its
+		// deadline has not elapsed.
 		head := lane[0]
 		if head.State == StateQueued && head.InputConfirmed && now.Before(head.Deadline) {
+			pendingReply, err := s.store.HasPendingReplyDelivery(ctx, scope, head.ThreadID, head.ServiceID)
+			if err != nil {
+				return nil, err
+			}
+			if pendingReply {
+				continue
+			}
 			head.ClaimTokenHash = nil
 			claimable = append(claimable, ClaimableTurn{Turn: head, Reclaim: false})
 		}
@@ -698,6 +707,9 @@ func (s *Service) Claim(ctx context.Context, cmd ClaimCommand) (ClaimResult, err
 	}
 	now := s.clock.Now().UTC()
 	if !now.Before(current.Deadline) {
+		if !current.State.Terminal() {
+			_ = s.expireTurn(ctx, current, "deadline_expired", "turn exceeded hard deadline", now)
+		}
 		return ClaimResult{}, fault.New(fault.DeadlineExpired, "turn deadline has expired")
 	}
 
@@ -724,7 +736,7 @@ func (s *Service) Claim(ctx context.Context, cmd ClaimCommand) (ClaimResult, err
 			ThreadID:   current.ThreadID,
 			ServiceID:  current.ServiceID,
 			ActiveOnly: true,
-			Limit:      100,
+			IncludeAll: true,
 		})
 		if err != nil {
 			return ClaimResult{}, err
@@ -739,6 +751,16 @@ func (s *Service) Claim(ctx context.Context, cmd ClaimCommand) (ClaimResult, err
 			if sibling.State == StateQueued && sibling.AdmissionSeq < current.AdmissionSeq {
 				return ClaimResult{}, fault.New(fault.VersionConflict, "earlier queued turn must be claimed first (FIFO)")
 			}
+		}
+		// Check AFTER active sibling verification so CommitComplete (which
+		// atomically marks the preceding turn done and inserts its pending reply
+		// delivery in one transaction) cannot race past this gate.
+		pendingReply, err := s.store.HasPendingReplyDelivery(ctx, cmd.Scope, current.ThreadID, current.ServiceID)
+		if err != nil {
+			return ClaimResult{}, err
+		}
+		if pendingReply {
+			return ClaimResult{}, fault.New(fault.VersionConflict, "preceding turn reply delivery is still pending")
 		}
 	case StateRunning:
 		if current.LeaseExpiresAt == nil || now.Before(*current.LeaseExpiresAt) {
@@ -1473,7 +1495,7 @@ func (s *Service) VerifyActiveClaim(
 // ReapExpired sweeps queued and running turns whose absolute deadline has
 // elapsed (or whose lease expired after max attempts). Does NOT require NATS.
 func (s *Service) ReapExpired(ctx context.Context) (int, error) {
-	active, err := s.store.ListAllActiveTurns(ctx, 200)
+	active, err := s.store.ListAllActiveTurns(ctx, 0)
 	if err != nil {
 		return 0, err
 	}

@@ -33,7 +33,11 @@ type Turns struct {
 	scopes   ScopeLister
 }
 
-var _ turn.Store = (*Turns)(nil)
+var (
+	_ turn.Store              = (*Turns)(nil)
+	_ turn.DeliveryLeaseStore = (*Turns)(nil)
+	_ turn.PendingRoomLister  = (*Turns)(nil)
+)
 
 // NewTurns constructs a validated Turns store adapter. scopes may be nil when
 // cross-scope background scans are not needed (or supplied dynamically).
@@ -98,10 +102,12 @@ func (t *Turns) GetTurn(ctx context.Context, scope tenancy.Scope, turnID turn.Tu
 }
 
 // ListTurns queries turns in scope filtered by optional thread_id, service_id,
-// and active-only state.
+// and active-only state. When filter.IncludeAll is true, all matching pages are
+// returned without truncation; otherwise up to filter.Limit rows (default 100)
+// are returned across as many store scan pages as needed.
 func (t *Turns) ListTurns(ctx context.Context, scope tenancy.Scope, filter turn.ListFilter) ([]turn.Turn, error) {
 	limit := filter.Limit
-	if limit <= 0 || limit > store.MaxQueryLimit {
+	if !filter.IncludeAll && limit <= 0 {
 		limit = 100
 	}
 	equals := map[string]any{}
@@ -113,13 +119,19 @@ func (t *Turns) ListTurns(ctx context.Context, scope tenancy.Scope, filter turn.
 	}
 	var out []turn.Turn
 	cursor := ""
-	for len(out) < limit {
+	for filter.IncludeAll || len(out) < limit {
+		pageLimit := store.MaxQueryLimit
+		if !filter.IncludeAll && !filter.ActiveOnly {
+			if remaining := limit - len(out); remaining < pageLimit {
+				pageLimit = remaining
+			}
+		}
 		page, err := t.scanner.Query(ctx, scope, store.ScanQuery{
 			Table:   store.TurnsTable,
 			Equals:  equals,
 			OrderBy: []store.Order{{Column: "admission_seq"}, {Column: "id"}},
 			After:   cursor,
-			Limit:   store.MaxQueryLimit,
+			Limit:   pageLimit,
 		})
 		if err != nil {
 			return nil, err
@@ -133,11 +145,11 @@ func (t *Turns) ListTurns(ctx context.Context, scope tenancy.Scope, filter turn.
 				continue
 			}
 			out = append(out, decoded)
-			if len(out) >= limit {
+			if !filter.IncludeAll && len(out) >= limit {
 				break
 			}
 		}
-		if page.Next == "" || page.Next == cursor || len(page.Rows) == 0 {
+		if !page.HasMore || page.Next == "" || page.Next == cursor || len(page.Rows) == 0 {
 			break
 		}
 		cursor = page.Next
@@ -146,7 +158,8 @@ func (t *Turns) ListTurns(ctx context.Context, scope tenancy.Scope, filter turn.
 }
 
 // ListAllActiveTurns scans active (queued/running) turns across all known
-// project scopes for deadline and expired-lease reaping.
+// project scopes for deadline and expired-lease reaping. When limit <= 0, all
+// active turns across all scopes and pages are returned.
 func (t *Turns) ListAllActiveTurns(ctx context.Context, limit int) ([]turn.Turn, error) {
 	if t.scopes == nil {
 		return nil, nil
@@ -155,19 +168,20 @@ func (t *Turns) ListAllActiveTurns(ctx context.Context, limit int) ([]turn.Turn,
 	if err != nil {
 		return nil, err
 	}
-	if limit <= 0 {
-		limit = 200
-	}
 	var out []turn.Turn
 	for _, scope := range scopes {
 		if !scope.ProjectScoped() {
 			continue
 		}
-		remaining := limit - len(out)
-		if remaining <= 0 {
-			break
+		filter := turn.ListFilter{ActiveOnly: true, IncludeAll: limit <= 0}
+		if limit > 0 {
+			remaining := limit - len(out)
+			if remaining <= 0 {
+				break
+			}
+			filter.Limit = remaining
 		}
-		batch, err := t.ListTurns(ctx, scope, turn.ListFilter{ActiveOnly: true, Limit: remaining})
+		batch, err := t.ListTurns(ctx, scope, filter)
 		if err != nil {
 			return nil, err
 		}
@@ -202,7 +216,17 @@ func (t *Turns) GetDeliveryByFrame(ctx context.Context, scope tenancy.Scope, thr
 // HasPendingReplyDelivery reports whether the given (thread, service) lane has
 // a committed turn reply whose durable room delivery has not yet been confirmed.
 func (t *Turns) HasPendingReplyDelivery(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, serviceID service.ServiceID) (bool, error) {
-	page, err := t.scanner.Query(ctx, scope, store.ScanQuery{
+	return hasPendingReplyDelivery(ctx, t.scanner, scope, threadID, serviceID)
+}
+
+func hasPendingReplyDelivery(
+	ctx context.Context,
+	scanner store.Scanner,
+	scope tenancy.Scope,
+	threadID id.ThreadID,
+	serviceID service.ServiceID,
+) (bool, error) {
+	page, err := scanner.Query(ctx, scope, store.ScanQuery{
 		Table: store.ThreadDeliveriesTable,
 		Equals: map[string]any{
 			"thread_id": string(threadID),
@@ -219,37 +243,53 @@ func (t *Turns) HasPendingReplyDelivery(ctx context.Context, scope tenancy.Scope
 }
 
 // ListPendingDeliveries lists pending deliveries for one thread (or all threads
-// in scope when threadID == "") ordered ascending by admission_order.
+// in scope when threadID == "") ordered ascending by admission_order. When
+// limit <= 0, all pages are returned without truncation.
 func (t *Turns) ListPendingDeliveries(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, limit int) ([]turn.Delivery, error) {
-	if limit <= 0 || limit > store.MaxQueryLimit {
-		limit = 100
-	}
 	equals := map[string]any{"state": string(turn.DeliveryStatePending)}
 	if threadID != "" {
 		equals["thread_id"] = string(threadID)
 	}
-	page, err := t.scanner.Query(ctx, scope, store.ScanQuery{
-		Table:   store.ThreadDeliveriesTable,
-		Equals:  equals,
-		OrderBy: []store.Order{{Column: "admission_order"}, {Column: "id"}},
-		Limit:   limit,
-	})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]turn.Delivery, 0, len(page.Rows))
-	for _, row := range page.Rows {
-		decoded, err := decodeDeliveryRow(scope, row)
+	var out []turn.Delivery
+	cursor := ""
+	for limit <= 0 || len(out) < limit {
+		pageLimit := store.MaxQueryLimit
+		if limit > 0 {
+			if remaining := limit - len(out); remaining < pageLimit {
+				pageLimit = remaining
+			}
+		}
+		page, err := t.scanner.Query(ctx, scope, store.ScanQuery{
+			Table:   store.ThreadDeliveriesTable,
+			Equals:  equals,
+			OrderBy: []store.Order{{Column: "admission_order"}, {Column: "id"}},
+			After:   cursor,
+			Limit:   pageLimit,
+		})
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, decoded)
+		for _, row := range page.Rows {
+			decoded, err := decodeDeliveryRow(scope, row)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, decoded)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+		if !page.HasMore || page.Next == "" || page.Next == cursor || len(page.Rows) == 0 {
+			break
+		}
+		cursor = page.Next
 	}
 	return out, nil
 }
 
 // ListAllPendingDeliveries scans pending deliveries across all known project
-// scopes for background crash-recovery draining.
+// scopes for background crash-recovery draining. When limit <= 0, all pending
+// deliveries across all scopes and pages are returned.
 func (t *Turns) ListAllPendingDeliveries(ctx context.Context, limit int) ([]turn.Delivery, error) {
 	if t.scopes == nil {
 		return nil, nil
@@ -258,17 +298,17 @@ func (t *Turns) ListAllPendingDeliveries(ctx context.Context, limit int) ([]turn
 	if err != nil {
 		return nil, err
 	}
-	if limit <= 0 {
-		limit = 200
-	}
 	var out []turn.Delivery
 	for _, scope := range scopes {
 		if !scope.ProjectScoped() {
 			continue
 		}
-		remaining := limit - len(out)
-		if remaining <= 0 {
-			break
+		remaining := 0
+		if limit > 0 {
+			remaining = limit - len(out)
+			if remaining <= 0 {
+				break
+			}
 		}
 		batch, err := t.ListPendingDeliveries(ctx, scope, "", remaining)
 		if err != nil {
@@ -277,6 +317,56 @@ func (t *Turns) ListAllPendingDeliveries(ctx context.Context, limit int) ([]turn
 		out = append(out, batch...)
 	}
 	return out, nil
+}
+
+// ListPendingRooms scans all known project scopes and pages for pending
+// deliveries and returns every distinct room in deterministic first-seen order
+// without decoding staged frame payloads.
+func (t *Turns) ListPendingRooms(ctx context.Context) ([]thread.Room, error) {
+	if t.scopes == nil {
+		return nil, nil
+	}
+	scopes, err := t.scopes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[thread.Room]struct{})
+	var rooms []thread.Room
+	for _, scope := range scopes {
+		if !scope.ProjectScoped() {
+			continue
+		}
+		cursor := ""
+		for {
+			page, err := t.scanner.Query(ctx, scope, store.ScanQuery{
+				Table:   store.ThreadDeliveriesTable,
+				Equals:  map[string]any{"state": string(turn.DeliveryStatePending)},
+				OrderBy: []store.Order{{Column: "admission_order"}, {Column: "id"}},
+				After:   cursor,
+				Limit:   store.MaxQueryLimit,
+			})
+			if err != nil {
+				return nil, err
+			}
+			for _, row := range page.Rows {
+				tid, err := stringColumn(row.Values, "thread_id")
+				if err != nil || tid == "" {
+					continue
+				}
+				room := thread.Room{Scope: scope, ThreadID: id.ThreadID(tid)}
+				if _, ok := seen[room]; ok {
+					continue
+				}
+				seen[room] = struct{}{}
+				rooms = append(rooms, room)
+			}
+			if !page.HasMore || page.Next == "" || page.Next == cursor || len(page.Rows) == 0 {
+				break
+			}
+			cursor = page.Next
+		}
+	}
+	return rooms, nil
 }
 
 // CountPendingDeliveries returns the number of pending delivery rows in scope.
@@ -447,8 +537,117 @@ func (t *Turns) CommitMarkDelivered(ctx context.Context, unit turn.MarkDelivered
 	return fault.New(fault.VersionConflict, "mark delivered contention exceeded retry limit")
 }
 
-// RecordDeliveryAttemptError increments delivery attempts and stores a bounded
-// safe error string for operator diagnostics.
+// AcquireDeliveryLease claims a short-lived optimistic lease on a pending
+// delivery row using the row's (state, attempts, delivered_at) columns so
+// concurrent replicas do not race PublishFrame on the same room head. While
+// state='pending', delivered_at stores the lease expiry timestamp and is
+// overwritten with the confirmation timestamp on CommitMarkDelivered or cleared
+// on ReleaseDeliveryLease. If a holder crashes, any replica can steal the lease
+// once now >= lease expiry.
+func (t *Turns) AcquireDeliveryLease(
+	ctx context.Context,
+	scope tenancy.Scope,
+	deliveryID string,
+	now time.Time,
+	leaseDuration time.Duration,
+) (int, bool, error) {
+	if leaseDuration <= 0 {
+		leaseDuration = 10 * time.Second
+	}
+	row, err := t.executor.Read(ctx, scope, store.ThreadDeliveriesTable, deliveryID)
+	if err != nil {
+		if class, ok := fault.ClassOf(err); ok && class == fault.NotFound {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	curState, _ := stringColumn(row.Values, "state")
+	if curState != string(turn.DeliveryStatePending) {
+		return 0, false, nil
+	}
+	nowUTC := now.UTC()
+	leaseUntil, _ := optionalTimeColumn(row.Values, "delivered_at")
+	if leaseUntil != nil && nowUTC.Before(leaseUntil.UTC()) {
+		return 0, false, nil
+	}
+	curAttempts, _ := intColumn(row.Values, "attempts")
+	nextAttempts := curAttempts + 1
+	// Truncate to microsecond precision so memory and PostgreSQL timestamptz
+	// comparisons match identically on subsequent CAS guards.
+	leaseExpiresAt := nowUTC.Add(leaseDuration).Truncate(time.Microsecond)
+
+	expect := map[string]any{
+		"state":        string(turn.DeliveryStatePending),
+		"attempts":     int64(curAttempts),
+		"delivered_at": nil,
+	}
+	if leaseUntil != nil {
+		expect["delivered_at"] = *leaseUntil
+	}
+	_, err = t.executor.Execute(ctx, scope, store.Unit{
+		Locks: []store.Lock{{
+			Table:  store.ThreadDeliveriesTable,
+			IDs:    []string{deliveryID},
+			Expect: expect,
+		}},
+		Writes: []store.Write{{
+			Table:  store.ThreadDeliveriesTable,
+			ID:     deliveryID,
+			Expect: expect,
+			Values: map[string]any{
+				"attempts":     int64(nextAttempts),
+				"delivered_at": leaseExpiresAt,
+			},
+		}},
+	})
+	if err != nil {
+		if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	return nextAttempts, true, nil
+}
+
+// ReleaseDeliveryLease releases a held delivery lease guarded by leaseAttempt
+// and optionally records last_error for diagnostics so immediate retries do not
+// wait for lease expiry.
+func (t *Turns) ReleaseDeliveryLease(
+	ctx context.Context,
+	scope tenancy.Scope,
+	deliveryID string,
+	leaseAttempt int,
+	errMsg string,
+) error {
+	values := map[string]any{
+		"delivered_at": nil,
+	}
+	if errMsg != "" {
+		values["last_error"] = nullableText(turn.BoundUTF8(errMsg, 512))
+	}
+	_, err := t.executor.Execute(ctx, scope, store.Unit{
+		Writes: []store.Write{{
+			Table: store.ThreadDeliveriesTable,
+			ID:    deliveryID,
+			Expect: map[string]any{
+				"state":    string(turn.DeliveryStatePending),
+				"attempts": int64(leaseAttempt),
+			},
+			Values: values,
+		}},
+	})
+	if err != nil {
+		if class, ok := fault.ClassOf(err); ok && (class == fault.NotFound || class == fault.VersionConflict) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// RecordDeliveryAttemptError increments delivery attempts, clears any pending
+// lease timestamp, and stores a bounded safe error string for operator
+// diagnostics.
 func (t *Turns) RecordDeliveryAttemptError(ctx context.Context, scope tenancy.Scope, deliveryID string, errMsg string) error {
 	row, err := t.executor.Read(ctx, scope, store.ThreadDeliveriesTable, deliveryID)
 	if err != nil {
@@ -465,8 +664,9 @@ func (t *Turns) RecordDeliveryAttemptError(ctx context.Context, scope tenancy.Sc
 			ID:     deliveryID,
 			Expect: map[string]any{"state": string(turn.DeliveryStatePending), "attempts": int64(curAttempts)},
 			Values: map[string]any{
-				"attempts":   int64(curAttempts + 1),
-				"last_error": nullableText(turn.BoundUTF8(errMsg, 512)),
+				"attempts":     int64(curAttempts + 1),
+				"delivered_at": nil,
+				"last_error":   nullableText(turn.BoundUTF8(errMsg, 512)),
 			},
 		}},
 	})
@@ -895,25 +1095,42 @@ func (t *Turns) CommitExpire(ctx context.Context, unit turn.ExpireUnit) error {
 // staged delivery payloads for a purged settled thread while preserving
 // content-free retry receipts (actor_id, frame_id, content_sha256, state='purged').
 func (t *Turns) PurgeThreadTurnsAndDeliveries(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, at time.Time) error {
-	// 1. Delete disposable turn rows for this thread (model_usage has no FK to turns, so spend survives!).
-	turns, err := t.ListTurns(ctx, scope, turn.ListFilter{ThreadID: threadID, Limit: 500})
-	if err != nil {
-		return err
-	}
-	for _, tr := range turns {
-		_, err := t.executor.Execute(ctx, scope, store.Unit{
-			Writes: []store.Write{{
-				Table:         store.TurnsTable,
-				ID:            string(tr.ID),
-				Delete:        true,
-				ExpectVersion: tr.Version,
-			}},
-		})
+	// 1. Delete all disposable turn rows for this thread across pages
+	// (model_usage has no FK to turns, so spend survives!).
+	noProgress := 0
+	for {
+		turns, err := t.ListTurns(ctx, scope, turn.ListFilter{ThreadID: threadID, Limit: store.MaxQueryLimit})
 		if err != nil {
-			if class, ok := fault.ClassOf(err); ok && (class == fault.NotFound || class == fault.VersionConflict) {
-				continue
-			}
 			return err
+		}
+		if len(turns) == 0 {
+			break
+		}
+		deletedAny := false
+		for _, tr := range turns {
+			_, err := t.executor.Execute(ctx, scope, store.Unit{
+				Writes: []store.Write{{
+					Table:         store.TurnsTable,
+					ID:            string(tr.ID),
+					Delete:        true,
+					ExpectVersion: tr.Version,
+				}},
+			})
+			if err != nil {
+				if class, ok := fault.ClassOf(err); ok && (class == fault.NotFound || class == fault.VersionConflict) {
+					continue
+				}
+				return err
+			}
+			deletedAny = true
+		}
+		if deletedAny {
+			noProgress = 0
+			continue
+		}
+		noProgress++
+		if noProgress >= maxTurnVersionRetry {
+			return fault.New(fault.VersionConflict, "purge thread turns contention exceeded retry limit")
 		}
 	}
 
@@ -940,19 +1157,23 @@ func (t *Turns) PurgeThreadTurnsAndDeliveries(ctx context.Context, scope tenancy
 			if st == string(turn.DeliveryStatePurged) {
 				continue
 			}
+			values := map[string]any{
+				"state":   string(turn.DeliveryStatePurged),
+				"payload": nil,
+			}
+			if st == string(turn.DeliveryStatePending) {
+				values["delivered_at"] = nil
+			}
 			_, _ = t.executor.Execute(ctx, scope, store.Unit{
 				Writes: []store.Write{{
 					Table:  store.ThreadDeliveriesTable,
 					ID:     dlvID,
 					Expect: map[string]any{"state": st},
-					Values: map[string]any{
-						"state":   string(turn.DeliveryStatePurged),
-						"payload": nil,
-					},
+					Values: values,
 				}},
 			})
 		}
-		if page.Next == "" || page.Next == cursor || len(page.Rows) == 0 {
+		if !page.HasMore || page.Next == "" || page.Next == cursor || len(page.Rows) == 0 {
 			break
 		}
 		cursor = page.Next
@@ -1230,7 +1451,10 @@ func decodeDeliveryRow(scope tenancy.Scope, row store.Row) (turn.Delivery, error
 	lastErr, _ := optionalStringColumn(row.Values, "last_error")
 	brokerSeq, _ := uintColumn(row.Values, "broker_seq")
 	attempts, _ := intColumn(row.Values, "attempts")
-	deliveredAt, _ := optionalTimeColumn(row.Values, "delivered_at")
+	var deliveredAt *time.Time
+	if turn.DeliveryState(stateStr) == turn.DeliveryStateDelivered {
+		deliveredAt, _ = optionalTimeColumn(row.Values, "delivered_at")
+	}
 
 	return turn.Delivery{
 		ID:              idStr,

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -16,9 +18,11 @@ import (
 )
 
 const (
-	defaultDeliverySweepInterval = 2 * time.Second
-	defaultDeliveryDrainTimeout  = 10 * time.Second
-	defaultDeliveryNotifyQueue   = 256
+	defaultDeliverySweepInterval      = 2 * time.Second
+	defaultDeliveryDrainTimeout       = 10 * time.Second
+	defaultDeliveryLeaseDuration      = 10 * time.Second
+	defaultDeliveryNotifyQueue        = 256
+	deliveryLeaseContentionMaxRetries = 5
 )
 
 // threadDeliveryConfig configures the crash-safe room publication drainer and
@@ -172,10 +176,11 @@ func (c *threadDeliveryCoordinator) DeliverNow(
 	return 0, api.ThreadDeliveryStatusPending, nil
 }
 
-// DrainRoom drains all pending deliveries for room in strict admission_order.
-// On any broker failure, it records the attempt error (so the next retry
-// performs retained-room reconciliation beyond JetStream's dedup window) and
-// stops advancing later frames in that room until the head succeeds.
+// DrainRoom drains all pending deliveries for room in strict head-of-line
+// admission_order. Across replicas, each head delivery is serialized with a
+// short-lived optimistic DB lease (when supported by the store) and ALWAYS
+// reconciled against retained room history before publishing so crashes before
+// recording attempts or acks never duplicate a logical frame or reorder frames.
 func (c *threadDeliveryCoordinator) DrainRoom(ctx context.Context, room thread.Room) error {
 	if c == nil {
 		return nil
@@ -187,17 +192,127 @@ func (c *threadDeliveryCoordinator) DrainRoom(ctx context.Context, room thread.R
 	mu.Lock()
 	defer mu.Unlock()
 
-	pending, err := c.store.ListPendingDeliveries(ctx, room.Scope, room.ThreadID, 100)
-	if err != nil {
-		return err
-	}
-	for _, dlv := range pending {
+	leaseStore, hasLeaseStore := c.store.(turn.DeliveryLeaseStore)
+	var (
+		lastContendedID string
+		contentionCount int
+	)
+
+	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := c.deliverOne(ctx, room, dlv); err != nil {
+		// Always fetch the single head-of-line pending delivery so rooms with
+		// >100 pending rows drain completely and no later frame can ever
+		// overtake an undelivered predecessor.
+		pending, err := c.store.ListPendingDeliveries(ctx, room.Scope, room.ThreadID, 1)
+		if err != nil {
 			return err
 		}
+		if len(pending) == 0 {
+			return nil
+		}
+		dlv := pending[0]
+
+		if !hasLeaseStore {
+			if err := c.deliverOne(ctx, room, dlv); err != nil {
+				return err
+			}
+			continue
+		}
+
+		leaseStart := c.clock.Now().UTC()
+		leaseExpiresAt := leaseStart.Add(defaultDeliveryLeaseDuration)
+		leaseAttempt, acquired, err := leaseStore.AcquireDeliveryLease(
+			ctx,
+			dlv.Scope,
+			dlv.ID,
+			leaseStart,
+			defaultDeliveryLeaseDuration,
+		)
+		if err != nil {
+			return err
+		}
+		if !acquired {
+			if dlv.ID != lastContendedID {
+				lastContendedID = dlv.ID
+				contentionCount = 0
+			}
+			contentionCount++
+			if contentionCount >= deliveryLeaseContentionMaxRetries {
+				// Another replica currently holds an active lease on this
+				// room's head delivery. Defer cleanly; if that replica crashes,
+				// the lease expires automatically and a subsequent drain/sweep
+				// will recover it.
+				return nil
+			}
+			backoff := time.Duration(1<<min(contentionCount-1, 3)) * time.Millisecond
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+			continue
+		}
+
+		lastContendedID = ""
+		contentionCount = 0
+		if err := c.deliverOneWithLease(ctx, room, dlv, leaseStore, leaseAttempt, leaseExpiresAt); err != nil {
+			return err
+		}
+	}
+}
+
+func (c *threadDeliveryCoordinator) deliverOneWithLease(
+	ctx context.Context,
+	room thread.Room,
+	dlv turn.Delivery,
+	leaseStore turn.DeliveryLeaseStore,
+	leaseAttempt int,
+	leaseExpiresAt time.Time,
+) error {
+	if dlv.State != turn.DeliveryStatePending {
+		return nil
+	}
+
+	failAttempt := func(err error) error {
+		_ = leaseStore.ReleaseDeliveryLease(ctx, dlv.Scope, dlv.ID, leaseAttempt, err.Error())
+		return err
+	}
+
+	// ALWAYS reconcile against retained room history BEFORE publishing, even
+	// when dlv.Attempts == 0 or dlv.Payload == nil: a process crash right after
+	// broker acceptance and before any DB write leaves attempts == 0, and
+	// recovery after JetStream's 1h DuplicateWindow would otherwise append a
+	// duplicate frame.
+	seq, found, err := c.reconcileRetainedFrame(ctx, room, dlv)
+	if err != nil {
+		return failAttempt(err)
+	}
+	if found {
+		if err := c.finishDelivery(ctx, dlv, seq); err != nil {
+			return failAttempt(err)
+		}
+		return nil
+	}
+
+	if dlv.Payload == nil {
+		return failAttempt(fault.New(fault.InternalFailure, fmt.Sprintf("pending delivery %q has no staged payload", dlv.ID)))
+	}
+
+	if !c.clock.Now().UTC().Before(leaseExpiresAt) {
+		_ = leaseStore.ReleaseDeliveryLease(ctx, dlv.Scope, dlv.ID, leaseAttempt, "")
+		return fault.New(fault.VersionConflict, fmt.Sprintf("delivery lease for frame %q expired before publish", dlv.FrameID))
+	}
+
+	pubRes, err := c.bus.PublishFrame(ctx, room, *dlv.Payload)
+	if err != nil {
+		return failAttempt(err)
+	}
+	if err := c.finishDelivery(ctx, dlv, pubRes.Seq); err != nil {
+		return failAttempt(err)
 	}
 	return nil
 }
@@ -206,28 +321,26 @@ func (c *threadDeliveryCoordinator) deliverOne(ctx context.Context, room thread.
 	if dlv.State != turn.DeliveryStatePending {
 		return nil
 	}
-	if dlv.Payload == nil {
-		// Corrupted or already-cleared payload without delivered state; inspect room.
-		if seq, ok, err := c.reconcileRetainedFrame(ctx, room, dlv); err == nil && ok {
-			return c.finishDelivery(ctx, dlv, seq)
-		}
-		return fault.New(fault.InternalFailure, fmt.Sprintf("pending delivery %q has no staged payload", dlv.ID))
-	}
 
-	// Ambiguous ack reconciliation: if a prior attempt may have reached the
-	// broker without a recorded ack (including after JetStream's 1h
-	// DuplicateWindow has elapsed!), inspect retained room history before
-	// publishing again so we never duplicate a logical frame or conflate
-	// a different payload.
-	if dlv.Attempts > 0 {
-		seq, found, err := c.reconcileRetainedFrame(ctx, room, dlv)
-		if err != nil {
+	// ALWAYS reconcile against retained room history BEFORE publishing, even
+	// when dlv.Attempts == 0 or dlv.Payload == nil.
+	seq, found, err := c.reconcileRetainedFrame(ctx, room, dlv)
+	if err != nil {
+		_ = c.store.RecordDeliveryAttemptError(ctx, dlv.Scope, dlv.ID, err.Error())
+		return err
+	}
+	if found {
+		if err := c.finishDelivery(ctx, dlv, seq); err != nil {
 			_ = c.store.RecordDeliveryAttemptError(ctx, dlv.Scope, dlv.ID, err.Error())
 			return err
 		}
-		if found {
-			return c.finishDelivery(ctx, dlv, seq)
-		}
+		return nil
+	}
+
+	if dlv.Payload == nil {
+		err := fault.New(fault.InternalFailure, fmt.Sprintf("pending delivery %q has no staged payload", dlv.ID))
+		_ = c.store.RecordDeliveryAttemptError(ctx, dlv.Scope, dlv.ID, err.Error())
+		return err
 	}
 
 	pubRes, err := c.bus.PublishFrame(ctx, room, *dlv.Payload)
@@ -235,14 +348,15 @@ func (c *threadDeliveryCoordinator) deliverOne(ctx context.Context, room thread.
 		_ = c.store.RecordDeliveryAttemptError(ctx, dlv.Scope, dlv.ID, err.Error())
 		return err
 	}
-	return c.finishDelivery(ctx, dlv, pubRes.Seq)
+	if err := c.finishDelivery(ctx, dlv, pubRes.Seq); err != nil {
+		_ = c.store.RecordDeliveryAttemptError(ctx, dlv.Scope, dlv.ID, err.Error())
+		return err
+	}
+	return nil
 }
 
 func (c *threadDeliveryCoordinator) finishDelivery(ctx context.Context, dlv turn.Delivery, brokerSeq uint64) error {
 	if err := c.turns.MarkDelivered(ctx, dlv, brokerSeq); err != nil {
-		// Mark that an attempt succeeded on broker so any retry reconciles
-		// against retained history rather than re-publishing.
-		_ = c.store.RecordDeliveryAttemptError(ctx, dlv.Scope, dlv.ID, err.Error())
 		return err
 	}
 	if c.onDelivered != nil {
@@ -252,30 +366,115 @@ func (c *threadDeliveryCoordinator) finishDelivery(ctx context.Context, dlv turn
 }
 
 // reconcileRetainedFrame scans retained frames in room to find an already
-// accepted copy of dlv.FrameID whose author, kind, and body match the
-// authoritative delivery payload. Never silently acknowledges a mismatched
-// payload.
+// accepted copy of dlv.FrameID whose full logical identity, actor, and payload
+// match the authoritative delivery intent. Never silently acknowledges a
+// mismatched payload or actor.
 func (c *threadDeliveryCoordinator) reconcileRetainedFrame(
 	ctx context.Context,
 	room thread.Room,
 	dlv turn.Delivery,
 ) (uint64, bool, error) {
-	frames, err := c.bus.ReadFrames(ctx, room, 0, thread.MaxRoomMessages)
-	if err != nil {
-		return 0, false, err
-	}
-	for _, f := range frames {
-		if f.ID != dlv.FrameID {
-			continue
+	var afterSeq uint64
+	for {
+		frames, err := c.bus.ReadFrames(ctx, room, afterSeq, thread.MaxRoomMessages)
+		if err != nil {
+			return 0, false, err
 		}
-		if dlv.Payload != nil {
-			if f.Author != dlv.Payload.Author || f.Kind != dlv.Payload.Kind || f.Body != dlv.Payload.Body {
-				return 0, false, fault.New(fault.ChangedIdempotencyContent, fmt.Sprintf("retained frame %q in room %q does not match staged delivery payload", dlv.FrameID, room.ThreadID))
+		if len(frames) == 0 {
+			return 0, false, nil
+		}
+		for _, f := range frames {
+			if f.ID != dlv.FrameID {
+				continue
+			}
+			if err := verifyRetainedFrameMatchesDelivery(f, dlv); err != nil {
+				return 0, false, err
+			}
+			return f.Seq, true, nil
+		}
+		lastSeq := frames[len(frames)-1].Seq
+		if lastSeq <= afterSeq || len(frames) < thread.MaxRoomMessages {
+			return 0, false, nil
+		}
+		afterSeq = lastSeq
+	}
+}
+
+func verifyRetainedFrameMatchesDelivery(retained thread.Frame, dlv turn.Delivery) error {
+	if retained.ID != dlv.FrameID {
+		return fault.New(fault.ChangedIdempotencyContent, fmt.Sprintf("retained frame %q does not match delivery frame %q", retained.ID, dlv.FrameID))
+	}
+	if dlv.Payload != nil {
+		if !retainedFrameMatchesPayload(retained, *dlv.Payload) {
+			return fault.New(fault.ChangedIdempotencyContent, fmt.Sprintf("retained frame %q in room %q does not match staged delivery payload", dlv.FrameID, dlv.ThreadID))
+		}
+		if dlv.ContentSHA256 != ([32]byte{}) {
+			gotHash := turn.ComputeFrameContentHash(
+				dlv.Scope,
+				dlv.ThreadID,
+				dlv.ActorID,
+				retained.Kind,
+				retained.Mentions,
+				retained.Body,
+				retained.Refs,
+				retained.Meta,
+			)
+			if gotHash != dlv.ContentSHA256 {
+				return fault.New(fault.ChangedIdempotencyContent, fmt.Sprintf("retained frame %q in room %q does not match delivery content hash", dlv.FrameID, dlv.ThreadID))
 			}
 		}
-		return f.Seq, true, nil
+		return nil
 	}
-	return 0, false, nil
+
+	// When staged payload bytes are absent, verify both the authoritative actor
+	// identity and ComputeFrameContentHash against dlv.ContentSHA256.
+	if dlv.ContentSHA256 == ([32]byte{}) {
+		return fault.New(fault.ChangedIdempotencyContent, fmt.Sprintf("pending delivery %q has no staged payload or content hash to verify retained frame %q", dlv.ID, dlv.FrameID))
+	}
+	if !retainedFrameMatchesDeliveryActor(retained, dlv) {
+		return fault.New(fault.ChangedIdempotencyContent, fmt.Sprintf("retained frame %q in room %q has mismatched author %q for actor %q", dlv.FrameID, dlv.ThreadID, retained.Author, dlv.ActorID))
+	}
+	gotHash := turn.ComputeFrameContentHash(
+		dlv.Scope,
+		dlv.ThreadID,
+		dlv.ActorID,
+		retained.Kind,
+		retained.Mentions,
+		retained.Body,
+		retained.Refs,
+		retained.Meta,
+	)
+	if gotHash != dlv.ContentSHA256 {
+		return fault.New(fault.ChangedIdempotencyContent, fmt.Sprintf("retained frame %q in room %q does not match delivery content hash", dlv.FrameID, dlv.ThreadID))
+	}
+	return nil
+}
+
+func retainedFrameMatchesPayload(retained thread.Frame, expected thread.Frame) bool {
+	return retained.ID == expected.ID &&
+		retained.Kind == expected.Kind &&
+		retained.Author == expected.Author &&
+		retained.Body == expected.Body &&
+		slices.Equal(retained.Mentions, expected.Mentions) &&
+		slices.Equal(retained.Refs, expected.Refs) &&
+		maps.Equal(retained.Meta, expected.Meta) &&
+		slices.Equal(retained.ToolSummaries, expected.ToolSummaries)
+}
+
+func retainedFrameMatchesDeliveryActor(retained thread.Frame, dlv turn.Delivery) bool {
+	switch dlv.Kind {
+	case turn.DeliveryKindControl:
+		return retained.Author == thread.SystemAuthor
+	case turn.DeliveryKindReply:
+		return retained.Author == "service/"+string(dlv.ActorID)
+	case turn.DeliveryKindInput:
+		actor := string(dlv.ActorID)
+		return retained.Author == "human/"+actor ||
+			retained.Author == "service/"+actor ||
+			retained.Author == "execution/"+actor
+	default:
+		return false
+	}
 }
 
 // SweepOnce drains all pending deliveries across all scopes and reaps expired
@@ -285,24 +484,23 @@ func (c *threadDeliveryCoordinator) SweepOnce(ctx context.Context) {
 		return
 	}
 	// Always reap expired turns first (must work even when NATS is down!).
-	if _, err := c.turns.ReapExpired(ctx); err != nil && ctx.Err() == nil {
+	reapCtx, cancelReap := context.WithTimeout(ctx, defaultDeliveryDrainTimeout)
+	if _, err := c.turns.ReapExpired(reapCtx); err != nil && ctx.Err() == nil {
 		c.logger.Warn("turn deadline reaper sweep failed", "error", err)
 	}
+	cancelReap()
 
-	pending, err := c.store.ListAllPendingDeliveries(ctx, 200)
+	rooms, err := c.pendingRooms(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			c.logger.Warn("pending thread delivery scan failed", "error", err)
 		}
 		return
 	}
-	seen := make(map[thread.Room]struct{})
-	for _, dlv := range pending {
-		room := thread.Room{Scope: dlv.Scope, ThreadID: dlv.ThreadID}
-		if _, ok := seen[room]; ok {
-			continue
+	for _, room := range rooms {
+		if ctx.Err() != nil {
+			return
 		}
-		seen[room] = struct{}{}
 		drainCtx, cancel := context.WithTimeout(ctx, defaultDeliveryDrainTimeout)
 		if err := c.DrainRoom(drainCtx, room); err != nil && ctx.Err() == nil {
 			c.logger.Debug("pending thread delivery drain deferred",
@@ -313,6 +511,27 @@ func (c *threadDeliveryCoordinator) SweepOnce(ctx context.Context) {
 		}
 		cancel()
 	}
+}
+
+func (c *threadDeliveryCoordinator) pendingRooms(ctx context.Context) ([]thread.Room, error) {
+	if lister, ok := c.store.(turn.PendingRoomLister); ok {
+		return lister.ListPendingRooms(ctx)
+	}
+	pending, err := c.store.ListAllPendingDeliveries(ctx, 0)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[thread.Room]struct{})
+	var rooms []thread.Room
+	for _, dlv := range pending {
+		room := thread.Room{Scope: dlv.Scope, ThreadID: dlv.ThreadID}
+		if _, ok := seen[room]; ok {
+			continue
+		}
+		seen[room] = struct{}{}
+		rooms = append(rooms, room)
+	}
+	return rooms, nil
 }
 
 func (c *threadDeliveryCoordinator) loop() {
@@ -329,9 +548,7 @@ func (c *threadDeliveryCoordinator) loop() {
 			_ = c.DrainRoom(drainCtx, room)
 			cancel()
 		case <-ticker.C:
-			sweepCtx, cancel := context.WithTimeout(c.ctx, defaultDeliveryDrainTimeout)
-			c.SweepOnce(sweepCtx)
-			cancel()
+			c.SweepOnce(c.ctx)
 		}
 	}
 }

@@ -220,6 +220,13 @@ func (adapter *Inbox) turnItems(ctx context.Context, scope tenancy.Scope, princi
 		}
 		head := lane[0]
 		if head.State == turn.StateQueued && head.InputConfirmed && now.Before(head.Deadline) {
+			pendingReply, err := hasPendingReplyDelivery(ctx, adapter.scanner, scope, head.ThreadID, head.ServiceID)
+			if err != nil {
+				return nil, err
+			}
+			if pendingReply {
+				continue
+			}
 			entries = append(entries, inboxEntry{
 				identity: string(head.ID),
 				item: inbox.Item{

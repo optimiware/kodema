@@ -13,6 +13,7 @@ import (
 	identitystore "github.com/optimiware/kodema/internal/adapter/store/units/identity"
 	"github.com/optimiware/kodema/internal/adapter/store/units/work"
 	"github.com/optimiware/kodema/internal/control/identity"
+	"github.com/optimiware/kodema/internal/control/inbox"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
@@ -402,6 +403,23 @@ func TestTurnFencingHeartbeatReclaimCancelControlAndReaping(t *testing.T) {
 		t.Fatalf("done1 = %+v", done1)
 	}
 
+	// Follower t2 MUST remain blocked until done1's reply delivery is confirmed in the room!
+	if _, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: t2ID}); err == nil {
+		t.Fatal("follower t2 was claimed while t1 reply delivery was still pending")
+	} else if class, _ := fault.ClassOf(err); class != fault.VersionConflict {
+		t.Fatalf("blocked follower err = %v; want version_conflict", err)
+	}
+	if claimable, err := e.svc.ListClaimableForService(ctx, e.scope, "coder", 10); err != nil || len(claimable) != 0 {
+		t.Fatalf("ListClaimableForService while reply pending = (%+v, %v); want empty", claimable, err)
+	}
+	replyDlv, found, err := e.turnStore.GetDeliveryByFrame(ctx, e.scope, e.threadID, done1.ReplyFrameID)
+	if err != nil || !found {
+		t.Fatalf("GetDeliveryByFrame(reply) = (%v, %v)", found, err)
+	}
+	if err := e.svc.MarkDelivered(ctx, replyDlv, replyDlv.AdmissionOrder); err != nil {
+		t.Fatalf("MarkDelivered(reply): %v", err)
+	}
+
 	// Now t2 is claimable! Claim t2, then test Bob (operator) cancelling t2 vs late completion.
 	c2, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: t2ID})
 	if err != nil {
@@ -456,5 +474,534 @@ func TestTurnFencingHeartbeatReclaimCancelControlAndReaping(t *testing.T) {
 	t4, err := e.svc.Read(ctx, e.scope, t4ID)
 	if err != nil || t4.State != turn.StateExpired {
 		t.Fatalf("t4 after reap = (%+v, %v); want expired", t4, err)
+	}
+}
+
+func TestTurnFollowupGatingInboxClaimAndTerminalRelease(t *testing.T) {
+	e := newTurnTestEnv(t)
+	ctx := context.Background()
+
+	inboxAdapter, err := work.NewInbox(e.mem, e.mem)
+	if err != nil {
+		t.Fatalf("work.NewInbox: %v", err)
+	}
+	inboxAdapter.SetClock(e.clock.Now)
+
+	queryInboxTurns := func(principal identity.Principal) []inbox.Item {
+		t.Helper()
+		page, err := inboxAdapter.Query(ctx, inbox.Query{
+			Scope:     e.scope,
+			Principal: principal,
+			Kinds:     []inbox.Kind{inbox.KindTurn},
+		})
+		if err != nil {
+			t.Fatalf("inbox.Query(%s): %v", principal.ID, err)
+		}
+		return page.Items
+	}
+
+	// 1. Admit t1 (coder + reviewer-bot) and follow-up t2 (coder).
+	a1 := e.admitAndConfirm(e.alice, "frm-gate-1", []string{"service/coder", "service/reviewer-bot"}, "First question", nil)
+	a2 := e.admitAndConfirm(e.alice, "frm-gate-2", []string{"service/coder"}, "Follow-up question", nil)
+	t1ID := turn.TurnID(a1.Turns[0].TurnID)
+	revID := turn.TurnID(a1.Turns[1].TurnID)
+	t2ID := turn.TurnID(a2.Turns[0].TurnID)
+
+	// Claim and complete t1 for coder WITHOUT delivering its reply frame.
+	c1, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: t1ID})
+	if err != nil {
+		t.Fatalf("claim t1: %v", err)
+	}
+	done1, err := e.svc.Complete(ctx, turn.CompleteCommand{
+		Actor:      e.coder,
+		Scope:      e.scope,
+		TurnID:     t1ID,
+		Attempt:    c1.Turn.Attempt,
+		ClaimToken: c1.ClaimToken,
+		Body:       "First answer",
+	})
+	if err != nil {
+		t.Fatalf("complete t1: %v", err)
+	}
+
+	// Coder's follower t2 MUST be hidden from inbox, hidden from ListClaimableForService,
+	// and rejected by direct Claim while t1's reply delivery is pending.
+	if items := queryInboxTurns(e.coder); len(items) != 0 {
+		t.Fatalf("coder inbox while reply pending = %+v; want empty", items)
+	}
+	if claimable, err := e.svc.ListClaimableForService(ctx, e.scope, "coder", 10); err != nil || len(claimable) != 0 {
+		t.Fatalf("coder ListClaimableForService while reply pending = (%+v, %v); want empty", claimable, err)
+	}
+	if _, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: t2ID}); err == nil {
+		t.Fatal("coder follower t2 was claimed while t1 reply delivery was pending")
+	} else if class, _ := fault.ClassOf(err); class != fault.VersionConflict {
+		t.Fatalf("blocked claim err = %v; want version_conflict", err)
+	}
+
+	// Independent service lane (reviewer-bot) in the SAME thread MUST NOT be blocked by coder's pending reply!
+	if items := queryInboxTurns(e.revBot); len(items) != 1 || items[0].TurnID != string(revID) {
+		t.Fatalf("reviewer-bot inbox = %+v; want %s unaffected by coder pending reply", items, revID)
+	}
+
+	// Deliver t1's reply -> coder's t2 immediately becomes discoverable and claimable.
+	replyDlv, found, err := e.turnStore.GetDeliveryByFrame(ctx, e.scope, e.threadID, done1.ReplyFrameID)
+	if err != nil || !found {
+		t.Fatalf("GetDeliveryByFrame(reply) = (%v, %v)", found, err)
+	}
+	if err := e.svc.MarkDelivered(ctx, replyDlv, replyDlv.AdmissionOrder); err != nil {
+		t.Fatalf("MarkDelivered(reply): %v", err)
+	}
+	if items := queryInboxTurns(e.coder); len(items) != 1 || items[0].TurnID != string(t2ID) {
+		t.Fatalf("coder inbox after reply delivered = %+v; want %s", items, t2ID)
+	}
+	if claimable, err := e.svc.ListClaimableForService(ctx, e.scope, "coder", 10); err != nil || len(claimable) != 1 || claimable[0].Turn.ID != t2ID {
+		t.Fatalf("coder ListClaimableForService after reply delivered = (%+v, %v); want %s", claimable, err, t2ID)
+	}
+
+	// 2. Failed head MUST stage no reply delivery and release lane immediately.
+	a3 := e.admitAndConfirm(e.alice, "frm-gate-3", []string{"service/coder"}, "After failure", nil)
+	t3ID := turn.TurnID(a3.Turns[0].TurnID)
+	c2, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: t2ID})
+	if err != nil {
+		t.Fatalf("claim t2: %v", err)
+	}
+	if _, err := e.svc.Fail(ctx, turn.FailCommand{
+		Actor:      e.coder,
+		Scope:      e.scope,
+		TurnID:     t2ID,
+		Attempt:    c2.Turn.Attempt,
+		ClaimToken: c2.ClaimToken,
+		Code:       "execution_failed",
+		Reason:     "terminal crash",
+		Retryable:  false,
+	}); err != nil {
+		t.Fatalf("fail t2: %v", err)
+	}
+	if items := queryInboxTurns(e.coder); len(items) != 1 || items[0].TurnID != string(t3ID) {
+		t.Fatalf("coder inbox after failed head = %+v; want %s immediately", items, t3ID)
+	}
+
+	// 3. Cancelled head MUST stage no reply delivery and release lane immediately.
+	a4 := e.admitAndConfirm(e.alice, "frm-gate-4", []string{"service/coder"}, "After cancel", nil)
+	t4ID := turn.TurnID(a4.Turns[0].TurnID)
+	if _, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: t3ID}); err != nil {
+		t.Fatalf("claim t3: %v", err)
+	}
+	if _, err := e.svc.Cancel(ctx, turn.CancelCommand{Actor: e.alice, Scope: e.scope, TurnID: t3ID, Reason: "stop"}); err != nil {
+		t.Fatalf("cancel t3: %v", err)
+	}
+	if items := queryInboxTurns(e.coder); len(items) != 1 || items[0].TurnID != string(t4ID) {
+		t.Fatalf("coder inbox after cancelled head = %+v; want %s immediately", items, t4ID)
+	}
+
+	// 4. Max-attempts expired head releases lane immediately once expired on claim.
+	a5 := e.admitAndConfirm(e.alice, "frm-gate-5", []string{"service/coder"}, "After max attempts", nil)
+	t5ID := turn.TurnID(a5.Turns[0].TurnID)
+	for attempt := 1; attempt <= turn.DefaultMaxAttempts; attempt++ {
+		if _, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: t4ID}); err != nil {
+			t.Fatalf("claim t4 attempt %d: %v", attempt, err)
+		}
+		e.clock.Advance(turn.DefaultLeaseDuration + time.Second)
+	}
+	// Exceeded maxAttempts: next claim attempt expires t4 terminally.
+	if _, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: t4ID}); err == nil {
+		t.Fatal("expected max_attempts expiration error on t4")
+	}
+	t4After, err := e.svc.Read(ctx, e.scope, t4ID)
+	if err != nil || t4After.State != turn.StateExpired {
+		t.Fatalf("t4 after max attempts = (%+v, %v); want expired", t4After, err)
+	}
+	if items := queryInboxTurns(e.coder); len(items) != 1 || items[0].TurnID != string(t5ID) {
+		t.Fatalf("coder inbox after max-attempts expired head = %+v; want %s immediately", items, t5ID)
+	}
+
+	// 5. Deadlined head releases lane immediately once expired on claim or reaped.
+	if _, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: t5ID}); err != nil {
+		t.Fatalf("claim t5: %v", err)
+	}
+	// Advance 20m and admit follower t6 (so t6 gets a fresher deadline than t5).
+	e.clock.Advance(20 * time.Minute)
+	a6 := e.admitAndConfirm(e.alice, "frm-gate-6", []string{"service/coder"}, "After deadline", nil)
+	t6ID := turn.TurnID(a6.Turns[0].TurnID)
+	// Advance another 15m so t5's 30m deadline has elapsed while t6 still has 15m left.
+	e.clock.Advance(15 * time.Minute)
+	// Attempting to claim deadlined t5 expires it immediately and unblocks t6.
+	if _, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: t5ID}); err == nil {
+		t.Fatal("expected deadline_expired on t5")
+	} else if class, _ := fault.ClassOf(err); class != fault.DeadlineExpired {
+		t.Fatalf("deadlined t5 err = %v; want deadline_expired", err)
+	}
+	t5After, err := e.svc.Read(ctx, e.scope, t5ID)
+	if err != nil || t5After.State != turn.StateExpired {
+		t.Fatalf("t5 after deadlined claim = (%+v, %v); want expired", t5After, err)
+	}
+	if items := queryInboxTurns(e.coder); len(items) != 1 || items[0].TurnID != string(t6ID) {
+		t.Fatalf("coder inbox after deadlined head = %+v; want %s immediately", items, t6ID)
+	}
+	if _, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: t6ID}); err != nil {
+		t.Fatalf("claim t6 after deadlined t5 released lane: %v", err)
+	}
+}
+
+func TestTurnPaginationReapAndPurgeBeyondFirstPage(t *testing.T) {
+	ctx := context.Background()
+	mem := memory.New()
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	clk := &fakeClock{now: now}
+	ids := &seqIDSource{}
+
+	scope1 := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
+	scope2 := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-2"}
+
+	if _, err := mem.Execute(ctx, tenancy.Scope{TenantID: "tenant-1"}, store.Unit{
+		Writes: []store.Write{
+			{Table: "tenants", ID: "tenant-1", Insert: true, Values: map[string]any{"name": "Acme", "version": int64(1), "derivation_key": []byte(`{"version":1}`), "created_at": now}},
+			{Table: "projects", ID: "proj-1", Insert: true, Values: map[string]any{"name": "App1", "version": int64(1), "created_at": now}},
+			{Table: "projects", ID: "proj-2", Insert: true, Values: map[string]any{"name": "App2", "version": int64(1), "created_at": now}},
+		},
+	}); err != nil {
+		t.Fatalf("seed tenant/projects: %v", err)
+	}
+	for _, sc := range []tenancy.Scope{scope1, scope2} {
+		pid := string(sc.ProjectID)
+		if _, err := mem.Execute(ctx, sc, store.Unit{
+			Writes: []store.Write{
+				{Table: "memberships", ID: "m-alice-" + pid, Insert: true, Values: map[string]any{"principal_id": "alice", "roles": []byte(`["engineer"]`), "version": int64(1), "created_at": now}},
+				{Table: "services", ID: "coder-" + pid, Insert: true, Values: map[string]any{"name": "coder-" + pid, "state": "enabled", "roles": []byte(`[]`), "capabilities": []byte(`["agent"]`), "version": int64(1), "created_at": now}},
+				{Table: "threads", ID: "thr-big-" + pid, Insert: true, Values: map[string]any{
+					"content_version": int64(1), "lifecycle_version": int64(1), "state": "open",
+					"initiator_id": "alice", "title": "Pagination", "next_admission_seq": int64(0),
+					"plan_revision": int64(0), "last_activity_at": now, "created_at": now,
+				}},
+			},
+		}); err != nil {
+			t.Fatalf("seed scope %s: %v", sc.ProjectID, err)
+		}
+	}
+
+	idAdapter, err := identitystore.New(identitystore.Config{Executor: mem, Scanner: mem, Clock: clk})
+	if err != nil {
+		t.Fatalf("identitystore.New: %v", err)
+	}
+	turnStore, err := work.NewTurns(mem, mem, func(context.Context) ([]tenancy.Scope, error) {
+		return []tenancy.Scope{scope1, scope2}, nil
+	})
+	if err != nil {
+		t.Fatalf("work.NewTurns: %v", err)
+	}
+	svc, err := turn.NewService(turn.ServiceConfig{
+		Store:              turnStore,
+		Services:           idAdapter,
+		Authority:          idAdapter,
+		Clock:              clk,
+		IDs:                ids,
+		MaxQueuedPerLane:   1000,
+		MaxPendingDelivery: 1000,
+	})
+	if err != nil {
+		t.Fatalf("turn.NewService: %v", err)
+	}
+
+	alice1 := identity.Principal{ID: "alice", Kind: identity.KindHuman, Scope: scope1, Roles: []tenancy.Role{tenancy.RoleEngineer}, Enabled: true}
+	alice2 := identity.Principal{ID: "alice", Kind: identity.KindHuman, Scope: scope2, Roles: []tenancy.Role{tenancy.RoleEngineer}, Enabled: true}
+
+	// Seed 510 fresh turns + pending deliveries directly into scope1 (crosses both
+	// 200-row reap cap and 500-row MaxQueryLimit quickly without O(N^2) test setup).
+	const totalScope1 = 520
+	seedWrites := make([]store.Write, 0, (totalScope1-10)*2)
+	for i := 0; i < totalScope1-10; i++ {
+		frameID := fmt.Sprintf("frm-s1-%04d", i)
+		turnID := fmt.Sprintf("turn-s1-%04d", i)
+		dlvID := fmt.Sprintf("dlv-s1-%04d", i)
+		order := int64(i + 1)
+		hash := turn.ComputeFrameContentHash(scope1, "thr-big-proj-1", "alice", thread.KindChat, []string{"service/coder-proj-1"}, fmt.Sprintf("msg %d", i), nil, nil)
+		payloadBytes := []byte(fmt.Sprintf(`{"id":%q,"ts":"2026-12-11T12:00:00Z","kind":"chat","author":"human/alice","mentions":["service/coder-proj-1"],"body":"msg %d"}`, frameID, i))
+		seedWrites = append(seedWrites,
+			store.Write{
+				Table:  store.ThreadDeliveriesTable,
+				ID:     dlvID,
+				Insert: true,
+				Values: map[string]any{
+					"thread_id":       "thr-big-proj-1",
+					"frame_id":        frameID,
+					"kind":            string(turn.DeliveryKindInput),
+					"actor_id":        "alice",
+					"content_sha256":  hash[:],
+					"admission_order": order,
+					"payload":         payloadBytes,
+					"state":           string(turn.DeliveryStatePending),
+					"attempts":        int64(0),
+					"created_at":      now,
+				},
+			},
+			store.Write{
+				Table:  store.TurnsTable,
+				ID:     turnID,
+				Insert: true,
+				Values: map[string]any{
+					"thread_id":       "thr-big-proj-1",
+					"service_id":      "coder-proj-1",
+					"invoked_by":      "alice",
+					"frame_id":        frameID,
+					"admission_seq":   order,
+					"mode":            "chat",
+					"session_policy":  "reuse",
+					"prompt":          fmt.Sprintf("msg %d", i),
+					"pinned_context":  []byte(`{}`),
+					"state":           string(turn.StateQueued),
+					"version":         int64(1),
+					"attempt":         int64(0),
+					"deadline":        now.Add(30 * time.Minute),
+					"input_confirmed": true,
+					"created_at":      now,
+					"updated_at":      now,
+				},
+			},
+		)
+	}
+	if _, err := mem.Execute(ctx, scope1, store.Unit{
+		Writes: append([]store.Write{{
+			Table:  "threads",
+			ID:     "thr-big-proj-1",
+			Expect: map[string]any{"next_admission_seq": int64(0)},
+			Values: map[string]any{"next_admission_seq": int64(totalScope1 - 10)},
+		}}, seedWrites...),
+	}); err != nil {
+		t.Fatalf("seed 510 rows in scope1: %v", err)
+	}
+
+	// Verify ListTurns and ListPendingDeliveries do NOT clamp limit > 500 down to 100.
+	// Add 10 more in scope1 (with expired deadline by inserting via CommitAdmit / earlier clock) and 10 in scope2.
+	expiredClock := &fakeClock{now: now.Add(-40 * time.Minute)}
+	expiredSvc, err := turn.NewService(turn.ServiceConfig{
+		Store:              turnStore,
+		Services:           idAdapter,
+		Authority:          idAdapter,
+		Clock:              expiredClock,
+		IDs:                ids,
+		MaxQueuedPerLane:   1000,
+		MaxPendingDelivery: 1000,
+	})
+	if err != nil {
+		t.Fatalf("expiredSvc: %v", err)
+	}
+	var expiredIDsScope1 []turn.TurnID
+	for i := 0; i < 10; i++ {
+		res, err := expiredSvc.AdmitFrame(ctx, turn.AdmitFrameCommand{
+			Actor:    alice1,
+			Scope:    scope1,
+			ThreadID: "thr-big-proj-1",
+			Frame: thread.Frame{
+				ID:       fmt.Sprintf("frm-s1-exp-%02d", i),
+				TS:       expiredClock.Now(),
+				Kind:     thread.KindChat,
+				Author:   "human/alice",
+				Mentions: []string{"service/coder-proj-1"},
+				Body:     "expired tail in scope1",
+			},
+		})
+		if err != nil {
+			t.Fatalf("AdmitFrame scope1 expired[%d]: %v", i, err)
+		}
+		expiredIDsScope1 = append(expiredIDsScope1, turn.TurnID(res.Turns[0].TurnID))
+	}
+	var expiredIDsScope2 []turn.TurnID
+	for i := 0; i < 10; i++ {
+		res, err := expiredSvc.AdmitFrame(ctx, turn.AdmitFrameCommand{
+			Actor:    alice2,
+			Scope:    scope2,
+			ThreadID: "thr-big-proj-2",
+			Frame: thread.Frame{
+				ID:       fmt.Sprintf("frm-s2-exp-%02d", i),
+				TS:       expiredClock.Now(),
+				Kind:     thread.KindChat,
+				Author:   "human/alice",
+				Mentions: []string{"service/coder-proj-2"},
+				Body:     "expired tail in scope2",
+			},
+		})
+		if err != nil {
+			t.Fatalf("AdmitFrame scope2 expired[%d]: %v", i, err)
+		}
+		expiredIDsScope2 = append(expiredIDsScope2, turn.TurnID(res.Turns[0].TurnID))
+	}
+
+	gotTurns, err := turnStore.ListTurns(ctx, scope1, turn.ListFilter{ThreadID: "thr-big-proj-1", Limit: 600})
+	if err != nil || len(gotTurns) != totalScope1 {
+		t.Fatalf("ListTurns(limit=600) = (%d, %v); want %d", len(gotTurns), err, totalScope1)
+	}
+	gotPending, err := turnStore.ListPendingDeliveries(ctx, scope1, "thr-big-proj-1", 600)
+	if err != nil || len(gotPending) != totalScope1 {
+		t.Fatalf("ListPendingDeliveries(limit=600) = (%d, %v); want %d", len(gotPending), err, totalScope1)
+	}
+
+	// ReapExpired MUST reap all 20 expired turns at the tail across both scopes (beyond 200 and 500!).
+	reaped, err := svc.ReapExpired(ctx)
+	if err != nil || reaped != 20 {
+		t.Fatalf("ReapExpired = (%d, %v); want (20, nil)", reaped, err)
+	}
+	for _, tid := range expiredIDsScope1 {
+		tr, err := svc.Read(ctx, scope1, tid)
+		if err != nil || tr.State != turn.StateExpired {
+			t.Fatalf("scope1 tail turn %s = (%s, %v); want expired", tid, tr.State, err)
+		}
+	}
+	for _, tid := range expiredIDsScope2 {
+		tr, err := svc.Read(ctx, scope2, tid)
+		if err != nil || tr.State != turn.StateExpired {
+			t.Fatalf("scope2 tail turn %s = (%s, %v); want expired", tid, tr.State, err)
+		}
+	}
+
+	// PurgeThreadTurnsAndDeliveries MUST delete ALL 520 turns (not just the first 500!).
+	if err := turnStore.PurgeThreadTurnsAndDeliveries(ctx, scope1, "thr-big-proj-1", clk.Now()); err != nil {
+		t.Fatalf("PurgeThreadTurnsAndDeliveries: %v", err)
+	}
+	remaining, err := turnStore.ListTurns(ctx, scope1, turn.ListFilter{ThreadID: "thr-big-proj-1", IncludeAll: true})
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("remaining turns after purge = (%d, %v); want 0", len(remaining), err)
+	}
+	stillPending, err := turnStore.ListPendingDeliveries(ctx, scope1, "thr-big-proj-1", 0)
+	if err != nil || len(stillPending) != 0 {
+		t.Fatalf("remaining pending deliveries after purge = (%d, %v); want 0", len(stillPending), err)
+	}
+}
+
+func TestTurnReplayStabilityAfterRefusalDeliveryAndPurge(t *testing.T) {
+	e := newTurnTestEnv(t)
+	ctx := context.Background()
+
+	// Fill coder's queue (5 queued turns) so the next frame has mixed queued + refused targets.
+	for i := 0; i < turn.MaxQueuedPerLane; i++ {
+		e.admitAndConfirm(e.alice, fmt.Sprintf("frm-fill-%d", i), []string{"service/coder"}, fmt.Sprintf("fill %d", i), nil)
+	}
+	origFrame := thread.Frame{
+		ID:       "frm-stable-1",
+		TS:       e.clock.Now(),
+		Kind:     thread.KindChat,
+		Author:   "human/alice",
+		Mentions: []string{"service/coder", "service/reviewer-bot", "service/disabled-bot"},
+		Body:     "Mixed outcomes",
+		Refs:     []string{"git:main"},
+		Meta:     map[string]string{"mode": "chat"},
+	}
+	first, err := e.svc.AdmitFrame(ctx, turn.AdmitFrameCommand{
+		Actor:    e.alice,
+		Scope:    e.scope,
+		ThreadID: e.threadID,
+		Frame:    origFrame,
+	})
+	if err != nil {
+		t.Fatalf("AdmitFrame(first): %v", err)
+	}
+	if len(first.Turns) != 3 ||
+		first.Turns[0].Status != api.ThreadTurnStatusQueueFull ||
+		first.Turns[1].Status != api.ThreadTurnStatusQueued ||
+		first.Turns[2].Status != api.ThreadTurnStatusUnavailable {
+		t.Fatalf("first outcomes = %+v", first.Turns)
+	}
+
+	// Cancel all 5 queued fill turns for coder so coder now has queue space!
+	active, _ := e.turnStore.ListTurns(ctx, e.scope, turn.ListFilter{ThreadID: e.threadID, ServiceID: "coder", ActiveOnly: true, IncludeAll: true})
+	for _, tr := range active {
+		if _, err := e.svc.Cancel(ctx, turn.CancelCommand{Actor: e.alice, Scope: e.scope, TurnID: tr.ID}); err != nil {
+			t.Fatalf("cancel fill turn %s: %v", tr.ID, err)
+		}
+	}
+
+	// Replay BEFORE delivery MUST NOT re-evaluate coder (must preserve queue_full) and returns exact same IDs.
+	replayPending, err := e.svc.AdmitFrame(ctx, turn.AdmitFrameCommand{
+		Actor:    e.alice,
+		Scope:    e.scope,
+		ThreadID: e.threadID,
+		Frame:    origFrame,
+	})
+	if err != nil {
+		t.Fatalf("replayPending: %v", err)
+	}
+	if !replayPending.Replayed || replayPending.FrameID != first.FrameID || replayPending.DeliveryID != first.DeliveryID ||
+		replayPending.DeliveryStatus != api.ThreadDeliveryStatusPending ||
+		len(replayPending.Turns) != 3 ||
+		replayPending.Turns[0].Status != api.ThreadTurnStatusQueueFull ||
+		replayPending.Turns[1].TurnID != first.Turns[1].TurnID ||
+		replayPending.Turns[2].Status != api.ThreadTurnStatusUnavailable {
+		t.Fatalf("replayPending = %+v; want exact match with %+v", replayPending, first)
+	}
+
+	// Deliver, then replay AFTER delivery -> exact same outcomes + confirmed BrokerSeq.
+	dlv, found, err := e.turnStore.GetDeliveryByFrame(ctx, e.scope, e.threadID, origFrame.ID)
+	if err != nil || !found {
+		t.Fatalf("GetDeliveryByFrame: found=%v err=%v", found, err)
+	}
+	if err := e.svc.MarkDelivered(ctx, dlv, 42); err != nil {
+		t.Fatalf("MarkDelivered: %v", err)
+	}
+	replayDelivered, err := e.svc.AdmitFrame(ctx, turn.AdmitFrameCommand{
+		Actor:    e.alice,
+		Scope:    e.scope,
+		ThreadID: e.threadID,
+		Frame:    origFrame,
+	})
+	if err != nil || !replayDelivered.Replayed || replayDelivered.BrokerSeq != 42 ||
+		replayDelivered.DeliveryStatus != api.ThreadDeliveryStatusDelivered ||
+		replayDelivered.Turns[0].Status != api.ThreadTurnStatusQueueFull ||
+		replayDelivered.Turns[1].TurnID != first.Turns[1].TurnID {
+		t.Fatalf("replayDelivered = (%+v, %v)", replayDelivered, err)
+	}
+
+	// Different actor reusing occupied frame ID MUST be refused with ChangedIdempotencyContent.
+	if _, err := e.svc.AdmitFrame(ctx, turn.AdmitFrameCommand{
+		Actor:    e.bob,
+		Scope:    e.scope,
+		ThreadID: e.threadID,
+		Frame:    origFrame,
+	}); err == nil {
+		t.Fatal("different actor reusing frame ID unexpectedly succeeded")
+	} else if class, _ := fault.ClassOf(err); class != fault.ChangedIdempotencyContent {
+		t.Fatalf("different actor err = %v; want changed_idempotency_content", err)
+	}
+
+	// Purge thread -> content-free receipt survives, replay still returns exact outcomes, changed content still refused.
+	if err := e.turnStore.PurgeThreadTurnsAndDeliveries(ctx, e.scope, e.threadID, e.clock.Now()); err != nil {
+		t.Fatalf("PurgeThreadTurnsAndDeliveries: %v", err)
+	}
+	replayPurged, err := e.svc.AdmitFrame(ctx, turn.AdmitFrameCommand{
+		Actor:    e.alice,
+		Scope:    e.scope,
+		ThreadID: e.threadID,
+		Frame:    origFrame,
+	})
+	if err != nil || !replayPurged.Replayed || replayPurged.BrokerSeq != 42 ||
+		replayPurged.DeliveryStatus != api.ThreadDeliveryStatusDelivered ||
+		replayPurged.Turns[1].TurnID != first.Turns[1].TurnID {
+		t.Fatalf("replayPurged = (%+v, %v)", replayPurged, err)
+	}
+	mutated := origFrame.Clone()
+	mutated.Refs = []string{"git:other"}
+	if _, err := e.svc.AdmitFrame(ctx, turn.AdmitFrameCommand{
+		Actor:    e.alice,
+		Scope:    e.scope,
+		ThreadID: e.threadID,
+		Frame:    mutated,
+	}); err == nil {
+		t.Fatal("mutated refs reusing purged frame ID unexpectedly succeeded")
+	} else if class, _ := fault.ClassOf(err); class != fault.ChangedIdempotencyContent {
+		t.Fatalf("mutated refs err = %v; want changed_idempotency_content", err)
+	}
+
+	// Empty-slice vs nil mentions/refs must compute identical content hashes across JSON roundtrips.
+	emptyFrame := thread.Frame{
+		ID:       "frm-empty-slices",
+		TS:       e.clock.Now(),
+		Kind:     thread.KindChat,
+		Author:   "human/alice",
+		Mentions: []string{},
+		Refs:     []string{},
+		Body:     "Hello",
+	}
+	h1 := turn.ComputeFrameContentHash(e.scope, e.threadID, e.alice.ID, emptyFrame.Kind, emptyFrame.Mentions, emptyFrame.Body, emptyFrame.Refs, nil)
+	h2 := turn.ComputeFrameContentHash(e.scope, e.threadID, e.alice.ID, emptyFrame.Kind, nil, emptyFrame.Body, nil, map[string]string{})
+	if h1 != h2 {
+		t.Fatal("ComputeFrameContentHash differed between empty slices/maps and nil")
 	}
 }
