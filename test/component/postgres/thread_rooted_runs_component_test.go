@@ -4,10 +4,16 @@ package postgrescomponent
 
 import (
 	"context"
+	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	storepg "github.com/optimiware/kodema/internal/adapter/store/postgres"
+	"github.com/optimiware/kodema/internal/control/gateway"
 	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/id"
 	pgtest "github.com/optimiware/kodema/test/support/infrastructure/postgres"
 )
 
@@ -70,19 +76,59 @@ func TestMigrations0013And0014UpgradePartialUniquesAndRLSOnPostgreSQL(t *testing
 		t.Fatalf("seed pre-0013 model_usage: %v", err)
 	}
 
-	// 2. Incrementally upgrade to latest (0013 + 0014).
+	// Seed pre-0013 active writer thread, parallel reader-only thread, and pre-0013 done thread
+	// to prove migration 0015 safely backfills writer_execution_id and settled_at on upgrade.
+	if _, err := pgtest.ExecSQL(ctx, shard.Admin(),
+		`INSERT INTO threads (id, tenant_id, project_id, content_version, lifecycle_version, state, initiator_id, title, created_at)
+		 VALUES ('thr-legacy-writer', 'tenant-1', 'project-1', 1, 1, 'open', 'principal-1', 'Legacy active writer', $1),
+		        ('thr-legacy-reader', 'tenant-1', 'project-1', 1, 1, 'open', 'principal-1', 'Legacy active reader', $1),
+		        ('thr-legacy-done', 'tenant-1', 'project-1', 1, 2, 'done', 'principal-1', 'Legacy done thread', $1)`,
+		now); err != nil {
+		t.Fatalf("seed pre-0013 upgrade threads: %v", err)
+	}
+	if _, err := pgtest.ExecSQL(ctx, shard.Admin(),
+		`INSERT INTO executions (id, tenant_id, project_id, pipeline_id, thread_id, principal_id, state, version,
+		 yaml_sha256, snapshot, token_nonce, token_expires_at, workspace_id, created_at)
+		 VALUES ('exec-legacy-writer', 'tenant-1', 'project-1', NULL, 'thr-legacy-writer', 'exec-p-w', 'running', 1,
+		         decode(repeat('bb',32),'hex'), '{}'::jsonb, NULL, NULL, 'ws-legacy-w', $1),
+		        ('exec-legacy-reader', 'tenant-1', 'project-1', NULL, 'thr-legacy-reader', 'exec-p-r', 'running', 1,
+		         decode(repeat('cc',32),'hex'), '{"snapshot":{"writes_work_ref":false}}'::jsonb, NULL, NULL, 'ws-legacy-r', $1)`,
+		now); err != nil {
+		t.Fatalf("seed pre-0013 upgrade executions: %v", err)
+	}
+
+	// 2. Incrementally upgrade to latest (0013 + 0014 + 0015).
 	upgraded, err := runner.Apply(ctx, 0)
 	if err != nil {
-		t.Fatalf("apply incremental 0013..0014: %v", err)
+		t.Fatalf("apply incremental 0013..0015: %v", err)
 	}
-	if len(upgraded) != 2 ||
+	if len(upgraded) != 3 ||
 		upgraded[0].Name != "0013_turns_and_thread_deliveries.sql" ||
-		upgraded[1].Name != "0014_model_usage_turns_budgets_and_handoffs.sql" {
-		t.Fatalf("upgraded = %+v; want [0013, 0014]", upgraded)
+		upgraded[1].Name != "0014_model_usage_turns_budgets_and_handoffs.sql" ||
+		upgraded[2].Name != "0015_thread_writer_and_settlement_backfill.sql" {
+		t.Fatalf("upgraded = %+v; want [0013, 0014, 0015]", upgraded)
 	}
 	again, err := runner.Apply(ctx, 0)
 	if err != nil || len(again) != 0 {
-		t.Fatalf("re-run after 0014 = %d (err=%v); want 0", len(again), err)
+		t.Fatalf("re-run after 0015 = %d (err=%v); want 0", len(again), err)
+	}
+
+	// Verify migration 0015 backfills writer_execution_id for active writers (not writes_work_ref:false readers)
+	// and settled_at/settled_reason for pre-upgrade terminal threads.
+	backfilledWriter, err := pgtest.ScalarString(ctx, shard.Admin(),
+		`SELECT COALESCE(writer_execution_id, '') FROM threads WHERE id = 'thr-legacy-writer'`)
+	if err != nil || backfilledWriter != "exec-legacy-writer" {
+		t.Fatalf("backfilled writer_execution_id = %q (err=%v); want exec-legacy-writer", backfilledWriter, err)
+	}
+	readerWriterPtr, err := pgtest.ScalarString(ctx, shard.Admin(),
+		`SELECT COALESCE(writer_execution_id, '') FROM threads WHERE id = 'thr-legacy-reader'`)
+	if err != nil || readerWriterPtr != "" {
+		t.Fatalf("non-writer reader thread writer_execution_id = %q (err=%v); want empty", readerWriterPtr, err)
+	}
+	doneSettledReason, err := pgtest.ScalarString(ctx, shard.Admin(),
+		`SELECT COALESCE(settled_reason, '') FROM threads WHERE id = 'thr-legacy-done' AND settled_at IS NOT NULL`)
+	if err != nil || doneSettledReason != "done" {
+		t.Fatalf("backfilled done thread settled_reason = %q (err=%v); want done", doneSettledReason, err)
 	}
 
 	// Verify model_usage.thread_id backfill populated 'thr-legacy-1' from executions.
@@ -257,4 +303,91 @@ func TestMigrations0013And0014UpgradePartialUniquesAndRLSOnPostgreSQL(t *testing
 		"state": "active", "lease_expires_at": now.Add(5 * time.Minute),
 		"created_at": now, "updated_at": now,
 	})
+}
+
+// TestAtomicBudgetReservationConcurrencyOnPostgreSQL proves two independent
+// BudgetTracker replicas sharing real PostgreSQL serialize usage + active holds
+// + requested tokens in a single short transaction using pg_advisory_xact_lock,
+// admitting at most one concurrent 1,000-token request against a 1,000-token cap.
+func TestAtomicBudgetReservationConcurrencyOnPostgreSQL(t *testing.T) {
+	ctx := context.Background()
+	shard := migratedShard(t)
+	scope := pgtest.Scope("tenant-1", "project-1")
+	shard.SeedScope(ctx, "tenant-1", "project-1")
+
+	runtimeA := shard.Runtime(4)
+	t.Cleanup(runtimeA.Close)
+	runtimeB := shard.Runtime(4)
+	t.Cleanup(runtimeB.Close)
+
+	storeA := storepg.New(runtimeA)
+	storeB := storepg.New(runtimeB)
+
+	now := pgtest.FixtureTime
+	var idSeq atomic.Int64
+	newTracker := func(s *storepg.Store) *gateway.BudgetTracker {
+		t.Helper()
+		tracker, err := gateway.NewBudgetTracker(gateway.BudgetConfig{
+			DefaultThread: gateway.BudgetLimits{MaxTokens: 1000},
+		}, nil, &gateway.StoreBudgetReader{Scanner: s}, nil)
+		if err != nil {
+			t.Fatalf("NewBudgetTracker: %v", err)
+		}
+		tracker.SetAtomicReservationStore(s, func() time.Time { return now }, func() (string, error) {
+			return fmt.Sprintf("pg-res-%d", idSeq.Add(1)), nil
+		})
+		return tracker
+	}
+
+	trackerA := newTracker(storeA)
+	trackerB := newTracker(storeB)
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var admitted atomic.Int32
+	holds := make([]*gateway.BudgetHold, 2)
+	errs := make([]error, 2)
+
+	for i, tr := range []*gateway.BudgetTracker{trackerA, trackerB} {
+		wg.Add(1)
+		go func(idx int, tracker *gateway.BudgetTracker) {
+			defer wg.Done()
+			<-start
+			hold, err := tracker.Acquire(ctx, gateway.BudgetCheckRequest{
+				Scope:           scope,
+				ThreadID:        id.ThreadID("thr-pg-budget"),
+				TurnID:          fmt.Sprintf("turn-pg-%d", idx),
+				EstimatedTokens: 1000,
+			})
+			holds[idx] = hold
+			errs[idx] = err
+			if err == nil {
+				admitted.Add(1)
+			}
+		}(i, tr)
+	}
+	close(start)
+	wg.Wait()
+
+	for _, h := range holds {
+		if h != nil {
+			h.Release()
+		}
+	}
+
+	if admitted.Load() != 1 {
+		t.Fatalf("real PostgreSQL concurrent 1000-token Acquire against 1000 cap: admitted=%d (errs=%v); want exactly 1", admitted.Load(), errs)
+	}
+
+	// After releasing the winning hold, a follow-up 1000-token request MUST succeed.
+	afterHold, err := trackerA.Acquire(ctx, gateway.BudgetCheckRequest{
+		Scope:           scope,
+		ThreadID:        id.ThreadID("thr-pg-budget"),
+		TurnID:          "turn-pg-after",
+		EstimatedTokens: 1000,
+	})
+	if err != nil {
+		t.Fatalf("Acquire after hold released: %v", err)
+	}
+	afterHold.Reconcile()
 }
