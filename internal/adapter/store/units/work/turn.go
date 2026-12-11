@@ -1,0 +1,1313 @@
+package work
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/control/service"
+	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
+	"github.com/optimiware/kodema/internal/control/turn"
+	"github.com/optimiware/kodema/internal/fault"
+	"github.com/optimiware/kodema/internal/id"
+)
+
+const maxTurnVersionRetry = 5
+
+// ScopeLister returns the known project scopes for background delivery draining
+// and turn reaping across tenants/projects.
+type ScopeLister func(ctx context.Context) ([]tenancy.Scope, error)
+
+// Turns adapts turn.Store onto the neutral store.Executor and store.Scanner
+// seams so both memory and PostgreSQL stores execute identical atomic units.
+type Turns struct {
+	executor store.Executor
+	scanner  store.Scanner
+	scopes   ScopeLister
+}
+
+var _ turn.Store = (*Turns)(nil)
+
+// NewTurns constructs a validated Turns store adapter. scopes may be nil when
+// cross-scope background scans are not needed (or supplied dynamically).
+func NewTurns(executor store.Executor, scanner store.Scanner, scopes ScopeLister) (*Turns, error) {
+	if executor == nil || scanner == nil {
+		return nil, fault.New(fault.InternalFailure, "turn store adapter requires an executor and a scanner")
+	}
+	return &Turns{
+		executor: executor,
+		scanner:  scanner,
+		scopes:   scopes,
+	}, nil
+}
+
+// GetThreadMeta reads the thread row metadata required for atomic admission
+// and plan revision CAS.
+func (t *Turns) GetThreadMeta(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID) (turn.ThreadMeta, error) {
+	row, err := t.executor.Read(ctx, scope, "threads", string(threadID))
+	if err != nil {
+		return turn.ThreadMeta{}, err
+	}
+	stateText, err := stringColumn(row.Values, "state")
+	if err != nil {
+		return turn.ThreadMeta{}, err
+	}
+	contentVer, err := uintColumn(row.Values, "content_version")
+	if err != nil {
+		return turn.ThreadMeta{}, err
+	}
+	lifecycleVer, err := uintColumn(row.Values, "lifecycle_version")
+	if err != nil {
+		return turn.ThreadMeta{}, err
+	}
+	nextSeq, _ := uintColumn(row.Values, "next_admission_seq")
+	planRev, _ := uintColumn(row.Values, "plan_revision")
+	repoRes, _ := optionalStringColumn(row.Values, "repository_resource_id")
+	workRef, _ := optionalStringColumn(row.Values, "work_ref")
+	planRef, _ := optionalStringColumn(row.Values, "plan_ref")
+	settledAt, _ := optionalTimeColumn(row.Values, "settled_at")
+	return turn.ThreadMeta{
+		ID:                   threadID,
+		Scope:                scope,
+		State:                thread.State(stateText),
+		ContentVersion:       contentVer,
+		LifecycleVersion:     lifecycleVer,
+		NextAdmissionSeq:     nextSeq,
+		RepositoryResourceID: repoRes,
+		WorkRef:              workRef,
+		PlanRef:              planRef,
+		PlanRevision:         planRev,
+		SettledAt:            settledAt,
+	}, nil
+}
+
+// GetTurn reads one turn row in scope.
+func (t *Turns) GetTurn(ctx context.Context, scope tenancy.Scope, turnID turn.TurnID) (turn.Turn, error) {
+	row, err := t.executor.Read(ctx, scope, store.TurnsTable, string(turnID))
+	if err != nil {
+		return turn.Turn{}, err
+	}
+	return decodeTurnRow(scope, row)
+}
+
+// ListTurns queries turns in scope filtered by optional thread_id, service_id,
+// and active-only state.
+func (t *Turns) ListTurns(ctx context.Context, scope tenancy.Scope, filter turn.ListFilter) ([]turn.Turn, error) {
+	limit := filter.Limit
+	if limit <= 0 || limit > store.MaxQueryLimit {
+		limit = 100
+	}
+	equals := map[string]any{}
+	if filter.ThreadID != "" {
+		equals["thread_id"] = string(filter.ThreadID)
+	}
+	if filter.ServiceID != "" {
+		equals["service_id"] = string(filter.ServiceID)
+	}
+	var out []turn.Turn
+	cursor := ""
+	for len(out) < limit {
+		page, err := t.scanner.Query(ctx, scope, store.ScanQuery{
+			Table:   store.TurnsTable,
+			Equals:  equals,
+			OrderBy: []store.Order{{Column: "admission_seq"}, {Column: "id"}},
+			After:   cursor,
+			Limit:   store.MaxQueryLimit,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range page.Rows {
+			decoded, err := decodeTurnRow(scope, row)
+			if err != nil {
+				return nil, err
+			}
+			if filter.ActiveOnly && decoded.State.Terminal() {
+				continue
+			}
+			out = append(out, decoded)
+			if len(out) >= limit {
+				break
+			}
+		}
+		if page.Next == "" || page.Next == cursor || len(page.Rows) == 0 {
+			break
+		}
+		cursor = page.Next
+	}
+	return out, nil
+}
+
+// ListAllActiveTurns scans active (queued/running) turns across all known
+// project scopes for deadline and expired-lease reaping.
+func (t *Turns) ListAllActiveTurns(ctx context.Context, limit int) ([]turn.Turn, error) {
+	if t.scopes == nil {
+		return nil, nil
+	}
+	scopes, err := t.scopes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	var out []turn.Turn
+	for _, scope := range scopes {
+		if !scope.ProjectScoped() {
+			continue
+		}
+		remaining := limit - len(out)
+		if remaining <= 0 {
+			break
+		}
+		batch, err := t.ListTurns(ctx, scope, turn.ListFilter{ActiveOnly: true, Limit: remaining})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, batch...)
+	}
+	return out, nil
+}
+
+// GetDeliveryByFrame looks up a room delivery intent by (scope, threadID, frameID).
+func (t *Turns) GetDeliveryByFrame(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, frameID string) (turn.Delivery, bool, error) {
+	page, err := t.scanner.Query(ctx, scope, store.ScanQuery{
+		Table: store.ThreadDeliveriesTable,
+		Equals: map[string]any{
+			"thread_id": string(threadID),
+			"frame_id":  frameID,
+		},
+		Limit: 1,
+	})
+	if err != nil {
+		return turn.Delivery{}, false, err
+	}
+	if len(page.Rows) == 0 {
+		return turn.Delivery{}, false, nil
+	}
+	decoded, err := decodeDeliveryRow(scope, page.Rows[0])
+	if err != nil {
+		return turn.Delivery{}, false, err
+	}
+	return decoded, true, nil
+}
+
+// ListPendingDeliveries lists pending deliveries for one thread (or all threads
+// in scope when threadID == "") ordered ascending by admission_order.
+func (t *Turns) ListPendingDeliveries(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, limit int) ([]turn.Delivery, error) {
+	if limit <= 0 || limit > store.MaxQueryLimit {
+		limit = 100
+	}
+	equals := map[string]any{"state": string(turn.DeliveryStatePending)}
+	if threadID != "" {
+		equals["thread_id"] = string(threadID)
+	}
+	page, err := t.scanner.Query(ctx, scope, store.ScanQuery{
+		Table:   store.ThreadDeliveriesTable,
+		Equals:  equals,
+		OrderBy: []store.Order{{Column: "admission_order"}, {Column: "id"}},
+		Limit:   limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]turn.Delivery, 0, len(page.Rows))
+	for _, row := range page.Rows {
+		decoded, err := decodeDeliveryRow(scope, row)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, decoded)
+	}
+	return out, nil
+}
+
+// ListAllPendingDeliveries scans pending deliveries across all known project
+// scopes for background crash-recovery draining.
+func (t *Turns) ListAllPendingDeliveries(ctx context.Context, limit int) ([]turn.Delivery, error) {
+	if t.scopes == nil {
+		return nil, nil
+	}
+	scopes, err := t.scopes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	var out []turn.Delivery
+	for _, scope := range scopes {
+		if !scope.ProjectScoped() {
+			continue
+		}
+		remaining := limit - len(out)
+		if remaining <= 0 {
+			break
+		}
+		batch, err := t.ListPendingDeliveries(ctx, scope, "", remaining)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, batch...)
+	}
+	return out, nil
+}
+
+// CountPendingDeliveries returns the number of pending delivery rows in scope.
+func (t *Turns) CountPendingDeliveries(ctx context.Context, scope tenancy.Scope) (int, error) {
+	count := 0
+	cursor := ""
+	for {
+		page, err := t.scanner.Query(ctx, scope, store.ScanQuery{
+			Table:   store.ThreadDeliveriesTable,
+			Equals:  map[string]any{"state": string(turn.DeliveryStatePending)},
+			OrderBy: []store.Order{{Column: "id"}},
+			After:   cursor,
+			Limit:   store.MaxQueryLimit,
+		})
+		if err != nil {
+			return 0, err
+		}
+		count += len(page.Rows)
+		if page.Next == "" || page.Next == cursor || len(page.Rows) == 0 {
+			break
+		}
+		cursor = page.Next
+	}
+	return count, nil
+}
+
+// CommitAdmit atomically writes the thread row lock/update, the delivery intent,
+// all admitted turn rows, and audit/events in one transaction.
+func (t *Turns) CommitAdmit(ctx context.Context, unit turn.AdmitUnit) error {
+	locks, err := authorityLocks(ctx, t.executor, t.scanner, unit.Authority, authorityContext{})
+	if err != nil {
+		return err
+	}
+	// Serialize per-thread admission under the thread row lock guarded on
+	// next_admission_seq (does NOT bump lifecycle_version!). For pre-0013 or
+	// legacy memory-seeded rows whose next_admission_seq is unset, guard on
+	// content_version instead.
+	threadRow, err := t.executor.Read(ctx, unit.Scope, "threads", string(unit.ThreadID))
+	if err != nil {
+		return err
+	}
+	threadExpect := map[string]any{"next_admission_seq": int64(unit.ExpectedNextSeq)}
+	if unit.ExpectedNextSeq == 0 && threadRow.Values["next_admission_seq"] == nil {
+		threadExpect = map[string]any{"content_version": int64(unit.ExpectedContentVersion)}
+	}
+	locks = append(locks, store.Lock{
+		Table:  "threads",
+		IDs:    []string{string(unit.ThreadID)},
+		Expect: threadExpect,
+	})
+
+	deliveryValues, err := encodeDeliveryValues(unit.Delivery)
+	if err != nil {
+		return err
+	}
+
+	writes := make([]store.Write, 0, 2+len(unit.Turns))
+	writes = append(writes, store.Write{
+		Table:  "threads",
+		ID:     string(unit.ThreadID),
+		Expect: threadExpect,
+		Values: map[string]any{
+			"next_admission_seq": int64(unit.NextAdmissionSeq),
+			"last_activity_at":   unit.At,
+		},
+	})
+	writes = append(writes, store.Write{
+		Table:  store.ThreadDeliveriesTable,
+		ID:     unit.Delivery.ID,
+		Insert: true,
+		Values: deliveryValues,
+	})
+	for _, tr := range unit.Turns {
+		turnValues, err := encodeTurnValues(tr)
+		if err != nil {
+			return err
+		}
+		writes = append(writes, store.Write{
+			Table:  store.TurnsTable,
+			ID:     string(tr.ID),
+			Insert: true,
+			Values: turnValues,
+		})
+	}
+
+	_, err = t.executor.Execute(ctx, unit.Scope, store.Unit{
+		Locks:  locks,
+		Writes: writes,
+		Audit:  unit.Audit,
+		Events: unit.Events,
+	})
+	return err
+}
+
+// CommitMarkDelivered atomically records broker acknowledgement, clears staged
+// payload bytes (NULL), and sets input_confirmed=true on linked queued turns.
+func (t *Turns) CommitMarkDelivered(ctx context.Context, unit turn.MarkDeliveredUnit) error {
+	for attempt := 0; attempt < maxTurnVersionRetry; attempt++ {
+		var locks []store.Lock
+		var writes []store.Write
+
+		locks = append(locks, store.Lock{
+			Table:  store.ThreadDeliveriesTable,
+			IDs:    []string{unit.DeliveryID},
+			Expect: map[string]any{"state": string(turn.DeliveryStatePending)},
+		})
+		writes = append(writes, store.Write{
+			Table:  store.ThreadDeliveriesTable,
+			ID:     unit.DeliveryID,
+			Expect: map[string]any{"state": string(turn.DeliveryStatePending)},
+			Values: map[string]any{
+				"state":        string(turn.DeliveryStateDelivered),
+				"broker_seq":   int64(unit.BrokerSeq),
+				"payload":      nil, // clear staged chat bytes immediately on ack
+				"last_error":   nil,
+				"delivered_at": unit.At,
+			},
+		})
+
+		// Confirm queued turns created by this input frame (if still queued).
+		sortedTurnIDs := append([]turn.TurnID(nil), unit.TurnIDs...)
+		slices.Sort(sortedTurnIDs)
+		for _, tid := range sortedTurnIDs {
+			row, readErr := t.executor.Read(ctx, unit.Scope, store.TurnsTable, string(tid))
+			if readErr != nil {
+				continue
+			}
+			cur, decErr := decodeTurnRow(unit.Scope, row)
+			if decErr != nil || cur.InputConfirmed || cur.State.Terminal() {
+				continue
+			}
+			locks = append(locks, store.Lock{
+				Table:         store.TurnsTable,
+				IDs:           []string{string(tid)},
+				ExpectVersion: cur.Version,
+			})
+			writes = append(writes, store.Write{
+				Table:         store.TurnsTable,
+				ID:            string(tid),
+				ExpectVersion: cur.Version,
+				Values: map[string]any{
+					"input_confirmed": true,
+					"updated_at":      unit.At,
+				},
+			})
+		}
+
+		_, err := t.executor.Execute(ctx, unit.Scope, store.Unit{
+			Locks:  locks,
+			Writes: writes,
+			Events: unit.Events,
+		})
+		if err == nil {
+			return nil
+		}
+		if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
+			// Check if already delivered by another replica.
+			row, readErr := t.executor.Read(ctx, unit.Scope, store.ThreadDeliveriesTable, unit.DeliveryID)
+			if readErr == nil {
+				if st, _ := stringColumn(row.Values, "state"); st == string(turn.DeliveryStateDelivered) {
+					return nil
+				}
+			}
+			continue
+		}
+		return err
+	}
+	return fault.New(fault.VersionConflict, "mark delivered contention exceeded retry limit")
+}
+
+// RecordDeliveryAttemptError increments delivery attempts and stores a bounded
+// safe error string for operator diagnostics.
+func (t *Turns) RecordDeliveryAttemptError(ctx context.Context, scope tenancy.Scope, deliveryID string, errMsg string) error {
+	row, err := t.executor.Read(ctx, scope, store.ThreadDeliveriesTable, deliveryID)
+	if err != nil {
+		return err
+	}
+	curState, _ := stringColumn(row.Values, "state")
+	if curState != string(turn.DeliveryStatePending) {
+		return nil
+	}
+	curAttempts, _ := intColumn(row.Values, "attempts")
+	_, err = t.executor.Execute(ctx, scope, store.Unit{
+		Writes: []store.Write{{
+			Table:  store.ThreadDeliveriesTable,
+			ID:     deliveryID,
+			Expect: map[string]any{"state": string(turn.DeliveryStatePending), "attempts": int64(curAttempts)},
+			Values: map[string]any{
+				"attempts":   int64(curAttempts + 1),
+				"last_error": nullableText(turn.BoundUTF8(errMsg, 512)),
+			},
+		}},
+	})
+	return err
+}
+
+// CommitClaim atomically transitions a turn to running (or reclaims an expired
+// lease), guarded by expected version/state/attempt and the partial unique
+// turns_running_lane index.
+func (t *Turns) CommitClaim(ctx context.Context, unit turn.ClaimUnit) error {
+	values := map[string]any{
+		"state":            string(turn.StateRunning),
+		"attempt":          int64(unit.NextAttempt),
+		"claim_token_hash": unit.ClaimTokenHash[:],
+		"claimed_at":       unit.ClaimedAt,
+		"lease_expires_at": unit.LeaseExpiresAt,
+		"updated_at":       unit.At,
+	}
+	if unit.PinnedContext != nil {
+		encodedPinned, err := json.Marshal(unit.PinnedContext)
+		if err != nil {
+			return fault.Wrap(fault.InternalFailure, "failed to encode pinned context", err)
+		}
+		values["pinned_context"] = encodedPinned
+	}
+	_, err := t.executor.Execute(ctx, unit.Scope, store.Unit{
+		Locks: []store.Lock{{
+			Table:         store.TurnsTable,
+			IDs:           []string{string(unit.TurnID)},
+			ExpectVersion: unit.ExpectedVersion,
+			Expect: map[string]any{
+				"state":   string(unit.ExpectedState),
+				"attempt": int64(unit.ExpectedAttempt),
+			},
+		}},
+		Writes: []store.Write{{
+			Table:         store.TurnsTable,
+			ID:            string(unit.TurnID),
+			ExpectVersion: unit.ExpectedVersion,
+			Expect: map[string]any{
+				"state":   string(unit.ExpectedState),
+				"attempt": int64(unit.ExpectedAttempt),
+			},
+			Values: values,
+		}},
+		Events: unit.Events,
+	})
+	return err
+}
+
+// CommitHeartbeat extends lease_expires_at for an active fenced claim, retrying
+// cleanly if only the row version moved while the exact attempt & claim hash
+// remain active.
+func (t *Turns) CommitHeartbeat(ctx context.Context, unit turn.HeartbeatUnit) error {
+	for attempt := 0; attempt < maxTurnVersionRetry; attempt++ {
+		cur, err := t.GetTurn(ctx, unit.Scope, unit.TurnID)
+		if err != nil {
+			return err
+		}
+		if cur.State != turn.StateRunning || cur.Attempt != unit.ExpectedAttempt || !bytes.Equal(cur.ClaimTokenHash, unit.ExpectedClaimHash[:]) {
+			return fault.New(fault.VersionConflict, "turn claim is no longer active")
+		}
+		_, err = t.executor.Execute(ctx, unit.Scope, store.Unit{
+			Writes: []store.Write{{
+				Table:         store.TurnsTable,
+				ID:            string(unit.TurnID),
+				ExpectVersion: cur.Version,
+				Expect: map[string]any{
+					"state":            string(turn.StateRunning),
+					"attempt":          int64(unit.ExpectedAttempt),
+					"claim_token_hash": unit.ExpectedClaimHash[:],
+				},
+				Values: map[string]any{
+					"lease_expires_at": unit.NextLeaseExpiresAt,
+					"updated_at":       unit.At,
+				},
+			}},
+		})
+		if err == nil {
+			return nil
+		}
+		if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
+			continue
+		}
+		return err
+	}
+	return fault.New(fault.VersionConflict, "heartbeat contention exceeded retry limit")
+}
+
+// CommitComplete atomically marks the turn done and inserts the immutable reply
+// delivery intent in one transaction. Retries transparently if a concurrent
+// heartbeat bumped turns.version while the exact same attempt & claim hash
+// remained running; immediately fails if cancelled or reclaimed!
+func (t *Turns) CommitComplete(ctx context.Context, unit turn.CompleteUnit) error {
+	resultBytes, err := json.Marshal(unit.Result)
+	if err != nil {
+		return fault.Wrap(fault.InternalFailure, "failed to encode turn result", err)
+	}
+	deliveryValues, err := encodeDeliveryValues(unit.Delivery)
+	if err != nil {
+		return err
+	}
+
+	for attempt := 0; attempt < maxTurnVersionRetry; attempt++ {
+		cur, err := t.GetTurn(ctx, unit.Scope, unit.TurnID)
+		if err != nil {
+			return err
+		}
+		if cur.State != turn.StateRunning || cur.Attempt != unit.ExpectedAttempt || !bytes.Equal(cur.ClaimTokenHash, unit.ExpectedClaimHash[:]) {
+			return fault.New(fault.VersionConflict, fmt.Sprintf("turn completion fenced: state=%s attempt=%d", cur.State, cur.Attempt))
+		}
+		meta, err := t.GetThreadMeta(ctx, unit.Scope, unit.ThreadID)
+		if err != nil {
+			return err
+		}
+		threadRow, err := t.executor.Read(ctx, unit.Scope, "threads", string(unit.ThreadID))
+		if err != nil {
+			return err
+		}
+		threadExpect := map[string]any{"next_admission_seq": int64(meta.NextAdmissionSeq)}
+		if meta.NextAdmissionSeq == 0 && threadRow.Values["next_admission_seq"] == nil {
+			threadExpect = map[string]any{"content_version": int64(meta.ContentVersion)}
+		}
+		deliveryValues["admission_order"] = int64(meta.NextAdmissionSeq + 1)
+
+		threadValues := map[string]any{
+			"next_admission_seq": int64(meta.NextAdmissionSeq + 1),
+			"last_activity_at":   unit.At,
+		}
+		if unit.UpdatePlanRef != "" && unit.ExpectedPlanRevision != nil {
+			if meta.PlanRevision == *unit.ExpectedPlanRevision {
+				if threadRow.Values["plan_revision"] != nil {
+					threadExpect["plan_revision"] = int64(*unit.ExpectedPlanRevision)
+				}
+				threadValues["plan_ref"] = unit.UpdatePlanRef
+				threadValues["plan_revision"] = int64(*unit.ExpectedPlanRevision + 1)
+			}
+		}
+
+		_, err = t.executor.Execute(ctx, unit.Scope, store.Unit{
+			Locks: []store.Lock{
+				{
+					Table:  "threads",
+					IDs:    []string{string(unit.ThreadID)},
+					Expect: threadExpect,
+				},
+				{
+					Table:         store.TurnsTable,
+					IDs:           []string{string(unit.TurnID)},
+					ExpectVersion: cur.Version,
+					Expect: map[string]any{
+						"state":            string(turn.StateRunning),
+						"attempt":          int64(unit.ExpectedAttempt),
+						"claim_token_hash": unit.ExpectedClaimHash[:],
+					},
+				},
+			},
+			Writes: []store.Write{
+				{
+					Table:  "threads",
+					ID:     string(unit.ThreadID),
+					Expect: threadExpect,
+					Values: threadValues,
+				},
+				{
+					Table:         store.TurnsTable,
+					ID:            string(unit.TurnID),
+					ExpectVersion: cur.Version,
+					Expect: map[string]any{
+						"state":            string(turn.StateRunning),
+						"attempt":          int64(unit.ExpectedAttempt),
+						"claim_token_hash": unit.ExpectedClaimHash[:],
+					},
+					Values: map[string]any{
+						"state":            string(turn.StateDone),
+						"claim_token_hash": nil,
+						"lease_expires_at": nil,
+						"reply_frame_id":   unit.ReplyFrameID,
+						"result":           resultBytes,
+						"updated_at":       unit.At,
+						"completed_at":     unit.At,
+					},
+				},
+				{
+					Table:  store.ThreadDeliveriesTable,
+					ID:     unit.Delivery.ID,
+					Insert: true,
+					Values: deliveryValues,
+				},
+			},
+			Audit:  unit.Audit,
+			Events: unit.Events,
+		})
+		if err == nil {
+			return nil
+		}
+		if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
+			continue
+		}
+		return err
+	}
+	return fault.New(fault.VersionConflict, "turn completion conflict exceeded retry limit")
+}
+
+// CommitFail atomically transitions a fenced running turn to failed or back to
+// queued (for retryable non-budget errors).
+func (t *Turns) CommitFail(ctx context.Context, unit turn.FailUnit) error {
+	for attempt := 0; attempt < maxTurnVersionRetry; attempt++ {
+		cur, err := t.GetTurn(ctx, unit.Scope, unit.TurnID)
+		if err != nil {
+			return err
+		}
+		if cur.State != turn.StateRunning || cur.Attempt != unit.ExpectedAttempt || !bytes.Equal(cur.ClaimTokenHash, unit.ExpectedClaimHash[:]) {
+			return fault.New(fault.VersionConflict, fmt.Sprintf("turn fail fenced: state=%s attempt=%d", cur.State, cur.Attempt))
+		}
+		values := map[string]any{
+			"state":            string(unit.NextState),
+			"claim_token_hash": nil,
+			"lease_expires_at": nil,
+			"failure_code":     nullableText(unit.FailureCode),
+			"failure_reason":   nullableText(unit.FailureReason),
+			"updated_at":       unit.At,
+		}
+		if unit.NextState.Terminal() {
+			values["completed_at"] = unit.At
+		}
+		_, err = t.executor.Execute(ctx, unit.Scope, store.Unit{
+			Writes: []store.Write{{
+				Table:         store.TurnsTable,
+				ID:            string(unit.TurnID),
+				ExpectVersion: cur.Version,
+				Expect: map[string]any{
+					"state":            string(turn.StateRunning),
+					"attempt":          int64(unit.ExpectedAttempt),
+					"claim_token_hash": unit.ExpectedClaimHash[:],
+				},
+				Values: values,
+			}},
+			Events: unit.Events,
+		})
+		if err == nil {
+			return nil
+		}
+		if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
+			continue
+		}
+		return err
+	}
+	return fault.New(fault.VersionConflict, "turn fail conflict exceeded retry limit")
+}
+
+// CommitCancel atomically cancels a queued or running turn, clearing its claim
+// fence immediately so any in-flight worker loses completion/proxy authority.
+func (t *Turns) CommitCancel(ctx context.Context, unit turn.CancelUnit) error {
+	locks, err := authorityLocks(ctx, t.executor, t.scanner, unit.Authority, authorityContext{})
+	if err != nil {
+		return err
+	}
+	for attempt := 0; attempt < maxTurnVersionRetry; attempt++ {
+		cur, err := t.GetTurn(ctx, unit.Scope, unit.TurnID)
+		if err != nil {
+			return err
+		}
+		if cur.State.Terminal() {
+			if cur.State == turn.StateCancelled {
+				return nil
+			}
+			return fault.New(fault.VersionConflict, fmt.Sprintf("turn is already in terminal state %q", cur.State))
+		}
+		allLocks := append(append([]store.Lock(nil), locks...), store.Lock{
+			Table:         store.TurnsTable,
+			IDs:           []string{string(unit.TurnID)},
+			ExpectVersion: cur.Version,
+			Expect:        map[string]any{"state": string(cur.State)},
+		})
+		_, err = t.executor.Execute(ctx, unit.Scope, store.Unit{
+			Locks: allLocks,
+			Writes: []store.Write{{
+				Table:         store.TurnsTable,
+				ID:            string(unit.TurnID),
+				ExpectVersion: cur.Version,
+				Expect:        map[string]any{"state": string(cur.State)},
+				Values: map[string]any{
+					"state":            string(turn.StateCancelled),
+					"claim_token_hash": nil,
+					"lease_expires_at": nil,
+					"failure_code":     nullableText(unit.FailureCode),
+					"failure_reason":   nullableText(unit.FailureReason),
+					"updated_at":       unit.At,
+					"completed_at":     unit.At,
+				},
+			}},
+			Audit:  unit.Audit,
+			Events: unit.Events,
+		})
+		if err == nil {
+			return nil
+		}
+		if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
+			continue
+		}
+		return err
+	}
+	return fault.New(fault.VersionConflict, "turn cancel conflict exceeded retry limit")
+}
+
+// CommitSteer atomically records a bounded steer directive on a running turn
+// and stages the server-authored system control delivery hint.
+func (t *Turns) CommitSteer(ctx context.Context, unit turn.SteerUnit) error {
+	locks, err := authorityLocks(ctx, t.executor, t.scanner, unit.Authority, authorityContext{})
+	if err != nil {
+		return err
+	}
+	dirBytes, err := json.Marshal(unit.Directive)
+	if err != nil {
+		return fault.Wrap(fault.InternalFailure, "failed to encode steer directive", err)
+	}
+	deliveryValues, err := encodeDeliveryValues(unit.Delivery)
+	if err != nil {
+		return err
+	}
+
+	for attempt := 0; attempt < maxTurnVersionRetry; attempt++ {
+		cur, err := t.GetTurn(ctx, unit.Scope, unit.TurnID)
+		if err != nil {
+			return err
+		}
+		if cur.State != turn.StateRunning {
+			return fault.New(fault.VersionConflict, fmt.Sprintf("turn is no longer running (state=%s)", cur.State))
+		}
+		meta, err := t.GetThreadMeta(ctx, unit.Scope, unit.ThreadID)
+		if err != nil {
+			return err
+		}
+		threadRow, err := t.executor.Read(ctx, unit.Scope, "threads", string(unit.ThreadID))
+		if err != nil {
+			return err
+		}
+		threadExpect := map[string]any{"next_admission_seq": int64(meta.NextAdmissionSeq)}
+		if meta.NextAdmissionSeq == 0 && threadRow.Values["next_admission_seq"] == nil {
+			threadExpect = map[string]any{"content_version": int64(meta.ContentVersion)}
+		}
+		deliveryValues["admission_order"] = int64(meta.NextAdmissionSeq + 1)
+
+		allLocks := append(append([]store.Lock(nil), locks...),
+			store.Lock{
+				Table:  "threads",
+				IDs:    []string{string(unit.ThreadID)},
+				Expect: threadExpect,
+			},
+			store.Lock{
+				Table:         store.TurnsTable,
+				IDs:           []string{string(unit.TurnID)},
+				ExpectVersion: cur.Version,
+				Expect:        map[string]any{"state": string(turn.StateRunning)},
+			},
+		)
+		_, err = t.executor.Execute(ctx, unit.Scope, store.Unit{
+			Locks: allLocks,
+			Writes: []store.Write{
+				{
+					Table:  "threads",
+					ID:     string(unit.ThreadID),
+					Expect: threadExpect,
+					Values: map[string]any{
+						"next_admission_seq": int64(meta.NextAdmissionSeq + 1),
+						"last_activity_at":   unit.At,
+					},
+				},
+				{
+					Table:         store.TurnsTable,
+					ID:            string(unit.TurnID),
+					ExpectVersion: cur.Version,
+					Expect:        map[string]any{"state": string(turn.StateRunning)},
+					Values: map[string]any{
+						"control_directive": dirBytes,
+						"updated_at":        unit.At,
+					},
+				},
+				{
+					Table:  store.ThreadDeliveriesTable,
+					ID:     unit.Delivery.ID,
+					Insert: true,
+					Values: deliveryValues,
+				},
+			},
+			Audit:  unit.Audit,
+			Events: unit.Events,
+		})
+		if err == nil {
+			return nil
+		}
+		if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
+			continue
+		}
+		return err
+	}
+	return fault.New(fault.VersionConflict, "turn steer conflict exceeded retry limit")
+}
+
+// CommitExpire atomically expires a queued or running turn whose deadline or
+// max attempts have elapsed.
+func (t *Turns) CommitExpire(ctx context.Context, unit turn.ExpireUnit) error {
+	_, err := t.executor.Execute(ctx, unit.Scope, store.Unit{
+		Writes: []store.Write{{
+			Table:         store.TurnsTable,
+			ID:            string(unit.TurnID),
+			ExpectVersion: unit.ExpectedVersion,
+			Expect:        map[string]any{"state": string(unit.ExpectedState)},
+			Values: map[string]any{
+				"state":            string(turn.StateExpired),
+				"claim_token_hash": nil,
+				"lease_expires_at": nil,
+				"failure_code":     nullableText(unit.FailureCode),
+				"failure_reason":   nullableText(unit.FailureReason),
+				"updated_at":       unit.At,
+				"completed_at":     unit.At,
+			},
+		}},
+		Events: unit.Events,
+	})
+	return err
+}
+
+// PurgeThreadTurnsAndDeliveries deletes disposable turns and clears/purges
+// staged delivery payloads for a purged settled thread while preserving
+// content-free retry receipts (actor_id, frame_id, content_sha256, state='purged').
+func (t *Turns) PurgeThreadTurnsAndDeliveries(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, at time.Time) error {
+	// 1. Delete disposable turn rows for this thread (model_usage has no FK to turns, so spend survives!).
+	turns, err := t.ListTurns(ctx, scope, turn.ListFilter{ThreadID: threadID, Limit: 500})
+	if err != nil {
+		return err
+	}
+	for _, tr := range turns {
+		_, err := t.executor.Execute(ctx, scope, store.Unit{
+			Writes: []store.Write{{
+				Table:         store.TurnsTable,
+				ID:            string(tr.ID),
+				Delete:        true,
+				ExpectVersion: tr.Version,
+			}},
+		})
+		if err != nil {
+			if class, ok := fault.ClassOf(err); ok && (class == fault.NotFound || class == fault.VersionConflict) {
+				continue
+			}
+			return err
+		}
+	}
+
+	// 2. Clear staged delivery payload bytes and mark deliveries purged while
+	// keeping content-free retry receipts (frame_id, actor_id, content_sha256).
+	cursor := ""
+	for {
+		page, err := t.scanner.Query(ctx, scope, store.ScanQuery{
+			Table:   store.ThreadDeliveriesTable,
+			Equals:  map[string]any{"thread_id": string(threadID)},
+			OrderBy: []store.Order{{Column: "id"}},
+			After:   cursor,
+			Limit:   store.MaxQueryLimit,
+		})
+		if err != nil {
+			return err
+		}
+		for _, row := range page.Rows {
+			dlvID, err := stringColumn(row.Values, "id")
+			if err != nil {
+				continue
+			}
+			st, _ := stringColumn(row.Values, "state")
+			if st == string(turn.DeliveryStatePurged) {
+				continue
+			}
+			_, _ = t.executor.Execute(ctx, scope, store.Unit{
+				Writes: []store.Write{{
+					Table:  store.ThreadDeliveriesTable,
+					ID:     dlvID,
+					Expect: map[string]any{"state": st},
+					Values: map[string]any{
+						"state":   string(turn.DeliveryStatePurged),
+						"payload": nil,
+					},
+				}},
+			})
+		}
+		if page.Next == "" || page.Next == cursor || len(page.Rows) == 0 {
+			break
+		}
+		cursor = page.Next
+	}
+	_ = at
+	return nil
+}
+
+func encodeTurnValues(tr turn.Turn) (map[string]any, error) {
+	pinnedBytes, err := json.Marshal(tr.PinnedContext)
+	if err != nil {
+		return nil, fault.Wrap(fault.InternalFailure, "failed to encode turn pinned context", err)
+	}
+	var dirBytes any
+	if tr.ControlDirective != nil {
+		raw, err := json.Marshal(tr.ControlDirective)
+		if err != nil {
+			return nil, fault.Wrap(fault.InternalFailure, "failed to encode turn control directive", err)
+		}
+		dirBytes = raw
+	}
+	var resBytes any
+	if tr.Result != nil {
+		raw, err := json.Marshal(tr.Result)
+		if err != nil {
+			return nil, fault.Wrap(fault.InternalFailure, "failed to encode turn result", err)
+		}
+		resBytes = raw
+	}
+	var claimHash any
+	if len(tr.ClaimTokenHash) > 0 {
+		claimHash = append([]byte(nil), tr.ClaimTokenHash...)
+	}
+	return map[string]any{
+		"thread_id":         string(tr.ThreadID),
+		"service_id":        string(tr.ServiceID),
+		"invoked_by":        string(tr.InvokedBy),
+		"frame_id":          tr.FrameID,
+		"admission_seq":     int64(tr.AdmissionSeq),
+		"mode":              tr.Mode,
+		"session_policy":    tr.SessionPolicy,
+		"prompt":            tr.Prompt,
+		"pinned_context":    pinnedBytes,
+		"state":             string(tr.State),
+		"version":           int64(tr.Version),
+		"attempt":           int64(tr.Attempt),
+		"claim_token_hash":  claimHash,
+		"claimed_at":        nullableTimeValue(tr.ClaimedAt),
+		"lease_expires_at":  nullableTimeValue(tr.LeaseExpiresAt),
+		"deadline":          tr.Deadline,
+		"reply_frame_id":    nullableText(tr.ReplyFrameID),
+		"control_directive": dirBytes,
+		"result":            resBytes,
+		"failure_code":      nullableText(tr.FailureCode),
+		"failure_reason":    nullableText(tr.FailureReason),
+		"input_confirmed":   tr.InputConfirmed,
+		"created_at":        tr.CreatedAt,
+		"updated_at":        tr.UpdatedAt,
+		"completed_at":      nullableTimeValue(tr.CompletedAt),
+	}, nil
+}
+
+func decodeTurnRow(scope tenancy.Scope, row store.Row) (turn.Turn, error) {
+	idStr, err := stringColumn(row.Values, "id")
+	if err != nil {
+		return turn.Turn{}, err
+	}
+	threadIDStr, err := stringColumn(row.Values, "thread_id")
+	if err != nil {
+		return turn.Turn{}, err
+	}
+	serviceIDStr, err := stringColumn(row.Values, "service_id")
+	if err != nil {
+		return turn.Turn{}, err
+	}
+	invokedByStr, err := stringColumn(row.Values, "invoked_by")
+	if err != nil {
+		return turn.Turn{}, err
+	}
+	frameID, err := stringColumn(row.Values, "frame_id")
+	if err != nil {
+		return turn.Turn{}, err
+	}
+	admissionSeq, err := uintColumn(row.Values, "admission_seq")
+	if err != nil {
+		return turn.Turn{}, err
+	}
+	mode, err := stringColumn(row.Values, "mode")
+	if err != nil {
+		return turn.Turn{}, err
+	}
+	sessionPolicy, err := stringColumn(row.Values, "session_policy")
+	if err != nil {
+		return turn.Turn{}, err
+	}
+	prompt, err := stringColumn(row.Values, "prompt")
+	if err != nil {
+		return turn.Turn{}, err
+	}
+	stateStr, err := stringColumn(row.Values, "state")
+	if err != nil {
+		return turn.Turn{}, err
+	}
+	version, err := uintColumn(row.Values, "version")
+	if err != nil {
+		return turn.Turn{}, err
+	}
+	attempt, err := intColumn(row.Values, "attempt")
+	if err != nil {
+		return turn.Turn{}, err
+	}
+	deadline, err := timeColumn(row.Values, "deadline")
+	if err != nil {
+		return turn.Turn{}, err
+	}
+	createdAt, err := timeColumn(row.Values, "created_at")
+	if err != nil {
+		return turn.Turn{}, err
+	}
+	updatedAt, err := timeColumn(row.Values, "updated_at")
+	if err != nil {
+		return turn.Turn{}, err
+	}
+	inputConfirmed, _ := row.Values["input_confirmed"].(bool)
+
+	var pinned turn.PinnedContext
+	if rawPinned, ok := row.Values["pinned_context"].([]byte); ok && len(rawPinned) > 0 {
+		_ = json.Unmarshal(rawPinned, &pinned)
+	}
+	var directive *turn.ControlDirective
+	if rawDir, ok := row.Values["control_directive"].([]byte); ok && len(rawDir) > 0 {
+		var d turn.ControlDirective
+		if json.Unmarshal(rawDir, &d) == nil {
+			directive = &d
+		}
+	}
+	var result *turn.Result
+	if rawRes, ok := row.Values["result"].([]byte); ok && len(rawRes) > 0 {
+		var r turn.Result
+		if json.Unmarshal(rawRes, &r) == nil {
+			result = &r
+		}
+	}
+	var claimHash []byte
+	if rawHash, ok := row.Values["claim_token_hash"].([]byte); ok && len(rawHash) > 0 {
+		claimHash = append([]byte(nil), rawHash...)
+	}
+	claimedAt, _ := optionalTimeColumn(row.Values, "claimed_at")
+	leaseExp, _ := optionalTimeColumn(row.Values, "lease_expires_at")
+	completedAt, _ := optionalTimeColumn(row.Values, "completed_at")
+	replyFrameID, _ := optionalStringColumn(row.Values, "reply_frame_id")
+	failureCode, _ := optionalStringColumn(row.Values, "failure_code")
+	failureReason, _ := optionalStringColumn(row.Values, "failure_reason")
+
+	return turn.Turn{
+		ID:               turn.TurnID(idStr),
+		Scope:            scope,
+		ThreadID:         id.ThreadID(threadIDStr),
+		ServiceID:        service.ServiceID(serviceIDStr),
+		InvokedBy:        id.PrincipalID(invokedByStr),
+		FrameID:          frameID,
+		AdmissionSeq:     admissionSeq,
+		Mode:             mode,
+		SessionPolicy:    sessionPolicy,
+		Prompt:           prompt,
+		PinnedContext:    pinned,
+		State:            turn.State(stateStr),
+		Version:          version,
+		Attempt:          attempt,
+		ClaimTokenHash:   claimHash,
+		ClaimedAt:        claimedAt,
+		LeaseExpiresAt:   leaseExp,
+		Deadline:         deadline,
+		ReplyFrameID:     replyFrameID,
+		ControlDirective: directive,
+		Result:           result,
+		FailureCode:      failureCode,
+		FailureReason:    failureReason,
+		InputConfirmed:   inputConfirmed,
+		CreatedAt:        createdAt,
+		UpdatedAt:        updatedAt,
+		CompletedAt:      completedAt,
+	}, nil
+}
+
+func encodeDeliveryValues(d turn.Delivery) (map[string]any, error) {
+	var admissionResult any
+	if len(d.AdmissionResult) > 0 {
+		raw, err := json.Marshal(d.AdmissionResult)
+		if err != nil {
+			return nil, fault.Wrap(fault.InternalFailure, "failed to encode delivery admission_result", err)
+		}
+		admissionResult = raw
+	}
+	var payload any
+	if d.Payload != nil {
+		raw, err := json.Marshal(d.Payload)
+		if err != nil {
+			return nil, fault.Wrap(fault.InternalFailure, "failed to encode delivery payload", err)
+		}
+		payload = raw
+	}
+	var brokerSeq any
+	if d.BrokerSeq > 0 {
+		brokerSeq = int64(d.BrokerSeq)
+	}
+	return map[string]any{
+		"thread_id":        string(d.ThreadID),
+		"frame_id":         d.FrameID,
+		"kind":             string(d.Kind),
+		"turn_id":          nullableText(string(d.TurnID)),
+		"actor_id":         string(d.ActorID),
+		"content_sha256":   d.ContentSHA256[:],
+		"admission_order":  int64(d.AdmissionOrder),
+		"admission_result": admissionResult,
+		"payload":          payload,
+		"state":            string(d.State),
+		"broker_seq":       brokerSeq,
+		"attempts":         int64(d.Attempts),
+		"last_error":       nullableText(d.LastError),
+		"created_at":       d.CreatedAt,
+		"delivered_at":     nullableTimeValue(d.DeliveredAt),
+	}, nil
+}
+
+func decodeDeliveryRow(scope tenancy.Scope, row store.Row) (turn.Delivery, error) {
+	idStr, err := stringColumn(row.Values, "id")
+	if err != nil {
+		return turn.Delivery{}, err
+	}
+	threadIDStr, err := stringColumn(row.Values, "thread_id")
+	if err != nil {
+		return turn.Delivery{}, err
+	}
+	frameID, err := stringColumn(row.Values, "frame_id")
+	if err != nil {
+		return turn.Delivery{}, err
+	}
+	kindStr, err := stringColumn(row.Values, "kind")
+	if err != nil {
+		return turn.Delivery{}, err
+	}
+	actorStr, err := stringColumn(row.Values, "actor_id")
+	if err != nil {
+		return turn.Delivery{}, err
+	}
+	stateStr, err := stringColumn(row.Values, "state")
+	if err != nil {
+		return turn.Delivery{}, err
+	}
+	order, err := uintColumn(row.Values, "admission_order")
+	if err != nil {
+		return turn.Delivery{}, err
+	}
+	createdAt, err := timeColumn(row.Values, "created_at")
+	if err != nil {
+		return turn.Delivery{}, err
+	}
+	var contentHash [32]byte
+	if rawHash, ok := row.Values["content_sha256"].([]byte); ok && len(rawHash) == 32 {
+		copy(contentHash[:], rawHash)
+	}
+	var outcomes []api.ThreadTurnOutcome
+	if rawOutcomes, ok := row.Values["admission_result"].([]byte); ok && len(rawOutcomes) > 0 {
+		_ = json.Unmarshal(rawOutcomes, &outcomes)
+	}
+	var payload *thread.Frame
+	if rawPayload, ok := row.Values["payload"].([]byte); ok && len(rawPayload) > 0 {
+		var f thread.Frame
+		if json.Unmarshal(rawPayload, &f) == nil {
+			payload = &f
+		}
+	}
+	turnIDStr, _ := optionalStringColumn(row.Values, "turn_id")
+	lastErr, _ := optionalStringColumn(row.Values, "last_error")
+	brokerSeq, _ := uintColumn(row.Values, "broker_seq")
+	attempts, _ := intColumn(row.Values, "attempts")
+	deliveredAt, _ := optionalTimeColumn(row.Values, "delivered_at")
+
+	return turn.Delivery{
+		ID:              idStr,
+		Scope:           scope,
+		ThreadID:        id.ThreadID(threadIDStr),
+		FrameID:         frameID,
+		Kind:            turn.DeliveryKind(kindStr),
+		TurnID:          turn.TurnID(turnIDStr),
+		ActorID:         id.PrincipalID(actorStr),
+		ContentSHA256:   contentHash,
+		AdmissionOrder:  order,
+		AdmissionResult: outcomes,
+		Payload:         payload,
+		State:           turn.DeliveryState(stateStr),
+		BrokerSeq:       brokerSeq,
+		Attempts:        attempts,
+		LastError:       lastErr,
+		CreatedAt:       createdAt,
+		DeliveredAt:     deliveredAt,
+	}, nil
+}
+
+func nullableTimeValue(t *time.Time) any {
+	if t == nil || t.IsZero() {
+		return nil
+	}
+	return *t
+}
+
+func stringColumn(values map[string]any, name string) (string, error) {
+	v, ok := values[name].(string)
+	if !ok {
+		return "", fault.New(fault.InternalFailure, fmt.Sprintf("column %q is missing or not a string", name))
+	}
+	return v, nil
+}
+
+func optionalStringColumn(values map[string]any, name string) (string, error) {
+	raw, exists := values[name]
+	if !exists || raw == nil {
+		return "", nil
+	}
+	v, ok := raw.(string)
+	if !ok {
+		return "", fault.New(fault.InternalFailure, fmt.Sprintf("column %q is not a string", name))
+	}
+	return strings.TrimSpace(v), nil
+}
+
+func uintColumn(values map[string]any, name string) (uint64, error) {
+	raw, exists := values[name]
+	if !exists || raw == nil {
+		return 0, nil
+	}
+	switch v := raw.(type) {
+	case int64:
+		if v < 0 {
+			return 0, fault.New(fault.InternalFailure, fmt.Sprintf("column %q is negative", name))
+		}
+		return uint64(v), nil
+	case uint64:
+		return v, nil
+	case int:
+		if v < 0 {
+			return 0, fault.New(fault.InternalFailure, fmt.Sprintf("column %q is negative", name))
+		}
+		return uint64(v), nil
+	default:
+		return 0, fault.New(fault.InternalFailure, fmt.Sprintf("column %q is not an integer", name))
+	}
+}
+
+func intColumn(values map[string]any, name string) (int, error) {
+	u, err := uintColumn(values, name)
+	if err != nil {
+		return 0, err
+	}
+	return int(u), nil
+}
+
+func timeColumn(values map[string]any, name string) (time.Time, error) {
+	v, ok := values[name].(time.Time)
+	if !ok {
+		return time.Time{}, fault.New(fault.InternalFailure, fmt.Sprintf("column %q is missing or not a timestamp", name))
+	}
+	return v, nil
+}
+
+func optionalTimeColumn(values map[string]any, name string) (*time.Time, error) {
+	raw, exists := values[name]
+	if !exists || raw == nil {
+		return nil, nil
+	}
+	v, ok := raw.(time.Time)
+	if !ok {
+		return nil, fault.New(fault.InternalFailure, fmt.Sprintf("column %q is not a timestamp", name))
+	}
+	return &v, nil
+}

@@ -2,6 +2,8 @@
 
 These specs refine [KODEMA.md](../../KODEMA.md) into implementation contracts. **MUST** identifies a required invariant; **SHOULD** identifies an implementation default that needs a recorded reason to change. Named types and methods describe required semantics; the contract tasks freeze the exact compiling Go declarations before parallel implementation.
 
+Design addendum: [Thread-rooted runs: core primitives](thread-rooted-primitives.md).
+
 | Spec | Scope | Main acceptance criteria |
 |---|---|---|
 | [S01 — Architecture and contracts](01-architecture.md) | Hexagonal control plane, contract waist, `apps/` isolation, ports, errors | 1, 10, 19, 20 |

@@ -1,0 +1,460 @@
+package work_test
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/adapter/store/memory"
+	identitystore "github.com/optimiware/kodema/internal/adapter/store/units/identity"
+	"github.com/optimiware/kodema/internal/adapter/store/units/work"
+	"github.com/optimiware/kodema/internal/control/identity"
+	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
+	"github.com/optimiware/kodema/internal/control/turn"
+	"github.com/optimiware/kodema/internal/fault"
+	"github.com/optimiware/kodema/internal/id"
+)
+
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+type seqIDSource struct {
+	n atomic.Int64
+}
+
+func (s *seqIDSource) NewEventID() (id.EventID, error) {
+	return id.EventID(fmt.Sprintf("ev-%06d", s.n.Add(1))), nil
+}
+
+type turnTestEnv struct {
+	t         *testing.T
+	scope     tenancy.Scope
+	mem       *memory.Store
+	clock     *fakeClock
+	ids       *seqIDSource
+	turnStore *work.Turns
+	svc       *turn.Service
+	alice     identity.Principal
+	bob       identity.Principal
+	viewer    identity.Principal
+	reviewer  identity.Principal
+	coder     identity.Principal
+	revBot    identity.Principal
+	threadID  id.ThreadID
+}
+
+func newTurnTestEnv(t *testing.T) *turnTestEnv {
+	t.Helper()
+	ctx := context.Background()
+	mem := memory.New()
+	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	clk := &fakeClock{now: now}
+	ids := &seqIDSource{}
+
+	// Seed tenant, project, memberships, services, and an open thread.
+	if _, err := mem.Execute(ctx, tenancy.Scope{TenantID: "tenant-1"}, store.Unit{
+		Writes: []store.Write{
+			{Table: "tenants", ID: "tenant-1", Insert: true, Values: map[string]any{"name": "Acme", "version": int64(1), "derivation_key": []byte(`{"version":1}`), "created_at": now}},
+			{Table: "projects", ID: "proj-1", Insert: true, Values: map[string]any{"name": "App", "version": int64(1), "created_at": now}},
+		},
+	}); err != nil {
+		t.Fatalf("seed tenant/project: %v", err)
+	}
+	if _, err := mem.Execute(ctx, scope, store.Unit{
+		Writes: []store.Write{
+			{Table: "memberships", ID: "m-alice", Insert: true, Values: map[string]any{"principal_id": "alice", "roles": []byte(`["engineer"]`), "version": int64(1), "created_at": now}},
+			{Table: "memberships", ID: "m-bob", Insert: true, Values: map[string]any{"principal_id": "bob", "roles": []byte(`["operator"]`), "version": int64(1), "created_at": now}},
+			{Table: "memberships", ID: "m-viewer", Insert: true, Values: map[string]any{"principal_id": "viewer", "roles": []byte(`["viewer"]`), "version": int64(1), "created_at": now}},
+			{Table: "memberships", ID: "m-rev", Insert: true, Values: map[string]any{"principal_id": "reviewer", "roles": []byte(`["reviewer"]`), "version": int64(1), "created_at": now}},
+			{Table: "services", ID: "coder", Insert: true, Values: map[string]any{"name": "coder", "state": "enabled", "roles": []byte(`[]`), "capabilities": []byte(`["agent"]`), "version": int64(1), "created_at": now}},
+			{Table: "services", ID: "reviewer-bot", Insert: true, Values: map[string]any{"name": "reviewer-bot", "state": "enabled", "roles": []byte(`[]`), "capabilities": []byte(`["agent"]`), "version": int64(1), "created_at": now}},
+			{Table: "services", ID: "git-svc", Insert: true, Values: map[string]any{"name": "git-svc", "state": "enabled", "roles": []byte(`[]`), "capabilities": []byte(`[]`), "version": int64(1), "created_at": now}},
+			{Table: "services", ID: "disabled-bot", Insert: true, Values: map[string]any{"name": "disabled-bot", "state": "disabled", "roles": []byte(`[]`), "capabilities": []byte(`["agent"]`), "version": int64(1), "created_at": now}},
+			{Table: "threads", ID: "thr-1", Insert: true, Values: map[string]any{
+				"content_version": int64(1), "lifecycle_version": int64(1), "state": "open",
+				"initiator_id": "alice", "title": "Fix CI", "next_admission_seq": int64(0),
+				"plan_revision": int64(0), "last_activity_at": now, "created_at": now,
+			}},
+		},
+	}); err != nil {
+		t.Fatalf("seed project data: %v", err)
+	}
+
+	idAdapter, err := identitystore.New(identitystore.Config{Executor: mem, Scanner: mem, Clock: clk})
+	if err != nil {
+		t.Fatalf("identitystore.New: %v", err)
+	}
+	turnStore, err := work.NewTurns(mem, mem, func(context.Context) ([]tenancy.Scope, error) {
+		return []tenancy.Scope{scope}, nil
+	})
+	if err != nil {
+		t.Fatalf("work.NewTurns: %v", err)
+	}
+	svc, err := turn.NewService(turn.ServiceConfig{
+		Store:     turnStore,
+		Services:  idAdapter,
+		Authority: idAdapter,
+		Clock:     clk,
+		IDs:       ids,
+	})
+	if err != nil {
+		t.Fatalf("turn.NewService: %v", err)
+	}
+
+	return &turnTestEnv{
+		t:         t,
+		scope:     scope,
+		mem:       mem,
+		clock:     clk,
+		ids:       ids,
+		turnStore: turnStore,
+		svc:       svc,
+		alice:     identity.Principal{ID: "alice", Kind: identity.KindHuman, Scope: scope, Roles: []tenancy.Role{tenancy.RoleEngineer}, Enabled: true},
+		bob:       identity.Principal{ID: "bob", Kind: identity.KindHuman, Scope: scope, Roles: []tenancy.Role{tenancy.RoleOperator}, Enabled: true},
+		viewer:    identity.Principal{ID: "viewer", Kind: identity.KindHuman, Scope: scope, Roles: []tenancy.Role{tenancy.RoleViewer}, Enabled: true},
+		reviewer:  identity.Principal{ID: "reviewer", Kind: identity.KindHuman, Scope: scope, Roles: []tenancy.Role{tenancy.RoleReviewer}, Enabled: true},
+		coder:     identity.Principal{ID: "coder", Kind: identity.KindService, Scope: scope, Enabled: true},
+		revBot:    identity.Principal{ID: "reviewer-bot", Kind: identity.KindService, Scope: scope, Enabled: true},
+		threadID:  "thr-1",
+	}
+}
+
+func (e *turnTestEnv) admitAndConfirm(actor identity.Principal, frameID string, mentions []string, body string, meta map[string]string) turn.AdmitResult {
+	e.t.Helper()
+	ctx := context.Background()
+	author, err := thread.FormatAuthor(actor)
+	if err != nil {
+		e.t.Fatalf("FormatAuthor: %v", err)
+	}
+	res, err := e.svc.AdmitFrame(ctx, turn.AdmitFrameCommand{
+		Actor:    actor,
+		Scope:    e.scope,
+		ThreadID: e.threadID,
+		Frame: thread.Frame{
+			ID:       frameID,
+			TS:       e.clock.Now(),
+			Kind:     thread.KindChat,
+			Author:   author,
+			Mentions: mentions,
+			Body:     body,
+			Meta:     meta,
+		},
+	})
+	if err != nil {
+		e.t.Fatalf("AdmitFrame(%s): %v", frameID, err)
+	}
+	dlv, found, err := e.turnStore.GetDeliveryByFrame(ctx, e.scope, e.threadID, frameID)
+	if err != nil || !found {
+		e.t.Fatalf("GetDeliveryByFrame(%s) = (%v, %v)", frameID, found, err)
+	}
+	if dlv.State == turn.DeliveryStatePending {
+		if err := e.svc.MarkDelivered(ctx, dlv, dlv.AdmissionOrder); err != nil {
+			e.t.Fatalf("MarkDelivered(%s): %v", frameID, err)
+		}
+	}
+	return res
+}
+
+func TestTurnParallelAdmissionQueueLimitsIdempotencyAndRefusals(t *testing.T) {
+	e := newTurnTestEnv(t)
+	ctx := context.Background()
+
+	// 1. Multi-agent mention: coder + reviewer-bot queued, git-svc (non-agent) and disabled-bot unavailable.
+	res := e.admitAndConfirm(e.alice, "frm-1", []string{"@service/coder", "service/reviewer-bot", "service/git-svc", "service/disabled-bot", "service/coder"}, "Why did CI fail?", nil)
+	if len(res.Turns) != 4 {
+		t.Fatalf("outcomes = %+v; want 4 deduplicated targets", res.Turns)
+	}
+	if res.Turns[0].ServiceID != "coder" || res.Turns[0].Status != api.ThreadTurnStatusQueued || res.Turns[0].TurnID == "" {
+		t.Fatalf("outcome[0] = %+v; want coder queued", res.Turns[0])
+	}
+	if res.Turns[1].ServiceID != "reviewer-bot" || res.Turns[1].Status != api.ThreadTurnStatusQueued || res.Turns[1].TurnID == "" {
+		t.Fatalf("outcome[1] = %+v; want reviewer-bot queued", res.Turns[1])
+	}
+	if res.Turns[2].ServiceID != "git-svc" || res.Turns[2].Status != api.ThreadTurnStatusUnavailable {
+		t.Fatalf("outcome[2] = %+v; want git-svc unavailable (non-agent integration)", res.Turns[2])
+	}
+	if res.Turns[3].ServiceID != "disabled-bot" || res.Turns[3].Status != api.ThreadTurnStatusUnavailable {
+		t.Fatalf("outcome[3] = %+v; want disabled-bot unavailable", res.Turns[3])
+	}
+
+	// 2. Both coder and reviewer-bot can claim and run concurrently!
+	c1, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: turn.TurnID(res.Turns[0].TurnID), ClaimNonce: "worker-a-nonce-0123456789abcdef0123456789"})
+	if err != nil {
+		t.Fatalf("claim coder: %v", err)
+	}
+	r1, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.revBot, Scope: e.scope, TurnID: turn.TurnID(res.Turns[1].TurnID)})
+	if err != nil {
+		t.Fatalf("claim reviewer-bot: %v", err)
+	}
+	if c1.Turn.State != turn.StateRunning || r1.Turn.State != turn.StateRunning {
+		t.Fatalf("both agents must run concurrently: coder=%s reviewer=%s", c1.Turn.State, r1.Turn.State)
+	}
+
+	// Safe lost-response claim retry with same claim_nonce returns exact token without incrementing attempt!
+	c1Retry, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: c1.Turn.ID, ClaimNonce: "worker-a-nonce-0123456789abcdef0123456789"})
+	if err != nil {
+		t.Fatalf("claim retry: %v", err)
+	}
+	if c1Retry.ClaimToken != c1.ClaimToken || c1Retry.Turn.Attempt != 1 {
+		t.Fatalf("claim retry = (attempt=%d, sameToken=%v); want (1, true)", c1Retry.Turn.Attempt, c1Retry.ClaimToken == c1.ClaimToken)
+	}
+
+	// 3. Queue boundary: 1 running + up to 5 queued per (thread, service).
+	for i := 1; i <= 5; i++ {
+		q := e.admitAndConfirm(e.alice, fmt.Sprintf("frm-q-%d", i), []string{"service/coder"}, fmt.Sprintf("Follow-up %d", i), nil)
+		if len(q.Turns) != 1 || q.Turns[0].Status != api.ThreadTurnStatusQueued {
+			t.Fatalf("queued #%d = %+v; want queued", i, q.Turns)
+		}
+	}
+	// 6th queued for coder gets queue_full, while reviewer-bot in the SAME frame still succeeds!
+	partial := e.admitAndConfirm(e.alice, "frm-q-6", []string{"service/coder", "service/reviewer-bot"}, "Partial overflow", nil)
+	if partial.Turns[0].Status != api.ThreadTurnStatusQueueFull || partial.Turns[1].Status != api.ThreadTurnStatusQueued {
+		t.Fatalf("partial refusal = %+v; want coder=queue_full, reviewer-bot=queued", partial.Turns)
+	}
+
+	// 4. Idempotent replay after partial refusal returns original outcomes without re-evaluating!
+	replay, err := e.svc.AdmitFrame(ctx, turn.AdmitFrameCommand{
+		Actor:    e.alice,
+		Scope:    e.scope,
+		ThreadID: e.threadID,
+		Frame: thread.Frame{
+			ID:       "frm-q-6",
+			TS:       e.clock.Now(),
+			Kind:     thread.KindChat,
+			Author:   "human/alice",
+			Mentions: []string{"service/coder", "service/reviewer-bot"},
+			Body:     "Partial overflow",
+		},
+	})
+	if err != nil {
+		t.Fatalf("replay frm-q-6: %v", err)
+	}
+	if !replay.Replayed || replay.Turns[0].Status != api.ThreadTurnStatusQueueFull || replay.Turns[1].TurnID != partial.Turns[1].TurnID {
+		t.Fatalf("replay = %+v; want exact original outcomes", replay)
+	}
+
+	// Changed body or different actor reusing occupied frame ID is refused!
+	if _, err := e.svc.AdmitFrame(ctx, turn.AdmitFrameCommand{
+		Actor:    e.alice,
+		Scope:    e.scope,
+		ThreadID: e.threadID,
+		Frame: thread.Frame{
+			ID:       "frm-q-6",
+			TS:       e.clock.Now(),
+			Kind:     thread.KindChat,
+			Author:   "human/alice",
+			Mentions: []string{"service/coder"},
+			Body:     "Mutated body",
+		},
+	}); err == nil {
+		t.Fatal("mutated body reusing frame id unexpectedly succeeded")
+	} else if class, _ := fault.ClassOf(err); class != fault.ChangedIdempotencyContent {
+		t.Fatalf("mutated body err = %v; want changed_idempotency_content", err)
+	}
+
+	// 5. Mode smuggling (implement/fix) rejected on chat path.
+	for _, forbiddenMode := range []string{"implement", "fix"} {
+		_, err := e.svc.AdmitFrame(ctx, turn.AdmitFrameCommand{
+			Actor:    e.alice,
+			Scope:    e.scope,
+			ThreadID: e.threadID,
+			Frame: thread.Frame{
+				ID:       "frm-smuggle-" + forbiddenMode,
+				TS:       e.clock.Now(),
+				Kind:     thread.KindChat,
+				Author:   "human/alice",
+				Mentions: []string{"service/coder"},
+				Body:     "smuggle",
+				Meta:     map[string]string{"mode": forbiddenMode},
+			},
+		})
+		if class, _ := fault.ClassOf(err); class != fault.InvalidInput {
+			t.Fatalf("mode %q err = %v; want invalid_input", forbiddenMode, err)
+		}
+	}
+
+	// 6. Reviewer can post chat frame, but lacks agent.invoke -> frame committed with targets denied.
+	revRes := e.admitAndConfirm(e.reviewer, "frm-rev-1", []string{"service/coder"}, "Hello from reviewer", nil)
+	if len(revRes.Turns) != 1 || revRes.Turns[0].Status != api.ThreadTurnStatusDenied {
+		t.Fatalf("reviewer invoke outcome = %+v; want denied", revRes.Turns)
+	}
+}
+
+func TestTurnFencingHeartbeatReclaimCancelControlAndReaping(t *testing.T) {
+	e := newTurnTestEnv(t)
+	ctx := context.Background()
+
+	// Admit two sequential turns for coder: t1 and t2.
+	a1 := e.admitAndConfirm(e.alice, "frm-a1", []string{"service/coder"}, "First question", nil)
+	a2 := e.admitAndConfirm(e.alice, "frm-a2", []string{"service/coder"}, "Second follow-up", nil)
+	t1ID := turn.TurnID(a1.Turns[0].TurnID)
+	t2ID := turn.TurnID(a2.Turns[0].TurnID)
+
+	// Follower t2 CANNOT be claimed before FIFO head t1!
+	if _, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: t2ID}); err == nil {
+		t.Fatal("FIFO follower t2 was claimed ahead of head t1")
+	}
+
+	// Worker 1 claims t1.
+	claim1, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: t1ID})
+	if err != nil {
+		t.Fatalf("claim t1: %v", err)
+	}
+
+	// Heartbeat extends lease and does NOT invalidate in-flight completion!
+	e.clock.Advance(20 * time.Second)
+	hb, err := e.svc.Heartbeat(ctx, turn.HeartbeatCommand{
+		Actor:      e.coder,
+		Scope:      e.scope,
+		TurnID:     t1ID,
+		Attempt:    claim1.Turn.Attempt,
+		ClaimToken: claim1.ClaimToken,
+	})
+	if err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	if !hb.LeaseExpiresAt.After(claim1.Turn.LeaseExpiresAt.Add(10 * time.Second)) {
+		t.Fatalf("heartbeat did not extend lease: before=%v after=%v", claim1.Turn.LeaseExpiresAt, hb.LeaseExpiresAt)
+	}
+
+	// Steer directive requires agent.invoke (alice allowed, bob/operator denied).
+	if _, err := e.svc.Control(ctx, turn.ControlCommand{Actor: e.bob, Scope: e.scope, TurnID: t1ID, Intent: "steer", Body: "nope"}); err == nil {
+		t.Fatal("operator without agent.invoke was allowed to steer")
+	}
+	steered, err := e.svc.Control(ctx, turn.ControlCommand{Actor: e.alice, Scope: e.scope, TurnID: t1ID, Intent: "steer", Body: "Check auth tests too"})
+	if err != nil {
+		t.Fatalf("steer by alice: %v", err)
+	}
+	if steered.ControlDirective == nil || steered.ControlDirective.Seq != 1 || steered.ControlDirective.Body != "Check auth tests too" {
+		t.Fatalf("steered directive = %+v", steered.ControlDirective)
+	}
+
+	// Advance past lease expiry so Worker 1 crashes; follower t2 STILL cannot overtake crashed head t1!
+	e.clock.Advance(50 * time.Second)
+	if _, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: t2ID}); err == nil {
+		t.Fatal("follower t2 overtook crashed head t1")
+	}
+	claimable, err := e.svc.ListClaimableForService(ctx, e.scope, "coder", 10)
+	if err != nil || len(claimable) != 1 || claimable[0].Turn.ID != t1ID || !claimable[0].Reclaim {
+		t.Fatalf("ListClaimableForService = (%+v, %v); want reclaimable head t1", claimable, err)
+	}
+
+	// Worker 2 reclaims t1 (attempt=2, new claim token).
+	claim2, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: t1ID})
+	if err != nil {
+		t.Fatalf("reclaim t1: %v", err)
+	}
+	if claim2.Turn.Attempt != 2 || claim2.ClaimToken == claim1.ClaimToken {
+		t.Fatalf("reclaim = (attempt=%d, sameToken=%v); want (2, false)", claim2.Turn.Attempt, claim2.ClaimToken == claim1.ClaimToken)
+	}
+
+	// Stale Worker 1 is fenced from heartbeat, VerifyActiveClaim, and complete!
+	if _, err := e.svc.Heartbeat(ctx, turn.HeartbeatCommand{Actor: e.coder, Scope: e.scope, TurnID: t1ID, Attempt: 1, ClaimToken: claim1.ClaimToken}); err == nil {
+		t.Fatal("stale worker 1 heartbeat unexpectedly succeeded")
+	}
+	if _, err := e.svc.VerifyActiveClaim(ctx, e.coder, e.scope, t1ID, claim1.ClaimToken); err == nil {
+		t.Fatal("stale worker 1 proxy claim unexpectedly succeeded")
+	}
+	if _, err := e.svc.Complete(ctx, turn.CompleteCommand{Actor: e.coder, Scope: e.scope, TurnID: t1ID, Attempt: 1, ClaimToken: claim1.ClaimToken, Body: "stale reply"}); err == nil {
+		t.Fatal("stale worker 1 complete unexpectedly succeeded")
+	}
+
+	// Worker 2 completes t1 even after a heartbeat bumped version!
+	if _, err := e.svc.Heartbeat(ctx, turn.HeartbeatCommand{Actor: e.coder, Scope: e.scope, TurnID: t1ID, Attempt: 2, ClaimToken: claim2.ClaimToken}); err != nil {
+		t.Fatalf("worker 2 heartbeat: %v", err)
+	}
+	done1, err := e.svc.Complete(ctx, turn.CompleteCommand{
+		Actor:      e.coder,
+		Scope:      e.scope,
+		TurnID:     t1ID,
+		Attempt:    2,
+		ClaimToken: claim2.ClaimToken,
+		Body:       "CI failed because of missing mock setup.",
+		ToolSummaries: []api.ThreadToolSummary{
+			{Name: "read_file", Detail: "auth_test.go", Status: "ok", DurationMS: 12},
+		},
+	})
+	if err != nil {
+		t.Fatalf("worker 2 complete: %v", err)
+	}
+	if done1.State != turn.StateDone || done1.ReplyFrameID != turn.ReplyFrameIDFor(t1ID) {
+		t.Fatalf("done1 = %+v", done1)
+	}
+
+	// Now t2 is claimable! Claim t2, then test Bob (operator) cancelling t2 vs late completion.
+	c2, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: t2ID})
+	if err != nil {
+		t.Fatalf("claim t2: %v", err)
+	}
+	// Viewer cannot cancel someone else's turn.
+	if _, err := e.svc.Cancel(ctx, turn.CancelCommand{Actor: e.viewer, Scope: e.scope, TurnID: t2ID}); err == nil {
+		t.Fatal("viewer was allowed to cancel alice's turn")
+	}
+	// Bob (operator) cancels t2.
+	cancelled, err := e.svc.Cancel(ctx, turn.CancelCommand{Actor: e.bob, Scope: e.scope, TurnID: t2ID, Reason: "operator stop"})
+	if err != nil || cancelled.State != turn.StateCancelled {
+		t.Fatalf("bob cancel t2 = (%+v, %v)", cancelled, err)
+	}
+	// Late completion by worker MUST fail and NEVER create a reply delivery!
+	if _, err := e.svc.Complete(ctx, turn.CompleteCommand{Actor: e.coder, Scope: e.scope, TurnID: t2ID, Attempt: c2.Turn.Attempt, ClaimToken: c2.ClaimToken, Body: "late"}); err == nil {
+		t.Fatal("late completion after cancel unexpectedly succeeded")
+	}
+	if _, found, _ := e.turnStore.GetDeliveryByFrame(ctx, e.scope, e.threadID, turn.ReplyFrameIDFor(t2ID)); found {
+		t.Fatal("cancelled turn must not stage a reply delivery")
+	}
+
+	// Budget exhaustion failure is ALWAYS terminal (never retried as transient).
+	a3 := e.admitAndConfirm(e.alice, "frm-a3", []string{"service/coder"}, "Budget test", nil)
+	t3ID := turn.TurnID(a3.Turns[0].TurnID)
+	c3, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: t3ID})
+	if err != nil {
+		t.Fatalf("claim t3: %v", err)
+	}
+	f3, err := e.svc.Fail(ctx, turn.FailCommand{
+		Actor:      e.coder,
+		Scope:      e.scope,
+		TurnID:     t3ID,
+		Attempt:    c3.Turn.Attempt,
+		ClaimToken: c3.ClaimToken,
+		Code:       "budget_exceeded",
+		Reason:     "thread 30-day token budget reached",
+		Retryable:  true, // even if caller sets retryable=true, budget_exceeded must be terminal!
+	})
+	if err != nil || f3.State != turn.StateFailed {
+		t.Fatalf("budget fail = (%+v, %v); want terminal failed", f3, err)
+	}
+
+	// Deadline reaping sweeps queued turns with no worker online and without NATS.
+	a4 := e.admitAndConfirm(e.alice, "frm-a4", []string{"service/coder"}, "Will expire", nil)
+	t4ID := turn.TurnID(a4.Turns[0].TurnID)
+	e.clock.Advance(35 * time.Minute)
+	reaped, err := e.svc.ReapExpired(ctx)
+	if err != nil || reaped != 1 {
+		t.Fatalf("ReapExpired = (%d, %v); want (1, nil)", reaped, err)
+	}
+	t4, err := e.svc.Read(ctx, e.scope, t4ID)
+	if err != nil || t4.State != turn.StateExpired {
+		t.Fatalf("t4 after reap = (%+v, %v); want expired", t4, err)
+	}
+}
