@@ -786,32 +786,37 @@ func (lw *lockedWriter) Println(args ...any) {
 	_, _ = fmt.Fprintln(lw.w, args...)
 }
 
-type sseEventItem struct {
-	event api.StreamEvent
+type streamItem[T any] struct {
+	event T
 	err   error
 }
 
-// eventStreamPump wraps a client.EventStream in a dedicated background reader
+type nextCloseStream[T any] interface {
+	Next(context.Context) (T, error)
+	Close() error
+}
+
+// streamPump wraps a Next/Close stream in a dedicated background reader
 // goroutine with deterministic cancellation and leak-free shutdown via Close.
-type eventStreamPump struct {
+type streamPump[T any] struct {
 	cancel    context.CancelFunc
-	stream    client.EventStream
-	events    chan sseEventItem
+	stream    nextCloseStream[T]
+	events    chan streamItem[T]
 	wg        sync.WaitGroup
 	closeOnce sync.Once
 }
 
-func startEventStreamPump(parentCtx context.Context, transport client.Transport, req client.EventStreamRequest) (*eventStreamPump, error) {
+func startStreamPump[T any](parentCtx context.Context, open func(context.Context) (nextCloseStream[T], error)) (*streamPump[T], error) {
 	streamCtx, cancel := context.WithCancel(parentCtx)
-	stream, err := openProjectEventStream(streamCtx, transport, req)
+	stream, err := open(streamCtx)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	pump := &eventStreamPump{
+	pump := &streamPump[T]{
 		cancel: cancel,
 		stream: stream,
-		events: make(chan sseEventItem, 64),
+		events: make(chan streamItem[T], 64),
 	}
 	pump.wg.Add(1)
 	go func() {
@@ -821,13 +826,13 @@ func startEventStreamPump(parentCtx context.Context, transport client.Transport,
 			evt, nextErr := stream.Next(streamCtx)
 			if nextErr != nil {
 				select {
-				case pump.events <- sseEventItem{err: nextErr}:
+				case pump.events <- streamItem[T]{err: nextErr}:
 				case <-streamCtx.Done():
 				}
 				return
 			}
 			select {
-			case pump.events <- sseEventItem{event: evt}:
+			case pump.events <- streamItem[T]{event: evt}:
 			case <-streamCtx.Done():
 				return
 			}
@@ -836,11 +841,14 @@ func startEventStreamPump(parentCtx context.Context, transport client.Transport,
 	return pump, nil
 }
 
-func (p *eventStreamPump) Events() <-chan sseEventItem {
+func (p *streamPump[T]) Events() <-chan streamItem[T] {
+	if p == nil {
+		return nil
+	}
 	return p.events
 }
 
-func (p *eventStreamPump) Close() {
+func (p *streamPump[T]) Close() {
 	if p == nil {
 		return
 	}
@@ -853,73 +861,18 @@ func (p *eventStreamPump) Close() {
 	})
 }
 
-type threadStreamItem struct {
-	event client.ThreadStreamEvent
-	err   error
-}
+type eventStreamPump = streamPump[api.StreamEvent]
+type threadStreamPump = streamPump[client.ThreadStreamEvent]
 
-// threadStreamPump wraps a client.ThreadStream in a dedicated background reader
-// goroutine with deterministic cancellation and leak-free shutdown via Close.
-type threadStreamPump struct {
-	cancel    context.CancelFunc
-	stream    client.ThreadStream
-	events    chan threadStreamItem
-	wg        sync.WaitGroup
-	closeOnce sync.Once
+func startEventStreamPump(parentCtx context.Context, transport client.Transport, req client.EventStreamRequest) (*eventStreamPump, error) {
+	return startStreamPump(parentCtx, func(ctx context.Context) (nextCloseStream[api.StreamEvent], error) {
+		return openProjectEventStream(ctx, transport, req)
+	})
 }
 
 func startThreadStreamPump(parentCtx context.Context, tc client.ThreadClient, req client.ThreadStreamRequest) (*threadStreamPump, error) {
-	streamCtx, cancel := context.WithCancel(parentCtx)
-	stream, err := tc.StreamThread(streamCtx, req)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	pump := &threadStreamPump{
-		cancel: cancel,
-		stream: stream,
-		events: make(chan threadStreamItem, 64),
-	}
-	pump.wg.Add(1)
-	go func() {
-		defer pump.wg.Done()
-		defer close(pump.events)
-		for {
-			evt, nextErr := stream.Next(streamCtx)
-			if nextErr != nil {
-				select {
-				case pump.events <- threadStreamItem{err: nextErr}:
-				case <-streamCtx.Done():
-				}
-				return
-			}
-			select {
-			case pump.events <- threadStreamItem{event: evt}:
-			case <-streamCtx.Done():
-				return
-			}
-		}
-	}()
-	return pump, nil
-}
-
-func (p *threadStreamPump) Events() <-chan threadStreamItem {
-	if p == nil {
-		return nil
-	}
-	return p.events
-}
-
-func (p *threadStreamPump) Close() {
-	if p == nil {
-		return
-	}
-	p.closeOnce.Do(func() {
-		p.cancel()
-		if p.stream != nil {
-			_ = p.stream.Close()
-		}
-		p.wg.Wait()
+	return startStreamPump(parentCtx, func(ctx context.Context) (nextCloseStream[client.ThreadStreamEvent], error) {
+		return tc.StreamThread(ctx, req)
 	})
 }
 
