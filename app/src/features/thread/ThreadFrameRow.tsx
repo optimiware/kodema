@@ -630,9 +630,18 @@ export function ThreadFrameRow({
           )}
 
           {frame.pending && !frame.failed && (
-            <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground italic">
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 text-[11px] italic",
+                frame.deliveryStatus === "pending"
+                  ? "text-amber-300"
+                  : "text-muted-foreground",
+              )}
+            >
               <Loader2 className="size-3 animate-spin" />
-              sending…
+              {frame.deliveryStatus === "pending"
+                ? "pending delivery…"
+                : "sending…"}
             </span>
           )}
 

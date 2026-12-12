@@ -591,30 +591,31 @@ type SandboxCommitter interface {
 // AdapterConfig is the complete configuration for one project-scoped universal
 // harness service adapter.
 type AdapterConfig struct {
-	Kind                servicekit.ServiceKind
-	ServiceID           id.PrincipalID
-	TenantID            id.TenantID
-	ProjectID           id.ProjectID
-	ExecutionMode       ExecutionMode
-	Sandbox             SandboxConfig
-	Handler             api.Handler
-	Stream              client.EventStreamer
-	Thread              client.ThreadClient
-	Events              servicekit.EventSource
-	Driver              Driver
-	Store               StateStore
-	Worktrees           WorktreeManager
-	Sandboxes           SandboxManager
-	Proxy               *LLMProxy
-	PerTurnProxyRouting bool
-	SandboxRoundTripper http.RoundTripper
-	Clock               servicekit.Clock
-	RescanInterval      time.Duration
-	MaxConcurrentTurns  int
-	MaxTurnAttempts     int
-	Model               string
-	Agent               string
-	Logger              *slog.Logger
+	Kind                  servicekit.ServiceKind
+	ServiceID             id.PrincipalID
+	TenantID              id.TenantID
+	ProjectID             id.ProjectID
+	ExecutionMode         ExecutionMode
+	Sandbox               SandboxConfig
+	Handler               api.Handler
+	Stream                client.EventStreamer
+	Thread                client.ThreadClient
+	Events                servicekit.EventSource
+	Driver                Driver
+	Store                 StateStore
+	Worktrees             WorktreeManager
+	Sandboxes             SandboxManager
+	Proxy                 *LLMProxy
+	PerTurnProxyRouting   bool
+	SandboxRoundTripper   http.RoundTripper
+	Clock                 servicekit.Clock
+	RescanInterval        time.Duration
+	TurnHeartbeatInterval time.Duration
+	MaxConcurrentTurns    int
+	MaxTurnAttempts       int
+	Model                 string
+	Agent                 string
+	Logger                *slog.Logger
 }
 
 func validSandboxImage(image string) bool {

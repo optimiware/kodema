@@ -13,7 +13,6 @@ import (
 	"github.com/optimiware/kodema/internal/adapter/store/units/work"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/identity"
-	"github.com/optimiware/kodema/internal/control/kv"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
@@ -42,10 +41,6 @@ func TestThreadEmitter_ExecutionActionRequestAndSettlementEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("work.NewTask: %v", err)
 	}
-	kvBackend, err := kv.NewStoreBackend(mem)
-	if err != nil {
-		t.Fatalf("kv.NewStoreBackend: %v", err)
-	}
 	bus := newInMemoryThreadBus(clock)
 	defer func() { _ = bus.Close(ctx) }()
 
@@ -57,7 +52,6 @@ func TestThreadEmitter_ExecutionActionRequestAndSettlementEvents(t *testing.T) {
 		Bus:   bus,
 		Tasks: taskAdapter,
 		Store: mem,
-		KV:    kvBackend,
 		Clock: clock,
 	})
 	if err != nil {

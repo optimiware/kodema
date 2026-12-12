@@ -257,11 +257,11 @@ func (s *Service) AdmitFrame(ctx context.Context, cmd AdmitFrameCommand) (AdmitR
 					}
 				}
 			} else {
-				// Load current active/queued turns in this thread to evaluate per-lane queue bounds.
+				// Load all current active/queued turns in this thread to evaluate per-lane queue bounds.
 				activeTurns, err := s.store.ListTurns(ctx, cmd.Scope, ListFilter{
 					ThreadID:   cmd.ThreadID,
 					ActiveOnly: true,
-					Limit:      500,
+					IncludeAll: true,
 				})
 				if err != nil {
 					return AdmitResult{}, err
@@ -448,7 +448,7 @@ func replayDelivery(existing Delivery, actorID id.PrincipalID, contentHash [32]b
 		return AdmitResult{}, fault.New(fault.ChangedIdempotencyContent, "frame id is already occupied by a different actor or payload")
 	}
 	status := api.ThreadDeliveryStatusPending
-	if existing.State == DeliveryStateDelivered {
+	if existing.State == DeliveryStateDelivered || (existing.State == DeliveryStatePurged && existing.BrokerSeq > 0) {
 		status = api.ThreadDeliveryStatusDelivered
 	}
 	return AdmitResult{
@@ -553,8 +553,11 @@ func (s *Service) Read(ctx context.Context, scope tenancy.Scope, turnID TurnID) 
 	return t, nil
 }
 
-// ListForThread returns a bounded list of active/queued (or all) turns for one
-// thread without exposing claim hashes.
+// ListForThread returns a bounded list of active/queued (or recent + active)
+// turns for one thread in ascending admission order without exposing claim
+// hashes. When activeOnly is false and more than limit turns exist, all active
+// turns are retained alongside the most recent terminal turns so long-lived
+// threads never hide active or recent runs behind older history.
 func (s *Service) ListForThread(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, activeOnly bool, limit int) ([]Turn, error) {
 	if err := validateProjectScope(scope); err != nil {
 		return nil, err
@@ -565,18 +568,68 @@ func (s *Service) ListForThread(ctx context.Context, scope tenancy.Scope, thread
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	turns, err := s.store.ListTurns(ctx, scope, ListFilter{
+	if activeOnly {
+		turns, err := s.store.ListTurns(ctx, scope, ListFilter{
+			ThreadID:   threadID,
+			ActiveOnly: true,
+			Limit:      limit,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for i := range turns {
+			turns[i].ClaimTokenHash = nil
+		}
+		return turns, nil
+	}
+	allTurns, err := s.store.ListTurns(ctx, scope, ListFilter{
 		ThreadID:   threadID,
-		ActiveOnly: activeOnly,
-		Limit:      limit,
+		IncludeAll: true,
 	})
 	if err != nil {
 		return nil, err
+	}
+	var turns []Turn
+	if len(allTurns) <= limit {
+		turns = allTurns
+	} else {
+		var active []Turn
+		var terminal []Turn
+		for _, tr := range allTurns {
+			if tr.State.Terminal() {
+				terminal = append(terminal, tr)
+			} else {
+				active = append(active, tr)
+			}
+		}
+		if len(active) >= limit {
+			turns = active[len(active)-limit:]
+		} else {
+			keepTerm := limit - len(active)
+			if len(terminal) > keepTerm {
+				terminal = terminal[len(terminal)-keepTerm:]
+			}
+			turns = make([]Turn, 0, len(active)+len(terminal))
+			turns = append(turns, active...)
+			turns = append(turns, terminal...)
+			slices.SortFunc(turns, compareTurnsByAdmissionOrder)
+		}
 	}
 	for i := range turns {
 		turns[i].ClaimTokenHash = nil
 	}
 	return turns, nil
+}
+
+// compareTurnsByAdmissionOrder orders turns in ascending (AdmissionSeq, ID) FIFO order.
+func compareTurnsByAdmissionOrder(a, b Turn) int {
+	if a.AdmissionSeq != b.AdmissionSeq {
+		if a.AdmissionSeq < b.AdmissionSeq {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(string(a.ID), string(b.ID))
 }
 
 // ListClaimableForService returns the FIFO head (or reclaimable expired-lease
@@ -597,33 +650,48 @@ func (s *Service) ListClaimableForService(ctx context.Context, scope tenancy.Sco
 	active, err := s.store.ListTurns(ctx, scope, ListFilter{
 		ServiceID:  serviceID,
 		ActiveOnly: true,
-		Limit:      500,
+		IncludeAll: true,
 	})
 	if err != nil {
 		return nil, err
 	}
-	// Group by thread_id, preserving admission_seq ascending order.
-	byThread := make(map[id.ThreadID][]Turn)
-	var threadOrder []id.ThreadID
+	return SelectClaimableLanes(active, now, s.maxAttempts, limit, func(tid id.ThreadID, sid service.ServiceID) (bool, error) {
+		return s.store.HasPendingReplyDelivery(ctx, scope, tid, sid)
+	})
+}
+
+// SelectClaimableLanes applies the per-(thread, service) FIFO lane claimability
+// rule across active turns, ignoring terminal rows and scrubbing ClaimTokenHash.
+// When limit > 0, selection stops after limit turns; limit <= 0 returns all.
+func SelectClaimableLanes(
+	active []Turn,
+	now time.Time,
+	maxAttempts int,
+	limit int,
+	hasPendingReply func(id.ThreadID, service.ServiceID) (bool, error),
+) ([]ClaimableTurn, error) {
+	type laneKey struct {
+		threadID  id.ThreadID
+		serviceID service.ServiceID
+	}
+	// Group by (thread_id, service_id), preserving first-seen lane order.
+	byLane := make(map[laneKey][]Turn)
+	var laneOrder []laneKey
 	for _, t := range active {
-		if _, seen := byThread[t.ThreadID]; !seen {
-			threadOrder = append(threadOrder, t.ThreadID)
+		if t.State.Terminal() {
+			continue
 		}
-		byThread[t.ThreadID] = append(byThread[t.ThreadID], t)
+		key := laneKey{threadID: t.ThreadID, serviceID: t.ServiceID}
+		if _, seen := byLane[key]; !seen {
+			laneOrder = append(laneOrder, key)
+		}
+		byLane[key] = append(byLane[key], t)
 	}
 
 	var claimable []ClaimableTurn
-	for _, tid := range threadOrder {
-		lane := byThread[tid]
-		slices.SortFunc(lane, func(a, b Turn) int {
-			if a.AdmissionSeq < b.AdmissionSeq {
-				return -1
-			}
-			if a.AdmissionSeq > b.AdmissionSeq {
-				return 1
-			}
-			return strings.Compare(string(a.ID), string(b.ID))
-		})
+	for _, key := range laneOrder {
+		lane := byLane[key]
+		slices.SortFunc(lane, compareTurnsByAdmissionOrder)
 		// Check if any turn in this lane is currently running.
 		var running *Turn
 		for i := range lane {
@@ -634,26 +702,37 @@ func (s *Service) ListClaimableForService(ctx context.Context, scope tenancy.Sco
 		}
 		if running != nil {
 			if running.LeaseExpiresAt != nil && !now.Before(*running.LeaseExpiresAt) &&
-				now.Before(running.Deadline) && running.Attempt < s.maxAttempts {
+				now.Before(running.Deadline) && running.Attempt < maxAttempts {
 				c := *running
 				c.ClaimTokenHash = nil
 				claimable = append(claimable, ClaimableTurn{Turn: c, Reclaim: true})
+				if limit > 0 && len(claimable) >= limit {
+					break
+				}
 			}
 			continue
 		}
 		// No running turn: only the FIFO head (lowest admission_seq) may be claimed,
-		// and only once its input frame is confirmed in the room and deadline has not elapsed.
+		// and only once its input frame is confirmed in the room, no preceding
+		// completed turn's reply delivery is still pending in this lane, and its
+		// deadline has not elapsed.
 		head := lane[0]
 		if head.State == StateQueued && head.InputConfirmed && now.Before(head.Deadline) {
+			if hasPendingReply != nil {
+				pendingReply, err := hasPendingReply(head.ThreadID, head.ServiceID)
+				if err != nil {
+					return nil, err
+				}
+				if pendingReply {
+					continue
+				}
+			}
 			head.ClaimTokenHash = nil
 			claimable = append(claimable, ClaimableTurn{Turn: head, Reclaim: false})
+			if limit > 0 && len(claimable) >= limit {
+				break
+			}
 		}
-		if len(claimable) >= limit {
-			break
-		}
-	}
-	if len(claimable) > limit {
-		claimable = claimable[:limit]
 	}
 	return claimable, nil
 }
@@ -698,6 +777,9 @@ func (s *Service) Claim(ctx context.Context, cmd ClaimCommand) (ClaimResult, err
 	}
 	now := s.clock.Now().UTC()
 	if !now.Before(current.Deadline) {
+		if !current.State.Terminal() {
+			_ = s.expireTurn(ctx, current, "deadline_expired", "turn exceeded hard deadline", now)
+		}
 		return ClaimResult{}, fault.New(fault.DeadlineExpired, "turn deadline has expired")
 	}
 
@@ -724,7 +806,7 @@ func (s *Service) Claim(ctx context.Context, cmd ClaimCommand) (ClaimResult, err
 			ThreadID:   current.ThreadID,
 			ServiceID:  current.ServiceID,
 			ActiveOnly: true,
-			Limit:      100,
+			IncludeAll: true,
 		})
 		if err != nil {
 			return ClaimResult{}, err
@@ -739,6 +821,16 @@ func (s *Service) Claim(ctx context.Context, cmd ClaimCommand) (ClaimResult, err
 			if sibling.State == StateQueued && sibling.AdmissionSeq < current.AdmissionSeq {
 				return ClaimResult{}, fault.New(fault.VersionConflict, "earlier queued turn must be claimed first (FIFO)")
 			}
+		}
+		// Check AFTER active sibling verification so CommitComplete (which
+		// atomically marks the preceding turn done and inserts its pending reply
+		// delivery in one transaction) cannot race past this gate.
+		pendingReply, err := s.store.HasPendingReplyDelivery(ctx, cmd.Scope, current.ThreadID, current.ServiceID)
+		if err != nil {
+			return ClaimResult{}, err
+		}
+		if pendingReply {
+			return ClaimResult{}, fault.New(fault.VersionConflict, "preceding turn reply delivery is still pending")
 		}
 	case StateRunning:
 		if current.LeaseExpiresAt == nil || now.Before(*current.LeaseExpiresAt) {
@@ -1473,7 +1565,7 @@ func (s *Service) VerifyActiveClaim(
 // ReapExpired sweeps queued and running turns whose absolute deadline has
 // elapsed (or whose lease expired after max attempts). Does NOT require NATS.
 func (s *Service) ReapExpired(ctx context.Context) (int, error) {
-	active, err := s.store.ListAllActiveTurns(ctx, 200)
+	active, err := s.store.ListAllActiveTurns(ctx, 0)
 	if err != nil {
 		return 0, err
 	}

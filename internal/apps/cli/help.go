@@ -360,6 +360,7 @@ Interactive commands:
   /chat <msg>                 Post a quiet human-to-human chat frame (no agent turn unless @<service> mentioned)
   /steer <msg>                Send an authorized targeted turn.control steer directive to the active agent turn
   /pause [msg]                Send an authorized targeted turn.control pause directive to end the active agent turn
+  /cancel <turn_id|@svc> [r]  Cancel one exact queued or running turn via turn.cancel without touching sibling turns
   /note <msg>                 Post a durable thread comment only (no agent turn)
   /mode <chat|plan>           Update active conversational turn mode (use /run <pipeline> for implement/fix)
   /run <pipeline> [k=v...]    Run a stored pipeline on the thread and tail progress
@@ -858,27 +859,27 @@ inspects the execution to read its current version and generates an idempotency 
 		usage:   "kodema service <create|list|update|enable|disable|credential> [arguments]",
 		summary: "Manage project or tenant-wide service accounts and service credentials",
 		description: `Subcommands:
-  create      kodema service create <service-id> [--project <id> | --tenant-wide] [--role <r>[,<r>...]]
+  create      kodema service create <service-id> [--project <id> | --tenant-wide] [--role <r>[,<r>...]] [--capability <c>[,<c>...]]
   list        kodema service list [--project <id> | --tenant-wide]
-  update      kodema service update <service-id> [--project <id>] [--role <r>[,<r>...]] [--expected-version <v>]
+  update      kodema service update <service-id> [--project <id>] [--role <r>[,<r>...]] [--capability <c>[,<c>...]] [--expected-version <v>]
   enable      kodema service enable <service-id> [--project <id>] [--expected-version <v>]
   disable     kodema service disable <service-id> [--project <id>] [--expected-version <v>]
   credential  kodema service credential <issue|rotate|revoke> <service-id> [flags]`,
 	},
 	"service create": {
-		usage:       "kodema service create <service-id> [--project <id> | --tenant-wide] [--role <r>[,<r>...]] [--output <table|json>]",
+		usage:       "kodema service create <service-id> [--project <id> | --tenant-wide] [--role <r>[,<r>...]] [--capability <c>[,<c>...]] [--output <table|json>]",
 		summary:     "Create a project or tenant-wide service account",
-		description: `Creates a service account via service.create with an auto-generated idempotency key. Pass --tenant-wide (requires tenant admin) to create a tenant-scoped service account.`,
+		description: `Creates a service account via service.create with an auto-generated idempotency key. Pass --capability agent to allow conversational turn invocations, and --tenant-wide (requires tenant admin) to create a tenant-scoped service account.`,
 	},
 	"service list": {
 		usage:       "kodema service list [--project <id> | --tenant-wide] [--output <table|json>]",
 		summary:     "List project or tenant-wide service accounts",
-		description: `Lists service accounts for --project (or KODEMA_PROJECT / 'kodema use'), or tenant-wide service accounts with --tenant-wide, via service.list.`,
+		description: `Lists service accounts (including roles and capabilities) for --project (or KODEMA_PROJECT / 'kodema use'), or tenant-wide service accounts with --tenant-wide, via service.list.`,
 	},
 	"service update": {
-		usage:       "kodema service update <service-id> [--project <id>] [--role <r>[,<r>...]] [--expected-version <v>]",
-		summary:     "Replace a service account's role set",
-		description: `Updates a service account's roles via service.update. Looks up the current version via service.list when --expected-version is omitted.`,
+		usage:       "kodema service update <service-id> [--project <id>] [--role <r>[,<r>...]] [--capability <c>[,<c>...]] [--expected-version <v>]",
+		summary:     "Update a service account's roles and/or capabilities",
+		description: `Updates a service account's roles and/or capabilities via service.update. When only --capability (or only --role) is supplied, the omitted field is preserved from service.list so unrelated permissions are not clobbered.`,
 	},
 	"service enable": {
 		usage:       "kodema service enable <service-id> [--project <id>] [--expected-version <v>]",

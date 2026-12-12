@@ -183,9 +183,16 @@ type ExpireUnit struct {
 type Store interface {
 	GetTurn(ctx context.Context, scope tenancy.Scope, turnID TurnID) (Turn, error)
 	ListTurns(ctx context.Context, scope tenancy.Scope, filter ListFilter) ([]Turn, error)
+	// ListAllActiveTurns scans active turns across all known project scopes.
+	// A non-positive limit scans all active turns across all scopes and pages.
 	ListAllActiveTurns(ctx context.Context, limit int) ([]Turn, error)
 	GetDeliveryByFrame(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, frameID string) (Delivery, bool, error)
+	HasPendingReplyDelivery(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, serviceID service.ServiceID) (bool, error)
+	// ListPendingDeliveries lists pending deliveries ordered ascending by
+	// admission_order. A non-positive limit scans all pages without truncation.
 	ListPendingDeliveries(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, limit int) ([]Delivery, error)
+	// ListAllPendingDeliveries scans pending deliveries across all known project
+	// scopes. A non-positive limit scans all scopes and pages without truncation.
 	ListAllPendingDeliveries(ctx context.Context, limit int) ([]Delivery, error)
 	CountPendingDeliveries(ctx context.Context, scope tenancy.Scope) (int, error)
 	GetThreadMeta(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID) (ThreadMeta, error)
@@ -201,6 +208,21 @@ type Store interface {
 	CommitSteer(ctx context.Context, unit SteerUnit) error
 	CommitExpire(ctx context.Context, unit ExpireUnit) error
 	PurgeThreadTurnsAndDeliveries(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, at time.Time) error
+}
+
+// DeliveryLeaseStore is an optional Store extension that serializes room
+// delivery across replicas with short-lived optimistic leases on the
+// head-of-line pending delivery row. Leases expire automatically on crash.
+type DeliveryLeaseStore interface {
+	AcquireDeliveryLease(ctx context.Context, scope tenancy.Scope, deliveryID string, now time.Time, leaseDuration time.Duration) (leaseAttempt int, acquired bool, err error)
+	ReleaseDeliveryLease(ctx context.Context, scope tenancy.Scope, deliveryID string, leaseAttempt int, errMsg string) error
+}
+
+// PendingRoomLister is an optional Store extension that returns every distinct
+// room currently holding at least one pending delivery across all known scopes
+// and pages so one stalled or high-volume room cannot starve other rooms.
+type PendingRoomLister interface {
+	ListPendingRooms(ctx context.Context) ([]thread.Room, error)
 }
 
 // ThreadMeta carries the thread row fields needed for atomic turn admission

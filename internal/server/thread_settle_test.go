@@ -9,7 +9,6 @@ import (
 
 	"github.com/optimiware/kodema/internal/adapter/store/memory"
 	"github.com/optimiware/kodema/internal/adapter/store/units/work"
-	"github.com/optimiware/kodema/internal/control/kv"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
@@ -66,10 +65,6 @@ func TestThreadSettler_BroadcastsDecisionKeepsRoomReplayableAndSkipsNewKVArchive
 	if err != nil {
 		t.Fatalf("work.NewTask: %v", err)
 	}
-	kvBackend, err := kv.NewStoreBackend(mem)
-	if err != nil {
-		t.Fatalf("kv.NewStoreBackend: %v", err)
-	}
 	bus := newInMemoryThreadBus(clock)
 	defer func() { _ = bus.Close(ctx) }()
 
@@ -103,7 +98,6 @@ func TestThreadSettler_BroadcastsDecisionKeepsRoomReplayableAndSkipsNewKVArchive
 		Bus:   bus,
 		Tasks: taskAdapter,
 		Store: mem,
-		KV:    kvBackend,
 		Clock: clock,
 	})
 	if err != nil {
@@ -161,6 +155,90 @@ func TestThreadSettler_BroadcastsDecisionKeepsRoomReplayableAndSkipsNewKVArchive
 		}()
 	}
 	wg.Wait()
+}
+
+func TestThreadSettler_DoesNotPublishDecisionWhenCASFailsOrThreadReopened(t *testing.T) {
+	ctx := context.Background()
+	clock := newThreadTestClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	mem := memory.NewWithClock(clock.Now)
+	taskAdapter, err := work.NewTask(mem, mem)
+	if err != nil {
+		t.Fatalf("work.NewTask: %v", err)
+	}
+	bus := newInMemoryThreadBus(clock)
+	defer func() { _ = bus.Close(ctx) }()
+
+	scope := tenancy.Scope{TenantID: "tenant-reopen", ProjectID: "proj-reopen"}
+	threadID := id.ThreadID("task-reopened-race")
+	room := thread.Room{Scope: scope, ThreadID: threadID}
+	seedTaskInMemoryStore(t, mem, scope, threadID, thread.StateDone, clock.Now())
+
+	// Simulate a task reader that saw the pre-reopen done row on call 1, while
+	// durable Postgres already reopened the thread to open@v3 before the CAS runs.
+	if _, err := mem.Execute(ctx, scope, store.Unit{
+		Writes: []store.Write{{
+			Table:  "threads",
+			ID:     string(threadID),
+			Expect: map[string]any{"lifecycle_version": int64(2)},
+			Values: map[string]any{
+				"state":             string(thread.StateOpen),
+				"lifecycle_version": int64(3),
+				"settled_at":        nil,
+				"settled_reason":    nil,
+			},
+		}},
+	}); err != nil {
+		t.Fatalf("reopen thread in store: %v", err)
+	}
+
+	staleReader := &sequenceThreadReader{
+		first: thread.Thread{
+			ID:               threadID,
+			Scope:            scope,
+			State:            thread.StateDone,
+			LifecycleVersion: 2,
+		},
+		fallback: taskAdapter,
+	}
+	settler, err := newThreadSettler(threadSettlerConfig{
+		Bus:   bus,
+		Tasks: staleReader,
+		Store: mem,
+		Clock: clock,
+	})
+	if err != nil {
+		t.Fatalf("newThreadSettler: %v", err)
+	}
+	defer func() { _ = settler.Close(ctx) }()
+
+	if err := settler.SettleNow(ctx, scope, threadID, thread.StateDone); err != nil {
+		t.Fatalf("SettleNow on concurrently reopened thread: %v", err)
+	}
+	frames, err := bus.ReadFrames(ctx, room, 0, 100)
+	if err != nil {
+		t.Fatalf("ReadFrames: %v", err)
+	}
+	if len(frames) != 0 {
+		t.Fatalf("settler published %d frames after CAS failed on reopened thread: %+v", len(frames), frames)
+	}
+}
+
+type sequenceThreadReader struct {
+	mu       sync.Mutex
+	calls    int
+	first    thread.Thread
+	fallback threadEntityReader
+}
+
+func (r *sequenceThreadReader) Get(ctx context.Context, scope tenancy.Scope, id id.ThreadID) (thread.Thread, error) {
+	r.mu.Lock()
+	r.calls++
+	n := r.calls
+	r.mu.Unlock()
+	if n == 1 {
+		return r.first, nil
+	}
+	return r.fallback.Get(ctx, scope, id)
 }
 
 type failingThreadBus struct {

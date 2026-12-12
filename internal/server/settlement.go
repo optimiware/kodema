@@ -84,7 +84,7 @@ type taskSettlement struct {
 	scopes     map[tenancy.Scope]struct{}
 	order      []tenancy.Scope
 	nextScope  int
-	scopeAfter string
+	scopeAfter map[engine.ExecutionState]string
 	// taskAfter carries one keyset cursor per known scope across passes. An
 	// empty cursor starts a fresh page sequence, which is also the restart
 	// state.
@@ -105,6 +105,7 @@ func newTaskSettlement(
 		tasks:      tasks,
 		progress:   progress,
 		scopes:     make(map[tenancy.Scope]struct{}),
+		scopeAfter: make(map[engine.ExecutionState]string),
 		taskAfter:  make(map[tenancy.Scope]string),
 	}
 }
@@ -129,52 +130,61 @@ func (settlement *taskSettlement) settle(ctx context.Context) error {
 	return firstErr
 }
 
-// discoverScopes advances the succeeded-execution discovery cursor by at most
-// settlementScopePagesPerPass pages and remembers every project scope it sees.
-// It never fails because a page bound was reached: the cursor is carried to the
-// next pass and wraps to the beginning after the last page. A scan error is
-// recorded and the pass still uses the scopes already known; the cursor is left
-// in place so the next pass retries the same page.
+// discoverScopes advances the terminal-execution discovery cursors (succeeded,
+// failed, and cancelled) by at most settlementScopePagesPerPass pages each and
+// remembers every project scope it sees. Covering all terminal states ensures
+// failed/cancelled/expired writers always have their writer_execution_id
+// cleared even in scopes that have no succeeded executions yet.
 func (settlement *taskSettlement) discoverScopes(ctx context.Context, firstErr *error) error {
-	query := store.ScanQuery{
-		Table:   "executions",
-		Equals:  map[string]any{"state": string(engine.ExecutionSucceeded)},
-		OrderBy: []store.Order{{Column: "id"}},
-		Limit:   store.MaxQueryLimit,
+	if settlement.scopeAfter == nil {
+		settlement.scopeAfter = make(map[engine.ExecutionState]string)
 	}
-	for range settlementScopePagesPerPass {
-		if err := ctx.Err(); err != nil {
-			return err
+	terminalStates := []engine.ExecutionState{
+		engine.ExecutionSucceeded,
+		engine.ExecutionFailed,
+		engine.ExecutionCancelled,
+	}
+	for _, state := range terminalStates {
+		query := store.ScanQuery{
+			Table:   "executions",
+			Equals:  map[string]any{"state": string(state)},
+			OrderBy: []store.Order{{Column: "id"}},
+			Limit:   store.MaxQueryLimit,
 		}
-		query.After = settlement.scopeAfter
-		result, err := settlement.scanner.Scan(ctx, store.ControllerScan{ScanQuery: query})
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if *firstErr == nil {
-				*firstErr = err
-			}
-			return nil
-		}
-		for _, row := range result.Rows {
+		for range settlementScopePagesPerPass {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			scope, err := settlementScope(row)
+			query.After = settlement.scopeAfter[state]
+			result, err := settlement.scanner.Scan(ctx, store.ControllerScan{ScanQuery: query})
 			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				if *firstErr == nil {
 					*firstErr = err
 				}
-				continue
+				break
 			}
-			settlement.rememberScope(scope)
+			for _, row := range result.Rows {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				scope, err := settlementScope(row)
+				if err != nil {
+					if *firstErr == nil {
+						*firstErr = err
+					}
+					continue
+				}
+				settlement.rememberScope(scope)
+			}
+			if !result.HasMore {
+				settlement.scopeAfter[state] = ""
+				break
+			}
+			settlement.scopeAfter[state] = result.Next
 		}
-		if !result.HasMore {
-			settlement.scopeAfter = ""
-			return nil
-		}
-		settlement.scopeAfter = result.Next
 	}
 	return nil
 }
@@ -278,8 +288,9 @@ func (settlement *taskSettlement) observeTask(ctx context.Context, scope tenancy
 			if wState, _ := settlementText(wRow, "state"); engine.ExecutionState(wState).Terminal() {
 				if _, execErr := settlement.store.Execute(ctx, scope, store.Unit{
 					Locks: []store.Lock{{
-						Table: "threads",
-						IDs:   []string{taskText},
+						Table:  "threads",
+						IDs:    []string{taskText},
+						Expect: map[string]any{"writer_execution_id": writerExecText},
 					}},
 					Writes: []store.Write{{
 						Table:  "threads",

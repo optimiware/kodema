@@ -3,10 +3,12 @@ package harness
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -22,12 +24,15 @@ const (
 	TurnInboxKind = "turn"
 
 	// Public operation names for disposable turns.
+	OperationTurnRead      = "turn.read"
 	OperationTurnClaim     = "turn.claim"
 	OperationTurnHeartbeat = "turn.heartbeat"
 	OperationTurnComplete  = "turn.complete"
 	OperationTurnFail      = "turn.fail"
 
-	defaultTurnHeartbeatInterval = 15 * time.Second
+	// defaultTurnHeartbeatInterval keeps lease renewal healthy while enforcing
+	// <=3s cancellation/steer responsiveness even if SSE notifications drop.
+	defaultTurnHeartbeatInterval = 2 * time.Second
 	maxCompactToolSummaries      = 32
 	maxCompactToolSummariesBytes = 8 << 10
 )
@@ -36,8 +41,66 @@ func disposableTurnKey(turnID string) string {
 	return "turn/" + turnID
 }
 
+// readOnlySessionKey returns a ValidSafePathSlug-compliant, isolated state
+// store key for per-(service, thread) read-only disposable turn sessions.
+// It never collides with writer session keys (<threadID>) or other services.
 func readOnlySessionKey(serviceID, threadID string) string {
-	return "ro:" + normalizeServiceID(serviceID) + ":" + threadID
+	svc := sanitizeSlugSegment(normalizeServiceID(serviceID))
+	thr := sanitizeSlugSegment(threadID)
+	key := "ro--" + svc + "--" + thr
+	if len(key) <= 128 && ValidSafePathSlug(key) {
+		return key
+	}
+	sum := sha256.Sum256([]byte("ro:" + normalizeServiceID(serviceID) + ":" + threadID))
+	return "ro--" + hex.EncodeToString(sum[:24])
+}
+
+func sanitizeSlugSegment(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "default"
+	}
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	for i := 0; i < len(trimmed); i++ {
+		ch := trimmed[i]
+		switch {
+		case (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_':
+			b.WriteByte(ch)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	out := strings.TrimLeft(b.String(), "-.")
+	if out == "" {
+		return "default"
+	}
+	return out
+}
+
+func claimIdempotencyKey(turnID, claimNonce string) string {
+	sum := sha256.Sum256([]byte("turn.claim:" + turnID + ":" + claimNonce))
+	return "turn-claim:" + hex.EncodeToString(sum[:16])
+}
+
+func isTurnFencedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var publicErr *api.Error
+	if errors.As(err, &publicErr) {
+		switch publicErr.Code {
+		case api.CodeVersionConflict, api.CodeForbidden, api.CodeDeadlineExpired, api.CodeNotFound:
+			return true
+		}
+	}
+	if class, ok := fault.ClassOf(err); ok {
+		switch class {
+		case fault.VersionConflict, fault.Forbidden, fault.DeadlineExpired, fault.NotFound:
+			return true
+		}
+	}
+	return false
 }
 
 func newTurnClaimNonce() (string, error) {
@@ -118,40 +181,94 @@ func BuildDisposableTurnPrompt(
 }
 
 // selectFramesForTurn retains frames up to the initiating frameID, plus any
-// completed agent replies (kind=="agent") that arrived before this turn was
-// claimed, while excluding later human prompts/chat messages that belong to
-// subsequent queued turns.
+// completed agent replies (kind=="agent") that answer an earlier frame before
+// initiatingFrameID (even if that reply landed after this follow-up was queued),
+// while strictly excluding later human prompts/chat messages, replies to later
+// frames, self-replies, and duplicate frame IDs.
 func selectFramesForTurn(frames []api.ThreadFrame, initiatingFrameID string) []api.ThreadFrame {
 	if len(frames) == 0 {
 		return nil
 	}
 	initIdx := -1
-	for i, f := range frames {
-		if f.ID == initiatingFrameID {
-			initIdx = i
-			break
+	if initiatingFrameID != "" {
+		for i, f := range frames {
+			if f.ID == initiatingFrameID {
+				initIdx = i
+				break
+			}
 		}
 	}
+	seenIDs := make(map[string]bool, len(frames))
 	if initIdx < 0 {
-		// Initiating frame not yet observed in slice: keep completed agent replies only.
+		// Initiating frame not yet observed in slice: keep completed agent
+		// replies only (never unanchored human prompts that could belong to
+		// later queued turns), deduplicated by frame ID.
 		var out []api.ThreadFrame
 		for _, f := range frames {
-			if f.Kind == api.ThreadKindAgent {
-				out = append(out, f)
+			if f.Kind != api.ThreadKindAgent {
+				continue
 			}
+			if initiatingFrameID != "" && f.Meta["reply_to_frame_id"] == initiatingFrameID {
+				continue
+			}
+			if f.ID != "" {
+				if seenIDs[f.ID] {
+					continue
+				}
+				seenIDs[f.ID] = true
+			}
+			out = append(out, f)
 		}
 		return out
 	}
+
 	out := make([]api.ThreadFrame, 0, initIdx+1)
-	out = append(out, frames[:initIdx+1]...)
+	priorFrameIDs := make(map[string]bool, initIdx)
+	for i := 0; i <= initIdx; i++ {
+		f := frames[i]
+		if f.ID != "" {
+			if seenIDs[f.ID] {
+				continue
+			}
+			seenIDs[f.ID] = true
+			if i < initIdx {
+				priorFrameIDs[f.ID] = true
+			}
+		}
+		out = append(out, f)
+	}
+
+	laterFrameIDs := make(map[string]bool, len(frames)-initIdx-1)
+	for i := initIdx + 1; i < len(frames); i++ {
+		if id := frames[i].ID; id != "" {
+			laterFrameIDs[id] = true
+		}
+	}
+
 	// Include prior completed agent replies (for example the answer to an
-	// earlier turn that finished after this follow-up was queued!), but NEVER
-	// include later human chat/prompt frames!
+	// earlier turn that finished after this follow-up was queued), but NEVER
+	// include later human instructions, replies to later frames, or duplicates.
 	for i := initIdx + 1; i < len(frames); i++ {
 		f := frames[i]
-		if f.Kind == api.ThreadKindAgent && f.Meta["reply_to_frame_id"] != initiatingFrameID {
-			out = append(out, f)
+		if f.Kind != api.ThreadKindAgent {
+			continue
 		}
+		replyTo := strings.TrimSpace(f.Meta["reply_to_frame_id"])
+		if replyTo == "" || replyTo == initiatingFrameID || laterFrameIDs[replyTo] {
+			continue
+		}
+		if len(priorFrameIDs) > 0 && !priorFrameIDs[replyTo] {
+			// Only include replies to frames known to precede initiatingFrameID
+			// when prior frames exist in the slice.
+			continue
+		}
+		if f.ID != "" {
+			if seenIDs[f.ID] {
+				continue
+			}
+			seenIDs[f.ID] = true
+		}
+		out = append(out, f)
 	}
 	return out
 }
@@ -212,31 +329,50 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 	}
 	defer releaseLock()
 
-	// 1. Enforce read-only capability BEFORE claiming/running tools.
+	// 1. Enforce read-only capability BEFORE running any workspace or driver work.
 	policy := DriverReadOnlyPolicy(a.driver.Name())
 	if policy == ReadOnlyPolicyUnsupported {
-		return fmt.Errorf("driver %q cannot enforce read-only boundary for disposable turns", a.driver.Name())
+		unsupportedErr := fmt.Errorf("%w: driver %q cannot enforce read-only boundary for disposable turns", ErrNonTransientTurn, a.driver.Name())
+		// Best-effort claim and fail terminally (non-retryable) so the turn
+		// does not sit queued forever on an unsupported driver.
+		if nonce, nErr := newTurnClaimNonce(); nErr == nil {
+			if claimedRaw, cErr := servicekit.InvokePublicOperation(turnCtx, a.handler, OperationTurnClaim, api.TurnClaimRequest{
+				TurnID:     scanned.TurnID,
+				ClaimNonce: nonce,
+			}, nil, claimIdempotencyKey(scanned.TurnID, nonce)); cErr == nil {
+				if claimed, ok := claimedRaw.(api.TurnClaimResult); ok {
+					_, _ = servicekit.InvokePublicOperation(context.WithoutCancel(turnCtx), a.handler, OperationTurnFail, api.TurnFailRequest{
+						TurnID:     claimed.Turn.TurnID,
+						Attempt:    claimed.Turn.Attempt,
+						ClaimToken: claimed.ClaimToken,
+						Code:       "unsupported_driver",
+						Reason:     truncateUTF8(RedactSecrets(unsupportedErr.Error()), 1024),
+						Retryable:  false,
+					}, nil, "")
+				}
+			}
+		}
+		return unsupportedErr
 	}
 
-	// 2. Claim the turn with a worker-generated 32-byte claim_nonce so a lost
-	// HTTP response can safely retry turn.claim without fencing or incrementing attempt.
+	// 2. On first claim (attempt 0), resolve & pin WorkCommit from the turn's
+	// repository/work_ref before calling turn.claim so reclaims observe the
+	// exact same immutable commit SHA.
+	claimPinned := a.resolvePinnedContextForFirstClaim(turnCtx, scanned.TurnID)
+
+	// 3. Claim the turn with a worker-generated 32-byte claim_nonce and a
+	// deterministic idempotency key derived from it so a lost HTTP response can
+	// safely retry turn.claim without fencing or incrementing attempt.
 	claimNonce, err := newTurnClaimNonce()
 	if err != nil {
 		return err
 	}
-	claimedRaw, err := servicekit.InvokePublicOperation(turnCtx, a.handler, OperationTurnClaim, api.TurnClaimRequest{
-		TurnID:     scanned.TurnID,
-		ClaimNonce: claimNonce,
-	}, nil, "")
+	claimed, err := a.claimDisposableTurnWithRetry(turnCtx, scanned.TurnID, claimNonce, claimPinned)
 	if err != nil {
-		if class, ok := fault.ClassOf(err); ok && (class == fault.VersionConflict || class == fault.NotFound || class == fault.DeadlineExpired) {
+		if isTurnFencedError(err) {
 			return nil
 		}
 		return err
-	}
-	claimed, ok := claimedRaw.(api.TurnClaimResult)
-	if !ok {
-		return fmt.Errorf("turn.claim returned unexpected %T", claimedRaw)
 	}
 	turnView := claimed.Turn
 	claimToken := claimed.ClaimToken
@@ -255,19 +391,22 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 	}
 	defer cancelRun()
 
-	// 3. Register isolated loopback LLM proxy binding carrying ONLY
+	// 4. Register isolated loopback LLM proxy binding carrying ONLY
 	// X-Kodema-Turn + X-Kodema-Turn-Claim (never execution/action headers!).
 	proxyBinding, unregisterProxy := a.proxy.RegisterDisposableTurn(runCtx, turnView.TurnID, claimToken)
 	defer unregisterProxy()
 
-	// 4. Start heartbeat + authoritative cancellation/steer watcher so dropped
-	// NATS events still enforce <=3s cancellation/steer cutoff via DB polling.
+	// 5. Start heartbeat + authoritative cancellation/steer watcher so dropped
+	// SSE events still enforce <=3s cancellation/steer cutoff via DB polling.
 	steerCh := make(chan api.TurnControlDirectiveView, 1)
 	var lastControlSeq uint64
 	if turnView.ControlDirective != nil {
 		lastControlSeq = turnView.ControlDirective.Seq
 	}
-	hbInterval := defaultTurnHeartbeatInterval
+	hbInterval := a.turnHeartbeatInterval
+	if hbInterval <= 0 {
+		hbInterval = defaultTurnHeartbeatInterval
+	}
 	hbCtx, cancelHB := context.WithCancel(runCtx)
 	var hbWG sync.WaitGroup
 	hbWG.Add(1)
@@ -286,7 +425,7 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 					ClaimToken: claimToken,
 				}, nil, "")
 				if hbErr != nil {
-					if class, ok := fault.ClassOf(hbErr); ok && (class == fault.VersionConflict || class == fault.Forbidden || class == fault.DeadlineExpired || class == fault.NotFound) {
+					if isTurnFencedError(hbErr) {
 						// Turn cancelled, reclaimed, expired, or service disabled -> abort immediately!
 						cancelRun()
 						active.abortDriverNow(a.driver)
@@ -316,7 +455,55 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 		hbWG.Wait()
 	}()
 
-	// 5. Read thread metadata and bounded room frames strictly up to turn.FrameID.
+	// 6. Materialize an immutable pinned ReadOnlyWorkspace (detached checkout
+	// at pinned WorkCommit when a repository is attached, or repository-free
+	// empty workspace for plain chat) and clean up ephemeral dirs on finish.
+	roWS, roWorkdir, cleanupRO, roErr := a.prepareDisposableReadOnlyWorkspace(runCtx, turnView)
+	if roErr != nil {
+		if runCtx.Err() != nil {
+			return nil
+		}
+		retryable := !errors.Is(roErr, ErrBaseRefUnborn) && !IsNonTransientTurnError(roErr)
+		failCode := "workspace_error"
+		if !retryable {
+			failCode = "non_transient_error"
+		}
+		_, _ = servicekit.InvokePublicOperation(context.WithoutCancel(turnCtx), a.handler, OperationTurnFail, api.TurnFailRequest{
+			TurnID:     turnView.TurnID,
+			Attempt:    attempt,
+			ClaimToken: claimToken,
+			Code:       failCode,
+			Reason:     truncateUTF8(RedactSecrets(roErr.Error()), 1024),
+			Retryable:  retryable,
+		}, nil, "")
+		return nil
+	}
+	defer cleanupRO()
+
+	var roMCPServers map[string]MCPServerConfig
+	if policy == ReadOnlyPolicyConfinedTools && roWS.HasRepository() {
+		roMCP, mcpErr := StartReadOnlyMCPServer(runCtx, roWS)
+		if mcpErr != nil {
+			if runCtx.Err() != nil {
+				return nil
+			}
+			_, _ = servicekit.InvokePublicOperation(context.WithoutCancel(turnCtx), a.handler, OperationTurnFail, api.TurnFailRequest{
+				TurnID:     turnView.TurnID,
+				Attempt:    attempt,
+				ClaimToken: claimToken,
+				Code:       "readonly_mcp_error",
+				Reason:     truncateUTF8(RedactSecrets(mcpErr.Error()), 1024),
+				Retryable:  true,
+			}, nil, "")
+			return nil
+		}
+		defer func() { _ = roMCP.Close(context.Background()) }()
+		roMCPServers = map[string]MCPServerConfig{
+			ReadOnlyMCPServerName: roMCP.MCPConfig(roWorkdir),
+		}
+	}
+
+	// 7. Read thread metadata and bounded room frames strictly up to turn.FrameID.
 	var threadTitle, threadDesc string
 	if taskInfo, readErr := a.readTask(runCtx, turnView.ThreadID); readErr == nil {
 		threadTitle = taskInfo.Title
@@ -328,13 +515,13 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 	}
 	prompt := BuildDisposableTurnPrompt(turnView, threadTitle, threadDesc, roomFrames)
 
-	// 6. Isolated read-only session namespace (never shares writable execution
-	// session or another service's session; reclaimed attempt > 1 forces fresh!).
+	// 8. Isolated read-only session namespace (never shares writable execution
+	// session or another service's session; fresh policy or attempt > 1 forces fresh!).
 	sessionStoreKey := readOnlySessionKey(string(a.serviceID), turnView.ThreadID)
 	var sessionID string
 	freshSession := turnView.SessionPolicy == "fresh" || attempt > 1
 	if !freshSession && a.store != nil {
-		if st, found, stErr := a.store.LoadTask(runCtx, a.tenant, a.project, sessionStoreKey); stErr == nil && found && strings.TrimSpace(st.SessionID) != "" {
+		if st, found, stErr := a.store.LoadTask(runCtx, a.tenant, a.project, sessionStoreKey); stErr == nil && found && !st.NeedsFreshSession && strings.TrimSpace(st.SessionID) != "" {
 			sessionID = strings.TrimSpace(st.SessionID)
 		}
 	}
@@ -442,20 +629,34 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 		}
 	}
 
-	// 7. Run the driver in strict read-only mode (ModeChat / ModePlan; no writable
-	// checkout, no push credentials, no arbitrary shell). Support authorized
-	// mid-turn steer directives delivered by heartbeat.
+	// 9. Run the driver in strict read-only mode (ModeChat / ModePlan; pinned
+	// immutable checkout or empty dir, confined read-only MCP or text-only, no
+	// push credentials, no arbitrary shell). Support authorized mid-turn steer
+	// directives delivered by heartbeat.
 	turnMode := ModeChat
 	if turnView.Mode == string(ModePlan) {
 		turnMode = ModePlan
 	}
+	roSessionTitle := "kodema:ro:" + turnView.ThreadID
+	if strings.TrimSpace(threadTitle) != "" {
+		roSessionTitle = fmt.Sprintf("kodema:ro:%s %s", turnView.ThreadID, strings.TrimSpace(threadTitle))
+	}
 	turnReq := TurnRequest{
-		ThreadID:     turnView.ThreadID,
-		Mode:         turnMode,
-		SessionID:    sessionID,
-		FreshSession: freshSession,
-		Prompt:       prompt,
-		Proxy:        proxyBinding,
+		ThreadID:            turnView.ThreadID,
+		Mode:                turnMode,
+		ReadOnly:            true,
+		ReadOnlyWorkspace:   roWS,
+		SessionID:           sessionID,
+		FreshSession:        freshSession,
+		SessionTitle:        roSessionTitle,
+		Workdir:             roWorkdir,
+		Model:               a.model,
+		Agent:               a.agent,
+		DisabledTools:       append([]string(nil), DefaultSandboxDisabledLocalTools...),
+		MCPServers:          roMCPServers,
+		PerTurnProxyRouting: a.perTurnProxyRouting,
+		Prompt:              prompt,
+		Proxy:               proxyBinding,
 	}
 
 	var resp TurnResult
@@ -505,7 +706,7 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 		_ = deltaCoalescer.Close(context.WithoutCancel(turnCtx))
 	}
 
-	// 8. If runCtx was cancelled (turn cancelled/expired/paused), discard late output.
+	// 10. If runCtx was cancelled (turn cancelled/expired/paused), discard late output.
 	if runCtx.Err() != nil {
 		return nil
 	}
@@ -517,7 +718,7 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 	metrics := telemetry.snapshot()
 	summaries := buildCompactToolSummaries(metrics.Steps)
 
-	// 9. Handle driver/proxy failures. Budget refusals are ALWAYS terminal!
+	// 11. Handle driver/proxy failures. Budget refusals are ALWAYS terminal!
 	if err != nil {
 		failCode := "driver_error"
 		retryable := true
@@ -526,7 +727,17 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 			failCode = "budget_exceeded"
 			retryable = false
 			failReason = "LLM budget exceeded for this turn or thread"
-		} else if detail, hasNT := proxyBinding.LastNonTransientError(); errors.Is(err, ErrNonTransientTurn) || hasNT {
+			if finalSessionID != "" && a.store != nil {
+				_ = a.store.SaveTask(context.WithoutCancel(turnCtx), ThreadState{
+					TenantID:          a.tenant,
+					ProjectID:         a.project,
+					ThreadID:          sessionStoreKey,
+					SessionID:         finalSessionID,
+					NeedsFreshSession: true,
+					UpdatedAt:         a.clock.Now(),
+				})
+			}
+		} else if detail, hasNT := proxyBinding.LastNonTransientError(); errors.Is(err, ErrNonTransientTurn) || IsNonTransientTurnError(err) || hasNT {
 			failCode = "non_transient_error"
 			retryable = false
 			if detail != "" {
@@ -546,16 +757,24 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 
 	// Save isolated read-only session ID for future reuse turns.
 	if finalSessionID != "" && a.store != nil {
-		_ = a.store.SaveTask(context.WithoutCancel(turnCtx), ThreadState{
+		if saveErr := a.store.SaveTask(context.WithoutCancel(turnCtx), ThreadState{
 			TenantID:  a.tenant,
 			ProjectID: a.project,
 			ThreadID:  sessionStoreKey,
 			SessionID: finalSessionID,
 			UpdatedAt: a.clock.Now(),
-		})
+		}); saveErr != nil {
+			a.logger.Warn("harness failed to persist read-only session state",
+				"driver", a.driver.Name(),
+				"turn_id", turnView.TurnID,
+				"thread_id", turnView.ThreadID,
+				"session_key", sessionStoreKey,
+				"error", saveErr,
+			)
+		}
 	}
 
-	// 10. Submit bounded redacted reply via turn.complete (server materializes
+	// 12. Submit bounded redacted reply via turn.complete (server materializes
 	// the immutable reply frame atomically; no KV chat transcript created!).
 	replyBody := RedactSecrets(strings.TrimSpace(resp.Text))
 	if replyBody == "" {
@@ -575,13 +794,174 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 		CommandCount:  metrics.CommandCount,
 	}, nil, "")
 	if compErr != nil {
-		if class, ok := fault.ClassOf(compErr); ok && (class == fault.VersionConflict || class == fault.Forbidden || class == fault.DeadlineExpired) {
+		if isTurnFencedError(compErr) {
 			// Fenced by cancel/reclaim/deadline: discard late output cleanly.
 			return nil
 		}
 		return compErr
 	}
 	return nil
+}
+
+func (a *Adapter) claimDisposableTurnWithRetry(
+	ctx context.Context,
+	turnID, claimNonce string,
+	pinned *api.TurnPinnedContext,
+) (api.TurnClaimResult, error) {
+	req := api.TurnClaimRequest{
+		TurnID:        turnID,
+		ClaimNonce:    claimNonce,
+		PinnedContext: pinned,
+	}
+	idemKey := claimIdempotencyKey(turnID, claimNonce)
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(100 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return api.TurnClaimResult{}, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		raw, err := servicekit.InvokePublicOperation(ctx, a.handler, OperationTurnClaim, req, nil, idemKey)
+		if err == nil {
+			claimed, ok := raw.(api.TurnClaimResult)
+			if !ok {
+				return api.TurnClaimResult{}, fmt.Errorf("turn.claim returned unexpected %T", raw)
+			}
+			return claimed, nil
+		}
+		lastErr = err
+		if isTurnFencedError(err) || IsNonTransientTurnError(err) || ctx.Err() != nil {
+			return api.TurnClaimResult{}, err
+		}
+	}
+	return api.TurnClaimResult{}, lastErr
+}
+
+func (a *Adapter) resolvePinnedContextForFirstClaim(ctx context.Context, turnID string) *api.TurnPinnedContext {
+	roMgr, ok := a.worktrees.(ReadOnlyWorktreeManager)
+	if !ok || roMgr == nil {
+		return nil
+	}
+	raw, err := servicekit.InvokePublicOperation(ctx, a.handler, OperationTurnRead, api.TurnReadRequest{
+		TurnID: turnID,
+	}, nil, "")
+	if err != nil {
+		return nil
+	}
+	readRes, ok := raw.(api.TurnReadResult)
+	if !ok || readRes.Turn.Attempt != 0 || readRes.Turn.PinnedContext == nil {
+		return nil
+	}
+	pinned := *readRes.Turn.PinnedContext
+	repo := strings.TrimSpace(pinned.Repository)
+	if repo == "" || strings.TrimSpace(pinned.WorkCommit) != "" {
+		return nil
+	}
+	sha, err := resolveReadOnlyWorkCommit(ctx, roMgr, repo, pinned.WorkRef)
+	if err != nil || sha == "" {
+		return nil
+	}
+	pinned.WorkCommit = sha
+	return &pinned
+}
+
+func resolveReadOnlyWorkCommit(ctx context.Context, roMgr ReadOnlyWorktreeManager, repo, workRef string) (string, error) {
+	ref := strings.TrimSpace(workRef)
+	if ref == "" {
+		ref = DefaultBaseRef
+	}
+	sha, err := roMgr.ResolveRef(ctx, repo, ref)
+	if err == nil && sha != "" {
+		return sha, nil
+	}
+	if ref != DefaultBaseRef && errors.Is(err, ErrBaseRefUnborn) {
+		if fallbackSHA, fbErr := roMgr.ResolveRef(ctx, repo, DefaultBaseRef); fbErr == nil && fallbackSHA != "" {
+			return fallbackSHA, nil
+		}
+	}
+	return "", err
+}
+
+func (a *Adapter) prepareDisposableReadOnlyWorkspace(
+	ctx context.Context,
+	turnView api.TurnView,
+) (*ReadOnlyWorkspace, string, func(), error) {
+	var cleanups []func()
+	cleanup := func() {
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			cleanups[i]()
+		}
+	}
+
+	var repo, workRef, pinnedCommit string
+	if turnView.PinnedContext != nil {
+		repo = strings.TrimSpace(turnView.PinnedContext.Repository)
+		workRef = strings.TrimSpace(turnView.PinnedContext.WorkRef)
+		pinnedCommit = strings.TrimSpace(turnView.PinnedContext.WorkCommit)
+	}
+
+	var roWS *ReadOnlyWorkspace
+	var roWorkdir string
+	if repo != "" {
+		if roMgr, ok := a.worktrees.(ReadOnlyWorktreeManager); ok && roMgr != nil {
+			commitToPin := pinnedCommit
+			if commitToPin == "" {
+				resolved, err := resolveReadOnlyWorkCommit(ctx, roMgr, repo, workRef)
+				if err != nil {
+					return nil, "", cleanup, fmt.Errorf("resolve read-only commit for %s: %w", repo, err)
+				}
+				commitToPin = resolved
+			}
+			checkout, err := roMgr.PrepareReadOnly(ctx, repo, commitToPin, turnView.TurnID)
+			if err != nil {
+				return nil, "", cleanup, fmt.Errorf("prepare pinned read-only checkout for %s@%s: %w", repo, commitToPin, err)
+			}
+			if checkout.Cleanup != nil {
+				cleanups = append(cleanups, func() { _ = checkout.Cleanup() })
+			}
+			ws, err := NewReadOnlyWorkspace(checkout.Dir, checkout.Commit)
+			if err != nil {
+				cleanup()
+				return nil, "", func() {}, err
+			}
+			roWS = ws
+			roWorkdir = ws.Dir()
+		} else {
+			ws, err := NewReadOnlyWorkspace("", pinnedCommit)
+			if err != nil {
+				return nil, "", cleanup, err
+			}
+			roWS = ws
+		}
+	} else {
+		// Repository-free plain chat turn: explicitly supported without Git.
+		ws, err := NewReadOnlyWorkspace("", "")
+		if err != nil {
+			return nil, "", cleanup, err
+		}
+		roWS = ws
+	}
+
+	if roWorkdir == "" {
+		emptyDir, err := os.MkdirTemp("", "kodema-ro-chat-*")
+		if err != nil {
+			cleanup()
+			return nil, "", func() {}, fmt.Errorf("create empty read-only turn dir: %w", err)
+		}
+		if err := os.Chmod(emptyDir, 0o700); err != nil {
+			_ = os.RemoveAll(emptyDir)
+			cleanup()
+			return nil, "", func() {}, fmt.Errorf("chmod empty read-only turn dir: %w", err)
+		}
+		cleanups = append(cleanups, func() { _ = os.RemoveAll(emptyDir) })
+		roWorkdir = emptyDir
+	}
+
+	return roWS, roWorkdir, cleanup, nil
 }
 
 func (a *Adapter) publishThreadLive(ctx context.Context, threadID string, req api.ThreadPublishRequest) error {

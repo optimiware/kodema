@@ -191,6 +191,186 @@ func resolveActiveTurnTarget(ctx context.Context, ports Ports, threadID, service
 	}
 }
 
+func handleChatTurnControl(
+	ctx context.Context,
+	ports Ports,
+	threadID string,
+	defaultServiceID string,
+	intent string,
+	rawArg string,
+	out *lockedWriter,
+	errOut *lockedWriter,
+) {
+	msg := strings.TrimSpace(rawArg)
+	if msg == "" {
+		if intent == "steer" {
+			errOut.Println("usage: /steer <message>")
+			return
+		}
+		msg = "pause requested"
+	}
+	targetSvc := defaultServiceID
+	if mentions := extractServiceMentions(msg); len(mentions) > 1 {
+		errOut.Printf("error: multiple services mentioned (%s); specify exactly one @service/<id> to /%s\n", strings.Join(mentions, ", "), intent)
+		return
+	} else if len(mentions) == 1 {
+		targetSvc = strings.TrimPrefix(mentions[0], "service/")
+	}
+	targetTurn, resolveErr := resolveActiveTurnTarget(ctx, ports, threadID, targetSvc)
+	if resolveErr != nil {
+		errOut.Printf("error: %v\n", resolveErr)
+		return
+	}
+	res, ctlErr := client.TurnControl(ctx, ports.Client, api.TurnControlRequest{
+		TurnID: targetTurn.TurnID,
+		Intent: intent,
+		Body:   msg,
+	})
+	if ctlErr != nil {
+		errOut.Printf("error: %v\n", ctlErr)
+		return
+	}
+	if intent == "pause" {
+		out.Printf("paused turn %s (service/%s state=%s)\n", res.Turn.TurnID, res.Turn.ServiceID, res.Turn.State)
+		return
+	}
+	out.Printf("steer sent to turn %s (service/%s)\n", res.Turn.TurnID, res.Turn.ServiceID)
+}
+
+type promptTurnView struct {
+	api.TurnView
+	Answer string `json:"answer,omitempty"`
+}
+
+type promptAnswerView struct {
+	TurnID    string `json:"turn_id"`
+	ServiceID string `json:"service_id"`
+	FrameID   string `json:"frame_id,omitempty"`
+	Seq       uint64 `json:"seq,omitempty"`
+	Body      string `json:"body"`
+}
+
+const (
+	turnReplyFetchTimeout      = 5 * time.Second
+	turnReplyFetchPollInterval = 100 * time.Millisecond
+)
+
+// fetchTurnReplyFrames replays durable thread room frames (IncludeLive: false)
+// to locate the committed agent reply frame for every completed turn, polling
+// cleanly with after_seq when broker delivery is delayed.
+func fetchTurnReplyFrames(
+	ctx context.Context,
+	tc client.ThreadClient,
+	projectID, threadID string,
+	afterSeq uint64,
+	doneTurns []api.TurnView,
+) map[string]api.ThreadFrame {
+	wantedByFrame := make(map[string]string, len(doneTurns))
+	wantedByTurn := make(map[string]struct{}, len(doneTurns))
+	for _, tv := range doneTurns {
+		if tv.State != api.TurnStateDone {
+			continue
+		}
+		wantedByTurn[tv.TurnID] = struct{}{}
+		if tv.ReplyFrameID != "" {
+			wantedByFrame[tv.ReplyFrameID] = tv.TurnID
+		}
+	}
+	if len(wantedByTurn) == 0 {
+		return nil
+	}
+
+	found := make(map[string]api.ThreadFrame, len(wantedByTurn))
+	deadline := time.Now().Add(turnReplyFetchTimeout)
+	cursorSeq := afterSeq
+
+	for len(found) < len(wantedByTurn) {
+		streamCtx, cancel := context.WithDeadline(ctx, deadline)
+		stream, err := tc.StreamThread(streamCtx, client.ThreadStreamRequest{
+			ProjectID:   projectID,
+			ThreadID:    threadID,
+			AfterSeq:    cursorSeq,
+			IncludeLive: false,
+		})
+		if err != nil {
+			cancel()
+			// Treat immediate EOF / unavailable / not-found on StreamThread open
+			// as room replay unavailable so non-streaming mocks or degraded rooms
+			// return cleanly without hanging until deadline.
+			if errors.Is(err, io.EOF) || isDependencyUnavailableError(err) || isNotFoundError(err) || ctx.Err() != nil {
+				break
+			}
+			if !time.Now().Before(deadline) {
+				break
+			}
+			timer := time.NewTimer(turnReplyFetchPollInterval)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return found
+			case <-timer.C:
+			}
+			continue
+		}
+
+		settled := false
+		for {
+			evt, nextErr := stream.Next(streamCtx)
+			if nextErr != nil {
+				break
+			}
+			switch evt.Type {
+			case api.ThreadSSEEventFrame:
+				if evt.Frame != nil {
+					if evt.Frame.Seq > cursorSeq {
+						cursorSeq = evt.Frame.Seq
+					}
+					if turnID, ok := wantedByFrame[evt.Frame.ID]; ok {
+						found[turnID] = *evt.Frame
+					} else if evt.Frame.Kind == api.ThreadKindAgent {
+						if tid := strings.TrimSpace(evt.Frame.Meta["turn_id"]); tid != "" {
+							if _, want := wantedByTurn[tid]; want {
+								if _, exists := found[tid]; !exists {
+									found[tid] = *evt.Frame
+								}
+							}
+						}
+					}
+				}
+			case api.ThreadSSEEventCaughtUp:
+				if evt.CaughtUp != nil && evt.CaughtUp.LastSeq > cursorSeq {
+					cursorSeq = evt.CaughtUp.LastSeq
+				}
+				goto endPass
+			case api.ThreadSSEEventSettled:
+				if evt.Settled != nil && evt.Settled.LastSeq > cursorSeq {
+					cursorSeq = evt.Settled.LastSeq
+				}
+				settled = true
+				goto endPass
+			}
+			if len(found) >= len(wantedByTurn) {
+				goto endPass
+			}
+		}
+	endPass:
+		_ = stream.Close()
+		cancel()
+
+		if len(found) >= len(wantedByTurn) || settled || !time.Now().Before(deadline) || ctx.Err() != nil {
+			break
+		}
+		timer := time.NewTimer(turnReplyFetchPollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return found
+		case <-timer.C:
+		}
+	}
+	return found
+}
+
 // runDisposablePromptTurn executes one-shot `kodema thread prompt` for
 // read-only chat/plan turns without synthesizing any pipeline or execution.
 func runDisposablePromptTurn(
@@ -251,10 +431,15 @@ func runDisposablePromptTurn(
 		progressOut = newLockedWriter(ports.Err)
 	}
 
-	var queuedTurnIDs []string
+	var (
+		queuedTurnIDs []string
+		refusedTurns  []api.ThreadTurnOutcome
+	)
 	for _, outcome := range ack.Turns {
 		if outcome.Status == api.ThreadTurnStatusQueued && outcome.TurnID != "" {
 			queuedTurnIDs = append(queuedTurnIDs, outcome.TurnID)
+		} else {
+			refusedTurns = append(refusedTurns, outcome)
 		}
 	}
 
@@ -268,6 +453,10 @@ func runDisposablePromptTurn(
 				"service":         serviceID,
 				"mode":            mode,
 				"turns":           ack.Turns,
+				"outcomes":        ack.Turns,
+			}
+			if len(refusedTurns) > 0 {
+				payload["refused"] = refusedTurns
 			}
 			if err := json.NewEncoder(out).Encode(payload); err != nil {
 				return failure(ports.Err, err)
@@ -288,13 +477,16 @@ func runDisposablePromptTurn(
 				}
 			}
 		}
-		if len(ack.Turns) > 0 && len(queuedTurnIDs) == 0 {
+		if len(refusedTurns) > 0 {
 			return ExitFailure
 		}
 		return ExitSuccess
 	}
 
 	if outputFormat != "json" {
+		if ack.DeliveryStatus == api.ThreadDeliveryStatusPending {
+			progressOut.Printf("prompt accepted (frame=%s delivery=pending)\n", ack.ID)
+		}
 		for _, outcome := range ack.Turns {
 			if outcome.Status == api.ThreadTurnStatusQueued {
 				progressOut.Printf("queued turn %s for service/%s (mode=%s)\n", outcome.TurnID, outcome.ServiceID, mode)
@@ -334,7 +526,7 @@ func runDisposablePromptTurn(
 	}
 
 	orderedFinal := make([]api.TurnView, 0, len(queuedTurnIDs))
-	anyFailed := false
+	anyFailed := len(refusedTurns) > 0
 	for _, tid := range queuedTurnIDs {
 		tv := finalTurns[tid]
 		orderedFinal = append(orderedFinal, tv)
@@ -342,13 +534,43 @@ func runDisposablePromptTurn(
 			anyFailed = true
 		}
 	}
+
+	// Fetch committed agent reply frames from the thread room (waiting cleanly
+	// for delayed delivery when ReplyFrameID has not yet surfaced in the room).
+	afterSeq := uint64(0)
+	if ack.Seq > 0 {
+		afterSeq = ack.Seq
+	}
+	replyFrames := fetchTurnReplyFrames(ctx, tc, projectID, threadID, afterSeq, orderedFinal)
+
 	if outputFormat == "json" {
+		enrichedTurns := make([]promptTurnView, 0, len(orderedFinal))
+		answers := make([]promptAnswerView, 0, len(replyFrames))
+		for _, tv := range orderedFinal {
+			entry := promptTurnView{TurnView: tv}
+			if frame, ok := replyFrames[tv.TurnID]; ok {
+				entry.Answer = frame.Body
+				answers = append(answers, promptAnswerView{
+					TurnID:    tv.TurnID,
+					ServiceID: tv.ServiceID,
+					FrameID:   frame.ID,
+					Seq:       frame.Seq,
+					Body:      frame.Body,
+				})
+			}
+			enrichedTurns = append(enrichedTurns, entry)
+		}
 		payload := map[string]any{
 			"thread_id":       threadID,
 			"frame_id":        ack.ID,
 			"seq":             ack.Seq,
 			"delivery_status": ack.DeliveryStatus,
-			"turns":           orderedFinal,
+			"outcomes":        ack.Turns,
+			"turns":           enrichedTurns,
+			"answers":         answers,
+		}
+		if len(refusedTurns) > 0 {
+			payload["refused"] = refusedTurns
 		}
 		if err := json.NewEncoder(out).Encode(payload); err != nil {
 			return failure(ports.Err, err)
@@ -359,6 +581,16 @@ func runDisposablePromptTurn(
 			if tv.FailureReason != "" {
 				out.Printf("error\t%s: %s\n", tv.FailureCode, tv.FailureReason)
 			}
+			if frame, ok := replyFrames[tv.TurnID]; ok && strings.TrimSpace(frame.Body) != "" {
+				if len(orderedFinal) > 1 {
+					out.Printf("\n[service/%s]\n%s\n", tv.ServiceID, strings.TrimRight(frame.Body, "\n"))
+				} else {
+					out.Printf("\n%s\n", strings.TrimRight(frame.Body, "\n"))
+				}
+			}
+		}
+		for _, refused := range refusedTurns {
+			out.Printf("turn\t%s\t-\t%s\t%s\n", refused.ServiceID, refused.Status, refused.Reason)
 		}
 	}
 	if anyFailed {
@@ -600,32 +832,37 @@ func (lw *lockedWriter) Println(args ...any) {
 	_, _ = fmt.Fprintln(lw.w, args...)
 }
 
-type sseEventItem struct {
-	event api.StreamEvent
+type streamItem[T any] struct {
+	event T
 	err   error
 }
 
-// eventStreamPump wraps a client.EventStream in a dedicated background reader
+type nextCloseStream[T any] interface {
+	Next(context.Context) (T, error)
+	Close() error
+}
+
+// streamPump wraps a Next/Close stream in a dedicated background reader
 // goroutine with deterministic cancellation and leak-free shutdown via Close.
-type eventStreamPump struct {
+type streamPump[T any] struct {
 	cancel    context.CancelFunc
-	stream    client.EventStream
-	events    chan sseEventItem
+	stream    nextCloseStream[T]
+	events    chan streamItem[T]
 	wg        sync.WaitGroup
 	closeOnce sync.Once
 }
 
-func startEventStreamPump(parentCtx context.Context, transport client.Transport, req client.EventStreamRequest) (*eventStreamPump, error) {
+func startStreamPump[T any](parentCtx context.Context, open func(context.Context) (nextCloseStream[T], error)) (*streamPump[T], error) {
 	streamCtx, cancel := context.WithCancel(parentCtx)
-	stream, err := openProjectEventStream(streamCtx, transport, req)
+	stream, err := open(streamCtx)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	pump := &eventStreamPump{
+	pump := &streamPump[T]{
 		cancel: cancel,
 		stream: stream,
-		events: make(chan sseEventItem, 64),
+		events: make(chan streamItem[T], 64),
 	}
 	pump.wg.Add(1)
 	go func() {
@@ -635,13 +872,13 @@ func startEventStreamPump(parentCtx context.Context, transport client.Transport,
 			evt, nextErr := stream.Next(streamCtx)
 			if nextErr != nil {
 				select {
-				case pump.events <- sseEventItem{err: nextErr}:
+				case pump.events <- streamItem[T]{err: nextErr}:
 				case <-streamCtx.Done():
 				}
 				return
 			}
 			select {
-			case pump.events <- sseEventItem{event: evt}:
+			case pump.events <- streamItem[T]{event: evt}:
 			case <-streamCtx.Done():
 				return
 			}
@@ -650,11 +887,14 @@ func startEventStreamPump(parentCtx context.Context, transport client.Transport,
 	return pump, nil
 }
 
-func (p *eventStreamPump) Events() <-chan sseEventItem {
+func (p *streamPump[T]) Events() <-chan streamItem[T] {
+	if p == nil {
+		return nil
+	}
 	return p.events
 }
 
-func (p *eventStreamPump) Close() {
+func (p *streamPump[T]) Close() {
 	if p == nil {
 		return
 	}
@@ -667,73 +907,18 @@ func (p *eventStreamPump) Close() {
 	})
 }
 
-type threadStreamItem struct {
-	event client.ThreadStreamEvent
-	err   error
-}
+type eventStreamPump = streamPump[api.StreamEvent]
+type threadStreamPump = streamPump[client.ThreadStreamEvent]
 
-// threadStreamPump wraps a client.ThreadStream in a dedicated background reader
-// goroutine with deterministic cancellation and leak-free shutdown via Close.
-type threadStreamPump struct {
-	cancel    context.CancelFunc
-	stream    client.ThreadStream
-	events    chan threadStreamItem
-	wg        sync.WaitGroup
-	closeOnce sync.Once
+func startEventStreamPump(parentCtx context.Context, transport client.Transport, req client.EventStreamRequest) (*eventStreamPump, error) {
+	return startStreamPump(parentCtx, func(ctx context.Context) (nextCloseStream[api.StreamEvent], error) {
+		return openProjectEventStream(ctx, transport, req)
+	})
 }
 
 func startThreadStreamPump(parentCtx context.Context, tc client.ThreadClient, req client.ThreadStreamRequest) (*threadStreamPump, error) {
-	streamCtx, cancel := context.WithCancel(parentCtx)
-	stream, err := tc.StreamThread(streamCtx, req)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	pump := &threadStreamPump{
-		cancel: cancel,
-		stream: stream,
-		events: make(chan threadStreamItem, 64),
-	}
-	pump.wg.Add(1)
-	go func() {
-		defer pump.wg.Done()
-		defer close(pump.events)
-		for {
-			evt, nextErr := stream.Next(streamCtx)
-			if nextErr != nil {
-				select {
-				case pump.events <- threadStreamItem{err: nextErr}:
-				case <-streamCtx.Done():
-				}
-				return
-			}
-			select {
-			case pump.events <- threadStreamItem{event: evt}:
-			case <-streamCtx.Done():
-				return
-			}
-		}
-	}()
-	return pump, nil
-}
-
-func (p *threadStreamPump) Events() <-chan threadStreamItem {
-	if p == nil {
-		return nil
-	}
-	return p.events
-}
-
-func (p *threadStreamPump) Close() {
-	if p == nil {
-		return
-	}
-	p.closeOnce.Do(func() {
-		p.cancel()
-		if p.stream != nil {
-			_ = p.stream.Close()
-		}
-		p.wg.Wait()
+	return startStreamPump(parentCtx, func(ctx context.Context) (nextCloseStream[client.ThreadStreamEvent], error) {
+		return tc.StreamThread(ctx, req)
 	})
 }
 
@@ -1697,6 +1882,7 @@ type chatSession struct {
 	localFrameIDs  map[string]struct{}
 	initialBodies  map[string]int
 	threadCaughtUp bool
+	turnStates     map[string]string
 }
 
 func newChatSession(threadID, projectID, serviceID, mode, repo, baseRef, sessionPolicy string, initial api.ThreadReadResult) *chatSession {
@@ -1731,7 +1917,25 @@ func newChatSession(threadID, projectID, serviceID, mode, repo, baseRef, session
 		threadSeenIDs:    make(map[string]struct{}),
 		localFrameIDs:    make(map[string]struct{}),
 		initialBodies:    initialBodies,
+		turnStates:       make(map[string]string),
 	}
+}
+
+func (s *chatSession) getThreadLastSeq() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.threadLastSeq
+}
+
+func (s *chatSession) recordTurnState(turnID string, state string) (prev string, changed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev, exists := s.turnStates[turnID]
+	if exists && prev == state {
+		return prev, false
+	}
+	s.turnStates[turnID] = state
+	return prev, true
 }
 
 func (s *chatSession) isSettled() bool {
@@ -2125,6 +2329,47 @@ type chatInputLine struct {
 	eof  bool
 }
 
+func reconcileThreadTurns(ctx context.Context, ports Ports, session *chatSession, out *lockedWriter) {
+	if ctx.Err() != nil || ports.Client == nil {
+		return
+	}
+	listed, err := client.TurnList(ctx, ports.Client, api.TurnListRequest{
+		ThreadID:   session.threadID,
+		ActiveOnly: false,
+		Limit:      50,
+	})
+	if err != nil {
+		return
+	}
+	seen := make(map[string]struct{}, len(listed.Turns))
+	merged := make([]api.TurnView, 0, len(listed.Turns))
+	for _, tv := range listed.Turns {
+		seen[tv.TurnID] = struct{}{}
+		merged = append(merged, tv)
+	}
+	if activeListed, activeErr := client.TurnList(ctx, ports.Client, api.TurnListRequest{
+		ThreadID:   session.threadID,
+		ActiveOnly: true,
+		Limit:      50,
+	}); activeErr == nil {
+		for _, tv := range activeListed.Turns {
+			if _, ok := seen[tv.TurnID]; !ok {
+				merged = append(merged, tv)
+			}
+		}
+	}
+	for _, tv := range merged {
+		if _, changed := session.recordTurnState(tv.TurnID, tv.State); !changed {
+			continue
+		}
+		if tv.FailureReason != "" {
+			out.Printf("[turn] %s (service/%s): %s (%s: %s)\n", tv.TurnID, tv.ServiceID, tv.State, tv.FailureCode, tv.FailureReason)
+		} else {
+			out.Printf("[turn] %s (service/%s): %s\n", tv.TurnID, tv.ServiceID, tv.State)
+		}
+	}
+}
+
 func syncThreadState(ctx context.Context, ports Ports, session *chatSession, out *lockedWriter) {
 	if ctx.Err() != nil {
 		return
@@ -2254,11 +2499,18 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 		return failure(errOut, err)
 	}
 
+	syncInterval := deps.ChatSyncInterval
+	if syncInterval <= 0 {
+		syncInterval = defaultChatSyncInterval
+	}
+	syncCtx, syncCancel := context.WithCancel(ctx)
+	var shuttingDown atomic.Bool
+
 	threadClient, hasThreadClient := resolveThreadClient(ports.Client)
 	var threadPump *threadStreamPump
 	if hasThreadClient {
 		var threadErr error
-		threadPump, threadErr = startThreadStreamPump(ctx, threadClient, client.ThreadStreamRequest{
+		threadPump, threadErr = startThreadStreamPump(syncCtx, threadClient, client.ThreadStreamRequest{
 			ProjectID:   projectID,
 			ThreadID:    threadID,
 			AfterSeq:    0,
@@ -2266,6 +2518,7 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 		})
 		if threadErr != nil {
 			if ctx.Err() != nil {
+				syncCancel()
 				pump.Close()
 				errOut.Println("chat canceled")
 				return ExitFailure
@@ -2274,18 +2527,14 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 				errOut.Printf("warning: live thread room unavailable (%v); continuing with event stream\n", threadErr)
 				threadPump = nil
 			} else {
+				syncCancel()
 				pump.Close()
 				return failure(errOut, threadErr)
 			}
+		} else {
+			reconcileThreadTurns(syncCtx, ports, session, out)
 		}
 	}
-
-	syncInterval := deps.ChatSyncInterval
-	if syncInterval <= 0 {
-		syncInterval = defaultChatSyncInterval
-	}
-	syncCtx, syncCancel := context.WithCancel(ctx)
-	var shuttingDown atomic.Bool
 
 	listenerDone := make(chan struct{})
 	var listenerWG sync.WaitGroup
@@ -2293,6 +2542,13 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 	go func() {
 		defer listenerWG.Done()
 		defer close(listenerDone)
+
+		activeThreadPump := threadPump
+		defer func() {
+			if activeThreadPump != nil {
+				activeThreadPump.Close()
+			}
+		}()
 
 		ticker := time.NewTicker(syncInterval)
 		defer ticker.Stop()
@@ -2309,26 +2565,105 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 		}
 
 		deduper := newEventDeduper()
-		threadEvents := threadPump.Events()
+		threadEvents := activeThreadPump.Events()
+
+		const (
+			initialThreadReconnectDelay = 50 * time.Millisecond
+			maxThreadReconnectDelay     = 2 * time.Second
+		)
+		reconnectDelay := initialThreadReconnectDelay
+		var (
+			reconnectTimer *time.Timer
+			reconnectCh    <-chan time.Time
+		)
+		stopReconnectTimer := func() {
+			if reconnectTimer != nil {
+				if !reconnectTimer.Stop() {
+					select {
+					case <-reconnectTimer.C:
+					default:
+					}
+				}
+				reconnectTimer = nil
+			}
+			reconnectCh = nil
+		}
+		defer stopReconnectTimer()
+
+		scheduleThreadReconnect := func() {
+			if !hasThreadClient || shuttingDown.Load() || syncCtx.Err() != nil || session.isSettled() {
+				return
+			}
+			stopReconnectTimer()
+			reconnectTimer = time.NewTimer(reconnectDelay)
+			reconnectCh = reconnectTimer.C
+			reconnectDelay *= 2
+			if reconnectDelay > maxThreadReconnectDelay {
+				reconnectDelay = maxThreadReconnectDelay
+			}
+		}
+
 		for {
 			select {
 			case <-ticker.C:
 				syncThreadState(syncCtx, ports, session, out)
+			case <-reconnectCh:
+				reconnectTimer = nil
+				reconnectCh = nil
+				if !hasThreadClient || shuttingDown.Load() || syncCtx.Err() != nil || session.isSettled() {
+					continue
+				}
+				nextPump, reconnErr := startThreadStreamPump(syncCtx, threadClient, client.ThreadStreamRequest{
+					ProjectID:   projectID,
+					ThreadID:    threadID,
+					AfterSeq:    session.getThreadLastSeq(),
+					IncludeLive: true,
+				})
+				if reconnErr != nil {
+					if syncCtx.Err() != nil || shuttingDown.Load() || session.isSettled() {
+						continue
+					}
+					if isThreadSettledError(reconnErr) {
+						session.markSettled(nil)
+						continue
+					}
+					if isNotFoundError(reconnErr) || isForbiddenError(reconnErr) {
+						errOut.Printf("warning: live thread stream reconnect stopped: %v\n", reconnErr)
+						continue
+					}
+					scheduleThreadReconnect()
+					continue
+				}
+				activeThreadPump = nextPump
+				threadEvents = nextPump.Events()
+				reconnectDelay = initialThreadReconnectDelay
+				reconcileThreadTurns(syncCtx, ports, session, out)
 			case item, ok := <-threadEvents:
 				if !ok {
+					if activeThreadPump != nil {
+						activeThreadPump.Close()
+						activeThreadPump = nil
+					}
 					threadEvents = nil
+					scheduleThreadReconnect()
 					continue
 				}
 				if item.err != nil {
 					if !errors.Is(item.err, io.EOF) && !shuttingDown.Load() && ctx.Err() == nil && !session.isSettled() {
 						errOut.Printf("warning: live thread stream disconnected: %v\n", item.err)
 					}
+					if activeThreadPump != nil {
+						activeThreadPump.Close()
+						activeThreadPump = nil
+					}
 					threadEvents = nil
+					scheduleThreadReconnect()
 					continue
 				}
 				evt := item.event
 				switch evt.Type {
 				case api.ThreadSSEEventFrame:
+					reconnectDelay = initialThreadReconnectDelay
 					if evt.Frame != nil && session.acceptThreadFrame(*evt.Frame) {
 						out.Println(formatThreadFrame(*evt.Frame))
 					}
@@ -2342,6 +2677,7 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 						}
 					}
 				case api.ThreadSSEEventCaughtUp:
+					reconnectDelay = initialThreadReconnectDelay
 					if evt.CaughtUp != nil {
 						session.markThreadCaughtUp(evt.CaughtUp.LastSeq)
 					}
@@ -2354,6 +2690,11 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 				case api.ThreadSSEEventSettled:
 					session.markSettled(evt.Settled)
 					out.Println(formatThreadSettled(evt.Settled))
+					stopReconnectTimer()
+					if activeThreadPump != nil {
+						activeThreadPump.Close()
+						activeThreadPump = nil
+					}
 					threadEvents = nil
 				}
 			case item, ok := <-pump.Events():
@@ -2404,7 +2745,6 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 		}
 		syncCancel()
 		pump.Close()
-		threadPump.Close()
 		listenerWG.Wait()
 		out.FlushDeltaLine()
 	}
@@ -2436,7 +2776,7 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 		joinedPresence = true
 	}
 
-	const interactiveCommandsHelp = "Commands: /chat <msg>, @<service> <msg>, /steer <msg>, /pause [msg], /note <msg>, /mode <chat|plan|implement|fix>, /run <pipeline> [k=v...], /status, /quit"
+	const interactiveCommandsHelp = "Commands: /chat <msg>, @<service> <msg>, /steer <msg>, /pause [msg], /cancel <turn_id|@service> [reason], /note <msg>, /mode <chat|plan|implement|fix>, /run <pipeline> [k=v...], /status, /quit"
 	out.Println(interactiveCommandsHelp)
 
 	inputCh := make(chan chatInputLine)
@@ -2592,6 +2932,13 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 				continue
 			}
 			mentions := extractServiceMentions(chatMsg)
+			var meta map[string]string
+			if len(mentions) > 0 {
+				meta = buildChatPromptMeta(session, defaultTurnMode)
+				if m := session.getMode(); m == "chat" || m == "plan" {
+					meta["mode"] = m
+				}
+			}
 			frameID := makeThreadFrameID(deps.Login.Random)
 			session.recordLocalFrameID(frameID)
 			res, pubErr := threadClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
@@ -2603,6 +2950,7 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 					Kind:     api.ThreadKindChat,
 					Mentions: mentions,
 					Body:     chatMsg,
+					Meta:     meta,
 				},
 			})
 			if pubErr != nil {
@@ -2614,66 +2962,71 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 				}
 				continue
 			}
-			out.Printf("chat posted (seq=%d)\n", res.Seq)
-			if len(mentions) > 0 && !session.hasActiveTurn() {
-				targetSvc := strings.TrimPrefix(mentions[0], "service/")
-				launchPendingTurn(handleChatPromptTurnForService(ctx, ports, deps, session, threadClient, targetSvc, chatMsg, true, out, errOut))
+			if res.DeliveryStatus != "" {
+				out.Printf("chat posted (frame=%s seq=%d delivery=%s)\n", res.ID, res.Seq, res.DeliveryStatus)
+			} else {
+				out.Printf("chat posted (seq=%d)\n", res.Seq)
 			}
+			renderPublishTurnOutcomes(res.Turns, meta["mode"], out, errOut)
 			continue
 		}
 
 		if line == "/steer" || strings.HasPrefix(line, "/steer ") || strings.HasPrefix(line, "/steer\t") {
-			steerMsg := strings.TrimSpace(strings.TrimPrefix(line, "/steer"))
-			if steerMsg == "" {
-				errOut.Println("usage: /steer <message>")
-				continue
-			}
-			targetSvc := session.getServiceID()
-			if mentions := extractServiceMentions(steerMsg); len(mentions) > 0 {
-				targetSvc = strings.TrimPrefix(mentions[0], "service/")
-			}
-			targetTurn, resolveErr := resolveActiveTurnTarget(ctx, ports, threadID, targetSvc)
-			if resolveErr != nil {
-				errOut.Printf("error: %v\n", resolveErr)
-				continue
-			}
-			res, ctlErr := client.TurnControl(ctx, ports.Client, api.TurnControlRequest{
-				TurnID: targetTurn.TurnID,
-				Intent: "steer",
-				Body:   steerMsg,
-			})
-			if ctlErr != nil {
-				errOut.Printf("error: %v\n", ctlErr)
-				continue
-			}
-			out.Printf("steer sent to turn %s (service/%s)\n", res.Turn.TurnID, res.Turn.ServiceID)
+			handleChatTurnControl(ctx, ports, threadID, session.getServiceID(), "steer", strings.TrimPrefix(line, "/steer"), out, errOut)
 			continue
 		}
 
 		if line == "/pause" || strings.HasPrefix(line, "/pause ") || strings.HasPrefix(line, "/pause\t") {
-			pauseMsg := strings.TrimSpace(strings.TrimPrefix(line, "/pause"))
-			if pauseMsg == "" {
-				pauseMsg = "pause requested"
-			}
-			targetSvc := session.getServiceID()
-			if mentions := extractServiceMentions(pauseMsg); len(mentions) > 0 {
-				targetSvc = strings.TrimPrefix(mentions[0], "service/")
-			}
-			targetTurn, resolveErr := resolveActiveTurnTarget(ctx, ports, threadID, targetSvc)
-			if resolveErr != nil {
-				errOut.Printf("error: %v\n", resolveErr)
+			handleChatTurnControl(ctx, ports, threadID, session.getServiceID(), "pause", strings.TrimPrefix(line, "/pause"), out, errOut)
+			continue
+		}
+
+		if line == "/cancel" || strings.HasPrefix(line, "/cancel ") || strings.HasPrefix(line, "/cancel\t") {
+			cancelArg := strings.TrimSpace(strings.TrimPrefix(line, "/cancel"))
+			if cancelArg == "" {
+				errOut.Println("usage: /cancel <turn_id|@service> [reason]")
 				continue
 			}
-			res, ctlErr := client.TurnControl(ctx, ports.Client, api.TurnControlRequest{
-				TurnID: targetTurn.TurnID,
-				Intent: "pause",
-				Body:   pauseMsg,
+			if mentions := extractServiceMentions(cancelArg); len(mentions) > 1 {
+				errOut.Printf("error: multiple services mentioned (%s); specify exactly one turn_id or @service/<id> to /cancel\n", strings.Join(mentions, ", "))
+				continue
+			}
+			targetTok, reason, _ := strings.Cut(cancelArg, " ")
+			targetTok = strings.TrimSpace(targetTok)
+			reason = strings.TrimSpace(reason)
+			if reason == "" {
+				reason = "cancelled by user"
+			}
+			var turnID string
+			if strings.HasPrefix(targetTok, "@") {
+				svcID := strings.TrimPrefix(strings.TrimPrefix(targetTok, "@"), "service/")
+				if svcID == "" || svcID == "agent" || !id.Valid(svcID) {
+					errOut.Printf("error: invalid service target %q; usage: /cancel <turn_id|@service> [reason]\n", targetTok)
+					continue
+				}
+				targetTurn, resolveErr := resolveActiveTurnTarget(ctx, ports, threadID, svcID)
+				if resolveErr != nil {
+					errOut.Printf("error: %v\n", resolveErr)
+					continue
+				}
+				turnID = targetTurn.TurnID
+			} else {
+				if !id.Valid(targetTok) {
+					errOut.Printf("error: invalid turn_id %q; usage: /cancel <turn_id|@service> [reason]\n", targetTok)
+					continue
+				}
+				turnID = targetTok
+			}
+			res, cancelErr := client.TurnCancel(ctx, ports.Client, api.TurnCancelRequest{
+				TurnID: turnID,
+				Reason: reason,
 			})
-			if ctlErr != nil {
-				errOut.Printf("error: %v\n", ctlErr)
+			if cancelErr != nil {
+				errOut.Printf("error: %v\n", cancelErr)
 				continue
 			}
-			out.Printf("paused turn %s (service/%s state=%s)\n", res.Turn.TurnID, res.Turn.ServiceID, res.Turn.State)
+			session.recordTurnState(res.Turn.TurnID, res.Turn.State)
+			out.Printf("cancelled turn %s (service/%s state=%s)\n", res.Turn.TurnID, res.Turn.ServiceID, res.Turn.State)
 			continue
 		}
 
@@ -2715,50 +3068,19 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 
 		if strings.HasPrefix(line, "/") {
 			cmd, _, _ := strings.Cut(line, " ")
-			errOut.Printf("error: unknown command %q (available: /chat, /steer, /pause, /note, /mode, /run, /status, /help, /quit)\n", cmd)
+			errOut.Printf("error: unknown command %q (available: /chat, /steer, /pause, /cancel, /note, /mode, /run, /status, /help, /quit)\n", cmd)
 			continue
 		}
 
-		// Explicit @<service> <msg>: publish prompt frame mentioning service/<service>
-		// and dispatch/route cleanly to that service.
+		// Explicit @<service> ... <msg>: extract ALL unique service mentions in
+		// order and send ONE prompt frame carrying all targets, mode, session
+		// policy, and stable client frame ID.
 		if targetSvc, targetMsg, ok := parseLeadingServiceMention(line); ok {
 			if targetMsg == "" {
 				errOut.Printf("usage: @%s <message>\n", targetSvc)
 				continue
 			}
-			publishedThread := false
-			if hasThreadClient {
-				frameID := makeThreadFrameID(deps.Login.Random)
-				session.recordLocalFrameID(frameID)
-				res, pubErr := threadClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
-					ProjectID: projectID,
-					ThreadID:  threadID,
-					Ephemeral: false,
-					Request: api.ThreadPublishRequest{
-						ID:       frameID,
-						Kind:     api.ThreadKindPrompt,
-						Mentions: []string{"service/" + targetSvc},
-						Body:     targetMsg,
-					},
-				})
-				if pubErr != nil {
-					if isThreadSettledError(pubErr) {
-						session.markSettled(nil)
-						errOut.Printf("error: thread is settled (read-only): %v\n", pubErr)
-						continue
-					}
-					if !isDependencyUnavailableError(pubErr) && !isNotFoundError(pubErr) {
-						errOut.Printf("warning: thread prompt publish failed: %v\n", pubErr)
-					}
-				} else {
-					publishedThread = true
-					if session.hasActiveTurn() {
-						out.Printf("prompt routed to service/%s (seq=%d)\n", targetSvc, res.Seq)
-						continue
-					}
-				}
-			}
-			launchPendingTurn(handleChatPromptTurnForService(ctx, ports, deps, session, threadClient, targetSvc, targetMsg, publishedThread, out, errOut))
+			launchPendingTurn(handleChatPromptTurnForService(ctx, ports, deps, session, threadClient, targetSvc, line, false, out, errOut))
 			continue
 		}
 
@@ -2932,6 +3254,34 @@ func handleChatPipelineRun(
 	}
 }
 
+func buildChatPromptMeta(session *chatSession, mode string) map[string]string {
+	meta := map[string]string{
+		"mode":    mode,
+		"session": session.sessionPolicy,
+	}
+	if strings.TrimSpace(session.repo) != "" {
+		meta["repository"] = strings.TrimSpace(session.repo)
+	}
+	if strings.TrimSpace(session.baseRef) != "" {
+		meta["base_ref"] = strings.TrimSpace(session.baseRef)
+	}
+	return meta
+}
+
+func renderPublishTurnOutcomes(turns []api.ThreadTurnOutcome, mode string, out, errOut *lockedWriter) {
+	for _, outcome := range turns {
+		if outcome.Status == api.ThreadTurnStatusQueued {
+			if mode != "" {
+				out.Printf("turn queued (turn=%s service=%s mode=%s)\n", outcome.TurnID, outcome.ServiceID, mode)
+			} else {
+				out.Printf("turn queued (turn=%s service=%s)\n", outcome.TurnID, outcome.ServiceID)
+			}
+		} else {
+			errOut.Printf("service/%s: %s (%s)\n", outcome.ServiceID, outcome.Status, outcome.Reason)
+		}
+	}
+}
+
 func handleChatPromptTurnForService(
 	ctx context.Context,
 	ports Ports,
@@ -2953,8 +3303,8 @@ func handleChatPromptTurnForService(
 		return nil
 	}
 	if alreadyPublishedThreadFrame {
-		// Frame was already published once by /chat with mentions; never send a
-		// second time or start a fallback execution.
+		// Frame was already published once; never send a second time or start a
+		// fallback execution.
 		return nil
 	}
 
@@ -2973,17 +3323,7 @@ func handleChatPromptTurnForService(
 		mentions = []string{"service/" + svcID}
 	}
 
-	meta := map[string]string{
-		"mode":    mode,
-		"session": session.sessionPolicy,
-	}
-	if strings.TrimSpace(session.repo) != "" {
-		meta["repository"] = strings.TrimSpace(session.repo)
-	}
-	if strings.TrimSpace(session.baseRef) != "" {
-		meta["base_ref"] = strings.TrimSpace(session.baseRef)
-	}
-
+	meta := buildChatPromptMeta(session, mode)
 	frameID := makeThreadFrameID(deps.Login.Random)
 	session.recordLocalFrameID(frameID)
 	ack, pubErr := threadClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
@@ -3007,16 +3347,12 @@ func handleChatPromptTurnForService(
 		}
 		return nil
 	}
-	if ack.DeliveryStatus == api.ThreadDeliveryStatusPending {
-		out.Printf("prompt accepted (frame=%s delivery=pending)\n", ack.ID)
+	if ack.DeliveryStatus != "" {
+		out.Printf("prompt sent (frame=%s seq=%d delivery=%s)\n", ack.ID, ack.Seq, ack.DeliveryStatus)
+	} else {
+		out.Printf("prompt sent (frame=%s seq=%d)\n", ack.ID, ack.Seq)
 	}
-	for _, outcome := range ack.Turns {
-		if outcome.Status == api.ThreadTurnStatusQueued {
-			out.Printf("turn queued (turn=%s service=%s mode=%s)\n", outcome.TurnID, outcome.ServiceID, mode)
-		} else {
-			errOut.Printf("service/%s: %s (%s)\n", outcome.ServiceID, outcome.Status, outcome.Reason)
-		}
-	}
+	renderPublishTurnOutcomes(ack.Turns, mode, out, errOut)
 	return nil
 }
 

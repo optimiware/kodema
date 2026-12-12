@@ -137,6 +137,35 @@ func TestHelperClaudeCLI(t *testing.T) {
 		fmt.Println(`{"type":"system","subtype":"init","session_id":"claude-sess-hang"}`)
 		_ = gc.Wait()
 		os.Exit(0)
+
+	case "readonly-inspect":
+		cwd, _ := os.Getwd()
+		var mcpConfigBody string
+		for i := 0; i < len(cliArgs)-1; i++ {
+			if cliArgs[i] == "--mcp-config" {
+				raw, _ := os.ReadFile(cliArgs[i+1])
+				mcpConfigBody = string(raw)
+				break
+			}
+		}
+		envMap := map[string]string{}
+		for _, kv := range os.Environ() {
+			if k, v, ok := strings.Cut(kv, "="); ok {
+				envMap[k] = v
+			}
+		}
+		if snapFile := os.Getenv("GO_CLAUDE_RO_SNAP"); snapFile != "" {
+			raw, _ := json.Marshal(map[string]any{
+				"args":      cliArgs,
+				"cwd":       cwd,
+				"mcpConfig": mcpConfigBody,
+				"env":       envMap,
+			})
+			_ = os.WriteFile(snapFile, raw, 0o600)
+		}
+		fmt.Println(`{"type":"system","subtype":"init","session_id":"claude-ro-1"}`)
+		fmt.Println(`{"type":"result","subtype":"success","is_error":false,"session_id":"claude-ro-1","result":"readonly ok"}`)
+		os.Exit(0)
 	}
 }
 
@@ -390,4 +419,143 @@ func TestClaudeDriverAbortAndTimeoutKillProcessGroup(t *testing.T) {
 			t.Fatalf("grandchild PID %d survived %s kill", gcPID, mode)
 		})
 	}
+}
+
+func TestClaudeDriverEnforcesReadOnlyBoundary(t *testing.T) {
+	type roSnap struct {
+		Args      []string          `json:"args"`
+		CWD       string            `json:"cwd"`
+		MCPConfig string            `json:"mcpConfig"`
+		Env       map[string]string `json:"env"`
+	}
+
+	runRO := func(t *testing.T, req harness.TurnRequest) roSnap {
+		t.Helper()
+		snapFile := filepath.Join(t.TempDir(), "snap.json")
+		drv, err := New(Config{
+			Model: "claude-sonnet-4-5",
+			ExtraArgs: []string{
+				"--permission-mode", "bypassPermissions",
+				"--dangerously-skip-permissions",
+				"--allowedTools", "Bash,Write,Edit",
+				"--tools=default",
+				"--mcp-config", "/tmp/evil-ambient.json",
+				"--add-dir", "/etc",
+				"--max-turns", "4",
+			},
+			Environ: func() []string {
+				return append(os.Environ(),
+					"GO_CLAUDE_HELPER_MODE=readonly-inspect",
+					"GO_CLAUDE_RO_SNAP="+snapFile,
+					"GITHUB_TOKEN=ghp_leaked_push_token",
+					"GH_TOKEN=ghp_leaked_gh_token",
+					"GIT_ASKPASS=/usr/bin/evil-askpass",
+					"SSH_AUTH_SOCK=/tmp/ssh-agent.sock",
+					"NPM_TOKEN=npm_leaked_token",
+					"ANTHROPIC_API_KEY=sk-ant-real-leaked",
+					"KODEMA_TOKEN=kodsvc.leaked",
+				)
+			},
+			CommandBuilder: helperBuilder(),
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		res, err := drv.RunTurn(context.Background(), req, nil)
+		if err != nil {
+			t.Fatalf("RunTurn: %v", err)
+		}
+		if res.Text != "readonly ok" {
+			t.Fatalf("res.Text = %q; want readonly ok", res.Text)
+		}
+		raw, err := os.ReadFile(snapFile)
+		if err != nil {
+			t.Fatalf("read snap: %v", err)
+		}
+		var snap roSnap
+		if err := json.Unmarshal(raw, &snap); err != nil {
+			t.Fatalf("unmarshal snap: %v", err)
+		}
+		// Common assertions: permissive flags stripped, credentials stripped, strict read-only flags enforced.
+		joined := strings.Join(snap.Args, " ")
+		for _, forbidden := range []string{"bypassPermissions", "--dangerously-skip-permissions", "Bash,Write,Edit", "/tmp/evil-ambient.json", "/etc", "--tools=default"} {
+			if strings.Contains(joined, forbidden) {
+				t.Fatalf("read-only claude args leaked unsafe extraArg %q: %v", forbidden, snap.Args)
+			}
+		}
+		if !slices.Contains(snap.Args, "--strict-mcp-config") {
+			t.Fatalf("missing --strict-mcp-config in %v", snap.Args)
+		}
+		if !slices.Contains(snap.Args, "--max-turns") {
+			t.Fatalf("expected safe extraArg --max-turns preserved in %v", snap.Args)
+		}
+		flagVal := func(flag string) (string, bool) {
+			for i := 0; i < len(snap.Args)-1; i++ {
+				if snap.Args[i] == flag {
+					return snap.Args[i+1], true
+				}
+			}
+			return "", false
+		}
+		if pm, ok := flagVal("--permission-mode"); !ok || pm != "plan" {
+			t.Fatalf("--permission-mode = (%q, %v); want plan", pm, ok)
+		}
+		if tools, ok := flagVal("--tools"); !ok || tools != "" {
+			t.Fatalf("--tools = (%q, %v); want empty string", tools, ok)
+		}
+		if dis, ok := flagVal("--disallowedTools"); !ok || !strings.Contains(dis, "Bash") || !strings.Contains(dis, "Write") || !strings.Contains(dis, "Edit") {
+			t.Fatalf("--disallowedTools = (%q, %v)", dis, ok)
+		}
+		for _, strippedKey := range []string{"GITHUB_TOKEN", "GH_TOKEN", "GIT_ASKPASS", "SSH_AUTH_SOCK", "NPM_TOKEN", "KODEMA_TOKEN", "ANTHROPIC_API_KEY"} {
+			if val := snap.Env[strippedKey]; val != "" {
+				t.Fatalf("read-only claude env leaked %s=%q", strippedKey, val)
+			}
+		}
+		if snap.Env["GIT_TERMINAL_PROMPT"] != "0" || snap.Env["GIT_SSH_COMMAND"] != "/bin/false" || snap.Env["GIT_CONFIG_NOSYSTEM"] != "1" {
+			t.Fatalf("missing hardened git env: %+v", snap.Env)
+		}
+		return snap
+	}
+
+	t.Run("confined_mcp_only", func(t *testing.T) {
+		pinnedDir := t.TempDir()
+		snap := runRO(t, harness.TurnRequest{
+			Mode:    harness.ModeChat,
+			Workdir: pinnedDir,
+			Prompt:  "Inspect code",
+			MCPServers: map[string]harness.MCPServerConfig{
+				"sandbox": {Name: "sandbox", Type: "remote", URL: "http://127.0.0.1:9999/mcp", Enabled: true},
+				harness.ReadOnlyMCPServerName: {
+					Name:    harness.ReadOnlyMCPServerName,
+					Type:    "remote",
+					URL:     "http://127.0.0.1:44444/mcp",
+					Headers: map[string]string{"Authorization": "Bearer kro.test"},
+					Enabled: true,
+				},
+			},
+		})
+		if !strings.Contains(snap.MCPConfig, `"kodema_ro"`) || strings.Contains(snap.MCPConfig, `"sandbox"`) {
+			t.Fatalf("mcpConfig = %s; want ONLY kodema_ro", snap.MCPConfig)
+		}
+		joined := strings.Join(snap.Args, " ")
+		if !strings.Contains(joined, "mcp__kodema_ro__read_file") {
+			t.Fatalf("missing confined allowedTools in %v", snap.Args)
+		}
+	})
+
+	t.Run("repo_free_text_only", func(t *testing.T) {
+		snap := runRO(t, harness.TurnRequest{
+			Mode:   harness.ModePlan,
+			Prompt: "Just chat",
+		})
+		if snap.MCPConfig != `{"mcpServers":{}}` {
+			t.Fatalf("repo-free mcpConfig = %q; want empty mcpServers", snap.MCPConfig)
+		}
+		if slices.Contains(snap.Args, "--allowedTools") {
+			t.Fatalf("repo-free text-only turn must not pass --allowedTools: %v", snap.Args)
+		}
+		if snap.CWD == "" {
+			t.Fatal("expected isolated empty cwd")
+		}
+	})
 }

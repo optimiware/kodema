@@ -180,18 +180,26 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 			if tid == "" {
 				continue
 			}
-			page, qErr := environment.scanner.Query(ctx, tenancy.Scope{TenantID: tid}, store.ScanQuery{
-				Table:   "projects",
-				OrderBy: []store.Order{{Column: "id"}},
-				Limit:   store.MaxQueryLimit,
-			})
-			if qErr != nil {
-				continue
-			}
-			for _, row := range page.Rows {
-				if pid, ok := row.Values["id"].(string); ok && pid != "" {
-					add(tenancy.Scope{TenantID: tid, ProjectID: id.ProjectID(pid)})
+			cursor := ""
+			for {
+				page, qErr := environment.scanner.Query(ctx, tenancy.Scope{TenantID: tid}, store.ScanQuery{
+					Table:   "projects",
+					OrderBy: []store.Order{{Column: "id"}},
+					After:   cursor,
+					Limit:   store.MaxQueryLimit,
+				})
+				if qErr != nil {
+					break
 				}
+				for _, row := range page.Rows {
+					if pid, ok := row.Values["id"].(string); ok && pid != "" {
+						add(tenancy.Scope{TenantID: tid, ProjectID: id.ProjectID(pid)})
+					}
+				}
+				if !page.HasMore || page.Next == "" || page.Next == cursor || len(page.Rows) == 0 {
+					break
+				}
+				cursor = page.Next
 			}
 		}
 		return out, nil
@@ -567,7 +575,6 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		Bus:    environment.threadBus,
 		Tasks:  taskAdapter,
 		Store:  notifyingStore,
-		KV:     kvStore,
 		Clock:  clock,
 		Logger: logger,
 	})

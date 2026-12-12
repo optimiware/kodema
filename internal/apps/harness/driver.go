@@ -135,6 +135,8 @@ type TurnRequest struct {
 	ActionID            string
 	ThreadID            string
 	Mode                Mode
+	ReadOnly            bool
+	ReadOnlyWorkspace   *ReadOnlyWorkspace
 	Prompt              string
 	SessionID           string
 	FreshSession        bool
@@ -146,6 +148,19 @@ type TurnRequest struct {
 	MCPServers          map[string]MCPServerConfig
 	PerTurnProxyRouting bool
 	Proxy               TurnProxyBinding
+}
+
+// IsReadOnly reports whether this turn must be strictly enforced as read-only
+// at the driver boundary. Explicit ReadOnly always enforces the boundary; for
+// disposable turns (ExecutionID == ""), chat and plan modes are also always
+// read-only. Governed pipeline request actions (ExecutionID != "") in mode:
+// plan/chat keep their governed worktree/sandbox inspection tools unless
+// ReadOnly is explicitly requested.
+func (req TurnRequest) IsReadOnly() bool {
+	if req.ReadOnly {
+		return true
+	}
+	return req.ExecutionID == "" && (req.Mode == ModeChat || req.Mode == ModePlan)
 }
 
 // TurnResult is the final output returned by Driver.RunTurn.

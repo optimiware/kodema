@@ -1,11 +1,13 @@
 import {
   reconcileFrames,
   type DeltaBatch,
+  type DeltaBatcher,
   type LiveFrame,
   type PresenceEntry,
   type ReconciledThreadFrame,
   type ThreadFrame,
   type ThreadSettledEvent,
+  type TurnView,
 } from "@kodema/sdk";
 import { isUnifiedDiff } from "../inspector/kvUtils.js";
 
@@ -16,6 +18,8 @@ export interface ThreadDisplayFrame extends ReconciledThreadFrame {
   failed?: boolean;
   /** Human-readable error message for failed optimistic frames. */
   errorMessage?: string;
+  /** Server delivery status when frame was accepted with delayed room delivery. */
+  deliveryStatus?: "delivered" | "pending" | string;
 }
 
 export type ThreadStreamStatus =
@@ -62,6 +66,7 @@ export interface LiveActivityStep {
 export interface LiveActivityBucket {
   key: string;
   author: string;
+  turnId?: string;
   executionId?: string;
   actionId?: string;
   mode?: string;
@@ -109,6 +114,11 @@ export type ThreadRoomAction =
       seq: number;
       ts: string;
     }
+  | {
+      type: "OPTIMISTIC_PENDING_DELIVERY";
+      id: string;
+      ts?: string;
+    }
   | { type: "OPTIMISTIC_FAILED"; id: string; errorMessage: string }
   | { type: "OPTIMISTIC_RETRY"; id: string }
   | { type: "OPTIMISTIC_DISMISS"; id: string }
@@ -116,6 +126,7 @@ export type ThreadRoomAction =
   | { type: "DELTAS_UPDATED"; deltas: DeltaBatch[] }
   | { type: "PRESENCE_CHANGED"; presence: PresenceEntry[] }
   | { type: "ACTIVITY_RECEIVED"; live: LiveFrame }
+  | { type: "CLEAR_TURN_ACTIVITY"; turnId: string }
   | { type: "LIVE_OVERFLOW"; dropped: number }
   | { type: "DISMISS_OVERFLOW" }
   | { type: "SETTLED"; settled: ThreadSettledEvent }
@@ -176,8 +187,13 @@ export function partitionPresence(entries: readonly PresenceEntry[]): {
 export function activityBucketKey(
   author: string,
   executionId?: string,
+  turnId?: string,
 ): string {
   const cleanAuthor = author.trim();
+  const cleanTurn = turnId?.trim();
+  if (cleanTurn) {
+    return `${cleanAuthor}::turn:${cleanTurn}`;
+  }
   const cleanExec = executionId?.trim();
   return cleanExec ? `${cleanAuthor}::${cleanExec}` : cleanAuthor;
 }
@@ -194,6 +210,7 @@ function applyLiveActivity(
     return activities;
   }
 
+  const turnId = live.meta?.turn_id?.trim() || undefined;
   const executionId = live.meta?.execution_id?.trim() || undefined;
   const actionId = live.meta?.action_id?.trim() || undefined;
   const mode = live.meta?.mode?.trim() || undefined;
@@ -211,7 +228,7 @@ function applyLiveActivity(
   const detail = live.body?.trim() || undefined;
   const ts = live.ts || "";
 
-  const key = activityBucketKey(author, executionId);
+  const key = activityBucketKey(author, executionId, turnId);
   const prev = activities[key];
   const prevSteps = prev ? prev.steps : [];
 
@@ -284,6 +301,7 @@ function applyLiveActivity(
   const nextBucket: LiveActivityBucket = {
     key,
     author,
+    ...(turnId ? { turnId } : prev?.turnId ? { turnId: prev.turnId } : {}),
     ...(executionId ? { executionId } : prev?.executionId ? { executionId: prev.executionId } : {}),
     ...(actionId ? { actionId } : prev?.actionId ? { actionId: prev.actionId } : {}),
     ...(mode ? { mode } : prev?.mode ? { mode: prev.mode } : {}),
@@ -296,6 +314,28 @@ function applyLiveActivity(
     ...activities,
     [key]: nextBucket,
   };
+}
+
+function clearActivitiesForTurnId(
+  activities: Record<string, LiveActivityBucket>,
+  turnId: string,
+): Record<string, LiveActivityBucket> {
+  const cleanTurn = turnId.trim();
+  if (!cleanTurn) return activities;
+  const keys = Object.keys(activities);
+  if (keys.length === 0) return activities;
+
+  let removedAny = false;
+  const next: Record<string, LiveActivityBucket> = {};
+  for (const key of keys) {
+    const bucket = activities[key]!;
+    if (bucket.turnId === cleanTurn) {
+      removedAny = true;
+      continue;
+    }
+    next[key] = bucket;
+  }
+  return removedAny ? next : activities;
 }
 
 function clearActivitiesForAgentFrame(
@@ -311,7 +351,43 @@ function clearActivitiesForAgentFrame(
   }
 
   const frameAuthor = frame.author.trim();
+  const frameTurnId = frame.meta?.turn_id?.trim() || undefined;
   const frameExecId = frame.meta?.execution_id?.trim() || undefined;
+
+  if (frameTurnId) {
+    const hasExactTurnBucket = keys.some(
+      (k) => activities[k]?.turnId === frameTurnId,
+    );
+    let removedAny = false;
+    const next: Record<string, LiveActivityBucket> = {};
+    for (const key of keys) {
+      const bucket = activities[key]!;
+      if (bucket.turnId === frameTurnId) {
+        removedAny = true;
+        continue;
+      }
+      // Never wipe a sibling turn that has a different turn_id.
+      if (bucket.turnId) {
+        next[key] = bucket;
+        continue;
+      }
+      // Only fall back to clearing an untagged author bucket when no exact
+      // turn_id bucket was present.
+      if (!hasExactTurnBucket && bucket.author === frameAuthor) {
+        const matchesExec =
+          !frameExecId ||
+          !bucket.executionId ||
+          bucket.executionId === frameExecId;
+        if (matchesExec) {
+          removedAny = true;
+          continue;
+        }
+      }
+      next[key] = bucket;
+    }
+    return removedAny ? next : activities;
+  }
+
   let removedAny = false;
   const next: Record<string, LiveActivityBucket> = {};
 
@@ -643,22 +719,36 @@ function mergePreservingFailures(
   incoming: ThreadDisplayFrame | readonly ThreadDisplayFrame[],
 ): ThreadDisplayFrame[] {
   const failureMap = new Map<string, string>();
+  const pendingDeliveryMap = new Map<string, string>();
   for (const f of existing) {
     if (f.failed) {
       failureMap.set(f.id, f.errorMessage ?? "Failed to send");
+    }
+    if (f.pending && f.deliveryStatus) {
+      pendingDeliveryMap.set(f.id, f.deliveryStatus);
     }
   }
 
   const reconciled = reconcileFrames(existing, incoming);
   return reconciled.map((frame) => {
-    if (frame.pending && failureMap.has(frame.id)) {
-      return {
-        ...frame,
+    if (!frame.pending) {
+      return frame;
+    }
+    let next: ThreadDisplayFrame = frame;
+    if (failureMap.has(frame.id)) {
+      next = {
+        ...next,
         failed: true,
         errorMessage: failureMap.get(frame.id),
       };
     }
-    return frame;
+    if (!next.deliveryStatus && pendingDeliveryMap.has(frame.id)) {
+      next = {
+        ...next,
+        deliveryStatus: pendingDeliveryMap.get(frame.id),
+      };
+    }
+    return next;
   });
 }
 
@@ -726,6 +816,22 @@ export function threadRoomReducer(
       };
     }
 
+    case "OPTIMISTIC_PENDING_DELIVERY": {
+      return {
+        ...state,
+        frames: state.frames.map((frame) => {
+          if (frame.id !== action.id || !frame.pending) return frame;
+          const { failed: _f, errorMessage: _e, ...rest } = frame;
+          return {
+            ...rest,
+            ...(action.ts ? { ts: action.ts } : {}),
+            pending: true,
+            deliveryStatus: "pending",
+          };
+        }),
+      };
+    }
+
     case "OPTIMISTIC_FAILED": {
       return {
         ...state,
@@ -742,7 +848,12 @@ export function threadRoomReducer(
         ...state,
         frames: state.frames.map((frame) => {
           if (frame.id !== action.id) return frame;
-          const { failed: _f, errorMessage: _e, ...rest } = frame;
+          const {
+            failed: _f,
+            errorMessage: _e,
+            deliveryStatus: _d,
+            ...rest
+          } = frame;
           return { ...rest, pending: true };
         }),
       };
@@ -778,6 +889,12 @@ export function threadRoomReducer(
       return {
         ...state,
         activities: applyLiveActivity(state.activities, action.live),
+      };
+
+    case "CLEAR_TURN_ACTIVITY":
+      return {
+        ...state,
+        activities: clearActivitiesForTurnId(state.activities, action.turnId),
       };
 
     case "LIVE_OVERFLOW":
@@ -1076,4 +1193,179 @@ export function foldThreadTimeline(
   }
 
   return items;
+}
+
+const ACTIVE_TURN_STATES = new Set(["running", "queued"]);
+const TERMINAL_TURN_STATES = new Set(["done", "failed", "cancelled", "expired"]);
+
+export function isActiveTurnState(state: string): boolean {
+  return ACTIVE_TURN_STATES.has(state.trim().toLowerCase());
+}
+
+export function isTerminalTurnState(state: string): boolean {
+  return TERMINAL_TURN_STATES.has(state.trim().toLowerCase());
+}
+
+/**
+ * Partitions authoritative thread turns into active (`running`/`queued`) and
+ * terminal (`done`/`failed`/`cancelled`/`expired`) lists so reconnects and
+ * reloads reconcile every turn state cleanly.
+ */
+export function partitionThreadTurns(turns: readonly TurnView[]): {
+  active: TurnView[];
+  terminal: TurnView[];
+} {
+  const active: TurnView[] = [];
+  const terminal: TurnView[] = [];
+  for (const turn of turns) {
+    if (isActiveTurnState(turn.state)) {
+      active.push(turn);
+    } else if (isTerminalTurnState(turn.state)) {
+      terminal.push(turn);
+    }
+  }
+  return { active, terminal };
+}
+
+/**
+ * Extracts deduplicated target service IDs from composer `@mentions`, ignoring
+ * explicit non-service prefixes (`human/`, `role/`) and the generic `@agent`.
+ */
+export function extractServiceMentionTargets(
+  mentions: readonly string[],
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of mentions) {
+    const trimmed = raw.trim().replace(/^@+/, "");
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    if (
+      lower.startsWith("human/") ||
+      lower.startsWith("role/") ||
+      lower === "agent"
+    ) {
+      continue;
+    }
+    const svc = trimmed.replace(/^service\//i, "").trim();
+    if (!svc || svc.toLowerCase() === "agent" || seen.has(svc)) continue;
+    seen.add(svc);
+    out.push(svc);
+  }
+  return out;
+}
+
+export type TurnControlResolution =
+  | { kind: "resolved"; turn: TurnView }
+  | { kind: "none"; targetService?: string }
+  | { kind: "ambiguous_mentions"; services: string[] }
+  | { kind: "ambiguous_turns"; candidates: TurnView[] };
+
+/**
+ * Resolves the single unambiguous active turn for `/steer` or `/pause`.
+ *
+ * - Rejects multiple service mentions as ambiguous (never picks the first).
+ * - Prefers `running` turns over `queued` turns (so 1 running + 1 queued turn
+ *   on the same service resolves unambiguously to the running turn).
+ * - Rejects multiple matching candidates so the user must target a specific turn.
+ */
+export function resolveControlTurnTarget(
+  activeTurns: readonly TurnView[],
+  intent: "steer" | "pause",
+  mentions: readonly string[],
+): TurnControlResolution {
+  const serviceTargets = extractServiceMentionTargets(mentions);
+  if (serviceTargets.length > 1) {
+    return { kind: "ambiguous_mentions", services: serviceTargets };
+  }
+  const targetService = serviceTargets[0];
+  const matching = activeTurns.filter((t) =>
+    targetService ? t.service_id === targetService : true,
+  );
+  const running = matching.filter((t) => t.state === "running");
+  const queued = matching.filter((t) => t.state === "queued");
+
+  const candidates =
+    intent === "steer"
+      ? running
+      : running.length > 0
+        ? running
+        : queued;
+
+  if (candidates.length === 0) {
+    return {
+      kind: "none",
+      ...(targetService ? { targetService } : {}),
+    };
+  }
+  if (candidates.length > 1) {
+    return { kind: "ambiguous_turns", candidates };
+  }
+  return { kind: "resolved", turn: candidates[0]! };
+}
+
+export type QuickPauseResolution =
+  | { kind: "resolved"; turn: TurnView }
+  | { kind: "none" }
+  | { kind: "ambiguous"; running: TurnView[] };
+
+/**
+ * Resolves the single running turn for the quick-pause button. Refuses to pick
+ * an arbitrary turn whenever more than one turn is running simultaneously.
+ */
+export function resolveQuickPauseTarget(
+  activeTurns: readonly TurnView[],
+): QuickPauseResolution {
+  const running = activeTurns.filter((t) => t.state === "running");
+  if (running.length === 0) {
+    return { kind: "none" };
+  }
+  if (running.length > 1) {
+    return { kind: "ambiguous", running };
+  }
+  return { kind: "resolved", turn: running[0]! };
+}
+
+/**
+ * Clears live deltas in `batcher` for one exact `turnId` (clearing both pending
+ * and accumulated entries) without wiping sibling turns from the same author.
+ * Falls back to clearing by `fallbackAuthor` only when `turnId` is absent.
+ */
+export function resetDeltaBatcherForTurn(
+  batcher: DeltaBatcher,
+  turnId?: string,
+  fallbackAuthor?: string,
+): void {
+  const cleanTurn = turnId?.trim();
+  if (!cleanTurn) {
+    if (fallbackAuthor) {
+      batcher.reset(fallbackAuthor);
+    }
+    return;
+  }
+
+  const snap = batcher.snapshot();
+  let matchedAny = false;
+  for (const [key, entry] of snap.entries()) {
+    const entryTurn = entry.meta?.turn_id?.trim();
+    if (
+      entryTurn === cleanTurn ||
+      (fallbackAuthor && key === `${fallbackAuthor}:${cleanTurn}`) ||
+      key.endsWith(`:${cleanTurn}`)
+    ) {
+      batcher.reset(key);
+      matchedAny = true;
+    }
+  }
+  if (fallbackAuthor) {
+    // Also clear any unflushed pending entry keyed by `${author}:${turn_id}`.
+    batcher.reset(`${fallbackAuthor}:${cleanTurn}`);
+    if (!matchedAny) {
+      for (const [key, entry] of snap.entries()) {
+        if (entry.author === fallbackAuthor && !entry.meta?.turn_id?.trim()) {
+          batcher.reset(key);
+        }
+      }
+    }
+  }
 }

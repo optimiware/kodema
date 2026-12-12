@@ -277,6 +277,12 @@ func ComputeFrameContentHash(
 			sortedMeta = append(sortedMeta, metaEntry{K: k, V: meta[k]})
 		}
 	}
+	if len(mentions) == 0 {
+		mentions = nil
+	}
+	if len(refs) == 0 {
+		refs = nil
+	}
 	canonical := struct {
 		TenantID  string      `json:"tenant_id"`
 		ProjectID string      `json:"project_id"`

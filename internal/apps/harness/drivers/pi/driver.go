@@ -113,6 +113,7 @@ func (d *Driver) Abort(ctx context.Context, sessionID string) error {
 // RunTurn invokes Pi headlessly, parses its JSON-line event stream live, and
 // returns the assembled response, session ID, and tool summary.
 func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent func(harness.TurnEvent)) (harness.TurnResult, error) {
+	readOnly := req.IsReadOnly()
 	var sessionID string
 	if !req.FreshSession && strings.TrimSpace(req.SessionID) != "" {
 		sid := strings.TrimSpace(req.SessionID)
@@ -163,13 +164,37 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 		defer func() { _ = os.RemoveAll(agentDir) }()
 		args = append(args, "--agent-dir", agentDir, "--offline")
 	}
-	args = append(args, d.extraArgs...)
+
+	workdir := strings.TrimSpace(req.Workdir)
+	if readOnly {
+		args = append(args, sanitizeReadOnlyExtraArgs(d.extraArgs)...)
+		args = append(args, "--no-tools", "--no-extensions", "--no-skills")
+		if workdir == "" {
+			emptyDir, err := os.MkdirTemp("", "kodema-pi-ro-*")
+			if err != nil {
+				return harness.TurnResult{}, fmt.Errorf("create ephemeral pi read-only dir: %w", err)
+			}
+			if err := os.Chmod(emptyDir, 0o700); err != nil {
+				_ = os.RemoveAll(emptyDir)
+				return harness.TurnResult{}, fmt.Errorf("chmod ephemeral pi read-only dir: %w", err)
+			}
+			defer func() { _ = os.RemoveAll(emptyDir) }()
+			workdir = emptyDir
+		}
+	} else {
+		args = append(args, d.extraArgs...)
+	}
 
 	var baseEnv []string
 	if d.environ != nil {
 		baseEnv = d.environ()
 	}
-	env := procutil.BuildCLIEnv(baseEnv, d.Name(), req.Proxy)
+	var env []string
+	if readOnly {
+		env = procutil.BuildReadOnlyCLIEnv(baseEnv, d.Name(), req.Proxy)
+	} else {
+		env = procutil.BuildCLIEnv(baseEnv, d.Name(), req.Proxy)
+	}
 
 	state := &streamState{
 		sessionID:   sessionID,
@@ -188,7 +213,7 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 	outcome, runErr := d.tracker.Run(ctx, procutil.RunSpec{
 		Binary:         d.binary,
 		Args:           args,
-		Workdir:        req.Workdir,
+		Workdir:        workdir,
 		Env:            env,
 		Stdin:          strings.NewReader(req.Prompt),
 		InitialSession: sessionID,
@@ -207,59 +232,7 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 		ToolSummary: state.toolSummary,
 	}
 
-	if runErr != nil {
-		if req.Proxy.IsBudgetExceeded() || procutil.HasBudgetExceededMarker(outcome.Stderr) || procutil.HasBudgetExceededMarker(runErr.Error()) {
-			return result, fmt.Errorf("%w: %v", harness.ErrBudgetExceeded, runErr)
-		}
-		if ctx.Err() == nil && !outcome.Aborted {
-			if proxyDetail, ok := req.Proxy.LastNonTransientError(); ok {
-				return result, fmt.Errorf("%w: %v (%s)", harness.ErrNonTransientTurn, runErr, proxyDetail)
-			}
-			if harness.IsNonTransientProviderErrorText(outcome.Stderr) || harness.IsNonTransientProviderErrorText(runErr.Error()) {
-				return result, fmt.Errorf("%w: %v", harness.ErrNonTransientTurn, runErr)
-			}
-		}
-		return result, runErr
-	}
-
-	if state.turnErr != "" {
-		detail := harness.RedactSecrets(state.turnErr)
-		if req.Proxy.IsBudgetExceeded() || procutil.HasBudgetExceededMarker(state.turnErr) || procutil.HasBudgetExceededMarker(outcome.Stderr) {
-			return result, fmt.Errorf("%w: pi turn failed: %s", harness.ErrBudgetExceeded, detail)
-		}
-		if proxyDetail, ok := req.Proxy.LastNonTransientError(); ok {
-			return result, fmt.Errorf("%w: pi turn failed: %s (%s)", harness.ErrNonTransientTurn, detail, proxyDetail)
-		}
-		if harness.IsNonTransientProviderErrorText(state.turnErr) || harness.IsNonTransientProviderErrorText(outcome.Stderr) {
-			return result, fmt.Errorf("%w: pi turn failed: %s", harness.ErrNonTransientTurn, detail)
-		}
-		return result, fmt.Errorf("pi turn failed: %s", detail)
-	}
-
-	if outcome.ExitCode != 0 {
-		stderrDiag := harness.RedactSecrets(outcome.Stderr)
-		if req.Proxy.IsBudgetExceeded() || procutil.HasBudgetExceededMarker(outcome.Stderr) {
-			if stderrDiag != "" {
-				return result, fmt.Errorf("%w: pi exited with code %d: %s", harness.ErrBudgetExceeded, outcome.ExitCode, stderrDiag)
-			}
-			return result, fmt.Errorf("%w: pi exited with code %d", harness.ErrBudgetExceeded, outcome.ExitCode)
-		}
-		if proxyDetail, ok := req.Proxy.LastNonTransientError(); ok {
-			if stderrDiag != "" {
-				return result, fmt.Errorf("%w: pi exited with code %d: %s (%s)", harness.ErrNonTransientTurn, outcome.ExitCode, stderrDiag, proxyDetail)
-			}
-			return result, fmt.Errorf("%w: pi exited with code %d (%s)", harness.ErrNonTransientTurn, outcome.ExitCode, proxyDetail)
-		}
-		if harness.IsNonTransientProviderErrorText(outcome.Stderr) {
-			return result, fmt.Errorf("%w: pi exited with code %d: %s", harness.ErrNonTransientTurn, outcome.ExitCode, stderrDiag)
-		}
-		if stderrDiag != "" {
-			return result, fmt.Errorf("pi exited with code %d: %s", outcome.ExitCode, stderrDiag)
-		}
-		return result, fmt.Errorf("pi exited with code %d", outcome.ExitCode)
-	}
-
-	return result, nil
+	return result, procutil.ClassifyRunError(ctx, "pi", "pi turn failed", req.Proxy, outcome, state.turnErr, runErr)
 }
 
 type streamState struct {
@@ -626,4 +599,37 @@ func createEphemeralAgentDir(proxy harness.TurnProxyBinding, provider string) (s
 		return "", fmt.Errorf("write ephemeral pi models.json: %w", err)
 	}
 	return agentDir, nil
+}
+
+func sanitizeReadOnlyExtraArgs(extra []string) []string {
+	if len(extra) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(extra))
+	for i := 0; i < len(extra); i++ {
+		arg := extra[i]
+		name, hasEq := arg, false
+		if idx := strings.IndexByte(arg, '='); idx >= 0 {
+			name = arg[:idx]
+			hasEq = true
+		}
+		switch name {
+		case "--no-tools",
+			"--no-extensions",
+			"--no-skills":
+			continue
+		case "--tools",
+			"--extension", "-e",
+			"--skill",
+			"--agent-dir",
+			"--session",
+			"--session-dir":
+			if !hasEq && i+1 < len(extra) {
+				i++
+			}
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out
 }

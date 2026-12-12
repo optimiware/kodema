@@ -499,3 +499,103 @@ func TestConversationSnapshotBoundsLargeThreadRoom(t *testing.T) {
 		}
 	})
 }
+
+func TestWorkOrderFieldsPopulatedOnCreateStartRestartReply(t *testing.T) {
+	t.Run("create_and_start populates work order instruction and repo/work_ref", func(t *testing.T) {
+		env := newTestEnv(t)
+		actor := humanActor(engineerPrincipal, tenancy.RoleEngineer)
+		cmd := createCommand(actor, "Ship work order")
+		cmd.Start = true
+		cmd.Description = "Default description instruction"
+		cmd.Metadata = []byte(`{"repository_resource_id":"repo-meta-1","work_commit":"sha-meta-1"}`)
+		cmd.Inputs = map[id.InputKey]string{"work_ref": "refs/heads/work/1", "instruction": "Explicit create instruction"}
+
+		_, err := env.service.Create(t.Context(), cmd)
+		requireNoError(t, err, "Create(Start=true)")
+
+		admitted := env.admission.requestsSnapshot()[0]
+		if admitted.Thread.RepositoryResourceID != "repo-meta-1" ||
+			admitted.Thread.WorkRef != "refs/heads/work/1" ||
+			admitted.Thread.WorkCommit != "sha-meta-1" ||
+			admitted.Thread.Instruction != "Explicit create instruction" {
+			t.Fatalf("create_and_start ThreadContext = %+v", admitted.Thread)
+		}
+	})
+
+	t.Run("start populates thread row work_ref, repo, plan_ref, plan_revision", func(t *testing.T) {
+		env := newTestEnv(t)
+		actor := humanActor(engineerPrincipal, tenancy.RoleEngineer)
+		value := openTaskWithoutExecution()
+		value.RepositoryResourceID = "repo-row-1"
+		value.WorkRef = "refs/heads/work/row-1"
+		value.PlanRef = "kv:sha256:plan-1"
+		value.PlanRevision = 4
+		value.Description = "Start brief"
+		value.Inputs = map[id.InputKey]string{"work_commit": "commit-start-1"}
+		env.reader.put(value)
+
+		_, err := env.service.Start(t.Context(), startCommand(actor, value.LifecycleVersion))
+		requireNoError(t, err, "Start")
+
+		admitted := env.admission.requestsSnapshot()[0]
+		if admitted.Thread.RepositoryResourceID != "repo-row-1" ||
+			admitted.Thread.WorkRef != "refs/heads/work/row-1" ||
+			admitted.Thread.WorkCommit != "commit-start-1" ||
+			admitted.Thread.PlanRef != "kv:sha256:plan-1" ||
+			admitted.Thread.PlanRevision != 4 ||
+			admitted.Thread.Instruction != "Start brief" {
+			t.Fatalf("start ThreadContext = %+v", admitted.Thread)
+		}
+	})
+
+	t.Run("restart populates work order instruction from restart reason", func(t *testing.T) {
+		env := newTestEnv(t)
+		actor := humanActor(engineerPrincipal, tenancy.RoleEngineer)
+		value := openTaskWithoutExecution()
+		value.RepositoryResourceID = "repo-row-2"
+		value.WorkRef = "refs/heads/work/row-2"
+		value.PlanRef = "kv:sha256:plan-2"
+		value.PlanRevision = 2
+		env.reader.put(value)
+
+		_, err := env.service.Restart(t.Context(), restartCommand(actor, value.LifecycleVersion, "Retry after rebase"))
+		requireNoError(t, err, "Restart")
+
+		admitted := env.admission.requestsSnapshot()[0]
+		if admitted.Thread.RepositoryResourceID != "repo-row-2" ||
+			admitted.Thread.WorkRef != "refs/heads/work/row-2" ||
+			admitted.Thread.PlanRef != "kv:sha256:plan-2" ||
+			admitted.Thread.PlanRevision != 2 ||
+			admitted.Thread.Instruction != "Retry after rebase" {
+			t.Fatalf("restart ThreadContext = %+v", admitted.Thread)
+		}
+	})
+
+	t.Run("reply populates handoff_answer and question references", func(t *testing.T) {
+		env := newTestEnv(t)
+		reviewer := humanActor(reviewerPrincipal, tenancy.RoleReviewer)
+		value := waitingTask(t)
+		value.RepositoryResourceID = "repo-row-3"
+		value.WorkRef = "refs/heads/work/row-3"
+		value.PlanRef = "kv:sha256:plan-3"
+		value.PlanRevision = 5
+		value.Question.References = []string{"commit=abc123"}
+		env.reader.put(value)
+		env.executions.put(thread.ExecutionView{
+			ID: executionOne, Version: 2, State: engine.ExecutionCancelled, StopEvidence: confirmedStop(),
+		})
+
+		_, err := env.service.Reply(t.Context(), replyCommand(reviewer, value.LifecycleVersion, questionID, value.Question.Version, "Ship option B"))
+		requireNoError(t, err, "Reply")
+
+		admitted := env.admission.requestsSnapshot()[0]
+		if admitted.Thread.RepositoryResourceID != "repo-row-3" ||
+			admitted.Thread.WorkRef != "refs/heads/work/row-3" ||
+			admitted.Thread.PlanRef != "kv:sha256:plan-3" ||
+			admitted.Thread.PlanRevision != 5 ||
+			admitted.Thread.HandoffAnswer != "Ship option B" ||
+			len(admitted.Thread.References) != 1 || admitted.Thread.References[0] != "commit=abc123" {
+			t.Fatalf("reply ThreadContext = %+v", admitted.Thread)
+		}
+	})
+}

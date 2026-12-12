@@ -1,19 +1,15 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"log/slog"
-	"sort"
 	"strconv"
 	"sync"
 	"time"
 
-	"github.com/optimiware/kodema/internal/control/kv"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
@@ -33,15 +29,13 @@ const (
 // threadSettlerConfig supplies the dependencies for the post-commit idempotent
 // thread room settler.
 type threadSettlerConfig struct {
-	Bus           thread.ThreadBus
-	Tasks         threadEntityReader
-	Store         store.Executor
-	KV            kv.ObjectStore
-	Clock         Clock
-	Logger        *slog.Logger
-	Workers       int
-	QueueSize     int
-	MaxChunkBytes int
+	Bus       thread.ThreadBus
+	Tasks     threadEntityReader
+	Store     store.Executor
+	Clock     Clock
+	Logger    *slog.Logger
+	Workers   int
+	QueueSize int
 }
 
 type settleJob struct {
@@ -49,22 +43,20 @@ type settleJob struct {
 	state thread.State
 }
 
-// threadSettler archives settled task thread rooms to immutable content-addressed
-// KV objects, appends a single deterministic summary comment to thread_messages,
-// broadcasts the final settled decision frame, and purges the live room.
+// threadSettler stamps settled_at/settled_reason via CAS and broadcasts the
+// final deterministic settled decision frame while leaving settled rooms
+// replayable in JetStream until retention purge (settled_at + 30 days).
 //
 // It is triggered asynchronously post-commit from all three task settlement
 // paths (thread.complete, thread.cancel, and taskSettlement/thread.Progress), never
 // blocks or rolls back Postgres task transitions, and converges idempotently
 // across multiple replicas.
 type threadSettler struct {
-	bus           thread.ThreadBus
-	tasks         threadEntityReader
-	store         store.Executor
-	kv            kv.ObjectStore
-	clock         Clock
-	logger        *slog.Logger
-	maxChunkBytes int
+	bus    thread.ThreadBus
+	tasks  threadEntityReader
+	store  store.Executor
+	clock  Clock
+	logger *slog.Logger
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -87,8 +79,6 @@ func newThreadSettler(cfg threadSettlerConfig) (*threadSettler, error) {
 		return nil, fault.New(fault.InvalidInput, "thread settler requires a task reader")
 	case cfg.Store == nil:
 		return nil, fault.New(fault.InvalidInput, "thread settler requires a store executor")
-	case cfg.KV == nil:
-		return nil, fault.New(fault.InvalidInput, "thread settler requires a kv object store")
 	case cfg.Clock == nil:
 		return nil, fault.New(fault.InvalidInput, "thread settler requires a clock")
 	}
@@ -100,10 +90,6 @@ func newThreadSettler(cfg threadSettlerConfig) (*threadSettler, error) {
 	if queueSize <= 0 {
 		queueSize = defaultThreadSettlerQueueSize
 	}
-	maxChunk := cfg.MaxChunkBytes
-	if maxChunk <= 0 || maxChunk > kv.MaxValueBytes {
-		maxChunk = kv.MaxValueBytes
-	}
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -111,18 +97,16 @@ func newThreadSettler(cfg threadSettlerConfig) (*threadSettler, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	settler := &threadSettler{
-		bus:           cfg.Bus,
-		tasks:         cfg.Tasks,
-		store:         cfg.Store,
-		kv:            cfg.KV,
-		clock:         cfg.Clock,
-		logger:        logger,
-		maxChunkBytes: maxChunk,
-		ctx:           ctx,
-		cancel:        cancel,
-		inFlight:      make(map[thread.Room]struct{}),
-		pending:       make(map[thread.Room]thread.State),
-		queue:         make(chan settleJob, queueSize),
+		bus:      cfg.Bus,
+		tasks:    cfg.Tasks,
+		store:    cfg.Store,
+		clock:    cfg.Clock,
+		logger:   logger,
+		ctx:      ctx,
+		cancel:   cancel,
+		inFlight: make(map[thread.Room]struct{}),
+		pending:  make(map[thread.Room]thread.State),
+		queue:    make(chan settleJob, queueSize),
 	}
 	for range workers {
 		settler.wg.Add(1)
@@ -265,8 +249,18 @@ func (s *threadSettler) SettleNow(ctx context.Context, scope tenancy.Scope, thre
 
 	now := s.clock.Now().UTC()
 	// 2. Ensure settled_at is stamped for the 30-day retention purge sweeper.
+	// If the CAS fails (e.g. thread reopened concurrently), abort WITHOUT
+	// publishing a misleading thread.settled decision frame.
 	if taskView.SettledAt == nil && s.store != nil {
-		_, _ = s.store.Execute(ctx, scope, store.Unit{
+		if _, err := s.store.Execute(ctx, scope, store.Unit{
+			Locks: []store.Lock{{
+				Table: "threads",
+				IDs:   []string{string(threadID)},
+				Expect: map[string]any{
+					"state":             string(taskView.State),
+					"lifecycle_version": int64(taskView.LifecycleVersion),
+				},
+			}},
 			Writes: []store.Write{{
 				Table: "threads",
 				ID:    string(threadID),
@@ -278,132 +272,37 @@ func (s *threadSettler) SettleNow(ctx context.Context, scope tenancy.Scope, thre
 					"settled_at": now,
 				},
 			}},
-		})
+		}); err != nil {
+			if class, ok := fault.ClassOf(err); ok && (class == fault.VersionConflict || class == fault.NotFound) {
+				return nil
+			}
+			return err
+		}
+	}
+
+	// Re-verify the thread is still settled at the exact lifecycle version
+	// before publishing the settled decision frame so a concurrent reopen never
+	// receives a stale thread.settled frame.
+	latest, err := s.tasks.Get(ctx, scope, threadID)
+	if err != nil {
+		if class, ok := fault.ClassOf(err); ok && class == fault.NotFound {
+			return nil
+		}
+		return err
+	}
+	if latest.Scope != scope || !isTaskSettled(latest.State) || latest.LifecycleVersion != taskView.LifecycleVersion {
+		return nil
+	}
+	if s.store != nil && latest.SettledAt == nil {
+		return nil
 	}
 
 	// 3. Publish final settled decision frame (best-effort, deterministic ID)
 	// so live subscribers observe settlement cleanly while the room remains
 	// replayable in JetStream until settled_at + 30 days.
 	summaryBody := fmt.Sprintf("Thread settled (%s); room is read-only until retention purge.", resolvedState)
-	s.publishSettledDecision(ctx, room, taskView.LifecycleVersion, resolvedState, now, summaryBody, nil)
+	s.publishSettledDecision(ctx, room, taskView.LifecycleVersion, resolvedState, now, summaryBody)
 	return nil
-}
-
-func (s *threadSettler) putArchiveChunk(ctx context.Context, scope tenancy.Scope, data []byte, now time.Time) (kv.Metadata, error) {
-	key := kv.KeyFor(data)
-	rowID, err := kv.RowID(scope, key)
-	if err != nil {
-		return kv.Metadata{}, err
-	}
-	record := kv.PutRecord{
-		RowID: rowID,
-		Metadata: kv.Metadata{
-			Key:         key,
-			Scope:       scope,
-			ContentType: "application/x-ndjson",
-			SizeBytes:   int64(len(data)),
-			CreatedBy:   id.PrincipalID(thread.SystemAuthor),
-			CreatedAt:   now,
-		},
-		Data: data,
-	}
-	meta, _, err := s.kv.Put(ctx, record)
-	if err == nil {
-		return meta, nil
-	}
-	// If another replica raced putting identical bytes concurrently, converge
-	// idempotently after verifying the stored object matches.
-	if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
-		existing, getErr := s.kv.Get(ctx, scope, key)
-		if getErr == nil && bytes.Equal(existing.Data, data) {
-			return existing.Metadata, nil
-		}
-	}
-	return kv.Metadata{}, err
-}
-
-func hasArchiveStage(stages []thread.ThreadArchiveStage, lifecycleVersion uint64) bool {
-	for _, stage := range stages {
-		if stage.LifecycleVersion == lifecycleVersion && len(stage.Refs) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *threadSettler) recordArchiveRefs(
-	ctx context.Context,
-	scope tenancy.Scope,
-	taskView thread.Thread,
-	archiveRefs []string,
-) error {
-	if hasArchiveStage(taskView.ThreadArchiveRefs, taskView.LifecycleVersion) {
-		return nil
-	}
-
-	const maxAttempts = 3
-	current := taskView
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		if hasArchiveStage(current.ThreadArchiveRefs, taskView.LifecycleVersion) {
-			return nil
-		}
-		updated := make([]thread.ThreadArchiveStage, 0, len(current.ThreadArchiveRefs)+1)
-		updated = append(updated, current.ThreadArchiveRefs...)
-		updated = append(updated, thread.ThreadArchiveStage{
-			LifecycleVersion: taskView.LifecycleVersion,
-			Refs:             append([]string(nil), archiveRefs...),
-		})
-		sort.Slice(updated, func(i, j int) bool {
-			return updated[i].LifecycleVersion < updated[j].LifecycleVersion
-		})
-		encoded, err := json.Marshal(updated)
-		if err != nil {
-			return fault.Wrap(fault.InternalFailure, "failed to encode thread archive refs", err)
-		}
-
-		expect := map[string]any{}
-		if current.LifecycleVersion > 0 {
-			expect["lifecycle_version"] = int64(current.LifecycleVersion)
-		}
-		if current.ContentVersion > 0 {
-			expect["content_version"] = int64(current.ContentVersion)
-		}
-		values := map[string]any{
-			"thread_archive_refs": encoded,
-		}
-		lock := store.Lock{
-			Table: "threads",
-			IDs:   []string{string(current.ID)},
-		}
-		write := store.Write{
-			Table:  "threads",
-			ID:     string(current.ID),
-			Values: values,
-		}
-		if len(expect) > 0 {
-			lock.Expect = expect
-			write.Expect = expect
-		}
-		_, execErr := s.store.Execute(ctx, scope, store.Unit{
-			Locks:  []store.Lock{lock},
-			Writes: []store.Write{write},
-		})
-		if execErr == nil {
-			return nil
-		}
-		if class, ok := fault.ClassOf(execErr); !ok || class != fault.VersionConflict {
-			return execErr
-		}
-		refreshed, getErr := s.tasks.Get(ctx, scope, taskView.ID)
-		if getErr != nil {
-			return getErr
-		}
-		if hasArchiveStage(refreshed.ThreadArchiveRefs, taskView.LifecycleVersion) {
-			return nil
-		}
-		current = refreshed
-	}
-	return fault.New(fault.VersionConflict, "failed to record thread archive refs after retries")
 }
 
 func (s *threadSettler) publishSettledDecision(
@@ -413,7 +312,6 @@ func (s *threadSettler) publishSettledDecision(
 	state thread.State,
 	now time.Time,
 	body string,
-	refs []string,
 ) {
 	frame := thread.Frame{
 		ID:     settledDecisionFrameID(room.ThreadID, lifecycleVersion),
@@ -421,25 +319,15 @@ func (s *threadSettler) publishSettledDecision(
 		Kind:   thread.KindDecision,
 		Author: thread.SystemAuthor,
 		Body:   body,
-		Refs:   refs,
 		Meta: map[string]string{
 			"verdict":                "settled",
 			"state":                  string(state),
+			"lifecycle_version":      strconv.FormatUint(lifecycleVersion, 10),
 			threadSystemEventMetaKey: threadSystemEventSettled,
 		},
 	}
 	if _, err := s.bus.PublishFrame(ctx, room, frame); err != nil {
 		s.logger.Warn("thread settled decision frame publish failed",
-			"tenant_id", string(room.Scope.TenantID),
-			"project_id", string(room.Scope.ProjectID),
-			"thread_id", string(room.ThreadID),
-			"error", err)
-	}
-}
-
-func (s *threadSettler) purgeBestEffort(ctx context.Context, room thread.Room) {
-	if err := s.bus.Purge(ctx, room); err != nil {
-		s.logger.Warn("thread room purge failed",
 			"tenant_id", string(room.Scope.TenantID),
 			"project_id", string(room.Scope.ProjectID),
 			"thread_id", string(room.ThreadID),
@@ -470,39 +358,4 @@ func settledDecisionFrameID(threadID id.ThreadID, lifecycleVersion uint64) strin
 	}
 	sum := sha256.Sum256([]byte(candidate))
 	return "settled-" + hex.EncodeToString(sum[:16])
-}
-
-// marshalArchiveChunks encodes sorted durable frames as canonical NDJSON
-// split strictly on newline boundaries into chunks of at most maxChunkBytes.
-func marshalArchiveChunks(frames []thread.Frame, maxChunkBytes int) ([][]byte, error) {
-	if maxChunkBytes <= 0 {
-		maxChunkBytes = kv.MaxValueBytes
-	}
-	var (
-		chunks  [][]byte
-		current bytes.Buffer
-	)
-	for _, frame := range frames {
-		line, err := json.Marshal(frame.ToAPI())
-		if err != nil {
-			return nil, fault.Wrap(fault.InternalFailure, "failed to marshal archive frame", err)
-		}
-		line = append(line, '\n')
-		if len(line) > maxChunkBytes {
-			return nil, fault.New(fault.InvalidInput, fmt.Sprintf("single archive frame (%d bytes) exceeds chunk limit (%d bytes)", len(line), maxChunkBytes))
-		}
-		if current.Len() > 0 && current.Len()+len(line) > maxChunkBytes {
-			chunkCopy := make([]byte, current.Len())
-			copy(chunkCopy, current.Bytes())
-			chunks = append(chunks, chunkCopy)
-			current.Reset()
-		}
-		current.Write(line)
-	}
-	if current.Len() > 0 {
-		chunkCopy := make([]byte, current.Len())
-		copy(chunkCopy, current.Bytes())
-		chunks = append(chunks, chunkCopy)
-	}
-	return chunks, nil
 }

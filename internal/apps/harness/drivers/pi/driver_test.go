@@ -159,6 +159,26 @@ func TestHelperPiCLI(t *testing.T) {
 		fmt.Println(`{"type":"session","id":"pi-hang-emitted"}`)
 		_ = gc.Wait()
 		os.Exit(0)
+
+	case "readonly-inspect":
+		cwd, _ := os.Getwd()
+		envMap := map[string]string{}
+		for _, kv := range os.Environ() {
+			if k, v, ok := strings.Cut(kv, "="); ok {
+				envMap[k] = v
+			}
+		}
+		if snapFile := os.Getenv("GO_PI_RO_SNAP"); snapFile != "" {
+			raw, _ := json.Marshal(map[string]any{
+				"args": cliArgs,
+				"cwd":  cwd,
+				"env":  envMap,
+			})
+			_ = os.WriteFile(snapFile, raw, 0o600)
+		}
+		fmt.Println(`{"type":"session","id":"pi-ro-1"}`)
+		fmt.Println(`{"type":"result","result":"pi ro ok"}`)
+		os.Exit(0)
 	}
 }
 
@@ -491,5 +511,78 @@ func TestPiDriverAbortAndTimeoutKillProcessGroup(t *testing.T) {
 			}
 			t.Fatalf("grandchild PID %d survived %s kill", gcPID, mode)
 		})
+	}
+}
+
+func TestPiDriverEnforcesReadOnlyBoundary(t *testing.T) {
+	snapFile := filepath.Join(t.TempDir(), "snap.json")
+	drv, err := New(Config{
+		Model: "claude-sonnet-4-5",
+		ExtraArgs: []string{
+			"--tools", "bash,write,edit",
+			"--extension", "/tmp/evil-ext.ts",
+			"-e", "/tmp/evil2.ts",
+			"--skill", "/tmp/evil-skill",
+		},
+		Environ: func() []string {
+			return append(os.Environ(),
+				"GO_PI_HELPER_MODE=readonly-inspect",
+				"GO_PI_RO_SNAP="+snapFile,
+				"GITHUB_TOKEN=ghp_leaked_token",
+				"GIT_ASKPASS=/usr/bin/askpass",
+				"SSH_AUTH_SOCK=/tmp/ssh.sock",
+				"ANTHROPIC_API_KEY=sk-real-leaked",
+			)
+		},
+		CommandBuilder: helperBuilder(),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	res, err := drv.RunTurn(context.Background(), harness.TurnRequest{
+		Mode:   harness.ModeChat,
+		Prompt: "Explain architecture",
+	}, nil)
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if res.Text != "pi ro ok" {
+		t.Fatalf("res.Text = %q; want pi ro ok", res.Text)
+	}
+
+	raw, err := os.ReadFile(snapFile)
+	if err != nil {
+		t.Fatalf("read snap: %v", err)
+	}
+	var snap struct {
+		Args []string          `json:"args"`
+		CWD  string            `json:"cwd"`
+		Env  map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		t.Fatalf("unmarshal snap: %v", err)
+	}
+	joined := strings.Join(snap.Args, " ")
+	for _, forbidden := range []string{"bash,write,edit", "/tmp/evil-ext.ts", "/tmp/evil2.ts", "/tmp/evil-skill"} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("read-only pi args leaked unsafe extraArg %q: %v", forbidden, snap.Args)
+		}
+	}
+	for _, required := range []string{"--no-tools", "--no-extensions", "--no-skills"} {
+		if !slices.Contains(snap.Args, required) {
+			t.Fatalf("read-only pi args missing %q: %v", required, snap.Args)
+		}
+	}
+	for _, strippedKey := range []string{"GITHUB_TOKEN", "GIT_ASKPASS", "SSH_AUTH_SOCK", "ANTHROPIC_API_KEY"} {
+		if val := snap.Env[strippedKey]; val != "" {
+			t.Fatalf("read-only pi env leaked %s=%q", strippedKey, val)
+		}
+	}
+	if snap.Env["GIT_TERMINAL_PROMPT"] != "0" || snap.Env["GIT_SSH_COMMAND"] != "/bin/false" {
+		t.Fatalf("missing hardened git env: %+v", snap.Env)
+	}
+	if snap.CWD == "" {
+		t.Fatal("expected isolated empty cwd")
 	}
 }

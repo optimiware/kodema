@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
@@ -156,8 +157,10 @@ func (gateway *Gateway) Invoke(ctx context.Context, invocation Invocation) (api.
 	if err := ctx.Err(); err != nil {
 		return api.ChatCompletionResponse{}, deadlineFault()
 	}
+	var budgetHold *BudgetHold
+	var upstreamDispatched bool
 	if current.execution && gateway.budgets != nil {
-		releaseBudget, err := gateway.budgets.CheckAndAcquire(ctx, BudgetCheckRequest{
+		budgetHold, err = gateway.budgets.Acquire(ctx, BudgetCheckRequest{
 			Scope:         scope,
 			PrincipalID:   current.principal.ID,
 			ExecutionID:   current.admitted.ExecutionID,
@@ -168,7 +171,13 @@ func (gateway *Gateway) Invoke(ctx context.Context, invocation Invocation) (api.
 		if err != nil {
 			return api.ChatCompletionResponse{}, err
 		}
-		defer releaseBudget()
+		defer func() {
+			if upstreamDispatched {
+				budgetHold.Reconcile()
+			} else {
+				budgetHold.Release()
+			}
+		}()
 	}
 	credential, err := gateway.resolveSecret(ctx, scope, model.SecretName)
 	if err != nil {
@@ -198,6 +207,7 @@ func (gateway *Gateway) Invoke(ctx context.Context, invocation Invocation) (api.
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Authorization", "Bearer "+credential)
 
+	upstreamDispatched = true
 	response, err := gateway.deps.Transport.RoundTrip(request)
 	if err != nil {
 		if cancelled(ctx, callCtx) {
@@ -365,12 +375,42 @@ func classifyAuthorizationError(ctx context.Context, err error) error {
 // so a real authority reader evaluates the exact running execution and the
 // exact action deadline rather than an empty target.
 func (gateway *Gateway) refreshAuthority(ctx context.Context, current caller, scope tenancy.Scope) error {
+	return confirmModelAuthority(ctx, gateway.deps.Authority, gateway.deps.Clock, current, scope)
+}
+
+// RefreshExecutionAuthority re-evaluates the current model.invoke registry
+// authority facts and action deadline for one admitted execution caller.
+func RefreshExecutionAuthority(
+	ctx context.Context,
+	authority authorize.AuthorityReader,
+	clock Clock,
+	principalID id.PrincipalID,
+	executionID id.ExecutionID,
+	actionID id.ActionID,
+	deadline time.Time,
+	scope tenancy.Scope,
+) error {
+	if authority == nil || clock == nil {
+		return fault.New(fault.InternalFailure, "model execution authority refresh requires an authority reader and clock")
+	}
+	return confirmModelAuthority(ctx, authority, clock, caller{
+		principal: identity.Principal{ID: principalID},
+		execution: true,
+		admitted: authorize.AdmittedExecution{
+			ExecutionID: executionID,
+			ActionID:    actionID,
+			Deadline:    deadline,
+		},
+	}, scope)
+}
+
+func confirmModelAuthority(ctx context.Context, authority authorize.AuthorityReader, clock Clock, current caller, scope tenancy.Scope) error {
 	operation, ok := authorize.LookupOperation(operationModelInvoke)
 	if !ok {
 		return fault.New(fault.InternalFailure, "model.invoke is not registered")
 	}
 	reads := authorityReads(operation, current, scope)
-	facts, err := gateway.deps.Authority.Read(ctx, reads)
+	facts, err := authority.Read(ctx, reads)
 	if err != nil {
 		if ctx.Err() != nil {
 			return deadlineFault()
@@ -397,7 +437,7 @@ func (gateway *Gateway) refreshAuthority(ctx context.Context, current caller, sc
 		}
 		return err
 	}
-	if current.execution && !current.admitted.Deadline.IsZero() && !gateway.deps.Clock.Now().Before(current.admitted.Deadline) {
+	if current.execution && !current.admitted.Deadline.IsZero() && !clock.Now().Before(current.admitted.Deadline) {
 		return deadlineFault()
 	}
 	return nil

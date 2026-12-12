@@ -384,6 +384,9 @@ func TestAgentLifecycleUpStatusLogsDown(t *testing.T) {
 	if len(srv.createReqs[0].Roles) != 0 {
 		t.Fatalf("service.create roles = %v; want empty [] (minimal privilege)", srv.createReqs[0].Roles)
 	}
+	if !slices.Equal(srv.createReqs[0].Capabilities, []string{api.ServiceCapabilityAgent}) {
+		t.Fatalf("service.create capabilities = %v; want [%s]", srv.createReqs[0].Capabilities, api.ServiceCapabilityAgent)
+	}
 
 	// Verify credential file, password file, opencode.json, state.json permissions & contents.
 	agentDir := filepath.Join("/tmp/agent-test-xdg-state", "kodema", "agents", "opencode-pomodoro")
@@ -1572,8 +1575,8 @@ func TestAgentMultiHarnessLifecycleClaudeCodexPi(t *testing.T) {
 				}
 			}
 
-			// Verify service created with minimal roles: [].
-			if len(srv.createReqs) != 1 || srv.createReqs[0].ServiceID != wantService || len(srv.createReqs[0].Roles) != 0 {
+			// Verify service created with minimal roles: [] and explicit "agent" capability.
+			if len(srv.createReqs) != 1 || srv.createReqs[0].ServiceID != wantService || len(srv.createReqs[0].Roles) != 0 || !slices.Equal(srv.createReqs[0].Capabilities, []string{api.ServiceCapabilityAgent}) {
 				t.Fatalf("unexpected service.create reqs: %+v", srv.createReqs)
 			}
 
@@ -2024,6 +2027,54 @@ func TestAgentMultiHarnessErrorsDriftEarlyCrashAndMultiList(t *testing.T) {
 			t.Fatalf("unexpected disambiguated status: %q", offOut.String())
 		}
 		_ = out
+	})
+
+	t.Run("existing service missing agent capability emits actionable diagnostic without mutating roles", func(t *testing.T) {
+		fsys := newFakeFS()
+		rt := newFakeAgentRuntime(fsys)
+		srv := newAgentServiceServer("tenant-1")
+		srv.services["shop"] = map[string]api.ServiceSummaryView{
+			"legacy-bot": {
+				ServiceID:    "legacy-bot",
+				State:        "enabled",
+				Roles:        []string{"engineer"},
+				Capabilities: nil,
+				Version:      2,
+			},
+		}
+		deps := cli.CommandDeps{
+			CommandPath: "/usr/local/bin/kodema",
+			Env:         envMap(map[string]string{"KODEMA_STATE_DIR": "/tmp/state-missing-cap"}),
+			Agent:       rt.runtime(),
+		}
+		ports, out, errOut := testPorts(srv.transport())
+		ports.Files = fsys
+		ports.Sleep = func(time.Duration) {}
+		cfg := testConfig()
+		cfg.Project = "shop"
+
+		code := cli.RunWithDeps(context.Background(), cfg, []string{"agent", "up", "legacy-bot", "--kind", "claude", "--output", "json"}, ports, deps)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit=%d stderr=%q stdout=%q", code, errOut.String(), out.String())
+		}
+		// Must NOT have called service.update or service.create; existing roles remain untouched!
+		for _, op := range srv.calls {
+			if op == "service.update" || op == "service.create" {
+				t.Fatalf("agent up unexpectedly mutated existing service via %s", op)
+			}
+		}
+		if !slices.Equal(srv.services["shop"]["legacy-bot"].Roles, []string{"engineer"}) {
+			t.Fatalf("existing service roles changed: %v", srv.services["shop"]["legacy-bot"].Roles)
+		}
+		stderr := errOut.String()
+		for _, want := range []string{"legacy-bot", "missing", `"agent"`, "kodema service update legacy-bot --project shop --capability agent"} {
+			if !strings.Contains(stderr, want) {
+				t.Fatalf("stderr missing %q:\n%s", want, stderr)
+			}
+		}
+		if !strings.Contains(out.String(), `"warnings"`) {
+			t.Fatalf("json stdout missing warnings field: %s", out.String())
+		}
 	})
 }
 

@@ -69,6 +69,13 @@ const (
 	// defaultLLMProxyWatchInterval is how often an open stream re-checks that
 	// its execution and container/request action remain active and within deadline.
 	defaultLLMProxyWatchInterval = 100 * time.Millisecond
+	// maxLLMProxyTurnWatchInterval caps turn watch polling so claim revocation,
+	// cancellation, reassignment, service disablement, and lease expiry cut off
+	// well within 3 seconds even when notifications are dropped.
+	maxLLMProxyTurnWatchInterval = 1 * time.Second
+	// llmProxyRevalidateTimeout bounds one live-stream revalidation DB check so
+	// a slow check cannot blow past the 3-second cutoff window.
+	llmProxyRevalidateTimeout = 1 * time.Second
 )
 
 var errLLMProxyRedirectRefused = errors.New("llm proxy refuses upstream redirects")
@@ -416,12 +423,17 @@ func (handler *llmProxyHandler) ServeHTTP(writer http.ResponseWriter, request *h
 	}
 
 	trackUsage := request.Method == http.MethodPost && handler.store != nil && handler.newUsageID != nil
-	var requestedModel string
+	var (
+		requestedModel     string
+		budgetHold         *gateway.BudgetHold
+		upstreamDispatched bool
+	)
 	if request.Method == http.MethodPost {
 		requestedModel = extractRequestedModel(body)
 		if handler.budgets != nil {
 			modelLabel, upstreamModel := formatProxyUsageModels(provider.name, requestedModel, "")
-			releaseBudget, budgetErr := handler.budgets.CheckAndAcquire(ctx, gateway.BudgetCheckRequest{
+			var budgetErr error
+			budgetHold, budgetErr = handler.budgets.Acquire(ctx, gateway.BudgetCheckRequest{
 				Scope:         scope,
 				PrincipalID:   admitted.Principal.ID,
 				ThreadID:      admitted.ThreadID,
@@ -435,7 +447,13 @@ func (handler *llmProxyHandler) ServeHTTP(writer http.ResponseWriter, request *h
 				writeHTTPError(writer, budgetErr)
 				return
 			}
-			defer releaseBudget()
+			defer func() {
+				if upstreamDispatched {
+					budgetHold.Reconcile()
+				} else {
+					budgetHold.Release()
+				}
+			}()
 		}
 		body = ensureOpenAIStreamIncludeUsage(upstreamPath, body)
 	}
@@ -528,6 +546,7 @@ func (handler *llmProxyHandler) ServeHTTP(writer http.ResponseWriter, request *h
 		}
 	}
 
+	upstreamDispatched = true
 	response, err := handler.client.Do(outbound)
 	if err != nil {
 		if response != nil && response.Body != nil {
@@ -666,8 +685,12 @@ func (handler *llmProxyHandler) ServeHTTP(writer http.ResponseWriter, request *h
 			}
 			if trackUsage {
 				if response.StatusCode >= 200 && response.StatusCode <= 299 {
-					responseModel, usage, _ := usageTracker.Finish()
-					handler.recordUsage(ctx, scope, admitted, provider.name, requestedModel, responseModel, gateway.UsageSucceeded, usage)
+					responseModel, usage, hasUsage := usageTracker.Finish()
+					if hasUsage {
+						handler.recordUsage(ctx, scope, admitted, provider.name, requestedModel, responseModel, gateway.UsageSucceeded, usage)
+					} else {
+						handler.recordUsage(ctx, scope, admitted, provider.name, requestedModel, responseModel, gateway.UsageUncertain, api.ChatUsage{})
+					}
 				} else {
 					handler.recordUsage(ctx, scope, admitted, provider.name, requestedModel, "", gateway.UsageFailed, api.ChatUsage{})
 				}
@@ -916,16 +939,16 @@ func (handler *llmProxyHandler) authorizeAttributedService(
 		if err != nil {
 			return admittedLLMCaller{}, tenancy.Scope{}, err
 		}
-		effectiveDeadline := activeTurn.Deadline
-		if activeTurn.LeaseExpiresAt != nil && activeTurn.LeaseExpiresAt.Before(effectiveDeadline) {
-			effectiveDeadline = *activeTurn.LeaseExpiresAt
-		}
+		// Bound the admitted call by the turn's hard deadline, NOT the initial
+		// renewable LeaseExpiresAt: live heartbeats extend LeaseExpiresAt in
+		// the store and startServiceTurnWatch revalidates the live lease on
+		// every tick via VerifyActiveClaim.
 		return admittedLLMCaller{
 			Principal:   principal,
 			ThreadID:    activeTurn.ThreadID,
 			TurnID:      activeTurn.ID,
 			TurnClaim:   rawClaim,
-			Deadline:    effectiveDeadline,
+			Deadline:    activeTurn.Deadline,
 			ServiceMode: true,
 			TurnMode:    true,
 		}, principal.Scope, nil
@@ -1219,13 +1242,20 @@ func (handler *llmProxyHandler) startServiceTurnWatch(
 	deadline time.Time,
 	scope tenancy.Scope,
 ) func() {
+	interval := handler.watchInterval
+	if interval <= 0 {
+		interval = defaultLLMProxyWatchInterval
+	}
+	if interval > maxLLMProxyTurnWatchInterval {
+		interval = maxLLMProxyTurnWatchInterval
+	}
 	done := make(chan struct{})
 	var once sync.Once
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		ticker := time.NewTicker(handler.watchInterval)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -1238,20 +1268,25 @@ func (handler *llmProxyHandler) startServiceTurnWatch(
 					cancel()
 					return
 				}
-				principal, err := handler.principals.Resolve(ctx, credential)
+				checkCtx, checkCancel := context.WithTimeout(ctx, llmProxyRevalidateTimeout)
+				principal, err := handler.principals.Resolve(checkCtx, credential)
 				if err != nil || !principal.Enabled || principal.Kind != identity.KindService ||
 					principal.ID != servicePrincipalID || principal.Scope != scope {
+					checkCancel()
 					cancel()
 					return
 				}
 				if handler.turns == nil {
+					checkCancel()
 					cancel()
 					return
 				}
-				if _, err := handler.turns.VerifyActiveClaim(ctx, principal, scope, turnID, claimToken); err != nil {
+				if _, err := handler.turns.VerifyActiveClaim(checkCtx, principal, scope, turnID, claimToken); err != nil {
+					checkCancel()
 					cancel()
 					return
 				}
+				checkCancel()
 			}
 		}
 	}()
@@ -1287,58 +1322,7 @@ func (handler *llmProxyHandler) refreshExecutionAuthority(
 	deadline time.Time,
 	scope tenancy.Scope,
 ) error {
-	operation, ok := authorize.LookupOperation(operationLLMProxyInvoke)
-	if !ok {
-		return fault.New(fault.InternalFailure, "model.invoke is not registered")
-	}
-	reads := make([]authorize.AuthorityRead, 0, len(operation.Authority))
-	for _, check := range operation.Authority {
-		read := authorize.AuthorityRead{
-			Operation:   operation.Name,
-			Required:    operation.Requires,
-			Check:       check,
-			Scope:       scope,
-			PrincipalID: principalID,
-		}
-		switch check {
-		case authorize.CheckExecutionRunning:
-			read.TargetID = string(executionID)
-		case authorize.CheckActionDeadline:
-			read.TargetID = string(actionID)
-		}
-		reads = append(reads, read)
-	}
-	facts, err := handler.authority.Read(ctx, reads)
-	if err != nil {
-		if ctx.Err() != nil {
-			return llmProxyDeadlineFault()
-		}
-		if _, ok := fault.ClassOf(err); ok {
-			return err
-		}
-		return fault.Wrap(fault.InternalFailure, "current model authority could not be read", err)
-	}
-	if ctx.Err() != nil {
-		return llmProxyDeadlineFault()
-	}
-	if err := authorize.Confirm(reads, facts); err != nil {
-		if class, ok := fault.ClassOf(err); ok && class == fault.Forbidden {
-			for _, fact := range facts {
-				if fact.Allowed {
-					continue
-				}
-				if fact.Check == authorize.CheckActionDeadline {
-					return llmProxyDeadlineFault()
-				}
-				break
-			}
-		}
-		return err
-	}
-	if !deadline.IsZero() && !handler.clock.Now().Before(deadline) {
-		return llmProxyDeadlineFault()
-	}
-	return nil
+	return gateway.RefreshExecutionAuthority(ctx, handler.authority, handler.clock, principalID, executionID, actionID, deadline, scope)
 }
 
 func (handler *llmProxyHandler) startExecutionWatch(

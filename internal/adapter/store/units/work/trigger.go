@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	"github.com/optimiware/kodema/internal/control/authorize"
@@ -15,6 +16,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/trigger"
+	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
@@ -370,6 +372,7 @@ func (adapter *Triggers) startSelected(ctx context.Context, unit trigger.StartUn
 		executionID:     unit.NewExecutionID,
 		pipelineID:      unit.PipelineID,
 		pipelineVersion: pipelineVersion,
+		threadID:        unit.Selection.ThreadID,
 		principal:       unit.ExecutionPrincipal,
 		startedBy:       unit.Initiator,
 		trigger:         triggerMetadata(unit),
@@ -384,6 +387,71 @@ func (adapter *Triggers) startSelected(ctx context.Context, unit trigger.StartUn
 	locks, err := adapter.versionedLocks(ctx, unit.PipelineID, unit.ExpectedPipelineVersion, unit.ExpectedBindingVersion, unit.Authority)
 	if err != nil {
 		return trigger.Result{}, err
+	}
+	if unit.Selection.ThreadID != "" {
+		threadRow, readErr := adapter.executor.Read(ctx, unit.Owner, "threads", string(unit.Selection.ThreadID))
+		if readErr != nil {
+			return trigger.Result{}, readErr
+		}
+		cols, decErr := decodeTaskColumns(threadRow)
+		if decErr != nil {
+			return trigger.Result{}, decErr
+		}
+		var activeWriter bool
+		var staleWriterLock *store.Lock
+		if cols.writerExecutionID != "" {
+			wRow, wErr := adapter.executor.Read(ctx, unit.Owner, "executions", string(cols.writerExecutionID))
+			if wErr != nil {
+				return trigger.Result{}, wErr
+			}
+			wState := engine.ExecutionState(textValue(wRow, "state"))
+			if !wState.Terminal() {
+				activeWriter = true
+			} else {
+				lk := executionStateLock(cols.writerExecutionID, wState)
+				staleWriterLock = &lk
+			}
+		}
+		writesWorkRef := unit.Admission.Snapshot.WritesWorkRefEnabled()
+		if writesWorkRef && activeWriter {
+			// Active writer contention on the topic thread is transient: defer
+			// rather than permanently refusing the push as authority_refused.
+			return trigger.Result{}, fault.New(
+				fault.DependencyUnavailable,
+				"thread "+string(unit.Selection.ThreadID)+" already has active writer execution "+string(cols.writerExecutionID),
+			)
+		}
+		history := make([]id.ExecutionID, 0, len(cols.history)+1)
+		history = append(history, cols.history...)
+		history = append(history, unit.NewExecutionID)
+		historyValue, histErr := jsonColumn(history)
+		if histErr != nil {
+			return trigger.Result{}, histErr
+		}
+		taskExpect := map[string]any{
+			"lifecycle_version":   int64(cols.lifecycleVersion),
+			"writer_execution_id": nullableText(string(cols.writerExecutionID)),
+		}
+		taskValues := map[string]any{
+			"lifecycle_version": int64(cols.lifecycleVersion + 1),
+			"execution_history": historyValue,
+			"last_activity_at":  unit.At,
+		}
+		if writesWorkRef {
+			taskValues["writer_execution_id"] = string(unit.NewExecutionID)
+			taskValues["current_execution_id"] = string(unit.NewExecutionID)
+		} else if !activeWriter {
+			taskValues["current_execution_id"] = string(unit.NewExecutionID)
+		}
+		locks = append(locks, store.Lock{
+			Table:  "threads",
+			IDs:    []string{string(unit.Selection.ThreadID)},
+			Expect: taskExpect,
+		})
+		if staleWriterLock != nil {
+			locks = append(locks, *staleWriterLock)
+		}
+		writes = append([]store.Write{taskWrite(unit.Selection.ThreadID, taskExpect, taskValues)}, writes...)
 	}
 	committed, err := execute(ctx, adapter.executor, unit.Owner, store.Unit{
 		Locks:         locks,
@@ -679,7 +747,10 @@ func decodeSelection(row store.Row) (trigger.Result, error) {
 
 // compile-time proof that the pipeline admission service already satisfies the
 // trigger admission seam; it is not a store adapter and needs no duplicate.
-var _ trigger.AdmissionPort = (*pipeline.AdmissionService)(nil)
+var (
+	_ trigger.AdmissionPort   = (*pipeline.AdmissionService)(nil)
+	_ trigger.TopicThreadPort = (*Triggers)(nil)
+)
 
 // FindOrOpenTopicThread atomically finds the single open thread matching topic
 // in scope or creates one under the threads_open_topic partial unique index
@@ -771,4 +842,114 @@ func (adapter *Triggers) FindOrOpenTopicThread(
 		return "", false, err
 	}
 	return newID, true, nil
+}
+
+// SettleTopicThreadIfCausal settles the currently open thread for topic in
+// scope when outcomeSucceeded is true and eventOccurredAt is causally newer
+// than the thread's last_activity_at (enforced by trigger.ShouldSettleTopicOnOutcome).
+// Returns (threadID, settled, err); delayed older events return settled=false
+// without modifying the thread.
+func (adapter *Triggers) SettleTopicThreadIfCausal(
+	ctx context.Context,
+	scope tenancy.Scope,
+	topic trigger.TopicKey,
+	eventOccurredAt time.Time,
+	outcomeSucceeded bool,
+	reason string,
+) (id.ThreadID, bool, error) {
+	if err := validProjectScope(scope); err != nil {
+		return "", false, err
+	}
+	if err := topic.Validate(); err != nil {
+		return "", false, err
+	}
+	page, err := adapter.scanner.Query(ctx, scope, store.ScanQuery{
+		Table: "threads",
+		Equals: map[string]any{
+			"topic_kind": topic.Kind,
+			"topic_key":  topic.Key,
+		},
+		OrderBy: []store.Order{{Column: "created_at"}, {Column: "id"}},
+		Limit:   store.MaxQueryLimit,
+	})
+	if err != nil {
+		return "", false, err
+	}
+	for _, row := range page.Rows {
+		if row.Values["settled_at"] != nil {
+			continue
+		}
+		st := thread.State(textValue(row, "state"))
+		if st != thread.StateOpen && st != thread.StateWaiting {
+			continue
+		}
+		tid := id.ThreadID(textValue(row, "id"))
+		lastActivity := timeValue(row, "last_activity_at")
+		if lastActivity.IsZero() {
+			lastActivity = timeValue(row, "created_at")
+		}
+		if !trigger.ShouldSettleTopicOnOutcome(lastActivity, eventOccurredAt, outcomeSucceeded) {
+			return tid, false, nil
+		}
+		// Never settle across nonterminal executions or active turns.
+		execPage, execErr := adapter.scanner.Query(ctx, scope, store.ScanQuery{
+			Table:  "executions",
+			Equals: map[string]any{"thread_id": string(tid)},
+			Limit:  store.MaxQueryLimit,
+		})
+		if execErr != nil {
+			return tid, false, execErr
+		}
+		for _, er := range execPage.Rows {
+			if !engine.ExecutionState(textValue(er, "state")).Terminal() {
+				return tid, false, nil
+			}
+		}
+		turnPage, turnErr := adapter.scanner.Query(ctx, scope, store.ScanQuery{
+			Table:  store.TurnsTable,
+			Equals: map[string]any{"thread_id": string(tid)},
+			Limit:  store.MaxQueryLimit,
+		})
+		if turnErr != nil {
+			return tid, false, turnErr
+		}
+		for _, tr := range turnPage.Rows {
+			tst := textValue(tr, "state")
+			if tst == "queued" || tst == "running" {
+				return tid, false, nil
+			}
+		}
+		now := adapter.clock().UTC()
+		lifecycleVer := versionValue(row, "lifecycle_version")
+		writerExecID := textValue(row, "writer_execution_id")
+		settledReason := strings.TrimSpace(reason)
+		if settledReason == "" {
+			settledReason = "topic_outcome_succeeded"
+		}
+		expect := map[string]any{
+			"lifecycle_version":   int64(lifecycleVer),
+			"settled_at":          nil,
+			"writer_execution_id": nullableText(writerExecID),
+		}
+		_, err := adapter.executor.Execute(ctx, scope, store.Unit{
+			Locks: []store.Lock{{
+				Table:  "threads",
+				IDs:    []string{string(tid)},
+				Expect: expect,
+			}},
+			Writes: []store.Write{taskWrite(tid, expect, map[string]any{
+				"state":               string(thread.StateDone),
+				"lifecycle_version":   int64(lifecycleVer + 1),
+				"writer_execution_id": nil,
+				"settled_at":          now,
+				"settled_reason":      settledReason,
+				"last_activity_at":    now,
+			})},
+		})
+		if err != nil {
+			return tid, false, err
+		}
+		return tid, true, nil
+	}
+	return "", false, nil
 }

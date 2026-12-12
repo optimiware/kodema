@@ -3,6 +3,7 @@ package workspace_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -498,6 +499,77 @@ func TestBuildTaskFilesAndMaterialization(t *testing.T) {
 			resolver := &fakeSecretResolver{values: map[id.SecretName]string{"DB_PASSWORD": "value"}}
 			_, err := workspace.BuildMaterialization(context.Background(), request, buildConfig(scope, resolver))
 			requireClass(t, err, fault.InvalidInput)
+		}
+	})
+}
+
+func TestBuildTaskFilesWithWorkOrderAndLegacyCompatibility(t *testing.T) {
+	t.Run("materializes /kodema/thread/work_order.json when work order is present", func(t *testing.T) {
+		files, err := workspace.BuildTaskFilesWithWorkOrder(
+			"task-wo-1",
+			"task-parent-1",
+			"Implement work order",
+			"Detailed brief",
+			map[string]string{"team": "core"},
+			&workspace.TaskWorkOrder{
+				Title:                "Implement work order",
+				Description:          "Detailed brief",
+				Metadata:             map[string]string{"team": "core"},
+				RepositoryResourceID: "repo-1",
+				WorkRef:              "refs/heads/work/wo-1",
+				WorkCommit:           "abc123def",
+				PlanRef:              "kv:sha256:plan1",
+				PlanRevision:         3,
+				Instruction:          "Apply patch cleanly",
+				HandoffAnswer:        "Use option B",
+				References:           []string{"commit=abc123def"},
+			},
+		)
+		if err != nil {
+			t.Fatalf("BuildTaskFilesWithWorkOrder: %v", err)
+		}
+		request := testPrepareRequest()
+		request.ThreadID = "task-wo-1"
+		request.TaskFiles = files
+		scope := projectScope("tenant-a", "project-a")
+		resolver := &fakeSecretResolver{values: map[id.SecretName]string{"DB_PASSWORD": "value"}}
+
+		mat, err := workspace.BuildMaterialization(context.Background(), request, buildConfig(scope, resolver))
+		if err != nil {
+			t.Fatalf("BuildMaterialization: %v", err)
+		}
+		woFile := fileByPath(t, mat, workspace.TaskRoot+"/"+workspace.TaskWorkOrderFile)
+		if woFile.Mode != 0o444 {
+			t.Fatalf("work_order.json mode = %#o; want 0444", woFile.Mode)
+		}
+		var decoded workspace.TaskWorkOrder
+		if err := json.Unmarshal(woFile.Data, &decoded); err != nil {
+			t.Fatalf("unmarshal work_order.json: %v", err)
+		}
+		if decoded.Version != workspace.TaskWorkOrderVersion ||
+			decoded.ThreadID != "task-wo-1" ||
+			decoded.ParentID != "task-parent-1" ||
+			decoded.RepositoryResourceID != "repo-1" ||
+			decoded.WorkRef != "refs/heads/work/wo-1" ||
+			decoded.WorkCommit != "abc123def" ||
+			decoded.PlanRef != "kv:sha256:plan1" ||
+			decoded.PlanRevision != 3 ||
+			decoded.Instruction != "Apply patch cleanly" ||
+			decoded.HandoffAnswer != "Use option B" {
+			t.Fatalf("decoded work_order.json = %+v", decoded)
+		}
+	})
+
+	t.Run("legacy nil work order omits work_order.json cleanly", func(t *testing.T) {
+		files, err := workspace.BuildTaskFilesWithWorkOrder("task-legacy", "", "Legacy", "Desc", nil, nil)
+		if err != nil {
+			t.Fatalf("BuildTaskFilesWithWorkOrder(nil): %v", err)
+		}
+		if _, exists := files[workspace.TaskWorkOrderFile]; exists {
+			t.Fatalf("unexpected work_order.json for legacy nil work order")
+		}
+		if _, exists := files[workspace.TaskSpecFile]; !exists {
+			t.Fatalf("missing spec.json for legacy task files")
 		}
 	})
 }

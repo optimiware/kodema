@@ -407,6 +407,7 @@ func TestTaskReplyPreservesLegacyWaitingQuestionWithoutPriorMessage(t *testing.T
 		Writes: []store.Write{taskWrite(testTask, map[string]any{"lifecycle_version": int64(2)}, map[string]any{
 			"state":               string(thread.StateWaiting),
 			"lifecycle_version":   int64(3),
+			"writer_execution_id": nil,
 			"question_id":         "question-1",
 			"question_body":       "Legacy waiting question?",
 			"question_assignment": assignment,

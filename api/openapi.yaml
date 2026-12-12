@@ -7850,6 +7850,10 @@ components:
         version:
           minimum: 1
           type: integer
+        work_order:
+          $ref: '#/components/schemas/ExecutionWorkOrder'
+        writes_work_ref:
+          type: boolean
       required:
         - actions
         - cleanup
@@ -8069,6 +8073,38 @@ components:
           type: string
       required:
         - event_id
+      type: object
+    ExecutionWorkOrder:
+      additionalProperties: false
+      properties:
+        description:
+          type: string
+        handoff_answer:
+          type: string
+        instruction:
+          type: string
+        metadata:
+          additionalProperties:
+            type: string
+          type: object
+        plan_ref:
+          type: string
+        plan_revision:
+          type: integer
+        references:
+          items:
+            type: string
+          type: array
+        repository_resource_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        title:
+          type: string
+        work_commit:
+          type: string
+        work_ref:
+          type: string
       type: object
     InboxItem:
       additionalProperties: false

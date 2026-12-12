@@ -8,7 +8,7 @@
 
 Kodema is an Apache-2.0, API-first, multi-tenant software factory, deployable standalone or with Optimi Platform. Engineers configure projects, pipelines, credentials, and guidance; users submit tasks. Container pipelines, agents, and ordinary tools produce source changes, tested artifacts, and deployed software. Humans answer questions and approve candidates through a role inbox.
 
-**The central rule: a pipeline is an ordered list of actions; an action runs a container or requests an answer; an execution runs a pipeline once; a task is a conversation that starts executions.**
+**The central rule: a thread is a shared context; a turn is a disposable read-only contribution; an execution is a governed operation running a pipeline once; a pipeline is an ordered list of actions; an action runs a container or requests an answer.** See [thread-rooted primitives](docs/specs/thread-rooted-primitives.md).
 
 ### Architecture
 
@@ -66,15 +66,16 @@ Optional in-process capabilities (model gateway, external MCP proxy) belong to t
 Tenants
   Projects
     Resource bindings → service-owned repositories and other resources
-    Pipelines
-      Executions
+    Pipelines → ordered sequence of actions
+      Executions → governed pipeline runs with immutable WorkOrder & evidence
         Actions → container or request
-    Tasks → conversation + selected pipeline + execution history
-    KV store → content-addressed immutable objects
-    Secrets, service accounts
+    Threads → shared context linking conversation, disposable turns, and executions
+      Turns → read-only conversational agent contributions (chat | plan)
+    KV store → content-addressed immutable objects (plans, summaries, artifacts)
+    Secrets, service accounts (roles + explicit capabilities such as ["agent"])
 ```
 
-The primary entities are **Pipelines, Projects, Tenants, Tasks, Executions, and Actions**, named consistently in authoring, operations, persistence, and public contracts. Requests are actions in `actions`, not a task kind or separate entity. Artifacts are output values whose bytes live in external registries, not entities. For bounded specifications, plans, and review reports that exceed the 4 KiB action-output limit, projects expose a content-addressed, write-once [immutable KV store](#immutable-kv-store).
+The five core work primitives are **Thread, Turn, Execution, Pipeline, and Action** (scoped under **Tenants** and **Projects**), named consistently in authoring, operations, persistence, and public contracts. Requests are actions in `actions`, not a thread kind or separate entity. Artifacts are output values whose bytes live in external registries, not entities. For intentional specifications, plans, summaries, and review reports that exceed the 4 KiB action-output limit, projects expose a content-addressed, write-once [immutable KV store](#immutable-kv-store). Conversational turns do not write KV chat transcripts or KV room archives; they attach compact redacted `tool_summaries` (≤8 KiB) directly to turn replies.
 
 A tenant owns an isolated organization. A project groups its software, work, configuration, and resources.
 
@@ -164,11 +165,11 @@ At container action activation, one `Prepare(action)` call materializes database
 |---|---|
 | `/kodema/inputs/<key>` | Declared inputs from the execution's admission snapshot |
 | `/kodema/outputs/<action>/<key>` | Settled outputs of earlier succeeded actions |
-| `/kodema/thread.json` | Task conversation at admission: a JSON array of messages, each with author, time, body, and optional references; absent for a thread-free execution |
-| `/kodema/thread/title` | Task title at admission (UTF-8 text); absent for a thread-free execution |
-| `/kodema/thread/description` | Task description at admission (UTF-8 text); absent for a thread-free execution |
-| `/kodema/thread/metadata.json` | Task metadata at admission (deterministic JSON object, `{}` when empty); absent for a thread-free execution |
-| `/kodema/thread/spec.json` | Task specification at admission (`{"id","title","description","metadata"}`); absent for a thread-free execution |
+| `/kodema/thread.json` | Bounded thread handoff/message snapshot at admission; absent for a thread-free execution |
+| `/kodema/thread/title` | Thread title at admission (UTF-8 text); absent for a thread-free execution |
+| `/kodema/thread/description` | Thread description at admission (UTF-8 text); absent for a thread-free execution |
+| `/kodema/thread/metadata.json` | Thread metadata at admission (deterministic JSON object, `{}` when empty); absent for a thread-free execution |
+| `/kodema/thread/spec.json` | Immutable bounded `WorkOrder` / thread specification at admission (`id`, `title`, `description`, `metadata`, `repository_resource_id`, `work_ref`, `work_commit`, `plan_ref`, `plan_revision`, `instruction`, `handoff_answer`, explicit `references`; no automatic JetStream room dump); absent for a thread-free execution |
 | `/kodema/secrets/<NAME>` | Declared secrets resolved after the resolver's policy check |
 | `/kodema/cache/<name>` | Writable tenant/project-scoped non-authoritative cache volume for each declared entry in `caches: [...]` |
 | `/kodema/bin/kodema` | The toolbox: the control plane's own `kodema` binary (`step`, `harness exec`, `kv`, `sandbox serve`, `docs`, `context`, `output push`, `git credential`) |
@@ -316,7 +317,7 @@ Humans authenticate through external OAuth/OIDC with RBAC. Tenant and project me
 - **Operator:** runtime operations, task comments, and team/project read visibility.
 - **Viewer:** read-only membership holding no mutation or approval role.
 
-The Project is the read/visibility boundary for non-secret project operational state: every authenticated human member of a project (holding any membership role in scope) and every enabled service account in that project (including services with no assigned roles) can read project-scoped operational state (`execution.*`, `thread.*`, `pipeline.*`, `kv.get`, `resource.binding.*`, `secret.metadata.*`, `service.list`, `event.read`, `event.subscribe`), while roles enforce mutation, approval, and administration authority. The Admin role grants no review authority, and access to service-owned resources follows each owning service's rules.
+The Project is the read/visibility boundary for non-secret project operational state: every authenticated human member of a project (holding any membership role in scope) and every enabled service account in that project (including services with no assigned roles) can read project-scoped operational state (`execution.*`, `thread.*`, `turn.list`, `turn.read`, `pipeline.*`, `kv.get`, `resource.binding.*`, `secret.metadata.*`, `service.list`, `event.read`, `event.subscribe`), while roles enforce mutation, approval, `agent.invoke` (verified human `admin`/`engineer` only), and administration authority. The Admin role grants no review authority, and access to service-owned resources follows each owning service's rules.
 
 Humans present OAuth access tokens issued for Kodema's audience, to Kodema APIs and to enforcing services that forward them to verification. The Control Plane validates issuer, signature, audience, and expiry, then resolves current memberships: role changes apply on the next call, and identity-provider disablement within the short access-token lifetime. `kodema login` holds the session, and `kodema git credential` is the Git credential helper that supplies a fresh access token as the password for username `kodema`. Automation uses service accounts, never human sessions.
 
@@ -324,7 +325,7 @@ Tenant isolation applies to database records, execution, networking, credentials
 
 ### Service accounts
 
-**Independent services authenticate as service accounts:** tenant/project-scoped software principals outside executions, unrelated to Kubernetes ServiceAccounts. `services` records scope, enabled state, roles, and the credential fields below. Admins administer tenant- and project-scoped accounts and lifecycle (update/enable/disable/rotate/revoke), while Engineers can self-serve project-scoped service creation and initial credential issuance; ordinary management reads expose metadata only.
+**Independent services authenticate as service accounts:** tenant/project-scoped software principals outside executions, unrelated to Kubernetes ServiceAccounts. `services` records scope, enabled state, roles, explicit `capabilities` (such as `["agent"]` required for conversational turn invocation), and the credential fields below. Admins administer tenant- and project-scoped accounts and lifecycle (update/enable/disable/rotate/revoke), while Engineers can self-serve project-scoped service creation and initial credential issuance; ordinary management reads expose metadata only.
 
 Services have scoped human-style roles excluding Admin; enabled services without mutation roles (`roles: []`) still have project-scoped operational read visibility, can write project KV objects (`kv.put`) and post task thread comments (`thread.comment`) in their own project, and can poll their inbox and answer explicit `service/<id>` assignments (while remaining barred from `thread.edit`, `thread.start`, `thread.cancel`, and admin operations). Requests and conversation replies require explicit service-ID assignment, never human-role membership. Broker access derives from scope/roles: subscribe to authorized events/logs and publish custom observations under the authenticated source. Admin-managed resource bindings permit verification calls and specified event reports, not arbitrary impersonation or approval.
 
@@ -410,7 +411,7 @@ actions:
 
 Configuration checks pipeline-management authority and Admin authority to bind/change the service principal. Invocation uses the shared start operation, checking enabled service, project scope, event-read permission, and current start authority for the definition. Referencing service IDs rather than tokens preserves bindings across rotation; disabling the start principal prevents invocation.
 
-`(pipeline ID, event ID)` selects a common operation receipt independently of definition/binding edits. First handling selects the current YAML; the receipt retains event content identity, YAML snapshot, service, inputs, and result. Replay uses that selection, not edited configuration. The Control Plane reads accepted push events from its own event table, not NATS delivery, and advances past each only after a recorded result; permanent refusals are recorded and published, and transient failures retry. Suppressing execution-originated pushes removes automatic push chains.
+`(pipeline ID, event ID)` selects a common operation receipt independently of definition/binding edits. First handling derives a collision-safe canonical push topic from trusted `(resource_id, canonical_ref, pipeline_id)`: feature branches (`git.change`) atomically find or open the single open topic thread via `threads_open_topic` and freeze `topic_kind`, `topic_key`, and `thread_id` into the selection receipt alongside the event content identity, YAML snapshot, service, inputs, and eventual result, while default-branch CI (`ci.branch`) remains quiet (no visible thread before failure). Replay uses that frozen selection verbatim—always targeting the original `thread_id` even after settlement—not edited configuration. The Control Plane reads accepted push events from its own event table, not NATS delivery, and advances past each only after a recorded result; permanent refusals are recorded and published, and transient failures retry. Suppressing execution-originated pushes removes automatic push chains.
 
 Slack/email/webhook/timer services handle external protocols, publish observations, and call APIs with stable idempotency keys to create/start tasks or executions or answer explicitly assigned requests. There is no generic event-to-operation engine; request progression and task replies use persisted lifecycles, not triggers.
 
@@ -430,8 +431,9 @@ An **independent service** operates outside the Control Plane: Git, agents, Redi
 One router dispatches every application operation to a shared handler behind two HTTP edges, REST and MCP JSON-RPC, so both expose the same operations and authorization. The client commands of `kodema` are a REST client:
 
 - Manage projects, resource bindings and their metadata, API-posted pipelines, immutable KV objects, secrets, and service accounts.
-- Create, inspect, and update tasks and their conversations; create and start work; query the role inbox.
-- Ask and answer assigned task questions; cancel tasks; resolve active request actions.
+- Create, inspect, and update threads and their conversations; create and start governed executions; query the role inbox.
+- Admitting, inspecting, claiming, heartbeating, completing, failing, cancelling, and steering disposable conversational agent turns (`turn.list`, `turn.read`, `turn.claim`, `turn.heartbeat`, `turn.complete`, `turn.fail`, `turn.cancel`, `turn.control`).
+- Ask and answer assigned thread questions; cancel threads; resolve active request actions.
 - Start eligible executions with or without tasks; inspect, watch, and cancel them.
 - Verify actors and approval evidence for a registered enforcing service.
 - Publish custom events, report authorized resource events, and consume authorized event/log streams.
@@ -534,11 +536,11 @@ Both run as ordinary workload images under the same pipeline lifecycle. Agents p
 
 ### Agentic services
 
-Independent agentic services plan, implement, review, answer explicitly assigned requests, or provide tools as ordinary API clients. Pipeline agents use `kodex`; independent services use `kodsvc` (including attributed LLM proxy calls carrying `X-Kodema-Execution` and `X-Kodema-Action` headers bound to an active `request: service/<id>` action, subject to live execution/task budgets and cancellation cutoff). Kodema APIs already authorize calls; services enforcing owned resources use verification, including separate actor proof. Agents receive no special permissions or decision policy.
+Independent agentic services plan, implement, review, answer explicitly assigned requests, or execute disposable read-only conversational turns as ordinary API clients. Pipeline agents use `kodex`; independent services use `kodsvc` (with attributed LLM proxy calls carrying `X-Kodema-Execution` and `X-Kodema-Action` headers when bound to an active `request: service/<id>` action, or `X-Kodema-Turn` and `X-Kodema-Turn-Claim` headers when executing a claimed conversational turn—both subject to live cross-replica budgets and cancellation cutoff). Kodema APIs already authorize calls; services enforcing owned resources use verification, including separate actor proof. Agents receive no special permissions or decision policy.
 
-Kodema ships a universal project-scoped agentic harness service runtime (`kodema services --kind <opencode|claude|codex|pi>`) supporting both OpenCode and headless CLI coding harnesses (`claude`, `codex`, `pi`), plus one-command local harness lifecycle management (`kodema agent up --kind <opencode|claude|codex|pi>`, `kodema agent status`, `kodema agent logs`, `kodema agent down`) that bootstraps a project-scoped `<kind>-<project>` service (with minimal `roles: []` and zero-config `@service` Git access on `refs/heads/work/`), isolated `0700` state, `0600` credentials, and loopback-only (`127.0.0.1`) LLM proxy (and `opencode serve` when `--kind opencode`):
+Kodema ships a universal project-scoped agentic harness service runtime (`kodema services --kind <opencode|claude|codex|pi>`) supporting both OpenCode and headless CLI coding harnesses (`claude`, `codex`, `pi`), plus one-command local harness lifecycle management (`kodema agent up --kind <opencode|claude|codex|pi>`, `kodema agent status`, `kodema agent logs`, `kodema agent down`) that bootstraps a new project-scoped `<kind>-<project>` service with minimal `roles: []`, explicit `capabilities: ["agent"]`, and zero-config `@service` Git access on `refs/heads/work/` (diagnosing any missing `"agent"` capability on an existing service without mutating its unrelated roles or permissions), isolated `0700` state, `0600` credentials, and loopback-only (`127.0.0.1`) LLM proxy (and `opencode serve` when `--kind opencode`):
 
-- **Worktree mode (default, all 4 harnesses):** Persists durable thread-to-session mappings, prepares isolated per-thread Git worktrees (`refs/heads/work/<thread-id>`), routes all LLM traffic through Kodema's loopback attribution proxy with strict per-turn ephemeral token isolation (budget enforcement + cost tracking with zero upstream credentials in child env), stores secret-redacted KV transcripts and publishes a single `#140` `agent` frame referencing canonical `kv://sha256:<hex>` directly to the thread timeline (zero dual-writing), and aborts active sessions/child process groups immediately on execution cancellation via SSE—requiring no `engineer` role on the service account.
+- **Worktree mode (default, all 4 harnesses):** Persists durable thread-to-session mappings, prepares isolated per-thread Git worktrees (`refs/heads/work/<thread-id>`), routes all LLM traffic through Kodema's loopback attribution proxy with strict per-turn ephemeral token isolation (`X-Kodema-Turn` + `X-Kodema-Turn-Claim` for conversational turns; `X-Kodema-Execution` + `X-Kodema-Action` for assigned requests; zero upstream credentials in child env), submits bounded replies plus redacted compact `tool_summaries` (≤8 KiB) via `turn.complete` (writing no KV chat transcripts or KV room archives), and aborts active sessions/child process groups immediately on turn/execution cancellation—requiring no `engineer` role on the service account.
 - **Sandbox mode (`--kind opencode --mode sandbox` + `kodema sandbox serve`):** Disables all local shell and filesystem tools in the OpenCode service process and spawns ephemeral per-task toolchain sandboxes on stock upstream images through Kodema's public API (requiring the `engineer` role on the OpenCode service account to start/cancel sandbox executions and manage ephemeral sandbox tokens). Each sandbox exposes `/workspace`-confined MCP tools (`read_file`, `write_file`, `edit_file`, `glob`, `grep`, `bash`) behind constant-time Bearer auth with process-group timeout teardown and per-project network isolation. Non-coding turns (`plan`, `ai_review` without a sandbox image) execute directly in the OpenCode service with no sandbox container.
 
 ### Model and tool access

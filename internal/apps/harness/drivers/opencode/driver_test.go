@@ -243,3 +243,148 @@ func TestOpenCodeDriverClassifiesNonTransientProviderErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestOpenCodeDriverEnforcesReadOnlyBoundary(t *testing.T) {
+	type capturedCall struct {
+		attachedMCP      []string
+		permissions      []permissionRule
+		execHeader       string
+		actionHeader     string
+		proxyTurnPathHdr string
+		sessionDir       string
+	}
+	runCase := func(t *testing.T, req harness.TurnRequest) capturedCall {
+		t.Helper()
+		var (
+			mu   sync.Mutex
+			caps capturedCall
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/api/session":
+				var payload struct {
+					Location struct {
+						Directory string `json:"directory"`
+					} `json:"location"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&payload)
+				mu.Lock()
+				caps.sessionDir = payload.Location.Directory
+				mu.Unlock()
+				_, _ = io.WriteString(w, `{"data":{"id":"oc-ro-1"}}`)
+			case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/experimental/mcp/"):
+				name := strings.TrimPrefix(r.URL.Path, "/api/experimental/mcp/")
+				mu.Lock()
+				caps.attachedMCP = append(caps.attachedMCP, name)
+				mu.Unlock()
+				_, _ = io.WriteString(w, `{}`)
+			case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/experimental/mcp/"):
+				_, _ = io.WriteString(w, `{}`)
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/move"):
+				_, _ = io.WriteString(w, `{}`)
+			case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/session/"):
+				var payload struct {
+					Permissions []permissionRule `json:"permissions"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&payload)
+				mu.Lock()
+				caps.permissions = payload.Permissions
+				mu.Unlock()
+				_, _ = io.WriteString(w, `{}`)
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/prompt"):
+				mu.Lock()
+				caps.execHeader = r.Header.Get("X-Kodema-Execution")
+				caps.actionHeader = r.Header.Get("X-Kodema-Action")
+				caps.proxyTurnPathHdr = r.Header.Get("X-Kodema-Proxy-Turn-Path")
+				mu.Unlock()
+				_, _ = io.WriteString(w, `{"data":{"id":"u-1"}}`)
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/wait"):
+				_, _ = io.WriteString(w, `{}`)
+			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/message"):
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": []map[string]any{
+						{"id": "idle-1", "type": "idle", "outcome": "completed"},
+						{"id": "a-1", "type": "assistant", "content": []map[string]any{{"type": "text", "text": "ro ok"}}},
+						{"id": "u-1", "type": "user"},
+					},
+				})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		cli, err := NewHTTPClient(HTTPClientConfig{
+			BaseURL:      srv.URL,
+			RoundTripper: srv.Client().Transport,
+		})
+		if err != nil {
+			t.Fatalf("NewHTTPClient: %v", err)
+		}
+		drv, err := NewDriver(DriverConfig{Client: cli})
+		if err != nil {
+			t.Fatalf("NewDriver: %v", err)
+		}
+		res, err := drv.RunTurn(context.Background(), req, nil)
+		if err != nil {
+			t.Fatalf("RunTurn: %v", err)
+		}
+		if res.Text != "ro ok" {
+			t.Fatalf("res.Text = %q; want ro ok", res.Text)
+		}
+		return caps
+	}
+
+	t.Run("confined_tools_denies_wildcard_allows_only_kodema_ro_and_strips_writer_mcp", func(t *testing.T) {
+		caps := runCase(t, harness.TurnRequest{
+			Mode:                harness.ModeChat,
+			ReadOnly:            true,
+			FreshSession:        true,
+			ExecutionID:         "exec-must-not-leak",
+			ActionID:            "act-must-not-leak",
+			Workdir:             t.TempDir(),
+			PerTurnProxyRouting: true,
+			Proxy:               harness.TurnProxyBinding{TurnPrefix: "/dturn/turn-42"},
+			Prompt:              "Explain auth",
+			MCPServers: map[string]harness.MCPServerConfig{
+				"sandbox":                     {Name: "sandbox", Type: "remote", URL: "http://127.0.0.1:9999/mcp", Enabled: true},
+				harness.ReadOnlyMCPServerName: {Name: harness.ReadOnlyMCPServerName, Type: "remote", URL: "http://127.0.0.1:12345/mcp", Enabled: true},
+			},
+		})
+		if !slices.Equal(caps.attachedMCP, []string{harness.ReadOnlyMCPServerName}) {
+			t.Fatalf("attachedMCP = %v; want ONLY [%s]", caps.attachedMCP, harness.ReadOnlyMCPServerName)
+		}
+		if len(caps.permissions) == 0 || caps.permissions[0] != (permissionRule{Action: "*", Resource: "*", Effect: "deny"}) {
+			t.Fatalf("first permission rule = %+v; want deny *", caps.permissions)
+		}
+		for _, rule := range caps.permissions[1:] {
+			if rule.Effect != "allow" || !strings.HasPrefix(rule.Action, harness.ReadOnlyMCPServerName+"_") {
+				t.Fatalf("unexpected non-ro allow rule: %+v", rule)
+			}
+		}
+		if caps.execHeader != "" || caps.actionHeader != "" {
+			t.Fatalf("read-only turn leaked execution headers (%q, %q)", caps.execHeader, caps.actionHeader)
+		}
+		if caps.proxyTurnPathHdr != "/dturn/turn-42" {
+			t.Fatalf("X-Kodema-Proxy-Turn-Path = %q; want /dturn/turn-42", caps.proxyTurnPathHdr)
+		}
+	})
+
+	t.Run("repo_free_text_only_denies_all_tools_and_uses_isolated_dir", func(t *testing.T) {
+		caps := runCase(t, harness.TurnRequest{
+			Mode:         harness.ModePlan,
+			FreshSession: true,
+			Prompt:       "Draft a high-level plan",
+		})
+		if len(caps.attachedMCP) != 0 {
+			t.Fatalf("attachedMCP = %v; want empty", caps.attachedMCP)
+		}
+		wantPerms := []permissionRule{{Action: "*", Resource: "*", Effect: "deny"}}
+		if !slices.Equal(caps.permissions, wantPerms) {
+			t.Fatalf("permissions = %+v; want %+v", caps.permissions, wantPerms)
+		}
+		if caps.sessionDir == "" {
+			t.Fatal("expected ephemeral isolated session directory when Workdir is empty")
+		}
+	})
+}

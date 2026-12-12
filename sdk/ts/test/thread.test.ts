@@ -535,6 +535,47 @@ describe("DeltaBatcher", () => {
       batcher.dispose();
     }
   });
+
+  it("resetForFrame and resetTurn clear only the matching turn_id without wiping sibling streams", () => {
+    const batcher = new DeltaBatcher({ flushIntervalMs: 50 });
+    try {
+      batcher.push({
+        kind: "delta",
+        author: "service/coder",
+        ts: "2026-12-11T12:00:00Z",
+        body: "turn A chunk",
+        meta: { turn_id: "turn-a" },
+      });
+      batcher.push({
+        kind: "delta",
+        author: "service/coder",
+        ts: "2026-12-11T12:00:01Z",
+        body: "turn B chunk",
+        meta: { turn_id: "turn-b" },
+      });
+      batcher.flush();
+
+      // Completing turn-a must leave turn-b untouched even for the same author.
+      batcher.resetForFrame({
+        author: "service/coder",
+        meta: { turn_id: "turn-a" },
+      });
+      let snap = batcher.snapshot();
+      assert.equal(snap.has("service/coder:turn-a"), false);
+      assert.equal(snap.get("service/coder:turn-b")?.text, "turn B chunk");
+
+      // Cancelling an unknown turn_id must not wipe turn-b either.
+      batcher.resetTurn("turn-c", "service/coder");
+      snap = batcher.snapshot();
+      assert.equal(snap.get("service/coder:turn-b")?.text, "turn B chunk");
+
+      // Cancelling turn-b clears turn-b cleanly.
+      batcher.resetTurn("turn-b", "service/coder");
+      assert.equal(batcher.snapshot().size, 0);
+    } finally {
+      batcher.dispose();
+    }
+  });
 });
 
 describe("PresenceTracker", () => {

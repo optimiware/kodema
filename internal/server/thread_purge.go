@@ -66,6 +66,9 @@ type threadRetentionSweeper struct {
 	sweepInterval     time.Duration
 	maxThreadsPerPass int
 
+	retryMu    sync.Mutex
+	retryPurge map[thread.Room]time.Time
+
 	ctx       context.Context
 	cancel    context.CancelFunc
 	closeOnce sync.Once
@@ -118,6 +121,7 @@ func newThreadRetentionSweeper(cfg threadRetentionConfig) (*threadRetentionSweep
 		purgeWindow:       purge,
 		sweepInterval:     interval,
 		maxThreadsPerPass: maxPerPass,
+		retryPurge:        make(map[thread.Room]time.Time),
 		ctx:               ctx,
 		cancel:            cancel,
 	}
@@ -176,6 +180,7 @@ func (s *threadRetentionSweeper) SweepOnce(ctx context.Context) (int, int, error
 	}
 	now := s.clock.Now().UTC()
 	var settledCount, purgedCount int
+	purgedCount += s.drainRetryPurges(ctx, now)
 	for _, scope := range scopes {
 		if !scope.ProjectScoped() {
 			continue
@@ -213,43 +218,80 @@ func (s *threadRetentionSweeper) sweepScopeInactivity(ctx context.Context, scope
 			continue
 		}
 		threadID := id.ThreadID(threadIDStr)
-		lastAct, hasLastAct := row.Values["last_activity_at"].(time.Time)
-		if !hasLastAct || lastAct.IsZero() {
-			lastAct, _ = row.Values["created_at"].(time.Time)
+		// Re-read authoritative row so stale scan snapshots never override new activity.
+		freshRow, readErr := s.store.Read(ctx, scope, "threads", threadIDStr)
+		if readErr != nil {
+			continue
 		}
-		if lastAct.IsZero() || lastAct.After(cutoff) {
+		if st, _ := freshRow.Values["state"].(string); thread.State(st) != thread.StateOpen {
+			continue
+		}
+		if freshRow.Values["purged_at"] != nil {
+			continue
+		}
+		lastAct, hasLastAct := freshRow.Values["last_activity_at"].(time.Time)
+		effectiveAct := lastAct
+		if !hasLastAct || lastAct.IsZero() {
+			effectiveAct, _ = freshRow.Values["created_at"].(time.Time)
+		}
+		if effectiveAct.IsZero() || effectiveAct.After(cutoff) {
 			continue
 		}
 		// Never auto-settle across unresolved questions/handoffs, active turns,
 		// nonterminal executions, or pending room deliveries!
-		if row.Values["question_id"] != nil {
+		if freshRow.Values["question_id"] != nil {
 			continue
 		}
 		if blocked, checkErr := s.threadHasActiveWork(ctx, scope, threadID); checkErr != nil || blocked {
 			continue
 		}
-		lifecycleVer, _ := row.Values["lifecycle_version"].(int64)
+		lifecycleVer, _ := freshRow.Values["lifecycle_version"].(int64)
+		contentVer, hasContentVer := freshRow.Values["content_version"].(int64)
+		nextAdmissionSeq, hasAdmissionSeq := freshRow.Values["next_admission_seq"].(int64)
 		expect := map[string]any{
 			"state":             string(thread.StateOpen),
 			"lifecycle_version": lifecycleVer,
+			"question_id":       nil,
+			"purged_at":         nil,
+		}
+		if hasContentVer {
+			expect["content_version"] = contentVer
+		}
+		if hasAdmissionSeq {
+			expect["next_admission_seq"] = nextAdmissionSeq
 		}
 		if hasLastAct && !lastAct.IsZero() {
 			expect["last_activity_at"] = lastAct
+		} else {
+			expect["last_activity_at"] = nil
+		}
+		writerExec, _ := freshRow.Values["writer_execution_id"].(string)
+		if writerExec == "" {
+			expect["writer_execution_id"] = nil
+		} else {
+			expect["writer_execution_id"] = writerExec
 		}
 		if _, err := s.store.Execute(ctx, scope, store.Unit{
+			Locks: []store.Lock{{
+				Table:  "threads",
+				IDs:    []string{threadIDStr},
+				Expect: expect,
+			}},
 			Writes: []store.Write{{
 				Table:  "threads",
 				ID:     threadIDStr,
 				Expect: expect,
 				Values: map[string]any{
-					"state":             string(thread.StateSettled),
-					"lifecycle_version": lifecycleVer + 1,
-					"settled_at":        now,
-					"settled_reason":    "inactive_30d",
+					"state":               string(thread.StateSettled),
+					"lifecycle_version":   lifecycleVer + 1,
+					"writer_execution_id": nil,
+					"settled_at":          now,
+					"settled_reason":      "inactive_30d",
 				},
 			}},
 		}); err != nil {
-			// Concurrent new activity changed last_activity_at or lifecycle_version; skip cleanly.
+			// Concurrent new activity changed lifecycle_version, content_version,
+			// next_admission_seq, last_activity_at, or writer_execution_id; skip cleanly.
 			continue
 		}
 		settled++
@@ -348,15 +390,17 @@ func (s *threadRetentionSweeper) sweepScopePurge(ctx context.Context, scope tena
 	return purged, nil
 }
 
-// PurgeThreadNow executes the idempotent 3-step purge for one settled thread
-// past its retention window:
-//  1. Purge the exact JetStream room via ThreadBus.Purge
-//  2. Delete disposable turns and clear staged delivery payload bytes (keeping
+// PurgeThreadNow executes the fenced 3-step purge for one settled thread past
+// its retention window:
+//  1. Re-verify durable state (settled/done/cancelled, settled_at <= cutoff,
+//     purged_at IS NULL, matching lifecycle_version, no active work) and
+//     atomically stamp threads.purged_at FIRST via CAS so a concurrent reopen
+//     cannot race room destruction and a reopened thread can never be wiped by
+//     an old purge job.
+//  2. Purge the exact JetStream room via ThreadBus.Purge
+//  3. Delete disposable turns and clear staged delivery payload bytes (keeping
 //     content-free retry receipts, model_usage, thread metadata, plan/summary,
 //     executions, and approvals)
-//  3. Stamp threads.purged_at so late replay never repopulates purged history
-//
-// Safe to retry if the broker is unavailable or the process dies between steps.
 func (s *threadRetentionSweeper) PurgeThreadNow(
 	ctx context.Context,
 	scope tenancy.Scope,
@@ -364,27 +408,114 @@ func (s *threadRetentionSweeper) PurgeThreadNow(
 	state thread.State,
 	row store.Row,
 ) error {
-	room := thread.Room{Scope: scope, ThreadID: threadID}
-	if err := s.bus.Purge(ctx, room); err != nil {
-		return fmt.Errorf("purge room %s: %w", threadID, err)
-	}
 	now := s.clock.Now().UTC()
-	if err := s.turnStore.PurgeThreadTurnsAndDeliveries(ctx, scope, threadID, now); err != nil {
-		return fmt.Errorf("purge turns/deliveries for %s: %w", threadID, err)
+	cutoff := now.Add(-s.purgeWindow)
+
+	fresh, err := s.store.Read(ctx, scope, "threads", string(threadID))
+	if err != nil {
+		return err
 	}
-	lifecycleVer, _ := row.Values["lifecycle_version"].(int64)
-	_, err := s.store.Execute(ctx, scope, store.Unit{
+	if fresh.Values["purged_at"] != nil {
+		return fault.New(fault.VersionConflict, fmt.Sprintf("thread %q is already purged", threadID))
+	}
+	curStateText, _ := fresh.Values["state"].(string)
+	curState := thread.State(curStateText)
+	if curState != thread.StateSettled && curState != thread.StateDone && curState != thread.StateCancelled {
+		return fault.New(fault.VersionConflict, fmt.Sprintf("thread %q state %q is not eligible for purge", threadID, curState))
+	}
+	if state != "" && curState != state {
+		return fault.New(fault.VersionConflict, fmt.Sprintf("thread %q state changed from %q to %q before purge", threadID, state, curState))
+	}
+	curSettledAt, ok := fresh.Values["settled_at"].(time.Time)
+	if !ok || curSettledAt.IsZero() || curSettledAt.After(cutoff) {
+		return fault.New(fault.VersionConflict, fmt.Sprintf("thread %q is no longer past retention cutoff", threadID))
+	}
+	curLifecycleVer, _ := fresh.Values["lifecycle_version"].(int64)
+	if expectedVer, ok := row.Values["lifecycle_version"].(int64); ok && expectedVer > 0 && curLifecycleVer != expectedVer {
+		return fault.New(fault.VersionConflict, fmt.Sprintf("thread %q lifecycle_version changed from %d to %d before purge", threadID, expectedVer, curLifecycleVer))
+	}
+	if blocked, checkErr := s.threadHasActiveWork(ctx, scope, threadID); checkErr != nil {
+		return checkErr
+	} else if blocked {
+		return fault.New(fault.VersionConflict, fmt.Sprintf("thread %q has active work and cannot be purged", threadID))
+	}
+
+	// Fence FIRST in durable store so a concurrent reopen fails closed before
+	// any room or turn data is deleted (and conversely, if reopen already won,
+	// this CAS fails and the reopened room is untouched).
+	expect := map[string]any{
+		"state":             string(curState),
+		"lifecycle_version": curLifecycleVer,
+		"settled_at":        curSettledAt,
+		"purged_at":         nil,
+	}
+	if _, err := s.store.Execute(ctx, scope, store.Unit{
+		Locks: []store.Lock{{
+			Table:  "threads",
+			IDs:    []string{string(threadID)},
+			Expect: expect,
+		}},
 		Writes: []store.Write{{
-			Table: "threads",
-			ID:    string(threadID),
-			Expect: map[string]any{
-				"state":             string(state),
-				"lifecycle_version": lifecycleVer,
-			},
+			Table:  "threads",
+			ID:     string(threadID),
+			Expect: expect,
 			Values: map[string]any{
 				"purged_at": now,
 			},
 		}},
-	})
-	return err
+	}); err != nil {
+		return err
+	}
+
+	room := thread.Room{Scope: scope, ThreadID: threadID}
+	if err := s.finishPurgeCleanup(ctx, room, now); err != nil {
+		s.recordRetryPurge(room, now)
+		return err
+	}
+	return nil
+}
+
+func (s *threadRetentionSweeper) finishPurgeCleanup(ctx context.Context, room thread.Room, at time.Time) error {
+	if err := s.bus.Purge(ctx, room); err != nil {
+		return fmt.Errorf("purge room %s: %w", room.ThreadID, err)
+	}
+	if err := s.turnStore.PurgeThreadTurnsAndDeliveries(ctx, room.Scope, room.ThreadID, at); err != nil {
+		return fmt.Errorf("purge turns/deliveries for %s: %w", room.ThreadID, err)
+	}
+	return nil
+}
+
+func (s *threadRetentionSweeper) recordRetryPurge(room thread.Room, at time.Time) {
+	s.retryMu.Lock()
+	defer s.retryMu.Unlock()
+	if s.retryPurge == nil {
+		s.retryPurge = make(map[thread.Room]time.Time)
+	}
+	s.retryPurge[room] = at
+}
+
+func (s *threadRetentionSweeper) drainRetryPurges(ctx context.Context, now time.Time) int {
+	s.retryMu.Lock()
+	if len(s.retryPurge) == 0 {
+		s.retryMu.Unlock()
+		return 0
+	}
+	pending := make([]thread.Room, 0, len(s.retryPurge))
+	for room := range s.retryPurge {
+		pending = append(pending, room)
+	}
+	s.retryMu.Unlock()
+
+	completed := 0
+	for _, room := range pending {
+		if err := s.finishPurgeCleanup(ctx, room, now); err != nil {
+			s.logger.Warn("deferred thread purge cleanup retry failed", "thread_id", room.ThreadID, "error", err)
+			continue
+		}
+		s.retryMu.Lock()
+		delete(s.retryPurge, room)
+		s.retryMu.Unlock()
+		completed++
+	}
+	return completed
 }

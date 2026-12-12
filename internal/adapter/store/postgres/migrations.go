@@ -57,6 +57,7 @@ func buildMigrations() []Migration {
 		{Name: "0012_rename_tasks_to_threads.sql", SQL: renderRenameTasksToThreadsMigration()},
 		{Name: "0013_turns_and_thread_deliveries.sql", SQL: renderTurnsAndDeliveriesMigration()},
 		{Name: "0014_model_usage_turns_budgets_and_handoffs.sql", SQL: renderModelUsageBudgetsAndHandoffsMigration()},
+		{Name: "0015_thread_writer_and_settlement_backfill.sql", SQL: renderThreadWriterAndSettlementBackfillMigration()},
 	}
 }
 
@@ -496,6 +497,17 @@ func renderModelUsageBudgetsAndHandoffsMigration() string {
 	b.WriteString("DO $$ BEGIN ALTER TABLE model_usage NO FORCE ROW LEVEL SECURITY; ALTER TABLE executions NO FORCE ROW LEVEL SECURITY; UPDATE model_usage m SET thread_id = e.thread_id FROM executions e WHERE m.tenant_id = e.tenant_id AND m.project_id = e.project_id AND m.execution_id = e.id AND m.thread_id IS NULL AND e.thread_id IS NOT NULL; ALTER TABLE model_usage FORCE ROW LEVEL SECURITY; ALTER TABLE executions FORCE ROW LEVEL SECURITY; END $$;\n")
 	b.WriteString(renderIncrementalTableDDL(design, reservationsTable, "SELECT, INSERT, UPDATE, DELETE"))
 	b.WriteString(renderIncrementalTableDDL(design, handoffsTable, "SELECT, INSERT, UPDATE, DELETE"))
+	return b.String()
+}
+
+// renderThreadWriterAndSettlementBackfillMigration renders incremental migration
+// 0015 safely backfilling active writer_execution_id ownership, settled_at /
+// settled_reason on pre-upgrade terminal threads, and last_activity_at on
+// pre-upgrade threads without rewriting historical migrations 0001..0014.
+func renderThreadWriterAndSettlementBackfillMigration() string {
+	var b strings.Builder
+	b.WriteString("-- Migration 0015: backfill active thread writer ownership, terminal settlement timestamps, and last_activity_at.\n")
+	b.WriteString("DO $$ BEGIN ALTER TABLE threads NO FORCE ROW LEVEL SECURITY; ALTER TABLE executions NO FORCE ROW LEVEL SECURITY; UPDATE threads t SET writer_execution_id = active.id FROM (SELECT DISTINCT ON (tenant_id, project_id, thread_id) tenant_id, project_id, thread_id, id FROM executions WHERE thread_id IS NOT NULL AND state IN ('queued', 'running') AND COALESCE(snapshot->'snapshot'->>'writes_work_ref', 'true') <> 'false' ORDER BY tenant_id, project_id, thread_id, created_at DESC, id DESC) active WHERE t.tenant_id = active.tenant_id AND t.project_id = active.project_id AND t.id = active.thread_id AND t.writer_execution_id IS NULL; UPDATE threads SET settled_at = COALESCE(last_activity_at, created_at), settled_reason = COALESCE(NULLIF(settled_reason, ''), state) WHERE state IN ('done', 'cancelled', 'settled') AND settled_at IS NULL; UPDATE threads SET last_activity_at = created_at WHERE last_activity_at IS NULL; ALTER TABLE executions FORCE ROW LEVEL SECURITY; ALTER TABLE threads FORCE ROW LEVEL SECURITY; END $$;\n")
 	return b.String()
 }
 

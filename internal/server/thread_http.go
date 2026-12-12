@@ -1087,13 +1087,19 @@ func (handler *threadRoomHandler) serveLiveStreamLoop(
 					evt.Frame.Kind == thread.KindDecision &&
 					evt.Frame.Meta["verdict"] == "settled" &&
 					evt.Frame.Meta[threadSystemEventMetaKey] == threadSystemEventSettled {
-					settled := api.ThreadSettledEvent{
-						State:      evt.Frame.Meta["state"],
-						ArchiveRef: firstArchiveRef(evt.Frame.Refs),
-						LastSeq:    lastSeq,
+					// A reopened thread's room history still contains historical
+					// thread.settled decision frames from earlier lifecycle stages.
+					// Only emit ThreadSSEEventSettled and close the live stream if
+					// the thread is currently settled in durable state.
+					if latest, getErr := handler.tasks.Get(ctx, scope, parsedThreadID); getErr == nil && isTaskSettled(latest.State) {
+						settled := api.ThreadSettledEvent{
+							State:      string(latest.State),
+							ArchiveRef: firstArchiveRef(evt.Frame.Refs),
+							LastSeq:    lastSeq,
+						}
+						_ = writeThreadSSE(writer, rc, "", api.ThreadSSEEventSettled, settled)
+						return
 					}
-					_ = writeThreadSSE(writer, rc, "", api.ThreadSSEEventSettled, settled)
-					return
 				}
 			case thread.StreamEventCaughtUp:
 				if evt.LastSeq > lastSeq {

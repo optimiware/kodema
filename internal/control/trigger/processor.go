@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,6 +43,7 @@ type ProcessorConfig struct {
 	Candidates     CandidateReader
 	Selections     SelectionReader
 	Select         SelectPort
+	Topics         TopicThreadPort
 	Admission      AdmissionPort
 	Start          StartPort
 	Completion     CompletionPort
@@ -61,6 +63,7 @@ type Processor struct {
 	candidates     CandidateReader
 	selections     SelectionReader
 	selectPort     SelectPort
+	topics         TopicThreadPort
 	admission      AdmissionPort
 	startPort      StartPort
 	completion     CompletionPort
@@ -106,11 +109,20 @@ func NewProcessor(config ProcessorConfig) (*Processor, error) {
 	if batchSize <= 0 {
 		batchSize = defaultBatchSize
 	}
+	topics := config.Topics
+	if topics == nil {
+		if discovered, ok := config.Select.(TopicThreadPort); ok {
+			topics = discovered
+		} else if discovered, ok := config.Selections.(TopicThreadPort); ok {
+			topics = discovered
+		}
+	}
 	return &Processor{
 		events:         config.Events,
 		candidates:     config.Candidates,
 		selections:     config.Selections,
 		selectPort:     config.Select,
+		topics:         topics,
 		admission:      config.Admission,
 		startPort:      config.Start,
 		completion:     config.Completion,
@@ -264,7 +276,43 @@ func (processor *Processor) processCandidate(ctx context.Context, envelope event
 	if !matched {
 		return false, nil
 	}
-	unit, selection, record, err := processor.newSelection(envelope, report, candidate, pushTrigger.Service)
+	var (
+		topicKind string
+		topicKey  string
+		threadID  id.ThreadID
+	)
+	if topic, topicErr := DerivePushTopic(PushTopicInput{
+		ResourceID:   report.Resource,
+		CanonicalRef: report.Ref,
+		PipelineID:   candidate.Definition.ID,
+	}); topicErr == nil {
+		topicKind = topic.Kind
+		topicKey = topic.Key
+		if ShouldOpenVisibleTopicThread(topic, true, false) && processor.topics != nil {
+			title := topicThreadTitle(candidate.Definition.Name, report.Ref)
+			tid, _, topicThreadErr := processor.topics.FindOrOpenTopicThread(
+				ctx,
+				envelope.Scope,
+				topic,
+				title,
+				id.PrincipalID(pushTrigger.Service),
+				string(report.Resource),
+				report.Ref,
+			)
+			if topicThreadErr != nil {
+				if reason, permanent := permanentRefusalReason(topicThreadErr); permanent {
+					_, selection, record, buildErr := processor.newSelection(envelope, report, candidate, pushTrigger.Service, topicKind, topicKey, "")
+					if buildErr != nil {
+						return true, nil
+					}
+					return processor.refuse(ctx, envelope, candidate, selection, record, reason, outcome)
+				}
+				return true, nil
+			}
+			threadID = tid
+		}
+	}
+	unit, selection, record, err := processor.newSelection(envelope, report, candidate, pushTrigger.Service, topicKind, topicKey, threadID)
 	if err != nil {
 		return true, nil
 	}
@@ -359,6 +407,7 @@ func (processor *Processor) start(ctx context.Context, envelope event.Envelope, 
 			PushTriggers: append([]pipeline.PushTrigger(nil), candidate.Definition.PushTriggers...),
 		},
 		Inputs: cloneSelectionInputs(selection.Inputs),
+		Thread: selectionThreadContext(selection, candidate.Definition.Name),
 		// The installation default resolves every action that declares no
 		// explicit timeout. Admission refuses an out-of-range fallback, so a
 		// misconfigured processor fails closed instead of queuing a zero
@@ -438,8 +487,10 @@ func (processor *Processor) refuse(ctx context.Context, envelope event.Envelope,
 }
 
 // newSelection builds the immutable first selection and its common receipt
-// from the exact current bytes. The selection is persisted before admission.
-func (processor *Processor) newSelection(envelope event.Envelope, report Report, candidate Candidate, serviceID service.ServiceID) (SelectUnit, Selection, receipt.Record, error) {
+// from the exact current bytes. The selection is persisted before admission,
+// freezing any derived topic and attached ThreadID so replay always targets the
+// original thread even after settlement.
+func (processor *Processor) newSelection(envelope event.Envelope, report Report, candidate Candidate, serviceID service.ServiceID, topicKind, topicKey string, threadID id.ThreadID) (SelectUnit, Selection, receipt.Record, error) {
 	keys, err := declaredInputs(candidate.Definition.YAML)
 	if err != nil {
 		return SelectUnit{}, Selection{}, receipt.Record{}, err
@@ -454,6 +505,9 @@ func (processor *Processor) newSelection(envelope event.Envelope, report Report,
 		Ref:              report.Ref,
 		Commit:           report.Commit,
 		PreviousCommit:   report.PreviousCommit,
+		TopicKind:        topicKind,
+		TopicKey:         topicKey,
+		ThreadID:         threadID,
 		Inputs:           selectionInputs(keys, report),
 		EventContentHash: fingerprint,
 	}
@@ -717,6 +771,38 @@ func cloneSelectionInputs(values map[id.InputKey]string) map[id.InputKey]string 
 	out := make(map[id.InputKey]string, len(values))
 	maps.Copy(out, values)
 	return out
+}
+
+func topicThreadTitle(pipelineName, canonicalRef string) string {
+	branch := strings.TrimPrefix(strings.TrimSpace(canonicalRef), "refs/heads/")
+	if branch == "" {
+		branch = strings.TrimSpace(canonicalRef)
+	}
+	name := strings.TrimSpace(pipelineName)
+	if name != "" && branch != "" {
+		return name + ": " + branch
+	}
+	if branch != "" {
+		return branch
+	}
+	if name != "" {
+		return name
+	}
+	return "Triggered change"
+}
+
+func selectionThreadContext(selection Selection, pipelineName string) pipeline.ThreadContext {
+	if selection.ThreadID == "" {
+		return pipeline.ThreadContext{}
+	}
+	return pipeline.ThreadContext{
+		ThreadID:             selection.ThreadID,
+		Title:                topicThreadTitle(pipelineName, selection.Ref),
+		Conversation:         []byte("[]"),
+		RepositoryResourceID: string(selection.Repository),
+		WorkRef:              selection.Ref,
+		WorkCommit:           selection.Commit,
+	}
 }
 
 // executionPrincipal returns the capability principal of one push-started

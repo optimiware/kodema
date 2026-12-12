@@ -252,6 +252,32 @@ func inspectResult(view execution.View) (api.ExecutionInspectResult, error) {
 		created := view.CreatedAt
 		result.CreatedAt = &created
 	}
+	if view.WritesWorkRef != nil {
+		w := *view.WritesWorkRef
+		result.WritesWorkRef = &w
+	}
+	if view.WorkOrder != nil {
+		var meta map[string]string
+		if len(view.WorkOrder.Metadata) > 0 {
+			meta = make(map[string]string, len(view.WorkOrder.Metadata))
+			for k, v := range view.WorkOrder.Metadata {
+				meta[k] = v
+			}
+		}
+		result.WorkOrder = &api.ExecutionWorkOrder{
+			Title:                view.WorkOrder.Title,
+			Description:          view.WorkOrder.Description,
+			Metadata:             meta,
+			RepositoryResourceID: view.WorkOrder.RepositoryResourceID,
+			WorkRef:              view.WorkOrder.WorkRef,
+			WorkCommit:           view.WorkOrder.WorkCommit,
+			PlanRef:              view.WorkOrder.PlanRef,
+			PlanRevision:         view.WorkOrder.PlanRevision,
+			Instruction:          view.WorkOrder.Instruction,
+			HandoffAnswer:        view.WorkOrder.HandoffAnswer,
+			References:           append([]string(nil), view.WorkOrder.References...),
+		}
+	}
 	if view.Trigger != nil {
 		result.Trigger = &api.ExecutionTrigger{
 			EventID:        string(view.Trigger.EventID),

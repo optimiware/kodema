@@ -354,11 +354,12 @@ func (query DecisionQuery) Validate() error {
 // DecisionContext carries one persisted approval decision together with the
 // current task state and actor linkage facts needed for authorization.
 type DecisionContext struct {
-	Found           bool             `json:"found"`
-	Decision        ApprovalDecision `json:"decision"`
-	ThreadState     string           `json:"task_state,omitempty"`
-	ActorThreadID   id.ThreadID      `json:"actor_thread_id,omitempty"`
-	ServiceAssigned bool             `json:"service_assigned,omitempty"`
+	Found              bool             `json:"found"`
+	Decision           ApprovalDecision `json:"decision"`
+	ThreadState        string           `json:"task_state,omitempty"`
+	ActorThreadID      id.ThreadID      `json:"actor_thread_id,omitempty"`
+	ActorWritesWorkRef *bool            `json:"actor_writes_work_ref,omitempty"`
+	ServiceAssigned    bool             `json:"service_assigned,omitempty"`
 }
 
 // RecordUnit is the complete atomic verification-record creation commit unit.

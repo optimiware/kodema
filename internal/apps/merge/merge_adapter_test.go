@@ -609,3 +609,32 @@ func TestMergeAdapterFailResolveTransientErrorDoesNotPrematurelySettleAndRetries
 		t.Fatalf("record after retry = %+v; want released not_started record", released)
 	}
 }
+
+func TestMergeAdapterRefusesNonWriterExecution(t *testing.T) {
+	item := validMergeInboxItem()
+	falseVal := false
+	fixture := newMergeTestFixture(t, singleMergeItem(item), func(api.ExecutionInspectRequest) (api.ExecutionInspectResult, error) {
+		insp := mergeInspect(item.ExecutionID, item.ActionID, item.Version, "running", "")
+		insp.WritesWorkRef = &falseVal
+		return insp, nil
+	})
+	var mergeExecuted bool
+	fixture.effects.executeFunc = func(merge.MergeOperation) (merge.MergeObservation, error) {
+		mergeExecuted = true
+		return merge.MergeObservation{State: merge.EffectApplied}, nil
+	}
+
+	if err := fixture.adapter.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if mergeExecuted {
+		t.Fatal("merge effects ran for an execution admitted with writes_work_ref=false")
+	}
+	resolves := fixture.handler.resolvesSnapshot()
+	if len(resolves) != 1 || resolves[0].input.Decision != servicekit.DecisionFail {
+		t.Fatalf("resolves = %+v; want single fail resolution", resolves)
+	}
+	if !strings.Contains(resolves[0].input.Note, "writes_work_ref=false") {
+		t.Fatalf("fail note = %q; want writes_work_ref=false diagnostic", resolves[0].input.Note)
+	}
+}

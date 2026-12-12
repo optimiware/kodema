@@ -23,7 +23,7 @@ Use ordinary SQL and explicit transactions. The following are record families, n
 | Secrets | Exact fields in KODEMA.md; current encrypted value and scope-unique name (project-scoped or tenant-wide) |
 | Resources/cleanup | Stable identities, durable intents, observation evidence, pending reason/attempt bookkeeping |
 
-Requests stay action rows (with immutable passed decisions recorded in `approval_decisions`). Artifacts stay output values or bounded project-scoped `kv_objects` (which also retain secret-redacted agent transcripts and settled thread NDJSON archives). Queued executions are dispatch records; no separate start-intent lifecycle. Git journals, access rules, and large external registry artifacts remain owned outside the factory database.
+Requests stay action rows (with immutable passed decisions recorded in `approval_decisions`). Artifacts stay output values or bounded project-scoped `kv_objects` (for intentional handoff artifacts, plans, and summaries, plus read-only legacy historical transcripts/archives; conversational agent turns store compact redacted `tool_summaries` ≤8 KiB on turn replies and settled rooms remain in JetStream until 30-day purge without creating KV chat transcripts or KV room archives). Queued executions are dispatch records; no separate start-intent lifecycle. Git journals, access rules, and large external registry artifacts remain owned outside the factory database.
 
 Ownership and queryable states are relational. JSON may store snapshots, output objects, metadata, and bounded envelopes. Composite foreign keys/uniqueness enforce tenant/project ownership so an ID from another scope cannot be attached accidentally.
 
@@ -41,7 +41,9 @@ Ownership and queryable states are relational. JSON may store snapshots, output 
 | Token issue/rotate/revoke | Eligible principal state, nonce/expiry replacement/clearing, audit/events; delivery follows commit |
 | Binding/config mutation | Admin/current authority, expected version, metadata change, audit/event |
 | Verified report | Current service/binding, verification linkage, source-ID/content dedupe, causation and event |
-| Push selection/result | Unique pipeline/event receipt, first definition/service/input selection, terminal result or recoverable transient state |
+| Thread frame + turn admission | Current authority (`agent.invoke` for mentions), enabled project service with `capabilities: ["agent"]`, durable `thread_deliveries` intent, per-`(thread,service)` FIFO queued `turns` rows (cap 5 queued), idempotent frame retry receipt |
+| Turn lifecycle (`claim`/`heartbeat`/`complete`/`fail`/`cancel`/`control`) | Partial unique `turns_running_lane`, SHA-256 `kodturn.` claim proof fencing, lease/deadline checks, compact `tool_summaries` (≤8 KiB), `thread_deliveries` reply intent, independent of thread lifecycle/executions |
+| Push selection/result | Unique `(pipeline_id, event_id)` receipt, first definition/service/input selection, derived `topic_kind`/`topic_key` and frozen `thread_id` (from `threads_open_topic` for feature branches), terminal result or recoverable transient state |
 
 External registry/KMS/runtime/NATS/Git calls cannot be held inside these transactions. Internal transition callbacks may use only already-available data and transaction-local reads. Authorization-sensitive records/versions must be checked at the commit boundary; a previously calculated allow is not durable permission.
 

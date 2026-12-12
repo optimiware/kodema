@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
+	"github.com/optimiware/kodema/internal/adapter/store/memory"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
@@ -371,5 +373,65 @@ func TestSettlementDoesNotReportDoneTask(t *testing.T) {
 	}
 	if got := tasks.queries[0].Equals["state"]; got != string(thread.StateOpen) {
 		t.Fatalf("task scan state filter = %v; want %q", got, thread.StateOpen)
+	}
+}
+
+// TestSettlementClearsWriterExecutionOnFailedAndCancelledWriters proves
+// discoverScopes scans failed and cancelled executions (not only succeeded) so
+// scopes without any succeeded executions still clear writer_execution_id when
+// a writer fails or is cancelled.
+func TestSettlementClearsWriterExecutionOnFailedAndCancelledWriters(t *testing.T) {
+	ctx := context.Background()
+	for _, termState := range []engine.ExecutionState{engine.ExecutionFailed, engine.ExecutionCancelled} {
+		t.Run(string(termState), func(t *testing.T) {
+			scope := tenancy.Scope{TenantID: "tenant-fail-only", ProjectID: "project-fail-only"}
+			mem := memory.New()
+			now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+			if _, err := mem.Execute(ctx, tenancy.Scope{TenantID: scope.TenantID}, store.Unit{
+				Writes: []store.Write{
+					{Table: "tenants", ID: string(scope.TenantID), Insert: true, Values: map[string]any{"name": "T", "version": int64(1), "derivation_key": []byte(`{"version":1}`), "created_at": now}},
+					{Table: "projects", ID: string(scope.ProjectID), Insert: true, Values: map[string]any{"name": "P", "version": int64(1), "created_at": now}},
+				},
+			}); err != nil {
+				t.Fatalf("seed tenant/project: %v", err)
+			}
+			if _, err := mem.Execute(ctx, scope, store.Unit{
+				Writes: []store.Write{
+					{Table: "threads", ID: "thr-1", Insert: true, Values: map[string]any{
+						"content_version": int64(1), "lifecycle_version": int64(2), "state": string(thread.StateOpen),
+						"initiator_id": "alice", "title": "Writer failed", "current_execution_id": "exec-w1",
+						"writer_execution_id": "exec-w1", "next_admission_seq": int64(0), "plan_revision": int64(0),
+						"last_activity_at": now, "created_at": now,
+					}},
+					{Table: "executions", ID: "exec-w1", Insert: true, Values: map[string]any{
+						"thread_id": "thr-1", "principal_id": "exec-p1", "state": string(termState),
+						"version": int64(2), "yaml_sha256": make([]byte, 32), "snapshot": []byte(`{}`),
+						"workspace_id": "ws-1", "created_at": now,
+					}},
+				},
+			}); err != nil {
+				t.Fatalf("seed thread/exec: %v", err)
+			}
+
+			progress := &recordingProgress{}
+			settlement := newTaskSettlement(mem.Controller(), mem.Controller(), mem, progress)
+			settlement.store = mem
+			if err := settlement.settle(ctx); err != nil {
+				t.Fatalf("settle: %v", err)
+			}
+			if len(progress.commands) != 0 {
+				t.Fatalf("failed/cancelled execution unexpectedly reported to Progress: %+v", progress.commands)
+			}
+			row, err := mem.Read(ctx, scope, "threads", "thr-1")
+			if err != nil {
+				t.Fatalf("Read thread: %v", err)
+			}
+			if row.Values["writer_execution_id"] != nil {
+				t.Fatalf("writer_execution_id = %v; want nil after %s writer settled", row.Values["writer_execution_id"], termState)
+			}
+			if row.Values["state"] != string(thread.StateOpen) {
+				t.Fatalf("state = %v; want open", row.Values["state"])
+			}
+		})
 	}
 }

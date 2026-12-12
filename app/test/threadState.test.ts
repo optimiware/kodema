@@ -4,6 +4,7 @@ import {
   createOptimisticFrame,
   type LiveFrame,
   type ThreadFrame,
+  type TurnView,
 } from "@kodema/sdk";
 import {
   INITIAL_THREAD_ROOM_STATE,
@@ -18,6 +19,9 @@ import {
   parseDiffFrameMeta,
   parseTurnTranscript,
   partitionPresence,
+  partitionThreadTurns,
+  resolveControlTurnTarget,
+  resolveQuickPauseTarget,
   summarizeActivitySteps,
   threadRoomReducer,
 } from "../src/features/thread/threadState.js";
@@ -649,4 +653,214 @@ test("formatAgentWorkSummary, parseTurnTranscript, and correlateTranscriptSteps 
   assert.equal(isTerminalExecutionState("failed"), true);
   assert.equal(isTerminalExecutionState("running"), false);
   assert.equal(isTerminalExecutionState("waiting"), false);
+});
+
+function sampleTurn(overrides: Partial<TurnView> = {}): TurnView {
+  return {
+    turn_id: "turn-1",
+    thread_id: "thr-1",
+    service_id: "coder",
+    invoked_by: "human/alice",
+    frame_id: "frm-1",
+    admission_seq: 1,
+    mode: "chat",
+    session_policy: "reuse",
+    state: "running",
+    version: 2,
+    attempt: 1,
+    deadline: "2026-12-11T13:00:00Z",
+    input_confirmed: true,
+    created_at: "2026-12-11T12:00:00Z",
+    updated_at: "2026-12-11T12:00:01Z",
+    ...overrides,
+  };
+}
+
+test("resolveQuickPauseTarget never chooses an arbitrary turn when multiple turns are running", () => {
+  assert.deepEqual(resolveQuickPauseTarget([]), { kind: "none" });
+  assert.deepEqual(
+    resolveQuickPauseTarget([sampleTurn({ turn_id: "turn-q", state: "queued" })]),
+    { kind: "none" },
+  );
+
+  const single = sampleTurn({ turn_id: "turn-1", service_id: "coder", state: "running" });
+  assert.deepEqual(resolveQuickPauseTarget([single]), {
+    kind: "resolved",
+    turn: single,
+  });
+
+  const runningA = sampleTurn({ turn_id: "turn-1", service_id: "coder", state: "running" });
+  const runningB = sampleTurn({ turn_id: "turn-2", service_id: "reviewer", state: "running" });
+  const multi = resolveQuickPauseTarget([runningA, runningB]);
+  assert.equal(multi.kind, "ambiguous");
+  if (multi.kind === "ambiguous") {
+    assert.deepEqual(
+      multi.running.map((t) => t.turn_id),
+      ["turn-1", "turn-2"],
+    );
+  }
+});
+
+test("resolveControlTurnTarget rejects multi-mention ambiguity and prefers running over queued for /pause", () => {
+  const runningCoder = sampleTurn({ turn_id: "turn-r", service_id: "coder", state: "running" });
+  const queuedCoder = sampleTurn({ turn_id: "turn-q", service_id: "coder", state: "queued" });
+  const runningReviewer = sampleTurn({ turn_id: "turn-rev", service_id: "reviewer", state: "running" });
+
+  // Multiple service mentions must be rejected as ambiguous (never silently picking mentions[0]).
+  const ambigSteer = resolveControlTurnTarget(
+    [runningCoder, runningReviewer],
+    "steer",
+    ["service/coder", "service/reviewer"],
+  );
+  assert.deepEqual(ambigSteer, {
+    kind: "ambiguous_mentions",
+    services: ["coder", "reviewer"],
+  });
+
+  const ambigPause = resolveControlTurnTarget(
+    [runningCoder, runningReviewer],
+    "pause",
+    ["@coder", "@reviewer"],
+  );
+  assert.deepEqual(ambigPause, {
+    kind: "ambiguous_mentions",
+    services: ["coder", "reviewer"],
+  });
+
+  // 1 running + 1 queued turn on the same service resolves unambiguously to the running turn for /pause!
+  const pausePreferRunning = resolveControlTurnTarget(
+    [runningCoder, queuedCoder],
+    "pause",
+    ["service/coder"],
+  );
+  assert.deepEqual(pausePreferRunning, {
+    kind: "resolved",
+    turn: runningCoder,
+  });
+
+  // 2 queued turns with 0 running turns on the same service is ambiguous.
+  const pauseTwoQueued = resolveControlTurnTarget(
+    [queuedCoder, sampleTurn({ turn_id: "turn-q2", service_id: "coder", state: "queued" })],
+    "pause",
+    ["service/coder"],
+  );
+  assert.equal(pauseTwoQueued.kind, "ambiguous_turns");
+
+  // Single mention narrows across concurrent agents cleanly.
+  const targetedSteer = resolveControlTurnTarget(
+    [runningCoder, runningReviewer],
+    "steer",
+    ["service/reviewer"],
+  );
+  assert.deepEqual(targetedSteer, {
+    kind: "resolved",
+    turn: runningReviewer,
+  });
+});
+
+test("partitionThreadTurns reconciles active and terminal turn states across reconnects", () => {
+  const turns: TurnView[] = [
+    sampleTurn({ turn_id: "t1", state: "running" }),
+    sampleTurn({ turn_id: "t2", state: "queued" }),
+    sampleTurn({ turn_id: "t3", state: "done" }),
+    sampleTurn({ turn_id: "t4", state: "failed", failure_code: "timeout", failure_reason: "turn timed out" }),
+    sampleTurn({ turn_id: "t5", state: "cancelled" }),
+    sampleTurn({ turn_id: "t6", state: "expired" }),
+  ];
+  const parted = partitionThreadTurns(turns);
+  assert.deepEqual(
+    parted.active.map((t) => t.turn_id),
+    ["t1", "t2"],
+  );
+  assert.deepEqual(
+    parted.terminal.map((t) => t.turn_id),
+    ["t3", "t4", "t5", "t6"],
+  );
+});
+
+test("threadRoomReducer isolates turn activities by turn_id and preserves pending delivery state", () => {
+  let state = INITIAL_THREAD_ROOM_STATE;
+
+  // Two concurrent turns from the same author emit live activities with distinct turn_ids.
+  state = threadRoomReducer(state, {
+    type: "ACTIVITY_RECEIVED",
+    live: {
+      kind: "activity",
+      author: "service/coder",
+      ts: "2026-12-11T12:00:00Z",
+      body: "reading a.go",
+      meta: { turn_id: "turn-a", phase: "tool_use", tool: "read_file", tool_id: "ta1" },
+    },
+  });
+  state = threadRoomReducer(state, {
+    type: "ACTIVITY_RECEIVED",
+    live: {
+      kind: "activity",
+      author: "service/coder",
+      ts: "2026-12-11T12:00:01Z",
+      body: "reading b.go",
+      meta: { turn_id: "turn-b", phase: "tool_use", tool: "read_file", tool_id: "tb1" },
+    },
+  });
+
+  const keyA = activityBucketKey("service/coder", undefined, "turn-a");
+  const keyB = activityBucketKey("service/coder", undefined, "turn-b");
+  assert.ok(state.activities[keyA]);
+  assert.ok(state.activities[keyB]);
+
+  // Completing turn-a via durable agent frame clears ONLY turn-a; turn-b stays intact!
+  state = threadRoomReducer(state, {
+    type: "FRAME_RECEIVED",
+    frame: sampleFrame({
+      id: "turn-reply:turn-a",
+      seq: 5,
+      kind: "agent",
+      author: "service/coder",
+      body: "Answer A",
+      meta: { turn_id: "turn-a" },
+    }),
+  });
+  assert.equal(state.activities[keyA], undefined);
+  assert.ok(state.activities[keyB]);
+
+  // Cancelling turn-b clears turn-b cleanly.
+  state = threadRoomReducer(state, {
+    type: "CLEAR_TURN_ACTIVITY",
+    turnId: "turn-b",
+  });
+  assert.equal(state.activities[keyB], undefined);
+
+  // Optimistic frame with delivery_status === "pending" stays distinct from failed until committed echo arrives.
+  const opt = createOptimisticFrame({
+    id: "frm_pend",
+    author: "human/alice",
+    kind: "prompt",
+    body: "@coder ping",
+    mentions: ["service/coder"],
+  });
+  state = threadRoomReducer(state, { type: "OPTIMISTIC_ADD", frame: opt });
+  state = threadRoomReducer(state, {
+    type: "OPTIMISTIC_PENDING_DELIVERY",
+    id: "frm_pend",
+    ts: "2026-12-11T12:00:05Z",
+  });
+  const pendingFrame = state.frames.find((f) => f.id === "frm_pend");
+  assert.equal(pendingFrame?.pending, true);
+  assert.equal(pendingFrame?.failed, undefined);
+  assert.equal(pendingFrame?.deliveryStatus, "pending");
+
+  // Once the committed frame arrives on SSE, pending + deliveryStatus clear.
+  state = threadRoomReducer(state, {
+    type: "FRAME_RECEIVED",
+    frame: sampleFrame({
+      id: "frm_pend",
+      seq: 6,
+      kind: "prompt",
+      author: "human/alice",
+      body: "@coder ping",
+    }),
+  });
+  const committedFrame = state.frames.find((f) => f.id === "frm_pend");
+  assert.equal(committedFrame?.pending, undefined);
+  assert.equal(committedFrame?.seq, 6);
 });
