@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   createOptimisticFrame,
+  DeltaBatcher,
   type LiveFrame,
   type ThreadFrame,
   type TurnView,
@@ -20,6 +21,7 @@ import {
   parseTurnTranscript,
   partitionPresence,
   partitionThreadTurns,
+  resetDeltaBatcherForTurn,
   resolveControlTurnTarget,
   resolveQuickPauseTarget,
   summarizeActivitySteps,
@@ -74,6 +76,33 @@ test("threadRoomReducer reconciles optimistic frame with server echo and preserv
   assert.equal(state.frames.length, 2);
   assert.equal(state.frames[1]?.seq, 2);
   assert.equal(state.frames[1]?.pending, undefined);
+
+  // Late publish responses and stale UI actions cannot supersede the echo.
+  state = threadRoomReducer(state, {
+    type: "OPTIMISTIC_COMMITTED",
+    id: opt.id,
+    seq: 3,
+    ts: opt.ts,
+  });
+  assert.equal(state.frames[1]?.seq, 2);
+  state = threadRoomReducer(state, { type: "OPTIMISTIC_RETRY", id: opt.id });
+  assert.equal(state.frames[1]?.pending, undefined);
+  state = threadRoomReducer(state, { type: "OPTIMISTIC_DISMISS", id: opt.id });
+  assert.equal(state.frames[1]?.seq, 2);
+});
+
+test("completing a turn clears unflushed deltas keyed by stream_id, preserving sibling turns", () => {
+  const batcher = new DeltaBatcher();
+  const delta: LiveFrame = {
+    kind: "delta",
+    author: "service/coder",
+    ts: "2026-12-09T12:00:00Z",
+  };
+  batcher.push({ ...delta, meta: { turn_id: "a", stream_id: "other" } });
+  batcher.push({ ...delta, meta: { turn_id: "b", stream_id: "a" } });
+  resetDeltaBatcherForTurn(batcher, "a", delta.author);
+  const remaining = [...batcher.flush().values()];
+  assert.deepEqual(remaining.map((batch) => batch.meta?.turn_id), ["b"]);
 });
 
 test("threadRoomReducer supports optimistic failure, retry, and dismiss without losing failure flags on incoming frames", () => {

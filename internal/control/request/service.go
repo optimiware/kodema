@@ -111,28 +111,15 @@ func (s *Service) authorizeOperation(ctx context.Context, actor authorize.Princi
 	return registered, nil
 }
 
-// actionIndex returns the position of one action id, or -1.
-func actionIndex(execution engine.Execution, actionID id.ActionID) int {
-	for index, action := range execution.Actions {
-		if action.ID == actionID {
-			return index
-		}
-	}
-	return -1
-}
-
-// requirePendingRequest locates one pending request action.
-func requirePendingRequest(execution engine.Execution, actionID id.ActionID) (int, engine.Action, error) {
-	index := actionIndex(execution, actionID)
+// requireRequest locates a request action for activation or resolution.
+func requireRequest(execution engine.Execution, actionID id.ActionID) (int, engine.Action, error) {
+	index := execution.ActionIndex(actionID)
 	if index < 0 {
 		return -1, engine.Action{}, fault.New(fault.InvalidInput, fmt.Sprintf("action %q is not part of the execution", actionID))
 	}
 	action := execution.Actions[index]
 	if action.Kind != definition.ActionKindRequest || action.Request == nil {
 		return -1, engine.Action{}, fault.New(fault.InvalidInput, fmt.Sprintf("action %q is not a request action", actionID))
-	}
-	if action.State != engine.ActionPending {
-		return -1, engine.Action{}, fault.New(fault.InvalidInput, fmt.Sprintf("action %q is %q, not pending", actionID, action.State))
 	}
 	return index, action, nil
 }
@@ -293,9 +280,12 @@ func (s *Service) Activate(ctx context.Context, command ActivateCommand) (Activa
 			fmt.Sprintf("execution %q is at version %d, expected %d", command.ExecutionID, current.Version, command.ExpectedExecutionVersion),
 		)
 	}
-	index, action, err := requirePendingRequest(current, command.ActionID)
+	index, action, err := requireRequest(current, command.ActionID)
 	if err != nil {
 		return ActivationResult{}, err
+	}
+	if action.State != engine.ActionPending {
+		return ActivationResult{}, fault.New(fault.InvalidInput, fmt.Sprintf("action %q is %q, not pending", command.ActionID, action.State))
 	}
 	if current.State.Terminal() {
 		return ActivationResult{}, fault.New(fault.InvalidInput, "a terminal execution cannot activate request work")
@@ -553,13 +543,9 @@ func (s *Service) Resolve(ctx context.Context, command ResolveCommand) (ResolveR
 	if err != nil {
 		return ResolveResult{}, err
 	}
-	index := actionIndex(current, command.ActionID)
-	if index < 0 {
-		return ResolveResult{}, fault.New(fault.InvalidInput, fmt.Sprintf("action %q is not part of the execution", command.ActionID))
-	}
-	action := current.Actions[index]
-	if action.Kind != definition.ActionKindRequest || action.Request == nil {
-		return ResolveResult{}, fault.New(fault.InvalidInput, fmt.Sprintf("action %q is not a request action", command.ActionID))
+	index, action, err := requireRequest(current, command.ActionID)
+	if err != nil {
+		return ResolveResult{}, err
 	}
 	// An answered action is a retry, not a new decision. Settlement advances
 	// both versions, so a client resending its original command still carries

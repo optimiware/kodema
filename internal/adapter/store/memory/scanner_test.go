@@ -842,8 +842,7 @@ func TestScannerCursorPrecisionAndValidationParity(t *testing.T) {
 	meta, _ := lookupTable("executions")
 	terms := canonicalScanTerms(meta, []store.Order{{Column: "version"}})
 	_, err = encodeScanCursor(scope, "executions", terms, scanRow{
-		identity: "exec-bad",
-		values:   map[string]any{"version": func() {}, "id": "exec-bad"},
+		"version": func() {}, "id": "exec-bad",
 	})
 	assertScanFault(t, err, fault.InternalFailure)
 }

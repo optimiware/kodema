@@ -366,13 +366,18 @@ func TestRouterValidatesInputAfterAuthorize(t *testing.T) {
 	h := newHarness(t)
 	operation, _ := authorize.LookupOperation("thread.create")
 	h.prepare(operation)
-	h.probeFor(operation.Name).input.setError(fault.New(fault.InvalidInput, "unknown field"))
+	// An API error wrapped as a private cause must not replace the codec's fault.
+	h.probeFor(operation.Name).input.setError(fault.Wrap(fault.InvalidInput, "unknown field",
+		&api.Error{Code: api.CodeNotFound, Message: "private detail"}))
 
 	_, err := h.invoke(operation.Name, api.Request{
 		Input:          json.RawMessage(`{"bogus":true}`),
 		IdempotencyKey: "key-1",
 	}, nil)
 	mustCode(t, err, fault.InvalidInput)
+	if message, _ := fault.MessageOf(err); message != "unknown field" {
+		t.Fatalf("codec refusal = %q; want the outer public message", message)
+	}
 
 	wantOrder := []string{"authenticate", "resolve", "input"}
 	if got := h.order.snapshot(); !reflect.DeepEqual(got, wantOrder) {

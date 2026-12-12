@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"strconv"
-	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -49,24 +48,7 @@ func ProjectEventStreamPath(projectID string) (string, error) {
 // and returns the raw project path segment. Callers validate authentication
 // before resolving or rejecting project visibility.
 func ParseProjectEventStreamPath(path string) (string, bool) {
-	if !strings.HasPrefix(path, "/api/v1/projects/") || !strings.HasSuffix(path, "/events/stream") {
-		return "", false
-	}
-	if strings.ContainsAny(path, "?#* ") {
-		return "", false
-	}
-	segments := strings.Split(strings.TrimPrefix(path, "/"), "/")
-	if len(segments) != 6 {
-		return "", false
-	}
-	if segments[0] != "api" || segments[1] != "v1" || segments[2] != "projects" ||
-		segments[4] != "events" || segments[5] != "stream" {
-		return "", false
-	}
-	if segments[3] == "" {
-		return "", false
-	}
-	return segments[3], true
+	return parseProjectPath(path, "/events/stream")
 }
 
 // DecodeEventData converts raw committed event data bytes into a JSON value for

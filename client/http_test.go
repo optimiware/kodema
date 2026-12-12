@@ -123,6 +123,28 @@ func newTransport(roundTripper http.RoundTripper, source client.CredentialSource
 	}
 }
 
+func TestRenderPipelineChecksStatusBeforeRetry(t *testing.T) {
+	for _, status := range []int{http.StatusFound, http.StatusForbidden, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			rt := &recordingRoundTripper{respond: func(_ *http.Request, attempt int) (*http.Response, error) {
+				if attempt == 0 {
+					return errorResponse(status, api.CodeDependencyUnavailable, "unavailable"), nil
+				}
+				return jsonResponse(http.StatusOK, `{"yaml":"bmFtZTogYnVpbGQK"}`), nil
+			}}
+			tr := newTransport(rt, &fakeSource{credentials: []client.Credential{validCredential()}})
+			got, err := tr.RenderPipeline(t.Context(), api.PipelineRenderRequest{ProjectID: "shop", YAML: []byte("name: build\n")})
+			if status == http.StatusServiceUnavailable {
+				if err != nil || string(got.YAML) != "name: build\n" {
+					t.Fatalf("render retry: %+v, %v", got, err)
+				}
+			} else if class, _ := fault.ClassOf(err); class != fault.InternalFailure || len(rt.recorded()) != 1 {
+				t.Fatalf("inconsistent status: %v after %d requests; want internal_failure without retry", err, len(rt.recorded()))
+			}
+		})
+	}
+}
+
 // readInvocation is one GET operation.
 func readInvocation() api.Invocation {
 	return api.Invocation{

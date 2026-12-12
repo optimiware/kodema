@@ -684,20 +684,25 @@ func TestWaitReadyUsesBackoffUntilReady(t *testing.T) {
 
 func TestWaitReadyTimesOutWithoutSleepingPastDeadline(t *testing.T) {
 	clock := newFakeClock()
+	deadline := clock.Now().Add(time.Second)
 	err := WaitReady(context.Background(), clock, "never", func(context.Context) error {
+		if !clock.Now().Before(deadline) {
+			t.Fatal("started a probe after the readiness window closed")
+		}
 		return errors.New("still not ready")
 	}, WaitOptions{Timeout: time.Second, InitialBackoff: 100 * time.Millisecond, MaxBackoff: 400 * time.Millisecond})
 	if !errors.Is(err, ErrProbeTimeout) {
 		t.Fatalf("error = %v, want ErrProbeTimeout", err)
 	}
-	if clock.sleepCount() > 10 {
-		t.Fatalf("slept %d times; barrier must be bounded", clock.sleepCount())
+	if !clock.Now().Equal(deadline) {
+		t.Fatalf("stopped at %v, want %v", clock.Now(), deadline)
 	}
-	clock.mu.Lock()
-	elapsed := clock.now.Sub(time.Unix(1_700_000_000, 0))
-	clock.mu.Unlock()
-	if elapsed > 2*time.Second {
-		t.Fatalf("barrier advanced %s past its deadline", elapsed)
+
+	err = WaitReady(t.Context(), clock, "late", func(ctx context.Context) error {
+		return clock.Sleep(ctx, time.Second)
+	}, WaitOptions{Timeout: time.Second})
+	if !errors.Is(err, ErrProbeTimeout) {
+		t.Fatalf("probe returned success at the deadline: %v", err)
 	}
 }
 

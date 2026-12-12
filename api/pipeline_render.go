@@ -1,7 +1,5 @@
 package api
 
-import "strings"
-
 // PipelineRenderRequest is the JSON request payload accepted by
 // POST /api/v1/projects/{project}/pipelines/render for server-side compile-time
 // template preview/expansion (including authorized `git://` templates).
@@ -45,22 +43,5 @@ func ProjectPipelineRenderPath(projectID string) (string, error) {
 // /api/v1/projects/{project}/pipelines/render and returns the raw project path
 // segment. Callers authenticate before resolving or rejecting project visibility.
 func ParseProjectPipelineRenderPath(path string) (string, bool) {
-	if !strings.HasPrefix(path, "/api/v1/projects/") || !strings.HasSuffix(path, "/pipelines/render") {
-		return "", false
-	}
-	if strings.ContainsAny(path, "?#* ") {
-		return "", false
-	}
-	segments := strings.Split(strings.TrimPrefix(path, "/"), "/")
-	if len(segments) != 6 {
-		return "", false
-	}
-	if segments[0] != "api" || segments[1] != "v1" || segments[2] != "projects" ||
-		segments[4] != "pipelines" || segments[5] != "render" {
-		return "", false
-	}
-	if segments[3] == "" {
-		return "", false
-	}
-	return segments[3], true
+	return parseProjectPath(path, "/pipelines/render")
 }

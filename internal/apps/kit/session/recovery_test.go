@@ -124,6 +124,7 @@ func TestRestoreResolvesDurableContext(t *testing.T) {
 	record.Revision = 1
 	record.Retention = session.RetentionPolicy{RawContent: true}
 	record.ContextRefs = []session.Ref{contextRef}
+	record.Usage = []session.Usage{{PrincipalID: "prn-1", Model: "model-a", Prompt: 10}}
 	ref, err := store.Save(context.Background(), record)
 	if err != nil {
 		t.Fatalf("Save(dependent): %v", err)
@@ -138,6 +139,16 @@ func TestRestoreResolvesDurableContext(t *testing.T) {
 	}
 	if !reflect.DeepEqual(restored.Messages, record.Messages) {
 		t.Fatalf("restored messages = %+v; want the record's own messages, not inlined context", restored.Messages)
+	}
+
+	restored.ContextRefs[0] = ref
+	restored.Usage[0].Prompt++
+	again, err := store.Restore(context.Background(), ref)
+	if err != nil {
+		t.Fatalf("second Restore: %v", err)
+	}
+	if !reflect.DeepEqual(again.ContextRefs, record.ContextRefs) || !reflect.DeepEqual(again.Usage, record.Usage) {
+		t.Fatalf("editing a restored record changed the checkpoint: refs=%v usage=%v", again.ContextRefs, again.Usage)
 	}
 }
 

@@ -100,7 +100,6 @@ const (
 type deviceEntry struct {
 	DeviceHash         [32]byte
 	NormalizedUserCode string
-	DisplayUserCode    string
 	ClientID           string
 	Scope              string
 	Status             deviceStatus
@@ -235,8 +234,7 @@ func (store *authStore) putAuthTx(tx authTx, now time.Time) {
 		func(v *authTx) time.Time { return v.ExpiresAt },
 		func(v *authTx) time.Time { return v.CreatedAt },
 		nil)
-	copied := tx
-	store.authTxs[tx.ID] = &copied
+	store.authTxs[tx.ID] = &tx
 }
 
 func (store *authStore) getAuthTx(id string, now time.Time) (authTx, bool) {
@@ -275,8 +273,7 @@ func (store *authStore) putSocialTx(rawState string, tx socialTx, now time.Time)
 		func(v *socialTx) time.Time { return v.ExpiresAt },
 		func(v *socialTx) time.Time { return v.CreatedAt },
 		nil)
-	copied := tx
-	store.socialTxs[hash] = &copied
+	store.socialTxs[hash] = &tx
 }
 
 func (store *authStore) consumeSocialTx(rawState string, provider string, now time.Time) (socialTx, bool) {
@@ -333,8 +330,7 @@ func (store *authStore) putAuthCode(rawCode string, entry authCodeEntry, now tim
 		func(v *authCodeEntry) time.Time { return v.ExpiresAt },
 		func(v *authCodeEntry) time.Time { return v.CreatedAt },
 		nil)
-	copied := entry
-	store.authCodes[hash] = &copied
+	store.authCodes[hash] = &entry
 }
 
 func (store *authStore) consumeAuthCode(rawCode string, now time.Time) (authCodeEntry, error) {
@@ -447,17 +443,21 @@ func (store *authStore) isJTIRevoked(jti string, now time.Time) bool {
 	return true
 }
 
+// A resolved session can outlive its user code, which may already have
+// been issued to another device. The caller holds store.mu.
+func (store *authStore) releaseUserCode(entry *deviceEntry) {
+	if store.userCodes[entry.NormalizedUserCode] == entry.DeviceHash {
+		delete(store.userCodes, entry.NormalizedUserCode)
+	}
+}
+
 func (store *authStore) createDeviceSession(random io.Reader, clientID, scope string, ttl time.Duration, now time.Time) (string, string, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	pruneAndEvict(store.devices, maxDeviceSessions, now,
 		func(v *deviceEntry) time.Time { return v.ExpiresAt },
 		func(v *deviceEntry) time.Time { return v.CreatedAt },
-		func(v *deviceEntry) {
-			if v != nil {
-				delete(store.userCodes, v.NormalizedUserCode)
-			}
-		})
+		store.releaseUserCode)
 
 	rawDeviceCode, err := randomToken(random, 32)
 	if err != nil {
@@ -485,7 +485,6 @@ func (store *authStore) createDeviceSession(random io.Reader, clientID, scope st
 	store.devices[devHash] = &deviceEntry{
 		DeviceHash:         devHash,
 		NormalizedUserCode: normCode,
-		DisplayUserCode:    displayCode,
 		ClientID:           clientID,
 		Scope:              scope,
 		Status:             devicePending,
@@ -523,19 +522,20 @@ func (store *authStore) resolveDeviceSession(devHash [32]byte, status deviceStat
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	entry, ok := store.devices[devHash]
-	if !ok || !now.Before(entry.ExpiresAt) {
-		if ok {
-			delete(store.userCodes, entry.NormalizedUserCode)
-			delete(store.devices, devHash)
-		}
+	if !ok {
+		return false
+	}
+	if !now.Before(entry.ExpiresAt) {
+		store.releaseUserCode(entry)
+		delete(store.devices, devHash)
 		return false
 	}
 	if entry.Status != devicePending {
 		return false
 	}
+	store.releaseUserCode(entry)
 	entry.Status = status
 	entry.User = user
-	delete(store.userCodes, entry.NormalizedUserCode)
 	return true
 }
 
@@ -544,14 +544,11 @@ func (store *authStore) pollDeviceSession(rawDeviceCode, clientID string, now ti
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	entry, ok := store.devices[devHash]
-	if !ok {
-		return deviceEntry{}, errInvalidGrant
-	}
-	if !constantTimeEqualStrings(entry.ClientID, clientID) {
+	if !ok || !constantTimeEqualStrings(entry.ClientID, clientID) {
 		return deviceEntry{}, errInvalidGrant
 	}
 	if !now.Before(entry.ExpiresAt) {
-		delete(store.userCodes, entry.NormalizedUserCode)
+		store.releaseUserCode(entry)
 		delete(store.devices, devHash)
 		return deviceEntry{}, errExpiredToken
 	}
@@ -559,14 +556,11 @@ func (store *authStore) pollDeviceSession(rawDeviceCode, clientID string, now ti
 	case devicePending:
 		return deviceEntry{}, errAuthPending
 	case deviceDenied:
-		delete(store.userCodes, entry.NormalizedUserCode)
 		delete(store.devices, devHash)
 		return deviceEntry{}, errAccessDenied
 	case deviceApproved:
-		copied := *entry
-		delete(store.userCodes, entry.NormalizedUserCode)
 		delete(store.devices, devHash)
-		return copied, nil
+		return *entry, nil
 	default:
 		return deviceEntry{}, errInvalidGrant
 	}

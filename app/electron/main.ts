@@ -81,8 +81,6 @@ interface PendingDeviceAuth {
 }
 
 interface ActiveStreamEntry {
-  req: http.ClientRequest;
-  res?: http.IncomingMessage;
   webContentsId: number;
   cleanup: () => void;
 }
@@ -761,10 +759,9 @@ function performMainRequest(
 }
 
 function abortStreamsForWebContents(webContentsId: number): void {
-  for (const [streamId, entry] of activeStreams.entries()) {
+  for (const entry of activeStreams.values()) {
     if (entry.webContentsId === webContentsId) {
       entry.cleanup();
-      activeStreams.delete(streamId);
     }
   }
 }
@@ -814,8 +811,25 @@ function openMainStream(
   ensureWebContentsStreamCleanupHook(sender);
 
   return new Promise<KodemaStreamOpenResult>((resolve, reject) => {
-    let headersResolved = false;
+    let response: http.IncomingMessage | undefined;
     let closed = false;
+
+    const finish = (error?: Error, notify = true) => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(connectTimer);
+      activeStreams.delete(streamId);
+      if (!response) {
+        // An abort before headers must also settle the pending IPC invocation.
+        reject(error ?? new Error("SSE connection aborted"));
+      } else if (notify && !sender.isDestroyed()) {
+        if (error) {
+          sender.send(`kodema:stream:error:${streamId}`, error.message);
+        } else {
+          sender.send(`kodema:stream:end:${streamId}`);
+        }
+      }
+    };
 
     const transport = targetUrl.protocol === "https:" ? https : http;
     const nodeReq = transport.request(
@@ -830,14 +844,10 @@ function openMainStream(
           res.destroy();
           return;
         }
-        const entry = activeStreams.get(streamId);
-        if (entry) {
-          entry.res = res;
-        }
+        clearTimeout(connectTimer);
+        response = res;
 
         const chunkChannel = `kodema:stream:chunk:${streamId}`;
-        const endChannel = `kodema:stream:end:${streamId}`;
-        const errorChannel = `kodema:stream:error:${streamId}`;
 
         res.on("data", (chunk: Buffer) => {
           if (closed || sender.isDestroyed()) {
@@ -849,43 +859,10 @@ function openMainStream(
           );
         });
 
-        res.on("end", () => {
-          if (closed) {
-            return;
-          }
-          closed = true;
-          activeStreams.delete(streamId);
-          if (!sender.isDestroyed()) {
-            sender.send(endChannel);
-          }
-        });
+        res.on("end", finish);
+        res.on("error", finish);
+        res.on("close", finish);
 
-        res.on("error", (err) => {
-          if (closed) {
-            return;
-          }
-          closed = true;
-          activeStreams.delete(streamId);
-          if (!sender.isDestroyed()) {
-            sender.send(
-              errorChannel,
-              err instanceof Error ? err.message : String(err),
-            );
-          }
-        });
-
-        res.on("close", () => {
-          if (closed) {
-            return;
-          }
-          closed = true;
-          activeStreams.delete(streamId);
-          if (!sender.isDestroyed()) {
-            sender.send(endChannel);
-          }
-        });
-
-        headersResolved = true;
         resolve({
           status: res.statusCode ?? 0,
           statusText: res.statusMessage ?? "",
@@ -894,76 +871,32 @@ function openMainStream(
       },
     );
 
-    const cleanup = () => {
-      if (closed) {
-        return;
-      }
-      closed = true;
-      const entry = activeStreams.get(streamId);
-      activeStreams.delete(streamId);
-      try {
-        entry?.res?.destroy();
-      } catch {
-        // ignore
-      }
-      try {
-        nodeReq.destroy();
-      } catch {
-        // ignore
-      }
+    const cleanup = (error?: Error) => {
+      if (closed) return;
+      finish(error, false);
+      response?.destroy();
+      nodeReq.destroy();
     };
 
     activeStreams.set(streamId, {
-      req: nodeReq,
       webContentsId: sender.id,
       cleanup,
     });
 
     // Enforce connect/header timeout only until headers arrive; once open, SSE stays alive.
     const connectTimer = setTimeout(() => {
-      if (!headersResolved && !closed) {
-        const err = new Error(
-          `SSE connection timed out after ${DEFAULT_REQUEST_TIMEOUT_MS}ms`,
-        );
-        cleanup();
-        reject(err);
-      }
+      cleanup(
+        new Error(`SSE connection timed out after ${DEFAULT_REQUEST_TIMEOUT_MS}ms`),
+      );
     }, DEFAULT_REQUEST_TIMEOUT_MS);
 
-    nodeReq.once("response", () => {
-      clearTimeout(connectTimer);
-    });
-
-    nodeReq.on("error", (err) => {
-      clearTimeout(connectTimer);
-      if (closed) {
-        return;
-      }
-      closed = true;
-      activeStreams.delete(streamId);
-      if (!headersResolved) {
-        reject(err);
-      } else if (!sender.isDestroyed()) {
-        sender.send(
-          `kodema:stream:error:${streamId}`,
-          err instanceof Error ? err.message : String(err),
-        );
-      }
-    });
+    nodeReq.on("error", finish);
 
     if (bodyBuffer) {
       nodeReq.write(bodyBuffer);
     }
     nodeReq.end();
   });
-}
-
-function abortMainStream(streamId: string): void {
-  const entry = activeStreams.get(streamId);
-  if (entry) {
-    entry.cleanup();
-    activeStreams.delete(streamId);
-  }
 }
 
 async function discoverOidcConfiguration(
@@ -1883,7 +1816,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("kodema:stream-abort", (event, streamId: string): void => {
     assertTrustedSender(event);
-    abortMainStream(streamId);
+    activeStreams.get(streamId)?.cleanup();
   });
 
   ipcMain.handle("kodema:open-external", async (event, url: string) => {

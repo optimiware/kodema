@@ -1,6 +1,6 @@
 {
   "name": "@kodema/app",
-  "version": "0.10.0-rc.2",
+  "version": "0.10.0",
   "private": true,
   "description": "Kodema Desktop — Electron desktop client for the Kodema software factory.",
   "author": "Kodema Contributors <opensource@optimiware.com>",

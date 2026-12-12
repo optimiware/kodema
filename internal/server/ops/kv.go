@@ -22,7 +22,7 @@ func kvHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			}
 			data, isText, err := request.DecodeBytes()
 			if err != nil {
-				return api.Result{}, wireRefusal(err)
+				return api.Result{}, ops.WireRefusal(err)
 			}
 			contentType := request.ContentType
 			if contentType == "" && isText {

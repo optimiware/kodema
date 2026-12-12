@@ -178,6 +178,7 @@ func newScratchRepo(t *testing.T) *scratchRepo {
 	copyFile(t, filepath.Join(root, "tools", "baseline", "changed.sh"), filepath.Join(dir, "tools", "baseline", "changed.sh"), 0o755)
 	writeFile(t, filepath.Join(dir, "go.mod"), "module example.test/scratch\n\ngo 1.21\n")
 	writeFile(t, filepath.Join(dir, "internal", "alpha", "alpha.go"), "package alpha\n")
+	writeFile(t, filepath.Join(dir, "internal", "alpha", "testdata", "input"), "fixture\n")
 
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Fatalf("git is required: %v", err)
@@ -243,6 +244,16 @@ func TestMakeBaselineSelectsAMeaningfulBase(t *testing.T) {
 		if strings.Contains(result.stdout, "skipping go test -race") {
 			t.Fatalf("the race step was skipped on a branch with changes:\n%s", result.stdout)
 		}
+	})
+
+	t.Run("moving testdata selects both packages", func(t *testing.T) {
+		repo := newScratchRepo(t)
+		repo.git(t, "mv", "internal/alpha/testdata", "internal/gamma/")
+		result := runMake(t, repo.dir, "-n", "baseline", "BASE=HEAD")
+		if result.code != 0 {
+			t.Fatalf("make -n baseline exited %d:\n%s", result.code, result.combined())
+		}
+		assertRacePackages(t, result.stdout, []string{"./internal/alpha", "./internal/gamma"}, nil)
 	})
 
 	t.Run("invalid BASE is refused with a clear error", func(t *testing.T) {

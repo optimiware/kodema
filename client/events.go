@@ -1,27 +1,12 @@
 package client
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
-	"mime"
-	"net/http"
 	"net/url"
-	"strings"
-	"sync"
-	"time"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/fault"
-)
-
-const (
-	maxSSELineBytes      = 512 << 10
-	maxClientSeenEvents  = 4096
-	defaultStreamBaseDly = 100 * time.Millisecond
-	defaultStreamMaxDly  = 5 * time.Second
 )
 
 // EventStreamRequest selects one project's live HTTP SSE event stream.
@@ -73,295 +58,34 @@ func (transport *HTTPTransport) StreamEvents(ctx context.Context, request EventS
 	if err := api.ValidateEventTypes(request.Types); err != nil {
 		return nil, fault.New(fault.InvalidInput, publicMessage(err))
 	}
-	if transport.RoundTripper == nil {
-		return nil, fault.New(fault.InvalidInput, "the HTTP transport has no RoundTripper")
-	}
-	if transport.Source == nil {
-		return nil, fault.New(fault.InvalidInput, "the HTTP transport has no credential source")
-	}
-	base, err := parseBaseURL(transport.BaseURL)
-	if err != nil {
-		return nil, fault.New(fault.InvalidInput, err.Error())
-	}
-
-	retry := transport.Retry
-	if retry.MaxAttempts <= 0 {
-		retry = RetryPolicy{MaxAttempts: 3, BaseDelay: defaultStreamBaseDly, MaxDelay: defaultStreamMaxDly}
-	} else if err := retry.Validate(); err != nil {
-		return nil, fault.New(fault.InvalidInput, err.Error())
-	}
-
-	streamCtx, cancel := context.WithCancel(context.Background())
 	stream := &httpEventStream{
-		transport:  transport,
-		base:       base,
-		path:       path,
-		types:      append([]string(nil), request.Types...),
-		retry:      retry,
-		lastCursor: request.Since,
-		lastSeq:    initialSeq,
-		seenIDs:    make(map[string]struct{}),
-		streamCtx:  streamCtx,
-		cancel:     cancel,
+		ssePosition: ssePosition{lastSeq: initialSeq},
+		types:       append([]string(nil), request.Types...),
+		lastCursor:  request.Since,
 	}
-
-	// Establish the initial connection synchronously so permanent refusals
-	// (401/403/404/400) surface immediately from StreamEvents.
-	if err := stream.connectInitial(ctx); err != nil {
-		_ = stream.Close()
+	stream.sseStream, err = transport.openSSE(ctx, path, "event.subscribe", stream)
+	if err != nil {
 		return nil, err
 	}
 	return stream, nil
 }
 
 type httpEventStream struct {
-	transport *HTTPTransport
-	base      *url.URL
-	path      string
-	types     []string
-	retry     RetryPolicy
-
-	lastCursor           string
-	lastSeq              uint64
-	seenIDs              map[string]struct{}
-	zeroEventDisconnects int
-
-	streamCtx context.Context
-	cancel    context.CancelFunc
-
-	mu         sync.Mutex
-	closed     bool
-	body       io.ReadCloser
-	bodyCancel context.CancelFunc
-	scanner    *bufio.Scanner
+	*sseStream
+	ssePosition
+	types      []string
+	lastCursor string
 }
 
-func (stream *httpEventStream) Close() error {
-	stream.mu.Lock()
-	if stream.closed {
-		stream.mu.Unlock()
-		return nil
+func (stream *httpEventStream) parameters(reconnect bool) (url.Values, string) {
+	query := url.Values{"type": stream.types}
+	if reconnect {
+		return query, stream.lastCursor
 	}
-	stream.closed = true
-	body := stream.body
-	bodyCancel := stream.bodyCancel
-	stream.body = nil
-	stream.bodyCancel = nil
-	stream.scanner = nil
-	stream.mu.Unlock()
-
-	stream.cancel()
-	if bodyCancel != nil {
-		bodyCancel()
-	}
-	if body != nil {
-		return body.Close()
-	}
-	return nil
-}
-
-func (stream *httpEventStream) isClosed() bool {
-	stream.mu.Lock()
-	defer stream.mu.Unlock()
-	return stream.closed
-}
-
-func (stream *httpEventStream) setBody(body io.ReadCloser, bodyCancel context.CancelFunc) error {
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 0, 8192), maxSSELineBytes)
-
-	stream.mu.Lock()
-	if stream.closed {
-		stream.mu.Unlock()
-		if bodyCancel != nil {
-			bodyCancel()
-		}
-		_ = body.Close()
-		return context.Canceled
-	}
-	previous := stream.body
-	previousCancel := stream.bodyCancel
-	stream.body = body
-	stream.bodyCancel = bodyCancel
-	stream.scanner = scanner
-	stream.mu.Unlock()
-
-	if previousCancel != nil {
-		previousCancel()
-	}
-	if previous != nil {
-		_ = previous.Close()
-	}
-	return nil
-}
-
-func (stream *httpEventStream) closeCurrentBody() {
-	stream.mu.Lock()
-	body := stream.body
-	bodyCancel := stream.bodyCancel
-	stream.body = nil
-	stream.bodyCancel = nil
-	stream.scanner = nil
-	stream.mu.Unlock()
-	if bodyCancel != nil {
-		bodyCancel()
-	}
-	if body != nil {
-		_ = body.Close()
-	}
-}
-
-func (stream *httpEventStream) currentScanner() *bufio.Scanner {
-	stream.mu.Lock()
-	defer stream.mu.Unlock()
-	return stream.scanner
-}
-
-func (stream *httpEventStream) connectInitial(ctx context.Context) error {
-	var lastErr error
-	for attempt := 1; attempt <= stream.retry.MaxAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		err, retryable := stream.dial(ctx, false)
-		if err == nil {
-			return nil
-		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		lastErr = err
-		if !retryable || attempt == stream.retry.MaxAttempts {
-			return err
-		}
-		if waitErr := wait(ctx, stream.transport.Sleep, stream.retry, attempt); waitErr != nil {
-			return waitErr
-		}
-	}
-	return lastErr
-}
-
-func (stream *httpEventStream) reconnect(ctx context.Context) error {
-	attempt := 0
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if stream.isClosed() {
-			return io.EOF
-		}
-		attempt++
-		err, retryable := stream.dial(ctx, true)
-		if err == nil {
-			return nil
-		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		if stream.isClosed() {
-			return io.EOF
-		}
-		if !retryable {
-			return err
-		}
-		policy := stream.retry
-		if policy.BaseDelay <= 0 {
-			policy.BaseDelay = defaultStreamBaseDly
-		}
-		if policy.MaxDelay <= 0 {
-			policy.MaxDelay = defaultStreamMaxDly
-		}
-		if waitErr := wait(ctx, stream.transport.Sleep, policy, attempt); waitErr != nil {
-			return waitErr
-		}
-	}
-}
-
-func (stream *httpEventStream) dial(ctx context.Context, isReconnect bool) (error, bool) {
-	now := time.Now
-	if stream.transport.Now != nil {
-		now = stream.transport.Now
-	}
-	header, err := Bearer(ctx, stream.transport.Source, now())
-	if err != nil {
-		return err, false
-	}
-
-	target := *stream.base
-	target.Path = strings.TrimSuffix(stream.base.Path, "/") + stream.path
-	target.RawPath = ""
-	query := url.Values{}
-	if !isReconnect && stream.lastCursor != "" {
+	if stream.lastCursor != "" {
 		query.Set("since", stream.lastCursor)
 	}
-	for _, eventType := range stream.types {
-		query.Add("type", eventType)
-	}
-	target.RawQuery = query.Encode()
-
-	reqCtx, reqCancel := context.WithCancel(stream.streamCtx)
-	stopDialCancel := context.AfterFunc(ctx, reqCancel)
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target.String(), nil)
-	if err != nil {
-		stopDialCancel()
-		reqCancel()
-		return fault.New(fault.InternalFailure, "cannot build the event stream request"), false
-	}
-	req.Header.Set("Accept", api.EventStreamMediaType)
-	req.Header.Set("Cache-Control", "no-cache")
-	req.Header.Set("Authorization", header)
-	if isReconnect && stream.lastCursor != "" {
-		req.Header.Set("Last-Event-ID", stream.lastCursor)
-	}
-
-	response, err := stream.transport.RoundTripper.RoundTrip(req)
-	if err != nil {
-		stopDialCancel()
-		reqCancel()
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr, false
-		}
-		return fault.New(fault.DependencyUnavailable, "the event stream endpoint is unavailable"), true
-	}
-	if response == nil {
-		stopDialCancel()
-		reqCancel()
-		return fault.New(fault.InternalFailure, "the HTTP transport returned no response"), false
-	}
-	if response.StatusCode >= 300 && response.StatusCode < 400 {
-		stopDialCancel()
-		reqCancel()
-		if response.Body != nil {
-			_ = response.Body.Close()
-		}
-		return fault.New(fault.InternalFailure, "redirect responses are never followed"), false
-	}
-	if response.StatusCode != http.StatusOK {
-		defer reqCancel()
-		defer stopDialCancel()
-		_, failure, retryable := stream.transport.decode("event.subscribe", response, false, false)
-		return failure, retryable
-	}
-	mediaType, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	if mediaErr != nil || !strings.EqualFold(mediaType, api.EventStreamMediaType) {
-		stopDialCancel()
-		reqCancel()
-		if response.Body != nil {
-			_ = response.Body.Close()
-		}
-		return fault.New(fault.InternalFailure, "the event stream response is not text/event-stream"), false
-	}
-	if response.Body == nil {
-		stopDialCancel()
-		reqCancel()
-		return fault.New(fault.InternalFailure, "the event stream response has no body"), false
-	}
-	stream.recordCursor(strings.TrimSpace(response.Header.Get("X-Kodema-Event-Cursor")))
-	stopDialCancel()
-	if err := stream.setBody(response.Body, reqCancel); err != nil {
-		return err, false
-	}
-	return nil, false
+	return query, ""
 }
 
 func (stream *httpEventStream) recordCursor(cursor string) {
@@ -380,200 +104,30 @@ func (stream *httpEventStream) recordCursor(cursor string) {
 	stream.lastCursor = cursor
 }
 
-func (stream *httpEventStream) backoffZeroEventDisconnect(ctx context.Context) error {
-	stream.zeroEventDisconnects++
-	if stream.zeroEventDisconnects <= 1 {
-		return nil
-	}
-	policy := stream.retry
-	if policy.BaseDelay <= 0 {
-		policy.BaseDelay = defaultStreamBaseDly
-	}
-	if policy.MaxDelay <= 0 {
-		policy.MaxDelay = defaultStreamMaxDly
-	}
-	return wait(ctx, stream.transport.Sleep, policy, stream.zeroEventDisconnects-1)
-}
-
 func (stream *httpEventStream) Next(ctx context.Context) (api.StreamEvent, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	for {
-		if err := ctx.Err(); err != nil {
+		frame, err := stream.nextFrame(ctx)
+		if err != nil {
 			return api.StreamEvent{}, err
 		}
-		if stream.isClosed() {
-			return api.StreamEvent{}, io.EOF
+		var evt api.StreamEvent
+		if err := json.Unmarshal([]byte(frame.payload), &evt); err != nil {
+			_ = stream.closeBody(nil)
+			return api.StreamEvent{}, fault.Wrap(fault.InternalFailure, "the event stream payload is invalid", err)
 		}
-
-		scanner := stream.currentScanner()
-		if scanner == nil {
-			if err := stream.reconnect(ctx); err != nil {
-				return api.StreamEvent{}, err
-			}
-			continue
+		if evt.Cursor == "" {
+			evt.Cursor = frame.id
 		}
-
-		// Close the active body if ctx is cancelled while blocked in Scan().
-		stopCancel := context.AfterFunc(ctx, func() {
-			stream.closeCurrentBody()
-		})
-		evt, ok, err := readNextSSEEvent(scanner, stream.recordCursor)
-		stopCancel()
-
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return api.StreamEvent{}, ctxErr
-			}
-			if stream.isClosed() {
-				return api.StreamEvent{}, io.EOF
-			}
-			// Transient EOF or stream read error: close and resume via Last-Event-ID.
-			stream.closeCurrentBody()
-			if errors.Is(err, errMalformedSSEPayload) {
-				return api.StreamEvent{}, fault.Wrap(fault.InternalFailure, "the event stream payload is invalid", err)
-			}
-			if errors.Is(err, bufio.ErrTooLong) {
-				return api.StreamEvent{}, fault.Wrap(fault.InternalFailure, "the event stream line exceeds maximum size", err)
-			}
-			if waitErr := stream.backoffZeroEventDisconnect(ctx); waitErr != nil {
-				return api.StreamEvent{}, waitErr
-			}
-			if reconnectErr := stream.reconnect(ctx); reconnectErr != nil {
-				return api.StreamEvent{}, reconnectErr
-			}
-			continue
+		if evt.Type == "" {
+			evt.Type = frame.eventType
 		}
-		if !ok {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return api.StreamEvent{}, ctxErr
-			}
-			if stream.isClosed() {
-				return api.StreamEvent{}, io.EOF
-			}
-			stream.closeCurrentBody()
-			if waitErr := stream.backoffZeroEventDisconnect(ctx); waitErr != nil {
-				return api.StreamEvent{}, waitErr
-			}
-			if reconnectErr := stream.reconnect(ctx); reconnectErr != nil {
-				return api.StreamEvent{}, reconnectErr
-			}
-			continue
-		}
-
-		// Deduplicate across reconnect boundaries using monotonic sequence and ID.
-		if evt.Sequence > 0 && evt.Sequence <= stream.lastSeq {
-			continue
-		}
-		if evt.ID != "" {
-			if _, dup := stream.seenIDs[evt.ID]; dup {
-				if evt.Sequence > stream.lastSeq {
-					stream.lastSeq = evt.Sequence
-				}
-				if evt.Cursor != "" {
-					stream.lastCursor = evt.Cursor
-				}
-				continue
-			}
-		}
-
-		stream.zeroEventDisconnects = 0
-		if evt.Sequence > stream.lastSeq {
-			stream.lastSeq = evt.Sequence
-		}
-		if evt.Cursor != "" {
+		if evt.Cursor != "" && (evt.Sequence == 0 || evt.Sequence > stream.lastSeq) {
 			stream.lastCursor = evt.Cursor
 		}
-		if evt.ID != "" {
-			if len(stream.seenIDs) >= maxClientSeenEvents {
-				clear(stream.seenIDs)
-			}
-			stream.seenIDs[evt.ID] = struct{}{}
-		}
-		return evt, nil
-	}
-}
-
-var errMalformedSSEPayload = errors.New("malformed SSE event payload")
-
-type sseFrame struct {
-	id        string
-	eventType string
-	payload   string
-}
-
-// readNextSSEFrame reads the next complete SSE data frame from scanner,
-// skipping comment/keepalive lines while reporting any empty-data frame id
-// via onEmptyID so idle streams preserve their resume cursor/sequence across
-// reconnects. Returns (frame, true, nil) on a data frame, (zero, false, nil)
-// on clean EOF, or (zero, false, err) on scanner error.
-func readNextSSEFrame(scanner *bufio.Scanner, onEmptyID func(string)) (sseFrame, bool, error) {
-	var (
-		eventID   string
-		eventType string
-		dataLines []string
-	)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			if len(dataLines) == 0 {
-				if eventID != "" && onEmptyID != nil {
-					onEmptyID(eventID)
-				}
-				eventID = ""
-				eventType = ""
-				continue
-			}
-			return sseFrame{
-				id:        eventID,
-				eventType: eventType,
-				payload:   strings.Join(dataLines, "\n"),
-			}, true, nil
-		}
-		if strings.HasPrefix(line, ":") {
-			// SSE comment / keepalive frame.
+		if stream.duplicate(evt.Sequence, evt.ID) {
 			continue
 		}
-		field, value, found := strings.Cut(line, ":")
-		if !found {
-			field = line
-			value = ""
-		} else if strings.HasPrefix(value, " ") {
-			value = value[1:]
-		}
-		switch field {
-		case "id":
-			if !strings.ContainsRune(value, 0) {
-				eventID = value
-			}
-		case "event":
-			eventType = value
-		case "data":
-			dataLines = append(dataLines, value)
-		}
+		stream.idleEOFs = 0
+		return evt, nil
 	}
-	if err := scanner.Err(); err != nil {
-		return sseFrame{}, false, err
-	}
-	return sseFrame{}, false, nil
-}
-
-// readNextSSEEvent reads and decodes the next project event SSE frame.
-func readNextSSEEvent(scanner *bufio.Scanner, onCursor func(string)) (api.StreamEvent, bool, error) {
-	frame, ok, err := readNextSSEFrame(scanner, onCursor)
-	if err != nil || !ok {
-		return api.StreamEvent{}, ok, err
-	}
-	var evt api.StreamEvent
-	if err := json.Unmarshal([]byte(frame.payload), &evt); err != nil {
-		return api.StreamEvent{}, false, errors.Join(errMalformedSSEPayload, err)
-	}
-	if evt.Cursor == "" && frame.id != "" {
-		evt.Cursor = frame.id
-	}
-	if evt.Type == "" && frame.eventType != "" {
-		evt.Type = frame.eventType
-	}
-	return evt, true, nil
 }

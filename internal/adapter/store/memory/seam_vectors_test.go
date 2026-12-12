@@ -630,7 +630,7 @@ func seamInspectReceipt(s *Store, key receipt.Key) (receipt.Record, bool, bool) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	record, found := s.state.receipts[key]
-	return record, found, s.state.receiptCompleted[key]
+	return record.Record, found, !record.completedAt.IsZero()
 }
 
 func seamScopeOf(scope seamScope) tenancy.Scope {
