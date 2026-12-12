@@ -834,14 +834,10 @@ func (tracker *BudgetTracker) evaluateSnapshot(
 	threadCutoff := now.Add(-tracker.threadWindow())
 
 	var (
-		actionTokens  int64
-		actionCostUSD float64
-		execTokens    int64
-		execCostUSD   float64
-		turnTokens    int64
-		turnCostUSD   float64
-		taskTokens    int64
-		taskCostUSD   float64
+		actionTokens, actionMicros int64
+		execTokens, execMicros     int64
+		turnTokens, turnMicros     int64
+		taskTokens, taskMicros     int64
 	)
 
 	seenUsage := make(map[string]struct{}, len(snap.Usage))
@@ -872,17 +868,17 @@ func (tracker *BudgetTracker) evaluateSnapshot(
 		inThreadWindow := threadID != "" && (row.RecordedAt.IsZero() || !row.RecordedAt.Before(threadCutoff))
 		rowNeedsPrice := (inAction && plan.actionCostActive) || (inExec && plan.execCostActive) || (inTurn && plan.turnCostActive) || (inThreadWindow && plan.taskCostActive)
 
-		var cost float64
+		var micros int64
 		rate, priced := tracker.lookupPricing(req.Scope, row.Model, row.UpstreamModel)
 		if priced {
 			// Historical usage predates the pinned charge. Use the same
 			// upward rounding as new records, including unclassified tokens.
-			cost = float64(priceMicros(rate, prompt, completion, max(0, tokens-saturatingAddInt64(prompt, completion)))) / 1e6
+			micros = priceMicros(rate, prompt, completion, max(0, tokens-saturatingAddInt64(prompt, completion)))
 		}
 		if row.Charge != nil {
 			tokens = row.Charge.Tokens
 			if row.Charge.Rate != nil {
-				cost, priced = float64(row.Charge.Micros)/1e6, true
+				micros, priced = row.Charge.Micros, true
 			}
 		}
 		if !priced && rowNeedsPrice && (prompt > 0 || completion > 0 || tokens > 0) {
@@ -892,19 +888,19 @@ func (tracker *BudgetTracker) evaluateSnapshot(
 
 		if inThreadWindow {
 			taskTokens = saturatingAddInt64(taskTokens, tokens)
-			taskCostUSD = safeAddCostUSD(taskCostUSD, cost)
+			taskMicros = saturatingAddInt64(taskMicros, micros)
 		}
 		if inExec {
 			execTokens = saturatingAddInt64(execTokens, tokens)
-			execCostUSD = safeAddCostUSD(execCostUSD, cost)
+			execMicros = saturatingAddInt64(execMicros, micros)
 		}
 		if inAction {
 			actionTokens = saturatingAddInt64(actionTokens, tokens)
-			actionCostUSD = safeAddCostUSD(actionCostUSD, cost)
+			actionMicros = saturatingAddInt64(actionMicros, micros)
 		}
 		if inTurn {
 			turnTokens = saturatingAddInt64(turnTokens, tokens)
-			turnCostUSD = safeAddCostUSD(turnCostUSD, cost)
+			turnMicros = saturatingAddInt64(turnMicros, micros)
 		}
 	}
 
@@ -922,22 +918,22 @@ func (tracker *BudgetTracker) evaluateSnapshot(
 			continue
 		}
 		resTokens := clampNonNegative(res.ReservedTokens)
-		resCost := float64(clampNonNegative(res.ReservedCostMicros)) / 1_000_000.0
+		resMicros := clampNonNegative(res.ReservedCostMicros)
 		if threadID != "" && (res.ThreadID == threadID || (plan.taskLimit.Active() && res.ThreadID == "" && res.ExecutionID != "")) {
 			taskTokens = saturatingAddInt64(taskTokens, resTokens)
-			taskCostUSD = safeAddCostUSD(taskCostUSD, resCost)
+			taskMicros = saturatingAddInt64(taskMicros, resMicros)
 		}
 		if req.ExecutionID != "" && res.ExecutionID == req.ExecutionID {
 			execTokens = saturatingAddInt64(execTokens, resTokens)
-			execCostUSD = safeAddCostUSD(execCostUSD, resCost)
+			execMicros = saturatingAddInt64(execMicros, resMicros)
 			if req.ActionID != "" && res.ActionID == req.ActionID {
 				actionTokens = saturatingAddInt64(actionTokens, resTokens)
-				actionCostUSD = safeAddCostUSD(actionCostUSD, resCost)
+				actionMicros = saturatingAddInt64(actionMicros, resMicros)
 			}
 		}
 		if req.TurnID != "" && res.TurnID == req.TurnID {
 			turnTokens = saturatingAddInt64(turnTokens, resTokens)
-			turnCostUSD = safeAddCostUSD(turnCostUSD, resCost)
+			turnMicros = saturatingAddInt64(turnMicros, resMicros)
 		}
 	}
 
@@ -955,10 +951,14 @@ func (tracker *BudgetTracker) evaluateSnapshot(
 	basis.Micros = max(basis.Micros, roundMicros(finiteNonNegativeFloat(req.EstimatedCostUSD)*1e6))
 	requestedCostUSD := float64(basis.Micros) / 1e6
 
-	checkScope := func(scopeKind string, enabled, costActive bool, usedTokens int64, usedCostUSD float64, limits BudgetLimits) (*BudgetExceededEvent, error) {
+	checkScope := func(scopeKind string, enabled, costActive bool, usedTokens, usedMicros int64, limits BudgetLimits) (*BudgetExceededEvent, error) {
 		if !enabled {
 			return nil, nil
 		}
+		// Sum in the same integer units as the durable charge. Convert the
+		// total once: scaling the configured USD limit can lose an exact fit.
+		usedCostUSD := float64(usedMicros) / 1e6
+		totalCostUSD := float64(saturatingAddInt64(usedMicros, basis.Micros)) / 1e6
 		var limitKind, message string
 		switch {
 		case limits.MaxTokens > 0 && usedTokens >= limits.MaxTokens:
@@ -967,12 +967,12 @@ func (tracker *BudgetTracker) evaluateSnapshot(
 		case limits.MaxTokens > 0 && requestedTokens > limits.MaxTokens-usedTokens:
 			limitKind = "tokens"
 			message = fmt.Sprintf("%s LLM token budget exceeded (%d used + %d requested > %d tokens)", scopeKind, usedTokens, requestedTokens, limits.MaxTokens)
-		case costActive && costExceeded(usedCostUSD, limits.MaxCostUSD):
+		case costActive && usedCostUSD >= limits.MaxCostUSD:
 			limitKind = "cost_usd"
-			message = fmt.Sprintf("%s LLM cost budget exceeded ($%.4f/$%.4f USD used)", scopeKind, finiteNonNegativeFloat(usedCostUSD), limits.MaxCostUSD)
-		case costActive && requestedCostUSD > 0 && math.Round(usedCostUSD*1e6)+float64(basis.Micros) > limits.MaxCostUSD*1e6:
+			message = fmt.Sprintf("%s LLM cost budget exceeded ($%.6f/$%.6f USD used)", scopeKind, usedCostUSD, limits.MaxCostUSD)
+		case costActive && totalCostUSD > limits.MaxCostUSD:
 			limitKind = "cost_usd"
-			message = fmt.Sprintf("%s LLM cost budget exceeded ($%.4f used + $%.4f requested > $%.4f USD)", scopeKind, finiteNonNegativeFloat(usedCostUSD), requestedCostUSD, limits.MaxCostUSD)
+			message = fmt.Sprintf("%s LLM cost budget exceeded ($%.6f used + $%.6f requested > $%.6f USD)", scopeKind, usedCostUSD, requestedCostUSD, limits.MaxCostUSD)
 		default:
 			return nil, nil
 		}
@@ -994,16 +994,16 @@ func (tracker *BudgetTracker) evaluateSnapshot(
 		return ev, fault.New(fault.BudgetExceeded, message)
 	}
 
-	if ev, err := checkScope("action", req.ExecutionID != "" && req.ActionID != "", plan.actionCostActive, actionTokens, actionCostUSD, plan.actionLimit); err != nil {
+	if ev, err := checkScope("action", req.ExecutionID != "" && req.ActionID != "", plan.actionCostActive, actionTokens, actionMicros, plan.actionLimit); err != nil {
 		return BudgetReservation{}, ev, err
 	}
-	if ev, err := checkScope("execution", req.ExecutionID != "", plan.execCostActive, execTokens, execCostUSD, plan.execLimit); err != nil {
+	if ev, err := checkScope("execution", req.ExecutionID != "", plan.execCostActive, execTokens, execMicros, plan.execLimit); err != nil {
 		return BudgetReservation{}, ev, err
 	}
-	if ev, err := checkScope("turn", req.TurnID != "", plan.turnCostActive, turnTokens, turnCostUSD, plan.turnLimit); err != nil {
+	if ev, err := checkScope("turn", req.TurnID != "", plan.turnCostActive, turnTokens, turnMicros, plan.turnLimit); err != nil {
 		return BudgetReservation{}, ev, err
 	}
-	if ev, err := checkScope("thread", threadID != "", plan.taskCostActive, taskTokens, taskCostUSD, plan.taskLimit); err != nil {
+	if ev, err := checkScope("thread", threadID != "", plan.taskCostActive, taskTokens, taskMicros, plan.taskLimit); err != nil {
 		return BudgetReservation{}, ev, err
 	}
 
@@ -1146,33 +1146,6 @@ func saturatingAddInt64(a, b int64) int64 {
 		return math.MaxInt64
 	}
 	return a + b
-}
-
-func safeAddCostUSD(a, b float64) float64 {
-	if math.IsNaN(a) || math.IsNaN(b) || math.IsInf(a, 0) || math.IsInf(b, 0) {
-		return math.MaxFloat64
-	}
-	if a < 0 {
-		a = 0
-	}
-	if b < 0 {
-		b = 0
-	}
-	sum := a + b
-	if math.IsNaN(sum) || math.IsInf(sum, 0) {
-		return math.MaxFloat64
-	}
-	return sum
-}
-
-func costExceeded(used, maxCost float64) bool {
-	if maxCost <= 0 {
-		return false
-	}
-	if math.IsNaN(used) || math.IsInf(used, 0) {
-		return true
-	}
-	return used >= maxCost
 }
 
 func finiteNonNegativeFloat(v float64) float64 {

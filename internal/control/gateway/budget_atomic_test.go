@@ -252,6 +252,33 @@ func TestUnclassifiedHoldUsesHigherRateRoundedUp(t *testing.T) {
 	}
 }
 
+func TestBudgetExactFitAcrossUsageAndHolds(t *testing.T) {
+	// Scaling the float64 limit by 1e6 produces 248.99999999999997.
+	tr, err := gateway.NewBudgetTracker(gateway.BudgetConfig{
+		DefaultTurn: gateway.BudgetLimits{MaxCostUSD: 0.000249},
+		Pricing:     []gateway.ModelPricing{{Model: "m", OutputUSDPerMillionTokens: 1}},
+	}, nil, &gateway.StoreBudgetReader{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reservations := newAtomicMemoryReservations()
+	reservations.usage = []gateway.UsageSummaryRow{{ID: "prior", TurnID: "t", Model: "m", UsageKnown: true, CompletionTokens: 100, TotalTokens: 100}}
+	reservations.holds["active"] = gateway.BudgetReservation{ID: "active", State: "active", Scope: testScope(), TurnID: "t", ReservedCostMicros: 100}
+	tr.SetAtomicReservationStore(reservations, func() time.Time { return fixedNow }, func() (string, error) { return "new", nil })
+	req := gateway.BudgetCheckRequest{Scope: testScope(), TurnID: "t", Model: "m", EstimatedTokens: 50}
+	if _, err := tr.Acquire(t.Context(), req); err == nil {
+		t.Fatal("admitted a hold one microdollar above the limit")
+	} else if class, _ := fault.ClassOf(err); class != fault.BudgetExceeded {
+		t.Fatal(err)
+	}
+	req.EstimatedTokens = 49
+	hold, err := tr.Acquire(t.Context(), req)
+	if err != nil {
+		t.Fatalf("rejected exact fit: %v", err)
+	}
+	hold.Release()
+}
+
 func TestBudgetTracker_FailClosedPersistenceAndIDAllocation(t *testing.T) {
 	scope := testScope()
 
