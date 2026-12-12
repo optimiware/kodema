@@ -55,21 +55,26 @@ func NewTurns(executor store.Executor, scanner store.Scanner, scopes ScopeLister
 // GetThreadMeta reads the thread row metadata required for atomic admission
 // and plan revision CAS.
 func (t *Turns) GetThreadMeta(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID) (turn.ThreadMeta, error) {
+	meta, _, err := t.readThreadMetaRow(ctx, scope, threadID)
+	return meta, err
+}
+
+func (t *Turns) readThreadMetaRow(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID) (turn.ThreadMeta, store.Row, error) {
 	row, err := t.executor.Read(ctx, scope, "threads", string(threadID))
 	if err != nil {
-		return turn.ThreadMeta{}, err
+		return turn.ThreadMeta{}, store.Row{}, err
 	}
 	stateText, err := stringColumn(row.Values, "state")
 	if err != nil {
-		return turn.ThreadMeta{}, err
+		return turn.ThreadMeta{}, store.Row{}, err
 	}
 	contentVer, err := uintColumn(row.Values, "content_version")
 	if err != nil {
-		return turn.ThreadMeta{}, err
+		return turn.ThreadMeta{}, store.Row{}, err
 	}
 	lifecycleVer, err := uintColumn(row.Values, "lifecycle_version")
 	if err != nil {
-		return turn.ThreadMeta{}, err
+		return turn.ThreadMeta{}, store.Row{}, err
 	}
 	nextSeq, _ := uintColumn(row.Values, "next_admission_seq")
 	planRev, _ := uintColumn(row.Values, "plan_revision")
@@ -89,7 +94,32 @@ func (t *Turns) GetThreadMeta(ctx context.Context, scope tenancy.Scope, threadID
 		PlanRef:              planRef,
 		PlanRevision:         planRev,
 		SettledAt:            settledAt,
-	}, nil
+	}, row, nil
+}
+
+// threadAdmissionExpect returns the CAS expectation for serializing turn room
+// admission/delivery against threads without touching lifecycle_version.
+// Pre-0013 or legacy memory-seeded rows whose next_admission_seq column is
+// NULL fall back to guarding on content_version.
+func threadAdmissionExpect(row store.Row, expectedNextSeq, expectedContentVersion uint64) map[string]any {
+	if expectedNextSeq == 0 && row.Values["next_admission_seq"] == nil {
+		return map[string]any{"content_version": int64(expectedContentVersion)}
+	}
+	return map[string]any{"next_admission_seq": int64(expectedNextSeq)}
+}
+
+func matchesRunningClaim(cur turn.Turn, expectedAttempt int, expectedClaimHash [32]byte) bool {
+	return cur.State == turn.StateRunning &&
+		cur.Attempt == expectedAttempt &&
+		bytes.Equal(cur.ClaimTokenHash, expectedClaimHash[:])
+}
+
+func runningClaimExpect(expectedAttempt int, expectedClaimHash [32]byte) map[string]any {
+	return map[string]any{
+		"state":            string(turn.StateRunning),
+		"attempt":          int64(expectedAttempt),
+		"claim_token_hash": expectedClaimHash[:],
+	}
 }
 
 // GetTurn reads one turn row in scope.
@@ -408,10 +438,7 @@ func (t *Turns) CommitAdmit(ctx context.Context, unit turn.AdmitUnit) error {
 	if err != nil {
 		return err
 	}
-	threadExpect := map[string]any{"next_admission_seq": int64(unit.ExpectedNextSeq)}
-	if unit.ExpectedNextSeq == 0 && threadRow.Values["next_admission_seq"] == nil {
-		threadExpect = map[string]any{"content_version": int64(unit.ExpectedContentVersion)}
-	}
+	threadExpect := threadAdmissionExpect(threadRow, unit.ExpectedNextSeq, unit.ExpectedContentVersion)
 	locks = append(locks, store.Lock{
 		Table:  "threads",
 		IDs:    []string{string(unit.ThreadID)},
@@ -726,7 +753,7 @@ func (t *Turns) CommitHeartbeat(ctx context.Context, unit turn.HeartbeatUnit) er
 		if err != nil {
 			return err
 		}
-		if cur.State != turn.StateRunning || cur.Attempt != unit.ExpectedAttempt || !bytes.Equal(cur.ClaimTokenHash, unit.ExpectedClaimHash[:]) {
+		if !matchesRunningClaim(cur, unit.ExpectedAttempt, unit.ExpectedClaimHash) {
 			return fault.New(fault.VersionConflict, "turn claim is no longer active")
 		}
 		_, err = t.executor.Execute(ctx, unit.Scope, store.Unit{
@@ -734,11 +761,7 @@ func (t *Turns) CommitHeartbeat(ctx context.Context, unit turn.HeartbeatUnit) er
 				Table:         store.TurnsTable,
 				ID:            string(unit.TurnID),
 				ExpectVersion: cur.Version,
-				Expect: map[string]any{
-					"state":            string(turn.StateRunning),
-					"attempt":          int64(unit.ExpectedAttempt),
-					"claim_token_hash": unit.ExpectedClaimHash[:],
-				},
+				Expect:        runningClaimExpect(unit.ExpectedAttempt, unit.ExpectedClaimHash),
 				Values: map[string]any{
 					"lease_expires_at": unit.NextLeaseExpiresAt,
 					"updated_at":       unit.At,
@@ -775,21 +798,14 @@ func (t *Turns) CommitComplete(ctx context.Context, unit turn.CompleteUnit) erro
 		if err != nil {
 			return err
 		}
-		if cur.State != turn.StateRunning || cur.Attempt != unit.ExpectedAttempt || !bytes.Equal(cur.ClaimTokenHash, unit.ExpectedClaimHash[:]) {
+		if !matchesRunningClaim(cur, unit.ExpectedAttempt, unit.ExpectedClaimHash) {
 			return fault.New(fault.VersionConflict, fmt.Sprintf("turn completion fenced: state=%s attempt=%d", cur.State, cur.Attempt))
 		}
-		meta, err := t.GetThreadMeta(ctx, unit.Scope, unit.ThreadID)
+		meta, threadRow, err := t.readThreadMetaRow(ctx, unit.Scope, unit.ThreadID)
 		if err != nil {
 			return err
 		}
-		threadRow, err := t.executor.Read(ctx, unit.Scope, "threads", string(unit.ThreadID))
-		if err != nil {
-			return err
-		}
-		threadExpect := map[string]any{"next_admission_seq": int64(meta.NextAdmissionSeq)}
-		if meta.NextAdmissionSeq == 0 && threadRow.Values["next_admission_seq"] == nil {
-			threadExpect = map[string]any{"content_version": int64(meta.ContentVersion)}
-		}
+		threadExpect := threadAdmissionExpect(threadRow, meta.NextAdmissionSeq, meta.ContentVersion)
 		deliveryValues["admission_order"] = int64(meta.NextAdmissionSeq + 1)
 
 		threadValues := map[string]any{
@@ -805,6 +821,7 @@ func (t *Turns) CommitComplete(ctx context.Context, unit turn.CompleteUnit) erro
 				threadValues["plan_revision"] = int64(*unit.ExpectedPlanRevision + 1)
 			}
 		}
+		claimExpect := runningClaimExpect(unit.ExpectedAttempt, unit.ExpectedClaimHash)
 
 		_, err = t.executor.Execute(ctx, unit.Scope, store.Unit{
 			Locks: []store.Lock{
@@ -817,11 +834,7 @@ func (t *Turns) CommitComplete(ctx context.Context, unit turn.CompleteUnit) erro
 					Table:         store.TurnsTable,
 					IDs:           []string{string(unit.TurnID)},
 					ExpectVersion: cur.Version,
-					Expect: map[string]any{
-						"state":            string(turn.StateRunning),
-						"attempt":          int64(unit.ExpectedAttempt),
-						"claim_token_hash": unit.ExpectedClaimHash[:],
-					},
+					Expect:        claimExpect,
 				},
 			},
 			Writes: []store.Write{
@@ -835,11 +848,7 @@ func (t *Turns) CommitComplete(ctx context.Context, unit turn.CompleteUnit) erro
 					Table:         store.TurnsTable,
 					ID:            string(unit.TurnID),
 					ExpectVersion: cur.Version,
-					Expect: map[string]any{
-						"state":            string(turn.StateRunning),
-						"attempt":          int64(unit.ExpectedAttempt),
-						"claim_token_hash": unit.ExpectedClaimHash[:],
-					},
+					Expect:        claimExpect,
 					Values: map[string]any{
 						"state":            string(turn.StateDone),
 						"claim_token_hash": nil,
@@ -879,7 +888,7 @@ func (t *Turns) CommitFail(ctx context.Context, unit turn.FailUnit) error {
 		if err != nil {
 			return err
 		}
-		if cur.State != turn.StateRunning || cur.Attempt != unit.ExpectedAttempt || !bytes.Equal(cur.ClaimTokenHash, unit.ExpectedClaimHash[:]) {
+		if !matchesRunningClaim(cur, unit.ExpectedAttempt, unit.ExpectedClaimHash) {
 			return fault.New(fault.VersionConflict, fmt.Sprintf("turn fail fenced: state=%s attempt=%d", cur.State, cur.Attempt))
 		}
 		values := map[string]any{
@@ -898,12 +907,8 @@ func (t *Turns) CommitFail(ctx context.Context, unit turn.FailUnit) error {
 				Table:         store.TurnsTable,
 				ID:            string(unit.TurnID),
 				ExpectVersion: cur.Version,
-				Expect: map[string]any{
-					"state":            string(turn.StateRunning),
-					"attempt":          int64(unit.ExpectedAttempt),
-					"claim_token_hash": unit.ExpectedClaimHash[:],
-				},
-				Values: values,
+				Expect:        runningClaimExpect(unit.ExpectedAttempt, unit.ExpectedClaimHash),
+				Values:        values,
 			}},
 			Events: unit.Events,
 		})
@@ -997,18 +1002,11 @@ func (t *Turns) CommitSteer(ctx context.Context, unit turn.SteerUnit) error {
 		if cur.State != turn.StateRunning {
 			return fault.New(fault.VersionConflict, fmt.Sprintf("turn is no longer running (state=%s)", cur.State))
 		}
-		meta, err := t.GetThreadMeta(ctx, unit.Scope, unit.ThreadID)
+		meta, threadRow, err := t.readThreadMetaRow(ctx, unit.Scope, unit.ThreadID)
 		if err != nil {
 			return err
 		}
-		threadRow, err := t.executor.Read(ctx, unit.Scope, "threads", string(unit.ThreadID))
-		if err != nil {
-			return err
-		}
-		threadExpect := map[string]any{"next_admission_seq": int64(meta.NextAdmissionSeq)}
-		if meta.NextAdmissionSeq == 0 && threadRow.Values["next_admission_seq"] == nil {
-			threadExpect = map[string]any{"content_version": int64(meta.ContentVersion)}
-		}
+		threadExpect := threadAdmissionExpect(threadRow, meta.NextAdmissionSeq, meta.ContentVersion)
 		deliveryValues["admission_order"] = int64(meta.NextAdmissionSeq + 1)
 
 		allLocks := append(append([]store.Lock(nil), locks...),
