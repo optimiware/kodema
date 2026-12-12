@@ -264,7 +264,9 @@ function verifyPackagedApp(unpackedDir, platform, expectedVersion) {
   }
 
   const electronPkg = JSON.parse(
-    asar.extractFile(asarPath, "dist/electron/package.json").toString("utf8"),
+    asar
+      .extractFile(asarPath, path.join("dist", "electron", "package.json"))
+      .toString("utf8"),
   );
   if (electronPkg.type !== "commonjs") {
     die(`packaged dist/electron/package.json type is '${electronPkg.type}', expected 'commonjs'`);
@@ -425,11 +427,31 @@ async function main() {
   builderArgs.push(`-c.extraMetadata.version=${opts.version}`);
 
   const builderEnv = { ...process.env };
+  // GitHub Actions passes unset secrets as empty strings; strip empty values so
+  // electron-builder never interprets "" as a certificate path (e.g. path.resolve("")).
+  for (const key of [
+    "CSC_LINK",
+    "CSC_KEY_PASSWORD",
+    "WIN_CSC_LINK",
+    "WIN_CSC_KEY_PASSWORD",
+    "APPLE_ID",
+    "APPLE_APP_SPECIFIC_PASSWORD",
+    "APPLE_TEAM_ID",
+    "APPLE_API_KEY",
+    "APPLE_API_KEY_ID",
+    "APPLE_API_ISSUER",
+    "APPLE_KEYCHAIN",
+    "APPLE_KEYCHAIN_PROFILE",
+  ]) {
+    if (builderEnv[key] !== undefined && builderEnv[key].trim().length === 0) {
+      delete builderEnv[key];
+    }
+  }
   const hasSigningCert =
     opts.platform === "win32"
-      ? Boolean(builderEnv.WIN_CSC_LINK?.trim() || builderEnv.CSC_LINK?.trim())
+      ? Boolean(builderEnv.WIN_CSC_LINK || builderEnv.CSC_LINK)
       : opts.platform === "darwin"
-        ? Boolean(builderEnv.CSC_LINK?.trim())
+        ? Boolean(builderEnv.CSC_LINK)
         : false;
   if (!hasSigningCert) {
     // Graceful unsigned-by-default build when code-signing secrets are unset.
