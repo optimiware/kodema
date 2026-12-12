@@ -93,8 +93,14 @@ func TestReadOnlyWorkspaceConfinementSymlinksAndPinnedGit(t *testing.T) {
 		t.Fatalf("ReadFile leaked unredacted secret: %s", content)
 	}
 
-	// 2. Escaping symlink, parent traversal, absolute path, and .git/config MUST ALL FAIL!
-	for _, bad := range []string{"escape.txt", "../secret.txt", secretFile, ".git/config", ".git/HEAD"} {
+	// 2. Escaping symlink, parent traversal, absolute path, .git/config, and nested submod/.git MUST ALL FAIL!
+	if err := os.MkdirAll(filepath.Join(repoDir, "submod"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "submod", ".git"), []byte("gitdir: ../.git/modules/submod\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"escape.txt", "../secret.txt", secretFile, ".git/config", ".git/HEAD", "submod/.git"} {
 		if _, err := ws.ReadFile(bad, 4096); err == nil {
 			t.Fatalf("ReadFile(%q) unexpectedly succeeded; must be refused", bad)
 		}
@@ -1606,4 +1612,23 @@ func TestGovernedWriterConsumesWorkOrderWithoutLiveRoomMemoryAndEnforcesWritesWo
 			t.Fatalf("resolveCalls = %+v; want DecisionFail with writes_work_ref_forbidden", h.resolveCalls)
 		}
 	})
+}
+
+func TestTurnRequestIsReadOnlyDistinguishesGovernedPlanFromDisposableTurns(t *testing.T) {
+	// Disposable turns (ExecutionID == "") in chat/plan mode are always read-only.
+	if !(TurnRequest{Mode: ModeChat}).IsReadOnly() {
+		t.Fatal("disposable ModeChat must be read-only")
+	}
+	if !(TurnRequest{Mode: ModePlan}).IsReadOnly() {
+		t.Fatal("disposable ModePlan must be read-only")
+	}
+	// Explicit ReadOnly flag always enforces read-only even with an ExecutionID.
+	if !(TurnRequest{ExecutionID: "exec-1", Mode: ModePlan, ReadOnly: true}).IsReadOnly() {
+		t.Fatal("explicit ReadOnly=true must be read-only")
+	}
+	// Governed pipeline request actions (ExecutionID != "") in mode: plan keep
+	// their governed worktree/sandbox tools unless ReadOnly is explicitly set.
+	if (TurnRequest{ExecutionID: "exec-1", Mode: ModePlan}).IsReadOnly() {
+		t.Fatal("governed pipeline ModePlan action must not strip governed worktree/sandbox tools")
+	}
 }

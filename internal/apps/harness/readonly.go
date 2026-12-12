@@ -210,7 +210,7 @@ func (w *ReadOnlyWorkspace) resolveConfined(relPath string) (string, error) {
 
 func isForbiddenGitInternal(rel string) bool {
 	norm := filepath.ToSlash(filepath.Clean(rel))
-	return norm == ".git" || strings.HasPrefix(norm, ".git/") || strings.Contains(norm, "/.git/")
+	return norm == ".git" || strings.HasPrefix(norm, ".git/") || strings.Contains(norm, "/.git/") || strings.HasSuffix(norm, "/.git")
 }
 
 // ReadFile implements the allowlisted read_file tool with strict confinement

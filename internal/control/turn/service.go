@@ -553,8 +553,11 @@ func (s *Service) Read(ctx context.Context, scope tenancy.Scope, turnID TurnID) 
 	return t, nil
 }
 
-// ListForThread returns a bounded list of active/queued (or all) turns for one
-// thread without exposing claim hashes.
+// ListForThread returns a bounded list of active/queued (or recent + active)
+// turns for one thread in ascending admission order without exposing claim
+// hashes. When activeOnly is false and more than limit turns exist, all active
+// turns are retained alongside the most recent terminal turns so long-lived
+// threads never hide active or recent runs behind older history.
 func (s *Service) ListForThread(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, activeOnly bool, limit int) ([]Turn, error) {
 	if err := validateProjectScope(scope); err != nil {
 		return nil, err
@@ -565,13 +568,60 @@ func (s *Service) ListForThread(ctx context.Context, scope tenancy.Scope, thread
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	turns, err := s.store.ListTurns(ctx, scope, ListFilter{
+	if activeOnly {
+		turns, err := s.store.ListTurns(ctx, scope, ListFilter{
+			ThreadID:   threadID,
+			ActiveOnly: true,
+			Limit:      limit,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for i := range turns {
+			turns[i].ClaimTokenHash = nil
+		}
+		return turns, nil
+	}
+	allTurns, err := s.store.ListTurns(ctx, scope, ListFilter{
 		ThreadID:   threadID,
-		ActiveOnly: activeOnly,
-		Limit:      limit,
+		IncludeAll: true,
 	})
 	if err != nil {
 		return nil, err
+	}
+	var turns []Turn
+	if len(allTurns) <= limit {
+		turns = allTurns
+	} else {
+		var active []Turn
+		var terminal []Turn
+		for _, tr := range allTurns {
+			if tr.State.Terminal() {
+				terminal = append(terminal, tr)
+			} else {
+				active = append(active, tr)
+			}
+		}
+		if len(active) >= limit {
+			turns = active[len(active)-limit:]
+		} else {
+			keepTerm := limit - len(active)
+			if len(terminal) > keepTerm {
+				terminal = terminal[len(terminal)-keepTerm:]
+			}
+			turns = make([]Turn, 0, len(active)+len(terminal))
+			turns = append(turns, active...)
+			turns = append(turns, terminal...)
+			slices.SortFunc(turns, func(a, b Turn) int {
+				if a.AdmissionSeq != b.AdmissionSeq {
+					if a.AdmissionSeq < b.AdmissionSeq {
+						return -1
+					}
+					return 1
+				}
+				return strings.Compare(string(a.ID), string(b.ID))
+			})
+		}
 	}
 	for i := range turns {
 		turns[i].ClaimTokenHash = nil

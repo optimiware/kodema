@@ -66,6 +66,9 @@ type threadRetentionSweeper struct {
 	sweepInterval     time.Duration
 	maxThreadsPerPass int
 
+	retryMu    sync.Mutex
+	retryPurge map[thread.Room]time.Time
+
 	ctx       context.Context
 	cancel    context.CancelFunc
 	closeOnce sync.Once
@@ -118,6 +121,7 @@ func newThreadRetentionSweeper(cfg threadRetentionConfig) (*threadRetentionSweep
 		purgeWindow:       purge,
 		sweepInterval:     interval,
 		maxThreadsPerPass: maxPerPass,
+		retryPurge:        make(map[thread.Room]time.Time),
 		ctx:               ctx,
 		cancel:            cancel,
 	}
@@ -176,6 +180,7 @@ func (s *threadRetentionSweeper) SweepOnce(ctx context.Context) (int, int, error
 	}
 	now := s.clock.Now().UTC()
 	var settledCount, purgedCount int
+	purgedCount += s.drainRetryPurges(ctx, now)
 	for _, scope := range scopes {
 		if !scope.ProjectScoped() {
 			continue
@@ -463,11 +468,54 @@ func (s *threadRetentionSweeper) PurgeThreadNow(
 	}
 
 	room := thread.Room{Scope: scope, ThreadID: threadID}
-	if err := s.bus.Purge(ctx, room); err != nil {
-		return fmt.Errorf("purge room %s: %w", threadID, err)
-	}
-	if err := s.turnStore.PurgeThreadTurnsAndDeliveries(ctx, scope, threadID, now); err != nil {
-		return fmt.Errorf("purge turns/deliveries for %s: %w", threadID, err)
+	if err := s.finishPurgeCleanup(ctx, room, now); err != nil {
+		s.recordRetryPurge(room, now)
+		return err
 	}
 	return nil
+}
+
+func (s *threadRetentionSweeper) finishPurgeCleanup(ctx context.Context, room thread.Room, at time.Time) error {
+	if err := s.bus.Purge(ctx, room); err != nil {
+		return fmt.Errorf("purge room %s: %w", room.ThreadID, err)
+	}
+	if err := s.turnStore.PurgeThreadTurnsAndDeliveries(ctx, room.Scope, room.ThreadID, at); err != nil {
+		return fmt.Errorf("purge turns/deliveries for %s: %w", room.ThreadID, err)
+	}
+	return nil
+}
+
+func (s *threadRetentionSweeper) recordRetryPurge(room thread.Room, at time.Time) {
+	s.retryMu.Lock()
+	defer s.retryMu.Unlock()
+	if s.retryPurge == nil {
+		s.retryPurge = make(map[thread.Room]time.Time)
+	}
+	s.retryPurge[room] = at
+}
+
+func (s *threadRetentionSweeper) drainRetryPurges(ctx context.Context, now time.Time) int {
+	s.retryMu.Lock()
+	if len(s.retryPurge) == 0 {
+		s.retryMu.Unlock()
+		return 0
+	}
+	pending := make([]thread.Room, 0, len(s.retryPurge))
+	for room := range s.retryPurge {
+		pending = append(pending, room)
+	}
+	s.retryMu.Unlock()
+
+	completed := 0
+	for _, room := range pending {
+		if err := s.finishPurgeCleanup(ctx, room, now); err != nil {
+			s.logger.Warn("deferred thread purge cleanup retry failed", "thread_id", room.ThreadID, "error", err)
+			continue
+		}
+		s.retryMu.Lock()
+		delete(s.retryPurge, room)
+		s.retryMu.Unlock()
+		completed++
+	}
+	return completed
 }

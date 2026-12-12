@@ -2342,7 +2342,24 @@ func reconcileThreadTurns(ctx context.Context, ports Ports, session *chatSession
 	if err != nil {
 		return
 	}
+	seen := make(map[string]struct{}, len(listed.Turns))
+	merged := make([]api.TurnView, 0, len(listed.Turns))
 	for _, tv := range listed.Turns {
+		seen[tv.TurnID] = struct{}{}
+		merged = append(merged, tv)
+	}
+	if activeListed, activeErr := client.TurnList(ctx, ports.Client, api.TurnListRequest{
+		ThreadID:   session.threadID,
+		ActiveOnly: true,
+		Limit:      50,
+	}); activeErr == nil {
+		for _, tv := range activeListed.Turns {
+			if _, ok := seen[tv.TurnID]; !ok {
+				merged = append(merged, tv)
+			}
+		}
+	}
+	for _, tv := range merged {
 		if _, changed := session.recordTurnState(tv.TurnID, tv.State); !changed {
 			continue
 		}

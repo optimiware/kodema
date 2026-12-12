@@ -17,6 +17,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/trigger"
+	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
@@ -1210,16 +1211,46 @@ func TestTriggerRealPushTopicThreadAttachmentAndReplayAfterSettlement(t *testing
 	if textValue(threadRow, "topic_kind") != trigger.TopicKindGitChange || textValue(threadRow, "work_ref") != "refs/heads/feat/topic-e2e" {
 		t.Fatalf("topic thread row = %+v", threadRow.Values)
 	}
+	if id.ExecutionID(textValue(threadRow, "writer_execution_id")) != res1.Started[0] ||
+		id.ExecutionID(textValue(threadRow, "current_execution_id")) != res1.Started[0] {
+		t.Fatalf("topic thread writer/current not linked to push #1 execution %s: %+v", res1.Started[0], threadRow.Values)
+	}
 
-	// 2. Push #2 on the SAME open feature branch attaches to the exact SAME thread1!
+	// 2. While push #1 writer is still active (queued), push #2 on the same branch
+	// MUST defer (single-writer invariant!) rather than starting a second concurrent writer.
 	pending.rows = []event.PendingEvent{makePush(2, "ev-feat-2", "refs/heads/feat/topic-e2e", "sha2222")}
+	res2Conflict, err := processor.Process(ctx)
+	if err != nil || len(res2Conflict.Deferred) != 1 || len(res2Conflict.Started) != 0 {
+		t.Fatalf("concurrent push #2 while push #1 active = (%+v, %v); want 1 deferred, 0 started", res2Conflict, err)
+	}
+	// Mark push #1 succeeded -> push #2 now attaches to the SAME thread1 and advances writer_execution_id + history!
+	markExecSucceeded := func(execID id.ExecutionID) {
+		t.Helper()
+		if _, err := env.fixture.store.Execute(ctx, env.scope, store.Unit{
+			Writes: []store.Write{{
+				Table:         "executions",
+				ID:            string(execID),
+				ExpectVersion: 1,
+				Values:        map[string]any{"state": string(engine.ExecutionSucceeded)},
+			}},
+		}); err != nil {
+			t.Fatalf("mark %s succeeded: %v", execID, err)
+		}
+	}
+	markExecSucceeded(res1.Started[0])
+
 	res2, err := processor.Process(ctx)
 	if err != nil || len(res2.Started) != 1 {
-		t.Fatalf("push #2 = (%+v, %v); want 1 started execution", res2, err)
+		t.Fatalf("push #2 after push #1 succeeded = (%+v, %v); want 1 started execution", res2, err)
 	}
 	exec2Row, _ := env.fixture.storedRow(t, env.scope, "executions", string(res2.Started[0]))
 	if id.ThreadID(textValue(exec2Row, "thread_id")) != thread1 {
 		t.Fatalf("push #2 thread_id = %q; want shared open topic thread %q", textValue(exec2Row, "thread_id"), thread1)
+	}
+	threadRow2, _ := env.fixture.storedRow(t, env.scope, "threads", string(thread1))
+	cols2, err := decodeTaskColumns(threadRow2)
+	if err != nil || cols2.writerExecutionID != res2.Started[0] || len(cols2.history) != 2 {
+		t.Fatalf("topic thread after push #2 = (writer=%q history=%v err=%v); want writer=%q len(history)=2", cols2.writerExecutionID, cols2.history, err, res2.Started[0])
 	}
 
 	// 3. Push #3 freezes thread1 into its incomplete receipt, then fails Start transiently.
@@ -1230,7 +1261,10 @@ func TestTriggerRealPushTopicThreadAttachmentAndReplayAfterSettlement(t *testing
 		t.Fatalf("push #3 deferred = (%+v, %v); want 1 deferred", res3Deferred, err)
 	}
 
-	// 4. Settle topic thread: delayed older event MUST NOT settle; newer green event settles cleanly!
+	// 4. Settle topic thread:
+	//    - While push #2 is still active, settle MUST NOT settle.
+	//    - Delayed older event MUST NOT settle.
+	//    - Once push #2 is terminal, causally newer green event settles cleanly and clears writer_execution_id!
 	topic, err := trigger.DerivePushTopic(trigger.PushTopicInput{
 		ResourceID:   "repo-1",
 		CanonicalRef: "refs/heads/feat/topic-e2e",
@@ -1238,11 +1272,19 @@ func TestTriggerRealPushTopicThreadAttachmentAndReplayAfterSettlement(t *testing
 	if err != nil {
 		t.Fatalf("DerivePushTopic: %v", err)
 	}
+	if _, settled, err := triggersAdapter.SettleTopicThreadIfCausal(ctx, env.scope, topic, testNow.Add(time.Minute), true, "active_block"); err != nil || settled {
+		t.Fatalf("settle while push #2 active = (%v, %v); want (false, nil)", settled, err)
+	}
+	markExecSucceeded(res2.Started[0])
 	if _, settled, err := triggersAdapter.SettleTopicThreadIfCausal(ctx, env.scope, topic, testNow.Add(-time.Minute), true, "stale"); err != nil || settled {
 		t.Fatalf("delayed older event settled = (%v, %v); want (false, nil)", settled, err)
 	}
 	if settledID, settled, err := triggersAdapter.SettleTopicThreadIfCausal(ctx, env.scope, topic, testNow.Add(time.Minute), true, "merged"); err != nil || !settled || settledID != thread1 {
 		t.Fatalf("causal settle = (%q, %v, %v); want (%q, true, nil)", settledID, settled, err, thread1)
+	}
+	settledRow, _ := env.fixture.storedRow(t, env.scope, "threads", string(thread1))
+	if settledRow.Values["writer_execution_id"] != nil {
+		t.Fatalf("settled topic thread kept writer_execution_id = %v; want nil", settledRow.Values["writer_execution_id"])
 	}
 
 	// 5. Replay push #3 AFTER settlement: MUST attach to original frozen thread1 (NOT a fresh thread!).

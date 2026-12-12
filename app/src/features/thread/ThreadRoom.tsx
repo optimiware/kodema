@@ -856,11 +856,24 @@ export function ThreadRoom({
       return;
     }
     try {
-      // Query ALL recent turns (active + terminal) so initial load and SSE
-      // reconnects reconcile done/failed/cancelled/expired states accurately.
-      const turns = await listThreadTurns(client, threadId, {
-        limit: 50,
-      });
+      // Query active turns explicitly alongside recent turns so active controls
+      // and recent terminal outcomes are both reconciled even on long threads.
+      const [recentTurns, liveActiveTurns] = await Promise.all([
+        listThreadTurns(client, threadId, { limit: 50 }),
+        listThreadTurns(client, threadId, { activeOnly: true, limit: 50 }).catch(
+          () => [] as TurnView[],
+        ),
+      ]);
+      const byId = new Map<string, TurnView>();
+      for (const t of recentTurns) {
+        byId.set(t.turn_id, t);
+      }
+      for (const t of liveActiveTurns) {
+        byId.set(t.turn_id, t);
+      }
+      const turns = Array.from(byId.values()).sort(
+        (a, b) => a.admission_seq - b.admission_seq,
+      );
       setThreadTurns(turns);
       const { terminal } = partitionThreadTurns(turns);
       if (terminal.length > 0) {

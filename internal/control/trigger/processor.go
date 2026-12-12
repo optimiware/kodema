@@ -798,6 +798,7 @@ func selectionThreadContext(selection Selection, pipelineName string) pipeline.T
 	return pipeline.ThreadContext{
 		ThreadID:             selection.ThreadID,
 		Title:                topicThreadTitle(pipelineName, selection.Ref),
+		Conversation:         []byte("[]"),
 		RepositoryResourceID: string(selection.Repository),
 		WorkRef:              selection.Ref,
 		WorkCommit:           selection.Commit,

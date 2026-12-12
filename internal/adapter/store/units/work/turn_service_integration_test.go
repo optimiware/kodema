@@ -1005,3 +1005,69 @@ func TestTurnReplayStabilityAfterRefusalDeliveryAndPurge(t *testing.T) {
 		t.Fatal("ComputeFrameContentHash differed between empty slices/maps and nil")
 	}
 }
+
+func TestListForThreadReturnsLatestAndActiveTurnsBeyondLimit50(t *testing.T) {
+	ctx := context.Background()
+	e := newTurnTestEnv(t)
+
+	// Seed 60 completed turns plus 1 active queued turn (#61).
+	for i := 1; i <= 60; i++ {
+		frameID := fmt.Sprintf("frm-old-%03d", i)
+		admit, err := e.svc.AdmitFrame(ctx, turn.AdmitFrameCommand{
+			Actor:    e.alice,
+			Scope:    e.scope,
+			ThreadID: e.threadID,
+			Frame: thread.Frame{
+				ID:       frameID,
+				TS:       e.clock.Now(),
+				Kind:     thread.KindPrompt,
+				Author:   "human/alice",
+				Mentions: []string{"service/coder"},
+				Body:     fmt.Sprintf("turn %d", i),
+			},
+		})
+		if err != nil {
+			t.Fatalf("AdmitFrame %d: %v", i, err)
+		}
+		if _, err := e.svc.Cancel(ctx, turn.CancelCommand{
+			Actor:  e.alice,
+			Scope:  e.scope,
+			TurnID: turn.TurnID(admit.Turns[0].TurnID),
+			Reason: "done",
+		}); err != nil {
+			t.Fatalf("Cancel %d: %v", i, err)
+		}
+	}
+
+	admitActive, err := e.svc.AdmitFrame(ctx, turn.AdmitFrameCommand{
+		Actor:    e.alice,
+		Scope:    e.scope,
+		ThreadID: e.threadID,
+		Frame: thread.Frame{
+			ID:       "frm-active-61",
+			TS:       e.clock.Now(),
+			Kind:     thread.KindPrompt,
+			Author:   "human/alice",
+			Mentions: []string{"service/coder"},
+			Body:     "latest active turn",
+		},
+	})
+	if err != nil {
+		t.Fatalf("AdmitFrame active: %v", err)
+	}
+	activeID := turn.TurnID(admitActive.Turns[0].TurnID)
+
+	got, err := e.svc.ListForThread(ctx, e.scope, e.threadID, false, 50)
+	if err != nil {
+		t.Fatalf("ListForThread: %v", err)
+	}
+	if len(got) != 50 {
+		t.Fatalf("len(ListForThread(limit=50)) = %d; want 50", len(got))
+	}
+	if got[len(got)-1].ID != activeID {
+		t.Fatalf("last returned turn = %q; want latest active turn %q", got[len(got)-1].ID, activeID)
+	}
+	if got[0].AdmissionSeq <= 10 {
+		t.Fatalf("first returned admission_seq = %d; want recent window (>10)", got[0].AdmissionSeq)
+	}
+}
