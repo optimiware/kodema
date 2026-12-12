@@ -368,24 +368,6 @@ func (adapter *Task) messages(ctx context.Context, scope tenancy.Scope, identity
 	return messages, nil
 }
 
-// appendedHistory reads the current execution history and appends one identity.
-// The caller's update guard on lifecycle_version makes the read-modify-write
-// safe: a concurrent lifecycle change makes the guarded write fail instead of
-// losing the other history entry.
-func (adapter *Task) appendedHistory(ctx context.Context, scope tenancy.Scope, identity id.ThreadID, executionID id.ExecutionID) ([]id.ExecutionID, error) {
-	row, err := adapter.readTaskRow(ctx, scope, identity)
-	if err != nil {
-		return nil, err
-	}
-	columns, err := decodeTaskColumns(row)
-	if err != nil {
-		return nil, err
-	}
-	history := make([]id.ExecutionID, 0, len(columns.history)+1)
-	history = append(history, columns.history...)
-	return append(history, executionID), nil
-}
-
 // discardStagedOutputsExcluding clears the staged output of every action row
 // the Kernel commit does not already clear. The Kernel plan owns the primary
 // action and every pending cancellation, so their staged-output columns are
@@ -432,9 +414,9 @@ func (adapter *Task) discardStagedOutputsExcluding(ctx context.Context, scope te
 	return writes, nil
 }
 
-// cancellationPlan reads the task's current execution in scope, applies the
-// cancellation rule and maps the Kernel cancel commit onto the same atomic
-// store unit. It NEVER writes executions.state directly:
+// cancellationPlanFor validates and maps a Kernel cancel commit for one
+// explicit execution pointer belonging to a thread onto the same atomic store
+// unit. It NEVER writes executions.state directly:
 //
 //   - a live predecessor must carry the Kernel cancel commit, which is mapped
 //     by the execution adapter's PlanScopedCommit (execution state, credential,
@@ -444,23 +426,6 @@ func (adapter *Task) discardStagedOutputsExcluding(ctx context.Context, scope te
 //     execution, action or credential rows;
 //   - a unit that declares an expected execution version but carries no commit
 //     for a live predecessor is invalid_input.
-func (adapter *Task) cancellationPlan(
-	ctx context.Context,
-	scope tenancy.Scope,
-	identity id.ThreadID,
-	expectedExecutionVersion uint64,
-	commit *flow.Commit,
-	credential *token.Credential,
-) ([]store.Lock, []store.Write, error) {
-	pointer, err := adapter.currentExecutionPointer(ctx, scope, identity)
-	if err != nil {
-		return nil, nil, err
-	}
-	return adapter.cancellationPlanFor(ctx, scope, pointer, expectedExecutionVersion, commit, credential)
-}
-
-// cancellationPlanFor validates and plans a Kernel cancel commit for one
-// explicit execution pointer belonging to a thread.
 func (adapter *Task) cancellationPlanFor(
 	ctx context.Context,
 	scope tenancy.Scope,
@@ -1109,20 +1074,6 @@ func (adapter *Task) Ask(ctx context.Context, unit thread.AskUnit) (thread.AskRe
 		return replayed, nil
 	}
 	return result, nil
-}
-
-// currentExecutionPointer reads the task's current execution identity in the
-// task's own scope. An empty pointer means the task has no predecessor.
-func (adapter *Task) currentExecutionPointer(ctx context.Context, scope tenancy.Scope, identity id.ThreadID) (id.ExecutionID, error) {
-	row, err := adapter.readTaskRow(ctx, scope, identity)
-	if err != nil {
-		return "", err
-	}
-	columns, err := decodeTaskColumns(row)
-	if err != nil {
-		return "", err
-	}
-	return columns.currentExecution, nil
 }
 
 // planWriterAdmission enforces the single-active-writer invariant for an

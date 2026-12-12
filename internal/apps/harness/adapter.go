@@ -35,12 +35,6 @@ const (
 	maxSteersPerTurn               = 8
 )
 
-type threadControlDirective struct {
-	intent ControlIntent
-	body   string
-	seq    uint64
-}
-
 type turnMetricsSnapshot struct {
 	DurationMs   int64
 	ToolCount    int

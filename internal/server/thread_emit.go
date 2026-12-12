@@ -741,63 +741,6 @@ func formatRequestResolvedBody(actionID, outcome, actor, note string) string {
 	return base
 }
 
-// threadConversationReader adapts thread.ThreadBus to thread.ThreadSnapshotReader
-// so execution admission snapshots bounded conversational frames from the live
-// thread room into /kodema/thread.json, falling back gracefully when unavailable.
-type threadConversationReader struct {
-	bus thread.ThreadBus
-}
-
-func newThreadConversationReader(bus thread.ThreadBus) thread.ThreadSnapshotReader {
-	if bus == nil {
-		return nil
-	}
-	return &threadConversationReader{bus: bus}
-}
-
-func (r *threadConversationReader) ReadRecentMessages(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, limit int) ([]thread.Message, error) {
-	if r == nil || r.bus == nil {
-		return nil, nil
-	}
-	frames, err := r.bus.ReadFrames(ctx, thread.Room{Scope: scope, ThreadID: threadID}, 0, 0)
-	if err != nil || len(frames) == 0 {
-		return nil, err
-	}
-	out := make([]thread.Message, 0, len(frames))
-	for _, frame := range frames {
-		// Exclude high-volume system CI lifecycle frames and settled markers so
-		// /kodema/thread.json carries the conversational timeline cleanly.
-		if frame.Kind == thread.KindCI {
-			continue
-		}
-		if frame.Meta != nil && frame.Meta[threadSystemEventMetaKey] == threadSystemEventSettled {
-			continue
-		}
-		if strings.TrimSpace(frame.Body) == "" && len(frame.Refs) == 0 {
-			continue
-		}
-		out = append(out, thread.Message{
-			Author:     stripThreadAuthorPrefix(frame.Author),
-			At:         frame.TS,
-			Body:       frame.Body,
-			References: append([]string(nil), frame.Refs...),
-		})
-	}
-	if limit > 0 && len(out) > limit {
-		out = out[len(out)-limit:]
-	}
-	return out, nil
-}
-
-func stripThreadAuthorPrefix(author string) id.PrincipalID {
-	for _, prefix := range []string{"human/", "service/", "execution/"} {
-		if rest, ok := strings.CutPrefix(author, prefix); ok && rest != "" {
-			return id.PrincipalID(rest)
-		}
-	}
-	return id.PrincipalID(author)
-}
-
 func setThreadMeta(meta map[string]string, key, value string) {
 	if value == "" || len(meta) >= thread.MaxMetaEntries {
 		return
