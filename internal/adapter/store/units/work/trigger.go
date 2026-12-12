@@ -389,8 +389,13 @@ func (adapter *Triggers) startSelected(ctx context.Context, unit trigger.StartUn
 		if decErr != nil {
 			return trigger.Result{}, decErr
 		}
-		if cols.state == thread.StateWaiting || cols.state == thread.StateCancelled || cols.purgedAt != nil {
-			return trigger.Result{}, fault.New(fault.DependencyUnavailable, "topic thread is not open")
+		// A frozen selection cannot move to a different topic. Cancellation
+		// and purge are permanent, so settle the receipt and unblock the lane.
+		if cols.state == thread.StateCancelled || cols.purgedAt != nil {
+			return trigger.Result{}, fault.New(fault.Forbidden, "topic thread is permanently closed")
+		}
+		if cols.state == thread.StateWaiting {
+			return trigger.Result{}, fault.New(fault.DependencyUnavailable, "topic thread is waiting for a reply")
 		}
 		var activeWriter bool
 		var staleWriterLock *store.Lock
@@ -424,6 +429,8 @@ func (adapter *Triggers) startSelected(ctx context.Context, unit trigger.StartUn
 			return trigger.Result{}, histErr
 		}
 		taskExpect := map[string]any{
+			"state":               string(cols.state),
+			"purged_at":           nil,
 			"lifecycle_version":   int64(cols.lifecycleVersion),
 			"writer_execution_id": nullableText(string(cols.writerExecutionID)),
 		}
