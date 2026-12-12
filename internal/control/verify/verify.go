@@ -144,6 +144,7 @@ func (verifier *Verifier) Verify(ctx context.Context, input Attempt) (Record, er
 	var refusal error
 	var membershipTargets []authorize.AuthorityTarget
 	var decisionVersion uint64
+	var matchedRequest id.ActionID
 	approved := false
 	if err := authorizeActor(input, actor); err != nil {
 		refusal = err
@@ -193,7 +194,12 @@ func (verifier *Verifier) Verify(ctx context.Context, input Attempt) (Record, er
 			if err != nil {
 				return Record{}, err
 			}
-			approved = matchesApproval(input, actor, evidence)
+			for _, fact := range evidence {
+				if matchesApproval(input, actor, []Evidence{fact}) {
+					matchedRequest, approved = fact.ActionID, true
+					break
+				}
+			}
 			if !approved {
 				refusal = fault.New(fault.Forbidden, "no matching approval evidence")
 			}
@@ -224,6 +230,7 @@ func (verifier *Verifier) Verify(ctx context.Context, input Attempt) (Record, er
 		Operation:         string(input.Operation),
 		Subject:           input.Subject,
 		RequestedApproval: input.Approval,
+		MatchedRequestID:  matchedRequest,
 		DecisionID:        input.DecisionID,
 		Result:            result,
 		Approved:          approved,

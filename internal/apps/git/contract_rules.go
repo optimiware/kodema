@@ -1,6 +1,7 @@
 package git
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"strings"
 )
@@ -16,6 +17,7 @@ import (
 // `option approve.<ref>` rule refuse.
 func ParseConfig(data []byte) (Config, error) {
 	config := Config{policies: make(map[string]RepositoryPolicy)}
+	config.Revision = fmt.Sprintf("sha256:%x", sha256.Sum256(data))
 	resources := make(map[string]string)
 	current := ""
 	for index, raw := range strings.Split(string(data), "\n") {

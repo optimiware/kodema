@@ -135,6 +135,10 @@ func eventRowValues(committed CommittedEvent) map[string]any {
 		"data":             bytes.Clone(envelope.Data),
 		"publish_state":    publishStateValue(committed.Published),
 		"publish_sequence": int64(committed.Sequence),
+		"trigger_due":      committed.TriggerDue,
+	}
+	if committed.TriggerBlockers != nil {
+		values["trigger_blockers"] = bytes.Clone(committed.TriggerBlockers)
 	}
 	return values
 }

@@ -5,6 +5,7 @@ package postgrescomponent
 import (
 	"context"
 	"testing"
+	"time"
 
 	storepg "github.com/optimiware/kodema/internal/adapter/store/postgres"
 	"github.com/optimiware/kodema/internal/adapter/store/units/platform"
@@ -14,6 +15,74 @@ import (
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/test/support/infrastructure/postgres"
 )
+
+func TestProjectEventPositionWaitsForCommitOrRollback(t *testing.T) {
+	for _, finish := range []string{"COMMIT", "ROLLBACK"} {
+		t.Run(finish, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			shard := migratedShard(t)
+			scope := pgtest.Scope("tenant-1", "project-1")
+			shard.SeedScope(ctx, "tenant-1", "project-1")
+			shard.SeedEvent(ctx, scope, "initial", "execution.queued", "first", 1)
+			runtime := shard.Runtime(4)
+			defer runtime.Close()
+			reader, err := platform.NewEventReader(storepg.New(runtime))
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, err := shard.RawSession(ctx, "postgres")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer a.Close(context.WithoutCancel(ctx))
+			const insert = `INSERT INTO events(id,tenant_id,project_id,type,subject_id,subject_version,source_kind,source_principal,at,publish_state)
+				VALUES($1,'tenant-1','project-1','execution.queued',$1,1,'shell','principal-1',now(),'pending')`
+			if _, err = a.Exec(ctx, "BEGIN"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = a.Exec(ctx, insert, "event-a"); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { _, err := pgtest.ExecSQL(ctx, shard.Admin(), insert, "event-b"); done <- err }()
+			for {
+				select {
+				case err := <-done:
+					t.Fatalf("second insert escaped before %s: %v", finish, err)
+				default:
+				}
+				waiters, err := pgtest.ScalarInt(ctx, shard.Admin(), `SELECT count(*)::text FROM pg_locks WHERE locktype='advisory' AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if waiters > 0 {
+					break
+				}
+			}
+			query := event.ReadQuery{Scope: scope, Limit: 10, Types: []event.Type{event.TypeExecutionQueued}}
+			first, err := reader.Read(ctx, query)
+			if err != nil || len(first.Events) != 1 || first.Events[0].ID != "initial" {
+				t.Fatalf("unsafe first page: %+v %v", first, err)
+			}
+			if _, err = a.Exec(ctx, finish); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			query.AfterSequence = first.Next
+			next, err := reader.Read(ctx, query)
+			want := 1
+			if finish == "COMMIT" {
+				want++
+			}
+			if err != nil || len(next.Events) != want || next.Events[want-1].ID != "event-b" || want == 2 && next.Events[0].ID != "event-a" {
+				t.Fatalf("resume: %+v %v", next, err)
+			}
+		})
+	}
+}
 
 // TestEventReadAndCursorOnPostgreSQL proves the real event read port and cursor
 // over PostgreSQL: durable sequence order, keyset pagination that stays stable

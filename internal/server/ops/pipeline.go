@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/execution"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
@@ -21,7 +22,7 @@ func pipelineHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Pipelines.Apply(ctx, pipeline.ApplyCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Pipelines.Apply, pipeline.ApplyCommand{
 				Actor:     call.Principal,
 				Scope:     call.Scope,
 				Name:      request.Name,
@@ -113,7 +114,7 @@ func pipelineHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Pipelines.Update(ctx, pipeline.UpdateCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Pipelines.Update, pipeline.UpdateCommand{
 				Actor:           call.Principal,
 				Scope:           call.Scope,
 				PipelineID:      pipeline.PipelineID(request.PipelineID),
@@ -137,7 +138,7 @@ func pipelineHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Pipelines.Delete(ctx, pipeline.DeleteCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Pipelines.Delete, pipeline.DeleteCommand{
 				Actor:           call.Principal,
 				Scope:           call.Scope,
 				PipelineID:      pipeline.PipelineID(request.PipelineID),
@@ -150,7 +151,7 @@ func pipelineHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			}
 			return respond(call, api.PipelineDeleteResult{Version: committed.Version})
 		}),
-		"pipeline.start": handlerFunc(func(ctx context.Context, call ops.AuthorizedCall) (api.Result, error) {
+		"pipeline.start": handlerFunc(func(ctx context.Context, call ops.AuthorizedCall) (result api.Result, failure error) {
 			request, err := decodeRequest[api.PipelineStartRequest](call)
 			if err != nil {
 				return api.Result{}, err
@@ -173,6 +174,15 @@ func pipelineHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			} else if found {
 				return respond(call, replayed)
 			}
+			defer func() {
+				if failure != nil {
+					if winner, found, err := replayPipelineStart(ctx, deps, call, content); err != nil {
+						failure = err
+					} else if found {
+						result, failure = respond(call, winner)
+					}
+				}
+			}()
 			// A stored selection admits the reader-resolved definition; inline
 			// YAML is admitted from its copied exact bytes with no stored
 			// pipeline identity or version and no task context.
@@ -235,6 +245,10 @@ func replayPipelineStart(
 ) (api.PipelineStartResult, bool, error) {
 	if call.Request.IdempotencyKey == "" {
 		return api.PipelineStartResult{}, false, nil
+	}
+	call.Operation.Authority = []authorize.AuthorityCheck{authorize.CheckMembership}
+	if err := confirmReadAuthority(ctx, deps, call, call.Scope); err != nil {
+		return api.PipelineStartResult{}, false, err
 	}
 	key := receipt.Key{
 		TenantID:    call.Scope.TenantID,

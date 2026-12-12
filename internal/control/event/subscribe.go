@@ -118,6 +118,11 @@ func (subscriber *Subscriber) Setup(ctx context.Context, command SubscribeComman
 	if setup.Cursor > current {
 		return SubscribeGrant{}, fault.New(fault.InvalidInput, "event subscribe resume cursor is ahead of the committed event table")
 	}
+	if retained, ok := subscriber.cursor.(CheckpointPort); ok && setup.Cursor != 0 && setup.Cursor != current {
+		if err := retained.Checkpoint(ctx, command.Scope, setup.Cursor); err != nil {
+			return SubscribeGrant{}, err
+		}
+	}
 	cursor := setup.Cursor
 	if cursor == 0 {
 		cursor = current

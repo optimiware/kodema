@@ -784,9 +784,9 @@ func TestTaskParentIDValidationFilteringEventsAndSpecMaterialization(t *testing.
 	pipeID := applyNamedPipeline(t, h, "child-pipe", stageOneYAML)
 
 	// Create parent task in project 1.
-	parentRaw, err := h.invoke(t, testToken, "thread.create", jsonBody(t, map[string]any{
+	parentRaw, err := invokeKey(t, h, testToken, "thread.create", "create-parent", jsonBody(t, map[string]any{
 		"title": "Epic parent",
-	}), map[string]string{"project": testProject})
+	}), nil, map[string]string{"project": testProject})
 	if err != nil {
 		t.Fatalf("create parent: %v", err)
 	}

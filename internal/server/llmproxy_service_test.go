@@ -815,7 +815,7 @@ func TestLLMProxyServiceEnforcesActionExecutionAndTaskBudgets(t *testing.T) {
 			ActionState:    engine.ActionRunning,
 			Assignment:     request.Assignment{Kind: request.AssignmentService, ServiceID: service.ServiceID(llmProxyTestServiceID)},
 			Deadline:       clock.Now().Add(time.Hour),
-			PipelineBudget: &definition.Budget{MaxTokens: 200},
+			PipelineBudget: &definition.Budget{MaxTokens: 1124},
 		})
 		seedServiceRequestExecution(t, mem, serviceRequestSeed{
 			Scope:       scope,
@@ -845,7 +845,7 @@ func TestLLMProxyServiceEnforcesActionExecutionAndTaskBudgets(t *testing.T) {
 				SecretName: llmProxyTestOpenAISecretName,
 			}},
 			Budgets: gateway.BudgetConfig{
-				DefaultThread: gateway.BudgetLimits{MaxTokens: 200},
+				DefaultThread: gateway.BudgetLimits{MaxTokens: 1124},
 			},
 			SecretRules: []secret.NameRule{{
 				Scope: scope,
@@ -857,7 +857,7 @@ func TestLLMProxyServiceEnforcesActionExecutionAndTaskBudgets(t *testing.T) {
 		var usageSeq, eventSeq atomic.Int64
 		budgetReader := customActionBudgetReader{
 			base:   newScopedBudgetReader(mem, mem),
-			action: gateway.BudgetLimits{MaxTokens: 100},
+			action: gateway.BudgetLimits{MaxTokens: 1024},
 		}
 		budgetRecorder := &gateway.StoreBudgetEventRecorder{
 			Executor: mem,

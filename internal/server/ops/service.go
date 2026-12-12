@@ -22,7 +22,7 @@ func serviceHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Services.Create(ctx, service.CreateCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Services.Create, service.CreateCommand{
 				Actor:        call.Principal,
 				ID:           service.ServiceID(request.ServiceID),
 				Scope:        call.Scope,
@@ -106,7 +106,7 @@ func serviceHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Services.Update(ctx, service.UpdateCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Services.Update, service.UpdateCommand{
 				Actor:           call.Principal,
 				Scope:           call.Scope,
 				ServiceID:       service.ServiceID(request.ServiceID),
@@ -266,9 +266,9 @@ func setServiceStatus(
 		Content:         content,
 	}
 	if enable {
-		return deps.Services.Enable(ctx, command)
+		return recordedCommand(ctx, deps, call, content, deps.Services.Enable, command)
 	}
-	return deps.Services.Disable(ctx, command)
+	return recordedCommand(ctx, deps, call, content, deps.Services.Disable, command)
 }
 
 // issueCredential applies one issue or rotation at the envelope's expected

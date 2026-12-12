@@ -327,7 +327,7 @@ func TestLLMProxy_ActiveBudgetsExecutionActionTaskAndConcurrency(t *testing.T) {
 				SecretName: llmProxyTestOpenAISecretName,
 			}},
 			Budgets: gateway.BudgetConfig{
-				DefaultThread: gateway.BudgetLimits{MaxTokens: 100},
+				DefaultThread: gateway.BudgetLimits{MaxTokens: 1024},
 			},
 		}
 		handler, stop, err := newLLMProxyHandler(llmProxyDependencies{
@@ -603,7 +603,7 @@ func TestLLMProxy_OpenAIStreamingInjectsIncludeUsageAndEnforcesBudget(t *testing
 	principalID := id.PrincipalID("principal-openai-sse")
 	tok := "kodex.exec-openai-sse.mac"
 
-	seedBudgetExecution(t, mem, scope, execID, actionID, principalID, "", nil, &definition.Budget{MaxTokens: 1000})
+	seedBudgetExecution(t, mem, scope, execID, actionID, principalID, "", nil, &definition.Budget{MaxTokens: 1024})
 
 	principal := identity.Principal{ID: principalID, Kind: identity.KindExecution, Scope: scope, Enabled: true, Version: 1, ExecutionID: execID}
 	admitted := authorize.AdmittedExecution{Principal: principal, ExecutionID: execID, ActionID: actionID, Permission: authorize.ExecConfiguredModels, Deadline: now.Add(10 * time.Minute)}
@@ -704,7 +704,7 @@ func TestBudgetTracker_PersistsAcrossControlPlaneRestart(t *testing.T) {
 	execID := id.ExecutionID("exec-restart-1")
 	actID := id.ActionID("act-restart-1")
 	principalID := id.PrincipalID("principal-restart-1")
-	seedBudgetExecution(t, mem, scope, execID, actID, principalID, "", &definition.Budget{MaxTokens: 1000}, nil)
+	seedBudgetExecution(t, mem, scope, execID, actID, principalID, "", &definition.Budget{MaxTokens: 1024}, nil)
 
 	// Instance 1 (before control-plane restart) admits one call and persists 1000 tokens to the store.
 	tracker1, err := gateway.NewBudgetTracker(gateway.BudgetConfig{}, nil, newScopedBudgetReader(mem, mem), nil)

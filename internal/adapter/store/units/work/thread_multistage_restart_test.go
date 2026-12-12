@@ -30,6 +30,7 @@ func TestTaskStartAtomicStageTransitionFromDoneUpdatesPipelineInputsAndInitiator
 	if err != nil {
 		t.Fatalf("stage 1 Start: %v", err)
 	}
+	fixture.succeed(t, scope, first.ExecutionID)
 	if _, err := fixture.thread.Apply(context.Background(), thread.ProgressUnit{
 		Owner: scope, ThreadID: testTask, ExecutionID: first.ExecutionID, ExpectedLifecycleVersion: 2, At: testNow,
 	}); err != nil {

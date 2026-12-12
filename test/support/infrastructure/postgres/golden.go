@@ -70,6 +70,19 @@ func (s *Shard) RequireGoldenRow(t *testing.T, ctx context.Context, db *pgdriver
 	table string, key map[string]any, want map[string]any) {
 	t.Helper()
 	meta, ok := goldenTable(table)
+	// Every newly published event is immediately due and unclassified.
+	// Assert these exact defaults for the shared publication fixtures.
+	if table == "events" {
+		if _, specified := want["trigger_due"]; !specified {
+			want["trigger_due"] = int64(0)
+			want["trigger_blockers"] = NullValue
+		}
+	}
+	if table == "threads" {
+		if _, specified := want["question_selection"]; !specified {
+			want["question_selection"] = NullValue
+		}
+	}
 	if !ok {
 		t.Fatalf("golden row: table %q is not in the declared schema", table)
 	}

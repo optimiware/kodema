@@ -13,10 +13,74 @@ import (
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/pipeline"
+	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/trigger"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
+
+// These two pushes have distinct owners, so neither has a predecessor.
+type independentQueue struct{ *uncompletedEvents }
+
+func (independentQueue) Blocked(context.Context, event.PendingEvent, string, pipeline.PipelineID) (bool, error) {
+	return false, nil
+}
+func (independentQueue) Defer(context.Context, event.PendingEvent, []pipeline.PipelineID) error {
+	return nil
+}
+
+func TestHealthyTenantStartsWhileAnotherRegistryIsStalled(t *testing.T) {
+	f := newPushFixture(t)
+	a := pushEvent(1, "push-a", "web", "git", "refs/heads/main", "base", "first")
+	b := pushEvent(2, "push-b", "web", "git", "refs/heads/main", "base", "next")
+	b.Event.Scope = tenancy.Scope{TenantID: "tenant-2", ProjectID: "project-2"}
+	queue := independentQueue{&uncompletedEvents{rows: []event.PendingEvent{a, b}, completion: f.completion}}
+	f.processor = newProcessor(t, queue, f.candidates, f.selections, f.admission, f.start, f.completion)
+	refs := []string{"refs/heads/main"}
+	doc := pushYAML("web", "ci", refs, []string{"ref"}, "")
+	f.candidates.fn = func(scope tenancy.Scope) ([]trigger.Candidate, error) {
+		return []trigger.Candidate{testCandidate(testDefinition("check", doc, 1, "web", "ci", refs), testBinding(scope, "web", "git", 1))}, nil
+	}
+	stalled, release, started := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	f.admission.setFn(func(req pipeline.AdmitRequest) (pipeline.AdmissionResult, error) {
+		if req.Scope == a.Event.Scope {
+			close(stalled)
+			<-release
+			return pipeline.AdmissionResult{}, fault.New(fault.DependencyUnavailable, "registry offline")
+		}
+		<-stalled
+		return defaultAdmit(req)
+	})
+	f.start.setFn(func(unit trigger.StartUnit) (trigger.Result, error) {
+		res, err := f.start.defaultStart(unit)
+		if unit.Owner == b.Event.Scope && err == nil {
+			close(started)
+		}
+		return res, err
+	})
+	done := make(chan error, 1)
+	begin := time.Now()
+	go func() { _, err := f.processor.Process(t.Context()); done <- err }()
+	select {
+	case <-started:
+		t.Logf("healthy tenant start after %v while A blocked", time.Since(begin))
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("healthy registry was blocked")
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if f.completion.has(1) || !f.completion.has(2) {
+		t.Fatal("wrong completions")
+	}
+	f.admission.setFn(nil)
+	f.process(t)
+	if !f.completion.has(1) || f.start.executionCount() != 2 {
+		t.Fatal("retry did not converge")
+	}
+}
 
 // pushFixture is one processor wired to deterministic fakes. Every test starts
 // from an isolated fixture so no durable state leaks between cases.
@@ -985,9 +1049,8 @@ func TestLostStartResponseReturnsOriginalExecution(t *testing.T) {
 	}
 }
 
-// TestCursorStopsAtUnfinishedResult proves a later event is never completed
-// while an earlier result is unfinished, and that recovery resumes in order.
-func TestCursorStopsAtUnfinishedResult(t *testing.T) {
+// A later push in the same lane must wait; independent work must not.
+func TestUnfinishedResultOnlyBlocksItsOwnLane(t *testing.T) {
 	fixture := newPushFixture(t)
 	scope := testScope()
 	refs := []string{"refs/heads/main", "refs/heads/next", "refs/heads/later"}
@@ -1003,6 +1066,7 @@ func TestCursorStopsAtUnfinishedResult(t *testing.T) {
 		pushEvent(1, "event-1", "repo-1", "git-svc", "refs/heads/main", "base-1", "cand-1"),
 		pushEvent(2, "event-2", "repo-1", "git-svc", "refs/heads/next", "base-2", "cand-2"),
 		pushEvent(3, "event-3", "repo-1", "git-svc", "refs/heads/later", "base-3", "cand-3"),
+		pushEvent(4, "event-4", "repo-1", "git-svc", "refs/heads/next", "cand-2", "cand-4"),
 	)
 	fixture.admission.setFn(func(request pipeline.AdmitRequest) (pipeline.AdmissionResult, error) {
 		if request.Definition.ID == pipeline.PipelineID("pipeline-transient") {
@@ -1016,28 +1080,28 @@ func TestCursorStopsAtUnfinishedResult(t *testing.T) {
 	if !fixture.completion.has(1) {
 		t.Fatalf("completed = %v; the settled first event must advance", fixture.completion.sequences())
 	}
-	if fixture.completion.has(2) || fixture.completion.has(3) {
-		t.Fatalf("completed = %v; no later event may be completed while event-2 is unfinished", fixture.completion.sequences())
+	if fixture.completion.has(2) || !fixture.completion.has(3) || fixture.completion.has(4) {
+		t.Fatalf("completed = %v; want only independent events 1 and 3", fixture.completion.sequences())
 	}
 	if !hasEvent(first.Deferred, id.EventID("event-2")) {
 		t.Fatalf("deferred = %v; want event-2 retained", first.Deferred)
 	}
 	for index := 0; index < fixture.selections.selectCount(); index++ {
-		if fixture.selections.selectCall(index).PipelineID == pipeline.PipelineID("pipeline-later") {
+		if fixture.selections.selectCall(index).EventID == "event-4" {
 			t.Fatal("a later event was processed before the unfinished earlier result settled")
 		}
 	}
-	if fixture.start.executionCount() != 1 {
-		t.Fatalf("executions = %d; only the first settled event may start", fixture.start.executionCount())
+	if fixture.start.executionCount() != 2 {
+		t.Fatalf("executions = %d; both independent events must start", fixture.start.executionCount())
 	}
 
 	fixture.admission.setFn(nil)
 	fixture.process(t)
 
-	if !fixture.completion.has(2) || !fixture.completion.has(3) {
+	if !fixture.completion.has(2) || !fixture.completion.has(3) || !fixture.completion.has(4) {
 		t.Fatalf("completed = %v; recovery must resume in durable order", fixture.completion.sequences())
 	}
-	if fixture.start.executionCount() != 3 {
+	if fixture.start.executionCount() != 4 {
 		t.Fatalf("executions = %d; each settled event must start exactly once", fixture.start.executionCount())
 	}
 	for _, cursor := range fixture.events.cursors() {

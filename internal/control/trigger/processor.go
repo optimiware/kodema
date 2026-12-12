@@ -55,9 +55,8 @@ type ProcessorConfig struct {
 }
 
 // Processor scans committed accepted events and drives the exact push
-// selection/start commit units. It keeps no in-memory work cursor: every pass
-// rescans from the zero sequence, so a committed row is never skipped and a
-// retry resumes from the persisted first selection and its receipt.
+// selection/start commit units. Each pass queries the durable pending set.
+// A retry resumes from the persisted first selection and its receipt.
 type Processor struct {
 	events         EventReader
 	candidates     CandidateReader
@@ -136,7 +135,7 @@ func NewProcessor(config ProcessorConfig) (*Processor, error) {
 
 // Run processes committed events until the context is canceled. A pass with
 // more work continues immediately; otherwise the injected idle wait runs. Run
-// never owns a goroutine, so canceling the context always joins it.
+// joins all work in a pass before returning to the caller.
 func (processor *Processor) Run(ctx context.Context) error {
 	for {
 		if err := ctx.Err(); err != nil {
@@ -158,21 +157,74 @@ func (processor *Processor) Run(ctx context.Context) error {
 	}
 }
 
-// Process runs one bounded pass over the committed event table. Rows are read
-// from the zero sequence in durable order and processing stops at the first
-// event whose relevant selections are not all durable, so a later event can
-// never be completed ahead of an unfinished earlier one.
+// WorkQueue preserves ordering even across retries not in this pass, or
+// concurrent processors. An unclassified prior push blocks every pipeline
+// on that ref until its unresolved lanes are known.
+type WorkQueue interface {
+	Blocked(context.Context, event.PendingEvent, string, pipeline.PipelineID) (bool, error)
+	Defer(context.Context, event.PendingEvent, []pipeline.PipelineID) error
+}
+
+type lane struct {
+	scope         tenancy.Scope
+	resource, ref string
+	pipeline      pipeline.PipelineID
+}
+
+// Process runs one bounded pass. Only an unfinished selection's own lane
+// must wait. Independent selections and later unrelated events can proceed.
 func (processor *Processor) Process(ctx context.Context) (ProcessResult, error) {
 	rows, err := processor.events.Pending(ctx, 0, processor.batchSize)
 	if err != nil {
 		return ProcessResult{}, err
 	}
+	queue, _ := processor.events.(WorkQueue)
+	if queue == nil {
+		return processor.processRows(ctx, rows, nil)
+	}
+	// A slow registry must not occupy the only admission slot. Group by
+	// resource/ref to keep related pushes ordered inside the batch. Across
+	// batches/replicas the durable blocker query is authoritative.
+	groups := map[lane][]event.PendingEvent{}
+	for _, row := range rows {
+		report, _ := acceptedReport(row.Event)
+		k := lane{scope: row.Event.Scope, resource: row.Event.SubjectID, ref: report.Ref}
+		groups[k] = append(groups[k], row)
+	}
+	var result ProcessResult
+	var firstErr error
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 8)
+	for _, group := range groups {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			part, err := processor.processRows(ctx, group, queue)
+			mu.Lock()
+			defer mu.Unlock()
+			if firstErr == nil {
+				firstErr = err
+			}
+			result.Started = append(result.Started, part.Started...)
+			result.Refused = append(result.Refused, part.Refused...)
+			result.Deferred = append(result.Deferred, part.Deferred...)
+			result.Completed = append(result.Completed, part.Completed...)
+		})
+	}
+	wg.Wait()
+	result.More = len(rows) >= processor.batchSize
+	return result, firstErr
+}
+
+func (processor *Processor) processRows(ctx context.Context, rows []event.PendingEvent, queue WorkQueue) (ProcessResult, error) {
 	result := ProcessResult{}
+	blocked := make(map[lane]bool)
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		outcome, err := processor.processEvent(ctx, row.Event)
+		outcome, err := processor.processEvent(ctx, row, queue, blocked)
 		if err != nil {
 			return result, err
 		}
@@ -180,7 +232,12 @@ func (processor *Processor) Process(ctx context.Context) (ProcessResult, error) 
 		result.Refused = append(result.Refused, outcome.refused...)
 		if outcome.deferred {
 			result.Deferred = append(result.Deferred, row.Event.ID)
-			break
+			if queue != nil {
+				if err := queue.Defer(ctx, row, outcome.blocked); err != nil {
+					return result, err
+				}
+			}
+			continue
 		}
 		if err := processor.completion.Complete(ctx, CompletionUnit{
 			Owner:    row.Event.Scope,
@@ -199,6 +256,7 @@ func (processor *Processor) Process(ctx context.Context) (ProcessResult, error) 
 
 // eventOutcome is the durable outcome of one event row.
 type eventOutcome struct {
+	blocked  []pipeline.PipelineID
 	started  []id.ExecutionID
 	refused  []id.EventID
 	deferred bool
@@ -207,13 +265,19 @@ type eventOutcome struct {
 // processEvent handles one committed row. A row that is not an accepted
 // verified push report settles without work; an accepted report settles only
 // after every relevant candidate has a durable result.
-func (processor *Processor) processEvent(ctx context.Context, envelope event.Envelope) (eventOutcome, error) {
+func (processor *Processor) processEvent(ctx context.Context, row event.PendingEvent, queue WorkQueue, blocked map[lane]bool) (eventOutcome, error) {
+	envelope := row.Event
 	report, accepted := acceptedReport(envelope)
 	if !accepted {
 		return eventOutcome{}, nil
 	}
+	key := lane{scope: envelope.Scope, resource: envelope.SubjectID, ref: report.Ref}
+	if blocked[key] {
+		return eventOutcome{deferred: true}, nil
+	}
 	candidates, err := processor.candidates.Candidates(ctx, envelope.Scope)
 	if err != nil {
+		blocked[key] = true
 		return eventOutcome{deferred: true}, nil
 	}
 	outcome := eventOutcome{}
@@ -228,11 +292,27 @@ func (processor *Processor) processEvent(ctx context.Context, envelope event.Env
 			continue
 		}
 		handled[candidate.Definition.ID] = struct{}{}
+		current := key
+		current.pipeline = candidate.Definition.ID
+		wait := blocked[current]
+		if !wait && queue != nil {
+			wait, err = queue.Blocked(ctx, row, report.Ref, current.pipeline)
+			if err != nil {
+				return outcome, err
+			}
+		}
+		if wait {
+			outcome.blocked = append(outcome.blocked, current.pipeline)
+			outcome.deferred = true
+			continue
+		}
 		deferred, err := processor.processCandidate(ctx, envelope, report, candidate, &outcome)
 		if err != nil {
 			return outcome, err
 		}
 		if deferred {
+			blocked[current] = true
+			outcome.blocked = append(outcome.blocked, current.pipeline)
 			outcome.deferred = true
 		}
 	}
@@ -244,6 +324,8 @@ func (processor *Processor) processEvent(ctx context.Context, envelope event.Env
 	unfinished, err := processor.selections.Unfinished(ctx, envelope.Scope, envelope.ID)
 	if err != nil {
 		outcome.deferred = true
+		blocked[key] = true
+		outcome.blocked = nil
 		return outcome, nil
 	}
 	for _, stored := range unfinished {
@@ -255,6 +337,7 @@ func (processor *Processor) processEvent(ctx context.Context, envelope event.Env
 			return outcome, err
 		}
 		if deferred {
+			outcome.blocked = append(outcome.blocked, stored.Selection.PipelineID)
 			outcome.deferred = true
 		}
 	}

@@ -187,7 +187,7 @@ func TestBudgetReservation_MemoryStoreAtomicAcrossIndependentTrackers(t *testing
 		}
 	})
 
-	t.Run("expired reservations and other-project reservations do not block admission", func(t *testing.T) {
+	t.Run("expired reservations still count but other-project reservations do not", func(t *testing.T) {
 		current := now
 		mem := NewWithClock(func() time.Time { return current })
 		seedRow(t, mem, tenantScope(), "tenants", testTenantID, insertValues("tenants"))
@@ -235,8 +235,15 @@ func TestBudgetReservation_MemoryStoreAtomicAcrossIndependentTrackers(t *testing
 			TurnID:          "turn-iso",
 			EstimatedTokens: 1000,
 		})
+		if class, _ := fault.ClassOf(err); class != fault.BudgetExceeded || hold != nil {
+			t.Fatalf("expired hold released capacity: %v", err)
+		}
+		if err := mem.CompleteReservation(ctx, scope, "bres-expired", "released", now); err != nil {
+			t.Fatal(err)
+		}
+		hold, err = tracker.Acquire(ctx, gateway.BudgetCheckRequest{Scope: scope, ThreadID: "thr-iso", TurnID: "turn-iso", EstimatedTokens: 1000})
 		if err != nil {
-			t.Fatalf("Acquire blocked by expired or cross-project reservation: %v", err)
+			t.Fatalf("cross-project hold blocked admission: %v", err)
 		}
 		hold.Reconcile()
 

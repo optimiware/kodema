@@ -2,6 +2,7 @@ package thread
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -462,6 +463,10 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 	if err != nil {
 		return StartResult{}, err
 	}
+	predecessor, known, err := service.predecessor(ctx, command.Scope, current.CurrentExecution)
+	if err != nil {
+		return StartResult{}, err
+	}
 	admitted, err := service.admission.Admit(ctx, pipeline.AdmitRequest{
 		Scope:           command.Scope,
 		Actor:           actor,
@@ -474,18 +479,11 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 	if err != nil {
 		return StartResult{}, err
 	}
-	predecessor, known, err := service.predecessor(ctx, command.Scope, current.CurrentExecution)
-	if err != nil {
-		return StartResult{}, err
-	}
-	dispatch := !admitted.Snapshot.WritesWorkRefEnabled() || current.CurrentExecution == "" || (known && predecessor.StopEvidence.IsConfirmed())
-	if dispatch && admitted.Snapshot.WritesWorkRefEnabled() && current.WriterExecutionID != "" && current.WriterExecutionID != current.CurrentExecution {
-		writerPred, writerKnown, err := service.predecessor(ctx, command.Scope, current.WriterExecutionID)
+	dispatch := !admitted.Snapshot.WritesWorkRefEnabled() || current.CurrentExecution == "" || (known && (predecessor.ReadOnly || predecessor.StopEvidence.IsConfirmed()))
+	if dispatch && admitted.Snapshot.WritesWorkRefEnabled() {
+		dispatch, err = service.otherWritersStopped(ctx, current)
 		if err != nil {
 			return StartResult{}, err
-		}
-		if !writerKnown || !writerPred.StopEvidence.IsConfirmed() {
-			dispatch = false
 		}
 	}
 	// A conditional grant is completed only by the commit-boundary read. The
@@ -530,6 +528,8 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 		initiator = command.Actor.ID
 	}
 	unit := StartUnit{
+		ObservedCurrent:          current.CurrentExecution,
+		ObservedState:            predecessor.State,
 		Owner:                    command.Scope,
 		ThreadID:                 command.ThreadID,
 		PipelineID:               admitted.PipelineID,
@@ -722,6 +722,12 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 		}
 	}
 	dispatch := !admitted.Snapshot.WritesWorkRefEnabled() || targetPredecessor == "" || (cancelCommit == nil && known && predecessor.StopEvidence.IsConfirmed())
+	if dispatch && admitted.Snapshot.WritesWorkRefEnabled() {
+		dispatch, err = service.otherWritersStopped(ctx, current)
+		if err != nil {
+			return RestartResult{}, err
+		}
+	}
 	effects := []event.PostCommitEffect{{Kind: event.PostPublishEvent}}
 	if dispatch {
 		effects = append(effects, event.PostCommitEffect{Kind: event.PostDispatch, Target: string(newExecutionID)})
@@ -824,13 +830,14 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 	now := service.clock.Now()
 	var (
 		targetExec id.ExecutionID
+		view       ExecutionView
 		known      bool
 	)
 	if actor.Kind == identity.KindExecution {
 		targetExec = actor.ExecutionID
-		_, known, err = service.predecessor(ctx, command.Scope, targetExec)
+		view, known, err = service.predecessor(ctx, command.Scope, targetExec)
 	} else {
-		targetExec, _, known, err = service.resolveLifecycleTargetExecution(ctx, command.Scope, current)
+		targetExec, view, known, err = service.resolveLifecycleTargetExecution(ctx, command.Scope, current)
 	}
 	if err != nil {
 		return AskResult{}, err
@@ -840,6 +847,8 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 		newAuthorityRead(operation, requires, authorize.CheckThreadVersion, command.Scope, command.Actor.ID, "", command.ExpectedLifecycleVersion),
 	}
 	unit := AskUnit{
+		SourceExecution:          targetExec,
+		Selection:                &Continuation{PipelineID: current.SelectedPipeline, Initiator: current.Initiator, Inputs: current.Inputs},
 		Owner:                    command.Scope,
 		ThreadID:                 command.ThreadID,
 		ExpectedLifecycleVersion: command.ExpectedLifecycleVersion,
@@ -851,6 +860,19 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 	}
 	if actor.Kind == identity.KindExecution {
 		unit.ActorExecutionID = actor.ExecutionID
+	}
+	if known && view.Selection != nil && view.Selection.PipelineID != "" {
+		unit.Selection = view.Selection
+		if unit.Selection.Initiator == "" {
+			unit.Selection.Initiator = current.Initiator
+		}
+	} else if current.SelectedPipeline != "" && !known {
+		def, err := service.pipelines.Get(ctx, command.Scope, current.SelectedPipeline)
+		if err != nil {
+			return AskResult{}, err
+		}
+		unit.Selection.Hash = sha256.Sum256(def.YAML)
+		unit.DefinitionVersion = def.Version
 	}
 	var aggregate engine.Execution
 	if known {
@@ -940,6 +962,24 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 	if command.Answer == "" {
 		return ReplyResult{}, fault.New(fault.InvalidInput, "reply answer is empty")
 	}
+	var binding *Continuation
+	if current.Question != nil {
+		binding = current.Question.Selection
+	}
+	// Pre-upgrade waiting threads may only have the interrupted execution.
+	if binding == nil && current.CurrentExecution != "" {
+		view, _, err := service.predecessor(ctx, command.Scope, current.CurrentExecution)
+		if err != nil {
+			return ReplyResult{}, err
+		}
+		binding = view.Selection
+	}
+	if binding != nil {
+		current.SelectedPipeline, current.Inputs = binding.PipelineID, binding.Inputs
+		if binding.Initiator != "" {
+			current.Initiator = binding.Initiator
+		}
+	}
 	requires, err := registryRequires(operation)
 	if err != nil {
 		return ReplyResult{}, err
@@ -1019,12 +1059,18 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 		}
 	}
 	var handoffRefs []string
+	var expectedYAML *[32]byte
+	if binding != nil {
+		expectedYAML = &binding.Hash
+		completesThread = binding.CompletesThread
+	}
 	if current.Question != nil && len(current.Question.References) > 0 {
 		handoffRefs = cloneStrings(current.Question.References)
 	}
 	admitted, err := service.admission.Admit(ctx, pipeline.AdmitRequest{
 		Scope:           command.Scope,
 		Actor:           initiatorPrincipal,
+		ExpectedYAML:    expectedYAML,
 		Definition:      pipeline.Definition{ID: current.SelectedPipeline},
 		Inputs:          cloneInputs(current.Inputs),
 		Thread:          buildThreadContext(current, conversation, current.Inputs, "", command.Answer, handoffRefs),
@@ -1042,9 +1088,15 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 	}
 	dispatch := current.CurrentExecution == ""
 	if current.CurrentExecution != "" {
-		dispatch = hasPredecessor && predecessor.StopEvidence.IsConfirmed()
+		dispatch = !admitted.Snapshot.WritesWorkRefEnabled() || hasPredecessor && (predecessor.ReadOnly || predecessor.StopEvidence.IsConfirmed())
 		if hasPredecessor {
 			authority = append(authority, newAuthorityRead(operation, requires, authorize.CheckExecutionVersion, command.Scope, command.Actor.ID, string(predecessor.ID), predecessor.Version))
+		}
+	}
+	if dispatch && admitted.Snapshot.WritesWorkRefEnabled() {
+		dispatch, err = service.otherWritersStopped(ctx, current)
+		if err != nil {
+			return ReplyResult{}, err
 		}
 	}
 	hash := admitted.Snapshot.YAMLSHA256
@@ -1522,6 +1574,22 @@ func (service *Service) resolveLifecycleTargetExecution(ctx context.Context, sco
 		return "", ExecutionView{}, false, err
 	}
 	return current.CurrentExecution, view, known, nil
+}
+
+// The post-commit hint must respect the same barrier as discovery. In a
+// restart chain an immediately preceding queued writer may already be
+// stopped while an older workload is still being cancelled.
+func (service *Service) otherWritersStopped(ctx context.Context, current Thread) (bool, error) {
+	for _, execID := range otherThreadExecutionIDs(current) {
+		view, known, err := service.predecessor(ctx, current.Scope, execID)
+		if err != nil {
+			return false, err
+		}
+		if !known || !view.ReadOnly && !view.StopEvidence.IsConfirmed() {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // otherThreadExecutionIDs returns all non-empty, deduplicated execution IDs

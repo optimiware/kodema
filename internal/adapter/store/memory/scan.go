@@ -54,10 +54,11 @@ type preparedScanRange struct {
 // resolved to the column's contract type before any row is inspected, so a
 // mismatched caller value is refused as invalid_input even when no row matches.
 type preparedScanQuery struct {
-	equals []preparedScanEquals
-	ranges []preparedScanRange
-	terms  []scanTerm
-	cursor *scanCursor
+	trigger store.ScanQuery
+	equals  []preparedScanEquals
+	ranges  []preparedScanRange
+	terms   []scanTerm
+	cursor  *scanCursor
 }
 
 // scanRow is one snapshotted committed row. Its values are already deep copies.
@@ -105,11 +106,30 @@ func (s *Store) Query(ctx context.Context, scope tenancy.Scope, query store.Scan
 		return store.QueryPage{}, err
 	}
 
-	candidates := s.snapshotScanRows(meta, scope)
+	var candidates []scanRow
+	if query.PendingPipeline != "" {
+		candidates = s.snapshotPendingTriggers(&scope)
+	} else {
+		candidates = s.snapshotScanRows(meta, scope)
+	}
 	if err := ctx.Err(); err != nil {
 		return store.QueryPage{}, err
 	}
 	return buildScanPage(query, prepared, scope, candidates)
+}
+
+func (s *Store) snapshotPendingTriggers(scope *tenancy.Scope) []scanRow {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows := make([]scanRow, 0, len(s.state.pendingTriggers))
+	for index := range s.state.pendingTriggers {
+		entry := s.state.events[index]
+		if scope != nil && !scopeVisible(*scope, entry.Envelope.Scope) {
+			continue
+		}
+		rows = append(rows, eventRowValues(entry))
+	}
+	return rows
 }
 
 // buildScanPage filters, orders, pages and encodes one consistent candidate
@@ -150,9 +170,10 @@ func buildScanPage(query store.ScanQuery, prepared *preparedScanQuery, scope ten
 // token bound to another scope/table/order.
 func prepareScanQuery(meta *tableMeta, scope tenancy.Scope, query store.ScanQuery) (*preparedScanQuery, error) {
 	prepared := &preparedScanQuery{
-		equals: make([]preparedScanEquals, 0, len(query.Equals)),
-		ranges: make([]preparedScanRange, 0, len(query.Range)),
-		terms:  canonicalScanTerms(meta, query.OrderBy),
+		trigger: query,
+		equals:  make([]preparedScanEquals, 0, len(query.Equals)),
+		ranges:  make([]preparedScanRange, 0, len(query.Range)),
+		terms:   canonicalScanTerms(meta, query.OrderBy),
 	}
 	for name, value := range query.Equals {
 		column := meta.columns[name]
@@ -200,6 +221,28 @@ func canonicalScanTerms(meta *tableMeta, orders []store.Order) []scanTerm {
 // matches applies the caller's equality and strict range predicates. The
 // adapter scope predicate was already applied when the snapshot was taken.
 func (prepared *preparedScanQuery) matches(values map[string]any) bool {
+	q := prepared.trigger
+	if q.UnfinishedEvent != "" {
+		key, _ := values["caller_key"].(string)
+		if values["completed_at"] != nil || values["operation"] != "pipeline.start" || !strings.HasSuffix(key, "/"+q.UnfinishedEvent) {
+			return false
+		}
+	}
+	if q.PendingPipeline != "" {
+		var payload struct {
+			Ref string `json:"ref"`
+		}
+		data, _ := values["data"].([]byte)
+		if values["report_type"] != "git.ref.updated" || json.Unmarshal(data, &payload) != nil || payload.Ref != q.TriggerRef {
+			return false
+		}
+		if raw, ok := values["trigger_blockers"].([]byte); ok {
+			var keys []string
+			if json.Unmarshal(raw, &keys) == nil && !slices.Contains(keys, "*") && !slices.Contains(keys, q.PendingPipeline) {
+				return false
+			}
+		}
+	}
 	for _, equals := range prepared.equals {
 		if compareScanValues(equals.column, values[equals.column.Name], equals.value) != 0 {
 			return false

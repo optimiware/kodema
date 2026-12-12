@@ -196,12 +196,12 @@ func TestBudgetReservation_PostgresStoreTryReserveAdvisoryLockOrderAndCommit(t *
 		}
 	}
 
-	// Verify snapshot saw both sibling execution usage and turn usage, and ONLY the active unexpired reservation.
+	// Expired, unreconciled holds remain chargeable. Settled calls do not.
 	if len(gotSnap.Usage) != 2 {
 		t.Fatalf("snapshot usage count = %d (%+v); want 2", len(gotSnap.Usage), gotSnap.Usage)
 	}
-	if len(gotSnap.ActiveReservations) != 1 || gotSnap.ActiveReservations[0].ID != "res-active" {
-		t.Fatalf("snapshot active reservations = %+v; want [res-active]", gotSnap.ActiveReservations)
+	if len(gotSnap.ActiveReservations) != 2 || gotSnap.ActiveReservations[0].ID != "res-expired" || gotSnap.ActiveReservations[1].ID != "res-active" {
+		t.Fatalf("snapshot active reservations = %+v; want expired and active", gotSnap.ActiveReservations)
 	}
 
 	// Verify CompleteReservation transitions active -> reconciled.

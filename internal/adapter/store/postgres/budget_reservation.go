@@ -17,13 +17,13 @@ var _ gateway.AtomicBudgetReservationStore = (*Store)(nil)
 // TryReserve opens ONE short-lived scoped transaction, acquires sorted
 // transaction-scoped advisory locks across the affected budget scopes
 // (budget:exec:..., budget:thread:..., budget:turn:...), reads sibling
-// executions, model_usage, and active unexpired budget_reservations inside that
+// executions, model_usage, and outstanding budget_reservations inside that
 // transaction, invokes the pure evaluate callback, inserts the resulting
 // budget_reservations row, and commits immediately before returning.
 //
 // No database transaction is ever held across an upstream provider call. Any
-// evaluation rejection or database error rolls the transaction back and
-// releases all advisory locks immediately.
+// evaluation rejection leaves no new reservation. Expired calls can still
+// settle in that transaction. Database errors fail closed.
 func (s *Store) TryReserve(
 	ctx context.Context,
 	req gateway.AtomicReserveRequest,
@@ -66,8 +66,23 @@ func (s *Store) TryReserve(
 		return gateway.BudgetReservation{}, err
 	}
 
+	expired, err := snap.Expire(now)
+	if err != nil {
+		return gateway.BudgetReservation{}, err
+	}
+	for _, write := range expired.Writes {
+		if err := WriteRow(ctx, tx, req.Scope, write); err != nil {
+			return gateway.BudgetReservation{}, err
+		}
+	}
 	res, err := evaluate(snap)
 	if err != nil {
+		// Expiration reconciles earlier calls independently of this refusal.
+		if len(expired.Writes) > 0 {
+			if commitErr := tx.Commit(ctx); commitErr != nil {
+				return gateway.BudgetReservation{}, commitErr
+			}
+		}
 		return gateway.BudgetReservation{}, err
 	}
 	if !store.ValidIdentity(res.ID) {
@@ -94,6 +109,7 @@ func (s *Store) TryReserve(
 			"action_id":            nullableBudgetText(string(res.ActionID)),
 			"turn_id":              nullableBudgetText(res.TurnID),
 			"reserved_tokens":      res.ReservedTokens,
+			"budget_basis":         res.Basis.JSON(),
 			"reserved_cost_micros": res.ReservedCostMicros,
 			"state":                "active",
 			"lease_expires_at":     res.LeaseExpiresAt,
@@ -188,6 +204,11 @@ func readBudgetSnapshotInTx(
 		execIDs = append(execIDs, eid)
 	}
 	sort.Slice(execIDs, func(i, j int) bool { return execIDs[i] < execIDs[j] })
+	// Settlement atomically replaces the active row with usage. Pin active
+	// rows before the first usage read so READ COMMITTED cannot see neither.
+	if _, err := tx.Exec(ctx, store.Statement{SQL: `SELECT id FROM budget_reservations WHERE tenant_id=$1 AND project_id=$2 AND state='active' AND (thread_id=$3 OR execution_id=$4 OR turn_id=$5) ORDER BY id FOR UPDATE`, Args: []any{string(req.Scope.TenantID), string(req.Scope.ProjectID), string(req.ThreadID), string(req.ExecutionID), req.TurnID}}); err != nil {
+		return gateway.BudgetUsageSnapshot{}, err
+	}
 
 	seenUsage := make(map[string]struct{})
 	var usageRows []gateway.UsageSummaryRow
@@ -236,7 +257,6 @@ func readBudgetSnapshotInTx(
 		rows, err := scanAllInTx(ctx, tx, req.Scope, store.ScanQuery{
 			Table:   store.BudgetReservationsTable,
 			Equals:  equals,
-			Range:   []store.RangeFilter{{Column: "lease_expires_at", After: now}},
 			OrderBy: []store.Order{{Column: "created_at"}, {Column: "id"}},
 			Limit:   store.MaxQueryLimit,
 		})
@@ -245,9 +265,6 @@ func readBudgetSnapshotInTx(
 		}
 		for _, row := range rows {
 			decoded := decodeBudgetReservationRow(req.Scope, row)
-			if !decoded.LeaseExpiresAt.IsZero() && !now.Before(decoded.LeaseExpiresAt) {
-				continue
-			}
 			if decoded.ID != "" {
 				if _, dup := seenRes[decoded.ID]; dup {
 					continue
@@ -325,6 +342,7 @@ func decodeBudgetUsageRow(row store.Row) gateway.UsageSummaryRow {
 	usageKnown, _ := row.Values["usage_known"].(bool)
 	recordedAt, _ := row.Values["recorded_at"].(time.Time)
 	return gateway.UsageSummaryRow{
+		Charge:           gateway.DecodeBudgetCharge(row.Values["budget_charge"]),
 		ID:               rowID,
 		ThreadID:         id.ThreadID(threadID),
 		ExecutionID:      id.ExecutionID(execID),
@@ -349,7 +367,12 @@ func decodeBudgetReservationRow(scope tenancy.Scope, row store.Row) gateway.Budg
 	turnID, _ := row.Values["turn_id"].(string)
 	state, _ := row.Values["state"].(string)
 	leaseExp, _ := row.Values["lease_expires_at"].(time.Time)
+	var basis gateway.BudgetCharge
+	if decoded := gateway.DecodeBudgetCharge(row.Values["budget_basis"]); decoded != nil {
+		basis = *decoded
+	}
 	return gateway.BudgetReservation{
+		Basis:              basis,
 		ID:                 rowID,
 		Scope:              scope,
 		ThreadID:           id.ThreadID(threadID),

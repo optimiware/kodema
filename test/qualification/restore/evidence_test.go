@@ -82,7 +82,7 @@ func TestEvidenceAllowlist(t *testing.T) {
 		Drill:          "local-restore",
 		RunID:          "abc123def456",
 		Environment:    "local-podman",
-		Outcome:        "confirmed",
+		Outcome:        "blocked",
 		SourceRevision: "e7196bf",
 		Milestones: []MilestoneRecord{
 			{Name: MilestoneBackupStarted, At: timelineEpoch},
@@ -98,11 +98,16 @@ func TestEvidenceAllowlist(t *testing.T) {
 		RTOMilliseconds:          int64(time.Minute / time.Millisecond),
 		PostgreSQLRetentionHours: &retentionHours,
 		MeetsRPO:                 &meetsRPO,
-		MeetsRTO:                 true,
+		MeetsRTO:                 false,
 		MeetsPostgreSQLRecovery:  &meetsPG,
 		Images: []ImageRecord{
 			{Tag: "postgres:18-alpine", Digest: "sha256:abc"},
 		},
+	}
+	unsafe := record
+	unsafe.Outcome = "confirmed"
+	if _, err := WriteEvidence(directory, "unsafe.json", unsafe); err == nil {
+		t.Fatal("confirmed unresolved drill")
 	}
 	path, err := WriteEvidence(directory, "run-abc123def456.json", record)
 	if err != nil {

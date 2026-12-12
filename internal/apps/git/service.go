@@ -83,20 +83,28 @@ type PolicySource interface {
 	Current(context.Context) (Config, error)
 }
 
+// CandidateChecks reads independent, immutable passing checks. The trust
+// boundary is the service configuration, never a workload or push option.
+type CandidateChecks interface {
+	PassingCheck(ctx context.Context, resource, ref, candidate string) (checkID string, err error)
+}
+
 // ServiceConfig is the complete dependency set of one tenant-bound Git service.
 // Every boundary is required: a missing seam would silently skip verification,
 // journaling or observation.
 type ServiceConfig struct {
-	TenantID    id.TenantID
-	Storage     Storage
-	Policies    PolicySource
-	Executor    CommandExecutor
-	Observer    RefObserver
-	Journal     JournalStore
-	Verify      VerificationClient
-	Retention   RetentionQuery
-	Clock       Clock
-	ResourceIDs map[string]string
+	Checks              CandidateChecks
+	RequireAppliedCheck bool
+	TenantID            id.TenantID
+	Storage             Storage
+	Policies            PolicySource
+	Executor            CommandExecutor
+	Observer            RefObserver
+	Journal             JournalStore
+	Verify              VerificationClient
+	Retention           RetentionQuery
+	Clock               Clock
+	ResourceIDs         map[string]string
 }
 
 // UpdateRequest is one received ref update attempt.
@@ -164,17 +172,19 @@ type BackupManifest struct {
 // smart-HTTP read authorization seam and the atomic ref receive sequence. It
 // starts no process itself and never imports Shell or Kernel internals.
 type Service struct {
-	tenant      id.TenantID
-	storage     Storage
-	policies    PolicySource
-	executor    CommandExecutor
-	observer    RefObserver
-	journal     JournalStore
-	verify      VerificationClient
-	retention   RetentionQuery
-	clock       Clock
-	keepRefs    *KeepRefStore
-	resourceIDs map[string]string
+	checks              CandidateChecks
+	requireAppliedCheck bool
+	tenant              id.TenantID
+	storage             Storage
+	policies            PolicySource
+	executor            CommandExecutor
+	observer            RefObserver
+	journal             JournalStore
+	verify              VerificationClient
+	retention           RetentionQuery
+	clock               Clock
+	keepRefs            *KeepRefStore
+	resourceIDs         map[string]string
 
 	locks lockTable
 }
@@ -186,6 +196,8 @@ func NewService(config ServiceConfig) (*Service, error) {
 		return nil, fmt.Errorf("git service tenant: %w", err)
 	}
 	switch {
+	case config.RequireAppliedCheck && config.Checks == nil:
+		return nil, fmt.Errorf("applied candidate checks are required but no evidence source is configured")
 	case config.Storage == nil:
 		return nil, fmt.Errorf("git service storage boundary is missing")
 	case config.Policies == nil:
@@ -223,6 +235,7 @@ func NewService(config ServiceConfig) (*Service, error) {
 		}
 	}
 	return &Service{
+		checks: config.Checks, requireAppliedCheck: config.RequireAppliedCheck,
 		tenant:      tenant,
 		storage:     config.Storage,
 		policies:    config.Policies,
@@ -584,7 +597,7 @@ func (service *Service) prepareLocked(ctx context.Context, request UpdateRequest
 	if useDisjointRebase {
 		verifyBase, verifyCandidate = request.ApprovedBase, request.ApprovedCandidate
 	}
-	identity, actorID, verificationID, approved, err := service.verifyActorSubject(
+	identity, actorID, verificationID, approved, matched, err := service.verifyActorSubject(
 		ctx, request, verifyBase, verifyCandidate, approvalRole, guarded,
 	)
 	if err != nil {
@@ -642,6 +655,24 @@ func (service *Service) prepareLocked(ctx context.Context, request UpdateRequest
 			Cause:         ErrApprovalRequired,
 		})
 	}
+	approvalID := verificationID
+	var reviewedCheck, appliedCheck string
+	if guarded && service.checks != nil {
+		reviewedCheck, err = service.checks.PassingCheck(ctx, request.ResourceID, request.Ref, verifyCandidate)
+		if err != nil {
+			return JournalEntry{}, err
+		}
+		appliedCheck = reviewedCheck
+		if useDisjointRebase {
+			appliedCheck, err = service.checks.PassingCheck(ctx, request.ResourceID, request.Ref, request.Candidate)
+			if err != nil {
+				return JournalEntry{}, err
+			}
+		}
+		if service.requireAppliedCheck && appliedCheck == "" {
+			return service.refuse(ctx, request, verificationID, &RefusalError{Category: "candidate_check_required", ClientMessage: "missing passing check for the applied candidate", Ref: request.Ref, ActorID: actorID, Cause: ErrPolicyDenied})
+		}
+	}
 	if useDisjointRebase {
 		if kind != UpdateFastForward {
 			return service.refuse(ctx, request, verificationID, &RefusalError{
@@ -662,13 +693,18 @@ func (service *Service) prepareLocked(ctx context.Context, request UpdateRequest
 		// Mint a verification record for the exact pushed (oldOID, newOID)
 		// effect subject so verified git.ref.updated reporting links to the
 		// pushed commit and passes Shell's subject-linkage validation.
-		effectIdentity, effectActorID, effectVerificationID, _, err := service.verifyActorSubject(
+		effectIdentity, effectActorID, effectVerificationID, _, _, err := service.verifyActorSubject(
 			ctx, request, request.ExpectedBase, request.Candidate, "", false,
 		)
 		if err != nil {
 			return JournalEntry{}, err
 		}
-		if !approvalEligible(effectIdentity, request.DecisionID) || effectActorID != actorID {
+		exact.Identity = effectIdentity
+		permission, err := policy.Authorize(exact)
+		if err != nil {
+			return JournalEntry{}, err
+		}
+		if !approvalEligible(effectIdentity, request.DecisionID) || effectActorID != actorID || identity.Execution != effectIdentity.Execution || identity.ServiceID != effectIdentity.ServiceID || permission != DecisionAllow {
 			return service.refuse(ctx, request, verificationID, &RefusalError{
 				Category:      "approval_required",
 				ClientMessage: protectedRefRefusalMessage(approvalRole),
@@ -681,6 +717,19 @@ func (service *Service) prepareLocked(ctx context.Context, request UpdateRequest
 	}
 
 	entry := service.entryFor(request, verificationID, JournalIntended)
+	if guarded {
+		entry.ActorID = actorID
+		mode := "exact"
+		if useDisjointRebase {
+			mode = "disjoint"
+		}
+		entry.Evidence = &api.GitUpdateEvidence{ReviewedBase: verifyBase, ReviewedCandidate: verifyCandidate, ApprovalVerificationID: approvalID,
+			ApprovalRole: approvalRole, DecisionID: request.DecisionID, MatchedRequestID: matched, PolicyRevision: policy.Revision,
+			Mode: mode, Equivalent: useDisjointRebase, TestEvidence: "absent", ReviewedCheckID: reviewedCheck, AppliedCheckID: appliedCheck}
+		if appliedCheck != "" {
+			entry.Evidence.TestEvidence = "passed"
+		}
+	}
 	if err := entry.Validate(); err != nil {
 		return entry, err
 	}
@@ -1087,7 +1136,7 @@ func (service *Service) verifyActorSubject(
 	candidate string,
 	approvalRole string,
 	requireApproval bool,
-) (Identity, string, string, bool, error) {
+) (Identity, string, string, bool, string, error) {
 	verify := api.VerifyRequest{
 		ActorCredential: request.ActorCredential,
 		ResourceID:      request.ResourceID,
@@ -1107,25 +1156,25 @@ func (service *Service) verifyActorSubject(
 		}
 	}
 	if err := verify.Validate(); err != nil {
-		return Identity{}, "", "", false, err
+		return Identity{}, "", "", false, "", err
 	}
 	response, err := service.verify.Verify(ctx, verify)
 	if err != nil {
 		if requireApproval {
 			if classified := classifyApprovalVerifyError(request.Ref, approvalRole, err); classified != nil {
-				return Identity{}, "", "", false, classified
+				return Identity{}, "", "", false, "", classified
 			}
 		}
-		return Identity{}, "", "", false, err
+		return Identity{}, "", "", false, "", err
 	}
 	if err := response.Validate(); err != nil {
-		return Identity{}, "", "", false, err
+		return Identity{}, "", "", false, "", err
 	}
 	identity, err := identityFromVerified(response.Principal, response.Roles)
 	if err != nil {
-		return Identity{}, "", "", false, err
+		return Identity{}, "", "", false, "", err
 	}
-	return identity, response.Principal.ID, response.VerificationID, response.Approval, nil
+	return identity, response.Principal.ID, response.VerificationID, response.Approval, response.MatchedRequestID, nil
 }
 
 // classifyApprovalVerifyError maps known server-side approval refusals on a
@@ -1402,6 +1451,15 @@ func approvalEligible(identity Identity, decisionID string) bool {
 // as the delivered request. The forwarded credential is intentionally not part
 // of the comparison or the durable entry.
 func sameUpdateContent(entry JournalEntry, request UpdateRequest) bool {
+	if e := entry.Evidence; e != nil {
+		base, candidate := request.ApprovedBase, request.ApprovedCandidate
+		if base == "" && candidate == "" {
+			base, candidate = request.ExpectedBase, request.Candidate
+		}
+		if e.DecisionID != request.DecisionID || e.ReviewedBase != base || e.ReviewedCandidate != candidate {
+			return false
+		}
+	}
 	return entry.ResourceID == request.ResourceID &&
 		entry.Repository == request.Repository &&
 		entry.Ref == request.Ref &&

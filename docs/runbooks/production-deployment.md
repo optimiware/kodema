@@ -978,6 +978,12 @@ Order of operations, from S10 and the product restore plan:
    can effect a change.
 3. **Restore** database, key, log and event state.
 4. **Reconcile** existing workloads and external effects from stable identities.
+   For Git, compare database, ref and receive-journal recovery points under
+   the fence. Verify the applied update and, for protected refs, the reviewed
+   update against their original verification IDs. Retain a missing link as
+   an unresolved report; never repeat the push. If revocations cannot be
+   established across the gap, invalidate affected credentials and require
+   new approvals. Confirm both invalidations before enabling dispatch.
 5. **Enable dispatch** only after fencing and reconciliation are complete. A
    missing fence or unresolved effect blocks dispatch; it never triggers replay.
 

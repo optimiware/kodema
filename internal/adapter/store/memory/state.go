@@ -2,6 +2,7 @@ package memory
 
 import (
 	"bytes"
+	"maps"
 	"math"
 	"time"
 
@@ -14,11 +15,12 @@ import (
 // receipts, committed event rows and audit rows all live here behind the
 // Store's single lock, so no capability can observe or publish part of a unit.
 type state struct {
-	rows     map[string]map[string]map[string]any
-	receipts map[receipt.Key]storedReceipt
-	events   []CommittedEvent
-	audits   []event.Audit
-	sequence uint64
+	rows            map[string]map[string]map[string]any
+	receipts        map[receipt.Key]storedReceipt
+	events          []CommittedEvent
+	pendingTriggers map[int]bool
+	audits          []event.Audit
+	sequence        uint64
 }
 
 type storedReceipt struct {
@@ -32,8 +34,9 @@ func (r storedReceipt) scope() tenancy.Scope {
 
 func newState() *state {
 	return &state{
-		rows:     make(map[string]map[string]map[string]any),
-		receipts: make(map[receipt.Key]storedReceipt),
+		rows:            make(map[string]map[string]map[string]any),
+		receipts:        make(map[receipt.Key]storedReceipt),
+		pendingTriggers: make(map[int]bool),
 	}
 }
 
@@ -54,12 +57,15 @@ func (committed *state) clone() *state {
 		record.Record = copyReceipt(record.Record)
 		next.receipts[key] = record
 	}
+	maps.Copy(next.pendingTriggers, committed.pendingTriggers)
 	next.events = make([]CommittedEvent, len(committed.events))
 	for position, entry := range committed.events {
 		next.events[position] = CommittedEvent{
-			Sequence:  entry.Sequence,
-			Envelope:  copyEnvelope(entry.Envelope),
-			Published: entry.Published,
+			TriggerDue:      entry.TriggerDue,
+			TriggerBlockers: bytes.Clone(entry.TriggerBlockers),
+			Sequence:        entry.Sequence,
+			Envelope:        copyEnvelope(entry.Envelope),
+			Published:       entry.Published,
 		}
 	}
 	next.audits = append([]event.Audit(nil), committed.audits...)

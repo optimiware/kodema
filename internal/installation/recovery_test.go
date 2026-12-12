@@ -152,6 +152,7 @@ func TestRunRestoreOrderAndEvidence(t *testing.T) {
 	}
 
 	runner := recovery(log, backup, restore, fence, dispatch)
+	runner.Git = &gitInventory{evidence: coordinatedEvidence(identity)}
 	result, err := runner.RunRestore(context.Background(), identity, RestorePlan{Scope: DefaultBackupScope()})
 	if err != nil {
 		t.Fatalf("RunRestore: %v", err)

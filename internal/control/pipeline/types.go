@@ -332,6 +332,7 @@ func NewSnapshot(input SnapshotInput) (Snapshot, error) {
 		workOrder = &copied
 	}
 	yaml := append([]byte(nil), input.YAML...)
+	effective := Snapshot{CompletesThread: input.CompletesThread, SettlesThread: input.SettlesThread}.CompletesThreadOnSuccess()
 	return Snapshot{
 		YAMLSHA256:      sha256.Sum256(yaml),
 		Inputs:          cloneInputs(input.Inputs),
@@ -347,8 +348,7 @@ func NewSnapshot(input SnapshotInput) (Snapshot, error) {
 		Conversation:    cloneBytes(input.Conversation),
 		References:      append([]string(nil), input.References...),
 		Metadata:        cloneMetadata(input.Metadata),
-		CompletesThread: cloneOptionalBool(input.CompletesThread),
-		SettlesThread:   cloneOptionalBool(input.SettlesThread),
+		CompletesThread: &effective,
 		WritesWorkRef:   cloneOptionalBool(input.WritesWorkRef),
 		WorkOrder:       workOrder,
 		yaml:            yaml,
@@ -356,17 +356,13 @@ func NewSnapshot(input SnapshotInput) (Snapshot, error) {
 }
 
 // CompletesThreadOnSuccess reports whether this execution completing with
-// succeeded state settles/completes its owning open thread. Honors explicit
-// SettlesThread first, then legacy CompletesThread, defaulting to true for
-// legacy snapshots where both are nil.
+// succeeded state completes its owning open thread. Historical snapshots
+// sometimes stored both the resolved value and the original YAML alias.
 func (snapshot Snapshot) CompletesThreadOnSuccess() bool {
-	if snapshot.SettlesThread != nil {
-		return *snapshot.SettlesThread
+	if snapshot.CompletesThread != nil {
+		return *snapshot.CompletesThread
 	}
-	if snapshot.CompletesThread == nil {
-		return true
-	}
-	return *snapshot.CompletesThread
+	return snapshot.SettlesThread == nil || *snapshot.SettlesThread
 }
 
 // WritesWorkRefEnabled reports whether this execution is treated as a writer

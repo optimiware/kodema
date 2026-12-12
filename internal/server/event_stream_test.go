@@ -388,6 +388,21 @@ func TestProjectEventStream_DevCompositionEndToEnd(t *testing.T) {
 		req, _ := http.NewRequestWithContext(streamCtx, http.MethodGet,
 			server.URL+"/api/v1/projects/proj-a/events/stream?since="+cursorZero+"&type=thread.created&type=observation.custom", nil)
 		req.Header.Set("Authorization", "Bearer "+projAToken)
+		// A syntactically valid position absent from this project's feed
+		// cannot be a retained checkpoint. Refuse before opening SSE.
+		missing, err := api.EncodeEventCursor(evt2.Sequence + 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Last-Event-ID", missing)
+		refused, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = refused.Body.Close()
+		if refused.StatusCode != http.StatusConflict || strings.HasPrefix(refused.Header.Get("Content-Type"), api.EventStreamMediaType) {
+			t.Fatalf("missing checkpoint returned %s (%s)", refused.Status, refused.Header.Get("Content-Type"))
+		}
 		req.Header.Set("Last-Event-ID", evt2.Cursor)
 		resp, err := server.Client().Do(req)
 		if err != nil {

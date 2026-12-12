@@ -29,15 +29,19 @@ func tenancyHandlers(deps Dependencies) map[authorize.OperationName]ops.Handler 
 				return api.Result{}, err
 			}
 			tenantID := id.TenantID(request.TenantID)
-			key, err := deps.TenantKeys.NewTenantKey(ctx, tenantID, 1)
-			if err != nil {
-				return api.Result{}, err
+			create := func(ctx context.Context, cmd tenancyadmin.TenantCreateCommand) (tenancyadmin.TenantCreateResult, error) {
+				key, err := deps.TenantKeys.NewTenantKey(ctx, tenantID, 1)
+				if err != nil {
+					return tenancyadmin.TenantCreateResult{}, err
+				}
+				cmd.Key = key
+				return deps.Tenancy.CreateTenant(ctx, cmd)
 			}
-			committed, err := deps.Tenancy.CreateTenant(ctx, tenancyadmin.TenantCreateCommand{
+			call.Scope = tenancy.Scope{TenantID: tenantID}
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), create, tenancyadmin.TenantCreateCommand{
 				Actor:     call.Principal,
 				TenantID:  tenantID,
 				Name:      request.Name,
-				Key:       key,
 				CallerKey: call.Request.IdempotencyKey,
 				Content:   receiptContent(call, request),
 			})
@@ -56,16 +60,19 @@ func tenancyHandlers(deps Dependencies) map[authorize.OperationName]ops.Handler 
 				return api.Result{}, err
 			}
 			tenantID := id.TenantID(request.TenantID)
-			key, err := deps.TenantKeys.NewTenantKey(ctx, tenantID, version+1)
-			if err != nil {
-				return api.Result{}, err
+			rotate := func(ctx context.Context, cmd tenancyadmin.TenantKeyRotationCommand) (tenancyadmin.TenantKeyRotationResult, error) {
+				key, err := deps.TenantKeys.NewTenantKey(ctx, tenantID, version+1)
+				if err != nil {
+					return tenancyadmin.TenantKeyRotationResult{}, err
+				}
+				cmd.Key = key
+				return deps.Tenancy.RotateTenantKey(ctx, cmd)
 			}
-			committed, err := deps.Tenancy.RotateTenantKey(ctx, tenancyadmin.TenantKeyRotationCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), rotate, tenancyadmin.TenantKeyRotationCommand{
 				Actor:           call.Principal,
 				TenantID:        tenantID,
 				Name:            request.Name,
 				ExpectedVersion: version,
-				Key:             key,
 				CallerKey:       call.Request.IdempotencyKey,
 				Content:         receiptContent(call, request),
 			})
@@ -167,7 +174,7 @@ func tenancyHandlers(deps Dependencies) map[authorize.OperationName]ops.Handler 
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Tenancy.UpdateProject(ctx, tenancyadmin.ProjectUpdateCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tenancy.UpdateProject, tenancyadmin.ProjectUpdateCommand{
 				Actor:           call.Principal,
 				ProjectID:       id.ProjectID(request.ProjectID),
 				ExpectedVersion: version,
@@ -256,7 +263,8 @@ func tenancyHandlers(deps Dependencies) map[authorize.OperationName]ops.Handler 
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Tenancy.GrantMembership(ctx, tenancyadmin.MembershipGrantCommand{
+			call.Scope = scope
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tenancy.GrantMembership, tenancyadmin.MembershipGrantCommand{
 				Actor: call.Principal,
 				Membership: tenancy.Membership{
 					Scope:       scope,
@@ -285,7 +293,8 @@ func tenancyHandlers(deps Dependencies) map[authorize.OperationName]ops.Handler 
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Tenancy.RevokeMembership(ctx, tenancyadmin.MembershipRevokeCommand{
+			call.Scope = scope
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tenancy.RevokeMembership, tenancyadmin.MembershipRevokeCommand{
 				Actor:           call.Principal,
 				Scope:           scope,
 				PrincipalID:     id.PrincipalID(request.PrincipalID),

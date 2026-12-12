@@ -60,6 +60,8 @@ type PipelineReader interface {
 // whether its admitted snapshot completes the task on success. It is read
 // evidence for one operation, never durable permission.
 type ExecutionView struct {
+	Selection       *Continuation
+	ReadOnly        bool
 	ID              id.ExecutionID
 	Version         uint64
 	State           engine.ExecutionState

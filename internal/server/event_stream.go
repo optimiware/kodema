@@ -419,13 +419,15 @@ func (handler *projectEventStreamHandler) ServeProjectStream(writer http.Respons
 	}
 	scope := resolution.Scope
 
-	// Authorize the subscription before validating query parameters so
-	// unauthorized callers receive 403 rather than 400.
+	// Do not expose parameter errors before authorization. A supplied
+	// checkpoint must be validated before sending any streaming headers.
+	requestedSeq, hasCursor, types, paramErr := parseEventStreamParams(request)
 	grant, err := handler.subscriber.Setup(ctx, event.SubscribeCommand{
 		Actor: principal,
 		Scope: scope,
 		Setup: event.SubscribeSetup{
-			Scope: scope,
+			Scope:  scope,
+			Cursor: requestedSeq,
 		},
 	})
 	if err != nil {
@@ -433,9 +435,8 @@ func (handler *projectEventStreamHandler) ServeProjectStream(writer http.Respons
 		return
 	}
 
-	requestedSeq, hasCursor, types, err := parseEventStreamParams(request)
-	if err != nil {
-		writeHTTPError(writer, err)
+	if paramErr != nil {
+		writeHTTPError(writer, paramErr)
 		return
 	}
 

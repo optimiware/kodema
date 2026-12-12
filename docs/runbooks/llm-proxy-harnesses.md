@@ -149,7 +149,7 @@ The LLM proxy checks applicable budgets before dialing upstream. Configure these
 2. **Per-execution:** top-level `budget: {max_tokens, max_cost_usd}` on a pipeline (combined with installation defaults in `models.json`; the stricter bound applies).
 3. **Per-thread:** `budgets.default_thread` in `models.json` covers conversational turns and sibling executions in the same thread.
 
-Budget refusals return HTTP `429` (`budget_exceeded`) and record a `model.budget.exceeded` event. Reservations estimate usage. Concurrent calls without estimates can currently reserve more than the remaining allowance; actual provider charges can also exceed estimates. See [BUD-01](../specs/07-runtime-secrets.md#bud-01) for the target admission guarantee.
+Budget refusals return HTTP `429` (`budget_exceeded`) and record a `model.budget.exceeded` event. A call without an estimate reserves 1,024 tokens. Set limits high enough to admit that first hold. Unclassified tokens use the higher configured rate, rounded up to microdollars. Expired holds still count until reconciled; missing usage is charged conservatively. These are [reservation limits](../specs/07-runtime-secrets.md#bud-01): actual provider charges can exceed estimates.
 
 Cost budgets (`max_cost_usd`) look up per-million-token rates from `budgets.pricing` in `models.json` in specificity order: exact model name, `upstream_model`, `provider/*` wildcard, and `*` fallback:
 

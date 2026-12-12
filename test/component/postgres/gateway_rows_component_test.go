@@ -43,7 +43,8 @@ func TestGatewayUsageAndContentRowsOnPostgreSQL(t *testing.T) {
 		"thread_id": pgtest.NullValue, "turn_id": pgtest.NullValue,
 		"model": "model-a", "upstream_model": "upstream-a", "outcome": "succeeded",
 		"usage_known": true, "prompt_tokens": int64(0), "completion_tokens": int64(0),
-		"total_tokens": int64(0), "recorded_at": pgtest.FixtureTime, "version": int64(1),
+		"budget_charge": pgtest.NullValue,
+		"total_tokens":  int64(0), "recorded_at": pgtest.FixtureTime, "version": int64(1),
 	})
 	usageObserver.Finish(map[string]int{"model_usage": 1})
 
@@ -101,7 +102,8 @@ func TestGatewayUsageRowWithoutExecutionStoresNullOnPostgreSQL(t *testing.T) {
 		"thread_id": pgtest.NullValue, "turn_id": pgtest.NullValue,
 		"model": "model-a", "upstream_model": "upstream-a", "outcome": "failed",
 		"usage_known": false, "prompt_tokens": int64(0), "completion_tokens": int64(0),
-		"total_tokens": int64(0), "recorded_at": pgtest.FixtureTime, "version": int64(1),
+		"budget_charge": pgtest.NullValue,
+		"total_tokens":  int64(0), "recorded_at": pgtest.FixtureTime, "version": int64(1),
 	})
 	usageObserver.Finish(map[string]int{"model_usage": 1})
 

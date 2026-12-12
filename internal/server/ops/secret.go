@@ -105,7 +105,7 @@ func secretHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			metadata, err := deps.Secrets.Put(ctx, secret.PutCommand{
+			metadata, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Secrets.Put, secret.PutCommand{
 				Scope:           call.Scope,
 				Name:            id.SecretName(request.SecretID),
 				Value:           request.Value,
@@ -133,7 +133,9 @@ func secretHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			if err := deps.Secrets.Delete(ctx, secret.DeleteCommand{
+			if _, err := recordedCommand(ctx, deps, call, receiptContent(call, request), func(ctx context.Context, cmd secret.DeleteCommand) (struct{}, error) {
+				return struct{}{}, deps.Secrets.Delete(ctx, cmd)
+			}, secret.DeleteCommand{
 				Scope:           call.Scope,
 				Name:            id.SecretName(request.SecretID),
 				ExpectedVersion: version,

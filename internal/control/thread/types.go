@@ -19,6 +19,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/token"
+	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/flow"
 	"github.com/optimiware/kodema/internal/id"
 )
@@ -68,6 +69,7 @@ type Message struct {
 
 // Question is the single outstanding conversation question of a waiting thread.
 type Question struct {
+	Selection  *Continuation      `json:"-"`
 	ID         QuestionID         `json:"id"`
 	Body       string             `json:"body"`
 	Assignment request.Assignment `json:"assignment"`
@@ -75,6 +77,16 @@ type Question struct {
 	Version    uint64             `json:"version"`
 	AskedBy    id.PrincipalID     `json:"asked_by"`
 	At         time.Time          `json:"at"`
+}
+
+// Continuation binds a question to immutable work, never to the tail of history.
+// A non-nil binding with an empty pipeline means a conversation-only handoff.
+type Continuation struct {
+	PipelineID      pipeline.PipelineID    `json:"pipeline_id"`
+	Hash            [32]byte               `json:"yaml_sha256"`
+	Initiator       id.PrincipalID         `json:"initiator"`
+	Inputs          map[id.InputKey]string `json:"inputs"`
+	CompletesThread *bool                  `json:"completes_thread,omitempty"`
 }
 
 // AdmittedAction is one resolved action row admitted with an execution. It is
@@ -136,6 +148,8 @@ type Thread struct {
 // to supersede a nonterminal predecessor execution atomically with queuing the
 // replacement execution.
 type StartUnit struct {
+	ObservedCurrent          id.ExecutionID            `json:"observed_current,omitempty"`
+	ObservedState            engine.ExecutionState     `json:"observed_state,omitempty"`
 	Owner                    tenancy.Scope             `json:"owner"`
 	ThreadID                 id.ThreadID               `json:"thread_id"`
 	PipelineID               pipeline.PipelineID       `json:"pipeline_id"`
@@ -187,6 +201,9 @@ type RestartResult struct {
 // its current execution is already terminal: a terminal predecessor row is
 // preserved, never rewritten.
 type AskUnit struct {
+	Selection                *Continuation             `json:"selection,omitempty"`
+	DefinitionVersion        uint64                    `json:"definition_version,omitempty"`
+	SourceExecution          id.ExecutionID            `json:"source_execution,omitempty"`
 	Owner                    tenancy.Scope             `json:"owner"`
 	ThreadID                 id.ThreadID               `json:"thread_id"`
 	ExpectedLifecycleVersion uint64                    `json:"expected_lifecycle_version"`

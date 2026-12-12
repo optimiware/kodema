@@ -8,6 +8,7 @@ import (
 	"github.com/optimiware/kodema/api"
 	storeexecution "github.com/optimiware/kodema/internal/adapter/store/units/execution"
 	"github.com/optimiware/kodema/internal/control/identity"
+	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
@@ -90,6 +91,9 @@ func TestTaskStartAtomicStageTransitionAndAuthorization(t *testing.T) {
 	decodeResult(t, csRaw, &cs)
 
 	// Complete Stage 1 -> task becomes done at lifecycle version 3.
+	if _, err := h.store.Execute(t.Context(), scope, store.Unit{Writes: []store.Write{{Table: "executions", ID: cs.ExecutionID, ExpectVersion: 1, Expect: map[string]any{"state": "queued"}, Values: map[string]any{"state": "succeeded"}}}}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := h.taskService.Progress(context.Background(), thread.ProgressCommand{
 		Scope: scope, ThreadID: id.ThreadID(cs.ThreadID), ExecutionID: id.ExecutionID(cs.ExecutionID), Outcome: thread.ProgressSucceeded,
 	}); err != nil {
