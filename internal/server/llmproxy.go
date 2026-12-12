@@ -1322,58 +1322,7 @@ func (handler *llmProxyHandler) refreshExecutionAuthority(
 	deadline time.Time,
 	scope tenancy.Scope,
 ) error {
-	operation, ok := authorize.LookupOperation(operationLLMProxyInvoke)
-	if !ok {
-		return fault.New(fault.InternalFailure, "model.invoke is not registered")
-	}
-	reads := make([]authorize.AuthorityRead, 0, len(operation.Authority))
-	for _, check := range operation.Authority {
-		read := authorize.AuthorityRead{
-			Operation:   operation.Name,
-			Required:    operation.Requires,
-			Check:       check,
-			Scope:       scope,
-			PrincipalID: principalID,
-		}
-		switch check {
-		case authorize.CheckExecutionRunning:
-			read.TargetID = string(executionID)
-		case authorize.CheckActionDeadline:
-			read.TargetID = string(actionID)
-		}
-		reads = append(reads, read)
-	}
-	facts, err := handler.authority.Read(ctx, reads)
-	if err != nil {
-		if ctx.Err() != nil {
-			return llmProxyDeadlineFault()
-		}
-		if _, ok := fault.ClassOf(err); ok {
-			return err
-		}
-		return fault.Wrap(fault.InternalFailure, "current model authority could not be read", err)
-	}
-	if ctx.Err() != nil {
-		return llmProxyDeadlineFault()
-	}
-	if err := authorize.Confirm(reads, facts); err != nil {
-		if class, ok := fault.ClassOf(err); ok && class == fault.Forbidden {
-			for _, fact := range facts {
-				if fact.Allowed {
-					continue
-				}
-				if fact.Check == authorize.CheckActionDeadline {
-					return llmProxyDeadlineFault()
-				}
-				break
-			}
-		}
-		return err
-	}
-	if !deadline.IsZero() && !handler.clock.Now().Before(deadline) {
-		return llmProxyDeadlineFault()
-	}
-	return nil
+	return gateway.RefreshExecutionAuthority(ctx, handler.authority, handler.clock, principalID, executionID, actionID, deadline, scope)
 }
 
 func (handler *llmProxyHandler) startExecutionWatch(
