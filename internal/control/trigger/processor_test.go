@@ -13,10 +13,74 @@ import (
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/pipeline"
+	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/trigger"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
+
+// These two pushes have distinct owners, so neither has a predecessor.
+type independentQueue struct{ *uncompletedEvents }
+
+func (independentQueue) Blocked(context.Context, event.PendingEvent, string, pipeline.PipelineID) (bool, error) {
+	return false, nil
+}
+func (independentQueue) Defer(context.Context, event.PendingEvent, []pipeline.PipelineID) error {
+	return nil
+}
+
+func TestHealthyTenantStartsWhileAnotherRegistryIsStalled(t *testing.T) {
+	f := newPushFixture(t)
+	a := pushEvent(1, "push-a", "web", "git", "refs/heads/main", "base", "first")
+	b := pushEvent(2, "push-b", "web", "git", "refs/heads/main", "base", "next")
+	b.Event.Scope = tenancy.Scope{TenantID: "tenant-2", ProjectID: "project-2"}
+	queue := independentQueue{&uncompletedEvents{rows: []event.PendingEvent{a, b}, completion: f.completion}}
+	f.processor = newProcessor(t, queue, f.candidates, f.selections, f.admission, f.start, f.completion)
+	refs := []string{"refs/heads/main"}
+	doc := pushYAML("web", "ci", refs, []string{"ref"}, "")
+	f.candidates.fn = func(scope tenancy.Scope) ([]trigger.Candidate, error) {
+		return []trigger.Candidate{testCandidate(testDefinition("check", doc, 1, "web", "ci", refs), testBinding(scope, "web", "git", 1))}, nil
+	}
+	stalled, release, started := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	f.admission.setFn(func(req pipeline.AdmitRequest) (pipeline.AdmissionResult, error) {
+		if req.Scope == a.Event.Scope {
+			close(stalled)
+			<-release
+			return pipeline.AdmissionResult{}, fault.New(fault.DependencyUnavailable, "registry offline")
+		}
+		<-stalled
+		return defaultAdmit(req)
+	})
+	f.start.setFn(func(unit trigger.StartUnit) (trigger.Result, error) {
+		res, err := f.start.defaultStart(unit)
+		if unit.Owner == b.Event.Scope && err == nil {
+			close(started)
+		}
+		return res, err
+	})
+	done := make(chan error, 1)
+	begin := time.Now()
+	go func() { _, err := f.processor.Process(t.Context()); done <- err }()
+	select {
+	case <-started:
+		t.Logf("healthy tenant start after %v while A blocked", time.Since(begin))
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("healthy registry was blocked")
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if f.completion.has(1) || !f.completion.has(2) {
+		t.Fatal("wrong completions")
+	}
+	f.admission.setFn(nil)
+	f.process(t)
+	if !f.completion.has(1) || f.start.executionCount() != 2 {
+		t.Fatal("retry did not converge")
+	}
+}
 
 // pushFixture is one processor wired to deterministic fakes. Every test starts
 // from an isolated fixture so no durable state leaks between cases.

@@ -143,6 +143,10 @@ func buildScanStatement(meta *tableMeta, scope *tenancy.Scope, query store.ScanQ
 		addPredicate(fmt.Sprintf(`trigger_due < 9223372036854775807 AND report_type='git.ref.updated' AND convert_from(data,'UTF8')::jsonb->>'ref'=$%d AND (trigger_blockers IS NULL OR trigger_blockers ? '*' OR trigger_blockers ? $%d)`, addArgument(query.TriggerRef), addArgument(query.PendingPipeline)))
 	}
 	for _, filter := range query.Range {
+		if query.Table == "events" && filter.Column == "trigger_due" && filter.Before != nil {
+			// Keep the partial index usable with generic prepared plans too.
+			addPredicate("trigger_due < 9223372036854775807")
+		}
 		if filter.After != nil {
 			addComparison(filter.Column, ">", filter.After)
 		}

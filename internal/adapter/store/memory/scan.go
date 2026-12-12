@@ -111,11 +111,30 @@ func (s *Store) Query(ctx context.Context, scope tenancy.Scope, query store.Scan
 		return store.QueryPage{}, err
 	}
 
-	candidates := s.snapshotScanRows(meta, scope)
+	var candidates []scanRow
+	if query.PendingPipeline != "" {
+		candidates = s.snapshotPendingTriggers(&scope)
+	} else {
+		candidates = s.snapshotScanRows(meta, scope)
+	}
 	if err := ctx.Err(); err != nil {
 		return store.QueryPage{}, err
 	}
 	return buildScanPage(query, prepared, scope, candidates)
+}
+
+func (s *Store) snapshotPendingTriggers(scope *tenancy.Scope) []scanRow {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows := make([]scanRow, 0, len(s.state.pendingTriggers))
+	for index := range s.state.pendingTriggers {
+		entry := s.state.events[index]
+		if scope != nil && !scopeVisible(*scope, entry.Envelope.Scope) {
+			continue
+		}
+		rows = append(rows, scanRow{identity: string(entry.Envelope.ID), values: eventRowValues(entry)})
+	}
+	return rows
 }
 
 // buildScanPage filters, orders, pages and encodes one consistent candidate
