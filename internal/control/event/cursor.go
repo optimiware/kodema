@@ -18,6 +18,11 @@ type CursorPort interface {
 	Cursor(context.Context, tenancy.Scope) (uint64, error)
 }
 
+// CheckpointPort is implemented by stores with retention or sequence gaps.
+type CheckpointPort interface {
+	Checkpoint(context.Context, tenancy.Scope, uint64) error
+}
+
 // CredentialValidity reads the authoritative expiry of the principal's current
 // credential. A subscription grant may never outlive it; the caller still
 // revalidates the current credential and grant on every delivery and reconnect.

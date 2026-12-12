@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 
+	"github.com/optimiware/kodema/internal/adapter/store/units/eventcursor"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -37,6 +38,9 @@ var _ event.ReadPort = (*EventReader)(nil)
 // Read returns one committed-only, sequence-ordered page.
 func (reader *EventReader) Read(ctx context.Context, query event.ReadQuery) (event.ReadPage, error) {
 	if err := query.Validate(); err != nil {
+		return event.ReadPage{}, err
+	}
+	if err := eventcursor.Check(ctx, reader.scanner, query.Scope, query.AfterSequence); err != nil {
 		return event.ReadPage{}, err
 	}
 	wanted := make(map[event.Type]bool, len(query.Types))
