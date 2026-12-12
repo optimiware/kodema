@@ -860,66 +860,21 @@ func (adapter *Task) Start(ctx context.Context, unit thread.StartUnit) (thread.S
 	// so unauthorized callers receive 403 Forbidden). Every decision is pinned
 	// inside the atomic transaction via taskExpect + execution state locks.
 	isWriter := unit.Snapshot.WritesWorkRefEnabled()
-	if !replaying {
-		if curCols.purgedAt != nil {
-			return thread.StartResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("thread %q has been purged and cannot be reopened", unit.ThreadID))
-		}
-		activeWriter := curCols.writerExecutionID
-		if activeWriter == "" {
-			taskExpect["writer_execution_id"] = nil
-			if isWriter {
-				taskValues["writer_execution_id"] = string(unit.NewExecutionID)
-			}
-		} else if unit.CancelCommit != nil && unit.CancelCommit.ExecutionID == activeWriter {
-			// Restart is atomically superseding activeWriter in this transaction.
-			taskExpect["writer_execution_id"] = string(activeWriter)
-			if isWriter {
-				taskValues["writer_execution_id"] = string(unit.NewExecutionID)
-			} else {
-				// Superseding a writer with a non-writer clears writer_execution_id
-				// guarded on the cancelled writer.
-				taskValues["writer_execution_id"] = nil
-			}
-		} else {
-			writerRow, wErr := readRow(ctx, adapter.executor, unit.Owner, "executions", string(activeWriter))
-			if wErr != nil {
-				if class, ok := fault.ClassOf(wErr); !ok || class != fault.NotFound {
-					return thread.StartResult{}, wErr
-				}
-				// Stale pointer to missing execution row: replace/clear guarded on pointer.
-				taskExpect["writer_execution_id"] = string(activeWriter)
-				if isWriter {
-					taskValues["writer_execution_id"] = string(unit.NewExecutionID)
-				} else {
-					taskValues["writer_execution_id"] = nil
-				}
-			} else {
-				writerState := engine.ExecutionState(textValue(writerRow, "state"))
-				if !writerState.Terminal() {
-					// An active nonterminal writer owns this thread.
-					if isWriter {
-						return thread.StartResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("writer execution %q is already active on thread %q", activeWriter, unit.ThreadID))
-					}
-					// Parallel non-writer: keep writer_execution_id AND keep
-					// current_execution_id pointing to the active writer!
-					taskExpect["writer_execution_id"] = string(activeWriter)
-					taskValues["current_execution_id"] = string(activeWriter)
-				} else {
-					// Stale pointer to an already-terminal writer: pin its terminal
-					// state in the transaction and cleanly replace or clear.
-					taskExpect["writer_execution_id"] = string(activeWriter)
-					locks = append(locks, executionStateLock(activeWriter, writerState))
-					if isWriter {
-						taskValues["writer_execution_id"] = string(unit.NewExecutionID)
-					} else {
-						taskValues["writer_execution_id"] = nil
-					}
-				}
-			}
-		}
-	} else if isWriter {
-		taskValues["writer_execution_id"] = string(unit.NewExecutionID)
+	if !replaying && curCols.purgedAt != nil {
+		return thread.StartResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("thread %q has been purged and cannot be reopened", unit.ThreadID))
 	}
+	var supersededWriter id.ExecutionID
+	if unit.CancelCommit != nil {
+		supersededWriter = unit.CancelCommit.ExecutionID
+	}
+	writerLocks, err := adapter.planWriterAdmission(
+		ctx, unit.Owner, unit.ThreadID, curCols.writerExecutionID, supersededWriter,
+		unit.NewExecutionID, isWriter, replaying, taskExpect, taskValues,
+	)
+	if err != nil {
+		return thread.StartResult{}, err
+	}
+	locks = append(locks, writerLocks...)
 	writes = append(writes, taskWrite(unit.ThreadID, taskExpect, taskValues))
 	locks = append(locks, taskLock(unit.ThreadID, taskExpect))
 	locks = append(locks, authority...)
@@ -1170,6 +1125,76 @@ func (adapter *Task) currentExecutionPointer(ctx context.Context, scope tenancy.
 	return columns.currentExecution, nil
 }
 
+// planWriterAdmission enforces the single-active-writer invariant for an
+// admitted thread execution (Start, Restart, or Reply) by updating taskExpect
+// and taskValues, and returning any execution-state locks required to pin a
+// stale terminal writer pointer inside the atomic store unit.
+func (adapter *Task) planWriterAdmission(
+	ctx context.Context,
+	scope tenancy.Scope,
+	threadID id.ThreadID,
+	activeWriter id.ExecutionID,
+	supersededWriter id.ExecutionID,
+	newExecutionID id.ExecutionID,
+	isWriter bool,
+	replaying bool,
+	taskExpect map[string]any,
+	taskValues map[string]any,
+) ([]store.Lock, error) {
+	if replaying {
+		if isWriter {
+			taskValues["writer_execution_id"] = string(newExecutionID)
+		}
+		return nil, nil
+	}
+	if activeWriter == "" {
+		taskExpect["writer_execution_id"] = nil
+		if isWriter {
+			taskValues["writer_execution_id"] = string(newExecutionID)
+		}
+		return nil, nil
+	}
+	setOrClear := func() {
+		taskExpect["writer_execution_id"] = string(activeWriter)
+		if isWriter {
+			taskValues["writer_execution_id"] = string(newExecutionID)
+		} else {
+			taskValues["writer_execution_id"] = nil
+		}
+	}
+	if supersededWriter != "" && supersededWriter == activeWriter {
+		// Restart is atomically superseding activeWriter in this transaction;
+		// superseding a writer with a non-writer clears writer_execution_id.
+		setOrClear()
+		return nil, nil
+	}
+	writerRow, wErr := readRow(ctx, adapter.executor, scope, "executions", string(activeWriter))
+	if wErr != nil {
+		if class, ok := fault.ClassOf(wErr); !ok || class != fault.NotFound {
+			return nil, wErr
+		}
+		// Stale pointer to missing execution row: replace/clear guarded on pointer.
+		setOrClear()
+		return nil, nil
+	}
+	writerState := engine.ExecutionState(textValue(writerRow, "state"))
+	if !writerState.Terminal() {
+		// An active nonterminal writer owns this thread.
+		if isWriter {
+			return nil, fault.New(fault.VersionConflict, fmt.Sprintf("writer execution %q is already active on thread %q", activeWriter, threadID))
+		}
+		// Parallel non-writer: keep writer_execution_id AND keep
+		// current_execution_id pointing to the active writer.
+		taskExpect["writer_execution_id"] = string(activeWriter)
+		taskValues["current_execution_id"] = string(activeWriter)
+		return nil, nil
+	}
+	// Stale pointer to an already-terminal writer: pin its terminal state
+	// in the transaction and cleanly replace or clear.
+	setOrClear()
+	return []store.Lock{executionStateLock(activeWriter, writerState)}, nil
+}
+
 // Reply applies one complete reply commit unit: answer, reopen, cleared
 // question, and—when a pipeline is selected—exactly one fresh queued execution.
 func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.ReplyResult, error) {
@@ -1282,48 +1307,14 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 		taskValues["pipeline_id"] = string(unit.PipelineID)
 		taskValues["current_execution_id"] = string(unit.NewExecutionID)
 		taskValues["execution_history"] = historyValue
-		isWriter := unit.Snapshot.WritesWorkRefEnabled()
-		if !replaying {
-			activeWriter := columns.writerExecutionID
-			if activeWriter == "" {
-				taskExpect["writer_execution_id"] = nil
-				if isWriter {
-					taskValues["writer_execution_id"] = string(unit.NewExecutionID)
-				}
-			} else {
-				writerRow, wErr := readRow(ctx, adapter.executor, unit.Owner, "executions", string(activeWriter))
-				if wErr != nil {
-					if class, ok := fault.ClassOf(wErr); !ok || class != fault.NotFound {
-						return thread.ReplyResult{}, wErr
-					}
-					taskExpect["writer_execution_id"] = string(activeWriter)
-					if isWriter {
-						taskValues["writer_execution_id"] = string(unit.NewExecutionID)
-					} else {
-						taskValues["writer_execution_id"] = nil
-					}
-				} else {
-					writerState := engine.ExecutionState(textValue(writerRow, "state"))
-					if !writerState.Terminal() {
-						if isWriter {
-							return thread.ReplyResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("writer execution %q is already active on thread %q", activeWriter, unit.ThreadID))
-						}
-						taskExpect["writer_execution_id"] = string(activeWriter)
-						taskValues["current_execution_id"] = string(activeWriter)
-					} else {
-						taskExpect["writer_execution_id"] = string(activeWriter)
-						locks = append(locks, executionStateLock(activeWriter, writerState))
-						if isWriter {
-							taskValues["writer_execution_id"] = string(unit.NewExecutionID)
-						} else {
-							taskValues["writer_execution_id"] = nil
-						}
-					}
-				}
-			}
-		} else if isWriter {
-			taskValues["writer_execution_id"] = string(unit.NewExecutionID)
+		writerLocks, err := adapter.planWriterAdmission(
+			ctx, unit.Owner, unit.ThreadID, columns.writerExecutionID, "",
+			unit.NewExecutionID, unit.Snapshot.WritesWorkRefEnabled(), replaying, taskExpect, taskValues,
+		)
+		if err != nil {
+			return thread.ReplyResult{}, err
 		}
+		locks = append(locks, writerLocks...)
 		locks = append(locks, pipelineLock(unit.PipelineID, unit.ExpectedPipelineVersion))
 	}
 	// Mark matching open scoped thread_handoffs row answered if present.

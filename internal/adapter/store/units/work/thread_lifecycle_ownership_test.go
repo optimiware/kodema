@@ -456,3 +456,96 @@ func TestThreadCancel_RefusesUncoveredNonterminalExecution(t *testing.T) {
 		t.Fatalf("states after cancel = (writer=%v, reader=%v); want both cancelled", wRow.Values["state"], rRow.Values["state"])
 	}
 }
+
+func TestThreadWriterOwnership_ReplyRespectsActiveAndStaleWriters(t *testing.T) {
+	ctx := context.Background()
+
+	seedWaitingWithWriter := func(t *testing.T, f *fixture, scope tenancy.Scope, writerID id.ExecutionID, writerState engine.ExecutionState) {
+		t.Helper()
+		f.seedPipeline(t, scope, testPipeline, "build", []byte("kind: Pipeline\n"), 1)
+		f.createTask(t, scope, testTask)
+		f.startTask(t, scope, testTask, 1, writerID)
+		if writerState != engine.ExecutionQueued {
+			if _, err := f.store.Execute(ctx, scope, store.Unit{
+				Writes: []store.Write{{
+					Table:         "executions",
+					ID:            string(writerID),
+					ExpectVersion: 1,
+					Values:        map[string]any{"state": string(writerState)},
+				}},
+			}); err != nil {
+				t.Fatalf("update writer state: %v", err)
+			}
+		}
+		assignment, err := jsonColumn(request.Assignment{Kind: request.AssignmentRole, Role: tenancy.RoleOperator})
+		if err != nil {
+			t.Fatalf("encode assignment: %v", err)
+		}
+		if _, err := f.store.Execute(ctx, scope, store.Unit{
+			Writes: []store.Write{taskWrite(testTask, map[string]any{"lifecycle_version": int64(2)}, map[string]any{
+				"state":               string(thread.StateWaiting),
+				"lifecycle_version":   int64(3),
+				"writer_execution_id": string(writerID),
+				"question_id":         "question-1",
+				"question_body":       "Need answer",
+				"question_assignment": assignment,
+				"question_version":    int64(1),
+				"question_asked_by":   string(testPrincipal),
+				"question_at":         testNow,
+			})},
+		}); err != nil {
+			t.Fatalf("seed waiting thread: %v", err)
+		}
+	}
+
+	t.Run("active nonterminal writer blocks writer reply", func(t *testing.T) {
+		f := newFixture(t)
+		scope := testScope()
+		seedWaitingWithWriter(t, f, scope, "exec-active-writer", engine.ExecutionRunning)
+
+		unit := f.replyUnit(scope, testTask, "exec-reply-writer", 3, 1, 1, f.receipt("thread.reply", "reply-blocked", contentHashA))
+		if _, err := f.thread.Reply(ctx, unit); err == nil {
+			t.Fatal("Reply succeeded while an active nonterminal writer existed")
+		} else if class, ok := fault.ClassOf(err); !ok || class != fault.VersionConflict || !strings.Contains(err.Error(), "exec-active-writer") {
+			t.Fatalf("Reply err = %v; want version_conflict naming exec-active-writer", err)
+		}
+	})
+
+	t.Run("parallel non-writer reply preserves active writer and current pointer", func(t *testing.T) {
+		f := newFixture(t)
+		scope := testScope()
+		seedWaitingWithWriter(t, f, scope, "exec-active-writer", engine.ExecutionRunning)
+
+		unit := f.replyUnit(scope, testTask, "exec-reply-reader", 3, 1, 1, f.receipt("thread.reply", "reply-reader", contentHashB))
+		unit.Snapshot = nonWriterSnapshot([]byte("kind: Pipeline\nversion: 1\n"))
+		if _, err := f.thread.Reply(ctx, unit); err != nil {
+			t.Fatalf("parallel non-writer Reply: %v", err)
+		}
+		got, err := f.thread.Get(ctx, scope, testTask)
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		if got.WriterExecutionID != "exec-active-writer" || got.CurrentExecution != "exec-active-writer" {
+			t.Fatalf("pointers = (writer=%q, current=%q); want (exec-active-writer, exec-active-writer)", got.WriterExecutionID, got.CurrentExecution)
+		}
+	})
+
+	t.Run("stale terminal writer pointer is cleared by non-writer reply", func(t *testing.T) {
+		f := newFixture(t)
+		scope := testScope()
+		seedWaitingWithWriter(t, f, scope, "exec-terminal-writer", engine.ExecutionSucceeded)
+
+		unit := f.replyUnit(scope, testTask, "exec-reply-reader-2", 3, 1, 1, f.receipt("thread.reply", "reply-stale-clear", contentHashB))
+		unit.Snapshot = nonWriterSnapshot([]byte("kind: Pipeline\nversion: 1\n"))
+		if _, err := f.thread.Reply(ctx, unit); err != nil {
+			t.Fatalf("non-writer Reply over stale terminal writer: %v", err)
+		}
+		got, err := f.thread.Get(ctx, scope, testTask)
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		if got.WriterExecutionID != "" || got.CurrentExecution != "exec-reply-reader-2" {
+			t.Fatalf("pointers = (writer=%q, current=%q); want ('', exec-reply-reader-2)", got.WriterExecutionID, got.CurrentExecution)
+		}
+	})
+}
