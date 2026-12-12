@@ -177,6 +177,20 @@ func TestReadinessRequiresStartedAndNotClosing(t *testing.T) {
 	}
 }
 
+func TestReadinessRechecksShutdownAfterDependencies(t *testing.T) {
+	var closing atomic.Bool
+	handler := newHealthHandler(t, httpapi.HealthConfig{
+		Inner: &healthDelegate{}, Started: alwaysStarted, Closing: closing.Load, Timeout: time.Second,
+		Checks: []httpapi.ReadinessCheck{func(context.Context) error {
+			closing.Store(true)
+			return nil
+		}},
+	})
+	if got := healthCall(t, handler, http.MethodGet, httpapi.ReadinessPath); got.Code != http.StatusServiceUnavailable {
+		t.Fatalf("readyz during shutdown = %d; want 503", got.Code)
+	}
+}
+
 func TestReadinessFailsWhenAnyCheckFails(t *testing.T) {
 	const checks = 3
 	for failing := range checks {

@@ -185,12 +185,12 @@ export function useAuthSession(): AuthSessionState {
   );
 
   useEffect(() => {
-    let active = true;
+    const requestId = ++probeRequestIdRef.current;
     const init = async () => {
       const desktop = window.kodemaDesktop;
       if (desktop) {
         const boot = await desktop.getBootstrap();
-        if (!active) return;
+        if (requestId !== probeRequestIdRef.current) return;
         setBootstrap(boot);
         setConfig(boot.config);
         const initClient = createAppKodemaClient({
@@ -201,11 +201,11 @@ export function useAuthSession(): AuthSessionState {
           setStatus("connecting");
           try {
             const identity = await initClient.get("/api/v1/whoami");
-            if (!active) return;
+            if (requestId !== probeRequestIdRef.current) return;
             setWhoami(identity);
             setStatus("connected");
           } catch (err) {
-            if (!active) return;
+            if (requestId !== probeRequestIdRef.current) return;
             setWhoami(null);
             setStatus("error");
             setErrorText(formatApiError(err));
@@ -217,18 +217,18 @@ export function useAuthSession(): AuthSessionState {
         void refreshDiscovery(initClient);
         try {
           const identity = await initClient.get("/api/v1/whoami");
-          if (!active) return;
+          if (requestId !== probeRequestIdRef.current) return;
           setWhoami(identity);
           setStatus("connected");
         } catch {
-          if (!active) return;
+          if (requestId !== probeRequestIdRef.current) return;
           setStatus("idle");
         }
       }
     };
     void init();
     return () => {
-      active = false;
+      probeRequestIdRef.current++;
     };
   }, [refreshDiscovery]);
 
@@ -383,6 +383,8 @@ export function useAuthSession(): AuthSessionState {
     } else {
       webTokenRef.current = null;
     }
+    // Discard any pending identity probe from before sign-out.
+    probeRequestIdRef.current++;
     setWhoami(null);
     setStatus("idle");
     setErrorText(null);

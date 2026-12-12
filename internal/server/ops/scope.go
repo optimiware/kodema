@@ -6,8 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"reflect"
-	"sync"
+	"strings"
 
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/identity"
@@ -54,22 +53,11 @@ func (RegistryPermissions) Permission(name authorize.OperationName) (authorize.E
 
 // Ownership is the one ownership boundary the router has: it resolves the
 // scope/targets of one call and admits an execution principal's current
-// authority. Both methods run on the same router invocation, so the resolver
-// records the operation for the request-local context value and the authority
-// port consumes it. The record is removed as soon as it is read, so no call can
-// observe another call's operation.
-//
-// The map is keyed by the context value the router passes to both ports. A
-// transport context is a per-request value (an HTTP or JSON-RPC request
-// context); a non-comparable context cannot be keyed, and admission then fails
-// closed instead of guessing.
+// authority. It holds no request-local state.
 type Ownership struct {
 	executions  ExecutionFactsReader
 	permissions ExecutionPermissionSource
 	scanner     store.Scanner
-
-	mu      sync.Mutex
-	pending map[context.Context]authorize.OperationName
 }
 
 // NewOwnership builds the scope resolver and execution authority.
@@ -87,7 +75,6 @@ func NewOwnership(executions ExecutionFactsReader, permissions ExecutionPermissi
 		executions:  executions,
 		permissions: permissions,
 		scanner:     scanner,
-		pending:     make(map[context.Context]authorize.OperationName),
 	}, nil
 }
 
@@ -145,19 +132,13 @@ func (ownership *Ownership) Resolve(ctx context.Context, principal authorize.Pri
 		return ops.Resolution{}, fault.New(fault.InternalFailure, "operation has an unknown scope kind")
 	}
 
-	if principal.Kind == identity.KindExecution {
-		ownership.bind(ctx, operation.Name)
-	}
 	return ops.Resolution{Scope: scope, Targets: targets}, nil
 }
 
-// Admit implements ops.ExecutionAuthority. It consumes the request-local
-// operation record the resolver bound, reads the current execution facts and
-// replaces the reader's validity marker with the registry permission. An
-// execution principal is never admitted without a bound operation, so a
-// missing record fails closed.
+// Admit replaces the reader's validity marker with the permission of the
+// resolved operation. Admission outside the router fails closed.
 func (ownership *Ownership) Admit(ctx context.Context, principal authorize.Principal) (authorize.AdmittedExecution, error) {
-	operation, ok := ownership.take(ctx)
+	operation, ok := ops.ExecutionOperation(ctx)
 	if !ok {
 		return authorize.AdmittedExecution{}, fault.New(fault.Forbidden,
 			"execution admission has no request-local operation")
@@ -177,38 +158,6 @@ func (ownership *Ownership) Admit(ctx context.Context, principal authorize.Princ
 	}
 	admitted.Permission = permission
 	return admitted, nil
-}
-
-// bind records the operation of one execution-principal request.
-func (ownership *Ownership) bind(ctx context.Context, name authorize.OperationName) {
-	if !keyable(ctx) {
-		return
-	}
-	ownership.mu.Lock()
-	defer ownership.mu.Unlock()
-	ownership.pending[ctx] = name
-}
-
-// take removes and returns the operation bound to the request context.
-func (ownership *Ownership) take(ctx context.Context) (authorize.OperationName, bool) {
-	if !keyable(ctx) {
-		return "", false
-	}
-	ownership.mu.Lock()
-	defer ownership.mu.Unlock()
-	name, ok := ownership.pending[ctx]
-	if ok {
-		delete(ownership.pending, ctx)
-	}
-	return name, ok
-}
-
-// keyable reports whether a context value can be used as a map key.
-func keyable(ctx context.Context) bool {
-	if ctx == nil {
-		return false
-	}
-	return reflect.TypeOf(ctx).Comparable()
 }
 
 // resourceTargetSpec pairs an ID-only route parameter with the project-owned
@@ -465,13 +414,7 @@ func routeFieldFromInput(call ops.Call, name string) string {
 	if !ok {
 		return ""
 	}
-	var field string
-	for _, param := range codec.RouteParams {
-		if param.Name == name {
-			field = param.Field
-			break
-		}
-	}
+	field := routeFieldOf(codec, name)
 	if field == "" {
 		return ""
 	}
@@ -492,8 +435,10 @@ func jsonField(raw json.RawMessage, path string) (string, bool) {
 	if err := json.Unmarshal(trimmed, &current); err != nil {
 		return "", false
 	}
-	segments := splitPath(path)
-	for index, segment := range segments {
+	for segment := range strings.SplitSeq(path, ".") {
+		if segment == "" {
+			continue
+		}
 		object, ok := current.(map[string]any)
 		if !ok {
 			return "", false
@@ -502,25 +447,7 @@ func jsonField(raw json.RawMessage, path string) (string, bool) {
 		if !ok {
 			return "", false
 		}
-		if index == len(segments)-1 {
-			value, ok := current.(string)
-			return value, ok
-		}
 	}
-	return "", false
-}
-
-// splitPath splits a dotted JSON field path.
-func splitPath(path string) []string {
-	var segments []string
-	start := 0
-	for index := 0; index <= len(path); index++ {
-		if index == len(path) || path[index] == '.' {
-			if index > start {
-				segments = append(segments, path[start:index])
-			}
-			start = index + 1
-		}
-	}
-	return segments
+	value, ok := current.(string)
+	return value, ok
 }

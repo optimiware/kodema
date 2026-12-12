@@ -232,49 +232,30 @@ type ThreadLiveOverflowEvent struct {
 // ThreadFramesPath returns the HTTP path for publishing to one task's live thread
 // room.
 func ThreadFramesPath(projectID, threadID string) (string, error) {
+	return threadPath(projectID, threadID, "/frames")
+}
+
+func threadPath(projectID, threadID, suffix string) (string, error) {
 	if !validID(projectID) {
 		return "", invalid("project_id is invalid")
 	}
 	if !validID(threadID) {
 		return "", invalid("thread_id is invalid")
 	}
-	return "/api/v1/projects/" + projectID + "/threads/" + threadID + "/frames", nil
+	return "/api/v1/projects/" + projectID + "/threads/" + threadID + suffix, nil
 }
 
 // ParseThreadFramesPath matches /api/v1/projects/{project}/threads/{thread}/frames
 // and returns the raw non-empty project and task path segments. Callers
 // authenticate before resolving or rejecting resource visibility.
 func ParseThreadFramesPath(path string) (projectID, threadID string, ok bool) {
-	if !strings.HasPrefix(path, "/api/v1/projects/") || !strings.HasSuffix(path, "/frames") {
-		return "", "", false
-	}
-	if strings.ContainsAny(path, "?#* ") {
-		return "", "", false
-	}
-	segments := strings.Split(strings.TrimPrefix(path, "/"), "/")
-	if len(segments) != 7 {
-		return "", "", false
-	}
-	if segments[0] != "api" || segments[1] != "v1" || segments[2] != "projects" ||
-		segments[4] != "threads" || segments[6] != "frames" {
-		return "", "", false
-	}
-	if segments[3] == "" || segments[5] == "" {
-		return "", "", false
-	}
-	return segments[3], segments[5], true
+	return parseThreadPath(path, "/frames")
 }
 
 // ThreadStreamPath returns the HTTP SSE stream path for one thread's live
 // stream.
 func ThreadStreamPath(projectID, threadID string) (string, error) {
-	if !validID(projectID) {
-		return "", invalid("project_id is invalid")
-	}
-	if !validID(threadID) {
-		return "", invalid("thread_id is invalid")
-	}
-	return "/api/v1/projects/" + projectID + "/threads/" + threadID + "/stream", nil
+	return threadPath(projectID, threadID, "/stream")
 }
 
 // ParseThreadStreamPath matches
@@ -282,24 +263,23 @@ func ThreadStreamPath(projectID, threadID string) (string, error) {
 // non-empty project and thread path segments. Callers authenticate before
 // resolving or rejecting resource visibility.
 func ParseThreadStreamPath(path string) (projectID, threadID string, ok bool) {
-	if !strings.HasPrefix(path, "/api/v1/projects/") || !strings.HasSuffix(path, "/stream") {
+	return parseThreadPath(path, "/stream")
+}
+
+func parseThreadPath(path, suffix string) (string, string, bool) {
+	path, ok := strings.CutSuffix(path, suffix)
+	if !ok {
 		return "", "", false
 	}
-	if strings.ContainsAny(path, "?#* ") {
+	slash := strings.LastIndexByte(path, '/')
+	if slash < 0 || slash == len(path)-1 || strings.ContainsAny(path[slash+1:], "?#* ") {
 		return "", "", false
 	}
-	segments := strings.Split(strings.TrimPrefix(path, "/"), "/")
-	if len(segments) != 7 {
+	project, ok := parseProjectPath(path[:slash], "/threads")
+	if !ok {
 		return "", "", false
 	}
-	if segments[0] != "api" || segments[1] != "v1" || segments[2] != "projects" ||
-		segments[4] != "threads" || segments[6] != "stream" {
-		return "", "", false
-	}
-	if segments[3] == "" || segments[5] == "" {
-		return "", "", false
-	}
-	return segments[3], segments[5], true
+	return project, path[slash+1:], true
 }
 
 // Validate checks the publish request against either the ephemeral live-frame

@@ -14,19 +14,17 @@ package memory
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
-	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 )
@@ -64,10 +62,7 @@ type preparedScanQuery struct {
 }
 
 // scanRow is one snapshotted committed row. Its values are already deep copies.
-type scanRow struct {
-	identity string
-	values   map[string]any
-}
+type scanRow map[string]any
 
 // scanCursor is the opaque keyset token. It carries the scope, table and
 // canonical order it was produced for, plus the order-column values of the last
@@ -132,7 +127,7 @@ func (s *Store) snapshotPendingTriggers(scope *tenancy.Scope) []scanRow {
 		if scope != nil && !scopeVisible(*scope, entry.Envelope.Scope) {
 			continue
 		}
-		rows = append(rows, scanRow{identity: string(entry.Envelope.ID), values: eventRowValues(entry)})
+		rows = append(rows, eventRowValues(entry))
 	}
 	return rows
 }
@@ -141,24 +136,15 @@ func (s *Store) snapshotPendingTriggers(scope *tenancy.Scope) []scanRow {
 // snapshot. The scope is carried only by the opaque cursor binding; the
 // candidates were already scope-filtered when the snapshot was taken.
 func buildScanPage(query store.ScanQuery, prepared *preparedScanQuery, scope tenancy.Scope, candidates []scanRow) (store.QueryPage, error) {
-	filtered := make([]scanRow, 0, len(candidates))
+	filtered := candidates[:0]
 	for _, row := range candidates {
-		if prepared.matches(row.values) {
+		if prepared.matches(row) && (prepared.cursor == nil || scanRowAfterCursor(row, prepared.terms, prepared.cursor.Key)) {
 			filtered = append(filtered, row)
 		}
 	}
-	sort.SliceStable(filtered, func(left, right int) bool {
-		return compareScanRows(filtered[left], filtered[right], prepared.terms) < 0
+	slices.SortStableFunc(filtered, func(left, right scanRow) int {
+		return compareScanRows(left, right, prepared.terms)
 	})
-	if prepared.cursor != nil {
-		after := make([]scanRow, 0, len(filtered))
-		for _, row := range filtered {
-			if scanRowAfterCursor(row, prepared.terms, prepared.cursor.Key) {
-				after = append(after, row)
-			}
-		}
-		filtered = after
-	}
 
 	page := store.QueryPage{}
 	if len(filtered) > query.Limit {
@@ -167,7 +153,7 @@ func buildScanPage(query store.ScanQuery, prepared *preparedScanQuery, scope ten
 	}
 	page.Rows = make([]store.Row, 0, len(filtered))
 	for _, row := range filtered {
-		page.Rows = append(page.Rows, store.Row{Table: query.Table, Values: copyValues(row.values)})
+		page.Rows = append(page.Rows, store.Row{Table: query.Table, Values: row})
 	}
 	if page.HasMore {
 		next, err := encodeScanCursor(scope, query.Table, prepared.terms, filtered[len(filtered)-1])
@@ -301,41 +287,28 @@ func (s *Store) snapshotScanRowsInScope(meta *tableMeta, scope *tenancy.Scope) [
 			if scope != nil && !scopeVisible(*scope, committed.Envelope.Scope) {
 				continue
 			}
-			rows = append(rows, scanRow{
-				identity: string(committed.Envelope.ID),
-				values:   eventRowValues(committed),
-			})
+			rows = append(rows, eventRowValues(committed))
 		}
 	case "audit":
 		for _, audit := range s.state.audits {
 			if scope != nil && !scopeVisible(*scope, audit.Scope) {
 				continue
 			}
-			rows = append(rows, scanRow{
-				identity: string(audit.ID),
-				values:   auditRowValues(audit),
-			})
+			rows = append(rows, auditRowValues(audit))
 		}
 	case "receipts":
-		for key, record := range s.state.receipts {
-			rowScope := tenancy.Scope{TenantID: record.Key.TenantID, ProjectID: record.Key.ProjectID}
-			if scope != nil && !scopeVisible(*scope, rowScope) {
+		for _, record := range s.state.receipts {
+			if scope != nil && !scopeVisible(*scope, record.scope()) {
 				continue
 			}
-			rows = append(rows, scanRow{
-				identity: string(record.ID),
-				values:   receiptRowValues(record, s.state.receiptCompleted[key]),
-			})
+			rows = append(rows, receiptRowValues(record))
 		}
 	default:
 		for identity, values := range s.state.rows[meta.table.Name] {
 			if scope != nil && !rowVisible(meta, *scope, identity, values, false) {
 				continue
 			}
-			rows = append(rows, scanRow{
-				identity: identity,
-				values:   materializeValues(meta, values),
-			})
+			rows = append(rows, materializeValues(meta, values))
 		}
 	}
 	return rows
@@ -345,46 +318,38 @@ func (s *Store) snapshotScanRowsInScope(meta *tableMeta, scope *tenancy.Scope) [
 // defensive copy: the retained result body and snapshot digest are never
 // aliased. completed_at is the durable completion marker that pairs with a
 // non-NULL result.
-func receiptRowValues(record receipt.Record, completed bool) map[string]any {
+func receiptRowValues(record storedReceipt) map[string]any {
+	digest, _ := store.ContentHashBytes(record.ContentHash) // Validated before commit.
 	values := map[string]any{
 		"id":              string(record.ID),
 		"tenant_id":       string(record.Key.TenantID),
-		"project_id":      projectValue(tenancy.Scope{TenantID: record.Key.TenantID, ProjectID: record.Key.ProjectID}),
+		"project_id":      projectValue(record.scope()),
 		"principal_id":    string(record.Key.PrincipalID),
 		"operation":       record.Key.Operation,
 		"caller_key":      record.Key.CallerKey,
-		"content_sha256":  decodeReceiptHash(record.ContentHash),
-		"result":          copyBytes(record.Result),
+		"content_sha256":  digest,
+		"result":          nil,
 		"completed_at":    nil,
 		"execution_id":    nullableString(string(record.ExecutionID)),
 		"snapshot_sha256": nil,
 		"created_at":      record.At,
 	}
-	if completed {
-		values["completed_at"] = record.At
+	if record.Result != nil {
+		values["result"] = bytes.Clone(record.Result)
+	}
+	if !record.completedAt.IsZero() {
+		values["completed_at"] = record.completedAt
 	}
 	if record.SnapshotHash != nil {
-		digest := *record.SnapshotHash
-		values["snapshot_sha256"] = copyBytes(digest[:])
+		values["snapshot_sha256"] = bytes.Clone(record.SnapshotHash[:])
 	}
 	return values
-}
-
-// decodeReceiptHash turns the durable sha256 fingerprint into its bytea value.
-func decodeReceiptHash(value string) []byte {
-	const prefix = "sha256:"
-	if strings.HasPrefix(value, prefix) {
-		if decoded, err := hex.DecodeString(value[len(prefix):]); err == nil {
-			return decoded
-		}
-	}
-	return []byte(value)
 }
 
 // compareScanRows compares two snapshotted rows by the canonical terms.
 func compareScanRows(left, right scanRow, terms []scanTerm) int {
 	for _, term := range terms {
-		comparison := compareScanValues(term.column, left.values[term.column.Name], right.values[term.column.Name])
+		comparison := compareScanValues(term.column, left[term.column.Name], right[term.column.Name])
 		if comparison == 0 {
 			continue
 		}
@@ -400,7 +365,7 @@ func compareScanRows(left, right scanRow, terms []scanTerm) int {
 // descending term reverses only its own comparison.
 func scanRowAfterCursor(row scanRow, terms []scanTerm, key []any) bool {
 	for index, term := range terms {
-		comparison := compareScanValues(term.column, row.values[term.column.Name], key[index])
+		comparison := compareScanValues(term.column, row[term.column.Name], key[index])
 		if comparison == 0 {
 			continue
 		}
@@ -433,25 +398,9 @@ func compareScanValues(column store.Column, left, right any) int {
 	case string:
 		return strings.Compare(typed, rightValue.(string))
 	case int64:
-		other := rightValue.(int64)
-		switch {
-		case typed < other:
-			return -1
-		case typed > other:
-			return 1
-		default:
-			return 0
-		}
+		return cmp.Compare(typed, rightValue.(int64))
 	case time.Time:
-		other := rightValue.(time.Time)
-		switch {
-		case typed.Before(other):
-			return -1
-		case typed.After(other):
-			return 1
-		default:
-			return 0
-		}
+		return typed.Compare(rightValue.(time.Time))
 	case []byte:
 		return bytes.Compare(typed, rightValue.([]byte))
 	case bool:
@@ -588,7 +537,7 @@ func encodeScanCursor(scope tenancy.Scope, table string, terms []scanTerm, row s
 	}
 	for _, term := range terms {
 		cursor.Order = append(cursor.Order, scanCursorOrder{Column: term.column.Name, Desc: term.desc})
-		cursor.Key = append(cursor.Key, row.values[term.column.Name])
+		cursor.Key = append(cursor.Key, row[term.column.Name])
 	}
 	data, err := json.Marshal(cursor)
 	if err != nil {

@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/fault"
@@ -51,11 +50,10 @@ func (transport *HTTPTransport) RenderPipeline(ctx context.Context, request api.
 	if err != nil {
 		return api.PipelineRenderResult{}, fault.New(fault.InvalidInput, err.Error())
 	}
-	retry := transport.Retry
-	if retry.MaxAttempts <= 0 {
-		retry = RetryPolicy{MaxAttempts: 1, BaseDelay: defaultStreamBaseDly, MaxDelay: defaultStreamMaxDly}
-	} else if err := retry.Validate(); err != nil {
-		return api.PipelineRenderResult{}, fault.New(fault.InvalidInput, err.Error())
+	if transport.Retry.MaxAttempts > 0 {
+		if err := transport.Retry.Validate(); err != nil {
+			return api.PipelineRenderResult{}, fault.New(fault.InvalidInput, err.Error())
+		}
 	}
 
 	body, err := json.Marshal(request)
@@ -69,90 +67,24 @@ func (transport *HTTPTransport) RenderPipeline(ctx context.Context, request api.
 	target.Path = strings.TrimRight(base.Path, "/") + path
 	target.RawPath = ""
 
-	now := time.Now
-	if transport.Now != nil {
-		now = transport.Now
+	data, err := transport.sendJSON(ctx, jsonRequest{
+		method: http.MethodPost, target: &target, body: body, limit: api.MaxYAMLRequestBytes,
+	})
+	if err != nil {
+		return api.PipelineRenderResult{}, err
 	}
-	maxResp := transport.MaxResponseBytes
-	if maxResp <= 0 {
-		maxResp = api.MaxYAMLRequestBytes
+	var decoded api.PipelineRenderResult
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decoded); err != nil {
+		return api.PipelineRenderResult{}, fault.New(fault.InternalFailure, "the pipeline render response is malformed")
 	}
-
-	var lastErr error
-	for attempt := 1; attempt <= retry.MaxAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return api.PipelineRenderResult{}, err
-		}
-		header, err := Bearer(ctx, transport.Source, now())
-		if err != nil {
-			return api.PipelineRenderResult{}, err
-		}
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(body))
-		if err != nil {
-			return api.PipelineRenderResult{}, fault.New(fault.InternalFailure, "cannot build the pipeline render request")
-		}
-		httpReq.Header.Set("Content-Type", api.MediaType)
-		httpReq.Header.Set("Accept", api.MediaType)
-		httpReq.Header.Set("Authorization", header)
-		httpReq.ContentLength = int64(len(body))
-
-		resp, err := transport.RoundTripper.RoundTrip(httpReq)
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return api.PipelineRenderResult{}, ctxErr
-			}
-			lastErr = fault.New(fault.DependencyUnavailable, "the public endpoint is unavailable")
-			if attempt == retry.MaxAttempts {
-				return api.PipelineRenderResult{}, lastErr
-			}
-			if err := wait(ctx, transport.Sleep, retry, attempt); err != nil {
-				return api.PipelineRenderResult{}, err
-			}
-			continue
-		}
-
-		data, readErr := readBounded(resp.Body, maxResp)
-		_ = resp.Body.Close()
-		if readErr != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return api.PipelineRenderResult{}, ctxErr
-			}
-			return api.PipelineRenderResult{}, fault.New(fault.InternalFailure, "the pipeline render response is unreadable or oversized")
-		}
-		if resp.StatusCode == api.HTTPStatusSuccess {
-			var decoded api.PipelineRenderResult
-			decoder := json.NewDecoder(bytes.NewReader(data))
-			decoder.DisallowUnknownFields()
-			if err := decoder.Decode(&decoded); err != nil {
-				return api.PipelineRenderResult{}, fault.New(fault.InternalFailure, "the pipeline render response is malformed")
-			}
-			var extra any
-			if err := decoder.Decode(&extra); err != io.EOF {
-				return api.PipelineRenderResult{}, fault.New(fault.InternalFailure, "the pipeline render response contains trailing data")
-			}
-			if err := decoded.Validate(); err != nil {
-				return api.PipelineRenderResult{}, fault.New(fault.InternalFailure, "the pipeline render response is invalid")
-			}
-			return decoded, nil
-		}
-
-		public, err := decodeError(data)
-		if err != nil {
-			return api.PipelineRenderResult{}, fault.New(fault.InternalFailure, "the response is not a valid public error")
-		}
-		class, ok := fault.ClassFor(fault.Code(public.Code))
-		if !ok {
-			return api.PipelineRenderResult{}, fault.New(fault.InternalFailure, "the response code is not a public code")
-		}
-		failure := fault.New(class, public.Message)
-		lastErr = failure
-		// Render is read-only/idempotent, so transient unavailability may retry.
-		if !RetryAllowed(fault.Code(public.Code), false, false) || attempt == retry.MaxAttempts {
-			return api.PipelineRenderResult{}, failure
-		}
-		if err := wait(ctx, transport.Sleep, retry, attempt); err != nil {
-			return api.PipelineRenderResult{}, err
-		}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return api.PipelineRenderResult{}, fault.New(fault.InternalFailure, "the pipeline render response contains trailing data")
 	}
-	return api.PipelineRenderResult{}, lastErr
+	if err := decoded.Validate(); err != nil {
+		return api.PipelineRenderResult{}, fault.New(fault.InternalFailure, "the pipeline render response is invalid")
+	}
+	return decoded, nil
 }

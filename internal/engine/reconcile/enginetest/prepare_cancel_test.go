@@ -244,12 +244,6 @@ func cancelledIssuedExecution(executionID, workspaceID string) (kernel.Execution
 	return execution, identityFor(execution.ID, build)
 }
 
-// waitWitnessGate is waitGate's local-name-free twin for the shared gatedState.
-func waitWitnessGate(t *testing.T, gate *gatedState, ctx context.Context) {
-	t.Helper()
-	waitGate(t, gate, ctx)
-}
-
 // ---------------------------------------------------------------------------
 // The witness is persisted before removal
 // ---------------------------------------------------------------------------
@@ -331,6 +325,33 @@ func assertWitnessAtRemove(t *testing.T, persisted kernel.Execution, identity en
 	if !action.Container.Observation.ProofOfNonexecution() {
 		t.Fatalf("Remove ran before the never-started witness was durable: observation=%+v",
 			action.Container.Observation)
+	}
+}
+
+// No competing reconciler commits expiry while Prepare consumes the timeout.
+func TestPrepareReachesDeadlineBeforeStart(t *testing.T) {
+	build := containerAction("act-build", "build", 0, time.Minute)
+	h := newHarness(t, newExecution("exec-slow-prepare", "ws-slow-prepare", build))
+	runtime := newPrepareCancelRuntime(h.runtime)
+	runtime.afterPrepare = func(context.Context) { h.fixture.Clock.Advance(time.Minute) }
+	probe := newProbeRuntime(runtime)
+	probe.beforeRemove = func(r engine.RemoveRequest) {
+		assertWitnessAtRemove(t, h.load(), r.Identity)
+		if stops := h.fixture.Store.PendingStops(); len(stops) != 0 {
+			t.Fatalf("unexpected stop intent for unstarted workload: %v", stops)
+		}
+	}
+	h.engine = engine.New(h.fixture.State, probe, h.fixture.Workspace, h.fixture.Clock)
+
+	result := h.reconcile()
+	if _, starts, observes, stops, removes := runtime.counts(); starts != 0 || observes != 0 || stops != 0 || removes != 1 {
+		t.Fatalf("start/observe/stop/remove = %d/%d/%d/%d, want 0/0/0/1", starts, observes, stops, removes)
+	}
+	if result.State != kernel.ExecutionFailed || result.Failure == nil || result.Failure.Kind != kernel.FailureTimeout {
+		t.Fatalf("outcome = %q/%+v, want timeout", result.State, result.Failure)
+	}
+	if result.Cleanup.State != kernel.CleanupComplete || !h.fixture.Workspace.IsReleased(h.workspaceID) {
+		t.Fatalf("cleanup incomplete: %+v", result.Cleanup)
 	}
 }
 
@@ -504,7 +525,7 @@ func TestPrepareCancellationProofConflictRetainsLocalWitness(t *testing.T) {
 	waitPrepared(t, prepared, ctx)
 	h.cancel(flow.CancelRequested)
 	close(resume)
-	waitWitnessGate(t, gate, ctx)
+	waitGate(t, gate, ctx)
 
 	// A competing cleanup progress commit wins the boundary while the witness
 	// commit is blocked.
@@ -735,8 +756,8 @@ func commitSuccessorDuringPrepare(t *testing.T, h *harness) engine.EffectIdentit
 // first controller is inside Prepare for K1, a second controller observes K1 as
 // never started, retires it and commits the replacement identity K2, which then
 // becomes issued. A cancellation that wins afterwards settles the execution as
-// cancelled with an issued launch marker, which is also the shape
-// prepareWitnessApplies accepts. Only the workload and idempotency identity
+// cancelled with an issued launch marker, which could otherwise accept a
+// witness. Only the workload and idempotency identity
 // separate K1 from K2, so without that comparison the stale invocation writes
 // NeverStarted onto K2's action; cleanup then skips Observe and Stop for an
 // attempt that may have started and removes it without confirmed stop. This

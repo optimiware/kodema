@@ -187,8 +187,9 @@ func TestToolResultsAreBounded(t *testing.T) {
 		{ToolCalls: []agent.ToolRequest{toolCall("repo.read", `{}`)}, Usage: agent.Usage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2}, FinishReason: "tool_calls"},
 		stopResponse("done", 1, 1),
 	}}
+	prefix := strings.Repeat("x", agent.MaxToolResultBytes-1)
 	tool := &fakeTool{results: map[string]agent.ToolResult{
-		"repo.read": {Name: "repo.read", Content: strings.Repeat("x", agent.MaxToolResultBytes+64)},
+		"repo.read": {Name: "repo.read", Content: prefix + "界"},
 	}}
 	runtime := newTestRuntime(t, agent.RuntimeConfig{
 		Model: model, Tools: tool, Checkpoints: newFakeCheckpoints(),
@@ -209,8 +210,8 @@ func TestToolResultsAreBounded(t *testing.T) {
 			continue
 		}
 		seenToolResult = true
-		if len(message.Content) > agent.MaxToolResultBytes {
-			t.Fatalf("tool result in conversation is %d bytes; bound is %d", len(message.Content), agent.MaxToolResultBytes)
+		if message.Content != prefix {
+			t.Fatalf("tool result did not stop at the last complete rune: got %d bytes, want %d", len(message.Content), len(prefix))
 		}
 	}
 	if !seenToolResult {

@@ -140,6 +140,12 @@ func TestJWKSProviderFailuresAreDependencyUnavailable(t *testing.T) {
 		{"malformed_json", func(config *testConfig) {
 			config.httpClient = &http.Client{Transport: roundTripFunc(staticJSON("not-json"))}
 		}},
+		{"missing_keys", func(config *testConfig) {
+			config.httpClient = &http.Client{Transport: roundTripFunc(staticJSON(`{}`))}
+		}},
+		{"null_key", func(config *testConfig) {
+			config.httpClient = &http.Client{Transport: roundTripFunc(staticJSON(`{"keys":[null]}`))}
+		}},
 		{"oversized_body", func(config *testConfig) {
 			config.maxJWKSBytes = 64
 			body := strings.Repeat(" ", 65) + `{"keys":[]}`
@@ -447,7 +453,8 @@ func TestJWKSCanceledSoloFlightDoesNotPoisonSubsequentHealthyCaller(t *testing.T
 			// second caller completes, ensuring the second caller could only
 			// succeed by starting a fresh flight.
 			<-firstRelease
-			return nil, req.Context().Err()
+			// A late response can still arrive after cancellation.
+			return jsonResponse(`{"keys":[]}`, http.StatusOK), nil
 		}
 		return jsonResponse(validBody, http.StatusOK), nil
 	})}
@@ -461,6 +468,10 @@ func TestJWKSCanceledSoloFlightDoesNotPoisonSubsequentHealthyCaller(t *testing.T
 	}()
 
 	<-firstEntered
+	concrete := verifier.(*Verifier)
+	concrete.mu.Lock()
+	firstDone := concrete.inflight.done
+	concrete.mu.Unlock()
 	cancel1()
 	requireFaultClass(t, <-err1, fault.DependencyUnavailable)
 
@@ -471,6 +482,10 @@ func TestJWKSCanceledSoloFlightDoesNotPoisonSubsequentHealthyCaller(t *testing.T
 		t.Fatalf("healthy caller after canceled solo flight failed: %v", err)
 	}
 	close(firstRelease)
+	<-firstDone
+	if _, err := verifyRequest(verifier, token, now); err != nil {
+		t.Fatalf("cached verification after late response: %v", err)
+	}
 
 	mu.Lock()
 	totalCalls := calls

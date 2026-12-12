@@ -597,7 +597,6 @@ export function reconcileFrames(
     : [incoming as ThreadFrame | ReconciledThreadFrame];
 
   const committedById = new Map<string, ReconciledThreadFrame>();
-  const pendingOrder: string[] = [];
   const pendingById = new Map<string, ReconciledThreadFrame>();
 
   const ingest = (raw: ReconciledThreadFrame) => {
@@ -613,9 +612,7 @@ export function reconcileFrames(
       return;
     }
 
-    if (!pendingById.has(raw.id)) {
-      pendingOrder.push(raw.id);
-    }
+    // Updating an existing Map entry preserves its original insertion order.
     pendingById.set(raw.id, { ...raw, pending: true });
   };
 
@@ -636,15 +633,7 @@ export function reconcileFrames(
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
 
-  const pending: ReconciledThreadFrame[] = [];
-  for (const id of pendingOrder) {
-    const item = pendingById.get(id);
-    if (item && !committedById.has(id)) {
-      pending.push(item);
-    }
-  }
-
-  return [...committed, ...pending];
+  return [...committed, ...pendingById.values()];
 }
 
 // ---------------------------------------------------------------------------

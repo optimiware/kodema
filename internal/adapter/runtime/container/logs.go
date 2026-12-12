@@ -2,7 +2,6 @@ package container
 
 import (
 	"errors"
-	"sort"
 
 	"github.com/optimiware/kodema/internal/engine/reconcile"
 	"github.com/optimiware/kodema/internal/fault"
@@ -28,91 +27,8 @@ func ValidateLogsRequest(request reconcile.LogsRequest) error {
 	return nil
 }
 
-// SortRedactionValues returns all non-empty values ordered longest first (with
-// lexicographic tie-break) so a shorter value cannot partially obscure a longer
-// one.
-func SortRedactionValues(values []string) []string {
-	filtered := make([]string, 0, len(values))
-	for _, value := range values {
-		if value == "" {
-			continue
-		}
-		filtered = append(filtered, value)
-	}
-	sort.Slice(filtered, func(left, right int) bool {
-		if len(filtered[left]) != len(filtered[right]) {
-			return len(filtered[left]) > len(filtered[right])
-		}
-		return filtered[left] < filtered[right]
-	})
-	return filtered
-}
-
-type logSegment struct {
-	start  int
-	end    int
-	marker bool
-	data   []byte
-}
-
-func scanLogSegments(data []byte, values []string) []logSegment {
-	segments := make([]logSegment, 0, len(data))
-	for index := 0; index < len(data); {
-		matched := false
-		for _, value := range values {
-			if value == "" || len(value) > len(data)-index {
-				continue
-			}
-			if string(data[index:index+len(value)]) == value {
-				segments = append(segments, logSegment{
-					start:  index,
-					end:    index + len(value),
-					marker: true,
-					data:   []byte(Redacted),
-				})
-				index += len(value)
-				matched = true
-				break
-			}
-		}
-		if matched {
-			continue
-		}
-		segments = append(segments, logSegment{
-			start: index,
-			end:   index + 1,
-			data:  []byte{data[index]},
-		})
-		index++
-	}
-	return segments
-}
-
-func couldExtend(tail []byte, values []string) bool {
-	for _, value := range values {
-		if len(value) <= len(tail) {
-			continue
-		}
-		if hasStringPrefix(value, tail) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasStringPrefix(value string, prefix []byte) bool {
-	if len(prefix) > len(value) {
-		return false
-	}
-	for index := range prefix {
-		if value[index] != prefix[index] {
-			return false
-		}
-	}
-	return true
-}
-
-// RedactLogPage redacts one bounded page without splitting a configured value
+// RedactLogPage selects the longest match regardless of value order.
+// It redacts one bounded page without splitting a configured value
 // across the page boundary or dropping raw bytes when marker expansion exceeds
 // limit. It returns the raw prefix the cursor may advance over and the redacted
 // bytes to emit. mayGrow says the page is a strict prefix of the log: more
@@ -122,45 +38,42 @@ func RedactLogPage(raw []byte, values []string, limit int, mayGrow bool) ([]byte
 	if limit <= 0 {
 		return nil, nil
 	}
-	segments := scanLogSegments(raw, values)
-	end := len(segments)
-	hold := end
-	if mayGrow {
-		for index, segment := range segments {
-			if couldExtend(raw[segment.start:], values) {
-				end = index
-				hold = index
-				break
+	data := make([]byte, 0, min(len(raw), limit))
+	consumed := 0
+scan:
+	for consumed < len(raw) && len(data) < limit {
+		tail := raw[consumed:]
+		longest := 0
+		for _, value := range values {
+			if len(value) <= longest {
+				continue
+			}
+			if len(value) > len(tail) {
+				// Hold even a complete shorter match if it could still grow.
+				if mayGrow && string(tail) == value[:len(tail)] {
+					break scan
+				}
+			} else if string(tail[:len(value)]) == value {
+				longest = len(value)
 			}
 		}
-	}
-
-	size := 0
-	for _, segment := range segments[:end] {
-		size += len(segment.data)
-	}
-	for end > 0 && size > limit {
-		end--
-		size -= len(segments[end].data)
-	}
-	if end == 0 {
-		if len(segments) == 0 || hold == 0 {
-			return nil, nil
+		if longest == 0 {
+			data = append(data, tail[0])
+			consumed++
+			continue
 		}
-		first := segments[0]
-		data := first.data
-		if len(data) > limit {
-			data = data[:limit]
+		// Defer a marker that won't fit, except at the start of a page
+		// where clipping the marker is the only way to make progress.
+		if consumed > 0 && limit-len(data) < len(Redacted) {
+			break
 		}
-		return raw[:first.end], data
+		data = append(data, Redacted[:min(len(Redacted), limit)]...)
+		consumed += longest
 	}
-
-	consumed := raw[:segments[end-1].end]
-	data := make([]byte, 0, size)
-	for _, segment := range segments[:end] {
-		data = append(data, segment.data...)
+	if consumed == 0 {
+		return nil, nil
 	}
-	return consumed, data
+	return raw[:consumed], data
 }
 
 const logCursorStreamBits = 32

@@ -66,40 +66,13 @@ func (e *Engine) performStart(ctx context.Context, execution engine.Execution, i
 		}
 		return false, false, err
 	}
-	execution = issued
-	action = execution.Actions[index]
+	_, prepareErr := e.runtime.Prepare(ctx, e.prepareRequest(issued, index))
+	return e.finishPrepare(ctx, index, identity, prepareErr)
+}
 
-	if _, err := e.runtime.Prepare(ctx, e.prepareRequest(execution, index)); err != nil {
-		if ctx.Err() != nil {
-			return false, false, ctx.Err()
-		}
-		// A concurrent Cancel, expiry or workspace loss may have won while
-		// Prepare was in flight. This invocation never called Start, so the
-		// exact attempt keeps its locally known nonexecution proof instead of
-		// being settled as a preparation failure over the winner.
-		return e.failPrepareAttempt(ctx, execution.ID, index, identity, err)
-	}
-
-	// Re-read after the external preparation step. A concurrent Cancel, expiry
-	// or workspace loss that won the commit boundary while Prepare was in
-	// flight must prevent this stale attempt from starting. The invocation
-	// never called Start, so it persists affirmative NeverStarted evidence for
-	// its exact identity; terminal cleanup then removes the partial resources
-	// from that proof instead of waiting for an absent object or an unconfirmed
-	// Stop.
-	current, err := e.state.Load(ctx, execution.ID)
-	if err != nil {
-		if ctx.Err() != nil {
-			return false, false, ctx.Err()
-		}
-		return false, false, err
-	}
-	if !sameIssuedAttempt(current, index, identity) {
-		return e.persistPrepareCancellationWitness(ctx, execution.ID, index, identity)
-	}
-	execution = current
-	action = execution.Actions[index]
-
+// startPrepared runs only after finishPrepare revalidates the issued attempt.
+func (e *Engine) startPrepared(ctx context.Context, execution engine.Execution, index int, identity EffectIdentity) (bool, bool, error) {
+	action := execution.Actions[index]
 	result, err := e.runtime.Start(ctx, StartRequest{
 		Identity:    identity,
 		WorkspaceID: execution.WorkspaceID,
@@ -415,27 +388,6 @@ func effectIdentity(executionID id.ExecutionID, action engine.Action) EffectIden
 		identity.IdempotencyKey = action.Container.Launch.IdempotencyKey
 	}
 	return identity
-}
-
-// sameIssuedAttempt reports whether the freshly loaded execution still runs the
-// same issued attempt. Anything else means another writer won the boundary
-// while Prepare was in flight, so this attempt must not start.
-func sameIssuedAttempt(execution engine.Execution, index int, identity EffectIdentity) bool {
-	if execution.State != engine.ExecutionRunning || execution.CurrentAction != index {
-		return false
-	}
-	if index < 0 || index >= len(execution.Actions) {
-		return false
-	}
-	action := execution.Actions[index]
-	if action.State != engine.ActionRunning || action.Container == nil {
-		return false
-	}
-	if action.Container.Launch.State != engine.LaunchIssued {
-		return false
-	}
-	return action.Container.WorkloadID == identity.WorkloadID &&
-		action.Container.Launch.IdempotencyKey == identity.IdempotencyKey
 }
 
 // removeNeverStarted removes one prepared identity whose command is

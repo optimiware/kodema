@@ -474,12 +474,7 @@ func TestSDLCStarterHermeticLifecycleEndToEnd(t *testing.T) {
 	}, "stage 1 succeeded")
 	implOut := exec1.Actions[0].Outputs
 
-	taskAfter1 := invokeSDLC[api.ThreadReadRequest, api.ThreadReadResult](
-		t, ctx, adminTr, "thread.read", api.ThreadReadRequest{ThreadID: stage1.ThreadID}, nil, "",
-	)
-	if taskAfter1.State != "open" {
-		t.Fatalf("task state after stage 1 = %q; want open", taskAfter1.State)
-	}
+	taskAfter1 := waitSDLCThread(t, ctx, adminTr, stage1.ThreadID, "open")
 
 	// Stage 2 (attempt 1): Revise decision keeps task open without operator alert.
 	stage2v1 := invokeSDLC[api.ThreadStartRequest, api.ThreadStartResult](
@@ -502,12 +497,7 @@ func TestSDLCStarterHermeticLifecycleEndToEnd(t *testing.T) {
 		return res.State == "failed"
 	}, "stage 2 v1 revised")
 
-	taskAfterRevise := invokeSDLC[api.ThreadReadRequest, api.ThreadReadResult](
-		t, ctx, adminTr, "thread.read", api.ThreadReadRequest{ThreadID: stage1.ThreadID}, nil, "",
-	)
-	if taskAfterRevise.State != "open" {
-		t.Fatalf("task state after revise = %q; want open", taskAfterRevise.State)
-	}
+	taskAfterRevise := waitSDLCThread(t, ctx, adminTr, stage1.ThreadID, "open")
 	operatorInbox := invokeSDLC[api.ThreadInboxRequest, api.ThreadInboxResult](
 		t, ctx, operatorTr, "thread.inbox", api.ThreadInboxRequest{ProjectID: projectID}, nil, "",
 	)
@@ -543,12 +533,7 @@ func TestSDLCStarterHermeticLifecycleEndToEnd(t *testing.T) {
 	if got := exec2.Actions[2].Outputs["commit"]; got != mergedSHA {
 		t.Fatalf("stage 2 merge.commit = %q; want %q", got, mergedSHA)
 	}
-	taskAfter2 := invokeSDLC[api.ThreadReadRequest, api.ThreadReadResult](
-		t, ctx, adminTr, "thread.read", api.ThreadReadRequest{ThreadID: stage1.ThreadID}, nil, "",
-	)
-	if taskAfter2.State != "open" {
-		t.Fatalf("task state after stage 2 (completes_thread: false) = %q; want open", taskAfter2.State)
-	}
+	taskAfter2 := waitSDLCThread(t, ctx, adminTr, stage1.ThreadID, "open")
 
 	// Stage 3: Build once & publish immutable artifact (`completes_thread: true`).
 	stage3 := invokeSDLC[api.ThreadStartRequest, api.ThreadStartResult](
@@ -568,18 +553,5 @@ func TestSDLCStarterHermeticLifecycleEndToEnd(t *testing.T) {
 		t.Fatalf("stage 3 build.artifact = %q; want %q", got, artifactDigest)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	var finalTask api.ThreadReadResult
-	for {
-		finalTask = invokeSDLC[api.ThreadReadRequest, api.ThreadReadResult](
-			t, ctx, adminTr, "thread.read", api.ThreadReadRequest{ThreadID: stage1.ThreadID}, nil, "",
-		)
-		if finalTask.State == "done" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("final task state after stage 3 (completes_thread: true) = %q; want done", finalTask.State)
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
+	waitSDLCThread(t, ctx, adminTr, stage1.ThreadID, "done")
 }

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/optimiware/kodema/internal/adapter/runtime/container"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/reconcile"
 	"github.com/optimiware/kodema/internal/id"
@@ -247,9 +246,7 @@ func workspaceReleasable(pods []Pod) bool {
 	return podTerminated(pods[0])
 }
 
-// redactionValues returns every configured value that must be removed from log
-// output, longest first so a shorter value cannot partially obscure a longer
-// one.
+// redactionValues returns every configured value to remove from log output.
 func redactionValues(secret Secret) []string {
 	values := make([]string, 0, len(secret.Data))
 	for _, value := range secret.Data {
@@ -258,5 +255,5 @@ func redactionValues(secret Secret) []string {
 		}
 		values = append(values, string(value))
 	}
-	return container.SortRedactionValues(values)
+	return values
 }

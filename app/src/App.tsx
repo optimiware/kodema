@@ -7,7 +7,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ConnectionSettingsDialog } from "@/features/auth/ConnectionSettingsDialog";
-import { useAuthSession } from "@/features/auth/useAuthSession";
+import { useAuthSession, type AuthSessionState } from "@/features/auth/useAuthSession";
 import {
   InspectorDrawer,
   type InspectorTab,
@@ -35,6 +35,36 @@ function readIsNarrowDesktop(): boolean {
 export function App() {
   const auth = useAuthSession();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const handleOpenSettings = useCallback(() => setSettingsOpen(true), []);
+  const { whoami } = auth;
+  // Unmount the previous session's streams, selections and in-flight UI
+  // callbacks together. The settings dialog survives signing in and out.
+  const workspaceKey = JSON.stringify([
+    auth.config.baseUrl,
+    whoami?.tenant_id,
+    whoami?.project_id,
+    whoami?.kind,
+    whoami?.principal_id,
+  ]);
+  return (
+    <>
+      <Workspace key={workspaceKey} auth={auth} onOpenSettings={handleOpenSettings} />
+      <ConnectionSettingsDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        auth={auth}
+      />
+    </>
+  );
+}
+
+function Workspace({
+  auth,
+  onOpenSettings,
+}: {
+  auth: AuthSessionState;
+  onOpenSettings: () => void;
+}) {
   const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(
     readIsNarrowDesktop,
   );
@@ -250,10 +280,6 @@ export function App() {
     setTaskRefreshNonce((n) => n + 1);
   }, []);
 
-  const handleOpenSettings = useCallback(() => {
-    setSettingsOpen(true);
-  }, []);
-
   const handleCloseInspector = useCallback(() => {
     setShowInspector(false);
   }, []);
@@ -263,6 +289,26 @@ export function App() {
     typeof navigator !== "undefined" &&
     /Mac/i.test(navigator.platform || navigator.userAgent);
   const hostLabel = auth.config.baseUrl.replace(/^https?:\/\//, "");
+  const inspector = showInspector && (
+    <InspectorDrawer
+      client={auth.client}
+      projectId={selectedProjectId}
+      threadId={selectedTask?.thread_id ?? null}
+      activeThread={activeThread}
+      currentPrincipalId={auth.whoami?.principal_id ?? null}
+      whoami={auth.whoami}
+      pipelines={projectPipelines}
+      isOverlay={isNarrowViewport}
+      onClose={handleCloseInspector}
+      frames={threadFrames}
+      activeTab={inspectorTab}
+      onTabChange={setInspectorTab}
+      selectedKvUri={selectedKvUri}
+      onSelectKvUri={handleInspectorSelectKvUri}
+      onTaskMutated={handleTaskMutated}
+      lastProjectEvent={lastProjectEvent}
+    />
+  );
 
   return (
     <div className="flex h-full w-full flex-col bg-background text-foreground">
@@ -282,7 +328,7 @@ export function App() {
         <div className="titlebar-no-drag flex min-w-0 shrink-0 items-center gap-1.5">
           <button
             type="button"
-            onClick={handleOpenSettings}
+            onClick={onOpenSettings}
             title={
               isConnected && auth.whoami
                 ? `${auth.whoami.principal_id} — ${auth.config.baseUrl}`
@@ -347,7 +393,7 @@ export function App() {
             size="sm"
             variant="outline"
             className="h-6 shrink-0 px-2 text-[11px]"
-            onClick={handleOpenSettings}
+            onClick={onOpenSettings}
           >
             Configure
           </Button>
@@ -382,7 +428,7 @@ export function App() {
           whoami={auth.whoami}
           connected={isConnected}
           pipelineNameById={pipelineNameById}
-          onOpenSettings={handleOpenSettings}
+          onOpenSettings={onOpenSettings}
           onSelectKvRef={handleSelectKvRef}
           onFramesChange={setThreadFrames}
           onTaskMutated={handleTaskMutated}
@@ -403,53 +449,14 @@ export function App() {
                 onClick={handleCloseInspector}
               />
               <div className="relative z-10 flex h-full max-w-[90vw] shadow-2xl">
-                <InspectorDrawer
-                  client={auth.client}
-                  projectId={selectedProjectId}
-                  threadId={selectedTask?.thread_id ?? null}
-                  activeThread={activeThread}
-                  currentPrincipalId={auth.whoami?.principal_id ?? null}
-                  whoami={auth.whoami}
-                  pipelines={projectPipelines}
-                  isOverlay
-                  onClose={handleCloseInspector}
-                  frames={threadFrames}
-                  activeTab={inspectorTab}
-                  onTabChange={setInspectorTab}
-                  selectedKvUri={selectedKvUri}
-                  onSelectKvUri={handleInspectorSelectKvUri}
-                  onTaskMutated={handleTaskMutated}
-                  lastProjectEvent={lastProjectEvent}
-                />
+                {inspector}
               </div>
             </div>
           ) : (
-            <InspectorDrawer
-              client={auth.client}
-              projectId={selectedProjectId}
-              threadId={selectedTask?.thread_id ?? null}
-              activeThread={activeThread}
-              currentPrincipalId={auth.whoami?.principal_id ?? null}
-              whoami={auth.whoami}
-              pipelines={projectPipelines}
-              isOverlay={false}
-              onClose={handleCloseInspector}
-              frames={threadFrames}
-              activeTab={inspectorTab}
-              onTabChange={setInspectorTab}
-              selectedKvUri={selectedKvUri}
-              onSelectKvUri={handleInspectorSelectKvUri}
-              onTaskMutated={handleTaskMutated}
-              lastProjectEvent={lastProjectEvent}
-            />
+            inspector
           ))}
       </div>
 
-      <ConnectionSettingsDialog
-        open={settingsOpen}
-        onOpenChange={setSettingsOpen}
-        auth={auth}
-      />
     </div>
   );
 }

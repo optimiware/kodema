@@ -399,9 +399,7 @@ func (handler *projectEventStreamHandler) ServeProjectStream(writer http.Respons
 		writeHTTPError(writer, fault.Wrap(fault.Unauthenticated, "principal is invalid", err))
 		return
 	}
-	// Reject execution principals before handler.scopes.Resolve so
-	// Ownership.Resolve never inserts a pending execution context that is not
-	// consumed by Ownership.Admit.
+	// Execution credentials cannot subscribe to project events.
 	if principal.Kind == identity.KindExecution {
 		if principal.Scope.ProjectScoped() && projectID != string(principal.Scope.ProjectID) {
 			writeHTTPError(writer, fault.New(fault.NotFound, "project is not visible"))

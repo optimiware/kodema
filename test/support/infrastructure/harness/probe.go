@@ -58,37 +58,33 @@ func WaitReady(ctx context.Context, clock Clock, name string, probe Probe, opts 
 	if opts.MaxBackoff <= 0 {
 		opts.MaxBackoff = defaults.MaxBackoff
 	}
-	if opts.InitialBackoff > opts.MaxBackoff {
-		opts.InitialBackoff = opts.MaxBackoff
-	}
-
 	deadline := clock.Now().Add(opts.Timeout)
-	backoff := opts.InitialBackoff
+	backoff := min(opts.InitialBackoff, opts.MaxBackoff)
 	var last error
-	for {
+	for remaining := deadline.Sub(clock.Now()); remaining > 0; remaining = deadline.Sub(clock.Now()) {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("%w: %s: %v (last probe error: %v)", ErrProbeTimeout, name, err, last)
 		}
-		attemptCtx, cancel := context.WithTimeout(ctx, opts.AttemptTimeout)
-		err := probe(attemptCtx)
-		cancel()
-		if err == nil {
-			return nil
+		attemptCtx, cancel := context.WithTimeout(ctx, min(opts.AttemptTimeout, remaining))
+		last = probe(attemptCtx)
+		if last == nil {
+			last = attemptCtx.Err()
 		}
-		last = err
-		remaining := deadline.Sub(clock.Now())
+		cancel()
+		remaining = deadline.Sub(clock.Now())
 		if remaining <= 0 {
-			return fmt.Errorf("%w: %s after %s: %v", ErrProbeTimeout, name, opts.Timeout, last)
+			break
+		}
+		if last == nil {
+			return nil
 		}
 		delay := min(backoff, remaining)
 		if sleepErr := clock.Sleep(ctx, delay); sleepErr != nil {
 			return fmt.Errorf("%w: %s: %v (last probe error: %v)", ErrProbeTimeout, name, sleepErr, last)
 		}
-		backoff *= 2
-		if backoff > opts.MaxBackoff {
-			backoff = opts.MaxBackoff
-		}
+		backoff += min(backoff, opts.MaxBackoff-backoff)
 	}
+	return fmt.Errorf("%w: %s after %s: %v", ErrProbeTimeout, name, opts.Timeout, last)
 }
 
 // HTTPProbe succeeds on an accepted status. With no accepted status, any 2xx
@@ -135,6 +131,9 @@ const maxPostgresMessageBody = 16 << 10
 // answers 57P03/57P01/57P02/53300, which must keep the barrier retrying, as
 // must any malformed, truncated or oversized reply.
 func PostgresProbe(addr, user string) Probe {
+	if user == "" {
+		user = "postgres"
+	}
 	return func(ctx context.Context) error {
 		dialer := net.Dialer{}
 		conn, err := dialer.DialContext(ctx, "tcp", addr)
@@ -144,9 +143,6 @@ func PostgresProbe(addr, user string) Probe {
 		defer conn.Close()
 		if deadline, ok := ctx.Deadline(); ok {
 			_ = conn.SetDeadline(deadline)
-		}
-		if user == "" {
-			user = "postgres"
 		}
 		payload := make([]byte, 0, 32)
 		payload = append(payload, 0, 3, 0, 0) // protocol 3.0

@@ -162,7 +162,7 @@ func pipelineHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			// requires the envelope's positive expected pipeline version.
 			content, err := api.PipelineStartIdempotencyContent(request, call.Request.ExpectedVersion)
 			if err != nil {
-				return api.Result{}, wireRefusal(err)
+				return api.Result{}, ops.WireRefusal(err)
 			}
 			// Receipt-first: an equal retry of an already committed start must
 			// return the original execution before the edited definition is

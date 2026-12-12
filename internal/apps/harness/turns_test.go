@@ -223,9 +223,16 @@ func TestLoopbackProxyDisposableTurnForwardsExclusiveTurnHeaders(t *testing.T) {
 
 	binding, unregister := proxy.RegisterDisposableTurn(context.Background(), "turn-99", "kodturn.secretclaim0123456789abcdef0123456789abcdef")
 	defer unregister()
+	// "dturn" is also a valid execution ID. Registering that execution must
+	// not replace the disposable turn or steal its session binding.
+	_, unregisterExecution := proxy.RegisterTurn(t.Context(), "dturn", "turn-99")
+	defer unregisterExecution()
+	unbind := proxy.BindDisposableTurnSession("session-99", "turn-99")
+	defer unbind()
 
 	req, _ := http.NewRequest(http.MethodPost, origin+binding.TurnPrefix+"/llm/openai/v1/responses", strings.NewReader(`{"model":"gpt-5.4"}`))
 	req.Header.Set("Authorization", "Bearer "+binding.Token)
+	req.Header.Set("X-OpenCode-Session", "session-99")
 	// Attempt to spoof execution/turn headers from driver side — proxy MUST strip them!
 	req.Header.Set("X-Kodema-Execution", "exec-spoofed")
 	req.Header.Set("X-Kodema-Turn", "turn-spoofed")

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
@@ -235,30 +234,13 @@ func decodeRequest[T any](call ops.AuthorizedCall) (T, error) {
 		value, err = api.DecodeMCPOperationRequest(codec.Operation, raw)
 	}
 	if err != nil {
-		return zero, wireRefusal(err)
+		return zero, ops.WireRefusal(err)
 	}
 	typed, ok := value.(T)
 	if !ok {
 		return zero, fault.New(fault.InternalFailure, "operation request decoded into an unexpected type")
 	}
 	return typed, nil
-}
-
-// wireRefusal keeps the public code vocabulary as a typed fault. The router
-// sanitizes a non-fault handler error into internal_failure, so a decode
-// refusal must be mapped here to its fault class.
-func wireRefusal(err error) error {
-	var publicError *api.Error
-	if errors.As(err, &publicError) && publicError != nil {
-		if class, ok := fault.ClassFor(fault.Code(publicError.Code)); ok {
-			message := publicError.Message
-			if message == "" {
-				message = string(class)
-			}
-			return fault.New(class, message)
-		}
-	}
-	return err
 }
 
 // respond encodes one typed result DTO as the transport result.

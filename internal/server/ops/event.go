@@ -139,7 +139,7 @@ func decodeEventCursor(cursor string) (uint64, error) {
 	}
 	sequence, err := api.DecodeEventCursor(cursor)
 	if err != nil {
-		return 0, wireRefusal(err)
+		return 0, ops.WireRefusal(err)
 	}
 	return sequence, nil
 }
@@ -149,7 +149,7 @@ func decodeEventCursor(cursor string) (uint64, error) {
 func encodeEventCursor(sequence uint64) (string, error) {
 	encoded, err := api.EncodeEventCursor(sequence)
 	if err != nil {
-		return "", wireRefusal(err)
+		return "", ops.WireRefusal(err)
 	}
 	return encoded, nil
 }
