@@ -90,6 +90,11 @@ func TestParallelAdmissionCannotRedirectHandoff(t *testing.T) {
 	var first api.ThreadCreateAndStartResult
 	decodeResult(t, raw, &first)
 	params := map[string]string{"thread": first.ThreadID}
+	if _, err := h.invokeVersion(t, "bob-token", "thread.select_pipeline", jsonBody(t, map[string]any{"pipeline_id": reader}), first.LifecycleVersion, params); err == nil {
+		t.Fatal("active selection was replaced")
+	} else if class, _ := fault.ClassOf(err); class != fault.VersionConflict {
+		t.Fatal(err)
+	}
 	raw, err = h.invokeVersion(t, "bob-token", "thread.start", jsonBody(t, map[string]any{
 		"pipeline_id": reader, "inputs": map[string]string{"repository": "shop/docs"},
 	}), first.LifecycleVersion, params)

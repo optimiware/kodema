@@ -1947,8 +1947,41 @@ func (adapter *Task) Edit(ctx context.Context, unit thread.EditUnit) (thread.Edi
 		}
 		result = thread.EditResult{LifecycleVersion: unit.ExpectedLifecycleVersion + 1}
 		values := map[string]any{
-			"lifecycle_version": int64(unit.ExpectedLifecycleVersion + 1),
-			"pipeline_id":       string(unit.PipelineID),
+			"lifecycle_version":    int64(unit.ExpectedLifecycleVersion + 1),
+			"pipeline_id":          string(unit.PipelineID),
+			"inputs":               nil,
+			"current_execution_id": nil,
+			"writer_execution_id":  nil,
+		}
+		// Explicit selection begins an unstarted stage. Keep the prior
+		// execution in history for the stop barrier, but do not let it
+		// supply the new stage's continuation or close it on a late success.
+		expect := map[string]any{"state": string(thread.StateOpen), "lifecycle_version": int64(unit.ExpectedLifecycleVersion)}
+		replayed, err := adapter.committedReceipt(ctx, unit.Owner, unit.Receipt.Key)
+		if err != nil {
+			return thread.EditResult{}, err
+		}
+		if !replayed {
+			row, err := adapter.readTaskRow(ctx, unit.Owner, unit.ThreadID)
+			if err != nil {
+				return thread.EditResult{}, err
+			}
+			for _, column := range []string{"current_execution_id", "writer_execution_id"} {
+				owner := textValue(row, column)
+				expect[column] = nullableText(owner)
+				if owner == "" || column == "writer_execution_id" && owner == textValue(row, "current_execution_id") {
+					continue
+				}
+				exec, err := adapter.executor.Read(ctx, unit.Owner, "executions", owner)
+				if err != nil {
+					return thread.EditResult{}, err
+				}
+				state := engine.ExecutionState(textValue(exec, "state"))
+				if !state.Terminal() {
+					return thread.EditResult{}, fault.New(fault.VersionConflict, "cannot reselect an active execution")
+				}
+				locks = append(locks, executionStateLock(id.ExecutionID(owner), state))
+			}
 		}
 		if unit.StartAuthority != "" {
 			// A selection records the selecting principal as the start
@@ -1962,8 +1995,8 @@ func (adapter *Task) Edit(ctx context.Context, unit thread.EditUnit) (thread.Edi
 			}
 			values["inputs"] = encoded
 		}
-		writes = []store.Write{taskWrite(unit.ThreadID, map[string]any{"lifecycle_version": int64(unit.ExpectedLifecycleVersion)}, values)}
-		locks = []store.Lock{taskLock(unit.ThreadID, map[string]any{"state": string(thread.StateOpen), "lifecycle_version": int64(unit.ExpectedLifecycleVersion)})}
+		writes = []store.Write{taskWrite(unit.ThreadID, expect, values)}
+		locks = append(locks, taskLock(unit.ThreadID, expect))
 		if unit.ExpectedPipelineVersion != 0 {
 			locks = append(locks, pipelineLock(unit.PipelineID, unit.ExpectedPipelineVersion))
 		}
