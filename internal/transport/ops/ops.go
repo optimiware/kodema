@@ -95,8 +95,21 @@ type ScopeResolver interface {
 
 // ExecutionAuthority admits the current execution authority of an execution
 // principal: its execution/action identity, closed permission and deadline.
+// ExecutionOperation identifies the resolved registry operation during Admit.
 type ExecutionAuthority interface {
 	Admit(context.Context, authorize.Principal) (authorize.AdmittedExecution, error)
+}
+
+type executionOperationKey struct{}
+
+// ExecutionOperation returns the operation the router is currently admitting.
+// Only the router binds it, after successful scope resolution.
+func ExecutionOperation(ctx context.Context) (authorize.OperationName, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	name, ok := ctx.Value(executionOperationKey{}).(authorize.OperationName)
+	return name, ok
 }
 
 // Config is the complete router construction input. Every dependency and the

@@ -2,6 +2,7 @@ package ops
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -186,7 +187,7 @@ func (router *Router) Invoke(ctx context.Context, invocation Invocation) (api.Re
 	// before any effect. A receipt-bearing mutation never reaches its handler
 	// without the caller key the capability needs for its atomic receipt.
 	if err := invocation.Request.Validate(); err != nil {
-		return api.Result{}, refusal(err)
+		return api.Result{}, WireRefusal(err)
 	}
 	if err := receiptPolicy(entry.operation, invocation.Request); err != nil {
 		return api.Result{}, err
@@ -199,7 +200,7 @@ func (router *Router) Invoke(ctx context.Context, invocation Invocation) (api.Re
 	}
 
 	if err := entry.input.Validate(invocation.Request.Input); err != nil {
-		return api.Result{}, refusal(err)
+		return api.Result{}, WireRefusal(err)
 	}
 
 	result, err := entry.handler.Handle(ctx, AuthorizedCall{
@@ -230,7 +231,8 @@ func (router *Router) Invoke(ctx context.Context, invocation Invocation) (api.Re
 // execution principal never falls back to a human membership grant.
 func (router *Router) authorize(ctx context.Context, principal authorize.Principal, name authorize.OperationName, scope tenancy.Scope) error {
 	if principal.Kind == identity.KindExecution {
-		admitted, err := router.executions.Admit(ctx, principal)
+		admission := context.WithValue(ctx, executionOperationKey{}, name)
+		admitted, err := router.executions.Admit(admission, principal)
 		if err != nil {
 			return sanitize(err)
 		}
@@ -398,23 +400,26 @@ func RedactForLog(text string) string {
 	return text
 }
 
-// refusal keeps a typed fault and maps an api.Error refusal (the schema
-// package's public code vocabulary is the same one-to-one class table) to the
-// matching fault class with its public message. Anything else is an internal
-// failure.
-func refusal(err error) error {
-	if err == nil {
-		return nil
+// WireRefusal converts a public schema decoder's error to a router fault.
+// A fault takes precedence: an api.Error underneath it is a private cause.
+func WireRefusal(err error) error {
+	if _, ok := errors.AsType[*fault.Error](err); ok {
+		return err
 	}
-	var publicError *api.Error
-	if errors.As(err, &publicError) && publicError != nil {
+	if publicError, ok := errors.AsType[*api.Error](err); ok && publicError != nil {
 		if class, ok := fault.ClassFor(fault.Code(publicError.Code)); ok {
-			message := publicError.Message
-			if message == "" {
-				message = string(class)
-			}
-			return fault.New(class, message)
+			return fault.New(class, cmp.Or(publicError.Message, string(class)))
 		}
 	}
 	return sanitize(err)
+}
+
+// PublicFault renders only the public part of a typed fault. Unexpected
+// adapter errors are never treated as public schema errors.
+func PublicFault(err error) api.Error {
+	if typed, ok := errors.AsType[*fault.Error](err); ok && typed.Code().Valid() {
+		code := string(typed.Code())
+		return api.Error{Code: code, Message: cmp.Or(typed.Message(), code)}
+	}
+	return api.Error{Code: api.CodeInternalFailure, Message: "internal failure"}
 }
