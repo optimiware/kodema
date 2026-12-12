@@ -59,8 +59,19 @@ func buildMigrations() []Migration {
 		{Name: "0014_model_usage_turns_budgets_and_handoffs.sql", SQL: renderModelUsageBudgetsAndHandoffsMigration()},
 		{Name: "0015_thread_writer_and_settlement_backfill.sql", SQL: renderThreadWriterAndSettlementBackfillMigration()},
 		{Name: "0016_question_selection.sql", SQL: "ALTER TABLE threads ADD COLUMN question_selection JSONB;\n"},
+		{Name: "0017_event_prefix.sql", SQL: eventPrefixMigration},
 	}
 }
+
+// A column default runs *before* a BEFORE INSERT trigger. Move allocation
+// itself under the scope lock. Both controller and scoped inserts go through
+// this boundary, including older writers during a rolling upgrade. Hash
+// collisions only serialize unrelated scopes. Rollback leaves a harmless gap.
+const eventPrefixMigration = `ALTER TABLE events ALTER COLUMN publish_sequence DROP DEFAULT;
+ALTER SEQUENCE events_publish_sequence_seq CACHE 1;
+CREATE FUNCTION kodema_assign_event_position() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(hashtext(NEW.tenant_id), hashtext(coalesce(NEW.project_id,''))); NEW.publish_sequence := nextval('events_publish_sequence_seq'); RETURN NEW; END $$;
+CREATE TRIGGER kodema_event_prefix BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION kodema_assign_event_position();
+`
 
 // baselineSchemaDesign returns the frozen 0001..0006 baseline declaration
 // prior to incremental migrations 0007+ so baseline checksums stay immutable.
