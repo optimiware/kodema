@@ -11,6 +11,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/inbox"
 	"github.com/optimiware/kodema/internal/control/request"
+	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
@@ -166,8 +167,7 @@ func (adapter *Inbox) turnItems(ctx context.Context, scope tenancy.Scope, princi
 		now = adapter.clock().UTC()
 	}
 
-	byThread := make(map[id.ThreadID][]turn.Turn)
-	var threadOrder []id.ThreadID
+	active := make([]turn.Turn, 0, len(rows))
 	for _, row := range rows {
 		decoded, decErr := decodeTurnRow(scope, row)
 		if decErr != nil {
@@ -176,72 +176,32 @@ func (adapter *Inbox) turnItems(ctx context.Context, scope tenancy.Scope, princi
 		if decoded.State.Terminal() {
 			continue
 		}
-		if _, seen := byThread[decoded.ThreadID]; !seen {
-			threadOrder = append(threadOrder, decoded.ThreadID)
-		}
-		byThread[decoded.ThreadID] = append(byThread[decoded.ThreadID], decoded)
+		active = append(active, decoded)
 	}
 
-	entries := make([]inboxEntry, 0, len(threadOrder))
-	for _, tid := range threadOrder {
-		lane := byThread[tid]
-		sort.SliceStable(lane, func(i, j int) bool {
-			if lane[i].AdmissionSeq != lane[j].AdmissionSeq {
-				return lane[i].AdmissionSeq < lane[j].AdmissionSeq
-			}
-			return lane[i].ID < lane[j].ID
+	claimable, err := turn.SelectClaimableLanes(active, now, turn.DefaultMaxAttempts, 0, func(tid id.ThreadID, sid service.ServiceID) (bool, error) {
+		return hasPendingReplyDelivery(ctx, adapter.scanner, scope, tid, sid)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	entries := make([]inboxEntry, 0, len(claimable))
+	for _, candidate := range claimable {
+		entries = append(entries, inboxEntry{
+			identity: string(candidate.Turn.ID),
+			item: inbox.Item{
+				Kind:             inbox.KindTurn,
+				ThreadID:         candidate.Turn.ThreadID,
+				Assignment:       request.Assignment{Kind: request.AssignmentService, ServiceID: candidate.Turn.ServiceID},
+				TurnID:           string(candidate.Turn.ID),
+				TurnMode:         candidate.Turn.Mode,
+				TurnAttempt:      candidate.Turn.Attempt,
+				TurnLeaseExpired: candidate.Reclaim,
+				Version:          candidate.Turn.Version,
+				At:               candidate.Turn.CreatedAt,
+			},
 		})
-		var running *turn.Turn
-		for i := range lane {
-			if lane[i].State == turn.StateRunning {
-				running = &lane[i]
-				break
-			}
-		}
-		if running != nil {
-			if running.LeaseExpiresAt != nil && !now.Before(*running.LeaseExpiresAt) &&
-				now.Before(running.Deadline) && running.Attempt < turn.DefaultMaxAttempts {
-				entries = append(entries, inboxEntry{
-					identity: string(running.ID),
-					item: inbox.Item{
-						Kind:             inbox.KindTurn,
-						ThreadID:         running.ThreadID,
-						Assignment:       request.Assignment{Kind: request.AssignmentService, ServiceID: running.ServiceID},
-						TurnID:           string(running.ID),
-						TurnMode:         running.Mode,
-						TurnAttempt:      running.Attempt,
-						TurnLeaseExpired: true,
-						Version:          running.Version,
-						At:               running.CreatedAt,
-					},
-				})
-			}
-			continue
-		}
-		head := lane[0]
-		if head.State == turn.StateQueued && head.InputConfirmed && now.Before(head.Deadline) {
-			pendingReply, err := hasPendingReplyDelivery(ctx, adapter.scanner, scope, head.ThreadID, head.ServiceID)
-			if err != nil {
-				return nil, err
-			}
-			if pendingReply {
-				continue
-			}
-			entries = append(entries, inboxEntry{
-				identity: string(head.ID),
-				item: inbox.Item{
-					Kind:             inbox.KindTurn,
-					ThreadID:         head.ThreadID,
-					Assignment:       request.Assignment{Kind: request.AssignmentService, ServiceID: head.ServiceID},
-					TurnID:           string(head.ID),
-					TurnMode:         head.Mode,
-					TurnAttempt:      head.Attempt,
-					TurnLeaseExpired: false,
-					Version:          head.Version,
-					At:               head.CreatedAt,
-				},
-			})
-		}
 	}
 	return entries, nil
 }

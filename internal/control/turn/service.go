@@ -612,21 +612,24 @@ func (s *Service) ListForThread(ctx context.Context, scope tenancy.Scope, thread
 			turns = make([]Turn, 0, len(active)+len(terminal))
 			turns = append(turns, active...)
 			turns = append(turns, terminal...)
-			slices.SortFunc(turns, func(a, b Turn) int {
-				if a.AdmissionSeq != b.AdmissionSeq {
-					if a.AdmissionSeq < b.AdmissionSeq {
-						return -1
-					}
-					return 1
-				}
-				return strings.Compare(string(a.ID), string(b.ID))
-			})
+			slices.SortFunc(turns, compareTurnsByAdmissionOrder)
 		}
 	}
 	for i := range turns {
 		turns[i].ClaimTokenHash = nil
 	}
 	return turns, nil
+}
+
+// compareTurnsByAdmissionOrder orders turns in ascending (AdmissionSeq, ID) FIFO order.
+func compareTurnsByAdmissionOrder(a, b Turn) int {
+	if a.AdmissionSeq != b.AdmissionSeq {
+		if a.AdmissionSeq < b.AdmissionSeq {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(string(a.ID), string(b.ID))
 }
 
 // ListClaimableForService returns the FIFO head (or reclaimable expired-lease
@@ -652,28 +655,43 @@ func (s *Service) ListClaimableForService(ctx context.Context, scope tenancy.Sco
 	if err != nil {
 		return nil, err
 	}
-	// Group by thread_id, preserving admission_seq ascending order.
-	byThread := make(map[id.ThreadID][]Turn)
-	var threadOrder []id.ThreadID
+	return SelectClaimableLanes(active, now, s.maxAttempts, limit, func(tid id.ThreadID, sid service.ServiceID) (bool, error) {
+		return s.store.HasPendingReplyDelivery(ctx, scope, tid, sid)
+	})
+}
+
+// SelectClaimableLanes applies the per-(thread, service) FIFO lane claimability
+// rule across active turns, ignoring terminal rows and scrubbing ClaimTokenHash.
+// When limit > 0, selection stops after limit turns; limit <= 0 returns all.
+func SelectClaimableLanes(
+	active []Turn,
+	now time.Time,
+	maxAttempts int,
+	limit int,
+	hasPendingReply func(id.ThreadID, service.ServiceID) (bool, error),
+) ([]ClaimableTurn, error) {
+	type laneKey struct {
+		threadID  id.ThreadID
+		serviceID service.ServiceID
+	}
+	// Group by (thread_id, service_id), preserving first-seen lane order.
+	byLane := make(map[laneKey][]Turn)
+	var laneOrder []laneKey
 	for _, t := range active {
-		if _, seen := byThread[t.ThreadID]; !seen {
-			threadOrder = append(threadOrder, t.ThreadID)
+		if t.State.Terminal() {
+			continue
 		}
-		byThread[t.ThreadID] = append(byThread[t.ThreadID], t)
+		key := laneKey{threadID: t.ThreadID, serviceID: t.ServiceID}
+		if _, seen := byLane[key]; !seen {
+			laneOrder = append(laneOrder, key)
+		}
+		byLane[key] = append(byLane[key], t)
 	}
 
 	var claimable []ClaimableTurn
-	for _, tid := range threadOrder {
-		lane := byThread[tid]
-		slices.SortFunc(lane, func(a, b Turn) int {
-			if a.AdmissionSeq < b.AdmissionSeq {
-				return -1
-			}
-			if a.AdmissionSeq > b.AdmissionSeq {
-				return 1
-			}
-			return strings.Compare(string(a.ID), string(b.ID))
-		})
+	for _, key := range laneOrder {
+		lane := byLane[key]
+		slices.SortFunc(lane, compareTurnsByAdmissionOrder)
 		// Check if any turn in this lane is currently running.
 		var running *Turn
 		for i := range lane {
@@ -684,10 +702,13 @@ func (s *Service) ListClaimableForService(ctx context.Context, scope tenancy.Sco
 		}
 		if running != nil {
 			if running.LeaseExpiresAt != nil && !now.Before(*running.LeaseExpiresAt) &&
-				now.Before(running.Deadline) && running.Attempt < s.maxAttempts {
+				now.Before(running.Deadline) && running.Attempt < maxAttempts {
 				c := *running
 				c.ClaimTokenHash = nil
 				claimable = append(claimable, ClaimableTurn{Turn: c, Reclaim: true})
+				if limit > 0 && len(claimable) >= limit {
+					break
+				}
 			}
 			continue
 		}
@@ -697,22 +718,21 @@ func (s *Service) ListClaimableForService(ctx context.Context, scope tenancy.Sco
 		// deadline has not elapsed.
 		head := lane[0]
 		if head.State == StateQueued && head.InputConfirmed && now.Before(head.Deadline) {
-			pendingReply, err := s.store.HasPendingReplyDelivery(ctx, scope, head.ThreadID, head.ServiceID)
-			if err != nil {
-				return nil, err
-			}
-			if pendingReply {
-				continue
+			if hasPendingReply != nil {
+				pendingReply, err := hasPendingReply(head.ThreadID, head.ServiceID)
+				if err != nil {
+					return nil, err
+				}
+				if pendingReply {
+					continue
+				}
 			}
 			head.ClaimTokenHash = nil
 			claimable = append(claimable, ClaimableTurn{Turn: head, Reclaim: false})
+			if limit > 0 && len(claimable) >= limit {
+				break
+			}
 		}
-		if len(claimable) >= limit {
-			break
-		}
-	}
-	if len(claimable) > limit {
-		claimable = claimable[:limit]
 	}
 	return claimable, nil
 }
