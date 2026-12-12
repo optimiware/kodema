@@ -846,7 +846,9 @@ actions:
 	eventually(t, 5*time.Second, func() bool {
 		var insp api.ExecutionInspectResult
 		_ = json.Unmarshal(invoke(t, aliceCli, "execution.inspect", api.ExecutionInspectRequest{ExecutionID: created.ExecutionID}, "", nil), &insp)
-		return insp.State == "succeeded"
+		// Cleanup advances the predecessor version independently. Pin the
+		// post-cleanup schedule for this outage test.
+		return insp.State == "succeeded" && insp.Cleanup.State == "complete"
 	})
 
 	// 2. Ask and reply to a thread handoff while ThreadBus is STILL DOWN!
