@@ -625,7 +625,13 @@ func TestTriggersAdapterOnPostgreSQL(t *testing.T) {
 		"id": "event-1", "tenant_id": "tenant-1", "project_id": "project-1",
 		"consumer": "trigger", "completed_at": pgtest.FixtureTime, "version": int64(1),
 	})
-	completeObserver.Finish(map[string]int{"event_consumptions": 1})
+	shard.RequireGoldenRow(t, ctx, scopedDB(t, shard), scope, "events", map[string]any{"id": "event-1"}, map[string]any{
+		"id": "event-1", "tenant_id": "tenant-1", "project_id": "project-1", "type": "execution.queued", "report_type": pgtest.NullValue,
+		"subject_id": "subject-1", "subject_version": int64(1), "source_kind": "shell", "source_principal": "principal-1",
+		"correlation_id": pgtest.NullValue, "causation_id": pgtest.NullValue, "at": pgtest.FixtureTime, "data": pgtest.NullValue,
+		"publish_state": "pending", "publish_sequence": int64(1), "trigger_due": int64(1<<63 - 1), "trigger_blockers": pgtest.GoldenJSONOf([]string{}),
+	})
+	completeObserver.Finish(map[string]int{"event_consumptions": 1, "events": 1})
 	// A consumed event is not offered again; a wrong sequence is refused and
 	// leaves no marker.
 	remaining, err := adapter.Pending(ctx, 0, 10)

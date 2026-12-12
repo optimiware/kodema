@@ -214,6 +214,11 @@ func validateEventPublishWrite(write Write) error {
 	if write.Deadline != nil {
 		return fault.New(fault.InvalidInput, "an events publication write cannot carry a deadline guard")
 	}
+	if due, ok := write.Values["trigger_due"].(int64); ok && len(write.Values) == 2 && write.Expect["trigger_due"] != nil && write.Expect["publish_sequence"] != nil && due > 0 {
+		if _, ok := write.Values["trigger_blockers"].([]byte); ok {
+			return nil
+		}
+	}
 	if len(write.Values) != 1 || len(write.Expect) == 0 {
 		return fault.New(fault.InvalidInput, "an events write may only update publish_state under an explicit expected-column guard")
 	}

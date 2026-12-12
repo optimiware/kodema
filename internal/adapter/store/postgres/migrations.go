@@ -60,8 +60,18 @@ func buildMigrations() []Migration {
 		{Name: "0015_thread_writer_and_settlement_backfill.sql", SQL: renderThreadWriterAndSettlementBackfillMigration()},
 		{Name: "0016_question_selection.sql", SQL: "ALTER TABLE threads ADD COLUMN question_selection JSONB;\n"},
 		{Name: "0017_event_prefix.sql", SQL: eventPrefixMigration},
+		{Name: "0018_trigger_pending.sql", SQL: triggerPendingMigration},
 	}
 }
+
+const triggerPendingMigration = `ALTER TABLE events ADD COLUMN trigger_due BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE events ADD COLUMN trigger_blockers JSONB;
+DO $$ BEGIN ALTER TABLE events NO FORCE ROW LEVEL SECURITY; ALTER TABLE event_consumptions NO FORCE ROW LEVEL SECURITY; UPDATE events e SET trigger_due=9223372036854775807, trigger_blockers='[]' FROM event_consumptions c WHERE e.id=c.id AND e.tenant_id=c.tenant_id AND e.project_id IS NOT DISTINCT FROM c.project_id AND e.publish_sequence=c.version AND c.consumer='trigger'; ALTER TABLE event_consumptions FORCE ROW LEVEL SECURITY; ALTER TABLE events FORCE ROW LEVEL SECURITY; END $$;
+CREATE INDEX events_trigger_due ON events(trigger_due,publish_sequence,id) WHERE trigger_due < 9223372036854775807;
+CREATE INDEX events_trigger_lane ON events(tenant_id,project_id,subject_id,publish_sequence) WHERE trigger_due < 9223372036854775807 AND report_type='git.ref.updated';
+CREATE INDEX receipts_trigger_selection ON receipts(tenant_id,project_id,operation,caller_key);
+CREATE INDEX receipts_unfinished_event ON receipts(tenant_id,project_id,split_part(caller_key,'/',2)) WHERE completed_at IS NULL AND operation='pipeline.start';
+`
 
 // A column default runs *before* a BEFORE INSERT trigger. Move allocation
 // itself under the scope lock. Both controller and scoped inserts go through
@@ -89,6 +99,8 @@ func baselineSchemaDesign() store.Schema {
 	}
 	for index := range tables {
 		switch tables[index].Name {
+		case "events":
+			tables[index].Columns = tables[index].Columns[:len(tables[index].Columns)-2]
 		case "services":
 			cols := make([]store.Column, 0, len(tables[index].Columns))
 			for _, col := range tables[index].Columns {

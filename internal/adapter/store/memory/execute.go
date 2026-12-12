@@ -193,6 +193,7 @@ func (s *Store) executeLocked(scope tenancy.Scope, unit store.Unit, controller b
 	staged.audits = append(staged.audits, unit.Audit...)
 	for _, envelope := range unit.Events {
 		staged.sequence++
+		staged.pendingTriggers[len(staged.events)] = true
 		staged.events = append(staged.events, CommittedEvent{
 			Sequence: staged.sequence,
 			Envelope: copyEnvelope(envelope),
@@ -413,6 +414,14 @@ func applyEventPublishWrite(staged *state, scope tenancy.Scope, write plannedWri
 		if err := checkWriteGuards(values, write); err != nil {
 			return err
 		}
+		if due, ok := write.values["trigger_due"].(int64); ok {
+			committed.TriggerDue = due
+			if due == 1<<63-1 {
+				delete(staged.pendingTriggers, index)
+			}
+			committed.TriggerBlockers = copyBytes(write.values["trigger_blockers"].([]byte))
+			return nil
+		}
 		published, ok := write.values["publish_state"].(string)
 		if !ok {
 			return faultInvalid("an event publication write must set publish_state")
@@ -486,8 +495,10 @@ func checkWriteGuards(values map[string]any, write plannedWrite) error {
 
 // CommittedEvent is one committed event row and its global publication sequence.
 type CommittedEvent struct {
-	Sequence uint64
-	Envelope event.Envelope
+	TriggerDue      int64
+	TriggerBlockers []byte
+	Sequence        uint64
+	Envelope        event.Envelope
 	// Published reports the events.publish_state acknowledgement. A committed
 	// row is publication intent until the outbox marks it published.
 	Published bool

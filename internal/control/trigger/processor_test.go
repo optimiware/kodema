@@ -985,9 +985,8 @@ func TestLostStartResponseReturnsOriginalExecution(t *testing.T) {
 	}
 }
 
-// TestCursorStopsAtUnfinishedResult proves a later event is never completed
-// while an earlier result is unfinished, and that recovery resumes in order.
-func TestCursorStopsAtUnfinishedResult(t *testing.T) {
+// A later push in the same lane must wait; independent work must not.
+func TestUnfinishedResultOnlyBlocksItsOwnLane(t *testing.T) {
 	fixture := newPushFixture(t)
 	scope := testScope()
 	refs := []string{"refs/heads/main", "refs/heads/next", "refs/heads/later"}
@@ -1003,6 +1002,7 @@ func TestCursorStopsAtUnfinishedResult(t *testing.T) {
 		pushEvent(1, "event-1", "repo-1", "git-svc", "refs/heads/main", "base-1", "cand-1"),
 		pushEvent(2, "event-2", "repo-1", "git-svc", "refs/heads/next", "base-2", "cand-2"),
 		pushEvent(3, "event-3", "repo-1", "git-svc", "refs/heads/later", "base-3", "cand-3"),
+		pushEvent(4, "event-4", "repo-1", "git-svc", "refs/heads/next", "cand-2", "cand-4"),
 	)
 	fixture.admission.setFn(func(request pipeline.AdmitRequest) (pipeline.AdmissionResult, error) {
 		if request.Definition.ID == pipeline.PipelineID("pipeline-transient") {
@@ -1016,28 +1016,28 @@ func TestCursorStopsAtUnfinishedResult(t *testing.T) {
 	if !fixture.completion.has(1) {
 		t.Fatalf("completed = %v; the settled first event must advance", fixture.completion.sequences())
 	}
-	if fixture.completion.has(2) || fixture.completion.has(3) {
-		t.Fatalf("completed = %v; no later event may be completed while event-2 is unfinished", fixture.completion.sequences())
+	if fixture.completion.has(2) || !fixture.completion.has(3) || fixture.completion.has(4) {
+		t.Fatalf("completed = %v; want only independent events 1 and 3", fixture.completion.sequences())
 	}
 	if !hasEvent(first.Deferred, id.EventID("event-2")) {
 		t.Fatalf("deferred = %v; want event-2 retained", first.Deferred)
 	}
 	for index := 0; index < fixture.selections.selectCount(); index++ {
-		if fixture.selections.selectCall(index).PipelineID == pipeline.PipelineID("pipeline-later") {
+		if fixture.selections.selectCall(index).EventID == "event-4" {
 			t.Fatal("a later event was processed before the unfinished earlier result settled")
 		}
 	}
-	if fixture.start.executionCount() != 1 {
-		t.Fatalf("executions = %d; only the first settled event may start", fixture.start.executionCount())
+	if fixture.start.executionCount() != 2 {
+		t.Fatalf("executions = %d; both independent events must start", fixture.start.executionCount())
 	}
 
 	fixture.admission.setFn(nil)
 	fixture.process(t)
 
-	if !fixture.completion.has(2) || !fixture.completion.has(3) {
+	if !fixture.completion.has(2) || !fixture.completion.has(3) || !fixture.completion.has(4) {
 		t.Fatalf("completed = %v; recovery must resume in durable order", fixture.completion.sequences())
 	}
-	if fixture.start.executionCount() != 3 {
+	if fixture.start.executionCount() != 4 {
 		t.Fatalf("executions = %d; each settled event must start exactly once", fixture.start.executionCount())
 	}
 	for _, cursor := range fixture.events.cursors() {

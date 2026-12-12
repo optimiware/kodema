@@ -159,12 +159,17 @@ type Scanner interface {
 // so a nullable column is refused instead of silently skipping or stalling a
 // page.
 type ScanQuery struct {
-	Table   string
-	Equals  map[string]any
-	Range   []RangeFilter
-	OrderBy []Order
-	After   string
-	Limit   int
+	// PendingPipeline restricts event scans to unclassified pushes or a
+	// specific unfinished pipeline in the same ref lane.
+	PendingPipeline string
+	TriggerRef      string
+	UnfinishedEvent string
+	Table           string
+	Equals          map[string]any
+	Range           []RangeFilter
+	OrderBy         []Order
+	After           string
+	Limit           int
 }
 
 // RangeFilter is one strict range bound on a single column. After is exclusive
@@ -203,6 +208,9 @@ type QueryPage struct {
 // comparison are unspecified), a Limit outside 1..MaxQueryLimit and a malformed
 // cursor token.
 func (query ScanQuery) Validate() error {
+	if (query.PendingPipeline != "" || query.TriggerRef != "") && (query.Table != "events" || query.PendingPipeline == "" || query.TriggerRef == "") || query.UnfinishedEvent != "" && query.Table != "receipts" {
+		return fault.New(fault.InvalidInput, "invalid trigger scan")
+	}
 	if query.Table == "" {
 		return fault.New(fault.InvalidInput, "query table is empty")
 	}
@@ -996,6 +1004,8 @@ func SchemaDesign() Schema {
 					column("data", "bytea", true),
 					column("publish_state", "text", false),
 					column("publish_sequence", "bigint", false),
+					column("trigger_due", "bigint", false, "0"),
+					column("trigger_blockers", "jsonb", true),
 				},
 				ForeignKeys: []ForeignKey{
 					foreignKey("events_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),

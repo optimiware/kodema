@@ -136,6 +136,12 @@ func buildScanStatement(meta *tableMeta, scope *tenancy.Scope, query store.ScanQ
 	for _, column := range sortedScanColumns(query.Equals) {
 		addComparison(column, "=", query.Equals[column])
 	}
+	if query.UnfinishedEvent != "" {
+		addPredicate(fmt.Sprintf("completed_at IS NULL AND operation='pipeline.start' AND split_part(caller_key,'/',2)=$%d", addArgument(query.UnfinishedEvent)))
+	}
+	if query.PendingPipeline != "" {
+		addPredicate(fmt.Sprintf(`trigger_due < 9223372036854775807 AND report_type='git.ref.updated' AND convert_from(data,'UTF8')::jsonb->>'ref'=$%d AND (trigger_blockers IS NULL OR trigger_blockers ? '*' OR trigger_blockers ? $%d)`, addArgument(query.TriggerRef), addArgument(query.PendingPipeline)))
+	}
 	for _, filter := range query.Range {
 		if filter.After != nil {
 			addComparison(filter.Column, ">", filter.After)

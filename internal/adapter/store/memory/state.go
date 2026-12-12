@@ -22,6 +22,7 @@ type state struct {
 	// completion-mode unit compare-and-sets it.
 	receiptCompleted map[receipt.Key]bool
 	events           []CommittedEvent
+	pendingTriggers  map[int]bool
 	audits           []event.Audit
 	sequence         uint64
 }
@@ -31,6 +32,7 @@ func newState() *state {
 		rows:             make(map[string]map[string]map[string]any),
 		receipts:         make(map[receipt.Key]receipt.Record),
 		receiptCompleted: make(map[receipt.Key]bool),
+		pendingTriggers:  make(map[int]bool),
 	}
 }
 
@@ -51,9 +53,11 @@ func (committed *state) clone() *state {
 		next.receipts[key] = copyReceipt(record)
 	}
 	maps.Copy(next.receiptCompleted, committed.receiptCompleted)
+	maps.Copy(next.pendingTriggers, committed.pendingTriggers)
 	next.events = make([]CommittedEvent, len(committed.events))
 	for position, entry := range committed.events {
 		next.events[position] = CommittedEvent{
+			TriggerDue: entry.TriggerDue, TriggerBlockers: entry.TriggerBlockers,
 			Sequence:  entry.Sequence,
 			Envelope:  copyEnvelope(entry.Envelope),
 			Published: entry.Published,

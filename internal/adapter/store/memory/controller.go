@@ -86,7 +86,17 @@ func (c controller) Scan(ctx context.Context, scan store.ControllerScan) (store.
 	if err != nil {
 		return store.QueryPage{}, err
 	}
-	candidates := c.store.snapshotScanRowsAll(meta)
+	var candidates []scanRow
+	if scan.Table == "events" && len(scan.Range) > 0 && scan.Range[0].Column == "trigger_due" && scan.Range[0].Before != nil {
+		c.store.mu.Lock()
+		for index := range c.store.state.pendingTriggers {
+			entry := c.store.state.events[index]
+			candidates = append(candidates, scanRow{identity: string(entry.Envelope.ID), values: eventRowValues(entry)})
+		}
+		c.store.mu.Unlock()
+	} else {
+		candidates = c.store.snapshotScanRowsAll(meta)
+	}
 	if err := ctx.Err(); err != nil {
 		return store.QueryPage{}, err
 	}
