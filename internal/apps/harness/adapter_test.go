@@ -1227,10 +1227,10 @@ func TestAdapterNeedsSandbox(t *testing.T) {
 		want         bool
 	}{
 		{
-			name:         "chat with repository and default sandbox image acquires sandbox",
+			name:         "chat with repository and default sandbox image runs sandbox-free",
 			defaultImage: "golang:1.24",
 			subject:      Subject{Mode: ModeChat, Repository: "acme/app"},
-			want:         true,
+			want:         false,
 		},
 		{
 			name:         "chat without repository does not acquire sandbox",
@@ -1251,10 +1251,22 @@ func TestAdapterNeedsSandbox(t *testing.T) {
 			want:         true,
 		},
 		{
-			name:         "plan with repository and default sandbox image acquires sandbox",
+			name:         "plan with repository and default sandbox image runs sandbox-free",
 			defaultImage: "golang:1.24",
 			subject:      Subject{Mode: ModePlan, Repository: "acme/app"},
+			want:         false,
+		},
+		{
+			name:         "plan with explicit subject sandbox_image acquires sandbox",
+			defaultImage: "",
+			subject:      Subject{Mode: ModePlan, Repository: "acme/app", SandboxImage: "golang:1.24"},
 			want:         true,
+		},
+		{
+			name:         "ai_review with repository and default sandbox image runs sandbox-free",
+			defaultImage: "golang:1.24",
+			subject:      Subject{Mode: ModeAIReview, Repository: "acme/app"},
+			want:         false,
 		},
 		{
 			name:         "mutating mode always requires sandbox",
@@ -1288,7 +1300,7 @@ func TestAdapterChatModeWithSandboxDoesNotCommitOrPush(t *testing.T) {
 		LifecycleVersion: 1,
 		Initiator:        "human-alice",
 	}
-	subj := makeSubject("mode", "chat", "repository", "acme/app")
+	subj := makeSubject("mode", "chat", "repository", "acme/app", "sandbox_image", "golang:1.24")
 	deadline := now.Add(10 * time.Minute)
 	h.inboxItems = []api.InboxItem{{
 		Kind:        servicekit.RequestInboxKind,
@@ -1440,5 +1452,121 @@ func TestAdapterChatModeWithSandboxDoesNotCommitOrPush(t *testing.T) {
 	}
 	if agentReq.Meta["execution_id"] != "exec-chat-sbox-1" || agentReq.Meta["tool_count"] != "1" || agentReq.Meta["command_count"] != "1" {
 		t.Fatalf("agentReq.Meta = %+v; want execution_id=exec-chat-sbox-1 tool_count=1 command_count=1", agentReq.Meta)
+	}
+}
+
+// TestAdapterSandboxModePlanWithoutSandboxImageRunsSandboxFree pins issue #163:
+// in --mode sandbox with --sandbox-default-image configured, a non-coding
+// mode=plan action that omits sandbox_image must run sandbox-free directly in
+// the harness service rather than spawning an ephemeral sandbox execution.
+func TestAdapterSandboxModePlanWithoutSandboxImageRunsSandboxFree(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	h := newMockHandler()
+	h.task = api.ThreadReadResult{
+		ThreadID:         "task-plan-nosbx-1",
+		Title:            "Design rollout plan",
+		State:            "open",
+		ContentVersion:   1,
+		LifecycleVersion: 1,
+		Initiator:        "human-alice",
+	}
+	subj := makeSubject("mode", "plan", "repository", "acme/app", "base_ref", "refs/heads/main")
+	deadline := now.Add(5 * time.Minute)
+	h.inboxItems = []api.InboxItem{{
+		Kind:        servicekit.RequestInboxKind,
+		ThreadID:    "task-plan-nosbx-1",
+		ExecutionID: "exec-plan-nosbx-1",
+		ActionID:    "act-plan-nosbx-1",
+		Assignment:  "service/opencode-brain",
+		Version:     1,
+		At:          deadline,
+		Subject:     subj,
+		Outputs:     []string{OutputPlanKey, OutputSessionID},
+	}}
+	h.executions["exec-plan-nosbx-1"] = api.ExecutionInspectResult{
+		ExecutionID: "exec-plan-nosbx-1",
+		ThreadID:    "task-plan-nosbx-1",
+		State:       "running",
+		Version:     1,
+		Cleanup:     api.ExecutionCleanup{State: "none"},
+		Actions: []api.ExecutionAction{{
+			ActionID:   "act-plan-nosbx-1",
+			Name:       "plan",
+			Kind:       "request",
+			State:      "running",
+			Assignment: "service/opencode-brain",
+			Version:    1,
+			Deadline:   &deadline,
+			Subject:    subj,
+		}},
+	}
+
+	sboxMgr := &fakeSandboxManager{
+		endpointURL: "http://10.0.0.42:8090/mcp",
+		token:       "sandbox-tok-unused",
+	}
+	drv := &fakeDriver{
+		name: "opencode",
+		fn: func(_ context.Context, req TurnRequest, onEvent func(TurnEvent)) (TurnResult, error) {
+			if req.Mode != ModePlan {
+				return TurnResult{}, fmt.Errorf("req.Mode = %q; want plan", req.Mode)
+			}
+			if _, hasSandboxMCP := req.MCPServers["sandbox"]; hasSandboxMCP {
+				return TurnResult{}, fmt.Errorf("sandbox-free plan turn must not attach sandbox MCP server, got %+v", req.MCPServers)
+			}
+			onEvent(TurnEvent{Type: TurnEventSession, SessionID: "sess-plan-nosbx-1"})
+			return TurnResult{
+				SessionID: "sess-plan-nosbx-1",
+				Text:      "1. Validate config\n2. Roll out incrementally",
+			}, nil
+		},
+	}
+
+	store, err := NewFileStateStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStateStore: %v", err)
+	}
+	adapter, err := NewAdapter(AdapterConfig{
+		Kind:          servicekit.KindOpenCode,
+		ServiceID:     id.PrincipalID("opencode-brain"),
+		TenantID:      id.TenantID("tenant-1"),
+		ProjectID:     id.ProjectID("project-1"),
+		ExecutionMode: ExecutionModeSandbox,
+		Sandbox: SandboxConfig{
+			DefaultSandboxImage: "docker.io/library/golang:1.24",
+		},
+		Handler:   h,
+		Driver:    drv,
+		Store:     store,
+		Sandboxes: sboxMgr,
+		Clock:     fixedClock{now: now},
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+
+	if err := adapter.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+
+	sboxMgr.mu.Lock()
+	acquired := len(sboxMgr.acquired)
+	sboxMgr.mu.Unlock()
+	if acquired != 0 {
+		t.Fatalf("sandbox Acquire calls = %d; want 0 for mode=plan without sandbox_image", acquired)
+	}
+
+	h.mu.Lock()
+	resolves := append([]api.ExecutionRequestResolveRequest(nil), h.resolves...)
+	h.mu.Unlock()
+	if len(resolves) != 1 || resolves[0].Decision != servicekit.DecisionPass {
+		t.Fatalf("resolves = %+v; want single DecisionPass", resolves)
+	}
+	if resolves[0].Outputs[OutputSessionID] != "sess-plan-nosbx-1" {
+		t.Fatalf("session_id output = %q; want sess-plan-nosbx-1", resolves[0].Outputs[OutputSessionID])
+	}
+	if resolves[0].Outputs[OutputPlanKey] == "" {
+		t.Fatalf("expected non-empty plan_key output, got %+v", resolves[0].Outputs)
 	}
 }

@@ -752,7 +752,7 @@ Flags:
   --output <table|json>    Output format`,
 	},
 	"pipeline apply": {
-		usage:   "kodema pipeline apply <directory|file> [--project <id>] [--output <table|json>]",
+		usage:   "kodema pipeline apply <directory|file> [--project <id>] [--idempotency-key <key>] [--output <table|json>]",
 		summary: "Apply the .yaml/.yml pipeline definitions in a directory, or one file",
 		description: `Applies every non-hidden .yaml/.yml file in <directory>, or the one .yaml/.yml <file>, to the
 configured project via pipeline.apply. Files using compile-time 'uses:' templates expand
@@ -760,7 +760,12 @@ local ./ and built-in kodema/*@v1 templates offline and authorized git://<repo>/
 templates on the server into canonical flat Kodema YAML before storage; plain files without
 'uses:' are sent unchanged. The pipeline name is derived from each filename without its .yaml
 or .yml extension (for example, ci/build.yaml is stored as pipeline "build"). With --output json,
-emits structured JSON containing pipeline_id and version.`,
+emits structured JSON containing pipeline_id and version.
+
+Flags:
+  --project, -p <id>       Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
+  --idempotency-key <key>  Explicit caller idempotency key (single-file apply only; fresh key generated per apply by default)
+  --output <table|json>    Output format`,
 	},
 	"pipeline render": {
 		usage:   "kodema pipeline render <file> [--project <id>]",

@@ -2,8 +2,6 @@ package cli
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -258,13 +256,15 @@ func runPipelineApply(ctx context.Context, config Config, args []string, ports P
 		return runHelp(ports.Out, ports.Err, []string{"pipeline", "apply"})
 	}
 	var (
-		projectFlag string
-		outputFlag  string
+		projectFlag        string
+		idempotencyKeyFlag string
+		outputFlag         string
 	)
 	spec := newArgSpec()
 	spec.stringFlag(&projectFlag, "--project", "-p")
+	spec.stringFlag(&idempotencyKeyFlag, "--idempotency-key")
 	spec.stringFlag(&outputFlag, "--output")
-	positionals, _, err := spec.parse(args)
+	positionals, seen, err := spec.parse(args)
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
@@ -296,6 +296,9 @@ func runPipelineApply(ctx context.Context, config Config, args []string, ports P
 		singleFile = true
 		entries = []DirEntry{{Name: filepath.Base(directory)}}
 		directory = filepath.Dir(directory)
+	}
+	if seen["--idempotency-key"] && !singleFile {
+		return usage(ports.Err, "--idempotency-key is only supported when applying a single pipeline file")
 	}
 	files := acceptedPipelineFiles(directory, entries)
 	if err != nil && len(files) == 0 {
@@ -352,11 +355,17 @@ func runPipelineApply(ctx context.Context, config Config, args []string, ports P
 			failed = true
 			continue
 		}
+		key, err := makeIdempotencyKey(idempotencyKeyFlag, "pipeline.apply", deps.Login.Random)
+		if err != nil {
+			fmt.Fprintf(ports.Err, "failed %s: %v\n", file.name, err)
+			failed = true
+			continue
+		}
 		invocation := api.Invocation{
 			Operation: "pipeline.apply",
 			Request: api.Request{
 				Input:          input,
-				IdempotencyKey: pipelineKey(projectID, file.base, data),
+				IdempotencyKey: key,
 			},
 		}
 		if err := invocation.Validate(); err != nil {
@@ -1394,16 +1403,4 @@ func acceptedPipelineFiles(directory string, entries []DirEntry) []pipelineFile 
 		return files[first].name < files[second].name
 	})
 	return files
-}
-
-// pipelineKey derives the stable caller key for one project/pipeline/exact-YAML
-// triple. Replaying the same directory sends the same key.
-func pipelineKey(project, pipeline string, yaml []byte) string {
-	digest := sha256.New()
-	digest.Write([]byte(project))
-	digest.Write([]byte{0})
-	digest.Write([]byte(pipeline))
-	digest.Write([]byte{0})
-	digest.Write(yaml)
-	return "pipeline.apply:" + hex.EncodeToString(digest.Sum(nil))
 }
