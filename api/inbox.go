@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -66,6 +67,10 @@ type InboxItem struct {
 	QuestionID       string    `json:"question_id,omitempty" schema:"id"`
 	Question         string    `json:"question,omitempty"`
 	References       []string  `json:"references,omitempty"`
+	TurnID           string    `json:"turn_id,omitempty" schema:"id"`
+	TurnMode         string    `json:"turn_mode,omitempty"`
+	TurnAttempt      int       `json:"turn_attempt,omitempty"`
+	TurnLeaseExpired bool      `json:"turn_lease_expired,omitempty"`
 	Version          uint64    `json:"version" schema:"version"`
 	LifecycleVersion uint64    `json:"lifecycle_version,omitempty" schema:"version"`
 	At               time.Time `json:"at"`
@@ -174,6 +179,25 @@ func (item InboxItem) Validate() error {
 		}
 		if item.Assignment != "" && !validAssignment(item.Assignment) {
 			return invalid("inbox failed_thread assignment %q must be role/<role> or service/<id>", item.Assignment)
+		}
+		if err := item.validateNoRequestProjection(); err != nil {
+			return err
+		}
+		if err := item.validateNoQuestionProjection(); err != nil {
+			return err
+		}
+	case "turn":
+		if !validID(item.ThreadID) {
+			return invalid("inbox turn thread_id is invalid")
+		}
+		if !validID(item.TurnID) {
+			return invalid("inbox turn turn_id is invalid")
+		}
+		if item.ExecutionID != "" || item.ActionID != "" {
+			return invalid("inbox turn carries an execution or action identity")
+		}
+		if !validAssignment(item.Assignment) || !strings.HasPrefix(item.Assignment, "service/") {
+			return invalid("inbox turn assignment %q must be service/<id>", item.Assignment)
 		}
 		if err := item.validateNoRequestProjection(); err != nil {
 			return err
@@ -301,7 +325,7 @@ func (result ThreadInboxResult) Validate() error {
 }
 
 // inboxKinds is the inbox kind vocabulary.
-var inboxKinds = []string{"request", "waiting_thread", "failed_thread"}
+var inboxKinds = []string{"request", "waiting_thread", "failed_thread", "turn"}
 
 // validInboxKind reports whether kind is a declared inbox kind.
 func validInboxKind(kind string) bool {

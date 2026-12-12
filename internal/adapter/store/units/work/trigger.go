@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"sort"
+	"strings"
 
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	"github.com/optimiware/kodema/internal/control/authorize"
@@ -12,6 +13,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/trigger"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
@@ -678,3 +680,95 @@ func decodeSelection(row store.Row) (trigger.Result, error) {
 // compile-time proof that the pipeline admission service already satisfies the
 // trigger admission seam; it is not a store adapter and needs no duplicate.
 var _ trigger.AdmissionPort = (*pipeline.AdmissionService)(nil)
+
+// FindOrOpenTopicThread atomically finds the single open thread matching topic
+// in scope or creates one under the threads_open_topic partial unique index
+// (WHERE settled_at IS NULL AND topic_kind IS NOT NULL). Concurrent callers
+// converge on the single open winner; once a prior thread settles, a later
+// call for the same topic opens a fresh thread cleanly.
+func (adapter *Triggers) FindOrOpenTopicThread(
+	ctx context.Context,
+	scope tenancy.Scope,
+	topic trigger.TopicKey,
+	title string,
+	initiator id.PrincipalID,
+	resourceID string,
+	workRef string,
+) (id.ThreadID, bool, error) {
+	if err := validProjectScope(scope); err != nil {
+		return "", false, err
+	}
+	if err := topic.Validate(); err != nil {
+		return "", false, err
+	}
+	findOpen := func() (id.ThreadID, bool, error) {
+		page, err := adapter.scanner.Query(ctx, scope, store.ScanQuery{
+			Table: "threads",
+			Equals: map[string]any{
+				"topic_kind": topic.Kind,
+				"topic_key":  topic.Key,
+			},
+			OrderBy: []store.Order{{Column: "created_at"}, {Column: "id"}},
+			Limit:   store.MaxQueryLimit,
+		})
+		if err != nil {
+			return "", false, err
+		}
+		for _, row := range page.Rows {
+			if row.Values["settled_at"] == nil {
+				st := thread.State(textValue(row, "state"))
+				if st == thread.StateOpen || st == thread.StateWaiting {
+					return id.ThreadID(textValue(row, "id")), true, nil
+				}
+			}
+		}
+		return "", false, nil
+	}
+
+	if existing, found, err := findOpen(); err != nil {
+		return "", false, err
+	} else if found {
+		return existing, false, nil
+	}
+
+	evID, err := adapter.newEventID()
+	if err != nil {
+		return "", false, err
+	}
+	newID := id.ThreadID("thr-" + string(evID))
+	now := adapter.clock().UTC()
+	if strings.TrimSpace(title) == "" {
+		title = topic.Kind + ": " + workRef
+	}
+	if _, err := adapter.executor.Execute(ctx, scope, store.Unit{
+		Writes: []store.Write{{
+			Table:  "threads",
+			ID:     string(newID),
+			Insert: true,
+			Values: map[string]any{
+				"content_version":        int64(1),
+				"lifecycle_version":      int64(1),
+				"state":                  string(thread.StateOpen),
+				"next_admission_seq":     int64(0),
+				"plan_revision":          int64(0),
+				"last_activity_at":       now,
+				"initiator_id":           string(initiator),
+				"title":                  title,
+				"topic_kind":             topic.Kind,
+				"topic_key":              topic.Key,
+				"repository_resource_id": nullableText(resourceID),
+				"work_ref":               nullableText(workRef),
+				"created_at":             now,
+			},
+		}},
+	}); err != nil {
+		if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
+			// Another concurrent replica won the threads_open_topic unique race; adopt the winner!
+			if winner, found, findErr := findOpen(); findErr == nil && found {
+				return winner, false, nil
+			}
+		}
+		return "", false, err
+	}
+	return newID, true, nil
+}

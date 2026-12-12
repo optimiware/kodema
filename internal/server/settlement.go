@@ -74,6 +74,7 @@ type taskSettlement struct {
 	scanner    settlementScanner
 	executions settlementExecutionReader
 	tasks      store.Scanner
+	store      store.Executor
 	progress   progressSettler
 	onSettled  func(tenancy.Scope, id.ThreadID, thread.State)
 
@@ -268,6 +269,29 @@ func (settlement *taskSettlement) observeTask(ctx context.Context, scope tenancy
 	}
 	if taskText == "" {
 		return fault.New(fault.InternalFailure, "open task row has no identity")
+	}
+	// Clear writer_execution_id guarded by exact matching ID whenever its
+	// pointed execution has reached ANY terminal state (succeeded, failed, or
+	// cancelled). A late old transition can never clear a replacement writer.
+	if writerExecText, _ := settlementText(row, "writer_execution_id"); writerExecText != "" && settlement.store != nil {
+		if wRow, wErr := settlement.executions.Read(ctx, "executions", writerExecText); wErr == nil {
+			if wState, _ := settlementText(wRow, "state"); engine.ExecutionState(wState).Terminal() {
+				if _, execErr := settlement.store.Execute(ctx, scope, store.Unit{
+					Locks: []store.Lock{{
+						Table: "threads",
+						IDs:   []string{taskText},
+					}},
+					Writes: []store.Write{{
+						Table:  "threads",
+						ID:     taskText,
+						Expect: map[string]any{"writer_execution_id": writerExecText},
+						Values: map[string]any{"writer_execution_id": nil},
+					}},
+				}); execErr != nil && !settlementBenign(execErr) {
+					return execErr
+				}
+			}
+		}
 	}
 	executionText, err := settlementText(row, "current_execution_id")
 	if err != nil {

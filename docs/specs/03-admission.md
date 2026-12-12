@@ -12,7 +12,7 @@ Compile-time `uses:` templates (`kodema/*@v1` built-ins, CLI-offline local `./` 
 
 | Location | Supported fields |
 |---|---|
-| Pipeline | `inputs` (string keys or `{key|name, kind?, required?|optional?, default?}` specs), literal `env`, optional `scripts`, optional `budget`, ordered `actions`; optional `repository`, `service`, `on.push`, `completes_thread` |
+| Pipeline | `inputs` (string keys or `{key|name, kind?, required?|optional?, default?}` specs), literal `env`, optional `scripts`, optional `budget`, ordered `actions`; optional `repository`, `service`, `on.push`, `writes_work_ref` (default `true`), `settles_thread` (and legacy `completes_thread`; contradictory values rejected) |
 | Container action | `name`, `image`, `commands`, literal `env`, `secrets`, `timeout`, optional `outputs`, optional `caches`, optional `scripts`, optional bounded `resources` (`memory`, `cpu`), optional `budget` |
 | Request action | `name`, `request`, `subject`, `timeout`, optional response `outputs` |
 

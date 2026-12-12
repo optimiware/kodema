@@ -14,6 +14,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
+	"github.com/optimiware/kodema/internal/control/turn"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/fault"
@@ -89,6 +90,13 @@ func (adapter *Inbox) Query(ctx context.Context, query inbox.Query) (inbox.Page,
 		}
 		entries = append(entries, failed...)
 	}
+	if selected[inbox.KindTurn] {
+		turns, err := adapter.turnItems(ctx, query.Scope, query.Principal)
+		if err != nil {
+			return inbox.Page{}, err
+		}
+		entries = append(entries, turns...)
+	}
 	sort.SliceStable(entries, func(left, right int) bool {
 		return inboxLess(entries[left], entries[right])
 	})
@@ -118,14 +126,15 @@ func (adapter *Inbox) Query(ctx context.Context, query inbox.Query) (inbox.Page,
 	return page, nil
 }
 
-// selectedKinds validates the requested kinds. An empty request means every
-// kind.
+// selectedKinds validates the requested kinds. An empty request preserves the
+// historical default kinds (request, waiting_thread, failed_thread) without
+// implicitly injecting service-only turn items.
 func selectedKinds(kinds []inbox.Kind) (map[inbox.Kind]bool, error) {
 	selected := make(map[inbox.Kind]bool, len(kinds))
 	if len(kinds) == 0 {
-		for _, kind := range inbox.Kinds() {
-			selected[kind] = true
-		}
+		selected[inbox.KindRequest] = true
+		selected[inbox.KindWaitingThread] = true
+		selected[inbox.KindFailedThread] = true
 		return selected, nil
 	}
 	for _, kind := range kinds {
@@ -135,6 +144,99 @@ func selectedKinds(kinds []inbox.Kind) (map[inbox.Kind]bool, error) {
 		selected[kind] = true
 	}
 	return selected, nil
+}
+
+// turnItems returns claimable FIFO-head or reclaimable expired-lease disposable
+// turns strictly for an enabled service principal. Humans never receive turn
+// inbox items; a queued follower never overtakes a running or crashed head.
+func (adapter *Inbox) turnItems(ctx context.Context, scope tenancy.Scope, principal identity.Principal) ([]inboxEntry, error) {
+	if principal.Kind != identity.KindService || !principal.Enabled {
+		return nil, nil
+	}
+	rows, err := scanAll(ctx, adapter.scanner, scope, store.ScanQuery{
+		Table:   store.TurnsTable,
+		Equals:  map[string]any{"service_id": string(principal.ID)},
+		OrderBy: []store.Order{{Column: "admission_seq"}, {Column: "id"}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	if adapter.clock != nil {
+		now = adapter.clock().UTC()
+	}
+
+	byThread := make(map[id.ThreadID][]turn.Turn)
+	var threadOrder []id.ThreadID
+	for _, row := range rows {
+		decoded, decErr := decodeTurnRow(scope, row)
+		if decErr != nil {
+			return nil, decErr
+		}
+		if decoded.State.Terminal() {
+			continue
+		}
+		if _, seen := byThread[decoded.ThreadID]; !seen {
+			threadOrder = append(threadOrder, decoded.ThreadID)
+		}
+		byThread[decoded.ThreadID] = append(byThread[decoded.ThreadID], decoded)
+	}
+
+	entries := make([]inboxEntry, 0, len(threadOrder))
+	for _, tid := range threadOrder {
+		lane := byThread[tid]
+		sort.SliceStable(lane, func(i, j int) bool {
+			if lane[i].AdmissionSeq != lane[j].AdmissionSeq {
+				return lane[i].AdmissionSeq < lane[j].AdmissionSeq
+			}
+			return lane[i].ID < lane[j].ID
+		})
+		var running *turn.Turn
+		for i := range lane {
+			if lane[i].State == turn.StateRunning {
+				running = &lane[i]
+				break
+			}
+		}
+		if running != nil {
+			if running.LeaseExpiresAt != nil && !now.Before(*running.LeaseExpiresAt) &&
+				now.Before(running.Deadline) && running.Attempt < turn.DefaultMaxAttempts {
+				entries = append(entries, inboxEntry{
+					identity: string(running.ID),
+					item: inbox.Item{
+						Kind:             inbox.KindTurn,
+						ThreadID:         running.ThreadID,
+						Assignment:       request.Assignment{Kind: request.AssignmentService, ServiceID: running.ServiceID},
+						TurnID:           string(running.ID),
+						TurnMode:         running.Mode,
+						TurnAttempt:      running.Attempt,
+						TurnLeaseExpired: true,
+						Version:          running.Version,
+						At:               running.CreatedAt,
+					},
+				})
+			}
+			continue
+		}
+		head := lane[0]
+		if head.State == turn.StateQueued && head.InputConfirmed && now.Before(head.Deadline) {
+			entries = append(entries, inboxEntry{
+				identity: string(head.ID),
+				item: inbox.Item{
+					Kind:             inbox.KindTurn,
+					ThreadID:         head.ThreadID,
+					Assignment:       request.Assignment{Kind: request.AssignmentService, ServiceID: head.ServiceID},
+					TurnID:           string(head.ID),
+					TurnMode:         head.Mode,
+					TurnAttempt:      head.Attempt,
+					TurnLeaseExpired: false,
+					Version:          head.Version,
+					At:               head.CreatedAt,
+				},
+			})
+		}
+	}
+	return entries, nil
 }
 
 // requestItems lists the active request actions assigned to the principal.

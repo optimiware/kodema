@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"net/http"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -291,54 +290,40 @@ func TestSettlementIgnoresOlderExecutionSuccess(t *testing.T) {
 	// execution store's barrier tests.
 	environment.clock.Advance(time.Millisecond)
 
-	// A second start replaces the current execution while the first execution
-	// is still running. It is admitted as the new current execution even though
-	// it cannot dispatch until the predecessor is confirmed stopped.
-	recorder, result, publicError := restCall(t, handler, http.MethodPost,
+	// A plain second thread.start must NEVER silently supersede an active
+	// writer execution; it fails with 409 version_conflict naming the blocking
+	// writer.
+	conflictRec, _, conflictErr := restCall(t, handler, http.MethodPost,
 		"/api/v1/threads/"+started.ThreadID+"/start", token, api.ThreadStartRequest{},
-		&started.LifecycleVersion, "settlement-start-newer")
-	if recorder.Code != api.HTTPStatusSuccess {
-		t.Fatalf("second thread.start status=%d error=%+v", recorder.Code, publicError)
+		&started.LifecycleVersion, "settlement-start-conflict")
+	if conflictRec.Code != http.StatusConflict || !strings.Contains(conflictErr.Message, started.ExecutionID) {
+		t.Fatalf("concurrent writer thread.start = (status=%d, err=%+v); want 409 naming %s", conflictRec.Code, conflictErr, started.ExecutionID)
 	}
-	newer := decodeBody[api.ThreadStartResult](t, result)
+
+	// Explicit thread.restart supersedes the active writer while retaining the
+	// confirmed-stop predecessor barrier before the replacement dispatches.
+	recorder, result, publicError := restCall(t, handler, http.MethodPost,
+		"/api/v1/threads/"+started.ThreadID+"/restart", token, api.ThreadRestartRequest{
+			Reason: "explicit supersession test",
+		},
+		&started.LifecycleVersion, "settlement-restart-newer")
+	if recorder.Code != api.HTTPStatusSuccess {
+		t.Fatalf("thread.restart status=%d error=%+v", recorder.Code, publicError)
+	}
+	newer := decodeBody[api.ThreadRestartResult](t, result)
 	newerID := id.ExecutionID(newer.ExecutionID)
 	awaitTaskCurrentExecution(t, handler, token, started.ThreadID, newer.ExecutionID)
 
-	// The predecessor is still running and therefore has no confirmed stop
-	// evidence, so the admitted replacement must stay queued: it is neither
-	// activated nor dispatched, and the runtime is never asked to start its
-	// workload.
-	baselineStarts := runtimeAdapter.startedExecutions()
-	time.Sleep(10 * environment.config.LoopInterval)
-	if state := inspectExecution(t, handler, token, started.ExecutionID).State; state != "running" {
-		t.Fatalf("predecessor execution state = %q; want running", state)
-	}
-	if state := inspectExecution(t, handler, token, newer.ExecutionID).State; state != "queued" {
-		t.Fatalf("replacement execution state = %q while its predecessor is running; want queued", state)
-	}
-	if starts := runtimeAdapter.startedExecutions(); !slices.Equal(starts, baselineStarts) {
-		t.Fatalf("workloads were dispatched before the predecessor was confirmed stopped: started executions %v -> %v (predecessor %s, replacement %s; replacement starts=%d)",
-			baselineStarts, starts, olderID, newerID, runtimeAdapter.startedFor(newerID))
-	}
-	if starts := runtimeAdapter.startedFor(newerID); starts != 0 {
-		t.Fatalf("the replacement execution %s started %d workloads before its predecessor was confirmed stopped",
-			newerID, starts)
-	}
-	if starts := runtimeAdapter.startedFor(olderID); starts != 1 {
-		t.Fatalf("the predecessor execution %s started %d workloads; want exactly one", olderID, starts)
-	}
-
-	// The older execution succeeds late. It is no longer current, so the task
-	// must remain open across many settlement scans, and only now may the
-	// queued replacement activate and reach running.
-	runtimeAdapter.release(olderID, 0)
-	awaitExecutionState(t, handler, token, started.ExecutionID, "succeeded", "predecessor after release")
+	// thread.restart cancels the predecessor and dispatches the replacement
+	// only after the predecessor's workload stop is confirmed; the older
+	// execution can never settle the task.
+	awaitExecutionState(t, handler, token, started.ExecutionID, "cancelled", "predecessor after restart")
 	awaitExecutionState(t, handler, token, newer.ExecutionID, "running", "replacement after predecessor stop")
 	awaitStartedExecution(t, runtimeAdapter, newerID, "replacement")
 	time.Sleep(10 * environment.config.LoopInterval)
 	task := readSettlementTask(t, handler, token, started.ThreadID)
 	if task.State != "open" {
-		t.Fatalf("older execution success settled the task: state=%q; want open", task.State)
+		t.Fatalf("older execution completion settled the task: state=%q; want open", task.State)
 	}
 	if task.CurrentExecution != newer.ExecutionID {
 		t.Fatalf("task current execution = %q; want the newer %q", task.CurrentExecution, newer.ExecutionID)

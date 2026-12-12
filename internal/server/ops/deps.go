@@ -71,6 +71,8 @@ type Dependencies struct {
 	Credentials CredentialAdministration
 	// Tasks is the real task-operation service.
 	Tasks ThreadOperations
+	// Turns is the optional disposable agent turn service.
+	Turns TurnOperations
 	// Inbox is the real inbox query service.
 	Inbox InboxQueries
 	// Requests is the real request-resolution service.

@@ -81,19 +81,41 @@ func ShouldIncludeInMemory(frame api.ThreadFrame) bool {
 	return api.ValidThreadKind(frame.Kind)
 }
 
-// ClassifyControlIntent inspects a prompt frame addressed to serviceID (either
-// untargeted or explicitly addressing serviceID, excluding self-authored
-// frames) and extracts a mid-turn control intent ("steer" or "pause") along
-// with the trimmed directive body.
+// ClassifyControlIntent inspects a frame for a server-authorized control
+// directive targeted specifically at serviceID.
+//
+// Security invariant: untrusted meta.intent, author prefixes, body text, quoted
+// commands, and mentions are NEVER control authorization. Only server-emitted
+// system control projections (author=="system", meta.system_event=="turn.control",
+// explicit meta.control_target=="service/<serviceID>", and non-empty
+// meta.control_turn_id) are recognized. All untrusted, untargeted, ambiguous,
+// or non-system frames return IntentNone.
 func ClassifyControlIntent(frame api.ThreadFrame, serviceID string) (ControlIntent, string) {
-	if frame.Kind != api.ThreadKindPrompt {
-		return IntentNone, ""
-	}
+	return ClassifyControlIntentForTurn(frame, serviceID, "")
+}
+
+// ClassifyControlIntentForTurn behaves like ClassifyControlIntent and, when
+// expectedTurnID is non-empty, additionally requires meta.control_turn_id to
+// match expectedTurnID so stale directives targeting another turn are ignored.
+func ClassifyControlIntentForTurn(frame api.ThreadFrame, serviceID, expectedTurnID string) (ControlIntent, string) {
 	id := normalizeServiceID(serviceID)
 	if id == "" || isSelfAuthoredFrame(frame, id) {
 		return IntentNone, ""
 	}
-	if len(frame.Mentions) > 0 && !FrameAddressesService(frame, id) {
+	if strings.TrimSpace(frame.Author) != "system" {
+		return IntentNone, ""
+	}
+	if strings.TrimSpace(frame.Meta["system_event"]) != "turn.control" {
+		return IntentNone, ""
+	}
+	if strings.TrimSpace(frame.Meta["control_target"]) != "service/"+id {
+		return IntentNone, ""
+	}
+	controlTurnID := strings.TrimSpace(frame.Meta["control_turn_id"])
+	if controlTurnID == "" {
+		return IntentNone, ""
+	}
+	if expected := strings.TrimSpace(expectedTurnID); expected != "" && controlTurnID != expected {
 		return IntentNone, ""
 	}
 	switch strings.ToLower(strings.TrimSpace(frame.Meta["intent"])) {

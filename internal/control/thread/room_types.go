@@ -112,15 +112,16 @@ const (
 
 // Frame is one durable frame in a task thread room.
 type Frame struct {
-	ID       string            `json:"id"`
-	Seq      uint64            `json:"seq"`
-	TS       time.Time         `json:"ts"`
-	Kind     Kind              `json:"kind"`
-	Author   string            `json:"author"`
-	Mentions []string          `json:"mentions,omitempty"`
-	Body     string            `json:"body,omitempty"`
-	Refs     []string          `json:"refs,omitempty"`
-	Meta     map[string]string `json:"meta,omitempty"`
+	ID            string                  `json:"id"`
+	Seq           uint64                  `json:"seq"`
+	TS            time.Time               `json:"ts"`
+	Kind          Kind                    `json:"kind"`
+	Author        string                  `json:"author"`
+	Mentions      []string                `json:"mentions,omitempty"`
+	Body          string                  `json:"body,omitempty"`
+	Refs          []string                `json:"refs,omitempty"`
+	Meta          map[string]string       `json:"meta,omitempty"`
+	ToolSummaries []api.ThreadToolSummary `json:"tool_summaries,omitempty"`
 }
 
 // LiveFrame is one ephemeral live delta or presence frame in a task thread room.
@@ -147,6 +148,9 @@ func (f Frame) Clone() Frame {
 			cloned.Meta[key] = value
 		}
 	}
+	if f.ToolSummaries != nil {
+		cloned.ToolSummaries = append([]api.ThreadToolSummary(nil), f.ToolSummaries...)
+	}
 	return cloned
 }
 
@@ -166,15 +170,16 @@ func (f LiveFrame) Clone() LiveFrame {
 func (f Frame) ToAPI() api.ThreadFrame {
 	cloned := f.Clone()
 	return api.ThreadFrame{
-		ID:       cloned.ID,
-		Seq:      cloned.Seq,
-		TS:       cloned.TS,
-		Kind:     string(cloned.Kind),
-		Author:   cloned.Author,
-		Mentions: cloned.Mentions,
-		Body:     cloned.Body,
-		Refs:     cloned.Refs,
-		Meta:     cloned.Meta,
+		ID:            cloned.ID,
+		Seq:           cloned.Seq,
+		TS:            cloned.TS,
+		Kind:          string(cloned.Kind),
+		Author:        cloned.Author,
+		Mentions:      cloned.Mentions,
+		Body:          cloned.Body,
+		Refs:          cloned.Refs,
+		Meta:          cloned.Meta,
+		ToolSummaries: cloned.ToolSummaries,
 	}
 }
 

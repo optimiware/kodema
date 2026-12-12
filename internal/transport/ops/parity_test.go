@@ -23,6 +23,7 @@ var pathParameters = map[string]string{
 	"secret":    "secret-1",
 	"service":   "service-1",
 	"thread":    "task-1",
+	"turn":      "turn-1",
 	"execution": "exec-1",
 	"action":    "action-1",
 	"model":     "model-1",
@@ -72,8 +73,8 @@ func TestEveryRegistryOperationRoutesOnceThroughRESTAndMCP(t *testing.T) {
 	operations := authorize.Operations()
 	routes := api.Routes()
 
-	if len(operations) != 66 {
-		t.Fatalf("registry operations = %d; want 66", len(operations))
+	if len(operations) != 74 {
+		t.Fatalf("registry operations = %d; want 74", len(operations))
 	}
 	if len(routes) != len(operations) {
 		t.Fatalf("routes = %d; want %d", len(routes), len(operations))

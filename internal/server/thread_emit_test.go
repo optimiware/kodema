@@ -211,14 +211,13 @@ func TestThreadEmitter_ExecutionActionRequestAndSettlementEvents(t *testing.T) {
 		t.Fatalf("taskAdapter.Get: %v", err)
 	}
 	if len(settledTask.Messages) != 0 {
-		t.Fatalf("settled task messages = %d; want 0 (archive refs stored on tasks.thread_archive_refs)", len(settledTask.Messages))
+		t.Fatalf("settled task messages = %d; want 0", len(settledTask.Messages))
 	}
-	if len(settledTask.ThreadArchiveRefs) != 1 {
-		t.Fatalf("settled task ThreadArchiveRefs = %+v; want 1 stage", settledTask.ThreadArchiveRefs)
+	if len(settledTask.ThreadArchiveRefs) != 0 {
+		t.Fatalf("settled task ThreadArchiveRefs = %+v; want empty (no new KV room archives)", settledTask.ThreadArchiveRefs)
 	}
-	archiveKeys := thread.ExtractArchiveKeys(settledTask.ThreadArchiveRefs[0].Refs)
-	if len(archiveKeys) != 1 {
-		t.Fatalf("archiveKeys = %v; want 1", archiveKeys)
+	if settledTask.SettledAt == nil {
+		t.Fatal("settled task missing settled_at")
 	}
 }
 

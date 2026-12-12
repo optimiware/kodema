@@ -2,12 +2,14 @@ package opsapp
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/token"
+	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/transport/ops"
 )
 
@@ -21,13 +23,14 @@ func serviceHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				return api.Result{}, err
 			}
 			committed, err := deps.Services.Create(ctx, service.CreateCommand{
-				Actor:     call.Principal,
-				ID:        service.ServiceID(request.ServiceID),
-				Scope:     call.Scope,
-				State:     service.StateEnabled,
-				Roles:     rolesOf(request.Roles),
-				CallerKey: call.Request.IdempotencyKey,
-				Content:   receiptContent(call, request),
+				Actor:        call.Principal,
+				ID:           service.ServiceID(request.ServiceID),
+				Scope:        call.Scope,
+				State:        service.StateEnabled,
+				Roles:        rolesOf(request.Roles),
+				Capabilities: capabilitiesOf(request.Capabilities),
+				CallerKey:    call.Request.IdempotencyKey,
+				Content:      receiptContent(call, request),
 			})
 			if err != nil {
 				return api.Result{}, err
@@ -77,11 +80,16 @@ func serviceHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				if err != nil {
 					return api.Result{}, err
 				}
+				capabilities, err := scanDecodeCapabilities(row)
+				if err != nil {
+					return api.Result{}, err
+				}
 				services = append(services, api.ServiceSummaryView{
-					ServiceID: serviceID,
-					State:     state,
-					Roles:     nonNilStrings(roles),
-					Version:   version,
+					ServiceID:    serviceID,
+					State:        state,
+					Roles:        nonNilStrings(roles),
+					Capabilities: capabilities,
+					Version:      version,
 				})
 			}
 			return respond(call, api.ServiceListResult{
@@ -104,6 +112,7 @@ func serviceHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				ServiceID:       service.ServiceID(request.ServiceID),
 				ExpectedVersion: version,
 				Roles:           rolesOf(request.Roles),
+				Capabilities:    capabilitiesOf(request.Capabilities),
 				CallerKey:       call.Request.IdempotencyKey,
 				Content:         receiptContent(call, request),
 			})
@@ -203,6 +212,39 @@ func serviceHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 
 // setServiceStatus applies one enablement or disablement at the envelope's
 // expected version.
+func capabilitiesOf(values []string) []service.Capability {
+	if values == nil {
+		return nil
+	}
+	out := make([]service.Capability, len(values))
+	for i, v := range values {
+		out[i] = service.Capability(v)
+	}
+	return out
+}
+
+func scanDecodeCapabilities(row store.Row) ([]string, error) {
+	raw, exists := row.Values["capabilities"]
+	if !exists || raw == nil {
+		return nil, nil
+	}
+	data, ok := raw.([]byte)
+	if !ok {
+		return nil, fault.New(fault.InternalFailure, "service capabilities column has invalid type")
+	}
+	if len(data) == 0 {
+		return nil, nil
+	}
+	var out []string
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fault.Wrap(fault.InternalFailure, "service capabilities JSON is corrupt", err)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
 func setServiceStatus(
 	ctx context.Context,
 	deps Dependencies,

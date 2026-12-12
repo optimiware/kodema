@@ -115,6 +115,9 @@ func Decode(data []byte) (Admitted, error) {
 		References:      document.Snapshot.References,
 		Metadata:        document.Snapshot.Metadata,
 		CompletesThread: document.Snapshot.CompletesThread,
+		SettlesThread:   document.Snapshot.SettlesThread,
+		WritesWorkRef:   document.Snapshot.WritesWorkRef,
+		WorkOrder:       document.Snapshot.WorkOrder,
 	})
 	if err != nil {
 		return Admitted{}, fault.Wrap(fault.InternalFailure, "execution snapshot could not be rebuilt", err)

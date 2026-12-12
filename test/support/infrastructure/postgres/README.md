@@ -338,7 +338,16 @@ a changed written table set cannot leave the documentation stale.
 | `request.resolve.pass.nonlast` | actions, approval_decisions, audit, events, executions, receipts |
 | `secret.delete` | audit, events, receipts, secrets |
 | `secret.write` | audit, events, receipts, secrets |
-| `thread.ask` | actions, audit, cleanup, events, executions, receipts, thread_messages, threads |
+| `task.progress` | threads |
+| `task.progress.stale` | none |
+| `task.progress.wrong_execution` | none |
+| `tenancy.membership.grant.existing` | audit, events, memberships, receipts |
+| `tenancy.membership.revoke` | audit, events, memberships, receipts |
+| `tenancy.project.create` | audit, events, projects, receipts |
+| `tenancy.project.update` | audit, events, projects, receipts |
+| `tenancy.tenant.create` | audit, events, receipts, tenants |
+| `tenancy.tenant.key.rotate` | audit, events, receipts, tenants |
+| `thread.ask` | actions, audit, cleanup, events, executions, receipts, thread_handoffs, thread_messages, threads |
 | `thread.ask.loser` | none |
 | `thread.ask.replay` | none |
 | `thread.cancel` | audit, events, receipts, threads |
@@ -358,10 +367,7 @@ a changed written table set cannot leave the documentation stale.
 | `thread.edit.content` | audit, receipts, threads |
 | `thread.edit.content.loser` | none |
 | `thread.edit.content.replay` | none |
-| `task.progress` | threads |
-| `task.progress.stale` | none |
-| `task.progress.wrong_execution` | none |
-| `thread.reply` | actions, audit, events, executions, receipts, thread_messages, threads |
+| `thread.reply` | actions, audit, events, executions, receipts, thread_handoffs, thread_messages, threads |
 | `thread.reply.loser` | none |
 | `thread.reply.replay` | none |
 | `thread.select_pipeline` | audit, receipts, threads |
@@ -370,12 +376,6 @@ a changed written table set cannot leave the documentation stale.
 | `thread.start` | actions, audit, events, executions, receipts, threads |
 | `thread.start.loser` | none |
 | `thread.start.replay` | none |
-| `tenancy.membership.grant.existing` | audit, events, memberships, receipts |
-| `tenancy.membership.revoke` | audit, events, memberships, receipts |
-| `tenancy.project.create` | audit, events, projects, receipts |
-| `tenancy.project.update` | audit, events, projects, receipts |
-| `tenancy.tenant.create` | audit, events, receipts, tenants |
-| `tenancy.tenant.key.rotate` | audit, events, receipts, tenants |
 | `trigger.complete` | event_consumptions |
 | `trigger.select` | audit, events, receipts |
 | `trigger.started` | actions, audit, events, executions, receipts |

@@ -28,6 +28,7 @@ func Bindings(deps Dependencies) ([]ops.Binding, error) {
 		secretHandlers,
 		serviceHandlers,
 		taskHandlers,
+		turnHandlers,
 		executionHandlers,
 		verifyHandlers,
 		eventHandlers,

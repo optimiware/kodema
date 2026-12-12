@@ -37,9 +37,12 @@ const (
 	StateDone State = "done"
 	// StateCancelled means the task was explicitly cancelled.
 	StateCancelled State = "cancelled"
+	// StateSettled means the thread has been explicitly or automatically settled
+	// and its room is read-only until retention purge.
+	StateSettled State = "settled"
 )
 
-var states = [...]State{StateOpen, StateWaiting, StateDone, StateCancelled}
+var states = [...]State{StateOpen, StateWaiting, StateDone, StateCancelled, StateSettled}
 
 // Valid reports whether the state is one of the declared states.
 func (state State) Valid() bool {
@@ -90,23 +93,35 @@ type ThreadArchiveStage struct {
 
 // Thread is one conversation and its lifecycle state.
 type Thread struct {
-	ID                id.ThreadID            `json:"id"`
-	ParentID          id.ThreadID            `json:"parent_id,omitempty"`
-	Scope             tenancy.Scope          `json:"scope"`
-	Title             string                 `json:"title"`
-	Description       string                 `json:"description,omitempty"`
-	Metadata          map[string]string      `json:"metadata,omitempty"`
-	Messages          []Message              `json:"messages,omitempty"`
-	ThreadArchiveRefs []ThreadArchiveStage   `json:"thread_archive_refs,omitempty"`
-	ContentVersion    uint64                 `json:"content_version"`
-	LifecycleVersion  uint64                 `json:"lifecycle_version"`
-	State             State                  `json:"state"`
-	SelectedPipeline  pipeline.PipelineID    `json:"selected_pipeline,omitempty"`
-	Inputs            map[id.InputKey]string `json:"inputs,omitempty"`
-	Initiator         id.PrincipalID         `json:"initiator"`
-	ExecutionHistory  []id.ExecutionID       `json:"execution_history,omitempty"`
-	CurrentExecution  id.ExecutionID         `json:"current_execution,omitempty"`
-	Question          *Question              `json:"question,omitempty"`
+	ID                   id.ThreadID            `json:"id"`
+	ParentID             id.ThreadID            `json:"parent_id,omitempty"`
+	Scope                tenancy.Scope          `json:"scope"`
+	Title                string                 `json:"title"`
+	Description          string                 `json:"description,omitempty"`
+	Metadata             map[string]string      `json:"metadata,omitempty"`
+	Messages             []Message              `json:"messages,omitempty"`
+	ThreadArchiveRefs    []ThreadArchiveStage   `json:"thread_archive_refs,omitempty"`
+	ContentVersion       uint64                 `json:"content_version"`
+	LifecycleVersion     uint64                 `json:"lifecycle_version"`
+	State                State                  `json:"state"`
+	SelectedPipeline     pipeline.PipelineID    `json:"selected_pipeline,omitempty"`
+	Inputs               map[id.InputKey]string `json:"inputs,omitempty"`
+	Initiator            id.PrincipalID         `json:"initiator"`
+	ExecutionHistory     []id.ExecutionID       `json:"execution_history,omitempty"`
+	CurrentExecution     id.ExecutionID         `json:"current_execution,omitempty"`
+	WriterExecutionID    id.ExecutionID         `json:"writer_execution_id,omitempty"`
+	SettledAt            *time.Time             `json:"settled_at,omitempty"`
+	SettledReason        string                 `json:"settled_reason,omitempty"`
+	LastActivityAt       *time.Time             `json:"last_activity_at,omitempty"`
+	PurgedAt             *time.Time             `json:"purged_at,omitempty"`
+	TopicKind            string                 `json:"topic_kind,omitempty"`
+	TopicKey             string                 `json:"topic_key,omitempty"`
+	RepositoryResourceID string                 `json:"repository_resource_id,omitempty"`
+	WorkRef              string                 `json:"work_ref,omitempty"`
+	PlanRef              string                 `json:"plan_ref,omitempty"`
+	PlanRevision         uint64                 `json:"plan_revision,omitempty"`
+	SummaryRef           string                 `json:"summary_ref,omitempty"`
+	Question             *Question              `json:"question,omitempty"`
 }
 
 // StartUnit is the complete atomic start/admission commit unit. It carries the

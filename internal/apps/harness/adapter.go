@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/optimiware/kodema/api"
@@ -243,6 +242,7 @@ type Adapter struct {
 type activeTurn struct {
 	executionID string
 	actionID    string
+	turnID      string
 	threadID    string
 	cancel      context.CancelFunc
 
@@ -501,7 +501,7 @@ func (a *Adapter) RunOnce(ctx context.Context) error {
 	}
 	var firstErr error
 	for _, item := range items {
-		if !a.clock.Now().Before(item.At) {
+		if item.Kind == servicekit.RequestInboxKind && !a.clock.Now().Before(item.At) {
 			continue
 		}
 		if err := a.executeTurn(ctx, item); err != nil && firstErr == nil {
@@ -520,7 +520,7 @@ func (a *Adapter) reconcileAsync(ctx context.Context) error {
 		return err
 	}
 	for _, item := range items {
-		if !a.clock.Now().Before(item.At) {
+		if item.Kind == servicekit.RequestInboxKind && !a.clock.Now().Before(item.At) {
 			continue
 		}
 		a.dispatchTurnAsync(ctx, item)
@@ -529,7 +529,11 @@ func (a *Adapter) reconcileAsync(ctx context.Context) error {
 }
 
 func (a *Adapter) dispatchTurnAsync(ctx context.Context, item api.InboxItem) {
+	isDisposable := item.Kind == TurnInboxKind
 	key := turnKey(item.ExecutionID, item.ActionID)
+	if isDisposable {
+		key = disposableTurnKey(item.TurnID)
+	}
 	a.mu.Lock()
 	if _, exists := a.active[key]; exists {
 		a.mu.Unlock()
@@ -539,6 +543,7 @@ func (a *Adapter) dispatchTurnAsync(ctx context.Context, item api.InboxItem) {
 	turn := &activeTurn{
 		executionID: item.ExecutionID,
 		actionID:    item.ActionID,
+		turnID:      item.TurnID,
 		threadID:    item.ThreadID,
 		cancel:      cancel,
 	}
@@ -564,13 +569,20 @@ func (a *Adapter) dispatchTurnAsync(ctx context.Context, item api.InboxItem) {
 			return
 		}
 
-		if err := a.executeRegisteredTurn(turnCtx, turn, item); err != nil && turnCtx.Err() == nil {
-			a.logger.Error("harness turn failed; will retry on next reconcile if request remains active",
+		var execErr error
+		if isDisposable {
+			execErr = a.executeDisposableTurn(turnCtx, turn, item)
+		} else {
+			execErr = a.executeRegisteredTurn(turnCtx, turn, item)
+		}
+		if execErr != nil && turnCtx.Err() == nil {
+			a.logger.Error("harness turn failed; will retry on next reconcile if work remains active",
 				"driver", a.driver.Name(),
 				"execution_id", item.ExecutionID,
 				"action_id", item.ActionID,
+				"turn_id", item.TurnID,
 				"thread_id", turn.threadID,
-				"error", err,
+				"error", execErr,
 			)
 		}
 	}()
@@ -646,8 +658,17 @@ func (a *Adapter) runEventStreamLoop(ctx context.Context) {
 
 func (a *Adapter) handleStreamEvent(evt api.StreamEvent) {
 	switch evt.Type {
-	case "action.requested":
+	case "action.requested", "turn.queued":
 		a.triggerScan()
+	case "turn.cancelled", "turn.expired":
+		turnID := evt.SubjectID
+		var data struct {
+			TurnID string `json:"turn_id"`
+		}
+		if len(evt.Data) > 0 && json.Unmarshal(evt.Data, &data) == nil && data.TurnID != "" {
+			turnID = data.TurnID
+		}
+		a.cancelByTurnID(turnID)
 	case "action.transition":
 		var data struct {
 			ActionID string `json:"action_id"`
@@ -765,8 +786,19 @@ func (a *Adapter) abortAllActive() {
 	a.cancelMatchingTurns(func(*activeTurn) bool { return true })
 }
 
+func (a *Adapter) cancelByTurnID(turnID string) {
+	if turnID == "" {
+		return
+	}
+	a.cancelMatchingTurns(func(t *activeTurn) bool { return t.turnID == turnID })
+}
+
 func (a *Adapter) executeTurn(ctx context.Context, scanned api.InboxItem) error {
+	isDisposable := scanned.Kind == TurnInboxKind
 	key := turnKey(scanned.ExecutionID, scanned.ActionID)
+	if isDisposable {
+		key = disposableTurnKey(scanned.TurnID)
+	}
 	a.mu.Lock()
 	if _, exists := a.active[key]; exists {
 		a.mu.Unlock()
@@ -776,6 +808,7 @@ func (a *Adapter) executeTurn(ctx context.Context, scanned api.InboxItem) error 
 	turn := &activeTurn{
 		executionID: scanned.ExecutionID,
 		actionID:    scanned.ActionID,
+		turnID:      scanned.TurnID,
 		threadID:    scanned.ThreadID,
 		cancel:      cancel,
 	}
@@ -790,6 +823,9 @@ func (a *Adapter) executeTurn(ctx context.Context, scanned api.InboxItem) error 
 		a.mu.Unlock()
 	}()
 
+	if isDisposable {
+		return a.executeDisposableTurn(turnCtx, turn, scanned)
+	}
 	return a.executeRegisteredTurn(turnCtx, turn, scanned)
 }
 
@@ -912,7 +948,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 
 	// 5. Serialize concurrent turns for the same task, and register the turn
 	// with the local LLM proxy ONLY after acquiring the task lock.
-	releaseTask, err := a.acquireTaskLock(callCtx, threadID)
+	releaseTask, err := a.acquireTaskLock(callCtx, "writer:"+threadID)
 	if err != nil {
 		return err
 	}
@@ -932,13 +968,9 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			taskInfo = &readTask
 		}
 	}
-	var (
-		threadMemory  string
-		threadLastSeq uint64
-		threadSettled bool
-	)
+	var threadMemory string
 	if a.thread != nil && commentThreadID != "" {
-		threadMemory, threadLastSeq, threadSettled = a.readThreadMemory(turnRunCtx, commentThreadID)
+		threadMemory, _, _ = a.readThreadMemory(turnRunCtx, commentThreadID)
 	}
 	var planContent, feedbackContent string
 	if subject.PlanKey != "" {
@@ -1373,192 +1405,19 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		}
 	}
 
-	var (
-		resp        TurnResult
-		paused      bool
-		pauseReason string
-		currentSeq  = threadLastSeq
-		finalPrompt = prompt
-	)
-	for steerCount := 0; ; steerCount++ {
-		attemptCtx, cancelAttempt := context.WithCancel(turnRunCtx)
-		controlCh := make(chan threadControlDirective, 1)
-		var (
-			attemptAbortOnce sync.Once
-			watchedSeq       atomic.Uint64
-			watchWG          sync.WaitGroup
-			watchStream      client.ThreadStream
-			cancelWatch      context.CancelFunc
-		)
-		watchedSeq.Store(currentSeq)
-
-		if a.thread != nil && commentThreadID != "" && !threadSettled {
-			var watchCtx context.Context
-			watchCtx, cancelWatch = context.WithCancel(attemptCtx)
-			opened, watchErr := a.thread.StreamThread(watchCtx, client.ThreadStreamRequest{
-				ProjectID:   string(a.project),
-				ThreadID:    commentThreadID,
-				AfterSeq:    currentSeq,
-				IncludeLive: true,
-			})
-			if watchErr != nil {
-				cancelWatch()
-				cancelWatch = nil
-				if watchCtx.Err() == nil {
-					a.logger.Warn("harness best-effort mid-turn thread watch failed",
-						"driver", a.driver.Name(),
-						"execution_id", scanned.ExecutionID,
-						"thread_id", commentThreadID,
-						"error", watchErr,
-					)
-				}
-			} else {
-				watchStream = opened
-				allowSteer := steerCount < maxSteersPerTurn
-				watchWG.Add(1)
-				go func(stream client.ThreadStream, afterSeq uint64, allowSteer bool) {
-					defer watchWG.Done()
-					for {
-						evt, nextErr := stream.Next(watchCtx)
-						if nextErr != nil {
-							return
-						}
-						if evt.Type == api.ThreadSSEEventSettled {
-							return
-						}
-						if evt.Type != api.ThreadSSEEventFrame || evt.Frame == nil {
-							continue
-						}
-						frame := *evt.Frame
-						if frame.Seq > 0 && frame.Seq <= afterSeq {
-							continue
-						}
-						if frame.Seq > 0 {
-							for {
-								prev := watchedSeq.Load()
-								if frame.Seq <= prev || watchedSeq.CompareAndSwap(prev, frame.Seq) {
-									break
-								}
-							}
-						}
-						// Quiet-by-default: ignore unmentioned chat frames while active.
-						if frame.Kind == api.ThreadKindChat && !FrameAddressesService(frame, string(a.serviceID)) {
-							continue
-						}
-						intent, directiveBody := ClassifyControlIntent(frame, string(a.serviceID))
-						if intent == IntentSteer && !allowSteer {
-							a.logger.Warn("harness reached max mid-turn steer limit; ignoring steer directive",
-								"driver", a.driver.Name(),
-								"execution_id", scanned.ExecutionID,
-								"thread_id", commentThreadID,
-								"max_steers", maxSteersPerTurn,
-								"seq", frame.Seq,
-							)
-							continue
-						}
-						if intent == IntentSteer || intent == IntentPause {
-							select {
-							case controlCh <- threadControlDirective{
-								intent: intent,
-								body:   directiveBody,
-								seq:    frame.Seq,
-							}:
-							default:
-							}
-							cancelAttempt()
-							attemptAbortOnce.Do(func() {
-								turn.abortDriverNow(a.driver)
-							})
-							return
-						}
-					}
-				}(watchStream, currentSeq, allowSteer)
-			}
-		}
-
-		resp, err = a.driver.RunTurn(attemptCtx, turnReq, onEvent)
-
-		if cancelWatch != nil {
-			cancelWatch()
-		}
-		if watchStream != nil {
-			_ = watchStream.Close()
-		}
-		watchWG.Wait()
-		cancelAttempt()
-
-		if s := watchedSeq.Load(); s > currentSeq {
-			currentSeq = s
-		}
-		if sid := strings.TrimSpace(resp.SessionID); sid != "" {
-			bindSession(sid)
-		}
-
-		if turnRunCtx.Err() != nil || getSandboxDeath() != nil {
-			break
-		}
-
-		var directive threadControlDirective
-		var hasDirective bool
-		select {
-		case directive = <-controlCh:
-			hasDirective = true
-		default:
-		}
-		if !hasDirective {
-			break
-		}
-		if directive.seq > currentSeq {
-			currentSeq = directive.seq
-		}
-		if directive.intent == IntentPause {
-			paused = true
-			pauseReason = directive.body
-			break
-		}
-		if directive.intent == IntentSteer {
-			if steerCount >= maxSteersPerTurn {
-				a.logger.Warn("harness reached max mid-turn steer limit; stopping steer loop",
-					"driver", a.driver.Name(),
-					"execution_id", scanned.ExecutionID,
-					"thread_id", commentThreadID,
-					"max_steers", maxSteersPerTurn,
-				)
-				break
-			}
-			sid := turn.getSessionID()
-			turnReq.SessionID = sid
-			steerPrompt := buildSteerPrompt(directive.body)
-			finalPrompt = finalPrompt + "\n\n" + steerPrompt
-			if sid != "" {
-				turnReq.FreshSession = false
-				turnReq.Prompt = steerPrompt
-			} else {
-				turnReq.FreshSession = true
-				turnReq.Prompt = finalPrompt
-			}
-			a.publishProgress(turnRunCtx, scanned.ExecutionID, scanned.ActionID, threadID, sid, string(subject.Mode), "steered", RedactSecrets(directive.body), 0)
-			continue
-		}
-		break
+	// Governed execution actions never accept untrusted room-frame steer/pause
+	// directives. Chat permissions cannot steer or cancel a governed writer;
+	// execution cancellation flows strictly through execution authority.
+	var resp TurnResult
+	resp, err = a.driver.RunTurn(turnRunCtx, turnReq, onEvent)
+	if sid := strings.TrimSpace(resp.SessionID); sid != "" {
+		bindSession(sid)
 	}
 	closeDelta()
-	prompt = finalPrompt
 
 	sessionID := turn.getSessionID()
 	if sessionID == "" {
 		sessionID = strings.TrimSpace(resp.SessionID)
-	}
-
-	if paused {
-		if sessionID != "" {
-			a.saveTaskSessionState(context.WithoutCancel(callCtx), threadID, sessionID, existingThreadState, hasThreadState, subject, checkout, false)
-		}
-		ackBody := "Paused as requested."
-		if pauseReason != "" {
-			ackBody = fmt.Sprintf("Paused as requested: %s", RedactSecrets(pauseReason))
-		}
-		return a.finishTurnAfterPush(callCtx, scanned, current, action, subject, threadID, commentThreadID, sessionID, "", "", prompt, ackBody, resp.ToolSummary, telemetry.snapshot(), false, "paused")
 	}
 
 	if err != nil {
@@ -2327,7 +2186,7 @@ func (a *Adapter) scanAssignedRequests(ctx context.Context) ([]api.InboxItem, er
 	for {
 		decoded, err := servicekit.InvokePublicOperation(ctx, a.handler, servicekit.OperationInbox, api.ThreadInboxRequest{
 			ProjectID: string(a.project),
-			Kinds:     []string{servicekit.RequestInboxKind},
+			Kinds:     []string{servicekit.RequestInboxKind, TurnInboxKind},
 			Page:      &api.Page{Limit: api.DefaultPageLimit, Cursor: cursor},
 		}, nil, "")
 		if err != nil {
@@ -2338,7 +2197,7 @@ func (a *Adapter) scanAssignedRequests(ctx context.Context) ([]api.InboxItem, er
 			return nil, fmt.Errorf("thread.inbox returned unexpected %T", decoded)
 		}
 		for _, item := range page.Items {
-			if item.Kind == servicekit.RequestInboxKind && item.Assignment == wantAssignment {
+			if (item.Kind == servicekit.RequestInboxKind || item.Kind == TurnInboxKind) && item.Assignment == wantAssignment {
 				items = append(items, item)
 			}
 		}

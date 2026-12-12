@@ -295,6 +295,37 @@ var registry = []Operation{
 		allHumanRoles(), nil, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckPrincipalEnabled}, ReceiptNone, readErrors())),
 
+	// Disposable read-only agent turns rooted in threads.
+	withAnyEnabledService(operation("turn.list", FamilyThread, ScopeProject,
+		allHumanRoles(), nil, ExecNone,
+		[]AuthorityCheck{CheckMembership}, ReceiptNone, readErrors())),
+	withAnyEnabledService(operation("turn.read", FamilyThread, ScopeProject,
+		allHumanRoles(), nil, ExecNone,
+		[]AuthorityCheck{CheckMembership}, ReceiptNone, readErrors())),
+	withAnyEnabledService(operation("turn.claim", FamilyThread, ScopeProject,
+		nil, nil, ExecNone,
+		[]AuthorityCheck{CheckMembership, CheckServiceEnabled}, ReceiptNone, withClasses(mutationErrors(), fault.DeadlineExpired))),
+	withAnyEnabledService(operation("turn.heartbeat", FamilyThread, ScopeProject,
+		nil, nil, ExecNone,
+		[]AuthorityCheck{CheckMembership, CheckServiceEnabled}, ReceiptNone, withClasses(mutationErrors(), fault.DeadlineExpired))),
+	withAnyEnabledService(operation("turn.complete", FamilyThread, ScopeProject,
+		nil, nil, ExecNone,
+		[]AuthorityCheck{CheckMembership, CheckServiceEnabled}, ReceiptNone, withClasses(mutationErrors(), fault.DeadlineExpired))),
+	withAnyEnabledService(operation("turn.fail", FamilyThread, ScopeProject,
+		nil, nil, ExecNone,
+		[]AuthorityCheck{CheckMembership, CheckServiceEnabled}, ReceiptNone, withClasses(mutationErrors(), fault.DeadlineExpired))),
+	// turn.cancel admits all human roles at the matrix stage; in-commit checks
+	// enforce that the actor is either the current human invoker with project
+	// access or a project engineer/operator/admin.
+	operation("turn.cancel", FamilyThread, ScopeProject,
+		allHumanRoles(), nil, ExecNone,
+		[]AuthorityCheck{CheckMembership}, ReceiptNone, mutationErrors()),
+	// turn.control enforces targeted steer/pause behind agent.invoke authority
+	// (verified human admins/engineers only).
+	operation("turn.control", FamilyThread, ScopeProject,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, nil, ExecNone,
+		[]AuthorityCheck{CheckMembership, CheckPrincipalEnabled}, ReceiptNone, withClasses(mutationErrors(), fault.DeadlineExpired)),
+
 	// Executions, outputs, request resolution and retained logs.
 	withAnyEnabledService(operation("execution.inspect", FamilyExecution, ScopeProject,
 		allHumanRoles(), nil, ExecOwnThreadContent,

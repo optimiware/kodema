@@ -43,6 +43,8 @@ type LLMProxyConfig struct {
 type proxyTurnBinding struct {
 	executionID     string
 	actionID        string
+	turnID          string
+	turnClaim       string
 	ctx             context.Context
 	token           string
 	budgetExceeded  atomic.Bool
@@ -274,6 +276,100 @@ func (p *LLMProxy) RegisterTurn(turnCtx context.Context, executionID, actionID s
 	return info, unregister
 }
 
+// RegisterDisposableTurn binds a disposable read-only agent turn's claim proof
+// (turnID + claimToken), cancellation context, and a unique ephemeral 256-bit
+// per-turn proxy token. Outbound requests forward ONLY X-Kodema-Turn and
+// X-Kodema-Turn-Claim (never execution/action headers).
+func (p *LLMProxy) RegisterDisposableTurn(turnCtx context.Context, turnID, claimToken string) (TurnProxyBinding, func()) {
+	if p == nil {
+		return TurnProxyBinding{}, func() {}
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		panic(fmt.Errorf("generate per-turn proxy token: %w", err))
+	}
+	turnToken := "hturn." + hex.EncodeToString(raw[:])
+
+	key := "dturn/" + turnID
+	binding := &proxyTurnBinding{
+		turnID:    turnID,
+		turnClaim: claimToken,
+		ctx:       turnCtx,
+		token:     turnToken,
+	}
+
+	p.mu.Lock()
+	p.turns[key] = binding
+	origin := p.baseURL
+	p.mu.Unlock()
+
+	turnPrefix := fmt.Sprintf("/dturn/%s", turnID)
+	var anthropicBase, openAIBase, openCodeBase string
+	if origin != "" {
+		anthropicBase = origin + turnPrefix + "/llm/anthropic"
+		openAIBase = origin + turnPrefix + "/llm/openai/v1"
+		openCodeBase = origin + turnPrefix + "/llm/opencode/v1"
+	}
+	info := TurnProxyBinding{
+		BaseURL:          origin,
+		TurnPrefix:       turnPrefix,
+		AnthropicBaseURL: anthropicBase,
+		OpenAIBaseURL:    openAIBase,
+		OpenCodeBaseURL:  openCodeBase,
+		Token:            turnToken,
+		BudgetExceeded:   binding.budgetExceeded.Load,
+		NonTransientError: func() string {
+			v, _ := binding.nonTransientErr.Load().(string)
+			return v
+		},
+	}
+
+	unregister := func() {
+		p.mu.Lock()
+		if p.turns[key] == binding {
+			delete(p.turns, key)
+		}
+		for sessID, sessBinding := range p.sessions {
+			if sessBinding == binding {
+				delete(p.sessions, sessID)
+			}
+		}
+		p.mu.Unlock()
+	}
+	return info, unregister
+}
+
+// BindDisposableTurnSession associates an active harness session ID with an
+// already registered disposable turn so inbound requests route deterministically.
+func (p *LLMProxy) BindDisposableTurnSession(sessionID, turnID string) func() {
+	if p == nil {
+		return func() {}
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return func() {}
+	}
+	key := "dturn/" + turnID
+	p.mu.Lock()
+	binding, ok := p.turns[key]
+	if !ok {
+		p.mu.Unlock()
+		return func() {}
+	}
+	if p.sessions == nil {
+		p.sessions = make(map[string]*proxyTurnBinding)
+	}
+	p.sessions[sessionID] = binding
+	p.mu.Unlock()
+	return func() {
+		p.mu.Lock()
+		if p.sessions[sessionID] == binding {
+			delete(p.sessions, sessionID)
+		}
+		p.mu.Unlock()
+	}
+}
+
 // BindSession associates an active harness session ID (e.g. X-OpenCode-Session)
 // with an already registered (executionID, actionID) turn so inbound requests
 // route deterministically even under concurrent turns.
@@ -367,8 +463,13 @@ func (p *LLMProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	outReq.Header.Set("Authorization", bearer)
-	outReq.Header.Set("X-Kodema-Execution", binding.executionID)
-	outReq.Header.Set("X-Kodema-Action", binding.actionID)
+	if binding.turnID != "" {
+		outReq.Header.Set("X-Kodema-Turn", binding.turnID)
+		outReq.Header.Set("X-Kodema-Turn-Claim", binding.turnClaim)
+	} else {
+		outReq.Header.Set("X-Kodema-Execution", binding.executionID)
+		outReq.Header.Set("X-Kodema-Action", binding.actionID)
+	}
 	outReq.ContentLength = r.ContentLength
 
 	resp, err := p.client.Do(outReq)
@@ -617,6 +718,35 @@ func (p *LLMProxy) resolveTurnAndPath(r *http.Request, tokenBinding *proxyTurnBi
 
 	sessVals := r.Header.Values("X-OpenCode-Session")
 
+	// Explicit path-scoped routing for disposable turns: /dturn/{turnID}/llm/{provider}/...
+	if strings.HasPrefix(path, "/dturn/") {
+		rest := strings.TrimPrefix(path, "/dturn/")
+		parts := strings.SplitN(rest, "/", 2)
+		if len(parts) != 2 {
+			return nil, "", http.StatusBadRequest, api.CodeInvalidInput, "invalid disposable-turn LLM proxy path"
+		}
+		turnID, llmPath := parts[0], "/"+parts[1]
+		if !id.Valid(turnID) {
+			return nil, "", http.StatusBadRequest, api.CodeInvalidInput, "invalid turn id in disposable-turn LLM proxy path"
+		}
+		if err := validateProxyLLMPath(llmPath); err != nil {
+			return nil, "", http.StatusBadRequest, api.CodeInvalidInput, err.Error()
+		}
+		binding, ok := p.turns["dturn/"+turnID]
+		if !ok {
+			return nil, "", http.StatusForbidden, api.CodeForbidden, "no active disposable Kodema turn for LLM proxy request"
+		}
+		if tokenBinding != nil && tokenBinding != binding {
+			return nil, "", http.StatusForbidden, api.CodeForbidden, "per-turn proxy token does not match disposable-turn LLM proxy path"
+		}
+		if len(sessVals) > 0 {
+			if status, code, msg := p.verifySessionBindingHeader(sessVals, binding, "X-OpenCode-Session header does not match disposable-turn LLM proxy path"); status != 0 {
+				return nil, "", status, code, msg
+			}
+		}
+		return binding, llmPath, 0, "", ""
+	}
+
 	// Explicit path-scoped routing: /turn/{exec}/{action}/llm/{provider}/...
 	if strings.HasPrefix(path, "/turn/") {
 		rest := strings.TrimPrefix(path, "/turn/")
@@ -808,6 +938,8 @@ func isStrippedProxyRequestHeader(lower string) bool {
 		"x-goog-api-key",
 		"x-kodema-execution",
 		"x-kodema-action",
+		"x-kodema-turn",
+		"x-kodema-turn-claim",
 		"x-opencode-session",
 		"host",
 		"cookie",

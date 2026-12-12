@@ -24,6 +24,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
+	"github.com/optimiware/kodema/internal/control/turn"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
@@ -142,9 +143,10 @@ type threadRoomConfig struct {
 	Scanner           store.Scanner
 	KV                kv.ObjectStore
 	Bus               thread.ThreadBus
+	Turns             *turn.Service
+	Delivery          *threadDeliveryCoordinator
 	Clock             Clock
 	IDs               threadFrameIDSource
-	Waker             threadTurnWakeRunner
 	KeepaliveInterval time.Duration
 	PollInterval      time.Duration
 }
@@ -163,9 +165,10 @@ type threadRoomHandler struct {
 	scanner           store.Scanner
 	kv                kv.ObjectStore
 	bus               thread.ThreadBus
+	turns             *turn.Service
+	delivery          *threadDeliveryCoordinator
 	clock             Clock
 	ids               threadFrameIDSource
-	waker             threadTurnWakeRunner
 	keepaliveInterval time.Duration
 	pollInterval      time.Duration
 
@@ -215,9 +218,10 @@ func newThreadRoomHandler(cfg threadRoomConfig) (*threadRoomHandler, error) {
 		scanner:           cfg.Scanner,
 		kv:                cfg.KV,
 		bus:               cfg.Bus,
+		turns:             cfg.Turns,
+		delivery:          cfg.Delivery,
 		clock:             cfg.Clock,
 		ids:               cfg.IDs,
-		waker:             cfg.Waker,
 		keepaliveInterval: keepalive,
 		pollInterval:      pollInterval,
 		baseCtx:           baseCtx,
@@ -316,12 +320,8 @@ func (handler *threadRoomHandler) ServeThreadPublish(writer http.ResponseWriter,
 		writeHTTPError(writer, err)
 		return
 	}
-	if _, reserved := req.Meta[threadSystemEventMetaKey]; reserved {
-		writeHTTPError(writer, fault.New(fault.InvalidInput, fmt.Sprintf("thread frame meta key %q is reserved for system events", threadSystemEventMetaKey)))
-		return
-	}
-	if !ephemeral && req.Kind == api.ThreadKindDecision && req.Meta["verdict"] == "settled" {
-		writeHTTPError(writer, fault.New(fault.InvalidInput, "settled decision frames are reserved for system settlement"))
+	if err := validateUnreservedThreadPublishRequest(req, ephemeral); err != nil {
+		writeHTTPError(writer, err)
 		return
 	}
 
@@ -383,27 +383,45 @@ func (handler *threadRoomHandler) ServeThreadPublish(writer http.ResponseWriter,
 		writeHTTPError(writer, err)
 		return
 	}
+	if handler.turns != nil {
+		admitted, err := handler.turns.AdmitFrame(ctx, turn.AdmitFrameCommand{
+			Actor:    principal,
+			Scope:    scope,
+			ThreadID: parsedThreadID,
+			Frame:    frame,
+		})
+		if err != nil {
+			writeHTTPError(writer, err)
+			return
+		}
+		seq := admitted.BrokerSeq
+		deliveryStatus := admitted.DeliveryStatus
+		if deliveryStatus != api.ThreadDeliveryStatusDelivered && handler.delivery != nil {
+			deliveredSeq, status, derr := handler.delivery.DeliverNow(ctx, scope, parsedThreadID, admitted.FrameID)
+			if derr == nil {
+				seq = deliveredSeq
+				deliveryStatus = status
+			}
+		}
+		writeThreadJSON(writer, api.ThreadPublishResult{
+			ID:             admitted.FrameID,
+			Seq:            seq,
+			TS:             now,
+			DeliveryStatus: deliveryStatus,
+			Turns:          admitted.Turns,
+		})
+		return
+	}
 	res, err := handler.bus.PublishFrame(ctx, room, frame)
 	if err != nil {
 		writeHTTPError(writer, err)
 		return
 	}
 	publishResult := api.ThreadPublishResult{
-		ID:  res.ID,
-		Seq: res.Seq,
-		TS:  now,
-	}
-	if handler.waker != nil {
-		wake := handler.waker.Wake(ctx, threadWakeInput{
-			Principal: principal,
-			Scope:     scope,
-			Thread:    taskView,
-			Frame:     frame,
-			Publish:   res,
-		})
-		publishResult.TriggeredExecutionID = wake.TriggeredExecutionID
-		publishResult.WakeStatus = wake.WakeStatus
-		publishResult.WakeReason = wake.WakeReason
+		ID:             res.ID,
+		Seq:            res.Seq,
+		TS:             now,
+		DeliveryStatus: api.ThreadDeliveryStatusDelivered,
 	}
 	writeThreadJSON(writer, publishResult)
 }
@@ -611,7 +629,16 @@ func (handler *threadRoomHandler) serveSettledStream(
 	taskView thread.Thread,
 	afterSeq uint64,
 ) {
-	frames, archiveRef := handler.loadSettledFrames(ctx, room, taskView)
+	var (
+		frames     []api.ThreadFrame
+		archiveRef string
+	)
+	if taskView.PurgedAt != nil && len(taskView.ThreadArchiveRefs) == 0 {
+		// Purged settled room with no legacy KV archive: never repopulate purged history.
+		frames = nil
+	} else {
+		frames, archiveRef = handler.loadSettledFrames(ctx, room, taskView)
+	}
 	rc := beginThreadSSE(writer)
 
 	lastSeq := afterSeq
@@ -1149,8 +1176,55 @@ func (handler *threadRoomHandler) newFrameID() (string, error) {
 	return "frm_" + hex.EncodeToString(raw[:]), nil
 }
 
+// Reserved thread frame metadata keys and frame ID prefixes that only the
+// server may stamp when materializing system projections, turn replies, or
+// authorized control signals.
+var (
+	reservedDurableMetaKeys = map[string]string{
+		threadSystemEventMetaKey: "system events",
+		"intent":                 "server-authorized control directives (use turn.control)",
+		"turn_id":                "server-materialized turn replies",
+		"turn_attempt":           "server-materialized turn replies",
+		"reply_to_frame_id":      "server-materialized turn replies",
+		"control_target":         "server-authorized control directives",
+		"control_turn_id":        "server-authorized control directives",
+		"control_authorized":     "server-authorized control directives",
+	}
+	reservedEphemeralMetaKeys = map[string]string{
+		threadSystemEventMetaKey: "system events",
+		"intent":                 "server-authorized control directives (use turn.control)",
+		"control_target":         "server-authorized control directives",
+		"control_turn_id":        "server-authorized control directives",
+		"control_authorized":     "server-authorized control directives",
+	}
+	reservedFrameIDPrefixes = []string{"sys:", "reply:", "turn-reply:", "evt:"}
+)
+
+func validateUnreservedThreadPublishRequest(req api.ThreadPublishRequest, ephemeral bool) error {
+	reserved := reservedDurableMetaKeys
+	if ephemeral {
+		reserved = reservedEphemeralMetaKeys
+	}
+	for key, owner := range reserved {
+		if _, present := req.Meta[key]; present {
+			return fault.New(fault.InvalidInput, fmt.Sprintf("thread frame meta key %q is reserved for %s", key, owner))
+		}
+	}
+	if !ephemeral {
+		for _, prefix := range reservedFrameIDPrefixes {
+			if strings.HasPrefix(req.ID, prefix) {
+				return fault.New(fault.InvalidInput, fmt.Sprintf("thread frame id prefix %q is reserved for system and reply frames", prefix))
+			}
+		}
+		if req.Kind == api.ThreadKindDecision && req.Meta["verdict"] == "settled" {
+			return fault.New(fault.InvalidInput, "settled decision frames are reserved for system settlement")
+		}
+	}
+	return nil
+}
+
 func isTaskSettled(state thread.State) bool {
-	return state == thread.StateDone || state == thread.StateCancelled
+	return state == thread.StateDone || state == thread.StateCancelled || state == thread.StateSettled
 }
 
 func parseThreadPublishParams(request *http.Request) (bool, error) {

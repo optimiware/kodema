@@ -28,9 +28,11 @@ const (
 	KindWaitingThread Kind = "waiting_thread"
 	// KindFailedThread is a failed open task shown to authorized operators.
 	KindFailedThread Kind = "failed_thread"
+	// KindTurn is a claimable disposable agent turn offered strictly to its assigned service.
+	KindTurn Kind = "turn"
 )
 
-var kinds = [...]Kind{KindRequest, KindWaitingThread, KindFailedThread}
+var kinds = [...]Kind{KindRequest, KindWaitingThread, KindFailedThread, KindTurn}
 
 // Kinds returns every inbox kind in declaration order.
 func Kinds() []Kind {
@@ -83,6 +85,10 @@ type Item struct {
 	QuestionID       thread.QuestionID   `json:"question_id,omitempty"`
 	Question         string              `json:"question,omitempty"`
 	References       []string            `json:"references,omitempty"`
+	TurnID           string              `json:"turn_id,omitempty"`
+	TurnMode         string              `json:"turn_mode,omitempty"`
+	TurnAttempt      int                 `json:"turn_attempt,omitempty"`
+	TurnLeaseExpired bool                `json:"turn_lease_expired,omitempty"`
 	Version          uint64              `json:"version"`
 	LifecycleVersion uint64              `json:"lifecycle_version,omitempty"`
 	At               time.Time           `json:"at"`

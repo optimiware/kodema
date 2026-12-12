@@ -55,6 +55,8 @@ func buildMigrations() []Migration {
 		{Name: "0010_kv_store.sql", SQL: renderKVStoreMigration()},
 		{Name: "0011_thread_archive_refs.sql", SQL: renderThreadArchiveRefsMigration()},
 		{Name: "0012_rename_tasks_to_threads.sql", SQL: renderRenameTasksToThreadsMigration()},
+		{Name: "0013_turns_and_thread_deliveries.sql", SQL: renderTurnsAndDeliveriesMigration()},
+		{Name: "0014_model_usage_turns_budgets_and_handoffs.sql", SQL: renderModelUsageBudgetsAndHandoffsMigration()},
 	}
 }
 
@@ -64,17 +66,37 @@ func baselineSchemaDesign() store.Schema {
 	design := store.SchemaDesign()
 	tables := make([]store.Table, 0, len(design.Tables))
 	for _, table := range design.Tables {
-		if table.Name == store.ApprovalDecisionsTable || table.Name == store.KVObjectsTable {
+		switch table.Name {
+		case store.ApprovalDecisionsTable, store.KVObjectsTable,
+			store.TurnsTable, store.ThreadDeliveriesTable,
+			store.BudgetReservationsTable, store.ThreadHandoffsTable:
 			continue
 		}
 		tables = append(tables, table)
 	}
 	for index := range tables {
 		switch tables[index].Name {
+		case "services":
+			cols := make([]store.Column, 0, len(tables[index].Columns))
+			for _, col := range tables[index].Columns {
+				if col.Name == "capabilities" {
+					continue
+				}
+				cols = append(cols, col)
+			}
+			tables[index].Columns = cols
+			checks := make([]store.Check, 0, len(tables[index].Checks))
+			for _, chk := range tables[index].Checks {
+				if chk.Name == "services_capabilities_array" {
+					continue
+				}
+				checks = append(checks, chk)
+			}
+			tables[index].Checks = checks
 		case store.ModelUsageTable:
 			cols := make([]store.Column, 0, len(tables[index].Columns))
 			for _, col := range tables[index].Columns {
-				if col.Name == "action_id" {
+				if col.Name == "action_id" || col.Name == "thread_id" || col.Name == "turn_id" {
 					continue
 				}
 				cols = append(cols, col)
@@ -86,8 +108,24 @@ func baselineSchemaDesign() store.Schema {
 				}
 				fks = append(fks, fk)
 			}
+			checks := make([]store.Check, 0, len(tables[index].Checks))
+			for _, chk := range tables[index].Checks {
+				if chk.Name == "model_usage_attribution" {
+					continue
+				}
+				checks = append(checks, chk)
+			}
+			idxs := make([]store.Index, 0, len(tables[index].Indexes))
+			for _, idx := range tables[index].Indexes {
+				if idx.Name == "model_usage_scope_thread_recorded" {
+					continue
+				}
+				idxs = append(idxs, idx)
+			}
 			tables[index].Columns = cols
 			tables[index].ForeignKeys = fks
+			tables[index].Checks = checks
+			tables[index].Indexes = idxs
 		case "verifications":
 			cols := make([]store.Column, 0, len(tables[index].Columns))
 			for _, col := range tables[index].Columns {
@@ -116,11 +154,26 @@ func baselineSchemaDesign() store.Schema {
 				}
 			}
 			tables[index].ForeignKeys = fks
+			idxs := make([]store.Index, 0, len(tables[index].Indexes))
+			for _, idx := range tables[index].Indexes {
+				if idx.Name == "executions_scope_thread_created" {
+					continue
+				}
+				idxs = append(idxs, idx)
+			}
+			tables[index].Indexes = idxs
 		case "threads":
 			tables[index].Name = "tasks"
 			columns := make([]store.Column, 0, len(tables[index].Columns))
 			for _, col := range tables[index].Columns {
-				if col.Name == "parent_id" || col.Name == "thread_archive_refs" {
+				switch col.Name {
+				case "parent_id", "thread_archive_refs",
+					"last_activity_at", "next_admission_seq",
+					"settled_at", "settled_reason", "purged_at",
+					"topic_kind", "topic_key",
+					"repository_resource_id", "work_ref",
+					"plan_ref", "plan_revision", "summary_ref",
+					"writer_execution_id":
 					continue
 				}
 				columns = append(columns, col)
@@ -150,12 +203,13 @@ func baselineSchemaDesign() store.Schema {
 			tables[index].Unique = uniques
 			checks := make([]store.Check, 0, len(tables[index].Checks))
 			for _, chk := range tables[index].Checks {
-				if chk.Name == "threads_no_self_parent" {
+				if chk.Name == "threads_no_self_parent" || chk.Name == "threads_topic_pair" {
 					continue
 				}
 				switch chk.Name {
 				case "threads_state":
 					chk.Name = "tasks_state"
+					chk.Expression = "state IN ('open', 'waiting', 'done', 'cancelled')"
 				case "threads_question_pair":
 					chk.Name = "tasks_question_pair"
 				}
@@ -164,7 +218,7 @@ func baselineSchemaDesign() store.Schema {
 			tables[index].Checks = checks
 			indexes := make([]store.Index, 0, len(tables[index].Indexes))
 			for _, idx := range tables[index].Indexes {
-				if idx.Name == "threads_scope_parent" {
+				if idx.Name == "threads_scope_parent" || idx.Name == "threads_open_topic" {
 					continue
 				}
 				if idx.Name == "threads_scope_state" {
@@ -388,6 +442,61 @@ ALTER INDEX approval_decisions_scope_task RENAME TO approval_decisions_scope_thr
 ALTER POLICY tasks_scope ON threads RENAME TO threads_scope;
 ALTER POLICY task_messages_scope ON thread_messages RENAME TO thread_messages_scope;
 `
+}
+
+// renderTurnsAndDeliveriesMigration renders incremental migration 0013 adding
+// explicit service capabilities, thread-rooted lifecycle/topic/writer columns,
+// execution thread index, disposable agent turns, and crash-safe room delivery
+// intent rows.
+func renderTurnsAndDeliveriesMigration() string {
+	design := store.SchemaDesign()
+	turnsTable := mustSchemaTable(design, store.TurnsTable)
+	deliveriesTable := mustSchemaTable(design, store.ThreadDeliveriesTable)
+	var b strings.Builder
+	b.WriteString("-- Migration 0013: service capabilities, thread lifecycle/topic fields, disposable turns, and room delivery intents.\n")
+	b.WriteString("ALTER TABLE services ADD COLUMN capabilities JSONB NOT NULL DEFAULT '[]';\n")
+	b.WriteString("ALTER TABLE services ADD CONSTRAINT services_capabilities_array CHECK (jsonb_typeof(capabilities) = 'array');\n")
+	b.WriteString("ALTER TABLE threads ADD COLUMN last_activity_at TIMESTAMPTZ;\n")
+	b.WriteString("ALTER TABLE threads ADD COLUMN next_admission_seq BIGINT NOT NULL DEFAULT 0;\n")
+	b.WriteString("ALTER TABLE threads ADD COLUMN settled_at TIMESTAMPTZ;\n")
+	b.WriteString("ALTER TABLE threads ADD COLUMN settled_reason TEXT;\n")
+	b.WriteString("ALTER TABLE threads ADD COLUMN purged_at TIMESTAMPTZ;\n")
+	b.WriteString("ALTER TABLE threads ADD COLUMN topic_kind TEXT;\n")
+	b.WriteString("ALTER TABLE threads ADD COLUMN topic_key TEXT;\n")
+	b.WriteString("ALTER TABLE threads ADD COLUMN repository_resource_id TEXT;\n")
+	b.WriteString("ALTER TABLE threads ADD COLUMN work_ref TEXT;\n")
+	b.WriteString("ALTER TABLE threads ADD COLUMN plan_ref TEXT;\n")
+	b.WriteString("ALTER TABLE threads ADD COLUMN plan_revision BIGINT NOT NULL DEFAULT 0;\n")
+	b.WriteString("ALTER TABLE threads ADD COLUMN summary_ref TEXT;\n")
+	b.WriteString("ALTER TABLE threads ADD COLUMN writer_execution_id TEXT;\n")
+	b.WriteString("ALTER TABLE threads DROP CONSTRAINT threads_state;\n")
+	b.WriteString("ALTER TABLE threads ADD CONSTRAINT threads_state CHECK (state IN ('open', 'waiting', 'done', 'cancelled', 'settled'));\n")
+	b.WriteString("ALTER TABLE threads ADD CONSTRAINT threads_topic_pair CHECK ((topic_kind IS NULL) = (topic_key IS NULL));\n")
+	b.WriteString("CREATE UNIQUE INDEX threads_open_topic ON threads (tenant_id, project_id, topic_kind, topic_key) WHERE settled_at IS NULL AND topic_kind IS NOT NULL;\n")
+	b.WriteString("CREATE INDEX executions_scope_thread_created ON executions (tenant_id, project_id, thread_id, created_at);\n")
+	b.WriteString(renderIncrementalTableDDL(design, turnsTable, "SELECT, INSERT, UPDATE, DELETE"))
+	b.WriteString(renderIncrementalTableDDL(design, deliveriesTable, "SELECT, INSERT, UPDATE, DELETE"))
+	return b.String()
+}
+
+// renderModelUsageBudgetsAndHandoffsMigration renders incremental migration
+// 0014 adding thread_id and turn_id attribution to model_usage (without a
+// cascading FK to turns so usage survives turn purge), backfilling attributable
+// execution rows, and adding persistent budget_reservations and thread_handoffs.
+func renderModelUsageBudgetsAndHandoffsMigration() string {
+	design := store.SchemaDesign()
+	reservationsTable := mustSchemaTable(design, store.BudgetReservationsTable)
+	handoffsTable := mustSchemaTable(design, store.ThreadHandoffsTable)
+	var b strings.Builder
+	b.WriteString("-- Migration 0014: model_usage thread/turn attribution, persistent budget reservations, and scoped thread handoffs.\n")
+	b.WriteString("ALTER TABLE model_usage ADD COLUMN thread_id TEXT;\n")
+	b.WriteString("ALTER TABLE model_usage ADD COLUMN turn_id TEXT;\n")
+	b.WriteString("ALTER TABLE model_usage ADD CONSTRAINT model_usage_attribution CHECK (NOT (execution_id IS NOT NULL AND turn_id IS NOT NULL));\n")
+	b.WriteString("CREATE INDEX model_usage_scope_thread_recorded ON model_usage (tenant_id, project_id, thread_id, recorded_at);\n")
+	b.WriteString("DO $$ BEGIN ALTER TABLE model_usage NO FORCE ROW LEVEL SECURITY; ALTER TABLE executions NO FORCE ROW LEVEL SECURITY; UPDATE model_usage m SET thread_id = e.thread_id FROM executions e WHERE m.tenant_id = e.tenant_id AND m.project_id = e.project_id AND m.execution_id = e.id AND m.thread_id IS NULL AND e.thread_id IS NOT NULL; ALTER TABLE model_usage FORCE ROW LEVEL SECURITY; ALTER TABLE executions FORCE ROW LEVEL SECURITY; END $$;\n")
+	b.WriteString(renderIncrementalTableDDL(design, reservationsTable, "SELECT, INSERT, UPDATE, DELETE"))
+	b.WriteString(renderIncrementalTableDDL(design, handoffsTable, "SELECT, INSERT, UPDATE, DELETE"))
+	return b.String()
 }
 
 // migrationTableOrder returns the schema tables so every referenced table is

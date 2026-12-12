@@ -37,8 +37,11 @@ describe("#140 Thread Room network helpers", () => {
       id: frameId,
       seq: 7,
       ts: "2026-12-09T12:00:01Z",
-      triggered_execution_id: "exec_99",
-      wake_status: "started",
+      delivery_status: "delivered",
+      turns: [
+        { service_id: "coder", turn_id: "turn-7", status: "queued" },
+        { service_id: "reviewer", status: "queue_full" },
+      ],
     };
 
     const client = new KodemaClient({

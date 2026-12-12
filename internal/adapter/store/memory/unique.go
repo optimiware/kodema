@@ -14,17 +14,15 @@ type uniqueRule struct {
 	name             string
 	columns          []string
 	nullsNotDistinct bool
+	predicate        func(map[string]any) bool
 }
 
 // uniqueRules derives the rules one table's writes are checked against: every
-// declared unique constraint and every declared unique index without a
-// predicate. A rule whose columns include the whole primary key is implied by
-// the primary key the adapter already enforces and is dropped. A partial unique
-// index is not mirrored: its predicate is SQL text this adapter does not
-// evaluate.
+// declared unique constraint, every declared unique index without a predicate,
+// and partial unique indexes whose predicates match supported simple clauses.
 func uniqueRules(table store.Table) []uniqueRule {
 	rules := make([]uniqueRule, 0, len(table.Unique))
-	add := func(name string, columns []string, nullsNotDistinct bool) {
+	add := func(name string, columns []string, nullsNotDistinct bool, pred func(map[string]any) bool) {
 		if len(columns) == 0 || impliedByPrimaryKey(table.PrimaryKey, columns) {
 			return
 		}
@@ -32,17 +30,48 @@ func uniqueRules(table store.Table) []uniqueRule {
 			name:             name,
 			columns:          append([]string(nil), columns...),
 			nullsNotDistinct: nullsNotDistinct,
+			predicate:        pred,
 		})
 	}
 	for _, unique := range table.Unique {
-		add(unique.Name, unique.Columns, unique.NullsNotDistinct)
+		add(unique.Name, unique.Columns, unique.NullsNotDistinct, nil)
 	}
 	for _, index := range table.Indexes {
-		if index.Unique && index.Predicate == "" {
-			add(index.Name, index.Columns, false)
+		if !index.Unique {
+			continue
+		}
+		if index.Predicate == "" {
+			add(index.Name, index.Columns, false, nil)
+			continue
+		}
+		if pred := compileSimplePredicate(index.Name, index.Predicate); pred != nil {
+			add(index.Name, index.Columns, false, pred)
 		}
 	}
 	return rules
+}
+
+// compileSimplePredicate mirrors simple SQL partial unique index predicates
+// for the thread-rooted runs schema (turns_running_lane and threads_open_topic)
+// so the memory adapter enforces the same partial uniqueness invariants as
+// PostgreSQL without altering the existing actions_one_running contract test.
+func compileSimplePredicate(indexName, predicate string) func(map[string]any) bool {
+	switch indexName {
+	case "turns_running_lane":
+		if predicate == "state = 'running'" {
+			return func(values map[string]any) bool {
+				s, ok := values["state"].(string)
+				return ok && s == "running"
+			}
+		}
+	case "threads_open_topic":
+		if predicate == "settled_at IS NULL AND topic_kind IS NOT NULL" {
+			return func(values map[string]any) bool {
+				return values["settled_at"] == nil && values["topic_kind"] != nil
+			}
+		}
+	}
+	return nil
 }
 
 // impliedByPrimaryKey reports whether a column set contains every primary-key
@@ -74,6 +103,9 @@ func (rule uniqueRule) touchedBy(values map[string]any) bool {
 // constrained column makes the row distinct from every other row, unless the
 // rule declares NULLS NOT DISTINCT.
 func (rule uniqueRule) keyed(values map[string]any) bool {
+	if rule.predicate != nil && !rule.predicate(values) {
+		return false
+	}
 	if rule.nullsNotDistinct {
 		return true
 	}
@@ -110,14 +142,14 @@ func checkUnique(staged *state, write plannedWrite) error {
 	rows := staged.rows[write.table]
 	written := rows[write.identity]
 	for _, rule := range rules {
-		if !write.insert && !rule.touchedBy(write.values) {
+		if !write.insert && rule.predicate == nil && !rule.touchedBy(write.values) {
 			continue
 		}
 		if !rule.keyed(written) {
 			continue
 		}
 		for identity, values := range rows {
-			if identity != write.identity && rule.equal(written, values) {
+			if identity != write.identity && rule.keyed(values) && rule.equal(written, values) {
 				return faultConflict(fmt.Sprintf("a written row violates the unique constraint %q", rule.name))
 			}
 		}

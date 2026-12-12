@@ -91,7 +91,7 @@ func TestMigration0009IncrementalUpgradeAndRLSIsolationOnPostgreSQL(t *testing.T
 	now := pgtest.FixtureTime
 	if _, err := pgtest.ExecSQL(ctx, shard.Admin(),
 		`INSERT INTO approval_decisions
-		 (id, tenant_id, project_id, thread_id, execution_id, action_id, assignment, operation, resource_id, subject, approver, resolved_at, expires_at, revoked_at, revoked_reason, version)
+		 (id, tenant_id, project_id, task_id, execution_id, action_id, assignment, operation, resource_id, subject, approver, resolved_at, expires_at, revoked_at, revoked_reason, version)
 		 VALUES ('dec_pg_rls_1', 'tenant-1', 'project-1', NULL, $1, $2, 'role/reviewer', 'git.ref.update', 'res-1', '{"operation":{"kind":"literal","literal":"git.ref.update"}}'::jsonb, 'principal-1', $3, $4, NULL, NULL, 1)`,
 		string(execID), string(actionID), now, now.Add(72*time.Hour)); err != nil {
 		t.Fatalf("seed approval_decisions row: %v", err)
@@ -117,7 +117,7 @@ func TestMigration0009IncrementalUpgradeAndRLSIsolationOnPostgreSQL(t *testing.T
 	//    - service/<id> assignment rejected (23514)
 	_, err = pgtest.ExecSQL(ctx, shard.Admin(),
 		`INSERT INTO approval_decisions
-		 (id, tenant_id, project_id, thread_id, execution_id, action_id, assignment, operation, resource_id, subject, approver, resolved_at, expires_at, revoked_at, revoked_reason, version)
+		 (id, tenant_id, project_id, task_id, execution_id, action_id, assignment, operation, resource_id, subject, approver, resolved_at, expires_at, revoked_at, revoked_reason, version)
 		 VALUES ('dec_pg_chk_svc', 'tenant-1', 'project-1', NULL, $1, $2, 'service/merge-coordinator', 'git.ref.update', 'res-1', '{}'::jsonb, 'principal-1', $3, $4, NULL, NULL, 1)`,
 		string(execID), string(actionID), now, now.Add(time.Hour))
 	pgtest.RequireSQLState(t, err, "23514", "approval_decisions_assignment_role rejects service/<id>")
@@ -125,7 +125,7 @@ func TestMigration0009IncrementalUpgradeAndRLSIsolationOnPostgreSQL(t *testing.T
 	//    - expires_at <= resolved_at rejected (23514)
 	_, err = pgtest.ExecSQL(ctx, shard.Admin(),
 		`INSERT INTO approval_decisions
-		 (id, tenant_id, project_id, thread_id, execution_id, action_id, assignment, operation, resource_id, subject, approver, resolved_at, expires_at, revoked_at, revoked_reason, version)
+		 (id, tenant_id, project_id, task_id, execution_id, action_id, assignment, operation, resource_id, subject, approver, resolved_at, expires_at, revoked_at, revoked_reason, version)
 		 VALUES ('dec_pg_chk_exp', 'tenant-1', 'project-1', NULL, $1, $2, 'role/reviewer', 'git.ref.update', 'res-1', '{}'::jsonb, 'principal-1', $3, $3, NULL, NULL, 1)`,
 		string(execID), string(actionID), now)
 	pgtest.RequireSQLState(t, err, "23514", "approval_decisions_expiry rejects expires_at <= resolved_at")

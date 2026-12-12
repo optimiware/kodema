@@ -20,7 +20,10 @@ type scopedBudgetReader struct {
 	scanner  store.Scanner
 }
 
-var _ gateway.BudgetReader = (*scopedBudgetReader)(nil)
+var (
+	_ gateway.BudgetReader              = (*scopedBudgetReader)(nil)
+	_ gateway.ThreadAndTurnBudgetReader = (*scopedBudgetReader)(nil)
+)
 
 func newScopedBudgetReader(executor store.Executor, scanner store.Scanner) *scopedBudgetReader {
 	if scanner == nil && executor != nil {
@@ -135,6 +138,28 @@ func (reader *scopedBudgetReader) ReadUsageTotals(
 	return gateway.QueryModelUsageRows(ctx, reader.scanner, scope, executionIDs)
 }
 
+func (reader *scopedBudgetReader) ReadThreadUsageTotals(
+	ctx context.Context,
+	scope tenancy.Scope,
+	threadID id.ThreadID,
+) ([]gateway.UsageSummaryRow, error) {
+	if reader == nil || reader.scanner == nil || !scope.ProjectScoped() || threadID == "" {
+		return nil, nil
+	}
+	return gateway.QueryThreadModelUsageRows(ctx, reader.scanner, scope, threadID)
+}
+
+func (reader *scopedBudgetReader) ReadTurnUsageTotals(
+	ctx context.Context,
+	scope tenancy.Scope,
+	turnID string,
+) ([]gateway.UsageSummaryRow, error) {
+	if reader == nil || reader.scanner == nil || !scope.ProjectScoped() || turnID == "" {
+		return nil, nil
+	}
+	return gateway.QueryTurnModelUsageRows(ctx, reader.scanner, scope, turnID)
+}
+
 func budgetLimitsFromDefinition(b *definition.Budget) gateway.BudgetLimits {
 	if b == nil {
 		return gateway.BudgetLimits{}
@@ -166,5 +191,25 @@ func newSharedBudgetTracker(
 			OnEvent:  onEvent,
 		}
 	}
-	return gateway.NewBudgetTracker(config.Budgets, config.Models, reader, recorder)
+	tracker, err := gateway.NewBudgetTracker(config.Budgets, config.Models, reader, recorder)
+	if err != nil {
+		return nil, err
+	}
+	if clock != nil {
+		tracker.SetClock(clock.Now)
+	}
+	if executor != nil && reader.scanner != nil && clock != nil && newEventID != nil {
+		tracker.SetReservationStore(
+			gateway.StoreBudgetReservationStore{Executor: executor, Scanner: reader.scanner},
+			clock.Now,
+			func() (string, error) {
+				evID, err := newEventID()
+				if err != nil {
+					return "", err
+				}
+				return "bres-" + string(evID), nil
+			},
+		)
+	}
+	return tracker, nil
 }

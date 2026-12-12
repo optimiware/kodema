@@ -116,13 +116,16 @@ func TestDeletingAVerifiedBindingKeepsTheVerification(t *testing.T) {
 		t.Fatalf("apply migrations: %v", err)
 	}
 	catalog := foreignKeyCatalog(ctx, t, shard)
-	// 49 baseline FKs (0001..0006) + 9 incremental v0.7.0 FKs:
+	// 49 baseline FKs (0001..0006) + 21 incremental FKs:
 	//   0007: model_usage_action (1)
 	//   0008: threads_parent (1)
 	//   0009: approval_decisions_{tenant,project,task,execution,action} (5)
 	//   0010: kv_objects_{tenant,project} (2)
-	if len(catalog) != 58 {
-		t.Fatalf("foreign keys = %d; want 58", len(catalog))
+	//   0013: turns_{tenant,project,thread,service} (4) + thread_deliveries_{tenant,project,thread} (3)
+	//   0014: budget_reservations_{tenant,project,thread} (3) + thread_handoffs_{tenant,project,thread} (3)
+	//         (wait: check exact count: 58 + 12 = 70)
+	if len(catalog) != 70 {
+		t.Fatalf("foreign keys = %d; want 70", len(catalog))
 	}
 	if _, ok := catalog["verifications_binding"]; ok {
 		t.Fatal("the schema has a verifications_binding reference")

@@ -128,18 +128,52 @@ func KVKeyFromURI(uri string) (string, bool) {
 	return candidate, true
 }
 
+// Per-agent turn admission outcome statuses returned on durable human frame publish.
+const (
+	ThreadTurnStatusQueued      = "queued"
+	ThreadTurnStatusQueueFull   = "queue_full"
+	ThreadTurnStatusDenied      = "denied"
+	ThreadTurnStatusUnavailable = "unavailable"
+)
+
+// ThreadDeliveryStatus values reported on ThreadPublishResult.
+const (
+	ThreadDeliveryStatusDelivered = "delivered"
+	ThreadDeliveryStatusPending   = "pending"
+)
+
+// ThreadTurnOutcome reports the per-target turn admission outcome for one
+// mentioned service on a durable human chat/prompt frame.
+type ThreadTurnOutcome struct {
+	ServiceID string `json:"service_id"`
+	TurnID    string `json:"turn_id,omitempty"`
+	Status    string `json:"status"` // "queued", "queue_full", "denied", "unavailable"
+	Reason    string `json:"reason,omitempty"`
+}
+
+// ThreadToolSummary is one compact, redacted tool execution summary attached
+// to a turn reply frame (no raw stdout; bounded serialized size <= 8 KiB total).
+type ThreadToolSummary struct {
+	Name       string `json:"name"`
+	Detail     string `json:"detail,omitempty"`
+	Status     string `json:"status"`
+	DurationMS int64  `json:"duration_ms,omitempty"`
+	Count      int    `json:"count,omitempty"`
+}
+
 // ThreadFrame is one committed durable frame in a task's live thread room or
 // settled KV archive.
 type ThreadFrame struct {
-	ID       string            `json:"id"`
-	Seq      uint64            `json:"seq"`
-	TS       time.Time         `json:"ts"`
-	Kind     string            `json:"kind"`
-	Author   string            `json:"author"`
-	Mentions []string          `json:"mentions,omitempty"`
-	Body     string            `json:"body,omitempty"`
-	Refs     []string          `json:"refs,omitempty"`
-	Meta     map[string]string `json:"meta,omitempty"`
+	ID            string              `json:"id"`
+	Seq           uint64              `json:"seq"`
+	TS            time.Time           `json:"ts"`
+	Kind          string              `json:"kind"`
+	Author        string              `json:"author"`
+	Mentions      []string            `json:"mentions,omitempty"`
+	Body          string              `json:"body,omitempty"`
+	Refs          []string            `json:"refs,omitempty"`
+	Meta          map[string]string   `json:"meta,omitempty"`
+	ToolSummaries []ThreadToolSummary `json:"tool_summaries,omitempty"`
 }
 
 // ThreadLiveFrame is one ephemeral live delta or presence frame delivered on a
@@ -165,14 +199,14 @@ type ThreadPublishRequest struct {
 }
 
 // ThreadPublishResult is the JSON response returned when publishing a durable
-// thread frame (ID, Seq, TS) or an ephemeral live frame (TS).
+// thread frame (ID, Seq or DeliveryStatus="pending", TS, and optional per-agent
+// Turns outcomes) or an ephemeral live frame (TS).
 type ThreadPublishResult struct {
-	ID                   string    `json:"id,omitempty"`
-	Seq                  uint64    `json:"seq,omitempty"`
-	TS                   time.Time `json:"ts"`
-	TriggeredExecutionID string    `json:"triggered_execution_id,omitempty"`
-	WakeStatus           string    `json:"wake_status,omitempty"` // "", "started", "busy", "denied", "error"
-	WakeReason           string    `json:"wake_reason,omitempty"`
+	ID             string              `json:"id,omitempty"`
+	Seq            uint64              `json:"seq,omitempty"`
+	TS             time.Time           `json:"ts"`
+	DeliveryStatus string              `json:"delivery_status,omitempty"`
+	Turns          []ThreadTurnOutcome `json:"turns,omitempty"`
 }
 
 // ThreadCaughtUpEvent is the SSE "caught_up" payload signaling that replay has

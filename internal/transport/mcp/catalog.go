@@ -83,7 +83,15 @@ var toolDescriptions = map[string]string{
 	"thread.cancel":           "Cancel a thread and any nonterminal execution bound to it.",
 	"thread.complete":         "Explicitly mark an open thread done at an expected lifecycle version.",
 	"thread.history":          "Read paginated thread history entries across executions, messages and questions.",
-	"thread.inbox":            "Query actionable inbox items (requests, waiting threads, failed threads) in a project.",
+	"thread.inbox":            "Query actionable inbox items (requests, waiting threads, failed threads, and service-only turns) in a project.",
+	"turn.list":               "List active or recent disposable agent turns for a thread.",
+	"turn.read":               "Read the current public status and metadata of one disposable agent turn.",
+	"turn.claim":              "Claim a confirmed FIFO head turn or reclaim an expired lease as its assigned agent service.",
+	"turn.heartbeat":          "Extend the lease of a running agent turn using its active claim proof.",
+	"turn.complete":           "Submit the bounded final reply and redacted summaries for an active agent turn.",
+	"turn.fail":               "Report a retryable or terminal failure for an active agent turn.",
+	"turn.cancel":             "Cancel one queued or running agent turn without affecting sibling turns or pipeline executions.",
+	"turn.control":            "Issue an authorized targeted steer or pause directive against one active agent turn.",
 
 	// Executions, outputs, request resolution and retained logs.
 	"execution.inspect":         "Inspect an execution's state, actions, outputs, failure diagnostic and cleanup status.",

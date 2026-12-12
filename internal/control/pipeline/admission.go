@@ -213,8 +213,24 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 	if parsed.completesThread != nil {
 		completesThread = *parsed.completesThread
 	}
+	if parsed.settlesThread != nil {
+		completesThread = *parsed.settlesThread
+	}
 	if request.CompletesThread != nil {
 		completesThread = *request.CompletesThread
+	}
+	writesWorkRef := true
+	if parsed.writesWorkRef != nil {
+		writesWorkRef = *parsed.writesWorkRef
+	}
+	var workOrder *WorkOrder
+	if request.Thread.ThreadID != "" {
+		workOrder = &WorkOrder{
+			Title:       title,
+			Description: description,
+			Metadata:    cloneMetadata(metadata),
+			References:  append([]string(nil), request.Thread.References...),
+		}
 	}
 	snapshot, err := NewSnapshot(SnapshotInput{
 		YAML:            selected.YAML,
@@ -232,6 +248,9 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 		References:      request.Thread.References,
 		Metadata:        metadata,
 		CompletesThread: &completesThread,
+		SettlesThread:   cloneOptionalBool(parsed.settlesThread),
+		WritesWorkRef:   &writesWorkRef,
+		WorkOrder:       workOrder,
 	})
 	if err != nil {
 		return AdmissionResult{}, err

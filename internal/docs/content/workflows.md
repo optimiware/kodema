@@ -85,24 +85,24 @@ A Kodema task doubles as a shared, durable conversation thread between teammates
 - **Single-turn interactive prompt:**
   ```sh
   kodema thread prompt <task-id> "Outline the migration plan" \
-    [--service <svc>] [--mode chat|plan|implement|fix] \
+    [--service <svc>] [--mode chat|plan] \
     [--pipeline <name|id>] [--repo <repo>] [--base-ref <ref>] \
     [--session fresh|reuse] [--no-watch]
   ```
-  Posts the prompt via `thread.comment`, ensures a single-turn `completes_thread: false` harness pipeline for `--service` (auto-selecting when a single enabled project service exists) or starts `--pipeline`, and tails live SSE turn/tool progress until completion unless `--no-watch` is set.
+  Without `--pipeline`, sends one durable room prompt frame with explicit `service/<id>` mention(s) (`mode: chat|plan`) to admit disposable read-only agent turn(s) without synthesizing any pipeline or execution, and watches per-target `turn.read` status until terminal unless `--no-watch` is set. Pass `--pipeline <name|id>` to admit a governed pipeline execution (including `implement`/`fix` work).
 - **Multi-turn interactive thread loop:**
   ```sh
-  kodema thread chat <task-id> [--service <svc>] [--mode chat|plan|implement|fix] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--watch]
+  kodema thread chat <task-id> [--service <svc>] [--mode chat|plan] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--watch]
   ```
-  Displays the existing thread, streams live teammate comments and agent turn events over SSE (read-only with `--watch`), and accepts interactive commands:
-  - `<message>` or `@agent <msg>` — post prompt and run one turn in the active mode (default `mode: chat`, conversing over the thread timeline and optional repo context without pushing a branch)
+  Displays the existing thread, streams live teammate messages and agent turn deltas/activity over SSE (read-only with `--watch`), and accepts interactive commands:
+  - `<message>` or `@<service> <msg>` — post one durable prompt frame mentioning `service/<service>` to queue a disposable read-only turn (supports concurrent agents and queued follow-ups without a global busy gate)
+  - `/steer <msg>` / `/pause [msg]` — send an authorized targeted `turn.control` directive to the active agent turn
   - `/note <msg>` — post a human comment only without starting a turn
-  - `/mode <chat|plan|implement|fix>` — switch the active turn mode
-  - `/run <pipeline> [k=v...]` — start a stored pipeline on the task and tail progress
-  - `/status` — refresh task, execution, and branch status
+  - `/mode <chat|plan>` — switch the active conversational turn mode
+  - `/run <pipeline> [k=v...]` — start a governed stored pipeline execution on the thread and tail progress
+  - `/status` — refresh thread, execution, and branch status
   - `/quit` — close the SSE stream and exit cleanly
-- **Automatic KV transcript write-back & single thread timeline:** After every harness service turn finishes (`completed`, `failed`, or `budget_exceeded`), the service uploads a secret-redacted JSON transcript to project KV (`transcript_key`) and publishes a single `#140` `agent` frame referencing canonical `kv://sha256:<hex>`. Human comments (`thread.comment`), questions (`thread.ask`), answers (`thread.reply`), and review resolutions (`request.resolve`) are projected automatically into the same NATS `KODEMA_THREADS` timeline (`kodema thread post`, `kodema thread watch`, `kodema thread show`).
-- **Thread retention & `--dev` persistence:** Live rooms in NATS JetStream (`KODEMA_THREADS`) default to 14-day retention, up to 2,000 messages per room and 2 GiB total stream size, and are archived verbatim to immutable `kv_objects` NDJSON (linked via `thread_archive_refs`) on task settlement. In `--dev` / in-memory mode (without an external NATS broker), active un-settled thread frames live in process memory until settlement or restart.
+- **Compact turn replies & thread retention:** Disposable turn replies carry redacted compact `tool_summaries` (≤8 KiB) materialized atomically by the server on `turn.complete` without creating immutable KV chat transcripts. Live rooms in NATS JetStream (`KODEMA_THREADS`) keep `MaxAge=0` with explicit backpressure (`DiscardNew`) so old open rooms survive; settled rooms remain read-only and replayable for 30 days after `settled_at` before the idempotent retention sweeper purges room frames and disposable turns while preserving metadata, plans, executions, approvals, and `model_usage`. Legacy historical `thread_archive_refs` KV archives remain readable.
 
 ## 5. From interactive PM/Orchestrator to 24/7 automation
 

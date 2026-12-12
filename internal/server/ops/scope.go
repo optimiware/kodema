@@ -223,6 +223,7 @@ type resourceTargetSpec struct {
 var resourceTargetSpecs = [...]resourceTargetSpec{
 	{param: "execution", table: "executions"},
 	{param: "thread", table: "threads"},
+	{param: "turn", table: "turns"},
 	{param: "service", table: "services"},
 	{param: "binding", table: "resource_bindings"},
 }

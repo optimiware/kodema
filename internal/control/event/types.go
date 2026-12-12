@@ -70,6 +70,20 @@ const (
 	// TypeModelBudgetExceeded reports an LLM invocation refused because an
 	// execution, action, or task token/cost budget was reached or exceeded.
 	TypeModelBudgetExceeded Type = "model.budget_exceeded"
+	// TypeTurnQueued reports a confirmed disposable agent turn ready for claim.
+	TypeTurnQueued Type = "turn.queued"
+	// TypeTurnClaimed reports a service claiming or reclaiming an active turn.
+	TypeTurnClaimed Type = "turn.claimed"
+	// TypeTurnCompleted reports a committed turn answer.
+	TypeTurnCompleted Type = "turn.completed"
+	// TypeTurnFailed reports a failed turn.
+	TypeTurnFailed Type = "turn.failed"
+	// TypeTurnCancelled reports an explicitly cancelled or paused turn.
+	TypeTurnCancelled Type = "turn.cancelled"
+	// TypeTurnExpired reports a turn whose deadline or attempt limit expired.
+	TypeTurnExpired Type = "turn.expired"
+	// TypeTurnSteered reports an authorized steer directive on a running turn.
+	TypeTurnSteered Type = "turn.steered"
 )
 
 var types = [...]Type{
@@ -94,6 +108,13 @@ var types = [...]Type{
 	TypeCleanup,
 	TypePipelineStartRefused,
 	TypeModelBudgetExceeded,
+	TypeTurnQueued,
+	TypeTurnClaimed,
+	TypeTurnCompleted,
+	TypeTurnFailed,
+	TypeTurnCancelled,
+	TypeTurnExpired,
+	TypeTurnSteered,
 }
 
 // Types returns every event type in declaration order.

@@ -23,13 +23,17 @@ import (
 	"github.com/optimiware/kodema/internal/control/resource"
 	"github.com/optimiware/kodema/internal/control/secret"
 	"github.com/optimiware/kodema/internal/control/service"
+	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/control/tenancy"
 	tenancyadmin "github.com/optimiware/kodema/internal/control/tenancy/admin"
 	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/token"
 	"github.com/optimiware/kodema/internal/control/trigger"
+	"github.com/optimiware/kodema/internal/control/turn"
 	"github.com/optimiware/kodema/internal/control/verify"
 	kernelengine "github.com/optimiware/kodema/internal/engine/reconcile"
 	"github.com/optimiware/kodema/internal/fault"
+	"github.com/optimiware/kodema/internal/id"
 	"github.com/optimiware/kodema/internal/installation"
 	"github.com/optimiware/kodema/internal/server/bridges"
 	"github.com/optimiware/kodema/internal/server/drivers/gitkeep"
@@ -147,6 +151,99 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	if err != nil {
 		return nil, err
 	}
+	inboxAdapter.SetClock(clock.Now)
+
+	turnScopeLister := func(ctx context.Context) ([]tenancy.Scope, error) {
+		tenants := configuredRetentionTenants(cfg)
+		projects := configuredRetentionProjects(cfg)
+		if cfg.Dev != nil && cfg.Dev.Bootstrap.TenantID != "" {
+			tenants = append(tenants, cfg.Dev.Bootstrap.TenantID)
+			if cfg.Dev.Bootstrap.ProjectID != "" {
+				projects = append(projects, tenancy.Scope{TenantID: cfg.Dev.Bootstrap.TenantID, ProjectID: cfg.Dev.Bootstrap.ProjectID})
+			}
+		}
+		seen := make(map[tenancy.Scope]struct{})
+		var out []tenancy.Scope
+		add := func(sc tenancy.Scope) {
+			if !sc.ProjectScoped() {
+				return
+			}
+			if _, ok := seen[sc]; !ok {
+				seen[sc] = struct{}{}
+				out = append(out, sc)
+			}
+		}
+		for _, p := range projects {
+			add(p)
+		}
+		for _, tid := range tenants {
+			if tid == "" {
+				continue
+			}
+			page, qErr := environment.scanner.Query(ctx, tenancy.Scope{TenantID: tid}, store.ScanQuery{
+				Table:   "projects",
+				OrderBy: []store.Order{{Column: "id"}},
+				Limit:   store.MaxQueryLimit,
+			})
+			if qErr != nil {
+				continue
+			}
+			for _, row := range page.Rows {
+				if pid, ok := row.Values["id"].(string); ok && pid != "" {
+					add(tenancy.Scope{TenantID: tid, ProjectID: id.ProjectID(pid)})
+				}
+			}
+		}
+		return out, nil
+	}
+	turnStoreAdapter, err := work.NewTurns(notifyingStore, environment.scanner, turnScopeLister)
+	if err != nil {
+		return nil, err
+	}
+	var deliveryCoordinator *threadDeliveryCoordinator
+	turnService, err := turn.NewService(turn.ServiceConfig{
+		Store:     turnStoreAdapter,
+		Services:  identityAdapter,
+		Authority: identityAdapter,
+		Clock:     clock,
+		IDs:       ids,
+		OnCommit: func(scope tenancy.Scope, threadID id.ThreadID) {
+			if deliveryCoordinator != nil {
+				deliveryCoordinator.Notify(scope, threadID)
+			}
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	deliveryCoordinator, err = newThreadDeliveryCoordinator(threadDeliveryConfig{
+		Bus:    environment.threadBus,
+		Store:  turnStoreAdapter,
+		Turns:  turnService,
+		Clock:  clock,
+		Logger: logger,
+		OnDelivered: func(scope tenancy.Scope, _ id.ThreadID) {
+			eventHub.notify(scope)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	builder.addStop("thread-delivery", deliveryCoordinator.Close)
+
+	threadRetention, err := newThreadRetentionSweeper(threadRetentionConfig{
+		Store:     notifyingStore,
+		Scanner:   environment.scanner,
+		TurnStore: turnStoreAdapter,
+		Bus:       environment.threadBus,
+		Scopes:    turnScopeLister,
+		Clock:     clock,
+		Logger:    logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	builder.addStop("thread-retention-sweeper", threadRetention.Close)
 	pipelinesAdapter, err := work.NewPipelines(notifyingStore, environment.scanner, nil)
 	if err != nil {
 		return nil, err
@@ -494,26 +591,28 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	notifyingController.onEvents = threadEmitter.ObserveEvents
 
 	taskService, err := thread.NewService(thread.ServiceConfig{
-		Clock:           clock,
-		IDs:             ids,
-		Authorizer:      authorizer,
-		Authority:       identityAdapter,
-		Principals:      identityAdapter,
-		Pipelines:       pipelinesAdapter,
-		Reader:          taskAdapter,
-		Executions:      executionReader,
-		Aggregates:      executionStore,
-		Admission:       admission,
-		Creates:         taskAdapter,
-		Edits:           taskAdapter,
-		Starts:          taskAdapter,
-		Asks:            taskAdapter,
-		Replies:         taskAdapter,
-		Cancels:         taskAdapter,
-		Completes:       taskAdapter,
-		Progress:        taskAdapter,
-		ThreadSnapshots: newThreadConversationReader(environment.threadBus),
-		DefaultTimeout:  cfg.DefaultActionTimeout,
+		Clock:      clock,
+		IDs:        ids,
+		Authorizer: authorizer,
+		Authority:  identityAdapter,
+		Principals: identityAdapter,
+		Pipelines:  pipelinesAdapter,
+		Reader:     taskAdapter,
+		Executions: executionReader,
+		Aggregates: executionStore,
+		Admission:  admission,
+		Creates:    taskAdapter,
+		Edits:      taskAdapter,
+		Starts:     taskAdapter,
+		Asks:       taskAdapter,
+		Replies:    taskAdapter,
+		Cancels:    taskAdapter,
+		Completes:  taskAdapter,
+		Progress:   taskAdapter,
+		// ThreadSnapshots intentionally omitted: execution admission builds an
+		// immutable bounded WorkOrder from Postgres thread metadata/brief/handoffs
+		// with zero dependency on live JetStream room reads.
+		DefaultTimeout: cfg.DefaultActionTimeout,
 	})
 	if err != nil {
 		return nil, err
@@ -611,6 +710,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		Profile:        cfg.Profile,
 		InstallationID: cfg.InstallationID,
 		Controller:     environment.controller,
+		Turns:          turnService,
 		Principals:     bindingAuth,
 		Authority:      identityAdapter,
 		Lookup:         secretLookup,
@@ -698,6 +798,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		Services:        serviceAdmin,
 		Credentials:     credentialAdmin,
 		Tasks:           taskService,
+		Turns:           turnService,
 		Inbox:           inboxService,
 		Requests:        requestService,
 		Logs:            logReader,
@@ -793,22 +894,6 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		return nil, err
 	}
 
-	threadWaker, err := newThreadTurnWaker(threadTurnWakerConfig{
-		Services:       identityAdapter,
-		Bindings:       bindingService,
-		PipelineReader: pipelinesAdapter,
-		Pipelines:      pipelineManagement,
-		Tasks:          taskAdapter,
-		Threads:        taskService,
-		Executions:     execReader,
-		Receipts:       receiptLookup,
-		Authority:      identityAdapter,
-		IDs:            ids,
-	})
-	if err != nil {
-		return nil, err
-	}
-
 	threadRoomHandler, err := newThreadRoomHandler(threadRoomConfig{
 		Principals: principals,
 		Scopes:     ownership,
@@ -820,9 +905,10 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		Scanner:    environment.scanner,
 		KV:         kvStore,
 		Bus:        environment.threadBus,
+		Turns:      turnService,
+		Delivery:   deliveryCoordinator,
 		Clock:      clock,
 		IDs:        ids,
-		Waker:      threadWaker,
 	})
 	if err != nil {
 		return nil, err
@@ -924,6 +1010,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	}
 
 	settlement := newTaskSettlement(environment.controller, environment.controller, environment.scanner, taskService)
+	settlement.store = notifyingStore
 	settlement.onSettled = threadSettler.Trigger
 
 	return &App{

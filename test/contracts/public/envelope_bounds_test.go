@@ -383,14 +383,14 @@ func TestYAMLOperationsAndRoutesReturnCopies(t *testing.T) {
 	}
 
 	canonical := api.Routes()
-	if len(canonical) != 66 {
-		t.Fatalf("Routes() has %d rows; want 66", len(canonical))
+	if len(canonical) != 74 {
+		t.Fatalf("Routes() has %d rows; want 74", len(canonical))
 	}
 	canonical[0].Operation = "mutated"
 	_ = append(canonical, api.Route{Operation: "mutated"})
 	again := api.Routes()
-	if len(again) != 66 {
-		t.Errorf("Routes() after caller append has %d rows; want the unchanged 66", len(again))
+	if len(again) != 74 {
+		t.Errorf("Routes() after caller append has %d rows; want the unchanged 74", len(again))
 	}
 	if again[0].Operation != "tenant.create" {
 		t.Errorf("Routes()[0] after caller mutation = %q; want tenant.create", again[0].Operation)

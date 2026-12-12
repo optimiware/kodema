@@ -67,14 +67,34 @@ export interface PostThreadFrameOptions {
   headers?: HeadersInit;
 }
 
+/** Per-agent turn admission outcome returned on durable human frame publish. */
+export type ThreadTurnOutcome = components["schemas"]["ThreadTurnOutcome"];
+
+/** Compact, secret-redacted tool summary attached to a turn reply frame. */
+export type ThreadToolSummary = components["schemas"]["ThreadToolSummary"];
+
+/** Public credential-free observation of one disposable agent turn. */
+export type TurnView = components["schemas"]["TurnView"];
+
 /** Authoritative acknowledgement returned by durable `POST .../threads/{thread}/frames`. */
 export interface PostThreadFrameResult {
   id: string;
-  seq: number;
+  seq?: number;
   ts: string;
-  triggered_execution_id?: string;
-  wake_status?: string;
-  wake_reason?: string;
+  delivery_status?: "delivered" | "pending" | string;
+  turns?: ThreadTurnOutcome[];
+}
+
+export interface ListThreadTurnsOptions {
+  activeOnly?: boolean;
+  limit?: number;
+  signal?: AbortSignal;
+  headers?: HeadersInit;
+}
+
+export interface TurnActionOptions {
+  signal?: AbortSignal;
+  headers?: HeadersInit;
 }
 
 /**
@@ -197,6 +217,118 @@ export async function postLivePulse(
       autoIdempotencyKey: false,
     },
   );
+}
+
+/**
+ * Lists active/queued (or recent) disposable agent turns rooted in `threadId`
+ * via `GET /api/v1/threads/{thread}/turns`.
+ */
+export async function listThreadTurns(
+  client: KodemaClient,
+  threadId: string,
+  options: ListThreadTurnsOptions = {},
+): Promise<TurnView[]> {
+  const validThreadId = assertValidKodemaId(threadId, "threadId");
+  const query: Record<string, string | number | boolean> = {};
+  if (options.activeOnly) {
+    query.active_only = true;
+  }
+  if (options.limit !== undefined) {
+    query.limit = options.limit;
+  }
+  const res = await client.requestJson<components["schemas"]["TurnListResult"]>(
+    "GET",
+    `/api/v1/threads/${encodeURIComponent(validThreadId)}/turns`,
+    {
+      query,
+      headers: options.headers,
+      signal: options.signal,
+      operation: "turn.list",
+    },
+  );
+  return res.turns ?? [];
+}
+
+/**
+ * Reads one disposable agent turn via `GET /api/v1/turns/{turn}`.
+ */
+export async function readTurn(
+  client: KodemaClient,
+  turnId: string,
+  options: TurnActionOptions = {},
+): Promise<TurnView> {
+  const validTurnId = assertValidKodemaId(turnId, "turnId");
+  const res = await client.requestJson<components["schemas"]["TurnReadResult"]>(
+    "GET",
+    `/api/v1/turns/${encodeURIComponent(validTurnId)}`,
+    {
+      headers: options.headers,
+      signal: options.signal,
+      operation: "turn.read",
+    },
+  );
+  return res.turn;
+}
+
+/**
+ * Cancels one exact queued or running disposable agent turn via
+ * `POST /api/v1/turns/{turn}/cancel` without affecting sibling turns or
+ * pipeline executions.
+ */
+export async function cancelTurn(
+  client: KodemaClient,
+  turnId: string,
+  reason?: string,
+  options: TurnActionOptions = {},
+): Promise<TurnView> {
+  const validTurnId = assertValidKodemaId(turnId, "turnId");
+  const res = await client.requestJson<components["schemas"]["TurnCancelResult"]>(
+    "POST",
+    `/api/v1/turns/${encodeURIComponent(validTurnId)}/cancel`,
+    {
+      body: {
+        input: {
+          turn_id: validTurnId,
+          ...(reason ? { reason } : {}),
+        },
+      },
+      headers: options.headers,
+      signal: options.signal,
+      operation: "turn.cancel",
+    },
+  );
+  return res.turn;
+}
+
+/**
+ * Sends an authorized targeted `steer` or `pause` directive to one exact turn
+ * via `POST /api/v1/turns/{turn}/control`.
+ */
+export async function controlTurn(
+  client: KodemaClient,
+  turnId: string,
+  intent: "steer" | "pause",
+  body?: string,
+  options: TurnActionOptions = {},
+): Promise<TurnView> {
+  const validTurnId = assertValidKodemaId(turnId, "turnId");
+  const res = await client.requestJson<components["schemas"]["TurnControlResult"]>(
+    "POST",
+    `/api/v1/turns/${encodeURIComponent(validTurnId)}/control`,
+    {
+      body: {
+        input: {
+          turn_id: validTurnId,
+          intent,
+          ...(body ? { body } : {}),
+        },
+      },
+      headers: options.headers,
+      signal: options.signal,
+      operation: "turn.control",
+    },
+  );
+  return res.turn;
 }
 
 function safeJsonParse(raw: string): unknown {

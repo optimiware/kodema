@@ -256,7 +256,8 @@ func startSecondExecution(t *testing.T, fixture *logFixture) {
 	if err != nil {
 		t.Fatalf("read pipeline: %v", err)
 	}
-	snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{YAML: definitionValue.YAML, ThreadID: fixture.threadID})
+	falseVal := false
+	snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{YAML: definitionValue.YAML, ThreadID: fixture.threadID, WritesWorkRef: &falseVal})
 	if err != nil {
 		t.Fatalf("snapshot: %v", err)
 	}

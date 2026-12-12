@@ -99,7 +99,7 @@ func (retention StreamRetention) validate(kind string, defaultMaxAge time.Durati
 	if window == 0 {
 		window = natsdriver.DefaultDuplicateWindow
 	}
-	if window > maxAge {
+	if maxAge > 0 && window > maxAge {
 		return fault.New(fault.InvalidInput, kind+" stream duplicate window exceeds its retention age")
 	}
 	return nil

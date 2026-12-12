@@ -1,43 +1,24 @@
 package thread
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"strings"
 
 	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/fault"
-	"github.com/optimiware/kodema/internal/id"
 )
 
 const (
-	// DefaultTurnMode is the default interactive harness turn mode.
+	// DefaultTurnMode is the default interactive read-only turn mode.
 	DefaultTurnMode = "chat"
 
-	// DefaultTurnSession is the default interactive harness session policy.
+	// DefaultTurnSession is the default interactive turn session policy.
 	DefaultTurnSession = "reuse"
-
-	// TurnPipelinePrefix namespaces deterministic single-turn harness pipelines.
-	TurnPipelinePrefix = "_kodema-turn-"
-
-	// WakeStatusStarted reports that mention-to-wake started (or replayed
-	// idempotently) one turn execution.
-	WakeStatusStarted = "started"
-	// WakeStatusBusy reports that mention-to-wake skipped starting a turn
-	// because the thread already has an active execution or hit a lifecycle
-	// concurrency conflict.
-	WakeStatusBusy = "busy"
-	// WakeStatusDenied reports that the caller lacked permission to start a
-	// turn (the durable frame publish itself still succeeded).
-	WakeStatusDenied = "denied"
-	// WakeStatusError reports a non-fatal wake failure after durable publish.
-	WakeStatusError = "error"
 )
 
 var (
-	validTurnModes    = [...]string{"chat", "plan", "implement", "fix"}
-	validTurnSessions = [...]string{"reuse", "fresh"}
+	validChatTurnModes = [...]string{"chat", "plan"}
+	validTurnSessions  = [...]string{"reuse", "fresh"}
 )
 
 // ParseServiceMentions extracts valid service IDs from durable frame mentions,
@@ -75,19 +56,24 @@ func ParseServiceMentions(mentions []string) []service.ServiceID {
 	return out
 }
 
-// ParseTurnMode validates and normalizes a turn mode, defaulting empty input
-// to DefaultTurnMode ("chat").
+// ParseTurnMode validates and normalizes a disposable chat turn mode,
+// defaulting empty input to DefaultTurnMode ("chat"). Only read-only modes
+// ("chat" and "plan") are permitted on the chat invocation path; "implement"
+// and "fix" require explicit human admission of a real pipeline execution.
 func ParseTurnMode(raw string) (string, error) {
 	mode := strings.TrimSpace(raw)
 	if mode == "" {
 		return DefaultTurnMode, nil
 	}
-	for _, candidate := range validTurnModes {
+	for _, candidate := range validChatTurnModes {
 		if mode == candidate {
 			return mode, nil
 		}
 	}
-	return "", fault.New(fault.InvalidInput, fmt.Sprintf("unknown turn mode %q (allowed: chat, plan, implement, fix)", mode))
+	if mode == "implement" || mode == "fix" {
+		return "", fault.New(fault.InvalidInput, fmt.Sprintf("turn mode %q is not allowed on chat invocation; use explicit pipeline admission (thread.start / thread.create_and_start)", mode))
+	}
+	return "", fault.New(fault.InvalidInput, fmt.Sprintf("unknown turn mode %q (allowed: chat, plan)", mode))
 }
 
 // ParseTurnSession validates and normalizes a turn session policy, defaulting
@@ -103,67 +89,4 @@ func ParseTurnSession(raw string) (string, error) {
 		}
 	}
 	return "", fault.New(fault.InvalidInput, fmt.Sprintf("unknown turn session %q (allowed: reuse, fresh)", session))
-}
-
-// TurnPipelineName returns the deterministic single-turn harness pipeline name
-// ("_kodema-turn-<serviceID>"), bounded to id.MaxIDLength with a SHA-256 suffix
-// when needed. It matches the CLI convention verbatim.
-func TurnPipelineName(serviceID service.ServiceID) (string, error) {
-	parsed, err := service.ParseServiceID(string(serviceID))
-	if err != nil {
-		return "", err
-	}
-	raw := string(parsed)
-	candidate := TurnPipelinePrefix + raw
-	if len(candidate) <= id.MaxIDLength {
-		return candidate, nil
-	}
-	sum := sha256.Sum256([]byte(raw))
-	suffix := "-" + hex.EncodeToString(sum[:])[:8]
-	prefixLen := id.MaxIDLength - len(TurnPipelinePrefix) - len(suffix)
-	return TurnPipelinePrefix + raw[:prefixLen] + suffix, nil
-}
-
-// BuildTurnPipelineYAML constructs the deterministic single-turn harness
-// pipeline definition with completes_thread: false and one request action
-// targeting service/<serviceID>. It matches the CLI definition byte-for-byte.
-func BuildTurnPipelineYAML(serviceID service.ServiceID) ([]byte, error) {
-	parsed, err := service.ParseServiceID(string(serviceID))
-	if err != nil {
-		return nil, err
-	}
-	return []byte(fmt.Sprintf(`completes_thread: false
-inputs:
-  - key: mode
-    kind: string
-    required: true
-  - key: repository
-    kind: string
-    required: false
-  - key: base_ref
-    kind: string
-    required: false
-  - key: session
-    kind: string
-    required: false
-actions:
-  - name: turn
-    request: service/%s
-    timeout: 30m
-    subject:
-      mode:
-        from: inputs.mode
-      repository:
-        from: inputs.repository
-      base_ref:
-        from: inputs.base_ref
-      session:
-        from: inputs.session
-    outputs:
-      - branch
-      - candidate
-      - summary_key
-      - plan_key
-      - session_id
-`, parsed)), nil
 }

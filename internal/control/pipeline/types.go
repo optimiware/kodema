@@ -217,6 +217,23 @@ type PushTrigger struct {
 	Refs       []string            `json:"refs"`
 }
 
+// WorkOrder is the immutable, bounded work specification snapshotted onto new
+// thread-rooted executions so workloads and non-container request harnesses
+// receive explicit instructions and pinned pointers without consulting the live
+// chat room or dumping room history.
+type WorkOrder struct {
+	Title                string            `json:"title,omitempty"`
+	Description          string            `json:"description,omitempty"`
+	Metadata             map[string]string `json:"metadata,omitempty"`
+	RepositoryResourceID string            `json:"repository_resource_id,omitempty"`
+	WorkRef              string            `json:"work_ref,omitempty"`
+	PlanRef              string            `json:"plan_ref,omitempty"`
+	PlanRevision         uint64            `json:"plan_revision,omitempty"`
+	Instruction          string            `json:"instruction,omitempty"`
+	HandoffAnswer        string            `json:"handoff_answer,omitempty"`
+	References           []string          `json:"references,omitempty"`
+}
+
 // SnapshotInput is the admission input for one immutable snapshot. Env carries
 // the admitted environment defaults from the definition's `env` mapping; they
 // are copied into the snapshot so later definition edits cannot change them.
@@ -236,6 +253,9 @@ type SnapshotInput struct {
 	References      []string
 	Metadata        map[string]string
 	CompletesThread *bool
+	SettlesThread   *bool
+	WritesWorkRef   *bool
+	WorkOrder       *WorkOrder
 }
 
 // Snapshot is the immutable admitted definition. It owns copies of every input
@@ -264,6 +284,9 @@ type Snapshot struct {
 	References      []string               `json:"references,omitempty"`
 	Metadata        map[string]string      `json:"metadata,omitempty"`
 	CompletesThread *bool                  `json:"completes_thread,omitempty"`
+	SettlesThread   *bool                  `json:"settles_thread,omitempty"`
+	WritesWorkRef   *bool                  `json:"writes_work_ref,omitempty"`
+	WorkOrder       *WorkOrder             `json:"work_order,omitempty"`
 
 	yaml []byte
 }
@@ -300,6 +323,13 @@ func NewSnapshot(input SnapshotInput) (Snapshot, error) {
 		copied := *input.Budget
 		budget = &copied
 	}
+	var workOrder *WorkOrder
+	if input.WorkOrder != nil {
+		copied := *input.WorkOrder
+		copied.Metadata = cloneMetadata(input.WorkOrder.Metadata)
+		copied.References = append([]string(nil), input.WorkOrder.References...)
+		workOrder = &copied
+	}
 	yaml := append([]byte(nil), input.YAML...)
 	return Snapshot{
 		YAMLSHA256:      sha256.Sum256(yaml),
@@ -317,18 +347,35 @@ func NewSnapshot(input SnapshotInput) (Snapshot, error) {
 		References:      append([]string(nil), input.References...),
 		Metadata:        cloneMetadata(input.Metadata),
 		CompletesThread: cloneOptionalBool(input.CompletesThread),
+		SettlesThread:   cloneOptionalBool(input.SettlesThread),
+		WritesWorkRef:   cloneOptionalBool(input.WritesWorkRef),
+		WorkOrder:       workOrder,
 		yaml:            yaml,
 	}, nil
 }
 
 // CompletesThreadOnSuccess reports whether this execution completing with
-// succeeded state marks its owning open task done. Omitted/nil defaults to true
-// for backwards compatibility.
+// succeeded state settles/completes its owning open thread. Honors explicit
+// SettlesThread first, then legacy CompletesThread, defaulting to true for
+// legacy snapshots where both are nil.
 func (snapshot Snapshot) CompletesThreadOnSuccess() bool {
+	if snapshot.SettlesThread != nil {
+		return *snapshot.SettlesThread
+	}
 	if snapshot.CompletesThread == nil {
 		return true
 	}
 	return *snapshot.CompletesThread
+}
+
+// WritesWorkRefEnabled reports whether this execution is treated as a writer
+// for its thread's work ref. Conservative default: omitted/nil returns true so
+// any execution not explicitly declared read-only is serialized as a writer.
+func (snapshot Snapshot) WritesWorkRefEnabled() bool {
+	if snapshot.WritesWorkRef == nil {
+		return true
+	}
+	return *snapshot.WritesWorkRef
 }
 
 func cloneOptionalBool(value *bool) *bool {
