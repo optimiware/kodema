@@ -497,12 +497,18 @@ func (stream *httpEventStream) Next(ctx context.Context) (api.StreamEvent, error
 
 var errMalformedSSEPayload = errors.New("malformed SSE event payload")
 
-// readNextSSEEvent reads the next complete SSE frame from scanner, ignoring
-// comment/keepalive lines while reporting any frame id via onCursor so idle
-// streams preserve their resume cursor across reconnects. Returns (evt, true,
-// nil) on a decoded frame, (zero, false, nil) on clean EOF, or (zero, false,
-// err) on read/decode error.
-func readNextSSEEvent(scanner *bufio.Scanner, onCursor func(string)) (api.StreamEvent, bool, error) {
+type sseFrame struct {
+	id        string
+	eventType string
+	payload   string
+}
+
+// readNextSSEFrame reads the next complete SSE data frame from scanner,
+// skipping comment/keepalive lines while reporting any empty-data frame id
+// via onEmptyID so idle streams preserve their resume cursor/sequence across
+// reconnects. Returns (frame, true, nil) on a data frame, (zero, false, nil)
+// on clean EOF, or (zero, false, err) on scanner error.
+func readNextSSEFrame(scanner *bufio.Scanner, onEmptyID func(string)) (sseFrame, bool, error) {
 	var (
 		eventID   string
 		eventType string
@@ -512,25 +518,18 @@ func readNextSSEEvent(scanner *bufio.Scanner, onCursor func(string)) (api.Stream
 		line := scanner.Text()
 		if line == "" {
 			if len(dataLines) == 0 {
-				if eventID != "" && onCursor != nil {
-					onCursor(eventID)
+				if eventID != "" && onEmptyID != nil {
+					onEmptyID(eventID)
 				}
 				eventID = ""
 				eventType = ""
 				continue
 			}
-			payload := strings.Join(dataLines, "\n")
-			var evt api.StreamEvent
-			if err := json.Unmarshal([]byte(payload), &evt); err != nil {
-				return api.StreamEvent{}, false, errors.Join(errMalformedSSEPayload, err)
-			}
-			if evt.Cursor == "" && eventID != "" {
-				evt.Cursor = eventID
-			}
-			if evt.Type == "" && eventType != "" {
-				evt.Type = eventType
-			}
-			return evt, true, nil
+			return sseFrame{
+				id:        eventID,
+				eventType: eventType,
+				payload:   strings.Join(dataLines, "\n"),
+			}, true, nil
 		}
 		if strings.HasPrefix(line, ":") {
 			// SSE comment / keepalive frame.
@@ -555,7 +554,26 @@ func readNextSSEEvent(scanner *bufio.Scanner, onCursor func(string)) (api.Stream
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return api.StreamEvent{}, false, err
+		return sseFrame{}, false, err
 	}
-	return api.StreamEvent{}, false, nil
+	return sseFrame{}, false, nil
+}
+
+// readNextSSEEvent reads and decodes the next project event SSE frame.
+func readNextSSEEvent(scanner *bufio.Scanner, onCursor func(string)) (api.StreamEvent, bool, error) {
+	frame, ok, err := readNextSSEFrame(scanner, onCursor)
+	if err != nil || !ok {
+		return api.StreamEvent{}, ok, err
+	}
+	var evt api.StreamEvent
+	if err := json.Unmarshal([]byte(frame.payload), &evt); err != nil {
+		return api.StreamEvent{}, false, errors.Join(errMalformedSSEPayload, err)
+	}
+	if evt.Cursor == "" && frame.id != "" {
+		evt.Cursor = frame.id
+	}
+	if evt.Type == "" && frame.eventType != "" {
+		evt.Type = frame.eventType
+	}
+	return evt, true, nil
 }
