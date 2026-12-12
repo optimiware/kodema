@@ -1,15 +1,76 @@
 package opsapp_test
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/identity"
+	"github.com/optimiware/kodema/internal/control/pipeline"
+	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
+
+type racingRegistry struct {
+	calls            atomic.Int32
+	started, release chan struct{}
+}
+
+func (r *racingRegistry) Resolve(ctx context.Context, req pipeline.ResolveRequest) (pipeline.ResolvedImage, error) {
+	switch r.calls.Add(1) {
+	case 1:
+		close(r.started)
+		select {
+		case <-ctx.Done():
+		case <-r.release:
+		}
+	case 2:
+		return imageResolver{}.Resolve(ctx, req)
+	}
+	return pipeline.ResolvedImage{}, fault.New(fault.DependencyUnavailable, "registry offline")
+}
+
+func TestConcurrentCreateAndStartRecoversWinnerOnPreparationFailure(t *testing.T) {
+	registry := &racingRegistry{started: make(chan struct{}), release: make(chan struct{})}
+	h := newHarnessWithRegistry(t, registry)
+	p := applyNamedPipeline(t, h, "race", "actions:\n  - name: build\n    image: registry.example.com/tool:latest\n    commands: [build]\n")
+	body := jsonBody(t, map[string]any{"title": "race", "pipeline_id": p})
+	submit := func() (api.Result, error) {
+		return invokeKey(t, h, testToken, "thread.create_and_start", "race", body, nil, map[string]string{"project": testProject})
+	}
+	done := make(chan error, 1)
+	var first api.Result
+	go func() { var err error; first, err = submit(); done <- err }()
+	select {
+	case <-registry.started:
+	case err := <-done:
+		t.Fatalf("expected registry preparation: %v", err)
+	}
+	winner, err := submit()
+	close(registry.release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil || string(first.Body) != string(winner.Body) {
+		t.Fatalf("preparation lost race: %v %s", err, first.Body)
+	}
+	if replay, err := submit(); err != nil || string(replay.Body) != string(winner.Body) || registry.calls.Load() != 2 {
+		t.Fatalf("offline replay: %v %s calls=%d", err, replay.Body, registry.calls.Load())
+	}
+	scope := h.principals.principals[testToken].Scope
+	if _, err := h.store.Execute(t.Context(), scope, store.Unit{Writes: []store.Write{{Table: "memberships", ID: "membership-engineer", Delete: true, ExpectVersion: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := submit(); err == nil {
+		t.Fatal("revoked member recovered admission")
+	} else if class, _ := fault.ClassOf(err); class != fault.Forbidden {
+		t.Fatal(err)
+	}
+}
 
 func TestParallelAdmissionCannotRedirectHandoff(t *testing.T) {
 	h := newHarness(t)

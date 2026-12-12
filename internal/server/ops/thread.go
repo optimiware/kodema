@@ -134,7 +134,7 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Tasks.Edit(ctx, thread.EditCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Edit, thread.EditCommand{
 				Actor:                  call.Principal,
 				Scope:                  call.Scope,
 				ThreadID:               id.ThreadID(request.ThreadID),
@@ -167,7 +167,7 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Tasks.Edit(ctx, thread.EditCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Edit, thread.EditCommand{
 				Actor:                  call.Principal,
 				Scope:                  call.Scope,
 				ThreadID:               id.ThreadID(request.ThreadID),

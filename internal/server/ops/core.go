@@ -8,7 +8,9 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
+	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/receipt"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 	"github.com/optimiware/kodema/internal/transport/ops"
@@ -312,8 +314,20 @@ func recordedCommand[C, R any](ctx context.Context, deps Dependencies, call ops.
 			return zero, false, nil
 		}
 		authority := call
-		authority.Operation.Authority = []authorize.AuthorityCheck{authorize.CheckMembership}
-		if err := confirmReadAuthority(ctx, deps, authority, call.Scope); err != nil {
+		authority.Operation.Authority = nil
+		for _, check := range call.Operation.Authority {
+			switch check {
+			case authorize.CheckMembership, authorize.CheckPrincipalEnabled:
+				authority.Operation.Authority = append(authority.Operation.Authority, check)
+			}
+		}
+		authorityScope := call.Scope
+		if call.Operation.Name == "tenant.create" {
+			// The new tenant owns the receipt, but the bootstrap actor's
+			// enabled state belongs to their existing tenant.
+			authorityScope = call.Principal.Scope
+		}
+		if err := confirmReadAuthority(ctx, deps, authority, authorityScope); err != nil {
 			return zero, false, err
 		}
 		key := receipt.Key{TenantID: call.Scope.TenantID, ProjectID: call.Scope.ProjectID, PrincipalID: call.Principal.ID, Operation: string(call.Operation.Name), CallerKey: call.Request.IdempotencyKey}
@@ -330,8 +344,25 @@ func recordedCommand[C, R any](ctx context.Context, deps Dependencies, call ops.
 			return zero, false, err
 		}
 		var result R
-		if outcome != receipt.OutcomeReplay || json.Unmarshal(record.Result, &result) != nil {
+		if outcome != receipt.OutcomeReplay {
 			return zero, false, fault.New(fault.InternalFailure, "invalid committed command receipt")
+		}
+		// Event publication predates JSON result envelopes: its receipt
+		// stores the raw event ID.
+		if published, ok := any(&result).(*event.IngressResult); ok {
+			eventID, err := id.ParseEventID(string(record.Result))
+			if err != nil {
+				return zero, false, fault.New(fault.InternalFailure, "invalid published event receipt")
+			}
+			*published = event.IngressResult{EventID: eventID, ReceiptID: record.ID, Replayed: true}
+			return result, true, nil
+		}
+		if json.Unmarshal(record.Result, &result) != nil {
+			return zero, false, fault.New(fault.InternalFailure, "invalid committed command result")
+		}
+		// The comment hook publishes a live frame only on a fresh commit.
+		if edit, ok := any(&result).(*thread.EditResult); ok {
+			edit.Replayed = true
 		}
 		return result, true, nil
 	}

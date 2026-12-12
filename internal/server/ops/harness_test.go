@@ -369,6 +369,11 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	return newHarnessWithRegistry(t, imageResolver{})
+}
+
+func newHarnessWithRegistry(t *testing.T, registry pipeline.Resolver) *harness {
+	t.Helper()
 	instance := memory.NewWithClock(func() time.Time { return fixedNow })
 	clock := fixedClock{}
 	ids := &sequenceIDs{}
@@ -444,7 +449,7 @@ func newHarness(t *testing.T) *harness {
 		t.Fatalf("readers.NewAdmissionRefHeadResolver: %v", err)
 	}
 	admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
-		Resolver: imageResolver{},
+		Resolver: registry,
 		Reader:   pipes,
 		RefHeads: admissionRefHeads,
 	})
