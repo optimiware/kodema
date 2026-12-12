@@ -569,8 +569,7 @@ func (a *Adapter) redactionSource(ctx context.Context, resourceRoot string, load
 	if err != nil {
 		return nil, fault.Wrap(fault.DependencyUnavailable, "redaction source is unavailable; log read refused", err)
 	}
-	values = append(values, string(credential))
-	return container.SortRedactionValues(values), nil
+	return append(values, string(credential)), nil
 }
 
 // Stop requests whole-process-group termination. A signal acknowledgment is

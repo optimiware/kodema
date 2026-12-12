@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/optimiware/kodema/internal/adapter/runtime/container"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/engine/reconcile"
@@ -123,7 +122,7 @@ func isTransientTempFile(name string) bool {
 
 // redactionValues reads every configured secret and credential file directly
 // from the isolated <root>/<workload>/secrets/data directory, returning
-// non-empty values longest first. A missing/unreadable/non-directory secrets
+// non-empty values. A missing/unreadable/non-directory secrets
 // root, a symlink or non-regular entry, a missing KODEMA_TOKEN, or any missing
 // declared secret fails closed so log output is never emitted without redaction.
 func (a *Adapter) redactionValues(ctx context.Context, workload id.WorkloadID) ([]string, error) {
@@ -190,5 +189,5 @@ func (a *Adapter) redactionValues(ctx context.Context, workload id.WorkloadID) (
 			}
 		}
 	}
-	return container.SortRedactionValues(values), nil
+	return values, nil
 }

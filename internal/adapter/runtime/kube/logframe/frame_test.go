@@ -27,6 +27,37 @@ func (r *writeRecorder) joined() []byte {
 	return bytes.Join(r.writes, nil)
 }
 
+type failSecondFrame struct {
+	writes int
+	err    error
+}
+
+func (w *failSecondFrame) Write(p []byte) (int, error) {
+	w.writes++
+	if w.writes == 2 {
+		return len(p) - 1, w.err
+	}
+	return len(p), nil
+}
+
+func TestWriteStreamCountsOnlyCompleteFrames(t *testing.T) {
+	for _, tc := range []struct {
+		input   []byte
+		want    int
+		failure error
+		wantErr error
+	}{
+		{[]byte("ok\nnext\n"), 3, io.ErrClosedPipe, io.ErrClosedPipe},
+		{bytes.Repeat([]byte("x"), MaxRawPayload+1), MaxRawPayload, nil, io.ErrShortWrite},
+		{make([]byte, MaxBinaryPayload+1), MaxBinaryPayload, nil, io.ErrShortWrite},
+	} {
+		w := NewWriter(&failSecondFrame{err: tc.failure})
+		if n, err := w.StreamWriter(StreamStdout).Write(tc.input); n != tc.want || err != tc.wantErr {
+			t.Errorf("Write(%d bytes) = (%d, %v); want (%d, %v)", len(tc.input), n, err, tc.want, tc.wantErr)
+		}
+	}
+}
+
 func TestWriterFrameBoundsAndHumanReadability(t *testing.T) {
 	rec := &writeRecorder{}
 	w := NewWriter(rec)

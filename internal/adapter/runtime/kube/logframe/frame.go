@@ -112,122 +112,44 @@ func (w *Writer) WriteStream(stream Stream, p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	rest := p
-	for len(rest) > 0 {
-		nl := bytes.IndexByte(rest, '\n')
-		hasNewline := nl >= 0
-		var seg []byte
-		if hasNewline {
-			seg = rest[:nl]
-			rest = rest[nl+1:]
-		} else {
-			seg = rest
-			rest = nil
-		}
-
-		if needsBinary(seg) {
-			if hasNewline {
-				// Include the trailing '\n' in the binary stream so exact
-				// bytes (including CRLF or NUL before LF) round-trip cleanly.
-				if err := w.writeBinaryWithNewlineLocked(stream, seg); err != nil {
-					return 0, err
-				}
-			} else {
-				if err := w.writeBinaryLocked(stream, seg); err != nil {
-					return 0, err
-				}
+	written := 0
+	for line := range bytes.SplitAfterSeq(p, []byte{'\n'}) {
+		binary := bytes.IndexByte(line, 0) >= 0 || bytes.IndexByte(line, '\r') >= 0 || !utf8.Valid(line)
+		for len(line) > 0 {
+			kind, size := byte('+'), len(line)
+			switch {
+			case binary:
+				// Encode the newline too, so CRLF and arbitrary bytes round-trip.
+				kind, size = 'b', min(size, MaxBinaryPayload)
+			case size <= MaxRawPayload+1 && line[size-1] == '\n':
+				kind = ' ' // The original newline also terminates the frame.
+			case size > MaxRawPayload:
+				size = utf8SplitPoint(line, MaxRawPayload)
 			}
-			continue
+
+			w.buf = append(w.buf[:0], PrefixByte, 'K', byte(stream), kind)
+			if binary {
+				w.buf = base64.StdEncoding.AppendEncode(w.buf, line[:size])
+			} else {
+				w.buf = append(w.buf, line[:size]...)
+			}
+			if kind != ' ' {
+				w.buf = append(w.buf, '\n')
+			}
+
+			n, err := w.w.Write(w.buf)
+			if n == len(w.buf) {
+				written += size
+			} else if err == nil {
+				err = io.ErrShortWrite
+			}
+			if err != nil {
+				return written, err
+			}
+			line = line[size:]
 		}
-
-		if err := w.writeTextLocked(stream, seg, hasNewline); err != nil {
-			return 0, err
-		}
 	}
-	return len(p), nil
-}
-
-// needsBinary reports whether seg contains any byte that cannot be represented
-// directly in a text frame (NUL, CR, LF, or invalid UTF-8).
-func needsBinary(seg []byte) bool {
-	if bytes.IndexByte(seg, 0) >= 0 || bytes.IndexByte(seg, '\r') >= 0 || bytes.IndexByte(seg, '\n') >= 0 {
-		return true
-	}
-	return !utf8.Valid(seg)
-}
-
-func (w *Writer) writeTextLocked(stream Stream, seg []byte, hasNewline bool) error {
-	if len(seg) == 0 {
-		if !hasNewline {
-			return nil
-		}
-		return w.emitFrameLocked(stream, ' ', nil)
-	}
-	for len(seg) > MaxRawPayload {
-		cut := utf8SplitPoint(seg, MaxRawPayload)
-		if err := w.emitFrameLocked(stream, '+', seg[:cut]); err != nil {
-			return err
-		}
-		seg = seg[cut:]
-	}
-	kind := byte('+')
-	if hasNewline {
-		kind = ' '
-	}
-	return w.emitFrameLocked(stream, kind, seg)
-}
-
-func (w *Writer) writeBinaryLocked(stream Stream, data []byte) error {
-	for len(data) > 0 {
-		chunkLen := min(len(data), MaxBinaryPayload)
-		if err := w.emitBinaryFrameLocked(stream, data[:chunkLen]); err != nil {
-			return err
-		}
-		data = data[chunkLen:]
-	}
-	return nil
-}
-
-func (w *Writer) writeBinaryWithNewlineLocked(stream Stream, seg []byte) error {
-	for len(seg) >= MaxBinaryPayload {
-		if err := w.emitBinaryFrameLocked(stream, seg[:MaxBinaryPayload]); err != nil {
-			return err
-		}
-		seg = seg[MaxBinaryPayload:]
-	}
-	// Combine remaining tail (< MaxBinaryPayload) with '\n' into one final
-	// binary frame (at most MaxBinaryPayload bytes).
-	combined := make([]byte, len(seg)+1)
-	copy(combined, seg)
-	combined[len(seg)] = '\n'
-	return w.emitBinaryFrameLocked(stream, combined)
-}
-
-func (w *Writer) emitFrameLocked(stream Stream, kind byte, payload []byte) error {
-	w.buf = w.buf[:0]
-	w.buf = append(w.buf, PrefixByte, 'K', byte(stream), kind)
-	w.buf = append(w.buf, payload...)
-	w.buf = append(w.buf, '\n')
-	_, err := w.w.Write(w.buf)
-	return err
-}
-
-func (w *Writer) emitBinaryFrameLocked(stream Stream, raw []byte) error {
-	encodedLen := base64.StdEncoding.EncodedLen(len(raw))
-	total := HeaderLen + encodedLen + 1
-	if cap(w.buf) < total {
-		w.buf = make([]byte, total)
-	} else {
-		w.buf = w.buf[:total]
-	}
-	w.buf[0] = PrefixByte
-	w.buf[1] = 'K'
-	w.buf[2] = byte(stream)
-	w.buf[3] = 'b'
-	base64.StdEncoding.Encode(w.buf[HeaderLen:HeaderLen+encodedLen], raw)
-	w.buf[total-1] = '\n'
-	_, err := w.w.Write(w.buf)
-	return err
+	return written, nil
 }
 
 // utf8SplitPoint picks the largest cut <= maxBytes that does not split a
