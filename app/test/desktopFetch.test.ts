@@ -141,5 +141,22 @@ test("createDesktopFetch routes SSE streams through openStream and propagates Ab
   assert.deepEqual(events, ["frame:hello"]);
   assert.ok(capturedStreamId.length > 0);
   assert.ok(capturedHandlers !== null);
-  assert.ok(abortedIds.includes(capturedStreamId));
+  assert.deepEqual(abortedIds, [capturedStreamId]);
+});
+
+test("aborting while desktop SSE headers are pending rejects fetch and releases the stream once", async () => {
+  const ac = new AbortController();
+  let aborts = 0;
+  const fetch = createDesktopFetch(createMockDesktopBridge({
+    openStream: async () => {
+      ac.abort();
+      return { status: 200, statusText: "OK", headers: {} };
+    },
+    abortStream: async () => { aborts += 1; },
+  }));
+  await assert.rejects(fetch("/stream", {
+    signal: ac.signal,
+    headers: { Accept: "text/event-stream" },
+  }), { name: "AbortError" });
+  assert.equal(aborts, 1);
 });

@@ -2,7 +2,6 @@ package memory
 
 import (
 	"bytes"
-	"maps"
 	"math"
 	"time"
 
@@ -16,21 +15,25 @@ import (
 // Store's single lock, so no capability can observe or publish part of a unit.
 type state struct {
 	rows     map[string]map[string]map[string]any
-	receipts map[receipt.Key]receipt.Record
-	// receiptCompleted is the durable completion marker (the receipts.completed_at
-	// column) for each receipt. An incomplete receipt has no marker until a
-	// completion-mode unit compare-and-sets it.
-	receiptCompleted map[receipt.Key]bool
-	events           []CommittedEvent
-	audits           []event.Audit
-	sequence         uint64
+	receipts map[receipt.Key]storedReceipt
+	events   []CommittedEvent
+	audits   []event.Audit
+	sequence uint64
+}
+
+type storedReceipt struct {
+	receipt.Record
+	completedAt time.Time // Zero means SQL NULL; ValidateReceipt requires a nonzero At.
+}
+
+func (r storedReceipt) scope() tenancy.Scope {
+	return tenancy.Scope{TenantID: r.Key.TenantID, ProjectID: r.Key.ProjectID}
 }
 
 func newState() *state {
 	return &state{
-		rows:             make(map[string]map[string]map[string]any),
-		receipts:         make(map[receipt.Key]receipt.Record),
-		receiptCompleted: make(map[receipt.Key]bool),
+		rows:     make(map[string]map[string]map[string]any),
+		receipts: make(map[receipt.Key]storedReceipt),
 	}
 }
 
@@ -48,9 +51,9 @@ func (committed *state) clone() *state {
 		next.rows[table] = copied
 	}
 	for key, record := range committed.receipts {
-		next.receipts[key] = copyReceipt(record)
+		record.Record = copyReceipt(record.Record)
+		next.receipts[key] = record
 	}
-	maps.Copy(next.receiptCompleted, committed.receiptCompleted)
 	next.events = make([]CommittedEvent, len(committed.events))
 	for position, entry := range committed.events {
 		next.events[position] = CommittedEvent{
@@ -121,17 +124,11 @@ func rowVisible(meta *tableMeta, scope tenancy.Scope, identity string, values ma
 	return true
 }
 
-// scopeVisible reports whether a committed event or audit row is visible in the
+// scopeVisible reports whether a committed publication row is visible in the
 // caller's scope: a tenant scope sees only tenant-wide (project_id IS NULL) rows
 // and a project scope sees only its own project.
 func scopeVisible(scope, row tenancy.Scope) bool {
-	if row.TenantID != scope.TenantID {
-		return false
-	}
-	if scope.TenantScoped() {
-		return row.ProjectID == ""
-	}
-	return row.ProjectID == scope.ProjectID
+	return row == scope
 }
 
 // materializeValues returns a defensive copy carrying every schema column in
@@ -162,7 +159,7 @@ func copyValues(values map[string]any) map[string]any {
 func copyValue(value any) any {
 	switch typed := value.(type) {
 	case []byte:
-		return copyBytes(typed)
+		return bytes.Clone(typed)
 	case map[string]any:
 		return copyValues(typed)
 	case []any:
@@ -182,19 +179,11 @@ func copyValue(value any) any {
 	}
 }
 
-// copyBytes copies a retained byte slice, preserving nil.
-func copyBytes(value []byte) []byte {
-	if value == nil {
-		return nil
-	}
-	return append([]byte(nil), value...)
-}
-
 // copyReceipt copies a durable receipt, including its result body and snapshot
 // digest, so neither caller input nor inspection results alias stored state.
 func copyReceipt(record receipt.Record) receipt.Record {
 	copied := record
-	copied.Result = copyBytes(record.Result)
+	copied.Result = bytes.Clone(record.Result)
 	if record.SnapshotHash != nil {
 		digest := *record.SnapshotHash
 		copied.SnapshotHash = &digest
@@ -205,7 +194,7 @@ func copyReceipt(record receipt.Record) receipt.Record {
 // copyEnvelope copies an event envelope and its retained payload bytes.
 func copyEnvelope(envelope event.Envelope) event.Envelope {
 	copied := envelope
-	copied.Data = copyBytes(envelope.Data)
+	copied.Data = bytes.Clone(envelope.Data)
 	return copied
 }
 

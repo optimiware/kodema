@@ -15,6 +15,7 @@ import (
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/transport/httpapi"
 	"github.com/optimiware/kodema/internal/transport/mcp"
+	transportops "github.com/optimiware/kodema/internal/transport/ops"
 )
 
 // publicHandler mounts the REST edge at the declared routes, the MCP
@@ -127,15 +128,13 @@ func (handler *publicHandler) serveMCP(writer http.ResponseWriter, request *http
 		writer.WriteHeader(http.StatusAccepted)
 		return
 	}
+	status := api.HTTPStatusSuccess
 	if isUnauthenticatedMCPResponse(response) {
 		writer.Header().Set("WWW-Authenticate", handler.mcpAuthenticateHeader(request.Context()))
-		writer.Header().Set("Content-Type", api.MediaType)
-		writer.WriteHeader(http.StatusUnauthorized)
-		_, _ = writer.Write(response)
-		return
+		status = http.StatusUnauthorized
 	}
 	writer.Header().Set("Content-Type", api.MediaType)
-	writer.WriteHeader(api.HTTPStatusSuccess)
+	writer.WriteHeader(status)
 	_, _ = writer.Write(response)
 }
 
@@ -232,7 +231,10 @@ func (handler *publicHandler) mcpAuthenticateHeader(ctx context.Context) string 
 }
 
 func isUnauthenticatedMCPResponse(raw []byte) bool {
-	var response api.MCPResponse
+	// Skip the potentially large tools/call result instead of copying it.
+	var response struct {
+		Error *api.MCPError `json:"error"`
+	}
 	if err := json.Unmarshal(raw, &response); err != nil || response.Error == nil {
 		return false
 	}
@@ -278,29 +280,7 @@ func writeHTTPFixedError(writer http.ResponseWriter, status int, publicError api
 
 // writeHTTPError renders one stable api.Error body with its status.
 func writeHTTPError(writer http.ResponseWriter, err error) {
-	publicError := api.Error{Code: api.CodeInternalFailure, Message: "internal failure"}
-	if class, ok := fault.ClassOf(err); ok {
-		if code, ok := fault.CodeFor(class); ok {
-			message, _ := fault.MessageOf(err)
-			if message == "" {
-				message = string(code)
-			}
-			publicError = api.Error{Code: string(code), Message: message}
-		}
-	}
-	status, ok := api.HTTPStatus(publicError.Code)
-	if !ok {
-		publicError = api.Error{Code: api.CodeInternalFailure, Message: "internal failure"}
-		status = http.StatusInternalServerError
-	}
-	body, marshalErr := json.Marshal(publicError)
-	if marshalErr != nil {
-		body = []byte(`{"code":"internal_failure","message":"internal failure"}`)
-		status = http.StatusInternalServerError
-	}
-	writer.Header().Set("Content-Type", api.MediaType)
-	writer.WriteHeader(status)
-	_, _ = writer.Write(body)
+	httpapi.WritePublicError(writer, transportops.PublicFault(err))
 }
 
 func bearerToken(header string) string {

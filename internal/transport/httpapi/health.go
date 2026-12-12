@@ -22,7 +22,6 @@ package httpapi
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -121,149 +120,107 @@ func NewHealthHandler(config HealthConfig) (http.Handler, error) {
 	}, nil
 }
 
-// ServeHTTP serves the two fixed routes and delegates every other request to
-// the composed handler. A query or fragment is not part of either exact route,
-// so it is delegated rather than silently accepted (the composed handler
-// refuses it with the rest of the public request contract).
+// ServeHTTP delegates everything except enabled, exact operational paths.
 func (handler *healthHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	if request == nil || request.URL == nil {
+	if request == nil || request.URL == nil ||
+		request.URL.RawQuery != "" || request.URL.ForceQuery || request.URL.Fragment != "" {
 		handler.inner.ServeHTTP(writer, request)
 		return
 	}
-	if request.URL.RawQuery != "" || request.URL.ForceQuery || request.URL.Fragment != "" {
+	path := request.URL.Path
+	if path != HealthPath && path != ReadinessPath && (path != MetricsPath || handler.metrics == nil) {
 		handler.inner.ServeHTTP(writer, request)
 		return
 	}
-	switch request.URL.Path {
+	if request.Method != http.MethodGet && request.Method != http.MethodHead {
+		writer.Header().Set("Allow", "GET, HEAD")
+		writeProbe(writer, request, http.StatusMethodNotAllowed, methodNotAllowedBody)
+		return
+	}
+	switch path {
 	case HealthPath:
-		handler.serveLiveness(writer, request)
+		// Liveness deliberately consults no state or dependency.
+		writeProbe(writer, request, http.StatusOK, HealthBody)
 	case ReadinessPath:
-		handler.serveReadiness(writer, request)
-	case MetricsPath:
-		if handler.metrics == nil {
-			handler.inner.ServeHTTP(writer, request)
-			return
+		if handler.ready(request.Context()) {
+			writeProbe(writer, request, http.StatusOK, ReadinessBody)
+		} else {
+			writeProbe(writer, request, http.StatusServiceUnavailable, ReadinessUnavailableBody)
 		}
+	case MetricsPath:
 		handler.serveMetrics(writer, request)
-	default:
-		handler.inner.ServeHTTP(writer, request)
 	}
-}
-
-// serveLiveness answers the process-liveness route. It deliberately consults
-// no state and no dependency: the only question is whether this process can
-// answer a request at all.
-func (handler *healthHandler) serveLiveness(writer http.ResponseWriter, request *http.Request) {
-	if !probeMethod(request.Method) {
-		writeProbe(writer, request, http.StatusMethodNotAllowed, methodNotAllowedBody)
-		return
-	}
-	writeProbe(writer, request, http.StatusOK, HealthBody)
-}
-
-// serveReadiness answers the dependency-readiness route. The state check runs
-// before any dependency, so a closing process cannot be marked ready by a
-// dependency that has not noticed the shutdown yet.
-func (handler *healthHandler) serveReadiness(writer http.ResponseWriter, request *http.Request) {
-	if !probeMethod(request.Method) {
-		writeProbe(writer, request, http.StatusMethodNotAllowed, methodNotAllowedBody)
-		return
-	}
-	if handler.closing() || !handler.started() {
-		writeProbe(writer, request, http.StatusServiceUnavailable, ReadinessUnavailableBody)
-		return
-	}
-	if err := handler.runChecks(request.Context()); err != nil {
-		writeProbe(writer, request, http.StatusServiceUnavailable, ReadinessUnavailableBody)
-		return
-	}
-	writeProbe(writer, request, http.StatusOK, ReadinessBody)
 }
 
 // serveMetrics answers the operations metrics route. The source is bounded by
 // the same operational timeout as readiness; a failed or timed-out collection
 // is the fixed 503 body, never adapter error text.
 func (handler *healthHandler) serveMetrics(writer http.ResponseWriter, request *http.Request) {
-	if !probeMethod(request.Method) {
-		writeProbe(writer, request, http.StatusMethodNotAllowed, methodNotAllowedBody)
-		return
-	}
 	ctx, cancel := context.WithTimeout(request.Context(), handler.timeout)
 	defer cancel()
-	body, err := handler.metrics(ctx)
-	if err != nil {
-		writeProbe(writer, request, http.StatusServiceUnavailable, MetricsUnavailableBody)
-		return
+	type result struct {
+		body []byte
+		err  error
 	}
-	writeMetrics(writer, request, body)
+	done := make(chan result, 1)
+	go func() {
+		body, err := handler.metrics(ctx)
+		done <- result{body, err}
+	}()
+	select {
+	case collected := <-done:
+		if collected.err == nil && ctx.Err() == nil {
+			writeOperational(writer, request, http.StatusOK, "text/plain; version=0.0.4; charset=utf-8", collected.body)
+			return
+		}
+	case <-ctx.Done():
+	}
+	writeProbe(writer, request, http.StatusServiceUnavailable, MetricsUnavailableBody)
 }
 
-// writeMetrics writes one metrics exposition. HEAD keeps the status, headers
-// and Content-Length with no body, matching GET parity.
-func writeMetrics(writer http.ResponseWriter, request *http.Request, body []byte) {
-	writer.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	writer.Header().Set("X-Content-Type-Options", "nosniff")
-	writer.Header().Set("Cache-Control", "no-store")
-	writer.Header().Set("Content-Length", strconv.Itoa(len(body)))
-	writer.WriteHeader(http.StatusOK)
-	if request.Method == http.MethodHead {
-		return
+// ready waits for all checks under one budget. Shutdown may start while
+// dependencies are being probed, so recheck state before reporting success.
+func (handler *healthHandler) ready(parent context.Context) bool {
+	if handler.closing() || !handler.started() {
+		return false
 	}
-	_, _ = writer.Write(body)
-}
-
-// runChecks runs every readiness check concurrently under one budget. It waits
-// for all of them when they finish in time; a check that ignores its context
-// cannot hold the probe past the budget (the broker dial is additionally
-// bounded by its ConnectTimeout). The error text is never rendered.
-func (handler *healthHandler) runChecks(parent context.Context) error {
 	if len(handler.checks) == 0 {
-		return nil
+		return parent.Err() == nil
 	}
 	ctx, cancel := context.WithTimeout(parent, handler.timeout)
 	defer cancel()
 
-	results := make(chan error, len(handler.checks))
+	results := make(chan bool, len(handler.checks))
 	for _, check := range handler.checks {
-		go func(check ReadinessCheck) {
-			results <- check(ctx)
-		}(check)
+		go func() { results <- check(ctx) == nil }()
 	}
 
-	var first error
+	healthy := true
 	for range handler.checks {
 		select {
-		case err := <-results:
-			if err != nil && first == nil {
-				first = err
-			}
+		case ok := <-results:
+			healthy = healthy && ok
 		case <-ctx.Done():
-			if first == nil {
-				first = ctx.Err()
-			}
-			return first
+			return false
 		}
 	}
-	return first
+	return healthy && ctx.Err() == nil && handler.started() && !handler.closing()
 }
 
-func probeMethod(method string) bool {
-	return method == http.MethodGet || method == http.MethodHead
-}
-
-// writeProbe writes one fixed probe body. HEAD keeps the status and headers
-// with no body, matching GET parity; every response is explicitly uncacheable.
 func writeProbe(writer http.ResponseWriter, request *http.Request, status int, body string) {
-	writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	writeOperational(writer, request, status, "text/plain; charset=utf-8", []byte(body))
+}
+
+// writeOperational writes a probe or metrics body. HEAD keeps the status and headers
+// with no body, matching GET parity; every response is explicitly uncacheable.
+func writeOperational(writer http.ResponseWriter, request *http.Request, status int, contentType string, body []byte) {
+	writer.Header().Set("Content-Type", contentType)
 	writer.Header().Set("X-Content-Type-Options", "nosniff")
 	writer.Header().Set("Cache-Control", "no-store")
 	writer.Header().Set("Content-Length", strconv.Itoa(len(body)))
-	if status == http.StatusMethodNotAllowed {
-		writer.Header().Set("Allow", "GET, HEAD")
-	}
 	writer.WriteHeader(status)
 	if request.Method == http.MethodHead {
 		return
 	}
-	_, _ = io.WriteString(writer, body)
+	_, _ = writer.Write(body)
 }

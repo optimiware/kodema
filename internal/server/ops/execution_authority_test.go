@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,17 +18,9 @@ import (
 	"github.com/optimiware/kodema/internal/transport/ops"
 )
 
-// requestContextKey keys one synthetic per-request transport context. The
-// ownership boundary records the resolved operation per request context, so
-// each concurrent invocation gets its own value exactly as an HTTP request
-// context would.
-type requestContextKey struct{}
-
-var requestContextSequence atomic.Int64
-
-// executionRequest builds a fresh per-request context.
+// executionRequest supplies the shared parent context used by in-process calls.
 func executionRequest() context.Context {
-	return context.WithValue(context.Background(), requestContextKey{}, requestContextSequence.Add(1))
+	return context.Background()
 }
 
 // installExecutionFacts replaces the admitted facts of one execution.
@@ -134,7 +125,7 @@ func installExecutionPrincipal(
 }
 
 // invokeExecution drives one operation through the real router with the
-// execution credential and a fresh per-request context.
+// execution credential.
 func invokeExecution(
 	t *testing.T,
 	h *harness,
@@ -224,8 +215,6 @@ func TestExecutionAdmissionFailsClosed(t *testing.T) {
 		TenantID:  testTenant,
 		ProjectID: testProject,
 	})
-	scope := tenancy.Scope{TenantID: testTenant, ProjectID: testProject}
-
 	h.facts.install(id.ExecutionID(executionID), authorize.AdmittedExecution{
 		Principal:   principal,
 		ExecutionID: id.ExecutionID(executionID),
@@ -267,7 +256,6 @@ func TestExecutionAdmissionFailsClosed(t *testing.T) {
 	if class, ok := fault.ClassOf(err); !ok || class != fault.NotFound {
 		t.Fatalf("foreign project = %v; want not_found", err)
 	}
-	_ = scope
 }
 
 // TestExecutionAdmissionRequiresResolve pins that Admit fails closed without a
@@ -303,6 +291,11 @@ func TestExecutionAdmissionConcurrentOperationsDoNotCross(t *testing.T) {
 		"subject_id": "subject-concurrent",
 	})
 	params := map[string]string{"project": testProject}
+	// A caller may reuse a context, and context.Context need not be comparable.
+	shared := struct {
+		context.Context
+		_ []byte
+	}{Context: t.Context()}
 	errs := make([]error, workers)
 	var wait sync.WaitGroup
 	for index := range workers {
@@ -323,10 +316,7 @@ func TestExecutionAdmissionConcurrentOperationsDoNotCross(t *testing.T) {
 				invocation.Operation = authorize.OperationName("membership.list")
 				invocation.Request = api.Request{Input: json.RawMessage(`{}`)}
 			}
-			_, errs[index] = h.router.Invoke(
-				context.WithValue(context.Background(), requestContextKey{}, requestContextSequence.Add(1)),
-				invocation,
-			)
+			_, errs[index] = h.router.Invoke(shared, invocation)
 		}(index)
 	}
 	wait.Wait()

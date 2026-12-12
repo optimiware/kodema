@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -119,14 +120,7 @@ func (store *durableStore) Save(ctx context.Context, record Record) (Ref, error)
 		return "", fmt.Errorf("checkpoint revision %d cannot be advanced", record.Revision)
 	}
 
-	persisted := record
-	persisted.Messages = copyMessages(record.Messages)
-	persisted.ContextRefs = append([]Ref(nil), record.ContextRefs...)
-	persisted.Usage = append([]Usage(nil), record.Usage...)
-
-	// Tool-call correlation is raw transcript content: without raw-content
-	// retention the call list and the tool-call id are withheld with the
-	// content; with retention the call arguments are redacted like content.
+	persisted := store.copyRecord(record, record.Retention.RawContent)
 	if persisted.Retention.RawContent {
 		for index := range persisted.Messages {
 			persisted.Messages[index].Content = store.redact(persisted.Messages[index].Content)
@@ -144,16 +138,6 @@ func (store *durableStore) Save(ctx context.Context, record Record) (Ref, error)
 			}
 		}
 		persisted.Outcome.Summary = truncateUTF8(store.redact(persisted.Outcome.Summary), maxOutcomeSummaryBytes)
-	} else if persisted.Retention.PlaceholderTranscript {
-		persisted.Messages = store.placeholderMessages(persisted.Messages)
-		persisted.Outcome.Summary = ""
-	} else {
-		for index := range persisted.Messages {
-			persisted.Messages[index].Content = ""
-			persisted.Messages[index].ToolCalls = nil
-			persisted.Messages[index].ToolCallID = ""
-		}
-		persisted.Outcome.Summary = ""
 	}
 
 	ref, err := store.storage.CompareAndSwap(ctx, persisted, record.Revision)
@@ -195,92 +179,70 @@ func (store *durableStore) Restore(ctx context.Context, ref Ref) (Record, error)
 		}
 	}
 
-	// Copy before withholding so retention never mutates the storage's record.
-	record.Messages = copyMessages(record.Messages)
-
 	// A restored checkpoint has no evidence of an external active reference,
-	// so raw content follows its recorded retention window only. Correlation
-	// is raw transcript content, so it is withheld with the content.
-	if !record.Retention.RetainRaw(store.clock.Now(), record.CreatedAt, false) {
-		if !record.Retention.RawContent && record.Retention.PlaceholderTranscript {
-			record.Messages = store.placeholderMessages(record.Messages)
-		} else {
-			for index := range record.Messages {
-				record.Messages[index].Content = ""
-				record.Messages[index].ToolCalls = nil
-				record.Messages[index].ToolCallID = ""
-			}
-		}
-		record.Outcome.Summary = ""
-	}
-	return record, nil
+	// so raw content follows its recorded retention window only.
+	keepRaw := record.Retention.RetainRaw(store.clock.Now(), record.CreatedAt, false)
+	return store.copyRecord(record, keepRaw), nil
 }
 
-// placeholderMessages preserves redacted user/system prompts and a closed
-// synthetic placeholder transcript when raw content retention is disabled.
-func (store *durableStore) placeholderMessages(messages []Message) []Message {
-	copied := copyMessages(messages)
+// copyRecord isolates all slices crossing the storage boundary. When raw
+// content is withheld, build fresh messages with only synthetic correlation.
+func (store *durableStore) copyRecord(record Record, keepRaw bool) Record {
+	record.ContextRefs = slices.Clone(record.ContextRefs)
+	record.Usage = slices.Clone(record.Usage)
+	if keepRaw {
+		record.Messages = copyMessages(record.Messages)
+		return record
+	}
+
+	record.Outcome.Summary = ""
+	// Expired raw transcripts retain only roles, never placeholder prompts.
+	placeholders := !record.Retention.RawContent && record.Retention.PlaceholderTranscript
+	messages := record.Messages
+	record.Messages = make([]Message, len(messages))
 	correlation := 0
 	var durableIDs map[string]ToolCallID
-	for index := range copied {
-		switch copied[index].Role {
+	for index, message := range messages {
+		dst := &record.Messages[index]
+		dst.Role = message.Role
+		if !placeholders {
+			continue
+		}
+		switch message.Role {
 		case "user", "system":
 			durableIDs = nil
-			copied[index].Content = store.redact(copied[index].Content)
-			copied[index].ToolCalls = nil
-			copied[index].ToolCallID = ""
+			dst.Content = store.redact(message.Content)
 		case "assistant":
 			durableIDs = nil
-			copied[index].ToolCallID = ""
-			if len(copied[index].ToolCalls) == 0 {
-				copied[index].Content = "[assistant output not retained]"
+			if len(message.ToolCalls) == 0 {
+				dst.Content = "[assistant output not retained]"
 				continue
 			}
-			copied[index].Content = ""
-			durableIDs = make(map[string]ToolCallID, len(copied[index].ToolCalls))
-			calls := make([]ToolCall, len(copied[index].ToolCalls))
-			for callIndex, call := range copied[index].ToolCalls {
+			durableIDs = make(map[string]ToolCallID, len(message.ToolCalls))
+			dst.ToolCalls = make([]ToolCall, len(message.ToolCalls))
+			for callIndex, call := range message.ToolCalls {
 				correlation++
 				id := ToolCallID(fmt.Sprintf("call-durable-%d", correlation))
-				calls[callIndex] = ToolCall{ID: string(id), Name: call.Name, Arguments: "{}"}
-				if call.ID != "" {
-					durableIDs[call.ID] = id
-				}
+				dst.ToolCalls[callIndex] = ToolCall{ID: string(id), Name: call.Name, Arguments: "{}"}
+				durableIDs[call.ID] = id
 			}
-			copied[index].ToolCalls = calls
 		case "tool":
-			copied[index].ToolCalls = nil
-			copied[index].Content = "[tool output not retained]"
-			oldID := string(copied[index].ToolCallID)
-			if id, exists := durableIDs[oldID]; exists {
-				copied[index].ToolCallID = id
-				delete(durableIDs, oldID)
-			} else {
-				copied[index].ToolCallID = ""
-			}
-		default:
-			durableIDs = nil
-			copied[index].Content = ""
-			copied[index].ToolCalls = nil
-			copied[index].ToolCallID = ""
+			dst.Content = "[tool output not retained]"
+			oldID := string(message.ToolCallID)
+			dst.ToolCallID = durableIDs[oldID]
+			delete(durableIDs, oldID)
 		}
 	}
-	return copied
+	return record
 }
 
 // copyMessages returns a deep copy of the message list, including each
 // assistant message's tool-call slice, so a caller cannot mutate a record after
 // it crosses the storage boundary.
 func copyMessages(messages []Message) []Message {
-	if messages == nil {
-		return nil
-	}
-	copied := make([]Message, len(messages))
+	copied := slices.Clone(messages)
 	for index := range messages {
-		copied[index] = messages[index]
-		if messages[index].ToolCalls != nil {
-			copied[index].ToolCalls = append([]ToolCall(nil), messages[index].ToolCalls...)
-		}
+		copied[index].ToolCalls = append([]ToolCall(nil), messages[index].ToolCalls...)
 	}
 	return copied
 }

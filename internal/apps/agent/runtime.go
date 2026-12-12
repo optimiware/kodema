@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/apps/kit/servicekit"
 	"github.com/optimiware/kodema/internal/fault"
 )
 
@@ -135,23 +136,10 @@ func (runtime *Runtime) Run(ctx context.Context, input RunInput) (Outcome, error
 				if ctx.Err() != nil {
 					return cancelledOutcome(state), nil
 				}
-				return Outcome{
-					Status:        OutcomeFailed,
-					Summary:       "knowledge could not be loaded",
-					Class:         faultClassOf(err, fault.InternalFailure),
-					CheckpointRef: state.checkpointRef,
-					Completed:     copyStrings(state.completed),
-					Usage:         state.usage,
-				}, nil
+				return state.failed("knowledge could not be loaded", faultClassOf(err, fault.InternalFailure)), nil
 			}
 			if len(body) > MaxKnowledgeBytes {
-				return Outcome{
-					Status:        OutcomeFailed,
-					Summary:       "knowledge exceeds the size bound",
-					CheckpointRef: state.checkpointRef,
-					Completed:     copyStrings(state.completed),
-					Usage:         state.usage,
-				}, nil
+				return state.failed("knowledge exceeds the size bound", ""), nil
 			}
 			state.messages = append(state.messages, Message{Role: "system", Content: string(body)})
 		}
@@ -163,24 +151,10 @@ func (runtime *Runtime) Run(ctx context.Context, input RunInput) (Outcome, error
 			return cancelledOutcome(state), nil
 		}
 		if state.modelCalls >= limits.ModelCalls {
-			return Outcome{
-				Status:        OutcomeFailed,
-				Summary:       "model call limit reached",
-				CheckpointRef: state.checkpointRef,
-				Completed:     copyStrings(state.completed),
-				Uncertain:     copyStrings(state.uncertain),
-				Usage:         state.usage,
-			}, nil
+			return state.failed("model call limit reached", ""), nil
 		}
 		if len(state.messages) > limits.Messages {
-			return Outcome{
-				Status:        OutcomeFailed,
-				Summary:       "message limit reached",
-				CheckpointRef: state.checkpointRef,
-				Completed:     copyStrings(state.completed),
-				Uncertain:     copyStrings(state.uncertain),
-				Usage:         state.usage,
-			}, nil
+			return state.failed("message limit reached", ""), nil
 		}
 
 		state.modelCalls++
@@ -190,15 +164,8 @@ func (runtime *Runtime) Run(ctx context.Context, input RunInput) (Outcome, error
 			Tools:    copyToolDeclarations(declarations),
 		}
 		if err := request.Validate(); err != nil {
-			return Outcome{
-				Status:        OutcomeFailed,
-				Summary:       "model request was malformed",
-				Class:         fault.InvalidInput,
-				CheckpointRef: state.checkpointRef,
-				Completed:     copyStrings(state.completed),
-				Uncertain:     copyStrings(state.uncertain),
-				Usage:         state.usage,
-			}, fault.Wrap(fault.InvalidInput, "model request was malformed", err)
+			const summary = "model request was malformed"
+			return state.failed(summary, fault.InvalidInput), fault.Wrap(fault.InvalidInput, summary, err)
 		}
 		response, err := runtime.config.Model.Invoke(ctx, request)
 		if err != nil {
@@ -206,87 +173,37 @@ func (runtime *Runtime) Run(ctx context.Context, input RunInput) (Outcome, error
 				return cancelledOutcome(state), nil
 			}
 			class := faultClassOf(err, fault.InternalFailure)
-			return Outcome{
-					Status:        OutcomeFailed,
-					Summary:       "model invocation failed",
-					Class:         class,
-					CheckpointRef: state.checkpointRef,
-					Completed:     copyStrings(state.completed),
-					Uncertain:     copyStrings(state.uncertain),
-					Usage:         state.usage,
-				},
-				fault.Wrap(class, "model invocation failed", err)
+			const summary = "model invocation failed"
+			return state.failed(summary, class), fault.Wrap(class, summary, err)
 		}
 		if err := response.Validate(); err != nil {
-			return Outcome{
-				Status:        OutcomeFailed,
-				Summary:       "model response was malformed",
-				CheckpointRef: state.checkpointRef,
-				Completed:     copyStrings(state.completed),
-				Uncertain:     copyStrings(state.uncertain),
-				Usage:         state.usage,
-			}, nil
+			return state.failed("model response was malformed", ""), nil
 		}
 		state.usage.PromptTokens += response.Usage.PromptTokens
 		state.usage.CompletionTokens += response.Usage.CompletionTokens
 		state.usage.TotalTokens += response.Usage.TotalTokens
 		if state.usage.TotalTokens > limits.Tokens {
-			return Outcome{
-				Status:        OutcomeFailed,
-				Summary:       "token limit reached",
-				CheckpointRef: state.checkpointRef,
-				Completed:     copyStrings(state.completed),
-				Uncertain:     copyStrings(state.uncertain),
-				Usage:         state.usage,
-			}, nil
+			return state.failed("token limit reached", ""), nil
 		}
 
 		switch response.FinishReason {
 		case "length", "content_filter":
-			return Outcome{
-				Status:        OutcomeFailed,
-				Summary:       "model stopped before completion",
-				FinishReason:  response.FinishReason,
-				CheckpointRef: state.checkpointRef,
-				Completed:     copyStrings(state.completed),
-				Uncertain:     copyStrings(state.uncertain),
-				Usage:         state.usage,
-			}, nil
+			outcome := state.failed("model stopped before completion", "")
+			outcome.FinishReason = response.FinishReason
+			return outcome, nil
 		case "stop":
 			if len(response.ToolCalls) > 0 {
-				return Outcome{
-					Status:        OutcomeFailed,
-					Summary:       "model response was malformed",
-					CheckpointRef: state.checkpointRef,
-					Completed:     copyStrings(state.completed),
-					Uncertain:     copyStrings(state.uncertain),
-					Usage:         state.usage,
-				}, nil
+				return state.failed("model response was malformed", ""), nil
 			}
 			if strings.TrimSpace(response.Content) == "" {
-				return Outcome{
-					Status:        OutcomeFailed,
-					Summary:       "model returned no final content",
-					CheckpointRef: state.checkpointRef,
-					Completed:     copyStrings(state.completed),
-					Uncertain:     copyStrings(state.uncertain),
-					Usage:         state.usage,
-				}, nil
+				return state.failed("model returned no final content", ""), nil
 			}
 			state.messages = append(state.messages, Message{Role: "assistant", Content: response.Content})
 			ref, saveErr := runtime.saveCheckpoint(ctx, input, state, state.messages, state.completed, nil, state.uncertain)
 			if saveErr != nil {
 				class := faultClassOf(saveErr, fault.InternalFailure)
-				return Outcome{
-						Status:        OutcomeFailed,
-						Summary:       "final checkpoint could not be saved",
-						Class:         class,
-						CheckpointRef: state.checkpointRef,
-						Completed:     copyStrings(state.completed),
-						Uncertain:     copyStrings(state.uncertain),
-						Usage:         state.usage,
-					},
-					fault.Wrap(class, "final checkpoint could not be saved", saveErr)
+				const summary = "final checkpoint could not be saved"
+				return state.failed(summary, class), fault.Wrap(class, summary, saveErr)
 			}
 			state.checkpointRef = ref
 			return Outcome{
@@ -298,25 +215,11 @@ func (runtime *Runtime) Run(ctx context.Context, input RunInput) (Outcome, error
 			}, nil
 		case "tool_calls":
 			if len(response.ToolCalls) == 0 {
-				return Outcome{
-					Status:        OutcomeFailed,
-					Summary:       "model response was malformed",
-					CheckpointRef: state.checkpointRef,
-					Completed:     copyStrings(state.completed),
-					Uncertain:     copyStrings(state.uncertain),
-					Usage:         state.usage,
-				}, nil
+				return state.failed("model response was malformed", ""), nil
 			}
 			recorded, err := state.assignCallIdentities(response.ToolCalls)
 			if err != nil {
-				return Outcome{
-					Status:        OutcomeFailed,
-					Summary:       "model response was malformed",
-					CheckpointRef: state.checkpointRef,
-					Completed:     copyStrings(state.completed),
-					Uncertain:     copyStrings(state.uncertain),
-					Usage:         state.usage,
-				}, nil
+				return state.failed("model response was malformed", ""), nil
 			}
 			state.messages = append(state.messages, Message{
 				Role:      "assistant",
@@ -328,14 +231,7 @@ func (runtime *Runtime) Run(ctx context.Context, input RunInput) (Outcome, error
 					return cancelledOutcome(state), nil
 				}
 				if state.steps >= limits.Steps {
-					return Outcome{
-						Status:        OutcomeFailed,
-						Summary:       "step limit reached",
-						CheckpointRef: state.checkpointRef,
-						Completed:     copyStrings(state.completed),
-						Uncertain:     copyStrings(state.uncertain),
-						Usage:         state.usage,
-					}, nil
+					return state.failed("step limit reached", ""), nil
 				}
 				state.steps++
 				outcome, err, done := runtime.runToolCall(ctx, input, state, call, ToolCallID(recorded[index].ID))
@@ -356,7 +252,7 @@ func (runtime *Runtime) runToolCall(ctx context.Context, input RunInput, state *
 		summary := "reserved tool name is not available to the agent"
 		return refusalOutcome(state, summary), fault.New(fault.Forbidden, summary), true
 	}
-	if !containsString(input.Tools, call.Name) {
+	if !slices.Contains(input.Tools, call.Name) {
 		summary := "tool is not in the run allowlist"
 		return refusalOutcome(state, summary), fault.New(fault.Forbidden, summary), true
 	}
@@ -373,7 +269,7 @@ func (runtime *Runtime) runToolCall(ctx context.Context, input RunInput, state *
 	}
 
 	effect := effectIdentity(call)
-	if containsString(state.completed, effect) {
+	if slices.Contains(state.completed, effect) {
 		state.messages = append(state.messages, Message{
 			Role:       "tool",
 			ToolCallID: callID,
@@ -385,16 +281,8 @@ func (runtime *Runtime) runToolCall(ctx context.Context, input RunInput, state *
 	ref, err := runtime.saveCheckpoint(ctx, input, state, state.messages, state.completed, []string{effect}, state.uncertain)
 	if err != nil {
 		class := faultClassOf(err, fault.InternalFailure)
-		return Outcome{
-				Status:        OutcomeFailed,
-				Summary:       "checkpoint intent could not be saved",
-				Class:         class,
-				CheckpointRef: state.checkpointRef,
-				Completed:     copyStrings(state.completed),
-				Uncertain:     copyStrings(state.uncertain),
-				Usage:         state.usage,
-			},
-			fault.Wrap(class, "checkpoint intent could not be saved", err), true
+		const summary = "checkpoint intent could not be saved"
+		return state.failed(summary, class), fault.Wrap(class, summary, err), true
 	}
 	state.checkpointRef = ref
 
@@ -403,24 +291,12 @@ func (runtime *Runtime) runToolCall(ctx context.Context, input RunInput, state *
 		class := faultClassOf(err, fault.UncertainExternalEffect)
 		if ctx.Err() == nil && (class == fault.Forbidden || class == fault.Unauthenticated) {
 			summary := "tool invocation was refused"
-			return Outcome{
-					Status:        OutcomeFailed,
-					Summary:       summary,
-					Class:         class,
-					CheckpointRef: state.checkpointRef,
-					Completed:     copyStrings(state.completed),
-					Uncertain:     copyStrings(state.uncertain),
-					Usage:         state.usage,
-				},
-				fault.Wrap(class, summary, err), true
+			return state.failed(summary, class), fault.Wrap(class, summary, err), true
 		}
 		return runtime.uncertainOutcome(ctx, input, state, effect), nil, true
 	}
 
-	content := result.Content
-	if len(content) > MaxToolResultBytes {
-		content = content[:MaxToolResultBytes]
-	}
+	content := servicekit.TruncateString(result.Content, MaxToolResultBytes)
 	state.messages = append(state.messages, Message{Role: "tool", ToolCallID: callID, Content: content})
 	completed := append(append([]string(nil), state.completed...), effect)
 	ref, err = runtime.saveCheckpoint(ctx, input, state, state.messages, completed, nil, state.uncertain)
@@ -485,16 +361,8 @@ func (runtime *Runtime) handoff(ctx context.Context, input RunInput, state *runS
 	ref, err := runtime.saveCheckpoint(ctx, input, state, state.messages, state.completed, nil, state.uncertain)
 	if err != nil {
 		class := faultClassOf(err, fault.InternalFailure)
-		return Outcome{
-				Status:        OutcomeFailed,
-				Summary:       "handoff context could not be saved",
-				Class:         class,
-				CheckpointRef: state.checkpointRef,
-				Completed:     copyStrings(state.completed),
-				Uncertain:     copyStrings(state.uncertain),
-				Usage:         state.usage,
-			},
-			fault.Wrap(class, "handoff context could not be saved", err), true
+		const summary = "handoff context could not be saved"
+		return state.failed(summary, class), fault.Wrap(class, summary, err), true
 	}
 	state.checkpointRef = ref
 
@@ -524,16 +392,7 @@ func (runtime *Runtime) handoff(ctx context.Context, input RunInput, state *runS
 		}
 		class := faultClassOf(err, fault.InternalFailure)
 		summary := "thread.ask could not be published"
-		return Outcome{
-				Status:        OutcomeFailed,
-				Summary:       summary,
-				Class:         class,
-				CheckpointRef: ref,
-				Completed:     copyStrings(state.completed),
-				Uncertain:     copyStrings(state.uncertain),
-				Usage:         state.usage,
-			},
-			fault.Wrap(class, summary, err), true
+		return state.failed(summary, class), fault.Wrap(class, summary, err), true
 	}
 	return Outcome{
 		Status:        OutcomeWaiting,
@@ -617,10 +476,15 @@ func refusalOutcome(state *runState, summary string) Outcome {
 
 // invalidOutcome reports a bounded invalid request.
 func invalidOutcome(state *runState, summary string) Outcome {
+	return state.failed(summary, fault.InvalidInput)
+}
+
+// failed snapshots progress at the point the run stopped.
+func (state *runState) failed(summary string, class fault.Class) Outcome {
 	return Outcome{
 		Status:        OutcomeFailed,
 		Summary:       summary,
-		Class:         fault.InvalidInput,
+		Class:         class,
 		CheckpointRef: state.checkpointRef,
 		Completed:     copyStrings(state.completed),
 		Uncertain:     copyStrings(state.uncertain),
@@ -641,17 +505,12 @@ func copyStrings(values []string) []string {
 	return append([]string(nil), values...)
 }
 
-// containsString reports whether values contains target.
-func containsString(values []string, target string) bool {
-	return slices.Contains(values, target)
-}
-
 // isReservedTool reports whether name carries authority the agent must not use.
 // Registry operations and tool names are dotted lowercase, but the comparison
 // folds case and the hyphen/underscore/slash slug separators so an aliased tool
 // name cannot reach a reserved operation.
 func isReservedTool(name string) bool {
-	return containsString(reservedToolNames, normalizeToolName(name))
+	return slices.Contains(reservedToolNames, normalizeToolName(name))
 }
 
 // normalizeToolName folds one tool name to its dotted lowercase form.

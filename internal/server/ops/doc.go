@@ -39,11 +39,9 @@
 //
 // # Execution authority
 //
-// ops.ExecutionAuthority.Admit receives only the principal, while the registry
-// operation is known only from the call. The ScopeResolver therefore records
-// the operation for the request-local context value the router passes to both
-// ports, and the authority adapter consumes that record, reads the current
-// execution facts through the injected reader and replaces the reader's
-// validity marker with the single permission the registry row requires. An
-// execution principal is never admitted through a human grant.
+// After scope resolution the router binds the registry operation to the
+// admission context. The authority adapter reads it via ops.ExecutionOperation
+// and replaces the execution reader's validity marker with the single permission
+// the registry row requires. An execution principal is never admitted through
+// a human grant.
 package opsapp

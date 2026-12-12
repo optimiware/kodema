@@ -1,19 +1,14 @@
 package client
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/fault"
@@ -97,71 +92,20 @@ func (transport *HTTPTransport) PublishThreadFrame(ctx context.Context, opts Thr
 		return api.ThreadPublishResult{}, err
 	}
 
-	now := time.Now
-	if transport.Now != nil {
-		now = transport.Now
+	data, err := transport.sendJSON(ctx, jsonRequest{
+		method: http.MethodPost, target: target, body: body,
+		mutation: true, hasKey: !opts.Ephemeral && opts.Request.ID != "",
+		limit: api.MaxOperationResponseBytes("thread.publish"),
+	})
+	if err != nil {
+		return api.ThreadPublishResult{}, err
 	}
-	sleep := transport.Sleep
-	idempotent := !opts.Ephemeral && opts.Request.ID != ""
-
-	var lastErr error
-	for attempt := 1; attempt <= transport.Retry.MaxAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return api.ThreadPublishResult{}, err
-		}
-		header, err := Bearer(ctx, transport.Source, now())
-		if err != nil {
-			return api.ThreadPublishResult{}, err
-		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(body))
-		if err != nil {
-			return api.ThreadPublishResult{}, fault.New(fault.InternalFailure, "cannot build the thread publish request")
-		}
-		request.Header.Set("Content-Type", api.MediaType)
-		request.Header.Set("Accept", api.MediaType)
-		request.Header.Set("Authorization", header)
-		request.ContentLength = int64(len(body))
-
-		response, err := transport.RoundTripper.RoundTrip(request)
-		if err != nil {
-			if contextErr := ctx.Err(); contextErr != nil {
-				return api.ThreadPublishResult{}, contextErr
-			}
-			lastErr = fault.New(fault.DependencyUnavailable, "the thread room endpoint is unavailable")
-			if !RetryAllowed(fault.CodeDependencyUnavailable, true, idempotent) || attempt == transport.Retry.MaxAttempts {
-				return api.ThreadPublishResult{}, lastErr
-			}
-			if waitErr := wait(ctx, sleep, transport.Retry, attempt); waitErr != nil {
-				return api.ThreadPublishResult{}, waitErr
-			}
-			continue
-		}
-
-		if response == nil || response.StatusCode != api.HTTPStatusSuccess {
-			_, failure, retryable := transport.decode("thread.publish", response, true, idempotent)
-			if contextErr := ctx.Err(); contextErr != nil {
-				return api.ThreadPublishResult{}, contextErr
-			}
-			lastErr = failure
-			if !retryable || attempt == transport.Retry.MaxAttempts {
-				return api.ThreadPublishResult{}, failure
-			}
-			if waitErr := wait(ctx, sleep, transport.Retry, attempt); waitErr != nil {
-				return api.ThreadPublishResult{}, waitErr
-			}
-			continue
-		}
-
-		result, err := transport.decodeThreadPublishResponse(response)
-		if err != nil {
-			if contextErr := ctx.Err(); contextErr != nil {
-				return api.ThreadPublishResult{}, contextErr
-			}
-			return api.ThreadPublishResult{}, err
-		}
-		return result, nil
+	var result api.ThreadPublishResult
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' || json.Unmarshal(trimmed, &result) != nil {
+		return api.ThreadPublishResult{}, fault.New(fault.InternalFailure, "the thread publish response is not a valid JSON object")
 	}
-	return api.ThreadPublishResult{}, lastErr
+	return result, nil
 }
 
 func (transport *HTTPTransport) prepareThreadPublish(opts ThreadPublishOptions) ([]byte, *url.URL, error) {
@@ -203,34 +147,6 @@ func (transport *HTTPTransport) prepareThreadPublish(opts ThreadPublishOptions) 
 	return body, &target, nil
 }
 
-func (transport *HTTPTransport) decodeThreadPublishResponse(response *http.Response) (api.ThreadPublishResult, error) {
-	if response.Body != nil {
-		defer func() { _ = response.Body.Close() }()
-	}
-	max := transport.MaxResponseBytes
-	if max <= 0 {
-		max = api.MaxOperationResponseBytes("thread.publish")
-	}
-	data, err := readBounded(response.Body, max)
-	if err != nil {
-		return api.ThreadPublishResult{}, fault.New(fault.InternalFailure, "the response body is unreadable or oversized")
-	}
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return api.ThreadPublishResult{}, fault.New(fault.InternalFailure, "the thread publish response is not a valid JSON object")
-	}
-	decoder := json.NewDecoder(bytes.NewReader(trimmed))
-	var result api.ThreadPublishResult
-	if err := decoder.Decode(&result); err != nil {
-		return api.ThreadPublishResult{}, fault.New(fault.InternalFailure, "the thread publish response is not valid JSON")
-	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		return api.ThreadPublishResult{}, fault.New(fault.InternalFailure, "the thread publish response contains trailing data")
-	}
-	return result, nil
-}
-
 // StreamThread connects to GET /api/v1/projects/{project}/threads/{thread}/stream
 // and returns a sequence-resuming, deduplicating ThreadStream.
 //
@@ -257,502 +173,69 @@ func (transport *HTTPTransport) StreamThread(ctx context.Context, request Thread
 	if err != nil {
 		return nil, fault.New(fault.InvalidInput, publicMessage(err))
 	}
-	if transport.RoundTripper == nil {
-		return nil, fault.New(fault.InvalidInput, "the HTTP transport has no RoundTripper")
-	}
-	if transport.Source == nil {
-		return nil, fault.New(fault.InvalidInput, "the HTTP transport has no credential source")
-	}
-	base, err := parseBaseURL(transport.BaseURL)
-	if err != nil {
-		return nil, fault.New(fault.InvalidInput, err.Error())
-	}
-
-	retry := transport.Retry
-	if retry.MaxAttempts <= 0 {
-		retry = RetryPolicy{MaxAttempts: 3, BaseDelay: defaultStreamBaseDly, MaxDelay: defaultStreamMaxDly}
-	} else if err := retry.Validate(); err != nil {
-		return nil, fault.New(fault.InvalidInput, err.Error())
-	}
-
-	streamCtx, cancel := context.WithCancel(context.Background())
 	stream := &httpThreadStream{
-		transport:   transport,
-		base:        base,
-		path:        path,
+		ssePosition: ssePosition{lastSeq: request.AfterSeq},
 		includeLive: request.IncludeLive,
-		retry:       retry,
-		lastSeq:     request.AfterSeq,
-		seenIDs:     make(map[string]struct{}),
-		streamCtx:   streamCtx,
-		cancel:      cancel,
 	}
-
-	// Establish the initial connection synchronously so permanent refusals
-	// (400/401/403/404) surface immediately from StreamThread.
-	if err := stream.connectInitial(ctx); err != nil {
-		_ = stream.Close()
+	stream.sseStream, err = transport.openSSE(ctx, path, "thread.stream", stream)
+	if err != nil {
 		return nil, err
 	}
 	return stream, nil
 }
 
 type httpThreadStream struct {
-	transport   *HTTPTransport
-	base        *url.URL
-	path        string
-	includeLive bool
-	retry       RetryPolicy
-
-	lastSeq              uint64
-	seenIDs              map[string]struct{}
-	deliveredCaughtUp    bool
-	zeroEventDisconnects int
-
-	streamCtx context.Context
-	cancel    context.CancelFunc
-
-	mu         sync.Mutex
-	closed     bool
-	settled    bool
-	body       io.ReadCloser
-	bodyCancel context.CancelFunc
-	scanner    *bufio.Scanner
+	*sseStream
+	ssePosition
+	includeLive       bool
+	deliveredCaughtUp bool
 }
 
-func (stream *httpThreadStream) Close() error {
-	stream.mu.Lock()
-	if stream.closed {
-		stream.mu.Unlock()
-		return nil
-	}
-	stream.closed = true
-	body := stream.body
-	bodyCancel := stream.bodyCancel
-	stream.body = nil
-	stream.bodyCancel = nil
-	stream.scanner = nil
-	stream.mu.Unlock()
-
-	stream.cancel()
-	if bodyCancel != nil {
-		bodyCancel()
-	}
-	if body != nil {
-		return body.Close()
-	}
-	return nil
-}
-
-func (stream *httpThreadStream) markSettled() {
-	stream.mu.Lock()
-	stream.settled = true
-	body := stream.body
-	bodyCancel := stream.bodyCancel
-	stream.body = nil
-	stream.bodyCancel = nil
-	stream.scanner = nil
-	stream.mu.Unlock()
-
-	stream.cancel()
-	if bodyCancel != nil {
-		bodyCancel()
-	}
-	if body != nil {
-		_ = body.Close()
-	}
-}
-
-func (stream *httpThreadStream) isClosed() bool {
-	stream.mu.Lock()
-	defer stream.mu.Unlock()
-	return stream.closed
-}
-
-func (stream *httpThreadStream) isSettled() bool {
-	stream.mu.Lock()
-	defer stream.mu.Unlock()
-	return stream.settled
-}
-
-func (stream *httpThreadStream) setBody(body io.ReadCloser, bodyCancel context.CancelFunc) error {
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 0, 8192), maxSSELineBytes)
-
-	stream.mu.Lock()
-	if stream.closed || stream.settled {
-		stream.mu.Unlock()
-		if bodyCancel != nil {
-			bodyCancel()
-		}
-		_ = body.Close()
-		return context.Canceled
-	}
-	previous := stream.body
-	previousCancel := stream.bodyCancel
-	stream.body = body
-	stream.bodyCancel = bodyCancel
-	stream.scanner = scanner
-	stream.mu.Unlock()
-
-	if previousCancel != nil {
-		previousCancel()
-	}
-	if previous != nil {
-		_ = previous.Close()
-	}
-	return nil
-}
-
-func (stream *httpThreadStream) closeCurrentBody() {
-	stream.mu.Lock()
-	body := stream.body
-	bodyCancel := stream.bodyCancel
-	stream.body = nil
-	stream.bodyCancel = nil
-	stream.scanner = nil
-	stream.mu.Unlock()
-	if bodyCancel != nil {
-		bodyCancel()
-	}
-	if body != nil {
-		_ = body.Close()
-	}
-}
-
-func (stream *httpThreadStream) currentScanner() *bufio.Scanner {
-	stream.mu.Lock()
-	defer stream.mu.Unlock()
-	return stream.scanner
-}
-
-func (stream *httpThreadStream) connectInitial(ctx context.Context) error {
-	var lastErr error
-	for attempt := 1; attempt <= stream.retry.MaxAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		err, retryable := stream.dial(ctx, false)
-		if err == nil {
-			return nil
-		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		lastErr = err
-		if !retryable || attempt == stream.retry.MaxAttempts {
-			return err
-		}
-		if waitErr := stream.waitReconnect(ctx, stream.retry, attempt); waitErr != nil {
-			return waitErr
-		}
-	}
-	return lastErr
-}
-
-func (stream *httpThreadStream) reconnect(ctx context.Context) error {
-	attempt := 0
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if stream.isClosed() || stream.isSettled() {
-			return io.EOF
-		}
-		attempt++
-		err, retryable := stream.dial(ctx, true)
-		if err == nil {
-			return nil
-		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		if stream.isClosed() || stream.isSettled() {
-			return io.EOF
-		}
-		if !retryable {
-			return err
-		}
-		policy := stream.retry
-		if policy.BaseDelay <= 0 {
-			policy.BaseDelay = defaultStreamBaseDly
-		}
-		if policy.MaxDelay <= 0 {
-			policy.MaxDelay = defaultStreamMaxDly
-		}
-		if waitErr := stream.waitReconnect(ctx, policy, attempt); waitErr != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return ctxErr
-			}
-			if stream.isClosed() || stream.isSettled() {
-				return io.EOF
-			}
-			return waitErr
-		}
-	}
-}
-
-func (stream *httpThreadStream) waitReconnect(ctx context.Context, policy RetryPolicy, failedAttempt int) error {
-	waitCtx, cancelWait := context.WithCancel(stream.streamCtx)
-	stop := context.AfterFunc(ctx, cancelWait)
-	defer func() {
-		stop()
-		cancelWait()
-	}()
-	return wait(waitCtx, stream.transport.Sleep, policy, failedAttempt)
-}
-
-func (stream *httpThreadStream) dial(ctx context.Context, isReconnect bool) (error, bool) {
-	now := time.Now
-	if stream.transport.Now != nil {
-		now = stream.transport.Now
-	}
-	header, err := Bearer(ctx, stream.transport.Source, now())
-	if err != nil {
-		return err, false
-	}
-
-	target := *stream.base
-	target.Path = strings.TrimSuffix(stream.base.Path, "/") + stream.path
-	target.RawPath = ""
-	query := url.Values{}
+func (stream *httpThreadStream) parameters(reconnect bool) (url.Values, string) {
+	query := url.Values{"live": {strconv.FormatBool(stream.includeLive)}}
 	if stream.lastSeq > 0 {
 		query.Set("after_seq", strconv.FormatUint(stream.lastSeq, 10))
 	}
-	if stream.includeLive {
-		query.Set("live", "true")
-	} else {
-		query.Set("live", "false")
+	if reconnect {
+		return query, query.Get("after_seq")
 	}
-	target.RawQuery = query.Encode()
-
-	reqCtx, reqCancel := context.WithCancel(stream.streamCtx)
-	stopDialCancel := context.AfterFunc(ctx, reqCancel)
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target.String(), nil)
-	if err != nil {
-		stopDialCancel()
-		reqCancel()
-		return fault.New(fault.InternalFailure, "cannot build the thread stream request"), false
-	}
-	req.Header.Set("Accept", api.EventStreamMediaType)
-	req.Header.Set("Cache-Control", "no-cache")
-	req.Header.Set("Authorization", header)
-	if isReconnect && stream.lastSeq > 0 {
-		req.Header.Set("Last-Event-ID", strconv.FormatUint(stream.lastSeq, 10))
-	}
-
-	response, err := stream.transport.RoundTripper.RoundTrip(req)
-	if err != nil {
-		stopDialCancel()
-		reqCancel()
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr, false
-		}
-		return fault.New(fault.DependencyUnavailable, "the thread stream endpoint is unavailable"), true
-	}
-	if response == nil {
-		stopDialCancel()
-		reqCancel()
-		return fault.New(fault.InternalFailure, "the HTTP transport returned no response"), false
-	}
-	if response.StatusCode >= 300 && response.StatusCode < 400 {
-		stopDialCancel()
-		reqCancel()
-		if response.Body != nil {
-			_ = response.Body.Close()
-		}
-		return fault.New(fault.InternalFailure, "redirect responses are never followed"), false
-	}
-	if response.StatusCode != http.StatusOK {
-		defer reqCancel()
-		defer stopDialCancel()
-		_, failure, retryable := stream.transport.decode("thread.stream", response, false, false)
-		return failure, retryable
-	}
-	mediaType, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	if mediaErr != nil || !strings.EqualFold(mediaType, api.EventStreamMediaType) {
-		stopDialCancel()
-		reqCancel()
-		if response.Body != nil {
-			_ = response.Body.Close()
-		}
-		return fault.New(fault.InternalFailure, "the thread stream response is not text/event-stream"), false
-	}
-	if response.Body == nil {
-		stopDialCancel()
-		reqCancel()
-		return fault.New(fault.InternalFailure, "the thread stream response has no body"), false
-	}
-	stopDialCancel()
-	if err := stream.setBody(response.Body, reqCancel); err != nil {
-		return err, false
-	}
-	return nil, false
+	return query, ""
 }
 
-func (stream *httpThreadStream) recordSeq(rawID string) {
-	seq, err := strconv.ParseUint(strings.TrimSpace(rawID), 10, 64)
-	if err != nil || seq == 0 {
-		return
+func (stream *httpThreadStream) recordCursor(rawID string) {
+	if seq, err := strconv.ParseUint(strings.TrimSpace(rawID), 10, 64); err == nil {
+		stream.lastSeq = max(stream.lastSeq, seq)
 	}
-	if seq > stream.lastSeq {
-		stream.lastSeq = seq
-	}
-}
-
-func (stream *httpThreadStream) backoffZeroEventDisconnect(ctx context.Context) error {
-	stream.zeroEventDisconnects++
-	if stream.zeroEventDisconnects <= 1 {
-		return nil
-	}
-	policy := stream.retry
-	if policy.BaseDelay <= 0 {
-		policy.BaseDelay = defaultStreamBaseDly
-	}
-	if policy.MaxDelay <= 0 {
-		policy.MaxDelay = defaultStreamMaxDly
-	}
-	err := stream.waitReconnect(ctx, policy, stream.zeroEventDisconnects-1)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		if stream.isClosed() || stream.isSettled() {
-			return io.EOF
-		}
-		return err
-	}
-	return nil
 }
 
 func (stream *httpThreadStream) Next(ctx context.Context) (ThreadStreamEvent, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	for {
-		if err := ctx.Err(); err != nil {
+		frame, err := stream.nextFrame(ctx)
+		if err != nil {
 			return ThreadStreamEvent{}, err
 		}
-		if stream.isClosed() || stream.isSettled() {
-			return ThreadStreamEvent{}, io.EOF
-		}
-
-		scanner := stream.currentScanner()
-		if scanner == nil {
-			if err := stream.reconnect(ctx); err != nil {
-				return ThreadStreamEvent{}, err
-			}
-			continue
-		}
-
-		// Close the active body if ctx is cancelled while blocked in Scan().
-		stopCancel := context.AfterFunc(ctx, func() {
-			stream.closeCurrentBody()
-		})
-		evt, ok, err := readNextThreadSSEEvent(scanner, stream.recordSeq)
-		stopCancel()
-
+		evt, err := decodeThreadSSEEvent(frame.eventType, frame.id, frame.payload)
 		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return ThreadStreamEvent{}, ctxErr
-			}
-			if stream.isClosed() || stream.isSettled() {
-				return ThreadStreamEvent{}, io.EOF
-			}
-			stream.closeCurrentBody()
-			if errors.Is(err, errMalformedSSEPayload) {
-				return ThreadStreamEvent{}, fault.Wrap(fault.InternalFailure, "the thread stream payload is invalid", err)
-			}
-			if errors.Is(err, bufio.ErrTooLong) {
-				return ThreadStreamEvent{}, fault.Wrap(fault.InternalFailure, "the thread stream line exceeds maximum size", err)
-			}
-			if waitErr := stream.backoffZeroEventDisconnect(ctx); waitErr != nil {
-				return ThreadStreamEvent{}, waitErr
-			}
-			if reconnectErr := stream.reconnect(ctx); reconnectErr != nil {
-				return ThreadStreamEvent{}, reconnectErr
-			}
-			continue
+			_ = stream.closeBody(nil)
+			return ThreadStreamEvent{}, fault.Wrap(fault.InternalFailure, "the thread stream payload is invalid", err)
 		}
-		if !ok {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return ThreadStreamEvent{}, ctxErr
-			}
-			if stream.isClosed() || stream.isSettled() {
-				return ThreadStreamEvent{}, io.EOF
-			}
-			stream.closeCurrentBody()
-			if waitErr := stream.backoffZeroEventDisconnect(ctx); waitErr != nil {
-				return ThreadStreamEvent{}, waitErr
-			}
-			if reconnectErr := stream.reconnect(ctx); reconnectErr != nil {
-				return ThreadStreamEvent{}, reconnectErr
-			}
-			continue
-		}
-
 		switch evt.Type {
 		case api.ThreadSSEEventFrame:
-			frame := evt.Frame
-			if frame.Seq > 0 && frame.Seq <= stream.lastSeq {
+			if stream.duplicate(evt.Frame.Seq, evt.Frame.ID) {
 				continue
 			}
-			if frame.ID != "" {
-				if _, dup := stream.seenIDs[frame.ID]; dup {
-					if frame.Seq > stream.lastSeq {
-						stream.lastSeq = frame.Seq
-					}
-					continue
-				}
-			}
-			stream.zeroEventDisconnects = 0
-			if frame.Seq > stream.lastSeq {
-				stream.lastSeq = frame.Seq
-			}
-			if frame.ID != "" {
-				if len(stream.seenIDs) >= maxClientSeenEvents {
-					clear(stream.seenIDs)
-				}
-				stream.seenIDs[frame.ID] = struct{}{}
-			}
-			return evt, nil
-
-		case api.ThreadSSEEventLive, api.ThreadSSEEventLiveOverflow:
-			stream.zeroEventDisconnects = 0
-			return evt, nil
-
 		case api.ThreadSSEEventCaughtUp:
-			if evt.CaughtUp.LastSeq > stream.lastSeq {
-				stream.lastSeq = evt.CaughtUp.LastSeq
-			}
+			stream.lastSeq = max(stream.lastSeq, evt.CaughtUp.LastSeq)
 			if stream.deliveredCaughtUp {
 				continue
 			}
 			stream.deliveredCaughtUp = true
-			stream.zeroEventDisconnects = 0
-			return evt, nil
-
 		case api.ThreadSSEEventSettled:
-			if evt.Settled.LastSeq > stream.lastSeq {
-				stream.lastSeq = evt.Settled.LastSeq
-			}
-			stream.zeroEventDisconnects = 0
-			stream.markSettled()
-			return evt, nil
+			_ = stream.Close()
 		}
+		stream.idleEOFs = 0
+		return evt, nil
 	}
-}
-
-func readNextThreadSSEEvent(scanner *bufio.Scanner, onSeq func(string)) (ThreadStreamEvent, bool, error) {
-	frame, ok, err := readNextSSEFrame(scanner, onSeq)
-	if err != nil || !ok {
-		return ThreadStreamEvent{}, ok, err
-	}
-	evt, err := decodeThreadSSEEvent(frame.eventType, frame.id, frame.payload)
-	if err != nil {
-		return ThreadStreamEvent{}, false, err
-	}
-	return evt, true, nil
 }
 
 func decodeThreadSSEEvent(eventType, eventID, payload string) (ThreadStreamEvent, error) {
@@ -763,7 +246,7 @@ func decodeThreadSSEEvent(eventType, eventID, payload string) (ThreadStreamEvent
 	case api.ThreadSSEEventFrame:
 		var frame api.ThreadFrame
 		if err := json.Unmarshal([]byte(payload), &frame); err != nil {
-			return ThreadStreamEvent{}, errors.Join(errMalformedSSEPayload, err)
+			return ThreadStreamEvent{}, err
 		}
 		if frame.Seq == 0 && eventID != "" {
 			if seq, err := strconv.ParseUint(strings.TrimSpace(eventID), 10, 64); err == nil {
@@ -778,7 +261,7 @@ func decodeThreadSSEEvent(eventType, eventID, payload string) (ThreadStreamEvent
 	case api.ThreadSSEEventLive:
 		var live api.ThreadLiveFrame
 		if err := json.Unmarshal([]byte(payload), &live); err != nil {
-			return ThreadStreamEvent{}, errors.Join(errMalformedSSEPayload, err)
+			return ThreadStreamEvent{}, err
 		}
 		return ThreadStreamEvent{
 			Type: api.ThreadSSEEventLive,
@@ -788,7 +271,7 @@ func decodeThreadSSEEvent(eventType, eventID, payload string) (ThreadStreamEvent
 	case api.ThreadSSEEventCaughtUp:
 		var caughtUp api.ThreadCaughtUpEvent
 		if err := json.Unmarshal([]byte(payload), &caughtUp); err != nil {
-			return ThreadStreamEvent{}, errors.Join(errMalformedSSEPayload, err)
+			return ThreadStreamEvent{}, err
 		}
 		return ThreadStreamEvent{
 			Type:     api.ThreadSSEEventCaughtUp,
@@ -798,7 +281,7 @@ func decodeThreadSSEEvent(eventType, eventID, payload string) (ThreadStreamEvent
 	case api.ThreadSSEEventSettled:
 		var settled api.ThreadSettledEvent
 		if err := json.Unmarshal([]byte(payload), &settled); err != nil {
-			return ThreadStreamEvent{}, errors.Join(errMalformedSSEPayload, err)
+			return ThreadStreamEvent{}, err
 		}
 		return ThreadStreamEvent{
 			Type:    api.ThreadSSEEventSettled,
@@ -808,7 +291,7 @@ func decodeThreadSSEEvent(eventType, eventID, payload string) (ThreadStreamEvent
 	case api.ThreadSSEEventLiveOverflow:
 		var overflow api.ThreadLiveOverflowEvent
 		if err := json.Unmarshal([]byte(payload), &overflow); err != nil {
-			return ThreadStreamEvent{}, errors.Join(errMalformedSSEPayload, err)
+			return ThreadStreamEvent{}, err
 		}
 		return ThreadStreamEvent{
 			Type:     api.ThreadSSEEventLiveOverflow,
@@ -816,6 +299,6 @@ func decodeThreadSSEEvent(eventType, eventID, payload string) (ThreadStreamEvent
 		}, nil
 
 	default:
-		return ThreadStreamEvent{}, errors.Join(errMalformedSSEPayload, errors.New("unknown thread SSE event type"))
+		return ThreadStreamEvent{}, errors.New("unknown thread SSE event type")
 	}
 }

@@ -70,6 +70,28 @@ func TestMetricsRouteHidesSourceErrors(t *testing.T) {
 	}
 }
 
+func TestMetricsRouteBoundsUnresponsiveSource(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	handler := newHealthHandler(t, httpapi.HealthConfig{
+		Inner: &healthDelegate{}, Started: alwaysStarted, Closing: neverClosing, Timeout: 50 * time.Millisecond,
+		Metrics: func(context.Context) ([]byte, error) {
+			<-release
+			return []byte("late result"), nil
+		},
+	})
+	done := make(chan int, 1)
+	go func() { done <- healthCall(t, handler, http.MethodGet, httpapi.MetricsPath).Code }()
+	select {
+	case status := <-done:
+		if status != http.StatusServiceUnavailable {
+			t.Fatalf("timed-out metrics = %d; want 503", status)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("blocked metrics source held the request past its budget")
+	}
+}
+
 func TestMetricsRouteWithoutASourceIsDelegated(t *testing.T) {
 	delegate := &healthDelegate{status: http.StatusTeapot}
 	handler := newHealthHandler(t, httpapi.HealthConfig{

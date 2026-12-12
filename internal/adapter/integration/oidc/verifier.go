@@ -289,11 +289,14 @@ func decodeSegment(value string) ([]byte, error) {
 	if value == "" {
 		return nil, errEmptySegment
 	}
-	decoded, err := base64.RawURLEncoding.DecodeString(value)
-	if err == nil {
-		return decoded, nil
+	return decodeBase64URL(value)
+}
+
+func decodeBase64URL(value string) ([]byte, error) {
+	if strings.Contains(value, "=") {
+		return base64.URLEncoding.DecodeString(value)
 	}
-	return base64.URLEncoding.DecodeString(value)
+	return base64.RawURLEncoding.DecodeString(value)
 }
 
 var errEmptySegment = fault.New(fault.Unauthenticated, "OIDC access token segment is empty")

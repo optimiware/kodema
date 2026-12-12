@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"sync"
@@ -83,84 +84,36 @@ func (s *Store) Read(ctx context.Context, scope tenancy.Scope, table, identity s
 	defer s.mu.Unlock()
 	switch table {
 	case "events":
-		if row, ok := s.snapshotEvent(scope, identity); ok {
-			return row, nil
+		for _, committed := range s.state.events {
+			if string(committed.Envelope.ID) == identity && scopeVisible(scope, committed.Envelope.Scope) {
+				return store.Row{Table: table, Values: eventRowValues(committed)}, nil
+			}
 		}
-		return store.Row{}, faultNotFound(fmt.Sprintf("%s %q was not found in scope", table, identity))
 	case "audit":
-		if row, ok := s.snapshotAudit(scope, identity); ok {
-			return row, nil
+		for _, audit := range s.state.audits {
+			if string(audit.ID) == identity && scopeVisible(scope, audit.Scope) {
+				return store.Row{Table: table, Values: auditRowValues(audit)}, nil
+			}
 		}
-		return store.Row{}, faultNotFound(fmt.Sprintf("%s %q was not found in scope", table, identity))
+	case "receipts":
+		for _, record := range s.state.receipts {
+			if string(record.ID) == identity && scopeVisible(scope, record.scope()) {
+				return store.Row{Table: table, Values: receiptRowValues(record)}, nil
+			}
+		}
+	default:
+		if values, found := s.state.visible(meta, scope, table, identity, false); found {
+			return store.Row{Table: table, Values: materializeValues(meta, values)}, nil
+		}
 	}
-	values, found := s.state.visible(meta, scope, table, identity, false)
-	if !found {
-		return store.Row{}, faultNotFound(fmt.Sprintf("%s %q was not found in scope", table, identity))
-	}
-	return store.Row{Table: table, Values: materializeValues(meta, values)}, nil
+	return store.Row{}, faultNotFound(fmt.Sprintf("%s %q was not found in scope", table, identity))
 }
 
 // Snapshot returns a defensive copy of one committed row by table/id inside the
-// scope. It reports false when the row is absent or out of scope. Committed
-// event and audit rows are snapshotted from their publication records so the
-// contract vectors can inspect them like any other row.
+// scope. It reports false when the row is absent or out of scope.
 func (s *Store) Snapshot(scope tenancy.Scope, table, identity string) (store.Row, bool) {
-	meta, ok := lookupTable(table)
-	if !ok {
-		return store.Row{}, false
-	}
-	if err := scope.Validate(); err != nil {
-		return store.Row{}, false
-	}
-	if !store.ValidIdentity(identity) {
-		return store.Row{}, false
-	}
-	if meta.projectRequired && scope.TenantScoped() {
-		return store.Row{}, false
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	switch table {
-	case "events":
-		return s.snapshotEvent(scope, identity)
-	case "audit":
-		return s.snapshotAudit(scope, identity)
-	}
-	values, found := s.state.visible(meta, scope, table, identity, false)
-	if !found {
-		return store.Row{}, false
-	}
-	return store.Row{Table: table, Values: materializeValues(meta, values)}, true
-}
-
-// snapshotEvent rebuilds one committed event row from its publication record.
-func (s *Store) snapshotEvent(scope tenancy.Scope, identity string) (store.Row, bool) {
-	for _, committed := range s.state.events {
-		envelope := committed.Envelope
-		if string(envelope.ID) != identity {
-			continue
-		}
-		if !scopeVisible(scope, envelope.Scope) {
-			return store.Row{}, false
-		}
-		return store.Row{Table: "events", Values: eventRowValues(committed)}, true
-	}
-	return store.Row{}, false
-}
-
-// snapshotAudit rebuilds one committed audit row from its commit record.
-func (s *Store) snapshotAudit(scope tenancy.Scope, identity string) (store.Row, bool) {
-	for _, audit := range s.state.audits {
-		if string(audit.ID) != identity {
-			continue
-		}
-		if !scopeVisible(scope, audit.Scope) {
-			return store.Row{}, false
-		}
-		return store.Row{Table: "audit", Values: auditRowValues(audit)}, true
-	}
-	return store.Row{}, false
+	row, err := s.Read(context.Background(), scope, table, identity)
+	return row, err == nil
 }
 
 // eventRowValues renders one committed event as scoped column values.
@@ -179,7 +132,7 @@ func eventRowValues(committed CommittedEvent) map[string]any {
 		"correlation_id":   nullableString(envelope.CorrelationID),
 		"causation_id":     nullableString(envelope.CausationID),
 		"at":               envelope.At,
-		"data":             copyBytes(envelope.Data),
+		"data":             bytes.Clone(envelope.Data),
 		"publish_state":    publishStateValue(committed.Published),
 		"publish_sequence": int64(committed.Sequence),
 	}
@@ -241,7 +194,7 @@ func (s *Store) Receipt(key receipt.Key) (receipt.Record, bool) {
 	if !found {
 		return receipt.Record{}, false
 	}
-	return copyReceipt(record), true
+	return copyReceipt(record.Record), true
 }
 
 // Events returns committed event rows visible in the scope in ascending

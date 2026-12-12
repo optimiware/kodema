@@ -66,7 +66,7 @@ type LLMProxy struct {
 
 	mu       sync.RWMutex
 	baseURL  string
-	turns    map[string]*proxyTurnBinding // "exec/action" -> binding
+	turns    map[string]*proxyTurnBinding // scoped URL prefix -> binding
 	sessions map[string]*proxyTurnBinding // sessionID -> binding
 }
 
@@ -213,67 +213,24 @@ func (p *LLMProxy) Close(ctx context.Context) error {
 	return p.server.Shutdown(ctx)
 }
 
+func turnPrefix(executionID, actionID string) string {
+	return "/turn/" + executionID + "/" + actionID
+}
+
+func disposableTurnPrefix(turnID string) string {
+	return "/dturn/" + turnID
+}
+
 // RegisterTurn binds an active turn's attribution, cancellation context, and a
 // unique ephemeral 256-bit per-turn proxy token. The returned TurnProxyBinding
 // gives CLI drivers isolated per-turn endpoints and credentials; the returned
 // unregister func revokes the token and removes all bindings when the turn ends.
 func (p *LLMProxy) RegisterTurn(turnCtx context.Context, executionID, actionID string) (TurnProxyBinding, func()) {
-	if p == nil {
-		return TurnProxyBinding{}, func() {}
-	}
-	var raw [32]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		panic(fmt.Errorf("generate per-turn proxy token: %w", err))
-	}
-	turnToken := "hturn." + hex.EncodeToString(raw[:])
-
-	key := executionID + "/" + actionID
-	binding := &proxyTurnBinding{
+	return p.registerTurn(turnPrefix(executionID, actionID), &proxyTurnBinding{
 		executionID: executionID,
 		actionID:    actionID,
 		ctx:         turnCtx,
-		token:       turnToken,
-	}
-
-	p.mu.Lock()
-	p.turns[key] = binding
-	origin := p.baseURL
-	p.mu.Unlock()
-
-	turnPrefix := fmt.Sprintf("/turn/%s/%s", executionID, actionID)
-	var anthropicBase, openAIBase, openCodeBase string
-	if origin != "" {
-		anthropicBase = origin + turnPrefix + "/llm/anthropic"
-		openAIBase = origin + turnPrefix + "/llm/openai/v1"
-		openCodeBase = origin + turnPrefix + "/llm/opencode/v1"
-	}
-	info := TurnProxyBinding{
-		BaseURL:          origin,
-		TurnPrefix:       turnPrefix,
-		AnthropicBaseURL: anthropicBase,
-		OpenAIBaseURL:    openAIBase,
-		OpenCodeBaseURL:  openCodeBase,
-		Token:            turnToken,
-		BudgetExceeded:   binding.budgetExceeded.Load,
-		NonTransientError: func() string {
-			v, _ := binding.nonTransientErr.Load().(string)
-			return v
-		},
-	}
-
-	unregister := func() {
-		p.mu.Lock()
-		if p.turns[key] == binding {
-			delete(p.turns, key)
-		}
-		for sessID, sessBinding := range p.sessions {
-			if sessBinding == binding {
-				delete(p.sessions, sessID)
-			}
-		}
-		p.mu.Unlock()
-	}
-	return info, unregister
+	})
 }
 
 // RegisterDisposableTurn binds a disposable read-only agent turn's claim proof
@@ -281,6 +238,14 @@ func (p *LLMProxy) RegisterTurn(turnCtx context.Context, executionID, actionID s
 // per-turn proxy token. Outbound requests forward ONLY X-Kodema-Turn and
 // X-Kodema-Turn-Claim (never execution/action headers).
 func (p *LLMProxy) RegisterDisposableTurn(turnCtx context.Context, turnID, claimToken string) (TurnProxyBinding, func()) {
+	return p.registerTurn(disposableTurnPrefix(turnID), &proxyTurnBinding{
+		turnID:    turnID,
+		turnClaim: claimToken,
+		ctx:       turnCtx,
+	})
+}
+
+func (p *LLMProxy) registerTurn(prefix string, binding *proxyTurnBinding) (TurnProxyBinding, func()) {
 	if p == nil {
 		return TurnProxyBinding{}, func() {}
 	}
@@ -288,35 +253,26 @@ func (p *LLMProxy) RegisterDisposableTurn(turnCtx context.Context, turnID, claim
 	if _, err := rand.Read(raw[:]); err != nil {
 		panic(fmt.Errorf("generate per-turn proxy token: %w", err))
 	}
-	turnToken := "hturn." + hex.EncodeToString(raw[:])
-
-	key := "dturn/" + turnID
-	binding := &proxyTurnBinding{
-		turnID:    turnID,
-		turnClaim: claimToken,
-		ctx:       turnCtx,
-		token:     turnToken,
-	}
+	binding.token = "hturn." + hex.EncodeToString(raw[:])
 
 	p.mu.Lock()
-	p.turns[key] = binding
+	p.turns[prefix] = binding
 	origin := p.baseURL
 	p.mu.Unlock()
 
-	turnPrefix := fmt.Sprintf("/dturn/%s", turnID)
 	var anthropicBase, openAIBase, openCodeBase string
 	if origin != "" {
-		anthropicBase = origin + turnPrefix + "/llm/anthropic"
-		openAIBase = origin + turnPrefix + "/llm/openai/v1"
-		openCodeBase = origin + turnPrefix + "/llm/opencode/v1"
+		anthropicBase = origin + prefix + "/llm/anthropic"
+		openAIBase = origin + prefix + "/llm/openai/v1"
+		openCodeBase = origin + prefix + "/llm/opencode/v1"
 	}
 	info := TurnProxyBinding{
 		BaseURL:          origin,
-		TurnPrefix:       turnPrefix,
+		TurnPrefix:       prefix,
 		AnthropicBaseURL: anthropicBase,
 		OpenAIBaseURL:    openAIBase,
 		OpenCodeBaseURL:  openCodeBase,
-		Token:            turnToken,
+		Token:            binding.token,
 		BudgetExceeded:   binding.budgetExceeded.Load,
 		NonTransientError: func() string {
 			v, _ := binding.nonTransientErr.Load().(string)
@@ -326,8 +282,8 @@ func (p *LLMProxy) RegisterDisposableTurn(turnCtx context.Context, turnID, claim
 
 	unregister := func() {
 		p.mu.Lock()
-		if p.turns[key] == binding {
-			delete(p.turns, key)
+		if p.turns[prefix] == binding {
+			delete(p.turns, prefix)
 		}
 		for sessID, sessBinding := range p.sessions {
 			if sessBinding == binding {
@@ -342,54 +298,26 @@ func (p *LLMProxy) RegisterDisposableTurn(turnCtx context.Context, turnID, claim
 // BindDisposableTurnSession associates an active harness session ID with an
 // already registered disposable turn so inbound requests route deterministically.
 func (p *LLMProxy) BindDisposableTurnSession(sessionID, turnID string) func() {
-	if p == nil {
-		return func() {}
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		return func() {}
-	}
-	key := "dturn/" + turnID
-	p.mu.Lock()
-	binding, ok := p.turns[key]
-	if !ok {
-		p.mu.Unlock()
-		return func() {}
-	}
-	if p.sessions == nil {
-		p.sessions = make(map[string]*proxyTurnBinding)
-	}
-	p.sessions[sessionID] = binding
-	p.mu.Unlock()
-	return func() {
-		p.mu.Lock()
-		if p.sessions[sessionID] == binding {
-			delete(p.sessions, sessionID)
-		}
-		p.mu.Unlock()
-	}
+	return p.bindSession(sessionID, disposableTurnPrefix(turnID))
 }
 
 // BindSession associates an active harness session ID (e.g. X-OpenCode-Session)
 // with an already registered (executionID, actionID) turn so inbound requests
 // route deterministically even under concurrent turns.
 func (p *LLMProxy) BindSession(sessionID, executionID, actionID string) func() {
-	if p == nil {
-		return func() {}
-	}
+	return p.bindSession(sessionID, turnPrefix(executionID, actionID))
+}
+
+func (p *LLMProxy) bindSession(sessionID, prefix string) func() {
 	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
+	if p == nil || sessionID == "" {
 		return func() {}
 	}
-	key := executionID + "/" + actionID
 	p.mu.Lock()
-	binding, ok := p.turns[key]
+	binding, ok := p.turns[prefix]
 	if !ok {
 		p.mu.Unlock()
 		return func() {}
-	}
-	if p.sessions == nil {
-		p.sessions = make(map[string]*proxyTurnBinding)
 	}
 	p.sessions[sessionID] = binding
 	p.mu.Unlock()
@@ -732,7 +660,7 @@ func (p *LLMProxy) resolveTurnAndPath(r *http.Request, tokenBinding *proxyTurnBi
 		if err := validateProxyLLMPath(llmPath); err != nil {
 			return nil, "", http.StatusBadRequest, api.CodeInvalidInput, err.Error()
 		}
-		binding, ok := p.turns["dturn/"+turnID]
+		binding, ok := p.turns[disposableTurnPrefix(turnID)]
 		if !ok {
 			return nil, "", http.StatusForbidden, api.CodeForbidden, "no active disposable Kodema turn for LLM proxy request"
 		}
@@ -764,7 +692,7 @@ func (p *LLMProxy) resolveTurnAndPath(r *http.Request, tokenBinding *proxyTurnBi
 		if err := validateProxyLLMPath(llmPath); err != nil {
 			return nil, "", http.StatusBadRequest, api.CodeInvalidInput, err.Error()
 		}
-		binding, ok := p.turns[execID+"/"+actID]
+		binding, ok := p.turns[turnPrefix(execID, actID)]
 		if !ok {
 			return nil, "", http.StatusForbidden, api.CodeForbidden, "no active attributed Kodema turn for LLM proxy request"
 		}
@@ -793,7 +721,7 @@ func (p *LLMProxy) resolveTurnAndPath(r *http.Request, tokenBinding *proxyTurnBi
 		if !okExec || !okAct {
 			return nil, "", http.StatusForbidden, api.CodeForbidden, "explicit LLM proxy attribution requires single X-Kodema-Execution and X-Kodema-Action headers"
 		}
-		binding, ok := p.turns[execHdr+"/"+actHdr]
+		binding, ok := p.turns[turnPrefix(execHdr, actHdr)]
 		if !ok {
 			return nil, "", http.StatusForbidden, api.CodeForbidden, "no active attributed Kodema turn matches attribution headers"
 		}

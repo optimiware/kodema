@@ -258,9 +258,7 @@ func hasRequestBody(request *http.Request) bool {
 	return read > 0
 }
 
-// writeFixedError renders one caller-fixed public error body with an explicit
-// status. It is only used where the declared per-operation status mapping does
-// not apply, and it never renders a private cause.
+// writeFixedError renders one public error body with an explicit status.
 func writeFixedError(writer http.ResponseWriter, status int, publicError api.Error) {
 	encoded, err := json.Marshal(publicError)
 	if err != nil {
@@ -311,19 +309,17 @@ func writeError(writer http.ResponseWriter, err error) {
 		// diagnostics, never a credential (connection strings are not rendered).
 		slog.Error("internal failure", "causes", causeChain(err))
 	}
+	WritePublicError(writer, publicError)
+}
+
+// WritePublicError writes a sanitized public error using the shared HTTP status table.
+func WritePublicError(writer http.ResponseWriter, publicError api.Error) {
 	status, ok := api.HTTPStatus(publicError.Code)
 	if !ok {
 		publicError = api.Error{Code: api.CodeInternalFailure, Message: "internal failure"}
 		status = http.StatusInternalServerError
 	}
-	encoded, marshalErr := json.Marshal(publicError)
-	if marshalErr != nil {
-		encoded = []byte(`{"code":"internal_failure","message":"internal failure"}`)
-		status = http.StatusInternalServerError
-	}
-	writer.Header().Set("Content-Type", api.MediaType)
-	writer.WriteHeader(status)
-	_, _ = writer.Write(encoded)
+	writeFixedError(writer, status, publicError)
 }
 
 // causeChain renders an error and its wrapped causes for the server log. The
@@ -342,22 +338,13 @@ func causeChain(err error) []string {
 // typed fault keeps its class/code/message; anything else is a generic internal
 // failure.
 func publicErrorOf(err error) api.Error {
-	if err == nil {
-		return api.Error{Code: api.CodeInternalFailure, Message: "internal failure"}
+	// Never search a fault's private cause for a schema error.
+	if typed, ok := errors.AsType[*fault.Error](err); ok {
+		return ops.PublicFault(typed)
 	}
-	var publicError *api.Error
-	if errors.As(err, &publicError) && publicError != nil &&
+	if publicError, ok := errors.AsType[*api.Error](err); ok && publicError != nil &&
 		api.IsErrorCode(publicError.Code) && publicError.Message != "" {
 		return api.Error{Code: publicError.Code, Message: publicError.Message}
-	}
-	if class, ok := fault.ClassOf(err); ok {
-		if code, ok := fault.CodeFor(class); ok {
-			message, _ := fault.MessageOf(err)
-			if message == "" {
-				message = string(code)
-			}
-			return api.Error{Code: string(code), Message: message}
-		}
 	}
 	return api.Error{Code: api.CodeInternalFailure, Message: "internal failure"}
 }

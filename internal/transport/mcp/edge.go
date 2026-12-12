@@ -87,11 +87,11 @@ func (edge *Edge) Handle(ctx context.Context, credential string, body []byte) []
 		return encodeError(nil, api.CodeInvalidInput, "MCP request exceeds the maximum allowed size")
 	}
 
-	// Peek only the method: tools/call has its own operation-aware bound, while
-	// every other method is decoded by the declared 1 MiB decoder. A malformed
-	// body falls through and keeps the existing stable refusal.
+	// Peek at the method and ID: the operation-aware tools/call decoder
+	// validates the ID but returns only the normalized parameters.
 	var envelope struct {
-		Method string `json:"method"`
+		Method string          `json:"method"`
+		ID     json.RawMessage `json:"id"`
 	}
 	_ = json.Unmarshal(body, &envelope)
 	if envelope.Method == api.MCPMethodToolsCall {
@@ -99,7 +99,7 @@ func (edge *Edge) Handle(ctx context.Context, credential string, body []byte) []
 		if err != nil {
 			return encodeError(requestID(body), api.CodeInvalidInput, messageOf(err))
 		}
-		return edge.handleToolsCall(ctx, credential, requestID(body), params)
+		return edge.handleToolsCall(ctx, credential, envelope.ID, params)
 	}
 
 	request, err := api.DecodeMCPRequest(body)
@@ -109,24 +109,27 @@ func (edge *Edge) Handle(ctx context.Context, credential string, body []byte) []
 	if request.IsNotification() {
 		return nil
 	}
+	if request.Method == api.MCPMethodPing {
+		return encodeResult(request.ID, json.RawMessage(`{}`))
+	}
+
+	// All remaining methods are metadata or documentation requests.
+	if refusal := edge.authenticate(ctx, credential, request.ID); refusal != nil {
+		return refusal
+	}
 
 	switch request.Method {
 	case api.MCPMethodInitialize:
-		return edge.handleInitialize(ctx, credential, request)
-	case api.MCPMethodPing:
-		return encodeResult(request.ID, json.RawMessage(`{}`))
+		return edge.handleInitialize(request)
 	case api.MCPMethodToolsList:
-		return edge.handleToolsList(ctx, credential, request)
-	case api.MCPMethodResourcesList:
-		return edge.handleResourcesList(ctx, credential, request)
-	case api.MCPMethodResourcesTemplatesList:
-		return edge.handleResourcesTemplatesList(ctx, credential, request)
+		// NewEdge checked the immutable catalog; marshaling it needs no copy.
+		return encodeValue(request.ID, api.MCPToolsListResult{Tools: toolCatalog})
+	case api.MCPMethodResourcesList, api.MCPMethodResourcesTemplatesList, api.MCPMethodPromptsList:
+		return handleDocList(request)
 	case api.MCPMethodResourcesRead:
-		return edge.handleResourcesRead(ctx, credential, request)
-	case api.MCPMethodPromptsList:
-		return edge.handlePromptsList(ctx, credential, request)
+		return handleResourcesRead(request)
 	case api.MCPMethodPromptsGet:
-		return edge.handlePromptsGet(ctx, credential, request)
+		return handlePromptsGet(request)
 	default:
 		return encodeError(request.ID, api.CodeInvalidInput,
 			fmt.Sprintf("unsupported MCP method %q", request.Method))
@@ -155,13 +158,8 @@ func (edge *Edge) authenticate(ctx context.Context, credential string, id json.R
 	return nil
 }
 
-// handleInitialize echoes the negotiated protocol version and the configured
-// server identity after authenticating the caller when Principals is wired. It
-// never dispatches an operation.
-func (edge *Edge) handleInitialize(ctx context.Context, credential string, request api.MCPRequest) []byte {
-	if refusal := edge.authenticate(ctx, credential, request.ID); refusal != nil {
-		return refusal
-	}
+// handleInitialize echoes the negotiated protocol version and server identity.
+func (edge *Edge) handleInitialize(request api.MCPRequest) []byte {
 	var params api.MCPInitializeParams
 	if err := json.Unmarshal(request.Params, &params); err != nil {
 		return encodeError(request.ID, api.CodeInvalidInput, "initialize params are invalid")
@@ -170,85 +168,35 @@ func (edge *Edge) handleInitialize(ctx context.Context, credential string, reque
 	if err != nil {
 		return encodeError(request.ID, api.CodeInvalidInput, messageOf(err))
 	}
-	result := api.MCPInitializeResult{
+	return encodeValue(request.ID, api.MCPInitializeResult{
 		ProtocolVersion: version,
 		Capabilities:    json.RawMessage(`{"tools":{},"resources":{},"prompts":{}}`),
 		ServerInfo:      edge.serverInfo,
 		Instructions:    docs.MCPInstructions(),
-	}
-	encoded, err := json.Marshal(result)
-	if err != nil {
-		return encodeError(request.ID, api.CodeInternalFailure, "internal failure")
-	}
-	return encodeResult(request.ID, encoded)
+	})
 }
 
-// handleToolsList returns exactly ToolCatalog(): the registry's MCP-exposed
-// operations in registry order with their field-level input schemas. When
-// Principals is wired, listing authenticates the presented credential before
-// advertising schemas while never dispatching an operation; an unusable catalog
-// refuses rather than advertising an incomplete inventory.
-func (edge *Edge) handleToolsList(ctx context.Context, credential string, request api.MCPRequest) []byte {
-	if refusal := edge.authenticate(ctx, credential, request.ID); refusal != nil {
-		return refusal
-	}
-	if toolCatalogErr != nil {
-		return encodeError(request.ID, api.CodeInternalFailure, "internal failure")
-	}
-	encoded, err := json.Marshal(api.MCPToolsListResult{Tools: ToolCatalog()})
-	if err != nil {
-		return encodeError(request.ID, api.CodeInternalFailure, "internal failure")
-	}
-	return encodeResult(request.ID, encoded)
-}
-
-// handleResourcesList returns the embedded Kodema documentation resources.
-// When Principals is wired, listing authenticates the presented credential
-// while never dispatching an operation.
-func (edge *Edge) handleResourcesList(ctx context.Context, credential string, request api.MCPRequest) []byte {
-	if refusal := edge.authenticate(ctx, credential, request.ID); refusal != nil {
-		return refusal
-	}
+// handleDocList serves each embedded documentation catalog as a single page.
+func handleDocList(request api.MCPRequest) []byte {
 	cursor, err := decodeOptionalCursor(request.Params)
 	if err != nil {
-		return encodeError(request.ID, api.CodeInvalidInput, "resources/list params are invalid")
+		return encodeError(request.ID, api.CodeInvalidInput, request.Method+" params are invalid")
 	}
 	if cursor != "" {
-		return encodeError(request.ID, api.CodeInvalidInput, fmt.Sprintf("unknown resources/list cursor %q", cursor))
+		return encodeError(request.ID, api.CodeInvalidInput, fmt.Sprintf("unknown %s cursor %q", request.Method, cursor))
 	}
-	encoded, err := json.Marshal(api.MCPResourcesListResult{Resources: ResourceCatalog()})
-	if err != nil {
-		return encodeError(request.ID, api.CodeInternalFailure, "internal failure")
+	switch request.Method {
+	case api.MCPMethodResourcesList:
+		return encodeValue(request.ID, api.MCPResourcesListResult{Resources: ResourceCatalog()})
+	case api.MCPMethodResourcesTemplatesList:
+		return encodeValue(request.ID, api.MCPResourcesTemplatesListResult{ResourceTemplates: []api.MCPResourceTemplate{}})
+	default:
+		return encodeValue(request.ID, api.MCPPromptsListResult{Prompts: PromptCatalog()})
 	}
-	return encodeResult(request.ID, encoded)
-}
-
-// handleResourcesTemplatesList returns the (empty) list of parameterized
-// resource templates so clients probing resources/templates/list after seeing
-// the resources capability succeed cleanly.
-func (edge *Edge) handleResourcesTemplatesList(ctx context.Context, credential string, request api.MCPRequest) []byte {
-	if refusal := edge.authenticate(ctx, credential, request.ID); refusal != nil {
-		return refusal
-	}
-	cursor, err := decodeOptionalCursor(request.Params)
-	if err != nil {
-		return encodeError(request.ID, api.CodeInvalidInput, "resources/templates/list params are invalid")
-	}
-	if cursor != "" {
-		return encodeError(request.ID, api.CodeInvalidInput, fmt.Sprintf("unknown resources/templates/list cursor %q", cursor))
-	}
-	encoded, err := json.Marshal(api.MCPResourcesTemplatesListResult{ResourceTemplates: []api.MCPResourceTemplate{}})
-	if err != nil {
-		return encodeError(request.ID, api.CodeInternalFailure, "internal failure")
-	}
-	return encodeResult(request.ID, encoded)
 }
 
 // handleResourcesRead returns one embedded Kodema documentation resource by URI.
-func (edge *Edge) handleResourcesRead(ctx context.Context, credential string, request api.MCPRequest) []byte {
-	if refusal := edge.authenticate(ctx, credential, request.ID); refusal != nil {
-		return refusal
-	}
+func handleResourcesRead(request api.MCPRequest) []byte {
 	var params api.MCPResourcesReadParams
 	if err := json.Unmarshal(request.Params, &params); err != nil {
 		return encodeError(request.ID, api.CodeInvalidInput, "resources/read params are invalid")
@@ -257,37 +205,11 @@ func (edge *Edge) handleResourcesRead(ctx context.Context, credential string, re
 	if !ok {
 		return encodeErrorNumber(request.ID, api.MCPCodeResourceNotFound, api.CodeNotFound, fmt.Sprintf("unknown MCP resource %q", params.URI))
 	}
-	encoded, err := json.Marshal(result)
-	if err != nil {
-		return encodeError(request.ID, api.CodeInternalFailure, "internal failure")
-	}
-	return encodeResult(request.ID, encoded)
-}
-
-// handlePromptsList returns the embedded Kodema documentation prompts.
-func (edge *Edge) handlePromptsList(ctx context.Context, credential string, request api.MCPRequest) []byte {
-	if refusal := edge.authenticate(ctx, credential, request.ID); refusal != nil {
-		return refusal
-	}
-	cursor, err := decodeOptionalCursor(request.Params)
-	if err != nil {
-		return encodeError(request.ID, api.CodeInvalidInput, "prompts/list params are invalid")
-	}
-	if cursor != "" {
-		return encodeError(request.ID, api.CodeInvalidInput, fmt.Sprintf("unknown prompts/list cursor %q", cursor))
-	}
-	encoded, err := json.Marshal(api.MCPPromptsListResult{Prompts: PromptCatalog()})
-	if err != nil {
-		return encodeError(request.ID, api.CodeInternalFailure, "internal failure")
-	}
-	return encodeResult(request.ID, encoded)
+	return encodeValue(request.ID, result)
 }
 
 // handlePromptsGet renders one embedded Kodema documentation prompt.
-func (edge *Edge) handlePromptsGet(ctx context.Context, credential string, request api.MCPRequest) []byte {
-	if refusal := edge.authenticate(ctx, credential, request.ID); refusal != nil {
-		return refusal
-	}
+func handlePromptsGet(request api.MCPRequest) []byte {
 	var params api.MCPPromptsGetParams
 	if err := json.Unmarshal(request.Params, &params); err != nil {
 		return encodeError(request.ID, api.CodeInvalidInput, "prompts/get params are invalid")
@@ -296,11 +218,7 @@ func (edge *Edge) handlePromptsGet(ctx context.Context, credential string, reque
 	if errCode != "" {
 		return encodeError(request.ID, errCode, errMsg)
 	}
-	encoded, err := json.Marshal(result)
-	if err != nil {
-		return encodeError(request.ID, api.CodeInternalFailure, "internal failure")
-	}
-	return encodeResult(request.ID, encoded)
+	return encodeValue(request.ID, result)
 }
 
 // handleToolsCall routes one named operation through the shared router with the
@@ -309,20 +227,10 @@ func (edge *Edge) handlePromptsGet(ctx context.Context, credential string, reque
 // JSON-RPC id; the arguments object is decoded with the named operation's own
 // api.MaxEnvelopeBytes bound.
 func (edge *Edge) handleToolsCall(ctx context.Context, credential string, id json.RawMessage, params api.MCPToolsCallParams) []byte {
-	operation, ok := api.MCPToolOperationName(params.Name)
-	if !ok {
-		return encodeError(id, api.CodeInvalidInput, fmt.Sprintf("tools/call names unknown operation %q", params.Name))
-	}
-	var decoded api.Request
-	switch strings.TrimSpace(string(params.Arguments)) {
-	case "", "null":
-		decoded = api.Request{}
-	default:
-		arguments, err := api.DecodeMCPOperationArguments(operation, params.Arguments)
-		if err != nil {
-			return encodeError(id, api.CodeInvalidInput, messageOf(err))
-		}
-		decoded = arguments
+	operation := params.Name // DecodeMCPToolsCall already canonicalized the name.
+	decoded, err := api.DecodeMCPOperationArguments(operation, params.Arguments)
+	if err != nil {
+		return encodeError(id, api.CodeInvalidInput, messageOf(err))
 	}
 
 	result, err := edge.router.Invoke(ctx, ops.Invocation{
@@ -345,6 +253,14 @@ func (edge *Edge) handleToolsCall(ctx context.Context, credential string, id jso
 			"MCP result exceeds the maximum allowed size")
 	}
 	encoded, err := api.EncodeMCPResult(result)
+	if err != nil {
+		return encodeError(id, api.CodeInternalFailure, "internal failure")
+	}
+	return encodeResult(id, encoded)
+}
+
+func encodeValue(id json.RawMessage, value any) []byte {
+	encoded, err := json.Marshal(value)
 	if err != nil {
 		return encodeError(id, api.CodeInternalFailure, "internal failure")
 	}
@@ -400,13 +316,8 @@ func encodeErrorNumber(id json.RawMessage, number int, code string, message stri
 // unexpected error becomes a generic internal failure that never renders its
 // cause.
 func encodeFault(id json.RawMessage, err error) []byte {
-	if class, ok := fault.ClassOf(err); ok {
-		if code, ok := fault.CodeFor(class); ok {
-			message, _ := fault.MessageOf(err)
-			return encodeError(id, string(code), message)
-		}
-	}
-	return encodeError(id, api.CodeInternalFailure, "internal failure")
+	public := ops.PublicFault(err)
+	return encodeError(id, public.Code, public.Message)
 }
 
 // encodeToolFault maps a typed router refusal from tools/call: domain,
@@ -414,23 +325,15 @@ func encodeFault(id json.RawMessage, err error) []byte {
 // isError=true carrying the sanitized public api.Error, while unauthenticated
 // and internal/unexpected failures remain JSON-RPC errors.
 func encodeToolFault(id json.RawMessage, err error) []byte {
-	if class, ok := fault.ClassOf(err); ok {
-		if code, ok := fault.CodeFor(class); ok && api.IsMCPToolErrorCode(string(code)) {
-			message, _ := fault.MessageOf(err)
-			if message == "" {
-				message = string(code)
-			}
-			encoded, encodeErr := api.EncodeMCPToolError(api.Error{
-				Code:    string(code),
-				Message: message,
-			})
-			if encodeErr != nil {
-				return encodeError(id, api.CodeInternalFailure, "internal failure")
-			}
-			return encodeResult(id, encoded)
-		}
+	public := ops.PublicFault(err)
+	if !api.IsMCPToolErrorCode(public.Code) {
+		return encodeError(id, public.Code, public.Message)
 	}
-	return encodeFault(id, err)
+	encoded, encodeErr := api.EncodeMCPToolError(public)
+	if encodeErr != nil {
+		return encodeError(id, api.CodeInternalFailure, "internal failure")
+	}
+	return encodeResult(id, encoded)
 }
 
 // requestID recovers the request id for a response to a message that failed
@@ -463,15 +366,12 @@ func requestID(body []byte) json.RawMessage {
 // messageOf returns the public message of a decode refusal without rendering any
 // private cause or echoing the request body.
 func messageOf(err error) string {
-	if err == nil {
-		return ""
-	}
-	var publicError *api.Error
-	if errors.As(err, &publicError) && publicError != nil && publicError.Message != "" {
-		return publicError.Message
-	}
-	if message, ok := fault.MessageOf(err); ok && message != "" {
-		return message
+	if typed, ok := errors.AsType[*fault.Error](err); ok {
+		if typed.Message() != "" {
+			return typed.Message()
+		}
+	} else if public, ok := errors.AsType[*api.Error](err); ok && public != nil && public.Message != "" {
+		return public.Message
 	}
 	return "invalid MCP request"
 }

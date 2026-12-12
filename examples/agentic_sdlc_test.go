@@ -452,6 +452,25 @@ func waitSDLCExecution(
 	}
 }
 
+// Execution completion and thread settlement are separate commits. Wait for
+// the writer to be released before taking the version for the next stage.
+func waitSDLCThread(t *testing.T, ctx context.Context, tr client.Transport, threadID, state string) api.ThreadReadResult {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		thread := invokeSDLC[api.ThreadReadRequest, api.ThreadReadResult](
+			t, ctx, tr, "thread.read", api.ThreadReadRequest{ThreadID: threadID}, nil, "",
+		)
+		if thread.State == state && thread.WriterExecutionID == "" {
+			return thread
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("thread %s: state=%q writer=%q; want %q with no writer", threadID, thread.State, thread.WriterExecutionID, state)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+}
+
 func resolveSDLCRequest(
 	t *testing.T,
 	ctx context.Context,
@@ -810,12 +829,7 @@ func TestAgenticSDLCHermeticLifecycleEndToEnd(t *testing.T) {
 	implOutputs := exec1.Actions[0].Outputs
 
 	// Verify completes_thread: false kept the task open (not prematurely done!).
-	taskAfterStage1 := invokeSDLC[api.ThreadReadRequest, api.ThreadReadResult](
-		t, ctx, adminTr, "thread.read", api.ThreadReadRequest{ThreadID: stage1.ThreadID}, nil, "",
-	)
-	if taskAfterStage1.State != "open" {
-		t.Fatalf("task state after completes_thread:false stage 1 = %q; want open", taskAfterStage1.State)
-	}
+	taskAfterStage1 := waitSDLCThread(t, ctx, adminTr, stage1.ThreadID, "open")
 	if taskAfterStage1.ParentID != epic.ThreadID {
 		t.Fatalf("task parent_id = %q; want %q", taskAfterStage1.ParentID, epic.ThreadID)
 	}
@@ -844,12 +858,7 @@ func TestAgenticSDLCHermeticLifecycleEndToEnd(t *testing.T) {
 
 	// Assert reviewer feedback was appended to task messages and operator inbox
 	// does NOT receive a failed_thread alert for domain `revise` decisions.
-	taskAfterRevise := invokeSDLC[api.ThreadReadRequest, api.ThreadReadResult](
-		t, ctx, adminTr, "thread.read", api.ThreadReadRequest{ThreadID: stage1.ThreadID}, nil, "",
-	)
-	if taskAfterRevise.State != "open" {
-		t.Fatalf("task state after revise = %q; want open", taskAfterRevise.State)
-	}
+	taskAfterRevise := waitSDLCThread(t, ctx, adminTr, stage1.ThreadID, "open")
 	foundFeedback := false
 	for _, msg := range taskAfterRevise.Messages {
 		if strings.Contains(msg.Body, reviseFeedback) {
@@ -899,9 +908,7 @@ func TestAgenticSDLCHermeticLifecycleEndToEnd(t *testing.T) {
 	// 7. Start Stage 3 (pattern-a-merge with decision_id) so service/merge-coordinator
 	// holds an active assigned merge request on the same task, then verify
 	// cross-execution approval via POST /api/v1/verify using the minted Decision ID.
-	taskBeforeMerge := invokeSDLC[api.ThreadReadRequest, api.ThreadReadResult](
-		t, ctx, adminTr, "thread.read", api.ThreadReadRequest{ThreadID: stage1.ThreadID}, nil, "",
-	)
+	taskBeforeMerge := waitSDLCThread(t, ctx, adminTr, stage1.ThreadID, "open")
 	stage3 := invokeSDLC[api.ThreadStartRequest, api.ThreadStartResult](
 		t, ctx, adminTr, "thread.start", api.ThreadStartRequest{
 			ThreadID:   stage1.ThreadID,
@@ -986,12 +993,7 @@ func TestAgenticSDLCHermeticLifecycleEndToEnd(t *testing.T) {
 		return res.State == "succeeded"
 	}, "stage 3 succeeded")
 
-	taskBeforeComplete := invokeSDLC[api.ThreadReadRequest, api.ThreadReadResult](
-		t, ctx, adminTr, "thread.read", api.ThreadReadRequest{ThreadID: stage1.ThreadID}, nil, "",
-	)
-	if taskBeforeComplete.State != "open" {
-		t.Fatalf("task state before explicit thread.complete = %q; want open", taskBeforeComplete.State)
-	}
+	taskBeforeComplete := waitSDLCThread(t, ctx, adminTr, stage1.ThreadID, "open")
 	invokeSDLC[api.ThreadCompleteRequest, api.ThreadCompleteResult](
 		t, ctx, adminTr, "thread.complete", api.ThreadCompleteRequest{
 			ThreadID: stage1.ThreadID,

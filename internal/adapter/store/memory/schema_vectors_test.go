@@ -306,20 +306,14 @@ func TestSchemaReceiptCompletionPair(t *testing.T) {
 	}
 	mustExecute(t, s, scope, store.Unit{Receipt: &record, ReceiptMode: store.ReceiptInsertIncomplete})
 
-	receiptRow := func() map[string]any {
-		page := queryScanner(t, s, scope, store.ScanQuery{
-			Table: "receipts", Equals: map[string]any{"id": string(record.ID)}, Limit: 10,
-		})
-		if len(page.Rows) != 1 {
-			t.Fatalf("receipt rows = %d; want 1", len(page.Rows))
-		}
-		return page.Rows[0].Values
-	}
-	if got := receiptRow()["completed_at"]; got != nil {
-		t.Fatalf("incomplete receipt completed_at = %v; want NULL", got)
+	identity := string(record.ID)
+	row := receiptScanRow(t, s, scope, identity)
+	if row["completed_at"] != nil || row["result"] != nil {
+		t.Errorf("incomplete receipt should have NULL completion and result: %v", row)
 	}
 
 	completed := record
+	completed.At = record.At.Add(time.Minute)
 	completed.Result = []byte("started")
 	completed.ExecutionID = id.ExecutionID(testExecutionID)
 	mustExecute(t, s, scope, store.Unit{
@@ -327,11 +321,22 @@ func TestSchemaReceiptCompletionPair(t *testing.T) {
 		ReceiptMode:   store.ReceiptComplete,
 		ReceiptExpect: &store.ReceiptExpect{ContentHash: contentHash},
 	})
-	row := receiptRow()
-	if row["completed_at"] == nil {
-		t.Fatal("completed receipt completed_at = NULL; want a completion marker")
+	row = receiptScanRow(t, s, scope, identity)
+	if row["created_at"] != record.At || row["completed_at"] != completed.At {
+		t.Errorf("receipt created_at = %v, completed_at = %v; want %v, %v", row["created_at"], row["completed_at"], record.At, completed.At)
 	}
 	if got := string(row["result"].([]byte)); got != "started" {
 		t.Fatalf("completed receipt result = %q; want started", got)
 	}
+	read, err := s.Read(t.Context(), scope, "receipts", identity)
+	if err != nil || !reflect.DeepEqual(read.Values, row) {
+		t.Fatalf("Read = %+v, %v; want scanned receipt %v", read, err, row)
+	}
+	read.Values["result"].([]byte)[0] = 'X'
+	if snapshot := mustSnapshot(t, s, scope, "receipts", identity); !reflect.DeepEqual(snapshot.Values, row) {
+		t.Fatalf("mutating Read changed receipt: %v", snapshot)
+	}
+	_, err = s.Read(t.Context(), otherProjectScope(), "receipts", identity)
+	assertFault(t, err, fault.NotFound)
+	assertAbsent(t, s, tenantScope(), "receipts", identity)
 }

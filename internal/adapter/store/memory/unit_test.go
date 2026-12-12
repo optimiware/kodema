@@ -343,8 +343,7 @@ func TestReceiptModeShapeEnforcesUnitValidate(t *testing.T) {
 	}
 }
 
-// receiptScanRow reads one committed receipt through the scan seam, the only
-// reader that materializes the receipts table's durable completion marker.
+// receiptScanRow reads one committed receipt through the scan seam.
 func receiptScanRow(t *testing.T, s *Store, scope tenancy.Scope, id string) map[string]any {
 	t.Helper()
 	page := queryScanner(t, s, scope, store.ScanQuery{

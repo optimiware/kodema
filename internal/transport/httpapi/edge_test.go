@@ -321,7 +321,7 @@ func TestEdgeSanitizesPrivateCauses(t *testing.T) {
 	t.Run("fault cause", func(t *testing.T) {
 		router := &fakeRouter{fn: func(context.Context, ops.Invocation) (api.Result, error) {
 			return api.Result{}, fault.Wrap(fault.Unauthenticated, "access token verification failed",
-				errors.New("SECRET-SENTINEL"))
+				&api.Error{Code: api.CodeInvalidInput, Message: "SECRET-SENTINEL"})
 		}}
 		edge, err := httpapi.NewEdge(router)
 		if err != nil {

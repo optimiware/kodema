@@ -1,7 +1,6 @@
 package container
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/optimiware/kodema/internal/engine/reconcile"
@@ -41,21 +40,19 @@ func TestValidateLogsRequest(t *testing.T) {
 	}
 }
 
-func TestSortRedactionValues(t *testing.T) {
-	got := SortRedactionValues([]string{"", "bb", "aaa", "aa", "bbb", ""})
-	want := []string{"aaa", "bbb", "aa", "bb"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("SortRedactionValues = %v; want %v", got, want)
-	}
-}
-
 func TestRedactLogPage(t *testing.T) {
-	values := SortRedactionValues([]string{"secret-long", "secret"})
+	values := []string{"", "secret", "secret-long"}
 
 	// Longest match wins without splitting.
 	consumed, redacted := RedactLogPage([]byte("pre secret-long post"), values, 64, false)
 	if string(consumed) != "pre secret-long post" || string(redacted) != "pre [REDACTED] post" {
 		t.Fatalf("got (%q, %q)", consumed, redacted)
+	}
+
+	// A shorter complete match cannot expose the longer value's suffix later.
+	consumed, redacted = RedactLogPage([]byte("pre secret"), values, 64, true)
+	if string(consumed) != "pre " || string(redacted) != "pre " {
+		t.Fatalf("nested hold = (%q, %q)", consumed, redacted)
 	}
 
 	// Holds trailing partial prefix when mayGrow is true.
@@ -77,7 +74,7 @@ func TestRedactLogPage(t *testing.T) {
 	}
 
 	// Marker expansion bounded by limit does not drop raw bytes.
-	shortSecret := SortRedactionValues([]string{"ab"})
+	shortSecret := []string{"ab"}
 	consumed, redacted = RedactLogPage([]byte("abXY"), shortSecret, len(Redacted), false)
 	if string(consumed) != "ab" || string(redacted) != Redacted {
 		t.Fatalf("marker bounded = (%q, %q); want (%q, %q)", consumed, redacted, "ab", Redacted)
@@ -125,7 +122,7 @@ func TestLogCursorEncodingAndOverflow(t *testing.T) {
 }
 
 func TestBuildLogChunk(t *testing.T) {
-	values := SortRedactionValues([]string{"s3cr3t"})
+	values := []string{"s3cr3t"}
 
 	// Normal page with redaction and expansion causing partial consumption sets Truncated=true.
 	chunk, hasChunk, nextPos, err := BuildLogChunk(LogPageInput{
