@@ -584,7 +584,7 @@ func (service *Service) prepareLocked(ctx context.Context, request UpdateRequest
 	if useDisjointRebase {
 		verifyBase, verifyCandidate = request.ApprovedBase, request.ApprovedCandidate
 	}
-	identity, actorID, verificationID, approved, err := service.verifyActorSubject(
+	identity, actorID, verificationID, approved, matched, err := service.verifyActorSubject(
 		ctx, request, verifyBase, verifyCandidate, approvalRole, guarded,
 	)
 	if err != nil {
@@ -642,6 +642,7 @@ func (service *Service) prepareLocked(ctx context.Context, request UpdateRequest
 			Cause:         ErrApprovalRequired,
 		})
 	}
+	approvalID := verificationID
 	if useDisjointRebase {
 		if kind != UpdateFastForward {
 			return service.refuse(ctx, request, verificationID, &RefusalError{
@@ -662,13 +663,18 @@ func (service *Service) prepareLocked(ctx context.Context, request UpdateRequest
 		// Mint a verification record for the exact pushed (oldOID, newOID)
 		// effect subject so verified git.ref.updated reporting links to the
 		// pushed commit and passes Shell's subject-linkage validation.
-		effectIdentity, effectActorID, effectVerificationID, _, err := service.verifyActorSubject(
+		effectIdentity, effectActorID, effectVerificationID, _, _, err := service.verifyActorSubject(
 			ctx, request, request.ExpectedBase, request.Candidate, "", false,
 		)
 		if err != nil {
 			return JournalEntry{}, err
 		}
-		if !approvalEligible(effectIdentity, request.DecisionID) || effectActorID != actorID {
+		exact.Identity = effectIdentity
+		permission, err := policy.Authorize(exact)
+		if err != nil {
+			return JournalEntry{}, err
+		}
+		if !approvalEligible(effectIdentity, request.DecisionID) || effectActorID != actorID || identity.Execution != effectIdentity.Execution || identity.ServiceID != effectIdentity.ServiceID || permission != DecisionAllow {
 			return service.refuse(ctx, request, verificationID, &RefusalError{
 				Category:      "approval_required",
 				ClientMessage: protectedRefRefusalMessage(approvalRole),
@@ -681,6 +687,16 @@ func (service *Service) prepareLocked(ctx context.Context, request UpdateRequest
 	}
 
 	entry := service.entryFor(request, verificationID, JournalIntended)
+	if guarded {
+		entry.ActorID = actorID
+		mode := "exact"
+		if useDisjointRebase {
+			mode = "disjoint"
+		}
+		entry.Evidence = &api.GitUpdateEvidence{ReviewedBase: verifyBase, ReviewedCandidate: verifyCandidate, ApprovalVerificationID: approvalID,
+			ApprovalRole: approvalRole, DecisionID: request.DecisionID, MatchedRequestID: matched, PolicyRevision: policy.Revision,
+			Mode: mode, Equivalent: useDisjointRebase, TestEvidence: "absent"}
+	}
 	if err := entry.Validate(); err != nil {
 		return entry, err
 	}
@@ -1087,7 +1103,7 @@ func (service *Service) verifyActorSubject(
 	candidate string,
 	approvalRole string,
 	requireApproval bool,
-) (Identity, string, string, bool, error) {
+) (Identity, string, string, bool, string, error) {
 	verify := api.VerifyRequest{
 		ActorCredential: request.ActorCredential,
 		ResourceID:      request.ResourceID,
@@ -1107,25 +1123,25 @@ func (service *Service) verifyActorSubject(
 		}
 	}
 	if err := verify.Validate(); err != nil {
-		return Identity{}, "", "", false, err
+		return Identity{}, "", "", false, "", err
 	}
 	response, err := service.verify.Verify(ctx, verify)
 	if err != nil {
 		if requireApproval {
 			if classified := classifyApprovalVerifyError(request.Ref, approvalRole, err); classified != nil {
-				return Identity{}, "", "", false, classified
+				return Identity{}, "", "", false, "", classified
 			}
 		}
-		return Identity{}, "", "", false, err
+		return Identity{}, "", "", false, "", err
 	}
 	if err := response.Validate(); err != nil {
-		return Identity{}, "", "", false, err
+		return Identity{}, "", "", false, "", err
 	}
 	identity, err := identityFromVerified(response.Principal, response.Roles)
 	if err != nil {
-		return Identity{}, "", "", false, err
+		return Identity{}, "", "", false, "", err
 	}
-	return identity, response.Principal.ID, response.VerificationID, response.Approval, nil
+	return identity, response.Principal.ID, response.VerificationID, response.Approval, response.MatchedRequestID, nil
 }
 
 // classifyApprovalVerifyError maps known server-side approval refusals on a

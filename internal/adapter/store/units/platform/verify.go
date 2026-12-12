@@ -127,6 +127,7 @@ func verificationRowValues(record verify.Record) (map[string]any, error) {
 		subjectColumn:        subject,
 		requestedApprovalCol: approval,
 		decisionIDColumn:     nullableIdentity(string(record.DecisionID)),
+		"matched_request_id": nullableIdentity(string(record.MatchedRequestID)),
 		resultColumn:         string(record.Result),
 		approvedColumn:       record.Approved,
 		createdAtColumn:      record.At,
@@ -186,6 +187,9 @@ func (adapter *ReportAdapter) Report(ctx context.Context, unit verify.ReportUnit
 	// it proves the referenced fact still exists in the report scope inside the
 	// same transaction; the typed linkage check belongs to the capability.
 	locks = append(locks, store.Lock{Table: verificationsTable, IDs: []string{string(unit.VerificationID)}})
+	if unit.ApprovalVerificationID != "" && unit.ApprovalVerificationID != unit.VerificationID {
+		locks = append(locks, store.Lock{Table: verificationsTable, IDs: []string{string(unit.ApprovalVerificationID)}})
+	}
 	receiptRecord := unit.Receipt
 	result, err := adapter.executor.Execute(ctx, unit.Owner, store.Unit{
 		Locks:   locks,

@@ -1103,6 +1103,7 @@ func SchemaDesign() Schema {
 					column("operation", "text", false),
 					column("subject", "jsonb", false),
 					column("requested_approval", "jsonb", true),
+					column("matched_request_id", "text", true),
 					column("decision_id", "text", true),
 					column("result", "text", false),
 					column("approved", "boolean", false),

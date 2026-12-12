@@ -84,9 +84,10 @@ func verifyHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 					Kind:          string(record.Actor.Kind),
 					ProjectScoped: projectScoped,
 				},
-				Roles:          roleNames(record.Actor.Roles),
-				Approval:       record.Approved,
-				VerificationID: string(record.ID),
+				Roles:            roleNames(record.Actor.Roles),
+				Approval:         record.Approved,
+				MatchedRequestID: string(record.MatchedRequestID),
+				VerificationID:   string(record.ID),
 			})
 		}),
 		"resource.report": handlerFunc(func(ctx context.Context, call ops.AuthorizedCall) (api.Result, error) {
@@ -95,6 +96,7 @@ func verifyHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				return api.Result{}, err
 			}
 			committed, err := deps.Reports.Report(ctx, verify.ReportCommand{
+				GitEvidence:    request.GitEvidence,
 				Scope:          call.Scope,
 				Service:        call.Principal,
 				SourceEventID:  request.SourceEventID,

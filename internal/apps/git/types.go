@@ -297,6 +297,7 @@ type ApproveRebaseRule struct {
 // RepositoryPolicy is one repository's ordered rules, optional resource
 // binding and approval options.
 type RepositoryPolicy struct {
+	Revision       string              `json:"revision,omitempty"`
 	Line           int                 `json:"line,omitempty"`
 	Name           string              `json:"name"`
 	ResourceID     string              `json:"resource_id,omitempty"`
@@ -307,6 +308,7 @@ type RepositoryPolicy struct {
 
 // Config is one parsed tenant git.conf.
 type Config struct {
+	Revision string
 	policies map[string]RepositoryPolicy
 	order    []string
 }
@@ -317,6 +319,7 @@ func (config Config) Policy(name string) (RepositoryPolicy, bool) {
 	if !ok {
 		return RepositoryPolicy{}, false
 	}
+	policy.Revision = config.Revision
 	return clonePolicy(policy), true
 }
 

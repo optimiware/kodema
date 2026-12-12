@@ -62,6 +62,7 @@ func buildMigrations() []Migration {
 		{Name: "0017_event_prefix.sql", SQL: eventPrefixMigration},
 		{Name: "0018_trigger_pending.sql", SQL: triggerPendingMigration},
 		{Name: "0019_budget_attribution.sql", SQL: "ALTER TABLE model_usage ADD COLUMN budget_charge JSONB;\nALTER TABLE budget_reservations ADD COLUMN budget_basis JSONB;\n"},
+		{Name: "0020_verified_request.sql", SQL: "ALTER TABLE verifications ADD COLUMN matched_request_id TEXT;\n"},
 	}
 }
 
@@ -155,7 +156,7 @@ func baselineSchemaDesign() store.Schema {
 		case "verifications":
 			cols := make([]store.Column, 0, len(tables[index].Columns))
 			for _, col := range tables[index].Columns {
-				if col.Name == "decision_id" {
+				if col.Name == "decision_id" || col.Name == "matched_request_id" {
 					continue
 				}
 				cols = append(cols, col)

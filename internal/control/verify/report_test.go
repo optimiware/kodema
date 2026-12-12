@@ -15,6 +15,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/receipt"
+	"github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/resource"
 	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -87,6 +88,60 @@ func reportCommand() verify.ReportCommand {
 		ResourceID:     testResourceID,
 		Operation:      resource.OperationGitRefUpdate,
 		Subject:        requiredSubject(),
+	}
+}
+
+type pairedVerifications map[verify.VerificationID]verify.Record
+
+func (p pairedVerifications) ReadVerification(_ context.Context, _ tenancy.Scope, key verify.VerificationID) (verify.Record, error) {
+	if r, ok := p[key]; ok {
+		return r, nil
+	}
+	return verify.Record{}, fault.New(fault.NotFound, "lost verification")
+}
+
+func TestProtectedUpdateRequiresBothVerificationLinks(t *testing.T) {
+	h := newReportHarness(t)
+	cfg := h.config()
+	actual := verificationRecord()
+	actual.Subject = gitReportSubject()
+	review := actual
+	review.ID = "verification-review"
+	review.Subject = gitReportSubject()
+	review.Subject.Fields[3].Value = "old"
+	review.Subject.Fields[4].Value = "reviewed"
+	review.RequestedApproval = request.Assignment{Kind: request.AssignmentRole, Role: tenancy.RoleReviewer}
+	review.MatchedRequestID = "review-1"
+	facts := pairedVerifications{actual.ID: actual}
+	cfg.Verifications = facts
+	reporter, err := verify.NewReporter(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := reportCommand()
+	command.Subject = actual.Subject
+	command.GitEvidence = &api.GitUpdateEvidence{ReviewedBase: "old", ReviewedCandidate: "reviewed", ApprovalRole: "reviewer", MatchedRequestID: "review-1", PolicyRevision: "policy-1", Mode: "disjoint", Equivalent: true, ApprovalVerificationID: string(review.ID), TestEvidence: "absent"}
+	if _, err := reporter.Report(t.Context(), command); err == nil {
+		t.Fatal("missing approval accepted")
+	}
+	other := review
+	other.Actor.ID = "other"
+	facts[review.ID] = other
+	if _, err := reporter.Report(t.Context(), command); err == nil {
+		t.Fatal("different actor accepted")
+	}
+	facts[review.ID] = review
+	if _, err := reporter.Report(t.Context(), command); err != nil {
+		t.Fatal(err)
+	}
+	var data struct {
+		Source string                `json:"source_event_id"`
+		Actor  string                `json:"actor_id"`
+		Effect string                `json:"effect_verification_id"`
+		Review api.GitUpdateEvidence `json:"git_evidence"`
+	}
+	if err := json.Unmarshal(h.reports.unitAt(0).Events[0].Data, &data); err != nil || data.Review != *command.GitEvidence || data.Source != command.SourceEventID || data.Actor != string(actual.Actor.ID) || data.Effect != string(actual.ID) {
+		t.Fatalf("unlinked event: %+v %v", data, err)
 	}
 }
 

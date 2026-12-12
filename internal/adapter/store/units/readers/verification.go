@@ -142,11 +142,16 @@ func verificationFromRow(row store.Row, scope tenancy.Scope) (verify.Record, err
 	if err != nil {
 		return verify.Record{}, err
 	}
+	matchedRequest, err := rowNullableString(row, "matched_request_id")
+	if err != nil {
+		return verify.Record{}, err
+	}
 	actor, err := verificationActor(row, rowScope, id.ExecutionID(executionText))
 	if err != nil {
 		return verify.Record{}, err
 	}
 	record := verify.Record{
+		MatchedRequestID:  id.ActionID(matchedRequest),
 		ID:                verify.VerificationID(verificationID),
 		Scope:             rowScope,
 		CallingService:    service.ServiceID(callingService),

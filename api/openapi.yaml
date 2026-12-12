@@ -8106,6 +8106,39 @@ components:
         work_ref:
           type: string
       type: object
+    GitUpdateEvidence:
+      additionalProperties: false
+      properties:
+        approval_role:
+          type: string
+        approval_verification_id:
+          type: string
+        decision_id:
+          type: string
+        equivalent:
+          type: boolean
+        matched_request_id:
+          type: string
+        mode:
+          type: string
+        policy_revision:
+          type: string
+        reviewed_base:
+          type: string
+        reviewed_candidate:
+          type: string
+        test_evidence:
+          type: string
+      required:
+        - approval_role
+        - approval_verification_id
+        - equivalent
+        - mode
+        - policy_revision
+        - reviewed_base
+        - reviewed_candidate
+        - test_evidence
+      type: object
     InboxItem:
       additionalProperties: false
       properties:
@@ -8800,6 +8833,8 @@ components:
       properties:
         event_type:
           type: string
+        git_evidence:
+          $ref: '#/components/schemas/GitUpdateEvidence'
         operation:
           type: string
         resource_id:
@@ -10955,6 +10990,8 @@ components:
       properties:
         approval:
           type: boolean
+        matched_request_id:
+          type: string
         principal:
           $ref: '#/components/schemas/VerifiedPrincipal'
         roles:

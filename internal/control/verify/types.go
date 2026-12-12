@@ -161,6 +161,7 @@ func (result Result) Valid() bool {
 // Record is the durable verification record. It never carries the forwarded
 // actor credential or a token.
 type Record struct {
+	MatchedRequestID  id.ActionID         `json:"matched_request_id,omitempty"`
 	ID                VerificationID      `json:"id"`
 	Scope             tenancy.Scope       `json:"scope"`
 	CallingService    service.ServiceID   `json:"calling_service"`
@@ -187,20 +188,21 @@ type Record struct {
 // lifecycle type resource.verified. (ReportingService, SourceEventID) is the
 // deduplication identity; a changed replay is refused.
 type ReportUnit struct {
-	Owner            tenancy.Scope             `json:"owner"`
-	ReportingService service.ServiceID         `json:"reporting_service"`
-	BindingID        resource.BindingID        `json:"binding_id"`
-	SourceEventID    string                    `json:"source_event_id"`
-	EventType        event.ReportType          `json:"event_type"`
-	VerificationID   VerificationID            `json:"verification_id"`
-	ResourceID       resource.ResourceID       `json:"resource_id"`
-	Operation        string                    `json:"operation"`
-	Subject          Subject                   `json:"subject"`
-	Receipt          receipt.Record            `json:"receipt"`
-	Audit            []event.Audit             `json:"audit"`
-	Events           []event.Envelope          `json:"events"`
-	Authority        []authorize.AuthorityRead `json:"authority"`
-	PostCommit       []event.PostCommitEffect  `json:"post_commit"`
+	ApprovalVerificationID VerificationID            `json:"approval_verification_id,omitempty"`
+	Owner                  tenancy.Scope             `json:"owner"`
+	ReportingService       service.ServiceID         `json:"reporting_service"`
+	BindingID              resource.BindingID        `json:"binding_id"`
+	SourceEventID          string                    `json:"source_event_id"`
+	EventType              event.ReportType          `json:"event_type"`
+	VerificationID         VerificationID            `json:"verification_id"`
+	ResourceID             resource.ResourceID       `json:"resource_id"`
+	Operation              string                    `json:"operation"`
+	Subject                Subject                   `json:"subject"`
+	Receipt                receipt.Record            `json:"receipt"`
+	Audit                  []event.Audit             `json:"audit"`
+	Events                 []event.Envelope          `json:"events"`
+	Authority              []authorize.AuthorityRead `json:"authority"`
+	PostCommit             []event.PostCommitEffect  `json:"post_commit"`
 }
 
 // ValidateEventType checks the report's binding-declared event type. The type

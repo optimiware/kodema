@@ -98,14 +98,18 @@ func validPrincipalKind(kind string) bool {
 // VerifyResponse is the verification fact response. It never echoes the
 // forwarded credential.
 type VerifyResponse struct {
-	Principal      VerifiedPrincipal `json:"principal"`
-	Roles          []string          `json:"roles,omitempty"`
-	Approval       bool              `json:"approval,omitempty"`
-	VerificationID string            `json:"verification_id"`
+	MatchedRequestID string            `json:"matched_request_id,omitempty"`
+	Principal        VerifiedPrincipal `json:"principal"`
+	Roles            []string          `json:"roles,omitempty"`
+	Approval         bool              `json:"approval,omitempty"`
+	VerificationID   string            `json:"verification_id"`
 }
 
 // Validate checks the verified principal, current roles and verification ID.
 func (response VerifyResponse) Validate() error {
+	if response.MatchedRequestID != "" && (!response.Approval || !validID(response.MatchedRequestID)) {
+		return invalid("invalid matched request")
+	}
 	if !validID(response.Principal.ID) {
 		return invalid("verified principal id is invalid")
 	}
@@ -126,21 +130,57 @@ func (response VerifyResponse) Validate() error {
 	return nil
 }
 
+// GitUpdateEvidence describes the review of a protected ref. The report's
+// subject and verification_id always describe the actual effect instead.
+type GitUpdateEvidence struct {
+	ReviewedBase           string `json:"reviewed_base"`
+	ReviewedCandidate      string `json:"reviewed_candidate"`
+	ApprovalVerificationID string `json:"approval_verification_id"`
+	ApprovalRole           string `json:"approval_role"`
+	DecisionID             string `json:"decision_id,omitempty"`
+	MatchedRequestID       string `json:"matched_request_id,omitempty"`
+	PolicyRevision         string `json:"policy_revision"`
+	Mode                   string `json:"mode"`
+	Equivalent             bool   `json:"equivalent"`
+	TestEvidence           string `json:"test_evidence"`
+}
+
+func (e GitUpdateEvidence) Validate() error {
+	if !validID(e.ApprovalVerificationID) || !validHumanRole(e.ApprovalRole) || e.PolicyRevision == "" || len(e.PolicyRevision) > 128 ||
+		e.ReviewedCandidate == "" || len(e.ReviewedCandidate) > 128 || len(e.ReviewedBase) > 128 ||
+		e.Mode != "exact" && e.Mode != "disjoint" || e.Equivalent != (e.Mode == "disjoint") || e.TestEvidence != "absent" {
+		return invalid("invalid protected Git update evidence")
+	}
+	if e.DecisionID != "" && (!validID(e.DecisionID) || e.MatchedRequestID != "") || e.MatchedRequestID != "" && !validID(e.MatchedRequestID) {
+		return invalid("invalid approval linkage")
+	}
+	return nil
+}
+
 // ReportRequest is the verified resource report input. Actor and execution
 // causation come from the verification record, never from this body, so the
 // schema has no principal, approval or credential field.
 type ReportRequest struct {
-	ResourceID     string  `json:"resource_id"`
-	SourceEventID  string  `json:"source_event_id"`
-	EventType      string  `json:"event_type"`
-	Operation      string  `json:"operation"`
-	VerificationID string  `json:"verification_id"`
-	Subject        Subject `json:"subject"`
+	GitEvidence    *GitUpdateEvidence `json:"git_evidence,omitempty"`
+	ResourceID     string             `json:"resource_id"`
+	SourceEventID  string             `json:"source_event_id"`
+	EventType      string             `json:"event_type"`
+	Operation      string             `json:"operation"`
+	VerificationID string             `json:"verification_id"`
+	Subject        Subject            `json:"subject"`
 }
 
 // Validate checks the resource, source event, declared report type, resource
 // operation, verification and typed subject.
 func (request ReportRequest) Validate() error {
+	if request.GitEvidence != nil {
+		if request.Operation != string(ResourceOperationGitRefUpdate) || request.EventType != "git.ref.updated" {
+			return invalid("Git evidence requires a ref update")
+		}
+		if err := request.GitEvidence.Validate(); err != nil {
+			return err
+		}
+	}
 	if !validID(request.ResourceID) {
 		return invalid("resource_id is invalid")
 	}

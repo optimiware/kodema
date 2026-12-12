@@ -61,20 +61,34 @@ const (
 // JournalEntry is one durable receive-journal row. It never carries a
 // credential, token or forwarded actor material.
 type JournalEntry struct {
-	Version        int          `json:"version"`
-	ResourceID     string       `json:"resource_id"`
-	Repository     string       `json:"repository"`
-	Ref            string       `json:"ref"`
-	ExpectedBase   string       `json:"expected_base"`
-	Candidate      string       `json:"candidate"`
-	SourceEventID  string       `json:"source_event_id"`
-	VerificationID string       `json:"verification_id"`
-	State          JournalState `json:"state"`
-	At             time.Time    `json:"at"`
+	ActorID        string                 `json:"actor_id,omitempty"`
+	Evidence       *api.GitUpdateEvidence `json:"git_evidence,omitempty"`
+	Version        int                    `json:"version"`
+	ResourceID     string                 `json:"resource_id"`
+	Repository     string                 `json:"repository"`
+	Ref            string                 `json:"ref"`
+	ExpectedBase   string                 `json:"expected_base"`
+	Candidate      string                 `json:"candidate"`
+	SourceEventID  string                 `json:"source_event_id"`
+	VerificationID string                 `json:"verification_id"`
+	State          JournalState           `json:"state"`
+	At             time.Time              `json:"at"`
 }
 
 // Validate checks the versioned format, identity, ref, state and time.
 func (entry JournalEntry) Validate() error {
+	if entry.Evidence != nil {
+		if entry.ActorID == "" {
+			return fmt.Errorf("protected Git intent lacks actor")
+		}
+		if err := entry.Evidence.Validate(); err != nil {
+			return err
+		}
+		exact := entry.Evidence.Mode == "exact"
+		if exact != (entry.Evidence.ReviewedBase == entry.ExpectedBase && entry.Evidence.ReviewedCandidate == entry.Candidate) || exact != (entry.VerificationID == entry.Evidence.ApprovalVerificationID) {
+			return fmt.Errorf("journal approval does not match update mode")
+		}
+	}
 	if entry.Version != JournalVersion {
 		return fmt.Errorf("journal version %d is not %d", entry.Version, JournalVersion)
 	}
@@ -162,6 +176,7 @@ func (entry JournalEntry) ReportRequest() (api.ReportRequest, error) {
 		return api.ReportRequest{}, fmt.Errorf("journal entry in state %q is not reportable", entry.State)
 	}
 	return api.ReportRequest{
+		GitEvidence:    entry.Evidence,
 		ResourceID:     entry.ResourceID,
 		SourceEventID:  entry.SourceEventID,
 		EventType:      "git.ref.updated",

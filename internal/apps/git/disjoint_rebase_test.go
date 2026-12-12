@@ -467,12 +467,16 @@ func (v *shellMirrorVerifier) Verify(_ context.Context, req api.VerifyRequest) (
 		subject:    req.Subject,
 		approved:   approved,
 	}
-	return api.VerifyResponse{
+	response := api.VerifyResponse{
 		Principal:      entry.principal,
 		Roles:          append([]string(nil), entry.roles...),
 		VerificationID: verID,
 		Approval:       approved,
-	}, nil
+	}
+	if approved {
+		response.MatchedRequestID = "review-1"
+	}
+	return response, nil
 }
 
 func (v *shellMirrorVerifier) Report(_ context.Context, req api.ReportRequest) (api.ReportResponse, error) {
@@ -664,6 +668,46 @@ repo shop/web
 `
 
 func TestDisjointRebaseRealGitAcceptsAndRefuses(t *testing.T) {
+	t.Run("recover disjoint update after native ref commit before report", func(t *testing.T) {
+		h := newRealRepoHarness(t, disjointPolicyConf)
+		h.writeFile("base", []byte("base\n"), 0o644)
+		base := h.commitAll("base")
+		h.pushRef("HEAD", testRef)
+		runGitIn(t, h.workPath, "checkout", "-q", "-b", "work")
+		h.writeFile("feature", []byte("change\n"), 0o644)
+		reviewed := h.commitAll("reviewed")
+		h.pushRef("HEAD", "refs/heads/work/approved")
+		runGitIn(t, h.workPath, "checkout", "-q", "main")
+		h.writeFile("other", []byte("advance\n"), 0o644)
+		moved := h.commitAll("advance")
+		h.pushRef("HEAD", testRef)
+		runGitIn(t, h.workPath, "checkout", "-q", "work")
+		runGitIn(t, h.workPath, "rebase", "-q", "main")
+		applied := strings.TrimSpace(runGitIn(t, h.workPath, "rev-parse", "HEAD"))
+		h.pushRef("HEAD", "refs/heads/work/rebased")
+		h.verifier.grantApproval("exec-1", testResourceID, testRef, base, reviewed, "reviewer")
+		entry, err := h.service.Prepare(t.Context(), git.UpdateRequest{Repository: "shop/web", ResourceID: testResourceID, Ref: testRef, ExpectedBase: moved, Candidate: applied, ApprovedBase: base, ApprovedCandidate: reviewed, ActorCredential: "exec-1", SourceEventID: h.nextEventID()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Native Git commits the actual pair, then the hook is lost.
+		h.pushRef("HEAD", testRef)
+		for range 2 {
+			got, err := h.service.Recover(t.Context(), entry.SourceEventID)
+			if err != nil || !got.Reported {
+				t.Fatalf("recovery: %+v %v", got, err)
+			}
+		}
+		if len(h.verifier.reports) != 1 || len(h.verifier.verifies) != 2 {
+			t.Fatalf("duplicate effect or report: %+v", h.verifier.reports)
+		}
+		report := h.verifier.reports[0]
+		e := report.GitEvidence
+		actual := subjectFieldMap(report.Subject)
+		if e == nil || e.ApprovalVerificationID == report.VerificationID || e.MatchedRequestID != "review-1" || e.ReviewedBase != base || e.ReviewedCandidate != reviewed || !e.Equivalent || e.Mode != "disjoint" || e.PolicyRevision == "" || e.TestEvidence != "absent" || actual["candidate"] != applied || actual["expected_base"] != moved || entry.ActorID == "" {
+			t.Fatalf("incomplete review trail: %+v %+v", report, e)
+		}
+	})
 	t.Run("strict mode without option approve-rebase rejects rebased push even with push options", func(t *testing.T) {
 		h := newRealRepoHarness(t, strictPolicyConf)
 		h.writeFile("base.txt", []byte("base\n"), 0o644)
