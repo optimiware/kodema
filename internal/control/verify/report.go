@@ -234,7 +234,7 @@ func (reporter *Reporter) Report(ctx context.Context, command ReportCommand) (Re
 		}
 		if !approval.Approved || approval.Actor.ID != record.Actor.ID || approval.ExecutionID != record.ExecutionID ||
 			approval.RequestedApproval.String() != "role/"+evidence.ApprovalRole || string(approval.DecisionID) != evidence.DecisionID ||
-			string(approval.MatchedRequestID) != evidence.MatchedRequestID || evidence.DecisionID == "" && evidence.MatchedRequestID == "" ||
+			string(approval.MatchedRequestID) != evidence.MatchedRequestID ||
 			(evidence.Mode == "exact") != sameSubject(approval.Subject, record.Subject) {
 			return ReportResult{}, fault.New(fault.Forbidden, "Git review does not match the approved actor and update")
 		}

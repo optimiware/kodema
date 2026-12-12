@@ -160,7 +160,10 @@ func (e GitUpdateEvidence) Validate() error {
 		e.Mode == "disjoint" && e.AppliedCheckID != "" && e.AppliedCheckID == e.ReviewedCheckID {
 		return invalid("invalid candidate check evidence")
 	}
-	if e.DecisionID != "" && (!validID(e.DecisionID) || e.MatchedRequestID != "") || e.MatchedRequestID != "" && !validID(e.MatchedRequestID) {
+	// A protected intent must be reportable before the ref can move. The
+	// reporter requires either a cross-execution decision or a local request.
+	if (e.DecisionID == "") == (e.MatchedRequestID == "") ||
+		e.DecisionID != "" && !validID(e.DecisionID) || e.MatchedRequestID != "" && !validID(e.MatchedRequestID) {
 		return invalid("invalid approval linkage")
 	}
 	return nil

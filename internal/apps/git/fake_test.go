@@ -150,6 +150,7 @@ type verificationScript struct {
 	principal      api.VerifiedPrincipal
 	roles          []string
 	approval       bool
+	matchedRequest string
 	verificationID string
 	verifyErr      error
 }
@@ -166,6 +167,7 @@ func executionScript(principalID string) verificationScript {
 	return verificationScript{
 		principal:      api.VerifiedPrincipal{ID: principalID, Kind: "execution"},
 		approval:       true,
+		matchedRequest: "review-1",
 		verificationID: testVerificationID,
 	}
 }
@@ -218,12 +220,16 @@ func (verifier *fakeVerifier) Verify(_ context.Context, request api.VerifyReques
 	if script.verifyErr != nil {
 		return api.VerifyResponse{}, script.verifyErr
 	}
-	return api.VerifyResponse{
+	response := api.VerifyResponse{
 		Principal:      script.principal,
 		Roles:          append([]string(nil), script.roles...),
 		Approval:       script.approval,
 		VerificationID: script.verificationID,
-	}, nil
+	}
+	if script.approval && request.Approval != "" && request.DecisionID == "" {
+		response.MatchedRequestID = script.matchedRequest
+	}
+	return response, nil
 }
 
 func (verifier *fakeVerifier) Report(_ context.Context, request api.ReportRequest) (api.ReportResponse, error) {

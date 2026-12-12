@@ -110,12 +110,16 @@ func (v *httpShellVerifier) Verify(_ context.Context, req api.VerifyRequest) (ap
 		operation:  req.Operation,
 		subject:    req.Subject,
 	}
-	return api.VerifyResponse{
+	response := api.VerifyResponse{
 		Principal:      principal,
 		Roles:          roles,
 		VerificationID: verID,
 		Approval:       approved,
-	}, nil
+	}
+	if approved && req.DecisionID == "" {
+		response.MatchedRequestID = "review-1"
+	}
+	return response, nil
 }
 
 func (v *httpShellVerifier) Report(_ context.Context, req api.ReportRequest) (api.ReportResponse, error) {
