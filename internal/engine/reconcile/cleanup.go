@@ -468,12 +468,9 @@ func cleanupProgressEqual(persisted engine.Cleanup, state engine.CleanupState, w
 		persisted.LastError == lastError
 }
 
-// commitNeverStartedEvidence persists a never-started proof that terminal
-// cleanup obtained from the runtime. It is an evidence-only commit: the
-// terminal execution and action states, the failure, outputs and the cleanup
-// record are unchanged.
+// commitNeverStartedEvidence persists proof from Prepare or terminal cleanup
+// without changing the terminal outcome, outputs or cleanup record.
 func (e *Engine) commitNeverStartedEvidence(ctx context.Context, execution engine.Execution, action engine.Action, observation engine.Observation) error {
-	proof := observation
 	_, err := e.state.Commit(ctx, flow.Commit{
 		ExecutionID:              execution.ID,
 		ExpectedExecutionVersion: execution.Version,
@@ -482,7 +479,7 @@ func (e *Engine) commitNeverStartedEvidence(ctx context.Context, execution engin
 		ExpectedActionVersion:    action.Version,
 		NextActionState:          action.State,
 		Output:                   flow.OutputChange{Action: flow.OutputNone},
-		Observation:              &proof,
+		Observation:              &observation,
 		At:                       e.now(),
 	})
 	return err

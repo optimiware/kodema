@@ -1564,6 +1564,7 @@ func (s *Service) VerifyActiveClaim(
 
 // ReapExpired sweeps queued and running turns whose absolute deadline has
 // elapsed (or whose lease expired after max attempts). Does NOT require NATS.
+// A failed write does not block other lanes; return the count and first failure.
 func (s *Service) ReapExpired(ctx context.Context) (int, error) {
 	active, err := s.store.ListAllActiveTurns(ctx, 0)
 	if err != nil {
@@ -1571,20 +1572,27 @@ func (s *Service) ReapExpired(ctx context.Context) (int, error) {
 	}
 	now := s.clock.Now().UTC()
 	reaped := 0
+	var firstErr error
 	for _, t := range active {
-		if !now.Before(t.Deadline) {
-			if err := s.expireTurn(ctx, t, "deadline_expired", "turn exceeded hard deadline", now); err == nil {
-				reaped++
-			}
+		if err := ctx.Err(); err != nil {
+			return reaped, err
+		}
+		switch {
+		case !now.Before(t.Deadline):
+			err = s.expireTurn(ctx, t, "deadline_expired", "turn exceeded hard deadline", now)
+		case t.State == StateRunning && t.LeaseExpiresAt != nil && !now.Before(*t.LeaseExpiresAt) && t.Attempt >= s.maxAttempts:
+			err = s.expireTurn(ctx, t, "lease_expired", "turn lease expired after maximum attempts", now)
+		default:
 			continue
 		}
-		if t.State == StateRunning && t.LeaseExpiresAt != nil && !now.Before(*t.LeaseExpiresAt) && t.Attempt >= s.maxAttempts {
-			if err := s.expireTurn(ctx, t, "lease_expired", "turn lease expired after maximum attempts", now); err == nil {
-				reaped++
-			}
+		if err == nil {
+			reaped++
+		} else if class, _ := fault.ClassOf(err); class != fault.VersionConflict && firstErr == nil {
+			// A version conflict just means another writer advanced this turn.
+			firstErr = err
 		}
 	}
-	return reaped, nil
+	return reaped, firstErr
 }
 
 func (s *Service) expireTurn(ctx context.Context, current Turn, code, reason string, now time.Time) error {

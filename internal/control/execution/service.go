@@ -522,13 +522,9 @@ func convergedTransition(current engine.Execution, actionID id.ActionID) Transit
 		NextExecution:    current.State,
 		Replayed:         true,
 	}
-	for _, action := range current.Actions {
-		if action.ID != actionID {
-			continue
-		}
-		result.ActionVersion = action.Version
-		result.NextAction = action.State
-		break
+	if index := current.ActionIndex(actionID); index >= 0 {
+		result.ActionVersion = current.Actions[index].Version
+		result.NextAction = current.Actions[index].State
 	}
 	return result
 }
@@ -573,15 +569,6 @@ func (s *Service) Cancel(ctx context.Context, command CancelCommand) (Transition
 			fmt.Sprintf("execution %q is at version %d, expected %d", command.ExecutionID, current.Version, command.ExpectedExecutionVersion),
 		)
 	}
-	actionVersion := uint64(0)
-	if commit.ActionID != "" {
-		for _, action := range current.Actions {
-			if action.ID == commit.ActionID {
-				actionVersion = action.Version
-				break
-			}
-		}
-	}
 	record, err := s.buildReceipt(
 		command.Scope, command.Actor.ID, string(op.Name), command.CallerKey,
 		command.Content, at, command.ExecutionID, nil,
@@ -615,7 +602,7 @@ func (s *Service) Cancel(ctx context.Context, command CancelCommand) (Transition
 		Owner:                    command.Scope,
 		ExecutionID:              command.ExecutionID,
 		ExpectedExecutionVersion: current.Version,
-		ExpectedActionVersion:    actionVersion,
+		ExpectedActionVersion:    commit.ExpectedActionVersion,
 		Commit:                   *commit,
 		Receipt:                  record,
 		Audit:                    []event.Audit{audit},
@@ -651,17 +638,9 @@ func (s *Service) StageOutputs(ctx context.Context, command OutputsCommand) (Tra
 	if err != nil {
 		return TransitionResult{}, err
 	}
-	index := -1
-	for position, action := range current.Actions {
-		if action.ID == command.ActionID {
-			index = position
-			break
-		}
-	}
-	if index < 0 {
+	if current.ActionIndex(command.ActionID) < 0 {
 		return TransitionResult{}, fault.New(fault.InvalidInput, fmt.Sprintf("action %q is not part of the execution", command.ActionID))
 	}
-	action := current.Actions[index]
 	at := s.clock.Now()
 	_, commit, err := flow.Reduce(current, flow.OutputFact{
 		ExecutionID: command.ExecutionID,
@@ -683,7 +662,6 @@ func (s *Service) StageOutputs(ctx context.Context, command OutputsCommand) (Tra
 			fmt.Sprintf("execution %q is at version %d, expected %d", command.ExecutionID, current.Version, command.ExpectedExecutionVersion),
 		)
 	}
-	actionVersion := action.Version
 	content := command.Content
 	if len(content.Bytes) == 0 && content.MediaType == "" {
 		encoded, err := json.Marshal(command.Outputs)
@@ -727,7 +705,7 @@ func (s *Service) StageOutputs(ctx context.Context, command OutputsCommand) (Tra
 		Owner:                    command.Scope,
 		ExecutionID:              command.ExecutionID,
 		ExpectedExecutionVersion: current.Version,
-		ExpectedActionVersion:    actionVersion,
+		ExpectedActionVersion:    commit.ExpectedActionVersion,
 		Commit:                   *commit,
 		Receipt:                  record,
 		Audit:                    []event.Audit{audit},

@@ -3,19 +3,9 @@ package reconcile
 // A Prepare call is an external effect that happens after the issued launch
 // marker is durable and before Start is requested. The invocation that performed
 // it is the only place that knows whether that exact attempt ever called Start.
-// When a concurrent cancellation, expiry or workspace loss wins the commit
-// boundary while Prepare is in flight, the invocation must persist affirmative
-// NeverStarted evidence for its identity before terminal cleanup may remove
-// anything. The proof is never inferred from a cancelled execution, an issued
-// launch marker, Job absence or an empty pod list: a reconstructed engine that
-// sees only those values stays uncertain.
-//
-// The witness is one evidence-only compare-and-commit on the existing versioned
-// payload. It preserves the winning execution/action states, the failure or
-// timeout diagnostic, outputs, credential revocation, the persisted deadline and
-// the cleanup attribution; it writes only the observation. A competing cleanup
-// commit is handled by bounded reload/revalidation, so the local knowledge is
-// retried onto the fresh revision instead of being dropped.
+// If the attempt expires or loses to a terminal transition during Prepare,
+// persist that knowledge for cleanup. A reconstructed engine cannot infer
+// nonexecution from cancellation, an issued marker or an absent workload.
 
 import (
 	"context"
@@ -24,7 +14,6 @@ import (
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/flow"
 	"github.com/optimiware/kodema/internal/fault"
-	"github.com/optimiware/kodema/internal/id"
 )
 
 // prepareCancelNeverStartedProof is the affirmative evidence emitted by the
@@ -37,83 +26,55 @@ const prepareCancelNeverStartedProof = "preparation completed without a start re
 // commit after competing version conflicts.
 const maxPrepareWitnessAttempts = 4
 
-// failPrepareAttempt settles a failed Prepare for the exact issued attempt. A
-// concurrent terminal fact may already have won while Prepare was in flight; in
-// that case the failure must not overwrite the winner and the invocation must
-// still persist its locally known nonexecution proof. Version conflicts are
-// retried from a fresh read.
-func (e *Engine) failPrepareAttempt(ctx context.Context, executionID id.ExecutionID, index int, identity EffectIdentity, cause error) (bool, bool, error) {
+// finishPrepare rechecks the exact issued attempt after Prepare and on every
+// commit conflict. Only commits made before Start are safe to retry here.
+func (e *Engine) finishPrepare(ctx context.Context, index int, identity EffectIdentity, prepareErr error) (bool, bool, error) {
 	var lastErr error
 	for range maxPrepareWitnessAttempts {
 		if err := ctx.Err(); err != nil {
 			return false, false, err
 		}
-		current, err := e.state.Load(ctx, executionID)
+		current, err := e.state.Load(ctx, identity.ExecutionID)
 		if err != nil {
+			if ctx.Err() != nil {
+				return false, false, ctx.Err()
+			}
 			return false, false, err
 		}
-		action, ok := engineActionAt(current, index)
-		if !ok {
+		if index < 0 || index >= len(current.Actions) {
 			return false, true, nil
 		}
-		if sameIssuedAttempt(current, index, identity) {
-			if _, _, err := e.failPreparation(ctx, current, action, "preparation_failed", cause); err != nil {
-				if !isVersionConflict(err) {
-					return false, false, err
-				}
-				lastErr = err
-				continue
-			}
+		action := current.Actions[index]
+		if action.Container == nil || action.Container.Launch.State != engine.LaunchIssued ||
+			identity.WorkloadID == "" || identity.IdempotencyKey == "" || effectIdentity(current.ID, action) != identity {
+			// A retired or replaced attempt cannot inherit this invocation's proof.
 			return true, false, nil
 		}
-		// The attempt is no longer the current issued attempt, so a terminal
-		// winner already settled it. Persist the witness instead of writing a
-		// preparation failure over that outcome.
-		return e.persistPrepareCancellationWitness(ctx, executionID, index, identity)
-	}
-	return false, false, lastErr
-}
 
-// persistPrepareCancellationWitness records the Start-less outcome of one exact
-// launch attempt after a terminal transition won the boundary. It re-reads the
-// authoritative state, matches execution, action, workload and launch key to the
-// invocation's identity, and commits nonempty NeverStarted evidence. A proof
-// that is already durable is left untouched, and an attempt that no longer
-// matches is never promoted.
-func (e *Engine) persistPrepareCancellationWitness(ctx context.Context, executionID id.ExecutionID, index int, identity EffectIdentity) (bool, bool, error) {
-	var lastErr error
-	for range maxPrepareWitnessAttempts {
-		if err := ctx.Err(); err != nil {
-			return false, false, err
-		}
-		current, err := e.state.Load(ctx, executionID)
-		if err != nil {
-			return false, false, err
-		}
-		action, ok := engineActionAt(current, index)
-		if !ok {
-			return false, true, nil
-		}
-		if prepareWitnessPersisted(action, identity) {
-			// The exact identity already carries its proof (for example after a
-			// retried pass); continue to the proof-driven cleanup.
-			return true, false, nil
-		}
-		if !prepareWitnessApplies(current, action, identity) {
-			// The loaded state no longer presents the same unstarted issued
-			// attempt, so this invocation must not claim its nonexecution.
-			// Reconcile re-reads the winner and decides from persisted state.
-			return true, false, nil
-		}
-		commit := prepareWitnessCommit(current, action, e.now())
-		if _, err := e.state.Commit(ctx, commit); err != nil {
-			if isVersionConflict(err) {
-				// A competing cleanup or transition commit changed a guarded
-				// row. Keep the local witness and revalidate it on the fresh
-				// revision.
-				lastErr = err
-				continue
+		switch {
+		case current.State.Terminal():
+			// Preserve the winner, even if Prepare itself failed.
+			if (action.State != engine.ActionCancelled && action.State != engine.ActionFailed) ||
+				action.Container.Observation.ProofOfNonexecution() {
+				return true, false, nil
 			}
+			err = e.commitNeverStartedEvidence(ctx, current, action, engine.NeverStarted(prepareCancelNeverStartedProof))
+		case current.State != engine.ExecutionRunning || current.CurrentAction != index || action.State != engine.ActionRunning:
+			return true, false, nil
+		case prepareErr != nil:
+			_, _, err = e.failPreparation(ctx, current, action, "preparation_failed", prepareErr)
+		default:
+			now := e.now()
+			if action.Deadline.IsZero() || now.Before(action.Deadline) {
+				return e.startPrepared(ctx, current, index, identity)
+			}
+			err = e.expirePrepared(ctx, current, action, now)
+		}
+		if isVersionConflict(err) {
+			lastErr = err
+			continue
+		}
+		if err != nil {
 			return false, false, err
 		}
 		return true, false, nil
@@ -121,78 +82,22 @@ func (e *Engine) persistPrepareCancellationWitness(ctx context.Context, executio
 	return false, false, lastErr
 }
 
-// prepareWitnessCommit builds the evidence-only commit of one witness. It keeps
-// the winning execution and action states and writes no failure, output,
-// deadline, credential or cleanup change, so the cancellation (or failure or
-// timeout) and its attribution are preserved byte for byte.
-func prepareWitnessCommit(execution engine.Execution, action engine.Action, at time.Time) flow.Commit {
-	proof := engine.NeverStarted(prepareCancelNeverStartedProof)
-	return flow.Commit{
-		ExecutionID:              execution.ID,
-		ExpectedExecutionVersion: execution.Version,
-		NextExecutionState:       execution.State,
-		ActionID:                 action.ID,
-		ExpectedActionVersion:    action.Version,
-		NextActionState:          action.State,
-		Output:                   flow.OutputChange{Action: flow.OutputNone},
-		Observation:              &proof,
-		At:                       at,
+// expirePrepared records timeout and proof atomically. The issued marker
+// normally requires a stop, but this invocation knows it never called Start.
+func (e *Engine) expirePrepared(ctx context.Context, execution engine.Execution, action engine.Action, at time.Time) error {
+	_, commit, err := flow.Reduce(execution, flow.ExpireFact{
+		ExecutionID: execution.ID,
+		ActionID:    action.ID,
+		At:          at,
+	})
+	if err != nil || commit == nil {
+		return err
 	}
-}
-
-// prepareWitnessApplies reports whether the loaded execution still presents the
-// exact issued identity of this invocation in a settled terminal shape, so the
-// invocation's local knowledge can be committed. A canceled or failed action
-// with the same workload and launch key is the only representable winner; a
-// running attempt can still issue Start, and any other identity is foreign.
-func prepareWitnessApplies(execution engine.Execution, action engine.Action, identity EffectIdentity) bool {
-	if !execution.State.Terminal() {
-		return false
-	}
-	if action.Container == nil || action.Container.Launch.State != engine.LaunchIssued {
-		return false
-	}
-	switch action.State {
-	case engine.ActionCancelled, engine.ActionFailed:
-	default:
-		return false
-	}
-	return prepareIdentityMatches(action, identity)
-}
-
-// prepareWitnessPersisted reports whether this exact identity already carries
-// affirmative nonexecution evidence, so a retried pass converges without a
-// redundant version bump.
-func prepareWitnessPersisted(action engine.Action, identity EffectIdentity) bool {
-	if action.Container == nil {
-		return false
-	}
-	if !prepareIdentityMatches(action, identity) {
-		return false
-	}
-	return action.Container.Observation.ProofOfNonexecution()
-}
-
-// prepareIdentityMatches binds the witness to the exact invocation: the same
-// action, stable workload identity and launch key. A reused or replaced attempt
-// is never eligible.
-func prepareIdentityMatches(action engine.Action, identity EffectIdentity) bool {
-	if action.ID != identity.ActionID || action.Container == nil {
-		return false
-	}
-	if identity.WorkloadID == "" || identity.IdempotencyKey == "" {
-		return false
-	}
-	return action.Container.WorkloadID == identity.WorkloadID &&
-		action.Container.Launch.IdempotencyKey == identity.IdempotencyKey
-}
-
-// engineActionAt returns one action by its stable position.
-func engineActionAt(execution engine.Execution, index int) (engine.Action, bool) {
-	if index < 0 || index >= len(execution.Actions) {
-		return engine.Action{}, false
-	}
-	return execution.Actions[index], true
+	proof := engine.NeverStarted("deadline reached before the start request was issued")
+	commit.Observation = &proof
+	commit.Stop = nil
+	_, err = e.state.Commit(ctx, *commit)
+	return err
 }
 
 func isVersionConflict(err error) bool {
