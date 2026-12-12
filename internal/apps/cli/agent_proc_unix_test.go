@@ -270,11 +270,14 @@ func TestStartAndStopDetachedAgentProcess(t *testing.T) {
 		t.Fatalf("log perm = %v (err=%v); want 0600", logInfo.Mode().Perm(), err)
 	}
 
-	if !agentProcessAlive(pid, "sleep") {
-		t.Fatalf("expected pid %d to be alive (exists=%v insp=%+v)", pid, pidExists(pid), inspectProcess(pid))
+	// Process inspection can briefly show the parent's argv during exec.
+	if err := waitUntilReady(t.Context(), 100, 10*time.Millisecond, time.Sleep, func() (bool, error) {
+		return agentProcessConfirmed(pid, "sleep"), nil
+	}); err != nil {
+		t.Fatalf("confirm pid %d: %v (inspection=%+v)", pid, err, inspectProcess(pid))
 	}
-	if !agentProcessConfirmed(pid, "sleep") {
-		t.Fatalf("expected pid %d to be confirmed", pid)
+	if !agentProcessAlive(pid, "sleep") {
+		t.Fatalf("expected confirmed pid %d to be alive", pid)
 	}
 	if agentProcessAlive(pid, "definitely-wrong-marker-xyz") {
 		t.Fatalf("agentProcessAlive matched wrong marker for pid %d", pid)
