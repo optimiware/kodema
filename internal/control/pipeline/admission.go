@@ -262,7 +262,6 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 		References:      request.Thread.References,
 		Metadata:        metadata,
 		CompletesThread: &completesThread,
-		SettlesThread:   cloneOptionalBool(parsed.settlesThread),
 		WritesWorkRef:   &writesWorkRef,
 		WorkOrder:       workOrder,
 	})
