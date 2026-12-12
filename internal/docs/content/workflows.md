@@ -125,7 +125,7 @@ Start by orchestrating tasks and pipelines interactively from your user harness 
 ## 7. Live monitoring, inbox waiting, and multi-action logs
 
 - **Stream project events:** `kodema events [--project <id>] [--type <type>...] [--since <cursor>] [--limit <n>] [--follow] [--output table|json]` reads committed events or live-streams decoded project events over `GET /api/v1/projects/{project}/events/stream` (`text/event-stream`, `Last-Event-ID` cursor resume, zero gaps/duplicates, NDJSON in `--follow --output json`).
-- **Project-wide watch:** `kodema watch --project <id> [--until request] [--output table|json]` prints an initial active snapshot (tasks, executions, pending inbox) and streams live transitions across the project. Pass `--until request` to exit 0 as soon as a pending assigned request or waiting task question needs human attention.
+- **Watch an execution or project:** `kodema watch <execution-id> [--until request] [--output table|json]` polls one execution until completion—or exits 0 immediately when an active unresolved request action pauses the execution if `--until request` is passed. `kodema watch --project <id> [--until request] [--output table|json]` prints an initial active snapshot (tasks, executions, pending inbox) and streams live transitions across the project, exiting 0 with `--until request` as soon as a pending assigned request or waiting task question needs human attention.
 - **Block until inbox work arrives:** `kodema inbox --wait [--project <id>] [--kind <kind>] [--output table|json]` exits immediately if an actionable item is already present, or waits on the live project event stream until an assigned request, waiting question, or failed task appears.
 - **Follow logs across actions:** `kodema logs --follow <execution-id>` (without `--action`) follows sequential container actions in order with `==> action <name> (<id>) <==` headers (or pure NDJSON with `--output json`), drains each completed action before advancing, skips non-container request actions, and pauses cleanly with a stderr status note if the execution waits on a `request` action. Pass `--action <name|id>` to follow one specific action.
 
@@ -133,6 +133,6 @@ Start by orchestrating tasks and pipelines interactively from your user harness 
 
 - Inspect status, `decision_id`, `model_usage`, and action diagnostics (including `OOMKilled` and cleanup status): `kodema inspect <execution-id>`
 - Read retained logs: `kodema logs <execution-id> --action <name> --stream stderr`
-- Follow a single execution to completion (with failed-action stderr tail): `kodema watch <execution-id>`
+- Follow a single execution to completion (with failed-action stderr tail) or until its next request gate: `kodema watch <execution-id> [--until request]`
 - Retry a failed open task (as Engineer or Operator): `kodema thread start <task-id>` (starts a fresh execution while preserving failed history).
 - Cancel work: `kodema cancel <execution-id>` or `kodema thread cancel <task-id>`.

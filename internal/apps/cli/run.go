@@ -527,9 +527,6 @@ func runWatch(ctx context.Context, config Config, args []string, ports Ports, de
 	if positionals[0] == "" {
 		return usage(ports.Err, "watch requires exactly one execution")
 	}
-	if seen["--until"] {
-		return usage(ports.Err, "--until is only supported for project-wide watch (omit <execution-id> and pass --project <id>)")
-	}
 	if ports.Client == nil {
 		return failure(ports.Err, fmt.Errorf("no public client is configured"))
 	}
@@ -600,6 +597,21 @@ func runWatch(ctx context.Context, config Config, args []string, ports Ports, de
 			fmt.Fprintf(ports.Err, "watch failed: execution status %s\n", status)
 			return ExitFailure
 		case "queued", "running":
+			if until == "request" {
+				var inspected inspectedExecution
+				if len(result.Body) > 0 && json.Unmarshal(result.Body, &inspected) == nil {
+					if waitingReq, waiting := activeWaitingRequestAction(inspected); waiting {
+						if format == OutputTable {
+							assignSuffix := ""
+							if strings.TrimSpace(waitingReq.Assignment) != "" {
+								assignSuffix = fmt.Sprintf(" (%s)", waitingReq.Assignment)
+							}
+							fmt.Fprintf(ports.Err, "watch stopped: waiting on request action %s%s\n", formatLogActionLabel(waitingReq), assignSuffix)
+						}
+						return ExitSuccess
+					}
+				}
+			}
 			ports.Sleep(watchInterval)
 		default:
 			return failure(ports.Err, fmt.Errorf("execution status %q is unknown", status))

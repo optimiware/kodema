@@ -525,6 +525,60 @@ func TestKodemaHelperUsesConfiguredTrustedOrigins(t *testing.T) {
 	}
 }
 
+func TestGitConfigureScopesCredentialToSelectedInstallation(t *testing.T) {
+	isolateUserConfig(t)
+	dir := t.TempDir()
+	configFile := filepath.Join(dir, "config.json")
+	config := `{"server_url":"https://previous.example","trusted_origins":["https://git.previous.example"]}`
+	if err := os.WriteFile(configFile, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tokenFile := filepath.Join(dir, "admin-token")
+	if err := os.WriteFile(tokenFile, []byte("local-test-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KODEMA_CONFIG", configFile)
+	t.Setenv("KODEMA_CA_FILE", "")
+	t.Setenv("KODEMA_CREDENTIAL_FILE", tokenFile)
+	const local = "https://127.0.0.1:8443"
+	t.Setenv("KODEMA_SERVER", local)
+
+	invoke := func(args ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), args, &stdout, &stderr, defaultCLIDeps()); code != 0 {
+			t.Fatalf("%v: exit %d, stderr=%q", args, code, stderr.String())
+		}
+		return stdout.String()
+	}
+
+	// A sourced stack environment overrides a previous installation's config.
+	printed := invoke("git", "configure", "--credential-file", tokenFile, "--global", "--print", "--output", "json")
+	var setup struct {
+		Origin string `json:"origin"`
+		Helper string `json:"helper"`
+	}
+	if err := json.Unmarshal([]byte(printed), &setup); err != nil {
+		t.Fatal(err)
+	}
+	if setup.Origin != local || !strings.Contains(setup.Helper, "--trusted-origin "+local+" git credential") {
+		t.Errorf("wrong origin in Git setup: %s", printed)
+	}
+
+	// Git can invoke the saved helper later, outside the stack environment.
+	t.Setenv("KODEMA_SERVER", "")
+	t.Setenv("KODEMA_CREDENTIAL_FILE", "")
+	get := func(target string) string {
+		return invoke("--credential-file", tokenFile, "--trusted-origin", local, "git", "credential", "get", target)
+	}
+	if get(local+"/git/shop.git") != "username=kodema\npassword=local-test-token\n" {
+		t.Error("helper did not return the local credential for the selected origin")
+	}
+	if get("https://git.previous.example/shop.git") != "" {
+		t.Error("helper returned the local credential for an origin from the saved config")
+	}
+}
+
 // TestKodemaHelperWithoutRegisteredOriginsReturnsNothing pins that the entry
 // never fabricates a trusted origin when no config or flag registers one.
 func TestKodemaHelperWithoutRegisteredOriginsReturnsNothing(t *testing.T) {

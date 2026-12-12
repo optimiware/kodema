@@ -41,23 +41,25 @@ func runGit(ctx context.Context, config Config, args []string, ports Ports, deps
 // With --print, it writes the exact git config commands without executing git.
 func runGitConfigure(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
 	var (
-		originFlag  string
-		caFileFlag  string
-		sessionFlag string
-		globalFlag  bool
-		localFlag   bool
-		printFlag   bool
-		outputFlag  string
+		originFlag         string
+		caFileFlag         string
+		credentialFileFlag string
+		sessionFlag        string
+		globalFlag         bool
+		localFlag          bool
+		printFlag          bool
+		outputFlag         string
 	)
 	spec := newArgSpec()
 	spec.stringFlag(&originFlag, "--origin")
 	spec.stringFlag(&caFileFlag, "--ca-file")
+	spec.stringFlag(&credentialFileFlag, "--credential-file")
 	spec.stringFlag(&sessionFlag, "--session", "--session-file")
 	spec.boolFlag(&globalFlag, "--global")
 	spec.boolFlag(&localFlag, "--local")
 	spec.boolFlag(&printFlag, "--print")
 	spec.stringFlag(&outputFlag, "--output")
-	positionals, _, err := spec.parse(args)
+	positionals, seen, err := spec.parse(args)
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
@@ -67,12 +69,40 @@ func runGitConfigure(ctx context.Context, config Config, args []string, ports Po
 	if globalFlag && localFlag {
 		return usage(ports.Err, "specify only one of --local or --global")
 	}
+	explicitCred := seen["--credential-file"] || deps.ExplicitCredentialFile
+	explicitSess := seen["--session"] || deps.ExplicitSessionFile
+	if explicitCred && explicitSess {
+		return usage(ports.Err, "specify only one of --credential-file or --session")
+	}
+	if !seen["--credential-file"] && deps.ExplicitCredentialFile {
+		credentialFileFlag = config.CredentialFile
+	}
+	if !seen["--session"] && deps.ExplicitSessionFile {
+		sessionFlag = config.SessionFile
+	}
+	// A missing path must not consume --print and turn a preview into a write.
+	missingPath := func(value string) bool {
+		value = strings.TrimSpace(value)
+		return value == "" || strings.HasPrefix(value, "--")
+	}
+	if explicitCred && missingPath(credentialFileFlag) {
+		return usage(ports.Err, "--credential-file requires a path")
+	}
+	if explicitSess && missingPath(sessionFlag) {
+		return usage(ports.Err, "--session requires a path")
+	}
+	if seen["--ca-file"] && missingPath(caFileFlag) {
+		return usage(ports.Err, "--ca-file requires a path")
+	}
 	format, err := resolveOutputFormat(outputFlag, config)
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
 
 	rawOrigin := strings.TrimSpace(originFlag)
+	if seen["--origin"] && rawOrigin == "" {
+		return usage(ports.Err, "--origin requires a URL")
+	}
 	if rawOrigin == "" && len(positionals) == 1 {
 		rawOrigin = strings.TrimSpace(positionals[0])
 	}
@@ -95,6 +125,7 @@ func runGitConfigure(ctx context.Context, config Config, args []string, ports Po
 	if caFile == "" {
 		caFile = strings.TrimSpace(config.CAFile)
 	}
+	credentialFile := strings.TrimSpace(credentialFileFlag)
 	sessionFile := strings.TrimSpace(sessionFlag)
 
 	scopeFlag := "--local"
@@ -113,6 +144,13 @@ func runGitConfigure(ctx context.Context, config Config, args []string, ports Po
 		}
 		caFile = absCAFile
 	}
+	if credentialFile != "" {
+		absCredentialFile, err := filepath.Abs(credentialFile)
+		if err != nil {
+			return failure(ports.Err, fmt.Errorf("cannot resolve credential file %q: %w", credentialFile, err))
+		}
+		credentialFile = absCredentialFile
+	}
 	if sessionFile != "" {
 		absSessionFile, err := filepath.Abs(sessionFile)
 		if err != nil {
@@ -120,7 +158,7 @@ func runGitConfigure(ctx context.Context, config Config, args []string, ports Po
 		}
 		sessionFile = absSessionFile
 	}
-	helperValue := buildGitCredentialHelper(binary, config.ServerURL, caFile, "", sessionFile, origin)
+	helperValue := buildGitCredentialHelper(binary, config.ServerURL, caFile, credentialFile, sessionFile, origin)
 
 	credentialKey := "credential." + origin + ".helper"
 	commands := [][]string{
@@ -139,6 +177,9 @@ func runGitConfigure(ctx context.Context, config Config, args []string, ports Po
 				"helper":   helperValue,
 				"ca_file":  caFile,
 				"commands": formatGitCommands(commands),
+			}
+			if credentialFile != "" {
+				payload["credential_file"] = credentialFile
 			}
 			if err := json.NewEncoder(ports.Out).Encode(payload); err != nil {
 				return failure(ports.Err, err)
@@ -166,6 +207,9 @@ func runGitConfigure(ctx context.Context, config Config, args []string, ports Po
 			"scope":   strings.TrimPrefix(scopeFlag, "--"),
 			"helper":  helperValue,
 			"ca_file": caFile,
+		}
+		if credentialFile != "" {
+			payload["credential_file"] = credentialFile
 		}
 		if err := json.NewEncoder(ports.Out).Encode(payload); err != nil {
 			return failure(ports.Err, err)

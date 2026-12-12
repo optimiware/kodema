@@ -215,7 +215,7 @@ kv://sha256:<hex>.
 Flags:
   --kind, -k <kind>         Frame kind: chat|prompt|agent|diff|ci|decision (default chat)
   --ref, --reference <uri>  Durable reference URI (repeatable, e.g. kv://sha256:...)
-  --mention <target>        Explicit mention target (repeatable, e.g. service/<id>)
+  --mention <target>        Explicit mention target (repeatable, e.g. service/<id>; @service/<id> mentions in body are also extracted)
   --meta <k=v>              Metadata key=value pair (repeatable)
   --stdin                   Read frame body from standard input
   --project, -p <id>        Project ID (defaults to KODEMA_PROJECT or 'kodema use')
@@ -1014,11 +1014,12 @@ Flags:
 		description: `Invokes execution.inspect once for <execution-id> and renders a human-readable summary and action table (or raw JSON with --output json).`,
 	},
 	"watch": {
-		usage:   "kodema watch <execution-id> [--output <table|json>]\n  kodema watch --project <id> [--until request] [--output <table|json>]",
+		usage:   "kodema watch <execution-id> [--until request] [--output <table|json>]\n  kodema watch --project <id> [--until request] [--output <table|json>]",
 		summary: "Watch one execution to completion or live-watch project events",
 		description: `With <execution-id>: polls execution.inspect until succeeded (exit 0) or failed/cancelled
 (exit 1), emitting snapshots only when version or action state changes and printing any
-failing container's stderr tail in table mode.
+failing container's stderr tail in table mode. Pass --until request to exit 0 as soon as
+the execution pauses on an active unresolved request action.
 
 With --project <id>: prints an initial snapshot of active threads, active executions, and
 pending inbox items, then streams live project transitions via the HTTP SSE event stream.
@@ -1027,7 +1028,7 @@ needs human attention.
 
 Flags:
   --project, -p <id>     Watch all threads, executions, and inbox events in <id>
-  --until request        Exit 0 when a pending assigned request or waiting question appears
+  --until request        Exit 0 when an active request action (single execution) or pending assigned request/waiting question (project-wide) appears
   --output <table|json>  Output format (NDJSON for project-wide watch)`,
 	},
 	"call": {
@@ -1059,7 +1060,7 @@ Server / installation subcommands:
   provision-repository  Initialize a repository and commit its default access rules`,
 	},
 	"git configure": {
-		usage:   "kodema git configure [--origin <https://...>] [--ca-file <path>] [--session <path>] [--local | --global] [--print]",
+		usage:   "kodema git configure [--origin <https://...>] [--ca-file <path>] [--credential-file <path> | --session <path>] [--local | --global] [--print]",
 		summary: "Configure Git credential helper and optional TLS CA for a Kodema origin",
 		description: `Configures Git's credential.<origin>.helper (clearing inherited helpers first)
 and optional http.<origin>.sslCAInfo for a Kodema Git origin. Defaults to --local
@@ -1067,12 +1068,13 @@ and optional http.<origin>.sslCAInfo for a Kodema Git origin. Defaults to --loca
 print the git config commands without executing them.
 
 Flags:
-  --origin <url>      Trusted Git origin (defaults to --trusted-origin or --server)
-  --ca-file <path>    PEM CA bundle file for http.<origin>.sslCAInfo and helper --ca-file
-  --session <path>    Optional session file passed to the credential helper
-  --local             Configure the current repository (default)
-  --global            Configure global Git settings (~/.gitconfig)
-  --print             Print git config commands without executing git`,
+  --origin <url>            Trusted Git origin (defaults to --trusted-origin or --server)
+  --ca-file <path>          PEM CA bundle file for http.<origin>.sslCAInfo and helper --ca-file
+  --credential-file <path>  Optional bearer token file passed to the credential helper
+  --session <path>          Optional session file passed to the credential helper
+  --local                   Configure the current repository (default)
+  --global                  Configure global Git settings (~/.gitconfig)
+  --print                   Print git config commands without executing git`,
 	},
 	"git credential": {
 		usage:   "kodema git credential <get|store|erase> [<url>]",
@@ -1092,7 +1094,7 @@ store and erase do nothing. A <url> argument replaces the request on standard
 input. Inside a container action Kodema configures it itself.
 
 Global Flags:
-  --trusted-origin <url>   Registered trusted Git HTTPS origin (repeatable)
+  --trusted-origin <url>   Trusted Git HTTPS origin (repeatable; replaces saved origins)
   --session <path>         Human session file ($KODEMA_SESSION)
   --ca-file <path>         PEM CA bundle for TLS trust ($KODEMA_CA_FILE)
   --server <url>           Kodema server URL (defaults to session api_url or default instance)`,

@@ -658,6 +658,92 @@ func TestRunGitConfigure(t *testing.T) {
 	if executed[0][1] != "--global" || executed[2][3] != "http.https://127.0.0.1:8443.sslCAInfo" {
 		t.Fatalf("executed git args = %v", executed)
 	}
+
+	t.Run("credential-file in print, json, and execute modes", func(t *testing.T) {
+		ports, out, errOut := testPorts(nil)
+		code := cli.RunWithDeps(context.Background(), cfg, []string{
+			"git", "configure", "--print", "--credential-file", "/tmp/admin-token",
+		}, ports, cli.CommandDeps{CommandPath: "/usr/local/bin/kodema"})
+		if code != cli.ExitSuccess {
+			t.Fatalf("git configure --print --credential-file exit=%d stderr=%q", code, errOut.String())
+		}
+		if !strings.Contains(out.String(), "--credential-file /tmp/admin-token") {
+			t.Fatalf("stdout missing --credential-file:\n%s", out.String())
+		}
+
+		ports, out, errOut = testPorts(nil)
+		code = cli.RunWithDeps(context.Background(), cfg, []string{
+			"git", "configure", "--print", "--credential-file", "/tmp/admin-token", "--output", "json",
+		}, ports, cli.CommandDeps{CommandPath: "/usr/local/bin/kodema"})
+		if code != cli.ExitSuccess {
+			t.Fatalf("git configure --print --output json exit=%d stderr=%q", code, errOut.String())
+		}
+		var printed map[string]any
+		if err := json.Unmarshal(out.Bytes(), &printed); err != nil {
+			t.Fatalf("json decode failed: %v (%q)", err, out.String())
+		}
+		if printed["credential_file"] != "/tmp/admin-token" {
+			t.Fatalf("printed credential_file = %v; want /tmp/admin-token", printed["credential_file"])
+		}
+		if helper, _ := printed["helper"].(string); !strings.Contains(helper, "--credential-file /tmp/admin-token") {
+			t.Fatalf("printed helper = %q; want --credential-file /tmp/admin-token", helper)
+		}
+
+		var ran [][]string
+		ports, out, errOut = testPorts(nil)
+		code = cli.RunWithDeps(context.Background(), cfg, []string{
+			"git", "configure", "--global", "--credential-file", "/tmp/admin-token", "--output", "json",
+		}, ports, cli.CommandDeps{
+			CommandPath: "/usr/local/bin/kodema",
+			GitConfig: func(_ context.Context, args []string) error {
+				ran = append(ran, append([]string(nil), args...))
+				return nil
+			},
+		})
+		if code != cli.ExitSuccess {
+			t.Fatalf("git configure --global --credential-file --output json exit=%d stderr=%q", code, errOut.String())
+		}
+		if len(ran) != 3 || !strings.Contains(ran[1][len(ran[1])-1], "--credential-file /tmp/admin-token") {
+			t.Fatalf("executed git args = %v", ran)
+		}
+		var applied map[string]any
+		if err := json.Unmarshal(out.Bytes(), &applied); err != nil {
+			t.Fatalf("applied json decode failed: %v (%q)", err, out.String())
+		}
+		if applied["credential_file"] != "/tmp/admin-token" {
+			t.Fatalf("applied credential_file = %v; want /tmp/admin-token", applied["credential_file"])
+		}
+	})
+
+	t.Run("missing file paths never turn --print into a write", func(t *testing.T) {
+		for _, flag := range []string{"--credential-file", "--session", "--session-file", "--ca-file"} {
+			ports, _, errOut := testPorts(nil)
+			code := cli.RunWithDeps(t.Context(), cfg, []string{
+				"git", "configure", "--global", flag, "--print",
+			}, ports, cli.CommandDeps{GitConfig: func(context.Context, []string) error {
+				t.Fatalf("git config ran with no value for %s", flag)
+				return nil
+			}})
+			if code != cli.ExitUsage || !strings.Contains(errOut.String(), "requires a path") {
+				t.Fatalf("%s: exit=%d stderr=%q; want missing path error", flag, code, errOut.String())
+			}
+		}
+	})
+
+	t.Run("rejects combining --credential-file with --session or --session-file", func(t *testing.T) {
+		for _, sessFlag := range []string{"--session", "--session-file"} {
+			ports, _, errOut := testPorts(nil)
+			code := cli.RunWithDeps(context.Background(), cfg, []string{
+				"git", "configure", "--print", "--credential-file", "/tmp/token", sessFlag, "/tmp/session.json",
+			}, ports, cli.CommandDeps{CommandPath: "/usr/local/bin/kodema"})
+			if code != cli.ExitUsage {
+				t.Fatalf("combining --credential-file and %s exit=%d; want ExitUsage (stderr=%q)", sessFlag, code, errOut.String())
+			}
+			if !strings.Contains(errOut.String(), "specify only one of --credential-file or --session") {
+				t.Fatalf("stderr = %q; want mutual exclusion message", errOut.String())
+			}
+		}
+	})
 }
 
 // TestRunCallDiscoveryAndErgonomics pins `kodema call --list`, `kodema call

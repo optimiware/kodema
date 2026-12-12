@@ -536,9 +536,12 @@ func parseReference(value string) (parsedReference, error) {
 		if !validTag(tag) {
 			return parsedReference{}, fault.New(fault.InvalidInput, "image reference tag is invalid")
 		}
-	}
-	if pinned && strings.Contains(path, ":") {
-		return parsedReference{}, fault.New(fault.InvalidInput, "image reference carries both a tag and a digest; use repository@sha256:<digest>")
+	} else if colon := strings.LastIndex(path, ":"); colon >= 0 {
+		tag = path[colon+1:]
+		path = path[:colon]
+		if !validTag(tag) {
+			return parsedReference{}, fault.New(fault.InvalidInput, "image reference tag is invalid")
+		}
 	}
 	if !validPath(path) {
 		return parsedReference{}, fault.New(fault.InvalidInput, "image reference repository path is invalid")

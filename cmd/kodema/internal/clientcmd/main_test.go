@@ -234,4 +234,57 @@ func TestGlobalFlagsAcceptedAfterSubcommand(t *testing.T) {
 	if strings.Join(gotArgs, "|") != strings.Join(wantRepoArgs, "|") {
 		t.Fatalf("repo create args = %v; want %v", gotArgs, wantRepoArgs)
 	}
+
+	// On git configure, --credential-file stays with git configure (alongside --ca-file
+	// and --session) so --print works even when the file does not exist on disk.
+	stdout.Reset()
+	stderr.Reset()
+	missingCred := filepath.Join(t.TempDir(), "not-created-yet.token")
+	missingCA := filepath.Join(t.TempDir(), "not-created-yet-ca.pem")
+	code = run(context.Background(), []string{
+		"git", "configure",
+		"--origin", "https://127.0.0.1:8443",
+		"--ca-file", missingCA,
+		"--credential-file", missingCred,
+		"--print",
+	}, &stdout, &stderr, deps)
+	if code != 0 {
+		t.Fatalf("git configure --print exit = %d; stderr=%s", code, stderr.String())
+	}
+	if gotConfig.CredentialFile != "" || gotConfig.CAFile != "" {
+		t.Fatalf("git configure unexpectedly hoisted files into global config: %+v", gotConfig)
+	}
+	wantGitCfgArgs := []string{
+		"git", "configure",
+		"--origin", "https://127.0.0.1:8443",
+		"--ca-file", missingCA,
+		"--credential-file", missingCred,
+		"--print",
+	}
+	if strings.Join(gotArgs, "|") != strings.Join(wantGitCfgArgs, "|") {
+		t.Fatalf("git configure args = %v; want %v", gotArgs, wantGitCfgArgs)
+	}
+
+	// End-to-end wiring check with real CLI dispatch: --print succeeds when neither
+	// --ca-file nor --credential-file exists on disk.
+	t.Setenv("KODEMA_CA_FILE", "")
+	t.Setenv("KODEMA_CREDENTIAL_FILE", "")
+	t.Setenv("KODEMA_SERVER", "")
+	t.Setenv("KODEMA_URL", "")
+	stdout.Reset()
+	stderr.Reset()
+	code = run(context.Background(), []string{
+		"git", "configure",
+		"--origin", "https://127.0.0.1:8443",
+		"--ca-file", missingCA,
+		"--credential-file", missingCred,
+		"--print",
+	}, &stdout, &stderr, defaultCLIDeps())
+	if code != 0 {
+		t.Fatalf("end-to-end git configure --print exit = %d; stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "--credential-file "+missingCred) ||
+		!strings.Contains(stdout.String(), "http.https://127.0.0.1:8443.sslCAInfo "+missingCA) {
+		t.Fatalf("end-to-end git configure --print output unexpected:\n%s", stdout.String())
+	}
 }

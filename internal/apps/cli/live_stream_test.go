@@ -725,3 +725,121 @@ func TestRunLogsFollowMultiActionAndRequestPause(t *testing.T) {
 		}
 	})
 }
+
+func TestRunWatchExecutionUntilRequest(t *testing.T) {
+	t.Run("table_exits_0_when_waiting_request_appears_with_stderr_note", func(t *testing.T) {
+		polls := 0
+		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			if inv.Operation != "execution.inspect" {
+				t.Fatalf("unexpected operation %s", inv.Operation)
+			}
+			polls++
+			var body []byte
+			if polls == 1 {
+				body, _ = json.Marshal(map[string]any{
+					"execution_id": "exec-req-1", "state": "running", "version": 1, "current_action": 0,
+					"actions": []map[string]any{
+						{"action_id": "act-1", "index": 0, "name": "build", "kind": "container", "state": "running", "version": 1},
+						{"action_id": "act-2", "index": 1, "name": "review", "kind": "request", "state": "pending", "version": 1, "assignment": "role/reviewer"},
+					},
+				})
+			} else {
+				body, _ = json.Marshal(map[string]any{
+					"execution_id": "exec-req-1", "state": "running", "version": 2, "current_action": 1,
+					"actions": []map[string]any{
+						{"action_id": "act-1", "index": 0, "name": "build", "kind": "container", "state": "succeeded", "version": 2},
+						{"action_id": "act-2", "index": 1, "name": "review", "kind": "request", "state": "running", "version": 2, "assignment": "role/reviewer"},
+					},
+				})
+			}
+			return api.Result{Operation: inv.Operation, Body: body}, nil
+		}}
+		ports, out, errOut := testPorts(transport)
+		ports.Sleep = func(time.Duration) {}
+		cfg := testConfig()
+		cfg.Output = cli.OutputTable
+		code := cli.Run(context.Background(), cfg, []string{"watch", "exec-req-1", "--until", "request"}, ports)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; want 0 (stderr=%q)", code, errOut.String())
+		}
+		if polls != 2 {
+			t.Fatalf("polls = %d; want 2", polls)
+		}
+		if !strings.Contains(errOut.String(), "review (act-2)") || !strings.Contains(errOut.String(), "role/reviewer") {
+			t.Fatalf("stderr = %q; want concise waiting request note", errOut.String())
+		}
+		if !strings.Contains(out.String(), "exec-req-1") {
+			t.Fatalf("stdout missing execution snapshot:\n%s", out.String())
+		}
+	})
+
+	t.Run("json_exits_0_with_pure_json_stdout_and_no_stderr_noise", func(t *testing.T) {
+		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			body, _ := json.Marshal(map[string]any{
+				"execution_id": "exec-req-json", "state": "running", "version": 2, "current_action": 1,
+				"actions": []map[string]any{
+					{"action_id": "act-1", "index": 0, "name": "build", "kind": "container", "state": "succeeded", "version": 2},
+					{"action_id": "act-2", "index": 1, "name": "approve", "kind": "request", "state": "waiting", "version": 2, "assignment": "role/operator"},
+				},
+			})
+			return api.Result{Operation: inv.Operation, Body: body}, nil
+		}}
+		ports, out, errOut := testPorts(transport)
+		ports.Sleep = func(time.Duration) {}
+		code := cli.Run(context.Background(), testConfig(), []string{"watch", "exec-req-json", "--until", "request", "--output", "json"}, ports)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; want 0 (stderr=%q)", code, errOut.String())
+		}
+		if errOut.String() != "" {
+			t.Fatalf("stderr = %q; want empty in JSON mode", errOut.String())
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+			t.Fatalf("stdout is not pure JSON: %v (%q)", err, out.String())
+		}
+		if decoded["execution_id"] != "exec-req-json" {
+			t.Fatalf("decoded execution_id = %v; want exec-req-json", decoded["execution_id"])
+		}
+	})
+
+	t.Run("succeeds_without_request_exits_0", func(t *testing.T) {
+		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			body, _ := json.Marshal(map[string]any{
+				"execution_id": "exec-ok", "state": "succeeded", "version": 2, "current_action": -1,
+				"actions": []map[string]any{
+					{"action_id": "act-1", "index": 0, "name": "build", "kind": "container", "state": "succeeded", "version": 2},
+				},
+			})
+			return api.Result{Operation: inv.Operation, Body: body}, nil
+		}}
+		ports, _, errOut := testPorts(transport)
+		code := cli.Run(context.Background(), testConfig(), []string{"watch", "exec-ok", "--until", "request"}, ports)
+		if code != cli.ExitSuccess {
+			t.Fatalf("exit = %d; want 0 (stderr=%q)", code, errOut.String())
+		}
+	})
+
+	t.Run("failed_and_cancelled_still_exit_1", func(t *testing.T) {
+		for _, terminal := range []string{"failed", "cancelled"} {
+			t.Run(terminal, func(t *testing.T) {
+				transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+					body, _ := json.Marshal(map[string]any{
+						"execution_id": "exec-term", "state": terminal, "version": 3, "current_action": -1,
+						"actions": []map[string]any{
+							{"action_id": "act-1", "index": 0, "name": "build", "kind": "container", "state": terminal, "version": 3},
+						},
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				}}
+				ports, _, errOut := testPorts(transport)
+				code := cli.Run(context.Background(), testConfig(), []string{"watch", "exec-term", "--until", "request", "--output", "json"}, ports)
+				if code != cli.ExitFailure {
+					t.Fatalf("status=%s exit = %d; want 1 (stderr=%q)", terminal, code, errOut.String())
+				}
+				if !strings.Contains(errOut.String(), "watch failed: execution status "+terminal) {
+					t.Fatalf("stderr = %q; want terminal failure message", errOut.String())
+				}
+			})
+		}
+	})
+}

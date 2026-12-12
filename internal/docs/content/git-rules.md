@@ -131,4 +131,12 @@ Configure a workstation to authenticate with your `kodema login` session (never 
 kodema git configure --origin https://<kodema-git-host> --global
 ```
 
+After sourcing the `env.sh` printed by `kodema up`, use the stack's CA and token file for its HTTPS origin:
+
+```sh
+kodema git configure --origin "$KODEMA_SERVER" --credential-file "$KODEMA_CREDENTIAL_FILE" --global
+```
+
+Git stores the file paths, not the token. The helper's explicit `--trusted-origin` list replaces any saved origins, so the token is scoped to this stack. Add `--print` to preview the commands.
+
 Inside container actions, Kodema configures the credential helper and CA automatically whenever `KODEMA_GIT_URL` is set.

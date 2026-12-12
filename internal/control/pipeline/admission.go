@@ -611,7 +611,7 @@ func resolverFault(action id.ActionName, image string, err error) error {
 
 func repositoryOf(reference string) string {
 	if before, _, ok := strings.Cut(reference, "@"); ok {
-		return before
+		reference = before
 	}
 	slash := strings.LastIndex(reference, "/")
 	colon := strings.LastIndex(reference, ":")
