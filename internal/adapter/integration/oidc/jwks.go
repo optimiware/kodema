@@ -6,7 +6,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rsa"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"math/big"
@@ -114,7 +113,9 @@ func (verifier *Verifier) runJWKSFlight(ctx context.Context, flight *jwksFlight)
 	keys, err := verifier.fetchJWKS(ctx)
 
 	verifier.mu.Lock()
-	if err == nil {
+	// A canceled flight may finish after its replacement. Only the current
+	// flight may publish keys or start the forced-refresh cooldown.
+	if verifier.inflight == flight && err == nil {
 		fetchedAt := verifier.config.Clock()
 		verifier.cache = &keySet{keys: keys, fetchedAt: fetchedAt}
 		if flight.force {
@@ -170,7 +171,7 @@ func (verifier *Verifier) fetchJWKS(ctx context.Context) (map[string]verificatio
 }
 
 type jwksDocument struct {
-	Keys []json.RawMessage `json:"keys"`
+	Keys []*jwk `json:"keys"`
 }
 
 type jwk struct {
@@ -195,16 +196,15 @@ func parseJWKS(body []byte) (map[string]verificationKey, error) {
 	if err := json.Unmarshal(body, &document); err != nil {
 		return nil, err
 	}
+	if document.Keys == nil {
+		return nil, errInvalidKey
+	}
 	keys := make(map[string]verificationKey, len(document.Keys))
-	for _, raw := range document.Keys {
-		var entry jwk
-		if err := json.Unmarshal(raw, &entry); err != nil {
-			return nil, err
+	for _, entry := range document.Keys {
+		if entry == nil {
+			return nil, errInvalidKey
 		}
-		if entry.Use != "" && entry.Use != "sig" {
-			continue
-		}
-		if entry.Kid == "" {
+		if entry.Kid == "" || (entry.Use != "" && entry.Use != "sig") {
 			continue
 		}
 		key, err := entry.verificationKey()
@@ -222,8 +222,12 @@ func parseJWKS(body []byte) (map[string]verificationKey, error) {
 func (entry jwk) verificationKey() (verificationKey, error) {
 	switch entry.Kty {
 	case "RSA":
-		modulus, err := decodeBigInt(entry.N)
-		if err != nil || modulus.Sign() <= 0 {
+		n, err := decodeJWKSValue(entry.N)
+		if err != nil {
+			return verificationKey{}, err
+		}
+		modulus := new(big.Int).SetBytes(n)
+		if modulus.Sign() == 0 {
 			return verificationKey{}, errInvalidKey
 		}
 		exponent, err := decodeExponent(entry.E)
@@ -264,17 +268,6 @@ func (entry jwk) verificationKey() (verificationKey, error) {
 	}
 }
 
-func decodeBigInt(value string) (*big.Int, error) {
-	decoded, err := decodeJWKSValue(value)
-	if err != nil {
-		return nil, err
-	}
-	if len(decoded) == 0 {
-		return nil, errInvalidKey
-	}
-	return new(big.Int).SetBytes(decoded), nil
-}
-
 // decodeCoordinate decodes one big-endian curve coordinate and drops its
 // leading zero octets, which carry no value: providers publish coordinates at
 // the field width, in minimal form or with extra zero padding.
@@ -282,9 +275,6 @@ func decodeCoordinate(value string) ([]byte, error) {
 	decoded, err := decodeJWKSValue(value)
 	if err != nil {
 		return nil, err
-	}
-	if len(decoded) == 0 {
-		return nil, errInvalidKey
 	}
 	return bytes.TrimLeft(decoded, "\x00"), nil
 }
@@ -294,7 +284,7 @@ func decodeExponent(value string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if len(decoded) == 0 || len(decoded) > 4 {
+	if len(decoded) > 4 {
 		return 0, errInvalidKey
 	}
 	exponent := 0
@@ -308,12 +298,9 @@ func decodeExponent(value string) (int, error) {
 }
 
 func decodeJWKSValue(value string) ([]byte, error) {
-	if value == "" {
+	decoded, err := decodeBase64URL(value)
+	if err != nil || len(decoded) == 0 {
 		return nil, errInvalidKey
 	}
-	decoded, err := base64.RawURLEncoding.DecodeString(value)
-	if err == nil {
-		return decoded, nil
-	}
-	return base64.URLEncoding.DecodeString(value)
+	return decoded, nil
 }
