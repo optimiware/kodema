@@ -49,6 +49,15 @@ func (s *Store) TryReserve(
 		return gateway.BudgetReservation{}, err
 	}
 
+	expired, err := snap.Expire(now)
+	if err != nil {
+		return gateway.BudgetReservation{}, err
+	}
+	if len(expired.Writes) > 0 {
+		if _, err := s.executeLocked(req.Scope, expired, false); err != nil {
+			return gateway.BudgetReservation{}, err
+		}
+	}
 	res, err := evaluate(snap)
 	if err != nil {
 		return gateway.BudgetReservation{}, err
@@ -233,6 +242,9 @@ func (s *Store) snapshotBudgetLocked(req gateway.AtomicReserveRequest, now time.
 			State:              "active",
 			LeaseExpiresAt:     leaseExp,
 		})
+		if basis := gateway.DecodeBudgetCharge(values["budget_basis"]); basis != nil {
+			activeRes[len(activeRes)-1].Basis = *basis
+		}
 	}
 	sort.Slice(activeRes, func(i, j int) bool {
 		return activeRes[i].ID < activeRes[j].ID

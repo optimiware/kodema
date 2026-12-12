@@ -57,6 +57,46 @@ func (c BudgetCharge) actual(usage api.ChatUsage) BudgetCharge {
 	return c
 }
 
+func (c BudgetCharge) uncertain() BudgetCharge {
+	c.Tokens = max(c.Tokens, ConservativeUnknownUsageTokens)
+	if c.Rate != nil {
+		c.Micros = max(c.Micros, priceMicros(*c.Rate, 0, 0, c.Tokens))
+	}
+	return c
+}
+
+// Expire converts abandoned calls on the first subsequent budget inspection.
+// The adapters hold their serialization locks while applying these writes
+// and evaluating the replacement snapshot. Legacy rows without attribution
+// stay chargeable rather than fabricating a provider or a principal.
+func (snap *BudgetUsageSnapshot) Expire(now time.Time) (store.Unit, error) {
+	var unit store.Unit
+	active := make([]BudgetReservation, 0, len(snap.ActiveReservations))
+	for _, r := range snap.ActiveReservations {
+		c := r.Basis
+		if r.LeaseExpiresAt.IsZero() || now.Before(r.LeaseExpiresAt) || c.Principal == "" || c.Model == "" || c.Upstream == "" {
+			active = append(active, r)
+			continue
+		}
+		c.Tokens = max(c.Tokens, r.ReservedTokens)
+		c.Micros = max(c.Micros, r.ReservedCostMicros)
+		c = c.uncertain()
+		record := UsageRecord{ID: UsageID(r.ID), Scope: r.Scope, ThreadID: r.ThreadID, ExecutionID: r.ExecutionID, ActionID: r.ActionID, TurnID: r.TurnID, PrincipalID: c.Principal, Model: c.Model, UpstreamModel: c.Upstream, Outcome: UsageUncertain, At: r.LeaseExpiresAt}
+		usage, err := record.Unit()
+		if err != nil {
+			return store.Unit{}, err
+		}
+		usage.Writes[0].Values["budget_charge"] = c.JSON()
+		unit.Writes = append(unit.Writes, store.Write{Table: store.BudgetReservationsTable, ID: r.ID,
+			Expect: map[string]any{"state": "active", "lease_expires_at": r.LeaseExpiresAt},
+			Values: map[string]any{"state": "abandoned", "updated_at": now}}, usage.Writes[0])
+		snap.Usage = append(snap.Usage, UsageSummaryRow{ID: r.ID, ThreadID: r.ThreadID, ExecutionID: r.ExecutionID, ActionID: r.ActionID, TurnID: r.TurnID,
+			Outcome: UsageUncertain, RecordedAt: r.LeaseExpiresAt, Model: c.Model, UpstreamModel: c.Upstream, Charge: &c})
+	}
+	snap.ActiveReservations = active
+	return unit, nil
+}
+
 // Renew never resurrects a lost lease. The durable hold continues to count
 // as an uncertain charge even when renewal or settlement cannot be recorded.
 func (h *BudgetHold) Renew(ctx context.Context, executor store.Executor) error {
@@ -126,10 +166,7 @@ func (h *BudgetHold) Settle(ctx context.Context, executor store.Executor, record
 	if record.UsageKnown {
 		charge = charge.actual(record.Usage)
 	} else {
-		charge.Tokens = max(charge.Tokens, ConservativeUnknownUsageTokens)
-		if charge.Rate != nil {
-			charge.Micros = max(charge.Micros, priceMicros(*charge.Rate, 0, 0, charge.Tokens))
-		}
+		charge = charge.uncertain()
 	}
 	unit.Writes[0].Values["budget_charge"] = charge.JSON()
 	// Older external reservation ports cannot join a store unit. Write usage
@@ -143,6 +180,16 @@ func (h *BudgetHold) Settle(ctx context.Context, executor store.Executor, record
 	}
 	unit.Writes = append(unit.Writes, store.Write{Table: store.BudgetReservationsTable, ID: r.ID, Expect: map[string]any{"state": "active"}, Values: map[string]any{"state": "reconciled", "updated_at": record.At}})
 	_, err = executor.Execute(ctx, r.Scope, unit)
+	if class, _ := fault.ClassOf(err); class == fault.VersionConflict {
+		// Expiry or a concurrent completion may have won. Never insert a
+		// second usage row; late measured counts replace the uncertain one.
+		if existing, readErr := executor.Read(ctx, r.Scope, store.ModelUsageTable, r.ID); readErr == nil && existing.Values["principal_id"] == string(record.PrincipalID) {
+			if record.UsageKnown {
+				return ReconcileBudgetUsage(ctx, executor, r.Scope, r.ID, record.Usage)
+			}
+			return nil
+		}
+	}
 	return err
 }
 

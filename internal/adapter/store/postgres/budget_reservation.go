@@ -66,8 +66,23 @@ func (s *Store) TryReserve(
 		return gateway.BudgetReservation{}, err
 	}
 
+	expired, err := snap.Expire(now)
+	if err != nil {
+		return gateway.BudgetReservation{}, err
+	}
+	for _, write := range expired.Writes {
+		if err := WriteRow(ctx, tx, req.Scope, write); err != nil {
+			return gateway.BudgetReservation{}, err
+		}
+	}
 	res, err := evaluate(snap)
 	if err != nil {
+		// Expiration reconciles earlier calls independently of this refusal.
+		if len(expired.Writes) > 0 {
+			if commitErr := tx.Commit(ctx); commitErr != nil {
+				return gateway.BudgetReservation{}, commitErr
+			}
+		}
 		return gateway.BudgetReservation{}, err
 	}
 	if !store.ValidIdentity(res.ID) {
@@ -352,7 +367,12 @@ func decodeBudgetReservationRow(scope tenancy.Scope, row store.Row) gateway.Budg
 	turnID, _ := row.Values["turn_id"].(string)
 	state, _ := row.Values["state"].(string)
 	leaseExp, _ := row.Values["lease_expires_at"].(time.Time)
+	var basis gateway.BudgetCharge
+	if decoded := gateway.DecodeBudgetCharge(row.Values["budget_basis"]); decoded != nil {
+		basis = *decoded
+	}
 	return gateway.BudgetReservation{
+		Basis:              basis,
 		ID:                 rowID,
 		Scope:              scope,
 		ThreadID:           id.ThreadID(threadID),

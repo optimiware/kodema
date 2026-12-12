@@ -438,6 +438,10 @@ func TestBudgetFallbackExpiryAndLateUsageOnPostgreSQL(t *testing.T) {
 	blocked()
 	now = now.Add(2 * gateway.DefaultBudgetReservationLease)
 	blocked()
+	charge, err := db.Read(ctx, scope, store.ModelUsageTable, "call-a")
+	if err != nil || charge.Values["outcome"] != "uncertain" || charge.Values["usage_known"] != false {
+		t.Fatalf("expired call lacks honest attribution: %+v %v", charge, err)
+	}
 	if err := h.Settle(ctx, db, gateway.UsageRecord{Scope: scope, PrincipalID: "agent", TurnID: "turn", Model: "m", UpstreamModel: "m", Outcome: gateway.UsageUncertain, At: now}); err != nil {
 		t.Fatal(err)
 	}
