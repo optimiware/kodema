@@ -5,6 +5,7 @@ import {
   createOptimisticFrameId,
   DeltaBatcher,
   KodemaClient,
+  listThreadTurns,
   postLivePulse,
   postThreadFrame,
   PresenceTracker,
@@ -15,6 +16,7 @@ import {
   type PresenceEntry,
   type ThreadFrame,
   type ThreadStreamEvent,
+  type TurnView,
 } from "../src/index.js";
 
 function streamFromText(text: string): ReadableStream<Uint8Array> {
@@ -131,6 +133,111 @@ describe("#140 Thread Room network helpers", () => {
     });
     assert.equal("ts" in (seenBody ?? {}), false, "server derives ts; must not send unknown field");
     assert.equal("author" in (seenBody ?? {}), false, "server derives author; must not send unknown field");
+  });
+
+  it("listThreadTurns sends no query string and applies activeOnly and limit client-side", async () => {
+    const requestedUrls: string[] = [];
+    const requestedMethods: Array<string | undefined> = [];
+
+    const makeTurn = (turnId: string, state: string, admissionSeq: number): TurnView => ({
+      turn_id: turnId,
+      thread_id: "tsk_42",
+      frame_id: `frm_${admissionSeq}`,
+      service_id: "coder",
+      invoked_by: "user:alice",
+      mode: "direct",
+      session_policy: "ephemeral",
+      state,
+      attempt: 1,
+      admission_seq: admissionSeq,
+      input_confirmed: true,
+      created_at: "2026-12-12T00:00:00Z",
+      updated_at: "2026-12-12T00:00:01Z",
+      deadline: "2026-12-12T00:05:00Z",
+      version: 1,
+    });
+
+    const serverTurns: TurnView[] = [
+      makeTurn("turn_1", "completed", 1),
+      makeTurn("turn_2", "running", 2),
+      makeTurn("turn_3", "cancelled", 3),
+      makeTurn("turn_4", "queued", 4),
+      makeTurn("turn_5", "failed", 5),
+      makeTurn("turn_6", "  RUNNING ", 6),
+      makeTurn("turn_7", "Queued", 7),
+      makeTurn("turn_8", "timed_out", 8),
+    ];
+
+    const client = new KodemaClient({
+      baseUrl: "https://127.0.0.1:8443",
+      getAccessToken: () => "tok_turns",
+      fetch: async (input, init) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        requestedMethods.push(init?.method);
+        assert.equal(
+          url.includes("?"),
+          false,
+          `registry GET /turns route must not carry a query string, got ${url}`,
+        );
+        return new Response(
+          JSON.stringify({
+            operation: "turn.list",
+            body: { turns: serverTurns },
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        );
+      },
+    });
+
+    // 1. activeOnly + limit: must request bare path with NO ? query string,
+    //    filter strictly to queued/running (case-insensitive trimmed), and preserve server order.
+    const activeAll = await listThreadTurns(client, "tsk_42", {
+      activeOnly: true,
+      limit: 50,
+    });
+    assert.equal(
+      requestedUrls[0],
+      "https://127.0.0.1:8443/api/v1/threads/tsk_42/turns",
+    );
+    assert.equal(requestedMethods[0], "GET");
+    assert.deepEqual(
+      activeAll.map((t) => t.turn_id),
+      ["turn_2", "turn_4", "turn_6", "turn_7"],
+    );
+
+    // 2. activeOnly + tight limit slices filtered turns cleanly in server order.
+    const activeLimited = await listThreadTurns(client, "tsk_42", {
+      activeOnly: true,
+      limit: 2,
+    });
+    assert.deepEqual(
+      activeLimited.map((t) => t.turn_id),
+      ["turn_2", "turn_4"],
+    );
+
+    // 3. limit without activeOnly slices full server list cleanly (including limit: 0).
+    const firstThree = await listThreadTurns(client, "tsk_42", { limit: 3 });
+    assert.deepEqual(
+      firstThree.map((t) => t.turn_id),
+      ["turn_1", "turn_2", "turn_3"],
+    );
+    const emptySlice = await listThreadTurns(client, "tsk_42", { limit: 0 });
+    assert.deepEqual(emptySlice, []);
+
+    // 4. Default options return full list preserving server order.
+    const allTurns = await listThreadTurns(client, "tsk_42");
+    assert.deepEqual(
+      allTurns.map((t) => t.turn_id),
+      serverTurns.map((t) => t.turn_id),
+    );
+    assert.equal(requestedUrls.length, 5);
+    for (const url of requestedUrls) {
+      assert.equal(url, "https://127.0.0.1:8443/api/v1/threads/tsk_42/turns");
+    }
   });
 
   it("streamThread yields frame, caught_up, live, live_overflow, settled, updates after_seq on reconnect, and stops on settled", async () => {

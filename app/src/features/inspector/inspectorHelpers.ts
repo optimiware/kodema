@@ -1,4 +1,8 @@
 import type { StreamEvent, components } from "@kodema/sdk";
+import {
+  getThreadRoleCapabilities,
+  type WhoamiLike,
+} from "../../lib/rbac.js";
 import { isSettledThreadState } from "../sidebar/sidebarState.js";
 
 export type ThreadReadResult = components["schemas"]["ThreadReadResult"];
@@ -392,4 +396,130 @@ export function openKvArtifactInInspector(
 ): void {
   onSelectKvUri(uri);
   onTabChange("artifacts");
+}
+
+export interface ResolvedPipelineName {
+  name: string;
+  rawId: string;
+  isResolved: boolean;
+}
+
+/**
+ * Resolves a raw pipeline ID (e.g. `pip-6f12...`) to its human-friendly name
+ * from the project's loaded pipeline summaries, preserving the raw ID for
+ * tooltips and copy actions.
+ */
+export function resolvePipelineDisplayName(
+  pipelineId: string | null | undefined,
+  pipelines?: readonly Pick<PipelineSummaryView, "pipeline_id" | "name">[],
+): ResolvedPipelineName | null {
+  const rawId = pipelineId?.trim();
+  if (!rawId) return null;
+  const match = pipelines?.find((p) => p.pipeline_id === rawId);
+  const friendly = match?.name?.trim();
+  if (friendly) {
+    return { name: friendly, rawId, isResolved: true };
+  }
+  return { name: rawId, rawId, isResolved: false };
+}
+
+const TERMINAL_EXECUTION_STATES = new Set([
+  "succeeded",
+  "completed",
+  "complete",
+  "done",
+  "failed",
+  "cancelled",
+  "canceled",
+  "timed_out",
+  "aborted",
+]);
+
+/**
+ * Returns true when an execution state string represents a finished terminal run.
+ */
+export function isTerminalExecutionState(
+  state: string | null | undefined,
+): boolean {
+  if (!state) return false;
+  return TERMINAL_EXECUTION_STATES.has(state.trim().toLowerCase());
+}
+
+export interface OverviewRunLabelResult {
+  label: "Active Run" | "Latest Run";
+  executionState: string | null;
+}
+
+/**
+ * Derives the Inspector Overview label for `taskDetail.current_execution` so
+ * settled threads or finished executions display `"Latest Run"` rather than a
+ * stale `"Active Run"` / `"Active Execution"` label.
+ */
+export function deriveOverviewRunLabel(args: {
+  threadState: string | null | undefined;
+  executionState?: string | null;
+  hasFailedThreadInbox?: boolean;
+}): OverviewRunLabelResult {
+  const settled = Boolean(
+    args.threadState && isSettledThreadState(args.threadState),
+  );
+  const knownState =
+    args.executionState?.trim() ||
+    (args.hasFailedThreadInbox ? "failed" : "");
+  const executionState = knownState || null;
+  const terminalExec = isTerminalExecutionState(executionState);
+  return {
+    label: settled || terminalExec ? "Latest Run" : "Active Run",
+    executionState,
+  };
+}
+
+export interface PipelineStartPermission {
+  allowed: boolean;
+  isRetryOnly: boolean;
+  disabledReason: string | null;
+}
+
+/**
+ * Derives whether the current principal may invoke `Start Pipeline` on an open
+ * thread (`admin`/`engineer` always; `operator` only to retry a failed latest run).
+ */
+export function getPipelineStartPermission(args: {
+  whoami: WhoamiLike | null | undefined;
+  projectId: string | null | undefined;
+  isFailedLatestRun: boolean;
+}): PipelineStartPermission {
+  if (!args.whoami) {
+    return { allowed: true, isRetryOnly: false, disabledReason: null };
+  }
+  const caps = getThreadRoleCapabilities(args.whoami, args.projectId);
+  if (caps.canStartPipeline) {
+    return { allowed: true, isRetryOnly: false, disabledReason: null };
+  }
+  if (caps.canRetryFailedRun) {
+    if (args.isFailedLatestRun) {
+      return { allowed: true, isRetryOnly: true, disabledReason: null };
+    }
+    return {
+      allowed: false,
+      isRetryOnly: true,
+      disabledReason:
+        "Starting a pipeline requires engineer role (operators may retry failed runs).",
+    };
+  }
+  return {
+    allowed: false,
+    isRetryOnly: false,
+    disabledReason: "Starting a pipeline requires engineer role.",
+  };
+}
+
+/**
+ * Returns true when a KV artifact MIME content type represents Markdown text.
+ */
+export function isMarkdownContentType(
+  contentType: string | null | undefined,
+): boolean {
+  if (!contentType) return false;
+  return contentType.trim().toLowerCase().includes("markdown");
 }

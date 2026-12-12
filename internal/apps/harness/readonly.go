@@ -3,6 +3,7 @@ package harness
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -171,7 +172,7 @@ func (w *ReadOnlyWorkspace) HasGitRepo() bool {
 
 // resolveConfined resolves relPath strictly inside w.realRoot, rejecting
 // absolute paths, "..", escaping symlinks, and .git internals (config, hooks,
-// credentials).
+// credentials), and returns the canonical path relative to w.realRoot.
 func (w *ReadOnlyWorkspace) resolveConfined(relPath string) (string, error) {
 	if w == nil || w.realRoot == "" {
 		return "", errors.New("no repository attached to this read-only turn")
@@ -205,7 +206,7 @@ func (w *ReadOnlyWorkspace) resolveConfined(relPath string) (string, error) {
 	if isForbiddenGitInternal(relReal) {
 		return "", fmt.Errorf("symlink %q targets forbidden git metadata", relPath)
 	}
-	return realTarget, nil
+	return relReal, nil
 }
 
 func isForbiddenGitInternal(rel string) bool {
@@ -213,17 +214,22 @@ func isForbiddenGitInternal(rel string) bool {
 	return norm == ".git" || strings.HasPrefix(norm, ".git/") || strings.Contains(norm, "/.git/") || strings.HasSuffix(norm, "/.git")
 }
 
-// ReadFile implements the allowlisted read_file tool with strict confinement
-// and byte bounding.
+// ReadFile implements the allowlisted read_file tool with strict kernel-enforced
+// root confinement (`os.OpenRoot`) and byte bounding.
 func (w *ReadOnlyWorkspace) ReadFile(relPath string, maxBytes int) (string, error) {
 	if maxBytes <= 0 || maxBytes > 256<<10 {
 		maxBytes = 64 << 10
 	}
-	target, err := w.resolveConfined(relPath)
+	relTarget, err := w.resolveConfined(relPath)
 	if err != nil {
 		return "", err
 	}
-	f, err := os.Open(target)
+	root, err := os.OpenRoot(w.realRoot)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(relTarget)
 	if err != nil {
 		return "", err
 	}
@@ -355,10 +361,11 @@ func (w *ReadOnlyWorkspace) GitLog(ctx context.Context, limit int) (string, erro
 	if rev == "" {
 		rev = "HEAD"
 	}
-	if !validReadOnlyGitRev(rev) {
-		return "", fmt.Errorf("invalid pinned git revision %q", rev)
+	commitSHA, err := w.resolveGitCommitSHA(ctx, rev)
+	if err != nil {
+		return "", fmt.Errorf("invalid pinned git revision %q: %w", rev, err)
 	}
-	return w.runSafeReadOnlyGit(ctx, "log", fmt.Sprintf("-n%d", limit), "--oneline", "--no-decorate", rev, "--")
+	return w.runSafeReadOnlyGit(ctx, "", "log", fmt.Sprintf("-n%d", limit), "--oneline", "--no-decorate", commitSHA, "--")
 }
 
 // GitDiff implements the allowlisted git_diff tool between two pinned commits
@@ -378,42 +385,71 @@ func (w *ReadOnlyWorkspace) GitDiff(ctx context.Context, baseRev, targetRev stri
 	if target == "" {
 		target = "HEAD"
 	}
-	if !validReadOnlyGitRev(target) {
-		return "", fmt.Errorf("invalid target git revision %q", target)
+	targetSHA, err := w.resolveGitCommitSHA(ctx, target)
+	if err != nil {
+		return "", fmt.Errorf("invalid target git revision %q: %w", target, err)
 	}
-	if base != "" && !validReadOnlyGitRev(base) {
-		return "", fmt.Errorf("invalid base git revision %q", base)
+	var baseSHA string
+	if base != "" {
+		baseSHA, err = w.resolveGitCommitSHA(ctx, base)
+		if err != nil {
+			return "", fmt.Errorf("invalid base git revision %q: %w", base, err)
+		}
 	}
 	if w.pinnedSHA != "" {
-		if !validReadOnlyGitRev(w.pinnedSHA) {
-			return "", fmt.Errorf("invalid pinned git revision %q", w.pinnedSHA)
+		pinnedSHA, err := w.resolveGitCommitSHA(ctx, w.pinnedSHA)
+		if err != nil {
+			return "", fmt.Errorf("invalid pinned git revision %q: %w", w.pinnedSHA, err)
 		}
-		if target != w.pinnedSHA {
-			if err := w.assertReachableFromPinned(ctx, target); err != nil {
+		if targetSHA != pinnedSHA {
+			if err := w.assertReachableFromPinned(ctx, targetSHA, pinnedSHA); err != nil {
 				return "", err
 			}
 		}
-		if base != "" && base != w.pinnedSHA {
-			if err := w.assertReachableFromPinned(ctx, base); err != nil {
+		if baseSHA != "" && baseSHA != pinnedSHA {
+			if err := w.assertReachableFromPinned(ctx, baseSHA, pinnedSHA); err != nil {
 				return "", err
 			}
 		}
 	}
-	if base == "" {
-		if _, err := w.runSafeReadOnlyGit(ctx, "rev-parse", "--verify", target+"~1^{commit}"); err == nil {
-			base = target + "~1"
+	if baseSHA == "" {
+		if parentSHA, err := w.resolveGitCommitSHA(ctx, targetSHA+"~1"); err == nil {
+			baseSHA = parentSHA
 		} else {
-			base = gitEmptyTreeHash
+			baseSHA = gitEmptyTreeHash
 		}
 	}
-	return w.runSafeReadOnlyGit(ctx, "diff", "--no-ext-diff", "--no-textconv", base, target, "--")
+	return w.runSafeReadOnlyGit(ctx, "", "diff", "--no-ext-diff", "--no-textconv", baseSHA, targetSHA, "--")
 }
 
-func (w *ReadOnlyWorkspace) assertReachableFromPinned(ctx context.Context, rev string) error {
-	if _, err := w.runSafeReadOnlyGit(ctx, "merge-base", "--is-ancestor", rev, w.pinnedSHA); err != nil {
-		return fmt.Errorf("git revision %q is outside pinned commit %q", rev, w.pinnedSHA)
+func (w *ReadOnlyWorkspace) assertReachableFromPinned(ctx context.Context, revSHA, pinnedSHA string) error {
+	if _, err := w.runSafeReadOnlyGit(ctx, "", "merge-base", "--is-ancestor", revSHA, pinnedSHA); err != nil {
+		return fmt.Errorf("git revision %q is outside pinned commit %q", revSHA, pinnedSHA)
 	}
 	return nil
+}
+
+// resolveGitCommitSHA resolves a validated Git revision expression strictly via
+// stdin to `git cat-file --batch-check` (so zero untrusted bytes ever enter git
+// argv), confirms the resolved object is a commit, and returns its canonical
+// lowercase hex SHA.
+func (w *ReadOnlyWorkspace) resolveGitCommitSHA(ctx context.Context, rev string) (string, error) {
+	if !validReadOnlyGitRev(rev) {
+		return "", fmt.Errorf("invalid git revision %q", rev)
+	}
+	out, err := w.runSafeReadOnlyGit(ctx, rev+"^{commit}\n", "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	if err != nil {
+		return "", err
+	}
+	fields := strings.Fields(strings.TrimSpace(out))
+	if len(fields) != 2 || fields[1] != "commit" {
+		return "", fmt.Errorf("revision %q is not a valid commit", rev)
+	}
+	rawBytes, err := hex.DecodeString(fields[0])
+	if err != nil || (len(rawBytes) != 20 && len(rawBytes) != 32) {
+		return "", fmt.Errorf("resolved object %q is not a valid commit SHA", fields[0])
+	}
+	return hex.EncodeToString(rawBytes), nil
 }
 
 // validReadOnlyGitRev validates a single commit/rev expression (e.g. SHA,
@@ -437,7 +473,7 @@ func validReadOnlyGitRev(value string) bool {
 	return true
 }
 
-func (w *ReadOnlyWorkspace) runSafeReadOnlyGit(ctx context.Context, gitArgs ...string) (string, error) {
+func (w *ReadOnlyWorkspace) runSafeReadOnlyGit(ctx context.Context, stdin string, gitArgs ...string) (string, error) {
 	args := append([]string{
 		"-C", w.realRoot,
 		"-c", "core.hooksPath=/dev/null",
@@ -447,6 +483,9 @@ func (w *ReadOnlyWorkspace) runSafeReadOnlyGit(ctx context.Context, gitArgs ...s
 		"-c", "protocol.ext.allow=never",
 	}, gitArgs...)
 	cmd := exec.CommandContext(ctx, "git", args...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	// Scrub ambient credentials and git config env vars so hooks/credentials
 	// from the host environment can never leak into read-only git commands.
 	cmd.Env = []string{

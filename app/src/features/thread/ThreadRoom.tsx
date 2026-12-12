@@ -14,6 +14,7 @@ import {
   type ThreadFrame,
   type ThreadTurnOutcome,
   type TurnView,
+  type components,
 } from "@kodema/sdk";
 import {
   AlertTriangle,
@@ -30,10 +31,13 @@ import {
   Hash,
   HelpCircle,
   Loader2,
+  Lock,
+  LogIn,
   MessageSquareText,
   RefreshCw,
   RotateCcw,
   Terminal,
+  User,
   X,
   XCircle,
 } from "lucide-react";
@@ -53,15 +57,14 @@ import {
   STANDARD_ROLE_MENTIONS,
   buildThreadPublishInput,
   classifyMentionHandle,
+  deriveComposerStrip,
+  filterAgentServiceHandles,
+  isAgentCapableService,
   parseComposerInput,
   type MentionOption,
   type ParsedComposerSubmission,
 } from "@/features/composer/composerHelpers";
-import {
-  ThreadComposer,
-  type ComposerActiveRunInfo,
-  type ComposerIdleRunInfo,
-} from "@/features/composer/ThreadComposer";
+import { ThreadComposer } from "@/features/composer/ThreadComposer";
 import { parseKvUri } from "@/features/inspector/kvUtils";
 import {
   isSettledThreadState,
@@ -69,6 +72,11 @@ import {
   type SidebarThreadItem,
 } from "@/features/sidebar/sidebarState";
 import { formatAuthorDisplay, isSamePrincipal } from "@/lib/authorDisplay";
+import {
+  canListProjectMemberships,
+  getThreadRoleCapabilities,
+  type WhoamiLike,
+} from "@/lib/rbac";
 import { cn } from "@/lib/utils";
 import { ExecutionRunCard } from "./ExecutionRunCard";
 import { MarkdownBody } from "./MarkdownBody";
@@ -95,12 +103,18 @@ import {
 } from "./threadState";
 import type { ActiveThreadState } from "./useActiveThread";
 
+type ExecutionAction = components["schemas"]["ExecutionAction"];
+
 export interface ThreadRoomProps {
   client: KodemaClient;
   projectId: string | null;
   task: SidebarThreadItem | null;
   activeThread: ActiveThreadState;
   currentPrincipalId: string;
+  whoami?: WhoamiLike | null;
+  connected?: boolean;
+  pipelineNameById?: ReadonlyMap<string, string>;
+  onOpenSettings?: () => void;
   onSelectKvRef: (kvUri: string) => void;
   onFramesChange?: (frames: readonly ThreadFrame[]) => void;
   onTaskMutated: () => void;
@@ -138,12 +152,21 @@ function normalizeMemberHandle(principalId: string): string {
   return `human/${trimmed}`;
 }
 
+function shortActionId(id: string): string {
+  if (id.length <= 16) return id;
+  return `${id.slice(0, 12)}…`;
+}
+
 export function ThreadRoom({
   client,
   projectId,
   task,
   activeThread,
   currentPrincipalId,
+  whoami,
+  connected,
+  pipelineNameById,
+  onOpenSettings,
   onSelectKvRef,
   onFramesChange,
   onTaskMutated,
@@ -158,6 +181,7 @@ export function ThreadRoom({
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [unreadBelowCount, setUnreadBelowCount] = useState(0);
   const [projectServices, setProjectServices] = useState<string[]>([]);
+  const [nonAgentServices, setNonAgentServices] = useState<string[]>([]);
   const [projectMembers, setProjectMembers] = useState<string[]>([]);
   const [projectRoles, setProjectRoles] = useState<string[]>([]);
 
@@ -186,6 +210,9 @@ export function ThreadRoom({
   const isNearBottomRef = useRef(true);
   isNearBottomRef.current = isNearBottom;
 
+  const onTaskMutatedRef = useRef(onTaskMutated);
+  onTaskMutatedRef.current = onTaskMutated;
+
   const isTypingRef = useRef(false);
   const lastTypingPulseAtRef = useRef(0);
   const typingIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -199,12 +226,16 @@ export function ThreadRoom({
   const isArchivedRef = useRef(isArchived);
   isArchivedRef.current = isArchived;
 
-  // Populate live `@` mention targets from enabled project services & project memberships
+  const roleCaps = useMemo(
+    () => (whoami ? getThreadRoleCapabilities(whoami, projectId) : null),
+    [whoami, projectId],
+  );
+
+  // Populate live `@` mention targets from enabled agent-capable project services
   useEffect(() => {
     if (!projectId) {
       setProjectServices([]);
-      setProjectMembers([]);
-      setProjectRoles([]);
+      setNonAgentServices([]);
       return;
     }
     const controller = new AbortController();
@@ -216,16 +247,33 @@ export function ThreadRoom({
           signal: controller.signal,
         });
         if (controller.signal.aborted) return;
-        const handles = (res.services ?? [])
-          .filter((svc) => svc.state === "enabled")
-          .map((svc) => `service/${svc.service_id}`);
-        setProjectServices(handles);
+        const allServices = res.services ?? [];
+        setProjectServices(filterAgentServiceHandles(allServices));
+        setNonAgentServices(
+          allServices
+            .filter((svc) => !isAgentCapableService(svc))
+            .map((svc) => `service/${svc.service_id}`.toLowerCase()),
+        );
       } catch {
         if (!controller.signal.aborted) {
           setProjectServices([]);
+          setNonAgentServices([]);
         }
       }
     };
+
+    void loadServices();
+    return () => controller.abort();
+  }, [client, projectId]);
+
+  // Populate project members & roles only when caller holds tenant-scoped membership.list authority
+  useEffect(() => {
+    if (!projectId || !canListProjectMemberships(whoami)) {
+      setProjectMembers([]);
+      setProjectRoles([]);
+      return;
+    }
+    const controller = new AbortController();
 
     const loadMemberships = async () => {
       try {
@@ -261,9 +309,9 @@ export function ThreadRoom({
       }
     };
 
-    void Promise.all([loadServices(), loadMemberships()]);
+    void loadMemberships();
     return () => controller.abort();
-  }, [client, projectId]);
+  }, [client, projectId, whoami]);
 
   // Reset thread-scoped UI state when switching threads
   useEffect(() => {
@@ -275,6 +323,7 @@ export function ThreadRoom({
     setComposerReplyMode("reply");
     setComposerNotice(null);
     setQuickRunBusy(false);
+    setWaitingRequestAction(null);
   }, [threadId]);
 
   // Notify parent (for Inspector KV artifact list) whenever frames update
@@ -495,6 +544,7 @@ export function ThreadRoom({
                 type: "SETTLED",
                 settled: evt.settled ?? { state: "settled" },
               });
+              onTaskMutatedRef.current();
               break;
           }
         }
@@ -599,15 +649,23 @@ export function ThreadRoom({
   const mentionParticipants = useMemo<MentionOption[]>(() => {
     const out: MentionOption[] = [];
     const seen = new Set<string>();
+    const nonAgentSet = new Set(nonAgentServices);
 
-    const addOption = (rawHandle: string) => {
+    const addOption = (
+      rawHandle: string,
+      opts?: { allowAgentService?: boolean },
+    ) => {
       const handle = rawHandle.trim();
       if (!handle || handle === "system") return;
       if (isSamePrincipal(handle, currentPrincipalId)) return;
       const key = handle.toLowerCase();
       if (seen.has(key)) return;
-      seen.add(key);
       const category = classifyMentionHandle(handle);
+      if (category === "agents") {
+        if (nonAgentSet.has(key)) return;
+        if (opts?.allowAgentService === false) return;
+      }
+      seen.add(key);
       const display = formatAuthorDisplay(handle, currentPrincipalId);
       out.push({
         handle,
@@ -621,11 +679,25 @@ export function ThreadRoom({
 
     for (const svc of projectServices) addOption(svc);
     for (const member of projectMembers) addOption(member);
+    if (threadDetail?.initiator) {
+      const rawInit = threadDetail.initiator.trim();
+      if (
+        rawInit &&
+        rawInit.toLowerCase() !== "system" &&
+        !/^(service|agent|execution)[:/]/i.test(rawInit)
+      ) {
+        addOption(normalizeMemberHandle(rawInit));
+      }
+    }
     for (const entry of state.presence) {
       if (entry.author) addOption(entry.author);
     }
     for (const frame of state.frames) {
-      if (frame.author) addOption(frame.author);
+      if (frame.author) {
+        addOption(frame.author, {
+          allowAgentService: frame.kind === "agent",
+        });
+      }
     }
     for (const role of STANDARD_ROLE_MENTIONS) addOption(role);
     for (const role of projectRoles) addOption(role);
@@ -633,8 +705,10 @@ export function ThreadRoom({
     return out;
   }, [
     projectServices,
+    nonAgentServices,
     projectMembers,
     projectRoles,
+    threadDetail?.initiator,
     state.presence,
     state.frames,
     currentPrincipalId,
@@ -732,9 +806,25 @@ export function ThreadRoom({
     }
   };
 
-  // Detect active execution vs idle open thread for slim 1-line Composer State Strip.
-  // `current_execution` stays populated after terminal `completes_thread: false` or
-  // failed runs, so check timeline state & inbox failure markers before treating it active.
+  const [threadTurns, setThreadTurns] = useState<TurnView[]>([]);
+  const [refusedTurns, setRefusedTurns] = useState<
+    Array<{ frameId: string; outcome: ThreadTurnOutcome }>
+  >([]);
+  const [turnControlBusyId, setTurnControlBusyId] = useState<string | null>(
+    null,
+  );
+  const [waitingRequestAction, setWaitingRequestAction] =
+    useState<ExecutionAction | null>(null);
+
+  const { active: activeTurns, terminal: terminalTurns } = useMemo(
+    () => partitionThreadTurns(threadTurns),
+    [threadTurns],
+  );
+
+  // Detect active execution vs waiting gate vs active agent vs idle open thread
+  // for the slim 1-line Composer State Strip. `current_execution` stays populated
+  // after terminal `completes_thread: false` or failed runs, so check timeline
+  // state & inbox failure markers before treating it active.
   const activeExecutionId =
     threadDetail?.current_execution ?? task?.current_execution ?? null;
   const currentExecutionEntry = useMemo(() => {
@@ -762,33 +852,56 @@ export function ThreadRoom({
       (!currentExecutionEntry ||
         !isTerminalExecutionState(currentExecutionEntry.status)),
   );
-  const hasActiveExecution = Boolean(
+
+  // Non-approver read-only context: when the execution is paused on a request
+  // gate and the caller has no inbox item to resolve it, inspect the execution
+  // once to surface who it's waiting on and what subject/artifacts are under review.
+  const shouldInspectWaitingGate = Boolean(
     !isArchived &&
-      (isCurrentExecutionActive ||
-        partitionedPresence.agents.length > 0 ||
-        liveAgentStreams.length > 0),
+      !pendingRequestItem &&
+      activeExecutionId &&
+      currentExecutionEntry?.status === "waiting",
   );
 
-  const activeRunInfo = useMemo<ComposerActiveRunInfo | null>(() => {
-    if (!hasActiveExecution) return null;
-    const primaryAgent = partitionedPresence.agents[0];
-    const primaryStream = liveAgentStreams[0];
-    const rawAuthor = primaryAgent?.author || primaryStream?.author;
-    const agentLabel = rawAuthor
-      ? formatAuthorDisplay(rawAuthor, currentPrincipalId).label
-      : "agent";
-    const mode =
-      primaryAgent?.meta?.mode ||
-      primaryStream?.activity?.mode ||
-      primaryStream?.batch?.meta?.mode ||
-      primaryAgent?.status ||
-      undefined;
-    return { agentLabel, mode };
+  useEffect(() => {
+    if (!shouldInspectWaitingGate || !activeExecutionId) {
+      setWaitingRequestAction(null);
+      return;
+    }
+    const controller = new AbortController();
+
+    const inspectWaiting = async () => {
+      try {
+        const res = await client.get("/api/v1/executions/{execution}", {
+          params: { path: { execution: activeExecutionId } },
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (isTerminalExecutionState(res.state)) {
+          setWaitingRequestAction(null);
+          return;
+        }
+        const activeReq =
+          (res.actions ?? []).find((action) => {
+            const kind = action.kind.trim().toLowerCase();
+            const st = action.state.trim().toLowerCase();
+            return kind === "request" && (st === "running" || st === "waiting");
+          }) ?? null;
+        setWaitingRequestAction(activeReq);
+      } catch {
+        if (!controller.signal.aborted) {
+          setWaitingRequestAction(null);
+        }
+      }
+    };
+
+    void inspectWaiting();
+    return () => controller.abort();
   }, [
-    hasActiveExecution,
-    partitionedPresence.agents,
-    liveAgentStreams,
-    currentPrincipalId,
+    client,
+    shouldInspectWaitingGate,
+    activeExecutionId,
+    currentExecutionEntry?.eventCount,
   ]);
 
   const lastRunFailed = useMemo(() => {
@@ -810,29 +923,88 @@ export function ThreadRoom({
     return false;
   }, [task?.hasFailedRetryInbox, activeThread.inboxItems, timelineItems]);
 
-  const idleRunInfo = useMemo<ComposerIdleRunInfo | null>(() => {
-    if (
-      isArchived ||
-      hasActiveExecution ||
-      effectiveState.trim().toLowerCase() !== "open"
-    ) {
-      return null;
-    }
-    return { lastRunFailed };
-  }, [isArchived, hasActiveExecution, effectiveState, lastRunFailed]);
+  const canQuickRun = roleCaps
+    ? lastRunFailed
+      ? roleCaps.canRetryFailedRun
+      : roleCaps.canStartPipeline
+    : true;
 
-  const [threadTurns, setThreadTurns] = useState<TurnView[]>([]);
-  const [refusedTurns, setRefusedTurns] = useState<
-    Array<{ frameId: string; outcome: ThreadTurnOutcome }>
-  >([]);
-  const [turnControlBusyId, setTurnControlBusyId] = useState<string | null>(
-    null,
-  );
+  const selectedPipelineId =
+    threadDetail?.selected_pipeline ?? task?.selected_pipeline ?? undefined;
+  const resolvedPipelineName = selectedPipelineId
+    ? pipelineNameById?.get(selectedPipelineId)
+    : undefined;
 
-  const { active: activeTurns, terminal: terminalTurns } = useMemo(
-    () => partitionThreadTurns(threadTurns),
-    [threadTurns],
-  );
+  const composerStrip = useMemo(() => {
+    const primaryAgent = partitionedPresence.agents[0];
+    const primaryStream = liveAgentStreams[0];
+    const primaryTurn =
+      activeTurns.find((t) => t.state === "running") ?? activeTurns[0];
+    const rawAuthor =
+      primaryAgent?.author ||
+      primaryStream?.author ||
+      (primaryTurn?.service_id ? `service/${primaryTurn.service_id}` : undefined);
+    const activeAgentLabel = rawAuthor
+      ? formatAuthorDisplay(rawAuthor, currentPrincipalId).label
+      : "agent";
+    const activeAgentMode =
+      primaryAgent?.meta?.mode ||
+      primaryStream?.activity?.mode ||
+      primaryStream?.batch?.meta?.mode ||
+      primaryTurn?.mode ||
+      primaryAgent?.status ||
+      undefined;
+
+    const runningTurnCount = activeTurns.filter(
+      (t) => t.state === "running",
+    ).length;
+
+    const isWaitingGate = Boolean(
+      !isArchived &&
+        (pendingRequestItem ||
+          waitingRequestAction ||
+          (isCurrentExecutionActive &&
+            currentExecutionEntry?.status === "waiting")),
+    );
+
+    const activePipelineStep = currentExecutionEntry?.steps.find(
+      (s) => s.state === "running",
+    )?.kind;
+
+    return deriveComposerStrip({
+      isArchived,
+      effectiveState,
+      activeTurnCount: activeTurns.length,
+      runningTurnCount,
+      activeAgentPresenceCount: partitionedPresence.agents.length,
+      liveAgentStreamCount: liveAgentStreams.length,
+      activeAgentLabel,
+      activeAgentMode,
+      isWaitingGate,
+      waitingAssignment:
+        pendingRequestItem?.assignment || waitingRequestAction?.assignment,
+      waitingActionName: waitingRequestAction?.name,
+      isCurrentExecutionActive,
+      pipelineName: resolvedPipelineName,
+      activePipelineStep,
+      lastRunFailed,
+      canQuickRun,
+    });
+  }, [
+    partitionedPresence.agents,
+    liveAgentStreams,
+    activeTurns,
+    currentPrincipalId,
+    isArchived,
+    effectiveState,
+    pendingRequestItem,
+    waitingRequestAction,
+    isCurrentExecutionActive,
+    currentExecutionEntry,
+    resolvedPipelineName,
+    lastRunFailed,
+    canQuickRun,
+  ]);
 
   const clearTurnLiveState = useCallback((turnId: string, serviceId?: string) => {
     const batcher = deltaBatcherRef.current;
@@ -850,28 +1022,19 @@ export function ThreadRoom({
     dispatch({ type: "CLEAR_TURN_ACTIVITY", turnId });
   }, []);
 
+  const turnsReqIdRef = useRef(0);
   const refreshThreadTurns = useCallback(async () => {
+    const reqId = ++turnsReqIdRef.current;
     if (!threadId) {
       setThreadTurns([]);
       return;
     }
     try {
-      // Query active turns explicitly alongside recent turns so active controls
-      // and recent terminal outcomes are both reconciled even on long threads.
-      const [recentTurns, liveActiveTurns] = await Promise.all([
-        listThreadTurns(client, threadId, { limit: 50 }),
-        listThreadTurns(client, threadId, { activeOnly: true, limit: 50 }).catch(
-          () => [] as TurnView[],
-        ),
-      ]);
-      const byId = new Map<string, TurnView>();
-      for (const t of recentTurns) {
-        byId.set(t.turn_id, t);
+      const rawTurns = await listThreadTurns(client, threadId);
+      if (reqId !== turnsReqIdRef.current) {
+        return;
       }
-      for (const t of liveActiveTurns) {
-        byId.set(t.turn_id, t);
-      }
-      const turns = Array.from(byId.values()).sort(
+      const turns = [...rawTurns].sort(
         (a, b) => a.admission_seq - b.admission_seq,
       );
       setThreadTurns(turns);
@@ -901,6 +1064,8 @@ export function ThreadRoom({
   }, [client, threadId]);
 
   useEffect(() => {
+    turnsReqIdRef.current += 1;
+    setThreadTurns([]);
     setRefusedTurns([]);
   }, [threadId]);
 
@@ -1327,6 +1492,33 @@ export function ThreadRoom({
   );
 
   if (!projectId || !task) {
+    if (connected === false) {
+      return (
+        <main className="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+          <div className="flex size-10 items-center justify-center rounded-[3px] border border-border bg-card text-muted-foreground">
+            <LogIn className="size-4" />
+          </div>
+          <h2 className="text-sm font-medium tracking-tight">
+            Welcome to Kodema
+          </h2>
+          <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
+            Connect to your Kodema control plane and sign in to browse projects,
+            threads, and pipeline runs.
+          </p>
+          {onOpenSettings && (
+            <Button
+              type="button"
+              size="sm"
+              className="mt-1"
+              onClick={onOpenSettings}
+            >
+              <LogIn className="size-3.5" />
+              Connect &amp; Sign In
+            </Button>
+          )}
+        </main>
+      );
+    }
     return (
       <main className="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
         <div className="flex size-10 items-center justify-center rounded-[3px] border border-border bg-card text-muted-foreground">
@@ -1385,7 +1577,11 @@ export function ThreadRoom({
                       colorClassForAuthor(p.author),
                     )}
                   >
-                    {display.initials}
+                    {display.isOpaqueId ? (
+                      <User className="size-3" />
+                    ) : (
+                      display.initials
+                    )}
                     {isTyping && (
                       <span className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-emerald-400" />
                     )}
@@ -1430,9 +1626,14 @@ export function ThreadRoom({
           {onCreateSubthread && (
             <button
               type="button"
+              disabled={Boolean(roleCaps && !roleCaps.canCreateThread)}
               onClick={() => onCreateSubthread(task.thread_id, task.title)}
-              title="Create a sub-thread under this thread"
-              className="inline-flex items-center gap-1 rounded-[2px] border border-border/80 bg-transparent px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+              title={
+                roleCaps && !roleCaps.canCreateThread
+                  ? "Requires engineer or admin role"
+                  : "Create a sub-thread under this thread"
+              }
+              className="inline-flex items-center gap-1 rounded-[2px] border border-border/80 bg-transparent px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
             >
               <GitBranchPlus className="size-3" />
               <span className="hidden sm:inline">+ Sub-thread</span>
@@ -1544,28 +1745,35 @@ export function ThreadRoom({
               <div className="mb-2 rounded-[2px] border border-border bg-card/60">
                 <button
                   type="button"
+                  data-testid="thread-brief-toggle"
+                  aria-expanded={briefExpanded}
                   onClick={() => setBriefExpanded((prev) => !prev)}
                   className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors hover:bg-accent/40 cursor-pointer"
                 >
-                  <div className="flex min-w-0 items-center gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
                     {briefExpanded ? (
                       <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
                     ) : (
                       <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
                     )}
-                    <span className="font-semibold tracking-tight text-foreground">
+                    <span className="shrink-0 font-semibold tracking-tight text-foreground">
                       Brief
                     </span>
                     {threadDetail.selected_pipeline && (
                       <Badge
                         variant="outline"
-                        className="px-1.5 py-0 font-mono text-[10px]"
+                        title={threadDetail.selected_pipeline}
+                        className="max-w-[60%] min-w-0 truncate px-1.5 py-0 font-mono text-[10px]"
                       >
-                        {threadDetail.selected_pipeline}
+                        <span className="truncate">
+                          {pipelineNameById?.get(
+                            threadDetail.selected_pipeline,
+                          ) ?? threadDetail.selected_pipeline}
+                        </span>
                       </Badge>
                     )}
                   </div>
-                  <span className="font-mono text-[10px] text-muted-foreground">
+                  <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
                     {briefExpanded ? "Collapse" : "Expand"}
                   </span>
                 </button>
@@ -1800,8 +2008,11 @@ export function ThreadRoom({
               )}
             </div>
             {pendingRequestItem.action_id && (
-              <span className="font-mono text-[10px] text-muted-foreground">
-                {pendingRequestItem.action_id}
+              <span
+                className="shrink-0 font-mono text-[10px] text-muted-foreground"
+                title={pendingRequestItem.action_id}
+              >
+                {shortActionId(pendingRequestItem.action_id)}
               </span>
             )}
           </div>
@@ -1928,6 +2139,78 @@ export function ThreadRoom({
               {inlineResolveError}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Read-only Approval Context Strip for Non-Approvers */}
+      {!pendingRequestItem && waitingRequestAction && (
+        <div
+          data-testid="waiting-approval-readonly-banner"
+          className="space-y-2 border-t border-amber-500/25 bg-amber-500/5 px-4 py-2.5 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2 text-amber-200/90">
+              <Lock className="size-3.5 shrink-0 text-amber-400" />
+              <span className="font-semibold">
+                {waitingRequestAction.assignment
+                  ? `Waiting on ${waitingRequestAction.assignment} approval`
+                  : "Waiting on approval"}
+              </span>
+              {waitingRequestAction.assignment && (
+                <Badge variant="warning" className="font-mono text-[10px]">
+                  {waitingRequestAction.assignment}
+                </Badge>
+              )}
+            </div>
+            {(waitingRequestAction.name || waitingRequestAction.action_id) && (
+              <span
+                className="shrink-0 font-mono text-[10px] text-muted-foreground"
+                title={waitingRequestAction.action_id}
+              >
+                {waitingRequestAction.name ||
+                  shortActionId(waitingRequestAction.action_id)}
+              </span>
+            )}
+          </div>
+
+          {waitingRequestAction.subject?.fields &&
+            waitingRequestAction.subject.fields.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {waitingRequestAction.subject.fields.map((field) => {
+                  const parsedKv = parseKvUri(field.value);
+                  return (
+                    <span
+                      key={field.name}
+                      className="inline-flex items-center gap-1 rounded-[2px] border border-amber-500/20 bg-background/60 px-2 py-0.5 font-mono text-[11px]"
+                    >
+                      <span className="text-muted-foreground">
+                        {field.name}:
+                      </span>
+                      {parsedKv ? (
+                        <button
+                          type="button"
+                          onClick={() => onSelectKvRef(parsedKv.uri)}
+                          className="inline-flex items-center gap-1 text-sky-300 hover:underline cursor-pointer"
+                        >
+                          <FileCode2 className="size-3" />
+                          {parsedKv.shortLabel}
+                        </button>
+                      ) : (
+                        <span className="max-w-52 truncate text-foreground">
+                          {field.value}
+                        </span>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+
+          <p className="text-[11px] text-muted-foreground">
+            {waitingRequestAction.assignment
+              ? `Only members holding ${waitingRequestAction.assignment} can approve, revise, or reject this step.`
+              : "Only authorized approvers can approve, revise, or reject this step."}
+          </p>
         </div>
       )}
 
@@ -2169,12 +2452,21 @@ export function ThreadRoom({
         disabled={!projectId || !threadId || isArchived}
         archivedReason={archivedReason}
         participants={mentionParticipants}
-        hasActiveExecution={hasActiveExecution}
-        activeRun={activeRunInfo}
-        idleRun={idleRunInfo}
+        hasActiveExecution={composerStrip.hasActiveAgentTurn}
+        hasActiveAgentTurn={composerStrip.hasActiveAgentTurn}
+        activeRun={composerStrip.activeRun}
+        waitingGate={
+          pendingRequestItem || waitingRequestAction
+            ? null
+            : composerStrip.waitingGate
+        }
+        pipelineRun={composerStrip.pipelineRun}
+        idleRun={composerStrip.idleRun}
         quickActionBusy={quickRunBusy}
-        onQuickPause={handleQuickPause}
-        onQuickRun={() => void handleQuickRun()}
+        onQuickPause={
+          composerStrip.activeRun?.canPause ? handleQuickPause : undefined
+        }
+        onQuickRun={canQuickRun ? () => void handleQuickRun() : undefined}
         placeholder={
           isReplyingToQuestion
             ? "Write your reply to answer and reopen this thread…"

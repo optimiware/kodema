@@ -6,6 +6,7 @@ import {
   applyProjectStreamEvent,
   clearTaskUnread,
   filterSidebarThreads,
+  formatProjectDisplay,
   getSidebarInboxPill,
   getSidebarThreadIndicators,
   groupSidebarThreadsHierarchy,
@@ -584,4 +585,33 @@ test("sidebarState retains request (with stale), waiting_thread, and failed_thre
   const failAfter = afterRetryStart.tasks.find((t) => t.thread_id === "tsk_fail")!;
   assert.equal(failAfter.hasFailedRetryInbox, undefined);
   assert.equal(isInboxSidebarThread(failAfter), false);
+});
+
+test("formatProjectDisplay exposes distinct project_id slug alongside generic display names", () => {
+  assert.deepEqual(
+    formatProjectDisplay({ project_id: "tenant-qa", name: "Local project" }),
+    {
+      primary: "Local project",
+      slug: "tenant-qa",
+      title: "Local project (tenant-qa)",
+    },
+  );
+
+  assert.deepEqual(
+    formatProjectDisplay({ project_id: "tenant-qa", name: "tenant-qa" }),
+    {
+      primary: "tenant-qa",
+      slug: null,
+      title: "tenant-qa",
+    },
+  );
+
+  assert.deepEqual(
+    formatProjectDisplay({ project_id: "prj_only", name: "   " }),
+    {
+      primary: "prj_only",
+      slug: null,
+      title: "prj_only",
+    },
+  );
 });
