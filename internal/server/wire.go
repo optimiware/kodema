@@ -575,7 +575,6 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		Bus:    environment.threadBus,
 		Tasks:  taskAdapter,
 		Store:  notifyingStore,
-		KV:     kvStore,
 		Clock:  clock,
 		Logger: logger,
 	})
