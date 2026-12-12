@@ -350,7 +350,7 @@ a changed written table set cannot leave the documentation stale.
 | `thread.ask` | actions, audit, cleanup, events, executions, receipts, thread_handoffs, thread_messages, threads |
 | `thread.ask.loser` | none |
 | `thread.ask.replay` | none |
-| `thread.cancel` | audit, events, receipts, threads |
+| `thread.cancel` | audit, events, receipts, thread_handoffs, threads |
 | `thread.cancel.loser` | none |
 | `thread.cancel.replay` | none |
 | `thread.complete` | audit, events, receipts, threads |
@@ -376,7 +376,7 @@ a changed written table set cannot leave the documentation stale.
 | `thread.start` | actions, audit, events, executions, receipts, threads |
 | `thread.start.loser` | none |
 | `thread.start.replay` | none |
-| `trigger.complete` | event_consumptions |
+| `trigger.complete` | event_consumptions, events |
 | `trigger.select` | audit, events, receipts |
 | `trigger.started` | actions, audit, events, executions, receipts |
 | `trigger.started.replay` | none |

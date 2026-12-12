@@ -398,7 +398,7 @@ actions:
 	eventually(t, 5*time.Second, func() bool {
 		var insp api.ExecutionInspectResult
 		_ = json.Unmarshal(invoke(t, aliceCli, "execution.inspect", api.ExecutionInspectRequest{ExecutionID: ciStarted.ExecutionID}, "", nil), &insp)
-		return insp.State == "running"
+		return insp.State == "running" && rt.startedFor(ciExecID) == 1
 	})
 	if scenario == "cancel" {
 		var before, after api.ThreadReadResult
@@ -406,7 +406,23 @@ actions:
 		if before.CurrentExecution != created.ExecutionID || before.WriterExecutionID != created.ExecutionID {
 			t.Fatalf("parallel reader clobbered active writer pointers: before current=%q writer=%q; want %q", before.CurrentExecution, before.WriterExecutionID, created.ExecutionID)
 		}
-		invoke(t, aliceCli, "thread.cancel", api.ThreadCancelRequest{ThreadID: created.ThreadID}, "k-test-cancel", &before.LifecycleVersion)
+		// A controller observation can advance an execution version between
+		// planning and committing cancellation. Keep the same thread version
+		// and key: a changed thread must not silently pass this test.
+		raw, _ := json.Marshal(api.ThreadCancelRequest{ThreadID: created.ThreadID})
+		eventually(t, 5*time.Second, func() bool {
+			_, err := aliceCli.Invoke(ctx, api.Invocation{
+				Operation: "thread.cancel",
+				Request:   api.Request{Input: raw, IdempotencyKey: "k-test-cancel", ExpectedVersion: &before.LifecycleVersion},
+			})
+			if class, _ := fault.ClassOf(err); class == fault.VersionConflict {
+				return false
+			}
+			if err != nil {
+				t.Fatalf("cancel with parallel reader: %v", err)
+			}
+			return true
+		})
 		_ = json.Unmarshal(invoke(t, aliceCli, "thread.read", api.ThreadReadRequest{ThreadID: created.ThreadID}, "", nil), &after)
 		var writer, reader api.ExecutionInspectResult
 		_ = json.Unmarshal(invoke(t, aliceCli, "execution.inspect", api.ExecutionInspectRequest{ExecutionID: created.ExecutionID}, "", nil), &writer)
@@ -431,7 +447,7 @@ actions:
 	eventually(t, 5*time.Second, func() bool {
 		var insp api.ExecutionInspectResult
 		_ = json.Unmarshal(invoke(t, aliceCli, "execution.inspect", api.ExecutionInspectRequest{ExecutionID: ciStarted.ExecutionID}, "", nil), &insp)
-		return insp.State == "succeeded"
+		return insp.State == "succeeded" && insp.Cleanup.State == "complete"
 	})
 
 	// 8. Advance coding pipeline to its required review gate; resolve strictly via execution.request.resolve!
@@ -482,7 +498,7 @@ actions:
 	eventually(t, 5*time.Second, func() bool {
 		var insp api.ExecutionInspectResult
 		_ = json.Unmarshal(invoke(t, aliceCli, "execution.inspect", api.ExecutionInspectRequest{ExecutionID: created.ExecutionID}, "", nil), &insp)
-		return insp.State == "succeeded"
+		return insp.State == "succeeded" && insp.Cleanup.State == "complete"
 	})
 
 	// 9. Reloading two independent clients (Alice & Viewer) reconstructs identical conversation & turn states!
@@ -515,7 +531,7 @@ actions:
 					break
 				}
 			}
-			var hasReply1, hasReply2 bool
+			var hasReply1, hasReply2, hasWriter, hasReader bool
 			for _, f := range frames {
 				if f.ID == "turn-reply:"+coderTurn1 {
 					hasReply1 = true
@@ -523,8 +539,12 @@ actions:
 				if f.ID == "turn-reply:"+coderTurn2 {
 					hasReply2 = true
 				}
+				if f.Meta["event"] == "execution.succeeded" {
+					hasWriter = hasWriter || f.Meta["execution_id"] == created.ExecutionID
+					hasReader = hasReader || f.Meta["execution_id"] == ciStarted.ExecutionID
+				}
 			}
-			return hasReply1 && hasReply2
+			return hasReply1 && hasReply2 && hasWriter && hasReader
 		})
 		turnsRes, err := client.TurnList(ctx, tr, api.TurnListRequest{ThreadID: created.ThreadID, Limit: 50})
 		if err != nil {
@@ -533,8 +553,16 @@ actions:
 		return frames, turnsRes.Turns
 	}
 
-	framesA, turnsA := collectReplay(aliceCli)
-	framesV, turnsV := collectReplay(viewerCli)
+	// Two emitter workers project committed events asynchronously. Compare
+	// complete replays at the same room sequence, even if a late action frame
+	// arrived between the clients' first two snapshots.
+	var framesA, framesV []api.ThreadFrame
+	var turnsA, turnsV []api.TurnView
+	eventually(t, 5*time.Second, func() bool {
+		framesA, turnsA = collectReplay(aliceCli)
+		framesV, turnsV = collectReplay(viewerCli)
+		return framesA[len(framesA)-1].Seq == framesV[len(framesV)-1].Seq
+	})
 	if len(framesA) != len(framesV) {
 		t.Fatalf("reloaded frame counts diverged: alice=%d viewer=%d", len(framesA), len(framesV))
 	}
