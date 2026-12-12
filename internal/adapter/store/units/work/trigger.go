@@ -397,6 +397,9 @@ func (adapter *Triggers) startSelected(ctx context.Context, unit trigger.StartUn
 		if decErr != nil {
 			return trigger.Result{}, decErr
 		}
+		if cols.state == thread.StateWaiting || cols.state == thread.StateCancelled || cols.purgedAt != nil {
+			return trigger.Result{}, fault.New(fault.DependencyUnavailable, "topic thread is not open")
+		}
 		var activeWriter bool
 		var staleWriterLock *store.Lock
 		if cols.writerExecutionID != "" {
@@ -437,11 +440,27 @@ func (adapter *Triggers) startSelected(ctx context.Context, unit trigger.StartUn
 			"execution_history": historyValue,
 			"last_activity_at":  unit.At,
 		}
+		parallel := activeWriter
+		if !writesWorkRef && !activeWriter && cols.currentExecution != "" {
+			current, err := adapter.executor.Read(ctx, unit.Owner, "executions", string(cols.currentExecution))
+			if err != nil {
+				return trigger.Result{}, err
+			}
+			state := engine.ExecutionState(textValue(current, "state"))
+			locks = append(locks, executionStateLock(cols.currentExecution, state))
+			parallel = !state.Terminal()
+		}
 		if writesWorkRef {
 			taskValues["writer_execution_id"] = string(unit.NewExecutionID)
+		}
+		if !parallel {
 			taskValues["current_execution_id"] = string(unit.NewExecutionID)
-		} else if !activeWriter {
-			taskValues["current_execution_id"] = string(unit.NewExecutionID)
+			taskValues["pipeline_id"] = string(unit.PipelineID)
+			taskValues["initiator_id"] = string(unit.Initiator)
+			taskValues["inputs"], err = jsonColumn(unit.Admission.Snapshot.Inputs)
+			if err != nil {
+				return trigger.Result{}, err
+			}
 		}
 		locks = append(locks, store.Lock{
 			Table:  "threads",

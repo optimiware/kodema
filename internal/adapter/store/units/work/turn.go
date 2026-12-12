@@ -439,6 +439,11 @@ func (t *Turns) CommitAdmit(ctx context.Context, unit turn.AdmitUnit) error {
 		return err
 	}
 	threadExpect := threadAdmissionExpect(threadRow, unit.ExpectedNextSeq, unit.ExpectedContentVersion)
+	state := thread.State(textValue(threadRow, "state"))
+	if state != thread.StateOpen && (state != thread.StateWaiting || len(unit.Turns) > 0) {
+		return fault.New(fault.VersionConflict, "thread no longer accepts this admission")
+	}
+	threadExpect["state"] = string(state)
 	locks = append(locks, store.Lock{
 		Table:  "threads",
 		IDs:    []string{string(unit.ThreadID)},

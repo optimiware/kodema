@@ -58,6 +58,7 @@ func buildMigrations() []Migration {
 		{Name: "0013_turns_and_thread_deliveries.sql", SQL: renderTurnsAndDeliveriesMigration()},
 		{Name: "0014_model_usage_turns_budgets_and_handoffs.sql", SQL: renderModelUsageBudgetsAndHandoffsMigration()},
 		{Name: "0015_thread_writer_and_settlement_backfill.sql", SQL: renderThreadWriterAndSettlementBackfillMigration()},
+		{Name: "0016_question_selection.sql", SQL: "ALTER TABLE threads ADD COLUMN question_selection JSONB;\n"},
 	}
 }
 
@@ -174,7 +175,7 @@ func baselineSchemaDesign() store.Schema {
 					"topic_kind", "topic_key",
 					"repository_resource_id", "work_ref",
 					"plan_ref", "plan_revision", "summary_ref",
-					"writer_execution_id":
+					"writer_execution_id", "question_selection":
 					continue
 				}
 				columns = append(columns, col)

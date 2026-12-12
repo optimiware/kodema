@@ -183,7 +183,10 @@ func (e *Engine) taskBarrier(ctx context.Context, executionID id.ExecutionID, ro
 			return fault.New(fault.InternalFailure,
 				fmt.Sprintf("task execution %q has no creation time; predecessor order is unreadable", priorID))
 		}
-		if priorCreated.After(createdAt) {
+		// Admission timestamps come from different replicas. A superseded
+		// writer can have a later timestamp than its replacement; it still
+		// needs affirmative stop evidence. Only a queued successor is safe.
+		if priorCreated.After(createdAt) && textState(prior) == engine.ExecutionQueued {
 			return nil
 		}
 		priorVersion, err := rowUint64(prior.Values, "version")
@@ -222,4 +225,9 @@ func (e *Engine) taskBarrier(ctx context.Context, executionID id.ExecutionID, ro
 		return false, nil, err
 	}
 	return confirmed, locks, nil
+}
+
+func textState(row store.Row) engine.ExecutionState {
+	state, _ := row.Values["state"].(string)
+	return engine.ExecutionState(state)
 }

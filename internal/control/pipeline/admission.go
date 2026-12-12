@@ -3,6 +3,7 @@ package pipeline
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -105,6 +106,7 @@ type ThreadContext struct {
 // CompletesThread optionally overrides the pipeline YAML's completes_thread setting
 // (defaulting to true when neither specifies it).
 type AdmitRequest struct {
+	ExpectedYAML    *[32]byte
 	Scope           tenancy.Scope
 	Actor           authorize.Principal
 	Definition      Definition
@@ -186,6 +188,9 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 		return AdmissionResult{}, err
 	}
 	selected.YAML = canonicalYAML
+	if request.ExpectedYAML != nil && sha256.Sum256(canonicalYAML) != *request.ExpectedYAML {
+		return AdmissionResult{}, fault.New(fault.VersionConflict, "handoff pipeline definition changed")
+	}
 	resolvedInputs, err := ResolveInputs(parsed.inputs, request.Inputs)
 	if err != nil {
 		return AdmissionResult{}, err

@@ -586,7 +586,19 @@ actions:
 			}
 		})
 		_ = json.Unmarshal(invoke(t, aliceCli, "thread.read", api.ThreadReadRequest{ThreadID: created.ThreadID}, "", nil), &before)
-		invoke(t, aliceCli, "thread.start", api.ThreadStartRequest{ThreadID: created.ThreadID, PipelineID: codingPipe.PipelineID}, "k-reopen-stage", &before.LifecycleVersion)
+		// The parallel CI reader must not have changed the completed stage.
+		if _, err := aliceCli.Invoke(ctx, api.Invocation{Operation: "thread.start", Request: api.Request{
+			Input: startWriterRaw, IdempotencyKey: "k-repeat-stage", ExpectedVersion: &before.LifecycleVersion,
+		}}); err == nil {
+			t.Fatal("parallel reader redirected the completed stage")
+		} else if class, _ := fault.ClassOf(err); class != fault.VersionConflict {
+			t.Fatal(err)
+		}
+		var next api.PipelineApplyResult
+		_ = json.Unmarshal(invoke(t, aliceCli, "pipeline.apply", api.PipelineApplyRequest{
+			ProjectID: string(projID), Name: "followup", YAML: []byte(codingYAML),
+		}, "k-followup", nil), &next)
+		invoke(t, aliceCli, "thread.start", api.ThreadStartRequest{ThreadID: created.ThreadID, PipelineID: next.PipelineID}, "k-reopen-stage", &before.LifecycleVersion)
 		_ = json.Unmarshal(invoke(t, aliceCli, "thread.read", api.ThreadReadRequest{ThreadID: created.ThreadID}, "", nil), &after)
 		if after.State != "open" || after.SettledAt != nil || after.SettledReason != "" {
 			t.Fatalf("reopened thread state=%q settled_at=%v settled_reason=%q; want open with nil settled_at/reason", after.State, after.SettledAt, after.SettledReason)

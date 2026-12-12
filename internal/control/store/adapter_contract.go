@@ -918,6 +918,7 @@ func SchemaDesign() Schema {
 					column("question_version", "bigint", true),
 					column("question_asked_by", "text", true),
 					column("question_at", "timestamptz", true),
+					column("question_selection", "jsonb", true),
 					column("last_activity_at", "timestamptz", true),
 					column("next_admission_seq", "bigint", false, "0"),
 					column("settled_at", "timestamptz", true),
