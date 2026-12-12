@@ -570,9 +570,9 @@ func hoistGlobalFlags(args []string) []string {
 			trailing = append(trailing, arg)
 			continue
 		}
-		// Let `git configure` own its own --ca-file and --session flags so
-		// `--print` works even before a CA file exists on disk.
-		if isGitConfigure && (name == "--ca-file" || name == "--session" || name == "--session-file") {
+		// Let `git configure` own its own --ca-file, --credential-file, and --session
+		// flags so `--print` works even before those files exist on disk.
+		if isGitConfigure && (name == "--ca-file" || name == "--credential-file" || name == "--session" || name == "--session-file") {
 			trailing = append(trailing, arg)
 			if !hasEq && i+1 < len(args) {
 				i++

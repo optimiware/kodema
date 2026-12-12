@@ -82,7 +82,7 @@ func runThreadPost(ctx context.Context, config Config, args []string, ports Port
 	req := api.ThreadPublishRequest{
 		ID:       strings.TrimSpace(idFlag),
 		Kind:     kind,
-		Mentions: mentionFlags,
+		Mentions: mergeThreadPostMentions(mentionFlags, body),
 		Body:     body,
 		Refs:     normalizeCLIReferences(refFlags),
 		Meta:     meta,
@@ -120,7 +120,49 @@ func runThreadPost(ctx context.Context, config Config, args []string, ports Port
 		return ExitSuccess
 	}
 	fmt.Fprintf(ports.Out, "thread_id\t%s\nframe_id\t%s\nseq\t%d\nkind\t%s\n", threadID, res.ID, res.Seq, kind)
+	if res.DeliveryStatus != "" && res.DeliveryStatus != api.ThreadDeliveryStatusDelivered {
+		fmt.Fprintf(ports.Out, "delivery_status\t%s\n", res.DeliveryStatus)
+	}
+	for _, outcome := range res.Turns {
+		turnID := outcome.TurnID
+		if turnID == "" {
+			turnID = "-"
+		}
+		if outcome.Reason != "" {
+			fmt.Fprintf(ports.Out, "turn\t%s\t%s\t%s\t%s\n", outcome.ServiceID, turnID, outcome.Status, outcome.Reason)
+		} else {
+			fmt.Fprintf(ports.Out, "turn\t%s\t%s\t%s\n", outcome.ServiceID, turnID, outcome.Status)
+		}
+	}
 	return ExitSuccess
+}
+
+func mergeThreadPostMentions(explicit []string, body string) []string {
+	merged := make([]string, 0, len(explicit))
+	seen := make(map[string]struct{}, len(explicit))
+	for _, m := range explicit {
+		if m != "" {
+			if _, dup := seen[m]; dup {
+				continue
+			}
+			seen[m] = struct{}{}
+		}
+		merged = append(merged, m)
+	}
+	for _, extracted := range extractServiceMentions(body) {
+		if len(merged) >= api.ThreadMaxMentions {
+			break
+		}
+		if _, dup := seen[extracted]; dup {
+			continue
+		}
+		seen[extracted] = struct{}{}
+		merged = append(merged, extracted)
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	return merged
 }
 
 func runThreadWatch(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {

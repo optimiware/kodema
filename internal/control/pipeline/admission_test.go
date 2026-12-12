@@ -381,13 +381,31 @@ func TestAdmissionResolvesImagesAndRefusesMutableOrUnavailable(t *testing.T) {
 	// A reference the resolver cannot read as an image name is the caller's
 	// input: the refusal is permanent and says what is wrong with which action.
 	badReference := &fakeResolver{resolve: func(context.Context, pipeline.ResolveRequest) (pipeline.ResolvedImage, error) {
-		return pipeline.ResolvedImage{}, fault.Wrap(fault.InvalidInput, "image reference carries both a tag and a digest", pipeline.ErrImageReference)
+		return pipeline.ResolvedImage{}, fault.Wrap(fault.InvalidInput, "image reference tag is invalid", pipeline.ErrImageReference)
 	}}
 	_, err = newAdmission(t, badReference, nil).Admit(t.Context(), base)
 	requireFaultClass(t, err, fault.InvalidInput)
 	message, _ := fault.MessageOf(err)
-	if !strings.Contains(message, "image is not usable") || !strings.Contains(message, "both a tag and a digest") {
+	if !strings.Contains(message, "image is not usable") || !strings.Contains(message, "tag is invalid") {
 		t.Fatalf("image reference refusal message = %q; want the action and the resolver's reason", message)
+	}
+
+	// An OCI tag+digest reference (repository:tag@sha256:<digest>) resolves cleanly
+	// to its canonical repository@sha256:<digest> pin.
+	const tagDigest = "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	tagDigestYAML := strings.Replace(string(validPipelineYAML()), "registry.example.com/build:latest", "registry.example.com/build:latest@"+tagDigest, 1)
+	tagDigestReq := base
+	tagDigestReq.Definition = pipeline.Definition{ID: "pipeline-1", Name: "change", YAML: []byte(tagDigestYAML), Version: 1}
+	tagDigestResolver := &fakeResolver{resolve: func(_ context.Context, request pipeline.ResolveRequest) (pipeline.ResolvedImage, error) {
+		if request.Reference != "registry.example.com/build:latest@"+tagDigest {
+			t.Fatalf("resolve reference = %q; want tag+digest reference", request.Reference)
+		}
+		return pipeline.ResolvedImage{Reference: "registry.example.com/build", Digest: tagDigest}, nil
+	}}
+	tagDigestResult, err := newAdmission(t, tagDigestResolver, nil).Admit(t.Context(), tagDigestReq)
+	requireNoError(t, err, "Admit tag+digest reference")
+	if got := tagDigestResult.Actions[0].Container.Image; got != "registry.example.com/build@"+tagDigest {
+		t.Fatalf("admitted tag+digest image = %q; want %q", got, "registry.example.com/build@"+tagDigest)
 	}
 
 	// Any other invalid_input from the resolver describes the registry's

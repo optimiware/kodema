@@ -213,6 +213,10 @@ func TestResolveInvalidReferenceRefused(t *testing.T) {
 		{"non sha256 pin", repository + "@md5:" + strings.Repeat("a", 32)},
 		{"empty digest pin", repository + "@"},
 		{"empty tag", repository + ":"},
+		{"empty tag with digest", repository + ":@" + digestOf(singleManifestBody)},
+		{"invalid tag with digest", repository + ":bad!tag@" + digestOf(singleManifestBody)},
+		{"extra colon in path with digest", registryOrigin + "/team:extra/app:" + imageTag + "@" + digestOf(singleManifestBody)},
+		{"tag with short digest", tagReference + "@sha256:abcd"},
 		{"host with two colons", "bad:host:1234/" + repositoryPath + ":" + imageTag},
 		{"host port out of range", registryOrigin + ":99999/" + repositoryPath + ":" + imageTag},
 	}
@@ -234,26 +238,56 @@ func TestResolveInvalidReferenceRefused(t *testing.T) {
 	}
 }
 
-// TestResolveTagAndDigestRefusalNamesTheFix pins the message for the reference
-// shape installers print (repository:tag@sha256:<digest>): the refusal says the
-// tag must go, instead of calling the repository path invalid.
-func TestResolveTagAndDigestRefusalNamesTheFix(t *testing.T) {
-	transport := &fakeTransport{}
-	resolver := newResolver(t, registry.Config{Transport: transport})
+// TestResolveTagAndDigestCanonicalizesByDigest pins OCI tag+digest references
+// (repository:tag@sha256:<digest>): the tag is validated and stripped, the
+// manifest lookup targets the immutable digest, and the resolved repository is
+// canonicalized without the tag.
+func TestResolveTagAndDigestCanonicalizesByDigest(t *testing.T) {
+	body := singleManifestBody
+	digest := digestOf(body)
 
-	image, err := resolveWith(t, resolver, tagReference+"@"+digestOf(singleManifestBody))
-	requireFault(t, err, fault.InvalidInput)
-	requireNoDigest(t, image)
-	if !errors.Is(err, pipeline.ErrImageReference) {
-		t.Fatalf("a tag-and-digest reference is not marked as an image reference fault: %v", err)
-	}
-	message, _ := fault.MessageOf(err)
-	if !strings.Contains(message, "both a tag and a digest") || !strings.Contains(message, "repository@sha256:<digest>") {
-		t.Fatalf("refusal message = %q; want it to name the tag-and-digest shape and the accepted form", message)
-	}
-	if requests := transport.captured(); len(requests) != 0 {
-		t.Fatalf("a refused reference still issued %d registry requests", len(requests))
-	}
+	t.Run("standard host", func(t *testing.T) {
+		transport := &fakeTransport{handle: func(_ int, request *http.Request) (*http.Response, error) {
+			return registryResponse(request, http.StatusOK, dockerManifestMediaType, body, digest), nil
+		}}
+		resolver := newResolver(t, registry.Config{Transport: transport})
+
+		image, err := resolveWith(t, resolver, tagReference+"@"+digest)
+		if err != nil {
+			t.Fatalf("Resolve refused tag+digest reference: %v", err)
+		}
+		requireResolved(t, image, repository, digest)
+
+		requests := transport.captured()
+		if len(requests) != 1 {
+			t.Fatalf("tag+digest resolution issued %d requests, want 1", len(requests))
+		}
+		if want := manifestURL("https", registryOrigin, repositoryPath, digest); requests[0].URL != want {
+			t.Fatalf("manifest URL = %q, want %q (must resolve by digest, not tag)", requests[0].URL, want)
+		}
+	})
+
+	t.Run("host with port", func(t *testing.T) {
+		transport := &fakeTransport{handle: func(_ int, request *http.Request) (*http.Response, error) {
+			return registryResponse(request, http.StatusOK, dockerManifestMediaType, body, digest), nil
+		}}
+		resolver := newResolver(t, registry.Config{Transport: transport})
+
+		ref := registryPortHost + "/" + repositoryPath + ":" + imageTag + "@" + digest
+		image, err := resolveWith(t, resolver, ref)
+		if err != nil {
+			t.Fatalf("Resolve refused host:port tag+digest reference: %v", err)
+		}
+		requireResolved(t, image, registryPortHost+"/"+repositoryPath, digest)
+
+		requests := transport.captured()
+		if len(requests) != 1 {
+			t.Fatalf("host:port tag+digest resolution issued %d requests, want 1", len(requests))
+		}
+		if want := manifestURL("https", registryPortHost, repositoryPath, digest); requests[0].URL != want {
+			t.Fatalf("manifest URL = %q, want %q", requests[0].URL, want)
+		}
+	})
 }
 
 // TestResolveRegistryAnomalyIsNotAReferenceFault pins the other side: an
