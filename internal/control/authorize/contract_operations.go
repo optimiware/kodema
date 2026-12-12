@@ -141,7 +141,7 @@ var registry = []Operation{
 		[]AuthorityCheck{CheckMembership}, ReceiptNone, readErrors()),
 	operation("principal.whoami", FamilyTenancy, ScopeTenant,
 		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer, tenancy.RoleReviewer, tenancy.RoleOperator, tenancy.RoleViewer},
-		[]tenancy.Role{tenancy.RoleEngineer, tenancy.RoleReviewer, tenancy.RoleOperator, tenancy.RoleViewer}, ExecOwnTaskContent,
+		[]tenancy.Role{tenancy.RoleEngineer, tenancy.RoleReviewer, tenancy.RoleOperator, tenancy.RoleViewer}, ExecOwnThreadContent,
 		nil, ReceiptNone, readErrors()),
 
 	// Resource bindings and managed Git repositories.
@@ -237,67 +237,98 @@ var registry = []Operation{
 		[]AuthorityCheck{CheckMembership, CheckServiceEnabled}, ReceiptRequired, receiptErrors()),
 
 	// Tasks and conversation handoffs.
-	operation("task.create", FamilyTask, ScopeProject,
-		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecProjectTaskCreate,
+	operation("thread.create", FamilyThread, ScopeProject,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecProjectThreadCreate,
 		[]AuthorityCheck{CheckMembership}, ReceiptRequired, receiptErrors()),
-	withAnyEnabledService(operation("task.read", FamilyTask, ScopeProject,
-		allHumanRoles(), nil, ExecOwnTaskContent,
+	withAnyEnabledService(operation("thread.read", FamilyThread, ScopeProject,
+		allHumanRoles(), nil, ExecOwnThreadContent,
 		[]AuthorityCheck{CheckMembership}, ReceiptNone, readErrors())),
-	withAnyEnabledService(operation("task.list", FamilyTask, ScopeProject,
+	withAnyEnabledService(operation("thread.list", FamilyThread, ScopeProject,
 		allHumanRoles(), nil, ExecNone,
 		[]AuthorityCheck{CheckMembership}, ReceiptNone, readErrors())),
-	operation("task.edit", FamilyTask, ScopeProject,
-		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecOwnTaskContent,
-		[]AuthorityCheck{CheckMembership, CheckTaskVersion}, ReceiptRequired, receiptErrors()),
-	withAnyEnabledService(operation("task.comment", FamilyTask, ScopeProject,
-		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer, tenancy.RoleReviewer, tenancy.RoleOperator}, nil, ExecOwnTaskContent,
-		[]AuthorityCheck{CheckMembership, CheckTaskVersion}, ReceiptRequired, receiptErrors())),
-	operation("task.select_pipeline", FamilyTask, ScopeProject,
+	operation("thread.edit", FamilyThread, ScopeProject,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecOwnThreadContent,
+		[]AuthorityCheck{CheckMembership, CheckThreadVersion}, ReceiptRequired, receiptErrors()),
+	withAnyEnabledService(operation("thread.comment", FamilyThread, ScopeProject,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer, tenancy.RoleReviewer, tenancy.RoleOperator}, nil, ExecOwnThreadContent,
+		[]AuthorityCheck{CheckMembership, CheckThreadVersion}, ReceiptRequired, receiptErrors())),
+	operation("thread.select_pipeline", FamilyThread, ScopeProject,
 		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
-		[]AuthorityCheck{CheckMembership, CheckTaskVersion, CheckPipelineVersion}, ReceiptRequired, receiptErrors()),
-	// task.start grants admins and engineers an ordinary start. The operator
+		[]AuthorityCheck{CheckMembership, CheckThreadVersion, CheckPipelineVersion}, ReceiptRequired, receiptErrors()),
+	// thread.start grants admins and engineers an ordinary start. The operator
 	// role is granted only as a failed-task retry: the conditional
-	// failed_task_operator_start check holds only for an open task whose
+	// failed_thread_operator_start check holds only for an open task whose
 	// current execution is failed, re-read atomically with the start commit.
 	// The operator gets no pipeline selection beyond the task's existing
 	// pipeline, and admins/engineers are unchanged.
-	operation("task.start", FamilyTask, ScopeProject,
+	operation("thread.start", FamilyThread, ScopeProject,
 		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer, tenancy.RoleOperator}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
-		[]AuthorityCheck{CheckMembership, CheckTaskVersion, CheckPipelineVersion, CheckFailedTaskOperatorStart}, ReceiptRequired, admissionErrors()),
-	operation("task.restart", FamilyTask, ScopeProject,
+		[]AuthorityCheck{CheckMembership, CheckThreadVersion, CheckPipelineVersion, CheckFailedThreadOperatorStart}, ReceiptRequired, admissionErrors()),
+	operation("thread.restart", FamilyThread, ScopeProject,
 		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
-		[]AuthorityCheck{CheckMembership, CheckTaskVersion, CheckPipelineVersion, CheckExecutionVersion}, ReceiptRequired, admissionErrors()),
-	operation("task.create_and_start", FamilyTask, ScopeProject,
+		[]AuthorityCheck{CheckMembership, CheckThreadVersion, CheckPipelineVersion, CheckExecutionVersion}, ReceiptRequired, admissionErrors()),
+	operation("thread.create_and_start", FamilyThread, ScopeProject,
 		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckPipelineVersion}, ReceiptRequired, admissionErrors()),
-	operation("task.ask", FamilyTask, ScopeProject,
-		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecOwnTaskAsk,
-		[]AuthorityCheck{CheckMembership, CheckTaskVersion, CheckExecutionVersion}, ReceiptRequired, receiptErrors()),
+	operation("thread.ask", FamilyThread, ScopeProject,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecOwnThreadAsk,
+		[]AuthorityCheck{CheckMembership, CheckThreadVersion, CheckExecutionVersion}, ReceiptRequired, receiptErrors()),
 	// A reply is answered by the exact outstanding assignee, so the grant stage
 	// admits every human membership role and every enabled service. The
 	// in-commit assignment check is the authority: a human must currently hold
 	// the assigned role and a service must match the exact assigned service ID.
-	withAnyEnabledService(operation("task.reply", FamilyTask, ScopeProject,
+	withAnyEnabledService(operation("thread.reply", FamilyThread, ScopeProject,
 		allHumanRoles(), nil, ExecNone,
-		[]AuthorityCheck{CheckMembership, CheckTaskVersion, CheckPipelineVersion, CheckExecutionVersion}, ReceiptRequired, admissionErrors())),
-	operation("task.cancel", FamilyTask, ScopeProject,
+		[]AuthorityCheck{CheckMembership, CheckThreadVersion, CheckPipelineVersion, CheckExecutionVersion}, ReceiptRequired, admissionErrors())),
+	operation("thread.cancel", FamilyThread, ScopeProject,
 		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer, tenancy.RoleOperator}, []tenancy.Role{tenancy.RoleEngineer, tenancy.RoleOperator}, ExecNone,
-		[]AuthorityCheck{CheckMembership, CheckTaskVersion, CheckExecutionVersion}, ReceiptRequired, receiptErrors()),
-	operation("task.complete", FamilyTask, ScopeProject,
+		[]AuthorityCheck{CheckMembership, CheckThreadVersion, CheckExecutionVersion}, ReceiptRequired, receiptErrors()),
+	operation("thread.complete", FamilyThread, ScopeProject,
 		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer, tenancy.RoleOperator}, []tenancy.Role{tenancy.RoleEngineer, tenancy.RoleOperator}, ExecNone,
-		[]AuthorityCheck{CheckMembership, CheckTaskVersion, CheckExecutionVersion}, ReceiptRequired, receiptErrors()),
-	withAnyEnabledService(operation("task.history", FamilyTask, ScopeProject,
-		allHumanRoles(), nil, ExecOwnTaskContent,
+		[]AuthorityCheck{CheckMembership, CheckThreadVersion, CheckExecutionVersion}, ReceiptRequired, receiptErrors()),
+	withAnyEnabledService(operation("thread.history", FamilyThread, ScopeProject,
+		allHumanRoles(), nil, ExecOwnThreadContent,
 		[]AuthorityCheck{CheckMembership}, ReceiptNone, readErrors())),
 
 	// Inbox is a scoped query, not a mutable request entity.
-	withAnyEnabledService(operation("task.inbox", FamilyInbox, ScopeProject,
+	withAnyEnabledService(operation("thread.inbox", FamilyInbox, ScopeProject,
 		allHumanRoles(), nil, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckPrincipalEnabled}, ReceiptNone, readErrors())),
 
+	// Disposable read-only agent turns rooted in threads.
+	withAnyEnabledService(operation("turn.list", FamilyThread, ScopeProject,
+		allHumanRoles(), nil, ExecNone,
+		[]AuthorityCheck{CheckMembership}, ReceiptNone, readErrors())),
+	withAnyEnabledService(operation("turn.read", FamilyThread, ScopeProject,
+		allHumanRoles(), nil, ExecNone,
+		[]AuthorityCheck{CheckMembership}, ReceiptNone, readErrors())),
+	withAnyEnabledService(operation("turn.claim", FamilyThread, ScopeProject,
+		nil, nil, ExecNone,
+		[]AuthorityCheck{CheckMembership, CheckServiceEnabled}, ReceiptNone, withClasses(mutationErrors(), fault.DeadlineExpired))),
+	withAnyEnabledService(operation("turn.heartbeat", FamilyThread, ScopeProject,
+		nil, nil, ExecNone,
+		[]AuthorityCheck{CheckMembership, CheckServiceEnabled}, ReceiptNone, withClasses(mutationErrors(), fault.DeadlineExpired))),
+	withAnyEnabledService(operation("turn.complete", FamilyThread, ScopeProject,
+		nil, nil, ExecNone,
+		[]AuthorityCheck{CheckMembership, CheckServiceEnabled}, ReceiptNone, withClasses(mutationErrors(), fault.DeadlineExpired))),
+	withAnyEnabledService(operation("turn.fail", FamilyThread, ScopeProject,
+		nil, nil, ExecNone,
+		[]AuthorityCheck{CheckMembership, CheckServiceEnabled}, ReceiptNone, withClasses(mutationErrors(), fault.DeadlineExpired))),
+	// turn.cancel admits all human roles at the matrix stage; in-commit checks
+	// enforce that the actor is either the current human invoker with project
+	// access or a project engineer/operator/admin.
+	operation("turn.cancel", FamilyThread, ScopeProject,
+		allHumanRoles(), nil, ExecNone,
+		[]AuthorityCheck{CheckMembership}, ReceiptNone, mutationErrors()),
+	// turn.control enforces targeted steer/pause behind agent.invoke authority
+	// (verified human admins/engineers only).
+	operation("turn.control", FamilyThread, ScopeProject,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, nil, ExecNone,
+		[]AuthorityCheck{CheckMembership, CheckPrincipalEnabled}, ReceiptNone, withClasses(mutationErrors(), fault.DeadlineExpired)),
+
 	// Executions, outputs, request resolution and retained logs.
 	withAnyEnabledService(operation("execution.inspect", FamilyExecution, ScopeProject,
-		allHumanRoles(), nil, ExecOwnTaskContent,
+		allHumanRoles(), nil, ExecOwnThreadContent,
 		[]AuthorityCheck{CheckMembership}, ReceiptNone, readErrors())),
 	withAnyEnabledService(operation("execution.list", FamilyExecution, ScopeProject,
 		allHumanRoles(), nil, ExecNone,
@@ -316,7 +347,7 @@ var registry = []Operation{
 		allHumanRoles(), nil, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckExecutionVersion, CheckActionDeadline}, ReceiptRequestScoped, resolveErrors())),
 	withAnyEnabledService(operation("execution.logs.read", FamilyExecution, ScopeProject,
-		allHumanRoles(), nil, ExecOwnTaskContent,
+		allHumanRoles(), nil, ExecOwnThreadContent,
 		[]AuthorityCheck{CheckMembership}, ReceiptNone, readErrors())),
 
 	// Verification and verified resource reports.

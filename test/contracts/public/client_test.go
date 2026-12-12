@@ -219,15 +219,15 @@ var _ client.Transport = (*recordingTransport)(nil)
 // CLI, helper and Git report client.
 func TestTransportConsumerCompiles(t *testing.T) {
 	transport := &recordingTransport{}
-	invocation := api.Invocation{Operation: "task.read", Request: api.Request{Input: json.RawMessage(`{"id":"task-1"}`)}}
+	invocation := api.Invocation{Operation: "thread.read", Request: api.Request{Input: json.RawMessage(`{"id":"task-1"}`)}}
 	result, err := transport.Invoke(context.Background(), invocation)
 	if err != nil {
 		t.Fatalf("fake transport: %v", err)
 	}
-	if result.Operation != "task.read" {
+	if result.Operation != "thread.read" {
 		t.Fatalf("result operation = %q", result.Operation)
 	}
-	if len(transport.invocations) != 1 || transport.invocations[0].Operation != "task.read" {
+	if len(transport.invocations) != 1 || transport.invocations[0].Operation != "thread.read" {
 		t.Fatalf("transport invocations = %+v", transport.invocations)
 	}
 }

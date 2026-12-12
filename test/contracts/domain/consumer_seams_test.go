@@ -14,9 +14,9 @@ import (
 	"github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/resource"
 	"github.com/optimiware/kodema/internal/control/service"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/tenancy/admin"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/token"
 	"github.com/optimiware/kodema/internal/control/verify"
 	"github.com/optimiware/kodema/internal/engine"
@@ -466,7 +466,7 @@ func TestAuthorizeAdmittedExecutionAndAuthorityContext(t *testing.T) {
 	}
 
 	read := authorize.AuthorityRead{
-		Operation: "task.start",
+		Operation: "thread.start",
 		Required: authorize.Requires{
 			HumanRoles: []tenancy.Role{tenancy.RoleEngineer},
 			Execution:  authorize.ExecNone,
@@ -476,7 +476,7 @@ func TestAuthorizeAdmittedExecutionAndAuthorityContext(t *testing.T) {
 		PrincipalID: id.PrincipalID("human-1"),
 		TargetID:    "task-1",
 	}
-	if read.Operation != "task.start" || read.Required.HumanRoles[0] != tenancy.RoleEngineer {
+	if read.Operation != "thread.start" || read.Required.HumanRoles[0] != tenancy.RoleEngineer {
 		t.Fatalf("authority read lost operation/required grant context: %+v", read)
 	}
 	readType := reflect.TypeOf(read)
@@ -698,7 +698,7 @@ func TestTaskAdmissionAndActivationFacts(t *testing.T) {
 	container := definition.Container{Image: "registry.example.com/image@sha256:abc", Commands: []string{"run"}}
 	requestDefinition := definition.Request{Assignment: "role/reviewer", Subject: definition.Subject{}}
 
-	containerAction := task.AdmittedAction{
+	containerAction := thread.AdmittedAction{
 		Index:     0,
 		Name:      id.ActionName("build"),
 		Kind:      definition.ActionKindContainer,
@@ -708,7 +708,7 @@ func TestTaskAdmissionAndActivationFacts(t *testing.T) {
 	if err := containerAction.Validate(); err != nil {
 		t.Fatalf("valid container action refused: %v", err)
 	}
-	requestAction := task.AdmittedAction{
+	requestAction := thread.AdmittedAction{
 		Index:   1,
 		Name:    id.ActionName("review"),
 		Kind:    definition.ActionKindRequest,
@@ -718,24 +718,24 @@ func TestTaskAdmissionAndActivationFacts(t *testing.T) {
 	if err := requestAction.Validate(); err != nil {
 		t.Fatalf("valid request action refused: %v", err)
 	}
-	if err := (task.AdmittedAction{Index: 0, Name: "build", Kind: definition.ActionKindContainer, Timeout: 0, Container: &container}).Validate(); err == nil {
+	if err := (thread.AdmittedAction{Index: 0, Name: "build", Kind: definition.ActionKindContainer, Timeout: 0, Container: &container}).Validate(); err == nil {
 		t.Fatal("admitted action accepted a zero timeout")
 	}
-	if err := (task.AdmittedAction{Index: 0, Name: "build", Kind: definition.ActionKindContainer, Timeout: time.Minute, Request: &requestDefinition}).Validate(); err == nil {
+	if err := (thread.AdmittedAction{Index: 0, Name: "build", Kind: definition.ActionKindContainer, Timeout: time.Minute, Request: &requestDefinition}).Validate(); err == nil {
 		t.Fatal("admitted container action accepted a request declaration")
 	}
-	if err := (task.AdmittedAction{Index: 0, Name: "", Kind: definition.ActionKindContainer, Timeout: time.Minute, Container: &container}).Validate(); err == nil {
+	if err := (thread.AdmittedAction{Index: 0, Name: "", Kind: definition.ActionKindContainer, Timeout: time.Minute, Container: &container}).Validate(); err == nil {
 		t.Fatal("admitted action accepted an empty name")
 	}
 
-	startUnit := task.StartUnit{
+	startUnit := thread.StartUnit{
 		Owner:                    scope,
-		TaskID:                   id.TaskID("task-1"),
+		ThreadID:                 id.ThreadID("task-1"),
 		PipelineID:               pipelineIDForTest(),
 		ExpectedLifecycleVersion: 3,
 		ExpectedPipelineVersion:  2,
 		Snapshot:                 sampleSnapshot(t),
-		Actions:                  []task.AdmittedAction{containerAction, requestAction},
+		Actions:                  []thread.AdmittedAction{containerAction, requestAction},
 		Initiator:                id.PrincipalID("human-1"),
 		ExecutionPrincipal:       id.PrincipalID("execution-1"),
 		NewExecutionID:           id.ExecutionID("exec-1"),
@@ -755,23 +755,23 @@ func TestTaskAdmissionAndActivationFacts(t *testing.T) {
 	startType := reflect.TypeOf(startUnit)
 	for _, field := range []string{"PipelineID", "Actions", "Initiator", "ExecutionPrincipal", "At", "Snapshot", "NewExecutionID", "ExpectedLifecycleVersion", "ExpectedPipelineVersion"} {
 		if _, ok := startType.FieldByName(field); !ok {
-			t.Errorf("task.StartUnit is missing required field %q", field)
+			t.Errorf("thread.StartUnit is missing required field %q", field)
 		}
 	}
 
-	replyUnit := task.ReplyUnit{
+	replyUnit := thread.ReplyUnit{
 		Owner:                    scope,
-		TaskID:                   id.TaskID("task-1"),
+		ThreadID:                 id.ThreadID("task-1"),
 		PipelineID:               pipelineIDForTest(),
 		ExpectedLifecycleVersion: 4,
-		QuestionID:               task.QuestionID("question-1"),
+		QuestionID:               thread.QuestionID("question-1"),
 		ExpectedQuestionVersion:  1,
 		Assignment:               mustAssignment(t, "role/reviewer"),
 		Answer:                   "use abc123",
 		Initiator:                id.PrincipalID("human-1"),
 		ExpectedPipelineVersion:  2,
 		Snapshot:                 sampleSnapshot(t),
-		Actions:                  []task.AdmittedAction{containerAction},
+		Actions:                  []thread.AdmittedAction{containerAction},
 		ExecutionPrincipal:       id.PrincipalID("execution-2"),
 		NewExecutionID:           id.ExecutionID("exec-2"),
 		At:                       now,
@@ -787,7 +787,7 @@ func TestTaskAdmissionAndActivationFacts(t *testing.T) {
 	replyType := reflect.TypeOf(replyUnit)
 	for _, field := range []string{"PipelineID", "Actions", "ExecutionPrincipal", "At", "Initiator", "NewExecutionID"} {
 		if _, ok := replyType.FieldByName(field); !ok {
-			t.Errorf("task.ReplyUnit is missing required field %q", field)
+			t.Errorf("thread.ReplyUnit is missing required field %q", field)
 		}
 	}
 

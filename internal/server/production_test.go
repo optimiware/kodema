@@ -310,7 +310,7 @@ func TestProductionBuildsEachPoolFromItsOwnRoleDSN(t *testing.T) {
 				_, _, err := consumers.Receipts.Lookup(ctx, receipt.Key{
 					TenantID:    "tenant-1",
 					PrincipalID: "principal-1",
-					Operation:   "task.read",
+					Operation:   "thread.read",
 					CallerKey:   "caller-1",
 				})
 				return err

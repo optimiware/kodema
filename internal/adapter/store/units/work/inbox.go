@@ -11,9 +11,11 @@ import (
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/inbox"
 	"github.com/optimiware/kodema/internal/control/request"
+	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
+	"github.com/optimiware/kodema/internal/control/turn"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/fault"
@@ -75,19 +77,26 @@ func (adapter *Inbox) Query(ctx context.Context, query inbox.Query) (inbox.Page,
 		}
 		entries = append(entries, requestItems...)
 	}
-	if selected[inbox.KindWaitingTask] {
+	if selected[inbox.KindWaitingThread] {
 		waiting, err := adapter.waitingTaskItems(ctx, query.Scope, query.Principal)
 		if err != nil {
 			return inbox.Page{}, err
 		}
 		entries = append(entries, waiting...)
 	}
-	if selected[inbox.KindFailedTask] {
+	if selected[inbox.KindFailedThread] {
 		failed, err := adapter.failedTaskItems(ctx, query.Scope, query.Principal)
 		if err != nil {
 			return inbox.Page{}, err
 		}
 		entries = append(entries, failed...)
+	}
+	if selected[inbox.KindTurn] {
+		turns, err := adapter.turnItems(ctx, query.Scope, query.Principal)
+		if err != nil {
+			return inbox.Page{}, err
+		}
+		entries = append(entries, turns...)
 	}
 	sort.SliceStable(entries, func(left, right int) bool {
 		return inboxLess(entries[left], entries[right])
@@ -118,14 +127,15 @@ func (adapter *Inbox) Query(ctx context.Context, query inbox.Query) (inbox.Page,
 	return page, nil
 }
 
-// selectedKinds validates the requested kinds. An empty request means every
-// kind.
+// selectedKinds validates the requested kinds. An empty request preserves the
+// historical default kinds (request, waiting_thread, failed_thread) without
+// implicitly injecting service-only turn items.
 func selectedKinds(kinds []inbox.Kind) (map[inbox.Kind]bool, error) {
 	selected := make(map[inbox.Kind]bool, len(kinds))
 	if len(kinds) == 0 {
-		for _, kind := range inbox.Kinds() {
-			selected[kind] = true
-		}
+		selected[inbox.KindRequest] = true
+		selected[inbox.KindWaitingThread] = true
+		selected[inbox.KindFailedThread] = true
 		return selected, nil
 	}
 	for _, kind := range kinds {
@@ -135,6 +145,65 @@ func selectedKinds(kinds []inbox.Kind) (map[inbox.Kind]bool, error) {
 		selected[kind] = true
 	}
 	return selected, nil
+}
+
+// turnItems returns claimable FIFO-head or reclaimable expired-lease disposable
+// turns strictly for an enabled service principal. Humans never receive turn
+// inbox items; a queued follower never overtakes a running or crashed head.
+func (adapter *Inbox) turnItems(ctx context.Context, scope tenancy.Scope, principal identity.Principal) ([]inboxEntry, error) {
+	if principal.Kind != identity.KindService || !principal.Enabled {
+		return nil, nil
+	}
+	rows, err := scanAll(ctx, adapter.scanner, scope, store.ScanQuery{
+		Table:   store.TurnsTable,
+		Equals:  map[string]any{"service_id": string(principal.ID)},
+		OrderBy: []store.Order{{Column: "admission_seq"}, {Column: "id"}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	if adapter.clock != nil {
+		now = adapter.clock().UTC()
+	}
+
+	active := make([]turn.Turn, 0, len(rows))
+	for _, row := range rows {
+		decoded, decErr := decodeTurnRow(scope, row)
+		if decErr != nil {
+			return nil, decErr
+		}
+		if decoded.State.Terminal() {
+			continue
+		}
+		active = append(active, decoded)
+	}
+
+	claimable, err := turn.SelectClaimableLanes(active, now, turn.DefaultMaxAttempts, 0, func(tid id.ThreadID, sid service.ServiceID) (bool, error) {
+		return hasPendingReplyDelivery(ctx, adapter.scanner, scope, tid, sid)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	entries := make([]inboxEntry, 0, len(claimable))
+	for _, candidate := range claimable {
+		entries = append(entries, inboxEntry{
+			identity: string(candidate.Turn.ID),
+			item: inbox.Item{
+				Kind:             inbox.KindTurn,
+				ThreadID:         candidate.Turn.ThreadID,
+				Assignment:       request.Assignment{Kind: request.AssignmentService, ServiceID: candidate.Turn.ServiceID},
+				TurnID:           string(candidate.Turn.ID),
+				TurnMode:         candidate.Turn.Mode,
+				TurnAttempt:      candidate.Turn.Attempt,
+				TurnLeaseExpired: candidate.Reclaim,
+				Version:          candidate.Turn.Version,
+				At:               candidate.Turn.CreatedAt,
+			},
+		})
+	}
+	return entries, nil
 }
 
 // requestItems lists the active request actions assigned to the principal.
@@ -160,7 +229,7 @@ func (adapter *Inbox) requestItems(ctx context.Context, scope tenancy.Scope, pri
 	}
 	type cachedExecution struct {
 		snapshot snapshotdoc.Admitted
-		taskID   id.TaskID
+		threadID id.ThreadID
 	}
 	type refHeadKey struct {
 		resource string
@@ -204,7 +273,7 @@ func (adapter *Inbox) requestItems(ctx context.Context, scope tenancy.Scope, pri
 			}
 			exec = cachedExecution{
 				snapshot: snapshot,
-				taskID:   id.TaskID(textValue(executionRow, "task_id")),
+				threadID: id.ThreadID(textValue(executionRow, "thread_id")),
 			}
 			admitted[executionID] = exec
 		}
@@ -221,7 +290,7 @@ func (adapter *Inbox) requestItems(ctx context.Context, scope tenancy.Scope, pri
 		}
 		item := inbox.Item{
 			Kind:        inbox.KindRequest,
-			TaskID:      exec.taskID,
+			ThreadID:    exec.threadID,
 			ExecutionID: executionID,
 			ActionID:    id.ActionID(textValue(row, "id")),
 			Assignment:  assignment,
@@ -353,8 +422,8 @@ func decodeJSONInto(data []byte, target any) error {
 // principal.
 func (adapter *Inbox) waitingTaskItems(ctx context.Context, scope tenancy.Scope, principal identity.Principal) ([]inboxEntry, error) {
 	rows, err := scanAll(ctx, adapter.scanner, scope, store.ScanQuery{
-		Table:   "tasks",
-		Equals:  map[string]any{"state": string(task.StateWaiting)},
+		Table:   "threads",
+		Equals:  map[string]any{"state": string(thread.StateWaiting)},
 		OrderBy: []store.Order{{Column: "id"}},
 		Limit:   store.MaxQueryLimit,
 	})
@@ -375,17 +444,17 @@ func (adapter *Inbox) waitingTaskItems(ctx context.Context, scope tenancy.Scope,
 			return nil, err
 		}
 		item := inbox.Item{
-			Kind:             inbox.KindWaitingTask,
-			TaskID:           id.TaskID(textValue(row, "id")),
+			Kind:             inbox.KindWaitingThread,
+			ThreadID:         id.ThreadID(textValue(row, "id")),
 			Assignment:       assignment,
-			QuestionID:       task.QuestionID(textValue(row, "question_id")),
+			QuestionID:       thread.QuestionID(textValue(row, "question_id")),
 			Question:         textValue(row, "question_body"),
 			References:       references,
 			Version:          versionValue(row, "question_version"),
 			LifecycleVersion: versionValue(row, "lifecycle_version"),
 			At:               timeValue(row, "question_at"),
 		}
-		entries = append(entries, inboxEntry{item: item, identity: string(item.TaskID)})
+		entries = append(entries, inboxEntry{item: item, identity: string(item.ThreadID)})
 	}
 	return entries, nil
 }
@@ -402,8 +471,8 @@ func (adapter *Inbox) failedTaskItems(ctx context.Context, scope tenancy.Scope, 
 		return nil, nil
 	}
 	rows, err := scanAll(ctx, adapter.scanner, scope, store.ScanQuery{
-		Table:   "tasks",
-		Equals:  map[string]any{"state": string(task.StateOpen)},
+		Table:   "threads",
+		Equals:  map[string]any{"state": string(thread.StateOpen)},
 		OrderBy: []store.Order{{Column: "id"}},
 		Limit:   store.MaxQueryLimit,
 	})
@@ -433,12 +502,12 @@ func (adapter *Inbox) failedTaskItems(ctx context.Context, scope tenancy.Scope, 
 			continue
 		}
 		item := inbox.Item{
-			Kind:    inbox.KindFailedTask,
-			TaskID:  id.TaskID(textValue(row, "id")),
-			Version: versionValue(row, "lifecycle_version"),
-			At:      timeValue(execution, "created_at"),
+			Kind:     inbox.KindFailedThread,
+			ThreadID: id.ThreadID(textValue(row, "id")),
+			Version:  versionValue(row, "lifecycle_version"),
+			At:       timeValue(execution, "created_at"),
 		}
-		entries = append(entries, inboxEntry{item: item, identity: string(item.TaskID)})
+		entries = append(entries, inboxEntry{item: item, identity: string(item.ThreadID)})
 	}
 	return entries, nil
 }

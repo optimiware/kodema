@@ -471,3 +471,72 @@ func TestEngineerProjectServiceSelfServeAndTenantIsolation(t *testing.T) {
 		t.Fatalf("service service.credential.issue = %v; want forbidden", err)
 	}
 }
+
+func TestTenantScopedSecretsCRUDAndRBAC(t *testing.T) {
+	h := newHarness(t)
+	tenantScope := tenancy.Scope{TenantID: testTenant}
+	projectScope := tenancy.Scope{TenantID: testTenant, ProjectID: testProject}
+
+	// Grant a tenant engineer (non-admin) to prove tenant-wide secret writes require tenant RoleAdmin.
+	h.seedMembership(t, tenantScope, "m-tsec-eng", "human-tenant-eng", 1, tenancy.RoleEngineer)
+	h.principals.principals["token-tenant-eng"] = identity.Principal{
+		ID: "human-tenant-eng", Kind: identity.KindHuman, Scope: tenantScope,
+		Roles: []tenancy.Role{tenancy.RoleEngineer}, Enabled: true, Version: 1,
+	}
+	h.seedMembership(t, projectScope, "m-psec-eng", "human-proj-eng", 1, tenancy.RoleEngineer)
+	h.principals.principals["token-proj-eng"] = identity.Principal{
+		ID: "human-proj-eng", Kind: identity.KindHuman, Scope: projectScope,
+		Roles: []tenancy.Role{tenancy.RoleEngineer}, Enabled: true, Version: 1,
+	}
+
+	// 1. Project engineer and tenant engineer are refused on tenant-wide secret.write.
+	for _, tok := range []string{"token-proj-eng", "token-tenant-eng"} {
+		if _, err := h.invokeKey(t, tok, "secret.write", `{"value":"denied-val"}`, "k-deny-"+tok, map[string]string{"secret": "OPENCODE_API_KEY"}); err == nil {
+			t.Fatalf("%s unexpectedly wrote tenant-wide secret", tok)
+		} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+			t.Fatalf("%s tenant secret.write err = %v; want forbidden", tok, err)
+		}
+	}
+
+	// 2. Tenant admin writes, reads metadata, lists, and deletes a tenant-wide secret.
+	writtenRaw, err := h.invokeKey(t, "token-admin", "secret.write", `{"value":"tenant-shared-key"}`, "k-tenant-sec-1", map[string]string{"secret": "OPENCODE_API_KEY"})
+	if err != nil {
+		t.Fatalf("tenant admin secret.write: %v", err)
+	}
+	var written api.SecretWriteResult
+	decodeResult(t, writtenRaw, &written)
+	if written.Name != "OPENCODE_API_KEY" || written.Version != 1 {
+		t.Fatalf("written = %+v; want OPENCODE_API_KEY v1", written)
+	}
+
+	listRaw, err := h.invoke(t, "token-admin", "secret.metadata.list", `{}`, nil)
+	if err != nil {
+		t.Fatalf("tenant admin secret.metadata.list: %v", err)
+	}
+	var listed api.SecretMetadataListResult
+	decodeResult(t, listRaw, &listed)
+	if len(listed.Secrets) != 1 || listed.Secrets[0].Name != "OPENCODE_API_KEY" {
+		t.Fatalf("tenant secret list = %+v; want [OPENCODE_API_KEY]", listed.Secrets)
+	}
+
+	// 3. Project-scoped secret list does NOT leak tenant-wide secret rows as project rows.
+	projListRaw, err := h.invoke(t, testToken, "secret.metadata.list", `{}`, map[string]string{"project": testProject})
+	if err != nil {
+		t.Fatalf("project secret.metadata.list: %v", err)
+	}
+	var projListed api.SecretMetadataListResult
+	decodeResult(t, projListRaw, &projListed)
+	if len(projListed.Secrets) != 0 {
+		t.Fatalf("project secret list = %+v; want empty", projListed.Secrets)
+	}
+
+	// 4. Tenant engineer cannot delete the tenant-wide secret; tenant admin can.
+	if _, err := h.invokeVersion(t, "token-tenant-eng", "secret.delete", `{}`, 1, map[string]string{"secret": "OPENCODE_API_KEY"}); err == nil {
+		t.Fatal("tenant engineer unexpectedly deleted tenant-wide secret")
+	} else if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+		t.Fatalf("tenant engineer secret.delete err = %v; want forbidden", err)
+	}
+	if _, err := h.invokeVersion(t, "token-admin", "secret.delete", `{}`, 1, map[string]string{"secret": "OPENCODE_API_KEY"}); err != nil {
+		t.Fatalf("tenant admin secret.delete: %v", err)
+	}
+}

@@ -384,10 +384,10 @@ func (r RuntimeRequirements) clone() RuntimeRequirements {
 }
 
 // SnapshotInput is the complete admission data for one execution snapshot.
-// Task is nil for a task-free execution; a present task may still carry zero
-// bytes, and that distinction is preserved. TaskID is empty when task-free.
+// Task is nil for a thread-free execution; a present task may still carry zero
+// bytes, and that distinction is preserved. ThreadID is empty when thread-free.
 // TaskFiles carries optional opaque per-file task bytes keyed by relative name
-// and is nil when task-free. Secrets carry names only.
+// and is nil when thread-free. Secrets carry names only.
 type SnapshotInput struct {
 	Pipeline   Pipeline
 	YAML       []byte
@@ -395,7 +395,7 @@ type SnapshotInput struct {
 	Inputs     map[string]string
 	Runtime    RuntimeRequirements
 	Task       []byte
-	TaskID     id.TaskID
+	ThreadID   id.ThreadID
 	TaskFiles  map[string][]byte
 }
 
@@ -408,7 +408,7 @@ type Snapshot struct {
 	inputs     map[string]string
 	runtime    RuntimeRequirements
 	task       []byte
-	taskID     id.TaskID
+	threadID   id.ThreadID
 	taskFiles  map[string][]byte
 }
 
@@ -421,7 +421,7 @@ func NewSnapshot(input SnapshotInput) *Snapshot {
 		inputs:     cloneStringMap(input.Inputs),
 		runtime:    input.Runtime.clone(),
 		task:       cloneOptionalBytes(input.Task),
-		taskID:     input.TaskID,
+		threadID:   input.ThreadID,
 		taskFiles:  cloneBytesMap(input.TaskFiles),
 	}
 }
@@ -429,7 +429,7 @@ func NewSnapshot(input SnapshotInput) *Snapshot {
 // cloneOptionalBytes copies value while preserving the nil-vs-empty
 // distinction: nil stays nil, and a present zero-length value stays non-nil.
 // Admission uses it for opaque task bytes so a present-empty task is never
-// collapsed into a task-free execution.
+// collapsed into a thread-free execution.
 func cloneOptionalBytes(value []byte) []byte {
 	if value == nil {
 		return nil
@@ -501,7 +501,7 @@ func (s *Snapshot) Runtime() RuntimeRequirements {
 
 // Task returns the opaque admitted task snapshot bytes and whether a task was
 // present. The Kernel never interprets these bytes. A present task may be
-// empty; that is distinct from a task-free execution, which returns nil.
+// empty; that is distinct from a thread-free execution, which returns nil.
 func (s *Snapshot) Task() ([]byte, bool) {
 	if s == nil || s.task == nil {
 		return nil, false
@@ -509,18 +509,18 @@ func (s *Snapshot) Task() ([]byte, bool) {
 	return cloneOptionalBytes(s.task), true
 }
 
-// TaskID returns the admitted task identity for KODEMA_TASK context. It is
-// empty when the execution is task-free.
-func (s *Snapshot) TaskID() id.TaskID {
+// ThreadID returns the admitted task identity for KODEMA_THREAD context. It is
+// empty when the execution is thread-free.
+func (s *Snapshot) ThreadID() id.ThreadID {
 	if s == nil {
 		return ""
 	}
-	return s.taskID
+	return s.threadID
 }
 
 // TaskFiles returns a defensive copy of the opaque admitted task files keyed
 // by relative filename. The Kernel never interprets these names or bytes. It
-// returns nil when the execution is task-free or has no additional task files.
+// returns nil when the execution is thread-free or has no additional task files.
 func (s *Snapshot) TaskFiles() map[string][]byte {
 	if s == nil {
 		return nil

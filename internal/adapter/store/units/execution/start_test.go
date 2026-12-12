@@ -68,8 +68,8 @@ func TestStartRoundTripPersistsQueuedExecutionAndActions(t *testing.T) {
 	if !present || string(task) != "conversation bytes\x00\x01" {
 		t.Fatalf("task = %q present=%v; want exact admitted bytes", task, present)
 	}
-	if aggregate.Snapshot.TaskID() != "task-1" {
-		t.Fatalf("task id = %q; want task-1", aggregate.Snapshot.TaskID())
+	if aggregate.Snapshot.ThreadID() != "task-1" {
+		t.Fatalf("task id = %q; want task-1", aggregate.Snapshot.ThreadID())
 	}
 	if aggregate.Cleanup.State != engine.CleanupNone {
 		t.Fatalf("cleanup = %+v; want none", aggregate.Cleanup)
@@ -79,7 +79,7 @@ func TestStartRoundTripPersistsQueuedExecutionAndActions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Inspect: %v", err)
 	}
-	if view.PipelineID != pipelineIDFor(scope) || view.TaskID != "task-1" || len(view.Actions) != 2 {
+	if view.PipelineID != pipelineIDFor(scope) || view.ThreadID != "task-1" || len(view.Actions) != 2 {
 		t.Fatalf("view = %+v", view)
 	}
 	if _, ok := backend.Snapshot(scope, "events", "event-start-1"); !ok {

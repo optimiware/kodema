@@ -713,6 +713,7 @@ func SchemaDesign() Schema {
 					column("name", "text", false),
 					column("state", "text", false),
 					column("roles", "jsonb", false),
+					column("capabilities", "jsonb", false, "[]"),
 					column("token_nonce", "bytea", true),
 					column("token_expires_at", "timestamptz", true),
 					column("version", "bigint", false),
@@ -728,6 +729,7 @@ func SchemaDesign() Schema {
 				},
 				Checks: []Check{
 					check("services_state", "state IN ('enabled', 'disabled')"),
+					check("services_capabilities_array", "jsonb_typeof(capabilities) = 'array'"),
 					check("services_token_pair", "(token_nonce IS NULL) = (token_expires_at IS NULL)"),
 					check("services_token_nonce_length", "token_nonce IS NULL OR octet_length(token_nonce) = 32"),
 				},
@@ -802,7 +804,7 @@ func SchemaDesign() Schema {
 					column("tenant_id", "text", false),
 					column("project_id", "text", false),
 					column("pipeline_id", "text", true),
-					column("task_id", "text", true),
+					column("thread_id", "text", true),
 					column("principal_id", "text", false),
 					column("state", "text", false),
 					column("version", "bigint", false),
@@ -817,7 +819,7 @@ func SchemaDesign() Schema {
 				ForeignKeys: []ForeignKey{
 					foreignKey("executions_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
 					foreignKey("executions_project", []string{"tenant_id", "project_id"}, "projects", []string{"tenant_id", "id"}),
-					foreignKey("executions_task", []string{"tenant_id", "project_id", "task_id"}, "tasks", []string{"tenant_id", "project_id", "id"}),
+					foreignKey("executions_thread", []string{"tenant_id", "project_id", "thread_id"}, "threads", []string{"tenant_id", "project_id", "id"}),
 				},
 				Unique: []UniqueConstraint{
 					unique("executions_scope_id", false, "tenant_id", "project_id", "id"),
@@ -829,6 +831,7 @@ func SchemaDesign() Schema {
 				},
 				Indexes: []Index{
 					index("executions_scope_state", false, "", "tenant_id", "project_id", "state"),
+					index("executions_scope_thread_created", false, "", "tenant_id", "project_id", "thread_id", "created_at"),
 				},
 				RowLevelSecurity:      true,
 				ForceRowLevelSecurity: true,
@@ -889,7 +892,7 @@ func SchemaDesign() Schema {
 				ForceRowLevelSecurity: true,
 			},
 			{
-				Name:       "tasks",
+				Name:       "threads",
 				PrimaryKey: primaryKey("id"),
 				Columns: []Column{
 					column("id", "text", false),
@@ -907,6 +910,7 @@ func SchemaDesign() Schema {
 					column("metadata", "jsonb", true),
 					column("inputs", "jsonb", true),
 					column("execution_history", "jsonb", true),
+					column("thread_archive_refs", "jsonb", true),
 					column("question_id", "text", true),
 					column("question_body", "text", true),
 					column("question_assignment", "jsonb", true),
@@ -914,34 +918,49 @@ func SchemaDesign() Schema {
 					column("question_version", "bigint", true),
 					column("question_asked_by", "text", true),
 					column("question_at", "timestamptz", true),
+					column("last_activity_at", "timestamptz", true),
+					column("next_admission_seq", "bigint", false, "0"),
+					column("settled_at", "timestamptz", true),
+					column("settled_reason", "text", true),
+					column("purged_at", "timestamptz", true),
+					column("topic_kind", "text", true),
+					column("topic_key", "text", true),
+					column("repository_resource_id", "text", true),
+					column("work_ref", "text", true),
+					column("plan_ref", "text", true),
+					column("plan_revision", "bigint", false, "0"),
+					column("summary_ref", "text", true),
+					column("writer_execution_id", "text", true),
 					column("created_at", "timestamptz", false),
 				},
 				ForeignKeys: []ForeignKey{
-					foreignKey("tasks_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
-					foreignKey("tasks_project", []string{"tenant_id", "project_id"}, "projects", []string{"tenant_id", "id"}),
-					foreignKey("tasks_parent", []string{"tenant_id", "project_id", "parent_id"}, "tasks", []string{"tenant_id", "project_id", "id"}),
+					foreignKey("threads_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
+					foreignKey("threads_project", []string{"tenant_id", "project_id"}, "projects", []string{"tenant_id", "id"}),
+					foreignKey("threads_parent", []string{"tenant_id", "project_id", "parent_id"}, "threads", []string{"tenant_id", "project_id", "id"}),
 				},
 				Unique: []UniqueConstraint{
-					unique("tasks_scope_id", false, "tenant_id", "project_id", "id"),
+					unique("threads_scope_id", false, "tenant_id", "project_id", "id"),
 				},
 				Checks: []Check{
-					check("tasks_state", "state IN ('open', 'waiting', 'done', 'cancelled')"),
-					check("tasks_question_pair", "(question_id IS NULL) = (question_version IS NULL)"),
-					check("tasks_no_self_parent", "parent_id IS NULL OR parent_id <> id"),
+					check("threads_state", "state IN ('open', 'waiting', 'done', 'cancelled', 'settled')"),
+					check("threads_question_pair", "(question_id IS NULL) = (question_version IS NULL)"),
+					check("threads_no_self_parent", "parent_id IS NULL OR parent_id <> id"),
+					check("threads_topic_pair", "(topic_kind IS NULL) = (topic_key IS NULL)"),
 				},
 				Indexes: []Index{
-					index("tasks_scope_state", false, "", "tenant_id", "project_id", "state"),
-					index("tasks_scope_parent", false, "", "tenant_id", "project_id", "parent_id"),
+					index("threads_scope_state", false, "", "tenant_id", "project_id", "state"),
+					index("threads_scope_parent", false, "", "tenant_id", "project_id", "parent_id"),
+					index("threads_open_topic", true, "settled_at IS NULL AND topic_kind IS NOT NULL", "tenant_id", "project_id", "topic_kind", "topic_key"),
 				},
 				RowLevelSecurity:      true,
 				ForceRowLevelSecurity: true,
 			},
 			{
-				Name:       "task_messages",
+				Name:       "thread_messages",
 				PrimaryKey: primaryKey("id"),
 				Columns: []Column{
 					column("id", "text", false),
-					column("task_id", "text", false),
+					column("thread_id", "text", false),
 					column("tenant_id", "text", false),
 					column("project_id", "text", false),
 					column("author_id", "text", false),
@@ -950,9 +969,9 @@ func SchemaDesign() Schema {
 					column("refs", "jsonb", true),
 				},
 				ForeignKeys: []ForeignKey{
-					foreignKey("task_messages_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
-					foreignKey("task_messages_project", []string{"tenant_id", "project_id"}, "projects", []string{"tenant_id", "id"}),
-					foreignKey("task_messages_task", []string{"tenant_id", "project_id", "task_id"}, "tasks", []string{"tenant_id", "project_id", "id"}),
+					foreignKey("thread_messages_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
+					foreignKey("thread_messages_project", []string{"tenant_id", "project_id"}, "projects", []string{"tenant_id", "id"}),
+					foreignKey("thread_messages_thread", []string{"tenant_id", "project_id", "thread_id"}, "threads", []string{"tenant_id", "project_id", "id"}),
 				},
 				RowLevelSecurity:      true,
 				ForceRowLevelSecurity: true,
@@ -1178,8 +1197,10 @@ func SchemaDesign() Schema {
 					column("tenant_id", "text", false),
 					column("project_id", "text", false),
 					column("principal_id", "text", false),
+					column("thread_id", "text", true),
 					column("execution_id", "text", true),
 					column("action_id", "text", true),
+					column("turn_id", "text", true),
 					column("model", "text", false),
 					column("upstream_model", "text", false),
 					column("outcome", "text", false),
@@ -1203,9 +1224,11 @@ func SchemaDesign() Schema {
 					check("model_usage_outcome", "outcome IN ('succeeded', 'failed', 'uncertain')"),
 					check("model_usage_counts", "prompt_tokens >= 0 AND completion_tokens >= 0 AND total_tokens >= 0 AND total_tokens = prompt_tokens + completion_tokens"),
 					check("model_usage_known", "usage_known = (outcome = 'succeeded')"),
+					check("model_usage_attribution", "NOT (execution_id IS NOT NULL AND turn_id IS NOT NULL)"),
 				},
 				Indexes: []Index{
 					index("model_usage_scope_recorded", false, "", "tenant_id", "project_id", "recorded_at", "id"),
+					index("model_usage_scope_thread_recorded", false, "", "tenant_id", "project_id", "thread_id", "recorded_at"),
 				},
 				RowLevelSecurity:      true,
 				ForceRowLevelSecurity: true,
@@ -1274,7 +1297,7 @@ func SchemaDesign() Schema {
 					column("id", "text", false),
 					column("tenant_id", "text", false),
 					column("project_id", "text", false),
-					column("task_id", "text", true),
+					column("thread_id", "text", true),
 					column("execution_id", "text", false),
 					column("action_id", "text", false),
 					column("assignment", "text", false),
@@ -1291,7 +1314,7 @@ func SchemaDesign() Schema {
 				ForeignKeys: []ForeignKey{
 					foreignKey("approval_decisions_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
 					foreignKey("approval_decisions_project", []string{"tenant_id", "project_id"}, "projects", []string{"tenant_id", "id"}),
-					foreignKey("approval_decisions_task", []string{"tenant_id", "project_id", "task_id"}, "tasks", []string{"tenant_id", "project_id", "id"}),
+					foreignKey("approval_decisions_thread", []string{"tenant_id", "project_id", "thread_id"}, "threads", []string{"tenant_id", "project_id", "id"}),
 					foreignKey("approval_decisions_execution", []string{"tenant_id", "project_id", "execution_id"}, "executions", []string{"tenant_id", "project_id", "id"}),
 					foreignKey("approval_decisions_action", []string{"tenant_id", "project_id", "action_id"}, "actions", []string{"tenant_id", "project_id", "id"}),
 				},
@@ -1305,7 +1328,7 @@ func SchemaDesign() Schema {
 					check("approval_decisions_revocation_pair", "(revoked_at IS NULL) = (revoked_reason IS NULL)"),
 				},
 				Indexes: []Index{
-					index("approval_decisions_scope_task", false, "", "tenant_id", "project_id", "task_id"),
+					index("approval_decisions_scope_thread", false, "", "tenant_id", "project_id", "thread_id"),
 					index("approval_decisions_scope_execution", false, "", "tenant_id", "project_id", "execution_id"),
 				},
 				RowLevelSecurity:      true,
@@ -1343,6 +1366,181 @@ func SchemaDesign() Schema {
 				RowLevelSecurity:      true,
 				ForceRowLevelSecurity: true,
 			},
+			{
+				Name:       TurnsTable,
+				PrimaryKey: primaryKey("id"),
+				Columns: []Column{
+					column("id", "text", false),
+					column("tenant_id", "text", false),
+					column("project_id", "text", false),
+					column("thread_id", "text", false),
+					column("service_id", "text", false),
+					column("invoked_by", "text", false),
+					column("frame_id", "text", false),
+					column("admission_seq", "bigint", false),
+					column("mode", "text", false),
+					column("session_policy", "text", false),
+					column("prompt", "text", false),
+					column("pinned_context", "jsonb", false),
+					column("state", "text", false),
+					column("version", "bigint", false),
+					column("attempt", "integer", false),
+					column("claim_token_hash", "bytea", true),
+					column("claimed_at", "timestamptz", true),
+					column("lease_expires_at", "timestamptz", true),
+					column("deadline", "timestamptz", false),
+					column("reply_frame_id", "text", true),
+					column("control_directive", "jsonb", true),
+					column("result", "jsonb", true),
+					column("failure_code", "text", true),
+					column("failure_reason", "text", true),
+					column("input_confirmed", "boolean", false),
+					column("created_at", "timestamptz", false),
+					column("updated_at", "timestamptz", false),
+					column("completed_at", "timestamptz", true),
+				},
+				ForeignKeys: []ForeignKey{
+					foreignKey("turns_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
+					foreignKey("turns_project", []string{"tenant_id", "project_id"}, "projects", []string{"tenant_id", "id"}),
+					foreignKey("turns_thread", []string{"tenant_id", "project_id", "thread_id"}, "threads", []string{"tenant_id", "project_id", "id"}),
+					foreignKey("turns_service", []string{"tenant_id", "service_id"}, "services", []string{"tenant_id", "id"}),
+				},
+				Unique: []UniqueConstraint{
+					unique("turns_scope_id", false, "tenant_id", "project_id", "id"),
+					unique("turns_frame_service", false, "tenant_id", "project_id", "thread_id", "frame_id", "service_id"),
+				},
+				Checks: []Check{
+					check("turns_mode", "mode IN ('chat', 'plan')"),
+					check("turns_session_policy", "session_policy IN ('reuse', 'fresh')"),
+					check("turns_state", "state IN ('queued', 'running', 'done', 'failed', 'cancelled', 'expired')"),
+					check("turns_claim_hash_length", "claim_token_hash IS NULL OR octet_length(claim_token_hash) = 32"),
+				},
+				Indexes: []Index{
+					index("turns_running_lane", true, "state = 'running'", "tenant_id", "project_id", "thread_id", "service_id"),
+					index("turns_service_inbox", false, "", "tenant_id", "project_id", "service_id", "state", "admission_seq"),
+					index("turns_thread_lane", false, "", "tenant_id", "project_id", "thread_id", "service_id", "state", "admission_seq"),
+					index("turns_running_lease", false, "state = 'running'", "lease_expires_at"),
+					index("turns_active_deadline", false, "state IN ('queued', 'running')", "deadline"),
+				},
+				RowLevelSecurity:      true,
+				ForceRowLevelSecurity: true,
+			},
+			{
+				Name:       ThreadDeliveriesTable,
+				PrimaryKey: primaryKey("id"),
+				Columns: []Column{
+					column("id", "text", false),
+					column("tenant_id", "text", false),
+					column("project_id", "text", false),
+					column("thread_id", "text", false),
+					column("frame_id", "text", false),
+					column("kind", "text", false),
+					column("turn_id", "text", true),
+					column("actor_id", "text", false),
+					column("content_sha256", "bytea", false),
+					column("admission_order", "bigint", false),
+					column("admission_result", "jsonb", true),
+					column("payload", "jsonb", true),
+					column("state", "text", false),
+					column("broker_seq", "bigint", true),
+					column("attempts", "integer", false),
+					column("last_error", "text", true),
+					column("created_at", "timestamptz", false),
+					column("delivered_at", "timestamptz", true),
+				},
+				ForeignKeys: []ForeignKey{
+					foreignKey("thread_deliveries_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
+					foreignKey("thread_deliveries_project", []string{"tenant_id", "project_id"}, "projects", []string{"tenant_id", "id"}),
+					foreignKey("thread_deliveries_thread", []string{"tenant_id", "project_id", "thread_id"}, "threads", []string{"tenant_id", "project_id", "id"}),
+				},
+				Unique: []UniqueConstraint{
+					unique("thread_deliveries_scope_id", false, "tenant_id", "project_id", "id"),
+					unique("thread_deliveries_room_frame", false, "tenant_id", "project_id", "thread_id", "frame_id"),
+				},
+				Checks: []Check{
+					check("thread_deliveries_kind", "kind IN ('input', 'reply', 'control')"),
+					check("thread_deliveries_state", "state IN ('pending', 'delivered', 'purged')"),
+					check("thread_deliveries_content_hash_length", "octet_length(content_sha256) = 32"),
+				},
+				Indexes: []Index{
+					index("thread_deliveries_pending", false, "state = 'pending'", "tenant_id", "project_id", "thread_id", "admission_order"),
+				},
+				RowLevelSecurity:      true,
+				ForceRowLevelSecurity: true,
+			},
+			{
+				Name:       BudgetReservationsTable,
+				PrimaryKey: primaryKey("id"),
+				Columns: []Column{
+					column("id", "text", false),
+					column("tenant_id", "text", false),
+					column("project_id", "text", false),
+					column("thread_id", "text", true),
+					column("execution_id", "text", true),
+					column("action_id", "text", true),
+					column("turn_id", "text", true),
+					column("reserved_tokens", "bigint", false),
+					column("reserved_cost_micros", "bigint", false),
+					column("state", "text", false),
+					column("lease_expires_at", "timestamptz", false),
+					column("created_at", "timestamptz", false),
+					column("updated_at", "timestamptz", false),
+				},
+				ForeignKeys: []ForeignKey{
+					foreignKey("budget_reservations_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
+					foreignKey("budget_reservations_project", []string{"tenant_id", "project_id"}, "projects", []string{"tenant_id", "id"}),
+				},
+				Checks: []Check{
+					check("budget_reservations_state", "state IN ('active', 'reconciled', 'released', 'abandoned')"),
+					check("budget_reservations_non_negative", "reserved_tokens >= 0 AND reserved_cost_micros >= 0"),
+				},
+				Indexes: []Index{
+					index("budget_reservations_scope_thread_active", false, "state = 'active'", "tenant_id", "project_id", "thread_id", "lease_expires_at"),
+					index("budget_reservations_scope_exec_active", false, "state = 'active'", "tenant_id", "project_id", "execution_id", "lease_expires_at"),
+					index("budget_reservations_scope_turn_active", false, "state = 'active'", "tenant_id", "project_id", "turn_id", "lease_expires_at"),
+				},
+				RowLevelSecurity:      true,
+				ForceRowLevelSecurity: true,
+			},
+			{
+				Name:       ThreadHandoffsTable,
+				PrimaryKey: primaryKey("id"),
+				Columns: []Column{
+					column("id", "text", false),
+					column("tenant_id", "text", false),
+					column("project_id", "text", false),
+					column("thread_id", "text", false),
+					column("source_execution_id", "text", true),
+					column("question_body", "text", false),
+					column("assignment", "jsonb", false),
+					column("references_json", "jsonb", false),
+					column("asked_by", "text", false),
+					column("state", "text", false),
+					column("version", "bigint", false),
+					column("answer_body", "text", true),
+					column("answer_references", "jsonb", true),
+					column("answered_by", "text", true),
+					column("answered_at", "timestamptz", true),
+					column("reply_execution_id", "text", true),
+					column("created_at", "timestamptz", false),
+				},
+				ForeignKeys: []ForeignKey{
+					foreignKey("thread_handoffs_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
+					foreignKey("thread_handoffs_project", []string{"tenant_id", "project_id"}, "projects", []string{"tenant_id", "id"}),
+					foreignKey("thread_handoffs_thread", []string{"tenant_id", "project_id", "thread_id"}, "threads", []string{"tenant_id", "project_id", "id"}),
+				},
+				Unique: []UniqueConstraint{
+					unique("thread_handoffs_scope_id", false, "tenant_id", "project_id", "id"),
+				},
+				Checks: []Check{
+					check("thread_handoffs_state", "state IN ('open', 'answered', 'cancelled')"),
+				},
+				Indexes: []Index{
+					index("thread_handoffs_scope_thread_state", false, "", "tenant_id", "project_id", "thread_id", "state"),
+				},
+				RowLevelSecurity:      true,
+				ForceRowLevelSecurity: true,
+			},
 		},
 	}
 }
@@ -1362,6 +1560,14 @@ const (
 	ApprovalDecisionsTable = "approval_decisions"
 	// KVObjectsTable is the project-scoped, content-addressed immutable KV table.
 	KVObjectsTable = "kv_objects"
+	// TurnsTable is the disposable read-only agent turn table.
+	TurnsTable = "turns"
+	// ThreadDeliveriesTable is the short-lived crash-safe room publication intent table.
+	ThreadDeliveriesTable = "thread_deliveries"
+	// BudgetReservationsTable is the persistent cross-replica LLM budget reservation table.
+	BudgetReservationsTable = "budget_reservations"
+	// ThreadHandoffsTable is the scoped thread handoff/question table.
+	ThreadHandoffsTable = "thread_handoffs"
 )
 
 // Operation is one SQL privilege a non-owner role may hold.
@@ -1738,7 +1944,7 @@ func (guard DeadlineGuard) Validate() error {
 
 // lockOrder is the single order every multi-table commit acquires locks in. It
 // names every table written by an atomic commit unit plus the ownership
-// parents those units lock first: task_messages (task ask/reply) and
+// parents those units lock first: thread_messages (task ask/reply) and
 // verifications (verified report) are included so no commit unit can acquire a
 // row outside the declared order. cleanup is the durable execution-cleanup
 // child and is locked after its execution parent.
@@ -1750,8 +1956,12 @@ func lockOrder() []string {
 		"services",
 		"resource_bindings",
 		"pipelines",
-		"tasks",
-		"task_messages",
+		"threads",
+		"thread_messages",
+		"turns",
+		"thread_deliveries",
+		"thread_handoffs",
+		"budget_reservations",
 		"executions",
 		"actions",
 		"cleanup",

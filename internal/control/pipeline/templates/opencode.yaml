@@ -8,7 +8,7 @@ params:
     description: Digest-pinned container image containing opencode and git (e.g. registry.example.com/opencode@sha256:...).
   - name: prompt
     type: string
-    default: Implement the task described in /kodema/task/spec.json and verify tests pass.
+    default: Implement the task described in /kodema/thread/spec.json and verify tests pass.
     description: Prompt passed to opencode run when command is empty.
   - name: command
     type: string

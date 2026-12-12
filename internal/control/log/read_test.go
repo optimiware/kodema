@@ -536,7 +536,7 @@ func TestReaderExecutionPrincipalOwnTask(t *testing.T) {
 	actor := readerExecutionActor(executionPrincipal, id.ExecutionID(readerExecution))
 	env.principals.put(readerPrincipalFor(actor))
 	env.ownership.put(id.ExecutionID(readerExecution), log.ExecutionOwnership{
-		TaskID:           id.TaskID("task-1"),
+		ThreadID:         id.ThreadID("task-1"),
 		CurrentExecution: id.ExecutionID(readerExecution),
 	})
 	env.sink.result = log.ReadResult{Chunks: []log.Chunk{testChunk(readerExecution, readerAction, log.StreamStdout, 0, 1, "own")}}
@@ -575,7 +575,7 @@ func TestReaderRefusesForeignStaleOrCrossScopeExecution(t *testing.T) {
 			name: "foreign execution of another task",
 			setup: func(env *readerEnv, execution id.ExecutionID) {
 				env.ownership.put(execution, log.ExecutionOwnership{
-					TaskID:           id.TaskID("task-2"),
+					ThreadID:         id.ThreadID("task-2"),
 					CurrentExecution: id.ExecutionID("exec-foreign"),
 				})
 			},
@@ -584,7 +584,7 @@ func TestReaderRefusesForeignStaleOrCrossScopeExecution(t *testing.T) {
 			name: "stale previous execution",
 			setup: func(env *readerEnv, execution id.ExecutionID) {
 				env.ownership.put(execution, log.ExecutionOwnership{
-					TaskID:           id.TaskID("task-1"),
+					ThreadID:         id.ThreadID("task-1"),
 					CurrentExecution: id.ExecutionID("exec-current"),
 				})
 			},
@@ -596,7 +596,7 @@ func TestReaderRefusesForeignStaleOrCrossScopeExecution(t *testing.T) {
 			},
 		},
 		{
-			name: "task-free execution",
+			name: "thread-free execution",
 			setup: func(env *readerEnv, execution id.ExecutionID) {
 				env.ownership.put(execution, log.ExecutionOwnership{})
 			},
@@ -627,7 +627,7 @@ func TestReaderExecutionPrincipalCannotReadAStaleExecution(t *testing.T) {
 	env.principals.put(readerPrincipalFor(actor))
 	stale := id.ExecutionID("exec-stale")
 	env.ownership.put(stale, log.ExecutionOwnership{
-		TaskID:           id.TaskID("task-1"),
+		ThreadID:         id.ThreadID("task-1"),
 		CurrentExecution: id.ExecutionID(readerExecution),
 	})
 	command := readerCommand(actor)

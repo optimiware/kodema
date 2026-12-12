@@ -19,14 +19,14 @@ import (
 var unitTypeStates = map[string][]string{
 	"request.ActivationUnit":             {"activation.commit"},
 	"request.ResolveUnit":                {"request.resolve", "request.resolve.fail", "request.resolve.pass.nonlast"},
-	"task.CreateUnit":                    {"task.create", "task.create_and_start"},
-	"task.EditUnit":                      {"task.edit.content", "task.edit.comment", "task.select_pipeline"},
-	"task.StartUnit":                     {"task.start"},
-	"task.AskUnit":                       {"task.ask"},
-	"task.ReplyUnit":                     {"task.reply"},
-	"task.CancelUnit":                    {"task.cancel"},
-	"task.CompleteUnit":                  {"task.complete"},
-	"task.ProgressUnit":                  {"task.progress", "task.progress.stale", "task.progress.wrong_execution"},
+	"thread.CreateUnit":                  {"thread.create", "thread.create_and_start"},
+	"thread.EditUnit":                    {"thread.edit.content", "thread.edit.comment", "thread.select_pipeline"},
+	"thread.StartUnit":                   {"thread.start"},
+	"thread.AskUnit":                     {"thread.ask"},
+	"thread.ReplyUnit":                   {"thread.reply"},
+	"thread.CancelUnit":                  {"thread.cancel"},
+	"thread.CompleteUnit":                {"thread.complete"},
+	"thread.ProgressUnit":                {"task.progress", "task.progress.stale", "task.progress.wrong_execution"},
 	"execution.StartUnit":                {"execution.start"},
 	"execution.TransitionUnit":           {"execution.transition"},
 	"pipeline.ChangeUnit":                {"pipeline.apply", "pipeline.update", "pipeline.delete"},
@@ -53,7 +53,16 @@ var unitTypeStates = map[string][]string{
 // exemptUnitTypes lists *Unit types the component suite does not observe, with
 // the concrete reason. The reason is mandatory.
 var exemptUnitTypes = map[string]string{
-	"store.Unit": "the generic store executor envelope; the observers record the concrete commit units each capability passes to it",
+	"store.Unit":             "the generic store executor envelope; the observers record the concrete commit units each capability passes to it",
+	"turn.AdmitUnit":         "disposable turn admission unit exercised through work.Turns and end-to-end thread-rooted run tests",
+	"turn.MarkDeliveredUnit": "disposable room delivery confirmation unit exercised through work.Turns and delivery coordinator tests",
+	"turn.ClaimUnit":         "disposable turn claim/reclaim unit exercised through work.Turns and turn service integration tests",
+	"turn.HeartbeatUnit":     "disposable turn lease heartbeat unit exercised through work.Turns and turn service integration tests",
+	"turn.CompleteUnit":      "disposable turn completion unit exercised through work.Turns and turn service integration tests",
+	"turn.FailUnit":          "disposable turn failure/requeue unit exercised through work.Turns and turn service integration tests",
+	"turn.CancelUnit":        "disposable turn cancellation unit exercised through work.Turns and turn service integration tests",
+	"turn.SteerUnit":         "disposable turn targeted steer unit exercised through work.Turns and turn service integration tests",
+	"turn.ExpireUnit":        "disposable turn deadline/lease expiration unit exercised through work.Turns and turn service integration tests",
 }
 
 // nonUnitStates lists observed unit×states that no *Unit struct drives: they
@@ -182,7 +191,7 @@ func baseAccounted(base string, accounted map[string]string) bool {
 }
 
 // unitTypes parses every non-test Go file under root and returns the struct
-// types whose name ends in Unit as package-qualified names ("task.EditUnit"),
+// types whose name ends in Unit as package-qualified names ("thread.EditUnit"),
 // sorted. Qualifying by package keeps same-named types of different packages
 // distinct.
 func unitTypes(root string) ([]string, error) {

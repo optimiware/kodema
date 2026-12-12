@@ -30,7 +30,7 @@ func TestKodemaDispatchesOnlyTheCLI(t *testing.T) {
 	code := run(context.Background(), []string{
 		"--server-url", "https://factory.example",
 		"--credential-file", "/run/secrets/token",
-		"call", "task.read", "--input={\"task_id\":\"task-1\"}",
+		"call", "thread.read", "--input={\"thread_id\":\"task-1\"}",
 	}, &stdout, &stderr, deps)
 	if code != 0 {
 		t.Fatalf("exit code = %d; stderr=%s", code, stderr.String())
@@ -41,7 +41,7 @@ func TestKodemaDispatchesOnlyTheCLI(t *testing.T) {
 	if gotConfig.ServerURL != "https://factory.example" || gotConfig.CredentialFile != "/run/secrets/token" {
 		t.Fatalf("config = %+v", gotConfig)
 	}
-	if len(gotArgs) != 3 || gotArgs[0] != "call" || gotArgs[1] != "task.read" || gotArgs[2] != "--input={\"task_id\":\"task-1\"}" {
+	if len(gotArgs) != 3 || gotArgs[0] != "call" || gotArgs[1] != "thread.read" || gotArgs[2] != "--input={\"thread_id\":\"task-1\"}" {
 		t.Fatalf("args = %v", gotArgs)
 	}
 	if gotPorts.Client == nil || gotPorts.Files == nil || gotPorts.Session == nil || gotPorts.Credential == nil {
@@ -65,7 +65,7 @@ func TestKodemaWithoutServerURLStartsNoTransport(t *testing.T) {
 		return 0
 	}}
 	var stdout, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"call", "task.read"}, &stdout, &stderr, deps); code != 0 {
+	if code := run(context.Background(), []string{"call", "thread.read"}, &stdout, &stderr, deps); code != 0 {
 		t.Fatalf("exit code = %d", code)
 	}
 	if gotPorts.Client != nil {
@@ -199,6 +199,23 @@ func TestGlobalFlagsAcceptedAfterSubcommand(t *testing.T) {
 	wantApproveArgs := []string{"approve", "exec-1", "--output", "approved=yes"}
 	if strings.Join(gotArgs, "|") != strings.Join(wantApproveArgs, "|") {
 		t.Fatalf("approve args = %v; want %v", gotArgs, wantApproveArgs)
+	}
+
+	// On revise, `--output k=v` also stays with revise while `--output json` is hoisted.
+	stdout.Reset()
+	stderr.Reset()
+	code = run(context.Background(), []string{
+		"revise", "exec-1", "--output", "feedback=fix-tests", "--output", "json",
+	}, &stdout, &stderr, deps)
+	if code != 0 {
+		t.Fatalf("revise exit = %d; stderr=%s", code, stderr.String())
+	}
+	if gotConfig.Output != cli.OutputJSON {
+		t.Fatalf("revise config.Output = %q; want json", gotConfig.Output)
+	}
+	wantReviseArgs := []string{"revise", "exec-1", "--output", "feedback=fix-tests"}
+	if strings.Join(gotArgs, "|") != strings.Join(wantReviseArgs, "|") {
+		t.Fatalf("revise args = %v; want %v", gotArgs, wantReviseArgs)
 	}
 
 	// On repo create, `--trusted-origin` stays with repo create while `--project` is hoisted.

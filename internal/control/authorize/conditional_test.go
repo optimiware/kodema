@@ -1,13 +1,13 @@
 package authorize_test
 
-// Conditional-grant vectors for the operator task.start retry.
+// Conditional-grant vectors for the operator thread.start retry.
 //
-// The grant stage admits the operator role on task.start, but the operator
+// The grant stage admits the operator role on thread.start, but the operator
 // grant is conditional: the caller's grant is not complete until the
-// failed_task_operator_start check has been read at the commit boundary. The
+// failed_thread_operator_start check has been read at the commit boundary. The
 // matrix still answers the grant question ("allow"), so the commit path must
 // ask ConditionalGrantChecks and carry every returned check. An operator-only
-// principal therefore never holds an unconditional task.start grant.
+// principal therefore never holds an unconditional thread.start grant.
 
 import (
 	"context"
@@ -20,7 +20,7 @@ import (
 )
 
 func TestConditionalGrantChecksOperatorRetry(t *testing.T) {
-	start := operationNamed(t, "task.start")
+	start := operationNamed(t, "thread.start")
 	engineer := humanPrincipal(tenancy.RoleEngineer, projectScope())
 	operator := humanPrincipal(tenancy.RoleOperator, projectScope())
 	both := humanPrincipalWithRoles([]tenancy.Role{tenancy.RoleEngineer, tenancy.RoleOperator}, projectScope())
@@ -37,7 +37,7 @@ func TestConditionalGrantChecksOperatorRetry(t *testing.T) {
 		principal authorize.Principal
 		want      []authorize.AuthorityCheck
 	}{
-		{name: "operator only", principal: operator, want: []authorize.AuthorityCheck{authorize.CheckFailedTaskOperatorStart}},
+		{name: "operator only", principal: operator, want: []authorize.AuthorityCheck{authorize.CheckFailedThreadOperatorStart}},
 		{name: "engineer only", principal: engineer},
 		{name: "engineer and operator", principal: both},
 		{name: "reviewer", principal: reviewer},
@@ -60,55 +60,55 @@ func TestConditionalGrantChecksOperatorRetry(t *testing.T) {
 // returned as allow while ConditionalGrantChecks names the check that must be
 // carried into the commit unit.
 func TestOperatorTaskStartIsAllowIfCheck(t *testing.T) {
-	start := operationNamed(t, "task.start")
+	start := operationNamed(t, "thread.start")
 	matrix := authorize.NewMatrix()
 	operator := humanPrincipal(tenancy.RoleOperator, projectScope())
 
-	decision, err := matrix.Authorize(context.Background(), operator, "task.start", projectScope())
+	decision, err := matrix.Authorize(context.Background(), operator, "thread.start", projectScope())
 	requireNoError(t, err)
 	if decision != authorize.DecisionAllow {
-		t.Fatalf("operator task.start grant = %q; want the conditional allow %q", decision, authorize.DecisionAllow)
+		t.Fatalf("operator thread.start grant = %q; want the conditional allow %q", decision, authorize.DecisionAllow)
 	}
 	checks := authorize.ConditionalGrantChecks(start, operator)
-	if !reflect.DeepEqual(checks, []authorize.AuthorityCheck{authorize.CheckFailedTaskOperatorStart}) {
-		t.Fatalf("operator task.start conditional checks = %v; want the failed-task check", checks)
+	if !reflect.DeepEqual(checks, []authorize.AuthorityCheck{authorize.CheckFailedThreadOperatorStart}) {
+		t.Fatalf("operator thread.start conditional checks = %v; want the failed-task check", checks)
 	}
-	if !declaresCheck(start, authorize.CheckFailedTaskOperatorStart) {
-		t.Fatal("task.start does not declare failed_task_operator_start")
+	if !declaresCheck(start, authorize.CheckFailedThreadOperatorStart) {
+		t.Fatal("thread.start does not declare failed_thread_operator_start")
 	}
 
 	engineer := humanPrincipal(tenancy.RoleEngineer, projectScope())
-	decision, err = matrix.Authorize(context.Background(), engineer, "task.start", projectScope())
+	decision, err = matrix.Authorize(context.Background(), engineer, "thread.start", projectScope())
 	requireNoError(t, err)
 	if decision != authorize.DecisionAllow {
-		t.Fatalf("engineer task.start grant = %q; want allow", decision)
+		t.Fatalf("engineer thread.start grant = %q; want allow", decision)
 	}
 	if checks := authorize.ConditionalGrantChecks(start, engineer); len(checks) != 0 {
-		t.Fatalf("engineer task.start conditional checks = %v; the condition is not evaluated for an engineer grant", checks)
+		t.Fatalf("engineer thread.start conditional checks = %v; the condition is not evaluated for an engineer grant", checks)
 	}
 
 	reviewer := humanPrincipal(tenancy.RoleReviewer, projectScope())
-	decision, err = matrix.Authorize(context.Background(), reviewer, "task.start", projectScope())
+	decision, err = matrix.Authorize(context.Background(), reviewer, "thread.start", projectScope())
 	requireNoError(t, err)
 	if decision != authorize.DecisionDeny {
-		t.Fatalf("reviewer task.start grant = %q; want deny", decision)
+		t.Fatalf("reviewer thread.start grant = %q; want deny", decision)
 	}
 	if checks := authorize.ConditionalGrantChecks(start, reviewer); len(checks) != 0 {
-		t.Fatalf("reviewer task.start conditional checks = %v; a denied principal requires no conditional read", checks)
+		t.Fatalf("reviewer thread.start conditional checks = %v; a denied principal requires no conditional read", checks)
 	}
 }
 
 // TestOnlyTaskStartDeclaresTheOperatorRetryCheck proves the conditional check
 // is not accidentally attached to another operation.
 func TestOnlyTaskStartDeclaresTheOperatorRetryCheck(t *testing.T) {
-	for _, operation := range operationsWithCheck(t, authorize.CheckFailedTaskOperatorStart) {
-		if operation != "task.start" {
-			t.Errorf("operation %q declares failed_task_operator_start; only task.start may", operation)
+	for _, operation := range operationsWithCheck(t, authorize.CheckFailedThreadOperatorStart) {
+		if operation != "thread.start" {
+			t.Errorf("operation %q declares failed_thread_operator_start; only thread.start may", operation)
 		}
 	}
-	start := operationNamed(t, "task.start")
-	if !declaresCheck(start, authorize.CheckFailedTaskOperatorStart) {
-		t.Fatal("task.start dropped the failed_task_operator_start check")
+	start := operationNamed(t, "thread.start")
+	if !declaresCheck(start, authorize.CheckFailedThreadOperatorStart) {
+		t.Fatal("thread.start dropped the failed_thread_operator_start check")
 	}
 }
 

@@ -393,7 +393,7 @@ func TestAppsLayerClassificationAndPolicy(t *testing.T) {
 		"internal/apps/cli/cli.go",
 		"internal/apps/git/app/run.go",
 		"internal/apps/agent/app/run.go",
-		"internal/apps/opencode/run.go",
+		"internal/apps/harness/app/run.go",
 		"internal/apps/kit-evil/main.go",
 	} {
 		if got := classifyPath(path); got != layerApp {

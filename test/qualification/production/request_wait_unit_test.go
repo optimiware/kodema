@@ -67,7 +67,7 @@ type requestWaitFakeEdge struct {
 	// refuse names one operation the fake edge refuses with the served public
 	// invalid_input body and a secret-free field detail.
 	refuse string
-	// inboxMaxPageSize is the served task.inbox page bound
+	// inboxMaxPageSize is the served thread.inbox page bound
 	// (internal/shell/inbox.MaxPageSize). The product and the fake both enforce
 	// api.MaxPageLimit; a larger page.limit is invalid_input.
 	inboxMaxPageSize int
@@ -132,7 +132,7 @@ func (edge *requestWaitFakeEdge) serviceState() (int, bool) {
 	return len(edge.tokens), edge.disabled
 }
 
-// requestWaitFakeInboxMaxPageSize is the served task.inbox page bound
+// requestWaitFakeInboxMaxPageSize is the served thread.inbox page bound
 // (internal/shell/inbox.MaxPageSize = api.MaxPageLimit = 200). The fake models
 // the product handler exactly, so a probe page the contract accepts is not
 // refused by the fixture and a page the handler refuses is refused here too.
@@ -571,15 +571,15 @@ func requestWaitFakeHandler(t *testing.T, edge *requestWaitFakeEdge) http.Handle
 				case 0:
 					edge.writeStaleRefusal(t, writer, authorization)
 				case http.StatusOK:
-					writePublicTestResult(t, writer, "task.inbox", `{"items":[]}`)
+					writePublicTestResult(t, writer, "thread.inbox", `{"items":[]}`)
 				default:
 					writePublicTestError(writer, status, requestWaitCodeForStatus(status))
 				}
 				return
 			}
-			var input api.TaskInboxRequest
+			var input api.ThreadInboxRequest
 			_ = json.Unmarshal(envelope.Input, &input)
-			// Model the served task.inbox handler bound: a larger page limit is
+			// Model the served thread.inbox handler bound: a larger page limit is
 			// refused with invalid_input even though api.Page accepts it.
 			if input.Page != nil && (input.Page.Limit < 0 || input.Page.Limit > edge.inboxBound()) {
 				writeRequestWaitTestError(t, writer, http.StatusBadRequest, api.CodeInvalidInput,
@@ -590,7 +590,7 @@ func requestWaitFakeHandler(t *testing.T, edge *requestWaitFakeEdge) http.Handle
 			phase := edge.phase
 			edge.mu.Unlock()
 			if phase != "wait" && phase != "resolved" {
-				writePublicTestResult(t, writer, "task.inbox", `{"items":[]}`)
+				writePublicTestResult(t, writer, "thread.inbox", `{"items":[]}`)
 				return
 			}
 			cursor := ""
@@ -598,28 +598,28 @@ func requestWaitFakeHandler(t *testing.T, edge *requestWaitFakeEdge) http.Handle
 				cursor = input.Page.Cursor
 			}
 			if phase == "resolved" {
-				writePublicTestResult(t, writer, "task.inbox", `{"items":[]}`)
+				writePublicTestResult(t, writer, "thread.inbox", `{"items":[]}`)
 				return
 			}
 			if cursor == "" {
-				body, err := json.Marshal(api.TaskInboxResult{Items: []api.InboxItem{requestWaitFakeFillerItem()}, NextCursor: "page-2"})
+				body, err := json.Marshal(api.ThreadInboxResult{Items: []api.InboxItem{requestWaitFakeFillerItem()}, NextCursor: "page-2"})
 				if err != nil {
 					t.Errorf("encode fake inbox page: %v", err)
 					return
 				}
-				writePublicTestResult(t, writer, "task.inbox", string(body))
+				writePublicTestResult(t, writer, "thread.inbox", string(body))
 				return
 			}
 			if cursor != "page-2" {
 				writePublicTestError(writer, http.StatusBadRequest, api.CodeInvalidInput)
 				return
 			}
-			body, err := json.Marshal(api.TaskInboxResult{Items: []api.InboxItem{edge.inboxItem()}})
+			body, err := json.Marshal(api.ThreadInboxResult{Items: []api.InboxItem{edge.inboxItem()}})
 			if err != nil {
 				t.Errorf("encode fake inbox page: %v", err)
 				return
 			}
-			writePublicTestResult(t, writer, "task.inbox", string(body))
+			writePublicTestResult(t, writer, "thread.inbox", string(body))
 		case request.Method == http.MethodPost && request.URL.Path == "/api/v1/executions/exec-rw-1/actions/action-request/resolve":
 			if !edge.validService(authorization) && authorization != "Bearer "+requestWaitFakeAdminToken {
 				edge.mu.Lock()
@@ -1263,7 +1263,7 @@ func TestHarnessRequestWaitProbeRejectsNon401StaleToken(t *testing.T) {
 		t.Fatal("the probe accepted a 403 stale-credential refusal as revocation")
 	}
 	if !strings.Contains(err.Error(), "status 403") ||
-		(!strings.Contains(err.Error(), "revoked service credential's task.inbox") &&
+		(!strings.Contains(err.Error(), "revoked service credential's thread.inbox") &&
 			!strings.Contains(err.Error(), "revoked service credential's execution.request.resolve")) {
 		t.Fatalf("the probe did not refuse the stale token on both refused surfaces: %v", err)
 	}
@@ -2190,14 +2190,14 @@ func TestHarnessRequestWaitNegativeAssertions(t *testing.T) {
 			{
 				name:      "inbox accepts the revoked token",
 				configure: func(edge *requestWaitFakeEdge) { edge.staleInboxStatus = http.StatusOK },
-				operation: "task.inbox",
-				want:      "the revoked service credential's task.inbox",
+				operation: "thread.inbox",
+				want:      "the revoked service credential's thread.inbox",
 			},
 			{
 				name:      "inbox answers 403 for the revoked token",
 				configure: func(edge *requestWaitFakeEdge) { edge.staleInboxStatus = http.StatusForbidden },
-				operation: "task.inbox",
-				want:      "the revoked service credential's task.inbox",
+				operation: "thread.inbox",
+				want:      "the revoked service credential's thread.inbox",
 			},
 			{
 				name:      "resolve accepts the revoked token",
@@ -2384,23 +2384,23 @@ func TestHarnessRequestWaitInboxPageLimit(t *testing.T) {
 	}
 	var pages int
 	for _, request := range fixture.edge.recorded() {
-		if requestWaitFakeOperation(request.Method, request.Path) != "task.inbox" {
+		if requestWaitFakeOperation(request.Method, request.Path) != "thread.inbox" {
 			continue
 		}
 		pages++
-		var input api.TaskInboxRequest
+		var input api.ThreadInboxRequest
 		if err := json.Unmarshal(request.Input, &input); err != nil {
-			t.Fatalf("the task.inbox input is not the frozen DTO: %v", err)
+			t.Fatalf("the thread.inbox input is not the frozen DTO: %v", err)
 		}
 		if input.Page == nil || input.Page.Limit <= 0 {
-			t.Fatalf("the task.inbox input %s carries no positive page limit", request.Input)
+			t.Fatalf("the thread.inbox input %s carries no positive page limit", request.Input)
 		}
 		if input.Page.Limit > requestWaitFakeInboxMaxPageSize {
-			t.Fatalf("the probe asked task.inbox for page limit %d; the served bound is %d", input.Page.Limit, requestWaitFakeInboxMaxPageSize)
+			t.Fatalf("the probe asked thread.inbox for page limit %d; the served bound is %d", input.Page.Limit, requestWaitFakeInboxMaxPageSize)
 		}
 	}
 	if pages < 2 {
-		t.Fatalf("task.inbox pages = %d; want the pinned two-page walk", pages)
+		t.Fatalf("thread.inbox pages = %d; want the pinned two-page walk", pages)
 	}
 }
 
@@ -2417,22 +2417,22 @@ func TestHarnessRequestWaitInboxFakeModelsTheServedLimit(t *testing.T) {
 	})
 	request := func(limit int) error {
 		_, err := fixture.probe.Client.Get(context.Background(), Secret(requestWaitFakeFirstService),
-			"task.inbox", api.TaskInboxRequest{
+			"thread.inbox", api.ThreadInboxRequest{
 				ProjectID: requestWaitFakeProject,
 				Page:      &api.Page{Limit: limit},
 			}, "")
 		return err
 	}
 	if err := request(api.MaxPageLimit); err != nil {
-		t.Fatalf("task.inbox page.limit %d was refused by the fake: %v", api.MaxPageLimit, err)
+		t.Fatalf("thread.inbox page.limit %d was refused by the fake: %v", api.MaxPageLimit, err)
 	}
 	err := request(api.MaxPageLimit + 1)
 	var refusal *APIError
 	if !errors.As(err, &refusal) {
-		t.Fatalf("task.inbox page.limit %d returned %v; want a public invalid_input refusal", api.MaxPageLimit+1, err)
+		t.Fatalf("thread.inbox page.limit %d returned %v; want a public invalid_input refusal", api.MaxPageLimit+1, err)
 	}
 	if refusal.Code != api.CodeInvalidInput || refusal.Status != http.StatusBadRequest {
-		t.Fatalf("task.inbox page.limit %d refusal = %q (status %d); want %q (status %d)",
+		t.Fatalf("thread.inbox page.limit %d refusal = %q (status %d); want %q (status %d)",
 			api.MaxPageLimit+1, refusal.Code, refusal.Status, api.CodeInvalidInput, http.StatusBadRequest)
 	}
 }
@@ -2490,7 +2490,7 @@ func TestHarnessRequestWaitRefusalsNameTheOperation(t *testing.T) {
 			},
 		},
 		{
-			operation: "task.inbox",
+			operation: "thread.inbox",
 			configure: func(edge *requestWaitFakeEdge) {
 				edge.phase = "wait"
 				edge.serviceID = "q02-rw-svc-1"
@@ -2764,7 +2764,7 @@ func TestHarnessRequestWaitRequestShapes(t *testing.T) {
 	// decoder, so this audit cannot pass vacuously.
 	route, params, ok := api.Match(api.MethodGet, "/api/v1/projects/"+requestWaitFakeProject+"/inbox")
 	if !ok {
-		t.Fatal("the task.inbox route is missing")
+		t.Fatal("the thread.inbox route is missing")
 	}
 	if _, err := api.DecodeRouteRequest(route, json.RawMessage(`{"project_id":"proj","undeclared":true}`), params); err == nil {
 		t.Fatal("the shape audit accepted an undeclared request field")

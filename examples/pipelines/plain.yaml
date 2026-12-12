@@ -2,7 +2,7 @@
 #
 # Demonstrates the minimal Kodema pipeline: no associated task, no declared
 # inputs, pipeline-level literal `env`, and one ordinary container action.
-# Because this execution is task-free, `$KODEMA_TASK` is unset while
+# Because this execution is thread-free, `$KODEMA_THREAD` is unset while
 # `$KODEMA_URL`, `$KODEMA_EXECUTION`, and `$KODEMA_ACTION` are always provided.
 #
 # Flow: inspect (container)
@@ -16,4 +16,4 @@ actions:
     timeout: 5m
     commands:
       - kodema-example inspect-context
-      - echo "execution=${KODEMA_EXECUTION} action=${KODEMA_ACTION} - plain task-free work completed"
+      - echo "execution=${KODEMA_EXECUTION} action=${KODEMA_ACTION} - plain thread-free work completed"

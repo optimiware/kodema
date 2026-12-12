@@ -27,7 +27,7 @@ const (
 	MaxToolResultBytes = 64 << 10
 	// MaxKnowledgeBytes bounds one loaded knowledge body.
 	MaxKnowledgeBytes = 1 << 20
-	// MaxQuestionBytes bounds one task.ask question.
+	// MaxQuestionBytes bounds one thread.ask question.
 	MaxQuestionBytes = 4096
 	// MaxModelCalls bounds one run's model calls.
 	MaxModelCalls = 32
@@ -102,7 +102,7 @@ type OutcomeStatus string
 const (
 	// OutcomeSucceeded reports a final, validated answer.
 	OutcomeSucceeded OutcomeStatus = "succeeded"
-	// OutcomeWaiting reports a durable task.ask handoff.
+	// OutcomeWaiting reports a durable thread.ask handoff.
 	OutcomeWaiting OutcomeStatus = "waiting"
 	// OutcomeFailed reports a bounded, non-retryable failure.
 	OutcomeFailed OutcomeStatus = "failed"
@@ -131,9 +131,9 @@ func (status OutcomeStatus) Valid() bool {
 
 // RunInput is one native-agent run request.
 type RunInput struct {
-	TaskID      string    `json:"task_id"`
+	ThreadID    string    `json:"thread_id"`
 	ExecutionID string    `json:"execution_id"`
-	TaskVersion uint64    `json:"task_version,omitempty"`
+	TaskVersion uint64    `json:"thread_version,omitempty"`
 	Model       string    `json:"model"`
 	Messages    []Message `json:"messages"`
 	Knowledge   []string  `json:"knowledge,omitempty"`
@@ -146,7 +146,7 @@ type RunInput struct {
 // a reserved authority operation), knowledge paths, the restore reference and
 // the run bounds.
 func (input RunInput) Validate() error {
-	if !validAgentID(input.TaskID) {
+	if !validAgentID(input.ThreadID) {
 		return fault.New(fault.InvalidInput, "run input has no valid task id")
 	}
 	if !validAgentID(input.ExecutionID) {

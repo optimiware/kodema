@@ -16,7 +16,7 @@ import (
 
 // These tests pin the registry row for execution.inspect:
 //
-//	execution.inspect | execution | project | ... | own_task_content | membership | none | read
+//	execution.inspect | execution | project | ... | own_thread_content | membership | none | read
 //
 // A running execution authenticates as an execution principal carrying its own
 // admitted execution permission. The human/service matrix refuses such a

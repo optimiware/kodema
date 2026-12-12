@@ -62,13 +62,13 @@ func TestStageAuthorityMCPReads(t *testing.T) {
 		t.Fatalf("MCP execution.inspect returned execution %q, want the freshly started %q", inspect.ExecutionID, executionID)
 	}
 
-	inboxResult, err := mcpCall(ctx, client, config.AdminToken, "q02-inbox", "task.inbox",
-		api.Request{Input: mustMarshal(t, api.TaskInboxRequest{ProjectID: config.ProjectID})})
+	inboxResult, err := mcpCall(ctx, client, config.AdminToken, "q02-inbox", "thread.inbox",
+		api.Request{Input: mustMarshal(t, api.ThreadInboxRequest{ProjectID: config.ProjectID})})
 	if err != nil {
-		t.Fatalf("the authenticated MCP task.inbox was refused: %v", err)
+		t.Fatalf("the authenticated MCP thread.inbox was refused: %v", err)
 	}
-	if _, err := decodeStageResult[api.TaskInboxResult](inboxResult, "task.inbox"); err != nil {
-		t.Fatalf("the authenticated MCP task.inbox returned an invalid result: %v", err)
+	if _, err := decodeStageResult[api.ThreadInboxResult](inboxResult, "thread.inbox"); err != nil {
+		t.Fatalf("the authenticated MCP thread.inbox returned an invalid result: %v", err)
 	}
 
 	reads := []struct {
@@ -78,7 +78,7 @@ func TestStageAuthorityMCPReads(t *testing.T) {
 	}{
 		{"execution.list", "execution.list", api.ExecutionListRequest{ProjectID: config.ProjectID}},
 		{"execution.inspect", "execution.inspect", api.ExecutionInspectRequest{ExecutionID: executionID}},
-		{"task.inbox", "task.inbox", api.TaskInboxRequest{ProjectID: config.ProjectID}},
+		{"thread.inbox", "thread.inbox", api.ThreadInboxRequest{ProjectID: config.ProjectID}},
 	}
 	for _, read := range reads {
 		for _, token := range []Secret{"", "garbage-token"} {

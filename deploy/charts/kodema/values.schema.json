@@ -477,7 +477,7 @@
                     }
                   }
                 },
-                "defaultTask": {
+                "defaultThread": {
                   "type": "object",
                   "additionalProperties": false,
                   "properties": {
@@ -627,7 +627,7 @@
                           {
                             "not": {
                               "required": [
-                                "defaultTask"
+                                "defaultThread"
                               ]
                             }
                           },
@@ -720,7 +720,7 @@
                           {
                             "not": {
                               "required": [
-                                "defaultTask"
+                                "defaultThread"
                               ]
                             }
                           },

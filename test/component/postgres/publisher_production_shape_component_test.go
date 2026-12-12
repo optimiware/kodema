@@ -139,7 +139,7 @@ func TestPublisherProductionShapeOnPostgreSQL(t *testing.T) {
 		`SELECT count(*)::text FROM events WHERE id = 'event-2' AND publish_state = 'pending'`, 1, "event-2 unchanged after check refusal")
 
 	// The publisher still cannot read a domain table unscoped.
-	_, err = pgtest.ExecSQL(ctx, publisher, `SELECT count(*) FROM tasks`)
+	_, err = pgtest.ExecSQL(ctx, publisher, `SELECT count(*) FROM threads`)
 	pgtest.RequirePermissionDenied(t, err, "publisher unscoped task read")
 }
 

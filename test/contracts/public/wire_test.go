@@ -164,7 +164,7 @@ func TestRESTStatusAndBodyCarriage(t *testing.T) {
 		}
 	}
 
-	successBody, err := json.Marshal(api.Result{Operation: "task.read", Body: json.RawMessage(`{"id":"task-1"}`)})
+	successBody, err := json.Marshal(api.Result{Operation: "thread.read", Body: json.RawMessage(`{"id":"task-1"}`)})
 	if err != nil {
 		t.Fatalf("marshal success result: %v", err)
 	}
@@ -235,7 +235,7 @@ func TestRESTStatusAndBodyCarriage(t *testing.T) {
 
 // TestResultEnvelope pins the shared result representation and its bound.
 func TestResultEnvelope(t *testing.T) {
-	result := api.Result{Operation: "task.read", Body: json.RawMessage(`{"id":"task-1"}`), Replayed: true}
+	result := api.Result{Operation: "thread.read", Body: json.RawMessage(`{"id":"task-1"}`), Replayed: true}
 	if err := result.Validate(); err != nil {
 		t.Fatalf("valid result refused: %v", err)
 	}
@@ -252,11 +252,11 @@ func TestResultEnvelope(t *testing.T) {
 	}
 
 	for _, body := range []string{
-		`{"operation":"task.read","body":{},"extra":1}`,
+		`{"operation":"thread.read","body":{},"extra":1}`,
 		`{"operation":"task.unknown"}`,
 		`{"operation":""}`,
 		`[]`,
-		`{"operation":"task.read"} trailing`,
+		`{"operation":"thread.read"} trailing`,
 	} {
 		_, err := api.DecodeResult([]byte(body))
 		if err == nil {
@@ -264,7 +264,7 @@ func TestResultEnvelope(t *testing.T) {
 		}
 	}
 
-	oversized := []byte(`{"operation":"task.read","body":"` +
+	oversized := []byte(`{"operation":"thread.read","body":"` +
 		strings.Repeat("x", api.MaxResponseBytes) + `"}`)
 	if _, err := api.DecodeResult(oversized); err == nil {
 		t.Fatal("DecodeResult accepted an oversized response body")
@@ -353,8 +353,8 @@ func TestEventEnvelopeRoundTrip(t *testing.T) {
 	if err := publicEvent.Validate(); err != nil {
 		t.Fatalf("vector event refused: %v", err)
 	}
-	if publicEvent.Type != string(event.TypeTaskCreated) {
-		t.Fatalf("vector type = %q; want task.created", publicEvent.Type)
+	if publicEvent.Type != string(event.TypeThreadCreated) {
+		t.Fatalf("vector type = %q; want thread.created", publicEvent.Type)
 	}
 	if publicEvent.Source.Kind != string(event.SourceShell) {
 		t.Fatalf("vector source = %q; want shell", publicEvent.Source.Kind)
@@ -388,8 +388,8 @@ func TestEventEnvelopeRoundTrip(t *testing.T) {
 
 	publicTypes := api.EventTypes()
 	domainTypes := event.Types()
-	if len(publicTypes) != 20 {
-		t.Fatalf("public event types = %v; want the 20 canonical domain types", publicTypes)
+	if len(publicTypes) != 27 {
+		t.Fatalf("public event types = %v; want the 27 canonical domain types", publicTypes)
 	}
 	domainSet := make(map[string]bool, len(domainTypes))
 	for _, domainType := range domainTypes {

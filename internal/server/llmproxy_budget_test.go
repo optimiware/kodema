@@ -38,7 +38,7 @@ func seedBudgetExecution(
 	execID id.ExecutionID,
 	actionID id.ActionID,
 	principalID id.PrincipalID,
-	taskID id.TaskID,
+	threadID id.ThreadID,
 	pipelineBudget *definition.Budget,
 	actionBudget *definition.Budget,
 ) {
@@ -62,11 +62,11 @@ func seedBudgetExecution(
 			Values: map[string]any{"name": string(scope.ProjectID), "version": int64(1), "created_at": time.Now().UTC()},
 		}},
 	})
-	if taskID != "" {
+	if threadID != "" {
 		_, _ = mem.Execute(ctx, scope, store.Unit{
 			Writes: []store.Write{{
-				Table:  "tasks",
-				ID:     string(taskID),
+				Table:  "threads",
+				ID:     string(threadID),
 				Insert: true,
 				Values: map[string]any{
 					"title":             "budget task",
@@ -82,9 +82,9 @@ func seedBudgetExecution(
 	}
 
 	snap, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
-		YAML:   []byte("actions:\n  - name: work\n    image: reg/img@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    commands: [\"true\"]\n"),
-		Budget: pipelineBudget,
-		TaskID: taskID,
+		YAML:     []byte("actions:\n  - name: work\n    image: reg/img@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    commands: [\"true\"]\n"),
+		Budget:   pipelineBudget,
+		ThreadID: threadID,
 	})
 	if err != nil {
 		t.Fatalf("NewSnapshot: %v", err)
@@ -108,8 +108,8 @@ func seedBudgetExecution(
 		t.Fatalf("snapshotdoc.Encode: %v", err)
 	}
 	var nullableTask any
-	if taskID != "" {
-		nullableTask = string(taskID)
+	if threadID != "" {
+		nullableTask = string(threadID)
 	}
 	if _, err := mem.Execute(ctx, scope, store.Unit{
 		Writes: []store.Write{
@@ -118,7 +118,7 @@ func seedBudgetExecution(
 				ID:     string(execID),
 				Insert: true,
 				Values: map[string]any{
-					"task_id":      nullableTask,
+					"thread_id":    nullableTask,
 					"principal_id": string(principalID),
 					"state":        string(engine.ExecutionRunning),
 					"version":      int64(1),
@@ -294,7 +294,7 @@ func TestLLMProxy_ActiveBudgetsExecutionActionTaskAndConcurrency(t *testing.T) {
 		defer upstream.Close()
 
 		mem := memory.NewWithClock(clk.Now)
-		taskID := id.TaskID("task-budget-1")
+		threadID := id.ThreadID("task-budget-1")
 		exec1 := id.ExecutionID("exec-task-1")
 		act1 := id.ActionID("act-task-1")
 		p1 := id.PrincipalID("principal-task-1")
@@ -305,8 +305,8 @@ func TestLLMProxy_ActiveBudgetsExecutionActionTaskAndConcurrency(t *testing.T) {
 		p2 := id.PrincipalID("principal-task-2")
 		tok2 := "kodex.exec-task-2.mac"
 
-		seedBudgetExecution(t, mem, scope, exec1, act1, p1, taskID, nil, nil)
-		seedBudgetExecution(t, mem, scope, exec2, act2, p2, taskID, nil, nil)
+		seedBudgetExecution(t, mem, scope, exec1, act1, p1, threadID, nil, nil)
+		seedBudgetExecution(t, mem, scope, exec2, act2, p2, threadID, nil, nil)
 
 		pr1 := identity.Principal{ID: p1, Kind: identity.KindExecution, Scope: scope, Enabled: true, Version: 1, ExecutionID: exec1}
 		pr2 := identity.Principal{ID: p2, Kind: identity.KindExecution, Scope: scope, Enabled: true, Version: 1, ExecutionID: exec2}
@@ -327,7 +327,7 @@ func TestLLMProxy_ActiveBudgetsExecutionActionTaskAndConcurrency(t *testing.T) {
 				SecretName: llmProxyTestOpenAISecretName,
 			}},
 			Budgets: gateway.BudgetConfig{
-				DefaultTask: gateway.BudgetLimits{MaxTokens: 100},
+				DefaultThread: gateway.BudgetLimits{MaxTokens: 100},
 			},
 		}
 		handler, stop, err := newLLMProxyHandler(llmProxyDependencies{
@@ -407,7 +407,7 @@ func TestLLMProxy_ActiveBudgetsExecutionActionTaskAndConcurrency(t *testing.T) {
 			}],
 			"budgets": {
 				"default_execution": {"max_tokens": 50000, "max_cost_usd": 2.5},
-				"default_task": {"max_tokens": 200000, "max_cost_usd": 10.0},
+				"default_thread": {"max_tokens": 200000, "max_cost_usd": 10.0},
 				"pricing": [{
 					"model": "openai/gpt-4o",
 					"input_usd_per_million_tokens": 2.5,
@@ -423,7 +423,7 @@ func TestLLMProxy_ActiveBudgetsExecutionActionTaskAndConcurrency(t *testing.T) {
 		if err != nil {
 			t.Fatalf("LoadModelsConfigFile valid budgets: %v", err)
 		}
-		if loaded.Budgets.DefaultExecution.MaxTokens != 50000 || loaded.Budgets.DefaultTask.MaxCostUSD != 10.0 || len(loaded.Budgets.Pricing) != 1 {
+		if loaded.Budgets.DefaultExecution.MaxTokens != 50000 || loaded.Budgets.DefaultThread.MaxCostUSD != 10.0 || len(loaded.Budgets.Pricing) != 1 {
 			t.Fatalf("loaded budgets = %+v", loaded.Budgets)
 		}
 
@@ -834,7 +834,7 @@ func TestLLMProxy_MultiActionAndPipelineBudgetIsolation(t *testing.T) {
 				ID:     string(execID),
 				Insert: true,
 				Values: map[string]any{
-					"task_id":      nil,
+					"thread_id":    nil,
 					"principal_id": string(principalID),
 					"state":        string(engine.ExecutionRunning),
 					"version":      int64(1),

@@ -46,28 +46,28 @@ const uncertainStopReplyBudget = 10 * time.Second
 // idempotency key is safe. Only version_conflict is retried, inside a bounded
 // budget; any other refusal fails at once. The returned trace names the
 // versions every attempt used so a real-cluster failure is diagnosable.
-func replyTaskCurrentVersion(t *testing.T, harness *factory.Harness, readToken, replyToken, taskID, questionID, answer, key string) (api.TaskReplyResult, string) {
+func replyTaskCurrentVersion(t *testing.T, harness *factory.Harness, readToken, replyToken, threadID, questionID, answer, key string) (api.ThreadReplyResult, string) {
 	t.Helper()
 	const traceLimit = 25
 	deadline := time.Now().Add(uncertainStopReplyBudget)
 	var trace []string
 	for attempt := 1; ; attempt++ {
-		current := readTask(t, harness, readToken, taskID)
+		current := readTask(t, harness, readToken, threadID)
 		if current.State != "waiting" || current.Question == nil || current.Question.QuestionID != questionID {
 			t.Fatalf("%s reply attempt %d: task %s state=%q question=%+v; want waiting on question %q (attempts: %s)",
-				key, attempt, taskID, current.State, current.Question, questionID, strings.Join(trace, "; "))
+				key, attempt, threadID, current.State, current.Question, questionID, strings.Join(trace, "; "))
 		}
 		predecessor := inspectExecution(t, harness, readToken, current.CurrentExecution)
 		line := fmt.Sprintf("attempt %d: lifecycle_version=%d question_version=%d predecessor_execution_version=%d",
 			attempt, current.LifecycleVersion, current.Question.Version, predecessor.Version)
-		result, publicError := harness.REST(replyToken, "task.reply", api.TaskReplyRequest{
-			TaskID:                  taskID,
+		result, publicError := harness.REST(replyToken, "thread.reply", api.ThreadReplyRequest{
+			ThreadID:                threadID,
 			QuestionID:              questionID,
 			ExpectedQuestionVersion: current.Question.Version,
 			Answer:                  answer,
 		}, &current.LifecycleVersion, key)
 		if publicError.Code == "" {
-			var replied api.TaskReplyResult
+			var replied api.ThreadReplyResult
 			harness.Decode(result, &replied)
 			trace = appendBoundedTrace(trace, line+" -> committed", traceLimit)
 			t.Logf("%s reply committed on %s", key, line)
@@ -195,10 +195,10 @@ func waitForPredecessorTrap(t *testing.T, harness *factory.Harness, executionID,
 
 // uncertainStopPipeline renders the TERM-resistant first execution and the
 // marker-only replacement. The reply's answer is part of the admitted task
-// snapshot, so the same action distinguishes them by reading /kodema/task.json.
+// snapshot, so the same action distinguishes them by reading /kodema/thread.json.
 func uncertainStopPipeline(t *testing.T, image, answer, firstMarker, replacementMarker, timerMarker string) []byte {
 	t.Helper()
-	command := "if grep -q '" + answer + "' /kodema/task.json 2>/dev/null; then\n" +
+	command := "if grep -q '" + answer + "' /kodema/thread.json 2>/dev/null; then\n" +
 		"  echo " + replacementMarker + "\n" +
 		"  exit 0\n" +
 		"fi\n" +
@@ -287,13 +287,13 @@ func TestKubernetesUncertainStopBlocksHandoff(t *testing.T) {
 
 	document := uncertainStopPipeline(t, harness.Image.Reference, answer, firstMarker, replacementMarker, timerMarker)
 	applied := applyPipeline(t, harness, "kubernetes-uncertain-stop", document)
-	created := createAndStartTask(t, harness, harness.ProjectToken, api.TaskCreateAndStartRequest{
+	created := createAndStartTask(t, harness, harness.ProjectToken, api.ThreadCreateAndStartRequest{
 		ProjectID:  factory.ProjectID,
 		Title:      "uncertain stop handoff",
 		PipelineID: applied.PipelineID,
 	}, "uncertain-stop-create")
 	if created.ExecutionID == "" {
-		t.Fatalf("task.create_and_start returned an empty execution id: %+v", created)
+		t.Fatalf("thread.create_and_start returned an empty execution id: %+v", created)
 	}
 	firstExecution := created.ExecutionID
 
@@ -302,7 +302,7 @@ func TestKubernetesUncertainStopBlocksHandoff(t *testing.T) {
 	// TERM trap, so a readable marker is the post-trap evidence the stop needs;
 	// pod phase alone (or a fixed sleep) does not prove that.
 	waitForPredecessorTrap(t, harness, firstExecution, firstMarker)
-	waiting := askForReply(t, harness, raceTask{taskID: created.TaskID, executionID: firstExecution}, "uncertain-stop-ask")
+	waiting := askForReply(t, harness, raceTask{threadID: created.ThreadID, executionID: firstExecution}, "uncertain-stop-ask")
 
 	// The stop requested by the ask is unconfirmed while the pod is terminating
 	// without terminated-container evidence.
@@ -324,7 +324,7 @@ func TestKubernetesUncertainStopBlocksHandoff(t *testing.T) {
 	// recording the still-pending stop, so the reply is issued from a fresh
 	// read and retries only the version_conflict guard race.
 	replied, replyTrace := replyTaskCurrentVersion(t, harness, harness.ProjectToken, harness.ReviewerToken,
-		created.TaskID, waiting.Question.QuestionID, answer, "uncertain-stop-reply")
+		created.ThreadID, waiting.Question.QuestionID, answer, "uncertain-stop-reply")
 	if replied.ExecutionID == "" || replied.ExecutionID == firstExecution {
 		t.Fatalf("reply execution = %q; want a fresh execution distinct from %q (attempts: %s)",
 			replied.ExecutionID, firstExecution, replyTrace)
@@ -367,7 +367,7 @@ func TestKubernetesUncertainStopBlocksHandoff(t *testing.T) {
 	waitUncertainStopExecution(t, harness, firstExecution)
 	finished := waitUncertainStopExecution(t, harness, replied.ExecutionID)
 	requireSucceeded(t, finished)
-	if done := waitTaskState(t, harness, harness.ProjectToken, created.TaskID, "done"); done.CurrentExecution != replied.ExecutionID {
+	if done := waitThreadState(t, harness, harness.ProjectToken, created.ThreadID, "done"); done.CurrentExecution != replied.ExecutionID {
 		t.Fatalf("done task current execution = %q; want %q", done.CurrentExecution, replied.ExecutionID)
 	}
 	requireSubjectEventCount(t, harness, "execution.started", replied.ExecutionID, 1)

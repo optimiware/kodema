@@ -101,7 +101,7 @@ actions:
       GOMODCACHE: /kodema/cache/go-mod
       GOCACHE: /kodema/cache/go-build
     commands:
-      - kodema harness exec -- opencode run "Implement /kodema/task/spec.json and verify tests pass"
+      - kodema harness exec -- opencode run "Implement /kodema/thread/spec.json and verify tests pass"
 ```
 
 ### Claude Code
@@ -114,7 +114,7 @@ actions:
     budget:
       max_tokens: 200000
     commands:
-      - kodema harness exec -- claude -p "Implement /kodema/task/spec.json and verify tests pass" --dangerously-skip-permissions
+      - kodema harness exec -- claude -p "Implement /kodema/thread/spec.json and verify tests pass" --dangerously-skip-permissions
 ```
 
 ### Codex
@@ -125,7 +125,7 @@ actions:
     image: registry.example.com/kodema/codex-harness@sha256:0000000000000000000000000000000000000000000000000000000000000000
     timeout: 30m
     commands:
-      - kodema harness exec -- codex exec "Implement /kodema/task/spec.json and verify tests pass"
+      - kodema harness exec -- codex exec "Implement /kodema/thread/spec.json and verify tests pass"
 ```
 
 ### Pi
@@ -136,7 +136,7 @@ actions:
     image: registry.example.com/kodema/pi-harness@sha256:0000000000000000000000000000000000000000000000000000000000000000
     timeout: 30m
     commands:
-      - kodema harness exec -- pi -p "Implement /kodema/task/spec.json and verify tests pass"
+      - kodema harness exec -- pi -p "Implement /kodema/thread/spec.json and verify tests pass"
 ```
 
 See also [`examples/pipelines/external-harness.yaml`](../../examples/pipelines/external-harness.yaml), the full [examples catalog](../../examples/README.md), and the tested multi-stage examples in [`examples/agentic-sdlc/README.md`](../../examples/agentic-sdlc/README.md).
@@ -300,8 +300,8 @@ Configure `$XDG_CONFIG_HOME/opencode/opencode.json` with the OpenCode v2 schema 
 
 How Option 1 works:
 
-- **Minimal service-account role & zero-config Git access:** Option 1 worktree mode requires **no `engineer` role** (`roles: []` can read project state/KV, write KV objects via `kv.put`, post task thread comments via `task.comment`, call the attributed LLM proxy, and settle `service/<id>` requests). Provisioned repositories (`kodema init` / `kodema repo create`) automatically grant project-scoped `@service` principals `RW+` on `refs/heads/work/`, so no manual `admin/conf/git.conf` edit is needed. Use `kodema repo grant <repo> --service <id> --refs <ref-or-prefix> --perm <R|RW|RW+>` only when a service needs access to custom refs outside `refs/heads/work/`.
-- **Durable task-to-session mapping:** Persists `task_id -> opencode_session_id` and per-action checkpoints under `--state-dir` so `plan`, `implement`, `fix`, `revise`, and `ai_review` turns share session continuity across retries and stages without double-pushing.
+- **Minimal service-account role & zero-config Git access:** Option 1 worktree mode requires **no `engineer` role** (`roles: []` can read project state/KV, write KV objects via `kv.put`, publish `#140` `agent` thread frames, call the attributed LLM proxy, and settle `service/<id>` requests). Provisioned repositories (`kodema init` / `kodema repo create`) automatically grant project-scoped `@service` principals `RW+` on `refs/heads/work/`, so no manual `admin/conf/git.conf` edit is needed. Use `kodema repo grant <repo> --service <id> --refs <ref-or-prefix> --perm <R|RW|RW+>` only when a service needs access to custom refs outside `refs/heads/work/`.
+- **Durable task-to-session mapping:** Persists `thread_id -> opencode_session_id` and per-action checkpoints under `--state-dir` so `plan`, `implement`, `fix`, `revise`, and `ai_review` turns share session continuity across retries and stages without double-pushing.
 - **Hardened per-task Git worktrees:** Prepares an isolated worktree per task checked out on `refs/heads/work/<task-id>` from `base_ref` (default `refs/heads/main`), commits changes, pushes to Git, stores long outputs in KV (`summary_key`, `plan_key`, `review_key`), and settles the request action with declared outputs (`branch`, `candidate`, `summary_key`, `plan_key`, `review_key`, `session_id`).
 - **Live SSE cancellation:** Subscribes to the project event stream and invokes OpenCode `AbortSession` immediately when an execution is cancelled.
 - **Concurrent turns (`--per-turn-proxy-routing`):** Against stock `opencode serve` with `--llm-proxy-listen`, keep `--max-concurrency 1` (without `--per-turn-proxy-routing`) because stock OpenCode sends all LLM calls to the provider's static `settings.baseURL` and the proxy fails closed with HTTP `409 Conflict` when multiple turns overlap without explicit attribution. To enable `--per-turn-proxy-routing --max-concurrency 4`, add a ~10-line OpenCode v2 plugin (for example `$XDG_CONFIG_HOME/opencode/plugins/kodema-session-header/index.ts`) that stamps every outbound provider request with `X-OpenCode-Session` (registering an `http.request` hook also keeps provider traffic on HTTP):
@@ -364,12 +364,12 @@ Key Option 2 characteristics:
 - **Role requirement difference vs Option 1:** Sandbox mode's service account **requires the `engineer` role** so `KodemaExecutionSandboxManager` can invoke `pipeline.start` (spawning inline sandbox executions), `execution.cancel` (teardown), and `secret.write`/`secret.delete` (delivering ephemeral `KODEMA_SBOX_TOK_*` per-sandbox Bearer tokens out-of-band, never embedded in YAML or `/kodema/script`). Option 1 worktree mode requires **no `engineer` role**.
 - **Sandbox-free reasoning turns:** Non-coding modes (`plan`, `ai_review`) without `sandbox_image` execute directly in the OpenCode service without launching a sandbox container.
 - **Polyglot toolchains & OpenCode v2 concurrency constraint:** Each stage or task can specify its own stock upstream image and caches (for example `sandbox_image: docker.io/library/golang:1.24` with `sandbox_caches: go-mod,go-build` for a Go backend stage and `sandbox_image: docker.io/library/node:22` with `sandbox_caches: npm` for a Node frontend stage). Because OpenCode v2 runtime MCP attachment (`/api/experimental/mcp/{server}`) is location-scoped rather than session-scoped, sandbox mode against an OpenCode v2 server enforces `--max-concurrency 1` per OpenCode v2 server instance (defaulting to `1`); run separate OpenCode v2 server instances for parallel sandbox-mode turns.
-- **Fault containment & cancellation teardown:** If a sandbox container crashes or is OOM-killed mid-turn, the OpenCode service pod stays healthy, aborts only that turn (`ErrOpenCodeSandboxTerminated`), cancels the sandbox execution, and deletes the ephemeral token secret. Cancelling the parent execution tears down both the OpenCode session and the sandbox.
+- **Fault containment & cancellation teardown:** If a sandbox container crashes or is OOM-killed mid-turn, the OpenCode service pod stays healthy, aborts only that turn (`ErrSandboxTerminated`), cancels the sandbox execution, and deletes the ephemeral token secret. Cancelling the parent execution tears down both the OpenCode session and the sandbox.
 - **Kubernetes NetworkPolicies (Helm):** Enable `opencodeSandbox` in `deploy/charts/kodema/values.yaml` (rendered by `deploy/charts/kodema/templates/workloads-opencode-sandbox.yaml`) to isolate OpenCode service and sandbox pods strictly by `(tenant, project)`: OpenCode service pods deny all ingress and egress only to DNS, the Kodema API, and matching `kodema.dev/role: sandbox` pods on `sandboxPort`; sandbox pods accept ingress only from that exact project's OpenCode service pod and cannot reach each other or session storage. See [`examples/agentic-sdlc/opencode-sandbox-values.yaml`](../../examples/agentic-sdlc/opencode-sandbox-values.yaml).
 
-## Multi-harness CLI services (`--kind claude|codex|pi`) & interactive task threads
+## Multi-harness CLI services (`--kind claude|codex|pi`) & interactive threads
 
-Kodema's universal harness runtime drives headless CLI coding agents (**Claude Code**, **Codex**, and **Pi**) using the exact same `request: service/<id>` subject contract (`chat`, `plan`, `implement`, `fix`, `revise`, `ai_review`), durable `task_id -> session_id` state, isolated per-task Git worktrees (`refs/heads/work/<task-id>`), live `event.publish` tool progress, and automatic secret-redacted KV transcript + `task.comment` write-back:
+Kodema's universal harness runtime drives headless CLI coding agents (**Claude Code**, **Codex**, and **Pi**) using the exact same `request: service/<id>` subject contract (`chat`, `plan`, `implement`, `fix`, `revise`, `ai_review`), durable `thread_id -> session_id` state, isolated per-thread Git worktrees (`refs/heads/work/<thread-id>`), live `event.publish` tool progress, and automatic secret-redacted KV transcript upload + `#140` `agent` thread frame publication (referencing canonical `kv://sha256:<hex>`):
 
 ```sh
 # Claude Code headless service (no engineer role required; --git-url optional for chat/plan-only)
@@ -414,19 +414,19 @@ kodema services --kind pi \
 - **Per-turn loopback LLM proxy isolation:** Every turn gets a unique ephemeral 256-bit proxy token and turn-scoped loopback base URL (`/turn/{exec}/{action}/llm/{provider}/*`). Ambient upstream API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, etc.) and proxy env vars are stripped from child environments, enabling safe concurrent turns (`--max-concurrency 4` by default) with live budget enforcement and process-group (`-pgid`) cleanup on timeout or cancellation.
 - **Overrides:** Pass `--harness-bin` (`KODEMA_HARNESS_BIN`) for a custom binary path, repeatable `--harness-arg` for extra CLI arguments, `--model` (`KODEMA_HARNESS_MODEL`), and `--provider` (`KODEMA_HARNESS_PROVIDER`).
 
-### Interactive task threads (`kodema task prompt` & `kodema task chat`)
+### Interactive task threads (`kodema thread prompt` & `kodema thread chat`)
 
 Converse with any running harness service (`opencode`, `claude`, `codex`, or `pi`) directly on a shared, team-visible task thread:
 
 ```sh
-kodema task create --title "Harden checkout retry loop"
-kodema task prompt <task-id> "Outline the design" --mode plan --repo shop/web
-kodema task comment <task-id> "Keep retries bounded to 3 attempts"
-kodema task chat <task-id> --mode implement --repo shop/web   # live interactive loop (--watch for read-only)
-kodema task show <task-id> --expand-refs                      # inspect thread + inline kv:// transcripts
+kodema thread create --title "Harden checkout retry loop"
+kodema thread prompt <task-id> "Outline the design" --mode plan --repo shop/web
+kodema thread comment <task-id> "Keep retries bounded to 3 attempts"
+kodema thread chat <task-id> --mode implement --repo shop/web   # live interactive loop (--watch for read-only)
+kodema thread show <task-id> --expand-refs                      # inspect thread + inline kv:// transcripts
 ```
 
-`kodema task prompt` posts the prompt via `task.comment`, ensures a single-turn `completes_task: false` pipeline for `--service` (auto-selecting when one enabled project service exists), and tails live SSE tool/turn events until completion (or returns immediately with `--no-watch`). `kodema task chat` keeps the live thread open for multi-turn collaboration (`/note`, `/mode chat|plan|implement|fix`, `/run <pipeline> [k=v...]`, `/status`, `/quit`).
+`kodema thread prompt` posts the prompt via `thread.comment`, ensures a single-turn `completes_thread: false` pipeline for `--service` (auto-selecting when one enabled project service exists), and tails live SSE tool/turn events until completion (or returns immediately with `--no-watch`). `kodema thread chat` keeps the live thread open for multi-turn collaboration (`/note`, `/mode chat|plan|implement|fix`, `/run <pipeline> [k=v...]`, `/status`, `/quit`).
 
 ## Inspecting per-execution token usage
 

@@ -383,7 +383,7 @@ func TestPushIgnoresUnacceptedEventTypes(t *testing.T) {
 	deletedType := pushEvent(2, "event-deleted-type", "repo-1", "git-svc", "refs/heads/main", "base-1", "cand-1")
 	deletedType.Event.ReportType = event.ReportType("git.ref.deleted")
 	task := pushEvent(3, "event-task", "repo-1", "git-svc", "refs/heads/main", "base-1", "cand-1")
-	task.Event.Type = event.TypeTaskCreated
+	task.Event.Type = event.TypeThreadCreated
 	task.Event.ReportType = ""
 	task.Event.Data = nil
 

@@ -112,7 +112,7 @@ func TestRetentionSweepDeletesExactlyExpiredRowsAcrossTwoSweeps(t *testing.T) {
 
 	// Operation receipts never expire before project deletion. A ten-year-old
 	// receipt must survive both sweeps.
-	shard.SeedReceipt(ctx, scope1, "receipt-ancient", "principal-1", "task.create", "caller-1", `{"a":1}`, `{"task":"task-1"}`)
+	shard.SeedReceipt(ctx, scope1, "receipt-ancient", "principal-1", "thread.create", "caller-1", `{"a":1}`, `{"task":"task-1"}`)
 	if _, err := pgtest.ExecSQL(ctx, shard.Admin(),
 		`UPDATE receipts SET created_at = $1, completed_at = $1 WHERE id = 'receipt-ancient'`,
 		now.Add(-10*365*24*time.Hour)); err != nil {

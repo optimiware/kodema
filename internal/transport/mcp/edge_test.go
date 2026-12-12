@@ -146,9 +146,9 @@ func TestMCPToolsCallAcceptsUnderscoreAndDottedToolNamesAndEncodesCallToolResult
 		toolName  string
 		canonical string
 	}{
-		{"task_inbox", "task.inbox"},
-		{"task.inbox", "task.inbox"},
-		{"task_create_and_start", "task.create_and_start"},
+		{"thread_inbox", "thread.inbox"},
+		{"thread.inbox", "thread.inbox"},
+		{"thread_create_and_start", "thread.create_and_start"},
 		{"resource_binding_read", "resource.binding.read"},
 		{"principal_whoami", "principal.whoami"},
 	}
@@ -188,7 +188,7 @@ func TestMCPToolsCallAcceptsUnderscoreAndDottedToolNamesAndEncodesCallToolResult
 
 func TestMCPToolsCallRoutesOperation(t *testing.T) {
 	cases := []string{
-		"task.read",
+		"thread.read",
 		"execution.action.outputs",
 		"actor.verify",
 		"service.credential.issue",
@@ -268,31 +268,31 @@ func TestMCPToolsCallRefusesMalformedArguments(t *testing.T) {
 	}{
 		{
 			name: "non-object arguments",
-			body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task.read","arguments":[]}}`,
+			body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"thread.read","arguments":[]}}`,
 		},
 		{
 			name: "non-object input",
-			body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task.read","arguments":{"input":[]}}}`,
+			body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"thread.read","arguments":{"input":[]}}}`,
 		},
 		{
 			name: "unknown request field",
-			body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task.read","arguments":{"unknown":1}}}`,
+			body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"thread.read","arguments":{"unknown":1}}}`,
 		},
 		{
 			name: "unknown parameter field",
-			body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task.read","extra":true}}`,
+			body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"thread.read","extra":true}}`,
 		},
 		{
 			name: "wrong jsonrpc version",
-			body: `{"jsonrpc":"1.0","id":1,"method":"tools/call","params":{"name":"task.read"}}`,
+			body: `{"jsonrpc":"1.0","id":1,"method":"tools/call","params":{"name":"thread.read"}}`,
 		},
 		{
 			name: "missing id",
-			body: `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"task.read"}}`,
+			body: `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"thread.read"}}`,
 		},
 		{
 			name: "string arguments",
-			body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task.read","arguments":"text"}}`,
+			body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"thread.read","arguments":"text"}}`,
 		},
 	}
 
@@ -347,7 +347,7 @@ func TestMCPErrorParityAllPublicCodes(t *testing.T) {
 			}}
 			edge := newEdge(t, router)
 			response := decodeResponse(t, edge.Handle(context.Background(), "token-1",
-				toolsCallRequest(t, 1, "task.read", json.RawMessage(`{}`))))
+				toolsCallRequest(t, 1, "thread.read", json.RawMessage(`{}`))))
 			if err := response.Validate(); err != nil {
 				t.Fatalf("error response is invalid: %v", err)
 			}
@@ -440,11 +440,11 @@ func TestMCPRequestBound(t *testing.T) {
 func TestMCPResultBound(t *testing.T) {
 	t.Run("exactly the bound", func(t *testing.T) {
 		router := &fakeRouter{fn: func(context.Context, ops.Invocation) (api.Result, error) {
-			return resultOfEncodedSize(t, "task.read", api.MaxResponseBytes), nil
+			return resultOfEncodedSize(t, "thread.read", api.MaxResponseBytes), nil
 		}}
 		edge := newEdge(t, router)
 		response := decodeResponse(t, edge.Handle(context.Background(), "token-1",
-			toolsCallRequest(t, 1, "task.read", json.RawMessage(`{}`))))
+			toolsCallRequest(t, 1, "thread.read", json.RawMessage(`{}`))))
 		if response.Error != nil {
 			t.Fatalf("exactly-bounded result refused: %+v", response.Error)
 		}
@@ -452,18 +452,18 @@ func TestMCPResultBound(t *testing.T) {
 		if err != nil {
 			t.Fatalf("decode result: %v", err)
 		}
-		if result.Operation != "task.read" {
-			t.Fatalf("result operation = %q; want task.read", result.Operation)
+		if result.Operation != "thread.read" {
+			t.Fatalf("result operation = %q; want thread.read", result.Operation)
 		}
 	})
 
 	t.Run("one byte over", func(t *testing.T) {
 		router := &fakeRouter{fn: func(context.Context, ops.Invocation) (api.Result, error) {
-			return resultOfEncodedSize(t, "task.read", api.MaxResponseBytes+1), nil
+			return resultOfEncodedSize(t, "thread.read", api.MaxResponseBytes+1), nil
 		}}
 		edge := newEdge(t, router)
 		response := decodeResponse(t, edge.Handle(context.Background(), "token-1",
-			toolsCallRequest(t, 1, "task.read", json.RawMessage(`{}`))))
+			toolsCallRequest(t, 1, "thread.read", json.RawMessage(`{}`))))
 		if response.Error == nil || response.Error.Code != -32603 {
 			t.Fatalf("error = %+v; want MCP internal_failure -32603", response.Error)
 		}
@@ -483,7 +483,7 @@ func TestMCPSanitizesPrivateCauses(t *testing.T) {
 		}}
 		edge := newEdge(t, router)
 		responseBytes := edge.Handle(context.Background(), "token-1",
-			toolsCallRequest(t, 1, "task.read", json.RawMessage(`{}`)))
+			toolsCallRequest(t, 1, "thread.read", json.RawMessage(`{}`)))
 		if strings.Contains(string(responseBytes), "SECRET-SENTINEL") {
 			t.Fatalf("response rendered the private cause: %s", string(responseBytes))
 		}
@@ -503,7 +503,7 @@ func TestMCPSanitizesPrivateCauses(t *testing.T) {
 		}}
 		edge := newEdge(t, router)
 		responseBytes := edge.Handle(context.Background(), "token-1",
-			toolsCallRequest(t, 1, "task.read", json.RawMessage(`{}`)))
+			toolsCallRequest(t, 1, "thread.read", json.RawMessage(`{}`)))
 		if strings.Contains(string(responseBytes), "SECRET-SENTINEL") {
 			t.Fatalf("response rendered the private cause: %s", string(responseBytes))
 		}
@@ -526,7 +526,7 @@ func TestMCPSanitizesPrivateCauses(t *testing.T) {
 		}}
 		edge := newEdge(t, router)
 		responseBytes := edge.Handle(context.Background(), "token-1",
-			toolsCallRequest(t, 1, "task.read", json.RawMessage(`{}`)))
+			toolsCallRequest(t, 1, "thread.read", json.RawMessage(`{}`)))
 		if strings.Contains(string(responseBytes), "SECRET-SENTINEL") {
 			t.Fatalf("response rendered the handler error: %s", string(responseBytes))
 		}
@@ -548,7 +548,7 @@ func TestMCPCredentialForwardedAndNotLeaked(t *testing.T) {
 	edge := newEdge(t, router)
 
 	responseBytes := edge.Handle(context.Background(), credential,
-		toolsCallRequest(t, 1, "task.read", json.RawMessage(`{}`)))
+		toolsCallRequest(t, 1, "thread.read", json.RawMessage(`{}`)))
 	if got := router.lastInvocation().Credential; got != credential {
 		t.Fatalf("router credential = %q; want %q", got, credential)
 	}
@@ -562,14 +562,14 @@ func TestMCPCredentialForwardedAndNotLeaked(t *testing.T) {
 func TestMCPReplayedPreserved(t *testing.T) {
 	router := &fakeRouter{fn: func(context.Context, ops.Invocation) (api.Result, error) {
 		return api.Result{
-			Operation: "task.read",
+			Operation: "thread.read",
 			Body:      json.RawMessage(`{"title":"task"}`),
 			Replayed:  true,
 		}, nil
 	}}
 	edge := newEdge(t, router)
 	response := decodeResponse(t, edge.Handle(context.Background(), "token-1",
-		toolsCallRequest(t, 1, "task.read", json.RawMessage(`{}`))))
+		toolsCallRequest(t, 1, "thread.read", json.RawMessage(`{}`))))
 	if response.Error != nil {
 		t.Fatalf("tools/call refused: %+v", response.Error)
 	}
@@ -580,7 +580,7 @@ func TestMCPReplayedPreserved(t *testing.T) {
 	if !result.Replayed {
 		t.Fatal("Replayed was not preserved")
 	}
-	if result.Operation != "task.read" || string(result.Body) != `{"title":"task"}` {
+	if result.Operation != "thread.read" || string(result.Body) != `{"title":"task"}` {
 		t.Fatalf("result = %+v; want the original operation and body", result)
 	}
 }
@@ -637,20 +637,20 @@ func TestMCPToolsCallAcceptsFlatAndWrappedArguments(t *testing.T) {
 		router := &fakeRouter{}
 		edge := newEdge(t, router)
 		response := decodeResponse(t, edge.Handle(context.Background(), "token-1",
-			toolsCallRequest(t, 1, "task_read", json.RawMessage(`{"task_id":"task-42"}`))))
+			toolsCallRequest(t, 1, "thread_read", json.RawMessage(`{"thread_id":"task-42"}`))))
 		if response.Error != nil {
 			t.Fatalf("flat tools/call refused: %+v", response.Error)
 		}
 		invocation := router.lastInvocation()
-		if string(invocation.Operation) != "task.read" {
-			t.Fatalf("operation = %q; want task.read", invocation.Operation)
+		if string(invocation.Operation) != "thread.read" {
+			t.Fatalf("operation = %q; want thread.read", invocation.Operation)
 		}
-		var input api.TaskReadRequest
+		var input api.ThreadReadRequest
 		if err := json.Unmarshal(invocation.Request.Input, &input); err != nil {
 			t.Fatalf("decode routed input: %v", err)
 		}
-		if input.TaskID != "task-42" {
-			t.Fatalf("task_id = %q; want task-42", input.TaskID)
+		if input.ThreadID != "task-42" {
+			t.Fatalf("thread_id = %q; want task-42", input.ThreadID)
 		}
 	})
 
@@ -683,7 +683,7 @@ func TestMCPToolsCallAcceptsFlatAndWrappedArguments(t *testing.T) {
 		router := &fakeRouter{}
 		edge := newEdge(t, router)
 		response := decodeResponse(t, edge.Handle(context.Background(), "token-1",
-			toolsCallRequest(t, 3, "task_read", json.RawMessage(`{"input":{"task_id":"task-1"},"task_id":"task-2"}`))))
+			toolsCallRequest(t, 3, "thread_read", json.RawMessage(`{"input":{"thread_id":"task-1"},"thread_id":"task-2"}`))))
 		if response.Error == nil || response.Error.Code != -32602 {
 			t.Fatalf("mixed arguments response = %+v; want -32602", response)
 		}
@@ -696,7 +696,7 @@ func TestMCPToolsCallAcceptsFlatAndWrappedArguments(t *testing.T) {
 		router := &fakeRouter{}
 		edge := newEdge(t, router)
 		response := decodeResponse(t, edge.Handle(context.Background(), "token-1",
-			toolsCallRequest(t, 4, "task_read", json.RawMessage(`{"task_id":"task-1","bogus":true}`))))
+			toolsCallRequest(t, 4, "thread_read", json.RawMessage(`{"thread_id":"task-1","bogus":true}`))))
 		if response.Error == nil || response.Error.Code != -32602 {
 			t.Fatalf("unknown flat field response = %+v; want -32602", response)
 		}
@@ -772,8 +772,8 @@ func TestMCPInitializeAndToolsListRequireAuthenticationWhenPrincipalsConfigured(
 	if err := json.Unmarshal(listResp.Result, &listResult); err != nil {
 		t.Fatalf("decode tools/list result: %v", err)
 	}
-	if len(listResult.Tools) != 66 {
-		t.Fatalf("tools/list count = %d; want 66", len(listResult.Tools))
+	if len(listResult.Tools) != 74 {
+		t.Fatalf("tools/list count = %d; want 74", len(listResult.Tools))
 	}
 	if got := router.callCount(); got != 0 {
 		t.Fatalf("router calls = %d; want 0 for initialize and tools/list", got)

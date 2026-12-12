@@ -1,6 +1,6 @@
 {
   "id": "evt-0001",
-  "type": "task.created",
+  "type": "thread.created",
   "source": {
     "kind": "shell",
     "principal_id": "prn-1"

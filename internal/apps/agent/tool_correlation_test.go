@@ -47,7 +47,7 @@ func toolResultMessages(messages []agent.Message) []agent.Message {
 
 // TestRuntimeAdvertisesTranslatedAllowlist proves the runtime advertises only
 // the run allowlist, in the provider function-name grammar, with an
-// object schema and explicit task.ask requirements. The task.ask/task_ask pair
+// object schema and explicit thread.ask requirements. The thread.ask/thread_ask pair
 // pins that the translation is collision-free.
 func TestRuntimeAdvertisesTranslatedAllowlist(t *testing.T) {
 	model := &fakeModel{responses: []agent.ModelResponse{stopResponse("done", 1, 1)}}
@@ -56,9 +56,9 @@ func TestRuntimeAdvertisesTranslatedAllowlist(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "go"}},
-		Tools:    []string{"repo.read", "task.ask", "task_ask"},
+		Tools:    []string{"repo.read", "thread.ask", "thread_ask"},
 	})
 	if err != nil || outcome.Status != agent.OutcomeSucceeded {
 		t.Fatalf("Run = %+v, %v", outcome, err)
@@ -72,9 +72,9 @@ func TestRuntimeAdvertisesTranslatedAllowlist(t *testing.T) {
 	}
 
 	want := map[string]string{
-		"repo.read": "kd_repo_0read",
-		"task.ask":  "kd_task_0ask",
-		"task_ask":  "kd_task_1ask",
+		"repo.read":  "kd_repo_0read",
+		"thread.ask": "kd_thread_0ask",
+		"thread_ask": "kd_thread_1ask",
 	}
 	seen := make(map[string]bool, len(want))
 	for _, declaration := range request.Tools {
@@ -111,18 +111,18 @@ func TestRuntimeAdvertisesTranslatedAllowlist(t *testing.T) {
 		if schema.Type != "object" {
 			t.Fatalf("tool %q schema type = %q; want object", declaration.Name, schema.Type)
 		}
-		if native != "task.ask" {
+		if native != "thread.ask" {
 			continue
 		}
 		if len(schema.Properties["question"]) == 0 || len(schema.Properties["assignment"]) == 0 {
-			t.Fatalf("task.ask schema lacks question/assignment properties: %s", declaration.Parameters)
+			t.Fatalf("thread.ask schema lacks question/assignment properties: %s", declaration.Parameters)
 		}
 		required := make(map[string]bool, len(schema.Required))
 		for _, name := range schema.Required {
 			required[name] = true
 		}
 		if !required["question"] || !required["assignment"] {
-			t.Fatalf("task.ask required = %v; want question and assignment", schema.Required)
+			t.Fatalf("thread.ask required = %v; want question and assignment", schema.Required)
 		}
 	}
 	for native := range want {
@@ -162,7 +162,7 @@ func TestRuntimeCorrelatesMultipleToolResults(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()}, RetainRaw: true,
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "do both"}},
 		Tools:    []string{"repo.read", "repo.write"},
 	})
@@ -251,7 +251,7 @@ func TestRuntimeCompletedEffectUsesNewCallIDWithoutReplay(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()}, RetainRaw: true,
 	})
 	firstOutcome, err := first.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "write"}},
 		Tools:    []string{"repo.write"},
 	})
@@ -276,7 +276,7 @@ func TestRuntimeCompletedEffectUsesNewCallIDWithoutReplay(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()}, RetainRaw: true,
 	})
 	outcome, err := second.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
 		Messages:   []agent.Message{{Role: "user", Content: "again"}},
 		Tools:      []string{"repo.write"},
 		RestoreRef: firstOutcome.CheckpointRef,
@@ -319,7 +319,7 @@ func TestRuntimeCompletedEffectUsesNewCallIDWithoutReplay(t *testing.T) {
 // TestRuntimeRestoresClosedCorrelatedHistory proves a retained correlated
 // conversation round-trips into a fresh execution, and that a handoff
 // checkpoint is a closed prefix: the served task snapshot owns the question, so
-// restoration never replays task.ask or forwards an orphan assistant/tool turn.
+// restoration never replays thread.ask or forwards an orphan assistant/tool turn.
 func TestRuntimeRestoresClosedCorrelatedHistory(t *testing.T) {
 	t.Run("completed correlation round trips", func(t *testing.T) {
 		model := &fakeModel{responses: []agent.ModelResponse{
@@ -343,7 +343,7 @@ func TestRuntimeRestoresClosedCorrelatedHistory(t *testing.T) {
 			Public: &fakePublic{}, Clock: fakeClock{at: time.Now()}, RetainRaw: true,
 		})
 		firstOutcome, err := first.Run(context.Background(), agent.RunInput{
-			TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+			ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 			Messages: []agent.Message{{Role: "user", Content: "read two files"}},
 			Tools:    []string{"repo.read", "repo.stat"},
 		})
@@ -361,7 +361,7 @@ func TestRuntimeRestoresClosedCorrelatedHistory(t *testing.T) {
 			Public: &fakePublic{}, Clock: fakeClock{at: time.Now()}, RetainRaw: true,
 		})
 		outcome, err := second.Run(context.Background(), agent.RunInput{
-			TaskID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
+			ThreadID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
 			Messages:   []agent.Message{{Role: "user", Content: "continue"}},
 			Tools:      []string{"repo.read", "repo.stat"},
 			RestoreRef: firstOutcome.CheckpointRef,
@@ -404,15 +404,15 @@ func TestRuntimeRestoresClosedCorrelatedHistory(t *testing.T) {
 			Public: public, Clock: fakeClock{at: time.Now()}, RetainRaw: true,
 		})
 		firstOutcome, err := first.Run(context.Background(), agent.RunInput{
-			TaskID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
+			ThreadID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
 			Messages: []agent.Message{{Role: "user", Content: "continue the task"}},
-			Tools:    []string{"task.ask"},
+			Tools:    []string{"thread.ask"},
 		})
 		if err != nil || firstOutcome.Status != agent.OutcomeWaiting {
 			t.Fatalf("handoff run = %+v, %v", firstOutcome, err)
 		}
 		if public.callCount() != 1 {
-			t.Fatalf("public calls = %d; want one task.ask", public.callCount())
+			t.Fatalf("public calls = %d; want one thread.ask", public.callCount())
 		}
 		saved := checkpoints.checkpointAt(checkpoints.saveCount() - 1)
 		if len(assistantCallTurns(saved.Messages)) != 0 {
@@ -439,16 +439,16 @@ func TestRuntimeRestoresClosedCorrelatedHistory(t *testing.T) {
 			Public: public, Clock: fakeClock{at: time.Now()}, RetainRaw: true,
 		})
 		outcome, err := second.Run(context.Background(), agent.RunInput{
-			TaskID: "tsk-1", ExecutionID: "exec-2", TaskVersion: 8, Model: "fixture-model",
+			ThreadID: "tsk-1", ExecutionID: "exec-2", TaskVersion: 8, Model: "fixture-model",
 			Messages:   []agent.Message{{Role: "user", Content: "the reply"}},
-			Tools:      []string{"task.ask"},
+			Tools:      []string{"thread.ask"},
 			RestoreRef: savedRef(t, firstOutcome),
 		})
 		if err != nil || outcome.Status != agent.OutcomeSucceeded {
 			t.Fatalf("restored handoff run = %+v, %v", outcome, err)
 		}
 		if public.callCount() != 1 {
-			t.Fatalf("public calls = %d; want task.ask never replayed", public.callCount())
+			t.Fatalf("public calls = %d; want thread.ask never replayed", public.callCount())
 		}
 		request := secondModel.requestAt(0)
 		if len(assistantCallTurns(request.Messages)) != 0 {
@@ -480,7 +480,7 @@ func TestRuntimeMissingRequiredContextCallsNoDependencies(t *testing.T) {
 	base := func(messages []agent.Message) agent.Checkpoint {
 		return agent.Checkpoint{
 			Version:     agent.CheckpointVersion,
-			TaskID:      "tsk-1",
+			ThreadID:    "tsk-1",
 			ExecutionID: "exec-1",
 			Messages:    messages,
 			CreatedAt:   now,
@@ -513,9 +513,9 @@ func TestRuntimeMissingRequiredContextCallsNoDependencies(t *testing.T) {
 			{Role: "user", Content: "go"},
 			{Role: "assistant", ToolCalls: []agent.ToolCall{{ID: "call-1", Name: "kd_repo_0read", Arguments: "{}"}}},
 		}),
-		"replayed task.ask": base([]agent.Message{
+		"replayed thread.ask": base([]agent.Message{
 			{Role: "user", Content: "go"},
-			{Role: "assistant", ToolCalls: []agent.ToolCall{{ID: "call-1", Name: "kd_task_0ask", Arguments: `{"question":"q","assignment":"role/engineer"}`}}},
+			{Role: "assistant", ToolCalls: []agent.ToolCall{{ID: "call-1", Name: "kd_thread_0ask", Arguments: `{"question":"q","assignment":"role/engineer"}`}}},
 			{Role: "tool", Content: "answer", ToolCallID: "call-1"},
 		}),
 		"undecodable provider name": base([]agent.Message{
@@ -540,9 +540,9 @@ func TestRuntimeMissingRequiredContextCallsNoDependencies(t *testing.T) {
 				Public: public, Clock: fakeClock{at: now},
 			})
 			outcome, err := runtime.Run(context.Background(), agent.RunInput{
-				TaskID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
+				ThreadID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
 				Messages:   []agent.Message{{Role: "user", Content: "continue"}},
-				Tools:      []string{"repo.read", "task.ask"},
+				Tools:      []string{"repo.read", "thread.ask"},
 				RestoreRef: ref,
 			})
 			if err == nil {
@@ -592,7 +592,7 @@ func TestRuntimeWithholdsRawCorrelationByDefault(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "write"}},
 		Tools:    []string{"repo.write"},
 	})
@@ -676,7 +676,7 @@ func TestRuntimeDeepCopiesToolCorrelation(t *testing.T) {
 			Public: &fakePublic{}, Clock: fakeClock{at: time.Now()}, RetainRaw: true,
 		})
 		outcome, err := runtime.Run(context.Background(), agent.RunInput{
-			TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+			ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 			Messages: []agent.Message{{Role: "user", Content: "read"}},
 			Tools:    []string{"repo.read"},
 		})
@@ -821,9 +821,9 @@ func TestRuntimeRestoresWithheldCorrelationAsClosedPlaceholder(t *testing.T) {
 		Public: public, Clock: fakeClock{at: time.Now()},
 	})
 	firstOutcome, err := first.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "read then ask"}},
-		Tools:    []string{"repo.read", "task.ask"},
+		Tools:    []string{"repo.read", "thread.ask"},
 	})
 	if err != nil || firstOutcome.Status != agent.OutcomeWaiting {
 		t.Fatalf("first run = %+v, %v; want waiting", firstOutcome, err)
@@ -873,9 +873,9 @@ func TestRuntimeRestoresWithheldCorrelationAsClosedPlaceholder(t *testing.T) {
 		Public: public, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := second.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-2", TaskVersion: 8, Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-2", TaskVersion: 8, Model: "fixture-model",
 		Messages:   []agent.Message{{Role: "user", Content: "the reply"}},
-		Tools:      []string{"repo.read", "task.ask"},
+		Tools:      []string{"repo.read", "thread.ask"},
 		RestoreRef: savedRef(t, firstOutcome),
 	})
 	if err != nil || outcome.Status != agent.OutcomeSucceeded {
@@ -893,13 +893,13 @@ func TestRuntimeRestoresWithheldCorrelationAsClosedPlaceholder(t *testing.T) {
 		t.Fatalf("tool calls = %d; want the original effect only", tool.callCount())
 	}
 	if public.callCount() != 1 {
-		t.Fatalf("public calls = %d; want task.ask never replayed", public.callCount())
+		t.Fatalf("public calls = %d; want thread.ask never replayed", public.callCount())
 	}
 }
 
 // TestRuntimeHandoffKeepsAnsweredCallsFromTheAskTurn proves a handoff persists a
 // closed prefix that keeps the answered part of the current model turn: when one
-// response requests [repo.read, task.ask], the checkpoint contains the assistant
+// response requests [repo.read, thread.ask], the checkpoint contains the assistant
 // turn trimmed to the read call and the read result, never the unrun ask call,
 // so the restored execution keeps the read output and does not replay either
 // the effect or the handoff.
@@ -914,13 +914,13 @@ func TestRuntimeHandoffKeepsAnsweredCallsFromTheAskTurn(t *testing.T) {
 		"assignment": "role/engineer",
 	})
 	if err != nil {
-		t.Fatalf("marshal task.ask arguments: %v", err)
+		t.Fatalf("marshal thread.ask arguments: %v", err)
 	}
 	model := &fakeModel{responses: []agent.ModelResponse{{
 		Content: turnContent,
 		ToolCalls: []agent.ToolRequest{
 			{ID: "call-read", Name: "repo.read", Arguments: json.RawMessage(readArguments)},
-			{ID: "call-ask", Name: "task.ask", Arguments: askArguments},
+			{ID: "call-ask", Name: "thread.ask", Arguments: askArguments},
 		},
 		Usage:        agent.Usage{PromptTokens: 4, CompletionTokens: 2, TotalTokens: 6},
 		FinishReason: "tool_calls",
@@ -935,9 +935,9 @@ func TestRuntimeHandoffKeepsAnsweredCallsFromTheAskTurn(t *testing.T) {
 		Public: public, Clock: fakeClock{at: time.Now()}, RetainRaw: true,
 	})
 	firstOutcome, err := first.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", TaskVersion: 7, Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "read then ask"}},
-		Tools:    []string{"repo.read", "task.ask"},
+		Tools:    []string{"repo.read", "thread.ask"},
 	})
 	if err != nil || firstOutcome.Status != agent.OutcomeWaiting {
 		t.Fatalf("handoff run = %+v, %v; want waiting", firstOutcome, err)
@@ -961,8 +961,8 @@ func TestRuntimeHandoffKeepsAnsweredCallsFromTheAskTurn(t *testing.T) {
 	for _, message := range saved.Messages {
 		for _, candidate := range message.ToolCalls {
 			native, err := agent.NativeToolName(candidate.Name)
-			if err == nil && native == "task.ask" {
-				t.Fatalf("handoff checkpoint persisted the unrun task.ask call: %+v", saved.Messages)
+			if err == nil && native == "thread.ask" {
+				t.Fatalf("handoff checkpoint persisted the unrun thread.ask call: %+v", saved.Messages)
 			}
 		}
 	}
@@ -983,9 +983,9 @@ func TestRuntimeHandoffKeepsAnsweredCallsFromTheAskTurn(t *testing.T) {
 		Public: public, Clock: fakeClock{at: time.Now()}, RetainRaw: true,
 	})
 	outcome, err := second.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-2", TaskVersion: 8, Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-2", TaskVersion: 8, Model: "fixture-model",
 		Messages:   []agent.Message{{Role: "user", Content: "the reply"}},
-		Tools:      []string{"repo.read", "task.ask"},
+		Tools:      []string{"repo.read", "thread.ask"},
 		RestoreRef: savedRef(t, firstOutcome),
 	})
 	if err != nil || outcome.Status != agent.OutcomeSucceeded {
@@ -1004,8 +1004,8 @@ func TestRuntimeHandoffKeepsAnsweredCallsFromTheAskTurn(t *testing.T) {
 	for _, message := range request.Messages {
 		for _, candidate := range message.ToolCalls {
 			native, err := agent.NativeToolName(candidate.Name)
-			if err == nil && native == "task.ask" {
-				t.Fatalf("restored request replays task.ask: %+v", request.Messages)
+			if err == nil && native == "thread.ask" {
+				t.Fatalf("restored request replays thread.ask: %+v", request.Messages)
 			}
 		}
 	}
@@ -1013,7 +1013,7 @@ func TestRuntimeHandoffKeepsAnsweredCallsFromTheAskTurn(t *testing.T) {
 		t.Fatalf("tool calls = %d; want the read not re-run", tool.callCount())
 	}
 	if public.callCount() != 1 {
-		t.Fatalf("public calls = %d; want task.ask not replayed", public.callCount())
+		t.Fatalf("public calls = %d; want thread.ask not replayed", public.callCount())
 	}
 }
 
@@ -1042,7 +1042,7 @@ func TestRuntimeMidTurnCheckpointsAreClosed(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()}, RetainRaw: true,
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "read two files"}},
 		Tools:    []string{"repo.read", "repo.stat"},
 	})
@@ -1076,7 +1076,7 @@ func TestRuntimeMidTurnCheckpointsAreClosed(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()}, RetainRaw: true,
 	})
 	restored, err := second.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
 		Messages:   []agent.Message{{Role: "user", Content: "continue"}},
 		Tools:      []string{"repo.read", "repo.stat"},
 		RestoreRef: checkpoints.refAt(1),
@@ -1105,7 +1105,7 @@ func TestRuntimeRejectsCallerInjectedInvalidMessageBeforeModel(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{
 			{Role: "user", Content: "go"},
 			{Role: "user", Content: "injected", ToolCallID: "call-1"},
@@ -1129,7 +1129,7 @@ func TestRuntimeRejectsCallerInjectedInvalidMessageBeforeModel(t *testing.T) {
 func TestRunInputRejectsDuplicateAndOversizedAllowlists(t *testing.T) {
 	base := func(tools []string) agent.RunInput {
 		return agent.RunInput{
-			TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+			ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 			Messages: []agent.Message{{Role: "user", Content: "go"}},
 			Tools:    tools,
 		}
@@ -1233,7 +1233,7 @@ func TestRuntimeCopiesRestoredMessagesAndAdvertisedTools(t *testing.T) {
 	)
 	checkpoint := agent.Checkpoint{
 		Version:     agent.CheckpointVersion,
-		TaskID:      "tsk-1",
+		ThreadID:    "tsk-1",
 		ExecutionID: "exec-1",
 		Messages:    backing,
 		CreatedAt:   now,
@@ -1245,7 +1245,7 @@ func TestRuntimeCopiesRestoredMessagesAndAdvertisedTools(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: now}, RetainRaw: true,
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-2", Model: "fixture-model",
 		Messages:   []agent.Message{{Role: "user", Content: "the reply"}},
 		Tools:      []string{"repo.read"},
 		RestoreRef: "kodema-checkpoint/v1/ctx-alias",
@@ -1288,9 +1288,9 @@ func TestRuntimeCopiesAdvertisedTools(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()}, RetainRaw: true,
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "read"}},
-		Tools:    []string{"repo.read", "task.ask"},
+		Tools:    []string{"repo.read", "thread.ask"},
 	})
 	if err != nil || outcome.Status != agent.OutcomeSucceeded {
 		t.Fatalf("Run = %+v, %v", outcome, err)

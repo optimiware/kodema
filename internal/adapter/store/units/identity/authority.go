@@ -135,8 +135,8 @@ func (a *Adapter) authorityLocks(ctx context.Context, reads []authorize.Authorit
 				return nil, err
 			}
 			locks = append(locks, lock)
-		case authorize.CheckTaskVersion:
-			lock, err := versionedLock(read, "tasks", "lifecycle_version")
+		case authorize.CheckThreadVersion:
+			lock, err := versionedLock(read, "threads", "lifecycle_version")
 			if err != nil {
 				return nil, err
 			}
@@ -158,7 +158,7 @@ func (a *Adapter) authorityLocks(ctx context.Context, reads []authorize.Authorit
 				return nil, fault.New(fault.InvalidInput, "a resource ownership read must name the resource row")
 			}
 			locks = append(locks, store.Lock{Table: "resources", IDs: []string{read.TargetID}})
-		case authorize.CheckFailedTaskOperatorStart:
+		case authorize.CheckFailedThreadOperatorStart:
 			fact, pins, err := a.failedTaskOperatorStartFact(ctx, read)
 			if err != nil {
 				return nil, err
@@ -449,8 +449,8 @@ func (a *Adapter) readFact(ctx context.Context, read authorize.AuthorityRead) (a
 		return fact, nil
 	case authorize.CheckBindingVersion:
 		return a.versionedFact(ctx, read, fact, "resource_bindings", "version")
-	case authorize.CheckTaskVersion:
-		return a.versionedFact(ctx, read, fact, "tasks", "lifecycle_version")
+	case authorize.CheckThreadVersion:
+		return a.versionedFact(ctx, read, fact, "threads", "lifecycle_version")
 	case authorize.CheckExecutionVersion:
 		return a.versionedFact(ctx, read, fact, "executions", "version")
 	case authorize.CheckPipelineVersion:
@@ -482,7 +482,7 @@ func (a *Adapter) readFact(ctx context.Context, read authorize.AuthorityRead) (a
 		fact.Version = version
 		fact.Allowed = true
 		return fact, nil
-	case authorize.CheckFailedTaskOperatorStart:
+	case authorize.CheckFailedThreadOperatorStart:
 		fact, _, err := a.failedTaskOperatorStartFact(ctx, read)
 		return fact, err
 	default:
@@ -675,9 +675,9 @@ const (
 )
 
 // failedTaskOperatorStartFact re-reads the task state and the named current
-// execution for the conditional operator task.start grant. The read names the
+// execution for the conditional operator thread.start grant. The read names the
 // observed execution in TargetID; the task is resolved through the execution's
-// task_id column. Only an open task whose current execution is failed is
+// thread_id column. Only an open task whose current execution is failed is
 // allowed. The observed execution version is returned so the caller's
 // ExpectedVersion pin is enforced by Confirm or by the commit lock.
 func (a *Adapter) failedTaskOperatorStartFact(ctx context.Context, read authorize.AuthorityRead) (authorize.AuthorityFact, []store.Lock, error) {
@@ -690,15 +690,15 @@ func (a *Adapter) failedTaskOperatorStartFact(ctx context.Context, read authoriz
 	if err != nil {
 		return authorize.AuthorityFact{}, nil, err
 	}
-	taskID, err := rowNullableString(execution, "task_id")
+	threadID, err := rowNullableString(execution, "thread_id")
 	if err != nil {
 		return authorize.AuthorityFact{}, nil, err
 	}
-	if taskID == "" {
+	if threadID == "" {
 		fact.Detail = "the execution names no task"
 		return fact, nil, nil
 	}
-	taskRow, err := a.executor.Read(ctx, read.Scope, "tasks", taskID)
+	taskRow, err := a.executor.Read(ctx, read.Scope, "threads", threadID)
 	if err != nil {
 		return authorize.AuthorityFact{}, nil, err
 	}
@@ -730,8 +730,8 @@ func (a *Adapter) failedTaskOperatorStartFact(ctx context.Context, read authoriz
 	}
 	return fact, []store.Lock{
 		{
-			Table:  "tasks",
-			IDs:    []string{taskID},
+			Table:  "threads",
+			IDs:    []string{threadID},
 			Expect: map[string]any{"state": taskStateOpen, "lifecycle_version": lifecycle},
 		},
 		{

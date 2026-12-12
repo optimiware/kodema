@@ -41,11 +41,11 @@ package inbox_test
 //     1..MaxPageSize. Violations are invalid_input.
 //   - Actor.Scope must equal the command Scope; a mismatch is forbidden
 //     before the authorizer is called.
-//   - The service authorizes exactly task.inbox for the actor and scope; a
+//   - The service authorizes exactly thread.inbox for the actor and scope; a
 //     deny is forbidden. A previously calculated allow is not durable
 //     permission: the service then reads the registry's current checks for
-//     task.inbox (CheckMembership, CheckPrincipalEnabled, in that order)
-//     through Authority with Operation "task.inbox", the command scope and
+//     thread.inbox (CheckMembership, CheckPrincipalEnabled, in that order)
+//     through Authority with Operation "thread.inbox", the command scope and
 //     the actor principal id. Any fact that is not Allowed is forbidden. The
 //     port is never called after a refusal.
 //   - An execution principal has no inbox grant (ExecNone) and is refused
@@ -278,7 +278,7 @@ func TestNewServiceRequiresDependencies(t *testing.T) {
 	}
 }
 
-// TestQueryPassesScopedQueryThrough proves the service authorizes task.inbox,
+// TestQueryPassesScopedQueryThrough proves the service authorizes thread.inbox,
 // re-reads the two current checks and passes one exact scoped query to the
 // port without changing the authoritative page.
 func TestQueryPassesScopedQueryThrough(t *testing.T) {
@@ -287,7 +287,7 @@ func TestQueryPassesScopedQueryThrough(t *testing.T) {
 	env := newTestEnv(t)
 	actor := humanActor(id.PrincipalID("principal-engineer"), tenancy.RoleEngineer)
 	command := queryCommand(actor)
-	command.Kinds = []inbox.Kind{inbox.KindRequest, inbox.KindWaitingTask}
+	command.Kinds = []inbox.Kind{inbox.KindRequest, inbox.KindWaitingThread}
 	command.Cursor = "cursor-1"
 	command.Limit = 25
 
@@ -295,7 +295,7 @@ func TestQueryPassesScopedQueryThrough(t *testing.T) {
 		Items: []inbox.Item{
 			{
 				Kind:        inbox.KindRequest,
-				TaskID:      id.TaskID("task-1"),
+				ThreadID:    id.ThreadID("task-1"),
 				ExecutionID: id.ExecutionID("exec-1"),
 				ActionID:    id.ActionID("action-1"),
 				Assignment:  roleAssignment(t, tenancy.RoleEngineer),
@@ -303,8 +303,8 @@ func TestQueryPassesScopedQueryThrough(t *testing.T) {
 				At:          testNow,
 			},
 			{
-				Kind:       inbox.KindWaitingTask,
-				TaskID:     id.TaskID("task-2"),
+				Kind:       inbox.KindWaitingThread,
+				ThreadID:   id.ThreadID("task-2"),
 				Assignment: serviceAssignment(t, "service-a"),
 				Version:    2,
 				At:         testNow.Add(time.Minute),
@@ -326,8 +326,8 @@ func TestQueryPassesScopedQueryThrough(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("authorizer calls = %d; want exactly one", len(calls))
 	}
-	if calls[0].Operation != authorize.OperationName("task.inbox") {
-		t.Fatalf("authorized operation = %q; want task.inbox", calls[0].Operation)
+	if calls[0].Operation != authorize.OperationName("thread.inbox") {
+		t.Fatalf("authorized operation = %q; want thread.inbox", calls[0].Operation)
 	}
 	if calls[0].Scope != testScope() {
 		t.Fatalf("authorized scope = %+v; want %+v", calls[0].Scope, testScope())
@@ -346,8 +346,8 @@ func TestQueryPassesScopedQueryThrough(t *testing.T) {
 		if read.Check != check {
 			t.Fatalf("authority read %d check = %q; want %q", index, read.Check, check)
 		}
-		if read.Operation != authorize.OperationName("task.inbox") {
-			t.Fatalf("authority read %d operation = %q; want task.inbox", index, read.Operation)
+		if read.Operation != authorize.OperationName("thread.inbox") {
+			t.Fatalf("authority read %d operation = %q; want thread.inbox", index, read.Operation)
 		}
 		if read.Scope != testScope() {
 			t.Fatalf("authority read %d scope = %+v; want %+v", index, read.Scope, testScope())
@@ -383,7 +383,7 @@ func TestQueryPassesScopedQueryThrough(t *testing.T) {
 
 	// The service owns a copy of the kinds; a caller mutating its slice after
 	// the call cannot change the query already handed to the adapter.
-	command.Kinds[0] = inbox.KindFailedTask
+	command.Kinds[0] = inbox.KindFailedThread
 	if queries[0].Kinds[0] != inbox.KindRequest {
 		t.Fatal("service aliased the caller's kinds slice")
 	}
@@ -605,15 +605,15 @@ func TestQueryServiceSeesOnlyExactAssignment(t *testing.T) {
 	t.Parallel()
 
 	roleItem := inbox.Item{
-		Kind:       inbox.KindWaitingTask,
-		TaskID:     id.TaskID("task-role"),
+		Kind:       inbox.KindWaitingThread,
+		ThreadID:   id.ThreadID("task-role"),
 		Assignment: roleAssignment(t, tenancy.RoleReviewer),
 		Version:    3,
 		At:         testNow,
 	}
 	serviceItem := inbox.Item{
-		Kind:       inbox.KindWaitingTask,
-		TaskID:     id.TaskID("task-service-a"),
+		Kind:       inbox.KindWaitingThread,
+		ThreadID:   id.ThreadID("task-service-a"),
 		Assignment: serviceAssignment(t, "service-a"),
 		Version:    4,
 		At:         testNow.Add(time.Minute),
@@ -643,8 +643,8 @@ func TestQueryServiceSeesOnlyExactAssignment(t *testing.T) {
 		actor := serviceActor(id.PrincipalID("service-a"), tenancy.RoleReviewer)
 		got, err := env.service.Query(t.Context(), queryCommand(actor))
 		requireNoError(t, err, "Query service")
-		if len(got.Items) != 1 || got.Items[0].TaskID != serviceItem.TaskID {
-			t.Fatalf("service page = %+v; want only %q", got.Items, serviceItem.TaskID)
+		if len(got.Items) != 1 || got.Items[0].ThreadID != serviceItem.ThreadID {
+			t.Fatalf("service page = %+v; want only %q", got.Items, serviceItem.ThreadID)
 		}
 		if got.Items[0].Assignment.Kind != request.AssignmentService ||
 			string(got.Items[0].Assignment.ServiceID) != "service-a" {
@@ -664,8 +664,8 @@ func TestQueryServiceSeesOnlyExactAssignment(t *testing.T) {
 		actor := serviceActor(id.PrincipalID("service-a"))
 		got, err := env.service.Query(t.Context(), queryCommand(actor))
 		requireNoError(t, err, "Query roleless service")
-		if len(got.Items) != 1 || got.Items[0].TaskID != serviceItem.TaskID {
-			t.Fatalf("roleless service page = %+v; want only %q", got.Items, serviceItem.TaskID)
+		if len(got.Items) != 1 || got.Items[0].ThreadID != serviceItem.ThreadID {
+			t.Fatalf("roleless service page = %+v; want only %q", got.Items, serviceItem.ThreadID)
 		}
 	})
 
@@ -691,8 +691,8 @@ func TestQueryServiceSeesOnlyExactAssignment(t *testing.T) {
 		actor := humanActor(id.PrincipalID("principal-reviewer"), tenancy.RoleReviewer)
 		got, err := env.service.Query(t.Context(), queryCommand(actor))
 		requireNoError(t, err, "Query human")
-		if len(got.Items) != 1 || got.Items[0].TaskID != roleItem.TaskID {
-			t.Fatalf("human page = %+v; want only %q", got.Items, roleItem.TaskID)
+		if len(got.Items) != 1 || got.Items[0].ThreadID != roleItem.ThreadID {
+			t.Fatalf("human page = %+v; want only %q", got.Items, roleItem.ThreadID)
 		}
 		queries := env.port.captured()
 		last := queries[len(queries)-1]
@@ -703,14 +703,14 @@ func TestQueryServiceSeesOnlyExactAssignment(t *testing.T) {
 }
 
 // TestQueryListsOperatorFailures proves a failed open task is listed for an
-// operator through the failed_task kind with its authoritative version, while
+// operator through the failed_thread kind with its authoritative version, while
 // the service itself invents no item and leaves role filtering to the adapter.
 func TestQueryListsOperatorFailures(t *testing.T) {
 	t.Parallel()
 
 	failed := inbox.Item{
-		Kind:       inbox.KindFailedTask,
-		TaskID:     id.TaskID("task-failed"),
+		Kind:       inbox.KindFailedThread,
+		ThreadID:   id.ThreadID("task-failed"),
 		Assignment: roleAssignment(t, tenancy.RoleOperator),
 		Version:    7,
 		At:         testNow,
@@ -725,15 +725,15 @@ func TestQueryListsOperatorFailures(t *testing.T) {
 
 	operator := humanActor(id.PrincipalID("principal-operator"), tenancy.RoleOperator)
 	command := queryCommand(operator)
-	command.Kinds = []inbox.Kind{inbox.KindFailedTask}
+	command.Kinds = []inbox.Kind{inbox.KindFailedThread}
 	got, err := env.service.Query(t.Context(), command)
 	requireNoError(t, err, "Query operator")
 	if len(got.Items) != 1 {
 		t.Fatalf("operator page = %+v; want the failed task", got.Items)
 	}
 	item := got.Items[0]
-	if item.Kind != inbox.KindFailedTask || item.TaskID != failed.TaskID {
-		t.Fatalf("item = %+v; want failed_task %q", item, failed.TaskID)
+	if item.Kind != inbox.KindFailedThread || item.ThreadID != failed.ThreadID {
+		t.Fatalf("item = %+v; want failed_thread %q", item, failed.ThreadID)
 	}
 	if item.Version != failed.Version || !item.At.Equal(failed.At) {
 		t.Fatalf("item version/time = %d/%v; want %d/%v", item.Version, item.At, failed.Version, failed.At)
@@ -745,7 +745,7 @@ func TestQueryListsOperatorFailures(t *testing.T) {
 
 	viewer := humanActor(id.PrincipalID("principal-viewer"), tenancy.RoleViewer)
 	viewerCommand := queryCommand(viewer)
-	viewerCommand.Kinds = []inbox.Kind{inbox.KindFailedTask}
+	viewerCommand.Kinds = []inbox.Kind{inbox.KindFailedThread}
 	viewerPage, err := env.service.Query(t.Context(), viewerCommand)
 	requireNoError(t, err, "Query viewer")
 	if len(viewerPage.Items) != 0 {
@@ -759,16 +759,16 @@ func TestQueryListsOperatorFailures(t *testing.T) {
 func TestQueryKeepsOpaqueCursorStable(t *testing.T) {
 	t.Parallel()
 
-	opaque := "v1:tenant-a/project-a:+/=:waiting_task:task-1"
+	opaque := "v1:tenant-a/project-a:+/=:waiting_thread:task-1"
 	first := inbox.Page{
 		Items: []inbox.Item{
-			{Kind: inbox.KindWaitingTask, TaskID: id.TaskID("task-1"), Version: 1, At: testNow},
-			{Kind: inbox.KindRequest, TaskID: id.TaskID("task-2"), Version: 1, At: testNow.Add(time.Second)},
+			{Kind: inbox.KindWaitingThread, ThreadID: id.ThreadID("task-1"), Version: 1, At: testNow},
+			{Kind: inbox.KindRequest, ThreadID: id.ThreadID("task-2"), Version: 1, At: testNow.Add(time.Second)},
 		},
 		NextCursor: opaque,
 	}
 	second := inbox.Page{
-		Items:      []inbox.Item{{Kind: inbox.KindFailedTask, TaskID: id.TaskID("task-3"), Version: 2, At: testNow}},
+		Items:      []inbox.Item{{Kind: inbox.KindFailedThread, ThreadID: id.ThreadID("task-3"), Version: 2, At: testNow}},
 		NextCursor: "",
 	}
 
@@ -827,7 +827,7 @@ func TestQueryRecoversWithoutEventDelivery(t *testing.T) {
 
 	item := inbox.Item{
 		Kind:       inbox.KindRequest,
-		TaskID:     id.TaskID("task-1"),
+		ThreadID:   id.ThreadID("task-1"),
 		ActionID:   id.ActionID("action-1"),
 		Assignment: roleAssignment(t, tenancy.RoleOperator),
 		Version:    2,
@@ -856,8 +856,8 @@ func TestQueryRecoversWithoutEventDelivery(t *testing.T) {
 	fail = false
 	page, err := env.service.Query(t.Context(), command)
 	requireNoError(t, err, "recovered Query")
-	if len(page.Items) != 1 || page.Items[0].TaskID != item.TaskID {
-		t.Fatalf("recovered page = %+v; want %q", page.Items, item.TaskID)
+	if len(page.Items) != 1 || page.Items[0].ThreadID != item.ThreadID {
+		t.Fatalf("recovered page = %+v; want %q", page.Items, item.ThreadID)
 	}
 
 	// The underlying request is resolved with no event delivered to the inbox:
@@ -896,7 +896,7 @@ func TestNoClaimAcknowledgeOrMutationSeam(t *testing.T) {
 	assertFieldNames(t, reflect.TypeOf(inbox.QueryCommand{}), []string{"Actor", "Scope", "Kinds", "Cursor", "Limit"})
 	assertFieldNames(t, reflect.TypeOf(inbox.Query{}), []string{"Scope", "Principal", "Kinds", "Cursor", "Limit"})
 	assertFieldNames(t, reflect.TypeOf(inbox.Page{}), []string{"Items", "NextCursor"})
-	assertFieldNames(t, reflect.TypeOf(inbox.Item{}), []string{"Kind", "TaskID", "ExecutionID", "ActionID", "Assignment", "Subject", "Outputs", "Stale", "CurrentRefCommit", "StaleReason", "QuestionID", "Question", "References", "Version", "LifecycleVersion", "At"})
+	assertFieldNames(t, reflect.TypeOf(inbox.Item{}), []string{"Kind", "ThreadID", "ExecutionID", "ActionID", "Assignment", "Subject", "Outputs", "Stale", "CurrentRefCommit", "StaleReason", "QuestionID", "Question", "References", "TurnID", "TurnMode", "TurnAttempt", "TurnLeaseExpired", "Version", "LifecycleVersion", "At"})
 
 	markers := []string{"claim", "ack", "state", "status", "seen", "persist", "save", "update", "delete", "resolve", "mutate"}
 	types := []reflect.Type{
@@ -1047,7 +1047,7 @@ func TestQueryReReadsEffectiveRolesAndAllowsTenantScopedActor(t *testing.T) {
 			t.Fatalf("items before demotion = %+v; want 1", before.Items)
 		}
 
-		// Demote Reviewer -> Viewer only: CheckMembership still allows task.inbox
+		// Demote Reviewer -> Viewer only: CheckMembership still allows thread.inbox
 		// via Viewer, and QueryPort must receive the fresh [Viewer] role set.
 		currentRoles = []tenancy.Role{tenancy.RoleViewer}
 		after, err := env.service.Query(t.Context(), queryCommand(staleActor))

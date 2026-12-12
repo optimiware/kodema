@@ -24,7 +24,7 @@ func TestRunCallJSONOutput(t *testing.T) {
 	}}
 	ports, out, errOut := testPorts(transport)
 	code := cli.Run(context.Background(), testConfig(), []string{
-		"call", "task.read", `--input={"task_id":"task-1"}`,
+		"call", "thread.read", `--input={"thread_id":"task-1"}`,
 	}, ports)
 	if code != cli.ExitSuccess {
 		t.Fatalf("exit code = %d; want %d (stderr: %s)", code, cli.ExitSuccess, errOut.String())
@@ -39,10 +39,10 @@ func TestRunCallJSONOutput(t *testing.T) {
 	if len(recorded) != 1 {
 		t.Fatalf("invocations = %d; want 1", len(recorded))
 	}
-	if recorded[0].Operation != "task.read" {
+	if recorded[0].Operation != "thread.read" {
 		t.Fatalf("operation = %q", recorded[0].Operation)
 	}
-	if string(recorded[0].Request.Input) != `{"task_id":"task-1"}` {
+	if string(recorded[0].Request.Input) != `{"thread_id":"task-1"}` {
 		t.Fatalf("input = %s", recorded[0].Request.Input)
 	}
 	if recorded[0].Request.ExpectedVersion != nil {
@@ -58,11 +58,11 @@ func TestRunCallTableOutput(t *testing.T) {
 	ports, out, errOut := testPorts(transport)
 	config := testConfig()
 	config.Output = cli.OutputTable
-	code := cli.Run(context.Background(), config, []string{"call", "task.read", `--input={"task_id":"task-1"}`}, ports)
+	code := cli.Run(context.Background(), config, []string{"call", "thread.read", `--input={"thread_id":"task-1"}`}, ports)
 	if code != cli.ExitSuccess {
 		t.Fatalf("exit code = %d; want %d (stderr: %s)", code, cli.ExitSuccess, errOut.String())
 	}
-	want := "operation\ttask.read\nid\t\"task-1\"\nstatus\t\"open\"\n"
+	want := "operation\tthread.read\nid\t\"task-1\"\nstatus\t\"open\"\n"
 	if out.String() != want {
 		t.Fatalf("stdout = %q; want %q", out.String(), want)
 	}
@@ -107,7 +107,7 @@ func TestRunCallFailure(t *testing.T) {
 		return api.Result{}, fault.New(fault.Forbidden, "caller is not allowed")
 	}}
 	ports, out, errOut := testPorts(transport)
-	code := cli.Run(context.Background(), testConfig(), []string{"call", "task.read", `--input={"task_id":"task-1"}`}, ports)
+	code := cli.Run(context.Background(), testConfig(), []string{"call", "thread.read", `--input={"thread_id":"task-1"}`}, ports)
 	if code != cli.ExitFailure {
 		t.Fatalf("exit code = %d; want %d", code, cli.ExitFailure)
 	}
@@ -134,10 +134,10 @@ func TestRunUsageErrors(t *testing.T) {
 		{name: "unknown command", args: []string{"frobnicate"}},
 		{name: "call without operation", args: []string{"call"}},
 		{name: "call unknown operation", args: []string{"call", "bogus.operation", "--input={}"}},
-		{name: "call malformed input", args: []string{"call", "task.read", "--input=not json"}},
-		{name: "call unknown flag", args: []string{"call", "task.read", "--bogus=1"}},
-		{name: "call zero expected version", args: []string{"call", "task.read", "--expected-version=0"}},
-		{name: "call invalid idempotency key", args: []string{"call", "task.read", "--idempotency-key=bad key"}},
+		{name: "call malformed input", args: []string{"call", "thread.read", "--input=not json"}},
+		{name: "call unknown flag", args: []string{"call", "thread.read", "--bogus=1"}},
+		{name: "call zero expected version", args: []string{"call", "thread.read", "--expected-version=0"}},
+		{name: "call invalid idempotency key", args: []string{"call", "thread.read", "--idempotency-key=bad key"}},
 		{name: "inspect without execution", args: []string{"inspect"}},
 		{name: "watch without execution", args: []string{"watch"}},
 		{name: "run without file", args: []string{"run"}},
@@ -148,7 +148,7 @@ func TestRunUsageErrors(t *testing.T) {
 			return config
 		}},
 		{name: "helper invalid protocol", args: []string{"git", "credential", "bogus", "https://git.example.com/shop/repo.git"}},
-		{name: "invalid config", args: []string{"call", "task.read"}, config: func() cli.Config {
+		{name: "invalid config", args: []string{"call", "thread.read"}, config: func() cli.Config {
 			config := testConfig()
 			config.ServerURL = "http://kodema.example.com"
 			return config
@@ -861,7 +861,7 @@ func TestRunErrorIsNotAProcessExit(t *testing.T) {
 		return api.Result{}, errors.New("boom")
 	}}
 	ports, _, errOut := testPorts(transport)
-	code := cli.Run(context.Background(), testConfig(), []string{"call", "task.read"}, ports)
+	code := cli.Run(context.Background(), testConfig(), []string{"call", "thread.read"}, ports)
 	if code != cli.ExitFailure {
 		t.Fatalf("exit code = %d; want %d", code, cli.ExitFailure)
 	}

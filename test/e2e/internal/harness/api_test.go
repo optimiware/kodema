@@ -88,7 +88,7 @@ func TestHarnessAPIEnvelope(t *testing.T) {
 }
 
 // TestHarnessAPIInlinePipelineStartUsesAlternateRoute proves an inline
-// task-free start selects the alternate executions binding instead of the
+// thread-free start selects the alternate executions binding instead of the
 // canonical stored-pipeline binding.
 func TestHarnessAPIInlinePipelineStartUsesAlternateRoute(t *testing.T) {
 	caPath, certificate := testPKI(t)

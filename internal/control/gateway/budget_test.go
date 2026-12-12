@@ -24,8 +24,8 @@ type fakeBudgetReader struct {
 	store      *fakeStore
 	context    map[id.ExecutionID]gateway.ExecutionBudgetContext
 	actionCtx  map[string]gateway.ExecutionBudgetContext
-	taskExecs  map[id.TaskID][]id.ExecutionID
-	onReadTask func(taskID id.TaskID)
+	taskExecs  map[id.ThreadID][]id.ExecutionID
+	onReadTask func(threadID id.ThreadID)
 }
 
 var _ gateway.BudgetReader = (*fakeBudgetReader)(nil)
@@ -47,13 +47,13 @@ func (r *fakeBudgetReader) ReadExecutionBudget(_ context.Context, _ tenancy.Scop
 	}, nil
 }
 
-func (r *fakeBudgetReader) ReadTaskExecutions(_ context.Context, _ tenancy.Scope, taskID id.TaskID) ([]id.ExecutionID, error) {
+func (r *fakeBudgetReader) ReadThreadExecutions(_ context.Context, _ tenancy.Scope, threadID id.ThreadID) ([]id.ExecutionID, error) {
 	r.mu.Lock()
 	hook := r.onReadTask
-	siblings := append([]id.ExecutionID(nil), r.taskExecs[taskID]...)
+	siblings := append([]id.ExecutionID(nil), r.taskExecs[threadID]...)
 	r.mu.Unlock()
 	if hook != nil {
-		hook(taskID)
+		hook(threadID)
 	}
 	return siblings, nil
 }
@@ -258,15 +258,15 @@ func TestGatewayBudget_TaskScopeAndConcurrency(t *testing.T) {
 		budgetReader := &fakeBudgetReader{
 			store: fake.store,
 			context: map[id.ExecutionID]gateway.ExecutionBudgetContext{
-				testExecution: {ExecutionID: testExecution, TaskID: "task-1", SiblingExecutions: siblings},
-				exec2ID:       {ExecutionID: exec2ID, TaskID: "task-1", SiblingExecutions: siblings},
+				testExecution: {ExecutionID: testExecution, ThreadID: "task-1", SiblingExecutions: siblings},
+				exec2ID:       {ExecutionID: exec2ID, ThreadID: "task-1", SiblingExecutions: siblings},
 			},
 		}
 		budgetEvents := &fakeBudgetEvents{}
 
 		cfg := validConfig()
 		cfg.Budgets = gateway.BudgetConfig{
-			DefaultTask: gateway.BudgetLimits{MaxTokens: 500},
+			DefaultThread: gateway.BudgetLimits{MaxTokens: 500},
 		}
 		gw, err := gateway.New(
 			cfg,
@@ -296,7 +296,7 @@ func TestGatewayBudget_TaskScopeAndConcurrency(t *testing.T) {
 			t.Fatalf("upstream calls = %d; want 1", got)
 		}
 		evs := budgetEvents.list()
-		if len(evs) != 1 || evs[0].ScopeKind != "task" || evs[0].TaskID != "task-1" {
+		if len(evs) != 1 || evs[0].ScopeKind != "thread" || evs[0].ThreadID != "task-1" {
 			t.Fatalf("budget events = %+v; want task/task-1 event", evs)
 		}
 	})
@@ -365,7 +365,7 @@ func TestGatewayBudget_TaskScopeAndConcurrency(t *testing.T) {
 	t.Run("rejects invalid budget config", func(t *testing.T) {
 		badConfigs := []gateway.BudgetConfig{
 			{DefaultExecution: gateway.BudgetLimits{MaxTokens: -1}},
-			{DefaultTask: gateway.BudgetLimits{MaxCostUSD: -0.5}},
+			{DefaultThread: gateway.BudgetLimits{MaxCostUSD: -0.5}},
 			{DefaultExecution: gateway.BudgetLimits{MaxCostUSD: math.NaN()}},
 			{Pricing: []gateway.ModelPricing{{Model: "", InputUSDPerMillionTokens: 1}}},
 			{Pricing: []gateway.ModelPricing{{Model: "m1", InputUSDPerMillionTokens: -1}}},
@@ -572,17 +572,17 @@ func TestGatewayBudget_TaskSiblingExecutionsRefreshedInsideGate(t *testing.T) {
 	budgetReader := &fakeBudgetReader{
 		store: fake.store,
 		context: map[id.ExecutionID]gateway.ExecutionBudgetContext{
-			testExecution: {ExecutionID: testExecution, TaskID: "task-race", SiblingExecutions: []id.ExecutionID{testExecution}},
-			exec2ID:       {ExecutionID: exec2ID, TaskID: "task-race", SiblingExecutions: []id.ExecutionID{exec2ID}},
+			testExecution: {ExecutionID: testExecution, ThreadID: "task-race", SiblingExecutions: []id.ExecutionID{testExecution}},
+			exec2ID:       {ExecutionID: exec2ID, ThreadID: "task-race", SiblingExecutions: []id.ExecutionID{exec2ID}},
 		},
-		taskExecs: map[id.TaskID][]id.ExecutionID{
+		taskExecs: map[id.ThreadID][]id.ExecutionID{
 			"task-race": {testExecution},
 		},
 	}
 
 	cfg := validConfig()
 	cfg.Budgets = gateway.BudgetConfig{
-		DefaultTask: gateway.BudgetLimits{MaxTokens: 500},
+		DefaultThread: gateway.BudgetLimits{MaxTokens: 500},
 	}
 	gw, err := gateway.New(
 		cfg,
@@ -893,7 +893,7 @@ func (r *staticBudgetReader) ReadExecutionBudget(_ context.Context, _ tenancy.Sc
 	return gateway.ExecutionBudgetContext{ExecutionID: execID}, nil
 }
 
-func (r *staticBudgetReader) ReadTaskExecutions(_ context.Context, _ tenancy.Scope, _ id.TaskID) ([]id.ExecutionID, error) {
+func (r *staticBudgetReader) ReadThreadExecutions(_ context.Context, _ tenancy.Scope, _ id.ThreadID) ([]id.ExecutionID, error) {
 	return nil, nil
 }
 

@@ -627,9 +627,9 @@ func testReceipt(t *testing.T) receipt.Record {
 	t.Helper()
 	return receipt.Record{
 		ID:          "receipt-1",
-		Key:         receipt.Key{TenantID: testTenantID, ProjectID: testProjectID, PrincipalID: testPrincipalID, Operation: "task.create", CallerKey: "caller-1"},
+		Key:         receipt.Key{TenantID: testTenantID, ProjectID: testProjectID, PrincipalID: testPrincipalID, Operation: "thread.create", CallerKey: "caller-1"},
 		ContentHash: testFingerprint(t, []byte(`{"a":1}`)),
-		Result:      []byte(`{"task_id":"task-1"}`),
+		Result:      []byte(`{"thread_id":"task-1"}`),
 		ExecutionID: testExecutionID,
 		At:          testTime(),
 	}
@@ -645,13 +645,13 @@ func testTenantReceipt(t *testing.T) receipt.Record {
 func testEvent(scope tenancy.Scope) event.Envelope {
 	return event.Envelope{
 		ID:             "event-1",
-		Type:           event.TypeTaskCreated,
+		Type:           event.TypeThreadCreated,
 		Source:         event.Source{Kind: event.SourceShell, PrincipalID: testPrincipalID},
 		At:             testTime(),
 		Scope:          scope,
 		SubjectID:      "task-1",
 		SubjectVersion: 1,
-		Data:           []byte(`{"task_id":"task-1"}`),
+		Data:           []byte(`{"thread_id":"task-1"}`),
 	}
 }
 
@@ -660,7 +660,7 @@ func testAudit(scope tenancy.Scope) event.Audit {
 		ID:        "audit-1",
 		Scope:     scope,
 		Actor:     testPrincipalID,
-		Operation: "task.create",
+		Operation: "thread.create",
 		At:        testTime(),
 		Detail:    "created task",
 	}

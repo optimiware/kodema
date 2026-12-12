@@ -156,7 +156,7 @@ func seedVector(ctx context.Context, shard *pgtest.Shard, seed vectorSeed) {
 		values := vectorDefaults(row.Table, row.Values)
 		scope := vectorSeedScope(row)
 		switch row.Table {
-		case "tasks":
+		case "threads":
 			shard.SeedTask(ctx, scope, row.ID, values["state"], int64(row.Version), "")
 		case "executions":
 			shard.SeedExecution(ctx, scope, row.ID, values["state"], int64(row.Version), "", "")
@@ -183,7 +183,7 @@ func vectorDefaults(table string, values map[string]string) map[string]string {
 	out := map[string]string{}
 	maps.Copy(out, values)
 	switch table {
-	case "tasks":
+	case "threads":
 		out["state"] = defaultString(out["state"], "open")
 	case "executions":
 		out["state"] = defaultString(out["state"], "queued")
@@ -325,7 +325,7 @@ func (runner *vectorRunner) write(step vectorStep) error {
 		return nil
 	}
 	write := store.Write{Table: step.Table, ID: step.ID, Values: vectorValues(step.Values)}
-	if step.Table == "tasks" {
+	if step.Table == "threads" {
 		if step.ExpectVersion != nil {
 			write.Expect = map[string]any{"lifecycle_version": int64(*step.ExpectVersion)}
 		}
@@ -363,7 +363,7 @@ func vectorInsertValues(table string, values map[string]string) map[string]any {
 		out[key] = value
 	}
 	switch table {
-	case "tasks":
+	case "threads":
 		out["content_version"] = int64(1)
 		out["lifecycle_version"] = int64(1)
 		out["initiator_id"] = "principal-1"

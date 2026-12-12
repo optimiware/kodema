@@ -400,12 +400,12 @@ func TestResolveReviseLocksTaskBeforeAppendingMessage(t *testing.T) {
 			Table:         tableExecutions,
 			ID:            "exec-rev-1",
 			ExpectVersion: 2,
-			Values:        map[string]any{"task_id": "task-rev-1"},
+			Values:        map[string]any{"thread_id": "task-rev-1"},
 		}},
 	}); err != nil {
 		t.Fatalf("link execution to task: %v", err)
 	}
-	// Reload version after linking task_id (version is now 3).
+	// Reload version after linking thread_id (version is now 3).
 	recorder.units = nil
 	unit := firstResolveUnit(t, adapter, scope, "exec-rev-1", action, request.DecisionRevise, engine.Outputs{"decision": "revise"}, "resolve-rev-1", "f", testNow)
 	unit.Note = "Please add unit tests"
@@ -426,11 +426,11 @@ func TestResolveReviseLocksTaskBeforeAppendingMessage(t *testing.T) {
 	if !lockedTask {
 		t.Fatalf("revise resolve unit missing tasks[task-rev-1] lock (locks = %+v)", recorder.units[0].Locks)
 	}
-	msgRow, err := backend.Read(context.Background(), scope, tableTaskMessages, reviseMessageID("exec-rev-1", action))
+	msgRow, err := backend.Read(context.Background(), scope, tableThreadMessages, reviseMessageID("exec-rev-1", action))
 	if err != nil {
-		t.Fatalf("read appended task_messages row: %v", err)
+		t.Fatalf("read appended thread_messages row: %v", err)
 	}
-	if msgRow.Values["task_id"] != "task-rev-1" || msgRow.Values["body"] != "Please add unit tests" {
-		t.Fatalf("task_messages row = %+v; want task-rev-1 / Please add unit tests", msgRow.Values)
+	if msgRow.Values["thread_id"] != "task-rev-1" || msgRow.Values["body"] != "Please add unit tests" {
+		t.Fatalf("thread_messages row = %+v; want task-rev-1 / Please add unit tests", msgRow.Values)
 	}
 }

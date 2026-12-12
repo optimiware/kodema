@@ -126,7 +126,7 @@ type mergeTestFixture struct {
 	adapter     *merge.Adapter
 }
 
-func newMergeTestFixture(t *testing.T, inbox func(api.TaskInboxRequest) (api.TaskInboxResult, error), inspect func(api.ExecutionInspectRequest) (api.ExecutionInspectResult, error)) *mergeTestFixture {
+func newMergeTestFixture(t *testing.T, inbox func(api.ThreadInboxRequest) (api.ThreadInboxResult, error), inspect func(api.ExecutionInspectRequest) (api.ExecutionInspectResult, error)) *mergeTestFixture {
 	t.Helper()
 	log := &callLog{}
 	handler := &fakeHandler{log: log}
@@ -149,9 +149,9 @@ func newMergeTestFixture(t *testing.T, inbox func(api.TaskInboxRequest) (api.Tas
 	return &mergeTestFixture{handler: handler, store: store, effects: effects, clock: clock, coordinator: coordinator, adapter: adapter}
 }
 
-func singleMergeItem(item api.InboxItem) func(api.TaskInboxRequest) (api.TaskInboxResult, error) {
-	return func(api.TaskInboxRequest) (api.TaskInboxResult, error) {
-		return api.TaskInboxResult{Items: []api.InboxItem{item}}, nil
+func singleMergeItem(item api.InboxItem) func(api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
+	return func(api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
+		return api.ThreadInboxResult{Items: []api.InboxItem{item}}, nil
 	}
 }
 
@@ -415,8 +415,8 @@ func TestMergeAdapterLostResolveResponseConverges(t *testing.T) {
 		return mergeInspect("exec-1", "action-1", 2, "succeeded", "pass"), nil
 	}
 	restartedHandler := &fakeHandler{log: &callLog{}}
-	restartedHandler.inboxFunc = func(api.TaskInboxRequest) (api.TaskInboxResult, error) {
-		return api.TaskInboxResult{}, nil
+	restartedHandler.inboxFunc = func(api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
+		return api.ThreadInboxResult{}, nil
 	}
 	restartedHandler.inspectFunc = settledInspect
 	restarted := newMergeTestAdapter(t, restartedHandler, &fakeEventSource{}, fixture.clock, fixture.coordinator)
@@ -452,8 +452,8 @@ func TestMergeAdapterKeepsPendingAssignmentWhileRequestRuns(t *testing.T) {
 	}
 
 	runningHandler := &fakeHandler{log: &callLog{}}
-	runningHandler.inboxFunc = func(api.TaskInboxRequest) (api.TaskInboxResult, error) {
-		return api.TaskInboxResult{}, nil
+	runningHandler.inboxFunc = func(api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
+		return api.ThreadInboxResult{}, nil
 	}
 	runningHandler.inspectFunc = func(api.ExecutionInspectRequest) (api.ExecutionInspectResult, error) {
 		return mergeInspect("exec-1", "action-1", 1, "running", ""), nil
@@ -513,8 +513,8 @@ func TestMergeAdapterFailSettlementUnblocksSubsequentMerge(t *testing.T) {
 			second.Subject = mergeSubject(mergeSubjectFields("shop/web", "refs/heads/work/merge-1", "base-1111111", "candidate-3333333"))
 
 			fixture := newMergeTestFixture(t,
-				func(api.TaskInboxRequest) (api.TaskInboxResult, error) {
-					return api.TaskInboxResult{Items: []api.InboxItem{first, second}}, nil
+				func(api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
+					return api.ThreadInboxResult{Items: []api.InboxItem{first, second}}, nil
 				},
 				func(req api.ExecutionInspectRequest) (api.ExecutionInspectResult, error) {
 					if req.ExecutionID == second.ExecutionID {
@@ -607,5 +607,34 @@ func TestMergeAdapterFailResolveTransientErrorDoesNotPrematurelySettleAndRetries
 	released, ok := fixture.store.record(t, testTenant, mergeTestKey())
 	if !ok || !released.Released || released.State != merge.EffectNotStarted {
 		t.Fatalf("record after retry = %+v; want released not_started record", released)
+	}
+}
+
+func TestMergeAdapterRefusesNonWriterExecution(t *testing.T) {
+	item := validMergeInboxItem()
+	falseVal := false
+	fixture := newMergeTestFixture(t, singleMergeItem(item), func(api.ExecutionInspectRequest) (api.ExecutionInspectResult, error) {
+		insp := mergeInspect(item.ExecutionID, item.ActionID, item.Version, "running", "")
+		insp.WritesWorkRef = &falseVal
+		return insp, nil
+	})
+	var mergeExecuted bool
+	fixture.effects.executeFunc = func(merge.MergeOperation) (merge.MergeObservation, error) {
+		mergeExecuted = true
+		return merge.MergeObservation{State: merge.EffectApplied}, nil
+	}
+
+	if err := fixture.adapter.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if mergeExecuted {
+		t.Fatal("merge effects ran for an execution admitted with writes_work_ref=false")
+	}
+	resolves := fixture.handler.resolvesSnapshot()
+	if len(resolves) != 1 || resolves[0].input.Decision != servicekit.DecisionFail {
+		t.Fatalf("resolves = %+v; want single fail resolution", resolves)
+	}
+	if !strings.Contains(resolves[0].input.Note, "writes_work_ref=false") {
+		t.Fatalf("fail note = %q; want writes_work_ref=false diagnostic", resolves[0].input.Note)
 	}
 }

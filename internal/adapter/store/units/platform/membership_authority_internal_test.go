@@ -433,7 +433,7 @@ func TestPushServiceAdminRefusesAnExecutionPrincipal(t *testing.T) {
 	})
 	read := authorize.AuthorityRead{
 		Operation:   "pipeline.update",
-		Required:    authorize.Requires{HumanRoles: []tenancy.Role{tenancy.RoleEngineer}, Execution: authorize.ExecOwnTaskContent},
+		Required:    authorize.Requires{HumanRoles: []tenancy.Role{tenancy.RoleEngineer}, Execution: authorize.ExecOwnThreadContent},
 		Check:       authorize.CheckPushServiceAdmin,
 		Scope:       scope,
 		PrincipalID: unionPrincipal,

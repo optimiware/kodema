@@ -23,8 +23,8 @@ import (
 
 	"github.com/optimiware/kodema/internal/adapter/store/memory"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/token"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/flow"
@@ -438,7 +438,7 @@ func TestPlanScopedCommitRefusesDeadlineWithoutPrimaryAction(t *testing.T) {
 // loader has exactly the port shape and that a foreign-scope, unknown or
 // missing execution is uniformly not_found, never forbidden.
 func TestStoreLoadSatisfiesExecutionAggregateReader(t *testing.T) {
-	var _ task.ExecutionAggregateReader = (*Store)(nil)
+	var _ thread.ExecutionAggregateReader = (*Store)(nil)
 	adapter, backend := newStore(t)
 	scope := projectScope()
 	startedExecution(t, adapter, backend, scope, "exec-1", containerAction())

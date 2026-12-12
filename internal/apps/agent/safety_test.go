@@ -24,7 +24,7 @@ func TestToolAllowlistRefusesUnknownTool(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "go"}},
 		Tools:    []string{"repo.read"},
 	})
@@ -43,7 +43,7 @@ func TestToolAllowlistRefusesUnknownTool(t *testing.T) {
 }
 
 func TestReservedToolNamesRefused(t *testing.T) {
-	for _, name := range []string{"task.reply", "request.resolve", "role.escalate"} {
+	for _, name := range []string{"thread.reply", "request.resolve", "role.escalate"} {
 		t.Run(name, func(t *testing.T) {
 			model := &fakeModel{responses: []agent.ModelResponse{{
 				ToolCalls:    []agent.ToolRequest{toolCall(name, `{"decision":"pass"}`)},
@@ -57,7 +57,7 @@ func TestReservedToolNamesRefused(t *testing.T) {
 				Public: public, Clock: fakeClock{at: time.Now()},
 			})
 			outcome, err := runtime.Run(context.Background(), agent.RunInput{
-				TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+				ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 				Messages: []agent.Message{{Role: "user", Content: "go"}},
 				Tools:    []string{name},
 			})
@@ -76,13 +76,13 @@ func TestReservedToolNamesRefused(t *testing.T) {
 
 func TestReservedAuthorityOperationsRefusedAtConfiguration(t *testing.T) {
 	names := []string{
-		"task.reply",
+		"thread.reply",
 		"execution.request.resolve",
 		"request.resolve",
 		"role.escalate",
 		"Execution.Request.Resolve",
 		"execution_request_resolve",
-		"task-reply",
+		"thread-reply",
 	}
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
@@ -98,7 +98,7 @@ func TestReservedAuthorityOperationsRefusedAtConfiguration(t *testing.T) {
 				Public: public, Clock: fakeClock{at: time.Now()},
 			})
 			outcome, err := runtime.Run(context.Background(), agent.RunInput{
-				TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+				ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 				Messages: []agent.Message{{Role: "user", Content: "go"}},
 				Tools:    []string{name},
 			})
@@ -130,7 +130,7 @@ func TestReservedToolCallRefusedAtCallTime(t *testing.T) {
 		Public: public, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "go"}},
 	})
 	if err == nil {
@@ -167,7 +167,7 @@ func TestToolArgumentsAreBounded(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	_, runErr := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "go"}},
 		Tools:    []string{"repo.write"},
 	})
@@ -195,7 +195,7 @@ func TestToolResultsAreBounded(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "go"}},
 		Tools:    []string{"repo.read"},
 	})
@@ -235,7 +235,7 @@ func TestToolForbiddenAndUnauthenticatedAreSanitized(t *testing.T) {
 				Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 			})
 			outcome, err := runtime.Run(context.Background(), agent.RunInput{
-				TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+				ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 				Messages: []agent.Message{{Role: "user", Content: "go"}},
 				Tools:    []string{"repo.read"},
 			})
@@ -272,7 +272,7 @@ func TestToolDependencyErrorIsUncertainAndSanitized(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "go"}},
 		Tools:    []string{"repo.write"},
 	})
@@ -306,7 +306,7 @@ func TestKnowledgeFailuresAreBounded(t *testing.T) {
 				Knowledge: knowledge, Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 			})
 			outcome, err := runtime.Run(context.Background(), agent.RunInput{
-				TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+				ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 				Messages:  []agent.Message{{Role: "user", Content: "go"}},
 				Knowledge: []string{path},
 			})
@@ -329,7 +329,7 @@ func TestKnowledgeFailuresAreBounded(t *testing.T) {
 			Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 		})
 		_, err := runtime.Run(context.Background(), agent.RunInput{
-			TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+			ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 			Messages:  []agent.Message{{Role: "user", Content: "go"}},
 			Knowledge: []string{path},
 		})
@@ -362,7 +362,7 @@ func TestRawToolContentNotRetainedByDefault(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "go"}},
 		Tools:    []string{"repo.read"},
 	})

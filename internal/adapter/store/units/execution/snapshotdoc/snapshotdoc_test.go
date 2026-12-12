@@ -25,7 +25,7 @@ func fullSnapshot(t *testing.T, conversation []byte) pipeline.Snapshot {
 		Images:       []pipeline.PinnedImage{{Reference: "registry.example/build", Digest: "sha256:" + "a"}},
 		SecretNames:  []id.SecretName{"DEPLOY_KEY"},
 		Requirements: []string{"process", "container"},
-		TaskID:       "task-1",
+		ThreadID:     "task-1",
 		Title:        "Materialize task spec",
 		Description:  "Provide read-only title, description, metadata, and spec.json.",
 		Conversation: conversation,
@@ -281,7 +281,7 @@ func mustJSON(t *testing.T, value any) []byte {
 
 // TestDecodeLegacyDocumentWithoutTitleOrDescription proves snapshots persisted
 // before Title and Description were added still decode cleanly with empty
-// strings while preserving TaskID, Conversation, and Metadata.
+// strings while preserving ThreadID, Conversation, and Metadata.
 func TestDecodeLegacyDocumentWithoutTitleOrDescription(t *testing.T) {
 	snapshot := fullSnapshot(t, []byte("[]"))
 	encoded, err := snapshotdoc.Encode(snapshotdoc.Admitted{
@@ -309,8 +309,8 @@ func TestDecodeLegacyDocumentWithoutTitleOrDescription(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Decode legacy document without title/description: %v", err)
 	}
-	if decoded.Snapshot.TaskID != "task-1" {
-		t.Fatalf("task id = %q; want task-1", decoded.Snapshot.TaskID)
+	if decoded.Snapshot.ThreadID != "task-1" {
+		t.Fatalf("task id = %q; want task-1", decoded.Snapshot.ThreadID)
 	}
 	if decoded.Snapshot.Title != "" || decoded.Snapshot.Description != "" {
 		t.Fatalf("legacy title/description = %q/%q; want empty", decoded.Snapshot.Title, decoded.Snapshot.Description)

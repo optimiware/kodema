@@ -17,10 +17,10 @@ import (
 )
 
 // ExecutionOwnership is the task/execution association of one execution. A
-// task-free execution has no association and is reported as not_found by the
+// thread-free execution has no association and is reported as not_found by the
 // reader, never as an empty-but-usable task.
 type ExecutionOwnership struct {
-	TaskID           id.TaskID
+	ThreadID         id.ThreadID
 	CurrentExecution id.ExecutionID
 }
 

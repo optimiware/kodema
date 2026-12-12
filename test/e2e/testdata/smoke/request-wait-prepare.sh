@@ -5,8 +5,8 @@ set -eu
 marker=${SMOKE_MARKER:?}
 ready=${SMOKE_PREPARE_READY:?}
 execution=${KODEMA_EXECUTION:?}
-if [ -e /kodema/task.json ]; then
-	printf 'a task-free request-wait preparation materialized a task snapshot\n' >&2
+if [ -e /kodema/thread.json ]; then
+	printf 'a thread-free request-wait preparation materialized a task snapshot\n' >&2
 	exit 1
 fi
 printf '%s\n' "$marker" >/workspace/prepare-marker

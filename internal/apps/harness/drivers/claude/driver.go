@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -83,6 +84,7 @@ func (d *Driver) Abort(ctx context.Context, sessionID string) error {
 // RunTurn invokes Claude Code headlessly, parses stream-json events live, and
 // returns the assembled response, session ID, and tool summary.
 func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent func(harness.TurnEvent)) (harness.TurnResult, error) {
+	readOnly := req.IsReadOnly()
 	args := []string{"-p", "--output-format", "stream-json", "--verbose"}
 	var initialSession string
 	if !req.FreshSession && strings.TrimSpace(req.SessionID) != "" {
@@ -103,13 +105,53 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 	if model != "" {
 		args = append(args, "--model", model)
 	}
-	args = append(args, d.extraArgs...)
+
+	workdir := strings.TrimSpace(req.Workdir)
+	if readOnly {
+		args = append(args, sanitizeReadOnlyExtraArgs(d.extraArgs)...)
+		if workdir == "" {
+			emptyDir, err := os.MkdirTemp("", "kodema-claude-ro-*")
+			if err != nil {
+				return harness.TurnResult{}, fmt.Errorf("create ephemeral claude read-only dir: %w", err)
+			}
+			if err := os.Chmod(emptyDir, 0o700); err != nil {
+				_ = os.RemoveAll(emptyDir)
+				return harness.TurnResult{}, fmt.Errorf("chmod ephemeral claude read-only dir: %w", err)
+			}
+			defer func() { _ = os.RemoveAll(emptyDir) }()
+			workdir = emptyDir
+		}
+
+		roMCPPath, allowedMCPTools, err := writeReadOnlyMCPConfig(req)
+		if err != nil {
+			return harness.TurnResult{}, err
+		}
+		defer func() { _ = os.Remove(roMCPPath) }()
+
+		args = append(args,
+			"--permission-mode", "plan",
+			"--tools", "",
+			"--disallowedTools", claudeReadOnlyDisallowedTools,
+			"--strict-mcp-config",
+			"--mcp-config", roMCPPath,
+		)
+		if len(allowedMCPTools) > 0 {
+			args = append(args, "--allowedTools", strings.Join(allowedMCPTools, ","))
+		}
+	} else {
+		args = append(args, d.extraArgs...)
+	}
 
 	var baseEnv []string
 	if d.environ != nil {
 		baseEnv = d.environ()
 	}
-	env := procutil.BuildCLIEnv(baseEnv, d.Name(), req.Proxy)
+	var env []string
+	if readOnly {
+		env = procutil.BuildReadOnlyCLIEnv(baseEnv, d.Name(), req.Proxy)
+	} else {
+		env = procutil.BuildCLIEnv(baseEnv, d.Name(), req.Proxy)
+	}
 
 	state := &streamState{
 		sessionID:   initialSession,
@@ -120,7 +162,7 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 	outcome, runErr := d.tracker.Run(ctx, procutil.RunSpec{
 		Binary:         d.binary,
 		Args:           args,
-		Workdir:        req.Workdir,
+		Workdir:        workdir,
 		Env:            env,
 		Stdin:          strings.NewReader(req.Prompt),
 		InitialSession: initialSession,
@@ -139,36 +181,7 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 		ToolSummary: state.toolSummary,
 	}
 
-	if runErr != nil {
-		if req.Proxy.IsBudgetExceeded() || procutil.HasBudgetExceededMarker(outcome.Stderr) || procutil.HasBudgetExceededMarker(runErr.Error()) {
-			return result, fmt.Errorf("%w: %v", harness.ErrBudgetExceeded, runErr)
-		}
-		return result, runErr
-	}
-
-	if state.resultErr != "" {
-		detail := harness.RedactSecrets(state.resultErr)
-		if req.Proxy.IsBudgetExceeded() || procutil.HasBudgetExceededMarker(state.resultErr) || procutil.HasBudgetExceededMarker(outcome.Stderr) {
-			return result, fmt.Errorf("%w: claude turn error: %s", harness.ErrBudgetExceeded, detail)
-		}
-		return result, fmt.Errorf("claude turn error: %s", detail)
-	}
-
-	if outcome.ExitCode != 0 {
-		stderrDiag := harness.RedactSecrets(outcome.Stderr)
-		if req.Proxy.IsBudgetExceeded() || procutil.HasBudgetExceededMarker(outcome.Stderr) {
-			if stderrDiag != "" {
-				return result, fmt.Errorf("%w: claude exited with code %d: %s", harness.ErrBudgetExceeded, outcome.ExitCode, stderrDiag)
-			}
-			return result, fmt.Errorf("%w: claude exited with code %d", harness.ErrBudgetExceeded, outcome.ExitCode)
-		}
-		if stderrDiag != "" {
-			return result, fmt.Errorf("claude exited with code %d: %s", outcome.ExitCode, stderrDiag)
-		}
-		return result, fmt.Errorf("claude exited with code %d", outcome.ExitCode)
-	}
-
-	return result, nil
+	return result, procutil.ClassifyRunError(ctx, "claude", "claude turn error", req.Proxy, outcome, state.resultErr, runErr)
 }
 
 type streamState struct {
@@ -438,4 +451,92 @@ func validateCLISessionID(sid string) error {
 		return fmt.Errorf("claude session id %q is invalid", sid)
 	}
 	return nil
+}
+
+const claudeReadOnlyDisallowedTools = "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task,TodoWrite"
+
+func sanitizeReadOnlyExtraArgs(extra []string) []string {
+	if len(extra) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(extra))
+	for i := 0; i < len(extra); i++ {
+		arg := extra[i]
+		name, hasEq := arg, false
+		if idx := strings.IndexByte(arg, '='); idx >= 0 {
+			name = arg[:idx]
+			hasEq = true
+		}
+		switch name {
+		case "--dangerously-skip-permissions",
+			"--allow-dangerously-skip-permissions",
+			"--strict-mcp-config":
+			continue
+		case "--permission-mode",
+			"--tools",
+			"--allowedTools",
+			"--allowed-tools",
+			"--disallowedTools",
+			"--disallowed-tools",
+			"--mcp-config",
+			"--add-dir",
+			"--settings",
+			"--setting-sources",
+			"--plugin-dir",
+			"--agents",
+			"--agent":
+			if !hasEq && i+1 < len(extra) {
+				i++
+			}
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
+func writeReadOnlyMCPConfig(req harness.TurnRequest) (string, []string, error) {
+	servers := map[string]any{}
+	var allowedTools []string
+	if roCfg, ok := req.MCPServers[harness.ReadOnlyMCPServerName]; ok && roCfg.Enabled && strings.TrimSpace(roCfg.URL) != "" {
+		entry := map[string]any{
+			"type": "http",
+			"url":  strings.TrimSpace(roCfg.URL),
+		}
+		if len(roCfg.Headers) > 0 {
+			entry["headers"] = roCfg.Headers
+		}
+		servers[harness.ReadOnlyMCPServerName] = entry
+		hasGit := true
+		if req.ReadOnlyWorkspace != nil {
+			hasGit = req.ReadOnlyWorkspace.HasGitRepo()
+		}
+		for _, tool := range harness.ReadOnlyAllowedToolNames(hasGit) {
+			allowedTools = append(allowedTools, "mcp__"+harness.ReadOnlyMCPServerName+"__"+tool)
+		}
+	}
+	raw, err := json.Marshal(map[string]any{"mcpServers": servers})
+	if err != nil {
+		return "", nil, fmt.Errorf("marshal claude read-only mcp config: %w", err)
+	}
+	f, err := os.CreateTemp("", "kodema-claude-ro-mcp-*.json")
+	if err != nil {
+		return "", nil, fmt.Errorf("create claude read-only mcp config: %w", err)
+	}
+	path := f.Name()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", nil, fmt.Errorf("chmod claude read-only mcp config: %w", err)
+	}
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", nil, fmt.Errorf("write claude read-only mcp config: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", nil, fmt.Errorf("close claude read-only mcp config: %w", err)
+	}
+	return path, allowedTools, nil
 }

@@ -166,9 +166,9 @@ actions:
 	execFresh, actFresh, verFresh := startAndActivateGitApprovalRequest(t, h, pipelineYAML, "start-fresh-1", resourceID, refMain, shaHead2, shaCand3)
 
 	// Before any verified git.ref.updated event, none of the items are stale.
-	inboxBefore, err := h.invoke(t, testToken, "task.inbox", `{}`, map[string]string{"project": testProject})
+	inboxBefore, err := h.invoke(t, testToken, "thread.inbox", `{}`, map[string]string{"project": testProject})
 	if err != nil {
-		t.Fatalf("task.inbox before report: %v", err)
+		t.Fatalf("thread.inbox before report: %v", err)
 	}
 	if strings.Contains(string(inboxBefore.Body), `"stale"`) {
 		t.Fatalf("inbox before git.ref.updated unexpectedly included stale field: %s", inboxBefore.Body)
@@ -209,13 +209,13 @@ actions:
 		t.Fatalf("resource.report: %v", err)
 	}
 
-	// Now task.inbox must flag execStale1 and execStale2 as stale with
+	// Now thread.inbox must flag execStale1 and execStale2 as stale with
 	// current_ref_commit=shaHead2, while execFresh stays non-stale.
-	inboxAfter, err := h.invoke(t, testToken, "task.inbox", `{}`, map[string]string{"project": testProject})
+	inboxAfter, err := h.invoke(t, testToken, "thread.inbox", `{}`, map[string]string{"project": testProject})
 	if err != nil {
-		t.Fatalf("task.inbox after report: %v", err)
+		t.Fatalf("thread.inbox after report: %v", err)
 	}
-	var inboxResult api.TaskInboxResult
+	var inboxResult api.ThreadInboxResult
 	decodeResult(t, inboxAfter, &inboxResult)
 	if err := inboxResult.Validate(); err != nil {
 		t.Fatalf("inbox result failed public validation: %v", err)

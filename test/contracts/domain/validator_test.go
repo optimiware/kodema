@@ -4,9 +4,9 @@ package domaincontract
 //
 // The task store unit must never write `executions.state=cancelled` directly.
 // It reads the task's current execution aggregate through
-// `task.ExecutionAggregateReader` and applies this rule before writing:
+// `thread.ExecutionAggregateReader` and applies this rule before writing:
 //
-//	task.ValidateCancellationCommit(
+//	thread.ValidateCancellationCommit(
 //	    expectedExecutionVersion uint64,
 //	    taskCurrentExecution     id.ExecutionID,
 //	    pre                      kernel.Execution,
@@ -33,7 +33,7 @@ package domaincontract
 import (
 	"testing"
 
-	"github.com/optimiware/kodema/internal/control/task"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/flow"
 	"github.com/optimiware/kodema/internal/fault"
@@ -188,7 +188,7 @@ func validatorCases(t *testing.T) []validatorCase {
 func TestValidateCancellationCommit(t *testing.T) {
 	for _, testCase := range validatorCases(t) {
 		t.Run(testCase.name, func(t *testing.T) {
-			err := task.ValidateCancellationCommit(
+			err := thread.ValidateCancellationCommit(
 				testCase.expectedVersion,
 				testCase.taskCurrent,
 				testCase.pre,

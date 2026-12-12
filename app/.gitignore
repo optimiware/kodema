@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.test-dist/
+out/
+release/
+*.tsbuildinfo
+.env
+.env.local

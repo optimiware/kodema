@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,7 +36,7 @@ type recordedKVPut struct {
 }
 
 type recordedComment struct {
-	TaskID          string
+	ThreadID        string
 	Body            string
 	References      []string
 	ExpectedVersion uint64
@@ -46,7 +47,7 @@ type mockHandler struct {
 	mu                     sync.Mutex
 	inboxItems             []api.InboxItem
 	executions             map[string]api.ExecutionInspectResult
-	task                   api.TaskReadResult
+	task                   api.ThreadReadResult
 	kvStore                map[string][]byte
 	kvPuts                 []recordedKVPut
 	comments               []recordedComment
@@ -73,7 +74,7 @@ func (h *mockHandler) Invoke(_ context.Context, inv api.Invocation) (api.Result,
 
 	switch inv.Operation {
 	case servicekit.OperationInbox:
-		return encode(api.TaskInboxResult{Items: append([]api.InboxItem(nil), h.inboxItems...)}), nil
+		return encode(api.ThreadInboxResult{Items: append([]api.InboxItem(nil), h.inboxItems...)}), nil
 	case servicekit.OperationInspect:
 		var req api.ExecutionInspectRequest
 		_ = json.Unmarshal(inv.Request.Input, &req)
@@ -82,7 +83,7 @@ func (h *mockHandler) Invoke(_ context.Context, inv api.Invocation) (api.Result,
 			return api.Result{}, &api.Error{Code: api.CodeNotFound, Message: "not found"}
 		}
 		return encode(exec), nil
-	case OperationTaskRead:
+	case OperationThreadRead:
 		return encode(h.task), nil
 	case OperationKVGet:
 		var req api.KVGetRequest
@@ -120,27 +121,27 @@ func (h *mockHandler) Invoke(_ context.Context, inv api.Invocation) (api.Result,
 			ContentType: req.ContentType,
 			CreatedAt:   time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC),
 		}), nil
-	case OperationTaskComment:
+	case OperationThreadComment:
 		if h.commentConflictsRemain > 0 {
 			h.commentConflictsRemain--
 			h.task.ContentVersion++
 			return api.Result{}, &api.Error{Code: api.CodeVersionConflict, Message: "stale version"}
 		}
-		var req api.TaskCommentRequest
+		var req api.ThreadCommentRequest
 		_ = json.Unmarshal(inv.Request.Input, &req)
 		var exp uint64
 		if inv.Request.ExpectedVersion != nil {
 			exp = *inv.Request.ExpectedVersion
 		}
 		h.comments = append(h.comments, recordedComment{
-			TaskID:          req.TaskID,
+			ThreadID:        req.ThreadID,
 			Body:            req.Body,
 			References:      append([]string(nil), req.References...),
 			ExpectedVersion: exp,
 			IdempotencyKey:  inv.Request.IdempotencyKey,
 		})
 		h.task.ContentVersion++
-		return encode(api.TaskCommentResult{
+		return encode(api.ThreadCommentResult{
 			ContentVersion:   h.task.ContentVersion,
 			LifecycleVersion: h.task.LifecycleVersion,
 		}), nil
@@ -193,14 +194,14 @@ type fakeWorktrees struct {
 	workdir  string
 }
 
-func (w *fakeWorktrees) Prepare(_ context.Context, repository, taskID, _ string) (WorktreeCheckout, error) {
+func (w *fakeWorktrees) Prepare(_ context.Context, repository, threadID, _ string) (WorktreeCheckout, error) {
 	w.mu.Lock()
 	w.prepared++
 	w.mu.Unlock()
 	return WorktreeCheckout{
 		Repository:   repository,
-		TaskID:       taskID,
-		Branch:       "refs/heads/work/" + taskID,
+		ThreadID:     threadID,
+		Branch:       "refs/heads/work/" + threadID,
 		WorktreePath: w.workdir,
 		BaseCommit:   strings.Repeat("a", 40),
 	}, nil
@@ -231,15 +232,15 @@ func TestAdapterChatLiveEventsRedactionAndCommentRetry(t *testing.T) {
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	h := newMockHandler()
 	h.commentConflictsRemain = 2
-	h.task = api.TaskReadResult{
-		TaskID:           "task-chat-1",
+	h.task = api.ThreadReadResult{
+		ThreadID:         "task-chat-1",
 		Title:            "Design Q&A",
 		Description:      "Explain proxy token sk-secret1234567890abcdef",
 		State:            "open",
 		ContentVersion:   4,
 		LifecycleVersion: 1,
 		Initiator:        "oidc-alice",
-		Messages: []api.TaskMessage{
+		Messages: []api.ThreadMessage{
 			{Author: "oidc-alice", Body: "How does routing work?", At: now.Add(-time.Minute)},
 		},
 	}
@@ -247,7 +248,7 @@ func TestAdapterChatLiveEventsRedactionAndCommentRetry(t *testing.T) {
 	deadline := now.Add(10 * time.Minute)
 	h.inboxItems = []api.InboxItem{{
 		Kind:        servicekit.RequestInboxKind,
-		TaskID:      "task-chat-1",
+		ThreadID:    "task-chat-1",
 		ExecutionID: "exec-chat-1",
 		ActionID:    "act-chat-1",
 		Assignment:  "service/claude-svc",
@@ -258,7 +259,7 @@ func TestAdapterChatLiveEventsRedactionAndCommentRetry(t *testing.T) {
 	}}
 	h.executions["exec-chat-1"] = api.ExecutionInspectResult{
 		ExecutionID: "exec-chat-1",
-		TaskID:      "task-chat-1",
+		ThreadID:    "task-chat-1",
 		State:       "running",
 		Version:     1,
 		Cleanup:     api.ExecutionCleanup{State: "none"},
@@ -332,7 +333,7 @@ func TestAdapterChatLiveEventsRedactionAndCommentRetry(t *testing.T) {
 		t.Fatalf("expected live tool_use event in event.publish, got %d events", len(h.events))
 	}
 
-	// Verify KV transcript is redacted and comment succeeded after 2 version conflicts.
+	// Verify KV transcript is redacted and zero duplicate thread.comment dual-writes occurred.
 	if len(h.kvPuts) != 1 {
 		t.Fatalf("kvPuts = %d; want 1", len(h.kvPuts))
 	}
@@ -342,20 +343,11 @@ func TestAdapterChatLiveEventsRedactionAndCommentRetry(t *testing.T) {
 			t.Fatalf("transcript leaked secret %q: %s", secret, transcriptJSON)
 		}
 	}
-	if len(h.comments) != 1 {
-		t.Fatalf("comments = %d; want 1", len(h.comments))
-	}
-	if h.comments[0].ExpectedVersion != 6 {
-		t.Fatalf("comment ExpectedVersion = %d; want 6 after 2 retries", h.comments[0].ExpectedVersion)
-	}
-	if strings.Contains(h.comments[0].Body, "secret-bearer-token-999") || strings.Contains(h.comments[0].Body, "hturn.") {
-		t.Fatalf("comment leaked secret: %s", h.comments[0].Body)
-	}
-	if !slices.Contains(h.comments[0].References, "kv://"+h.kvPuts[0].Key) {
-		t.Fatalf("comment refs = %v; want kv://%s", h.comments[0].References, h.kvPuts[0].Key)
+	if len(h.comments) != 0 {
+		t.Fatalf("comments = %d; want 0 (no duplicate thread.comment dual-writing)", len(h.comments))
 	}
 
-	// Verify resolve outputs and persisted TaskState.
+	// Verify resolve outputs and persisted ThreadState.
 	if len(h.resolves) != 1 || h.resolves[0].Decision != servicekit.DecisionPass {
 		t.Fatalf("resolves = %+v; want 1 pass", h.resolves)
 	}
@@ -367,7 +359,7 @@ func TestAdapterChatLiveEventsRedactionAndCommentRetry(t *testing.T) {
 func TestAdapterSessionReuseAutoFreshOnFixAndPostBudgetExceeded(t *testing.T) {
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	h := newMockHandler()
-	h.task = api.TaskReadResult{TaskID: "task-flow-1", Title: "Build feature", State: "open", ContentVersion: 1, LifecycleVersion: 1, Initiator: "oidc-alice"}
+	h.task = api.ThreadReadResult{ThreadID: "task-flow-1", Title: "Build feature", State: "open", ContentVersion: 1, LifecycleVersion: 1, Initiator: "oidc-alice"}
 	wt := &fakeWorktrees{workdir: t.TempDir()}
 	store, err := NewFileStateStore(t.TempDir())
 	if err != nil {
@@ -444,7 +436,7 @@ func TestAdapterSessionReuseAutoFreshOnFixAndPostBudgetExceeded(t *testing.T) {
 		h.mu.Lock()
 		h.inboxItems = []api.InboxItem{{
 			Kind:        servicekit.RequestInboxKind,
-			TaskID:      "task-flow-1",
+			ThreadID:    "task-flow-1",
 			ExecutionID: execID,
 			ActionID:    actID,
 			Assignment:  "service/codex-svc",
@@ -455,7 +447,7 @@ func TestAdapterSessionReuseAutoFreshOnFixAndPostBudgetExceeded(t *testing.T) {
 		}}
 		h.executions[execID] = api.ExecutionInspectResult{
 			ExecutionID: execID,
-			TaskID:      "task-flow-1",
+			ThreadID:    "task-flow-1",
 			State:       "running",
 			Version:     1,
 			Cleanup:     api.ExecutionCleanup{State: "none"},
@@ -524,7 +516,7 @@ func TestAdapterLiveSSECancellationAbortsDriver(t *testing.T) {
 	subj := makeSubject("mode", "chat")
 	h.inboxItems = []api.InboxItem{{
 		Kind:        servicekit.RequestInboxKind,
-		TaskID:      "task-cancel-1",
+		ThreadID:    "task-cancel-1",
 		ExecutionID: "exec-cancel-1",
 		ActionID:    "act-cancel-1",
 		Assignment:  "service/pi-svc",
@@ -534,7 +526,7 @@ func TestAdapterLiveSSECancellationAbortsDriver(t *testing.T) {
 	}}
 	h.executions["exec-cancel-1"] = api.ExecutionInspectResult{
 		ExecutionID: "exec-cancel-1",
-		TaskID:      "task-cancel-1",
+		ThreadID:    "task-cancel-1",
 		State:       "running",
 		Version:     1,
 		Cleanup:     api.ExecutionCleanup{State: "none"},
@@ -626,8 +618,8 @@ func TestAdapterTextDeltasDoNotExhaustLiveStreamEventCap(t *testing.T) {
 	h := newMockHandler()
 	deadline := now.Add(10 * time.Minute)
 	subj := makeSubject("mode", "chat")
-	h.task = api.TaskReadResult{
-		TaskID:           "task-delta-1",
+	h.task = api.ThreadReadResult{
+		ThreadID:         "task-delta-1",
 		Title:            "Delta Cap Test",
 		State:            "open",
 		ContentVersion:   1,
@@ -636,7 +628,7 @@ func TestAdapterTextDeltasDoNotExhaustLiveStreamEventCap(t *testing.T) {
 	}
 	h.inboxItems = []api.InboxItem{{
 		Kind:        servicekit.RequestInboxKind,
-		TaskID:      "task-delta-1",
+		ThreadID:    "task-delta-1",
 		ExecutionID: "exec-delta-1",
 		ActionID:    "act-delta-1",
 		Assignment:  "service/claude-svc",
@@ -647,7 +639,7 @@ func TestAdapterTextDeltasDoNotExhaustLiveStreamEventCap(t *testing.T) {
 	}}
 	h.executions["exec-delta-1"] = api.ExecutionInspectResult{
 		ExecutionID: "exec-delta-1",
-		TaskID:      "task-delta-1",
+		ThreadID:    "task-delta-1",
 		State:       "running",
 		Version:     1,
 		Cleanup:     api.ExecutionCleanup{State: "none"},
@@ -723,5 +715,730 @@ func TestRedactSecretsBroadensHturnAndGoogAPIKey(t *testing.T) {
 		if strings.Contains(got, secret) {
 			t.Fatalf("RedactSecrets leaked %q in %q", secret, got)
 		}
+	}
+}
+
+func TestAdapterNonTransientProviderCredentialErrorFailsTerminallyWithoutRetry(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	h := newMockHandler()
+	h.task = api.ThreadReadResult{
+		ThreadID: "task-cred-1", Title: "Plan without key", State: "open",
+		ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-alice",
+	}
+	subj := makeSubject("mode", "plan")
+	deadline := now.Add(10 * time.Minute)
+	h.inboxItems = []api.InboxItem{{
+		Kind:        servicekit.RequestInboxKind,
+		ThreadID:    "task-cred-1",
+		ExecutionID: "exec-cred-1",
+		ActionID:    "act-cred-1",
+		Assignment:  "service/opencode-pulse",
+		Version:     1,
+		At:          deadline,
+		Subject:     subj,
+	}}
+	h.executions["exec-cred-1"] = api.ExecutionInspectResult{
+		ExecutionID: "exec-cred-1",
+		ThreadID:    "task-cred-1",
+		State:       "running",
+		Version:     1,
+		Cleanup:     api.ExecutionCleanup{State: "none"},
+		Actions: []api.ExecutionAction{{
+			ActionID:   "act-cred-1",
+			Name:       "plan",
+			Kind:       "request",
+			State:      "running",
+			Assignment: "service/opencode-pulse",
+			Version:    1,
+			Deadline:   &deadline,
+			Subject:    subj,
+		}},
+	}
+
+	threadCli := &fakeHarnessThreadClient{}
+	var driverCalls atomic.Int32
+	drv := &fakeDriver{
+		name: "opencode",
+		fn: func(_ context.Context, _ TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
+			driverCalls.Add(1)
+			return TurnResult{}, errors.New("opencode message error: provider.internal: the configured model provider credential is unavailable (key=sk-secretleak1234567890)")
+		},
+	}
+
+	store, err := NewFileStateStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStateStore: %v", err)
+	}
+	adapter, err := NewAdapter(AdapterConfig{
+		Kind:      servicekit.KindOpenCode,
+		ServiceID: id.PrincipalID("opencode-pulse"),
+		TenantID:  id.TenantID("tenant-1"),
+		ProjectID: id.ProjectID("project-1"),
+		Handler:   h,
+		Thread:    threadCli,
+		Driver:    drv,
+		Store:     store,
+		Clock:     fixedClock{now: now},
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+
+	if err := adapter.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	// Second reconcile must NOT retry the already-resolved request.
+	if err := adapter.RunOnce(context.Background()); err != nil {
+		t.Fatalf("second RunOnce: %v", err)
+	}
+
+	if got := driverCalls.Load(); got != 1 {
+		t.Fatalf("driverCalls = %d; want 1 (zero retries on non-transient provider credential error)", got)
+	}
+	if len(h.resolves) != 1 || h.resolves[0].Decision != servicekit.DecisionFail {
+		t.Fatalf("resolves = %+v; want 1 DecisionFail", h.resolves)
+	}
+	if !strings.Contains(h.resolves[0].Note, "the configured model provider credential is unavailable") {
+		t.Fatalf("resolve note = %q; want provider credential error", h.resolves[0].Note)
+	}
+	if strings.Contains(h.resolves[0].Note, "sk-secretleak1234567890") {
+		t.Fatalf("resolve note leaked secret: %q", h.resolves[0].Note)
+	}
+
+	// Verify a secret-redacted durable agent error frame was published to the #140 thread.
+	published := threadCli.snapshotPublished()
+	var sawErrorFrame bool
+	for _, pub := range published {
+		if pub.Ephemeral {
+			continue
+		}
+		if pub.Request.Kind == api.ThreadKindAgent && strings.Contains(pub.Request.Body, "the configured model provider credential is unavailable") {
+			sawErrorFrame = true
+			if strings.Contains(pub.Request.Body, "sk-secretleak1234567890") {
+				t.Fatalf("thread frame leaked secret: %q", pub.Request.Body)
+			}
+		}
+	}
+	if !sawErrorFrame {
+		t.Fatalf("expected durable agent error frame in thread, got %+v", published)
+	}
+}
+
+func TestAdapterLLMProxyNonTransientStatusFailsTerminally(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		body       string
+		wantSubstr string
+	}{
+		{
+			name:       "http_503_missing_provider_credential",
+			status:     http.StatusServiceUnavailable,
+			body:       `{"code":"dependency_unavailable","message":"the configured model provider credential is unavailable"}`,
+			wantSubstr: "the configured model provider credential is unavailable",
+		},
+		{
+			name:       "http_401_unauthorized",
+			status:     http.StatusUnauthorized,
+			body:       `{"error":{"type":"authentication_error","message":"invalid x-api-key"}}`,
+			wantSubstr: "HTTP 401",
+		},
+		{
+			name:       "http_403_forbidden",
+			status:     http.StatusForbidden,
+			body:       `{"error":{"type":"permission_error","message":"model access denied"}}`,
+			wantSubstr: "HTTP 403",
+		},
+		{
+			name:       "http_404_model_not_found",
+			status:     http.StatusNotFound,
+			body:       `{"code":"not_found","message":"the requested model provider is not configured in this project"}`,
+			wantSubstr: "HTTP 404",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer upstream.Close()
+			proxy, _ := newTestProxy(t, upstream.URL, "", upstream.Client().Transport)
+
+			h := newMockHandler()
+			h.task = api.ThreadReadResult{
+				ThreadID: "task-px-" + tc.name, Title: "Proxy error", State: "open",
+				ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-alice",
+			}
+			subj := makeSubject("mode", "plan")
+			deadline := now.Add(10 * time.Minute)
+			execID := "exec-px-1"
+			actID := "act-px-1"
+			h.inboxItems = []api.InboxItem{{
+				Kind:        servicekit.RequestInboxKind,
+				ThreadID:    h.task.ThreadID,
+				ExecutionID: execID,
+				ActionID:    actID,
+				Assignment:  "service/codex-svc",
+				Version:     1,
+				At:          deadline,
+				Subject:     subj,
+			}}
+			h.executions[execID] = api.ExecutionInspectResult{
+				ExecutionID: execID,
+				ThreadID:    h.task.ThreadID,
+				State:       "running",
+				Version:     1,
+				Cleanup:     api.ExecutionCleanup{State: "none"},
+				Actions: []api.ExecutionAction{{
+					ActionID:   actID,
+					Name:       "plan",
+					Kind:       "request",
+					State:      "running",
+					Assignment: "service/codex-svc",
+					Version:    1,
+					Deadline:   &deadline,
+					Subject:    subj,
+				}},
+			}
+
+			threadCli := &fakeHarnessThreadClient{}
+			var driverCalls atomic.Int32
+			drv := &fakeDriver{
+				name: "codex",
+				fn: func(_ context.Context, req TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
+					driverCalls.Add(1)
+					httpReq, _ := http.NewRequest(http.MethodPost, req.Proxy.OpenAIBaseURL+"/chat/completions", strings.NewReader(`{}`))
+					httpReq.Header.Set("Authorization", "Bearer "+req.Proxy.Token)
+					resp, err := (&http.Client{Transport: DefaultNoProxyTransport()}).Do(httpReq)
+					if err == nil {
+						_, _ = io.ReadAll(resp.Body)
+						_ = resp.Body.Close()
+					}
+					// Driver returns generic exit code error; proxy signal must still classify terminally.
+					return TurnResult{}, errors.New("codex exited with code 1")
+				},
+			}
+
+			store, err := NewFileStateStore(t.TempDir())
+			if err != nil {
+				t.Fatalf("NewFileStateStore: %v", err)
+			}
+			adapter, err := NewAdapter(AdapterConfig{
+				Kind:                servicekit.KindCodex,
+				ServiceID:           id.PrincipalID("codex-svc"),
+				TenantID:            id.TenantID("tenant-1"),
+				ProjectID:           id.ProjectID("project-1"),
+				Handler:             h,
+				Thread:              threadCli,
+				Driver:              drv,
+				Store:               store,
+				Proxy:               proxy,
+				PerTurnProxyRouting: true,
+				Clock:               fixedClock{now: now},
+				Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+			})
+			if err != nil {
+				t.Fatalf("NewAdapter: %v", err)
+			}
+
+			if err := adapter.RunOnce(context.Background()); err != nil {
+				t.Fatalf("RunOnce: %v", err)
+			}
+			if err := adapter.RunOnce(context.Background()); err != nil {
+				t.Fatalf("second RunOnce: %v", err)
+			}
+			if got := driverCalls.Load(); got != 1 {
+				t.Fatalf("driverCalls = %d; want 1", got)
+			}
+			if len(h.resolves) != 1 || h.resolves[0].Decision != servicekit.DecisionFail {
+				t.Fatalf("resolves = %+v; want 1 DecisionFail", h.resolves)
+			}
+			if !strings.Contains(h.resolves[0].Note, tc.wantSubstr) {
+				t.Fatalf("resolve note = %q; want substring %q", h.resolves[0].Note, tc.wantSubstr)
+			}
+		})
+	}
+}
+
+func TestAdapterTransientTurnFailuresRetryWithinCapThenFailTerminally(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	setupFixture := func(t *testing.T, threadID, execID, actID string) (*mockHandler, *fakeHarnessThreadClient, StateStore) {
+		t.Helper()
+		h := newMockHandler()
+		h.task = api.ThreadReadResult{
+			ThreadID: threadID, Title: "Transient test", State: "open",
+			ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-alice",
+		}
+		subj := makeSubject("mode", "plan")
+		deadline := now.Add(10 * time.Minute)
+		h.inboxItems = []api.InboxItem{{
+			Kind:        servicekit.RequestInboxKind,
+			ThreadID:    threadID,
+			ExecutionID: execID,
+			ActionID:    actID,
+			Assignment:  "service/opencode-svc",
+			Version:     1,
+			At:          deadline,
+			Subject:     subj,
+		}}
+		h.executions[execID] = api.ExecutionInspectResult{
+			ExecutionID: execID,
+			ThreadID:    threadID,
+			State:       "running",
+			Version:     1,
+			Cleanup:     api.ExecutionCleanup{State: "none"},
+			Actions: []api.ExecutionAction{{
+				ActionID:   actID,
+				Name:       "plan",
+				Kind:       "request",
+				State:      "running",
+				Assignment: "service/opencode-svc",
+				Version:    1,
+				Deadline:   &deadline,
+				Subject:    subj,
+			}},
+		}
+		store, err := NewFileStateStore(t.TempDir())
+		if err != nil {
+			t.Fatalf("NewFileStateStore: %v", err)
+		}
+		return h, &fakeHarnessThreadClient{}, store
+	}
+
+	t.Run("transient_network_blip_succeeds_on_retry", func(t *testing.T) {
+		h, threadCli, store := setupFixture(t, "task-tr-ok", "exec-tr-ok", "act-tr-ok")
+		var attempts atomic.Int32
+		drv := &fakeDriver{
+			name: "opencode",
+			fn: func(_ context.Context, _ TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
+				if attempts.Add(1) == 1 {
+					return TurnResult{}, errors.New("dial tcp 127.0.0.1:4096: connection reset by peer")
+				}
+				return TurnResult{SessionID: "sess-recovered", Text: "Recovered plan"}, nil
+			},
+		}
+		adapter, err := NewAdapter(AdapterConfig{
+			Kind:      servicekit.KindOpenCode,
+			ServiceID: id.PrincipalID("opencode-svc"),
+			TenantID:  id.TenantID("tenant-1"),
+			ProjectID: id.ProjectID("project-1"),
+			Handler:   h,
+			Thread:    threadCli,
+			Driver:    drv,
+			Store:     store,
+			Clock:     fixedClock{now: now},
+			Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+
+		// Attempt 1 fails transiently -> request stays unresolved for retry.
+		if err := adapter.RunOnce(context.Background()); err == nil {
+			t.Fatal("expected attempt 1 to return transient error")
+		}
+		if len(h.resolves) != 0 {
+			t.Fatalf("resolves after transient attempt 1 = %+v; want 0", h.resolves)
+		}
+
+		// Attempt 2 succeeds -> request resolves with DecisionPass and zero error frames.
+		if err := adapter.RunOnce(context.Background()); err != nil {
+			t.Fatalf("attempt 2 RunOnce: %v", err)
+		}
+		if len(h.resolves) != 1 || h.resolves[0].Decision != servicekit.DecisionPass {
+			t.Fatalf("resolves = %+v; want 1 DecisionPass", h.resolves)
+		}
+		for _, pub := range threadCli.snapshotPublished() {
+			if !pub.Ephemeral && strings.Contains(pub.Request.Body, "Turn failed:") {
+				t.Fatalf("unexpected Turn failed frame published on recovered transient error: %+v", pub)
+			}
+		}
+	})
+
+	t.Run("repeated_transient_failures_exhaust_retry_cap_and_fail_terminally", func(t *testing.T) {
+		h, threadCli, store := setupFixture(t, "task-tr-cap", "exec-tr-cap", "act-tr-cap")
+		var attempts atomic.Int32
+		drv := &fakeDriver{
+			name: "opencode",
+			fn: func(_ context.Context, _ TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
+				attempts.Add(1)
+				return TurnResult{}, errors.New("upstream gateway 502 bad gateway")
+			},
+		}
+		adapter, err := NewAdapter(AdapterConfig{
+			Kind:            servicekit.KindOpenCode,
+			ServiceID:       id.PrincipalID("opencode-svc"),
+			TenantID:        id.TenantID("tenant-1"),
+			ProjectID:       id.ProjectID("project-1"),
+			Handler:         h,
+			Thread:          threadCli,
+			Driver:          drv,
+			Store:           store,
+			MaxTurnAttempts: 3,
+			Clock:           fixedClock{now: now},
+			Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+
+		// Attempts 1 & 2 return transient errors and leave request open.
+		for i := 1; i <= 2; i++ {
+			if err := adapter.RunOnce(context.Background()); err == nil {
+				t.Fatalf("attempt %d: expected transient error", i)
+			}
+			if len(h.resolves) != 0 {
+				t.Fatalf("attempt %d: resolves = %+v; want 0 before cap", i, h.resolves)
+			}
+		}
+		// Attempt 3 exhausts cap -> fails terminally and resolves request.
+		if err := adapter.RunOnce(context.Background()); err != nil {
+			t.Fatalf("attempt 3 RunOnce: %v", err)
+		}
+		// Attempt 4 (extra reconcile) is a no-op.
+		if err := adapter.RunOnce(context.Background()); err != nil {
+			t.Fatalf("attempt 4 RunOnce: %v", err)
+		}
+
+		if got := attempts.Load(); got != 3 {
+			t.Fatalf("driver attempts = %d; want 3", got)
+		}
+		if len(h.resolves) != 1 || h.resolves[0].Decision != servicekit.DecisionFail {
+			t.Fatalf("resolves = %+v; want 1 DecisionFail", h.resolves)
+		}
+		if !strings.Contains(h.resolves[0].Note, "after 3 attempts") {
+			t.Fatalf("resolve note = %q; want mention of exhausted attempts", h.resolves[0].Note)
+		}
+		var sawErrorFrame bool
+		for _, pub := range threadCli.snapshotPublished() {
+			if !pub.Ephemeral && pub.Request.Kind == api.ThreadKindAgent && strings.Contains(pub.Request.Body, "after 3 attempts") {
+				sawErrorFrame = true
+			}
+		}
+		if !sawErrorFrame {
+			t.Fatalf("expected durable agent error frame after retry cap exhaustion, got %+v", threadCli.snapshotPublished())
+		}
+	})
+
+	t.Run("context_cancellation_does_not_fail_request_or_consume_retries", func(t *testing.T) {
+		h, threadCli, store := setupFixture(t, "task-tr-cancel", "exec-tr-cancel", "act-tr-cancel")
+		ctx, cancel := context.WithCancel(context.Background())
+		drv := &fakeDriver{
+			name: "opencode",
+			fn: func(turnCtx context.Context, _ TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
+				cancel()
+				<-turnCtx.Done()
+				return TurnResult{}, turnCtx.Err()
+			},
+		}
+		adapter, err := NewAdapter(AdapterConfig{
+			Kind:            servicekit.KindOpenCode,
+			ServiceID:       id.PrincipalID("opencode-svc"),
+			TenantID:        id.TenantID("tenant-1"),
+			ProjectID:       id.ProjectID("project-1"),
+			Handler:         h,
+			Thread:          threadCli,
+			Driver:          drv,
+			Store:           store,
+			MaxTurnAttempts: 1,
+			Clock:           fixedClock{now: now},
+			Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+
+		if err := adapter.RunOnce(ctx); err != nil {
+			t.Fatalf("RunOnce on cancel: %v", err)
+		}
+		if len(h.resolves) != 0 {
+			t.Fatalf("resolves on cancel = %+v; want 0", h.resolves)
+		}
+	})
+}
+
+type fakeSandboxManager struct {
+	mu          sync.Mutex
+	acquired    []SandboxRequest
+	released    []SandboxLease
+	committed   int
+	endpointURL string
+	token       string
+}
+
+var (
+	_ SandboxManager   = (*fakeSandboxManager)(nil)
+	_ SandboxCommitter = (*fakeSandboxManager)(nil)
+)
+
+func (m *fakeSandboxManager) Acquire(_ context.Context, req SandboxRequest) (SandboxLease, error) {
+	m.mu.Lock()
+	m.acquired = append(m.acquired, req)
+	endpoint := m.endpointURL
+	if endpoint == "" {
+		endpoint = "http://10.0.0.42:8090/mcp"
+	}
+	token := m.token
+	if token == "" {
+		token = "sandbox-ephemeral-token"
+	}
+	m.mu.Unlock()
+	return SandboxLease{
+		SandboxID:    "sbox-test-1",
+		ExecutionID:  "sbox-exec-1",
+		EndpointURL:  endpoint,
+		HealthURL:    strings.TrimSuffix(endpoint, "/mcp") + "/healthz",
+		BearerToken:  token,
+		WorkspaceDir: "/workspace",
+	}, nil
+}
+
+func (m *fakeSandboxManager) Release(_ context.Context, lease SandboxLease) error {
+	m.mu.Lock()
+	m.released = append(m.released, lease)
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *fakeSandboxManager) CommitAndPush(_ context.Context, _ SandboxLease, _, threadID, _ string) (WorktreePushResult, error) {
+	m.mu.Lock()
+	m.committed++
+	m.mu.Unlock()
+	return WorktreePushResult{
+		Branch:    "refs/heads/work/" + threadID,
+		Candidate: strings.Repeat("c", 40),
+		Committed: true,
+	}, nil
+}
+
+func TestAdapterNeedsSandbox(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name         string
+		defaultImage string
+		subject      Subject
+		want         bool
+	}{
+		{
+			name:         "chat with repository and default sandbox image acquires sandbox",
+			defaultImage: "golang:1.24",
+			subject:      Subject{Mode: ModeChat, Repository: "acme/app"},
+			want:         true,
+		},
+		{
+			name:         "chat without repository does not acquire sandbox",
+			defaultImage: "golang:1.24",
+			subject:      Subject{Mode: ModeChat},
+			want:         false,
+		},
+		{
+			name:         "chat without default sandbox image does not acquire sandbox",
+			defaultImage: "",
+			subject:      Subject{Mode: ModeChat, Repository: "acme/app"},
+			want:         false,
+		},
+		{
+			name:         "chat with explicit subject sandbox_image acquires sandbox",
+			defaultImage: "",
+			subject:      Subject{Mode: ModeChat, SandboxImage: "alpine:3.20"},
+			want:         true,
+		},
+		{
+			name:         "plan with repository and default sandbox image acquires sandbox",
+			defaultImage: "golang:1.24",
+			subject:      Subject{Mode: ModePlan, Repository: "acme/app"},
+			want:         true,
+		},
+		{
+			name:         "mutating mode always requires sandbox",
+			defaultImage: "",
+			subject:      Subject{Mode: ModeImplement, Repository: "acme/app"},
+			want:         true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := &Adapter{
+				sandbox: SandboxConfig{DefaultSandboxImage: tc.defaultImage},
+			}
+			if got := a.needsSandbox(tc.subject); got != tc.want {
+				t.Fatalf("needsSandbox(%+v) with defaultImage=%q = %v; want %v", tc.subject, tc.defaultImage, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAdapterChatModeWithSandboxDoesNotCommitOrPush(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	h := newMockHandler()
+	h.task = api.ThreadReadResult{
+		ThreadID:         "task-chat-sbox-1",
+		Title:            "Inspect failing tests",
+		State:            "open",
+		ContentVersion:   1,
+		LifecycleVersion: 1,
+		Initiator:        "human-alice",
+	}
+	subj := makeSubject("mode", "chat", "repository", "acme/app")
+	deadline := now.Add(10 * time.Minute)
+	h.inboxItems = []api.InboxItem{{
+		Kind:        servicekit.RequestInboxKind,
+		ThreadID:    "task-chat-sbox-1",
+		ExecutionID: "exec-chat-sbox-1",
+		ActionID:    "act-chat-sbox-1",
+		Assignment:  "service/codex-svc",
+		Version:     1,
+		At:          deadline,
+		Subject:     subj,
+		Outputs:     []string{OutputBranch, OutputCandidate, OutputTranscriptKey, OutputSessionID},
+	}}
+	h.executions["exec-chat-sbox-1"] = api.ExecutionInspectResult{
+		ExecutionID: "exec-chat-sbox-1",
+		ThreadID:    "task-chat-sbox-1",
+		State:       "running",
+		Version:     1,
+		Cleanup:     api.ExecutionCleanup{State: "none"},
+		Actions: []api.ExecutionAction{{
+			ActionID:   "act-chat-sbox-1",
+			Name:       "chat",
+			Kind:       "request",
+			State:      "running",
+			Assignment: "service/codex-svc",
+			Version:    1,
+			Deadline:   &deadline,
+			Subject:    subj,
+		}},
+	}
+
+	sboxMgr := &fakeSandboxManager{
+		endpointURL: "http://10.0.0.42:8090/mcp",
+		token:       "sandbox-tok-chat",
+	}
+	threadCli := &fakeHarnessThreadClient{}
+
+	drv := &fakeDriver{
+		name: "codex",
+		fn: func(_ context.Context, req TurnRequest, onEvent func(TurnEvent)) (TurnResult, error) {
+			if req.Mode != ModeChat {
+				return TurnResult{}, fmt.Errorf("req.Mode = %q; want chat", req.Mode)
+			}
+			if req.Mode.MutatesCode() {
+				return TurnResult{}, fmt.Errorf("chat mode unexpectedly reports MutatesCode() == true")
+			}
+			if req.Workdir != "" {
+				return TurnResult{}, fmt.Errorf("req.Workdir = %q; want empty in sandbox mode", req.Workdir)
+			}
+			mcp, ok := req.MCPServers["sandbox"]
+			if !ok || !mcp.Enabled || mcp.URL != "http://10.0.0.42:8090/mcp" {
+				return TurnResult{}, fmt.Errorf("expected enabled sandbox MCP server in chat turn, got %+v", req.MCPServers)
+			}
+			onEvent(TurnEvent{Type: TurnEventSession, SessionID: "sess-chat-sbox-1"})
+			onEvent(TurnEvent{Type: TurnEventToolUse, SessionID: "sess-chat-sbox-1", ToolName: "sandbox_exec", ToolID: "cmd-1", Message: "go test ./..."})
+			onEvent(TurnEvent{Type: TurnEventToolResult, SessionID: "sess-chat-sbox-1", ToolName: "sandbox_exec", ToolID: "cmd-1", IsError: false})
+			return TurnResult{
+				SessionID:   "sess-chat-sbox-1",
+				Text:        "Ran diagnostic tests inside the sandbox; all green.",
+				ToolSummary: []string{"sandbox_exec"},
+			}, nil
+		},
+	}
+
+	store, err := NewFileStateStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStateStore: %v", err)
+	}
+	adapter, err := NewAdapter(AdapterConfig{
+		Kind:          servicekit.KindCodex,
+		ServiceID:     id.PrincipalID("codex-svc"),
+		TenantID:      id.TenantID("tenant-1"),
+		ProjectID:     id.ProjectID("project-1"),
+		ExecutionMode: ExecutionModeSandbox,
+		Sandbox: SandboxConfig{
+			DefaultSandboxImage: "golang:1.24",
+		},
+		Handler:   h,
+		Thread:    threadCli,
+		Driver:    drv,
+		Store:     store,
+		Sandboxes: sboxMgr,
+		Clock:     fixedClock{now: now},
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+
+	if err := adapter.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	threadCli.assertAllStreamsClosed(t)
+
+	sboxMgr.mu.Lock()
+	acquired := append([]SandboxRequest(nil), sboxMgr.acquired...)
+	released := append([]SandboxLease(nil), sboxMgr.released...)
+	committed := sboxMgr.committed
+	sboxMgr.mu.Unlock()
+
+	if len(acquired) != 1 {
+		t.Fatalf("sandbox Acquire calls = %d; want 1", len(acquired))
+	}
+	if acquired[0].Image != "golang:1.24" || acquired[0].Repository != "acme/app" {
+		t.Fatalf("sandbox Acquire req = %+v; want image=golang:1.24 repo=acme/app", acquired[0])
+	}
+	if len(released) != 1 {
+		t.Fatalf("sandbox Release calls = %d; want 1", len(released))
+	}
+	if committed != 0 {
+		t.Fatalf("sandbox CommitAndPush calls = %d; want 0 in chat mode", committed)
+	}
+
+	h.mu.Lock()
+	resolves := append([]api.ExecutionRequestResolveRequest(nil), h.resolves...)
+	h.mu.Unlock()
+	if len(resolves) != 1 || resolves[0].Decision != servicekit.DecisionPass {
+		t.Fatalf("resolves = %+v; want single DecisionPass", resolves)
+	}
+	if resolves[0].Outputs[OutputBranch] != "" || resolves[0].Outputs[OutputCandidate] != "" {
+		t.Fatalf("chat mode must not emit branch/candidate outputs, got %+v", resolves[0].Outputs)
+	}
+	if resolves[0].Outputs[OutputSessionID] != "sess-chat-sbox-1" || resolves[0].Outputs[OutputTranscriptKey] == "" {
+		t.Fatalf("expected session_id and transcript_key outputs, got %+v", resolves[0].Outputs)
+	}
+
+	var (
+		activityCount int
+		agentReq      *api.ThreadPublishRequest
+	)
+	for _, pub := range threadCli.snapshotPublished() {
+		if pub.Ephemeral && pub.Request.Kind == api.ThreadLiveKindActivity {
+			activityCount++
+		}
+		if !pub.Ephemeral {
+			if pub.Request.Kind == api.ThreadKindDiff {
+				t.Fatalf("chat mode must not emit durable diff frame, got %+v", pub.Request)
+			}
+			if pub.Request.Kind == api.ThreadKindAgent {
+				reqCopy := pub.Request
+				agentReq = &reqCopy
+			}
+		}
+	}
+	if activityCount != 2 {
+		t.Fatalf("activity frames = %d; want 2 (tool_use + tool_result)", activityCount)
+	}
+	if agentReq == nil {
+		t.Fatal("expected durable agent frame")
+	}
+	if agentReq.Meta["execution_id"] != "exec-chat-sbox-1" || agentReq.Meta["tool_count"] != "1" || agentReq.Meta["command_count"] != "1" {
+		t.Fatalf("agentReq.Meta = %+v; want execution_id=exec-chat-sbox-1 tool_count=1 command_count=1", agentReq.Meta)
 	}
 }

@@ -46,10 +46,12 @@ var expectedForeignKeys = []string{
 	"approval_decisions_action",
 	"approval_decisions_execution",
 	"approval_decisions_project",
-	"approval_decisions_task",
+	"approval_decisions_thread",
 	"approval_decisions_tenant",
 	"audit_project",
 	"audit_tenant",
+	"budget_reservations_project",
+	"budget_reservations_tenant",
 	"cleanup_execution",
 	"cleanup_project",
 	"cleanup_tenant",
@@ -61,7 +63,7 @@ var expectedForeignKeys = []string{
 	"events_project",
 	"events_tenant",
 	"executions_project",
-	"executions_task",
+	"executions_thread",
 	"executions_tenant",
 	"kv_objects_project",
 	"kv_objects_tenant",
@@ -86,12 +88,22 @@ var expectedForeignKeys = []string{
 	"secrets_tenant",
 	"services_project",
 	"services_tenant",
-	"task_messages_project",
-	"task_messages_task",
-	"task_messages_tenant",
-	"tasks_parent",
-	"tasks_project",
-	"tasks_tenant",
+	"thread_deliveries_project",
+	"thread_deliveries_tenant",
+	"thread_deliveries_thread",
+	"thread_handoffs_project",
+	"thread_handoffs_tenant",
+	"thread_handoffs_thread",
+	"thread_messages_project",
+	"thread_messages_thread",
+	"thread_messages_tenant",
+	"threads_parent",
+	"threads_project",
+	"threads_tenant",
+	"turns_project",
+	"turns_service",
+	"turns_tenant",
+	"turns_thread",
 	"verifications_action",
 	"verifications_execution",
 	"verifications_project",
@@ -100,26 +112,74 @@ var expectedForeignKeys = []string{
 	"verifications_tenant",
 }
 
-// migrationForeignKeys returns every foreign key the migration set creates.
+var (
+	renameTablePattern      = regexp.MustCompile(`(?i)^\s*ALTER\s+TABLE\s+([a-z_][a-z0-9_]*)\s+RENAME\s+TO\s+([a-z_][a-z0-9_]*)\s*$`)
+	renameColumnPattern     = regexp.MustCompile(`(?i)^\s*ALTER\s+TABLE\s+([a-z_][a-z0-9_]*)\s+RENAME\s+COLUMN\s+([a-z_][a-z0-9_]*)\s+TO\s+([a-z_][a-z0-9_]*)\s*$`)
+	renameConstraintPattern = regexp.MustCompile(`(?i)^\s*ALTER\s+TABLE\s+([a-z_][a-z0-9_]*)\s+RENAME\s+CONSTRAINT\s+([a-z_][a-z0-9_]*)\s+TO\s+([a-z_][a-z0-9_]*)\s*$`)
+)
+
+// migrationForeignKeys returns every foreign key in the post-migration schema,
+// applying ADD CONSTRAINT and ALTER ... RENAME DDL statements in migration order.
 func migrationForeignKeys(t *testing.T) map[string]migrationForeignKey {
 	t.Helper()
 	keys := make(map[string]migrationForeignKey)
 	for _, migration := range storepg.Migrations() {
 		for _, statement := range splitMigrationStatements(stripMigrationComments(migration.SQL)) {
-			match := foreignKeyPattern.FindStringSubmatch(statement)
-			if match == nil {
+			if match := foreignKeyPattern.FindStringSubmatch(statement); match != nil {
+				name := strings.ToLower(match[2])
+				if _, duplicate := keys[name]; duplicate {
+					t.Errorf("foreign key %q is created twice", name)
+				}
+				keys[name] = migrationForeignKey{
+					table:      strings.ToLower(match[1]),
+					name:       name,
+					columns:    splitColumnList(match[3]),
+					refTable:   strings.ToLower(match[4]),
+					refColumns: splitColumnList(match[5]),
+				}
 				continue
 			}
-			name := strings.ToLower(match[2])
-			if _, duplicate := keys[name]; duplicate {
-				t.Errorf("foreign key %q is created twice", name)
+			if match := renameTablePattern.FindStringSubmatch(statement); match != nil {
+				oldTable, newTable := strings.ToLower(match[1]), strings.ToLower(match[2])
+				for name, fk := range keys {
+					if fk.table == oldTable {
+						fk.table = newTable
+					}
+					if fk.refTable == oldTable {
+						fk.refTable = newTable
+					}
+					keys[name] = fk
+				}
+				continue
 			}
-			keys[name] = migrationForeignKey{
-				table:      strings.ToLower(match[1]),
-				name:       name,
-				columns:    splitColumnList(match[3]),
-				refTable:   strings.ToLower(match[4]),
-				refColumns: splitColumnList(match[5]),
+			if match := renameColumnPattern.FindStringSubmatch(statement); match != nil {
+				table, oldCol, newCol := strings.ToLower(match[1]), strings.ToLower(match[2]), strings.ToLower(match[3])
+				for name, fk := range keys {
+					if fk.table == table {
+						for i, c := range fk.columns {
+							if c == oldCol {
+								fk.columns[i] = newCol
+							}
+						}
+					}
+					if fk.refTable == table {
+						for i, c := range fk.refColumns {
+							if c == oldCol {
+								fk.refColumns[i] = newCol
+							}
+						}
+					}
+					keys[name] = fk
+				}
+				continue
+			}
+			if match := renameConstraintPattern.FindStringSubmatch(statement); match != nil {
+				oldName, newName := strings.ToLower(match[2]), strings.ToLower(match[3])
+				if fk, ok := keys[oldName]; ok {
+					delete(keys, oldName)
+					fk.name = newName
+					keys[newName] = fk
+				}
 			}
 		}
 	}
@@ -184,7 +244,7 @@ func TestHistoryRowsKeepEvidenceWithoutAReference(t *testing.T) {
 	}{
 		"verifications": {column: "binding_id", nullable: false},
 		"executions":    {column: "pipeline_id", nullable: true},
-		"tasks":         {column: "pipeline_id", nullable: true},
+		"threads":       {column: "pipeline_id", nullable: true},
 	}
 	found := 0
 	for _, table := range store.SchemaDesign().Tables {

@@ -3,7 +3,7 @@ package work
 // An execution principal holds no membership row. Its current-authority
 // membership fact is the registry's execution permission plus a running
 // execution row in the read's scope, never a human or service grant. These
-// tests pin that shape so the task.create/edit/comment/ask units the real task
+// tests pin that shape so the thread.create/edit/comment/ask units the real task
 // service builds for an execution principal are not refused at the commit
 // boundary, while a non-running, out-of-scope or unpermitted execution still is.
 
@@ -22,7 +22,7 @@ const executionPrincipal = "execution-principal-1"
 // execution principal.
 func executionMembershipRead(scope tenancy.Scope, permission authorize.ExecutionPermission) authorize.AuthorityRead {
 	return authorize.AuthorityRead{
-		Operation:   "task.edit",
+		Operation:   "thread.edit",
 		Required:    authorize.Requires{Execution: permission},
 		Check:       authorize.CheckMembership,
 		Scope:       scope,
@@ -41,8 +41,8 @@ func TestAuthorityMembershipAllowsRunningExecutionPrincipal(t *testing.T) {
 	fixture.seedExecutionForPrincipal(t, scope, testExecution, "", executionPrincipal, executionStateRunning, 1)
 
 	locks, err := authorityLocks(context.Background(), fixture.store, fixture.store,
-		[]authorize.AuthorityRead{executionMembershipRead(scope, authorize.ExecOwnTaskContent)},
-		authorityContext{TaskID: testTask})
+		[]authorize.AuthorityRead{executionMembershipRead(scope, authorize.ExecOwnThreadContent)},
+		authorityContext{ThreadID: testTask})
 	if err != nil {
 		t.Fatalf("a running execution principal's membership read was refused: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestAuthorityMembershipRefusesExecutionWithoutPermission(t *testing.T) {
 
 			_, err := authorityLocks(context.Background(), fixture.store, fixture.store,
 				[]authorize.AuthorityRead{executionMembershipRead(scope, permission)},
-				authorityContext{TaskID: testTask})
+				authorityContext{ThreadID: testTask})
 			mustClass(t, err, fault.Forbidden)
 		})
 	}
@@ -89,8 +89,8 @@ func TestAuthorityMembershipRefusesNonRunningExecution(t *testing.T) {
 			fixture.seedExecutionForPrincipal(t, scope, testExecution, "", executionPrincipal, state, 1)
 
 			_, err := authorityLocks(context.Background(), fixture.store, fixture.store,
-				[]authorize.AuthorityRead{executionMembershipRead(scope, authorize.ExecOwnTaskContent)},
-				authorityContext{TaskID: testTask})
+				[]authorize.AuthorityRead{executionMembershipRead(scope, authorize.ExecOwnThreadContent)},
+				authorityContext{ThreadID: testTask})
 			mustClass(t, err, fault.Forbidden)
 		})
 	}
@@ -104,8 +104,8 @@ func TestAuthorityMembershipRefusesExecutionOutOfScope(t *testing.T) {
 	fixture.seedExecutionForPrincipal(t, otherScope(), testExecution, "", executionPrincipal, executionStateRunning, 1)
 
 	_, err := authorityLocks(context.Background(), fixture.store, fixture.store,
-		[]authorize.AuthorityRead{executionMembershipRead(testScope(), authorize.ExecOwnTaskContent)},
-		authorityContext{TaskID: testTask})
+		[]authorize.AuthorityRead{executionMembershipRead(testScope(), authorize.ExecOwnThreadContent)},
+		authorityContext{ThreadID: testTask})
 	mustClass(t, err, fault.Forbidden)
 }
 
@@ -118,7 +118,7 @@ func TestAuthorityMembershipRefusesTenantScopedExecutionPrincipal(t *testing.T) 
 	fixture.seedExecutionForPrincipal(t, testScope(), testExecution, "", executionPrincipal, executionStateRunning, 1)
 
 	_, err := authorityLocks(context.Background(), fixture.store, fixture.store,
-		[]authorize.AuthorityRead{executionMembershipRead(scope, authorize.ExecOwnTaskContent)},
+		[]authorize.AuthorityRead{executionMembershipRead(scope, authorize.ExecOwnThreadContent)},
 		authorityContext{})
 	mustClass(t, err, fault.Forbidden)
 }

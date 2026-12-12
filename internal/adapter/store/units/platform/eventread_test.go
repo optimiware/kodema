@@ -14,11 +14,11 @@ import (
 // the caller's committed events in durable sequence order.
 func TestEventReadReturnsScopedCommittedPage(t *testing.T) {
 	s := newStore()
-	seedEvent(t, s, testScope(), "event-1", event.TypeTaskCreated)
-	seedEvent(t, s, testScope(), "event-2", event.TypeTaskQuestion)
-	seedEvent(t, s, testScope(), "event-3", event.TypeTaskReply)
-	seedEvent(t, s, otherScope(), "event-4", event.TypeTaskCreated)
-	seedEvent(t, s, testTenantOnlyScope(), "event-5", event.TypeTaskCreated)
+	seedEvent(t, s, testScope(), "event-1", event.TypeThreadCreated)
+	seedEvent(t, s, testScope(), "event-2", event.TypeThreadQuestion)
+	seedEvent(t, s, testScope(), "event-3", event.TypeThreadReply)
+	seedEvent(t, s, otherScope(), "event-4", event.TypeThreadCreated)
+	seedEvent(t, s, testTenantOnlyScope(), "event-5", event.TypeThreadCreated)
 
 	reader, err := platform.NewEventReader(s)
 	if err != nil {
@@ -49,9 +49,9 @@ func TestEventReadReturnsScopedCommittedPage(t *testing.T) {
 // event exactly once and never repeats a prior page.
 func TestEventReadPaginatesStably(t *testing.T) {
 	s := newStore()
-	seedEvent(t, s, testScope(), "event-1", event.TypeTaskCreated)
-	seedEvent(t, s, testScope(), "event-2", event.TypeTaskCreated)
-	seedEvent(t, s, testScope(), "event-3", event.TypeTaskCreated)
+	seedEvent(t, s, testScope(), "event-1", event.TypeThreadCreated)
+	seedEvent(t, s, testScope(), "event-2", event.TypeThreadCreated)
+	seedEvent(t, s, testScope(), "event-3", event.TypeThreadCreated)
 
 	reader, err := platform.NewEventReader(s)
 	if err != nil {
@@ -80,10 +80,10 @@ func TestEventReadPaginatesStably(t *testing.T) {
 // keeps scanning until it fills the page instead of reporting a false end.
 func TestEventReadTypeFilterFillsPageAcrossExcludedRows(t *testing.T) {
 	s := newStore()
-	seedEvent(t, s, testScope(), "event-1", event.TypeTaskQuestion)
-	seedEvent(t, s, testScope(), "event-2", event.TypeTaskCreated)
-	seedEvent(t, s, testScope(), "event-3", event.TypeTaskQuestion)
-	seedEvent(t, s, testScope(), "event-4", event.TypeTaskCreated)
+	seedEvent(t, s, testScope(), "event-1", event.TypeThreadQuestion)
+	seedEvent(t, s, testScope(), "event-2", event.TypeThreadCreated)
+	seedEvent(t, s, testScope(), "event-3", event.TypeThreadQuestion)
+	seedEvent(t, s, testScope(), "event-4", event.TypeThreadCreated)
 
 	reader, err := platform.NewEventReader(s)
 	if err != nil {
@@ -91,7 +91,7 @@ func TestEventReadTypeFilterFillsPageAcrossExcludedRows(t *testing.T) {
 	}
 	page, err := reader.Read(context.Background(), event.ReadQuery{
 		Scope: testScope(),
-		Types: []event.Type{event.TypeTaskCreated},
+		Types: []event.Type{event.TypeThreadCreated},
 		Limit: 10,
 	})
 	if err != nil {
@@ -101,8 +101,8 @@ func TestEventReadTypeFilterFillsPageAcrossExcludedRows(t *testing.T) {
 		t.Fatalf("filtered events = %d, want 2", len(page.Events))
 	}
 	for _, envelope := range page.Events {
-		if envelope.Type != event.TypeTaskCreated {
-			t.Errorf("filtered event type = %q, want task.created", envelope.Type)
+		if envelope.Type != event.TypeThreadCreated {
+			t.Errorf("filtered event type = %q, want thread.created", envelope.Type)
 		}
 	}
 	if page.HasMore {

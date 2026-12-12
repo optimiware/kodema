@@ -66,8 +66,8 @@ func TestRoleRefusalIsForbiddenOnBothEdges(t *testing.T) {
 		input     any
 	}{
 		{
-			"operator cannot create a task", operatorToken, "admin-1", "task.create",
-			api.TaskCreateRequest{ProjectID: projectID, Title: "refused operator task"},
+			"operator cannot create a task", operatorToken, "admin-1", "thread.create",
+			api.ThreadCreateRequest{ProjectID: projectID, Title: "refused operator task"},
 		},
 		{
 			"operator cannot apply a pipeline", operatorToken, "admin-1", "pipeline.apply",
@@ -102,8 +102,8 @@ func TestRoleRefusalIsForbiddenOnBothEdges(t *testing.T) {
 			api.MembershipGrantRequest{ProjectID: projectID, PrincipalID: "refused-operator-grant", Roles: []string{"viewer"}},
 		},
 		{
-			"service cannot create a task", serviceToken, "service-1", "task.create",
-			api.TaskCreateRequest{ProjectID: projectID, Title: "refused service task"},
+			"service cannot create a task", serviceToken, "service-1", "thread.create",
+			api.ThreadCreateRequest{ProjectID: projectID, Title: "refused service task"},
 		},
 		{
 			"service cannot apply a pipeline", serviceToken, "service-1", "pipeline.apply",
@@ -122,8 +122,8 @@ func TestRoleRefusalIsForbiddenOnBothEdges(t *testing.T) {
 			api.MembershipGrantRequest{ProjectID: projectID, PrincipalID: "refused-service-grant", Roles: []string{"viewer"}},
 		},
 		{
-			"viewer cannot create a task", viewerToken, "viewer-1", "task.create",
-			api.TaskCreateRequest{ProjectID: projectID, Title: "refused viewer task"},
+			"viewer cannot create a task", viewerToken, "viewer-1", "thread.create",
+			api.ThreadCreateRequest{ProjectID: projectID, Title: "refused viewer task"},
 		},
 		{
 			"viewer cannot apply a pipeline", viewerToken, "viewer-1", "pipeline.apply",
@@ -189,21 +189,21 @@ func TestRoleRefusalIsForbiddenOnBothEdges(t *testing.T) {
 	// Admitted roles succeed on the very same operations, so each refusal above
 	// is a role decision rather than an input or route failure. The engineer/
 	// admin human (projectToken) is admitted to all of them.
-	allowedTask := environment.mustInvoke(projectToken, "task.create", api.TaskCreateRequest{
+	allowedTask := environment.mustInvoke(projectToken, "thread.create", api.ThreadCreateRequest{
 		ProjectID: projectID,
 		Title:     "allowed engineer task",
 	}, nil, "allowed-task-create")
-	var task api.TaskCreateResult
+	var task api.ThreadCreateResult
 	environment.decode(allowedTask, &task)
 
-	allowedTaskMCP := environment.mcpMustCall(projectToken, "task.create", api.TaskCreateRequest{
+	allowedTaskMCP := environment.mcpMustCall(projectToken, "thread.create", api.ThreadCreateRequest{
 		ProjectID: projectID,
 		Title:     "allowed engineer task over MCP",
 	}, nil, "allowed-task-create-mcp")
-	var mcpTask api.TaskCreateResult
+	var mcpTask api.ThreadCreateResult
 	environment.decode(allowedTaskMCP, &mcpTask)
-	if mcpTask.TaskID == "" || mcpTask.TaskID == task.TaskID {
-		t.Fatalf("MCP admitted task.create = %+v; want a distinct task id", mcpTask)
+	if mcpTask.ThreadID == "" || mcpTask.ThreadID == task.ThreadID {
+		t.Fatalf("MCP admitted thread.create = %+v; want a distinct task id", mcpTask)
 	}
 
 	environment.mustInvoke(projectToken, "pipeline.apply", api.PipelineApplyRequest{
@@ -239,11 +239,11 @@ func TestRoleRefusalIsForbiddenOnBothEdges(t *testing.T) {
 
 	// The viewer role is admitted to reads on the same project while every
 	// viewer mutation above was refused.
-	viewerTask := environment.mustInvoke(viewerToken, "task.read", api.TaskReadRequest{TaskID: task.TaskID}, nil, "")
-	var viewerTaskView api.TaskReadResult
+	viewerTask := environment.mustInvoke(viewerToken, "thread.read", api.ThreadReadRequest{ThreadID: task.ThreadID}, nil, "")
+	var viewerTaskView api.ThreadReadResult
 	environment.decode(viewerTask, &viewerTaskView)
-	if viewerTaskView.TaskID != task.TaskID {
-		t.Fatalf("viewer task.read = %q; want %q", viewerTaskView.TaskID, task.TaskID)
+	if viewerTaskView.ThreadID != task.ThreadID {
+		t.Fatalf("viewer thread.read = %q; want %q", viewerTaskView.ThreadID, task.ThreadID)
 	}
 	environment.mustInvoke(viewerToken, "secret.metadata.read", api.SecretMetadataReadRequest{
 		ProjectID: projectID,
@@ -253,13 +253,13 @@ func TestRoleRefusalIsForbiddenOnBothEdges(t *testing.T) {
 		ProjectID:  projectID,
 		PipelineID: pipelineID,
 	}, nil, "")
-	environment.mustInvoke(viewerToken, "task.inbox", api.TaskInboxRequest{ProjectID: projectID}, nil, "")
+	environment.mustInvoke(viewerToken, "thread.inbox", api.ThreadInboxRequest{ProjectID: projectID}, nil, "")
 	environment.mustInvoke(viewerToken, "execution.list", api.ExecutionListRequest{ProjectID: projectID}, nil, "")
 
 	// Pure operator and service principals in the same project also hold
 	// project-scoped read visibility while their mutations above were refused.
 	for _, readToken := range []string{operatorToken, serviceToken} {
-		environment.mustInvoke(readToken, "task.read", api.TaskReadRequest{TaskID: task.TaskID}, nil, "")
+		environment.mustInvoke(readToken, "thread.read", api.ThreadReadRequest{ThreadID: task.ThreadID}, nil, "")
 		environment.mustInvoke(readToken, "secret.metadata.read", api.SecretMetadataReadRequest{
 			ProjectID: projectID,
 			SecretID:  seededSecret.SecretID,
@@ -268,7 +268,7 @@ func TestRoleRefusalIsForbiddenOnBothEdges(t *testing.T) {
 			ProjectID:  projectID,
 			PipelineID: pipelineID,
 		}, nil, "")
-		environment.mustInvoke(readToken, "task.inbox", api.TaskInboxRequest{ProjectID: projectID}, nil, "")
+		environment.mustInvoke(readToken, "thread.inbox", api.ThreadInboxRequest{ProjectID: projectID}, nil, "")
 		environment.mustInvoke(readToken, "execution.list", api.ExecutionListRequest{ProjectID: projectID}, nil, "")
 		environment.mustInvoke(readToken, "service.list", api.ServiceListRequest{ProjectID: projectID}, nil, "")
 	}
@@ -322,13 +322,13 @@ func TestRoleRefusalIsForbiddenOnBothEdges(t *testing.T) {
 	}
 
 	// The operator role is admitted to execution.cancel even though it was
-	// refused task.create above.
-	started := environment.mustInvoke(projectToken, "task.create_and_start", api.TaskCreateAndStartRequest{
+	// refused thread.create above.
+	started := environment.mustInvoke(projectToken, "thread.create_and_start", api.ThreadCreateAndStartRequest{
 		ProjectID:  projectID,
 		Title:      "operator cancel allowed",
 		PipelineID: pipelineID,
 	}, nil, "role-guard-task-start")
-	var startedTask api.TaskCreateAndStartResult
+	var startedTask api.ThreadCreateAndStartResult
 	environment.decode(started, &startedTask)
 	environment.eventually(10*time.Second, func() bool { return runtime.startCount() == 1 })
 
@@ -404,10 +404,10 @@ func assertRoleRefusedOnBothEdges(t *testing.T, environment *runningEnv, token, 
 	}
 }
 
-func readRoleInbox(t *testing.T, environment *runningEnv, token string) api.TaskInboxResult {
+func readRoleInbox(t *testing.T, environment *runningEnv, token string) api.ThreadInboxResult {
 	t.Helper()
-	result := environment.mustInvoke(token, "task.inbox", api.TaskInboxRequest{ProjectID: projectID}, nil, "")
-	var inbox api.TaskInboxResult
+	result := environment.mustInvoke(token, "thread.inbox", api.ThreadInboxRequest{ProjectID: projectID}, nil, "")
+	var inbox api.ThreadInboxResult
 	environment.decode(result, &inbox)
 	return inbox
 }

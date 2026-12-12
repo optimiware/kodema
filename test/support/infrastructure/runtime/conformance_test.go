@@ -77,7 +77,7 @@ func (f *fakeRuntime) Start(_ context.Context, req reconcile.StartRequest) (reco
 			"ENV:KODEMA_URL=" + StandardKodemaURL,
 			"ENV:KODEMA_EXECUTION=" + string(req.Identity.ExecutionID),
 			"ENV:KODEMA_ACTION=" + string(StandardActionName),
-			"ENV:KODEMA_TASK=" + string(StandardTaskID),
+			"ENV:KODEMA_THREAD=" + string(StandardThreadID),
 			"ENV:" + workspace.EnvCAFile + "=" + container.WorkloadCAPath,
 		}, "\n") + "\n"
 	case strings.Contains(joined, "first"):

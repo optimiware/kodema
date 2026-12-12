@@ -4,104 +4,55 @@ import (
 	"context"
 
 	"github.com/optimiware/kodema/internal/control/tenancy"
-	"github.com/optimiware/kodema/internal/fault"
+	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/id"
 )
 
-// Room identifies one project-scoped task thread room.
-type Room struct {
-	Scope  tenancy.Scope
-	TaskID id.TaskID
+// StartPort applies one complete start/admission commit unit.
+type StartPort interface {
+	Start(context.Context, StartUnit) (StartResult, error)
 }
 
-// Validate checks that the room names a valid project-scoped tenancy scope and
-// a valid task identity. Tenant-wide scopes (ProjectID == "") are refused.
-func (r Room) Validate() error {
-	if err := r.Scope.Validate(); err != nil {
-		return err
-	}
-	if !r.Scope.ProjectScoped() {
-		return fault.New(fault.InvalidInput, "thread room requires a project scope")
-	}
-	if _, err := id.ParseTaskID(string(r.TaskID)); err != nil {
-		return fault.Wrap(fault.InvalidInput, "thread room task id is invalid", err)
-	}
-	return nil
+// AskPort applies one complete conversation-handoff commit unit.
+type AskPort interface {
+	Ask(context.Context, AskUnit) (AskResult, error)
 }
 
-// PublishResult reports the authoritative sequence and deduplication outcome
-// assigned by the ThreadBus.
-type PublishResult struct {
-	ID        string
-	Seq       uint64
-	Duplicate bool
+// ReplyPort applies one complete reply commit unit.
+type ReplyPort interface {
+	Reply(context.Context, ReplyUnit) (ReplyResult, error)
 }
 
-// SubscribeOptions configures a live thread room subscription.
-type SubscribeOptions struct {
-	AfterSeq    uint64
-	IncludeLive bool
+// CancelPort applies one complete task-cancellation commit unit.
+type CancelPort interface {
+	Cancel(context.Context, CancelUnit) (CancelResult, error)
 }
 
-// StreamEventKind classifies one event delivered by a Subscription.
-type StreamEventKind string
-
-const (
-	// StreamEventFrame delivers a durable room frame.
-	StreamEventFrame StreamEventKind = "frame"
-	// StreamEventLive delivers an ephemeral live frame.
-	StreamEventLive StreamEventKind = "live"
-	// StreamEventCaughtUp signals that replay has reached the live tail.
-	StreamEventCaughtUp StreamEventKind = "caught_up"
-	// StreamEventLiveOverflow reports dropped ephemeral live frames.
-	StreamEventLiveOverflow StreamEventKind = "live_overflow"
-	// StreamEventInvalidated reports fail-closed subscription invalidation.
-	StreamEventInvalidated StreamEventKind = "invalidated"
-)
-
-var streamEventKinds = [...]StreamEventKind{
-	StreamEventFrame,
-	StreamEventLive,
-	StreamEventCaughtUp,
-	StreamEventLiveOverflow,
-	StreamEventInvalidated,
+// CompletePort applies one complete explicit-task-completion commit unit.
+type CompletePort interface {
+	Complete(context.Context, CompleteUnit) (CompleteResult, error)
 }
 
-// Valid reports whether kind is one of the declared stream event kinds.
-func (k StreamEventKind) Valid() bool {
-	for _, candidate := range streamEventKinds {
-		if k == candidate {
-			return true
-		}
-	}
-	return false
+// ExecutionAggregateReader loads the current execution aggregate a task
+// operation must reduce before it writes. It is the consumer-owned read seam
+// the task service uses to build the Kernel cancel fact (`flow.CancelFact`)
+// and to populate `AskUnit.Commit`/`CancelUnit.Commit`; the store adapter owns
+// the implementation.
+//
+// The read is scoped: the scope is the owning task scope, and an execution
+// outside it, an unknown execution and a missing execution are all the
+// uniform `not_found` class, never `forbidden`, so the read exposes no
+// existence oracle. The returned aggregate is the whole execution (state,
+// version, current action and every action row), not a lossy view: the
+// cancellation reduction needs the version-guarded pre-image.
+type ExecutionAggregateReader interface {
+	Load(ctx context.Context, scope tenancy.Scope, id id.ExecutionID) (engine.Execution, error)
 }
 
-// StreamEvent is one item yielded by a ThreadBus subscription.
-type StreamEvent struct {
-	Kind    StreamEventKind
-	Frame   *Frame
-	Live    *LiveFrame
-	LastSeq uint64 // set on CaughtUp
-	Dropped uint64 // set on LiveOverflow
-	Reason  string // optional reason on Invalidated
-}
-
-// Subscription is one open live subscription to a thread room.
-// Events() closes when the subscription ends (cancellation, Close, or fail-closed invalidation).
-// Err() returns the terminal error (nil on normal close/cancel, or fault error on failure/invalidation).
-type Subscription interface {
-	Events() <-chan StreamEvent
-	Err() error
-	Close(ctx context.Context) error
-}
-
-// ThreadBus is the 5-method port for Live Thread Rooms (JetStream + Core NATS
-// or in-memory).
-type ThreadBus interface {
-	PublishFrame(ctx context.Context, room Room, frame Frame) (PublishResult, error)
-	PublishLive(ctx context.Context, room Room, frame LiveFrame) error
-	ReadFrames(ctx context.Context, room Room, afterSeq uint64, limit int) ([]Frame, error)
-	Subscribe(ctx context.Context, room Room, opts SubscribeOptions) (Subscription, error)
-	Purge(ctx context.Context, room Room) error
+// ThreadSnapshotReader is an optional best-effort read seam for snapshotting
+// recent durable thread frames into /kodema/thread.json on execution admission.
+// Unavailability must never block PostgreSQL lifecycle transitions; callers
+// fall back to Thread.Messages when this seam is nil, fails, or returns empty.
+type ThreadSnapshotReader interface {
+	ReadRecentMessages(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, limit int) ([]Message, error)
 }

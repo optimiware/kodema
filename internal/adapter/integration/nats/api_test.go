@@ -279,7 +279,7 @@ func mustJSON(t *testing.T, value any) []byte {
 func validEnvelope(scope tenancy.Scope, eventID id.EventID) event.Envelope {
 	return event.Envelope{
 		ID:             eventID,
-		Type:           event.TypeTaskCreated,
+		Type:           event.TypeThreadCreated,
 		Source:         event.Source{Kind: event.SourceShell, PrincipalID: id.PrincipalID("human-1")},
 		At:             testNow(),
 		Scope:          scope,

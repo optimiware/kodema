@@ -13,7 +13,7 @@ import (
 	"github.com/optimiware/kodema/internal/id"
 )
 
-// Start applies one complete task-free execution-start commit unit: the queued
+// Start applies one complete thread-free execution-start commit unit: the queued
 // execution row, its admitted actions, the immutable snapshot document, the
 // receipt, audit rows and event publication intent commit together.
 func (s *Store) Start(ctx context.Context, unit execution.StartUnit) (execution.StartResult, error) {
@@ -55,7 +55,7 @@ func (s *Store) Start(ctx context.Context, unit execution.StartUnit) (execution.
 	digest := unit.Snapshot.YAMLSHA256
 	executionValues := map[string]any{
 		"pipeline_id":  nullableText(string(unit.PipelineID)),
-		"task_id":      nullableText(string(unit.Snapshot.TaskID)),
+		"thread_id":    nullableText(string(unit.Snapshot.ThreadID)),
 		"principal_id": string(unit.ExecutionPrincipal),
 		"state":        "queued",
 		"version":      int64(1),

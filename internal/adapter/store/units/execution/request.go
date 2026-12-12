@@ -206,29 +206,29 @@ func (s *Store) Resolve(ctx context.Context, unit request.ResolveUnit) (request.
 	// persist the immutable approval decision record in the same commit unit.
 	if unit.ApprovalDecision != nil {
 		decision := *unit.ApprovalDecision
-		taskID := string(decision.TaskID)
+		threadID := string(decision.ThreadID)
 		execRow, readErr := s.executor.Read(ctx, scope, tableExecutions, string(unit.ExecutionID))
 		if readErr == nil {
-			dbTaskID, taskErr := rowString(execRow.Values, "task_id")
+			dbThreadID, taskErr := rowString(execRow.Values, "thread_id")
 			if taskErr != nil {
 				return request.ResolveResult{}, taskErr
 			}
-			if dbTaskID != "" {
-				taskID = dbTaskID
+			if dbThreadID != "" {
+				threadID = dbThreadID
 			}
 		} else if class, ok := fault.ClassOf(readErr); !ok || class != fault.NotFound {
 			return request.ResolveResult{}, readErr
 		}
-		if taskID != "" {
-			if _, existErr := s.executor.Read(ctx, scope, tableTasks, taskID); existErr == nil {
-				// Lock tasks[taskID] explicitly so planLocks orders it (rank 6)
+		if threadID != "" {
+			if _, existErr := s.executor.Read(ctx, scope, tableTasks, threadID); existErr == nil {
+				// Lock tasks[threadID] explicitly so planLocks orders it (rank 6)
 				// ahead of executions[execID] (rank 8), preventing a PostgreSQL
-				// 40P01 lock-order deadlock against concurrent task.cancel /
-				// task.ask / task.restart when the approval_decisions_task FK
-				// acquires FOR KEY SHARE on tasks[taskID].
+				// 40P01 lock-order deadlock against concurrent thread.cancel /
+				// thread.ask / thread.restart when the approval_decisions_thread FK
+				// acquires FOR KEY SHARE on tasks[threadID].
 				plan.locks = append(plan.locks, store.Lock{
 					Table: tableTasks,
-					IDs:   []string{taskID},
+					IDs:   []string{threadID},
 				})
 			} else if class, ok := fault.ClassOf(existErr); !ok || class != fault.NotFound {
 				return request.ResolveResult{}, existErr
@@ -243,7 +243,7 @@ func (s *Store) Resolve(ctx context.Context, unit request.ResolveUnit) (request.
 			ID:     string(decision.ID),
 			Insert: true,
 			Values: map[string]any{
-				"task_id":        nullableText(taskID),
+				"thread_id":      nullableText(threadID),
 				"execution_id":   string(decision.ExecutionID),
 				"action_id":      string(decision.ActionID),
 				"assignment":     decision.Assignment.String(),
@@ -262,32 +262,32 @@ func (s *Store) Resolve(ctx context.Context, unit request.ResolveUnit) (request.
 
 	// When a request action on a task-associated execution resolves as revise,
 	// atomically append the reviewer's feedback to the task's conversation
-	// messages so the next execution receives it in /kodema/task.json.
+	// messages so the next execution receives it in /kodema/thread.json.
 	if unit.Decision == request.DecisionRevise {
 		execRow, readErr := s.executor.Read(ctx, scope, tableExecutions, string(unit.ExecutionID))
 		if readErr == nil {
-			taskID, taskErr := rowString(execRow.Values, "task_id")
+			threadID, taskErr := rowString(execRow.Values, "thread_id")
 			if taskErr != nil {
 				return request.ResolveResult{}, taskErr
 			}
-			if taskID != "" {
-				if _, existErr := s.executor.Read(ctx, scope, tableTasks, taskID); existErr == nil {
-					// Lock tasks[taskID] explicitly so planLocks orders it (rank 6)
+			if threadID != "" {
+				if _, existErr := s.executor.Read(ctx, scope, tableTasks, threadID); existErr == nil {
+					// Lock tasks[threadID] explicitly so planLocks orders it (rank 6)
 					// ahead of executions[execID] (rank 8), preventing a PostgreSQL
-					// 40P01 lock-order deadlock against concurrent task.cancel /
-					// task.ask / task.restart when the task_messages FK acquires
-					// FOR KEY SHARE on tasks[taskID].
+					// 40P01 lock-order deadlock against concurrent thread.cancel /
+					// thread.ask / thread.restart when the thread_messages FK acquires
+					// FOR KEY SHARE on tasks[threadID].
 					plan.locks = append(plan.locks, store.Lock{
 						Table: tableTasks,
-						IDs:   []string{taskID},
+						IDs:   []string{threadID},
 					})
 					body := reviseFeedbackBody(unit.Note, unit.Response)
 					plan.writes = append(plan.writes, store.Write{
-						Table:  tableTaskMessages,
+						Table:  tableThreadMessages,
 						ID:     reviseMessageID(unit.ExecutionID, unit.ActionID),
 						Insert: true,
 						Values: map[string]any{
-							"task_id":   taskID,
+							"thread_id": threadID,
 							"author_id": string(unit.Actor),
 							"at":        unit.At,
 							"body":      body,
@@ -300,6 +300,12 @@ func (s *Store) Resolve(ctx context.Context, unit request.ResolveUnit) (request.
 			}
 		} else if class, ok := fault.ClassOf(readErr); !ok || class != fault.NotFound {
 			return request.ResolveResult{}, readErr
+		}
+	}
+
+	if unit.Commit.NextExecutionState.Terminal() {
+		if err := s.planClearWriterIfMatching(ctx, scope, unit.ExecutionID, &plan); err != nil {
+			return request.ResolveResult{}, err
 		}
 	}
 
@@ -324,7 +330,7 @@ func (s *Store) Resolve(ctx context.Context, unit request.ResolveUnit) (request.
 	return result, nil
 }
 
-// reviseMessageID derives a deterministic, bounded task_messages row identity
+// reviseMessageID derives a deterministic, bounded thread_messages row identity
 // for the reviewer feedback appended when a request action resolves as revise.
 func reviseMessageID(executionID id.ExecutionID, actionID id.ActionID) string {
 	sum := sha256.Sum256([]byte("task-message:revise:" + string(executionID) + ":" + string(actionID)))

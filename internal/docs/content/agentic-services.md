@@ -78,8 +78,8 @@ Key properties:
 
 - **OpenCode v2 Basic Auth:** `kodema services --kind opencode` speaks the OpenCode v2 HTTP API (`/api/info`, `/api/session`, `/api/session/{id}/prompt`, `/api/experimental/session/{id}/wait`, `/api/session/{id}/message`, `/api/session/{id}/interrupt`, and `/api/experimental/mcp/{server}`). Authenticate against `opencode serve` with `--opencode-password-file` (`KODEMA_OPENCODE_PASSWORD_FILE`, recommended) or `--opencode-password` (`KODEMA_OPENCODE_PASSWORD`, falling back to `OPENCODE_PASSWORD`), which sends HTTP Basic Auth with username `opencode`.
 - **Model selection & `#variant`:** Pass `--model providerID/modelID` or `--model providerID/modelID#variant` (applied via OpenCode v2's `POST /api/session/{id}/model` API). Note that OpenCode v2 honors `#variant` on the session model API and `agents.<name>.model`, not on top-level `model` in `opencode.json`.
-- **Minimal service-account privileges & zero-config Git access:** Option 1 worktree mode requires **no `engineer` role** (`roles: []` suffices to read project state/KV, write transcripts via `kv.put`, post task thread comments via `task.comment`, call the attributed LLM proxy, and resolve explicit `service/<id>` requests). Repositories provisioned via `kodema init` or `kodema repo create` automatically grant project-scoped `@service` principals `RW+` on `refs/heads/work/`; use `kodema repo grant <repo> --service <id> --refs <ref-or-prefix> --perm <R|RW|RW+>` only for custom refs outside `refs/heads/work/`.
-- **Durable task sessions:** Persists a 1:1 `task_id -> opencode_session_id` mapping and per-action idempotency checkpoints in `--state-dir` so subsequent turns (`plan` -> `implement` -> `revise`) reuse context and restarts never double-push.
+- **Minimal service-account privileges & zero-config Git access:** Option 1 worktree mode requires **no `engineer` role** (`roles: []` suffices to read project state/KV, write transcripts via `kv.put`, publish `#140` `agent` thread frames, call the attributed LLM proxy, and resolve explicit `service/<id>` requests). Repositories provisioned via `kodema init` or `kodema repo create` automatically grant project-scoped `@service` principals `RW+` on `refs/heads/work/`; use `kodema repo grant <repo> --service <id> --refs <ref-or-prefix> --perm <R|RW|RW+>` only for custom refs outside `refs/heads/work/`.
+- **Durable task sessions:** Persists a 1:1 `thread_id -> opencode_session_id` mapping and per-action idempotency checkpoints in `--state-dir` so subsequent turns (`plan` -> `implement` -> `revise`) reuse context and restarts never double-push.
 - **Hardened per-task worktrees:** Prepares an isolated Git worktree per task on `refs/heads/work/<task-id>` from `base_ref` (default `refs/heads/main`), commits, and pushes the resulting candidate SHA.
 - **Live cancellation:** Watches the project SSE event stream and calls OpenCode's `AbortSession` immediately when the execution is cancelled.
 - **Concurrent turns (`--per-turn-proxy-routing`):** Against stock `opencode serve` with `--llm-proxy-listen`, keep `--max-concurrency 1` because stock OpenCode sends all LLM traffic to the provider's static `settings.baseURL` without per-turn headers (multiple active turns fail closed with HTTP `409 Conflict`). To run `--per-turn-proxy-routing --max-concurrency 4`, load a small OpenCode v2 server plugin (for example under `$XDG_CONFIG_HOME/opencode/plugins/kodema-session-header/index.ts`) that stamps each outbound request with `X-OpenCode-Session` (registering an `http.request` hook also keeps provider traffic on HTTP):
@@ -104,13 +104,13 @@ The loopback proxy binds each active `sessionID` to its `(executionID, actionID)
 Assign pipeline request actions to `service/<service-id>`:
 
 - **Subject fields:**
-  - `mode` (required): `chat`, `plan`, `implement`, `fix`, `revise`, or `ai_review` (`implement`, `fix`, and `revise` mutate code and require `repository`; `chat` converses over `Task.Messages` and optional repository context without pushing a branch).
+  - `mode` (required): `chat`, `plan`, `implement`, `fix`, `revise`, or `ai_review` (`implement`, `fix`, and `revise` mutate code and require `repository`; `chat` converses over the thread timeline and optional repository context without pushing a branch).
   - `repository`: tenant-relative repository path (for example `shop/web`).
   - `base_ref`: base branch, ref, or commit SHA (defaults to `refs/heads/main` when `repository` is set).
   - `plan_key`, `feedback_key`: optional `kv:sha256:...` keys read from the project KV store and injected into the prompt.
   - Option 2 sandbox-mode overrides: `sandbox_image`, `sandbox_caches` (comma-separated cache slugs), `sandbox_memory`, `sandbox_cpu`.
 - **Declared response outputs** (declare the subset your pipeline needs): `branch`, `candidate`, `summary_key`, `plan_key`, `review_key`, `transcript_key`, `session_id`.
-- **Automatic transcript write-back:** After every turn finishes (`completed`, `failed`, or `budget_exceeded`), the adapter stores a secret-redacted JSON transcript artifact in project KV (`transcript_key`) and best-effort posts a concise `task.comment` referencing `kv://<transcript_key>` (plus `branch://...` and `commit://...` when present).
+- **Automatic transcript write-back:** After every turn finishes (`completed`, `failed`, or `budget_exceeded`), the adapter stores a secret-redacted JSON transcript artifact in project KV (`transcript_key`) and records a canonical `kv://sha256:<hex>` reference (plus `branch://...` and `commit://...` when present).
 
 ## Option 2: Sandbox mode (`--mode sandbox` + `kodema sandbox serve`)
 
@@ -158,7 +158,7 @@ Important Option 2 operational details:
 
 ## Multi-harness CLI services (`--kind claude|codex|pi`)
 
-Kodema's universal harness runtime also drives headless CLI coding agents with the same request subject contract (`chat`, `plan`, `implement`, `fix`, `revise`, `ai_review`), persistent task-to-session state, isolated per-task Git worktrees, live `event.publish` tool progress, and secret-redacted KV transcript + `task.comment` write-back:
+Kodema's universal harness runtime also drives headless CLI coding agents with the same request subject contract (`chat`, `plan`, `implement`, `fix`, `revise`, `ai_review`), persistent thread-to-session state, isolated per-thread Git worktrees, live `event.publish` tool progress, and automatic secret-redacted KV transcript upload + `#140` `agent` thread frame publication:
 
 ```sh
 # Claude Code headless service (no engineer role required)

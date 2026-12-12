@@ -313,13 +313,13 @@ func runStepPushWork(ctx context.Context, args []string, ports Ports, deps Comma
 			return usage(ports.Err, err.Error())
 		}
 	} else {
-		taskID := strings.TrimSpace(resolveEnv(deps)("KODEMA_TASK"))
-		if err := validateStepTaskID(taskID); err != nil {
+		threadID := strings.TrimSpace(resolveEnv(deps)("KODEMA_THREAD"))
+		if err := validateStepThreadID(threadID); err != nil {
 			return usage(ports.Err, err.Error())
 		}
-		targetRef, err = normalizeStepBranchRef("refs/heads/work/" + taskID)
+		targetRef, err = normalizeStepBranchRef("refs/heads/work/" + threadID)
 		if err != nil {
-			return usage(ports.Err, fmt.Sprintf("invalid KODEMA_TASK %q for branch ref: %v", taskID, err))
+			return usage(ports.Err, fmt.Sprintf("invalid KODEMA_THREAD %q for branch ref: %v", threadID, err))
 		}
 	}
 
@@ -917,15 +917,15 @@ func validateStepRepoName(repo string) error {
 	return nil
 }
 
-func validateStepTaskID(taskID string) error {
-	if taskID == "" {
-		return fmt.Errorf("step push-work requires --branch <ref> or a non-empty KODEMA_TASK")
+func validateStepThreadID(threadID string) error {
+	if threadID == "" {
+		return fmt.Errorf("step push-work requires --branch <ref> or a non-empty KODEMA_THREAD")
 	}
-	if strings.ContainsAny(taskID, "/\\") || strings.HasPrefix(taskID, "-") || strings.Contains(taskID, "..") {
-		return fmt.Errorf("invalid KODEMA_TASK %q for branch ref", taskID)
+	if strings.ContainsAny(threadID, "/\\") || strings.HasPrefix(threadID, "-") || strings.Contains(threadID, "..") {
+		return fmt.Errorf("invalid KODEMA_THREAD %q for branch ref", threadID)
 	}
-	if err := validateStepGitRef("refs/heads/work/" + taskID); err != nil {
-		return fmt.Errorf("invalid KODEMA_TASK %q for branch ref: %w", taskID, err)
+	if err := validateStepGitRef("refs/heads/work/" + threadID); err != nil {
+		return fmt.Errorf("invalid KODEMA_THREAD %q for branch ref: %w", threadID, err)
 	}
 	return nil
 }

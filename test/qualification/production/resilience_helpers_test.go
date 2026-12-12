@@ -993,14 +993,14 @@ func resilienceRecordBarrierObservation(probe *resilienceProbe, replacement, pre
 	})
 }
 
-// resilienceWaitTaskSettled polls task.read until the task reaches the wanted
+// resilienceWaitTaskSettled polls thread.read until the task reaches the wanted
 // state with the wanted current execution. The lifecycle suite polls for the
 // same reason: the task projection is committed with the execution settlement,
 // not necessarily before the first read.
-func resilienceWaitTaskSettled(ctx context.Context, stage *resilienceStage, taskID, currentExecution, state string, timeout time.Duration) (api.TaskReadResult, error) {
-	var settled api.TaskReadResult
+func resilienceWaitTaskSettled(ctx context.Context, stage *resilienceStage, threadID, currentExecution, state string, timeout time.Duration) (api.ThreadReadResult, error) {
+	var settled api.ThreadReadResult
 	_, err := (resilienceWaiter{Timeout: timeout}).Wait(ctx, func(ctx context.Context) (bool, error) {
-		task, err := resilienceReadTask(ctx, stage, taskID)
+		task, err := resilienceReadTask(ctx, stage, threadID)
 		if err != nil {
 			return false, err
 		}
@@ -1243,7 +1243,7 @@ func resilienceBrokerPipeline(image, marker string) []byte {
 // from the task answer on the replacement. Required image: any image with a
 // POSIX sh, echo, grep and sleep.
 func resilienceHandoffPipeline(image, answer, firstMarker, replacementMarker, timerMarker string) []byte {
-	command := "if grep -q '" + answer + "' /kodema/task.json 2>/dev/null; then\n" +
+	command := "if grep -q '" + answer + "' /kodema/thread.json 2>/dev/null; then\n" +
 		"  echo " + replacementMarker + "\n" +
 		"  exit 0\n" +
 		"fi\n" +
@@ -1320,7 +1320,7 @@ func resilienceWorkloadPodLossPipeline(image, beforeMarker, afterMarker string) 
 		"        echo q02-action-must-not-run\n")
 }
 
-// resilienceGitOutagePipeline is ordinary task-free work that must keep
+// resilienceGitOutagePipeline is ordinary thread-free work that must keep
 // running while the optional Git dependency is down. Required image: any image
 // with a POSIX sh, echo and sleep.
 func resilienceGitOutagePipeline(image, marker string) []byte {
@@ -1506,7 +1506,7 @@ func resilienceMutateVersioned(ctx context.Context, client *API, token Secret, o
 	return resilienceInvoke(ctx, client, method, token, operation, input, &expectedVersion, idempotencyKey, false)
 }
 
-// resilienceInlineStart admits one task-free inline pipeline through the frozen
+// resilienceInlineStart admits one thread-free inline pipeline through the frozen
 // additive executions route and returns the execution identity.
 func resilienceInlineStart(ctx context.Context, client *API, token Secret, projectID string, document []byte, idempotencyKey string) (api.PipelineStartResult, error) {
 	if idempotencyKey == "" {

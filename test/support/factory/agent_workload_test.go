@@ -125,7 +125,7 @@ func TestAgentWorkloadsRestoreDurableCheckpoints(t *testing.T) {
 	first := workload.Run(t, AgentWorkloadRun{
 		Mode:        AgentWorkloadNative,
 		ProjectID:   ProjectID,
-		TaskID:      "task-agent-h-native",
+		ThreadID:    "task-agent-h-native",
 		ExecutionID: "exec-agent-h-native-1",
 		Model:       ModelAlias,
 		Messages:    []string{"start the native agent workload"},
@@ -163,7 +163,7 @@ func TestAgentWorkloadsRestoreDurableCheckpoints(t *testing.T) {
 	second := workload.Run(t, AgentWorkloadRun{
 		Mode:        AgentWorkloadNative,
 		ProjectID:   ProjectID,
-		TaskID:      "task-agent-h-native",
+		ThreadID:    "task-agent-h-native",
 		ExecutionID: "exec-agent-h-native-2",
 		Model:       ModelAlias,
 		Messages:    []string{"continue after the checkpoint store reopened"},
@@ -182,7 +182,7 @@ func TestAgentWorkloadsRestoreDurableCheckpoints(t *testing.T) {
 	externalFirst := workload.Run(t, AgentWorkloadRun{
 		Mode:        AgentWorkloadExternal,
 		ProjectID:   ProjectID,
-		TaskID:      "task-agent-h-external",
+		ThreadID:    "task-agent-h-external",
 		ExecutionID: "exec-agent-h-external-1",
 		Model:       ModelAlias,
 		Messages:    []string{"start the external agent workload"},
@@ -201,7 +201,7 @@ func TestAgentWorkloadsRestoreDurableCheckpoints(t *testing.T) {
 	externalSecond := workload.Run(t, AgentWorkloadRun{
 		Mode:        AgentWorkloadExternal,
 		ProjectID:   ProjectID,
-		TaskID:      "task-agent-h-external",
+		ThreadID:    "task-agent-h-external",
 		ExecutionID: "exec-agent-h-external-2",
 		Model:       ModelAlias,
 		Messages:    []string{"continue the external workload"},
@@ -250,7 +250,7 @@ func TestAgentWorkloadsRestoreDurableCheckpoints(t *testing.T) {
 	missingNative := workload.Run(t, AgentWorkloadRun{
 		Mode:        AgentWorkloadNative,
 		ProjectID:   ProjectID,
-		TaskID:      "task-agent-h-native",
+		ThreadID:    "task-agent-h-native",
 		ExecutionID: "exec-agent-h-native-missing",
 		Model:       ModelAlias,
 		Messages:    []string{"restore a missing native checkpoint"},
@@ -270,7 +270,7 @@ func TestAgentWorkloadsRestoreDurableCheckpoints(t *testing.T) {
 	missingExternal := workload.Run(t, AgentWorkloadRun{
 		Mode:        AgentWorkloadExternal,
 		ProjectID:   ProjectID,
-		TaskID:      "task-agent-h-external",
+		ThreadID:    "task-agent-h-external",
 		ExecutionID: "exec-agent-h-external-missing",
 		Model:       ModelAlias,
 		Messages:    []string{"restore a missing external checkpoint"},
@@ -298,7 +298,7 @@ func TestAgentWorkloadsRestoreDurableCheckpoints(t *testing.T) {
 	closed := workload.Run(t, AgentWorkloadRun{
 		Mode:        AgentWorkloadNative,
 		ProjectID:   ProjectID,
-		TaskID:      "task-agent-h-native",
+		ThreadID:    "task-agent-h-native",
 		ExecutionID: "exec-agent-h-native-closed",
 		Model:       ModelAlias,
 		Messages:    []string{"restore after the external store closed"},
@@ -411,7 +411,7 @@ func TestAgentWorkloadCommandCarriesNoCredentialValue(t *testing.T) {
 	spec := agentWorkloadRunSpec{
 		Mode:                     AgentWorkloadNative,
 		ProjectID:                "project-1",
-		TaskID:                   "task-1",
+		ThreadID:                 "task-1",
 		ExecutionID:              "exec-1",
 		Model:                    "fixture-model",
 		Messages:                 []string{"hello"},

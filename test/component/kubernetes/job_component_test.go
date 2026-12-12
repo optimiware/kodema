@@ -37,7 +37,7 @@ func TestJobCompletesWithPodEvidence(t *testing.T) {
 		`printf 'hello-stderr\n' >&2`,
 	}
 	req := workloadRequest(identity, workspaceID, commands, "tok-k1")
-	req.TaskID = "task-k1"
+	req.ThreadID = "task-k1"
 	startPrepared(t, ctx, fx, req)
 
 	observation := waitForObservation(t, ctx, fx.Adapter, reconcile.ObserveRequest{

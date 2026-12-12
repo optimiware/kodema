@@ -22,7 +22,7 @@ import (
 )
 
 const reviewStageYAML = `inputs: [repository, target_ref, base, candidate]
-completes_task: false
+completes_thread: false
 actions:
   - name: review
     request: role/reviewer
@@ -150,7 +150,7 @@ func TestCrossExecutionApprovalDecisionIDsEndToEnd(t *testing.T) {
 	integratePipeP2 := applyPipeline("token-admin-p2", "project-2", "integrate-stage", integrateStageYAML)
 
 	// Start Task A with review-stage.
-	createTaskA, err := h.invokeKey(t, testToken, "task.create_and_start", jsonBody(t, map[string]any{
+	createTaskA, err := h.invokeKey(t, testToken, "thread.create_and_start", jsonBody(t, map[string]any{
 		"title":       "Task A",
 		"pipeline_id": reviewPipe,
 		"inputs": map[string]string{
@@ -161,11 +161,11 @@ func TestCrossExecutionApprovalDecisionIDsEndToEnd(t *testing.T) {
 		},
 	}), "create-task-a", map[string]string{"project": testProject})
 	if err != nil {
-		t.Fatalf("task.create_and_start(A): %v", err)
+		t.Fatalf("thread.create_and_start(A): %v", err)
 	}
-	var taskA api.TaskCreateAndStartResult
+	var taskA api.ThreadCreateAndStartResult
 	if err := json.Unmarshal(createTaskA.Body, &taskA); err != nil {
-		t.Fatalf("decode task.create_and_start(A): %v", err)
+		t.Fatalf("decode thread.create_and_start(A): %v", err)
 	}
 	taskAExec1ID := taskA.ExecutionID
 
@@ -242,26 +242,26 @@ func TestCrossExecutionApprovalDecisionIDsEndToEnd(t *testing.T) {
 
 	// Start Execution 2 (integrate-stage) on the SAME Task A.
 	vA := taskA.LifecycleVersion
-	startExec2Res, err := invokeKey(t, h, testToken, "task.start", "start-integrate-task-a", jsonBody(t, map[string]any{
-		"task_id":     taskA.TaskID,
+	startExec2Res, err := invokeKey(t, h, testToken, "thread.start", "start-integrate-task-a", jsonBody(t, map[string]any{
+		"thread_id":   taskA.ThreadID,
 		"pipeline_id": integratePipe,
 		"inputs": map[string]string{
 			"repository":  "resource-1",
 			"decision_id": resolved.DecisionID,
 		},
-	}), &vA, map[string]string{"task": taskA.TaskID})
+	}), &vA, map[string]string{"thread": taskA.ThreadID})
 	if err != nil {
-		t.Fatalf("task.start(integrate on task A): %v", err)
+		t.Fatalf("thread.start(integrate on task A): %v", err)
 	}
-	var startExec2 api.TaskStartResult
+	var startExec2 api.ThreadStartResult
 	if err := json.Unmarshal(startExec2Res.Body, &startExec2); err != nil {
-		t.Fatalf("decode task.start: %v", err)
+		t.Fatalf("decode thread.start: %v", err)
 	}
 	exec2 := loadExecForDecisionTest(t, h, scope, id.ExecutionID(startExec2.ExecutionID))
 	activateContainerForDecisionTest(t, h, scope, exec2.ID, exec2.Actions[0].ID)
 
 	// Start Task B (foreign task) with integrate-stage.
-	createTaskB, err := h.invokeKey(t, testToken, "task.create_and_start", jsonBody(t, map[string]any{
+	createTaskB, err := h.invokeKey(t, testToken, "thread.create_and_start", jsonBody(t, map[string]any{
 		"title":       "Task B",
 		"pipeline_id": integratePipe,
 		"inputs": map[string]string{
@@ -270,18 +270,18 @@ func TestCrossExecutionApprovalDecisionIDsEndToEnd(t *testing.T) {
 		},
 	}), "create-task-b", map[string]string{"project": testProject})
 	if err != nil {
-		t.Fatalf("task.create_and_start(B): %v", err)
+		t.Fatalf("thread.create_and_start(B): %v", err)
 	}
-	var taskB api.TaskCreateAndStartResult
+	var taskB api.ThreadCreateAndStartResult
 	if err := json.Unmarshal(createTaskB.Body, &taskB); err != nil {
-		t.Fatalf("decode task.create_and_start(B): %v", err)
+		t.Fatalf("decode thread.create_and_start(B): %v", err)
 	}
 	execB := loadExecForDecisionTest(t, h, scope, id.ExecutionID(taskB.ExecutionID))
 	activateContainerForDecisionTest(t, h, scope, execB.ID, execB.Actions[0].ID)
 
-	// Start a task-free execution in project 1.
+	// Start a thread-free execution in project 1.
 	pv1 := uint64(1)
-	startFreeRes, err := invokeKey(t, h, testToken, "pipeline.start", "start-task-free-p1", jsonBody(t, map[string]any{
+	startFreeRes, err := invokeKey(t, h, testToken, "pipeline.start", "start-thread-free-p1", jsonBody(t, map[string]any{
 		"pipeline_id": integratePipe,
 		"inputs": map[string]string{
 			"repository":  "resource-1",
@@ -289,7 +289,7 @@ func TestCrossExecutionApprovalDecisionIDsEndToEnd(t *testing.T) {
 		},
 	}), &pv1, map[string]string{"project": testProject})
 	if err != nil {
-		t.Fatalf("pipeline.start(task-free): %v", err)
+		t.Fatalf("pipeline.start(thread-free): %v", err)
 	}
 	var startFree api.PipelineStartResult
 	if err := json.Unmarshal(startFreeRes.Body, &startFree); err != nil {
@@ -299,7 +299,7 @@ func TestCrossExecutionApprovalDecisionIDsEndToEnd(t *testing.T) {
 	activateContainerForDecisionTest(t, h, scope, execFree.ID, execFree.Actions[0].ID)
 
 	// Start an execution in project-2.
-	startP2Res, err := invokeKey(t, h, "token-admin-p2", "pipeline.start", "start-task-free-p2", jsonBody(t, map[string]any{
+	startP2Res, err := invokeKey(t, h, "token-admin-p2", "pipeline.start", "start-thread-free-p2", jsonBody(t, map[string]any{
 		"pipeline_id": integratePipeP2,
 		"inputs": map[string]string{
 			"repository":  "resource-2",
@@ -430,7 +430,7 @@ func TestCrossExecutionApprovalDecisionIDsEndToEnd(t *testing.T) {
 		candidate  string
 	}{
 		{"foreign task execution", "token-service", "resource-1", "cred-execB", "reviewer", resolved.DecisionID, "cand-bbb"},
-		{"task-free execution", "token-service", "resource-1", "cred-free", "reviewer", resolved.DecisionID, "cand-bbb"},
+		{"thread-free execution", "token-service", "resource-1", "cred-free", "reviewer", resolved.DecisionID, "cand-bbb"},
 		{"cross-project execution", "token-service-p2", "resource-2", "cred-p2", "reviewer", resolved.DecisionID, "cand-bbb"},
 		{"wrong role", "token-service", "resource-1", "cred-exec2", "operator", resolved.DecisionID, "cand-bbb"},
 		{"mismatched candidate", "token-service", "resource-1", "cred-exec2", "reviewer", resolved.DecisionID, "cand-evil"},
@@ -453,8 +453,8 @@ func TestCrossExecutionApprovalDecisionIDsEndToEnd(t *testing.T) {
 
 	// 3. Assigned service/merge-coordinator on Task A succeeds while merge request is running!
 	v2 := startExec2.LifecycleVersion
-	startMergeRes, err := invokeKey(t, h, testToken, "task.start", "start-merge-task-a", jsonBody(t, map[string]any{
-		"task_id":     taskA.TaskID,
+	startMergeRes, err := invokeKey(t, h, testToken, "thread.start", "start-merge-task-a", jsonBody(t, map[string]any{
+		"thread_id":   taskA.ThreadID,
 		"pipeline_id": mergePipe,
 		"inputs": map[string]string{
 			"repository":  "resource-1",
@@ -463,13 +463,13 @@ func TestCrossExecutionApprovalDecisionIDsEndToEnd(t *testing.T) {
 			"candidate":   "cand-bbb",
 			"decision_id": resolved.DecisionID,
 		},
-	}), &v2, map[string]string{"task": taskA.TaskID})
+	}), &v2, map[string]string{"thread": taskA.ThreadID})
 	if err != nil {
-		t.Fatalf("task.start(merge on task A): %v", err)
+		t.Fatalf("thread.start(merge on task A): %v", err)
 	}
-	var startMerge api.TaskStartResult
+	var startMerge api.ThreadStartResult
 	if err := json.Unmarshal(startMergeRes.Body, &startMerge); err != nil {
-		t.Fatalf("decode task.start(merge): %v", err)
+		t.Fatalf("decode thread.start(merge): %v", err)
 	}
 	mergeExec := loadExecForDecisionTest(t, h, scope, id.ExecutionID(startMerge.ExecutionID))
 	activateRequestForDecisionTest(t, h, scope, mergeExec.ID, mergeExec.Actions[0].ID)
@@ -526,20 +526,20 @@ func TestCrossExecutionApprovalDecisionIDsEndToEnd(t *testing.T) {
 
 	// 4. Expiry: advancing injected clock past 72h refuses verification!
 	v3 := startMerge.LifecycleVersion
-	startExec4Res, err := invokeKey(t, h, testToken, "task.start", "start-exec4-task-a", jsonBody(t, map[string]any{
-		"task_id":     taskA.TaskID,
+	startExec4Res, err := invokeKey(t, h, testToken, "thread.start", "start-exec4-task-a", jsonBody(t, map[string]any{
+		"thread_id":   taskA.ThreadID,
 		"pipeline_id": integratePipe,
 		"inputs": map[string]string{
 			"repository":  "resource-1",
 			"decision_id": resolved.DecisionID,
 		},
-	}), &v3, map[string]string{"task": taskA.TaskID})
+	}), &v3, map[string]string{"thread": taskA.ThreadID})
 	if err != nil {
-		t.Fatalf("task.start(exec4): %v", err)
+		t.Fatalf("thread.start(exec4): %v", err)
 	}
-	var startExec4 api.TaskStartResult
+	var startExec4 api.ThreadStartResult
 	if err := json.Unmarshal(startExec4Res.Body, &startExec4); err != nil {
-		t.Fatalf("decode task.start(exec4): %v", err)
+		t.Fatalf("decode thread.start(exec4): %v", err)
 	}
 	exec4 := loadExecForDecisionTest(t, h, scope, id.ExecutionID(startExec4.ExecutionID))
 	activateContainerForDecisionTest(t, h, scope, exec4.ID, exec4.Actions[0].ID)
@@ -552,22 +552,22 @@ func TestCrossExecutionApprovalDecisionIDsEndToEnd(t *testing.T) {
 	}
 	verifyClock.now = fixedNow.Add(time.Minute)
 	if _, err := h.invoke(t, "token-service", "actor.verify", makeVerifyBody("resource-1", "cred-exec4", "reviewer", resolved.DecisionID, "cand-bbb"), nil); err != nil {
-		t.Fatalf("unexpired decision_id refused before task.cancel: %v", err)
+		t.Fatalf("unexpired decision_id refused before thread.cancel: %v", err)
 	}
 
-	// 5. task.cancel atomically revokes active approval decisions on Task A!
+	// 5. thread.cancel atomically revokes active approval decisions on Task A!
 	v4 := startExec4.LifecycleVersion
-	if _, err := invokeKey(t, h, testToken, "task.cancel", "cancel-task-a", jsonBody(t, map[string]any{
-		"task_id": taskA.TaskID,
-	}), &v4, map[string]string{"task": taskA.TaskID}); err != nil {
-		t.Fatalf("task.cancel(A): %v", err)
+	if _, err := invokeKey(t, h, testToken, "thread.cancel", "cancel-task-a", jsonBody(t, map[string]any{
+		"thread_id": taskA.ThreadID,
+	}), &v4, map[string]string{"thread": taskA.ThreadID}); err != nil {
+		t.Fatalf("thread.cancel(A): %v", err)
 	}
 	decRow, err := h.store.Read(ctx, scope, store.ApprovalDecisionsTable, resolved.DecisionID)
 	if err != nil {
-		t.Fatalf("read approval_decisions after task.cancel: %v", err)
+		t.Fatalf("read approval_decisions after thread.cancel: %v", err)
 	}
-	if decRow.Values["revoked_at"] == nil || decRow.Values["revoked_reason"] != "task_cancelled" {
-		t.Fatalf("approval_decisions after task.cancel = revoked_at:%v reason:%v; want non-nil & task_cancelled", decRow.Values["revoked_at"], decRow.Values["revoked_reason"])
+	if decRow.Values["revoked_at"] == nil || decRow.Values["revoked_reason"] != "thread_cancelled" {
+		t.Fatalf("approval_decisions after thread.cancel = revoked_at:%v reason:%v; want non-nil & thread_cancelled", decRow.Values["revoked_at"], decRow.Values["revoked_reason"])
 	}
 	if _, err := h.invoke(t, "token-service", "actor.verify", makeVerifyBody("resource-1", "cred-exec4", "reviewer", resolved.DecisionID, "cand-bbb"), nil); err == nil {
 		t.Fatal("cancelled task's revoked decision_id was unexpectedly accepted")
@@ -609,7 +609,7 @@ func TestCrossExecutionApprovalDecisionIDsZeroRoleServiceAccount(t *testing.T) {
 	reviewPipe := applyPipeline("review-stage", reviewStageYAML)
 	mergePipe := applyPipeline("merge-stage", mergeServiceStageYAML)
 
-	createTask, err := h.invokeKey(t, testToken, "task.create_and_start", jsonBody(t, map[string]any{
+	createTask, err := h.invokeKey(t, testToken, "thread.create_and_start", jsonBody(t, map[string]any{
 		"title":       "Task Zero Role Merge",
 		"pipeline_id": reviewPipe,
 		"inputs": map[string]string{
@@ -620,11 +620,11 @@ func TestCrossExecutionApprovalDecisionIDsZeroRoleServiceAccount(t *testing.T) {
 		},
 	}), "create-task-zero-role", map[string]string{"project": testProject})
 	if err != nil {
-		t.Fatalf("task.create_and_start: %v", err)
+		t.Fatalf("thread.create_and_start: %v", err)
 	}
-	var taskRes api.TaskCreateAndStartResult
+	var taskRes api.ThreadCreateAndStartResult
 	if err := json.Unmarshal(createTask.Body, &taskRes); err != nil {
-		t.Fatalf("decode task.create_and_start: %v", err)
+		t.Fatalf("decode thread.create_and_start: %v", err)
 	}
 
 	reviewExec := loadExecForDecisionTest(t, h, scope, id.ExecutionID(taskRes.ExecutionID))
@@ -700,8 +700,8 @@ func TestCrossExecutionApprovalDecisionIDsZeroRoleServiceAccount(t *testing.T) {
 
 	// Start merge-stage and activate the request assigned to service/merge-coordinator.
 	vTask := taskRes.LifecycleVersion
-	startMergeRes, err := invokeKey(t, h, testToken, "task.start", "start-zero-role-merge", jsonBody(t, map[string]any{
-		"task_id":     taskRes.TaskID,
+	startMergeRes, err := invokeKey(t, h, testToken, "thread.start", "start-zero-role-merge", jsonBody(t, map[string]any{
+		"thread_id":   taskRes.ThreadID,
 		"pipeline_id": mergePipe,
 		"inputs": map[string]string{
 			"repository":  "resource-1",
@@ -710,13 +710,13 @@ func TestCrossExecutionApprovalDecisionIDsZeroRoleServiceAccount(t *testing.T) {
 			"candidate":   "cand-bbb",
 			"decision_id": resolved.DecisionID,
 		},
-	}), &vTask, map[string]string{"task": taskRes.TaskID})
+	}), &vTask, map[string]string{"thread": taskRes.ThreadID})
 	if err != nil {
-		t.Fatalf("task.start(merge): %v", err)
+		t.Fatalf("thread.start(merge): %v", err)
 	}
-	var startMerge api.TaskStartResult
+	var startMerge api.ThreadStartResult
 	if err := json.Unmarshal(startMergeRes.Body, &startMerge); err != nil {
-		t.Fatalf("decode task.start(merge): %v", err)
+		t.Fatalf("decode thread.start(merge): %v", err)
 	}
 	mergeExec := loadExecForDecisionTest(t, h, scope, id.ExecutionID(startMerge.ExecutionID))
 	activateRequestForDecisionTest(t, h, scope, mergeExec.ID, mergeExec.Actions[0].ID)

@@ -194,7 +194,7 @@ func approveAtomicBatch(t *testing.T, fixture *gitHarness, reviewerToken, name, 
 				Image:   fixture.Image.Reference,
 				Timeout: approvalContainerTimeout,
 				Commands: []string{
-					`test ! -e /kodema/task.json`,
+					`test ! -e /kodema/thread.json`,
 					`while [ ! -e /workspace/release ]; do sleep 1; done`,
 				},
 			},

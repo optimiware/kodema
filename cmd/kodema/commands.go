@@ -24,10 +24,9 @@ import (
 	"github.com/optimiware/kodema/internal/apps/git/app/actors"
 	"github.com/optimiware/kodema/internal/apps/harness"
 	harnessapp "github.com/optimiware/kodema/internal/apps/harness/app"
+	opencodedrv "github.com/optimiware/kodema/internal/apps/harness/drivers/opencode"
 	"github.com/optimiware/kodema/internal/apps/kit/servicekit"
 	mergeapp "github.com/optimiware/kodema/internal/apps/merge/app"
-	"github.com/optimiware/kodema/internal/apps/opencode"
-	opencodeapp "github.com/optimiware/kodema/internal/apps/opencode/app"
 	"github.com/optimiware/kodema/internal/id"
 )
 
@@ -257,7 +256,7 @@ func runAgentEntry(ctx context.Context, args []string, stdout, stderr io.Writer)
 	baseURL := flags.String("base-url", envOr("KODEMA_BASE_URL", ""), "public base URL")
 	credentialFile := flags.String("credential-file", envOr("KODEMA_CREDENTIAL_FILE", ""), "mounted execution credential file")
 	project := flags.String("project", envOr("KODEMA_PROJECT", ""), "project identity")
-	task := flags.String("task", envOr("KODEMA_TASK", ""), "task identity")
+	threadFlag := flags.String("thread", envOr("KODEMA_THREAD", ""), "thread identity")
 	execution := flags.String("execution", envOr("KODEMA_EXECUTION", ""), "execution identity")
 	model := flags.String("model", envOr("KODEMA_MODEL", ""), "model identity")
 	knowledgeRoot := flags.String("knowledge-root", envOr("KODEMA_KNOWLEDGE_ROOT", ""), "rooted knowledge directory")
@@ -277,8 +276,8 @@ func runAgentEntry(ctx context.Context, args []string, stdout, stderr io.Writer)
 		usage(stderr, fmt.Sprintf("unexpected argument %q", flags.Arg(0)))
 		return 2
 	}
-	if strings.TrimSpace(*task) == "" || strings.TrimSpace(*execution) == "" || strings.TrimSpace(*model) == "" || len(messages) == 0 {
-		usage(stderr, "agent requires --task, --execution, --model and at least one --message")
+	if strings.TrimSpace(*threadFlag) == "" || strings.TrimSpace(*execution) == "" || strings.TrimSpace(*model) == "" || len(messages) == 0 {
+		usage(stderr, "agent requires --thread, --execution, --model and at least one --message")
 		return 2
 	}
 	if strings.TrimSpace(*project) == "" {
@@ -299,7 +298,7 @@ func runAgentEntry(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return 2
 	}
 	runInput := agent.RunInput{
-		TaskID:      *task,
+		ThreadID:    *threadFlag,
 		ExecutionID: *execution,
 		Model:       *model,
 		Knowledge:   knowledge,
@@ -345,14 +344,14 @@ func runServicesEntry(ctx context.Context, args []string, stdout, stderr io.Writ
 	opencodeURL := flags.String("opencode-url", envOr("KODEMA_OPENCODE_URL", ""), "opencode serve HTTP URL")
 	opencodePassword := flags.String("opencode-password", "", "optional OpenCode server password for HTTP Basic Auth (or KODEMA_OPENCODE_PASSWORD / OPENCODE_PASSWORD; prefer --opencode-password-file)")
 	opencodePasswordFile := flags.String("opencode-password-file", envOr("KODEMA_OPENCODE_PASSWORD_FILE", ""), "file containing the OpenCode server password for HTTP Basic Auth (recommended over --opencode-password)")
-	opencodeMode := flags.String("mode", envOr("KODEMA_OPENCODE_MODE", string(opencode.OpenCodeExecutionModeWorktree)), "OpenCode execution mode (worktree|sandbox)")
+	opencodeMode := flags.String("mode", envOr("KODEMA_OPENCODE_MODE", string(harness.ExecutionModeWorktree)), "OpenCode execution mode (worktree|sandbox)")
 	llmProxyListen := flags.String("llm-proxy-listen", envOr("KODEMA_OPENCODE_LLM_PROXY_LISTEN", ""), "optional loopback listen address for the attributed LLM reverse proxy")
 	llmProxyAPIKey := flags.String("llm-proxy-api-key", "", "optional shared secret for inbound loopback LLM proxy requests (or KODEMA_OPENCODE_LLM_PROXY_API_KEY; auto-generated if empty)")
 	defaultPerTurnProxyRouting, perTurnProxyEnvErr := envBoolStrict("KODEMA_OPENCODE_PER_TURN_PROXY_ROUTING", false)
 	perTurnProxyRouting := flags.Bool("per-turn-proxy-routing", defaultPerTurnProxyRouting, "enable concurrent LLM proxy attribution via X-OpenCode-Session (with OpenCode v2 http.request plugin) or explicit /turn/{exec}/{action}/llm/* routing")
 	sandboxDefaultImage := flags.String("sandbox-default-image", envOr("KODEMA_OPENCODE_SANDBOX_DEFAULT_IMAGE", ""), "default stock toolchain image for Option 2 sandbox mode")
 	sandboxCachesRaw := flags.String("sandbox-caches", envOr("KODEMA_OPENCODE_SANDBOX_CACHES", ""), "comma-separated default Kodema cache names mounted into ephemeral sandboxes")
-	sandboxPort := flags.Int("sandbox-port", opencode.DefaultOpenCodeSandboxPort, "container TCP port served by kodema sandbox serve in sandbox mode")
+	sandboxPort := flags.Int("sandbox-port", harness.DefaultSandboxPort, "container TCP port served by kodema sandbox serve in sandbox mode")
 	sandboxMemory := flags.String("sandbox-memory", envOr("KODEMA_OPENCODE_SANDBOX_MEMORY", ""), "optional default memory limit for ephemeral sandboxes (e.g. 2Gi)")
 	sandboxCPU := flags.String("sandbox-cpu", envOr("KODEMA_OPENCODE_SANDBOX_CPU", ""), "optional default CPU limit for ephemeral sandboxes (e.g. 2)")
 	model := flags.String("model", envOr("KODEMA_OPENCODE_MODEL", ""), "optional default OpenCode model (providerID/modelID or providerID/modelID#variant; applied via OpenCode v2 session model API) or default CLI harness model (KODEMA_HARNESS_MODEL)")
@@ -418,135 +417,135 @@ func runServicesEntry(ctx context.Context, args []string, stdout, stderr io.Writ
 		}
 		return 0
 	}
-	if servicekit.ServiceKind(*kind) == servicekit.KindOpenCode {
+	if harnessapp.IsHarnessKind(servicekit.ServiceKind(*kind)) {
 		setFlags := make(map[string]bool)
 		flags.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
-		if !setFlags["per-turn-proxy-routing"] && perTurnProxyEnvErr != nil {
-			usage(stderr, perTurnProxyEnvErr.Error())
-			return 2
-		}
-		explicitPassword := setFlags["opencode-password"]
-		explicitPasswordFile := setFlags["opencode-password-file"]
-		if explicitPassword && explicitPasswordFile {
-			usage(stderr, "opencode service cannot use both --opencode-password and --opencode-password-file")
-			return 2
-		}
-		effectiveOpenCodePassword := *opencodePassword
-		effectiveOpenCodePasswordFile := strings.TrimSpace(*opencodePasswordFile)
-		if explicitPasswordFile {
-			if effectiveOpenCodePasswordFile == "" {
-				usage(stderr, "opencode service --opencode-password-file requires a non-empty path")
+		serviceKind := servicekit.ServiceKind(*kind)
+		if serviceKind == servicekit.KindOpenCode {
+			if !setFlags["per-turn-proxy-routing"] && perTurnProxyEnvErr != nil {
+				usage(stderr, perTurnProxyEnvErr.Error())
 				return 2
 			}
-			effectiveOpenCodePassword = ""
-		} else if explicitPassword {
-			effectiveOpenCodePasswordFile = ""
-		} else if effectiveOpenCodePasswordFile != "" {
-			if os.Getenv("KODEMA_OPENCODE_PASSWORD") != "" {
-				usage(stderr, "opencode service cannot set both KODEMA_OPENCODE_PASSWORD and KODEMA_OPENCODE_PASSWORD_FILE")
+			explicitPassword := setFlags["opencode-password"]
+			explicitPasswordFile := setFlags["opencode-password-file"]
+			if explicitPassword && explicitPasswordFile {
+				usage(stderr, "opencode service cannot use both --opencode-password and --opencode-password-file")
 				return 2
 			}
-			effectiveOpenCodePassword = ""
-		} else {
-			effectiveOpenCodePassword = os.Getenv("KODEMA_OPENCODE_PASSWORD")
-			if effectiveOpenCodePassword == "" {
-				effectiveOpenCodePassword = os.Getenv("OPENCODE_PASSWORD")
+			effectiveOpenCodePassword := *opencodePassword
+			effectiveOpenCodePasswordFile := strings.TrimSpace(*opencodePasswordFile)
+			if explicitPasswordFile {
+				if effectiveOpenCodePasswordFile == "" {
+					usage(stderr, "opencode service --opencode-password-file requires a non-empty path")
+					return 2
+				}
+				effectiveOpenCodePassword = ""
+			} else if explicitPassword {
+				effectiveOpenCodePasswordFile = ""
+			} else if effectiveOpenCodePasswordFile != "" {
+				if os.Getenv("KODEMA_OPENCODE_PASSWORD") != "" {
+					usage(stderr, "opencode service cannot set both KODEMA_OPENCODE_PASSWORD and KODEMA_OPENCODE_PASSWORD_FILE")
+					return 2
+				}
+				effectiveOpenCodePassword = ""
+			} else {
+				effectiveOpenCodePassword = os.Getenv("KODEMA_OPENCODE_PASSWORD")
+				if effectiveOpenCodePassword == "" {
+					effectiveOpenCodePassword = os.Getenv("OPENCODE_PASSWORD")
+				}
 			}
-		}
-		effectiveProxyAPIKey := *llmProxyAPIKey
-		if !setFlags["llm-proxy-api-key"] {
-			effectiveProxyAPIKey = os.Getenv("KODEMA_OPENCODE_LLM_PROXY_API_KEY")
-		}
-		if effectiveOpenCodePasswordFile != "" {
-			if err := opencode.ValidateOpenCodePasswordFile(effectiveOpenCodePasswordFile); err != nil {
-				usage(stderr, err.Error())
+			effectiveProxyAPIKey := *llmProxyAPIKey
+			if !setFlags["llm-proxy-api-key"] {
+				effectiveProxyAPIKey = os.Getenv("KODEMA_OPENCODE_LLM_PROXY_API_KEY")
+			}
+			if effectiveOpenCodePasswordFile != "" {
+				if err := opencodedrv.ValidatePasswordFile(effectiveOpenCodePasswordFile); err != nil {
+					usage(stderr, err.Error())
+					return 2
+				}
+			} else if effectiveOpenCodePassword != "" {
+				if err := opencodedrv.ValidatePassword(effectiveOpenCodePassword); err != nil {
+					usage(stderr, err.Error())
+					return 2
+				}
+			}
+			execMode := harness.ExecutionMode(strings.TrimSpace(*opencodeMode))
+			if execMode == "" {
+				execMode = harness.ExecutionModeWorktree
+			}
+			if !execMode.Valid() {
+				usage(stderr, fmt.Sprintf("opencode service --mode %q is unsupported (want worktree or sandbox)", execMode))
 				return 2
 			}
-		} else if effectiveOpenCodePassword != "" {
-			if err := opencode.ValidateOpenCodePassword(effectiveOpenCodePassword); err != nil {
-				usage(stderr, err.Error())
-				return 2
+			if execMode == harness.ExecutionModeWorktree {
+				if strings.TrimSpace(*stateDir) == "" || strings.TrimSpace(*gitURL) == "" || strings.TrimSpace(*opencodeURL) == "" {
+					usage(stderr, "opencode service requires --state-dir, --git-url and --opencode-url")
+					return 2
+				}
+			} else {
+				if strings.TrimSpace(*stateDir) == "" || strings.TrimSpace(*opencodeURL) == "" {
+					usage(stderr, "opencode sandbox service requires --state-dir and --opencode-url")
+					return 2
+				}
 			}
-		}
-		execMode := opencode.OpenCodeExecutionMode(strings.TrimSpace(*opencodeMode))
-		if execMode == "" {
-			execMode = opencode.OpenCodeExecutionModeWorktree
-		}
-		if !execMode.Valid() {
-			usage(stderr, fmt.Sprintf("opencode service --mode %q is unsupported (want worktree or sandbox)", execMode))
-			return 2
-		}
-		if execMode == opencode.OpenCodeExecutionModeWorktree {
-			if strings.TrimSpace(*stateDir) == "" || strings.TrimSpace(*gitURL) == "" || strings.TrimSpace(*opencodeURL) == "" {
-				usage(stderr, "opencode service requires --state-dir, --git-url and --opencode-url")
-				return 2
+			usePerTurnRouting := *perTurnProxyRouting
+			effectiveMaxConcurrency := *maxConcurrency
+			if strings.TrimSpace(*llmProxyListen) != "" && !usePerTurnRouting {
+				if effectiveMaxConcurrency > 1 {
+					usage(stderr, "opencode service with --llm-proxy-listen requires --max-concurrency <= 1 unless --per-turn-proxy-routing is enabled")
+					return 2
+				}
+				if effectiveMaxConcurrency <= 0 {
+					effectiveMaxConcurrency = 1
+				}
 			}
-		} else {
-			if strings.TrimSpace(*stateDir) == "" || strings.TrimSpace(*opencodeURL) == "" {
-				usage(stderr, "opencode sandbox service requires --state-dir and --opencode-url")
-				return 2
+			defaultCaches := splitComma(*sandboxCachesRaw)
+			sandboxCfg := harness.SandboxConfig{
+				DefaultSandboxImage:  strings.TrimSpace(*sandboxDefaultImage),
+				DefaultSandboxCaches: defaultCaches,
+				SandboxPort:          *sandboxPort,
+				DefaultSandboxMemory: strings.TrimSpace(*sandboxMemory),
+				DefaultSandboxCPU:    strings.TrimSpace(*sandboxCPU),
 			}
-		}
-		usePerTurnRouting := *perTurnProxyRouting
-		effectiveMaxConcurrency := *maxConcurrency
-		if strings.TrimSpace(*llmProxyListen) != "" && !usePerTurnRouting {
-			if effectiveMaxConcurrency > 1 {
-				usage(stderr, "opencode service with --llm-proxy-listen requires --max-concurrency <= 1 unless --per-turn-proxy-routing is enabled")
-				return 2
+			if execMode == harness.ExecutionModeSandbox {
+				normalized, err := harness.NormalizeSandboxConfig(sandboxCfg)
+				if err != nil {
+					usage(stderr, err.Error())
+					return 2
+				}
+				sandboxCfg = normalized
 			}
-			if effectiveMaxConcurrency <= 0 {
-				effectiveMaxConcurrency = 1
+			config := harnessapp.Config{
+				Kind:                 servicekit.KindOpenCode,
+				ServiceID:            id.PrincipalID(*service),
+				TenantID:             id.TenantID(*tenant),
+				ProjectID:            id.ProjectID(*project),
+				ExecutionMode:        execMode,
+				Sandbox:              sandboxCfg,
+				StateDirectory:       *stateDir,
+				BaseURL:              *baseURL,
+				CAFile:               strings.TrimSpace(*caFile),
+				GitURL:               *gitURL,
+				CredentialFile:       *credentialFile,
+				OpenCodeURL:          *opencodeURL,
+				OpenCodePassword:     effectiveOpenCodePassword,
+				OpenCodePasswordFile: effectiveOpenCodePasswordFile,
+				ProxyListen:          *llmProxyListen,
+				ProxyAPIKey:          effectiveProxyAPIKey,
+				PerTurnProxyRouting:  usePerTurnRouting,
+				Model:                *model,
+				Agent:                *agent,
+				RescanInterval:       *rescan,
+				MaxConcurrentTurns:   effectiveMaxConcurrency,
+				Transport:            transport,
+				Logger:               slog.New(slog.NewTextHandler(stderr, nil)),
 			}
-		}
-		defaultCaches := splitComma(*sandboxCachesRaw)
-		sandboxCfg := opencode.OpenCodeSandboxConfig{
-			DefaultSandboxImage:  strings.TrimSpace(*sandboxDefaultImage),
-			DefaultSandboxCaches: defaultCaches,
-			SandboxPort:          *sandboxPort,
-			DefaultSandboxMemory: strings.TrimSpace(*sandboxMemory),
-			DefaultSandboxCPU:    strings.TrimSpace(*sandboxCPU),
-		}
-		if execMode == opencode.OpenCodeExecutionModeSandbox {
-			normalized, err := opencode.NormalizeSandboxConfig(sandboxCfg)
-			if err != nil {
-				usage(stderr, err.Error())
-				return 2
+			if err := runHarnessApp(ctx, config); err != nil {
+				fmt.Fprintf(stderr, "kodema: %v\n", err)
+				return 1
 			}
-			sandboxCfg = normalized
+			return 0
 		}
-		config := opencodeapp.OpenCodeConfig{
-			ServiceID:            id.PrincipalID(*service),
-			TenantID:             id.TenantID(*tenant),
-			ProjectID:            id.ProjectID(*project),
-			ExecutionMode:        execMode,
-			Sandbox:              sandboxCfg,
-			StateDirectory:       *stateDir,
-			BaseURL:              *baseURL,
-			CAFile:               strings.TrimSpace(*caFile),
-			GitURL:               *gitURL,
-			CredentialFile:       *credentialFile,
-			OpenCodeURL:          *opencodeURL,
-			OpenCodePassword:     effectiveOpenCodePassword,
-			OpenCodePasswordFile: effectiveOpenCodePasswordFile,
-			ProxyListen:          *llmProxyListen,
-			ProxyAPIKey:          effectiveProxyAPIKey,
-			PerTurnProxyRouting:  usePerTurnRouting,
-			Model:                *model,
-			Agent:                *agent,
-			RescanInterval:       *rescan,
-			MaxConcurrentTurns:   effectiveMaxConcurrency,
-			Transport:            transport,
-			Logger:               slog.New(slog.NewTextHandler(stderr, nil)),
-		}
-		if err := opencodeapp.RunOpenCode(ctx, config); err != nil {
-			fmt.Fprintf(stderr, "kodema: %v\n", err)
-			return 1
-		}
-		return 0
-	}
-	if harnessapp.IsCLIKind(servicekit.ServiceKind(*kind)) {
-		setFlags := make(map[string]bool)
-		flags.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
 		if strings.TrimSpace(*stateDir) == "" {
 			usage(stderr, fmt.Sprintf("%s service requires --state-dir", *kind))
 			return 2
@@ -574,7 +573,7 @@ func runServicesEntry(ctx context.Context, args []string, stdout, stderr io.Writ
 		if !setFlags["model"] {
 			effectiveModel = strings.TrimSpace(os.Getenv("KODEMA_HARNESS_MODEL"))
 		}
-		if servicekit.ServiceKind(*kind) == servicekit.KindPi && strings.TrimSpace(*harnessProvider) != "" && effectiveModel == "" {
+		if serviceKind == servicekit.KindPi && strings.TrimSpace(*harnessProvider) != "" && effectiveModel == "" {
 			usage(stderr, "pi service --provider requires --model")
 			return 2
 		}
@@ -590,7 +589,7 @@ func runServicesEntry(ctx context.Context, args []string, stdout, stderr io.Writ
 			effectiveProxyAPIKey = os.Getenv("KODEMA_HARNESS_LLM_PROXY_API_KEY")
 		}
 		config := harnessapp.Config{
-			Kind:                servicekit.ServiceKind(*kind),
+			Kind:                serviceKind,
 			ServiceID:           id.PrincipalID(*service),
 			TenantID:            id.TenantID(*tenant),
 			ProjectID:           id.ProjectID(*project),
@@ -679,7 +678,7 @@ func runServicesEmailIntake(ctx context.Context, kind, tenant, project, pipeline
 	// Only the committed identities are reported, and only to the injected
 	// stdout: never the message identity, subject, body, envelope, digest or
 	// credential. A failed write is a fixed refusal with a nonzero exit.
-	if _, err := fmt.Fprintf(stdout, "task_id=%s execution_id=%s\n", result.TaskID, result.ExecutionID); err != nil {
+	if _, err := fmt.Fprintf(stdout, "thread_id=%s execution_id=%s\n", result.ThreadID, result.ExecutionID); err != nil {
 		fmt.Fprintln(stderr, "kodema: email intake: writing the result failed")
 		return 1
 	}

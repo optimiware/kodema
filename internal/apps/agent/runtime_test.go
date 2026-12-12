@@ -49,7 +49,7 @@ func TestRuntimeSuccessLoop(t *testing.T) {
 	})
 
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID:      "tsk-1",
+		ThreadID:    "tsk-1",
 		ExecutionID: "exec-1",
 		Model:       "fixture-model",
 		Messages:    []agent.Message{{Role: "user", Content: "do the work"}},
@@ -80,8 +80,8 @@ func TestRuntimeSuccessLoop(t *testing.T) {
 		t.Fatalf("checkpoint saves = %d; want intent and completion", checkpoints.saveCount())
 	}
 	last := checkpoints.checkpointAt(checkpoints.saveCount() - 1)
-	if last.TaskID != "tsk-1" || last.ExecutionID != "exec-1" {
-		t.Fatalf("checkpoint identity = %q/%q", last.TaskID, last.ExecutionID)
+	if last.ThreadID != "tsk-1" || last.ExecutionID != "exec-1" {
+		t.Fatalf("checkpoint identity = %q/%q", last.ThreadID, last.ExecutionID)
 	}
 	if !last.CreatedAt.Equal(clock.at) {
 		t.Fatalf("checkpoint CreatedAt = %v; want %v", last.CreatedAt, clock.at)
@@ -113,7 +113,7 @@ func TestRuntimeLoadsKnowledgeBeforePlanning(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages:  []agent.Message{{Role: "user", Content: "review"}},
 		Knowledge: []string{"context/skills/review.md"},
 	})
@@ -145,7 +145,7 @@ func TestRuntimeMalformedModelResponseIsBounded(t *testing.T) {
 				Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 			})
 			outcome, err := runtime.Run(context.Background(), agent.RunInput{
-				TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+				ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 				Messages: []agent.Message{{Role: "user", Content: "go"}},
 			})
 			if err != nil {
@@ -174,7 +174,7 @@ func TestRuntimeFinishReasonsAreBounded(t *testing.T) {
 				Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 			})
 			outcome, err := runtime.Run(context.Background(), agent.RunInput{
-				TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+				ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 				Messages: []agent.Message{{Role: "user", Content: "go"}},
 			})
 			if err != nil {
@@ -197,7 +197,7 @@ func TestRuntimeEmptyStopIsNotSuccess(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "go"}},
 	})
 	if err != nil {
@@ -219,7 +219,7 @@ func TestRuntimeModelCallLimit(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "go"}},
 		Tools:    []string{"repo.read"},
 		Limits:   agent.Limits{ModelCalls: 1, Steps: 10, Messages: 10, Tokens: 1000},
@@ -253,7 +253,7 @@ func TestRuntimeStepLimit(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "go"}},
 		Tools:    []string{"repo.read"},
 		Limits:   agent.Limits{ModelCalls: 10, Steps: 1, Messages: 10, Tokens: 1000},
@@ -283,7 +283,7 @@ func TestRuntimeTokenLimit(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "go"}},
 		Tools:    []string{"repo.read"},
 		Limits:   agent.Limits{ModelCalls: 10, Steps: 10, Messages: 10, Tokens: 10},
@@ -306,7 +306,7 @@ func TestRuntimeMessageLimitRefusesBeforeCallingModel(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "one"}, {Role: "user", Content: "two"}},
 		Limits:   agent.Limits{ModelCalls: 10, Steps: 10, Messages: 1, Tokens: 1000},
 	})
@@ -331,7 +331,7 @@ func TestRuntimeModelDependencyErrorIsSanitized(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(context.Background(), agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "go"}},
 	})
 	if err == nil {
@@ -362,7 +362,7 @@ func TestRuntimeCancellationStopsFurtherCalls(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(ctx, agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "go"}},
 		Tools:    []string{"repo.read"},
 	})
@@ -391,7 +391,7 @@ func TestRuntimeExpiredDeadlineMakesNoCalls(t *testing.T) {
 		Public: &fakePublic{}, Clock: fakeClock{at: time.Now()},
 	})
 	outcome, err := runtime.Run(ctx, agent.RunInput{
-		TaskID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
+		ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "fixture-model",
 		Messages: []agent.Message{{Role: "user", Content: "go"}},
 	})
 	if err != nil {
@@ -431,7 +431,7 @@ func TestRuntimeConcurrentRunsAreIsolated(t *testing.T) {
 		go func(index int) {
 			defer wait.Done()
 			outcomes[index], errs[index] = runtime.Run(context.Background(), agent.RunInput{
-				TaskID:      fmt.Sprintf("tsk-%d", index),
+				ThreadID:    fmt.Sprintf("tsk-%d", index),
 				ExecutionID: fmt.Sprintf("exec-%d", index),
 				Model:       "fixture-model",
 				Messages:    []agent.Message{{Role: "user", Content: fmt.Sprintf("task-%d", index)}},

@@ -6,7 +6,7 @@ import (
 )
 
 // RouteParam is one route-derived request field. Name is the route-template
-// parameter (`project`, `task`, ...); Field is the canonical request DTO field
+// parameter (`project`, `thread`, ...); Field is the canonical request DTO field
 // (a dotted JSON path when the identity already lives in a nested object).
 type RouteParam struct {
 	Name  string `json:"name"`
@@ -37,10 +37,11 @@ type OperationCodec struct {
 }
 
 // operationCodecSpec is the internal table row: the codec functions plus the
-// request type the MCP input schema is projected from.
+// request and result types the MCP and OpenAPI schemas are projected from.
 type operationCodecSpec struct {
 	requiresIdempotencyKey bool
 	inputType              reflect.Type
+	resultType             reflect.Type
 	decodeRequest          func(json.RawMessage) (any, error)
 	decodeRequestStrict    func(json.RawMessage) (any, error)
 	encodeRequest          func(any) (json.RawMessage, error)
@@ -53,6 +54,7 @@ func newOperationSpec[TRequest interface{ Validate() error }, TResult interface{
 	return operationCodecSpec{
 		requiresIdempotencyKey: requiresIdempotencyKey,
 		inputType:              reflect.TypeOf((*TRequest)(nil)).Elem(),
+		resultType:             reflect.TypeOf((*TResult)(nil)).Elem(),
 		decodeRequest:          decodeOperationRequest[TRequest],
 		decodeRequestStrict:    decodeOperationRequestStrict[TRequest],
 		encodeRequest:          encodeOperationValue[TRequest],
@@ -113,21 +115,31 @@ var operationCodecSpecs = map[string]operationCodecSpec{
 	"service.credential.revoke": newOperationSpec[ServiceCredentialRevokeRequest, ServiceCredentialRevokeResult](true),
 
 	// Tasks and conversation handoffs.
-	"task.create":           newOperationSpec[TaskCreateRequest, TaskCreateResult](true),
-	"task.read":             newOperationSpec[TaskReadRequest, TaskReadResult](false),
-	"task.list":             newOperationSpec[TaskListRequest, TaskListResult](false),
-	"task.edit":             newOperationSpec[TaskEditRequest, TaskEditResult](true),
-	"task.comment":          newOperationSpec[TaskCommentRequest, TaskCommentResult](true),
-	"task.select_pipeline":  newOperationSpec[TaskSelectPipelineRequest, TaskSelectPipelineResult](true),
-	"task.start":            newOperationSpec[TaskStartRequest, TaskStartResult](true),
-	"task.restart":          newOperationSpec[TaskRestartRequest, TaskRestartResult](true),
-	"task.create_and_start": newOperationSpec[TaskCreateAndStartRequest, TaskCreateAndStartResult](true),
-	"task.ask":              newOperationSpec[TaskAskRequest, TaskAskResult](true),
-	"task.reply":            newOperationSpec[TaskReplyRequest, TaskReplyResult](true),
-	"task.cancel":           newOperationSpec[TaskCancelRequest, TaskCancelResult](true),
-	"task.complete":         newOperationSpec[TaskCompleteRequest, TaskCompleteResult](true),
-	"task.history":          newOperationSpec[TaskHistoryRequest, TaskHistoryResult](false),
-	"task.inbox":            newOperationSpec[TaskInboxRequest, TaskInboxResult](false),
+	"thread.create":           newOperationSpec[ThreadCreateRequest, ThreadCreateResult](true),
+	"thread.read":             newOperationSpec[ThreadReadRequest, ThreadReadResult](false),
+	"thread.list":             newOperationSpec[ThreadListRequest, ThreadListResult](false),
+	"thread.edit":             newOperationSpec[ThreadEditRequest, ThreadEditResult](true),
+	"thread.comment":          newOperationSpec[ThreadCommentRequest, ThreadCommentResult](true),
+	"thread.select_pipeline":  newOperationSpec[ThreadSelectPipelineRequest, ThreadSelectPipelineResult](true),
+	"thread.start":            newOperationSpec[ThreadStartRequest, ThreadStartResult](true),
+	"thread.restart":          newOperationSpec[ThreadRestartRequest, ThreadRestartResult](true),
+	"thread.create_and_start": newOperationSpec[ThreadCreateAndStartRequest, ThreadCreateAndStartResult](true),
+	"thread.ask":              newOperationSpec[ThreadAskRequest, ThreadAskResult](true),
+	"thread.reply":            newOperationSpec[ThreadReplyRequest, ThreadReplyResult](true),
+	"thread.cancel":           newOperationSpec[ThreadCancelRequest, ThreadCancelResult](true),
+	"thread.complete":         newOperationSpec[ThreadCompleteRequest, ThreadCompleteResult](true),
+	"thread.history":          newOperationSpec[ThreadHistoryRequest, ThreadHistoryResult](false),
+	"thread.inbox":            newOperationSpec[ThreadInboxRequest, ThreadInboxResult](false),
+
+	// Disposable read-only agent turns rooted in threads.
+	"turn.list":      newOperationSpec[TurnListRequest, TurnListResult](false),
+	"turn.read":      newOperationSpec[TurnReadRequest, TurnReadResult](false),
+	"turn.claim":     newOperationSpec[TurnClaimRequest, TurnClaimResult](false),
+	"turn.heartbeat": newOperationSpec[TurnHeartbeatRequest, TurnHeartbeatResult](false),
+	"turn.complete":  newOperationSpec[TurnCompleteRequest, TurnCompleteResult](false),
+	"turn.fail":      newOperationSpec[TurnFailRequest, TurnFailResult](false),
+	"turn.cancel":    newOperationSpec[TurnCancelRequest, TurnCancelResult](false),
+	"turn.control":   newOperationSpec[TurnControlRequest, TurnControlResult](false),
 
 	// Executions, outputs, request resolution and retained logs.
 	"execution.inspect":         newOperationSpec[ExecutionInspectRequest, ExecutionInspectResult](false),
@@ -188,15 +200,15 @@ var expectedVersionRequired = map[string]bool{
 	"service.credential.issue":  true,
 	"service.credential.rotate": true,
 	"service.credential.revoke": true,
-	"task.edit":                 true,
-	"task.comment":              true,
-	"task.select_pipeline":      true,
-	"task.start":                true,
-	"task.restart":              true,
-	"task.ask":                  true,
-	"task.reply":                true,
-	"task.cancel":               true,
-	"task.complete":             true,
+	"thread.edit":               true,
+	"thread.comment":            true,
+	"thread.select_pipeline":    true,
+	"thread.start":              true,
+	"thread.restart":            true,
+	"thread.ask":                true,
+	"thread.reply":              true,
+	"thread.cancel":             true,
+	"thread.complete":           true,
 	"execution.cancel":          true,
 	"execution.action.outputs":  true,
 }
@@ -245,14 +257,18 @@ func newOperationCodec(route Route, spec operationCodecSpec) OperationCodec {
 // grant/revoke/list and service creation/listing omit project_id for
 // tenant-wide scope.
 var mcpRouteParamOverrides = map[string][]string{
-	"pipeline.start":    {"project"},
-	"project.create":    {},
-	"project.list":      {},
-	"membership.grant":  {"principal"},
-	"membership.revoke": {"principal"},
-	"membership.list":   {},
-	"service.create":    {},
-	"service.list":      {},
+	"pipeline.start":       {"project"},
+	"project.create":       {},
+	"project.list":         {},
+	"membership.grant":     {"principal"},
+	"membership.revoke":    {"principal"},
+	"membership.list":      {},
+	"service.create":       {},
+	"service.list":         {},
+	"secret.metadata.list": {},
+	"secret.metadata.read": {"secret"},
+	"secret.write":         {"secret"},
+	"secret.delete":        {"secret"},
 }
 
 // mcpRouteParamsFor returns the route fields an MCP caller must supply for one
@@ -478,7 +494,8 @@ var routeParamFields = map[string]string{
 	"pipeline":  "pipeline_id",
 	"secret":    "secret_id",
 	"service":   "service_id",
-	"task":      "task_id",
+	"thread":    "thread_id",
+	"turn":      "turn_id",
 	"execution": "execution_id",
 	"action":    "action_id",
 	"model":     "model",

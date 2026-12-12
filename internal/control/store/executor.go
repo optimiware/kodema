@@ -167,7 +167,7 @@ func ValidateWrite(write Write) error {
 		case !hasVersion && write.ExpectVersion != 0:
 			return fault.New(fault.InvalidInput, fmt.Sprintf("table %q has no version column", write.Table))
 		}
-		if write.Table == "tasks" && len(write.Expect) == 0 {
+		if write.Table == "threads" && len(write.Expect) == 0 {
 			return fault.New(fault.InvalidInput, "a task update must carry an explicit expected-column guard")
 		}
 	}

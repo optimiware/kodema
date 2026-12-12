@@ -30,7 +30,7 @@ func TestResolveCreatesApprovalDecisionOnlyForHumanRolePass(t *testing.T) {
 		snap := definition.NewSnapshot(definition.SnapshotInput{
 			Pipeline: aggregate.Snapshot.Pipeline(),
 			YAML:     []byte("actions: []\n"),
-			TaskID:   id.TaskID("task-alpha"),
+			ThreadID: id.ThreadID("task-alpha"),
 		})
 		aggregate.Snapshot = snap
 
@@ -53,8 +53,8 @@ func TestResolveCreatesApprovalDecisionOnlyForHumanRolePass(t *testing.T) {
 		if dec.Scope != scope {
 			t.Errorf("decision scope = %+v; want %+v", dec.Scope, scope)
 		}
-		if dec.TaskID != id.TaskID("task-alpha") {
-			t.Errorf("decision task_id = %q; want task-alpha", dec.TaskID)
+		if dec.ThreadID != id.ThreadID("task-alpha") {
+			t.Errorf("decision thread_id = %q; want task-alpha", dec.ThreadID)
 		}
 		if dec.ExecutionID != aggregate.ID || dec.ActionID != aggregate.Actions[0].ID {
 			t.Errorf("decision execution/action = (%q, %q); want (%q, %q)", dec.ExecutionID, dec.ActionID, aggregate.ID, aggregate.Actions[0].ID)

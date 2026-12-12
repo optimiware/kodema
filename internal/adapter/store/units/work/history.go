@@ -15,18 +15,18 @@ import (
 type historyCursor struct {
 	TenantID  string    `json:"tenant_id"`
 	ProjectID string    `json:"project_id"`
-	TaskID    string    `json:"task_id"`
+	ThreadID  string    `json:"thread_id"`
 	At        time.Time `json:"at"`
 	Kind      string    `json:"kind"`
 	ID        string    `json:"id"`
 }
 
 // encodeHistoryCursor renders the opaque continuation token.
-func encodeHistoryCursor(scope tenancy.Scope, taskID id.TaskID, at time.Time, kind string, identity string) (string, error) {
+func encodeHistoryCursor(scope tenancy.Scope, threadID id.ThreadID, at time.Time, kind string, identity string) (string, error) {
 	encoded, err := json.Marshal(historyCursor{
 		TenantID:  string(scope.TenantID),
 		ProjectID: string(scope.ProjectID),
-		TaskID:    string(taskID),
+		ThreadID:  string(threadID),
 		At:        at.UTC(),
 		Kind:      kind,
 		ID:        identity,
@@ -39,7 +39,7 @@ func encodeHistoryCursor(scope tenancy.Scope, taskID id.TaskID, at time.Time, ki
 
 // decodeHistoryCursor parses one continuation token and binds it to the caller's
 // scope and task.
-func decodeHistoryCursor(token string, scope tenancy.Scope, taskID id.TaskID) (historyCursor, error) {
+func decodeHistoryCursor(token string, scope tenancy.Scope, threadID id.ThreadID) (historyCursor, error) {
 	decoded, err := base64.RawURLEncoding.DecodeString(token)
 	if err != nil {
 		return historyCursor{}, fault.New(fault.InvalidInput, "history cursor is not a valid opaque token")
@@ -48,7 +48,7 @@ func decodeHistoryCursor(token string, scope tenancy.Scope, taskID id.TaskID) (h
 	if err := json.Unmarshal(decoded, &cursor); err != nil {
 		return historyCursor{}, fault.New(fault.InvalidInput, "history cursor is not a valid opaque token")
 	}
-	if cursor.TenantID != string(scope.TenantID) || cursor.ProjectID != string(scope.ProjectID) || cursor.TaskID != string(taskID) {
+	if cursor.TenantID != string(scope.TenantID) || cursor.ProjectID != string(scope.ProjectID) || cursor.ThreadID != string(threadID) {
 		return historyCursor{}, fault.New(fault.Forbidden, "history cursor belongs to another task or scope")
 	}
 	if cursor.At.IsZero() || cursor.Kind == "" || cursor.ID == "" {

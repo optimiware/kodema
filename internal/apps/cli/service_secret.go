@@ -52,6 +52,7 @@ func runServiceCreate(ctx context.Context, config Config, args []string, ports P
 		projectFlag        string
 		tenantWideFlag     bool
 		roleFlags          []string
+		capabilityFlags    []string
 		idempotencyKeyFlag string
 		outputFlag         string
 	)
@@ -59,6 +60,7 @@ func runServiceCreate(ctx context.Context, config Config, args []string, ports P
 	spec.stringFlag(&projectFlag, "--project", "-p")
 	spec.boolFlag(&tenantWideFlag, "--tenant-wide")
 	spec.listFlag(&roleFlags, "--role", "--roles", "-r")
+	spec.listFlag(&capabilityFlags, "--capability", "--capabilities")
 	spec.stringFlag(&idempotencyKeyFlag, "--idempotency-key")
 	spec.stringFlag(&outputFlag, "--output")
 	positionals, seen, err := spec.parse(args)
@@ -90,10 +92,12 @@ func runServiceCreate(ctx context.Context, config Config, args []string, ports P
 	if roles == nil {
 		roles = []string{}
 	}
+	capabilities := parseCommaSeparatedList(capabilityFlags)
 	req := api.ServiceCreateRequest{
-		ProjectID: projectID,
-		ServiceID: serviceID,
-		Roles:     roles,
+		ProjectID:    projectID,
+		ServiceID:    serviceID,
+		Roles:        roles,
+		Capabilities: capabilities,
 	}
 	if err := req.Validate(); err != nil {
 		return usage(ports.Err, publicMessage(err))
@@ -193,13 +197,17 @@ func runServiceList(ctx context.Context, config Config, args []string, ports Por
 	}
 
 	tw := tabwriter.NewWriter(ports.Out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "SERVICE\tSTATE\tROLES\tVERSION")
+	fmt.Fprintln(tw, "SERVICE\tSTATE\tROLES\tCAPABILITIES\tVERSION")
 	for _, svc := range services {
 		rolesText := "-"
 		if len(svc.Roles) > 0 {
 			rolesText = strings.Join(svc.Roles, ",")
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\n", svc.ServiceID, orDash(svc.State), rolesText, svc.Version)
+		capsText := "-"
+		if len(svc.Capabilities) > 0 {
+			capsText = strings.Join(svc.Capabilities, ",")
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\n", svc.ServiceID, orDash(svc.State), rolesText, capsText, svc.Version)
 	}
 	if err := tw.Flush(); err != nil {
 		return failure(ports.Err, err)
@@ -214,6 +222,7 @@ func runServiceUpdate(ctx context.Context, config Config, args []string, ports P
 	var (
 		projectFlag        string
 		roleFlags          []string
+		capabilityFlags    []string
 		expectedVerRaw     string
 		idempotencyKeyFlag string
 		outputFlag         string
@@ -221,10 +230,11 @@ func runServiceUpdate(ctx context.Context, config Config, args []string, ports P
 	spec := newArgSpec()
 	spec.stringFlag(&projectFlag, "--project", "-p")
 	spec.listFlag(&roleFlags, "--role", "--roles", "-r")
+	spec.listFlag(&capabilityFlags, "--capability", "--capabilities")
 	spec.stringFlag(&expectedVerRaw, "--expected-version")
 	spec.stringFlag(&idempotencyKeyFlag, "--idempotency-key")
 	spec.stringFlag(&outputFlag, "--output")
-	positionals, _, err := spec.parse(args)
+	positionals, seen, err := spec.parse(args)
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
@@ -243,23 +253,55 @@ func runServiceUpdate(ctx context.Context, config Config, args []string, ports P
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
+	rolesSpecified := seen["--role"]
+	capsSpecified := seen["--capability"]
 	roles := parseCommaSeparatedList(roleFlags)
 	if roles == nil {
 		roles = []string{}
 	}
-	req := api.ServiceUpdateRequest{ServiceID: serviceID, Roles: roles}
-	if err := req.Validate(); err != nil {
+	capabilities := parseCommaSeparatedList(capabilityFlags)
+	// Validate explicitly supplied fields up front before any network calls.
+	if err := (api.ServiceUpdateRequest{
+		ServiceID:    serviceID,
+		Roles:        roles,
+		Capabilities: capabilities,
+	}).Validate(); err != nil {
 		return usage(ports.Err, publicMessage(err))
 	}
 	if ports.Client == nil {
 		return failure(ports.Err, fmt.Errorf("no public client is configured"))
 	}
-	if expectedVer == nil {
-		ver, code := lookupServiceVersion(ctx, config, ports, deps, projectFlag, false, serviceID, "service update")
+	// Look up the current service when we need its version OR when only one of
+	// --role / --capability was supplied so the omitted field is preserved
+	// without clobbering unrelated roles or capabilities.
+	needLookup := expectedVer == nil || (capsSpecified && !rolesSpecified)
+	var currentSvc *api.ServiceSummaryView
+	if needLookup {
+		svc, code := lookupServiceSummary(ctx, config, ports, deps, projectFlag, false, serviceID, "service update")
 		if code != ExitSuccess {
 			return code
 		}
-		expectedVer = &ver
+		currentSvc = &svc
+		if expectedVer == nil {
+			ver := svc.Version
+			expectedVer = &ver
+		}
+	}
+	if currentSvc != nil {
+		if !rolesSpecified {
+			roles = append([]string{}, currentSvc.Roles...)
+		}
+		if !capsSpecified {
+			capabilities = append([]string{}, currentSvc.Capabilities...)
+		}
+	}
+	req := api.ServiceUpdateRequest{
+		ServiceID:    serviceID,
+		Roles:        roles,
+		Capabilities: capabilities,
+	}
+	if err := req.Validate(); err != nil {
+		return usage(ports.Err, publicMessage(err))
 	}
 	input, err := json.Marshal(req)
 	if err != nil {
@@ -768,30 +810,38 @@ func fetchAllServices(ctx context.Context, ports Ports, projectID string) ([]api
 	)
 }
 
-func lookupServiceVersion(ctx context.Context, config Config, ports Ports, deps CommandDeps, projectFlag string, tenantWide bool, serviceID, label string) (uint64, int) {
+func lookupServiceSummary(ctx context.Context, config Config, ports Ports, deps CommandDeps, projectFlag string, tenantWide bool, serviceID, label string) (api.ServiceSummaryView, int) {
 	var projectID string
 	if !tenantWide {
 		projectID = resolveProject(projectFlag, config, ports, deps)
 		if projectID == "" {
-			return 0, usage(ports.Err, fmt.Sprintf("%s requires --expected-version <n>, --project <id> / KODEMA_PROJECT / 'kodema use', or --tenant-wide to look up version", label))
+			return api.ServiceSummaryView{}, usage(ports.Err, fmt.Sprintf("%s requires --expected-version <n>, --project <id> / KODEMA_PROJECT / 'kodema use', or --tenant-wide to look up version", label))
 		}
 	}
 	services, _, _, err := fetchAllServices(ctx, ports, projectID)
 	if err != nil {
-		return 0, failure(ports.Err, err)
+		return api.ServiceSummaryView{}, failure(ports.Err, err)
 	}
 	for _, svc := range services {
 		if svc.ServiceID == serviceID {
 			if svc.Version == 0 {
-				return 0, failure(ports.Err, fmt.Errorf("service %q returned no version; pass --expected-version", serviceID))
+				return api.ServiceSummaryView{}, failure(ports.Err, fmt.Errorf("service %q returned no version; pass --expected-version", serviceID))
 			}
-			return svc.Version, ExitSuccess
+			return svc, ExitSuccess
 		}
 	}
 	if tenantWide {
-		return 0, failure(ports.Err, fmt.Errorf("service %q not found in tenant", serviceID))
+		return api.ServiceSummaryView{}, failure(ports.Err, fmt.Errorf("service %q not found in tenant", serviceID))
 	}
-	return 0, failure(ports.Err, fmt.Errorf("service %q not found in project %q", serviceID, projectID))
+	return api.ServiceSummaryView{}, failure(ports.Err, fmt.Errorf("service %q not found in project %q", serviceID, projectID))
+}
+
+func lookupServiceVersion(ctx context.Context, config Config, ports Ports, deps CommandDeps, projectFlag string, tenantWide bool, serviceID, label string) (uint64, int) {
+	svc, code := lookupServiceSummary(ctx, config, ports, deps, projectFlag, tenantWide, serviceID, label)
+	if code != ExitSuccess {
+		return 0, code
+	}
+	return svc.Version, ExitSuccess
 }
 
 // runSecret dispatches `kodema secret <set|list|delete>`.
@@ -820,6 +870,7 @@ func runSecretSet(ctx context.Context, config Config, args []string, ports Ports
 	}
 	var (
 		projectFlag        string
+		tenantWideFlag     bool
 		valueFlag          string
 		valueFileFlag      string
 		stdinFlag          bool
@@ -829,6 +880,7 @@ func runSecretSet(ctx context.Context, config Config, args []string, ports Ports
 	)
 	spec := newArgSpec()
 	spec.stringFlag(&projectFlag, "--project", "-p")
+	spec.boolFlag(&tenantWideFlag, "--tenant-wide")
 	spec.stringFlag(&valueFlag, "--value")
 	spec.stringFlag(&valueFileFlag, "--value-file")
 	spec.boolFlag(&stdinFlag, "--stdin")
@@ -841,6 +893,9 @@ func runSecretSet(ctx context.Context, config Config, args []string, ports Ports
 	}
 	if len(positionals) < 1 || len(positionals) > 2 || strings.TrimSpace(positionals[0]) == "" {
 		return usage(ports.Err, "secret set requires <name> [<value> | --value <v> | --value-file <path> | --stdin]")
+	}
+	if tenantWideFlag && (seen["--project"] || deps.ExplicitProject) {
+		return usage(ports.Err, "--tenant-wide cannot be combined with --project")
 	}
 	secretID := strings.TrimSpace(positionals[0])
 	valueSources := 0
@@ -873,9 +928,12 @@ func runSecretSet(ctx context.Context, config Config, args []string, ports Ports
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, ports, deps)
-	if projectID == "" {
-		return usage(ports.Err, "secret set requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
+	var projectID string
+	if !tenantWideFlag {
+		projectID = resolveProject(projectFlag, config, ports, deps)
+		if projectID == "" {
+			return usage(ports.Err, "secret set requires --project <id>, KODEMA_PROJECT, 'kodema use <project>', or --tenant-wide")
+		}
 	}
 
 	var secretValue string
@@ -957,18 +1015,23 @@ func runSecretList(ctx context.Context, config Config, args []string, ports Port
 		return runHelp(ports.Out, ports.Err, []string{"secret", "list"})
 	}
 	var (
-		projectFlag string
-		outputFlag  string
+		projectFlag    string
+		tenantWideFlag bool
+		outputFlag     string
 	)
 	spec := newArgSpec()
 	spec.stringFlag(&projectFlag, "--project", "-p")
+	spec.boolFlag(&tenantWideFlag, "--tenant-wide")
 	spec.stringFlag(&outputFlag, "--output")
-	positionals, _, err := spec.parse(args)
+	positionals, seen, err := spec.parse(args)
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
 	if len(positionals) > 0 {
 		return usage(ports.Err, fmt.Sprintf("unexpected argument %q", positionals[0]))
+	}
+	if tenantWideFlag && (seen["--project"] || deps.ExplicitProject) {
+		return usage(ports.Err, "--tenant-wide cannot be combined with --project")
 	}
 	format, err := resolveOutputFormat(outputFlag, config)
 	if err != nil {
@@ -977,9 +1040,12 @@ func runSecretList(ctx context.Context, config Config, args []string, ports Port
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, ports, deps)
-	if projectID == "" {
-		return usage(ports.Err, "secret list requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
+	var projectID string
+	if !tenantWideFlag {
+		projectID = resolveProject(projectFlag, config, ports, deps)
+		if projectID == "" {
+			return usage(ports.Err, "secret list requires --project <id>, KODEMA_PROJECT, 'kodema use <project>', or --tenant-wide")
+		}
 	}
 	if err := (api.SecretMetadataListRequest{ProjectID: projectID}).Validate(); err != nil {
 		return usage(ports.Err, publicMessage(err))
@@ -1032,21 +1098,26 @@ func runSecretDelete(ctx context.Context, config Config, args []string, ports Po
 	}
 	var (
 		projectFlag        string
+		tenantWideFlag     bool
 		expectedVerRaw     string
 		idempotencyKeyFlag string
 		outputFlag         string
 	)
 	spec := newArgSpec()
 	spec.stringFlag(&projectFlag, "--project", "-p")
+	spec.boolFlag(&tenantWideFlag, "--tenant-wide")
 	spec.stringFlag(&expectedVerRaw, "--expected-version")
 	spec.stringFlag(&idempotencyKeyFlag, "--idempotency-key")
 	spec.stringFlag(&outputFlag, "--output")
-	positionals, _, err := spec.parse(args)
+	positionals, seen, err := spec.parse(args)
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
 	if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
 		return usage(ports.Err, "secret delete requires <name>")
+	}
+	if tenantWideFlag && (seen["--project"] || deps.ExplicitProject) {
+		return usage(ports.Err, "--tenant-wide cannot be combined with --project")
 	}
 	secretID := strings.TrimSpace(positionals[0])
 	expectedVer, err := parsePositiveVersion(expectedVerRaw, "--expected-version")
@@ -1060,9 +1131,12 @@ func runSecretDelete(ctx context.Context, config Config, args []string, ports Po
 	if err := config.Validate(); err != nil {
 		return usage(ports.Err, err.Error())
 	}
-	projectID := resolveProject(projectFlag, config, ports, deps)
-	if projectID == "" {
-		return usage(ports.Err, "secret delete requires --project <id>, KODEMA_PROJECT, or 'kodema use <project>'")
+	var projectID string
+	if !tenantWideFlag {
+		projectID = resolveProject(projectFlag, config, ports, deps)
+		if projectID == "" {
+			return usage(ports.Err, "secret delete requires --project <id>, KODEMA_PROJECT, 'kodema use <project>', or --tenant-wide")
+		}
 	}
 	req := api.SecretDeleteRequest{
 		ProjectID: projectID,

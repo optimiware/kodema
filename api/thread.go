@@ -49,6 +49,7 @@ const (
 const (
 	ThreadLiveKindDelta    = "delta"
 	ThreadLiveKindPresence = "presence"
+	ThreadLiveKindActivity = "activity"
 )
 
 // Server-Sent Events (SSE) event names emitted by the task thread stream.
@@ -67,8 +68,6 @@ const (
 	ThreadKVURIPrefix = "kv://sha256:"
 	// ThreadArchiveRefPrefix prefixes a settled thread archive reference on a task.
 	ThreadArchiveRefPrefix = "thread-archive:"
-	// ThreadArchiveRefKVPrefix is the exact prefix of a KV-backed thread archive reference.
-	ThreadArchiveRefKVPrefix = ThreadArchiveRefPrefix + ThreadKVURIPrefix
 )
 
 var threadKinds = [...]string{
@@ -83,6 +82,7 @@ var threadKinds = [...]string{
 var threadLiveKinds = [...]string{
 	ThreadLiveKindDelta,
 	ThreadLiveKindPresence,
+	ThreadLiveKindActivity,
 }
 
 // ValidThreadKind reports whether kind is a declared durable thread frame kind.
@@ -128,39 +128,52 @@ func KVKeyFromURI(uri string) (string, bool) {
 	return candidate, true
 }
 
-// FormatThreadArchiveRef converts a canonical KV key into its settled thread
-// archive reference ("thread-archive:kv://sha256:<64-lowercase-hex>").
-func FormatThreadArchiveRef(canonicalKey string) (string, bool) {
-	uri, ok := KVURIForKey(canonicalKey)
-	if !ok {
-		return "", false
-	}
-	return ThreadArchiveRefPrefix + uri, true
+// Per-agent turn admission outcome statuses returned on durable human frame publish.
+const (
+	ThreadTurnStatusQueued      = "queued"
+	ThreadTurnStatusQueueFull   = "queue_full"
+	ThreadTurnStatusDenied      = "denied"
+	ThreadTurnStatusUnavailable = "unavailable"
+)
+
+// ThreadDeliveryStatus values reported on ThreadPublishResult.
+const (
+	ThreadDeliveryStatusDelivered = "delivered"
+	ThreadDeliveryStatusPending   = "pending"
+)
+
+// ThreadTurnOutcome reports the per-target turn admission outcome for one
+// mentioned service on a durable human chat/prompt frame.
+type ThreadTurnOutcome struct {
+	ServiceID string `json:"service_id"`
+	TurnID    string `json:"turn_id,omitempty"`
+	Status    string `json:"status"` // "queued", "queue_full", "denied", "unavailable"
+	Reason    string `json:"reason,omitempty"`
 }
 
-// ParseThreadArchiveRef parses a strict settled thread archive reference
-// ("thread-archive:kv://sha256:<64-lowercase-hex>") into its canonical KV key
-// ("kv:sha256:<64-lowercase-hex>").
-func ParseThreadArchiveRef(ref string) (canonicalKey string, ok bool) {
-	uri, hasPrefix := strings.CutPrefix(ref, ThreadArchiveRefPrefix)
-	if !hasPrefix {
-		return "", false
-	}
-	return KVKeyFromURI(uri)
+// ThreadToolSummary is one compact, redacted tool execution summary attached
+// to a turn reply frame (no raw stdout; bounded serialized size <= 8 KiB total).
+type ThreadToolSummary struct {
+	Name       string `json:"name"`
+	Detail     string `json:"detail,omitempty"`
+	Status     string `json:"status"`
+	DurationMS int64  `json:"duration_ms,omitempty"`
+	Count      int    `json:"count,omitempty"`
 }
 
 // ThreadFrame is one committed durable frame in a task's live thread room or
 // settled KV archive.
 type ThreadFrame struct {
-	ID       string            `json:"id"`
-	Seq      uint64            `json:"seq"`
-	TS       time.Time         `json:"ts"`
-	Kind     string            `json:"kind"`
-	Author   string            `json:"author"`
-	Mentions []string          `json:"mentions,omitempty"`
-	Body     string            `json:"body,omitempty"`
-	Refs     []string          `json:"refs,omitempty"`
-	Meta     map[string]string `json:"meta,omitempty"`
+	ID            string              `json:"id"`
+	Seq           uint64              `json:"seq"`
+	TS            time.Time           `json:"ts"`
+	Kind          string              `json:"kind"`
+	Author        string              `json:"author"`
+	Mentions      []string            `json:"mentions,omitempty"`
+	Body          string              `json:"body,omitempty"`
+	Refs          []string            `json:"refs,omitempty"`
+	Meta          map[string]string   `json:"meta,omitempty"`
+	ToolSummaries []ThreadToolSummary `json:"tool_summaries,omitempty"`
 }
 
 // ThreadLiveFrame is one ephemeral live delta or presence frame delivered on a
@@ -174,7 +187,7 @@ type ThreadLiveFrame struct {
 }
 
 // ThreadPublishRequest is the JSON request payload accepted by
-// POST /api/v1/projects/{project}/tasks/{task}/thread (and with
+// POST /api/v1/projects/{project}/threads/{thread}/frames (and with
 // ?ephemeral=true for live frames).
 type ThreadPublishRequest struct {
 	ID       string            `json:"id,omitempty"`
@@ -186,11 +199,14 @@ type ThreadPublishRequest struct {
 }
 
 // ThreadPublishResult is the JSON response returned when publishing a durable
-// thread frame (ID, Seq, TS) or an ephemeral live frame (TS).
+// thread frame (ID, Seq or DeliveryStatus="pending", TS, and optional per-agent
+// Turns outcomes) or an ephemeral live frame (TS).
 type ThreadPublishResult struct {
-	ID  string    `json:"id,omitempty"`
-	Seq uint64    `json:"seq,omitempty"`
-	TS  time.Time `json:"ts"`
+	ID             string              `json:"id,omitempty"`
+	Seq            uint64              `json:"seq,omitempty"`
+	TS             time.Time           `json:"ts"`
+	DeliveryStatus string              `json:"delivery_status,omitempty"`
+	Turns          []ThreadTurnOutcome `json:"turns,omitempty"`
 }
 
 // ThreadCaughtUpEvent is the SSE "caught_up" payload signaling that replay has
@@ -213,23 +229,23 @@ type ThreadLiveOverflowEvent struct {
 	Dropped uint64 `json:"dropped"`
 }
 
-// TaskThreadPath returns the HTTP path for publishing to one task's live thread
+// ThreadFramesPath returns the HTTP path for publishing to one task's live thread
 // room.
-func TaskThreadPath(projectID, taskID string) (string, error) {
+func ThreadFramesPath(projectID, threadID string) (string, error) {
 	if !validID(projectID) {
 		return "", invalid("project_id is invalid")
 	}
-	if !validID(taskID) {
-		return "", invalid("task_id is invalid")
+	if !validID(threadID) {
+		return "", invalid("thread_id is invalid")
 	}
-	return "/api/v1/projects/" + projectID + "/tasks/" + taskID + "/thread", nil
+	return "/api/v1/projects/" + projectID + "/threads/" + threadID + "/frames", nil
 }
 
-// ParseTaskThreadPath matches /api/v1/projects/{project}/tasks/{task}/thread
+// ParseThreadFramesPath matches /api/v1/projects/{project}/threads/{thread}/frames
 // and returns the raw non-empty project and task path segments. Callers
 // authenticate before resolving or rejecting resource visibility.
-func ParseTaskThreadPath(path string) (projectID, taskID string, ok bool) {
-	if !strings.HasPrefix(path, "/api/v1/projects/") || !strings.HasSuffix(path, "/thread") {
+func ParseThreadFramesPath(path string) (projectID, threadID string, ok bool) {
+	if !strings.HasPrefix(path, "/api/v1/projects/") || !strings.HasSuffix(path, "/frames") {
 		return "", "", false
 	}
 	if strings.ContainsAny(path, "?#* ") {
@@ -240,7 +256,7 @@ func ParseTaskThreadPath(path string) (projectID, taskID string, ok bool) {
 		return "", "", false
 	}
 	if segments[0] != "api" || segments[1] != "v1" || segments[2] != "projects" ||
-		segments[4] != "tasks" || segments[6] != "thread" {
+		segments[4] != "threads" || segments[6] != "frames" {
 		return "", "", false
 	}
 	if segments[3] == "" || segments[5] == "" {
@@ -249,35 +265,35 @@ func ParseTaskThreadPath(path string) (projectID, taskID string, ok bool) {
 	return segments[3], segments[5], true
 }
 
-// TaskThreadStreamPath returns the HTTP SSE stream path for one task's live
-// thread room.
-func TaskThreadStreamPath(projectID, taskID string) (string, error) {
+// ThreadStreamPath returns the HTTP SSE stream path for one thread's live
+// stream.
+func ThreadStreamPath(projectID, threadID string) (string, error) {
 	if !validID(projectID) {
 		return "", invalid("project_id is invalid")
 	}
-	if !validID(taskID) {
-		return "", invalid("task_id is invalid")
+	if !validID(threadID) {
+		return "", invalid("thread_id is invalid")
 	}
-	return "/api/v1/projects/" + projectID + "/tasks/" + taskID + "/thread/stream", nil
+	return "/api/v1/projects/" + projectID + "/threads/" + threadID + "/stream", nil
 }
 
-// ParseTaskThreadStreamPath matches
-// /api/v1/projects/{project}/tasks/{task}/thread/stream and returns the raw
-// non-empty project and task path segments. Callers authenticate before
+// ParseThreadStreamPath matches
+// /api/v1/projects/{project}/threads/{thread}/stream and returns the raw
+// non-empty project and thread path segments. Callers authenticate before
 // resolving or rejecting resource visibility.
-func ParseTaskThreadStreamPath(path string) (projectID, taskID string, ok bool) {
-	if !strings.HasPrefix(path, "/api/v1/projects/") || !strings.HasSuffix(path, "/thread/stream") {
+func ParseThreadStreamPath(path string) (projectID, threadID string, ok bool) {
+	if !strings.HasPrefix(path, "/api/v1/projects/") || !strings.HasSuffix(path, "/stream") {
 		return "", "", false
 	}
 	if strings.ContainsAny(path, "?#* ") {
 		return "", "", false
 	}
 	segments := strings.Split(strings.TrimPrefix(path, "/"), "/")
-	if len(segments) != 8 {
+	if len(segments) != 7 {
 		return "", "", false
 	}
 	if segments[0] != "api" || segments[1] != "v1" || segments[2] != "projects" ||
-		segments[4] != "tasks" || segments[6] != "thread" || segments[7] != "stream" {
+		segments[4] != "threads" || segments[6] != "stream" {
 		return "", "", false
 	}
 	if segments[3] == "" || segments[5] == "" {
@@ -291,7 +307,7 @@ func ParseTaskThreadStreamPath(path string) (projectID, taskID string, ok bool) 
 func (r ThreadPublishRequest) Validate(ephemeral bool) error {
 	if ephemeral {
 		if !ValidThreadLiveKind(r.Kind) {
-			return invalid("unknown thread live kind %q", r.Kind)
+			return invalid("unknown thread live kind %q (allowed: %s)", r.Kind, strings.Join(threadLiveKinds[:], ", "))
 		}
 		if r.ID != "" {
 			return invalid("ephemeral thread publish must not set id")
@@ -322,7 +338,7 @@ func (r ThreadPublishRequest) Validate(ephemeral bool) error {
 		return invalid("thread frame id is invalid")
 	}
 	if !ValidThreadKind(r.Kind) {
-		return invalid("unknown thread kind %q", r.Kind)
+		return invalid("unknown thread kind %q (allowed: %s)", r.Kind, strings.Join(threadKinds[:], ", "))
 	}
 	if err := validateThreadMentions(r.Mentions); err != nil {
 		return err
@@ -359,7 +375,7 @@ func (f ThreadFrame) Validate() error {
 		return invalid("thread frame ts is zero")
 	}
 	if !ValidThreadKind(f.Kind) {
-		return invalid("unknown thread kind %q", f.Kind)
+		return invalid("unknown thread kind %q (allowed: %s)", f.Kind, strings.Join(threadKinds[:], ", "))
 	}
 	if !validThreadToken(f.Author, ThreadMaxAuthorBytes) {
 		return invalid("thread frame author is invalid")

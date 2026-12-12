@@ -27,7 +27,7 @@ import (
 const (
 	modelFxCallID      = "call-ask-1"
 	modelFxArguments   = `{"question":"Choose a branch","assignment":"role/reviewer"}`
-	modelFxNativeTool  = "task.ask"
+	modelFxNativeTool  = "thread.ask"
 	modelFxFinalAnswer = "role/reviewer selected"
 )
 
@@ -45,7 +45,7 @@ func modelFxProviderToolName(t *testing.T) string {
 	return name
 }
 
-// modelFxTool declares the native task.ask operation in provider grammar.
+// modelFxTool declares the native thread.ask operation in provider grammar.
 func modelFxTool(t *testing.T) api.ChatTool {
 	t.Helper()
 	return api.ChatTool{

@@ -1,5 +1,5 @@
 .work/
-work/
+/work/
 .harness/
 /bin/
 /dist/

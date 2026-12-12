@@ -264,7 +264,7 @@ func TestHarnessEvidenceReleaseFields(t *testing.T) {
 		"tools_image_digest":      installationDigest,
 		"external_harness_digest": installationDigest,
 		"execution_id":            "exec-01",
-		"task_id":                 "task-01",
+		"thread_id":               "task-01",
 		"workspace_id":            "ws-0123456789abcdef0123456789abcdef",
 		"action_id":               "act-01",
 		"request_id":              "req-01",

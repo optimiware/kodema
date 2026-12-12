@@ -91,7 +91,7 @@ func (service *Service) Query(ctx context.Context, command QueryCommand) (Page, 
 	if !command.Actor.Scope.Contains(command.Scope) {
 		return Page{}, fault.New(fault.Forbidden, "actor scope does not match command scope")
 	}
-	const operation authorize.OperationName = "task.inbox"
+	const operation authorize.OperationName = "thread.inbox"
 	decision, err := service.authorizer.Authorize(ctx, command.Actor, operation, command.Scope)
 	if err != nil {
 		return Page{}, err
@@ -101,7 +101,7 @@ func (service *Service) Query(ctx context.Context, command QueryCommand) (Page, 
 	}
 	registered, ok := authorize.LookupOperation(operation)
 	if !ok {
-		return Page{}, fault.New(fault.InternalFailure, "task.inbox is not registered")
+		return Page{}, fault.New(fault.InternalFailure, "thread.inbox is not registered")
 	}
 	reads := make([]authorize.AuthorityRead, 0, len(registered.Authority))
 	for _, check := range registered.Authority {

@@ -18,7 +18,7 @@ import (
 )
 
 // TestExecutionFamily drives the real execution service reads and cancellation
-// after a task-free start, and proves the mutating handlers reach the real
+// after a thread-free start, and proves the mutating handlers reach the real
 // service (a queued execution cannot stage outputs or resolve a request).
 func TestExecutionFamily(t *testing.T) {
 	h := newHarness(t)

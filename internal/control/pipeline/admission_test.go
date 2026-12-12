@@ -197,12 +197,12 @@ func TestAdmissionInlineTaskFree(t *testing.T) {
 		Inputs:         map[id.InputKey]string{"repository": "repo-1"},
 		DefaultTimeout: 5 * time.Minute,
 	})
-	requireNoError(t, err, "Admit inline task-free pipeline")
-	if result.Snapshot.TaskID != "" {
-		t.Fatalf("snapshot task id = %q; want empty", result.Snapshot.TaskID)
+	requireNoError(t, err, "Admit inline thread-free pipeline")
+	if result.Snapshot.ThreadID != "" {
+		t.Fatalf("snapshot task id = %q; want empty", result.Snapshot.ThreadID)
 	}
 	if len(result.Snapshot.References) != 0 || len(result.Snapshot.Metadata) != 0 {
-		t.Fatalf("task-free snapshot carries task context: refs=%v metadata=%v", result.Snapshot.References, result.Snapshot.Metadata)
+		t.Fatalf("thread-free snapshot carries task context: refs=%v metadata=%v", result.Snapshot.References, result.Snapshot.Metadata)
 	}
 	if len(result.Actions) != 1 || result.Actions[0].Kind != definition.ActionKindRequest {
 		t.Fatalf("actions = %+v; want one request action", result.Actions)
@@ -212,7 +212,7 @@ func TestAdmissionInlineTaskFree(t *testing.T) {
 	}
 }
 
-func TestAdmissionTaskContextBounds(t *testing.T) {
+func TestAdmissionThreadContextBounds(t *testing.T) {
 	admission := newAdmission(t, &fakeResolver{}, nil)
 	base := pipeline.AdmitRequest{
 		Scope:          projectScope("tenant-a", "project-a"),
@@ -222,8 +222,8 @@ func TestAdmissionTaskContextBounds(t *testing.T) {
 	}
 
 	withTask := base
-	withTask.Task = pipeline.TaskContext{
-		TaskID:       "task-1",
+	withTask.Thread = pipeline.ThreadContext{
+		ThreadID:     "task-1",
 		Title:        "Fix flaky test",
 		Description:  "Reproduce under -race and stabilize.",
 		Conversation: []byte("please review"),
@@ -232,8 +232,8 @@ func TestAdmissionTaskContextBounds(t *testing.T) {
 	}
 	result, err := admission.Admit(t.Context(), withTask)
 	requireNoError(t, err, "Admit with task context")
-	if result.Snapshot.TaskID != "task-1" {
-		t.Fatalf("snapshot task id = %q", result.Snapshot.TaskID)
+	if result.Snapshot.ThreadID != "task-1" {
+		t.Fatalf("snapshot task id = %q", result.Snapshot.ThreadID)
 	}
 	if result.Snapshot.Title != "Fix flaky test" {
 		t.Fatalf("snapshot title = %q; want %q", result.Snapshot.Title, "Fix flaky test")
@@ -256,12 +256,12 @@ func TestAdmissionTaskContextBounds(t *testing.T) {
 		return []byte(`{"k":"` + strings.Repeat("x", value) + `"}`)
 	}
 	exact := base
-	exact.Task = pipeline.TaskContext{Metadata: metadata(16 << 10)}
+	exact.Thread = pipeline.ThreadContext{Metadata: metadata(16 << 10)}
 	if _, err := admission.Admit(t.Context(), exact); err != nil {
 		t.Fatalf("Admit exactly 16 KiB metadata: %v", err)
 	}
 	oversized := base
-	oversized.Task = pipeline.TaskContext{Metadata: metadata(16<<10 + 1)}
+	oversized.Thread = pipeline.ThreadContext{Metadata: metadata(16<<10 + 1)}
 	_, err = admission.Admit(t.Context(), oversized)
 	requireFaultClass(t, err, fault.InvalidInput)
 
@@ -274,24 +274,24 @@ func TestAdmissionTaskContextBounds(t *testing.T) {
 	for name, value := range invalidMetadata {
 		t.Run(name, func(t *testing.T) {
 			request := base
-			request.Task = pipeline.TaskContext{Metadata: value}
+			request.Thread = pipeline.ThreadContext{Metadata: value}
 			_, err := admission.Admit(t.Context(), request)
 			requireFaultClass(t, err, fault.InvalidInput)
 		})
 	}
 
 	exactConversation := base
-	exactConversation.Task = pipeline.TaskContext{Conversation: bytes.Repeat([]byte("x"), 64<<10)}
+	exactConversation.Thread = pipeline.ThreadContext{Conversation: bytes.Repeat([]byte("x"), 64<<10)}
 	if _, err := admission.Admit(t.Context(), exactConversation); err != nil {
 		t.Fatalf("Admit exactly 64 KiB conversation: %v", err)
 	}
 	oversizedConversation := base
-	oversizedConversation.Task = pipeline.TaskContext{Conversation: bytes.Repeat([]byte("x"), 64<<10+1)}
+	oversizedConversation.Thread = pipeline.ThreadContext{Conversation: bytes.Repeat([]byte("x"), 64<<10+1)}
 	_, err = admission.Admit(t.Context(), oversizedConversation)
 	requireFaultClass(t, err, fault.InvalidInput)
 
 	badTask := base
-	badTask.Task = pipeline.TaskContext{TaskID: "bad/id"}
+	badTask.Thread = pipeline.ThreadContext{ThreadID: "bad/id"}
 	_, err = admission.Admit(t.Context(), badTask)
 	requireFaultClass(t, err, fault.InvalidInput)
 }
@@ -303,7 +303,7 @@ func TestAdmissionSnapshotCarriesTaskConversation(t *testing.T) {
 		Scope:          projectScope("tenant-a", "project-a"),
 		Definition:     pipeline.Definition{Name: "inline", YAML: requestOnlyYAML()},
 		Inputs:         map[id.InputKey]string{"repository": "repo-1"},
-		Task:           pipeline.TaskContext{TaskID: "task-1", Conversation: conversation},
+		Thread:         pipeline.ThreadContext{ThreadID: "task-1", Conversation: conversation},
 		DefaultTimeout: 5 * time.Minute,
 	}
 	result, err := admission.Admit(t.Context(), base)
@@ -323,13 +323,13 @@ func TestAdmissionSnapshotCarriesTaskConversation(t *testing.T) {
 		t.Fatal("ConversationBytes returned the internal slice")
 	}
 
-	// A task-free admission carries no conversation.
+	// A thread-free admission carries no conversation.
 	taskFree := base
-	taskFree.Task = pipeline.TaskContext{}
+	taskFree.Thread = pipeline.ThreadContext{}
 	free, err := admission.Admit(t.Context(), taskFree)
-	requireNoError(t, err, "Admit task-free")
+	requireNoError(t, err, "Admit thread-free")
 	if free.Snapshot.Conversation != nil || free.Snapshot.ConversationBytes() != nil {
-		t.Fatalf("task-free snapshot conversation = %q; want nil", free.Snapshot.Conversation)
+		t.Fatalf("thread-free snapshot conversation = %q; want nil", free.Snapshot.Conversation)
 	}
 }
 
@@ -644,7 +644,7 @@ func TestAdmissionSnapshotMutationResistance(t *testing.T) {
 		Definition:     pipeline.Definition{Name: "change", YAML: yaml},
 		Inputs:         inputs,
 		Requirements:   requirements,
-		Task:           pipeline.TaskContext{TaskID: "task-1", References: references, Metadata: metadata},
+		Thread:         pipeline.ThreadContext{ThreadID: "task-1", References: references, Metadata: metadata},
 		DefaultTimeout: 5 * time.Minute,
 	})
 	requireNoError(t, err, "Admit")
@@ -999,7 +999,7 @@ func TestAdmissionPreservesConversationPresence(t *testing.T) {
 	}
 
 	empty := base
-	empty.Task = pipeline.TaskContext{TaskID: "task-1", Conversation: []byte{}}
+	empty.Thread = pipeline.ThreadContext{ThreadID: "task-1", Conversation: []byte{}}
 	result, err := admission.Admit(t.Context(), empty)
 	requireNoError(t, err, "Admit admitted empty conversation")
 	if !result.Snapshot.HasConversation() {
@@ -1021,7 +1021,7 @@ func TestAdmissionPreservesConversationPresence(t *testing.T) {
 
 	// An absent conversation is not turned into an admitted empty one.
 	absent := base
-	absent.Task = pipeline.TaskContext{TaskID: "task-1"}
+	absent.Thread = pipeline.ThreadContext{ThreadID: "task-1"}
 	result, err = admission.Admit(t.Context(), absent)
 	requireNoError(t, err, "Admit absent conversation")
 	if result.Snapshot.HasConversation() || result.Snapshot.ConversationBytes() != nil {
@@ -1035,21 +1035,21 @@ func TestAdmissionPreservesConversationPresence(t *testing.T) {
 		t.Fatalf("absent conversation serialized as %s; want null", encoded)
 	}
 
-	// A task-free admission carries no task title, description, or conversation
+	// A thread-free admission carries no task title, description, or conversation
 	// even if stray values arrive.
 	taskFree := base
-	taskFree.Task = pipeline.TaskContext{
+	taskFree.Thread = pipeline.ThreadContext{
 		Title:        "stray title",
 		Description:  "stray description",
 		Conversation: []byte{},
 	}
 	result, err = admission.Admit(t.Context(), taskFree)
-	requireNoError(t, err, "Admit task-free with stray conversation")
+	requireNoError(t, err, "Admit thread-free with stray conversation")
 	if result.Snapshot.HasConversation() || result.Snapshot.ConversationBytes() != nil {
-		t.Fatalf("task-free conversation = %q; want nil", result.Snapshot.ConversationBytes())
+		t.Fatalf("thread-free conversation = %q; want nil", result.Snapshot.ConversationBytes())
 	}
 	if result.Snapshot.Title != "" || result.Snapshot.Description != "" {
-		t.Fatalf("task-free snapshot carried stray title=%q description=%q; want empty", result.Snapshot.Title, result.Snapshot.Description)
+		t.Fatalf("thread-free snapshot carried stray title=%q description=%q; want empty", result.Snapshot.Title, result.Snapshot.Description)
 	}
 }
 
@@ -1096,8 +1096,8 @@ func TestAdmissionInlineBypassesConfiguredReader(t *testing.T) {
 	if !bytes.Equal(result.Snapshot.YAMLBytes(), yaml) {
 		t.Fatalf("inline snapshot yaml = %q; want %q", result.Snapshot.YAMLBytes(), yaml)
 	}
-	if result.Snapshot.TaskID != "" || result.Snapshot.HasConversation() || result.Snapshot.ConversationBytes() != nil {
-		t.Fatalf("task-free inline snapshot carries task context: task=%q conversation=%q", result.Snapshot.TaskID, result.Snapshot.ConversationBytes())
+	if result.Snapshot.ThreadID != "" || result.Snapshot.HasConversation() || result.Snapshot.ConversationBytes() != nil {
+		t.Fatalf("thread-free inline snapshot carries task context: task=%q conversation=%q", result.Snapshot.ThreadID, result.Snapshot.ConversationBytes())
 	}
 	if got := result.Snapshot.Inputs["repository"]; got != "repo-1" {
 		t.Fatalf("inline snapshot inputs = %v", result.Snapshot.Inputs)

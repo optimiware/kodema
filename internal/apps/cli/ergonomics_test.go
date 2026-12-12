@@ -87,7 +87,7 @@ func TestRunCancelAutoFetchesVersion(t *testing.T) {
 }
 
 // TestRunPipelineListAndTaskRunByPipelineName pins `kodema pipeline list` and
-// resolving pipeline names in `kodema task run --pipeline <name>`.
+// resolving pipeline names in `kodema thread run --pipeline <name>`.
 func TestRunPipelineListAndTaskRunByPipelineName(t *testing.T) {
 	t.Run("pipeline list table and json", func(t *testing.T) {
 		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
@@ -130,8 +130,8 @@ func TestRunPipelineListAndTaskRunByPipelineName(t *testing.T) {
 		transport := &scriptedTransport{respond: func(_ context.Context, idx int, inv api.Invocation) (api.Result, error) {
 			switch idx {
 			case 0:
-				if inv.Operation != "task.create_and_start" {
-					t.Fatalf("call 0 = %s; want task.create_and_start", inv.Operation)
+				if inv.Operation != "thread.create_and_start" {
+					t.Fatalf("call 0 = %s; want thread.create_and_start", inv.Operation)
 				}
 				return api.Result{}, fault.New(fault.NotFound, "pipeline not found")
 			case 1:
@@ -145,18 +145,18 @@ func TestRunPipelineListAndTaskRunByPipelineName(t *testing.T) {
 				})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
 			case 2:
-				if inv.Operation != "task.create_and_start" {
-					t.Fatalf("call 2 = %s; want task.create_and_start", inv.Operation)
+				if inv.Operation != "thread.create_and_start" {
+					t.Fatalf("call 2 = %s; want thread.create_and_start", inv.Operation)
 				}
-				var req api.TaskCreateAndStartRequest
+				var req api.ThreadCreateAndStartRequest
 				if err := json.Unmarshal(inv.Request.Input, &req); err != nil {
 					t.Fatalf("unmarshal req: %v", err)
 				}
 				if req.PipelineID != "pipeline-abcd1234" {
 					t.Fatalf("resolved pipeline_id = %q; want pipeline-abcd1234", req.PipelineID)
 				}
-				body, _ := json.Marshal(api.TaskCreateAndStartResult{
-					TaskID:           "task-1",
+				body, _ := json.Marshal(api.ThreadCreateAndStartResult{
+					ThreadID:         "task-1",
 					ExecutionID:      "exec-1",
 					LifecycleVersion: 2,
 				})
@@ -170,7 +170,7 @@ func TestRunPipelineListAndTaskRunByPipelineName(t *testing.T) {
 		cfg := testConfig()
 		cfg.Output = cli.OutputTable
 		code := cli.Run(context.Background(), cfg, []string{
-			"task", "run", "--title", "Ship v1", "--pipeline", "release", "--input", "env=prod",
+			"thread", "run", "--title", "Ship v1", "--pipeline", "release", "--input", "env=prod",
 		}, ports)
 		if code != cli.ExitSuccess {
 			t.Fatalf("task run exit = %d; stderr=%q", code, errOut.String())
@@ -198,7 +198,7 @@ func TestRunExecutionList(t *testing.T) {
 		if idx == 0 {
 			body, _ := json.Marshal(api.ExecutionListResult{
 				Executions: []api.ExecutionSummary{
-					{ExecutionID: "exec-1", TaskID: "task-1", PipelineID: "pipeline-1", State: "running", Version: 2},
+					{ExecutionID: "exec-1", ThreadID: "task-1", PipelineID: "pipeline-1", State: "running", Version: 2},
 				},
 				NextCursor: "cur-2",
 			})
@@ -218,7 +218,7 @@ func TestRunExecutionList(t *testing.T) {
 	if code != cli.ExitSuccess {
 		t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
 	}
-	for _, want := range []string{"EXECUTION", "STATE", "VERSION", "TASK", "PIPELINE", "exec-1", "task-1", "pipeline-1", "exec-2"} {
+	for _, want := range []string{"EXECUTION", "STATE", "VERSION", "THREAD", "PIPELINE", "exec-1", "task-1", "pipeline-1", "exec-2"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("execution list missing %q:\n%s", want, out.String())
 		}
@@ -316,6 +316,94 @@ func TestRunServiceAndSecretSubcommands(t *testing.T) {
 		}
 		if !strings.Contains(out.String(), "invalidated\ttrue") {
 			t.Fatalf("service credential revoke stdout = %q", out.String())
+		}
+	})
+
+	t.Run("service create/list/update --capability preserves unrelated roles and capabilities", func(t *testing.T) {
+		var (
+			createReq  api.ServiceCreateRequest
+			updateReqs []api.ServiceUpdateRequest
+		)
+		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+			switch inv.Operation {
+			case "service.create":
+				if err := json.Unmarshal(inv.Request.Input, &createReq); err != nil {
+					t.Fatalf("decode service.create: %v", err)
+				}
+				body, _ := json.Marshal(api.ServiceCreateResult{ServiceID: createReq.ServiceID, Version: 1})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "service.list":
+				body, _ := json.Marshal(api.ServiceListResult{
+					Services: []api.ServiceSummaryView{
+						{ServiceID: "legacy-bot", State: "enabled", Roles: []string{"engineer"}, Capabilities: nil, Version: 2},
+						{ServiceID: "coder-bot", State: "enabled", Roles: []string{"viewer"}, Capabilities: []string{api.ServiceCapabilityAgent}, Version: 4},
+					},
+				})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			case "service.update":
+				var req api.ServiceUpdateRequest
+				if err := json.Unmarshal(inv.Request.Input, &req); err != nil {
+					t.Fatalf("decode service.update: %v", err)
+				}
+				updateReqs = append(updateReqs, req)
+				body, _ := json.Marshal(api.ServiceUpdateResult{Version: *inv.Request.ExpectedVersion + 1})
+				return api.Result{Operation: inv.Operation, Body: body}, nil
+			default:
+				t.Fatalf("unexpected operation %s", inv.Operation)
+				return api.Result{}, nil
+			}
+		}}
+		cfg := testConfig()
+		cfg.Output = cli.OutputTable
+
+		// 1. Create with --capability agent.
+		ports, _, errOut := testPorts(transport)
+		if code := cli.Run(context.Background(), cfg, []string{"service", "create", "coder-bot", "--capability", "agent"}, ports); code != cli.ExitSuccess {
+			t.Fatalf("service create --capability exit=%d stderr=%q", code, errOut.String())
+		}
+		if len(createReq.Capabilities) != 1 || createReq.Capabilities[0] != api.ServiceCapabilityAgent {
+			t.Fatalf("service.create capabilities = %v; want [agent]", createReq.Capabilities)
+		}
+
+		// 2. List displays CAPABILITIES column.
+		ports, out, errOut := testPorts(transport)
+		if code := cli.Run(context.Background(), cfg, []string{"service", "list"}, ports); code != cli.ExitSuccess {
+			t.Fatalf("service list exit=%d stderr=%q", code, errOut.String())
+		}
+		for _, want := range []string{"CAPABILITIES", "coder-bot", "agent", "legacy-bot"} {
+			if !strings.Contains(out.String(), want) {
+				t.Fatalf("service list missing %q:\n%s", want, out.String())
+			}
+		}
+
+		// 3. Update with --capability agent preserves existing engineer role.
+		ports, _, errOut = testPorts(transport)
+		if code := cli.Run(context.Background(), cfg, []string{"service", "update", "legacy-bot", "--capability", "agent"}, ports); code != cli.ExitSuccess {
+			t.Fatalf("service update --capability exit=%d stderr=%q", code, errOut.String())
+		}
+		if len(updateReqs) != 1 {
+			t.Fatalf("updateReqs = %d; want 1", len(updateReqs))
+		}
+		if len(updateReqs[0].Roles) != 1 || updateReqs[0].Roles[0] != "engineer" {
+			t.Fatalf("service.update clobbered existing roles: %+v", updateReqs[0])
+		}
+		if len(updateReqs[0].Capabilities) != 1 || updateReqs[0].Capabilities[0] != api.ServiceCapabilityAgent {
+			t.Fatalf("service.update capabilities = %v; want [agent]", updateReqs[0].Capabilities)
+		}
+
+		// 4. Update with --role preserves existing agent capability.
+		ports, _, errOut = testPorts(transport)
+		if code := cli.Run(context.Background(), cfg, []string{"service", "update", "coder-bot", "--role", "operator"}, ports); code != cli.ExitSuccess {
+			t.Fatalf("service update --role exit=%d stderr=%q", code, errOut.String())
+		}
+		if len(updateReqs) != 2 {
+			t.Fatalf("updateReqs = %d; want 2", len(updateReqs))
+		}
+		if len(updateReqs[1].Roles) != 1 || updateReqs[1].Roles[0] != "operator" {
+			t.Fatalf("service.update roles = %v; want [operator]", updateReqs[1].Roles)
+		}
+		if len(updateReqs[1].Capabilities) != 1 || updateReqs[1].Capabilities[0] != api.ServiceCapabilityAgent {
+			t.Fatalf("service.update clobbered existing capabilities: %+v", updateReqs[1])
 		}
 	})
 
@@ -468,18 +556,18 @@ func TestRunServiceAndSecretSubcommands(t *testing.T) {
 	})
 }
 
-// TestRunTaskAsk pins `kodema task ask` including $KODEMA_TASK default and
+// TestRunTaskAsk pins `kodema thread ask` including $KODEMA_THREAD default and
 // auto-fetched lifecycle version.
 func TestRunTaskAsk(t *testing.T) {
-	t.Setenv("KODEMA_TASK", "task-agent-1")
+	t.Setenv("KODEMA_THREAD", "task-agent-1")
 	transport := &scriptedTransport{respond: func(_ context.Context, idx int, inv api.Invocation) (api.Result, error) {
 		switch idx {
 		case 0:
-			if inv.Operation != "task.read" {
-				t.Fatalf("call 0 = %s; want task.read", inv.Operation)
+			if inv.Operation != "thread.read" {
+				t.Fatalf("call 0 = %s; want thread.read", inv.Operation)
 			}
-			body, _ := json.Marshal(api.TaskReadResult{
-				TaskID:           "task-agent-1",
+			body, _ := json.Marshal(api.ThreadReadResult{
+				ThreadID:         "task-agent-1",
 				Title:            "Draft PR",
 				State:            "running",
 				ContentVersion:   1,
@@ -488,18 +576,18 @@ func TestRunTaskAsk(t *testing.T) {
 			})
 			return api.Result{Operation: inv.Operation, Body: body}, nil
 		case 1:
-			if inv.Operation != "task.ask" {
-				t.Fatalf("call 1 = %s; want task.ask", inv.Operation)
+			if inv.Operation != "thread.ask" {
+				t.Fatalf("call 1 = %s; want thread.ask", inv.Operation)
 			}
 			if inv.Request.ExpectedVersion == nil || *inv.Request.ExpectedVersion != 4 {
 				t.Fatalf("expected_version = %v; want 4", inv.Request.ExpectedVersion)
 			}
-			var req api.TaskAskRequest
+			var req api.ThreadAskRequest
 			_ = json.Unmarshal(inv.Request.Input, &req)
-			if req.TaskID != "task-agent-1" || req.Question != "Approve draft?" || req.Assignment != "role/engineer" || len(req.References) != 1 || req.References[0] != "commit=abc123" {
-				t.Fatalf("task.ask req = %+v", req)
+			if req.ThreadID != "task-agent-1" || req.Question != "Approve draft?" || req.Assignment != "role/engineer" || len(req.References) != 1 || req.References[0] != "commit=abc123" {
+				t.Fatalf("thread.ask req = %+v", req)
 			}
-			body, _ := json.Marshal(api.TaskAskResult{QuestionID: "q-9", LifecycleVersion: 5, QuestionVersion: 1})
+			body, _ := json.Marshal(api.ThreadAskResult{QuestionID: "q-9", LifecycleVersion: 5, QuestionVersion: 1})
 			return api.Result{Operation: inv.Operation, Body: body}, nil
 		default:
 			t.Fatalf("unexpected call %d", idx)
@@ -510,12 +598,12 @@ func TestRunTaskAsk(t *testing.T) {
 	cfg := testConfig()
 	cfg.Output = cli.OutputTable
 	code := cli.Run(context.Background(), cfg, []string{
-		"task", "ask", "--question", "Approve draft?", "--to", "role/engineer", "--ref", "commit=abc123",
+		"thread", "ask", "--question", "Approve draft?", "--to", "role/engineer", "--ref", "commit=abc123",
 	}, ports)
 	if code != cli.ExitSuccess {
 		t.Fatalf("task ask exit=%d stderr=%q", code, errOut.String())
 	}
-	for _, want := range []string{"task_id\ttask-agent-1", "question_id\tq-9", "lifecycle_version\t5"} {
+	for _, want := range []string{"thread_id\ttask-agent-1", "question_id\tq-9", "lifecycle_version\t5"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("task ask stdout missing %q:\n%s", want, out.String())
 		}
@@ -681,7 +769,7 @@ func TestRunWatchDeduplicatesUnchangedSnapshots(t *testing.T) {
 func TestRunInspectTableHumanReadable(t *testing.T) {
 	body, _ := json.Marshal(api.ExecutionInspectResult{
 		ExecutionID: "exec-99",
-		TaskID:      "task-9",
+		ThreadID:    "task-9",
 		PipelineID:  "pipeline-1",
 		State:       "running",
 		Version:     3,
@@ -824,7 +912,7 @@ func TestHelpDocumentsTrustedOriginAndTaskInput(t *testing.T) {
 	}
 
 	ports, out, errOut = testPorts(nil)
-	if code := cli.Run(context.Background(), cli.Config{}, []string{"task", "--help"}, ports); code != cli.ExitSuccess {
+	if code := cli.Run(context.Background(), cli.Config{}, []string{"thread", "--help"}, ports); code != cli.ExitSuccess {
 		t.Fatalf("task --help exit=%d stderr=%q", code, errOut.String())
 	}
 	if !strings.Contains(out.String(), "--input") || !strings.Contains(out.String(), "ask") {
@@ -834,16 +922,16 @@ func TestHelpDocumentsTrustedOriginAndTaskInput(t *testing.T) {
 
 // TestInboxFallsBackCleanlyWhenInspectForbidden pins that a pure reviewer
 // without execution.inspect permission still renders the inbox table cleanly
-// with version, task_id, action_id, and full SHA-256 digest.
+// with version, thread_id, action_id, and full SHA-256 digest.
 func TestInboxFallsBackCleanlyWhenInspectForbidden(t *testing.T) {
 	const digest = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 	transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 		switch inv.Operation {
-		case "task.inbox":
-			body, _ := json.Marshal(api.TaskInboxResult{
+		case "thread.inbox":
+			body, _ := json.Marshal(api.ThreadInboxResult{
 				Items: []api.InboxItem{{
 					Kind:        "request",
-					TaskID:      "task-55",
+					ThreadID:    "task-55",
 					ExecutionID: "exec-55",
 					ActionID:    "act-55",
 					Assignment:  "role/reviewer",
@@ -885,16 +973,16 @@ func TestResolveEnvPrecedenceAcrossCommands(t *testing.T) {
 	t.Run("task list resolves project from deps.Env before deps.Login.Environment", func(t *testing.T) {
 		var capturedProject string
 		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
-			var req api.TaskListRequest
+			var req api.ThreadListRequest
 			_ = json.Unmarshal(inv.Request.Input, &req)
 			capturedProject = req.ProjectID
-			body, _ := json.Marshal(api.TaskListResult{Tasks: []api.TaskSummaryView{}})
+			body, _ := json.Marshal(api.ThreadListResult{Threads: []api.ThreadSummaryView{}})
 			return api.Result{Operation: inv.Operation, Body: body}, nil
 		}}
 		ports, _, errOut := testPorts(transport)
 		cfg := testConfig()
 		cfg.Project = ""
-		code := cli.RunWithDeps(context.Background(), cfg, []string{"task", "list"}, ports, cli.CommandDeps{
+		code := cli.RunWithDeps(context.Background(), cfg, []string{"thread", "list"}, ports, cli.CommandDeps{
 			Env: envMap(map[string]string{"KODEMA_PROJECT": "proj-from-env"}),
 			Login: cli.LoginRuntime{
 				Environment: envMap(map[string]string{"KODEMA_PROJECT": "proj-from-login"}),
@@ -908,18 +996,18 @@ func TestResolveEnvPrecedenceAcrossCommands(t *testing.T) {
 		}
 	})
 
-	t.Run("task ask resolves KODEMA_TASK from deps.Env", func(t *testing.T) {
+	t.Run("task ask resolves KODEMA_THREAD from deps.Env", func(t *testing.T) {
 		var capturedTask string
 		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 			switch inv.Operation {
-			case "task.read":
-				body, _ := json.Marshal(api.TaskReadResult{TaskID: "tsk-env-1", LifecycleVersion: 3})
+			case "thread.read":
+				body, _ := json.Marshal(api.ThreadReadResult{ThreadID: "tsk-env-1", LifecycleVersion: 3})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
-			case "task.ask":
-				var req api.TaskAskRequest
+			case "thread.ask":
+				var req api.ThreadAskRequest
 				_ = json.Unmarshal(inv.Request.Input, &req)
-				capturedTask = req.TaskID
-				body, _ := json.Marshal(api.TaskAskResult{LifecycleVersion: 4})
+				capturedTask = req.ThreadID
+				body, _ := json.Marshal(api.ThreadAskResult{LifecycleVersion: 4})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
 			default:
 				t.Fatalf("unexpected op %s", inv.Operation)
@@ -928,15 +1016,15 @@ func TestResolveEnvPrecedenceAcrossCommands(t *testing.T) {
 		}}
 		ports, _, errOut := testPorts(transport)
 		code := cli.RunWithDeps(context.Background(), testConfig(),
-			[]string{"task", "ask", "--question", "proceed?", "--to", "role/reviewer"},
+			[]string{"thread", "ask", "--question", "proceed?", "--to", "role/reviewer"},
 			ports, cli.CommandDeps{
-				Env: envMap(map[string]string{"KODEMA_TASK": "tsk-env-1"}),
+				Env: envMap(map[string]string{"KODEMA_THREAD": "tsk-env-1"}),
 			})
 		if code != cli.ExitSuccess {
 			t.Fatalf("task ask exit=%d stderr=%q", code, errOut.String())
 		}
 		if capturedTask != "tsk-env-1" {
-			t.Fatalf("task_id = %q; want tsk-env-1", capturedTask)
+			t.Fatalf("thread_id = %q; want tsk-env-1", capturedTask)
 		}
 	})
 

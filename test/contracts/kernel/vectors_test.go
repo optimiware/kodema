@@ -342,10 +342,10 @@ func TestCleanupVectors(t *testing.T) {
 func TestSnapshotPresenceVector(t *testing.T) {
 	raw := readVector(t, "snapshot.json")
 	var entries []struct {
-		Name    string `json:"name"`
-		Task    []byte `json:"task"`
-		Present bool   `json:"present"`
-		TaskID  string `json:"task_id"`
+		Name     string `json:"name"`
+		Task     []byte `json:"task"`
+		Present  bool   `json:"present"`
+		ThreadID string `json:"thread_id"`
 	}
 	if err := json.Unmarshal(raw, &entries); err != nil {
 		t.Fatalf("decode snapshot entries: %v", err)
@@ -356,9 +356,9 @@ func TestSnapshotPresenceVector(t *testing.T) {
 
 	for _, entry := range entries {
 		input := definition.SnapshotInput{
-			YAML:   []byte("actions:\n- name: implement\n"),
-			Task:   entry.Task,
-			TaskID: id.TaskID(entry.TaskID),
+			YAML:     []byte("actions:\n- name: implement\n"),
+			Task:     entry.Task,
+			ThreadID: id.ThreadID(entry.ThreadID),
 		}
 		snapshot := definition.NewSnapshot(input)
 
@@ -376,8 +376,8 @@ func TestSnapshotPresenceVector(t *testing.T) {
 		if string(task) != string(entry.Task) {
 			t.Fatalf("%s: snapshot task bytes = %q, want %q", entry.Name, task, entry.Task)
 		}
-		if got := snapshot.TaskID(); got != id.TaskID(entry.TaskID) {
-			t.Fatalf("%s: snapshot task id = %q, want %q", entry.Name, got, entry.TaskID)
+		if got := snapshot.ThreadID(); got != id.ThreadID(entry.ThreadID) {
+			t.Fatalf("%s: snapshot task id = %q, want %q", entry.Name, got, entry.ThreadID)
 		}
 
 		// The accessor returns a copy, so a caller cannot rewrite admitted
@@ -392,7 +392,7 @@ func TestSnapshotPresenceVector(t *testing.T) {
 		}
 
 		// The constructor copies the admission input. A present-empty task
-		// must stay present rather than collapse to task-free.
+		// must stay present rather than collapse to thread-free.
 		if len(entry.Task) > 0 {
 			original := string(entry.Task)
 			entry.Task[0] ^= 0xff

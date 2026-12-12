@@ -110,7 +110,7 @@ func TestPrincipalWhoamiAcrossPrincipalKindsAndZeroMembershipOIDC(t *testing.T) 
 
 	// Running workload / execution principal.
 	execID, _, _ := runningExecution(t, h)
-	installExecutionPrincipal(t, h, execID, authorize.ExecOwnTaskContent, tenancy.Scope{
+	installExecutionPrincipal(t, h, execID, authorize.ExecOwnThreadContent, tenancy.Scope{
 		TenantID:  testTenant,
 		ProjectID: testProject,
 	})
@@ -184,7 +184,7 @@ func TestPrincipalWhoamiAcrossPrincipalKindsAndZeroMembershipOIDC(t *testing.T) 
 }
 
 // TestDiscoveryAndListOperationsEndToEnd exercises project.list, pipeline.list,
-// task.list, resource.binding.list, service.list and secret.metadata.list
+// thread.list, resource.binding.list, service.list and secret.metadata.list
 // including filters, pagination and secret-freedom.
 func TestDiscoveryAndListOperationsEndToEnd(t *testing.T) {
 	h := newHarness(t)
@@ -253,38 +253,38 @@ func TestDiscoveryAndListOperationsEndToEnd(t *testing.T) {
 		t.Fatalf("pipeline.list = %+v; want 2 pipelines", pipes)
 	}
 
-	// 3. task.list with optional status filter.
-	t1Raw, err := h.invokeKey(t, testToken, "task.create", `{"title":"First task"}`, "create-t1", map[string]string{"project": testProject})
+	// 3. thread.list with optional status filter.
+	t1Raw, err := h.invokeKey(t, testToken, "thread.create", `{"title":"First task"}`, "create-t1", map[string]string{"project": testProject})
 	if err != nil {
-		t.Fatalf("task.create 1: %v", err)
+		t.Fatalf("thread.create 1: %v", err)
 	}
-	var t1 api.TaskCreateResult
+	var t1 api.ThreadCreateResult
 	decodeResult(t, t1Raw, &t1)
-	if _, err := h.invokeKey(t, testToken, "task.create", `{"title":"Second task"}`, "create-t2", map[string]string{"project": testProject}); err != nil {
-		t.Fatalf("task.create 2: %v", err)
+	if _, err := h.invokeKey(t, testToken, "thread.create", `{"title":"Second task"}`, "create-t2", map[string]string{"project": testProject}); err != nil {
+		t.Fatalf("thread.create 2: %v", err)
 	}
-	if _, err := h.invokeVersion(t, testToken, "task.cancel", `{}`, t1.LifecycleVersion, map[string]string{"task": t1.TaskID}); err != nil {
-		t.Fatalf("task.cancel: %v", err)
+	if _, err := h.invokeVersion(t, testToken, "thread.cancel", `{}`, t1.LifecycleVersion, map[string]string{"thread": t1.ThreadID}); err != nil {
+		t.Fatalf("thread.cancel: %v", err)
 	}
 
-	allTasksRaw, err := h.invoke(t, testToken, "task.list", `{}`, map[string]string{"project": testProject})
+	allTasksRaw, err := h.invoke(t, testToken, "thread.list", `{}`, map[string]string{"project": testProject})
 	if err != nil {
-		t.Fatalf("task.list all: %v", err)
+		t.Fatalf("thread.list all: %v", err)
 	}
-	var allTasks api.TaskListResult
+	var allTasks api.ThreadListResult
 	decodeResult(t, allTasksRaw, &allTasks)
-	if len(allTasks.Tasks) != 2 {
-		t.Fatalf("task.list all = %+v; want 2 tasks", allTasks)
+	if len(allTasks.Threads) != 2 {
+		t.Fatalf("thread.list all = %+v; want 2 threads", allTasks)
 	}
 
-	openTasksRaw, err := h.invoke(t, testToken, "task.list", `{"status":"open"}`, map[string]string{"project": testProject})
+	openTasksRaw, err := h.invoke(t, testToken, "thread.list", `{"status":"open"}`, map[string]string{"project": testProject})
 	if err != nil {
-		t.Fatalf("task.list open: %v", err)
+		t.Fatalf("thread.list open: %v", err)
 	}
-	var openTasks api.TaskListResult
+	var openTasks api.ThreadListResult
 	decodeResult(t, openTasksRaw, &openTasks)
-	if len(openTasks.Tasks) != 1 || openTasks.Tasks[0].Title != "Second task" || openTasks.Tasks[0].State != "open" {
-		t.Fatalf("task.list open = %+v; want only Second task", openTasks)
+	if len(openTasks.Threads) != 1 || openTasks.Threads[0].Title != "Second task" || openTasks.Threads[0].State != "open" {
+		t.Fatalf("thread.list open = %+v; want only Second task", openTasks)
 	}
 
 	// 4. resource.binding.list with optional kind filter.

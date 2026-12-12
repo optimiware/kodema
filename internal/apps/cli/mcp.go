@@ -291,17 +291,27 @@ func runMCPInstall(ctx context.Context, config Config, args []string, ports Port
 	}
 	sessionPath := strings.TrimSpace(config.SessionFile)
 	credPath := strings.TrimSpace(config.CredentialFile)
-	if deps.ExplicitSessionFile && deps.ExplicitCredentialFile {
-		return usage(ports.Err, "mcp install accepts either --session or --credential-file, not both")
-	}
 	explicitSession := sessionPath != "" && (credPath == "" || !deps.ExplicitCredentialFile)
 	var sessionStatus humanSessionStatus
 	var sessionExpiresAt time.Time
 	if !explicitSession && !deps.ExplicitCredentialFile {
 		sessionStatus, sessionExpiresAt = inspectHumanSession(ctx, config.ServerURL, deps.Login, ports.Now)
 	}
+	authDecision, authErr := ResolveAuthPrecedence(AuthPrecedenceInput{
+		ExplicitCredentialFile:        deps.ExplicitCredentialFile,
+		ExplicitSessionFile:           deps.ExplicitSessionFile || explicitSession,
+		RejectBothExplicitFlags:       deps.ExplicitCredentialFile && deps.ExplicitSessionFile,
+		CredentialFile:                credPath,
+		SessionFile:                   sessionPath,
+		EnvCredentialFile:             credPath,
+		HasReadableSession:            sessionStatus == humanSessionUsable,
+		PreferHumanSessionOverEnvFile: true,
+	})
+	if authErr != nil {
+		return usage(ports.Err, "mcp install accepts either --session or --credential-file, not both")
+	}
 	switch {
-	case explicitSession:
+	case authDecision.Kind == AuthExplicitSession:
 		// Preserve an explicit custom session path; prefer it over an ambient
 		// KODEMA_CREDENTIAL_FILE when --credential-file was not explicitly set.
 		absSessionPath, err := filepath.Abs(sessionPath)
@@ -309,19 +319,19 @@ func runMCPInstall(ctx context.Context, config Config, args []string, ports Port
 			return failure(ports.Err, fmt.Errorf("cannot resolve session file %q: %w", sessionPath, err))
 		}
 		mcpArgs = append(mcpArgs, "--session", absSessionPath)
-	case credPath != "" && !deps.ExplicitCredentialFile && sessionStatus == humanSessionUsable:
+	case authDecision.Kind == AuthDefaultSession && credPath != "" && sessionStatus == humanSessionUsable:
 		// Prefer an already-logged-in unexpired human session over an ambient
 		// KODEMA_CREDENTIAL_FILE (such as env.sh's 24h admin token).
 		if ports.Err != nil {
 			fmt.Fprintf(ports.Err, "note: using existing human session instead of KODEMA_CREDENTIAL_FILE (%s); pass --credential-file explicitly to embed a static token file\n", credPath)
 		}
-	case credPath != "":
+	case authDecision.Kind == AuthExplicitCredentialFile || authDecision.Kind == AuthEnvCredentialFile:
 		if !deps.ExplicitCredentialFile && sessionStatus == humanSessionExpired && ports.Err != nil {
 			fmt.Fprintf(ports.Err, "note: existing human session expired (%s); falling back to KODEMA_CREDENTIAL_FILE (%s) (run 'kodema login' to refresh your human session)\n", formatSessionTime(sessionExpiresAt), credPath)
 		}
-		absCredPath, err := filepath.Abs(credPath)
+		absCredPath, err := filepath.Abs(authDecision.CredentialFile)
 		if err != nil {
-			return failure(ports.Err, fmt.Errorf("cannot resolve credential file %q: %w", credPath, err))
+			return failure(ports.Err, fmt.Errorf("cannot resolve credential file %q: %w", authDecision.CredentialFile, err))
 		}
 		mcpArgs = append(mcpArgs, "--credential-file", absCredPath)
 		warnExpiringCredentialFile(ports.Err, absCredPath, ports.Files)

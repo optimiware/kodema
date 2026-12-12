@@ -2,6 +2,7 @@ package opsapp
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
@@ -9,7 +10,10 @@ import (
 	"github.com/optimiware/kodema/internal/control/identity"
 	shellrequest "github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/resource"
+	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/verify"
+	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 	"github.com/optimiware/kodema/internal/transport/ops"
 )
@@ -38,16 +42,34 @@ func verifyHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
+			var actorWritesWorkRef *bool
+			var decisionWritesWorkRef *bool
+			if resource.Operation(request.Operation) == resource.OperationGitRefUpdate && deps.Scanner != nil {
+				if actionID != "" {
+					actorWritesWorkRef, err = resolveActionWritesWorkRef(verifyCtx, deps.Scanner, call.Scope, actionID)
+					if err != nil {
+						return api.Result{}, err
+					}
+				}
+				if request.DecisionID != "" {
+					decisionWritesWorkRef, err = resolveDecisionWritesWorkRef(verifyCtx, deps.Scanner, call.Scope, request.DecisionID)
+					if err != nil {
+						return api.Result{}, err
+					}
+				}
+			}
 			record, err := deps.Verifier.Verify(verifyCtx, verify.Attempt{
-				Scope:      call.Scope,
-				Service:    call.Principal,
-				Credential: request.ActorCredential,
-				ResourceID: resource.ResourceID(request.ResourceID),
-				Operation:  resource.Operation(request.Operation),
-				Subject:    verifySubject(request.Subject),
-				Approval:   approval,
-				DecisionID: id.DecisionID(request.DecisionID),
-				ActionID:   actionID,
+				Scope:                 call.Scope,
+				Service:               call.Principal,
+				Credential:            request.ActorCredential,
+				ResourceID:            resource.ResourceID(request.ResourceID),
+				Operation:             resource.Operation(request.Operation),
+				Subject:               verifySubject(request.Subject),
+				Approval:              approval,
+				DecisionID:            id.DecisionID(request.DecisionID),
+				ActionID:              actionID,
+				ActorWritesWorkRef:    actorWritesWorkRef,
+				DecisionWritesWorkRef: decisionWritesWorkRef,
 			})
 			if err != nil {
 				return api.Result{}, err
@@ -113,4 +135,86 @@ func parseApproval(value string) (shellrequest.Assignment, error) {
 		return shellrequest.Assignment{}, nil
 	}
 	return shellrequest.ParseAssignment(value)
+}
+
+func resolveActionWritesWorkRef(ctx context.Context, scanner store.Scanner, scope tenancy.Scope, actionID id.ActionID) (*bool, error) {
+	if scanner == nil || actionID == "" {
+		return nil, nil
+	}
+	page, err := scanner.Query(ctx, scope, store.ScanQuery{
+		Table:   "actions",
+		Equals:  map[string]any{"id": string(actionID)},
+		OrderBy: []store.Order{{Column: "id"}},
+		Limit:   1,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(page.Rows) == 0 {
+		return nil, nil
+	}
+	execID, _ := page.Rows[0].Values["execution_id"].(string)
+	if execID == "" {
+		return nil, nil
+	}
+	return resolveExecutionWritesWorkRef(ctx, scanner, scope, execID)
+}
+
+func resolveDecisionWritesWorkRef(ctx context.Context, scanner store.Scanner, scope tenancy.Scope, decisionID string) (*bool, error) {
+	if scanner == nil || decisionID == "" {
+		return nil, nil
+	}
+	page, err := scanner.Query(ctx, scope, store.ScanQuery{
+		Table:   store.ApprovalDecisionsTable,
+		Equals:  map[string]any{"id": decisionID},
+		OrderBy: []store.Order{{Column: "id"}},
+		Limit:   1,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(page.Rows) == 0 {
+		return nil, nil
+	}
+	execID, _ := page.Rows[0].Values["execution_id"].(string)
+	if execID == "" {
+		return nil, nil
+	}
+	return resolveExecutionWritesWorkRef(ctx, scanner, scope, execID)
+}
+
+func resolveExecutionWritesWorkRef(ctx context.Context, scanner store.Scanner, scope tenancy.Scope, executionID string) (*bool, error) {
+	if scanner == nil || executionID == "" {
+		return nil, nil
+	}
+	page, err := scanner.Query(ctx, scope, store.ScanQuery{
+		Table:   "executions",
+		Equals:  map[string]any{"id": executionID},
+		OrderBy: []store.Order{{Column: "id"}},
+		Limit:   1,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(page.Rows) == 0 {
+		return nil, nil
+	}
+	raw, _ := page.Rows[0].Values["snapshot"].([]byte)
+	if len(raw) == 0 {
+		allowed := true
+		return &allowed, nil
+	}
+	var doc struct {
+		Snapshot struct {
+			WritesWorkRef *bool `json:"writes_work_ref"`
+		} `json:"snapshot"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fault.Wrap(fault.InternalFailure, "execution snapshot is malformed", err)
+	}
+	allowed := true
+	if doc.Snapshot.WritesWorkRef != nil {
+		allowed = *doc.Snapshot.WritesWorkRef
+	}
+	return &allowed, nil
 }

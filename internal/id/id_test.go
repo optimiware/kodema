@@ -14,7 +14,7 @@ func TestIDsAreDistinctNamedTypes(t *testing.T) {
 	values := []any{
 		ExecutionID(""),
 		ActionID(""),
-		TaskID(""),
+		ThreadID(""),
 		TenantID(""),
 		ProjectID(""),
 		PrincipalID(""),
@@ -61,7 +61,7 @@ func idParsers() []idParser {
 	return []idParser{
 		{"execution", func(s string) (string, error) { v, err := ParseExecutionID(s); return string(v), err }},
 		{"action", func(s string) (string, error) { v, err := ParseActionID(s); return string(v), err }},
-		{"task", func(s string) (string, error) { v, err := ParseTaskID(s); return string(v), err }},
+		{"task", func(s string) (string, error) { v, err := ParseThreadID(s); return string(v), err }},
 		{"tenant", func(s string) (string, error) { v, err := ParseTenantID(s); return string(v), err }},
 		{"project", func(s string) (string, error) { v, err := ParseProjectID(s); return string(v), err }},
 		{"principal", func(s string) (string, error) { v, err := ParsePrincipalID(s); return string(v), err }},

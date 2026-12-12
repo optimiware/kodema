@@ -117,8 +117,8 @@ func TestDefaultDepsRouteEveryCommandToItsOwnEntry(t *testing.T) {
 		{
 			name: "agent reaches the agent entry",
 			args: []string{"agent"},
-			env:  []string{"KODEMA_TASK", "KODEMA_EXECUTION", "KODEMA_MODEL", "KODEMA_PROJECT", "KODEMA_CHECKPOINT_DIR"},
-			want: "agent requires --task, --execution, --model and at least one --message",
+			env:  []string{"KODEMA_THREAD", "KODEMA_EXECUTION", "KODEMA_MODEL", "KODEMA_PROJECT", "KODEMA_CHECKPOINT_DIR"},
+			want: "agent requires --thread, --execution, --model and at least one --message",
 		},
 		{
 			name: "services reaches the services entry",

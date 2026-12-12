@@ -179,8 +179,8 @@ func TestPipelineStartVersionOnlyAppliesToStoredSelection(t *testing.T) {
 // schema names.
 func TestPipelineStartAlternateRouteInventory(t *testing.T) {
 	canonical := api.Routes()
-	if len(canonical) != 66 {
-		t.Fatalf("api.Routes() has %d rows; want the 66 canonical operations", len(canonical))
+	if len(canonical) != 74 {
+		t.Fatalf("api.Routes() has %d rows; want the 74 canonical operations", len(canonical))
 	}
 	route, ok := api.LookupRoute("pipeline.start")
 	if !ok {
@@ -191,8 +191,8 @@ func TestPipelineStartAlternateRouteInventory(t *testing.T) {
 	}
 
 	alternates := api.AlternateRoutes()
-	if len(alternates) != 8 {
-		t.Fatalf("api.AlternateRoutes() has %d rows; want 8", len(alternates))
+	if len(alternates) != 12 {
+		t.Fatalf("api.AlternateRoutes() has %d rows; want 12", len(alternates))
 	}
 	alternate := alternates[0]
 	if alternate.Operation != "pipeline.start" ||
@@ -423,7 +423,7 @@ func TestPipelineStartSchemaOneOf(t *testing.T) {
 	}
 
 	// The oneOf is specific to the YAML-capable start operation.
-	for _, operation := range []string{"pipeline.apply", "task.create"} {
+	for _, operation := range []string{"pipeline.apply", "thread.create"} {
 		other := inputSchemaObject(t, operation)
 		otherProperties := schemaObject(t, other["properties"], operation+" properties")
 		otherInput := schemaObject(t, otherProperties["input"], operation+" input")
@@ -590,7 +590,7 @@ func TestYAMLEnvelopeBounds(t *testing.T) {
 			t.Errorf("MaxEnvelopeBytes(%q) = %d; want %d", operation, got, api.MaxYAMLRequestBytes)
 		}
 	}
-	for _, operation := range []string{"task.create", "execution.inspect", "pipeline.read", "pipeline.delete"} {
+	for _, operation := range []string{"thread.create", "execution.inspect", "pipeline.read", "pipeline.delete"} {
 		if got := api.MaxEnvelopeBytes(operation); got != api.MaxRequestBytes {
 			t.Errorf("MaxEnvelopeBytes(%q) = %d; want the unchanged %d", operation, got, api.MaxRequestBytes)
 		}
@@ -618,7 +618,7 @@ func TestYAMLEnvelopeBounds(t *testing.T) {
 	if _, err := api.DecodeOperationRequest("pipeline.apply", envelope); err != nil {
 		t.Fatalf("pipeline.apply envelope refused: %v", err)
 	}
-	if _, err := api.DecodeOperationRequest("task.create", envelope); err == nil {
+	if _, err := api.DecodeOperationRequest("thread.create", envelope); err == nil {
 		t.Error("a non-YAML operation accepted an envelope above 1 MiB")
 	}
 
@@ -742,22 +742,22 @@ func TestYAMLEnvelopeBoundsMCP(t *testing.T) {
 	// The same oversized body naming a non-YAML operation keeps the 1 MiB
 	// default.
 	taskArguments, err := json.Marshal(api.Request{
-		Input: mustMarshal(t, api.TaskCreateRequest{Title: strings.Repeat("t", api.MaxInlineYAMLBytes)}),
+		Input: mustMarshal(t, api.ThreadCreateRequest{Title: strings.Repeat("t", api.MaxInlineYAMLBytes)}),
 	})
 	if err != nil {
-		t.Fatalf("marshal task.create arguments: %v", err)
+		t.Fatalf("marshal thread.create arguments: %v", err)
 	}
 	taskBody, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
 		"method":  api.MCPMethodToolsCall,
-		"params":  api.MCPToolsCallParams{Name: "task.create", Arguments: taskArguments},
+		"params":  api.MCPToolsCallParams{Name: "thread.create", Arguments: taskArguments},
 	})
 	if err != nil {
-		t.Fatalf("marshal task.create MCP body: %v", err)
+		t.Fatalf("marshal thread.create MCP body: %v", err)
 	}
 	requireInvalidInput(t, decodeMCPCallError(api.DecodeMCPToolsCall(taskBody)),
-		"MCP task.create body above the default envelope")
+		"MCP thread.create body above the default envelope")
 
 	// Above the YAML-operation bound the MCP call is refused as well.
 	oversized := mcpStartCall(t, bytes.Repeat([]byte("p"), api.MaxInlineYAMLBytes*3/2))

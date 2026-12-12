@@ -55,8 +55,8 @@ func TestDeliveryRecordsPublishedDigestAndRunsExactBytes(t *testing.T) {
 				Timeout: deliveryActionTimeout,
 				Outputs: []string{"image"},
 				Commands: []string{
-					`test ! -e /kodema/task.json`,
-					`test -z "${KODEMA_TASK:-}"`,
+					`test ! -e /kodema/thread.json`,
+					`test -z "${KODEMA_THREAD:-}"`,
 					"IMAGE='" + published.Pinned + "'",
 					deliverySubmitScript("image", "IMAGE"),
 				},

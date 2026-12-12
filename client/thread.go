@@ -22,7 +22,7 @@ import (
 // ThreadPublishOptions configures one thread room frame publication.
 type ThreadPublishOptions struct {
 	ProjectID string
-	TaskID    string
+	ThreadID  string
 	Ephemeral bool
 	Request   api.ThreadPublishRequest
 }
@@ -30,12 +30,12 @@ type ThreadPublishOptions struct {
 // ThreadStreamRequest selects one task's live thread room SSE stream.
 type ThreadStreamRequest struct {
 	ProjectID   string
-	TaskID      string
+	ThreadID    string
 	AfterSeq    uint64
 	IncludeLive bool
 }
 
-// ThreadStreamEvent is one decoded SSE event from GET /api/v1/projects/{project}/tasks/{task}/thread/stream.
+// ThreadStreamEvent is one decoded SSE event from GET /api/v1/projects/{project}/threads/{thread}/stream.
 type ThreadStreamEvent struct {
 	Type     string                       // api.ThreadSSEEventFrame | Live | CaughtUp | Settled | LiveOverflow
 	Frame    *api.ThreadFrame             // set when Type == api.ThreadSSEEventFrame
@@ -76,7 +76,7 @@ var (
 )
 
 // PublishThreadFrame publishes one durable room frame or ephemeral live frame to
-// POST /api/v1/projects/{project}/tasks/{task}/thread (with ?ephemeral=true when
+// POST /api/v1/projects/{project}/threads/{thread}/frames (with ?ephemeral=true when
 // opts.Ephemeral is set).
 //
 // Transient dependency failures (network errors or HTTP 503 dependency_unavailable)
@@ -168,7 +168,7 @@ func (transport *HTTPTransport) prepareThreadPublish(opts ThreadPublishOptions) 
 	if transport == nil {
 		return nil, nil, fault.New(fault.InvalidInput, "the HTTP transport is nil")
 	}
-	path, err := api.TaskThreadPath(opts.ProjectID, opts.TaskID)
+	path, err := api.ThreadFramesPath(opts.ProjectID, opts.ThreadID)
 	if err != nil {
 		return nil, nil, fault.New(fault.InvalidInput, publicMessage(err))
 	}
@@ -231,7 +231,7 @@ func (transport *HTTPTransport) decodeThreadPublishResponse(response *http.Respo
 	return result, nil
 }
 
-// StreamThread connects to GET /api/v1/projects/{project}/tasks/{task}/thread/stream
+// StreamThread connects to GET /api/v1/projects/{project}/threads/{thread}/stream
 // and returns a sequence-resuming, deduplicating ThreadStream.
 //
 // Authentication, authorization, scope visibility, and parameter errors fail
@@ -253,7 +253,7 @@ func (transport *HTTPTransport) StreamThread(ctx context.Context, request Thread
 	if transport == nil {
 		return nil, fault.New(fault.InvalidInput, "the HTTP transport is nil")
 	}
-	path, err := api.TaskThreadStreamPath(request.ProjectID, request.TaskID)
+	path, err := api.ThreadStreamPath(request.ProjectID, request.ThreadID)
 	if err != nil {
 		return nil, fault.New(fault.InvalidInput, publicMessage(err))
 	}
@@ -744,55 +744,15 @@ func (stream *httpThreadStream) Next(ctx context.Context) (ThreadStreamEvent, er
 }
 
 func readNextThreadSSEEvent(scanner *bufio.Scanner, onSeq func(string)) (ThreadStreamEvent, bool, error) {
-	var (
-		eventID   string
-		eventType string
-		dataLines []string
-	)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			if len(dataLines) == 0 {
-				if eventID != "" && onSeq != nil {
-					onSeq(eventID)
-				}
-				eventID = ""
-				eventType = ""
-				continue
-			}
-			payload := strings.Join(dataLines, "\n")
-			evt, err := decodeThreadSSEEvent(eventType, eventID, payload)
-			if err != nil {
-				return ThreadStreamEvent{}, false, err
-			}
-			return evt, true, nil
-		}
-		if strings.HasPrefix(line, ":") {
-			// SSE comment / keepalive frame.
-			continue
-		}
-		field, value, found := strings.Cut(line, ":")
-		if !found {
-			field = line
-			value = ""
-		} else if strings.HasPrefix(value, " ") {
-			value = value[1:]
-		}
-		switch field {
-		case "id":
-			if !strings.ContainsRune(value, 0) {
-				eventID = value
-			}
-		case "event":
-			eventType = value
-		case "data":
-			dataLines = append(dataLines, value)
-		}
+	frame, ok, err := readNextSSEFrame(scanner, onSeq)
+	if err != nil || !ok {
+		return ThreadStreamEvent{}, ok, err
 	}
-	if err := scanner.Err(); err != nil {
+	evt, err := decodeThreadSSEEvent(frame.eventType, frame.id, frame.payload)
+	if err != nil {
 		return ThreadStreamEvent{}, false, err
 	}
-	return ThreadStreamEvent{}, false, nil
+	return evt, true, nil
 }
 
 func decodeThreadSSEEvent(eventType, eventID, payload string) (ThreadStreamEvent, error) {

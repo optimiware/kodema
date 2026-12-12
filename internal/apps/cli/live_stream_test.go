@@ -81,7 +81,7 @@ func TestRunEventsOnceDecodesBase64JSONTableAndJSON(t *testing.T) {
 			Events: []api.Event{
 				{
 					ID:        "evt-1",
-					Type:      "task.created",
+					Type:      "thread.created",
 					Source:    api.EventSource{Kind: "shell", PrincipalID: "human-1"},
 					At:        now,
 					Scope:     api.EventScope{TenantID: "t1", ProjectID: "proj-1"},
@@ -112,7 +112,7 @@ func TestRunEventsOnceDecodesBase64JSONTableAndJSON(t *testing.T) {
 		cfg.Output = cli.OutputTable
 		code := cli.Run(context.Background(), cfg, []string{
 			"events", "--project", "proj-1",
-			"--type", "task.created", "--type", "resource.verified",
+			"--type", "thread.created", "--type", "resource.verified",
 			"--since", sinceCur, "--limit", "25",
 		}, ports)
 		if code != cli.ExitSuccess {
@@ -122,8 +122,8 @@ func TestRunEventsOnceDecodesBase64JSONTableAndJSON(t *testing.T) {
 			t.Fatalf("event.read req = %+v", seenReq)
 		}
 		text := out.String()
-		if !strings.Contains(text, "task.created") || !strings.Contains(text, "Ship SSE") {
-			t.Fatalf("table output missing decoded task.created data:\n%s", text)
+		if !strings.Contains(text, "thread.created") || !strings.Contains(text, "Ship SSE") {
+			t.Fatalf("table output missing decoded thread.created data:\n%s", text)
 		}
 		if !strings.Contains(text, "resource.verified (git.ref.updated)") || !strings.Contains(text, "refs/heads/main") {
 			t.Fatalf("table output missing report_type/data:\n%s", text)
@@ -170,9 +170,9 @@ func TestRunEventsFollowStreamsNDJSONAndDeduplicates(t *testing.T) {
 		streamFn: func(_ context.Context, req client.EventStreamRequest) (client.EventStream, error) {
 			gotStreamReq = req
 			s := newChanEventStream(
-				api.StreamEvent{ID: "e1", Cursor: cur1, Sequence: 1, Type: "task.created", At: now, SubjectID: "task-1", Data: json.RawMessage(`{"title":"First"}`)},
+				api.StreamEvent{ID: "e1", Cursor: cur1, Sequence: 1, Type: "thread.created", At: now, SubjectID: "task-1", Data: json.RawMessage(`{"title":"First"}`)},
 				// Duplicate of e1 must be dropped cleanly.
-				api.StreamEvent{ID: "e1", Cursor: cur1, Sequence: 1, Type: "task.created", At: now, SubjectID: "task-1", Data: json.RawMessage(`{"title":"First"}`)},
+				api.StreamEvent{ID: "e1", Cursor: cur1, Sequence: 1, Type: "thread.created", At: now, SubjectID: "task-1", Data: json.RawMessage(`{"title":"First"}`)},
 				api.StreamEvent{ID: "e2", Cursor: cur2, Sequence: 2, Type: "execution.queued", At: now.Add(time.Second), SubjectID: "exec-1", Data: json.RawMessage(`{"state":"queued"}`)},
 			)
 			close(s.ch)
@@ -183,7 +183,7 @@ func TestRunEventsFollowStreamsNDJSONAndDeduplicates(t *testing.T) {
 	ports, out, errOut := testPorts(tr)
 	cfg := testConfig()
 	code := cli.Run(context.Background(), cfg, []string{
-		"events", "--project", "proj-1", "--type", "task.created,execution.queued", "--follow", "--output", "json",
+		"events", "--project", "proj-1", "--type", "thread.created,execution.queued", "--follow", "--output", "json",
 	}, ports)
 	if code != cli.ExitSuccess {
 		t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
@@ -222,14 +222,14 @@ func TestRunWatchProjectLiveAndUntilRequest(t *testing.T) {
 		tr := &streamingScriptedTransport{
 			scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 				switch inv.Operation {
-				case "task.list":
-					body, _ := json.Marshal(api.TaskListResult{Tasks: []api.TaskSummaryView{{TaskID: "task-1", State: "open", Title: "Deploy"}}})
+				case "thread.list":
+					body, _ := json.Marshal(api.ThreadListResult{Threads: []api.ThreadSummaryView{{ThreadID: "task-1", State: "open", Title: "Deploy"}}})
 					return api.Result{Operation: inv.Operation, Body: body}, nil
 				case "execution.list":
-					body, _ := json.Marshal(api.ExecutionListResult{Executions: []api.ExecutionSummary{{ExecutionID: "exec-1", State: "running", TaskID: "task-1"}}})
+					body, _ := json.Marshal(api.ExecutionListResult{Executions: []api.ExecutionSummary{{ExecutionID: "exec-1", State: "running", ThreadID: "task-1"}}})
 					return api.Result{Operation: inv.Operation, Body: body}, nil
-				case "task.inbox":
-					body, _ := json.Marshal(api.TaskInboxResult{Items: []api.InboxItem{{
+				case "thread.inbox":
+					body, _ := json.Marshal(api.ThreadInboxResult{Items: []api.InboxItem{{
 						Kind: "request", ExecutionID: "exec-1", ActionID: "act-req", Version: 1, Assignment: "role/reviewer",
 					}}})
 					return api.Result{Operation: inv.Operation, Body: body}, nil
@@ -270,13 +270,13 @@ func TestRunWatchProjectLiveAndUntilRequest(t *testing.T) {
 		tr := &streamingScriptedTransport{
 			scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 				switch inv.Operation {
-				case "task.list":
-					body, _ := json.Marshal(api.TaskListResult{Tasks: []api.TaskSummaryView{}})
+				case "thread.list":
+					body, _ := json.Marshal(api.ThreadListResult{Threads: []api.ThreadSummaryView{}})
 					return api.Result{Operation: inv.Operation, Body: body}, nil
 				case "execution.list":
 					body, _ := json.Marshal(api.ExecutionListResult{Executions: []api.ExecutionSummary{}})
 					return api.Result{Operation: inv.Operation, Body: body}, nil
-				case "task.inbox":
+				case "thread.inbox":
 					mu.Lock()
 					inboxCalls++
 					call := inboxCalls
@@ -288,10 +288,10 @@ func TestRunWatchProjectLiveAndUntilRequest(t *testing.T) {
 					var items []api.InboxItem
 					if ready {
 						items = []api.InboxItem{{
-							Kind: "waiting_task", TaskID: "task-9", Version: 2, Question: "Proceed with cutover?", Assignment: "role/engineer",
+							Kind: "waiting_thread", ThreadID: "task-9", Version: 2, Question: "Proceed with cutover?", Assignment: "role/engineer",
 						}}
 					}
-					body, _ := json.Marshal(api.TaskInboxResult{Items: items})
+					body, _ := json.Marshal(api.ThreadInboxResult{Items: items})
 					return api.Result{Operation: inv.Operation, Body: body}, nil
 				default:
 					t.Fatalf("unexpected operation %s", inv.Operation)
@@ -304,12 +304,12 @@ func TestRunWatchProjectLiveAndUntilRequest(t *testing.T) {
 				}
 				go func() {
 					<-t2Done
-					// First send an unrelated event, then make inbox ready and emit task.question.
+					// First send an unrelated event, then make inbox ready and emit thread.question.
 					stream.ch <- api.StreamEvent{ID: "e1", Sequence: 1, Type: "execution.started", At: now, SubjectID: "exec-9"}
 					mu.Lock()
 					requestLive = true
 					mu.Unlock()
-					stream.ch <- api.StreamEvent{ID: "e2", Sequence: 2, Type: "task.question", At: now.Add(time.Second), SubjectID: "task-9", Data: json.RawMessage(`{"question":"Proceed with cutover?"}`)}
+					stream.ch <- api.StreamEvent{ID: "e2", Sequence: 2, Type: "thread.question", At: now.Add(time.Second), SubjectID: "task-9", Data: json.RawMessage(`{"question":"Proceed with cutover?"}`)}
 				}()
 				return stream, nil
 			},
@@ -347,8 +347,8 @@ func TestRunInboxWaitImmediateDelayedStaleAndCancel(t *testing.T) {
 		tr := &streamingScriptedTransport{
 			scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 				switch inv.Operation {
-				case "task.inbox":
-					body, _ := json.Marshal(api.TaskInboxResult{Items: []api.InboxItem{{
+				case "thread.inbox":
+					body, _ := json.Marshal(api.ThreadInboxResult{Items: []api.InboxItem{{
 						Kind:             "request",
 						ExecutionID:      "exec-1",
 						ActionID:         "act-1",
@@ -359,7 +359,7 @@ func TestRunInboxWaitImmediateDelayedStaleAndCancel(t *testing.T) {
 					}}})
 					return api.Result{Operation: inv.Operation, Body: body}, nil
 				case "execution.inspect":
-					body, _ := json.Marshal(map[string]any{"execution_id": "exec-1", "task_id": "task-1"})
+					body, _ := json.Marshal(map[string]any{"execution_id": "exec-1", "thread_id": "task-1"})
 					return api.Result{Operation: inv.Operation, Body: body}, nil
 				default:
 					t.Fatalf("unexpected op %s", inv.Operation)
@@ -391,7 +391,7 @@ func TestRunInboxWaitImmediateDelayedStaleAndCancel(t *testing.T) {
 		if code := cli.Run(context.Background(), cfg, []string{"inbox", "--project", "proj-1", "--wait", "--output", "json"}, portsJSON); code != cli.ExitSuccess {
 			t.Fatalf("json exit = %d; stderr=%q", code, errJSON.String())
 		}
-		var parsed api.TaskInboxResult
+		var parsed api.ThreadInboxResult
 		if err := json.Unmarshal(outJSON.Bytes(), &parsed); err != nil || len(parsed.Items) != 1 || !parsed.Items[0].Stale {
 			t.Fatalf("json inbox = %q (%v)", outJSON.String(), err)
 		}
@@ -408,7 +408,7 @@ func TestRunInboxWaitImmediateDelayedStaleAndCancel(t *testing.T) {
 		stream := newChanEventStream()
 		tr := &streamingScriptedTransport{
 			scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
-				if inv.Operation != "task.inbox" {
+				if inv.Operation != "thread.inbox" {
 					t.Fatalf("unexpected op %s", inv.Operation)
 				}
 				mu.Lock()
@@ -421,9 +421,9 @@ func TestRunInboxWaitImmediateDelayedStaleAndCancel(t *testing.T) {
 				}
 				var items []api.InboxItem
 				if r {
-					items = []api.InboxItem{{Kind: "failed_task", TaskID: "task-fail", Version: 3}}
+					items = []api.InboxItem{{Kind: "failed_thread", ThreadID: "task-fail", Version: 3}}
 				}
-				body, _ := json.Marshal(api.TaskInboxResult{Items: items})
+				body, _ := json.Marshal(api.ThreadInboxResult{Items: items})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
 			}},
 			streamFn: func(_ context.Context, _ client.EventStreamRequest) (client.EventStream, error) {
@@ -443,8 +443,8 @@ func TestRunInboxWaitImmediateDelayedStaleAndCancel(t *testing.T) {
 		if code := cli.Run(context.Background(), cfg, []string{"inbox", "--project", "proj-1", "--wait", "--output", "json"}, ports); code != cli.ExitSuccess {
 			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
 		}
-		var parsed api.TaskInboxResult
-		if err := json.Unmarshal(out.Bytes(), &parsed); err != nil || len(parsed.Items) != 1 || parsed.Items[0].TaskID != "task-fail" {
+		var parsed api.ThreadInboxResult
+		if err := json.Unmarshal(out.Bytes(), &parsed); err != nil || len(parsed.Items) != 1 || parsed.Items[0].ThreadID != "task-fail" {
 			t.Fatalf("json output = %q (%v)", out.String(), err)
 		}
 	})
@@ -454,7 +454,7 @@ func TestRunInboxWaitImmediateDelayedStaleAndCancel(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		tr := &streamingScriptedTransport{
 			scriptedTransport: &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
-				body, _ := json.Marshal(api.TaskInboxResult{Items: []api.InboxItem{}})
+				body, _ := json.Marshal(api.ThreadInboxResult{Items: []api.InboxItem{}})
 				return api.Result{Operation: inv.Operation, Body: body}, nil
 			}},
 			streamFn: func(_ context.Context, _ client.EventStreamRequest) (client.EventStream, error) {

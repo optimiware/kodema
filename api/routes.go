@@ -65,21 +65,31 @@ var routeSpecs = []routeSpec{
 	{"service.credential.revoke", MethodDelete, "/api/v1/services/{service}/credentials"},
 
 	// Tasks and conversation handoffs.
-	{"task.create", MethodPost, "/api/v1/projects/{project}/tasks"},
-	{"task.read", MethodGet, "/api/v1/tasks/{task}"},
-	{"task.list", MethodGet, "/api/v1/projects/{project}/tasks"},
-	{"task.edit", MethodPatch, "/api/v1/tasks/{task}"},
-	{"task.comment", MethodPost, "/api/v1/tasks/{task}/comments"},
-	{"task.select_pipeline", MethodPut, "/api/v1/tasks/{task}/pipeline"},
-	{"task.start", MethodPost, "/api/v1/tasks/{task}/start"},
-	{"task.restart", MethodPost, "/api/v1/tasks/{task}/restart"},
-	{"task.create_and_start", MethodPost, "/api/v1/projects/{project}/tasks/create-and-start"},
-	{"task.ask", MethodPost, "/api/v1/tasks/{task}/ask"},
-	{"task.reply", MethodPost, "/api/v1/tasks/{task}/reply"},
-	{"task.cancel", MethodPost, "/api/v1/tasks/{task}/cancel"},
-	{"task.complete", MethodPost, "/api/v1/tasks/{task}/complete"},
-	{"task.history", MethodGet, "/api/v1/tasks/{task}/history"},
-	{"task.inbox", MethodGet, "/api/v1/projects/{project}/inbox"},
+	{"thread.create", MethodPost, "/api/v1/projects/{project}/threads"},
+	{"thread.read", MethodGet, "/api/v1/threads/{thread}"},
+	{"thread.list", MethodGet, "/api/v1/projects/{project}/threads"},
+	{"thread.edit", MethodPatch, "/api/v1/threads/{thread}"},
+	{"thread.comment", MethodPost, "/api/v1/threads/{thread}/comments"},
+	{"thread.select_pipeline", MethodPut, "/api/v1/threads/{thread}/pipeline"},
+	{"thread.start", MethodPost, "/api/v1/threads/{thread}/start"},
+	{"thread.restart", MethodPost, "/api/v1/threads/{thread}/restart"},
+	{"thread.create_and_start", MethodPost, "/api/v1/projects/{project}/threads/create-and-start"},
+	{"thread.ask", MethodPost, "/api/v1/threads/{thread}/ask"},
+	{"thread.reply", MethodPost, "/api/v1/threads/{thread}/reply"},
+	{"thread.cancel", MethodPost, "/api/v1/threads/{thread}/cancel"},
+	{"thread.complete", MethodPost, "/api/v1/threads/{thread}/complete"},
+	{"thread.history", MethodGet, "/api/v1/threads/{thread}/history"},
+	{"thread.inbox", MethodGet, "/api/v1/projects/{project}/inbox"},
+
+	// Disposable read-only agent turns rooted in threads.
+	{"turn.list", MethodGet, "/api/v1/threads/{thread}/turns"},
+	{"turn.read", MethodGet, "/api/v1/turns/{turn}"},
+	{"turn.claim", MethodPost, "/api/v1/turns/{turn}/claim"},
+	{"turn.heartbeat", MethodPost, "/api/v1/turns/{turn}/heartbeat"},
+	{"turn.complete", MethodPost, "/api/v1/turns/{turn}/complete"},
+	{"turn.fail", MethodPost, "/api/v1/turns/{turn}/fail"},
+	{"turn.cancel", MethodPost, "/api/v1/turns/{turn}/cancel"},
+	{"turn.control", MethodPost, "/api/v1/turns/{turn}/control"},
 
 	// Executions, outputs, request resolution and retained logs.
 	{"execution.inspect", MethodGet, "/api/v1/executions/{execution}"},
@@ -112,7 +122,7 @@ var routeSpecs = []routeSpec{
 // operation name, MCP tool and schema names, and api.Routes() stays exactly the
 // 66 canonical operations.
 var alternateRouteSpecs = []routeSpec{
-	// pipeline.start accepts inline YAML on a task-free executions route; the
+	// pipeline.start accepts inline YAML on a thread-free executions route; the
 	// canonical stored-pipeline route is unchanged.
 	{"pipeline.start", MethodPost, "/api/v1/projects/{project}/executions"},
 	// project.create and project.list default tenant_id from the authenticated
@@ -128,6 +138,11 @@ var alternateRouteSpecs = []routeSpec{
 	// creating or listing tenant-scoped service accounts.
 	{"service.create", MethodPost, "/api/v1/services"},
 	{"service.list", MethodGet, "/api/v1/services"},
+	// secret.* omit the project path segment when managing tenant-wide secrets.
+	{"secret.metadata.list", MethodGet, "/api/v1/secrets"},
+	{"secret.metadata.read", MethodGet, "/api/v1/secrets/{secret}"},
+	{"secret.write", MethodPut, "/api/v1/secrets/{secret}"},
+	{"secret.delete", MethodDelete, "/api/v1/secrets/{secret}"},
 }
 
 // routes is the derived immutable canonical route table.
@@ -183,8 +198,8 @@ func buildRoutes(specs []routeSpec) []Route {
 }
 
 // MCPToolOperationName resolves either an advertised underscore MCP tool name
-// (such as "task_create_and_start") or a canonical dotted operation name (such
-// as "task.create_and_start") to the canonical operation name. Unknown and
+// (such as "thread_create_and_start") or a canonical dotted operation name (such
+// as "thread.create_and_start") to the canonical operation name. Unknown and
 // empty names report false.
 func MCPToolOperationName(name string) (string, bool) {
 	operation, ok := mcpToolOperations[name]

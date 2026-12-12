@@ -8,8 +8,8 @@ import (
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
@@ -180,19 +180,19 @@ func TestTaskWritePortsRefuseRevokedMembership(t *testing.T) {
 			name:  "create",
 			setup: func(*fixture, tenancy.Scope) {},
 			apply: func(t *testing.T, f *fixture, scope tenancy.Scope) error {
-				unit := task.CreateUnit{
-					Owner: scope, TaskID: testTask, Title: "Fix the build", Initiator: testPrincipal, At: testNow,
-					Receipt: f.receipt("task.create", "auth-create", contentHashA),
-					Audit:   []event.Audit{f.audit(scope, "task.create")},
+				unit := thread.CreateUnit{
+					Owner: scope, ThreadID: testTask, Title: "Fix the build", Initiator: testPrincipal, At: testNow,
+					Receipt: f.receipt("thread.create", "auth-create", contentHashA),
+					Audit:   []event.Audit{f.audit(scope, "thread.create")},
 					Events:  []event.Envelope{f.event(scope, string(testTask), 1)},
 				}
-				unit.Authority = []authorize.AuthorityRead{membershipRead(scope, "task.create", testPrincipal, engineerRequires())}
+				unit.Authority = []authorize.AuthorityRead{membershipRead(scope, "thread.create", testPrincipal, engineerRequires())}
 				f.setMembershipRoles(t, scope, "membership-1", 1, tenancy.RoleViewer)
-				_, err := f.task.Create(context.Background(), unit)
+				_, err := f.thread.Create(context.Background(), unit)
 				return err
 			},
 			check: func(t *testing.T, f *fixture, scope tenancy.Scope) {
-				if _, ok := f.storedRow(t, scope, "tasks", string(testTask)); ok {
+				if _, ok := f.storedRow(t, scope, "threads", string(testTask)); ok {
 					t.Fatal("a refused create committed a task row")
 				}
 			},
@@ -204,10 +204,10 @@ func TestTaskWritePortsRefuseRevokedMembership(t *testing.T) {
 				f.createTask(t, scope, testTask)
 			},
 			apply: func(t *testing.T, f *fixture, scope tenancy.Scope) error {
-				unit := f.startUnit(scope, testTask, testExecution, 1, 1, f.receipt("task.start", "auth-start", contentHashA))
-				unit.Authority = []authorize.AuthorityRead{membershipRead(scope, "task.start", testPrincipal, engineerRequires())}
+				unit := f.startUnit(scope, testTask, testExecution, 1, 1, f.receipt("thread.start", "auth-start", contentHashA))
+				unit.Authority = []authorize.AuthorityRead{membershipRead(scope, "thread.start", testPrincipal, engineerRequires())}
 				f.setMembershipRoles(t, scope, "membership-1", 1, tenancy.RoleViewer)
-				_, err := f.task.Start(context.Background(), unit)
+				_, err := f.thread.Start(context.Background(), unit)
 				return err
 			},
 			check: func(t *testing.T, f *fixture, scope tenancy.Scope) {
@@ -227,15 +227,15 @@ func TestTaskWritePortsRefuseRevokedMembership(t *testing.T) {
 				f.startTask(t, scope, testTask, 1, testExecution)
 			},
 			apply: func(t *testing.T, f *fixture, scope tenancy.Scope) error {
-				unit := f.askUnit(t, scope, testTask, 2, f.receipt("task.ask", "auth-ask", contentHashA))
-				unit.Authority = []authorize.AuthorityRead{membershipRead(scope, "task.ask", testPrincipal, engineerRequires())}
+				unit := f.askUnit(t, scope, testTask, 2, f.receipt("thread.ask", "auth-ask", contentHashA))
+				unit.Authority = []authorize.AuthorityRead{membershipRead(scope, "thread.ask", testPrincipal, engineerRequires())}
 				f.setMembershipRoles(t, scope, "membership-1", 1, tenancy.RoleViewer)
-				_, err := f.task.Ask(context.Background(), unit)
+				_, err := f.thread.Ask(context.Background(), unit)
 				return err
 			},
 			check: func(t *testing.T, f *fixture, scope tenancy.Scope) {
 				row := f.storedTask(t, scope, testTask)
-				if row.Values["question_id"] != nil || textValue(row, "state") != string(task.StateOpen) {
+				if row.Values["question_id"] != nil || textValue(row, "state") != string(thread.StateOpen) {
 					t.Fatalf("a refused ask changed the task: %+v", row.Values)
 				}
 			},
@@ -246,15 +246,15 @@ func TestTaskWritePortsRefuseRevokedMembership(t *testing.T) {
 				f.seedPipeline(t, scope, testPipeline, "build", []byte("kind: Pipeline\n"), 1)
 				f.createTask(t, scope, testTask)
 				f.startTask(t, scope, testTask, 1, testExecution)
-				if _, err := f.task.Ask(context.Background(), f.askUnit(t, scope, testTask, 2, f.receipt("task.ask", "auth-reply-setup", contentHashA))); err != nil {
+				if _, err := f.thread.Ask(context.Background(), f.askUnit(t, scope, testTask, 2, f.receipt("thread.ask", "auth-reply-setup", contentHashA))); err != nil {
 					t.Fatalf("setup ask: %v", err)
 				}
 			},
 			apply: func(t *testing.T, f *fixture, scope tenancy.Scope) error {
-				unit := f.replyUnit(scope, testTask, "execution-2", 3, 1, 1, f.receipt("task.reply", "auth-reply", contentHashA))
-				unit.Authority = []authorize.AuthorityRead{membershipRead(scope, "task.reply", testPrincipal, engineerRequires())}
+				unit := f.replyUnit(scope, testTask, "execution-2", 3, 1, 1, f.receipt("thread.reply", "auth-reply", contentHashA))
+				unit.Authority = []authorize.AuthorityRead{membershipRead(scope, "thread.reply", testPrincipal, engineerRequires())}
 				f.setMembershipRoles(t, scope, "membership-1", 1, tenancy.RoleViewer)
-				_, err := f.task.Reply(context.Background(), unit)
+				_, err := f.thread.Reply(context.Background(), unit)
 				return err
 			},
 			check: func(t *testing.T, f *fixture, scope tenancy.Scope) {
@@ -274,15 +274,15 @@ func TestTaskWritePortsRefuseRevokedMembership(t *testing.T) {
 				f.startTask(t, scope, testTask, 1, testExecution)
 			},
 			apply: func(t *testing.T, f *fixture, scope tenancy.Scope) error {
-				unit := f.cancelUnit(t, scope, testTask, 2, f.receipt("task.cancel", "auth-cancel", contentHashA))
-				unit.Authority = []authorize.AuthorityRead{membershipRead(scope, "task.cancel", testPrincipal, engineerRequires())}
+				unit := f.cancelUnit(t, scope, testTask, 2, f.receipt("thread.cancel", "auth-cancel", contentHashA))
+				unit.Authority = []authorize.AuthorityRead{membershipRead(scope, "thread.cancel", testPrincipal, engineerRequires())}
 				f.setMembershipRoles(t, scope, "membership-1", 1, tenancy.RoleViewer)
-				_, err := f.task.Cancel(context.Background(), unit)
+				_, err := f.thread.Cancel(context.Background(), unit)
 				return err
 			},
 			check: func(t *testing.T, f *fixture, scope tenancy.Scope) {
 				row := f.storedTask(t, scope, testTask)
-				if textValue(row, "state") != string(task.StateOpen) || versionValue(row, "lifecycle_version") != 2 {
+				if textValue(row, "state") != string(thread.StateOpen) || versionValue(row, "lifecycle_version") != 2 {
 					t.Fatalf("a refused cancel changed the task: %+v", row.Values)
 				}
 				execution, ok := f.storedRow(t, scope, "executions", string(testExecution))
@@ -297,13 +297,13 @@ func TestTaskWritePortsRefuseRevokedMembership(t *testing.T) {
 				f.createTask(t, scope, testTask)
 			},
 			apply: func(t *testing.T, f *fixture, scope tenancy.Scope) error {
-				unit := task.EditUnit{
-					Owner: scope, TaskID: testTask, Kind: task.EditContent, ExpectedContentVersion: 1,
-					Title: "changed", Receipt: f.receipt("task.edit", "auth-edit", contentHashA),
+				unit := thread.EditUnit{
+					Owner: scope, ThreadID: testTask, Kind: thread.EditContent, ExpectedContentVersion: 1,
+					Title: "changed", Receipt: f.receipt("thread.edit", "auth-edit", contentHashA),
 				}
-				unit.Authority = []authorize.AuthorityRead{membershipRead(scope, "task.edit", testPrincipal, engineerRequires())}
+				unit.Authority = []authorize.AuthorityRead{membershipRead(scope, "thread.edit", testPrincipal, engineerRequires())}
 				f.setMembershipRoles(t, scope, "membership-1", 1, tenancy.RoleViewer)
-				_, err := f.task.Edit(context.Background(), unit)
+				_, err := f.thread.Edit(context.Background(), unit)
 				return err
 			},
 			check: func(t *testing.T, f *fixture, scope tenancy.Scope) {
@@ -336,12 +336,12 @@ func TestTaskStartRefusesRevokedMembership(t *testing.T) {
 	fixture.seedPipeline(t, scope, testPipeline, "build", []byte("kind: Pipeline\n"), 1)
 	fixture.createTask(t, scope, testTask)
 	fixture.seedMembership(t, scope, "membership-1", testPrincipal, 1, tenancy.RoleEngineer)
-	unit := fixture.startUnit(scope, testTask, testExecution, 1, 1, fixture.receipt("task.start", "auth-revoked", contentHashA))
-	unit.Authority = []authorize.AuthorityRead{membershipRead(scope, "task.start", testPrincipal, engineerRequires())}
+	unit := fixture.startUnit(scope, testTask, testExecution, 1, 1, fixture.receipt("thread.start", "auth-revoked", contentHashA))
+	unit.Authority = []authorize.AuthorityRead{membershipRead(scope, "thread.start", testPrincipal, engineerRequires())}
 	before := fixture.commitCounts(t, scope)
 	fixture.deleteMembership(t, scope, "membership-1", 1)
 	mustClass(t, func() error {
-		_, err := fixture.task.Start(context.Background(), unit)
+		_, err := fixture.thread.Start(context.Background(), unit)
 		return err
 	}(), fault.Forbidden)
 	if _, ok := fixture.storedRow(t, scope, "executions", string(testExecution)); ok {
@@ -359,12 +359,12 @@ func TestTaskReplyRefusesChangedPredecessorExecutionVersion(t *testing.T) {
 	fixture.seedPipeline(t, scope, testPipeline, "build", []byte("kind: Pipeline\n"), 1)
 	fixture.createTask(t, scope, testTask)
 	fixture.startTask(t, scope, testTask, 1, testExecution)
-	if _, err := fixture.task.Ask(context.Background(), fixture.askUnit(t, scope, testTask, 2, fixture.receipt("task.ask", "reply-version-setup", contentHashA))); err != nil {
+	if _, err := fixture.thread.Ask(context.Background(), fixture.askUnit(t, scope, testTask, 2, fixture.receipt("thread.ask", "reply-version-setup", contentHashA))); err != nil {
 		t.Fatalf("setup ask: %v", err)
 	}
-	unit := fixture.replyUnit(scope, testTask, "execution-2", 3, 1, 1, fixture.receipt("task.reply", "reply-version", contentHashA))
+	unit := fixture.replyUnit(scope, testTask, "execution-2", 3, 1, 1, fixture.receipt("thread.reply", "reply-version", contentHashA))
 	unit.Authority = []authorize.AuthorityRead{{
-		Operation:       "task.reply",
+		Operation:       "thread.reply",
 		Required:        engineerRequires(),
 		Check:           authorize.CheckExecutionVersion,
 		Scope:           scope,
@@ -385,7 +385,7 @@ func TestTaskReplyRefusesChangedPredecessorExecutionVersion(t *testing.T) {
 	}
 	before := fixture.commitCounts(t, scope)
 	mustClass(t, func() error {
-		_, err := fixture.task.Reply(context.Background(), unit)
+		_, err := fixture.thread.Reply(context.Background(), unit)
 		return err
 	}(), fault.VersionConflict)
 	if _, ok := fixture.storedRow(t, scope, "executions", "execution-2"); ok {
@@ -432,7 +432,7 @@ func TestPipelineChangeRefusesDemotedPushServiceAdmin(t *testing.T) {
 
 // TestAuthorityAnyEnabledServiceForRolelessService proves the work authority
 // resolver admits an enabled roleless service for AnyEnabledService operations
-// (such as task.reply) while refusing disabled services and role-gated
+// (such as thread.reply) while refusing disabled services and role-gated
 // mutations.
 func TestAuthorityAnyEnabledServiceForRolelessService(t *testing.T) {
 	fixture := newFixture(t)
@@ -440,9 +440,9 @@ func TestAuthorityAnyEnabledServiceForRolelessService(t *testing.T) {
 	fixture.seedServiceWithRoles(t, scope, "service-roleless", serviceStateEnabled, 1)
 	fixture.seedServiceWithRoles(t, scope, "service-disabled", "disabled", 1)
 
-	replyOp, ok := authorize.LookupOperation("task.reply")
+	replyOp, ok := authorize.LookupOperation("thread.reply")
 	if !ok {
-		t.Fatal("task.reply missing")
+		t.Fatal("thread.reply missing")
 	}
 	locks, err := authorityLocks(context.Background(), fixture.store, fixture.store, []authorize.AuthorityRead{
 		membershipRead(scope, replyOp.Name, "service-roleless", replyOp.Requires),
@@ -460,7 +460,7 @@ func TestAuthorityAnyEnabledServiceForRolelessService(t *testing.T) {
 	mustClass(t, err, fault.Forbidden)
 
 	_, err = authorityLocks(context.Background(), fixture.store, fixture.store, []authorize.AuthorityRead{
-		membershipRead(scope, "task.create", "service-roleless", engineerRequires()),
+		membershipRead(scope, "thread.create", "service-roleless", engineerRequires()),
 	}, authorityContext{})
 	mustClass(t, err, fault.Forbidden)
 }
@@ -472,12 +472,12 @@ func TestAppendAuthorityLockNeverDropsDifferingGuards(t *testing.T) {
 		index := make(map[string][]int)
 		var locks []store.Lock
 		locks = appendAuthorityLock(locks, index, store.Lock{
-			Table:  "tasks",
+			Table:  "threads",
 			IDs:    []string{"task-1"},
 			Expect: firstExpect,
 		})
 		locks = appendAuthorityLock(locks, index, store.Lock{
-			Table:  "tasks",
+			Table:  "threads",
 			IDs:    []string{"task-1"},
 			Expect: secondExpect,
 		})
@@ -496,12 +496,12 @@ func TestAppendAuthorityLockNeverDropsDifferingGuards(t *testing.T) {
 		index := make(map[string][]int)
 		var locks []store.Lock
 		locks = appendAuthorityLock(locks, index, store.Lock{
-			Table:  "tasks",
+			Table:  "threads",
 			IDs:    []string{"task-1"},
 			Expect: map[string]any{"lifecycle_version": uint64(1)},
 		})
 		locks = appendAuthorityLock(locks, index, store.Lock{
-			Table:  "tasks",
+			Table:  "threads",
 			IDs:    []string{"task-1"},
 			Expect: map[string]any{"lifecycle_version": uint64(2)},
 		})

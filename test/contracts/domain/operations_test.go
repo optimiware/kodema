@@ -145,7 +145,7 @@ func expectedOperations() []expectedOperation {
 			checks(authorize.CheckMembership), authorize.ReceiptNone, readErrors()),
 		eop("principal.whoami", authorize.FamilyTenancy, authorize.ScopeTenant,
 			roles(admin, engineer, reviewer, operator, viewer),
-			roles(engineer, reviewer, operator, viewer), authorize.ExecOwnTaskContent,
+			roles(engineer, reviewer, operator, viewer), authorize.ExecOwnThreadContent,
 			checks(), authorize.ReceiptNone, readErrors()),
 
 		// Resource bindings.
@@ -238,57 +238,83 @@ func expectedOperations() []expectedOperation {
 			checks(authorize.CheckMembership, authorize.CheckServiceEnabled), authorize.ReceiptRequired, receiptErrors()),
 
 		// Tasks and conversation handoffs.
-		eop("task.create", authorize.FamilyTask, authorize.ScopeProject,
-			roles(admin, engineer), roles(engineer), authorize.ExecProjectTaskCreate,
+		eop("thread.create", authorize.FamilyThread, authorize.ScopeProject,
+			roles(admin, engineer), roles(engineer), authorize.ExecProjectThreadCreate,
 			checks(authorize.CheckMembership), authorize.ReceiptRequired, receiptErrors()),
-		anySvc(eop("task.read", authorize.FamilyTask, authorize.ScopeProject,
-			allHumans, roles(), authorize.ExecOwnTaskContent,
+		anySvc(eop("thread.read", authorize.FamilyThread, authorize.ScopeProject,
+			allHumans, roles(), authorize.ExecOwnThreadContent,
 			checks(authorize.CheckMembership), authorize.ReceiptNone, readErrors())),
-		anySvc(eop("task.list", authorize.FamilyTask, authorize.ScopeProject,
+		anySvc(eop("thread.list", authorize.FamilyThread, authorize.ScopeProject,
 			allHumans, roles(), authorize.ExecNone,
 			checks(authorize.CheckMembership), authorize.ReceiptNone, readErrors())),
-		eop("task.edit", authorize.FamilyTask, authorize.ScopeProject,
-			roles(admin, engineer), roles(engineer), authorize.ExecOwnTaskContent,
-			checks(authorize.CheckMembership, authorize.CheckTaskVersion), authorize.ReceiptRequired, receiptErrors()),
-		anySvc(eop("task.comment", authorize.FamilyTask, authorize.ScopeProject,
-			roles(admin, engineer, reviewer, operator), roles(), authorize.ExecOwnTaskContent,
-			checks(authorize.CheckMembership, authorize.CheckTaskVersion), authorize.ReceiptRequired, receiptErrors())),
-		eop("task.select_pipeline", authorize.FamilyTask, authorize.ScopeProject,
+		eop("thread.edit", authorize.FamilyThread, authorize.ScopeProject,
+			roles(admin, engineer), roles(engineer), authorize.ExecOwnThreadContent,
+			checks(authorize.CheckMembership, authorize.CheckThreadVersion), authorize.ReceiptRequired, receiptErrors()),
+		anySvc(eop("thread.comment", authorize.FamilyThread, authorize.ScopeProject,
+			roles(admin, engineer, reviewer, operator), roles(), authorize.ExecOwnThreadContent,
+			checks(authorize.CheckMembership, authorize.CheckThreadVersion), authorize.ReceiptRequired, receiptErrors())),
+		eop("thread.select_pipeline", authorize.FamilyThread, authorize.ScopeProject,
 			roles(admin, engineer), roles(engineer), authorize.ExecNone,
-			checks(authorize.CheckMembership, authorize.CheckTaskVersion, authorize.CheckPipelineVersion), authorize.ReceiptRequired, receiptErrors()),
-		eop("task.start", authorize.FamilyTask, authorize.ScopeProject,
+			checks(authorize.CheckMembership, authorize.CheckThreadVersion, authorize.CheckPipelineVersion), authorize.ReceiptRequired, receiptErrors()),
+		eop("thread.start", authorize.FamilyThread, authorize.ScopeProject,
 			roles(admin, engineer, operator), roles(engineer), authorize.ExecNone,
-			checks(authorize.CheckMembership, authorize.CheckTaskVersion, authorize.CheckPipelineVersion, authorize.CheckFailedTaskOperatorStart), authorize.ReceiptRequired, admissionErrors()),
-		eop("task.restart", authorize.FamilyTask, authorize.ScopeProject,
+			checks(authorize.CheckMembership, authorize.CheckThreadVersion, authorize.CheckPipelineVersion, authorize.CheckFailedThreadOperatorStart), authorize.ReceiptRequired, admissionErrors()),
+		eop("thread.restart", authorize.FamilyThread, authorize.ScopeProject,
 			roles(admin, engineer), roles(engineer), authorize.ExecNone,
-			checks(authorize.CheckMembership, authorize.CheckTaskVersion, authorize.CheckPipelineVersion, authorize.CheckExecutionVersion), authorize.ReceiptRequired, admissionErrors()),
-		eop("task.create_and_start", authorize.FamilyTask, authorize.ScopeProject,
+			checks(authorize.CheckMembership, authorize.CheckThreadVersion, authorize.CheckPipelineVersion, authorize.CheckExecutionVersion), authorize.ReceiptRequired, admissionErrors()),
+		eop("thread.create_and_start", authorize.FamilyThread, authorize.ScopeProject,
 			roles(admin, engineer), roles(engineer), authorize.ExecNone,
 			checks(authorize.CheckMembership, authorize.CheckPipelineVersion), authorize.ReceiptRequired, admissionErrors()),
-		eop("task.ask", authorize.FamilyTask, authorize.ScopeProject,
-			roles(admin, engineer), roles(engineer), authorize.ExecOwnTaskAsk,
-			checks(authorize.CheckMembership, authorize.CheckTaskVersion, authorize.CheckExecutionVersion), authorize.ReceiptRequired, receiptErrors()),
-		anySvc(eop("task.reply", authorize.FamilyTask, authorize.ScopeProject,
+		eop("thread.ask", authorize.FamilyThread, authorize.ScopeProject,
+			roles(admin, engineer), roles(engineer), authorize.ExecOwnThreadAsk,
+			checks(authorize.CheckMembership, authorize.CheckThreadVersion, authorize.CheckExecutionVersion), authorize.ReceiptRequired, receiptErrors()),
+		anySvc(eop("thread.reply", authorize.FamilyThread, authorize.ScopeProject,
 			allHumans, roles(), authorize.ExecNone,
-			checks(authorize.CheckMembership, authorize.CheckTaskVersion, authorize.CheckPipelineVersion, authorize.CheckExecutionVersion), authorize.ReceiptRequired, admissionErrors())),
-		eop("task.cancel", authorize.FamilyTask, authorize.ScopeProject,
+			checks(authorize.CheckMembership, authorize.CheckThreadVersion, authorize.CheckPipelineVersion, authorize.CheckExecutionVersion), authorize.ReceiptRequired, admissionErrors())),
+		eop("thread.cancel", authorize.FamilyThread, authorize.ScopeProject,
 			roles(admin, engineer, operator), roles(engineer, operator), authorize.ExecNone,
-			checks(authorize.CheckMembership, authorize.CheckTaskVersion, authorize.CheckExecutionVersion), authorize.ReceiptRequired, receiptErrors()),
-		eop("task.complete", authorize.FamilyTask, authorize.ScopeProject,
+			checks(authorize.CheckMembership, authorize.CheckThreadVersion, authorize.CheckExecutionVersion), authorize.ReceiptRequired, receiptErrors()),
+		eop("thread.complete", authorize.FamilyThread, authorize.ScopeProject,
 			roles(admin, engineer, operator), roles(engineer, operator), authorize.ExecNone,
-			checks(authorize.CheckMembership, authorize.CheckTaskVersion, authorize.CheckExecutionVersion), authorize.ReceiptRequired, receiptErrors()),
-		anySvc(eop("task.history", authorize.FamilyTask, authorize.ScopeProject,
-			allHumans, roles(), authorize.ExecOwnTaskContent,
+			checks(authorize.CheckMembership, authorize.CheckThreadVersion, authorize.CheckExecutionVersion), authorize.ReceiptRequired, receiptErrors()),
+		anySvc(eop("thread.history", authorize.FamilyThread, authorize.ScopeProject,
+			allHumans, roles(), authorize.ExecOwnThreadContent,
 			checks(authorize.CheckMembership), authorize.ReceiptNone, readErrors())),
 
 		// Inbox is a scoped query, not a mutable request entity.
-		anySvc(eop("task.inbox", authorize.FamilyInbox, authorize.ScopeProject,
+		anySvc(eop("thread.inbox", authorize.FamilyInbox, authorize.ScopeProject,
 			allHumans, roles(), authorize.ExecNone,
 			checks(authorize.CheckMembership, authorize.CheckPrincipalEnabled), authorize.ReceiptNone, readErrors())),
 
+		// Disposable read-only agent turns rooted in threads.
+		anySvc(eop("turn.list", authorize.FamilyThread, authorize.ScopeProject,
+			allHumans, roles(), authorize.ExecNone,
+			checks(authorize.CheckMembership), authorize.ReceiptNone, readErrors())),
+		anySvc(eop("turn.read", authorize.FamilyThread, authorize.ScopeProject,
+			allHumans, roles(), authorize.ExecNone,
+			checks(authorize.CheckMembership), authorize.ReceiptNone, readErrors())),
+		anySvc(eop("turn.claim", authorize.FamilyThread, authorize.ScopeProject,
+			roles(), roles(), authorize.ExecNone,
+			checks(authorize.CheckMembership, authorize.CheckServiceEnabled), authorize.ReceiptNone, append(mutationErrors(), fault.DeadlineExpired))),
+		anySvc(eop("turn.heartbeat", authorize.FamilyThread, authorize.ScopeProject,
+			roles(), roles(), authorize.ExecNone,
+			checks(authorize.CheckMembership, authorize.CheckServiceEnabled), authorize.ReceiptNone, append(mutationErrors(), fault.DeadlineExpired))),
+		anySvc(eop("turn.complete", authorize.FamilyThread, authorize.ScopeProject,
+			roles(), roles(), authorize.ExecNone,
+			checks(authorize.CheckMembership, authorize.CheckServiceEnabled), authorize.ReceiptNone, append(mutationErrors(), fault.DeadlineExpired))),
+		anySvc(eop("turn.fail", authorize.FamilyThread, authorize.ScopeProject,
+			roles(), roles(), authorize.ExecNone,
+			checks(authorize.CheckMembership, authorize.CheckServiceEnabled), authorize.ReceiptNone, append(mutationErrors(), fault.DeadlineExpired))),
+		eop("turn.cancel", authorize.FamilyThread, authorize.ScopeProject,
+			allHumans, roles(), authorize.ExecNone,
+			checks(authorize.CheckMembership), authorize.ReceiptNone, mutationErrors()),
+		eop("turn.control", authorize.FamilyThread, authorize.ScopeProject,
+			roles(admin, engineer), roles(), authorize.ExecNone,
+			checks(authorize.CheckMembership, authorize.CheckPrincipalEnabled), authorize.ReceiptNone, append(mutationErrors(), fault.DeadlineExpired)),
+
 		// Executions, outputs, request resolution and retained logs.
 		anySvc(eop("execution.inspect", authorize.FamilyExecution, authorize.ScopeProject,
-			allHumans, roles(), authorize.ExecOwnTaskContent,
+			allHumans, roles(), authorize.ExecOwnThreadContent,
 			checks(authorize.CheckMembership), authorize.ReceiptNone, readErrors())),
 		anySvc(eop("execution.list", authorize.FamilyExecution, authorize.ScopeProject,
 			allHumans, roles(), authorize.ExecNone,
@@ -303,7 +329,7 @@ func expectedOperations() []expectedOperation {
 			allHumans, roles(), authorize.ExecNone,
 			checks(authorize.CheckMembership, authorize.CheckExecutionVersion, authorize.CheckActionDeadline), authorize.ReceiptRequestScoped, resolveErrors())),
 		anySvc(eop("execution.logs.read", authorize.FamilyExecution, authorize.ScopeProject,
-			allHumans, roles(), authorize.ExecOwnTaskContent,
+			allHumans, roles(), authorize.ExecOwnThreadContent,
 			checks(authorize.CheckMembership), authorize.ReceiptNone, readErrors())),
 
 		// Verification and verified resource reports.
@@ -789,7 +815,7 @@ func TestUnknownOperationRefused(t *testing.T) {
 // TestAdminReviewerDistinct pins the two authorities S05 separates: Admin
 // configures, Reviewer decides. Neither substitutes for the other.
 //
-// Assigned-respondent operations (task.reply, execution.request.resolve) admit
+// Assigned-respondent operations (thread.reply, execution.request.resolve) admit
 // every human membership role at the grant stage because the assignment grammar
 // accepts role/<any role>; the in-commit assignment check is the authority. An
 // Admin therefore gains no implicit reviewer authority: it may answer only an
@@ -806,7 +832,7 @@ func TestAdminReviewerDistinct(t *testing.T) {
 		t.Fatal("membership.grant wrongly grants Reviewer")
 	}
 
-	for _, name := range []authorize.OperationName{"execution.request.resolve", "task.reply"} {
+	for _, name := range []authorize.OperationName{"execution.request.resolve", "thread.reply"} {
 		op, ok := authorize.LookupOperation(name)
 		if !ok {
 			t.Fatalf("%s missing", name)
@@ -834,7 +860,7 @@ func TestAdminReviewerDistinct(t *testing.T) {
 			t.Errorf("%s grants Admin to services", op.Name)
 		}
 		switch op.Name {
-		case "execution.request.resolve", "task.reply", "membership.grant", "pipeline.apply":
+		case "execution.request.resolve", "thread.reply", "membership.grant", "pipeline.apply":
 			if op.Requires.Execution != authorize.ExecNone {
 				t.Errorf("%s grants execution authority %q", op.Name, op.Requires.Execution)
 			}
@@ -848,7 +874,7 @@ func TestAdminReviewerDistinct(t *testing.T) {
 // denied; the exact assignment still refuses an Admin that does not hold the
 // assigned reviewer/operator/engineer/viewer role.
 func TestAssignedRespondentAuthority(t *testing.T) {
-	for _, name := range []authorize.OperationName{"task.reply", "execution.request.resolve"} {
+	for _, name := range []authorize.OperationName{"thread.reply", "execution.request.resolve"} {
 		op, ok := authorize.LookupOperation(name)
 		if !ok {
 			t.Fatalf("%s missing", name)
@@ -977,43 +1003,43 @@ func TestRoleDecisionVectors(t *testing.T) {
 		{"execution.request.resolve", identity.KindService, roles(tenancy.RoleViewer), authorize.ExecNone, authorize.DecisionAllow},
 		{"execution.request.resolve", identity.KindService, roles(), authorize.ExecNone, authorize.DecisionAllow},
 		{"execution.request.resolve", identity.KindService, roles(tenancy.RoleAdmin), authorize.ExecNone, authorize.DecisionDeny},
-		{"task.reply", identity.KindHuman, roles(tenancy.RoleAdmin), authorize.ExecNone, authorize.DecisionAllow},
-		{"task.reply", identity.KindHuman, roles(tenancy.RoleReviewer), authorize.ExecNone, authorize.DecisionAllow},
-		{"task.reply", identity.KindHuman, roles(tenancy.RoleEngineer), authorize.ExecNone, authorize.DecisionAllow},
-		{"task.reply", identity.KindHuman, roles(tenancy.RoleOperator), authorize.ExecNone, authorize.DecisionAllow},
-		{"task.reply", identity.KindHuman, roles(tenancy.RoleViewer), authorize.ExecNone, authorize.DecisionAllow},
-		{"task.reply", identity.KindService, roles(tenancy.RoleOperator), authorize.ExecNone, authorize.DecisionAllow},
-		{"task.reply", identity.KindService, roles(), authorize.ExecNone, authorize.DecisionAllow},
-		{"task.reply", identity.KindService, roles(tenancy.RoleAdmin), authorize.ExecNone, authorize.DecisionDeny},
+		{"thread.reply", identity.KindHuman, roles(tenancy.RoleAdmin), authorize.ExecNone, authorize.DecisionAllow},
+		{"thread.reply", identity.KindHuman, roles(tenancy.RoleReviewer), authorize.ExecNone, authorize.DecisionAllow},
+		{"thread.reply", identity.KindHuman, roles(tenancy.RoleEngineer), authorize.ExecNone, authorize.DecisionAllow},
+		{"thread.reply", identity.KindHuman, roles(tenancy.RoleOperator), authorize.ExecNone, authorize.DecisionAllow},
+		{"thread.reply", identity.KindHuman, roles(tenancy.RoleViewer), authorize.ExecNone, authorize.DecisionAllow},
+		{"thread.reply", identity.KindService, roles(tenancy.RoleOperator), authorize.ExecNone, authorize.DecisionAllow},
+		{"thread.reply", identity.KindService, roles(), authorize.ExecNone, authorize.DecisionAllow},
+		{"thread.reply", identity.KindService, roles(tenancy.RoleAdmin), authorize.ExecNone, authorize.DecisionDeny},
 		// Project-scoped operational reads admit every human member role and any
 		// enabled service (including roles: []), while mutations stay role-gated.
 		{"execution.inspect", identity.KindHuman, roles(tenancy.RoleReviewer), authorize.ExecNone, authorize.DecisionAllow},
 		{"execution.logs.read", identity.KindHuman, roles(tenancy.RoleReviewer), authorize.ExecNone, authorize.DecisionAllow},
-		{"task.read", identity.KindHuman, roles(tenancy.RoleOperator), authorize.ExecNone, authorize.DecisionAllow},
-		{"task.inbox", identity.KindHuman, roles(tenancy.RoleAdmin), authorize.ExecNone, authorize.DecisionAllow},
-		{"task.inbox", identity.KindService, roles(), authorize.ExecNone, authorize.DecisionAllow},
-		{"task.comment", identity.KindService, roles(), authorize.ExecNone, authorize.DecisionAllow},
-		{"task.comment", identity.KindService, roles(tenancy.RoleAdmin), authorize.ExecNone, authorize.DecisionDeny},
-		{"task.comment", identity.KindHuman, roles(tenancy.RoleAdmin), authorize.ExecNone, authorize.DecisionAllow},
-		{"task.comment", identity.KindHuman, roles(tenancy.RoleEngineer), authorize.ExecNone, authorize.DecisionAllow},
-		{"task.comment", identity.KindHuman, roles(tenancy.RoleReviewer), authorize.ExecNone, authorize.DecisionAllow},
-		{"task.comment", identity.KindHuman, roles(tenancy.RoleOperator), authorize.ExecNone, authorize.DecisionAllow},
-		{"task.comment", identity.KindHuman, roles(tenancy.RoleViewer), authorize.ExecNone, authorize.DecisionDeny},
-		{"task.edit", identity.KindService, roles(), authorize.ExecNone, authorize.DecisionDeny},
-		{"task.start", identity.KindService, roles(), authorize.ExecNone, authorize.DecisionDeny},
-		{"task.cancel", identity.KindService, roles(), authorize.ExecNone, authorize.DecisionDeny},
+		{"thread.read", identity.KindHuman, roles(tenancy.RoleOperator), authorize.ExecNone, authorize.DecisionAllow},
+		{"thread.inbox", identity.KindHuman, roles(tenancy.RoleAdmin), authorize.ExecNone, authorize.DecisionAllow},
+		{"thread.inbox", identity.KindService, roles(), authorize.ExecNone, authorize.DecisionAllow},
+		{"thread.comment", identity.KindService, roles(), authorize.ExecNone, authorize.DecisionAllow},
+		{"thread.comment", identity.KindService, roles(tenancy.RoleAdmin), authorize.ExecNone, authorize.DecisionDeny},
+		{"thread.comment", identity.KindHuman, roles(tenancy.RoleAdmin), authorize.ExecNone, authorize.DecisionAllow},
+		{"thread.comment", identity.KindHuman, roles(tenancy.RoleEngineer), authorize.ExecNone, authorize.DecisionAllow},
+		{"thread.comment", identity.KindHuman, roles(tenancy.RoleReviewer), authorize.ExecNone, authorize.DecisionAllow},
+		{"thread.comment", identity.KindHuman, roles(tenancy.RoleOperator), authorize.ExecNone, authorize.DecisionAllow},
+		{"thread.comment", identity.KindHuman, roles(tenancy.RoleViewer), authorize.ExecNone, authorize.DecisionDeny},
+		{"thread.edit", identity.KindService, roles(), authorize.ExecNone, authorize.DecisionDeny},
+		{"thread.start", identity.KindService, roles(), authorize.ExecNone, authorize.DecisionDeny},
+		{"thread.cancel", identity.KindService, roles(), authorize.ExecNone, authorize.DecisionDeny},
 		{"execution.inspect", identity.KindService, roles(), authorize.ExecNone, authorize.DecisionAllow},
-		{"task.create", identity.KindService, roles(), authorize.ExecNone, authorize.DecisionDeny},
+		{"thread.create", identity.KindService, roles(), authorize.ExecNone, authorize.DecisionDeny},
 		{"pipeline.apply", identity.KindService, roles(), authorize.ExecNone, authorize.DecisionDeny},
-		{"task.create", identity.KindHuman, roles(tenancy.RoleEngineer), authorize.ExecNone, authorize.DecisionAllow},
-		{"task.create", identity.KindHuman, roles(tenancy.RoleViewer), authorize.ExecNone, authorize.DecisionDeny},
+		{"thread.create", identity.KindHuman, roles(tenancy.RoleEngineer), authorize.ExecNone, authorize.DecisionAllow},
+		{"thread.create", identity.KindHuman, roles(tenancy.RoleViewer), authorize.ExecNone, authorize.DecisionDeny},
 		{"pipeline.apply", identity.KindService, roles(tenancy.RoleEngineer), authorize.ExecNone, authorize.DecisionAllow},
 		{"pipeline.apply", identity.KindService, roles(tenancy.RoleViewer), authorize.ExecNone, authorize.DecisionDeny},
 		{"pipeline.apply", identity.KindService, roles(tenancy.RoleAdmin), authorize.ExecNone, authorize.DecisionDeny},
 		{"execution.action.outputs", identity.KindExecution, roles(), authorize.ExecOwnOutputs, authorize.DecisionAllow},
-		{"execution.action.outputs", identity.KindExecution, roles(), authorize.ExecOwnTaskContent, authorize.DecisionDeny},
+		{"execution.action.outputs", identity.KindExecution, roles(), authorize.ExecOwnThreadContent, authorize.DecisionDeny},
 		{"execution.request.resolve", identity.KindExecution, roles(), authorize.ExecOwnOutputs, authorize.DecisionDeny},
-		{"task.read", identity.KindExecution, roles(), authorize.ExecNone, authorize.DecisionDeny},
+		{"thread.read", identity.KindExecution, roles(), authorize.ExecNone, authorize.DecisionDeny},
 	}
 	for _, tc := range vectors {
 		op, ok := authorize.LookupOperation(authorize.OperationName(tc.operation))

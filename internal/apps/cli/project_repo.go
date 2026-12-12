@@ -90,6 +90,7 @@ func runInit(ctx context.Context, config Config, args []string, ports Ports, dep
 		nameFlag          string
 		defaultBranchFlag string
 		noRepoFlag        bool
+		noUseFlag         bool
 		openFlag          bool
 		emptyFlag         bool
 		copyMembersFlag   string
@@ -101,6 +102,7 @@ func runInit(ctx context.Context, config Config, args []string, ports Ports, dep
 	spec.stringFlag(&nameFlag, "--name")
 	spec.stringFlag(&defaultBranchFlag, "--default-branch", "--branch")
 	spec.boolFlag(&noRepoFlag, "--no-repo")
+	spec.boolFlag(&noUseFlag, "--no-use")
 	spec.boolFlag(&openFlag, "--open")
 	spec.boolFlag(&emptyFlag, "--empty")
 	spec.stringFlag(&copyMembersFlag, "--copy-members-from")
@@ -267,12 +269,16 @@ func runInit(ctx context.Context, config Config, args []string, ports Ports, dep
 		createdRepo = &repo
 	}
 
-	// Step 3: Persist active project context.
-	if _, err := saveActiveProject(ports.Files, deps, createdProject.ProjectID); err != nil {
-		if createdRepo != nil {
-			return failure(ports.Err, fmt.Errorf("created project %q and repository %q, but failed to save active project context: %w", createdProject.ProjectID, createdRepo.Name, err))
+	// Step 3: Persist active project context unless --no-use was specified.
+	activeProject := ""
+	if !noUseFlag {
+		if _, err := saveActiveProject(ports.Files, deps, createdProject.ProjectID); err != nil {
+			if createdRepo != nil {
+				return failure(ports.Err, fmt.Errorf("created project %q and repository %q, but failed to save active project context: %w", createdProject.ProjectID, createdRepo.Name, err))
+			}
+			return failure(ports.Err, fmt.Errorf("created project %q, but failed to save active project context: %w", createdProject.ProjectID, err))
 		}
-		return failure(ports.Err, fmt.Errorf("created project %q, but failed to save active project context: %w", createdProject.ProjectID, err))
+		activeProject = createdProject.ProjectID
 	}
 
 	envOverride := strings.TrimSpace(resolveEnv(deps)("KODEMA_PROJECT"))
@@ -280,10 +286,10 @@ func runInit(ctx context.Context, config Config, args []string, ports Ports, dep
 		ProjectID:     createdProject.ProjectID,
 		Name:          displayName,
 		Version:       createdProject.Version,
-		ActiveProject: createdProject.ProjectID,
+		ActiveProject: activeProject,
 		Repository:    createdRepo,
 	}
-	if envOverride != "" && envOverride != createdProject.ProjectID {
+	if !noUseFlag && envOverride != "" && envOverride != createdProject.ProjectID {
 		out.EnvOverride = envOverride
 	}
 	if openFlag {
@@ -296,8 +302,13 @@ func runInit(ctx context.Context, config Config, args []string, ports Ports, dep
 		return ExitSuccess
 	}
 
-	fmt.Fprintf(ports.Out, "project_id\t%s\nname\t%s\nversion\t%d\nactive_project\t%s\n",
-		out.ProjectID, out.Name, out.Version, out.ActiveProject)
+	if activeProject != "" {
+		fmt.Fprintf(ports.Out, "project_id\t%s\nname\t%s\nversion\t%d\nactive_project\t%s\n",
+			out.ProjectID, out.Name, out.Version, out.ActiveProject)
+	} else {
+		fmt.Fprintf(ports.Out, "project_id\t%s\nname\t%s\nversion\t%d\nactive_project\t(unchanged)\n",
+			out.ProjectID, out.Name, out.Version)
+	}
 	if out.EnvOverride != "" {
 		fmt.Fprintf(ports.Out, "env_override\t%s (KODEMA_PROJECT)\n", out.EnvOverride)
 	}

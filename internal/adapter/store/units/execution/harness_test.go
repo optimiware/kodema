@@ -67,12 +67,12 @@ func testEvent(scope tenancy.Scope, suffix, subject string) event.Envelope {
 	}
 }
 
-func testSnapshot(taskID id.TaskID, conversation []byte) pipeline.Snapshot {
+func testSnapshot(threadID id.ThreadID, conversation []byte) pipeline.Snapshot {
 	snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
 		YAML:         []byte("name: build\non: push\n"),
 		Inputs:       map[id.InputKey]string{"target": "linux"},
 		Requirements: []string{"process"},
-		TaskID:       taskID,
+		ThreadID:     threadID,
 		Conversation: conversation,
 	})
 	if err != nil {

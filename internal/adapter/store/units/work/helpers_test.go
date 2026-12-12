@@ -15,8 +15,8 @@ import (
 	"github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/resource"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/engine/flow"
@@ -50,7 +50,7 @@ func otherScope() tenancy.Scope {
 // fixture owns one ephemeral memory store and every adapter under test.
 type fixture struct {
 	store     *memory.Store
-	task      *Task
+	thread    *Task
 	inbox     *Inbox
 	pipelines *Pipelines
 	triggers  *Triggers
@@ -66,7 +66,7 @@ func newFixture(t *testing.T) *fixture {
 	store := memory.New()
 	fixture := &fixture{store: store}
 	var err error
-	fixture.task, err = NewTask(store, store)
+	fixture.thread, err = NewTask(store, store)
 	if err != nil {
 		t.Fatalf("NewTask: %v", err)
 	}
@@ -232,21 +232,21 @@ func (f *fixture) seedService(t *testing.T, scope tenancy.Scope, identity, state
 }
 
 // seedExecution inserts one executions row directly through the neutral seam.
-func (f *fixture) seedExecution(t *testing.T, scope tenancy.Scope, executionID id.ExecutionID, taskID id.TaskID, state string, version uint64) {
+func (f *fixture) seedExecution(t *testing.T, scope tenancy.Scope, executionID id.ExecutionID, threadID id.ThreadID, state string, version uint64) {
 	t.Helper()
-	f.seedExecutionForPrincipalAt(t, scope, executionID, taskID, testPrincipal, state, version, testNow)
+	f.seedExecutionForPrincipalAt(t, scope, executionID, threadID, testPrincipal, state, version, testNow)
 }
 
 // seedExecutionForPrincipal inserts one executions row owned by the supplied
 // principal, so an execution principal's row is distinct from a human's.
-func (f *fixture) seedExecutionForPrincipal(t *testing.T, scope tenancy.Scope, executionID id.ExecutionID, taskID id.TaskID, principal string, state string, version uint64) {
+func (f *fixture) seedExecutionForPrincipal(t *testing.T, scope tenancy.Scope, executionID id.ExecutionID, threadID id.ThreadID, principal string, state string, version uint64) {
 	t.Helper()
-	f.seedExecutionForPrincipalAt(t, scope, executionID, taskID, principal, state, version, testNow)
+	f.seedExecutionForPrincipalAt(t, scope, executionID, threadID, principal, state, version, testNow)
 }
 
 // seedExecutionForPrincipalAt inserts one executions row with an explicit
-// created_at so a timestamp projection (the failed_task At) is deterministic.
-func (f *fixture) seedExecutionForPrincipalAt(t *testing.T, scope tenancy.Scope, executionID id.ExecutionID, taskID id.TaskID, principal string, state string, version uint64, at time.Time) {
+// created_at so a timestamp projection (the failed_thread At) is deterministic.
+func (f *fixture) seedExecutionForPrincipalAt(t *testing.T, scope tenancy.Scope, executionID id.ExecutionID, threadID id.ThreadID, principal string, state string, version uint64, at time.Time) {
 	t.Helper()
 	digest := sha256.Sum256([]byte("yaml"))
 	_, err := f.store.Execute(context.Background(), scope, store.Unit{
@@ -256,7 +256,7 @@ func (f *fixture) seedExecutionForPrincipalAt(t *testing.T, scope tenancy.Scope,
 			Insert: true,
 			Values: map[string]any{
 				"pipeline_id":      string(testPipeline),
-				"task_id":          nullableText(string(taskID)),
+				"thread_id":        nullableText(string(threadID)),
 				"principal_id":     principal,
 				"state":            state,
 				"version":          int64(version),
@@ -279,7 +279,7 @@ func testSnapshot(yaml []byte) pipeline.Snapshot {
 	snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
 		YAML:     yaml,
 		Inputs:   map[id.InputKey]string{"ref": "main"},
-		TaskID:   testTask,
+		ThreadID: testTask,
 		Metadata: map[string]string{"owner": "team"},
 	})
 	if err != nil {
@@ -296,7 +296,7 @@ func richSnapshot(yaml, conversation []byte) pipeline.Snapshot {
 		Env:          []definition.EnvVar{{Name: "LOG_LEVEL", Value: "debug"}},
 		SecretNames:  []id.SecretName{"REGISTRY_TOKEN"},
 		Requirements: []string{"linux/amd64"},
-		TaskID:       testTask,
+		ThreadID:     testTask,
 		Conversation: conversation,
 		References:   []string{"pipeline:1"},
 		Metadata:     map[string]string{"owner": "team"},
@@ -308,8 +308,8 @@ func richSnapshot(yaml, conversation []byte) pipeline.Snapshot {
 }
 
 // testAction is one valid admitted container action.
-func testAction(index int) task.AdmittedAction {
-	return task.AdmittedAction{
+func testAction(index int) thread.AdmittedAction {
+	return thread.AdmittedAction{
 		Index:   index,
 		Name:    id.ActionName("build-" + strconv.Itoa(index)),
 		Kind:    definition.ActionKindContainer,
@@ -322,8 +322,8 @@ func testAction(index int) task.AdmittedAction {
 }
 
 // testRequestAction is one valid admitted request action.
-func testRequestAction(index int) task.AdmittedAction {
-	return task.AdmittedAction{
+func testRequestAction(index int) thread.AdmittedAction {
+	return thread.AdmittedAction{
 		Index:   index,
 		Name:    id.ActionName("approve-" + strconv.Itoa(index)),
 		Kind:    definition.ActionKindRequest,
@@ -337,18 +337,18 @@ func testRequestAction(index int) task.AdmittedAction {
 }
 
 // createTask commits one plain task creation.
-func (f *fixture) createTask(t *testing.T, scope tenancy.Scope, identity id.TaskID) task.CreateResult {
+func (f *fixture) createTask(t *testing.T, scope tenancy.Scope, identity id.ThreadID) thread.CreateResult {
 	t.Helper()
-	result, err := f.task.Create(context.Background(), task.CreateUnit{
+	result, err := f.thread.Create(context.Background(), thread.CreateUnit{
 		Owner:       scope,
-		TaskID:      identity,
+		ThreadID:    identity,
 		Title:       "Fix the build",
 		Description: "make it green",
 		Metadata:    map[string]string{"team": "core"},
 		Inputs:      map[id.InputKey]string{"ref": "main"},
 		Initiator:   testPrincipal,
 		At:          testNow,
-		Receipt:     f.receiptFor(scope, "task.create", "create-"+string(identity), contentHashA),
+		Receipt:     f.receiptFor(scope, "thread.create", "create-"+string(identity), contentHashA),
 	})
 	if err != nil {
 		t.Fatalf("create task: %v", err)
@@ -357,10 +357,10 @@ func (f *fixture) createTask(t *testing.T, scope tenancy.Scope, identity id.Task
 }
 
 // startTask commits one start against a seeded pipeline at version 1.
-func (f *fixture) startTask(t *testing.T, scope tenancy.Scope, identity id.TaskID, expectedLifecycle uint64, executionID id.ExecutionID) task.StartResult {
+func (f *fixture) startTask(t *testing.T, scope tenancy.Scope, identity id.ThreadID, expectedLifecycle uint64, executionID id.ExecutionID) thread.StartResult {
 	t.Helper()
-	unit := f.startUnit(scope, identity, executionID, expectedLifecycle, 1, f.receipt("task.start", "start-"+string(identity)+"-"+string(executionID), contentHashA))
-	result, err := f.task.Start(context.Background(), unit)
+	unit := f.startUnit(scope, identity, executionID, expectedLifecycle, 1, f.receipt("thread.start", "start-"+string(identity)+"-"+string(executionID), contentHashA))
+	result, err := f.thread.Start(context.Background(), unit)
 	if err != nil {
 		t.Fatalf("start task: %v", err)
 	}
@@ -368,21 +368,21 @@ func (f *fixture) startTask(t *testing.T, scope tenancy.Scope, identity id.TaskI
 }
 
 // startUnit builds one complete start commit unit.
-func (f *fixture) startUnit(scope tenancy.Scope, identity id.TaskID, executionID id.ExecutionID, expectedLifecycle, expectedPipeline uint64, record receipt.Record) task.StartUnit {
-	return task.StartUnit{
+func (f *fixture) startUnit(scope tenancy.Scope, identity id.ThreadID, executionID id.ExecutionID, expectedLifecycle, expectedPipeline uint64, record receipt.Record) thread.StartUnit {
+	return thread.StartUnit{
 		Owner:                    scope,
-		TaskID:                   identity,
+		ThreadID:                 identity,
 		PipelineID:               testPipeline,
 		ExpectedLifecycleVersion: expectedLifecycle,
 		ExpectedPipelineVersion:  expectedPipeline,
 		Snapshot:                 testSnapshot([]byte("kind: Pipeline\nversion: 1\n")),
-		Actions:                  []task.AdmittedAction{testAction(0), testAction(1)},
+		Actions:                  []thread.AdmittedAction{testAction(0), testAction(1)},
 		Initiator:                testPrincipal,
 		ExecutionPrincipal:       "execution-principal-1",
 		NewExecutionID:           executionID,
 		At:                       testNow,
 		Receipt:                  record,
-		Audit:                    []event.Audit{f.audit(scope, "task.start")},
+		Audit:                    []event.Audit{f.audit(scope, "thread.start")},
 		Events:                   []event.Envelope{f.event(scope, string(executionID), 1)},
 	}
 }
@@ -390,7 +390,7 @@ func (f *fixture) startUnit(scope tenancy.Scope, identity id.TaskID, executionID
 // cancellationCommit reads the task's current execution aggregate and reduces
 // the Kernel cancel fact the unit must carry. A terminal predecessor returns a
 // nil commit: its row is preserved, not rewritten.
-func (f *fixture) cancellationCommit(t *testing.T, scope tenancy.Scope, identity id.TaskID) (engine.Execution, *flow.Commit) {
+func (f *fixture) cancellationCommit(t *testing.T, scope tenancy.Scope, identity id.ThreadID) (engine.Execution, *flow.Commit) {
 	t.Helper()
 	row := f.storedTask(t, scope, identity)
 	pointer := id.ExecutionID(textValue(row, "current_execution_id"))
@@ -420,12 +420,12 @@ func (f *fixture) cancellationCommit(t *testing.T, scope tenancy.Scope, identity
 
 // askUnit builds one complete ask commit unit carrying the Kernel cancel
 // reduction of the task's current execution.
-func (f *fixture) askUnit(t *testing.T, scope tenancy.Scope, identity id.TaskID, expectedLifecycle uint64, record receipt.Record) task.AskUnit {
+func (f *fixture) askUnit(t *testing.T, scope tenancy.Scope, identity id.ThreadID, expectedLifecycle uint64, record receipt.Record) thread.AskUnit {
 	t.Helper()
 	aggregate, commit := f.cancellationCommit(t, scope, identity)
-	return task.AskUnit{
+	return thread.AskUnit{
 		Owner:                    scope,
-		TaskID:                   identity,
+		ThreadID:                 identity,
 		ExpectedLifecycleVersion: expectedLifecycle,
 		ExpectedExecutionVersion: aggregate.Version,
 		QuestionID:               "question-1",
@@ -434,16 +434,16 @@ func (f *fixture) askUnit(t *testing.T, scope tenancy.Scope, identity id.TaskID,
 		References:               []string{"pipeline:1"},
 		Commit:                   commit,
 		Receipt:                  record,
-		Audit:                    []event.Audit{f.audit(scope, "task.ask")},
+		Audit:                    []event.Audit{f.audit(scope, "thread.ask")},
 		Events:                   []event.Envelope{f.event(scope, string(identity), expectedLifecycle+1)},
 	}
 }
 
 // replyUnit builds one complete reply commit unit.
-func (f *fixture) replyUnit(scope tenancy.Scope, identity id.TaskID, executionID id.ExecutionID, expectedLifecycle, expectedQuestion, expectedPipeline uint64, record receipt.Record) task.ReplyUnit {
-	return task.ReplyUnit{
+func (f *fixture) replyUnit(scope tenancy.Scope, identity id.ThreadID, executionID id.ExecutionID, expectedLifecycle, expectedQuestion, expectedPipeline uint64, record receipt.Record) thread.ReplyUnit {
+	return thread.ReplyUnit{
 		Owner:                    scope,
-		TaskID:                   identity,
+		ThreadID:                 identity,
 		PipelineID:               testPipeline,
 		ExpectedLifecycleVersion: expectedLifecycle,
 		QuestionID:               "question-1",
@@ -453,37 +453,37 @@ func (f *fixture) replyUnit(scope tenancy.Scope, identity id.TaskID, executionID
 		Initiator:                testPrincipal,
 		ExpectedPipelineVersion:  expectedPipeline,
 		Snapshot:                 testSnapshot([]byte("kind: Pipeline\nversion: 2\n")),
-		Actions:                  []task.AdmittedAction{testAction(0)},
+		Actions:                  []thread.AdmittedAction{testAction(0)},
 		ExecutionPrincipal:       "execution-principal-2",
 		NewExecutionID:           executionID,
 		At:                       testNow.Add(time.Minute),
 		Receipt:                  record,
-		Audit:                    []event.Audit{f.audit(scope, "task.reply")},
+		Audit:                    []event.Audit{f.audit(scope, "thread.reply")},
 		Events:                   []event.Envelope{f.event(scope, string(executionID), 1)},
 	}
 }
 
 // cancelUnit builds one complete cancel commit unit carrying the Kernel cancel
 // reduction of the task's current execution.
-func (f *fixture) cancelUnit(t *testing.T, scope tenancy.Scope, identity id.TaskID, expectedLifecycle uint64, record receipt.Record) task.CancelUnit {
+func (f *fixture) cancelUnit(t *testing.T, scope tenancy.Scope, identity id.ThreadID, expectedLifecycle uint64, record receipt.Record) thread.CancelUnit {
 	t.Helper()
 	aggregate, commit := f.cancellationCommit(t, scope, identity)
-	return task.CancelUnit{
+	return thread.CancelUnit{
 		Owner:                    scope,
-		TaskID:                   identity,
+		ThreadID:                 identity,
 		ExpectedLifecycleVersion: expectedLifecycle,
 		ExpectedExecutionVersion: aggregate.Version,
 		Commit:                   commit,
 		Receipt:                  record,
-		Audit:                    []event.Audit{f.audit(scope, "task.cancel")},
+		Audit:                    []event.Audit{f.audit(scope, "thread.cancel")},
 		Events:                   []event.Envelope{f.event(scope, string(identity), expectedLifecycle+1)},
 	}
 }
 
 // storedTask reads one committed task row through the neutral seam.
-func (f *fixture) storedTask(t *testing.T, scope tenancy.Scope, identity id.TaskID) store.Row {
+func (f *fixture) storedTask(t *testing.T, scope tenancy.Scope, identity id.ThreadID) store.Row {
 	t.Helper()
-	row, ok := f.store.Snapshot(scope, "tasks", string(identity))
+	row, ok := f.store.Snapshot(scope, "threads", string(identity))
 	if !ok {
 		t.Fatalf("task %q is not committed", identity)
 	}

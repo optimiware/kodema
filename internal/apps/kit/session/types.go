@@ -300,7 +300,7 @@ func boundedJSONObject(value []byte, limit int) bool {
 // empty SessionID stays valid, while Save is the boundary that requires one.
 type Record struct {
 	Version     string          `json:"version"`
-	TaskID      string          `json:"task_id"`
+	ThreadID    string          `json:"thread_id"`
 	ExecutionID string          `json:"execution_id"`
 	SessionID   SessionID       `json:"session_id,omitempty"`
 	Revision    uint64          `json:"revision,omitempty"`
@@ -330,8 +330,8 @@ func (record Record) Validate() error {
 	if record.Version != RefVersion {
 		return fmt.Errorf("checkpoint record version %q is not %q", record.Version, RefVersion)
 	}
-	if !validRecordID(record.TaskID) {
-		return fmt.Errorf("checkpoint task id %q is invalid", record.TaskID)
+	if !validRecordID(record.ThreadID) {
+		return fmt.Errorf("checkpoint task id %q is invalid", record.ThreadID)
 	}
 	if !validRecordID(record.ExecutionID) {
 		return fmt.Errorf("checkpoint execution id %q is invalid", record.ExecutionID)

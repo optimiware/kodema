@@ -1,0 +1,66 @@
+# Unplanned Conversation Handoff (`thread.ask` / `thread.reply`)
+#
+# A conversation handoff is an ask, not a declared request. The ask operation
+# (POST /api/v1/threads/{thread}/ask) appends the question, marks the task waiting
+# and cancels this execution (cancel reason requested), so nothing here may
+# rely on the workspace, staged outputs or this container outliving the ask.
+#
+# This pipeline requires a task-associated execution. Only then are KODEMA_THREAD,
+# /kodema/thread/ (title, description, metadata.json, spec.json), and the
+# read-only /kodema/thread.json snapshot present; a thread-free run has none of them
+# and cannot ask.
+#
+# Everyday CLI shortcut inside container actions (auto-uses $KODEMA_THREAD and
+# auto-reads the task lifecycle_version before asking):
+#
+#   kodema thread ask \
+#     --question "Continue from the durable handoff context." \
+#     --to role/engineer \
+#     --ref "commit=$(cat /kodema/outputs/persist/context_commit)" \
+#     --ref "digest=$(cat /kodema/inputs/digest)" \
+#     --idempotency-key "ask:${KODEMA_THREAD}:$(cat /kodema/outputs/persist/context_commit)"
+#
+# Below is the explicit low-level `kodema call` form showing the exact served
+# API contract (`thread.read` -> `thread.ask` with `--expected-version` and
+# `--idempotency-key`). `/kodema/thread.json` carries only the admitted
+# conversation and no live lifecycle version, so `thread.read` pins
+# `KODEMA_OUTPUT=json` to read `lifecycle_version` reliably.
+#
+# Persist durable context first, then reference only durable values: the pushed
+# context commit from the earlier action and the admitted commit/digest inputs.
+#
+# Flow: persist (container) -> ask (container, invokes thread.read + thread.ask)
+# Run:  kodema pipeline apply examples/pipelines/thread-handoff.yaml
+#       kodema thread run --title "Clarify migration" --pipeline thread-handoff \
+#         --input commit=<sha> --input digest=sha256:<64-hex>
+inputs:
+  - commit
+  - digest
+actions:
+  - name: persist
+    image: registry.example.com/kodema/handoff@sha256:283b837d6ffdf6c792a33e6bbf622bd14a1bb81292488a90873b5408da745448
+    timeout: 10m
+    outputs:
+      - context_commit
+    commands:
+      - push-handoff-context "$(cat /kodema/inputs/commit)" > /kodema/outputs/persist/context_commit
+
+  - name: ask
+    image: registry.example.com/kodema/handoff@sha256:283b837d6ffdf6c792a33e6bbf622bd14a1bb81292488a90873b5408da745448
+    timeout: 5m
+    commands:
+      - |
+        thread_version="$(KODEMA_OUTPUT=json kodema call thread.read \
+          --input="$(printf '{"thread_id":"%s"}' "$KODEMA_THREAD")" \
+          | sed -n 's/.*"lifecycle_version":\([0-9][0-9]*\).*/\1/p')"
+        if [ -z "$thread_version" ]; then
+          echo "the current task version is unavailable" >&2
+          exit 1
+        fi
+        kodema call thread.ask \
+          --input="$(printf '{"thread_id":"%s","question":"Continue from the durable handoff context.","assignment":"role/engineer","references":["commit=%s","digest=%s"]}' \
+            "$KODEMA_THREAD" \
+            "$(cat /kodema/outputs/persist/context_commit)" \
+            "$(cat /kodema/inputs/digest)")" \
+          --expected-version="$thread_version" \
+          --idempotency-key="ask:${KODEMA_THREAD}:$(cat /kodema/outputs/persist/context_commit)"

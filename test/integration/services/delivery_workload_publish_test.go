@@ -111,8 +111,8 @@ func TestDeliveryWorkloadDigestConverges(t *testing.T) {
 			Timeout: deliveryActionTimeout,
 			Outputs: []string{"image"},
 			Commands: []string{
-				`test ! -e /kodema/task.json`,
-				`test -z "${KODEMA_TASK:-}"`,
+				`test ! -e /kodema/thread.json`,
+				`test -z "${KODEMA_THREAD:-}"`,
 				"cat > /workspace/delivery-publish.py <<'KODEMA_DELIVERY_PUBLISH'\n" +
 					deliveryWorkloadPublishScript + "\nKODEMA_DELIVERY_PUBLISH",
 				`python3 /workspace/delivery-publish.py`,

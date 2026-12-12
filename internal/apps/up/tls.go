@@ -76,7 +76,8 @@ func (bundle TLSBundle) CertPool() (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// ServerTLSConfig loads the leaf keypair and returns a TLS 1.2+ server config.
+// ServerTLSConfig loads the leaf keypair and returns a TLS 1.2+ server config
+// advertising HTTP/2 ("h2") and HTTP/1.1 via ALPN.
 func (bundle TLSBundle) ServerTLSConfig() (*tls.Config, error) {
 	cert, err := tls.LoadX509KeyPair(bundle.LeafCertPath, bundle.LeafKeyPath)
 	if err != nil {
@@ -85,6 +86,7 @@ func (bundle TLSBundle) ServerTLSConfig() (*tls.Config, error) {
 	return &tls.Config{
 		Certificates: []tls.Certificate{cert},
 		MinVersion:   tls.VersionTLS12,
+		NextProtos:   []string{"h2", "http/1.1"},
 	}, nil
 }
 

@@ -278,7 +278,7 @@ func TestFactoryOIDCUsesCurrentMembership(t *testing.T) {
 		t.Fatalf("reviewer membership with admin claim code = %q (%s); want %q",
 			forbidden.Code, forbidden.Message, api.CodeForbidden)
 	}
-	harness.MustREST(token, "task.inbox", api.TaskInboxRequest{ProjectID: factory.ProjectID}, nil, "oidc-reviewer-inbox")
+	harness.MustREST(token, "thread.inbox", api.ThreadInboxRequest{ProjectID: factory.ProjectID}, nil, "oidc-reviewer-inbox")
 
 	// The same token follows the membership upgrade without reissuance: the
 	// project Admin grant now admits the admin-only write the reviewer row
@@ -328,12 +328,12 @@ func TestFactoryOIDCAuthorityNegatives(t *testing.T) {
 	}, nil, "oidc-revoke-grant")
 	var revokedGrantResult api.MembershipGrantResult
 	harness.Decode(revokedGrant, &revokedGrantResult)
-	harness.MustREST(revokedToken, "task.inbox", api.TaskInboxRequest{ProjectID: factory.ProjectID}, nil, "oidc-revoke-inbox")
+	harness.MustREST(revokedToken, "thread.inbox", api.ThreadInboxRequest{ProjectID: factory.ProjectID}, nil, "oidc-revoke-inbox")
 	harness.MustREST(adminToken, "membership.revoke", api.MembershipRevokeRequest{
 		ProjectID:   factory.ProjectID,
 		PrincipalID: string(revokedPrincipal),
 	}, &revokedGrantResult.Version, "oidc-revoke")
-	_, afterRevoke := harness.REST(revokedToken, "task.inbox", api.TaskInboxRequest{ProjectID: factory.ProjectID}, nil, "oidc-revoke-inbox-after")
+	_, afterRevoke := harness.REST(revokedToken, "thread.inbox", api.ThreadInboxRequest{ProjectID: factory.ProjectID}, nil, "oidc-revoke-inbox-after")
 	if afterRevoke.Code != api.CodeUnauthenticated {
 		t.Fatalf("revoked membership code = %q (%s); want %q",
 			afterRevoke.Code, afterRevoke.Message, api.CodeUnauthenticated)
@@ -382,7 +382,7 @@ func TestFactoryOIDCAuthorityNegatives(t *testing.T) {
 		t.Fatalf("downgraded membership code = %q (%s); want %q",
 			afterDowngrade.Code, afterDowngrade.Message, api.CodeForbidden)
 	}
-	harness.MustREST(downgradeToken, "task.inbox", api.TaskInboxRequest{ProjectID: factory.ProjectID}, nil, "oidc-downgrade-inbox")
+	harness.MustREST(downgradeToken, "thread.inbox", api.ThreadInboxRequest{ProjectID: factory.ProjectID}, nil, "oidc-downgrade-inbox")
 
 	// (c) A correctly signed token for another tenant has no committed
 	// membership in this tenant's scopes, so it is unauthenticated.

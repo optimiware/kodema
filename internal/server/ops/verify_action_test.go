@@ -3,8 +3,10 @@ package opsapp_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/optimiware/kodema/internal/control/identity"
+	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/verify"
 	"github.com/optimiware/kodema/internal/fault"
@@ -225,5 +227,68 @@ func TestActorVerifyNeverAcceptsClientActionID(t *testing.T) {
 	if len(actions.credentials) != 0 || len(verifier.attempts) != 0 {
 		t.Fatalf("client action_id reached resolution (%d) or verification (%d)",
 			len(actions.credentials), len(verifier.attempts))
+	}
+}
+
+func TestActorVerifyResolvesWritesWorkRefFromAdmittedSnapshot(t *testing.T) {
+	h := newHarness(t)
+	setUpVerifyBinding(t, h)
+	scope := tenancy.Scope{TenantID: testTenant, ProjectID: testProject}
+
+	// Seed a writes_work_ref=false execution and its running action in the store.
+	if _, err := h.store.Execute(context.Background(), scope, store.Unit{
+		Writes: []store.Write{
+			{
+				Table:  "executions",
+				ID:     "exec-readonly-1",
+				Insert: true,
+				Values: map[string]any{
+					"principal_id": "principal-exec-ro",
+					"state":        "running",
+					"version":      int64(1),
+					"yaml_sha256":  make([]byte, 32),
+					"snapshot":     []byte(`{"version":1,"snapshot":{"writes_work_ref":false}}`),
+					"workspace_id": "ws-ro-1",
+					"created_at":   time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC),
+				},
+			},
+			{
+				Table:  "actions",
+				ID:     "action-ro-1",
+				Insert: true,
+				Values: map[string]any{
+					"execution_id":       "exec-readonly-1",
+					"index":              int64(0),
+					"name":               "check",
+					"kind":               "container",
+					"state":              "running",
+					"version":            int64(1),
+					"timeout_ms":         int64(60000),
+					"staged_outputs_set": false,
+					"launch_state":       "issued",
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("seed readonly execution/action: %v", err)
+	}
+
+	actions := &recordingActorActions{actions: map[string]id.ActionID{
+		"actor-readonly-exec": "action-ro-1",
+	}}
+	verifier := &capturingVerifier{}
+	h.actorActions = actions
+	h.verifierSeam = verifier
+	h.buildRouter(t)
+
+	if _, err := h.invoke(t, "token-service", "actor.verify", verifyRequest(t, "actor-readonly-exec"), nil); err != nil {
+		t.Fatalf("actor.verify: %v", err)
+	}
+	if len(verifier.attempts) != 1 {
+		t.Fatalf("verifier attempts = %d; want 1", len(verifier.attempts))
+	}
+	attempt := verifier.attempts[0]
+	if attempt.ActorWritesWorkRef == nil || *attempt.ActorWritesWorkRef {
+		t.Fatalf("attempt.ActorWritesWorkRef = %v; want ptr(false) for writes_work_ref=false execution", attempt.ActorWritesWorkRef)
 	}
 }

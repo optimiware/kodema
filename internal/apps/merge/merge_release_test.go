@@ -34,8 +34,8 @@ func uncertainMergeFixture(t *testing.T) *mergeTestFixture {
 	}
 	// The request is no longer offered by the inbox; only the durable
 	// assignment can converge it from now on.
-	fixture.handler.inboxFunc = func(api.TaskInboxRequest) (api.TaskInboxResult, error) {
-		return api.TaskInboxResult{}, nil
+	fixture.handler.inboxFunc = func(api.ThreadInboxRequest) (api.ThreadInboxResult, error) {
+		return api.ThreadInboxResult{}, nil
 	}
 	return fixture
 }

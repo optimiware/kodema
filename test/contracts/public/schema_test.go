@@ -116,8 +116,8 @@ func inputSchemaFor(t *testing.T, operation string) (map[string]any, map[string]
 // frozen title and the typed input member.
 func TestOperationInputSchemaIsFieldLevel(t *testing.T) {
 	routes := api.Routes()
-	if len(routes) != 66 {
-		t.Fatalf("api.Routes() has %d routes; want 66", len(routes))
+	if len(routes) != 74 {
+		t.Fatalf("api.Routes() has %d routes; want 74", len(routes))
 	}
 	for _, route := range routes {
 		t.Run(route.Operation, func(t *testing.T) {
@@ -513,9 +513,9 @@ func TestOperationInputSchemaServiceRequiredFieldsMatchRuntime(t *testing.T) {
 // additionalProperties of type string instead of an untyped object.
 func TestOperationInputSchemaAdvertisesStringMapValues(t *testing.T) {
 	for _, operation := range []string{
-		"task.create",
-		"task.create_and_start",
-		"task.edit",
+		"thread.create",
+		"thread.create_and_start",
+		"thread.edit",
 		"resource.binding.register",
 		"resource.binding.update",
 	} {

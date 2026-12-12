@@ -59,14 +59,14 @@ func TestVersionedWritesAdvanceByOne(t *testing.T) {
 func TestVersionlessTaskWritesUseNamedOptimisticColumns(t *testing.T) {
 	s := New()
 	scope := projectScope()
-	seedRow(t, s, scope, "tasks", testTaskID, taskValues(1, "open"))
+	seedRow(t, s, scope, "threads", testThreadID, taskValues(1, "open"))
 
 	mustExecute(t, s, scope, store.Unit{Writes: []store.Write{
-		{Table: "tasks", ID: testTaskID, Expect: map[string]any{"lifecycle_version": uint64(1)}, Values: map[string]any{
+		{Table: "threads", ID: testThreadID, Expect: map[string]any{"lifecycle_version": uint64(1)}, Values: map[string]any{
 			"state": "waiting", "lifecycle_version": uint64(2),
 		}},
 	}})
-	task := mustSnapshot(t, s, scope, "tasks", testTaskID)
+	task := mustSnapshot(t, s, scope, "threads", testThreadID)
 	if got := rowString(t, task, "state"); got != "waiting" {
 		t.Errorf("task state = %q; want waiting", got)
 	}
@@ -75,10 +75,10 @@ func TestVersionlessTaskWritesUseNamedOptimisticColumns(t *testing.T) {
 	}
 
 	_, err := s.Execute(context.Background(), scope, store.Unit{Writes: []store.Write{
-		{Table: "tasks", ID: testTaskID, Expect: map[string]any{"lifecycle_version": uint64(1)}, Values: map[string]any{"state": "done"}},
+		{Table: "threads", ID: testThreadID, Expect: map[string]any{"lifecycle_version": uint64(1)}, Values: map[string]any{"state": "done"}},
 	}})
 	assertFault(t, err, fault.VersionConflict)
-	task = mustSnapshot(t, s, scope, "tasks", testTaskID)
+	task = mustSnapshot(t, s, scope, "threads", testThreadID)
 	if got := rowString(t, task, "state"); got != "waiting" {
 		t.Errorf("stale task write changed state to %q; want waiting", got)
 	}
@@ -125,8 +125,8 @@ func TestWriteShapeRefusalsLeaveTheStoreUnchanged(t *testing.T) {
 		{"insert and delete", store.Write{Table: "executions", ID: testExecutionID, Insert: true, Delete: true, ExpectVersion: 1}},
 		{"delete with values", store.Write{Table: "executions", ID: testExecutionID, Delete: true, ExpectVersion: 1, Values: map[string]any{"state": "running"}}},
 		{"versioned delete without expected version", store.Write{Table: "executions", ID: testExecutionID, Delete: true}},
-		{"versionless delete without a column guard", store.Write{Table: "tasks", ID: testTaskID, Delete: true}},
-		{"versionless delete with an expected version", store.Write{Table: "tasks", ID: testTaskID, Delete: true, ExpectVersion: 1}},
+		{"versionless delete without a column guard", store.Write{Table: "threads", ID: testThreadID, Delete: true}},
+		{"versionless delete with an expected version", store.Write{Table: "threads", ID: testThreadID, Delete: true, ExpectVersion: 1}},
 		{"invalid row id", store.Write{Table: "executions", ID: "bad id", Insert: true, Values: executionValues(1, "queued")}},
 	}
 	for _, testCase := range cases {
@@ -134,7 +134,7 @@ func TestWriteShapeRefusalsLeaveTheStoreUnchanged(t *testing.T) {
 			s := New()
 			scope := projectScope()
 			seedRow(t, s, scope, "executions", testExecutionID, executionValues(1, "queued"))
-			seedRow(t, s, scope, "tasks", testTaskID, taskValues(1, "open"))
+			seedRow(t, s, scope, "threads", testThreadID, taskValues(1, "open"))
 
 			_, err := s.Execute(context.Background(), scope, store.Unit{Writes: []store.Write{testCase.write}})
 			assertFault(t, err, fault.InvalidInput)
@@ -143,7 +143,7 @@ func TestWriteShapeRefusalsLeaveTheStoreUnchanged(t *testing.T) {
 			if got := rowString(t, execution, "state"); got != "queued" {
 				t.Errorf("refused write changed execution state to %q; want queued", got)
 			}
-			task := mustSnapshot(t, s, scope, "tasks", testTaskID)
+			task := mustSnapshot(t, s, scope, "threads", testThreadID)
 			if got := rowString(t, task, "state"); got != "open" {
 				t.Errorf("refused write changed task state to %q; want open", got)
 			}
@@ -344,11 +344,11 @@ func TestGuardedDeleteRefusesStaleMissingAndOutOfScopeRows(t *testing.T) {
 	t.Run("versionless delete with column guard", func(t *testing.T) {
 		s := New()
 		scope := projectScope()
-		seedRow(t, s, scope, "tasks", testTaskID, taskValues(1, "open"))
+		seedRow(t, s, scope, "threads", testThreadID, taskValues(1, "open"))
 		mustExecute(t, s, scope, store.Unit{
-			Writes: []store.Write{{Table: "tasks", ID: testTaskID, Delete: true, Expect: map[string]any{"lifecycle_version": uint64(1)}}},
+			Writes: []store.Write{{Table: "threads", ID: testThreadID, Delete: true, Expect: map[string]any{"lifecycle_version": uint64(1)}}},
 		})
-		assertAbsent(t, s, scope, "tasks", testTaskID)
+		assertAbsent(t, s, scope, "threads", testThreadID)
 	})
 }
 

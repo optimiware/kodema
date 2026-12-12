@@ -647,16 +647,16 @@ func TestHarnessResilienceVersionedEnvelope(t *testing.T) {
 			t.Errorf("decode envelope: %v", err)
 		}
 		got <- envelope
-		resilienceWriteResult(t, writer, "task.ask", map[string]any{"lifecycle_version": 4, "question_version": 2})
+		resilienceWriteResult(t, writer, "thread.ask", map[string]any{"lifecycle_version": 4, "question_version": 2})
 	}))
 	defer server.Close()
 
 	client := resilienceTestAPIClient(t, server.URL)
-	result, err := resilienceMutateVersioned(context.Background(), client, Secret("admin-token"), "task.ask", api.TaskAskRequest{TaskID: "task-1"}, 7, "ask-key")
+	result, err := resilienceMutateVersioned(context.Background(), client, Secret("admin-token"), "thread.ask", api.ThreadAskRequest{ThreadID: "task-1"}, 7, "ask-key")
 	if err != nil {
 		t.Fatalf("versioned post: %v", err)
 	}
-	if result.Operation != "task.ask" {
+	if result.Operation != "thread.ask" {
 		t.Fatalf("operation = %q", result.Operation)
 	}
 	envelope := <-got
@@ -666,7 +666,7 @@ func TestHarnessResilienceVersionedEnvelope(t *testing.T) {
 	if envelope.IdempotencyKey != "ask-key" {
 		t.Fatalf("idempotency key = %q", envelope.IdempotencyKey)
 	}
-	if _, err := resilienceMutateVersioned(context.Background(), client, Secret("admin-token"), "task.ask", api.TaskAskRequest{TaskID: "task-1"}, 0, "ask-key"); err == nil {
+	if _, err := resilienceMutateVersioned(context.Background(), client, Secret("admin-token"), "thread.ask", api.ThreadAskRequest{ThreadID: "task-1"}, 0, "ask-key"); err == nil {
 		t.Fatal("an expected version of zero was accepted")
 	}
 }
@@ -1443,28 +1443,28 @@ func (edge *resilienceFakeEdge) serve(writer http.ResponseWriter, request *http.
 			edge.t.Errorf("pipeline.apply expected_version = %v, want absent", *envelope.ExpectedVersion)
 		}
 		resilienceWriteResult(edge.t, writer, "pipeline.apply", map[string]any{"pipeline_id": "pipe-1", "version": 1})
-	case "task.create_and_start":
+	case "thread.create_and_start":
 		if request.Method != string(api.MethodPost) {
-			edge.t.Errorf("task.create_and_start method = %s, want POST", request.Method)
+			edge.t.Errorf("thread.create_and_start method = %s, want POST", request.Method)
 		}
 		if envelope.ExpectedVersion != nil {
-			edge.t.Errorf("task.create_and_start expected_version = %v, want absent", *envelope.ExpectedVersion)
+			edge.t.Errorf("thread.create_and_start expected_version = %v, want absent", *envelope.ExpectedVersion)
 		}
-		resilienceWriteResult(edge.t, writer, "task.create_and_start", map[string]any{
-			"task_id": "task-1", "execution_id": "exec-1", "lifecycle_version": 1,
+		resilienceWriteResult(edge.t, writer, "thread.create_and_start", map[string]any{
+			"thread_id": "task-1", "execution_id": "exec-1", "lifecycle_version": 1,
 		})
-	case "task.read":
+	case "thread.read":
 		if request.Method != string(api.MethodGet) {
-			edge.t.Errorf("task.read method = %s, want GET", request.Method)
+			edge.t.Errorf("thread.read method = %s, want GET", request.Method)
 		}
 		if envelope.ExpectedVersion != nil {
-			edge.t.Errorf("task.read expected_version = %v, want absent", *envelope.ExpectedVersion)
+			edge.t.Errorf("thread.read expected_version = %v, want absent", *envelope.ExpectedVersion)
 		}
 		edge.mu.Lock()
 		waiting := edge.asked
 		edge.mu.Unlock()
 		body := map[string]any{
-			"task_id": "task-1", "title": "handoff", "state": "open",
+			"thread_id": "task-1", "title": "handoff", "state": "open",
 			"content_version": 1, "lifecycle_version": 1, "initiator": "admin-1",
 			"selected_pipeline": "pipe-1", "current_execution": "exec-1",
 		}
@@ -1478,17 +1478,17 @@ func (edge *resilienceFakeEdge) serve(writer http.ResponseWriter, request *http.
 				"question_id": "question-1", "body": "continue?", "assignment": assignment, "version": 1,
 			}
 		}
-		resilienceWriteResult(edge.t, writer, "task.read", body)
-	case "task.ask":
+		resilienceWriteResult(edge.t, writer, "thread.read", body)
+	case "thread.ask":
 		if request.Method != string(api.MethodPost) {
-			edge.t.Errorf("task.ask method = %s, want POST", request.Method)
+			edge.t.Errorf("thread.ask method = %s, want POST", request.Method)
 		}
 		if envelope.ExpectedVersion == nil || *envelope.ExpectedVersion != 1 {
-			edge.t.Errorf("task.ask expected_version = %v, want the task lifecycle 1", envelope.ExpectedVersion)
+			edge.t.Errorf("thread.ask expected_version = %v, want the task lifecycle 1", envelope.ExpectedVersion)
 		}
-		var ask api.TaskAskRequest
+		var ask api.ThreadAskRequest
 		if err := json.Unmarshal(envelope.Input, &ask); err != nil {
-			edge.t.Errorf("fake edge: decode task.ask input: %v", err)
+			edge.t.Errorf("fake edge: decode thread.ask input: %v", err)
 			writer.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -1496,15 +1496,15 @@ func (edge *resilienceFakeEdge) serve(writer http.ResponseWriter, request *http.
 		edge.asked = true
 		edge.assignment = ask.Assignment
 		edge.mu.Unlock()
-		resilienceWriteResult(edge.t, writer, "task.ask", map[string]any{
+		resilienceWriteResult(edge.t, writer, "thread.ask", map[string]any{
 			"question_id": "question-1", "lifecycle_version": 2, "question_version": 1,
 		})
-	case "task.reply":
+	case "thread.reply":
 		if request.Method != string(api.MethodPost) {
-			edge.t.Errorf("task.reply method = %s, want POST", request.Method)
+			edge.t.Errorf("thread.reply method = %s, want POST", request.Method)
 		}
 		if envelope.ExpectedVersion == nil || *envelope.ExpectedVersion != 2 {
-			edge.t.Errorf("task.reply expected_version = %v, want the task lifecycle 2", envelope.ExpectedVersion)
+			edge.t.Errorf("thread.reply expected_version = %v, want the task lifecycle 2", envelope.ExpectedVersion)
 		}
 		edge.mu.Lock()
 		assignment, roles := edge.assignment, append([]string(nil), edge.roles...)
@@ -1516,7 +1516,7 @@ func (edge *resilienceFakeEdge) serve(writer http.ResponseWriter, request *http.
 				return
 			}
 		}
-		resilienceWriteResult(edge.t, writer, "task.reply", map[string]any{
+		resilienceWriteResult(edge.t, writer, "thread.reply", map[string]any{
 			"execution_id": "exec-2", "lifecycle_version": 3, "question_version": 2,
 		})
 	case "execution.inspect":
@@ -1580,20 +1580,20 @@ func TestHarnessResilienceHandoffFakeEdge(t *testing.T) {
 	if applied.PipelineID != "pipe-1" {
 		t.Fatalf("pipeline.apply result = %+v", applied)
 	}
-	created, err := resilienceMutateResult(ctx, stage, "task.create_and_start", api.TaskCreateAndStartRequest{
+	created, err := resilienceMutateResult(ctx, stage, "thread.create_and_start", api.ThreadCreateAndStartRequest{
 		ProjectID: "project-1", Title: "handoff", PipelineID: "pipe-1",
 	}, "create-key")
 	if err != nil {
-		t.Fatalf("fake-edge task.create_and_start: %v", err)
+		t.Fatalf("fake-edge thread.create_and_start: %v", err)
 	}
-	if _, err := resilienceDecodeResult[api.TaskCreateAndStartResult](created, "task.create_and_start"); err != nil {
+	if _, err := resilienceDecodeResult[api.ThreadCreateAndStartResult](created, "thread.create_and_start"); err != nil {
 		t.Fatalf("decode created task: %v", err)
 	}
 	if _, err := resilienceReadTask(ctx, stage, "task-1"); err != nil {
-		t.Fatalf("fake-edge task.read: %v", err)
+		t.Fatalf("fake-edge thread.read: %v", err)
 	}
 	if _, err := resilienceAskCurrent(ctx, stage, "task-1", "continue?", "role/engineer", "ask-key"); err != nil {
-		t.Fatalf("fake-edge task.ask: %v", err)
+		t.Fatalf("fake-edge thread.ask: %v", err)
 	}
 	edge.mu.Lock()
 	askedAssignment := edge.assignment
@@ -1602,7 +1602,7 @@ func TestHarnessResilienceHandoffFakeEdge(t *testing.T) {
 		t.Fatalf("fake-edge ask assignment = %q, want role/engineer", askedAssignment)
 	}
 	if _, err := resilienceReplyCurrent(ctx, stage, "task-1", "answer", "reply-key"); err != nil {
-		t.Fatalf("fake-edge task.reply: %v", err)
+		t.Fatalf("fake-edge thread.reply: %v", err)
 	}
 	if _, err := resilienceInspect(ctx, stage, "exec-2"); err != nil {
 		t.Fatalf("fake-edge execution.inspect: %v", err)
@@ -1613,7 +1613,7 @@ func TestHarnessResilienceHandoffFakeEdge(t *testing.T) {
 	if _, err := resilienceReadAllLogs(ctx, stage, "exec-2", "action-1"); err != nil {
 		t.Fatalf("fake-edge execution.logs.read: %v", err)
 	}
-	want := []string{"pipeline.apply", "task.create_and_start", "task.read", "task.read", "task.ask", "task.read", "task.reply", "execution.inspect", "event.read", "execution.logs.read"}
+	want := []string{"pipeline.apply", "thread.create_and_start", "thread.read", "thread.read", "thread.ask", "thread.read", "thread.reply", "execution.inspect", "event.read", "execution.logs.read"}
 	edge.mu.Lock()
 	got := append([]string(nil), edge.operations...)
 	edge.mu.Unlock()
@@ -1634,10 +1634,10 @@ func TestHarnessResilienceProbeRequestRoutes(t *testing.T) {
 	}{
 		{operation: "pipeline.apply", method: api.MethodPut, path: "/api/v1/projects/{project}/pipelines/{pipeline}"},
 		{operation: "pipeline.start", method: api.MethodPost, path: "/api/v1/projects/{project}/executions", alternate: true},
-		{operation: "task.create_and_start", method: api.MethodPost, path: "/api/v1/projects/{project}/tasks/create-and-start"},
-		{operation: "task.read", method: api.MethodGet, path: "/api/v1/tasks/{task}"},
-		{operation: "task.ask", method: api.MethodPost, path: "/api/v1/tasks/{task}/ask"},
-		{operation: "task.reply", method: api.MethodPost, path: "/api/v1/tasks/{task}/reply"},
+		{operation: "thread.create_and_start", method: api.MethodPost, path: "/api/v1/projects/{project}/threads/create-and-start"},
+		{operation: "thread.read", method: api.MethodGet, path: "/api/v1/threads/{thread}"},
+		{operation: "thread.ask", method: api.MethodPost, path: "/api/v1/threads/{thread}/ask"},
+		{operation: "thread.reply", method: api.MethodPost, path: "/api/v1/threads/{thread}/reply"},
 		{operation: "execution.inspect", method: api.MethodGet, path: "/api/v1/executions/{execution}"},
 		{operation: "execution.logs.read", method: api.MethodGet, path: "/api/v1/executions/{execution}/logs"},
 		{operation: "event.read", method: api.MethodGet, path: "/api/v1/projects/{project}/events"},
@@ -1799,20 +1799,20 @@ func resilienceFakeEdgeHandoffToAsk(t *testing.T, stage *resilienceStage, assign
 	if _, err := resilienceApplyPipeline(ctx, stage, "pipeline-1", []byte("actions: []\n"), "apply-key"); err != nil {
 		t.Fatalf("fake-edge pipeline.apply: %v", err)
 	}
-	if _, err := resilienceMutateResult(ctx, stage, "task.create_and_start", api.TaskCreateAndStartRequest{
+	if _, err := resilienceMutateResult(ctx, stage, "thread.create_and_start", api.ThreadCreateAndStartRequest{
 		ProjectID: "project-1", Title: "handoff", PipelineID: "pipe-1",
 	}, "create-key"); err != nil {
-		t.Fatalf("fake-edge task.create_and_start: %v", err)
+		t.Fatalf("fake-edge thread.create_and_start: %v", err)
 	}
 	if _, err := resilienceReadTask(ctx, stage, "task-1"); err != nil {
-		t.Fatalf("fake-edge task.read: %v", err)
+		t.Fatalf("fake-edge thread.read: %v", err)
 	}
 	if _, err := resilienceAskCurrent(ctx, stage, "task-1", "continue?", assignment, "ask-key"); err != nil {
-		t.Fatalf("fake-edge task.ask: %v", err)
+		t.Fatalf("fake-edge thread.ask: %v", err)
 	}
 }
 
-// TestHarnessResilienceReplyRoleEnforcement models task.reply's in-commit
+// TestHarnessResilienceReplyRoleEnforcement models thread.reply's in-commit
 // assignment check: the persona holds engineer, so a reply to role/admin is
 // forbidden while role/engineer succeeds even though the asker is the same
 // persona.
@@ -1917,7 +1917,7 @@ func TestHarnessResilienceLiveEvidencePins(t *testing.T) {
 	handoffText := string(handoff)
 	for _, want := range []string{
 		`"role/engineer"`,
-		"resilienceWaitTaskSettled(ctx, stage, created.TaskID",
+		"resilienceWaitTaskSettled(ctx, stage, created.ThreadID",
 		"resilienceCheckStopBarrier(stopState, replacement.Actions)",
 		"resilienceRecordBarrierObservation(probe, replacement, predecessor, stopState",
 	} {

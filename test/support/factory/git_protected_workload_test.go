@@ -346,14 +346,14 @@ func TestProtectedWorkloadUsesMountedCredentialAndTLS(t *testing.T) {
 		t.Fatalf("author task-associated candidate commands: %v", err)
 	}
 	taskJoined := strings.Join(taskCommands, "\n")
-	for _, required := range []string{`test -n "$KODEMA_TASK"`, protectedWorkloadTaskFile} {
+	for _, required := range []string{`test -n "$KODEMA_THREAD"`, protectedWorkloadTaskFile} {
 		if !strings.Contains(taskJoined, required) {
 			t.Fatalf("task-associated candidate commands do not contain %q", required)
 		}
 	}
 	smokeJoined := strings.Join(candidate, "\n")
-	if strings.Contains(smokeJoined, `test -n "$KODEMA_TASK"`) {
-		t.Fatalf("task-free candidate commands require a task")
+	if strings.Contains(smokeJoined, `test -n "$KODEMA_THREAD"`) {
+		t.Fatalf("thread-free candidate commands require a task")
 	}
 
 	// Refusals: the author never accepts a plain-HTTP origin, a credential in

@@ -9,19 +9,21 @@ Use ordinary SQL and explicit transactions. The following are record families, n
 | Family | Required facts |
 |---|---|
 | Tenants/projects/memberships | Relational ownership, current human roles, versions; tenant encrypted derivation key |
-| Services | Tenant/project scope, enabled state, roles excluding Admin, nullable current nonce/expiry |
+| Services | Tenant/project scope, enabled state, roles excluding Admin, explicit `capabilities` (e.g. `["agent"]` for conversational agent invocation), nullable current nonce/expiry |
 | Resource bindings | Stable ID, scope, enforcing service, trusted origins, allowed operations/events, version, metadata |
 | Pipelines | Stable ID, project-unique name, current exact YAML, version |
-| Executions | Scope, optional task/pipeline links, initiating principal, exact YAML/hash/snapshot, state/version, nonce/expiry, workspace/effect references |
-| Actions | Execution+ordered index+slug+kind, state/version, timeout/deadline, immutable request subject/assignment, outputs/staging, decision metadata |
-| Tasks/messages | Content/metadata version, lifecycle version, selected pipeline/inputs/initiator, current execution, outstanding question, message author/time/refs |
+| Executions | Scope, optional `thread_id`/pipeline links, initiating principal, exact YAML/hash/snapshot, state/version, nonce/expiry, workspace/effect references |
+| Actions & approval decisions | Execution+ordered index+slug+kind, state/version, timeout/deadline, immutable request subject/assignment, outputs/staging, decision metadata (`pass|revise|fail`), and cross-execution `approval_decisions` records (`decision_id`) |
+| Threads (`threads`, `thread_messages`, `thread_handoffs`) | Content/metadata version, lifecycle version, optional `parent_id`, `settled_at`/`settled_reason`/`last_activity_at`, optional paired `topic_kind`/`topic_key` (scoped partial unique open-topic index `threads_open_topic`), `repository_resource_id`/`work_ref`/`plan_ref`/`summary_ref`, `writer_execution_id`, legacy `thread_archive_refs` (historical KV NDJSON archive pointers; no new archives created), selected pipeline/inputs/initiator, current execution, structured handoffs (`thread_handoffs`), legacy/projected message author/time/refs (renamed from `tasks` in migration `0012`, extended in migrations `0013`–`0014`) |
+| Disposable turns & deliveries (`turns`, `thread_deliveries`, `budget_reservations`) | Scoped disposable read-only conversational agent turns (`mode: chat|plan`, per-`(thread,service)` FIFO queue with partial unique running lane `turns_running_lane`, SHA-256 claim token hash, lease/deadline/steer fields), PostgreSQL-first short-lived room publication intents (`thread_deliveries`, cleared on JetStream ack), and persistent cross-replica LLM spend reservations (`budget_reservations`) alongside `model_usage` (`thread_id`, nullable `turn_id`, no cascading FK so cost history survives turn purge) |
+| Immutable KV (`kv_objects`) | Project-scoped, write-once SHA-256 content-addressed payloads (`kv:sha256:<64-hex>`, up to 16 MiB) for handoff artifacts, intentional plans/summaries, and legacy historical transcripts/archives |
 | Events/audit | Stable IDs, ownership, subject/version, source/causation, committed publication intent |
 | Receipts | Scoped operation/key, content fingerprint, selected snapshot where applicable, durable result |
 | Verification | Calling service, actor identity, execution/action, binding/resource/operation/subject, requested approval and result |
-| Secrets | Exact fields in KODEMA.md; current encrypted value and scope-unique name |
+| Secrets | Exact fields in KODEMA.md; current encrypted value and scope-unique name (project-scoped or tenant-wide) |
 | Resources/cleanup | Stable identities, durable intents, observation evidence, pending reason/attempt bookkeeping |
 
-Requests stay action rows. Artifacts stay output values. Queued executions are dispatch records; no separate start-intent lifecycle. Git journals, access rules, agent transcript bytes, and artifact bytes are owned outside the factory database.
+Requests stay action rows (with immutable passed decisions recorded in `approval_decisions`). Artifacts stay output values or bounded project-scoped `kv_objects` (for intentional handoff artifacts, plans, and summaries, plus read-only legacy historical transcripts/archives; conversational agent turns store compact redacted `tool_summaries` ≤8 KiB on turn replies and settled rooms remain in JetStream until 30-day purge without creating KV chat transcripts or KV room archives). Queued executions are dispatch records; no separate start-intent lifecycle. Git journals, access rules, and large external registry artifacts remain owned outside the factory database.
 
 Ownership and queryable states are relational. JSON may store snapshots, output objects, metadata, and bounded envelopes. Composite foreign keys/uniqueness enforce tenant/project ownership so an ID from another scope cannot be attached accidentally.
 
@@ -39,7 +41,9 @@ Ownership and queryable states are relational. JSON may store snapshots, output 
 | Token issue/rotate/revoke | Eligible principal state, nonce/expiry replacement/clearing, audit/events; delivery follows commit |
 | Binding/config mutation | Admin/current authority, expected version, metadata change, audit/event |
 | Verified report | Current service/binding, verification linkage, source-ID/content dedupe, causation and event |
-| Push selection/result | Unique pipeline/event receipt, first definition/service/input selection, terminal result or recoverable transient state |
+| Thread frame + turn admission | Current authority (`agent.invoke` for mentions), enabled project service with `capabilities: ["agent"]`, durable `thread_deliveries` intent, per-`(thread,service)` FIFO queued `turns` rows (cap 5 queued), idempotent frame retry receipt |
+| Turn lifecycle (`claim`/`heartbeat`/`complete`/`fail`/`cancel`/`control`) | Partial unique `turns_running_lane`, SHA-256 `kodturn.` claim proof fencing, lease/deadline checks, compact `tool_summaries` (≤8 KiB), `thread_deliveries` reply intent, independent of thread lifecycle/executions |
+| Push selection/result | Unique `(pipeline_id, event_id)` receipt, first definition/service/input selection, derived `topic_kind`/`topic_key` and frozen `thread_id` (from `threads_open_topic` for feature branches), terminal result or recoverable transient state |
 
 External registry/KMS/runtime/NATS/Git calls cannot be held inside these transactions. Internal transition callbacks may use only already-available data and transaction-local reads. Authorization-sensitive records/versions must be checked at the commit boundary; a previously calculated allow is not durable permission.
 

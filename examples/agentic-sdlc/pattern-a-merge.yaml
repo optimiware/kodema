@@ -11,8 +11,8 @@
 # (optionally paired with `-o kodema.decision_id=<id>`) for pushing executions
 # or custom rebase-aware merge services.
 #
-# Keeping `completes_task: false` lets a post-merge step or orchestrator call
-# `kodema task complete <task-id>` explicitly once release checks finish.
+# Keeping `completes_thread: false` lets a post-merge step or orchestrator call
+# `kodema thread complete <task-id>` explicitly once release checks finish.
 #
 # Flow: merge (service/merge-coordinator, with decision_id) -> outputs.{base,candidate,output}
 inputs:
@@ -21,7 +21,7 @@ inputs:
   - base
   - candidate
   - decision_id
-completes_task: false
+completes_thread: false
 actions:
   - name: merge
     request: service/merge-coordinator

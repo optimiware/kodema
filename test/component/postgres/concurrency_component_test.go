@@ -437,7 +437,7 @@ func TestUnitRollbackAtomicityAcrossStateEventAuditReceipt(t *testing.T) {
 		Writes: []store.Write{{
 			Table: "executions", ID: "execution-1", Insert: true,
 			Values: map[string]any{
-				"pipeline_id": "pipeline-1", "task_id": nil, "principal_id": "principal-1",
+				"pipeline_id": "pipeline-1", "thread_id": nil, "principal_id": "principal-1",
 				"state": "queued", "version": int64(1), "yaml_sha256": []byte{0},
 				"snapshot": []byte(`{}`), "token_nonce": nil, "token_expires_at": nil,
 				"workspace_id": "workspace-1", "created_at": pgtest.FixtureTime,
@@ -461,7 +461,7 @@ func TestUnitRollbackAtomicityAcrossStateEventAuditReceipt(t *testing.T) {
 	failing.Writes = append([]store.Write(nil), unit.Writes...)
 	failing.Writes[0].ID = "execution-2"
 	failing.Writes[0].Values = map[string]any{
-		"pipeline_id": "pipeline-1", "task_id": nil, "principal_id": "principal-1",
+		"pipeline_id": "pipeline-1", "thread_id": nil, "principal_id": "principal-1",
 		"state": "queued", "version": int64(1), "yaml_sha256": []byte{0},
 		"snapshot": []byte(`{}`), "token_nonce": nil, "token_expires_at": nil,
 		"workspace_id": "workspace-2", "created_at": pgtest.FixtureTime,
@@ -492,7 +492,7 @@ func TestUnitRollbackAtomicityAcrossStateEventAuditReceipt(t *testing.T) {
 	early.Writes = append([]store.Write(nil), unit.Writes...)
 	early.Writes[0].ID = "execution-3"
 	early.Writes[0].Values = map[string]any{
-		"pipeline_id": "pipeline-1", "task_id": nil, "principal_id": "principal-1",
+		"pipeline_id": "pipeline-1", "thread_id": nil, "principal_id": "principal-1",
 		"state": "queued", "version": int64(1), "yaml_sha256": []byte{0},
 		"snapshot": []byte(`{}`), "token_nonce": nil, "token_expires_at": nil,
 		"workspace_id": "workspace-3", "created_at": pgtest.FixtureTime,
@@ -571,7 +571,7 @@ func TestLockOrderSerializesOppositeAcquisition(t *testing.T) {
 	if _, err := holder.Exec(ctx, `BEGIN`); err != nil {
 		t.Fatalf("holder begin: %v", err)
 	}
-	if _, err := holder.Exec(ctx, `SELECT id FROM tasks WHERE id = $1 FOR UPDATE`, "task-1"); err != nil {
+	if _, err := holder.Exec(ctx, `SELECT id FROM threads WHERE id = $1 FOR UPDATE`, "task-1"); err != nil {
 		t.Fatalf("holder lock tasks: %v", err)
 	}
 	released := false
@@ -589,7 +589,7 @@ func TestLockOrderSerializesOppositeAcquisition(t *testing.T) {
 		go func(index int) {
 			defer wg.Done()
 			locks := []store.Lock{
-				{Table: "tasks", IDs: []string{"task-1"}},
+				{Table: "threads", IDs: []string{"task-1"}},
 				{Table: "executions", IDs: []string{"execution-1"}},
 			}
 			if index == 1 {
@@ -652,7 +652,7 @@ func requireLockWaiters(t *testing.T, ctx context.Context, shard *pgtest.Shard, 
 	var tasksWait, execWait int64
 	for {
 		rows, err := observer.Query(ctx, `SELECT
-			count(*) FILTER (WHERE query LIKE '%FROM tasks%'),
+			count(*) FILTER (WHERE query LIKE '%FROM threads%'),
 			count(*) FILTER (WHERE query LIKE '%FROM executions%')
 			FROM pg_stat_activity
 			WHERE datname = current_database() AND wait_event_type = 'Lock'
@@ -704,7 +704,7 @@ func requireDeadlockMapping(t *testing.T, ctx context.Context, shard *pgtest.Sha
 	defer func() { _ = txB.Rollback(context.WithoutCancel(ctx)) }()
 
 	if _, err := txA.Exec(ctx, store.Statement{
-		SQL: `SELECT id FROM tasks WHERE id = $1 FOR UPDATE`, Args: []any{"task-1"},
+		SQL: `SELECT id FROM threads WHERE id = $1 FOR UPDATE`, Args: []any{"task-1"},
 	}); err != nil {
 		t.Fatalf("session A lock tasks: %v", err)
 	}
@@ -729,7 +729,7 @@ func requireDeadlockMapping(t *testing.T, ctx context.Context, shard *pgtest.Sha
 		defer wg.Done()
 		<-start
 		_, errB = txB.Exec(ctx, store.Statement{
-			SQL: `SELECT id FROM tasks WHERE id = $1 FOR UPDATE`, Args: []any{"task-1"},
+			SQL: `SELECT id FROM threads WHERE id = $1 FOR UPDATE`, Args: []any{"task-1"},
 		})
 	}()
 	close(start)

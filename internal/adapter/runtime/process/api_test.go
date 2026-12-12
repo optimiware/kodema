@@ -123,7 +123,7 @@
 //
 //	<root>/kodema/inputs/<key>              exact admitted input bytes
 //	<root>/kodema/outputs/<action>/<key>    earlier succeeded outputs only
-//	<root>/kodema/task.json                 only when the request has a task
+//	<root>/kodema/thread.json                 only when the request has a task
 //	<root>/kodema/secrets/<NAME>            declared activation-time values
 //	<root>/kodema/secrets/KODEMA_TOKEN      the sole mutable mounted file
 //	<root>/script                           internal/kernel/script.Render output
@@ -150,8 +150,8 @@
 //     argv is exactly {script.ShellPath, <root>/script}. The environment is the
 //     admitted literal environment in declaration order followed by the
 //     unshadowable reserved context KODEMA_URL, KODEMA_EXECUTION,
-//     KODEMA_ACTION (the action slug, never the action id) and KODEMA_TASK
-//     (omitted when task-free); a declaration that tries to set a reserved name
+//     KODEMA_ACTION (the action slug, never the action id) and KODEMA_THREAD
+//     (omitted when thread-free); a declaration that tries to set a reserved name
 //     is refused. Secrets and the credential never appear in argv, environment,
 //     workspace files, log output or diagnostics.
 //   - Start reuses the persisted identity and idempotency key. A retry, a lost

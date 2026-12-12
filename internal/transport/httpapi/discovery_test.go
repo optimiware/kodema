@@ -494,8 +494,8 @@ func discoveryURLOfEncodedSize(t *testing.T, document api.DiscoveryDocument, siz
 // through api.Match and is not advertised as an MCP tool.
 func TestDiscoveryIsAbsentFromRegistries(t *testing.T) {
 	routes := api.Routes()
-	if len(routes) != 66 {
-		t.Fatalf("routes = %d; want 66", len(routes))
+	if len(routes) != 74 {
+		t.Fatalf("routes = %d; want 74", len(routes))
 	}
 	for _, route := range routes {
 		if route.Path == api.DiscoveryPath {
@@ -507,14 +507,14 @@ func TestDiscoveryIsAbsentFromRegistries(t *testing.T) {
 	}
 	// An operation route still resolves normally, so the discovery branch does
 	// not shadow the registry.
-	if route, _, ok := api.Match(api.MethodGet, "/api/v1/tasks/task-1"); !ok ||
-		route.Operation != "task.read" {
-		t.Fatalf("api.Match lost the task.read route: %#v (ok=%v)", route, ok)
+	if route, _, ok := api.Match(api.MethodGet, "/api/v1/threads/task-1"); !ok ||
+		route.Operation != "thread.read" {
+		t.Fatalf("api.Match lost the thread.read route: %#v (ok=%v)", route, ok)
 	}
 
 	catalog := mcp.ToolCatalog()
-	if len(catalog) != 66 {
-		t.Fatalf("MCP catalog = %d tools; want 66", len(catalog))
+	if len(catalog) != 74 {
+		t.Fatalf("MCP catalog = %d tools; want 74", len(catalog))
 	}
 	for _, tool := range catalog {
 		if tool.Name == api.DiscoveryPath {

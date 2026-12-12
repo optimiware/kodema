@@ -39,9 +39,9 @@ inputs:
     default: refs/heads/main
   - key: expected_base
     default: auto
-# Keep `completes_task: false` when Stage 3 (`build-and-publish`) runs on the
+# Keep `completes_thread: false` when Stage 3 (`build-and-publish`) runs on the
 # same task. Flip to `true` if Stage 3 is triggered separately via `on.push`.
-completes_task: false
+completes_thread: false
 actions:
   - name: verify
     # Default lightweight Alpine + git image for out-of-the-box dry runs.

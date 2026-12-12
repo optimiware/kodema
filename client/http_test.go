@@ -247,8 +247,8 @@ func routeInput(route api.Route) (json.RawMessage, string) {
 // GET/DELETE, expected version, idempotency key and the bearer header.
 func TestHTTPTransportBindsAllRoutes(t *testing.T) {
 	routes := api.Routes()
-	if len(routes) != 66 {
-		t.Fatalf("api.Routes() length = %d; want 66", len(routes))
+	if len(routes) != 74 {
+		t.Fatalf("api.Routes() length = %d; want 74", len(routes))
 	}
 	for _, route := range routes {
 		t.Run(route.Operation, func(t *testing.T) {
@@ -389,7 +389,7 @@ func TestHTTPTransportRefusesInvalidCanonicalRouteFields(t *testing.T) {
 		for _, param := range codec.RouteParams {
 			t.Run(codec.Operation+"/"+param.Name, func(t *testing.T) {
 				optionalRouteParam := ((codec.Operation == "project.create" || codec.Operation == "project.list") && param.Name == "tenant") ||
-					((codec.Operation == "membership.grant" || codec.Operation == "membership.revoke" || codec.Operation == "membership.list" || codec.Operation == "service.create" || codec.Operation == "service.list") && param.Name == "project")
+					((codec.Operation == "membership.grant" || codec.Operation == "membership.revoke" || codec.Operation == "membership.list" || codec.Operation == "service.create" || codec.Operation == "service.list" || codec.Operation == "secret.metadata.list" || codec.Operation == "secret.metadata.read" || codec.Operation == "secret.write" || codec.Operation == "secret.delete") && param.Name == "project")
 				cases := []struct {
 					name  string
 					input func() json.RawMessage
@@ -444,11 +444,11 @@ func TestHTTPTransportRefusesInvalidCanonicalRouteFields(t *testing.T) {
 // refuses before any request.
 func TestHTTPTransportRefusesRouteNameInsteadOfCanonicalField(t *testing.T) {
 	roundTripper := &recordingRoundTripper{respond: func(_ *http.Request, _ int) (*http.Response, error) {
-		return resultResponse("task.list", `{}`), nil
+		return resultResponse("thread.list", `{}`), nil
 	}}
 	transport := newTransport(roundTripper, &fakeSource{credentials: []client.Credential{validCredential()}})
 	_, err := transport.Invoke(context.Background(), api.Invocation{
-		Operation: "task.list",
+		Operation: "thread.list",
 		Request:   api.Request{Input: json.RawMessage(`{"project":"project-1"}`)},
 	})
 	if err == nil {
@@ -1079,7 +1079,7 @@ func TestHTTPTransportRefusesMalformedResponses(t *testing.T) {
 		{"oversized", jsonResponse(http.StatusOK, `{"operation":"pipeline.apply","body":{"blob":"`+strings.Repeat("x", 64)+`"}}`), 32},
 		{"status mismatch", errorResponse(http.StatusServiceUnavailable, api.CodeNotFound, "missing"), 0},
 		{"unknown code", errorResponse(http.StatusBadRequest, "teapot", "short and stout"), 0},
-		{"wrong operation", resultResponse("task.read", `{}`), 0},
+		{"wrong operation", resultResponse("thread.read", `{}`), 0},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -1105,17 +1105,17 @@ func TestHTTPTransportRefusesMalformedResponses(t *testing.T) {
 // TestHTTPTransportRefusesRedirects pins that a 3xx is never followed.
 func TestHTTPTransportRefusesRedirects(t *testing.T) {
 	redirect := jsonResponse(http.StatusFound, "")
-	redirect.Header.Set("Location", "https://evil.example.com/api/v1/tasks/task-1")
+	redirect.Header.Set("Location", "https://evil.example.com/api/v1/threads/task-1")
 	roundTripper := &recordingRoundTripper{respond: func(_ *http.Request, attempt int) (*http.Response, error) {
 		if attempt == 0 {
 			return redirect, nil
 		}
-		return resultResponse("task.read", `{}`), nil
+		return resultResponse("thread.read", `{}`), nil
 	}}
 	transport := newTransport(roundTripper, &fakeSource{credentials: []client.Credential{validCredential()}})
 	_, err := transport.Invoke(context.Background(), api.Invocation{
-		Operation: "task.read",
-		Request:   api.Request{Input: json.RawMessage(`{"task_id":"task-1"}`)},
+		Operation: "thread.read",
+		Request:   api.Request{Input: json.RawMessage(`{"thread_id":"task-1"}`)},
 	})
 	if err == nil {
 		t.Fatal("Invoke followed a redirect")
@@ -1151,15 +1151,15 @@ func TestHTTPTransportRefusesInvalidInvocations(t *testing.T) {
 			name:      "invalid idempotency key",
 			transport: newTransport(&recordingRoundTripper{}, &fakeSource{credentials: []client.Credential{validCredential()}}),
 			invocation: api.Invocation{
-				Operation: "task.read",
-				Request:   api.Request{Input: json.RawMessage(`{"task_id":"task-1"}`), IdempotencyKey: "bad key"},
+				Operation: "thread.read",
+				Request:   api.Request{Input: json.RawMessage(`{"thread_id":"task-1"}`), IdempotencyKey: "bad key"},
 			},
 		},
 		{
 			name:      "oversized request",
 			transport: newTransport(&recordingRoundTripper{}, &fakeSource{credentials: []client.Credential{validCredential()}}),
 			invocation: api.Invocation{
-				Operation: "task.read",
+				Operation: "thread.read",
 				Request:   api.Request{Input: oversizedInput},
 			},
 		},

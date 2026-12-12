@@ -121,9 +121,11 @@ func (ownership *Ownership) Resolve(ctx context.Context, principal authorize.Pri
 		scope = tenancy.Scope{TenantID: principal.Scope.TenantID}
 	case authorize.ScopeProject:
 		switch {
-		case (call.Operation == "service.create" || call.Operation == "service.list") && project == "":
-			// Omitting project_id on service.create or service.list targets
-			// tenant-scoped service accounts. Resolving to tenant scope before
+		case (call.Operation == "service.create" || call.Operation == "service.list" ||
+			call.Operation == "secret.metadata.list" || call.Operation == "secret.metadata.read" ||
+			call.Operation == "secret.write" || call.Operation == "secret.delete") && project == "":
+			// Omitting project_id on service.create/service.list or secret.*
+			// targets tenant-scoped resources. Resolving to tenant scope before
 			// falling back to principal.Scope guarantees project-scoped
 			// principals are denied 403 rather than silently scoped to their
 			// project.
@@ -220,7 +222,8 @@ type resourceTargetSpec struct {
 // resource ID without a `{project}` route parameter.
 var resourceTargetSpecs = [...]resourceTargetSpec{
 	{param: "execution", table: "executions"},
-	{param: "task", table: "tasks"},
+	{param: "thread", table: "threads"},
+	{param: "turn", table: "turns"},
 	{param: "service", table: "services"},
 	{param: "binding", table: "resource_bindings"},
 }

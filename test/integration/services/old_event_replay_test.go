@@ -75,15 +75,15 @@ func TestOldEventReplayPreservesCurrentTask(t *testing.T) {
 	// Newer work: a task with its own current execution and a running request
 	// action. It is created strictly after the old push event.
 	taskApplied := oldEventApplyPipeline(t, harness, oldEventTaskPipeline, oldEventTaskDocument())
-	created := harness.MustREST(harness.ProjectToken, "task.create_and_start", api.TaskCreateAndStartRequest{
+	created := harness.MustREST(harness.ProjectToken, "thread.create_and_start", api.ThreadCreateAndStartRequest{
 		ProjectID:  factory.ProjectID,
 		Title:      "current task",
 		PipelineID: taskApplied.PipelineID,
 	}, nil, "old-event-task-create")
-	var started api.TaskCreateAndStartResult
+	var started api.ThreadCreateAndStartResult
 	harness.Decode(created, &started)
 	waitRequestRunning(t, harness, started.ExecutionID, "wait")
-	before := oldEventReadTask(t, harness, started.TaskID)
+	before := oldEventReadTask(t, harness, started.ThreadID)
 	if before.State != "open" {
 		t.Fatalf("task state before the replay = %q; want open", before.State)
 	}
@@ -108,7 +108,7 @@ func TestOldEventReplayPreservesCurrentTask(t *testing.T) {
 			t.Fatalf("push executions after the old-event replay = %+v; want only the original %s",
 				executions, first.ExecutionID)
 		}
-		after := oldEventReadTask(t, harness, started.TaskID)
+		after := oldEventReadTask(t, harness, started.ThreadID)
 		if after.State != "open" ||
 			after.CurrentExecution != started.ExecutionID ||
 			after.LifecycleVersion != version ||
@@ -144,7 +144,7 @@ func TestOldEventReplayPreservesCurrentTask(t *testing.T) {
 	if len(finalExecutions) != 2 {
 		t.Fatalf("push executions after the new event = %+v; want the old and the new execution", finalExecutions)
 	}
-	after := oldEventReadTask(t, harness, started.TaskID)
+	after := oldEventReadTask(t, harness, started.ThreadID)
 	if after.State != "open" ||
 		after.CurrentExecution != started.ExecutionID ||
 		after.LifecycleVersion != version ||
@@ -337,12 +337,12 @@ func oldEventWaitPushExecutions(t *testing.T, harness *factory.Harness, pipeline
 }
 
 // oldEventReadTask reads one task through the public edge.
-func oldEventReadTask(t *testing.T, harness *factory.Harness, taskID string) api.TaskReadResult {
+func oldEventReadTask(t *testing.T, harness *factory.Harness, threadID string) api.ThreadReadResult {
 	t.Helper()
-	result := harness.MustREST(harness.ProjectToken, "task.read", api.TaskReadRequest{
-		TaskID: taskID,
+	result := harness.MustREST(harness.ProjectToken, "thread.read", api.ThreadReadRequest{
+		ThreadID: threadID,
 	}, nil, "")
-	var task api.TaskReadResult
+	var task api.ThreadReadResult
 	harness.Decode(result, &task)
 	return task
 }

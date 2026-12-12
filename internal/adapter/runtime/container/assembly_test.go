@@ -20,7 +20,7 @@ func samplePrepareRequest() reconcile.PrepareRequest {
 		Identity:    validIdentity(),
 		WorkspaceID: "ws-1",
 		ActionName:  "build",
-		TaskID:      "task-1",
+		ThreadID:    "task-1",
 		Container: definition.Container{
 			Image:    testPinnedImage,
 			Commands: []string{"echo hi"},
@@ -80,8 +80,8 @@ func TestBuildMaterialization(t *testing.T) {
 		"/kodema/inputs/b_in",
 		"/kodema/outputs/prev/out_a",
 		"/kodema/outputs/prev/out_b",
-		"/kodema/task.json",
-		"/kodema/task/title",
+		"/kodema/thread.json",
+		"/kodema/thread/title",
 	}
 	if !slices.Equal(gotPaths, wantPaths) {
 		t.Fatalf("materialized paths = %v; want %v", gotPaths, wantPaths)
@@ -159,7 +159,7 @@ func TestPreparationDigest(t *testing.T) {
 		{"execution id", "https://kodema.local", func(r *reconcile.PrepareRequest) { r.Identity.ExecutionID = "exec-2" }},
 		{"idempotency key", "https://kodema.local", func(r *reconcile.PrepareRequest) { r.Identity.IdempotencyKey = "idem-2" }},
 		{"action name", "https://kodema.local", func(r *reconcile.PrepareRequest) { r.ActionName = "test" }},
-		{"task id", "https://kodema.local", func(r *reconcile.PrepareRequest) { r.TaskID = "task-2" }},
+		{"task id", "https://kodema.local", func(r *reconcile.PrepareRequest) { r.ThreadID = "task-2" }},
 		{"image", "https://kodema.local", func(r *reconcile.PrepareRequest) {
 			r.Container.Image = "registry.example.test/kodema/other@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 		}},
@@ -196,7 +196,7 @@ func TestBuildContainerEnvAndEnvStrings(t *testing.T) {
 		{Name: id.EnvName(id.EnvURL), Value: "https://spoof.invalid"},
 		{Name: id.EnvName(id.EnvExecution), Value: "spoof-exec"},
 		{Name: id.EnvName(id.EnvAction), Value: "spoof-action"},
-		{Name: id.EnvName(id.EnvTask), Value: "spoof-task"},
+		{Name: id.EnvName(id.EnvThread), Value: "spoof-task"},
 		{Name: id.EnvName(workspace.EnvCAFile), Value: "/spoof/ca.crt"},
 		{Name: id.EnvName(workspace.EnvGitURL), Value: "https://spoof-git.invalid"},
 		{Name: "GIT_CONFIG_COUNT", Value: "99"},
@@ -209,7 +209,7 @@ func TestBuildContainerEnvAndEnvStrings(t *testing.T) {
 		KodemaURL:   "https://kodema.local",
 		ExecutionID: "exec-1",
 		ActionName:  "build",
-		TaskID:      "task-1",
+		ThreadID:    "task-1",
 		CAFile:      WorkloadCAPath,
 		GitURL:      "https://git.kodema.local/tenant-a/",
 		Toolbox:     true,
@@ -227,7 +227,7 @@ func TestBuildContainerEnvAndEnvStrings(t *testing.T) {
 		{Name: id.EnvURL, Value: "https://kodema.local"},
 		{Name: id.EnvExecution, Value: "exec-1"},
 		{Name: id.EnvAction, Value: "build"},
-		{Name: id.EnvTask, Value: "task-1"},
+		{Name: id.EnvThread, Value: "task-1"},
 		{Name: workspace.EnvCAFile, Value: WorkloadCAPath},
 		{Name: workspace.EnvGitURL, Value: "https://git.kodema.local/tenant-a"},
 		{Name: "GIT_CONFIG_COUNT", Value: "4"},
@@ -247,7 +247,7 @@ func TestBuildContainerEnvAndEnvStrings(t *testing.T) {
 		t.Fatalf("unexpected EnvStrings: %v", strs)
 	}
 
-	// Task-free without CA or Git preserves user KODEMA_CA_FILE and GIT_CONFIG_* and omits KODEMA_TASK.
+	// Thread-free without CA or Git preserves user KODEMA_CA_FILE and GIT_CONFIG_* and omits KODEMA_THREAD.
 	plain, err := BuildContainerEnv([]definition.EnvVar{
 		{Name: id.EnvName(workspace.EnvCAFile), Value: "/custom/ca.pem"},
 		{Name: "GIT_CONFIG_COUNT", Value: "1"},
@@ -260,8 +260,8 @@ func TestBuildContainerEnvAndEnvStrings(t *testing.T) {
 		t.Fatalf("BuildContainerEnv(plain) = %v; want nil", err)
 	}
 	for _, entry := range plain {
-		if entry.Name == id.EnvTask {
-			t.Fatalf("task-free env unexpectedly included %s", id.EnvTask)
+		if entry.Name == id.EnvThread {
+			t.Fatalf("thread-free env unexpectedly included %s", id.EnvThread)
 		}
 	}
 	if plain[0].Name != workspace.EnvCAFile || plain[0].Value != "/custom/ca.pem" {

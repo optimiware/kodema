@@ -6,17 +6,33 @@ package api
 // result is the only result that may carry a fresh one-time token; every other
 // result is secret-free.
 
+// Declared service account capabilities. Only enabled project-scoped services
+// declaring ServiceCapabilityAgent may be invoked for conversational turns.
+const (
+	ServiceCapabilityAgent = "agent"
+)
+
+func validateServiceCapabilities(capabilities []string) error {
+	for _, cap := range capabilities {
+		if cap != ServiceCapabilityAgent {
+			return invalid("unknown service capability %q (allowed: %s)", cap, ServiceCapabilityAgent)
+		}
+	}
+	return nil
+}
+
 // ServiceCreateRequest is the service.create input. The project is carried
 // explicitly for MCP callers and is optional for REST callers whose route
 // supplies it.
 type ServiceCreateRequest struct {
-	ProjectID string   `json:"project_id,omitempty" schema:"id"`
-	ServiceID string   `json:"service_id" schema:"id"`
-	Roles     []string `json:"roles"`
+	ProjectID    string   `json:"project_id,omitempty" schema:"id"`
+	ServiceID    string   `json:"service_id" schema:"id"`
+	Roles        []string `json:"roles"`
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
-// Validate checks the optional project identity, bounded service identity and
-// service-assignable roles.
+// Validate checks the optional project identity, bounded service identity,
+// service-assignable roles, and optional service capabilities.
 func (request ServiceCreateRequest) Validate() error {
 	if request.ProjectID != "" && !validID(request.ProjectID) {
 		return invalid("project_id is invalid")
@@ -24,7 +40,10 @@ func (request ServiceCreateRequest) Validate() error {
 	if !validID(request.ServiceID) {
 		return invalid("service_id is invalid")
 	}
-	return validateServiceRoles(request.Roles)
+	if err := validateServiceRoles(request.Roles); err != nil {
+		return err
+	}
+	return validateServiceCapabilities(request.Capabilities)
 }
 
 // ServiceCreateResult is the service.create result.
@@ -48,17 +67,21 @@ func (result ServiceCreateResult) Validate() error {
 // explicitly for MCP callers and is optional for REST callers whose route
 // supplies it.
 type ServiceUpdateRequest struct {
-	ServiceID string   `json:"service_id,omitempty" schema:"id"`
-	Roles     []string `json:"roles"`
+	ServiceID    string   `json:"service_id,omitempty" schema:"id"`
+	Roles        []string `json:"roles"`
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
-// Validate checks the optional service identity and complete service-assignable
-// role set.
+// Validate checks the optional service identity, complete service-assignable
+// role set, and optional capabilities.
 func (request ServiceUpdateRequest) Validate() error {
 	if request.ServiceID != "" && !validID(request.ServiceID) {
 		return invalid("service_id is invalid")
 	}
-	return validateServiceRoles(request.Roles)
+	if err := validateServiceRoles(request.Roles); err != nil {
+		return err
+	}
+	return validateServiceCapabilities(request.Capabilities)
 }
 
 // ServiceUpdateResult is the service.update result.
@@ -272,10 +295,11 @@ func (request ServiceListRequest) Validate() error {
 // ServiceSummaryView is one credential-free service account observation in
 // service.list.
 type ServiceSummaryView struct {
-	ServiceID string   `json:"service_id"`
-	State     string   `json:"state"`
-	Roles     []string `json:"roles"`
-	Version   uint64   `json:"version" schema:"version"`
+	ServiceID    string   `json:"service_id"`
+	State        string   `json:"state"`
+	Roles        []string `json:"roles"`
+	Capabilities []string `json:"capabilities,omitempty"`
+	Version      uint64   `json:"version" schema:"version"`
 }
 
 // Validate checks the service identity, enabled/disabled state, non-Admin role

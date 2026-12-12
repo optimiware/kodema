@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	harnessapp "github.com/optimiware/kodema/internal/apps/harness/app"
+	"github.com/optimiware/kodema/internal/apps/kit/servicekit"
 )
 
 func TestServicesOpenCodeRequiresStateGitAndServerURL(t *testing.T) {
@@ -456,4 +459,46 @@ func TestServicesOpenCodePasswordFlagsAndEnvFallbacks(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestServicesOpenCodeDispatchesThroughHarnessApp(t *testing.T) {
+	credential := filepath.Join(t.TempDir(), "credential")
+	if err := os.WriteFile(credential, []byte("kodsvc.opencode-proj.tok"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	var captured harnessapp.Config
+	orig := runHarnessApp
+	runHarnessApp = func(_ context.Context, cfg harnessapp.Config) error {
+		captured = cfg
+		return nil
+	}
+	t.Cleanup(func() { runHarnessApp = orig })
+
+	stateDir := t.TempDir()
+	args := []string{
+		"--kind", "opencode",
+		"--service", "opencode-project-1",
+		"--tenant", "tenant-1",
+		"--project", "project-1",
+		"--base-url", "http://127.0.0.1:8080",
+		"--credential-file", credential,
+		"--state-dir", stateDir,
+		"--git-url", "file:///srv/git",
+		"--opencode-url", "http://127.0.0.1:4096",
+		"--model", "opencode/claude-sonnet-4-6",
+	}
+	var stderr lockedBuffer
+	code := runServicesEntry(context.Background(), args, &lockedBuffer{}, &stderr)
+	if code != 0 {
+		t.Fatalf("exit code = %d; want 0 (stderr=%q)", code, stderr.String())
+	}
+	if captured.Kind != servicekit.KindOpenCode {
+		t.Fatalf("Kind = %q; want opencode", captured.Kind)
+	}
+	if captured.OpenCodeURL != "http://127.0.0.1:4096" {
+		t.Fatalf("OpenCodeURL = %q; want http://127.0.0.1:4096", captured.OpenCodeURL)
+	}
+	if captured.Model != "opencode/claude-sonnet-4-6" {
+		t.Fatalf("Model = %q; want opencode/claude-sonnet-4-6", captured.Model)
+	}
 }

@@ -66,7 +66,7 @@ func executionHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				Actor: call.Principal,
 				Scope: call.Scope,
 				Filter: execution.ListFilter{
-					TaskID:     id.TaskID(request.TaskID),
+					ThreadID:   id.ThreadID(request.ThreadID),
 					PipelineID: pipelineIDOf(request.PipelineID),
 					State:      engine.ExecutionState(request.State),
 					Limit:      page.EffectiveLimit(),
@@ -80,7 +80,7 @@ func executionHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			for _, view := range committed.Items {
 				summary := api.ExecutionSummary{
 					ExecutionID: string(view.ExecutionID),
-					TaskID:      string(view.TaskID),
+					ThreadID:    string(view.ThreadID),
 					PipelineID:  string(view.PipelineID),
 					StartedBy:   string(view.StartedBy),
 					State:       string(view.State),
@@ -233,7 +233,7 @@ func executionHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 func inspectResult(view execution.View) (api.ExecutionInspectResult, error) {
 	result := api.ExecutionInspectResult{
 		ExecutionID:   string(view.ExecutionID),
-		TaskID:        string(view.TaskID),
+		ThreadID:      string(view.ThreadID),
 		PipelineID:    string(view.PipelineID),
 		StartedBy:     string(view.StartedBy),
 		Inputs:        inputStringsOf(view.Inputs),
@@ -251,6 +251,32 @@ func inspectResult(view execution.View) (api.ExecutionInspectResult, error) {
 	if !view.CreatedAt.IsZero() {
 		created := view.CreatedAt
 		result.CreatedAt = &created
+	}
+	if view.WritesWorkRef != nil {
+		w := *view.WritesWorkRef
+		result.WritesWorkRef = &w
+	}
+	if view.WorkOrder != nil {
+		var meta map[string]string
+		if len(view.WorkOrder.Metadata) > 0 {
+			meta = make(map[string]string, len(view.WorkOrder.Metadata))
+			for k, v := range view.WorkOrder.Metadata {
+				meta[k] = v
+			}
+		}
+		result.WorkOrder = &api.ExecutionWorkOrder{
+			Title:                view.WorkOrder.Title,
+			Description:          view.WorkOrder.Description,
+			Metadata:             meta,
+			RepositoryResourceID: view.WorkOrder.RepositoryResourceID,
+			WorkRef:              view.WorkOrder.WorkRef,
+			WorkCommit:           view.WorkOrder.WorkCommit,
+			PlanRef:              view.WorkOrder.PlanRef,
+			PlanRevision:         view.WorkOrder.PlanRevision,
+			Instruction:          view.WorkOrder.Instruction,
+			HandoffAnswer:        view.WorkOrder.HandoffAnswer,
+			References:           append([]string(nil), view.WorkOrder.References...),
+		}
 	}
 	if view.Trigger != nil {
 		result.Trigger = &api.ExecutionTrigger{

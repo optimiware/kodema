@@ -28,17 +28,17 @@ const (
 	InputRoot = "/kodema/inputs"
 	// OutputRoot holds earlier succeeded action outputs.
 	OutputRoot = "/kodema/outputs"
-	// TaskPath is the admitted task conversation file. It is absent when task-free.
-	TaskPath = "/kodema/task.json"
+	// TaskPath is the admitted task conversation file. It is absent when thread-free.
+	TaskPath = "/kodema/thread.json"
 	// TaskRoot holds admitted read-only task specification files. It is absent
-	// when task-free.
-	TaskRoot = "/kodema/task"
+	// when thread-free.
+	TaskRoot = "/kodema/thread"
 	// TaskTitlePath is the admitted task title (UTF-8 text).
 	TaskTitlePath = TaskRoot + "/title"
 	// TaskDescriptionPath is the admitted task description (UTF-8 text).
 	TaskDescriptionPath = TaskRoot + "/description"
-	// TaskMetadataPath is the admitted task metadata (deterministic JSON object).
-	TaskMetadataPath = TaskRoot + "/metadata.json"
+	// ThreadMetadataPath is the admitted task metadata (deterministic JSON object).
+	ThreadMetadataPath = TaskRoot + "/metadata.json"
 	// TaskSpecPath is the admitted task specification JSON object.
 	TaskSpecPath = TaskRoot + "/spec.json"
 	// SecretRoot holds declared activation-time secret values.
@@ -95,14 +95,14 @@ func IsReservedPath(path string) bool {
 	return path == ReservedCredentialPath
 }
 
-// maxTaskFileNameBytes bounds one filename under /kodema/task/ so that the
-// base64url-encoded Kubernetes ConfigMap key for "/kodema/task/<name>" fits
-// within Kubernetes's 253-character key limit (len("/kodema/task/") == 13;
+// maxTaskFileNameBytes bounds one filename under /kodema/thread/ so that the
+// base64url-encoded Kubernetes ConfigMap key for "/kodema/thread/<name>" fits
+// within Kubernetes's 253-character key limit (len("/kodema/thread/") == 13;
 // floor(253 * 3 / 4) - 13 == 176).
 const maxTaskFileNameBytes = 176
 
 // TaskFilePath returns the confined path for one admitted task specification
-// file under /kodema/task/. Name must be a single safe filename without path
+// file under /kodema/thread/. Name must be a single safe filename without path
 // separators, traversal, kubelet reserved ".." prefixes, or control characters.
 func TaskFilePath(name string) (string, error) {
 	if name == "" || name == "." || name == ".." || strings.HasPrefix(name, "..") || len(name) > maxTaskFileNameBytes {

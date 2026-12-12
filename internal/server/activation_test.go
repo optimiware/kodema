@@ -101,20 +101,20 @@ func TestActivationSecretsAndCredential(t *testing.T) {
 			t.Fatalf("event.read status=%d", eventRecorder.Code)
 		}
 		taskRecorder, taskResult, _ := restCall(t, handler, http.MethodGet,
-			"/api/v1/tasks/"+started.TaskID, "dev-project-token", nil, nil, "")
+			"/api/v1/threads/"+started.ThreadID, "dev-project-token", nil, nil, "")
 		if taskRecorder.Code != api.HTTPStatusSuccess {
-			t.Fatalf("task.read status=%d", taskRecorder.Code)
+			t.Fatalf("thread.read status=%d", taskRecorder.Code)
 		}
 		historyRecorder, historyResult, _ := restCall(t, handler, http.MethodGet,
-			"/api/v1/tasks/"+started.TaskID+"/history", "dev-project-token", nil, nil, "")
+			"/api/v1/threads/"+started.ThreadID+"/history", "dev-project-token", nil, nil, "")
 		if historyRecorder.Code != api.HTTPStatusSuccess {
-			t.Fatalf("task.history status=%d", historyRecorder.Code)
+			t.Fatalf("thread.history status=%d", historyRecorder.Code)
 		}
 		for name, body := range map[string]string{
 			"execution.inspect": string(inspectResult.Body),
 			"event.read":        string(eventResult.Body),
-			"task.read":         string(taskResult.Body),
-			"task.history":      string(historyResult.Body),
+			"thread.read":       string(taskResult.Body),
+			"thread.history":    string(historyResult.Body),
 		} {
 			if containsMaterial(body, activationSecretValue, prepare.Credential) {
 				t.Fatalf("%s rendered activation secret or credential material", name)

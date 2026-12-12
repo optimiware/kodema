@@ -190,15 +190,15 @@ func testReleaseSmokeRequestWait(t *testing.T, instance *live, names smoke.Names
 	if beforeResolve.PipelineID != applied.PipelineID {
 		t.Fatalf("execution pipeline attribution = %q; want the stored pipeline %q", beforeResolve.PipelineID, applied.PipelineID)
 	}
-	scopedBefore, scoped := instance.smokeScopedExecutionIDs(ctx, t, engineer, beforeResolve.TaskID, beforeResolve.PipelineID)
+	scopedBefore, scoped := instance.smokeScopedExecutionIDs(ctx, t, engineer, beforeResolve.ThreadID, beforeResolve.PipelineID)
 	if !scoped {
 		t.Fatalf("stored pipeline execution %s has no task/pipeline attribution; the scoped execution-set check cannot run", beforeResolve.ExecutionID)
 	}
-	var taskBefore api.TaskReadResult
-	if beforeResolve.TaskID != "" {
-		taskBefore = instance.smokeTaskRead(ctx, t, engineer, beforeResolve.TaskID)
+	var taskBefore api.ThreadReadResult
+	if beforeResolve.ThreadID != "" {
+		taskBefore = instance.smokeTaskRead(ctx, t, engineer, beforeResolve.ThreadID)
 	} else {
-		t.Logf("settlement is pipeline-scoped and task-free: the task-history branch is not applicable")
+		t.Logf("settlement is pipeline-scoped and thread-free: the task-history branch is not applicable")
 	}
 	resolveRequest := api.ExecutionRequestResolveRequest{
 		ExecutionID:           admitted.ExecutionID,
@@ -270,7 +270,7 @@ func testReleaseSmokeRequestWait(t *testing.T, instance *live, names smoke.Names
 		t.Fatalf("final execution version %d is below the resolve version %d", final.Version, resolved.ExecutionVersion)
 	}
 	if scoped {
-		scopedAfter, afterScoped := instance.smokeScopedExecutionIDs(ctx, t, engineer, beforeResolve.TaskID, beforeResolve.PipelineID)
+		scopedAfter, afterScoped := instance.smokeScopedExecutionIDs(ctx, t, engineer, beforeResolve.ThreadID, beforeResolve.PipelineID)
 		if !afterScoped {
 			t.Fatalf("scoped execution list lost its task/pipeline attribution after resolution")
 		}
@@ -280,8 +280,8 @@ func testReleaseSmokeRequestWait(t *testing.T, instance *live, names smoke.Names
 		t.Logf("settlement scoped to pipeline %q: execution set %v unchanged, continued %s",
 			beforeResolve.PipelineID, scopedAfter, beforeResolve.ExecutionID)
 	}
-	if beforeResolve.TaskID != "" {
-		taskAfter := instance.smokeTaskRead(ctx, t, engineer, beforeResolve.TaskID)
+	if beforeResolve.ThreadID != "" {
+		taskAfter := instance.smokeTaskRead(ctx, t, engineer, beforeResolve.ThreadID)
 		if taskAfter.CurrentExecution != taskBefore.CurrentExecution {
 			t.Fatalf("resolution changed the task current execution %q -> %q", taskBefore.CurrentExecution, taskAfter.CurrentExecution)
 		}

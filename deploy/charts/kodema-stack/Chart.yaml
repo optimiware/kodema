@@ -2,9 +2,9 @@ apiVersion: v2
 name: kodema-stack
 description: Kodema stage/production stack chart bundling the Kodema control plane and TLS NATS JetStream, with an optional OAuthSonas development identity provider for stage and preview only
 type: application
-version: 0.9.0
-appVersion: "0.9.0"
+version: 0.10.0-rc.1
+appVersion: "0.10.0-rc.1"
 dependencies:
   - name: kodema
-    version: "0.9.0"
+    version: "0.10.0-rc.1"
     repository: "file://../kodema"

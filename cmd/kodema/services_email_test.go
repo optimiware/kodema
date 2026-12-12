@@ -283,7 +283,7 @@ func TestServicesEmailIntakeNeverPrintsMessageContent(t *testing.T) {
 		if code := runCLIEmailIntake(t, edge, message, &stdout, &stderr); code != 0 {
 			t.Fatalf("exit code = %d; want 0 (stderr %q)", code, stderr.String())
 		}
-		if got, want := stdout.String(), "task_id=task-cli-1 execution_id=execution-cli-1\n"; got != want {
+		if got, want := stdout.String(), "thread_id=task-cli-1 execution_id=execution-cli-1\n"; got != want {
 			t.Fatalf("stdout = %q; want exactly %q", got, want)
 		}
 		if got := stderr.String(); got != "" {
@@ -372,8 +372,8 @@ func (edge *cliEmailEdge) ServeHTTP(writer http.ResponseWriter, request *http.Re
 		cliWritePublicError(writer, api.CodeInternalFailure, "no codec")
 		return
 	}
-	resultBody, err := codec.EncodeResult(api.TaskCreateAndStartResult{
-		TaskID:           fmt.Sprintf("task-cli-%d", edge.commits),
+	resultBody, err := codec.EncodeResult(api.ThreadCreateAndStartResult{
+		ThreadID:         fmt.Sprintf("task-cli-%d", edge.commits),
 		ExecutionID:      fmt.Sprintf("execution-cli-%d", edge.commits),
 		LifecycleVersion: 1,
 	})
@@ -474,7 +474,7 @@ func TestServicesEmailIntakePrintsTaskAndExecutionIDs(t *testing.T) {
 	if code := runCLIEmailIntake(t, edge, message, &firstStdout, &firstStderr); code != 0 {
 		t.Fatalf("exit code = %d; want 0 (stderr %q)", code, firstStderr.String())
 	}
-	if got, want := firstStdout.String(), "task_id=task-cli-1 execution_id=execution-cli-1\n"; got != want {
+	if got, want := firstStdout.String(), "thread_id=task-cli-1 execution_id=execution-cli-1\n"; got != want {
 		t.Fatalf("stdout = %q; want exactly %q", got, want)
 	}
 	if got := firstStderr.String(); got != "" {
@@ -485,7 +485,7 @@ func TestServicesEmailIntakePrintsTaskAndExecutionIDs(t *testing.T) {
 	if code := runCLIEmailIntake(t, edge, message, &replayStdout, &replayStderr); code != 0 {
 		t.Fatalf("replay exit code = %d; want 0 (stderr %q)", code, replayStderr.String())
 	}
-	if got, want := replayStdout.String(), "task_id=task-cli-1 execution_id=execution-cli-1\n"; got != want {
+	if got, want := replayStdout.String(), "thread_id=task-cli-1 execution_id=execution-cli-1\n"; got != want {
 		t.Fatalf("replay stdout = %q; want exactly %q", got, want)
 	}
 	if got := replayStderr.String(); got != "" {
@@ -551,7 +551,7 @@ func TestServicesEmailIntakeUsesCAFileForHTTPS(t *testing.T) {
 	if code := runServicesEntry(context.Background(), withCAArgs, &stdout, &stderr); code != 0 {
 		t.Fatalf("with --ca-file exit code = %d; want 0 (stderr=%q)", code, stderr.String())
 	}
-	if got, want := stdout.String(), "task_id=task-cli-1 execution_id=execution-cli-1\n"; got != want {
+	if got, want := stdout.String(), "thread_id=task-cli-1 execution_id=execution-cli-1\n"; got != want {
 		t.Fatalf("stdout = %q; want %q", got, want)
 	}
 	if stderr.String() != "" {

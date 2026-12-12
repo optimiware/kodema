@@ -864,10 +864,10 @@ func TestServedInstallationExecutesTwoTenantsConcurrently(t *testing.T) {
 		wait.Go(func() {
 			<-start
 			recorder, _, publicError := restCall(t, handler, http.MethodPost,
-				"/api/v1/projects/"+scope.project+"/tasks/create-and-start", scope.token,
-				api.TaskCreateAndStartRequest{Title: "concurrent " + tenant, PipelineID: applied[tenant].PipelineID}, nil, "start-"+tenant)
+				"/api/v1/projects/"+scope.project+"/threads/create-and-start", scope.token,
+				api.ThreadCreateAndStartRequest{Title: "concurrent " + tenant, PipelineID: applied[tenant].PipelineID}, nil, "start-"+tenant)
 			if recorder.Code != api.HTTPStatusSuccess {
-				failures <- fmt.Sprintf("%s task.create_and_start status=%d error=%+v", tenant, recorder.Code, publicError)
+				failures <- fmt.Sprintf("%s thread.create_and_start status=%d error=%+v", tenant, recorder.Code, publicError)
 			}
 		})
 	}

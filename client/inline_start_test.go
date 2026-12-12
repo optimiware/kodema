@@ -80,17 +80,17 @@ func inlineStartAtEnvelope(t *testing.T, target int) api.Invocation {
 	return invocation
 }
 
-// commentInvocationAtEnvelope builds one fully valid task.comment invocation
+// commentInvocationAtEnvelope builds one fully valid thread.comment invocation
 // whose serialized envelope is exactly target bytes.
 func commentInvocationAtEnvelope(t *testing.T, target int) api.Invocation {
 	t.Helper()
 	build := func(comment string) api.Invocation {
-		input, err := json.Marshal(api.TaskCommentRequest{TaskID: "task-1", Body: comment})
+		input, err := json.Marshal(api.ThreadCommentRequest{ThreadID: "task-1", Body: comment})
 		if err != nil {
-			t.Fatalf("marshal task.comment input: %v", err)
+			t.Fatalf("marshal thread.comment input: %v", err)
 		}
 		return api.Invocation{
-			Operation: "task.comment",
+			Operation: "thread.comment",
 			Request: api.Request{
 				Input:          input,
 				IdempotencyKey: "comment-key-1",
@@ -311,7 +311,7 @@ func TestHTTPTransportEnvelopeBoundaries(t *testing.T) {
 		bound int
 	}{
 		{"pipeline.start", inlineStartAtEnvelope, api.MaxYAMLRequestBytes},
-		{"task.comment", commentInvocationAtEnvelope, api.MaxRequestBytes},
+		{"thread.comment", commentInvocationAtEnvelope, api.MaxRequestBytes},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {

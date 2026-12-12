@@ -272,7 +272,10 @@ func Run(ctx context.Context, config Config) error {
 			if err != nil {
 				return err
 			}
-			driver, err = opencodedrv.NewDriver(opencodedrv.DriverConfig{Client: ocClient})
+			driver, err = opencodedrv.NewDriver(opencodedrv.DriverConfig{
+				Client:            ocClient,
+				EnableEventStream: true,
+			})
 			if err != nil {
 				return err
 			}

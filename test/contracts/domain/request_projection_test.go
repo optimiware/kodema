@@ -4,7 +4,7 @@
 // immutable resolved `Subject` and the declared response `Outputs` names, and
 // `At` is the action deadline. `execution.ActionView` exposes the
 // immutable `Subject` and `Assignment` so a responder can decide without a
-// second read. A task-free execution may report an empty `PipelineID`.
+// second read. A thread-free execution may report an empty `PipelineID`.
 package domaincontract
 
 import (

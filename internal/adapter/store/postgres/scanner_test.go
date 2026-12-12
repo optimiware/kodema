@@ -1494,7 +1494,7 @@ func TestScannerCursorBinding(t *testing.T) {
 	seed := scanSeed{Rows: []scanSeedRow{
 		{Table: "executions", TenantID: testTenantID, ProjectID: testProjectID, ID: "execution-1", Values: map[string]any{"created_at": "2026-01-01T00:00:01Z"}},
 		{Table: "executions", TenantID: testTenantID, ProjectID: testProjectID, ID: "execution-2", Values: map[string]any{"created_at": "2026-01-01T00:00:02Z"}},
-		{Table: "tasks", TenantID: testTenantID, ProjectID: testProjectID, ID: "task-1", Values: map[string]any{"created_at": "2026-01-01T00:00:01Z"}},
+		{Table: "threads", TenantID: testTenantID, ProjectID: testProjectID, ID: "task-1", Values: map[string]any{"created_at": "2026-01-01T00:00:01Z"}},
 	}}
 	state := newScanVectorState(t, seed)
 	db := newFakeDB()
@@ -1532,7 +1532,7 @@ func TestScannerCursorBinding(t *testing.T) {
 		{
 			name:  "another table",
 			scope: testProjectScope(),
-			query: store.ScanQuery{Table: "tasks", OrderBy: []store.Order{{Column: "created_at"}}, After: cursor, Limit: 1},
+			query: store.ScanQuery{Table: "threads", OrderBy: []store.Order{{Column: "created_at"}}, After: cursor, Limit: 1},
 			want:  fault.InvalidInput,
 		},
 		{

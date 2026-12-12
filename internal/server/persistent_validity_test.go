@@ -687,7 +687,7 @@ func TestPersistentEventSubscribeAndCalloutHonorHumanOIDCExpiry(t *testing.T) {
 				Insert: true,
 				Values: map[string]any{
 					"pipeline_id":      nil,
-					"task_id":          nil,
+					"thread_id":        nil,
 					"principal_id":     "exec-principal-1",
 					"state":            "running",
 					"version":          int64(1),

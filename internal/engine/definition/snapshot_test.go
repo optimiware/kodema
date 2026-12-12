@@ -6,40 +6,40 @@ import (
 	"github.com/optimiware/kodema/internal/id"
 )
 
-// TestSnapshotCarriesTaskID pins the prepare context: the admitted snapshot
+// TestSnapshotCarriesThreadID pins the prepare context: the admitted snapshot
 // keeps the task identity separately from the opaque task bytes, and a later
 // mutation of the admission input cannot rewrite it.
-func TestSnapshotCarriesTaskID(t *testing.T) {
+func TestSnapshotCarriesThreadID(t *testing.T) {
 	input := SnapshotInput{
-		TaskID: "task-1",
-		Task:   []byte(`{"id":"task-1"}`),
+		ThreadID: "task-1",
+		Task:     []byte(`{"id":"task-1"}`),
 	}
 	snapshot := NewSnapshot(input)
-	if got := snapshot.TaskID(); got != id.TaskID("task-1") {
+	if got := snapshot.ThreadID(); got != id.ThreadID("task-1") {
 		t.Fatalf("snapshot task id = %q; want task-1", got)
 	}
 
 	// The constructor copies the input, so a caller-held input cannot rewrite
 	// admission.
-	input.TaskID = "mutated"
-	if got := snapshot.TaskID(); got != id.TaskID("task-1") {
+	input.ThreadID = "mutated"
+	if got := snapshot.ThreadID(); got != id.ThreadID("task-1") {
 		t.Fatalf("snapshot task id mutated through input: %q", got)
 	}
 }
 
-// TestSnapshotTaskIDEmptyWhenTaskFree proves a task-free snapshot reports an
+// TestSnapshotThreadIDEmptyWhenTaskFree proves a thread-free snapshot reports an
 // empty task identity, including the nil-snapshot accessor.
-func TestSnapshotTaskIDEmptyWhenTaskFree(t *testing.T) {
+func TestSnapshotThreadIDEmptyWhenTaskFree(t *testing.T) {
 	snapshot := NewSnapshot(SnapshotInput{Task: nil})
-	if got := snapshot.TaskID(); got != "" {
-		t.Fatalf("task-free snapshot task id = %q; want empty", got)
+	if got := snapshot.ThreadID(); got != "" {
+		t.Fatalf("thread-free snapshot task id = %q; want empty", got)
 	}
 	if _, ok := snapshot.Task(); ok {
-		t.Fatal("task-free snapshot reports task bytes")
+		t.Fatal("thread-free snapshot reports task bytes")
 	}
 
 	var absent *Snapshot
-	if got := absent.TaskID(); got != "" {
+	if got := absent.ThreadID(); got != "" {
 		t.Fatalf("nil snapshot task id = %q; want empty", got)
 	}
 	if got := absent.TaskFiles(); got != nil {
@@ -49,7 +49,7 @@ func TestSnapshotTaskIDEmptyWhenTaskFree(t *testing.T) {
 
 // TestSnapshotCarriesTaskFilesDeepCopied proves TaskFiles are deep-copied in
 // both directions so mutating the caller's map/slices or returned copies cannot
-// alter admitted state, and nil when task-free.
+// alter admitted state, and nil when thread-free.
 func TestSnapshotCarriesTaskFilesDeepCopied(t *testing.T) {
 	titleBytes := []byte("Fix auth bug")
 	descBytes := []byte{}
@@ -58,7 +58,7 @@ func TestSnapshotCarriesTaskFilesDeepCopied(t *testing.T) {
 		"description": descBytes,
 	}
 	snapshot := NewSnapshot(SnapshotInput{
-		TaskID:    "task-1",
+		ThreadID:  "task-1",
 		Task:      []byte("[]"),
 		TaskFiles: inputFiles,
 	})
@@ -91,6 +91,6 @@ func TestSnapshotCarriesTaskFilesDeepCopied(t *testing.T) {
 
 	taskFree := NewSnapshot(SnapshotInput{Task: nil})
 	if taskFree.TaskFiles() != nil {
-		t.Fatalf("task-free snapshot task files = %v; want nil", taskFree.TaskFiles())
+		t.Fatalf("thread-free snapshot task files = %v; want nil", taskFree.TaskFiles())
 	}
 }

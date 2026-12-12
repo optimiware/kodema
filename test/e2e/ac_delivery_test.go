@@ -122,7 +122,7 @@ func TestE2E_AC08DeliveryEvidence(t *testing.T) {
 	}
 	pipelineName := names.PipelineName("delivery")
 	applied := instance.smokeApplyPipeline(ctx, t, engineer, pipelineName, document, names.Key("apply"))
-	created := instance.smokeCall(ctx, t, engineer, api.MethodPost, "task.create", api.TaskCreateRequest{
+	created := instance.smokeCall(ctx, t, engineer, api.MethodPost, "thread.create", api.ThreadCreateRequest{
 		ProjectID:  instance.projectID,
 		Title:      "W43a AC08 delivery " + names.Run,
 		PipelineID: applied.PipelineID,
@@ -135,13 +135,13 @@ func TestE2E_AC08DeliveryEvidence(t *testing.T) {
 			"work_ref":        workRef,
 		},
 	}, names.Key("create"), nil)
-	task := decodeResult[api.TaskCreateResult](t, created)
+	task := decodeResult[api.ThreadCreateResult](t, created)
 	executionID := ""
 	t.Cleanup(func() {
-		instance.smokeCleanupTask(t, task.TaskID, executionID)
+		instance.smokeCleanupTask(t, task.ThreadID, executionID)
 	})
-	open := instance.smokeTaskRead(ctx, t, engineer, task.TaskID)
-	startedTask := instance.smokeTaskStart(ctx, t, engineer, api.TaskStartRequest{TaskID: task.TaskID}, &open.LifecycleVersion, names.Key("start"))
+	open := instance.smokeTaskRead(ctx, t, engineer, task.ThreadID)
+	startedTask := instance.smokeTaskStart(ctx, t, engineer, api.ThreadStartRequest{ThreadID: task.ThreadID}, &open.LifecycleVersion, names.Key("start"))
 	executionID = startedTask.ExecutionID
 
 	waiting := instance.smokeWaitActionRunning(ctx, t, engineer, executionID, "review", 12*time.Minute)

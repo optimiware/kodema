@@ -280,7 +280,7 @@ func TestEventReadContract(t *testing.T) {
 	query := event.ReadQuery{
 		Scope:         sampleScope(),
 		AfterSequence: 10,
-		Types:         []event.Type{event.TypeTaskCreated, event.TypeExecutionQueued},
+		Types:         []event.Type{event.TypeThreadCreated, event.TypeExecutionQueued},
 		Limit:         event.MaxReadLimit,
 	}
 	if err := query.Validate(); err != nil {
@@ -335,7 +335,7 @@ func TestEventSubscribeContract(t *testing.T) {
 
 	setup := event.SubscribeSetup{
 		Scope:  scope,
-		Types:  []event.Type{event.TypeTaskCreated, event.TypeTaskReply},
+		Types:  []event.Type{event.TypeThreadCreated, event.TypeThreadReply},
 		Cursor: 5,
 	}
 	if err := setup.Validate(); err != nil {

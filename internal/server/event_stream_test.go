@@ -318,27 +318,27 @@ func TestProjectEventStream_DevCompositionEndToEnd(t *testing.T) {
 	// 4. Backfill from cursor(0) + live event streaming + cross-project isolation + decoded JSON data + Last-Event-ID resume.
 	t.Run("backfill_to_live_decoded_json_and_resume", func(t *testing.T) {
 		// Create task 1 in proj-a and a custom observation with JSON data in proj-a, plus a task in proj-b (must NEVER leak!).
-		invokeMust(t, projAClient, "task.create", map[string]any{"project_id": string(projA), "title": "Task A1"}, "k-task-a1")
+		invokeMust(t, projAClient, "thread.create", map[string]any{"project_id": string(projA), "title": "Task A1"}, "k-task-a1")
 		invokeMust(t, projAClient, "event.publish", map[string]any{
 			"project_id": string(projA),
 			"type":       "observation.custom",
 			"subject_id": "obs-subject-1",
 			"data":       []byte(`{"step":"init","count":7}`),
 		}, "k-obs-1")
-		invokeMust(t, projBClient, "task.create", map[string]any{"project_id": string(projB), "title": "Secret Project B Task"}, "k-task-b1")
+		invokeMust(t, projBClient, "thread.create", map[string]any{"project_id": string(projB), "title": "Secret Project B Task"}, "k-task-b1")
 
 		cursorZero, err := api.EncodeEventCursor(0)
 		if err != nil {
 			t.Fatalf("EncodeEventCursor(0): %v", err)
 		}
 
-		// Filter to task.created and observation.custom from cursor(0).
+		// Filter to thread.created and observation.custom from cursor(0).
 		streamCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		stream, err := projAClient.StreamEvents(streamCtx, client.EventStreamRequest{
 			ProjectID: string(projA),
 			Since:     cursorZero,
-			Types:     []string{"task.created", "observation.custom"},
+			Types:     []string{"thread.created", "observation.custom"},
 		})
 		if err != nil {
 			t.Fatalf("StreamEvents: %v", err)
@@ -354,8 +354,8 @@ func TestProjectEventStream_DevCompositionEndToEnd(t *testing.T) {
 			t.Fatalf("Next(2): %v", err)
 		}
 
-		if evt1.Type != "task.created" || evt1.Scope.ProjectID != string(projA) {
-			t.Fatalf("evt1 = %+v; want task.created in proj-a", evt1)
+		if evt1.Type != "thread.created" || evt1.Scope.ProjectID != string(projA) {
+			t.Fatalf("evt1 = %+v; want thread.created in proj-a", evt1)
 		}
 		if evt2.Type != "observation.custom" || evt2.SubjectID != "obs-subject-1" {
 			t.Fatalf("evt2 = %+v; want observation.custom obs-subject-1", evt2)
@@ -373,20 +373,20 @@ func TestProjectEventStream_DevCompositionEndToEnd(t *testing.T) {
 		}
 
 		// Emit a live event in proj-b (must NOT appear) followed by a live event in proj-a (must appear immediately via wakeup!).
-		invokeMust(t, projBClient, "task.create", map[string]any{"project_id": string(projB), "title": "Secret Project B Task 2"}, "k-task-b2")
-		invokeMust(t, projAClient, "task.create", map[string]any{"project_id": string(projA), "title": "Task A2 Live"}, "k-task-a2")
+		invokeMust(t, projBClient, "thread.create", map[string]any{"project_id": string(projB), "title": "Secret Project B Task 2"}, "k-task-b2")
+		invokeMust(t, projAClient, "thread.create", map[string]any{"project_id": string(projA), "title": "Task A2 Live"}, "k-task-a2")
 
 		evt3, err := stream.Next(streamCtx)
 		if err != nil {
 			t.Fatalf("Next(3): %v", err)
 		}
-		if evt3.Type != "task.created" || evt3.Scope.ProjectID != string(projA) || evt3.Sequence <= evt2.Sequence {
-			t.Fatalf("evt3 = %+v; want live task.created in proj-a after seq %d", evt3, evt2.Sequence)
+		if evt3.Type != "thread.created" || evt3.Scope.ProjectID != string(projA) || evt3.Sequence <= evt2.Sequence {
+			t.Fatalf("evt3 = %+v; want live thread.created in proj-a after seq %d", evt3, evt2.Sequence)
 		}
 
 		// Verify Last-Event-ID header takes precedence over ?since=cursor(0) and resumes without duplicates.
 		req, _ := http.NewRequestWithContext(streamCtx, http.MethodGet,
-			server.URL+"/api/v1/projects/proj-a/events/stream?since="+cursorZero+"&type=task.created&type=observation.custom", nil)
+			server.URL+"/api/v1/projects/proj-a/events/stream?since="+cursorZero+"&type=thread.created&type=observation.custom", nil)
 		req.Header.Set("Authorization", "Bearer "+projAToken)
 		req.Header.Set("Last-Event-ID", evt2.Cursor)
 		resp, err := server.Client().Do(req)
@@ -404,8 +404,8 @@ func TestProjectEventStream_DevCompositionEndToEnd(t *testing.T) {
 		if len(frames) != 1 {
 			t.Fatalf("frames = %d; want 1", len(frames))
 		}
-		if frames[0].ID != evt3.Cursor || frames[0].Event != "task.created" {
-			t.Fatalf("resumed frame = %+v; want id=%s event=task.created", frames[0], evt3.Cursor)
+		if frames[0].ID != evt3.Cursor || frames[0].Event != "thread.created" {
+			t.Fatalf("resumed frame = %+v; want id=%s event=thread.created", frames[0], evt3.Cursor)
 		}
 	})
 
@@ -448,7 +448,7 @@ func TestProjectEventStream_DevCompositionEndToEnd(t *testing.T) {
 
 		// Emit a post-revocation event from another still-authorized member;
 		// human-a's stream must close without delivering it.
-		invokeMust(t, projA2Client, "task.create", map[string]any{
+		invokeMust(t, projA2Client, "thread.create", map[string]any{
 			"project_id": string(projA),
 			"title":      "Post-Revoke Secret Task",
 		}, "k-task-post-revoke")
@@ -533,7 +533,7 @@ func TestProjectEventStream_HumanOIDCAuthExpiryAndKeepalive(t *testing.T) {
 		Authorizer: authorize.NewMatrix(), Authority: identityAdapter, Principals: identityAdapter,
 		Port: evReaderPort,
 	})
-	factsPermission, _ := bridges.NewPermissionSource(authorize.ExecOwnTaskContent, clock)
+	factsPermission, _ := bridges.NewPermissionSource(authorize.ExecOwnThreadContent, clock)
 	executionFacts, _ := platform.NewExecutionReader(mem.Controller(), factsPermission)
 	ownership, _ := opsapp.NewOwnership(executionFacts, opsapp.RegistryPermissions{}, mem)
 	hub := newEventWakeupHub()
@@ -651,7 +651,7 @@ func TestProjectEventStream_HumanOIDCAuthExpiryAndKeepalive(t *testing.T) {
 	if _, err := mem.Execute(ctx, scope, store.Unit{
 		Events: []event.Envelope{{
 			ID:        "evt-after-expiry",
-			Type:      event.TypeTaskCreated,
+			Type:      event.TypeThreadCreated,
 			Source:    event.Source{Kind: event.SourceShell, PrincipalID: projectHumanID},
 			At:        exp,
 			Scope:     scope,

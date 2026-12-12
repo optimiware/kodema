@@ -156,7 +156,7 @@ func baseRecord() session.Record {
 	return session.Record{
 		Version:     session.RefVersion,
 		SessionID:   session.SessionID("sess-1"),
-		TaskID:      "tsk-1",
+		ThreadID:    "tsk-1",
 		ExecutionID: "exec-1",
 		Messages: []session.Message{
 			{Role: "user", Content: "please continue"},

@@ -41,8 +41,8 @@ const (
 	FamilySecret Family = "secret"
 	// FamilyService covers service accounts and credential lifecycle.
 	FamilyService Family = "service"
-	// FamilyTask covers tasks, conversation handoffs and history.
-	FamilyTask Family = "task"
+	// FamilyThread covers tasks, conversation handoffs and history.
+	FamilyThread Family = "task"
 	// FamilyInbox covers the scoped role inbox query.
 	FamilyInbox Family = "inbox"
 	// FamilyExecution covers executions, outputs, request resolution and logs.
@@ -65,7 +65,7 @@ var families = [...]Family{
 	FamilyPipeline,
 	FamilySecret,
 	FamilyService,
-	FamilyTask,
+	FamilyThread,
 	FamilyInbox,
 	FamilyExecution,
 	FamilyVerify,
@@ -162,8 +162,8 @@ const (
 	CheckActionDeadline AuthorityCheck = "action_deadline"
 	// CheckBindingVersion reads the expected binding version.
 	CheckBindingVersion AuthorityCheck = "binding_version"
-	// CheckTaskVersion reads the expected task lifecycle version.
-	CheckTaskVersion AuthorityCheck = "task_version"
+	// CheckThreadVersion reads the expected task lifecycle version.
+	CheckThreadVersion AuthorityCheck = "thread_version"
 	// CheckExecutionVersion reads the expected execution version.
 	CheckExecutionVersion AuthorityCheck = "execution_version"
 	// CheckPipelineVersion reads the expected pipeline version.
@@ -173,16 +173,16 @@ const (
 	// removes the automatic on.push service must satisfy it, while a mutation
 	// that leaves the automatic principal untouched does not evaluate it.
 	CheckPushServiceAdmin AuthorityCheck = "push_service_admin"
-	// CheckFailedTaskOperatorStart reads the task's current lifecycle state and
-	// its current execution state for an operator-only task.start. It is
-	// conditional: it is evaluated only when the caller's task.start grant
+	// CheckFailedThreadOperatorStart reads the task's current lifecycle state and
+	// its current execution state for an operator-only thread.start. It is
+	// conditional: it is evaluated only when the caller's thread.start grant
 	// comes from the operator role and not from the admin or engineer grant.
 	// The operator grant holds only while the task is open and its current
 	// execution is failed; waiting, done, cancelled, a task with no execution
 	// and a non-failed current execution all refuse forbidden. Admins and
 	// engineers are unaffected. The read is part of the start commit, so the
 	// operator decision and the queued retry commit atomically.
-	CheckFailedTaskOperatorStart AuthorityCheck = "failed_task_operator_start"
+	CheckFailedThreadOperatorStart AuthorityCheck = "failed_thread_operator_start"
 	// CheckResourceOwnership reads the resource's relational ownership scope.
 	CheckResourceOwnership AuthorityCheck = "resource_ownership"
 )
@@ -194,11 +194,11 @@ var authorityChecks = [...]AuthorityCheck{
 	CheckExecutionRunning,
 	CheckActionDeadline,
 	CheckBindingVersion,
-	CheckTaskVersion,
+	CheckThreadVersion,
 	CheckExecutionVersion,
 	CheckPipelineVersion,
 	CheckPushServiceAdmin,
-	CheckFailedTaskOperatorStart,
+	CheckFailedThreadOperatorStart,
 	CheckResourceOwnership,
 }
 
@@ -225,12 +225,12 @@ type ExecutionPermission string
 const (
 	// ExecNone grants no execution authority.
 	ExecNone ExecutionPermission = "none"
-	// ExecOwnTaskContent grants content/metadata access to its own task.
-	ExecOwnTaskContent ExecutionPermission = "own_task_content"
-	// ExecProjectTaskCreate grants project task creation.
-	ExecProjectTaskCreate ExecutionPermission = "project_task_create"
-	// ExecOwnTaskAsk grants asking a question on its own task.
-	ExecOwnTaskAsk ExecutionPermission = "own_task_ask"
+	// ExecOwnThreadContent grants content/metadata access to its own task.
+	ExecOwnThreadContent ExecutionPermission = "own_thread_content"
+	// ExecProjectThreadCreate grants project task creation.
+	ExecProjectThreadCreate ExecutionPermission = "project_thread_create"
+	// ExecOwnThreadAsk grants asking a question on its own task.
+	ExecOwnThreadAsk ExecutionPermission = "own_thread_ask"
 	// ExecOwnOutputs grants submitting its own action outputs.
 	ExecOwnOutputs ExecutionPermission = "own_outputs"
 	// ExecOwnEvents grants publishing custom events for its own execution.
@@ -246,9 +246,9 @@ const (
 
 var executionPermissions = [...]ExecutionPermission{
 	ExecNone,
-	ExecOwnTaskContent,
-	ExecProjectTaskCreate,
-	ExecOwnTaskAsk,
+	ExecOwnThreadContent,
+	ExecProjectThreadCreate,
+	ExecOwnThreadAsk,
 	ExecOwnOutputs,
 	ExecOwnEvents,
 	ExecConfiguredModels,
@@ -374,6 +374,12 @@ func (operation Operation) RequiresForScope(scope tenancy.Scope) Requires {
 	requires := operation.Requires
 	if operation.Family == FamilyService && !scope.ProjectScoped() && operation.Name != "service.list" && len(requires.HumanRoles) > 0 {
 		requires.HumanRoles = []tenancy.Role{tenancy.RoleAdmin}
+	}
+	if operation.Family == FamilySecret && !scope.ProjectScoped() &&
+		operation.Name != "secret.metadata.list" && operation.Name != "secret.metadata.read" &&
+		len(requires.HumanRoles) > 0 {
+		requires.HumanRoles = []tenancy.Role{tenancy.RoleAdmin}
+		requires.ServiceRoles = nil
 	}
 	return requires
 }

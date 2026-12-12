@@ -1,12 +1,12 @@
 package domaincontract
 
-// The conditional operator retry grant on task.start.
+// The conditional operator retry grant on thread.start.
 //
 // KODEMA.md "Conversation handoffs and fresh executions" says an authorized
 // operator can start a fresh attempt on a failed open task. The registry
-// grants the operator role task.start ONLY when the task is open and its
+// grants the operator role thread.start ONLY when the task is open and its
 // CURRENT execution is failed. The condition is the
-// failed_task_operator_start authority check, re-read atomically with the
+// failed_thread_operator_start authority check, re-read atomically with the
 // start commit, exactly like the conditional push_service_admin check:
 //
 //   - the grant stage admits every listed human role, including operator;
@@ -22,8 +22,8 @@ import (
 	"testing"
 
 	"github.com/optimiware/kodema/internal/control/authorize"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
 )
 
@@ -31,39 +31,39 @@ import (
 // conditional check. The operator is a human-only grant: service roles stay
 // engineer-only because a service is never an operator retry decision.
 func TestTaskStartOperatorRegistryRow(t *testing.T) {
-	op, ok := authorize.LookupOperation("task.start")
+	op, ok := authorize.LookupOperation("thread.start")
 	if !ok {
-		t.Fatal("task.start is not registered")
+		t.Fatal("thread.start is not registered")
 	}
 	wantHuman := []tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer, tenancy.RoleOperator}
 	if !sameRolesInOrder(op.Requires.HumanRoles, wantHuman) {
-		t.Errorf("task.start human roles = %v; want %v", op.Requires.HumanRoles, wantHuman)
+		t.Errorf("thread.start human roles = %v; want %v", op.Requires.HumanRoles, wantHuman)
 	}
 	wantService := []tenancy.Role{tenancy.RoleEngineer}
 	if !sameRolesInOrder(op.Requires.ServiceRoles, wantService) {
-		t.Errorf("task.start service roles = %v; want %v", op.Requires.ServiceRoles, wantService)
+		t.Errorf("thread.start service roles = %v; want %v", op.Requires.ServiceRoles, wantService)
 	}
-	if !hasCheck(op.Authority, authorize.CheckFailedTaskOperatorStart) {
-		t.Error("task.start does not require the conditional failed_task_operator_start check")
+	if !hasCheck(op.Authority, authorize.CheckFailedThreadOperatorStart) {
+		t.Error("thread.start does not require the conditional failed_thread_operator_start check")
 	}
-	if !hasCheck(op.Authority, authorize.CheckTaskVersion) ||
+	if !hasCheck(op.Authority, authorize.CheckThreadVersion) ||
 		!hasCheck(op.Authority, authorize.CheckPipelineVersion) ||
 		!hasCheck(op.Authority, authorize.CheckMembership) {
-		t.Error("task.start dropped a required version/membership authority read")
+		t.Error("thread.start dropped a required version/membership authority read")
 	}
 	if op.Receipt != authorize.ReceiptRequired {
-		t.Errorf("task.start receipt = %q; want required", op.Receipt)
+		t.Errorf("thread.start receipt = %q; want required", op.Receipt)
 	}
-	if !authorize.CheckFailedTaskOperatorStart.Valid() {
-		t.Error("failed_task_operator_start is not a declared authority check")
+	if !authorize.CheckFailedThreadOperatorStart.Valid() {
+		t.Error("failed_thread_operator_start is not a declared authority check")
 	}
 }
 
 // TestOperatorGetsNoPipelineSelection proves the retry grant adds no
-// selection privilege: task.select_pipeline stays admin/engineer-only and
-// task.create_and_start stays admin/engineer-only.
+// selection privilege: thread.select_pipeline stays admin/engineer-only and
+// thread.create_and_start stays admin/engineer-only.
 func TestOperatorGetsNoPipelineSelection(t *testing.T) {
-	for _, name := range []authorize.OperationName{"task.select_pipeline", "task.create_and_start"} {
+	for _, name := range []authorize.OperationName{"thread.select_pipeline", "thread.create_and_start"} {
 		op, ok := authorize.LookupOperation(name)
 		if !ok {
 			t.Fatalf("%s is not registered", name)
@@ -71,8 +71,8 @@ func TestOperatorGetsNoPipelineSelection(t *testing.T) {
 		if !sameRolesInOrder(op.Requires.HumanRoles, []tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}) {
 			t.Errorf("%s human roles = %v; want [admin engineer]", name, op.Requires.HumanRoles)
 		}
-		if hasCheck(op.Authority, authorize.CheckFailedTaskOperatorStart) {
-			t.Errorf("%s carries the operator retry check; only task.start may", name)
+		if hasCheck(op.Authority, authorize.CheckFailedThreadOperatorStart) {
+			t.Errorf("%s carries the operator retry check; only thread.start may", name)
 		}
 	}
 }
@@ -89,7 +89,7 @@ func TestTaskStartGrantMatrix(t *testing.T) {
 		{name: "succeeded execution", state: engine.ExecutionSucceeded, present: true},
 		{name: "cancelled execution", state: engine.ExecutionCancelled, present: true},
 	}
-	taskStates := []task.State{task.StateOpen, task.StateWaiting, task.StateDone, task.StateCancelled}
+	taskStates := []thread.State{thread.StateOpen, thread.StateWaiting, thread.StateDone, thread.StateCancelled}
 	roleSets := []struct {
 		name  string
 		roles []tenancy.Role
@@ -120,39 +120,39 @@ func TestTaskStartGrantMatrix(t *testing.T) {
 	// The exact boundary cases, stated directly so a regression cannot
 	// hide behind the table loop.
 	operator := []tenancy.Role{tenancy.RoleOperator}
-	if !startGrantAllows(operator, task.StateOpen, executionCase{state: engine.ExecutionFailed, present: true}) {
+	if !startGrantAllows(operator, thread.StateOpen, executionCase{state: engine.ExecutionFailed, present: true}) {
 		t.Error("operator was refused an open task with a failed current execution")
 	}
 	for _, execution := range []executionCase{
 		{name: "running", state: engine.ExecutionRunning, present: true},
 		{name: "none"},
 	} {
-		if startGrantAllows(operator, task.StateOpen, execution) {
+		if startGrantAllows(operator, thread.StateOpen, execution) {
 			t.Errorf("operator was admitted to an open task with %s", execution.name)
 		}
 	}
-	for _, state := range []task.State{task.StateWaiting, task.StateDone, task.StateCancelled} {
+	for _, state := range []thread.State{thread.StateWaiting, thread.StateDone, thread.StateCancelled} {
 		if startGrantAllows(operator, state, executionCase{state: engine.ExecutionFailed, present: true}) {
 			t.Errorf("operator was admitted to a %q task", state)
 		}
 	}
-	if startGrantAllows([]tenancy.Role{tenancy.RoleReviewer}, task.StateOpen, executionCase{state: engine.ExecutionFailed, present: true}) {
-		t.Error("reviewer was admitted to task.start")
+	if startGrantAllows([]tenancy.Role{tenancy.RoleReviewer}, thread.StateOpen, executionCase{state: engine.ExecutionFailed, present: true}) {
+		t.Error("reviewer was admitted to thread.start")
 	}
-	if startGrantAllows([]tenancy.Role{tenancy.RoleViewer}, task.StateOpen, executionCase{state: engine.ExecutionFailed, present: true}) {
-		t.Error("viewer was admitted to task.start")
+	if startGrantAllows([]tenancy.Role{tenancy.RoleViewer}, thread.StateOpen, executionCase{state: engine.ExecutionFailed, present: true}) {
+		t.Error("viewer was admitted to thread.start")
 	}
-	if !startGrantAllows([]tenancy.Role{tenancy.RoleEngineer}, task.StateOpen, executionCase{state: engine.ExecutionFailed, present: true}) {
+	if !startGrantAllows([]tenancy.Role{tenancy.RoleEngineer}, thread.StateOpen, executionCase{state: engine.ExecutionFailed, present: true}) {
 		t.Error("engineer lost the unchanged failed-open-task start")
 	}
 
 	// Pure operator can read the task (project-scoped read visibility) before
 	// retrying a failed open task, while still being denied non-failed starts.
-	if !humanGranted(t, operator, "task.read", projectScope()) {
-		t.Error("pure operator was denied task.read")
+	if !humanGranted(t, operator, "thread.read", projectScope()) {
+		t.Error("pure operator was denied thread.read")
 	}
-	if !humanGranted(t, operator, "task.inbox", projectScope()) {
-		t.Error("pure operator was denied task.inbox")
+	if !humanGranted(t, operator, "thread.inbox", projectScope()) {
+		t.Error("pure operator was denied thread.inbox")
 	}
 }
 
@@ -170,10 +170,10 @@ type executionCase struct {
 //   - an engineer is unaffected and the condition is not evaluated for that
 //     grant;
 //   - an operator-only caller needs the conditional
-//     failed_task_operator_start check, which holds only when the current
+//     failed_thread_operator_start check, which holds only when the current
 //     execution exists and is failed.
-func startGrantAllows(roles []tenancy.Role, state task.State, execution executionCase) bool {
-	op, ok := authorize.LookupOperation("task.start")
+func startGrantAllows(roles []tenancy.Role, state thread.State, execution executionCase) bool {
+	op, ok := authorize.LookupOperation("thread.start")
 	if !ok {
 		return false
 	}
@@ -187,14 +187,14 @@ func startGrantAllows(roles []tenancy.Role, state task.State, execution executio
 	if !granted {
 		return false
 	}
-	if state != task.StateOpen {
+	if state != thread.StateOpen {
 		return false
 	}
 	if hasRole(roles, tenancy.RoleAdmin) || hasRole(roles, tenancy.RoleEngineer) {
 		return true
 	}
 	if hasRole(roles, tenancy.RoleOperator) {
-		if !hasCheck(op.Authority, authorize.CheckFailedTaskOperatorStart) {
+		if !hasCheck(op.Authority, authorize.CheckFailedThreadOperatorStart) {
 			return false
 		}
 		return execution.present && execution.state == engine.ExecutionFailed
@@ -204,12 +204,12 @@ func startGrantAllows(roles []tenancy.Role, state task.State, execution executio
 
 // wantStartGrant states the expected matrix directly, independently of the
 // registry helper above.
-func wantStartGrant(roles []tenancy.Role, state task.State, execution executionCase) bool {
+func wantStartGrant(roles []tenancy.Role, state thread.State, execution executionCase) bool {
 	if hasRole(roles, tenancy.RoleAdmin) || hasRole(roles, tenancy.RoleEngineer) {
-		return state == task.StateOpen
+		return state == thread.StateOpen
 	}
 	if hasRole(roles, tenancy.RoleOperator) {
-		return state == task.StateOpen && execution.present && execution.state == engine.ExecutionFailed
+		return state == thread.StateOpen && execution.present && execution.state == engine.ExecutionFailed
 	}
 	return false
 }

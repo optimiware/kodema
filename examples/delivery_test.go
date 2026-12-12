@@ -24,7 +24,7 @@ var deliveryPhrases = []string{
 	"KODEMA_URL",
 	"KODEMA_EXECUTION",
 	"KODEMA_ACTION",
-	"KODEMA_TASK",
+	"KODEMA_THREAD",
 	"KODEMA_TOKEN",
 }
 
@@ -65,8 +65,8 @@ func TestDeliveryReadmeDocumentsRegistryAndRetries(t *testing.T) {
 
 // TestDeliveryReadmeQualifiesExecutionContext checks the delivery README's
 // execution-context statement precisely: KODEMA_ACTION is the current action
-// slug, and KODEMA_TASK is present only when the execution has an associated
-// task and unset for task-free runs. The README must not claim KODEMA_TASK is
+// slug, and KODEMA_THREAD is present only when the execution has an associated
+// task and unset for thread-free runs. The README must not claim KODEMA_THREAD is
 // supplied to every action.
 func TestDeliveryReadmeQualifiesExecutionContext(t *testing.T) {
 	const rel = "delivery/README.md"
@@ -81,20 +81,20 @@ func TestDeliveryReadmeQualifiesExecutionContext(t *testing.T) {
 	if !strings.Contains(actionSentence, "action slug") {
 		t.Fatalf("%s must state KODEMA_ACTION is the current action slug; sentence = %q", rel, actionSentence)
 	}
-	taskSentence := sentenceContaining(section, "KODEMA_TASK")
+	taskSentence := sentenceContaining(section, "KODEMA_THREAD")
 	if taskSentence == "" {
-		t.Fatalf("%s must describe KODEMA_TASK", rel)
+		t.Fatalf("%s must describe KODEMA_THREAD", rel)
 	}
-	for _, want := range []string{"associated task", "unset", "task-free"} {
+	for _, want := range []string{"associated task", "unset", "thread-free"} {
 		if !strings.Contains(taskSentence, want) {
-			t.Fatalf("%s KODEMA_TASK statement must state %q; sentence = %q", rel, want, taskSentence)
+			t.Fatalf("%s KODEMA_THREAD statement must state %q; sentence = %q", rel, want, taskSentence)
 		}
 	}
 	if strings.Contains(taskSentence, "every action") {
-		t.Fatalf("%s must not claim KODEMA_TASK is supplied to every action; sentence = %q", rel, taskSentence)
+		t.Fatalf("%s must not claim KODEMA_THREAD is supplied to every action; sentence = %q", rel, taskSentence)
 	}
 	if !strings.Contains(section, "plain.yaml") {
-		t.Fatalf("%s must name a task-free example pipeline; section = %q", rel, section)
+		t.Fatalf("%s must name a thread-free example pipeline; section = %q", rel, section)
 	}
 }
 

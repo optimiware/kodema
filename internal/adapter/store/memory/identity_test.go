@@ -47,12 +47,12 @@ func TestDuplicateCommittedAuditIDRefusedWithoutEffect(t *testing.T) {
 	s := New()
 	scope := projectScope()
 	mustExecute(t, s, scope, store.Unit{
-		Audit: []event.Audit{defaultAudit(scope, "audit-1", "task.create")},
+		Audit: []event.Audit{defaultAudit(scope, "audit-1", "thread.create")},
 	})
 
 	_, err := s.Execute(context.Background(), scope, store.Unit{
 		Writes: []store.Write{{Table: "executions", ID: testExecutionID, Insert: true, Values: executionValues(1, "queued")}},
-		Audit:  []event.Audit{defaultAudit(scope, "audit-1", "task.reply")},
+		Audit:  []event.Audit{defaultAudit(scope, "audit-1", "thread.reply")},
 	})
 	assertFault(t, err, fault.VersionConflict)
 	assertAbsent(t, s, scope, "executions", testExecutionID)
@@ -80,7 +80,7 @@ func TestDuplicateIDWithinOneUnitRefusedWithoutEffect(t *testing.T) {
 	t.Run("audits", func(t *testing.T) {
 		s := New()
 		scope := projectScope()
-		duplicate := defaultAudit(scope, "audit-1", "task.create")
+		duplicate := defaultAudit(scope, "audit-1", "thread.create")
 		_, err := s.Execute(context.Background(), scope, store.Unit{
 			Writes: []store.Write{{Table: "executions", ID: testExecutionID, Insert: true, Values: executionValues(1, "queued")}},
 			Audit:  []event.Audit{duplicate, duplicate},
@@ -97,12 +97,12 @@ func TestDuplicateReceiptIDUnderAnotherKeyRefusedWithoutEffect(t *testing.T) {
 	s := New()
 	scope := projectScope()
 	first := receiptRecord(t, "receipt-shared",
-		keyFor(testTenantID, testProjectID, testPrincipalID, "task.create", "caller-1"),
+		keyFor(testTenantID, testProjectID, testPrincipalID, "thread.create", "caller-1"),
 		`{"a":1}`, `{"result":"first"}`)
 	mustExecute(t, s, scope, store.Unit{Receipt: &first})
 
 	second := receiptRecord(t, "receipt-shared",
-		keyFor(testTenantID, testProjectID, testPrincipalID, "task.create", "caller-2"),
+		keyFor(testTenantID, testProjectID, testPrincipalID, "thread.create", "caller-2"),
 		`{"a":2}`, `{"result":"second"}`)
 	_, err := s.Execute(context.Background(), scope, store.Unit{
 		Writes:  []store.Write{{Table: "executions", ID: testExecutionID, Insert: true, Values: executionValues(1, "queued")}},

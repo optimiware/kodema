@@ -55,7 +55,7 @@ const (
 	// protectedWorkloadOutputsRoot is the product-materialized output root.
 	protectedWorkloadOutputsRoot = "/kodema/outputs"
 	// protectedWorkloadTaskFile is the product task snapshot path.
-	protectedWorkloadTaskFile = "/kodema/task.json"
+	protectedWorkloadTaskFile = "/kodema/thread.json"
 	// protectedWorkloadProtectedRef is the only protected ref this path moves.
 	protectedWorkloadProtectedRef = "refs/heads/main"
 	// protectedWorkloadCandidateKey and protectedWorkloadTestResultKey are the
@@ -83,7 +83,7 @@ type WorkloadCandidateSpec struct {
 	// candidate must build on.
 	ExpectedBase string
 	// RequireTask adds the reserved task-context checks for a task-associated
-	// execution. A task-free smoke execution leaves it false.
+	// execution. A thread-free smoke execution leaves it false.
 	RequireTask bool
 	// ImplementAction and TestAction name the earlier actions whose settled
 	// outputs the later actions read. Empty selects the golden-path defaults.
@@ -188,7 +188,7 @@ func protectedWorkloadCandidateCommands(spec protectedWorkloadSpec) ([]string, e
 	commands = append(commands, protectedWorkloadOutputSubmitter(spec)...)
 	if spec.RequireTask {
 		commands = append(commands,
-			`test -n "$KODEMA_TASK"`,
+			`test -n "$KODEMA_THREAD"`,
 			"test -s "+shellQuote(protectedWorkloadTaskFile),
 		)
 	}

@@ -456,7 +456,7 @@ func decodeCalloutRequest(data []byte) (calloutRequest, error) {
 	if claims.serverID == "" {
 		return calloutRequest{}, fault.New(fault.InvalidInput, "authorization request has no server id")
 	}
-	if claims.token == "" && claims.password == "" {
+	if claims.token == "" && claims.connectCred == "" {
 		return calloutRequest{}, fault.New(fault.InvalidInput, "authorization request carries no credential")
 	}
 	return calloutRequest{
@@ -468,13 +468,13 @@ func decodeCalloutRequest(data []byte) (calloutRequest, error) {
 
 // decodedRequest is the raw decoded request used while validating.
 type decodedRequest struct {
-	audience   string
-	issuer     string
-	userNkey   string
-	serverID   string
-	token      string
-	password   string
-	credential string
+	audience    string
+	issuer      string
+	userNkey    string
+	serverID    string
+	token       string
+	connectCred string
+	credential  string
 }
 
 // decodeCalloutJWT decodes the JWT payload. The broker signature is not
@@ -498,9 +498,9 @@ func decodeCalloutJWT(data []byte) (decodedRequest, error) {
 				ID string `json:"id"`
 			} `json:"server_id"`
 			ConnectOptions struct {
-				Token    string `json:"auth_token"`
-				Username string `json:"user"`
-				Password string `json:"pass"`
+				Token       string `json:"auth_token"`
+				Username    string `json:"user"`
+				ConnectCred string `json:"pass"`
 			} `json:"connect_opts"`
 		} `json:"nats"`
 	}
@@ -509,16 +509,16 @@ func decodeCalloutJWT(data []byte) (decodedRequest, error) {
 	}
 	credential := envelope.NATS.ConnectOptions.Token
 	if credential == "" {
-		credential = envelope.NATS.ConnectOptions.Password
+		credential = envelope.NATS.ConnectOptions.ConnectCred
 	}
 	return decodedRequest{
-		audience:   envelope.Audience,
-		issuer:     envelope.Issuer,
-		userNkey:   envelope.NATS.UserNkey,
-		serverID:   envelope.NATS.ServerID.ID,
-		token:      envelope.NATS.ConnectOptions.Token,
-		password:   envelope.NATS.ConnectOptions.Password,
-		credential: credential,
+		audience:    envelope.Audience,
+		issuer:      envelope.Issuer,
+		userNkey:    envelope.NATS.UserNkey,
+		serverID:    envelope.NATS.ServerID.ID,
+		token:       envelope.NATS.ConnectOptions.Token,
+		connectCred: envelope.NATS.ConnectOptions.ConnectCred,
+		credential:  credential,
 	}, nil
 }
 

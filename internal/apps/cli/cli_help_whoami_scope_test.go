@@ -33,7 +33,7 @@ func TestTopLevelHelpGroupsAllCommandsAndDocumentationFooter(t *testing.T) {
 		// Getting Started
 		"init", "use", "login", "logout", "refresh", "session", "whoami",
 		// Daily Workflow
-		"task", "inbox", "approve", "reject", "revise", "run",
+		"thread", "inbox", "approve", "reject", "revise", "run",
 		"execution", "inspect", "watch", "cancel", "logs", "events",
 		// Projects, Repos & Pipelines
 		"project", "repo", "pipeline", "kv",
@@ -82,20 +82,20 @@ func TestTopLevelHelpGroupsAllCommandsAndDocumentationFooter(t *testing.T) {
 	}
 }
 
-// TestTaskHelpDocumentsMetaAndMetadata pins that `kodema task --help`,
-// `kodema task create --help`, and `kodema task run --help` all document
+// TestTaskHelpDocumentsMetaAndMetadata pins that `kodema thread --help`,
+// `kodema thread create --help`, and `kodema thread run --help` all document
 // `--meta` and `--metadata <k=v>`.
 func TestTaskHelpDocumentsMetaAndMetadata(t *testing.T) {
 	cases := []struct {
 		name string
 		args []string
 	}{
-		{name: "task --help", args: []string{"task", "--help"}},
-		{name: "help task", args: []string{"help", "task"}},
-		{name: "task create --help", args: []string{"task", "create", "--help"}},
-		{name: "help task create", args: []string{"help", "task", "create"}},
-		{name: "task run --help", args: []string{"task", "run", "--help"}},
-		{name: "help task run", args: []string{"help", "task", "run"}},
+		{name: "task --help", args: []string{"thread", "--help"}},
+		{name: "help task", args: []string{"help", "thread"}},
+		{name: "task create --help", args: []string{"thread", "create", "--help"}},
+		{name: "help task create", args: []string{"help", "thread", "create"}},
+		{name: "task run --help", args: []string{"thread", "run", "--help"}},
+		{name: "help task run", args: []string{"help", "thread", "run"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -271,7 +271,7 @@ func TestProjectScopeMismatchHintOnProjectNotVisible(t *testing.T) {
 			{Kind: client.KindSession, Token: projectScopedJWT, ExpiresAt: testNow().Add(time.Hour)},
 		}}
 
-		code := cli.Run(context.Background(), cfg, []string{"task", "list", "--project", "other-proj"}, ports)
+		code := cli.Run(context.Background(), cfg, []string{"thread", "list", "--project", "other-proj"}, ports)
 		if code != cli.ExitFailure {
 			t.Fatalf("exit=%d; want %d", code, cli.ExitFailure)
 		}
@@ -307,7 +307,7 @@ func TestProjectScopeMismatchHintOnProjectNotVisible(t *testing.T) {
 		ports, out, errOut := testPorts(apiErrTransport)
 		ports.Files.(*fakeFS).files[cfg.CredentialFile] = []byte(projectScopedJWT + "\n")
 
-		code := cli.Run(context.Background(), cfg, []string{"call", "task.list", "--input", `{"project_id":"foreign"}`}, ports)
+		code := cli.Run(context.Background(), cfg, []string{"call", "thread.list", "--input", `{"project_id":"foreign"}`}, ports)
 		if code != cli.ExitFailure {
 			t.Fatalf("exit=%d; want %d", code, cli.ExitFailure)
 		}
@@ -356,7 +356,7 @@ func TestProjectScopeMismatchHintOnProjectNotVisible(t *testing.T) {
 			{Kind: client.KindSession, Token: projectScopedJWT, ExpiresAt: testNow().Add(time.Hour)},
 		}}
 
-		code := cli.Run(context.Background(), cfg, []string{"task", "list", "--project", "demo"}, ports)
+		code := cli.Run(context.Background(), cfg, []string{"thread", "list", "--project", "demo"}, ports)
 		if code != cli.ExitFailure {
 			t.Fatalf("exit=%d; want %d", code, cli.ExitFailure)
 		}
@@ -372,7 +372,7 @@ func TestProjectScopeMismatchHintOnProjectNotVisible(t *testing.T) {
 			{Kind: client.KindSession, Token: tenantScopedJWT, ExpiresAt: testNow().Add(time.Hour)},
 		}}
 
-		code := cli.Run(context.Background(), cfg, []string{"task", "list", "--project", "other-proj"}, ports)
+		code := cli.Run(context.Background(), cfg, []string{"thread", "list", "--project", "other-proj"}, ports)
 		if code != cli.ExitFailure {
 			t.Fatalf("exit=%d; want %d", code, cli.ExitFailure)
 		}
@@ -388,7 +388,7 @@ func TestProjectScopeMismatchHintOnProjectNotVisible(t *testing.T) {
 			{Kind: client.KindExecution, Token: "kodex.opaque-token-not-jwt"},
 		}}
 
-		code := cli.Run(context.Background(), cfg, []string{"task", "list", "--project", "other-proj"}, ports)
+		code := cli.Run(context.Background(), cfg, []string{"thread", "list", "--project", "other-proj"}, ports)
 		if code != cli.ExitFailure {
 			t.Fatalf("exit=%d; want %d", code, cli.ExitFailure)
 		}
@@ -410,7 +410,7 @@ func TestProjectScopeMismatchHintOnProjectNotVisible(t *testing.T) {
 			ports.Credential = &scriptedSource{credentials: []client.Credential{
 				{Kind: client.KindSession, Token: projectScopedJWT, ExpiresAt: testNow().Add(time.Hour)},
 			}}
-			code := cli.Run(context.Background(), cfg, []string{"task", "list", "--project", "other-proj"}, ports)
+			code := cli.Run(context.Background(), cfg, []string{"thread", "list", "--project", "other-proj"}, ports)
 			if code != cli.ExitFailure {
 				t.Fatalf("exit=%d; want %d", code, cli.ExitFailure)
 			}
@@ -430,7 +430,7 @@ func TestProjectScopeMismatchHintOnProjectNotVisible(t *testing.T) {
 			ExpiresAt: testNow().Add(time.Hour),
 		}}
 
-		code := cli.Run(context.Background(), cfg, []string{"task", "list", "--project", "other-proj"}, ports)
+		code := cli.Run(context.Background(), cfg, []string{"thread", "list", "--project", "other-proj"}, ports)
 		if code != cli.ExitFailure {
 			t.Fatalf("exit=%d; want %d", code, cli.ExitFailure)
 		}
@@ -445,9 +445,9 @@ func TestProjectScopeMismatchHintOnProjectNotVisible(t *testing.T) {
 // for task and resource binding metadata.
 func TestCallSchemaAdvertisesStringValuedMetadata(t *testing.T) {
 	for _, op := range []string{
-		"task.create",
-		"task.create_and_start",
-		"task.edit",
+		"thread.create",
+		"thread.create_and_start",
+		"thread.edit",
 		"resource.binding.register",
 		"resource.binding.update",
 	} {

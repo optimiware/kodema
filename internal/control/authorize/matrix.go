@@ -153,7 +153,7 @@ func operationScopeMatches(operation Operation, scope tenancy.Scope) error {
 			return fault.New(fault.InvalidInput, fmt.Sprintf("operation %q is tenant-scoped; project scope %q is not valid", operation.Name, scope.ProjectID))
 		}
 	case ScopeProject:
-		if !scope.ProjectScoped() && operation.Family != FamilyService {
+		if !scope.ProjectScoped() && operation.Family != FamilyService && operation.Family != FamilySecret {
 			return fault.New(fault.InvalidInput, fmt.Sprintf("operation %q is project-scoped; a project is required", operation.Name))
 		}
 	default:
@@ -171,7 +171,7 @@ func operationScopeMatches(operation Operation, scope tenancy.Scope) error {
 func DenialMessage(principal Principal, name OperationName, scope tenancy.Scope) string {
 	if operation, ok := LookupOperation(name); ok &&
 		principal.Enabled &&
-		(operation.Scope == ScopeTenant || operation.Family == FamilyService) &&
+		(operation.Scope == ScopeTenant || operation.Family == FamilyService || operation.Family == FamilySecret) &&
 		!scope.ProjectScoped() &&
 		principal.Scope.TenantID == scope.TenantID &&
 		principal.Scope.ProjectScoped() &&

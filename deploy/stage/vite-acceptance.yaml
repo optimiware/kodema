@@ -1,7 +1,7 @@
 # Reproducible inline Vite acceptance pipeline for the Scaleway stage (M2).
 #
 # It is the checked-in fixture scripts/stage-accept.sh submits byte-for-byte on
-# the task-free pipeline.start alternate binding
+# the thread-free pipeline.start alternate binding
 # POST /api/v1/projects/<project>/executions. The image is digest-only (never
 # tag@digest) and Vite is pinned to the version the gate asserts.
 actions:

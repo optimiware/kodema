@@ -9,7 +9,7 @@ import "github.com/optimiware/kodema/api"
 // caller-supplied id. Empty and duplicate ids are dropped, so a scenario that
 // failed before or after a fresh execution was queued still enumerates exactly
 // the executions it must cancel and wait for.
-func ExecutionIDs(task api.TaskReadResult, extra ...string) []string {
+func ExecutionIDs(task api.ThreadReadResult, extra ...string) []string {
 	seen := make(map[string]bool, len(task.ExecutionHistory)+len(extra)+1)
 	ids := make([]string, 0, len(task.ExecutionHistory)+len(extra)+1)
 	add := func(id string) {

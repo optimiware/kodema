@@ -217,53 +217,77 @@ type PushTrigger struct {
 	Refs       []string            `json:"refs"`
 }
 
+// WorkOrder is the immutable, bounded work specification snapshotted onto new
+// thread-rooted executions so workloads and non-container request harnesses
+// receive explicit instructions and pinned pointers without consulting the live
+// chat room or dumping room history.
+type WorkOrder struct {
+	Title                string            `json:"title,omitempty"`
+	Description          string            `json:"description,omitempty"`
+	Metadata             map[string]string `json:"metadata,omitempty"`
+	RepositoryResourceID string            `json:"repository_resource_id,omitempty"`
+	WorkRef              string            `json:"work_ref,omitempty"`
+	WorkCommit           string            `json:"work_commit,omitempty"`
+	PlanRef              string            `json:"plan_ref,omitempty"`
+	PlanRevision         uint64            `json:"plan_revision,omitempty"`
+	Instruction          string            `json:"instruction,omitempty"`
+	HandoffAnswer        string            `json:"handoff_answer,omitempty"`
+	References           []string          `json:"references,omitempty"`
+}
+
 // SnapshotInput is the admission input for one immutable snapshot. Env carries
 // the admitted environment defaults from the definition's `env` mapping; they
 // are copied into the snapshot so later definition edits cannot change them.
 type SnapshotInput struct {
-	YAML          []byte
-	Inputs        map[id.InputKey]string
-	Env           []definition.EnvVar
-	Budget        *definition.Budget
-	Images        []PinnedImage
-	SecretNames   []id.SecretName
-	Requirements  []string
-	TaskID        id.TaskID
-	ParentID      id.TaskID
-	Title         string
-	Description   string
-	Conversation  []byte
-	References    []string
-	Metadata      map[string]string
-	CompletesTask *bool
+	YAML            []byte
+	Inputs          map[id.InputKey]string
+	Env             []definition.EnvVar
+	Budget          *definition.Budget
+	Images          []PinnedImage
+	SecretNames     []id.SecretName
+	Requirements    []string
+	ThreadID        id.ThreadID
+	ParentID        id.ThreadID
+	Title           string
+	Description     string
+	Conversation    []byte
+	References      []string
+	Metadata        map[string]string
+	CompletesThread *bool
+	SettlesThread   *bool
+	WritesWorkRef   *bool
+	WorkOrder       *WorkOrder
 }
 
 // Snapshot is the immutable admitted definition. It owns copies of every input
 // so a caller cannot mutate admitted data after admission, and its YAML hash is
 // the SHA-256 of the exact admitted bytes. Env is the admitted environment
 // default set. Conversation is the admitted task conversation bytes and is
-// absent (nil) for a task-free execution; an admitted empty conversation is
+// absent (nil) for a thread-free execution; an admitted empty conversation is
 // present and empty, which Conversation/HasConversation preserve and the JSON
 // form keeps distinct (null versus an empty string). Title and Description
 // record the admitted task title and description for task-associated runs.
-// CompletesTask records whether execution success completes the owning task
+// CompletesThread records whether execution success completes the owning task
 // (defaulting to true when nil/omitted).
 type Snapshot struct {
-	YAMLSHA256    [32]byte               `json:"yaml_sha256"`
-	Inputs        map[id.InputKey]string `json:"inputs,omitempty"`
-	Env           []definition.EnvVar    `json:"env,omitempty"`
-	Budget        *definition.Budget     `json:"budget,omitempty"`
-	Images        []PinnedImage          `json:"images,omitempty"`
-	SecretNames   []id.SecretName        `json:"secret_names,omitempty"`
-	Requirements  []string               `json:"requirements,omitempty"`
-	TaskID        id.TaskID              `json:"task_id,omitempty"`
-	ParentID      id.TaskID              `json:"parent_id,omitempty"`
-	Title         string                 `json:"title,omitempty"`
-	Description   string                 `json:"description,omitempty"`
-	Conversation  []byte                 `json:"conversation"`
-	References    []string               `json:"references,omitempty"`
-	Metadata      map[string]string      `json:"metadata,omitempty"`
-	CompletesTask *bool                  `json:"completes_task,omitempty"`
+	YAMLSHA256      [32]byte               `json:"yaml_sha256"`
+	Inputs          map[id.InputKey]string `json:"inputs,omitempty"`
+	Env             []definition.EnvVar    `json:"env,omitempty"`
+	Budget          *definition.Budget     `json:"budget,omitempty"`
+	Images          []PinnedImage          `json:"images,omitempty"`
+	SecretNames     []id.SecretName        `json:"secret_names,omitempty"`
+	Requirements    []string               `json:"requirements,omitempty"`
+	ThreadID        id.ThreadID            `json:"thread_id,omitempty"`
+	ParentID        id.ThreadID            `json:"parent_id,omitempty"`
+	Title           string                 `json:"title,omitempty"`
+	Description     string                 `json:"description,omitempty"`
+	Conversation    []byte                 `json:"conversation"`
+	References      []string               `json:"references,omitempty"`
+	Metadata        map[string]string      `json:"metadata,omitempty"`
+	CompletesThread *bool                  `json:"completes_thread,omitempty"`
+	SettlesThread   *bool                  `json:"settles_thread,omitempty"`
+	WritesWorkRef   *bool                  `json:"writes_work_ref,omitempty"`
+	WorkOrder       *WorkOrder             `json:"work_order,omitempty"`
 
 	yaml []byte
 }
@@ -300,35 +324,59 @@ func NewSnapshot(input SnapshotInput) (Snapshot, error) {
 		copied := *input.Budget
 		budget = &copied
 	}
+	var workOrder *WorkOrder
+	if input.WorkOrder != nil {
+		copied := *input.WorkOrder
+		copied.Metadata = cloneMetadata(input.WorkOrder.Metadata)
+		copied.References = append([]string(nil), input.WorkOrder.References...)
+		workOrder = &copied
+	}
 	yaml := append([]byte(nil), input.YAML...)
 	return Snapshot{
-		YAMLSHA256:    sha256.Sum256(yaml),
-		Inputs:        cloneInputs(input.Inputs),
-		Env:           cloneEnv(input.Env),
-		Budget:        budget,
-		Images:        append([]PinnedImage(nil), input.Images...),
-		SecretNames:   append([]id.SecretName(nil), input.SecretNames...),
-		Requirements:  append([]string(nil), input.Requirements...),
-		TaskID:        input.TaskID,
-		ParentID:      input.ParentID,
-		Title:         input.Title,
-		Description:   input.Description,
-		Conversation:  cloneBytes(input.Conversation),
-		References:    append([]string(nil), input.References...),
-		Metadata:      cloneMetadata(input.Metadata),
-		CompletesTask: cloneOptionalBool(input.CompletesTask),
-		yaml:          yaml,
+		YAMLSHA256:      sha256.Sum256(yaml),
+		Inputs:          cloneInputs(input.Inputs),
+		Env:             cloneEnv(input.Env),
+		Budget:          budget,
+		Images:          append([]PinnedImage(nil), input.Images...),
+		SecretNames:     append([]id.SecretName(nil), input.SecretNames...),
+		Requirements:    append([]string(nil), input.Requirements...),
+		ThreadID:        input.ThreadID,
+		ParentID:        input.ParentID,
+		Title:           input.Title,
+		Description:     input.Description,
+		Conversation:    cloneBytes(input.Conversation),
+		References:      append([]string(nil), input.References...),
+		Metadata:        cloneMetadata(input.Metadata),
+		CompletesThread: cloneOptionalBool(input.CompletesThread),
+		SettlesThread:   cloneOptionalBool(input.SettlesThread),
+		WritesWorkRef:   cloneOptionalBool(input.WritesWorkRef),
+		WorkOrder:       workOrder,
+		yaml:            yaml,
 	}, nil
 }
 
-// CompletesTaskOnSuccess reports whether this execution completing with
-// succeeded state marks its owning open task done. Omitted/nil defaults to true
-// for backwards compatibility.
-func (snapshot Snapshot) CompletesTaskOnSuccess() bool {
-	if snapshot.CompletesTask == nil {
+// CompletesThreadOnSuccess reports whether this execution completing with
+// succeeded state settles/completes its owning open thread. Honors explicit
+// SettlesThread first, then legacy CompletesThread, defaulting to true for
+// legacy snapshots where both are nil.
+func (snapshot Snapshot) CompletesThreadOnSuccess() bool {
+	if snapshot.SettlesThread != nil {
+		return *snapshot.SettlesThread
+	}
+	if snapshot.CompletesThread == nil {
 		return true
 	}
-	return *snapshot.CompletesTask
+	return *snapshot.CompletesThread
+}
+
+// WritesWorkRefEnabled reports whether this execution is treated as a writer
+// for its thread's work ref. Conservative default: omitted/nil returns true so
+// any execution not explicitly declared read-only is serialized as a writer.
+func (snapshot Snapshot) WritesWorkRefEnabled() bool {
+	if snapshot.WritesWorkRef == nil {
+		return true
+	}
+	return *snapshot.WritesWorkRef
 }
 
 func cloneOptionalBool(value *bool) *bool {
@@ -345,14 +393,14 @@ func (snapshot Snapshot) YAMLBytes() []byte {
 }
 
 // ConversationBytes returns a copy of the admitted task conversation. It is nil
-// when the execution is task-free and non-nil (possibly empty) when a
+// when the execution is thread-free and non-nil (possibly empty) when a
 // conversation was admitted.
 func (snapshot Snapshot) ConversationBytes() []byte {
 	return cloneBytes(snapshot.Conversation)
 }
 
 // HasConversation reports whether a task conversation was admitted. An admitted
-// empty conversation is present; a task-free execution is absent. The
+// empty conversation is present; a thread-free execution is absent. The
 // distinction is durable: the snapshot keeps it in memory and in its JSON form.
 func (snapshot Snapshot) HasConversation() bool {
 	return snapshot.Conversation != nil

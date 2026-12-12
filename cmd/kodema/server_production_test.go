@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -157,6 +158,87 @@ func TestRunProductionServesTLSAndDrainsOnCancellation(t *testing.T) {
 			cancel()
 			t.Fatalf("the production listener served a plaintext HTTP client: %d %q", plaintextResponse.StatusCode, plaintextBody)
 		}
+	}
+
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("exit code = %d after cancellation; stderr=%q", code, stderr.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("runProduction did not drain and return after cancellation")
+	}
+}
+
+// TestRunProductionNegotiatesHTTP2OverTLS pins that runTLSProfile advertises
+// ALPN "h2" so browsers and HTTP/2 clients negotiate HTTP/2 (ProtoMajor == 2)
+// over TLS even when the underlying build TLS config omitted NextProtos.
+func TestRunProductionNegotiatesHTTP2OverTLS(t *testing.T) {
+	build, pool := productionServeFixture(t)
+	handler := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintf(writer, "proto=%d", request.ProtoMajor)
+	})
+	listeners := make(chan net.Listener, 1)
+	deps := serverDeps{
+		build: func(serverOptions) (productionBuild, error) { return build, nil },
+		newApp: func(context.Context, shellapp.Config) (serverApp, error) {
+			app := servingApp(handler)
+			inner := app.serve
+			app.serve = func(ctx context.Context, listener net.Listener) error {
+				listeners <- listener
+				return inner(ctx, listener)
+			}
+			return app, nil
+		},
+		listen: func(network, _ string) (net.Listener, error) { return net.Listen(network, "127.0.0.1:0") },
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stderr lockedBuffer
+	done := make(chan int, 1)
+	go func() { done <- runProduction(ctx, productionServeOptions(t), &stderr, deps) }()
+
+	var listener net.Listener
+	select {
+	case listener = <-listeners:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("runProduction never served; stderr=%q", stderr.String())
+	}
+
+	client := &http.Client{
+		Transport: &http.Transport{
+			ForceAttemptHTTP2: true,
+			TLSClientConfig: &tls.Config{
+				RootCAs:    pool,
+				ServerName: "kodema.test",
+				MinVersion: tls.VersionTLS12,
+			},
+		},
+		Timeout: 5 * time.Second,
+	}
+	defer client.CloseIdleConnections()
+
+	response, err := client.Get("https://" + listener.Addr().String() + "/")
+	if err != nil {
+		t.Fatalf("HTTP/2 TLS request failed: %v", err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+
+	if response.StatusCode != http.StatusOK || string(body) != "proto=2" {
+		t.Fatalf("response = %d %q; want 200 proto=2", response.StatusCode, body)
+	}
+	if response.ProtoMajor != 2 {
+		t.Fatalf("ProtoMajor = %d (Proto=%s); want 2", response.ProtoMajor, response.Proto)
+	}
+	if response.TLS == nil || response.TLS.NegotiatedProtocol != "h2" {
+		t.Fatalf("negotiated ALPN = %+v; want h2", response.TLS)
+	}
+	// Caller's TLS config was cloned rather than mutated in place.
+	if slices.Contains(build.TLS.NextProtos, "h2") {
+		t.Fatalf("runTLSProfile mutated caller build.TLS.NextProtos: %v", build.TLS.NextProtos)
 	}
 
 	cancel()

@@ -321,9 +321,9 @@ func TestProjectResolutionPrecedence(t *testing.T) {
 				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"repository":"app","principal":"@engineer","permission":"R","changed":true}`)}, nil
 			case "repository.protect":
 				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"repository":"app","branch":"main","reviewer":"reviewer","approve_rebase":"disjoint","changed":true}`)}, nil
-			case "task.list":
-				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"tasks":[]}`)}, nil
-			case "task.inbox":
+			case "thread.list":
+				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"threads":[]}`)}, nil
+			case "thread.inbox":
 				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"items":[]}`)}, nil
 			case "pipeline.list":
 				return api.Result{Operation: inv.Operation, Body: json.RawMessage(`{"pipelines":[]}`)}, nil
@@ -381,7 +381,7 @@ func TestProjectResolutionPrecedence(t *testing.T) {
 		{"repo", "list"},
 		{"repo", "grant", "app", "--role", "engineer", "--perm", "R"},
 		{"repo", "protect", "app"},
-		{"task", "list"},
+		{"thread", "list"},
 		{"inbox"},
 		{"pipeline", "list"},
 		{"call", "pipeline.list", "--input", "{}"},

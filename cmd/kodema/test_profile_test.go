@@ -207,6 +207,9 @@ func TestBuildTestProfileConfiguration(t *testing.T) {
 		if build.TLS == nil || build.TLS.MinVersion != tls.VersionTLS12 || len(build.TLS.Certificates) != 1 {
 			t.Fatalf("server TLS = %+v; want the configured certificate at TLS 1.2+", build.TLS)
 		}
+		if len(build.TLS.NextProtos) < 2 || build.TLS.NextProtos[0] != "h2" || build.TLS.NextProtos[1] != "http/1.1" {
+			t.Fatalf("server TLS NextProtos = %v; want [h2 http/1.1]", build.TLS.NextProtos)
+		}
 	})
 
 	t.Run("broker TLS files are optional but complete", func(t *testing.T) {

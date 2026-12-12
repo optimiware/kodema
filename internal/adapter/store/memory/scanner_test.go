@@ -657,12 +657,12 @@ func TestScannerEverySchemaTableQueryable(t *testing.T) {
 		switch table.Name {
 		case "events":
 			mustExecute(t, s, scope, store.Unit{Events: []event.Envelope{
-				defaultEvent(scope, "event-1", event.TypeTaskCreated, "task-1"),
+				defaultEvent(scope, "event-1", event.TypeThreadCreated, "task-1"),
 			}})
 			continue
 		case "audit":
 			mustExecute(t, s, scope, store.Unit{Audit: []event.Audit{
-				defaultAudit(scope, "audit-1", "task.create"),
+				defaultAudit(scope, "audit-1", "thread.create"),
 			}})
 			continue
 		case "receipts":

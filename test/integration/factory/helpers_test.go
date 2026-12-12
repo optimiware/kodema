@@ -294,7 +294,7 @@ func requestSubjectYAML(base, candidate string) map[string]any {
 // event, receipt or task metadata.
 func blockingCommands() []string {
 	return []string{
-		`test ! -e /kodema/task.json`,
+		`test ! -e /kodema/thread.json`,
 		`cat /kodema/secrets/KODEMA_TOKEN > ` + approvalTokenPath,
 		`while [ ! -e ` + approvalReleasePath + ` ]; do sleep 1; done`,
 		`exit 0`,

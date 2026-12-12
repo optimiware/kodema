@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Inline Vite acceptance driver for the Kodema Scaleway stage (M2).
 #
-# Submits exactly the checked-in YAML bytes once on the task-free
+# Submits exactly the checked-in YAML bytes once on the thread-free
 # pipeline.start alternate binding, waits for success AND complete cleanup,
 # pages the retained stdout log, asserts the Vite version, the build marker
 # and a dist/ artifact, refuses kodex./kodsvc. credential text, and writes a

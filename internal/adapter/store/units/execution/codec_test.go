@@ -32,7 +32,7 @@ func TestDecodeSnapshotMapsTheSharedDocument(t *testing.T) {
 		Env:          []definition.EnvVar{{Name: "MODE", Value: "fast"}},
 		Requirements: []string{"process", "container"},
 		Conversation: []byte{0x00, 0x01, 0xfe},
-		TaskID:       "task-1",
+		ThreadID:     "task-1",
 	})
 	if err != nil {
 		t.Fatalf("NewSnapshot: %v", err)
@@ -67,8 +67,8 @@ func TestDecodeSnapshotMapsTheSharedDocument(t *testing.T) {
 	if !present || !bytes.Equal(task, []byte{0x00, 0x01, 0xfe}) {
 		t.Fatalf("task = %v present=%v; want exact bytes", task, present)
 	}
-	if decoded.TaskID() != "task-1" {
-		t.Fatalf("task id = %q", decoded.TaskID())
+	if decoded.ThreadID() != "task-1" {
+		t.Fatalf("task id = %q", decoded.ThreadID())
 	}
 	actions := decoded.Pipeline().Actions
 	if len(actions) != 1 || actions[0].Container == nil || actions[0].Name != "build" {
@@ -112,7 +112,7 @@ func TestDecodeSnapshotPreservesAbsentTask(t *testing.T) {
 		t.Fatal("an absent task must not decode as present")
 	}
 	if got := decoded.TaskFiles(); got != nil {
-		t.Fatalf("task-free snapshot task files = %v; want nil", got)
+		t.Fatalf("thread-free snapshot task files = %v; want nil", got)
 	}
 }
 
@@ -120,7 +120,7 @@ func TestDecodeSnapshotBuildsTaskFiles(t *testing.T) {
 	t.Run("with title description and metadata", func(t *testing.T) {
 		snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
 			YAML:         []byte("name: a\n"),
-			TaskID:       "task-42",
+			ThreadID:     "task-42",
 			Title:        "Fix A -> B",
 			Description:  "Line 1\nLine 2 with <tag> & details",
 			Conversation: []byte("[]"),
@@ -150,7 +150,7 @@ func TestDecodeSnapshotBuildsTaskFiles(t *testing.T) {
 		if got := string(files[workspace.TaskDescriptionFile]); got != "Line 1\nLine 2 with <tag> & details" {
 			t.Fatalf("description = %q", got)
 		}
-		if got := string(files[workspace.TaskMetadataFile]); got != `{"a":"first","z":"last"}` {
+		if got := string(files[workspace.ThreadMetadataFile]); got != `{"a":"first","z":"last"}` {
 			t.Fatalf("metadata.json = %q; want deterministic sorted JSON", got)
 		}
 		wantSpec := `{"id":"task-42","title":"Fix A -> B","description":"Line 1\nLine 2 with <tag> & details","metadata":{"a":"first","z":"last"}}`
@@ -162,7 +162,7 @@ func TestDecodeSnapshotBuildsTaskFiles(t *testing.T) {
 	t.Run("empty metadata and empty description", func(t *testing.T) {
 		snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
 			YAML:         []byte("name: a\n"),
-			TaskID:       "task-empty",
+			ThreadID:     "task-empty",
 			Title:        "Minimal task",
 			Conversation: []byte("[]"),
 		})
@@ -187,7 +187,7 @@ func TestDecodeSnapshotBuildsTaskFiles(t *testing.T) {
 		if got := string(files[workspace.TaskDescriptionFile]); got != "" {
 			t.Fatalf("description = %q; want empty", got)
 		}
-		if got := string(files[workspace.TaskMetadataFile]); got != "{}" {
+		if got := string(files[workspace.ThreadMetadataFile]); got != "{}" {
 			t.Fatalf("metadata.json = %q; want {}", got)
 		}
 		var spec map[string]any
@@ -280,4 +280,97 @@ func TestEncodeDecodeAnswerProvenanceRoundTrips(t *testing.T) {
 	} else if class, ok := fault.ClassOf(err); !ok || class != fault.InternalFailure {
 		t.Fatalf("malformed envelope class = %v; want internal_failure", err)
 	}
+}
+
+func TestDefinitionSnapshotMaterializesWorkOrderAndPreservesLegacySnapshots(t *testing.T) {
+	yamlBytes := []byte("kind: Pipeline\nversion: 1\n")
+
+	t.Run("snapshot with WorkOrder materializes /kodema/thread/work_order.json", func(t *testing.T) {
+		snap, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
+			YAML:         yamlBytes,
+			ThreadID:     "task-wo-codec",
+			ParentID:     "task-parent-codec",
+			Title:        "Codec work order",
+			Description:  "Explicit brief",
+			Conversation: []byte("[]"),
+			Metadata:     map[string]string{"env": "prod"},
+			WorkOrder: &pipeline.WorkOrder{
+				Title:                "Codec work order",
+				Description:          "Explicit brief",
+				Metadata:             map[string]string{"env": "prod"},
+				RepositoryResourceID: "repo-1",
+				WorkRef:              "refs/heads/work/codec",
+				WorkCommit:           "11223344",
+				PlanRef:              "kv:sha256:plan-codec",
+				PlanRevision:         7,
+				Instruction:          "Implement carefully",
+				HandoffAnswer:        "Approved option A",
+				References:           []string{"commit=11223344"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewSnapshot: %v", err)
+		}
+		doc, err := snapshotdoc.Encode(snapshotdoc.Admitted{
+			Snapshot: snap,
+			Actions:  []pipeline.AdmittedAction{containerAction()},
+		})
+		if err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		decoded, err := decodeSnapshot(doc)
+		if err != nil {
+			t.Fatalf("decodeSnapshot: %v", err)
+		}
+		files := decoded.TaskFiles()
+		rawWO, ok := files[workspace.TaskWorkOrderFile]
+		if !ok {
+			t.Fatalf("missing %s in TaskFiles: %+v", workspace.TaskWorkOrderFile, files)
+		}
+		var wo workspace.TaskWorkOrder
+		if err := json.Unmarshal(rawWO, &wo); err != nil {
+			t.Fatalf("unmarshal work_order.json: %v", err)
+		}
+		if wo.Version != workspace.TaskWorkOrderVersion ||
+			wo.ThreadID != "task-wo-codec" ||
+			wo.RepositoryResourceID != "repo-1" ||
+			wo.WorkRef != "refs/heads/work/codec" ||
+			wo.WorkCommit != "11223344" ||
+			wo.PlanRef != "kv:sha256:plan-codec" ||
+			wo.PlanRevision != 7 ||
+			wo.Instruction != "Implement carefully" ||
+			wo.HandoffAnswer != "Approved option A" {
+			t.Fatalf("decoded work_order.json = %+v", wo)
+		}
+	})
+
+	t.Run("legacy snapshot without WorkOrder decodes cleanly without work_order.json", func(t *testing.T) {
+		snap, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
+			YAML:         yamlBytes,
+			ThreadID:     "task-legacy-codec",
+			Title:        "Legacy task",
+			Conversation: []byte("[]"),
+		})
+		if err != nil {
+			t.Fatalf("NewSnapshot: %v", err)
+		}
+		doc, err := snapshotdoc.Encode(snapshotdoc.Admitted{
+			Snapshot: snap,
+			Actions:  []pipeline.AdmittedAction{containerAction()},
+		})
+		if err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		decoded, err := decodeSnapshot(doc)
+		if err != nil {
+			t.Fatalf("decodeSnapshot legacy: %v", err)
+		}
+		files := decoded.TaskFiles()
+		if _, exists := files[workspace.TaskWorkOrderFile]; exists {
+			t.Fatalf("legacy snapshot unexpectedly materialized %s", workspace.TaskWorkOrderFile)
+		}
+		if got := string(files[workspace.TaskTitleFile]); got != "Legacy task" {
+			t.Fatalf("title = %q; want Legacy task", got)
+		}
+	})
 }

@@ -23,12 +23,12 @@ type eventsJSONResult struct {
 }
 
 type watchJSONRecord struct {
-	Kind       string                 `json:"kind"`
-	ProjectID  string                 `json:"project_id,omitempty"`
-	Tasks      []api.TaskSummaryView  `json:"tasks,omitempty"`
-	Executions []api.ExecutionSummary `json:"executions,omitempty"`
-	Inbox      []api.InboxItem        `json:"inbox,omitempty"`
-	Event      *api.StreamEvent       `json:"event,omitempty"`
+	Kind       string                  `json:"kind"`
+	ProjectID  string                  `json:"project_id,omitempty"`
+	Tasks      []api.ThreadSummaryView `json:"threads,omitempty"`
+	Executions []api.ExecutionSummary  `json:"executions,omitempty"`
+	Inbox      []api.InboxItem         `json:"inbox,omitempty"`
+	Event      *api.StreamEvent        `json:"event,omitempty"`
 }
 
 // runEvents reads or follows decoded project events.
@@ -328,12 +328,12 @@ func runProjectWatch(ctx context.Context, ports Ports, projectID, until string, 
 	}
 }
 
-func fetchProjectWatchSnapshot(ctx context.Context, ports Ports, projectID string) ([]api.TaskSummaryView, []api.ExecutionSummary, []api.InboxItem, error) {
+func fetchProjectWatchSnapshot(ctx context.Context, ports Ports, projectID string) ([]api.ThreadSummaryView, []api.ExecutionSummary, []api.InboxItem, error) {
 	tasks, err := fetchProjectTasks(ctx, ports, projectID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	activeTasks := make([]api.TaskSummaryView, 0, len(tasks))
+	activeTasks := make([]api.ThreadSummaryView, 0, len(tasks))
 	for _, item := range tasks {
 		if item.State == "open" || item.State == "waiting" {
 			activeTasks = append(activeTasks, item)
@@ -358,17 +358,17 @@ func fetchProjectWatchSnapshot(ctx context.Context, ports Ports, projectID strin
 	return activeTasks, activeExecutions, inboxItems, nil
 }
 
-func fetchProjectTasks(ctx context.Context, ports Ports, projectID string) ([]api.TaskSummaryView, error) {
-	tasks, _, _, err := fetchAllPages(ctx, ports, "task.list",
+func fetchProjectTasks(ctx context.Context, ports Ports, projectID string) ([]api.ThreadSummaryView, error) {
+	tasks, _, _, err := fetchAllPages(ctx, ports, "thread.list",
 		func(cursor string) any {
-			req := api.TaskListRequest{ProjectID: projectID}
+			req := api.ThreadListRequest{ProjectID: projectID}
 			if cursor != "" {
 				req.Page = &api.Page{Cursor: cursor}
 			}
 			return req
 		},
-		func(page api.TaskListResult) ([]api.TaskSummaryView, string) {
-			return page.Tasks, page.NextCursor
+		func(page api.ThreadListResult) ([]api.ThreadSummaryView, string) {
+			return page.Threads, page.NextCursor
 		},
 	)
 	return tasks, err
@@ -394,13 +394,13 @@ func renderProjectWatchSnapshot(
 	out io.Writer,
 	format OutputFormat,
 	projectID string,
-	tasks []api.TaskSummaryView,
+	tasks []api.ThreadSummaryView,
 	executions []api.ExecutionSummary,
 	inbox []api.InboxItem,
 ) error {
 	if format == OutputJSON {
 		if tasks == nil {
-			tasks = []api.TaskSummaryView{}
+			tasks = []api.ThreadSummaryView{}
 		}
 		if executions == nil {
 			executions = []api.ExecutionSummary{}
@@ -420,12 +420,12 @@ func renderProjectWatchSnapshot(
 	fmt.Fprintf(out, "watching project %s (active_tasks=%d active_executions=%d inbox=%d)\n",
 		projectID, len(tasks), len(executions), len(inbox))
 	for _, item := range tasks {
-		fmt.Fprintf(out, "  task       %s [%s] %s\n", orDash(item.TaskID), orDash(item.State), singleLine(item.Title, 100))
+		fmt.Fprintf(out, "  task       %s [%s] %s\n", orDash(item.ThreadID), orDash(item.State), singleLine(item.Title, 100))
 	}
 	for _, item := range executions {
 		detail := ""
-		if item.TaskID != "" {
-			detail += " task=" + item.TaskID
+		if item.ThreadID != "" {
+			detail += " task=" + item.ThreadID
 		}
 		if item.PipelineID != "" {
 			detail += " pipeline=" + item.PipelineID
@@ -435,7 +435,7 @@ func renderProjectWatchSnapshot(
 	for _, item := range inbox {
 		target := item.ExecutionID
 		if target == "" {
-			target = item.TaskID
+			target = item.ThreadID
 		}
 		if item.ActionID != "" {
 			target += "/" + item.ActionID
@@ -455,11 +455,11 @@ func renderProjectWatchAttention(out io.Writer, format OutputFormat, projectID s
 	}
 	fmt.Fprintln(out, "attention needed:")
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "KIND\tTASK\tEXECUTION\tACTION\tVERSION\tPROMPT/SUMMARY")
+	fmt.Fprintln(tw, "KIND\tTHREAD\tEXECUTION\tACTION\tVERSION\tPROMPT/SUMMARY")
 	for _, item := range items {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
 			orDash(item.Kind),
-			orDash(item.TaskID),
+			orDash(item.ThreadID),
 			orDash(item.ExecutionID),
 			orDash(item.ActionID),
 			formatInboxVersion(item),
@@ -472,7 +472,7 @@ func renderProjectWatchAttention(out io.Writer, format OutputFormat, projectID s
 func filterAttentionInboxItems(items []api.InboxItem) []api.InboxItem {
 	var attention []api.InboxItem
 	for _, item := range items {
-		if item.Kind == "request" || item.Kind == "waiting_task" {
+		if item.Kind == "request" || item.Kind == "waiting_thread" {
 			attention = append(attention, item)
 		}
 	}
@@ -481,7 +481,7 @@ func filterAttentionInboxItems(items []api.InboxItem) []api.InboxItem {
 
 func isRequestAttentionEvent(eventType string) bool {
 	switch eventType {
-	case "action.requested", "request.activated", "task.question":
+	case "action.requested", "request.activated", "thread.question":
 		return true
 	default:
 		return false
@@ -494,10 +494,10 @@ func isInboxRelevantEvent(eventType string) bool {
 		"request.activated",
 		"request.resolved",
 		"action.transition",
-		"task.question",
-		"task.reply",
-		"task.created",
-		"task.cancelled",
+		"thread.question",
+		"thread.reply",
+		"thread.created",
+		"thread.cancelled",
 		"execution.failed",
 		"execution.succeeded",
 		"execution.cancelled",

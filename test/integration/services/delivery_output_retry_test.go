@@ -36,7 +36,7 @@ func TestDeliveryOutputRetryConvergesWithoutRebuild(t *testing.T) {
 			Timeout: deliveryActionTimeout,
 			Outputs: []string{"image"},
 			Commands: []string{
-				`test ! -e /kodema/task.json`,
+				`test ! -e /kodema/thread.json`,
 				// Hold the action open until the test releases it. The test
 				// then owns the whole retry sequence deterministically.
 				`while [ ! -f /workspace/release ]; do sleep 1; done`,

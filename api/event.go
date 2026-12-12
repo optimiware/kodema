@@ -14,11 +14,11 @@ import (
 // it to.
 func EventTypes() []string {
 	return []string{
-		"task.created",
-		"task.question",
-		"task.reply",
-		"task.cancelled",
-		"task.completed",
+		"thread.created",
+		"thread.question",
+		"thread.reply",
+		"thread.cancelled",
+		"thread.completed",
 		"execution.queued",
 		"execution.started",
 		"execution.succeeded",
@@ -34,6 +34,13 @@ func EventTypes() []string {
 		"execution.cleanup",
 		"pipeline.start_refused",
 		"model.budget_exceeded",
+		"turn.queued",
+		"turn.claimed",
+		"turn.completed",
+		"turn.failed",
+		"turn.cancelled",
+		"turn.expired",
+		"turn.steered",
 	}
 }
 

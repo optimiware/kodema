@@ -12,7 +12,7 @@ Compile-time `uses:` templates (`kodema/*@v1` built-ins, CLI-offline local `./` 
 
 | Location | Supported fields |
 |---|---|
-| Pipeline | `inputs` (string keys or `{key|name, kind?, required?|optional?, default?}` specs), literal `env`, optional `scripts`, optional `budget`, ordered `actions`; optional `repository`, `service`, `on.push`, `completes_task` |
+| Pipeline | `inputs` (string keys or `{key|name, kind?, required?|optional?, default?}` specs), literal `env`, optional `scripts`, optional `budget`, ordered `actions`; optional `repository`, `service`, `on.push`, `writes_work_ref` (default `true`), `settles_thread` (and legacy `completes_thread`; contradictory values rejected) |
 | Container action | `name`, `image`, `commands`, literal `env`, `secrets`, `timeout`, optional `outputs`, optional `caches`, optional `scripts`, optional bounded `resources` (`memory`, `cpu`), optional `budget` |
 | Request action | `name`, `request`, `subject`, `timeout`, optional response `outputs` |
 
@@ -20,7 +20,7 @@ Legacy string-only `inputs` entries remain required string inputs with no defaul
 
 Exactly one action kind is present. Actions are nonempty and uniquely named; no condition, parallel action, dependency declaration, loop, join, skipped state, or dynamic request insertion is supported. Runtime requirements from the admitted model must be supported by the selected adapter; C01 records their exact supported encoding rather than inventing ad hoc YAML extensions.
 
-Environment values are literals. Action values override pipeline defaults; neither can shadow `KODEMA_URL`, `KODEMA_EXECUTION`, `KODEMA_ACTION`, or `KODEMA_TASK`. Secret name `KODEMA_TOKEN` is reserved. Paths/slugs/keys cannot escape their materialization roots.
+Environment values are literals. Action values override pipeline defaults; neither can shadow `KODEMA_URL`, `KODEMA_EXECUTION`, `KODEMA_ACTION`, or `KODEMA_THREAD`. Secret name `KODEMA_TOKEN` is reserved. Paths/slugs/keys cannot escape their materialization roots.
 
 ## 2. Subject references
 
@@ -45,8 +45,8 @@ Admission verifies declarations and order. Activation resolves from immutable in
 5. Resolve image references to immutable digests through the registry port; reject unsupported/unresolvable images.
 6. When a pipeline or container action declares `scripts:` (shorthand `repo`, `repo@ref`, `repo@<40-hex-sha>`, or `{repository, ref, path}`; merged pipeline-then-action and deduplicated up to 4 mounts per container), authorize read (`R`) permission for the caller against the tenant's committed `admin/conf/git.conf` through the `ScriptResolver` port, pin every mount to an exact lowercase 40-hex commit SHA (and discovered path), and refuse unconfigured resolvers (`dependency_unavailable`), unauthorized repositories (`forbidden`), missing refs/paths (`not_found`), symlinks/gitlinks/`.git`/`kodema` names, path collisions, or aggregate bounds above 64 files or 512 KiB before execution starts.
 7. Resolve timeout durations from declarations or the configured default; all are finite and within 1 minute–30 days.
-8. Construct a snapshot with exact YAML bytes, SHA-256 of those **bytes**, pinned images, pinned script mounts, resolved input values (including any snapshotted `expected_base` SHA), declared secret **names**, runtime requirements, and task conversation/references/metadata if present.
-9. In the admission transaction, recheck current authority and relevant selection/task/resource versions; write queued execution/actions, task changes if any, receipt, audit, and events atomically.
+8. Construct a snapshot with exact YAML bytes, SHA-256 of those **bytes**, pinned images, pinned script mounts, resolved input values (including any snapshotted `expected_base` SHA), declared secret **names**, runtime requirements, `writes_work_ref` (default `true`), `settles_thread` (or legacy `completes_thread`), and an immutable bounded `WorkOrder` (title, description, metadata, `repository_resource_id`, `work_ref`, `work_commit`, `plan_ref`, `plan_revision`, `instruction`, `handoff_answer`, explicit references; never an automatic JetStream room dump) when thread-rooted.
+9. In the admission transaction, recheck current authority and relevant selection/thread/resource versions; for writer executions (`writes_work_ref: true`) acquire `threads.writer_execution_id` atomically (refusing concurrent writers with `version_conflict`), while isolated readers (`writes_work_ref: false`) admit in parallel; write queued execution/actions, thread changes if any, receipt, audit, and events atomically.
 
 Registry and other network calls run before the transaction. If versions changed, rebuild/revalidate rather than commit a mismatched definition. Action deadlines remain unset until activation. Secret values are never resolved or stored in the admission snapshot.
 
@@ -56,7 +56,7 @@ No definition blob store, pipeline version table, canonicalized YAML hash, mutab
 
 `repository` selects a registered resource and its trusted reporting service. `service` selects the automatic-start principal. These may be different service accounts. `on.push` contains exact anchored refs (such as `refs/heads/main`) or anchored ref prefixes ending in `/` with at least two slashes (such as `refs/heads/work/`, `refs/heads/`, or `refs/tags/`); bare `refs/`, `..`, globs, regular expressions, and input mappings are refused. Declared inputs can only require values supplied from `repository`, `ref`, `commit`, `previous_commit`.
 
-Configuration requires pipeline-management authority and Admin authority to bind/change the automatic principal. Invocation rechecks service enablement, scope, event-read, and current start authority. Trigger handling and immutable first selection are specified in S08.
+Configuration requires pipeline-management authority and Admin authority to bind/change the automatic principal. Invocation rechecks service enablement, scope, event-read, and current start authority. Push triggers derive canonical topics (`git.change` for feature branches, quiet `ci.branch` for default branches) from trusted `(resource_id, canonical_ref, pipeline_id)` and freeze any attached topic `thread_id` into the first selection receipt so replay always targets the original thread even after settlement. Trigger handling and immutable first selection are specified in S08.
 
 ## 5. Unit verification
 

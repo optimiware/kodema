@@ -154,11 +154,11 @@ func TestRestartedResponderDoesNotReplaceCommittedAnswer(t *testing.T) {
 	// adapter processes this exact observed page after the settlement, which is
 	// the durable shape of a scan that started before the commit and finished
 	// after it.
-	staleResult := harness.MustREST(access.token, "task.inbox", api.TaskInboxRequest{
+	staleResult := harness.MustREST(access.token, "thread.inbox", api.ThreadInboxRequest{
 		ProjectID: factory.ProjectID,
 		Kinds:     []string{"request"},
 	}, nil, "")
-	var staleInbox api.TaskInboxResult
+	var staleInbox api.ThreadInboxResult
 	harness.Decode(staleResult, &staleInbox)
 	if _, found := findRequestInbox(staleInbox, started.ExecutionID, action.ActionID); !found {
 		t.Fatalf("captured inbox page does not contain the pending request: %+v", staleInbox.Items)

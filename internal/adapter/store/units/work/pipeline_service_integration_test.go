@@ -17,8 +17,8 @@ import (
 	"github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/trigger"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/fault"
@@ -315,8 +315,8 @@ func (env *realServiceEnv) historyRowCounts(t *testing.T) historyRowCounts {
 	t.Helper()
 	return historyRowCounts{
 		commits:    env.fixture.commitCounts(t, env.scope),
-		tasks:      env.fixture.countRows(t, env.scope, "tasks", nil),
-		messages:   env.fixture.countRows(t, env.scope, "task_messages", nil),
+		tasks:      env.fixture.countRows(t, env.scope, "threads", nil),
+		messages:   env.fixture.countRows(t, env.scope, "thread_messages", nil),
 		executions: env.fixture.countRows(t, env.scope, "executions", nil),
 		actions:    env.fixture.countRows(t, env.scope, "actions", nil),
 	}
@@ -353,22 +353,22 @@ func TestRealPipelineDeleteKeepsTaskAndExecutionHistory(t *testing.T) {
 
 	// A started task that then asks: its first execution is cancelled and the
 	// task waits for a reply that would admit from the same pipeline.
-	waiting, err := env.service.Create(ctx, task.CreateCommand{
+	waiting, err := env.service.Create(ctx, thread.CreateCommand{
 		Actor: actor, Scope: env.scope, Title: "Waiting", PipelineID: pipelineID, Start: true,
 		CallerKey: "create-waiting", Content: integrationContent("create-waiting"),
 	})
 	if err != nil {
 		t.Fatalf("create-and-start: %v", err)
 	}
-	if _, err := env.service.Ask(ctx, task.AskCommand{
-		Actor: actor, Scope: env.scope, TaskID: waiting.TaskID, ExpectedLifecycleVersion: 2,
+	if _, err := env.service.Ask(ctx, thread.AskCommand{
+		Actor: actor, Scope: env.scope, ThreadID: waiting.ThreadID, ExpectedLifecycleVersion: 2,
 		Question: "Which branch?", Assignment: request.Assignment{Kind: request.AssignmentRole, Role: tenancy.RoleEngineer},
 		CallerKey: "ask-waiting", Content: integrationContent("ask-waiting"),
 	}); err != nil {
 		t.Fatalf("task ask: %v", err)
 	}
 	// A task with a queued execution admitted from the pipeline.
-	running, err := env.service.Create(ctx, task.CreateCommand{
+	running, err := env.service.Create(ctx, thread.CreateCommand{
 		Actor: actor, Scope: env.scope, Title: "Running", PipelineID: pipelineID, Start: true,
 		CallerKey: "create-running", Content: integrationContent("create-running"),
 	})
@@ -376,7 +376,7 @@ func TestRealPipelineDeleteKeepsTaskAndExecutionHistory(t *testing.T) {
 		t.Fatalf("create-and-start: %v", err)
 	}
 	// A task that only selects the pipeline and never started.
-	selected, err := env.service.Create(ctx, task.CreateCommand{
+	selected, err := env.service.Create(ctx, thread.CreateCommand{
 		Actor: actor, Scope: env.scope, Title: "Selected", PipelineID: pipelineID,
 		CallerKey: "create-selected", Content: integrationContent("create-selected"),
 	})
@@ -388,10 +388,10 @@ func TestRealPipelineDeleteKeepsTaskAndExecutionHistory(t *testing.T) {
 
 	deleteHistoryPipeline(t, env, pipelineID)
 
-	for _, taskID := range []id.TaskID{waiting.TaskID, running.TaskID, selected.TaskID} {
-		row := env.fixture.storedTask(t, env.scope, taskID)
+	for _, threadID := range []id.ThreadID{waiting.ThreadID, running.ThreadID, selected.ThreadID} {
+		row := env.fixture.storedTask(t, env.scope, threadID)
 		if textValue(row, "pipeline_id") != string(pipelineID) {
-			t.Fatalf("task %s pipeline_id = %q; want the deleted pipeline %q", taskID, textValue(row, "pipeline_id"), pipelineID)
+			t.Fatalf("task %s pipeline_id = %q; want the deleted pipeline %q", threadID, textValue(row, "pipeline_id"), pipelineID)
 		}
 	}
 	for _, executionID := range []id.ExecutionID{waiting.ExecutionID, running.ExecutionID} {
@@ -430,8 +430,8 @@ func TestRealPipelineDeleteKeepsTaskAndExecutionHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("execution inspect after the delete: %v", err)
 	}
-	if view.PipelineID != pipelineID || view.TaskID != running.TaskID {
-		t.Fatalf("inspected execution = pipeline %q task %q; want %q/%q", view.PipelineID, view.TaskID, pipelineID, running.TaskID)
+	if view.PipelineID != pipelineID || view.ThreadID != running.ThreadID {
+		t.Fatalf("inspected execution = pipeline %q task %q; want %q/%q", view.PipelineID, view.ThreadID, pipelineID, running.ThreadID)
 	}
 	page, err := executions.List(ctx, env.scope, execution.ListFilter{PipelineID: pipelineID})
 	if err != nil {
@@ -440,14 +440,14 @@ func TestRealPipelineDeleteKeepsTaskAndExecutionHistory(t *testing.T) {
 	if len(page.Items) != 2 {
 		t.Fatalf("executions listed for the deleted pipeline = %d; want 2", len(page.Items))
 	}
-	read, err := env.fixture.task.Get(ctx, env.scope, selected.TaskID)
+	read, err := env.fixture.thread.Get(ctx, env.scope, selected.ThreadID)
 	if err != nil {
 		t.Fatalf("task read after the delete: %v", err)
 	}
 	if read.SelectedPipeline != pipelineID {
 		t.Fatalf("read task selected pipeline = %q; want %q", read.SelectedPipeline, pipelineID)
 	}
-	history, err := env.fixture.task.History(ctx, env.scope, waiting.TaskID, task.HistoryQuery{Limit: 10})
+	history, err := env.fixture.thread.History(ctx, env.scope, waiting.ThreadID, thread.HistoryQuery{Limit: 10})
 	if err != nil {
 		t.Fatalf("task history after the delete: %v", err)
 	}
@@ -460,7 +460,7 @@ func TestRealPipelineDeleteKeepsTaskAndExecutionHistory(t *testing.T) {
 	}
 	foundWaiting := false
 	for _, item := range assigned.Items {
-		if item.Kind == inbox.KindWaitingTask && item.TaskID == waiting.TaskID {
+		if item.Kind == inbox.KindWaitingThread && item.ThreadID == waiting.ThreadID {
 			foundWaiting = true
 		}
 	}
@@ -471,29 +471,29 @@ func TestRealPipelineDeleteKeepsTaskAndExecutionHistory(t *testing.T) {
 	// Nothing new is admitted from the deleted pipeline, and a refusal writes
 	// nothing.
 	before := env.historyRowCounts(t)
-	_, err = env.service.Start(ctx, task.StartCommand{
-		Actor: actor, Scope: env.scope, TaskID: selected.TaskID, ExpectedLifecycleVersion: 1,
+	_, err = env.service.Start(ctx, thread.StartCommand{
+		Actor: actor, Scope: env.scope, ThreadID: selected.ThreadID, ExpectedLifecycleVersion: 1,
 		CallerKey: "start-selected", Content: integrationContent("start-selected"),
 	})
 	mustClass(t, err, fault.NotFound)
 	env.requireNoHistoryChange(t, before, "a refused start")
 
-	current, err := env.fixture.task.Get(ctx, env.scope, waiting.TaskID)
+	current, err := env.fixture.thread.Get(ctx, env.scope, waiting.ThreadID)
 	if err != nil || current.Question == nil {
 		t.Fatalf("read waiting task: question %v, err %v", current.Question, err)
 	}
-	_, err = env.service.Reply(ctx, task.ReplyCommand{
-		Actor: actor, Scope: env.scope, TaskID: waiting.TaskID, ExpectedLifecycleVersion: current.LifecycleVersion,
+	_, err = env.service.Reply(ctx, thread.ReplyCommand{
+		Actor: actor, Scope: env.scope, ThreadID: waiting.ThreadID, ExpectedLifecycleVersion: current.LifecycleVersion,
 		QuestionID: current.Question.ID, ExpectedQuestionVersion: current.Question.Version, Answer: "main",
 		CallerKey: "reply-waiting", Content: integrationContent("reply-waiting"),
 	})
 	mustClass(t, err, fault.NotFound)
 	env.requireNoHistoryChange(t, before, "a refused reply")
-	if row := env.fixture.storedTask(t, env.scope, waiting.TaskID); textValue(row, "state") != string(task.StateWaiting) {
+	if row := env.fixture.storedTask(t, env.scope, waiting.ThreadID); textValue(row, "state") != string(thread.StateWaiting) {
 		t.Fatalf("waiting task state after the refused reply = %q; want it still waiting", textValue(row, "state"))
 	}
 
-	_, err = env.service.Create(ctx, task.CreateCommand{
+	_, err = env.service.Create(ctx, thread.CreateCommand{
 		Actor: actor, Scope: env.scope, Title: "Again", PipelineID: pipelineID, Start: true,
 		CallerKey: "create-and-start-deleted", Content: integrationContent("create-and-start-deleted"),
 	})
@@ -509,7 +509,7 @@ func TestRealTaskStartRacingPipelineDeleteWritesNothing(t *testing.T) {
 	ctx := context.Background()
 	actor := env.actor()
 	pipelineID := applyHistoryPipeline(t, env)
-	created, err := env.service.Create(ctx, task.CreateCommand{
+	created, err := env.service.Create(ctx, thread.CreateCommand{
 		Actor: actor, Scope: env.scope, Title: "Racing", PipelineID: pipelineID,
 		CallerKey: "create-racing", Content: integrationContent("create-racing"),
 	})
@@ -521,13 +521,13 @@ func TestRealTaskStartRacingPipelineDeleteWritesNothing(t *testing.T) {
 		deleteHistoryPipeline(t, env, pipelineID)
 		before = env.historyRowCounts(t)
 	})
-	_, err = env.service.Start(ctx, task.StartCommand{
-		Actor: actor, Scope: env.scope, TaskID: created.TaskID, ExpectedLifecycleVersion: 1,
+	_, err = env.service.Start(ctx, thread.StartCommand{
+		Actor: actor, Scope: env.scope, ThreadID: created.ThreadID, ExpectedLifecycleVersion: 1,
 		CallerKey: "start-racing", Content: integrationContent("start-racing"),
 	})
 	mustClass(t, err, fault.VersionConflict)
 	env.requireNoHistoryChange(t, before, "a start that lost the race with the delete")
-	row := env.fixture.storedTask(t, env.scope, created.TaskID)
+	row := env.fixture.storedTask(t, env.scope, created.ThreadID)
 	if versionValue(row, "lifecycle_version") != 1 || textValue(row, "current_execution_id") != "" {
 		t.Fatalf("task after the refused start = lifecycle %d current %q; want it untouched",
 			versionValue(row, "lifecycle_version"), textValue(row, "current_execution_id"))
@@ -545,7 +545,7 @@ func TestRealTaskCreateRefusesUnknownPipeline(t *testing.T) {
 	before := env.historyRowCounts(t)
 
 	for _, selection := range []pipeline.PipelineID{"pipeline-unknown", "pipeline-foreign"} {
-		_, err := env.service.Create(ctx, task.CreateCommand{
+		_, err := env.service.Create(ctx, thread.CreateCommand{
 			Actor: actor, Scope: env.scope, Title: "Refused", PipelineID: selection,
 			CallerKey: "create-" + string(selection), Content: integrationContent("create-" + string(selection)),
 		})
@@ -555,20 +555,20 @@ func TestRealTaskCreateRefusesUnknownPipeline(t *testing.T) {
 
 	// A create without a selection, and one selecting a known pipeline, commit.
 	pipelineID := applyHistoryPipeline(t, env)
-	if _, err := env.service.Create(ctx, task.CreateCommand{
+	if _, err := env.service.Create(ctx, thread.CreateCommand{
 		Actor: actor, Scope: env.scope, Title: "No selection",
 		CallerKey: "create-plain", Content: integrationContent("create-plain"),
 	}); err != nil {
 		t.Fatalf("create without a pipeline: %v", err)
 	}
-	known, err := env.service.Create(ctx, task.CreateCommand{
+	known, err := env.service.Create(ctx, thread.CreateCommand{
 		Actor: actor, Scope: env.scope, Title: "Known", PipelineID: pipelineID,
 		CallerKey: "create-known", Content: integrationContent("create-known"),
 	})
 	if err != nil {
 		t.Fatalf("create selecting a known pipeline: %v", err)
 	}
-	if row := env.fixture.storedTask(t, env.scope, known.TaskID); textValue(row, "pipeline_id") != string(pipelineID) {
+	if row := env.fixture.storedTask(t, env.scope, known.ThreadID); textValue(row, "pipeline_id") != string(pipelineID) {
 		t.Fatalf("created task pipeline_id = %q; want %q", textValue(row, "pipeline_id"), pipelineID)
 	}
 }
@@ -581,7 +581,7 @@ func TestRealTaskCreateReplaysAfterPipelineDelete(t *testing.T) {
 	ctx := context.Background()
 	actor := env.actor()
 	pipelineID := applyHistoryPipeline(t, env)
-	command := task.CreateCommand{
+	command := thread.CreateCommand{
 		Actor: actor, Scope: env.scope, Title: "Lost response", PipelineID: pipelineID,
 		CallerKey: "create-lost", Content: integrationContent("create-lost"),
 	}
@@ -596,8 +596,8 @@ func TestRealTaskCreateReplaysAfterPipelineDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("retried create after the pipeline delete: %v", err)
 	}
-	if !retried.Replayed || retried.TaskID != first.TaskID {
-		t.Fatalf("retried create = %+v; want the replayed original task %q", retried, first.TaskID)
+	if !retried.Replayed || retried.ThreadID != first.ThreadID {
+		t.Fatalf("retried create = %+v; want the replayed original task %q", retried, first.ThreadID)
 	}
 	env.requireNoHistoryChange(t, before, "a replayed create")
 
@@ -631,7 +631,7 @@ func TestRealTaskCreateRacingPipelineDeleteWritesNothing(t *testing.T) {
 		deleteHistoryPipeline(t, env, pipelineID)
 		before = env.historyRowCounts(t)
 	}
-	_, err := env.service.Create(ctx, task.CreateCommand{
+	_, err := env.service.Create(ctx, thread.CreateCommand{
 		Actor: actor, Scope: env.scope, Title: "Racing", PipelineID: pipelineID,
 		CallerKey: "create-racing", Content: integrationContent("create-racing"),
 	})
@@ -644,18 +644,18 @@ func TestRealTaskCreateRacingPipelineDeleteWritesNothing(t *testing.T) {
 func TestTaskCreatePinsSelectedPipelineRow(t *testing.T) {
 	fixture := newFixture(t)
 	scope := testScope()
-	unit := task.CreateUnit{
+	unit := thread.CreateUnit{
 		Owner:            scope,
-		TaskID:           testTask,
+		ThreadID:         testTask,
 		Title:            "Fix the build",
 		SelectedPipeline: testPipeline,
 		Initiator:        testPrincipal,
 		At:               testNow,
-		Receipt:          fixture.receiptFor(scope, "task.create", "create-pinned", contentHashA),
+		Receipt:          fixture.receiptFor(scope, "thread.create", "create-pinned", contentHashA),
 	}
-	_, err := fixture.task.Create(context.Background(), unit)
+	_, err := fixture.thread.Create(context.Background(), unit)
 	mustClass(t, err, fault.VersionConflict)
-	if _, ok := fixture.storedRow(t, scope, "tasks", testTask); ok {
+	if _, ok := fixture.storedRow(t, scope, "threads", testTask); ok {
 		t.Fatal("a refused create left a task row")
 	}
 	if count := fixture.countRows(t, scope, "receipts", nil); count != 0 {
@@ -663,11 +663,11 @@ func TestTaskCreatePinsSelectedPipelineRow(t *testing.T) {
 	}
 
 	fixture.seedPipeline(t, scope, testPipeline, "build", []byte("kind: Pipeline\n"), 1)
-	created, err := fixture.task.Create(context.Background(), unit)
+	created, err := fixture.thread.Create(context.Background(), unit)
 	if err != nil {
 		t.Fatalf("create selecting a present pipeline: %v", err)
 	}
-	if created.Replayed || created.TaskID != testTask {
+	if created.Replayed || created.ThreadID != testTask {
 		t.Fatalf("create result = %+v; want the fresh task", created)
 	}
 	if row := fixture.storedTask(t, scope, testTask); textValue(row, "pipeline_id") != testPipeline {

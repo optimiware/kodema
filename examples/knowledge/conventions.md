@@ -14,7 +14,7 @@ engineer working in the example context repository.
 
 ## Durable references
 
-Handoffs, task questions (`kodema task ask`), and review subjects must
+Handoffs, task questions (`kodema thread ask`), and review subjects must
 reference durable values that survive container teardown:
 
 - Git commits and exact refs (`refs/heads/work/<task-id>`),

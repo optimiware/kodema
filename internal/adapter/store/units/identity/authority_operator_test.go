@@ -1,7 +1,7 @@
 package identity_test
 
 // Identity authority-reader vectors for the conditional operator retry. The
-// adapter maps failed_task_operator_start to a real read of the task state
+// adapter maps failed_thread_operator_start to a real read of the task state
 // and the named current execution: only an open task whose current execution is
 // failed is allowed, and the observed execution version is returned so the
 // commit boundary can pin it.
@@ -17,7 +17,7 @@ import (
 
 // seedOperatorRetry seeds one task and its named current execution. An empty
 // execution id seeds no execution row.
-func (h *harness) seedOperatorRetry(scope tenancy.Scope, taskID, executionID, taskState, executionState string, lifecycle, executionVersion uint64) {
+func (h *harness) seedOperatorRetry(scope tenancy.Scope, threadID, executionID, taskState, executionState string, lifecycle, executionVersion uint64) {
 	h.t.Helper()
 	values := map[string]any{
 		"content_version":   int64(1),
@@ -30,10 +30,10 @@ func (h *harness) seedOperatorRetry(scope tenancy.Scope, taskID, executionID, ta
 	if executionID != "" {
 		values["current_execution_id"] = executionID
 	}
-	h.seed(scope, "tasks", taskID, values)
+	h.seed(scope, "threads", threadID, values)
 	if executionID != "" {
 		h.seed(scope, "executions", executionID, map[string]any{
-			"task_id":      taskID,
+			"thread_id":    threadID,
 			"principal_id": "principal-exec",
 			"state":        executionState,
 			"version":      int64(executionVersion),
@@ -69,8 +69,8 @@ func TestAuthorityReaderFailedTaskOperatorStart(t *testing.T) {
 			h.seedOperatorRetry(scope, "task-1", testCase.executionID, testCase.taskState, testCase.executionState, 2, 3)
 
 			read := authorize.AuthorityRead{
-				Operation:       "task.start",
-				Check:           authorize.CheckFailedTaskOperatorStart,
+				Operation:       "thread.start",
+				Check:           authorize.CheckFailedThreadOperatorStart,
 				Scope:           scope,
 				PrincipalID:     "principal-operator",
 				TargetID:        testCase.executionID,
@@ -101,8 +101,8 @@ func TestAuthorityReaderFailedTaskOperatorStartVersionMoved(t *testing.T) {
 	scope := projectScope("tenant-a", "project-a")
 	h.seedOperatorRetry(scope, "task-1", "execution-failed", "open", "failed", 2, 3)
 	read := authorize.AuthorityRead{
-		Operation:       "task.start",
-		Check:           authorize.CheckFailedTaskOperatorStart,
+		Operation:       "thread.start",
+		Check:           authorize.CheckFailedThreadOperatorStart,
 		Scope:           scope,
 		PrincipalID:     "principal-operator",
 		TargetID:        "execution-failed",
@@ -124,7 +124,7 @@ func TestAuthorityReaderFailedTaskOperatorStartRefusesStaleNamedExecution(t *tes
 	scope := projectScope("tenant-a", "project-a")
 	h.seedOperatorRetry(scope, "task-1", "execution-current", "open", "failed", 2, 3)
 	h.seed(scope, "executions", "execution-stale", map[string]any{
-		"task_id":      "task-1",
+		"thread_id":    "task-1",
 		"principal_id": "principal-exec",
 		"state":        "failed",
 		"version":      int64(4),
@@ -133,8 +133,8 @@ func TestAuthorityReaderFailedTaskOperatorStartRefusesStaleNamedExecution(t *tes
 		"created_at":   testNow,
 	})
 	read := authorize.AuthorityRead{
-		Operation:       "task.start",
-		Check:           authorize.CheckFailedTaskOperatorStart,
+		Operation:       "thread.start",
+		Check:           authorize.CheckFailedThreadOperatorStart,
 		Scope:           scope,
 		PrincipalID:     "principal-operator",
 		TargetID:        "execution-stale",
@@ -157,8 +157,8 @@ func TestAuthorityReaderFailedTaskOperatorStartMissingExecution(t *testing.T) {
 	scope := projectScope("tenant-a", "project-a")
 	h.seedOperatorRetry(scope, "task-1", "", "open", "", 2, 0)
 	read := authorize.AuthorityRead{
-		Operation:   "task.start",
-		Check:       authorize.CheckFailedTaskOperatorStart,
+		Operation:   "thread.start",
+		Check:       authorize.CheckFailedThreadOperatorStart,
 		Scope:       scope,
 		PrincipalID: "principal-operator",
 		TargetID:    "execution-missing",

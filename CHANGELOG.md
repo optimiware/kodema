@@ -1,5 +1,68 @@
 # Changelog
 
+## Unreleased
+
+Breaking Changes / Upgrade Notes:
+
+- **`Task` -> `Thread` single-noun contract (#147):**
+  Renamed the conversation/work-item resource from `task` to `thread` across
+  REST routes (`/api/v1/projects/{project}/threads/...`), OpenAPI schemas, MCP
+  tools, CLI subcommands (`kodema thread ...`), and Go/TypeScript SDK clients.
+  Update automation, scripts, and SDK consumers targeting `/tasks` or
+  `kodema task` before upgrading.
+- **PostgreSQL migrations `0011`–`0015` (#147, #159, #160):**
+  Adds five incremental schema migrations: `0011_thread_archive_refs.sql`,
+  `0012_rename_tasks_to_threads.sql`, `0013_turns_and_thread_deliveries.sql`,
+  `0014_model_usage_turns_budgets_and_handoffs.sql`, and
+  `0015_thread_writer_and_settlement_backfill.sql` (renaming `tasks` to
+  `threads`, introducing durable turns, thread deliveries, budget reservations,
+  and handoffs, and backfilling `writer_execution_id`, `settled_at`, and
+  `last_activity_at`). Run database migrations before rolling out `0.10.0-rc.1`
+  control-plane replicas.
+
+Added:
+
+- **Live NATS JetStream Thread Rooms & unified thread timeline (#148, #147):**
+  Added the `KODEMA_THREADS` JetStream stream, live HTTP/SSE thread streaming
+  and publishing endpoints, post-commit KV NDJSON archival on settlement,
+  automatic CI and decision system frames, and unified Postgres/NATS thread
+  history.
+- **OpenAPI 3.1 contract, HTTP/2 SSE hardening, and `@kodema/sdk` TypeScript client (#147):**
+  Generated and enforced a canonical OpenAPI 3.1 specification
+  (`api/openapi.yaml`, served at `/api/v1/openapi.json` and gated by
+  `make openapi-check`), hardened HTTP/2 SSE streaming (including clean closure
+  of `?live=false` streams after `caught_up`), and added the typed `@kodema/sdk`
+  client and browser SSE/thread bridge in `sdk/ts`.
+- **Kodema Desktop App (`app/`) (#147, #157, #159, #161):**
+  Added an Electron + Vite + React + TypeScript + shadcn/Base UI desktop client
+  with multiplayer thread rooms, mention-to-wake, live agent tool activity,
+  in-place collapsible CI execution frames and step logs, Inspector drawer
+  (artifacts, KV, runs, approvals), RBAC-aligned composer/review controls, and
+  paginated sidebar navigation.
+- **Thread-rooted turns & read-only harness isolation (#157, #159, #160, #161):**
+  Introduced thread-rooted durable turns, single-writer execution ownership with
+  disposable read-only chat/plan turns, mention-to-wake routing, and strictly
+  confined `ReadOnlyWorkspace` / `kodema_ro` MCP tooling (`read_file` via
+  `os.OpenRoot`, `glob`, `grep`, `git_log`, `git_diff`) pinned to an immutable
+  commit SHA with hooks, credentials, and untrusted argv stripped.
+- **Tenant-scoped secrets & multi-project CLI ergonomics (#144, #147):**
+  Added tenant-scoped secret management alongside unified CLI authentication
+  precedence, exported `KODEMA_DEFAULT_PROJECT` in `env.sh` (lowest fallback
+  below `kodema use` and explicit `KODEMA_PROJECT`), and auto-resolved the
+  project's default Git repository for `expected_base: auto`.
+- **Reference SDLC scaffolding & onboarding docs (#145, #146):**
+  Added `kodema pipeline init` with a 3-pipeline Reference SDLC template set and
+  improved embedded documentation discoverability and quickstart guides.
+
+Fixed:
+
+- **Persona QA, UI/UX polish, CI stability, and security hardening (#147, #160, #161):**
+  Fixed `turn.list` query handling, non-transient provider error termination,
+  `env.sh` `KODEMA_TOKEN` auth precedence, Electron human-in-the-loop/inspector
+  state synchronization, flaky follow-up turn claim tests, and CodeQL
+  path-confinement/command-injection findings in `ReadOnlyWorkspace` and OIDC
+  credential handling.
+
 ## 0.9.0
 
 Added:

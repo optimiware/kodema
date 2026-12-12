@@ -150,12 +150,12 @@ func TestFactoryMCPProxyAuthority(t *testing.T) {
 	// Current execution authority: start a real task-backed execution whose
 	// container action keeps running, then present its materialized credential.
 	applied := mcpProxyApplyHoldPipeline(t, harness, "mcp-proxy-authority")
-	created := harness.MustREST(harness.ProjectToken, "task.create_and_start", api.TaskCreateAndStartRequest{
+	created := harness.MustREST(harness.ProjectToken, "thread.create_and_start", api.ThreadCreateAndStartRequest{
 		ProjectID:  factory.ProjectID,
 		Title:      "mcp proxy execution authority",
 		PipelineID: applied.PipelineID,
 	}, nil, "mcp-proxy-task-create")
-	var started api.TaskCreateAndStartResult
+	var started api.ThreadCreateAndStartResult
 	harness.Decode(created, &started)
 	waitRequestRunning(t, harness, started.ExecutionID, "hold")
 	executionCredential := mcpProxyWaitExecutionCredential(t, harness, started.ExecutionID, "hold")
@@ -218,13 +218,13 @@ func TestFactoryMCPProxyAuthority(t *testing.T) {
 	if !nonceBefore {
 		t.Fatal("positive control: the running execution has no stored credential nonce")
 	}
-	mcpProxyAskTaskCurrent(t, harness, started.TaskID, "mcp-proxy-wait", "role/reviewer")
+	mcpProxyAskTaskCurrent(t, harness, started.ThreadID, "mcp-proxy-wait", "role/reviewer")
 	nonceAfter, err := harness.ExecutionCredentialNoncePresent(t.Context(), started.ExecutionID)
 	if err != nil {
 		t.Fatalf("read execution credential nonce after the wait: %v", err)
 	}
 	if nonceAfter {
-		t.Fatal("task.ask left the execution credential nonce stored; the wait did not revoke the credential")
+		t.Fatal("thread.ask left the execution credential nonce stored; the wait did not revoke the credential")
 	}
 
 	revokedResult, revokedError := harness.REST(executionCredential, "tool.invoke", api.ToolInvokeRequest{
@@ -365,7 +365,7 @@ func TestFactoryMCPProxyAuthority(t *testing.T) {
 	}
 
 	// Cancel the waiting task so the fixture leaves no open task.
-	mcpProxyCancelTaskCurrent(t, harness, started.TaskID, "mcp-proxy-cancel")
+	mcpProxyCancelTaskCurrent(t, harness, started.ThreadID, "mcp-proxy-cancel")
 }
 
 // mcpProxyApplyHoldPipeline applies a pipeline with one long-running container
@@ -414,14 +414,14 @@ func mcpProxyWaitExecutionCredential(t *testing.T, harness *factory.Harness, exe
 // concurrent activation commit can refuse a legitimate ask with
 // version_conflict; the refusal commits nothing, so a fresh read and the same
 // idempotency key converge.
-func mcpProxyAskTaskCurrent(t *testing.T, harness *factory.Harness, taskID, key, assignment string) api.TaskAskResult {
+func mcpProxyAskTaskCurrent(t *testing.T, harness *factory.Harness, threadID, key, assignment string) api.ThreadAskResult {
 	t.Helper()
 	for range 20 {
-		readResult := harness.MustREST(harness.ProjectToken, "task.read", api.TaskReadRequest{TaskID: taskID}, nil, "")
-		var current api.TaskReadResult
+		readResult := harness.MustREST(harness.ProjectToken, "thread.read", api.ThreadReadRequest{ThreadID: threadID}, nil, "")
+		var current api.ThreadReadResult
 		harness.Decode(readResult, &current)
-		result, publicError := harness.REST(harness.ProjectToken, "task.ask", api.TaskAskRequest{
-			TaskID:     taskID,
+		result, publicError := harness.REST(harness.ProjectToken, "thread.ask", api.ThreadAskRequest{
+			ThreadID:   threadID,
 			Question:   "Which durable context should the next attempt restore?",
 			Assignment: assignment,
 		}, &current.LifecycleVersion, key)
@@ -430,38 +430,38 @@ func mcpProxyAskTaskCurrent(t *testing.T, harness *factory.Harness, taskID, key,
 			continue
 		}
 		if publicError.Code != "" {
-			t.Fatalf("task.ask refused: %s (%s)", publicError.Code, publicError.Message)
+			t.Fatalf("thread.ask refused: %s (%s)", publicError.Code, publicError.Message)
 		}
-		var asked api.TaskAskResult
+		var asked api.ThreadAskResult
 		harness.Decode(result, &asked)
 		return asked
 	}
-	t.Fatal("task.ask did not converge on a current task version")
-	return api.TaskAskResult{}
+	t.Fatal("thread.ask did not converge on a current task version")
+	return api.ThreadAskResult{}
 }
 
 // mcpProxyCancelTaskCurrent cancels a waiting task from its latest lifecycle
 // version.
-func mcpProxyCancelTaskCurrent(t *testing.T, harness *factory.Harness, taskID, key string) api.TaskCancelResult {
+func mcpProxyCancelTaskCurrent(t *testing.T, harness *factory.Harness, threadID, key string) api.ThreadCancelResult {
 	t.Helper()
 	for range 20 {
-		readResult := harness.MustREST(harness.ProjectToken, "task.read", api.TaskReadRequest{TaskID: taskID}, nil, "")
-		var current api.TaskReadResult
+		readResult := harness.MustREST(harness.ProjectToken, "thread.read", api.ThreadReadRequest{ThreadID: threadID}, nil, "")
+		var current api.ThreadReadResult
 		harness.Decode(readResult, &current)
-		result, publicError := harness.REST(harness.ProjectToken, "task.cancel", api.TaskCancelRequest{TaskID: taskID}, &current.LifecycleVersion, key)
+		result, publicError := harness.REST(harness.ProjectToken, "thread.cancel", api.ThreadCancelRequest{ThreadID: threadID}, &current.LifecycleVersion, key)
 		if publicError.Code == api.CodeVersionConflict {
 			time.Sleep(20 * time.Millisecond)
 			continue
 		}
 		if publicError.Code != "" {
-			t.Fatalf("task.cancel refused: %s (%s)", publicError.Code, publicError.Message)
+			t.Fatalf("thread.cancel refused: %s (%s)", publicError.Code, publicError.Message)
 		}
-		var cancelled api.TaskCancelResult
+		var cancelled api.ThreadCancelResult
 		harness.Decode(result, &cancelled)
 		return cancelled
 	}
-	t.Fatal("task.cancel did not converge on a current task version")
-	return api.TaskCancelResult{}
+	t.Fatal("thread.cancel did not converge on a current task version")
+	return api.ThreadCancelResult{}
 }
 
 // mcpProxyExecutionLogs concatenates the retained stdout and stderr chunks of

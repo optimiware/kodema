@@ -6,17 +6,17 @@ Source: [authorization](../../KODEMA.md#authorization-and-verification), [human 
 
 Principals are verified humans, enabled services, or eligible executions. URL IDs, environment variables, body roles, network location, and correlation strings are not proof of identity. Resource scope comes from relational ownership; creation scope comes from the owning tenant/project.
 
-One `Authorize(principal, operation, resource)` implementation serves Shell capabilities and public edges. C01 freezes an explicit operation/grant matrix with all unknown operations/resources refused. The **Project** is the read/visibility boundary for non-secret operational state: every human project member (holding any membership role in scope) and every enabled service in that project (including `roles: []`) is authorized for project-scoped operational reads (`execution.inspect/list/logs.read`, `task.read/list/history/inbox`, `pipeline.read/list`, `resource.binding.read/list`, `secret.metadata.read/list`, `service.list`, `event.read/subscribe`), while roles strictly gate mutations, approvals, and administration. Baseline semantics:
+One `Authorize(principal, operation, resource)` implementation serves Shell capabilities and public edges. C01 freezes an explicit operation/grant matrix with all unknown operations/resources refused. The **Project** is the read/visibility boundary for non-secret operational state: every human project member (holding any membership role in scope) and every enabled service in that project (including `roles: []`) is authorized for project-scoped operational reads (`execution.inspect/list/logs.read`, `thread.read/list/history/inbox`, `turn.list/read`, `pipeline.read/list`, `kv.get`, `resource.binding.read/list`, `secret.metadata.read/list`, `service.list`, `event.read/subscribe`), while roles strictly gate mutations, approvals, `agent.invoke` (human `Admin`/`Engineer` only), and administration. Baseline semantics:
 
 | Principal | Authority |
 |---|---|
-| Human Admin | Configuration/membership administration plus operational superset of Engineer, Operator, and Viewer; no implicit Reviewer authority |
-| Human Engineer | Authorized project pipelines, tasks, execution mutations, self-serve project/repository/project-service creation (and initial project-service credential issuance), and read visibility (including `membership.list`) |
-| Human Reviewer | Project and team read visibility (`membership.list`), task comments, KV writes, and current assigned human-role decisions in scope |
-| Human Operator | Project and team read visibility (`membership.list`), task comments, operational inbox, and authorized runtime follow-up/retry/cancel |
-| Human Viewer | Read-only membership (project reads and `membership.list`) holding no mutation or approval role |
-| Service | Project read visibility, project `kv.put`, and project `task.comment` for any enabled service (including `roles: []`); other mutation authority only from current scoped roles excluding Admin; never creates services or issues credentials; answers only explicit `service/<id>` assignments |
-| Execution | Current running container's admitted permissions: task content/metadata, project task creation, own-task ask, own outputs/events, configured models/tools |
+| Human Admin | Configuration/membership administration (including tenant-scoped secrets) plus operational superset of Engineer, Operator, and Viewer (including `agent.invoke`, `turn.control`, `turn.cancel`); no implicit Reviewer authority |
+| Human Engineer | Authorized project pipelines, threads, execution mutations, `agent.invoke`, `turn.control`, `turn.cancel`, self-serve project/repository/project-service creation (and initial project-service credential issuance), project secrets, and read visibility (including `membership.list`) |
+| Human Reviewer | Project and team read visibility (`membership.list`), thread comments/frames (no `agent.invoke`), KV writes, and current assigned human-role decisions in scope |
+| Human Operator | Project and team read visibility (`membership.list`), thread comments/frames (no `agent.invoke`), operational inbox, and authorized runtime follow-up/retry/cancel |
+| Human Viewer | Read-only membership (project reads and `membership.list`) holding no mutation, `agent.invoke`, or approval role |
+| Service | Project read visibility, project `kv.put`, and project `thread.comment`/frames for any enabled service (including `roles: []`); enabled project-scoped services explicitly declaring `capabilities: ["agent"]` may be targeted by `agent.invoke` and execute `turn.claim`/`turn.heartbeat`/`turn.complete`/`turn.fail` with claim-proof fencing; other mutation authority only from current scoped roles excluding Admin; never invokes agents, never creates services or issues credentials; answers only explicit `service/<id>` assignments |
+| Execution | Current running container's admitted permissions: thread content/metadata, project thread creation, own-thread ask, own outputs/events, configured models/tools |
 
 Execution authority excludes request resolution, assigned task replies, membership/pipeline/binding administration, and plaintext secret-management reads. Enforcing services decide their own resource access using returned facts.
 
@@ -52,7 +52,7 @@ Each tenant key and principal nonce has at least 256 random bits. The Shell stor
 | Service revoke/disable | Clear fields and invalidate established connections |
 | Tenant key rotation | Immediately invalidate that tenant's tokens; replace eligible execution mounts; service owner reissues |
 
-Authentication checks current nonce/key/expiry, principal state, scope, running container, and action deadline. Credential refresh never revives terminal executions. NATS connections/subscriptions enforce changes and expiry, not just initial authentication.
+Authentication checks current nonce/key/expiry, principal state, scope, running container, and action deadline. Credential refresh never revives terminal executions. NATS connections/subscriptions enforce changes and expiry, not just initial authentication. For disposable conversational agent turns, `turn.claim` mints a short-lived unguessable `kodturn.` claim proof (persisted only as its SHA-256 hash on the `turns` row and bound to the claiming service, turn, and attempt); workers present `kodsvc.` Bearer auth together with `X-Kodema-Turn` and `X-Kodema-Turn-Claim` to attribute LLM proxy calls to the claimed running turn.
 
 ## 4. Verification protocol
 
@@ -62,11 +62,12 @@ Input names the actor credential, registered resource, typed operation/effect su
 
 Approval is true only if all of these hold:
 
-1. Actor is an eligible execution; humans/services cannot carry execution approval evidence.
-2. Evidence is an earlier succeeded request in **that same execution**.
-3. Assignment is exactly the required human `role/<role>`; a service with that role is insufficient.
-4. Recorded decision is pass, authorized at resolution, with intact immutable subject metadata.
-5. Operation, resource, and every effect subject field supplied by the enforcing service match exactly.
+1. Either:
+   - **Same-execution proof:** actor is an eligible execution and the evidence is an earlier succeeded request in **that same execution**, or
+   - **Cross-execution `decision_id` proof:** an explicit immutable `decision_id` from `approval_decisions` (minted when a human-role request resolved with `pass` in the same `(tenant_id, project_id)` scope and not revoked by cancellation) is supplied by the enforcing service (for example via Git push option `-o kodema.decision_id=<id>`).
+2. Assignment is exactly the required human `role/<role>`; a service with that role is insufficient.
+3. Recorded decision is pass, authorized at resolution, with intact immutable subject metadata.
+4. Operation, resource, and every effect subject field supplied by the enforcing service match exactly (with disjoint-rebase candidate verification when enabled by `approve-rebase`).
 
 Extra request subject fields are immutable display context, not verified facts, and are ignored by matching. C01 fixes typed equality; do not stringify unequal JSON types or compare only a caller-supplied digest of selected fields.
 

@@ -170,8 +170,12 @@ func assertStreamConfig(t *testing.T, got jetstream.StreamConfig, want streamExp
 	if got.Retention != jetstream.LimitsPolicy {
 		t.Fatalf("stream %q retention = %v; want limits", want.name, got.Retention)
 	}
-	if got.Discard != jetstream.DiscardOld {
-		t.Fatalf("stream %q discard = %v; want old", want.name, got.Discard)
+	wantDiscard := jetstream.DiscardOld
+	if want.name == ThreadsStreamName {
+		wantDiscard = jetstream.DiscardNew
+	}
+	if got.Discard != wantDiscard {
+		t.Fatalf("stream %q discard = %v; want %v", want.name, got.Discard, wantDiscard)
 	}
 	if got.NoAck || got.Sealed || got.Mirror != nil || len(got.Sources) > 0 {
 		t.Fatalf("stream %q has an unexpected acknowledgement, seal, mirror or source", want.name)
@@ -764,7 +768,7 @@ func TestStreamSubjectsMatchAdapterSubjectBuilders(t *testing.T) {
 				InvalidationsStreamSubjects, invalidations)
 		}
 		if scope.ProjectScoped() {
-			threadSubj, err := broker.ThreadSubject(scope, id.TaskID("task-1"))
+			threadSubj, err := broker.ThreadSubject(scope, id.ThreadID("task-1"))
 			if err != nil {
 				t.Fatalf("ThreadSubject(%+v): %v", scope, err)
 			}
@@ -772,7 +776,7 @@ func TestStreamSubjectsMatchAdapterSubjectBuilders(t *testing.T) {
 				t.Fatalf("threads filter %q does not capture adapter subject %q",
 					ThreadsStreamSubjects, threadSubj)
 			}
-			liveSubj, err := broker.ThreadLiveSubject(scope, id.TaskID("task-1"))
+			liveSubj, err := broker.ThreadLiveSubject(scope, id.ThreadID("task-1"))
 			if err != nil {
 				t.Fatalf("ThreadLiveSubject(%+v): %v", scope, err)
 			}

@@ -18,8 +18,8 @@ import (
 )
 
 // The two declarations and calls below are DISTINCT provider names: the
-// translation maps native `task.ask` to `kd_task_0ask` and `task_ask` to
-// `kd_task_1ask`, so a naive dot-to-underscore alias would collapse them.
+// translation maps native `thread.ask` to `kd_thread_0ask` and `thread_ask` to
+// `kd_thread_1ask`, so a naive dot-to-underscore alias would collapse them.
 const (
 	bridgeParametersAsk = `{
   "type": "object",
@@ -87,16 +87,16 @@ func TestPublicModelPreservesToolDeclarationsAndHistory(t *testing.T) {
 				Role:    "assistant",
 				Content: "",
 				ToolCalls: []agent.ToolCall{
-					{ID: "call-ask-1", Name: "kd_task_0ask", Arguments: bridgeArgumentsAsk},
-					{ID: "call-ask-2", Name: "kd_task_1ask", Arguments: bridgeArgumentsAskUnderscore},
+					{ID: "call-ask-1", Name: "kd_thread_0ask", Arguments: bridgeArgumentsAsk},
+					{ID: "call-ask-2", Name: "kd_thread_1ask", Arguments: bridgeArgumentsAskUnderscore},
 				},
 			},
 			{Role: "tool", ToolCallID: "call-ask-2", Content: "second answer"},
 			{Role: "tool", ToolCallID: "call-ask-1", Content: "first answer"},
 		},
 		Tools: []agent.ToolDeclaration{
-			{Name: "kd_task_0ask", Description: "ask the served task question", Parameters: json.RawMessage(bridgeParametersAsk)},
-			{Name: "kd_task_1ask", Description: "underscore collision control", Parameters: json.RawMessage(bridgeParametersAskUnderscore)},
+			{Name: "kd_thread_0ask", Description: "ask the served task question", Parameters: json.RawMessage(bridgeParametersAsk)},
+			{Name: "kd_thread_1ask", Description: "underscore collision control", Parameters: json.RawMessage(bridgeParametersAskUnderscore)},
 		},
 	}
 	if err := request.Validate(); err != nil {
@@ -119,8 +119,8 @@ func TestPublicModelPreservesToolDeclarationsAndHistory(t *testing.T) {
 		name       string
 		parameters string
 	}{
-		{"kd_task_0ask", bridgeParametersAsk},
-		{"kd_task_1ask", bridgeParametersAskUnderscore},
+		{"kd_thread_0ask", bridgeParametersAsk},
+		{"kd_thread_1ask", bridgeParametersAskUnderscore},
 	} {
 		tool := input.Tools[index]
 		if tool.Type != "function" {
@@ -164,8 +164,8 @@ func TestPublicModelPreservesToolDeclarationsAndHistory(t *testing.T) {
 		native    string
 		arguments string
 	}{
-		{"call-ask-1", "kd_task_0ask", "task.ask", bridgeArgumentsAsk},
-		{"call-ask-2", "kd_task_1ask", "task_ask", bridgeArgumentsAskUnderscore},
+		{"call-ask-1", "kd_thread_0ask", "thread.ask", bridgeArgumentsAsk},
+		{"call-ask-2", "kd_thread_1ask", "thread_ask", bridgeArgumentsAskUnderscore},
 	} {
 		call := assistant.ToolCalls[index]
 		if call.ID != want.id {
@@ -210,7 +210,7 @@ func TestPublicModelMapsProviderCallsToNativeTools(t *testing.T) {
 					ID:   "call-ask-1",
 					Type: "function",
 					Function: api.ChatToolCallFunction{
-						Name:      "kd_task_0ask",
+						Name:      "kd_thread_0ask",
 						Arguments: bridgeArgumentsAsk,
 					},
 				},
@@ -218,7 +218,7 @@ func TestPublicModelMapsProviderCallsToNativeTools(t *testing.T) {
 					ID:   "call-ask-2",
 					Type: "function",
 					Function: api.ChatToolCallFunction{
-						Name:      "kd_task_1ask",
+						Name:      "kd_thread_1ask",
 						Arguments: bridgeArgumentsAskUnderscore,
 					},
 				},
@@ -258,8 +258,8 @@ func TestPublicModelMapsProviderCallsToNativeTools(t *testing.T) {
 		native    string
 		arguments string
 	}{
-		{"call-ask-1", "task.ask", bridgeArgumentsAsk},
-		{"call-ask-2", "task_ask", bridgeArgumentsAskUnderscore},
+		{"call-ask-1", "thread.ask", bridgeArgumentsAsk},
+		{"call-ask-2", "thread_ask", bridgeArgumentsAskUnderscore},
 	} {
 		call := response.ToolCalls[index]
 		if call.ID != want.id {
@@ -283,7 +283,7 @@ func TestPublicModelMapsProviderCallsToNativeTools(t *testing.T) {
 func TestPublicModelRefusesMalformedToolExchange(t *testing.T) {
 	validMessages := []agent.Message{{Role: "user", Content: "go"}}
 	validTool := agent.ToolDeclaration{
-		Name:       "kd_task_0ask",
+		Name:       "kd_thread_0ask",
 		Parameters: json.RawMessage(bridgeParametersAskUnderscore),
 	}
 
@@ -305,7 +305,7 @@ func TestPublicModelRefusesMalformedToolExchange(t *testing.T) {
 				Model:    "model-1",
 				Messages: validMessages,
 				Tools: []agent.ToolDeclaration{{
-					Name:       "task.ask",
+					Name:       "thread.ask",
 					Parameters: json.RawMessage(bridgeParametersAskUnderscore),
 				}},
 			},
@@ -320,7 +320,7 @@ func TestPublicModelRefusesMalformedToolExchange(t *testing.T) {
 						Role: "assistant",
 						ToolCalls: []agent.ToolCall{{
 							ID:        "call-1",
-							Name:      "task.ask",
+							Name:      "thread.ask",
 							Arguments: `{}`,
 						}},
 					},
@@ -366,21 +366,21 @@ func TestPublicModelRefusesMalformedToolExchange(t *testing.T) {
 			name: "malformed escape",
 			response: callResponse(api.ChatToolCall{
 				ID: "call-1", Type: "function",
-				Function: api.ChatToolCallFunction{Name: "kd_task_2ask", Arguments: `{}`},
+				Function: api.ChatToolCallFunction{Name: "kd_thread_2ask", Arguments: `{}`},
 			}, "tool_calls"),
 		},
 		{
 			name: "incomplete escape",
 			response: callResponse(api.ChatToolCall{
 				ID: "call-1", Type: "function",
-				Function: api.ChatToolCallFunction{Name: "kd_task_0", Arguments: `{}`},
+				Function: api.ChatToolCallFunction{Name: "kd_thread_0", Arguments: `{}`},
 			}, "tool_calls"),
 		},
 		{
 			name: "unprefixed provider name",
 			response: callResponse(api.ChatToolCall{
 				ID: "call-1", Type: "function",
-				Function: api.ChatToolCallFunction{Name: "task_ask", Arguments: `{}`},
+				Function: api.ChatToolCallFunction{Name: "thread_ask", Arguments: `{}`},
 			}, "tool_calls"),
 		},
 		{
@@ -394,21 +394,21 @@ func TestPublicModelRefusesMalformedToolExchange(t *testing.T) {
 			name: "arguments are not a JSON object",
 			response: callResponse(api.ChatToolCall{
 				ID: "call-1", Type: "function",
-				Function: api.ChatToolCallFunction{Name: "kd_task_0ask", Arguments: `["not", "an", "object"]`},
+				Function: api.ChatToolCallFunction{Name: "kd_thread_0ask", Arguments: `["not", "an", "object"]`},
 			}, "tool_calls"),
 		},
 		{
 			name: "malformed arguments",
 			response: callResponse(api.ChatToolCall{
 				ID: "call-1", Type: "function",
-				Function: api.ChatToolCallFunction{Name: "kd_task_0ask", Arguments: `{"question":`},
+				Function: api.ChatToolCallFunction{Name: "kd_thread_0ask", Arguments: `{"question":`},
 			}, "tool_calls"),
 		},
 		{
 			name: "unsupported call type",
 			response: callResponse(api.ChatToolCall{
 				ID: "call-1", Type: "text",
-				Function: api.ChatToolCallFunction{Name: "kd_task_0ask", Arguments: `{}`},
+				Function: api.ChatToolCallFunction{Name: "kd_thread_0ask", Arguments: `{}`},
 			}, "tool_calls"),
 		},
 	}

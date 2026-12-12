@@ -1,4 +1,4 @@
-# S2 repository preparation, integrate action (tools image, task-free). The
+# S2 repository preparation, integrate action (tools image, thread-free). The
 # host engineer pushed the initial commit B to a granted work ref; this action
 # fetches exactly B through the served workload Git URL and creates the absent
 # protected target ref with it. The empty lease expectation is the update

@@ -64,7 +64,7 @@ func TestHTTPTransportStreamEventsReconnectAndDeduplicate(t *testing.T) {
 		case 1:
 			// Emit keepalive, event 1, event 2, then close (EOF simulating server expiry/disconnect).
 			payload := ": keepalive\n\n" +
-				"id: " + cur1 + "\nevent: task.created\ndata: " + evtJSON("e1", cur1, 1, "task.created") + "\n\n" +
+				"id: " + cur1 + "\nevent: thread.created\ndata: " + evtJSON("e1", cur1, 1, "thread.created") + "\n\n" +
 				"id: " + cur2 + "\nevent: execution.queued\ndata: " + evtJSON("e2", cur2, 2, "execution.queued") + "\n\n"
 			return &http.Response{
 				StatusCode: http.StatusOK,
@@ -110,7 +110,7 @@ func TestHTTPTransportStreamEventsReconnectAndDeduplicate(t *testing.T) {
 	defer cancel()
 	stream, err := tr.StreamEvents(ctx, client.EventStreamRequest{
 		ProjectID: "proj-1",
-		Types:     []string{"task.created", "execution.queued", "execution.succeeded"},
+		Types:     []string{"thread.created", "execution.queued", "execution.succeeded"},
 	})
 	if err != nil {
 		t.Fatalf("StreamEvents: %v", err)
@@ -372,7 +372,7 @@ func TestHTTPTransportStreamEventsIdleCursorReconnectBackoffAndValidation(t *tes
 			calls  int
 		)
 		cur1, _ := api.EncodeEventCursor(1)
-		evt1 := api.StreamEvent{ID: "e1", Cursor: cur1, Sequence: 1, Type: "task.created"}
+		evt1 := api.StreamEvent{ID: "e1", Cursor: cur1, Sequence: 1, Type: "thread.created"}
 		raw1, _ := json.Marshal(evt1)
 		rt := sseRoundTripperFunc(func(req *http.Request) (*http.Response, error) {
 			mu.Lock()

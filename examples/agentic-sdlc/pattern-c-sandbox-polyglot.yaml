@@ -23,7 +23,7 @@ inputs:
   - resource_id
   - target_ref
   - expected_base
-completes_task: false
+completes_thread: false
 budget:
   max_tokens: 500000
   max_cost_usd: 10.0

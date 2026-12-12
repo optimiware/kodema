@@ -11,7 +11,7 @@
 // # Shell predecessor barrier
 //
 // The Kernel stays task-independent, so the Shell handoff rule is enforced here
-// from the persisted executions.task_id relationship: an execution may be
+// from the persisted executions.thread_id relationship: an execution may be
 // discovered for activation, or commit an activation transition, only after
 // every other execution of its task created before it has confirmed stop (a
 // strictly later sibling is a successor; siblings created at the same instant
@@ -47,7 +47,7 @@
 //
 // # Port to table mapping
 //
-//	executions  id, pipeline_id, task_id, principal_id, state, version,
+//	executions  id, pipeline_id, thread_id, principal_id, state, version,
 //	            yaml_sha256, snapshot, token_nonce, token_expires_at,
 //	            workspace_id, failure, created_at
 //	actions     id, execution_id, index, name, kind, state, version,

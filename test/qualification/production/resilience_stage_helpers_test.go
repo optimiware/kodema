@@ -403,7 +403,7 @@ func resilienceGetResult(ctx context.Context, stage *resilienceStage, operation 
 
 // resilienceMutateResult performs one authenticated mutation with its required
 // idempotency key, using the operation's frozen REST method (pipeline.apply is
-// PUT, task.create_and_start and ask/reply are POST).
+// PUT, thread.create_and_start and ask/reply are POST).
 func resilienceMutateResult(ctx context.Context, stage *resilienceStage, operation string, input any, idempotencyKey string) (api.Result, error) {
 	method, ok := resilienceOperationMethod(operation)
 	if !ok {
@@ -422,12 +422,12 @@ func resilienceInspect(ctx context.Context, stage *resilienceStage, executionID 
 }
 
 // resilienceReadTask reads one task observation.
-func resilienceReadTask(ctx context.Context, stage *resilienceStage, taskID string) (api.TaskReadResult, error) {
-	result, err := resilienceGetResult(ctx, stage, "task.read", api.TaskReadRequest{TaskID: taskID})
+func resilienceReadTask(ctx context.Context, stage *resilienceStage, threadID string) (api.ThreadReadResult, error) {
+	result, err := resilienceGetResult(ctx, stage, "thread.read", api.ThreadReadRequest{ThreadID: threadID})
 	if err != nil {
-		return api.TaskReadResult{}, err
+		return api.ThreadReadResult{}, err
 	}
-	return resilienceDecodeResult[api.TaskReadResult](result, "task.read")
+	return resilienceDecodeResult[api.ThreadReadResult](result, "thread.read")
 }
 
 // resilienceApplyPipeline stores one pipeline and returns its identity.
@@ -443,7 +443,7 @@ func resilienceApplyPipeline(ctx context.Context, stage *resilienceStage, name s
 	return resilienceDecodeResult[api.PipelineApplyResult](result, "pipeline.apply")
 }
 
-// resilienceStartInline admits one task-free inline execution.
+// resilienceStartInline admits one thread-free inline execution.
 func resilienceStartInline(ctx context.Context, stage *resilienceStage, document []byte, idempotencyKey string) (api.PipelineStartResult, error) {
 	return resilienceInlineStart(ctx, stage.API, stage.Config.AdminToken, stage.Config.ProjectID, document, idempotencyKey)
 }
@@ -492,14 +492,14 @@ func resilienceReadAllLogs(ctx context.Context, stage *resilienceStage, executio
 // resilienceAskCurrent asks from the latest task lifecycle version. A version
 // conflict commits nothing, so a fresh read and the same idempotency key are
 // safe.
-func resilienceAskCurrent(ctx context.Context, stage *resilienceStage, taskID, question, assignment, idempotencyKey string) (api.TaskAskResult, error) {
+func resilienceAskCurrent(ctx context.Context, stage *resilienceStage, threadID, question, assignment, idempotencyKey string) (api.ThreadAskResult, error) {
 	for range 20 {
-		task, err := resilienceReadTask(ctx, stage, taskID)
+		task, err := resilienceReadTask(ctx, stage, threadID)
 		if err != nil {
-			return api.TaskAskResult{}, err
+			return api.ThreadAskResult{}, err
 		}
-		result, err := resilienceMutateVersioned(ctx, stage.API, stage.Config.AdminToken, "task.ask", api.TaskAskRequest{
-			TaskID:     taskID,
+		result, err := resilienceMutateVersioned(ctx, stage.API, stage.Config.AdminToken, "thread.ask", api.ThreadAskRequest{
+			ThreadID:   threadID,
 			Question:   question,
 			Assignment: assignment,
 		}, task.LifecycleVersion, idempotencyKey)
@@ -509,26 +509,26 @@ func resilienceAskCurrent(ctx context.Context, stage *resilienceStage, taskID, q
 				time.Sleep(200 * time.Millisecond)
 				continue
 			}
-			return api.TaskAskResult{}, err
+			return api.ThreadAskResult{}, err
 		}
-		return resilienceDecodeResult[api.TaskAskResult](result, "task.ask")
+		return resilienceDecodeResult[api.ThreadAskResult](result, "thread.ask")
 	}
-	return api.TaskAskResult{}, fmt.Errorf("task.ask did not converge on the current task lifecycle version")
+	return api.ThreadAskResult{}, fmt.Errorf("thread.ask did not converge on the current task lifecycle version")
 }
 
 // resilienceReplyCurrent answers the outstanding question from a fresh task
 // read, retrying the same safe receipt on a version conflict.
-func resilienceReplyCurrent(ctx context.Context, stage *resilienceStage, taskID, answer, idempotencyKey string) (api.TaskReplyResult, error) {
+func resilienceReplyCurrent(ctx context.Context, stage *resilienceStage, threadID, answer, idempotencyKey string) (api.ThreadReplyResult, error) {
 	for range 20 {
-		task, err := resilienceReadTask(ctx, stage, taskID)
+		task, err := resilienceReadTask(ctx, stage, threadID)
 		if err != nil {
-			return api.TaskReplyResult{}, err
+			return api.ThreadReplyResult{}, err
 		}
 		if task.Question == nil {
-			return api.TaskReplyResult{}, fmt.Errorf("task %q has no outstanding question", taskID)
+			return api.ThreadReplyResult{}, fmt.Errorf("task %q has no outstanding question", threadID)
 		}
-		result, err := resilienceMutateVersioned(ctx, stage.API, stage.Config.AdminToken, "task.reply", api.TaskReplyRequest{
-			TaskID:                  taskID,
+		result, err := resilienceMutateVersioned(ctx, stage.API, stage.Config.AdminToken, "thread.reply", api.ThreadReplyRequest{
+			ThreadID:                threadID,
 			QuestionID:              task.Question.QuestionID,
 			ExpectedQuestionVersion: task.Question.Version,
 			Answer:                  answer,
@@ -539,11 +539,11 @@ func resilienceReplyCurrent(ctx context.Context, stage *resilienceStage, taskID,
 				time.Sleep(200 * time.Millisecond)
 				continue
 			}
-			return api.TaskReplyResult{}, err
+			return api.ThreadReplyResult{}, err
 		}
-		return resilienceDecodeResult[api.TaskReplyResult](result, "task.reply")
+		return resilienceDecodeResult[api.ThreadReplyResult](result, "thread.reply")
 	}
-	return api.TaskReplyResult{}, fmt.Errorf("task.reply did not converge on the current task lifecycle version")
+	return api.ThreadReplyResult{}, fmt.Errorf("thread.reply did not converge on the current task lifecycle version")
 }
 
 // resilienceCancelCurrent cancels one execution from a fresh version read,

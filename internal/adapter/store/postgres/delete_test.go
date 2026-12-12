@@ -69,7 +69,7 @@ func TestDeleteRowRendersExplicitColumnGuardForVersionlessTable(t *testing.T) {
 	defer func() { _ = tx.Rollback(context.Background()) }()
 
 	if err := WriteRow(context.Background(), tx, testProjectScope(), store.Write{
-		Table:  "tasks",
+		Table:  "threads",
 		ID:     "task-1",
 		Delete: true,
 		Expect: map[string]any{"lifecycle_version": uint64(2)},
@@ -81,7 +81,7 @@ func TestDeleteRowRendersExplicitColumnGuardForVersionlessTable(t *testing.T) {
 		t.Fatalf("versionless delete issued %d statements; want 1", len(calls))
 	}
 	text := strings.ToLower(calls[0].sql)
-	if !strings.HasPrefix(text, "delete from tasks") || !strings.Contains(text, "lifecycle_version = $") {
+	if !strings.HasPrefix(text, "delete from threads") || !strings.Contains(text, "lifecycle_version = $") {
 		t.Fatalf("versionless delete statement = %s", calls[0].sql)
 	}
 	if !argContainsNumber(calls[0].args, 2) {
@@ -177,13 +177,13 @@ func TestDeleteRowRefusesUnguardedOrAmbiguousWritesBeforeAnyStatement(t *testing
 		{
 			name:  "versionless delete without column guard",
 			scope: testProjectScope,
-			write: store.Write{Table: "tasks", ID: "task-1", Delete: true},
+			write: store.Write{Table: "threads", ID: "task-1", Delete: true},
 			want:  fault.InvalidInput,
 		},
 		{
 			name:  "versionless delete with expected version",
 			scope: testProjectScope,
-			write: store.Write{Table: "tasks", ID: "task-1", Delete: true, ExpectVersion: 2},
+			write: store.Write{Table: "threads", ID: "task-1", Delete: true, ExpectVersion: 2},
 			want:  fault.InvalidInput,
 		},
 		{

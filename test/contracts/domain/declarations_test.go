@@ -2,24 +2,24 @@ package domaincontract
 
 // The task cancellation reduction.
 //
-// The two task store writers (`task.question`/AskUnit and
-// `task.cancel`/CancelUnit) never write `executions.state=cancelled` directly:
+// The two task store writers (`thread.question`/AskUnit and
+// `thread.cancel`/CancelUnit) never write `executions.state=cancelled` directly:
 // that would bypass the Kernel reducer and leave no action rows, no
 // StopIntent, no cleanup and no lifecycle events. Both go through the Kernel
 // cancel reduction in ONE atomic receipt-first store unit, and the contract
 // declares the pieces a consumer can pin without a store:
 //
-//   - `task.AskUnit.Commit` and `task.CancelUnit.Commit` carry the Kernel
+//   - `thread.AskUnit.Commit` and `thread.CancelUnit.Commit` carry the Kernel
 //     cancel commit (`*flow.Commit`, JSON `commit,omitempty`) for a
 //     non-terminal current execution, and are nil when there is no execution
 //     to cancel or the predecessor is already terminal;
-//   - `task.ExecutionAggregateReader` is the consumer-owned scoped aggregate
+//   - `thread.ExecutionAggregateReader` is the consumer-owned scoped aggregate
 //     reader the task service uses to build `flow.CancelFact`:
 //
 //	Load(ctx context.Context, scope tenancy.Scope, id id.ExecutionID)
 //	    (kernel.Execution, error)
 //
-//   - `task.ValidateCancellationCommit` is the pure reference rule that
+//   - `thread.ValidateCancellationCommit` is the pure reference rule that
 //     refuses a unit whose declared execution version/identity disagrees with
 //     the aggregate, and refuses a live predecessor without a commit.
 //
@@ -35,8 +35,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/engine/flow"
@@ -50,7 +50,7 @@ var (
 	}
 	cancelAt = time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
 
-	cancelTask          = id.TaskID("task-1")
+	cancelTask          = id.ThreadID("task-1")
 	cancelExecution     = id.ExecutionID("execution-1")
 	cancelOtherExec     = id.ExecutionID("execution-2")
 	cancelContainer     = id.ActionID("action-container")
@@ -177,8 +177,8 @@ func TestTaskUnitsCarryCancellationCommit(t *testing.T) {
 		name  string
 		value any
 	}{
-		{name: "task.AskUnit", value: task.AskUnit{}},
-		{name: "task.CancelUnit", value: task.CancelUnit{}},
+		{name: "thread.AskUnit", value: thread.AskUnit{}},
+		{name: "thread.CancelUnit", value: thread.CancelUnit{}},
 	} {
 		field, ok := reflect.TypeOf(unit.value).FieldByName("Commit")
 		if !ok {
@@ -199,13 +199,13 @@ func TestTaskUnitsCarryCancellationCommit(t *testing.T) {
 // (not a lossy view) to build flow.CancelFact, and the port is declared in the
 // contract-owned ports.go.
 func TestTaskPortsDeclareExecutionAggregateReader(t *testing.T) {
-	readerType := reflect.TypeOf((*task.ExecutionAggregateReader)(nil)).Elem()
+	readerType := reflect.TypeOf((*thread.ExecutionAggregateReader)(nil)).Elem()
 	if readerType.Kind() != reflect.Interface {
-		t.Fatalf("task.ExecutionAggregateReader kind = %v; want an interface", readerType.Kind())
+		t.Fatalf("thread.ExecutionAggregateReader kind = %v; want an interface", readerType.Kind())
 	}
 	method, ok := readerType.MethodByName("Load")
 	if !ok {
-		t.Fatalf("task.ExecutionAggregateReader does not declare Load")
+		t.Fatalf("thread.ExecutionAggregateReader does not declare Load")
 	}
 	contextType := reflect.TypeOf((*context.Context)(nil)).Elem()
 	scopeType := reflect.TypeOf(tenancy.Scope{})
@@ -228,26 +228,26 @@ func TestTaskPortsDeclareExecutionAggregateReader(t *testing.T) {
 	}
 
 	// The declaration belongs to the contract-owned file, not an adapter file.
-	data, err := os.ReadFile(filepath.Join(repoRoot(t), "internal", "control", "task", "ports.go"))
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "internal", "control", "thread", "ports.go"))
 	if err != nil {
-		t.Fatalf("internal/control/task/ports.go is missing or unreadable: %v", err)
+		t.Fatalf("internal/control/thread/ports.go is missing or unreadable: %v", err)
 	}
 	text := string(data)
 	for _, needle := range []string{"type ExecutionAggregateReader interface", "Load(", "tenancy.Scope", "engine.Execution"} {
 		if !strings.Contains(text, needle) {
-			t.Errorf("internal/control/task/ports.go does not name %q", needle)
+			t.Errorf("internal/control/thread/ports.go does not name %q", needle)
 		}
 	}
 }
 
 // TestValidateCancellationCommitIsDeclaredInContractFile pins where the pure
-// rule lives: an `internal/control/task/contract_*.go` file. A validator hidden
+// rule lives: an `internal/control/thread/contract_*.go` file. A validator hidden
 // in an adapter file would not be a pinned contract declaration.
 func TestValidateCancellationCommitIsDeclaredInContractFile(t *testing.T) {
-	dir := filepath.Join(repoRoot(t), "internal", "control", "task")
+	dir := filepath.Join(repoRoot(t), "internal", "control", "thread")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		t.Fatalf("internal/control/task is missing or unreadable: %v", err)
+		t.Fatalf("internal/control/thread is missing or unreadable: %v", err)
 	}
 	declared := false
 	for _, entry := range entries {

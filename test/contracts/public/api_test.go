@@ -105,7 +105,7 @@
 //	  RefPrefix "kodema-checkpoint/"; RefVersion "v1"; MaxRefBytes 512
 //	  Ref string; ParseRef; (Ref).Version()
 //	  Reason missing/version_mismatch/corrupt/context_missing; RestoreError
-//	  Message{Role, Content}; Record{Version, TaskID, ExecutionID, Messages,
+//	  Message{Role, Content}; Record{Version, ThreadID, ExecutionID, Messages,
 //	          CreatedAt}; Validate; Store interface { Save; Restore }
 //
 //	internal/userland/skill (Markdown knowledge)
@@ -223,21 +223,30 @@ var wantRoutes = []wantRoute{
 	{"service.credential.rotate", api.MethodPost, "/api/v1/services/{service}/credentials/rotate"},
 	{"service.credential.revoke", api.MethodDelete, "/api/v1/services/{service}/credentials"},
 
-	{"task.create", api.MethodPost, "/api/v1/projects/{project}/tasks"},
-	{"task.read", api.MethodGet, "/api/v1/tasks/{task}"},
-	{"task.list", api.MethodGet, "/api/v1/projects/{project}/tasks"},
-	{"task.edit", api.MethodPatch, "/api/v1/tasks/{task}"},
-	{"task.comment", api.MethodPost, "/api/v1/tasks/{task}/comments"},
-	{"task.select_pipeline", api.MethodPut, "/api/v1/tasks/{task}/pipeline"},
-	{"task.start", api.MethodPost, "/api/v1/tasks/{task}/start"},
-	{"task.restart", api.MethodPost, "/api/v1/tasks/{task}/restart"},
-	{"task.create_and_start", api.MethodPost, "/api/v1/projects/{project}/tasks/create-and-start"},
-	{"task.ask", api.MethodPost, "/api/v1/tasks/{task}/ask"},
-	{"task.reply", api.MethodPost, "/api/v1/tasks/{task}/reply"},
-	{"task.cancel", api.MethodPost, "/api/v1/tasks/{task}/cancel"},
-	{"task.complete", api.MethodPost, "/api/v1/tasks/{task}/complete"},
-	{"task.history", api.MethodGet, "/api/v1/tasks/{task}/history"},
-	{"task.inbox", api.MethodGet, "/api/v1/projects/{project}/inbox"},
+	{"thread.create", api.MethodPost, "/api/v1/projects/{project}/threads"},
+	{"thread.read", api.MethodGet, "/api/v1/threads/{thread}"},
+	{"thread.list", api.MethodGet, "/api/v1/projects/{project}/threads"},
+	{"thread.edit", api.MethodPatch, "/api/v1/threads/{thread}"},
+	{"thread.comment", api.MethodPost, "/api/v1/threads/{thread}/comments"},
+	{"thread.select_pipeline", api.MethodPut, "/api/v1/threads/{thread}/pipeline"},
+	{"thread.start", api.MethodPost, "/api/v1/threads/{thread}/start"},
+	{"thread.restart", api.MethodPost, "/api/v1/threads/{thread}/restart"},
+	{"thread.create_and_start", api.MethodPost, "/api/v1/projects/{project}/threads/create-and-start"},
+	{"thread.ask", api.MethodPost, "/api/v1/threads/{thread}/ask"},
+	{"thread.reply", api.MethodPost, "/api/v1/threads/{thread}/reply"},
+	{"thread.cancel", api.MethodPost, "/api/v1/threads/{thread}/cancel"},
+	{"thread.complete", api.MethodPost, "/api/v1/threads/{thread}/complete"},
+	{"thread.history", api.MethodGet, "/api/v1/threads/{thread}/history"},
+	{"thread.inbox", api.MethodGet, "/api/v1/projects/{project}/inbox"},
+
+	{"turn.list", api.MethodGet, "/api/v1/threads/{thread}/turns"},
+	{"turn.read", api.MethodGet, "/api/v1/turns/{turn}"},
+	{"turn.claim", api.MethodPost, "/api/v1/turns/{turn}/claim"},
+	{"turn.heartbeat", api.MethodPost, "/api/v1/turns/{turn}/heartbeat"},
+	{"turn.complete", api.MethodPost, "/api/v1/turns/{turn}/complete"},
+	{"turn.fail", api.MethodPost, "/api/v1/turns/{turn}/fail"},
+	{"turn.cancel", api.MethodPost, "/api/v1/turns/{turn}/cancel"},
+	{"turn.control", api.MethodPost, "/api/v1/turns/{turn}/control"},
 
 	{"execution.inspect", api.MethodGet, "/api/v1/executions/{execution}"},
 	{"execution.list", api.MethodGet, "/api/v1/projects/{project}/executions"},
@@ -271,8 +280,8 @@ type fixedRoute struct {
 var fixedRoutes = []fixedRoute{
 	{"execution.action.outputs", api.MethodPut, "/api/v1/executions/{execution}/actions/{action}/outputs"},
 	{"execution.request.resolve", api.MethodPost, "/api/v1/executions/{execution}/actions/{action}/resolve"},
-	{"task.ask", api.MethodPost, "/api/v1/tasks/{task}/ask"},
-	{"task.reply", api.MethodPost, "/api/v1/tasks/{task}/reply"},
+	{"thread.ask", api.MethodPost, "/api/v1/threads/{thread}/ask"},
+	{"thread.reply", api.MethodPost, "/api/v1/threads/{thread}/reply"},
 	{"actor.verify", api.MethodPost, "/api/v1/verify"},
 	{"execution.inspect", api.MethodGet, "/api/v1/executions/{execution}"},
 }
@@ -282,8 +291,8 @@ var fixedRoutes = []fixedRoute{
 // invented operation, and the registry schema names.
 func TestRouteInventoryAndOperationParity(t *testing.T) {
 	operations := authorize.Operations()
-	if len(operations) != 66 {
-		t.Fatalf("the operation registry has %d operations; the public contract pins 66", len(operations))
+	if len(operations) != 74 {
+		t.Fatalf("the operation registry has %d operations; the public contract pins 74", len(operations))
 	}
 	if len(wantRoutes) != len(operations) {
 		t.Fatalf("pinned route table has %d rows; the registry has %d operations", len(wantRoutes), len(operations))
@@ -339,7 +348,7 @@ func TestRouteInventoryAndOperationParity(t *testing.T) {
 		}
 	}
 
-	if _, ok := api.LookupRoute("task.create"); !ok {
+	if _, ok := api.LookupRoute("thread.create"); !ok {
 		t.Fatal("LookupRoute refused a registered operation")
 	}
 	for _, unknown := range []string{"", "task.unknown", "git.ref.update", "artifact.register"} {
@@ -354,8 +363,8 @@ func TestRouteInventoryAndOperationParity(t *testing.T) {
 func TestRoutePathsAndFixedEndpoints(t *testing.T) {
 	allowedParams := map[string]bool{
 		"tenant": true, "project": true, "principal": true, "binding": true,
-		"pipeline": true, "secret": true, "service": true, "task": true,
-		"execution": true, "action": true, "model": true, "tool": true,
+		"pipeline": true, "secret": true, "service": true, "thread": true,
+		"turn": true, "execution": true, "action": true, "model": true, "tool": true,
 		"key": true,
 	}
 	seen := make(map[string]bool, len(wantRoutes))
@@ -433,15 +442,15 @@ func TestRouteMatch(t *testing.T) {
 		method api.Method
 		path   string
 	}{
-		{api.MethodGet, "/api/v1/tasks/t-1/"},
-		{api.MethodGet, "/api/v1/tasks/t-1?limit=1"},
-		{api.MethodGet, "/api/v1/tasks/t-1/history/extra"},
+		{api.MethodGet, "/api/v1/threads/t-1/"},
+		{api.MethodGet, "/api/v1/threads/t-1?limit=1"},
+		{api.MethodGet, "/api/v1/threads/t-1/history/extra"},
 		{api.MethodGet, "/api/v1/unknown"},
-		{api.Method("TRACE"), "/api/v1/tasks/t-1"},
-		{api.MethodDelete, "/api/v1/tasks/t-1"},
+		{api.Method("TRACE"), "/api/v1/threads/t-1"},
+		{api.MethodDelete, "/api/v1/threads/t-1"},
 		{api.MethodGet, ""},
-		{api.MethodGet, "/v1/tasks/t-1"},
-		{api.MethodGet, "api/v1/tasks/t-1"},
+		{api.MethodGet, "/v1/threads/t-1"},
+		{api.MethodGet, "api/v1/threads/t-1"},
 	}
 	for _, testCase := range cases {
 		if route, params, ok := api.Match(testCase.method, testCase.path); ok {
@@ -450,9 +459,9 @@ func TestRouteMatch(t *testing.T) {
 	}
 
 	// A literal segment is not captured as a parameter of a different route.
-	route, params, ok := api.Match(api.MethodPost, "/api/v1/projects/proj-1/tasks/create-and-start")
-	if !ok || route.Operation != "task.create_and_start" {
-		t.Fatalf("Match(create-and-start) = %q %v %v; want task.create_and_start", route.Operation, params, ok)
+	route, params, ok := api.Match(api.MethodPost, "/api/v1/projects/proj-1/threads/create-and-start")
+	if !ok || route.Operation != "thread.create_and_start" {
+		t.Fatalf("Match(create-and-start) = %q %v %v; want thread.create_and_start", route.Operation, params, ok)
 	}
 	if !reflect.DeepEqual(params, map[string]string{"project": "proj-1"}) {
 		t.Fatalf("create-and-start params = %v; want only project", params)
@@ -611,8 +620,8 @@ func TestMCPOperationMapping(t *testing.T) {
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task.unknown"}}`,
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"git.ref.update"}}`,
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{}}`,
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task.read","arguments":[]}}`,
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task.read","extra":true}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"thread.read","arguments":[]}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"thread.read","extra":true}}`,
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","unknown":true}`,
 		`{"jsonrpc":"2.0","method":"tools/list"}`,
 		`{"jsonrpc":"2.0","id":null,"method":"tools/list"}`,
@@ -768,7 +777,7 @@ func TestMCPHandshakeAndResult(t *testing.T) {
 	}
 
 	toolsResult := api.Result{
-		Operation: "task.read",
+		Operation: "thread.read",
 		Body:      json.RawMessage(`{"id":"task-1"}`),
 		Replayed:  true,
 	}
@@ -848,18 +857,18 @@ func TestMCPHandshakeAndResult(t *testing.T) {
 	}
 
 	// Flat top-level arguments decode into the canonical Request envelope.
-	flatReq, err := api.DecodeMCPOperationArguments("task_read", []byte(`{"task_id":"task-1"}`))
+	flatReq, err := api.DecodeMCPOperationArguments("thread_read", []byte(`{"thread_id":"task-1"}`))
 	if err != nil {
 		t.Fatalf("DecodeMCPOperationArguments(flat): %v", err)
 	}
-	var flatInput api.TaskReadRequest
-	if err := json.Unmarshal(flatReq.Input, &flatInput); err != nil || flatInput.TaskID != "task-1" {
-		t.Fatalf("flat input = %s (%v); want task_id=task-1", string(flatReq.Input), err)
+	var flatInput api.ThreadReadRequest
+	if err := json.Unmarshal(flatReq.Input, &flatInput); err != nil || flatInput.ThreadID != "task-1" {
+		t.Fatalf("flat input = %s (%v); want thread_id=task-1", string(flatReq.Input), err)
 	}
-	if _, err := api.DecodeMCPOperationArguments("task_read", []byte(`{"task_id":"task-1","unknown":true}`)); err == nil {
+	if _, err := api.DecodeMCPOperationArguments("thread_read", []byte(`{"thread_id":"task-1","unknown":true}`)); err == nil {
 		t.Fatal("DecodeMCPOperationArguments accepted unknown flat field")
 	}
-	if _, err := api.DecodeMCPOperationArguments("task_read", []byte(`{"input":{"task_id":"task-1"},"task_id":"task-2"}`)); err == nil {
+	if _, err := api.DecodeMCPOperationArguments("thread_read", []byte(`{"input":{"thread_id":"task-1"},"thread_id":"task-2"}`)); err == nil {
 		t.Fatal("DecodeMCPOperationArguments accepted mixed wrapped and flat fields")
 	}
 
@@ -936,9 +945,9 @@ var _ api.Handler = (*recordingHandler)(nil)
 // TestSchemaConsumersCompileWithFakeHandler pins the shared handler boundary:
 // one invocation type, a registered operation, and a validated result.
 func TestSchemaConsumersCompileWithFakeHandler(t *testing.T) {
-	handler := &recordingHandler{result: api.Result{Operation: "task.read", Body: json.RawMessage(`{"id":"task-1"}`)}}
+	handler := &recordingHandler{result: api.Result{Operation: "thread.read", Body: json.RawMessage(`{"id":"task-1"}`)}}
 	invocation := api.Invocation{
-		Operation: "task.read",
+		Operation: "thread.read",
 		Request:   api.Request{Input: json.RawMessage(`{"id":"task-1"}`)},
 	}
 	if err := invocation.Validate(); err != nil {
@@ -948,11 +957,11 @@ func TestSchemaConsumersCompileWithFakeHandler(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fake handler: %v", err)
 	}
-	if len(handler.calls) != 1 || handler.calls[0].Operation != "task.read" {
-		t.Fatalf("handler calls = %+v; want one task.read", handler.calls)
+	if len(handler.calls) != 1 || handler.calls[0].Operation != "thread.read" {
+		t.Fatalf("handler calls = %+v; want one thread.read", handler.calls)
 	}
-	if result.Operation != "task.read" {
-		t.Fatalf("result operation = %q; want task.read", result.Operation)
+	if result.Operation != "thread.read" {
+		t.Fatalf("result operation = %q; want thread.read", result.Operation)
 	}
 	if err := result.Validate(); err != nil {
 		t.Errorf("valid result refused: %v", err)
@@ -961,7 +970,7 @@ func TestSchemaConsumersCompileWithFakeHandler(t *testing.T) {
 	if err := (api.Invocation{Operation: "task.unknown"}).Validate(); err == nil {
 		t.Error("Invocation.Validate accepted an unknown operation")
 	}
-	if err := (api.Invocation{Operation: "task.read", Request: api.Request{ExpectedVersion: uint64Pointer(0)}}).Validate(); err == nil {
+	if err := (api.Invocation{Operation: "thread.read", Request: api.Request{ExpectedVersion: uint64Pointer(0)}}).Validate(); err == nil {
 		t.Error("Invocation.Validate accepted expected_version 0")
 	}
 }

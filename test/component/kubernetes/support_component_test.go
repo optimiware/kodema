@@ -264,7 +264,7 @@ func workloadRequest(
 	credential string,
 ) reconcile.PrepareRequest {
 	req := runtimesupport.StandardPrepareRequest(identity, workspaceID, workloadImage, commands)
-	req.TaskID = ""
+	req.ThreadID = ""
 	req.Container.Env = nil
 	req.Container.Secrets = nil
 	req.Secrets = nil

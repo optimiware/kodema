@@ -26,7 +26,7 @@ import (
 type emailAppHandler struct {
 	mu          sync.Mutex
 	invocations []api.Invocation
-	requests    []api.TaskCreateAndStartRequest
+	requests    []api.ThreadCreateAndStartRequest
 	committed   api.Result
 }
 
@@ -39,7 +39,7 @@ func (handler *emailAppHandler) Invoke(_ context.Context, invocation api.Invocat
 	if err != nil {
 		return api.Result{}, err
 	}
-	request, ok := decoded.(api.TaskCreateAndStartRequest)
+	request, ok := decoded.(api.ThreadCreateAndStartRequest)
 	if !ok {
 		return api.Result{}, fmt.Errorf("request decoded as %T", decoded)
 	}
@@ -50,8 +50,8 @@ func (handler *emailAppHandler) Invoke(_ context.Context, invocation api.Invocat
 	if handler.committed.Operation != "" {
 		return handler.committed, nil
 	}
-	body, err := codec.EncodeResult(api.TaskCreateAndStartResult{
-		TaskID:           "task-app-1",
+	body, err := codec.EncodeResult(api.ThreadCreateAndStartResult{
+		ThreadID:         "task-app-1",
 		ExecutionID:      "execution-app-1",
 		LifecycleVersion: 1,
 	})
@@ -62,10 +62,10 @@ func (handler *emailAppHandler) Invoke(_ context.Context, invocation api.Invocat
 	return handler.committed, nil
 }
 
-func (handler *emailAppHandler) recorded() ([]api.Invocation, []api.TaskCreateAndStartRequest) {
+func (handler *emailAppHandler) recorded() ([]api.Invocation, []api.ThreadCreateAndStartRequest) {
 	handler.mu.Lock()
 	defer handler.mu.Unlock()
-	return append([]api.Invocation(nil), handler.invocations...), append([]api.TaskCreateAndStartRequest(nil), handler.requests...)
+	return append([]api.Invocation(nil), handler.invocations...), append([]api.ThreadCreateAndStartRequest(nil), handler.requests...)
 }
 
 func emailOperationCodec(operation string) (api.OperationCodec, bool) {
@@ -112,20 +112,20 @@ func TestRunEmailIntakeCreatesAndStartsThroughThePublicHandler(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunEmailIntake: %v", err)
 	}
-	if result.TaskID == "" || result.ExecutionID == "" || result.MessageID != "app-intake@example.test" {
+	if result.ThreadID == "" || result.ExecutionID == "" || result.MessageID != "app-intake@example.test" {
 		t.Fatalf("result = %+v; want the intake identities", result)
 	}
 	invocations, requests := handler.recorded()
 	if len(invocations) != 1 {
 		t.Fatalf("public invocations = %d; want exactly one", len(invocations))
 	}
-	if invocations[0].Operation != "task.create_and_start" {
-		t.Fatalf("operation = %q; want task.create_and_start", invocations[0].Operation)
+	if invocations[0].Operation != "thread.create_and_start" {
+		t.Fatalf("operation = %q; want thread.create_and_start", invocations[0].Operation)
 	}
 	if requests[0].ProjectID != "project-app" || requests[0].PipelineID != "pipeline-app" {
 		t.Fatalf("request = %+v; want the trusted project and pipeline", requests[0])
 	}
-	if result.TaskID != "task-app-1" || result.ExecutionID != "execution-app-1" {
+	if result.ThreadID != "task-app-1" || result.ExecutionID != "execution-app-1" {
 		t.Fatalf("result = %+v; want the committed public result", result)
 	}
 

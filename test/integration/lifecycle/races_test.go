@@ -1056,7 +1056,7 @@ func testResolveHeldPastDeadline(t *testing.T, harness *factory.Harness) {
 	assertExecutionResourcesReleased(t, harness, executionID)
 }
 
-// TestRaceAskCancel races task.ask against task.cancel at the same task
+// TestRaceAskCancel races thread.ask against thread.cancel at the same task
 // lifecycle version, in both explicit orders. Each order runs twice: the
 // sequential order keeps the original stale-loser coverage, and the contested
 // order proves both commits queue at the same database row before either can
@@ -1083,7 +1083,7 @@ func TestRaceAskCancel(t *testing.T) {
 // raceTask is one open task whose current execution is a running blocking
 // workload.
 type raceTask struct {
-	taskID      string
+	threadID    string
 	pipelineID  string
 	executionID string
 	container   string
@@ -1095,24 +1095,24 @@ type raceTask struct {
 func startRaceTask(t *testing.T, harness *factory.Harness, name, key string) raceTask {
 	t.Helper()
 	applied := applyRaceBlockingPipeline(t, harness, name)
-	created := harness.MustREST(harness.ProjectToken, "task.create", api.TaskCreateRequest{
+	created := harness.MustREST(harness.ProjectToken, "thread.create", api.ThreadCreateRequest{
 		ProjectID:  factory.ProjectID,
 		Title:      name,
 		PipelineID: applied.PipelineID,
 	}, nil, "create-"+key)
-	var task api.TaskCreateResult
+	var task api.ThreadCreateResult
 	harness.Decode(created, &task)
-	started := harness.MustREST(harness.ProjectToken, "task.start", api.TaskStartRequest{
-		TaskID: task.TaskID,
+	started := harness.MustREST(harness.ProjectToken, "thread.start", api.ThreadStartRequest{
+		ThreadID: task.ThreadID,
 	}, &task.LifecycleVersion, "start-"+key)
-	var execution api.TaskStartResult
+	var execution api.ThreadStartResult
 	harness.Decode(started, &execution)
 	container, token := waitBlockingWorkload(t, harness, execution.ExecutionID)
 	// Prove the task is readable before the race starts; the race tests take
 	// their expected lifecycle version from a fresh read under the hold.
-	raceReadTask(t, harness, task.TaskID)
+	raceReadTask(t, harness, task.ThreadID)
 	return raceTask{
-		taskID:      task.TaskID,
+		threadID:    task.ThreadID,
 		pipelineID:  applied.PipelineID,
 		executionID: execution.ExecutionID,
 		container:   container,
@@ -1121,9 +1121,9 @@ func startRaceTask(t *testing.T, harness *factory.Harness, name, key string) rac
 }
 
 // raceReadTask reads one task through the public API with the project token.
-func raceReadTask(t *testing.T, harness *factory.Harness, taskID string) api.TaskReadResult {
+func raceReadTask(t *testing.T, harness *factory.Harness, threadID string) api.ThreadReadResult {
 	t.Helper()
-	return readTask(t, harness, harness.ProjectToken, taskID)
+	return readTask(t, harness, harness.ProjectToken, threadID)
 }
 
 // testAskFirst holds the task row, queues the ask behind the hold, releases it
@@ -1133,21 +1133,21 @@ func testAskFirst(t *testing.T, harness *factory.Harness) {
 	task := startRaceTask(t, harness, "race-ask-first", "race-ask-first")
 	requireExecutionCredentialMaterial(t, harness, task.executionID, false, "running predecessor before ask")
 
-	hold, err := harness.HoldTaskRow(ctx, task.taskID)
+	hold, err := harness.HoldTaskRow(ctx, task.threadID)
 	if err != nil {
 		t.Fatalf("hold task row: %v", err)
 	}
-	before := raceReadTask(t, harness, task.taskID)
-	call := invokeAsync(t, harness, harness.ProjectToken, "task.ask", api.TaskAskRequest{
-		TaskID:     task.taskID,
+	before := raceReadTask(t, harness, task.threadID)
+	call := invokeAsync(t, harness, harness.ProjectToken, "thread.ask", api.ThreadAskRequest{
+		ThreadID:   task.threadID,
 		Question:   "Which artifact should be promoted?",
 		Assignment: "role/reviewer",
 	}, &before.LifecycleVersion, "race-ask-first")
-	askBlocked, err := harness.WaitForBlockedStatement(ctx, hold, "tasks", raceHoldTimeout)
+	askBlocked, err := harness.WaitForBlockedStatement(ctx, hold, "threads", raceHoldTimeout)
 	if err != nil {
 		t.Fatalf("ask did not queue behind the hold: %v", err)
 	}
-	requireQueuedRowLock(t, askBlocked, "tasks", "ask")
+	requireQueuedRowLock(t, askBlocked, "threads", "ask")
 	t.Logf("ask commit queued behind the hold: pid=%d wait=%s/%s query=%q",
 		askBlocked.PID, askBlocked.WaitEventType, askBlocked.WaitEvent, askBlocked.Query)
 	if err := hold.Release(ctx); err != nil {
@@ -1155,15 +1155,15 @@ func testAskFirst(t *testing.T, harness *factory.Harness) {
 	}
 	outcome := awaitInvocation(t, call, 2*time.Minute, "ask")
 	requireInvocationSuccess(t, outcome, "ask")
-	var asked api.TaskAskResult
+	var asked api.ThreadAskResult
 	harness.Decode(outcome.result, &asked)
 	if asked.LifecycleVersion <= before.LifecycleVersion || asked.QuestionVersion == 0 {
 		t.Fatalf("ask result = %+v; want an advanced lifecycle and a question version", asked)
 	}
 
 	// The loser cancel carries the pre-ask lifecycle version.
-	_, publicError, err := harness.Invoke(ctx, harness.ProjectToken, "task.cancel", api.TaskCancelRequest{
-		TaskID: task.taskID,
+	_, publicError, err := harness.Invoke(ctx, harness.ProjectToken, "thread.cancel", api.ThreadCancelRequest{
+		ThreadID: task.threadID,
 	}, &before.LifecycleVersion, "race-ask-first-cancel")
 	if err != nil {
 		t.Fatalf("loser cancel transport: %v", err)
@@ -1172,7 +1172,7 @@ func testAskFirst(t *testing.T, harness *factory.Harness) {
 		t.Fatalf("loser cancel code = %q; want %q", publicError.Code, api.CodeVersionConflict)
 	}
 
-	waiting := raceReadTask(t, harness, task.taskID)
+	waiting := raceReadTask(t, harness, task.threadID)
 	if waiting.State != "waiting" {
 		t.Fatalf("task state after ask = %q; want waiting", waiting.State)
 	}
@@ -1191,8 +1191,8 @@ func testAskFirst(t *testing.T, harness *factory.Harness) {
 	requireExecutionCredentialMaterial(t, harness, task.executionID, true, "cancelled predecessor")
 	raceReceiptCount(t, harness, "race-ask-first", 1, "ask")
 	raceReceiptCount(t, harness, "race-ask-first-cancel", 0, "loser cancel")
-	requireSubjectEventCount(t, harness, "task.question", task.taskID, 1)
-	requireSubjectEventCount(t, harness, "task.cancelled", task.taskID, 0)
+	requireSubjectEventCount(t, harness, "thread.question", task.threadID, 1)
+	requireSubjectEventCount(t, harness, "thread.cancelled", task.threadID, 0)
 	requireSingleTerminalEvent(t, harness, task.executionID, "execution.cancelled")
 	assertExecutionResourcesReleased(t, harness, task.executionID)
 }
@@ -1205,19 +1205,19 @@ func testCancelTaskFirst(t *testing.T, harness *factory.Harness) {
 	task := startRaceTask(t, harness, "race-cancel-task-first", "race-cancel-task-first")
 	requireExecutionCredentialMaterial(t, harness, task.executionID, false, "running predecessor before cancel")
 
-	hold, err := harness.HoldTaskRow(ctx, task.taskID)
+	hold, err := harness.HoldTaskRow(ctx, task.threadID)
 	if err != nil {
 		t.Fatalf("hold task row: %v", err)
 	}
-	before := raceReadTask(t, harness, task.taskID)
-	call := invokeAsync(t, harness, harness.ProjectToken, "task.cancel", api.TaskCancelRequest{
-		TaskID: task.taskID,
+	before := raceReadTask(t, harness, task.threadID)
+	call := invokeAsync(t, harness, harness.ProjectToken, "thread.cancel", api.ThreadCancelRequest{
+		ThreadID: task.threadID,
 	}, &before.LifecycleVersion, "race-cancel-task-first")
-	cancelBlocked, err := harness.WaitForBlockedStatement(ctx, hold, "tasks", raceHoldTimeout)
+	cancelBlocked, err := harness.WaitForBlockedStatement(ctx, hold, "threads", raceHoldTimeout)
 	if err != nil {
 		t.Fatalf("cancel did not queue behind the hold: %v", err)
 	}
-	requireQueuedRowLock(t, cancelBlocked, "tasks", "cancel")
+	requireQueuedRowLock(t, cancelBlocked, "threads", "cancel")
 	t.Logf("cancel commit queued behind the hold: pid=%d wait=%s/%s query=%q",
 		cancelBlocked.PID, cancelBlocked.WaitEventType, cancelBlocked.WaitEvent, cancelBlocked.Query)
 	if err := hold.Release(ctx); err != nil {
@@ -1225,14 +1225,14 @@ func testCancelTaskFirst(t *testing.T, harness *factory.Harness) {
 	}
 	outcome := awaitInvocation(t, call, 2*time.Minute, "cancel")
 	requireInvocationSuccess(t, outcome, "cancel")
-	var cancelled api.TaskCancelResult
+	var cancelled api.ThreadCancelResult
 	harness.Decode(outcome.result, &cancelled)
 	if cancelled.LifecycleVersion <= before.LifecycleVersion {
 		t.Fatalf("cancel lifecycle version = %d; want > %d", cancelled.LifecycleVersion, before.LifecycleVersion)
 	}
 
-	_, publicError, err := harness.Invoke(ctx, harness.ProjectToken, "task.ask", api.TaskAskRequest{
-		TaskID:     task.taskID,
+	_, publicError, err := harness.Invoke(ctx, harness.ProjectToken, "thread.ask", api.ThreadAskRequest{
+		ThreadID:   task.threadID,
 		Question:   "Which artifact should be promoted?",
 		Assignment: "role/reviewer",
 	}, &before.LifecycleVersion, "race-cancel-task-first-ask")
@@ -1243,7 +1243,7 @@ func testCancelTaskFirst(t *testing.T, harness *factory.Harness) {
 		t.Fatalf("loser ask code = %q; want %q", publicError.Code, api.CodeVersionConflict)
 	}
 
-	closed := raceReadTask(t, harness, task.taskID)
+	closed := raceReadTask(t, harness, task.threadID)
 	if closed.State != "cancelled" {
 		t.Fatalf("task state after cancel = %q; want cancelled", closed.State)
 	}
@@ -1258,8 +1258,8 @@ func testCancelTaskFirst(t *testing.T, harness *factory.Harness) {
 	requireExecutionCredentialMaterial(t, harness, task.executionID, true, "cancelled predecessor")
 	raceReceiptCount(t, harness, "race-cancel-task-first", 1, "cancel")
 	raceReceiptCount(t, harness, "race-cancel-task-first-ask", 0, "loser ask")
-	requireSubjectEventCount(t, harness, "task.question", task.taskID, 0)
-	requireSubjectEventCount(t, harness, "task.cancelled", task.taskID, 1)
+	requireSubjectEventCount(t, harness, "thread.question", task.threadID, 0)
+	requireSubjectEventCount(t, harness, "thread.cancelled", task.threadID, 1)
 	requireSingleTerminalEvent(t, harness, task.executionID, "execution.cancelled")
 	assertExecutionResourcesReleased(t, harness, task.executionID)
 }
@@ -1276,38 +1276,38 @@ func testAskFirstContested(t *testing.T, harness *factory.Harness) {
 	waitWorkloadObservation(t, harness, task.executionID)
 	requireExecutionCredentialMaterial(t, harness, task.executionID, false, "running predecessor before ask")
 
-	hold, err := harness.HoldTaskRow(ctx, task.taskID)
+	hold, err := harness.HoldTaskRow(ctx, task.threadID)
 	if err != nil {
 		t.Fatalf("hold task row: %v", err)
 	}
-	requireNoBlockedStatements(t, harness, hold, "tasks", "ask-first contested")
-	before := raceReadTask(t, harness, task.taskID)
-	winner := invokeAsync(t, harness, harness.ProjectToken, "task.ask", api.TaskAskRequest{
-		TaskID:     task.taskID,
+	requireNoBlockedStatements(t, harness, hold, "threads", "ask-first contested")
+	before := raceReadTask(t, harness, task.threadID)
+	winner := invokeAsync(t, harness, harness.ProjectToken, "thread.ask", api.ThreadAskRequest{
+		ThreadID:   task.threadID,
 		Question:   "Which artifact should be promoted?",
 		Assignment: "role/reviewer",
 	}, &before.LifecycleVersion, "race-ask-first-contested")
-	winnerBlocked, err := harness.WaitForBlockedStatement(ctx, hold, "tasks", raceContentionTimeout)
+	winnerBlocked, err := harness.WaitForBlockedStatement(ctx, hold, "threads", raceContentionTimeout)
 	if err != nil {
 		t.Fatalf("ask winner did not queue behind the hold: %v", err)
 	}
-	requireQueuedRowLock(t, winnerBlocked, "tasks", "ask winner")
+	requireQueuedRowLock(t, winnerBlocked, "threads", "ask winner")
 
 	// A different principal performs the loser cancel, so its authority
 	// membership pins are distinct rows and cannot serialize it ahead of the
 	// task row the race targets.
-	loser := invokeAsync(t, harness, harness.OperatorToken, "task.cancel", api.TaskCancelRequest{
-		TaskID: task.taskID,
+	loser := invokeAsync(t, harness, harness.OperatorToken, "thread.cancel", api.ThreadCancelRequest{
+		ThreadID: task.threadID,
 	}, &before.LifecycleVersion, "race-ask-first-contested-cancel")
-	waiters := awaitContention(t, ctx, harness, hold, "tasks", 2, loser, "cancel loser")
-	requireContendingWaiters(t, waiters, hold, winnerBlocked, "tasks", "ask winner", "cancel loser")
+	waiters := awaitContention(t, ctx, harness, hold, "threads", 2, loser, "cancel loser")
+	requireContendingWaiters(t, waiters, hold, winnerBlocked, "threads", "ask winner", "cancel loser")
 
 	if err := hold.Release(ctx); err != nil {
 		t.Fatalf("release ask-first contested hold: %v", err)
 	}
 	winnerOutcome := awaitInvocation(t, winner, 2*time.Minute, "ask winner")
 	requireInvocationSuccess(t, winnerOutcome, "ask winner")
-	var asked api.TaskAskResult
+	var asked api.ThreadAskResult
 	harness.Decode(winnerOutcome.result, &asked)
 	if asked.LifecycleVersion <= before.LifecycleVersion || asked.QuestionVersion == 0 {
 		t.Fatalf("ask result = %+v; want an advanced lifecycle and a question version", asked)
@@ -1315,7 +1315,7 @@ func testAskFirstContested(t *testing.T, harness *factory.Harness) {
 	loserOutcome := awaitInvocation(t, loser, 2*time.Minute, "cancel loser")
 	requireStoreVersionConflict(t, loserOutcome, "cancel loser")
 
-	waiting := raceReadTask(t, harness, task.taskID)
+	waiting := raceReadTask(t, harness, task.threadID)
 	if waiting.State != "waiting" {
 		t.Fatalf("task state after ask = %q; want waiting", waiting.State)
 	}
@@ -1333,8 +1333,8 @@ func testAskFirstContested(t *testing.T, harness *factory.Harness) {
 	requireExecutionCredentialMaterial(t, harness, task.executionID, true, "cancelled predecessor")
 	raceReceiptCount(t, harness, "race-ask-first-contested", 1, "ask")
 	raceReceiptCount(t, harness, "race-ask-first-contested-cancel", 0, "loser cancel")
-	requireSubjectEventCount(t, harness, "task.question", task.taskID, 1)
-	requireSubjectEventCount(t, harness, "task.cancelled", task.taskID, 0)
+	requireSubjectEventCount(t, harness, "thread.question", task.threadID, 1)
+	requireSubjectEventCount(t, harness, "thread.cancelled", task.threadID, 0)
 	requireSingleTerminalEvent(t, harness, task.executionID, "execution.cancelled")
 	assertExecutionResourcesReleased(t, harness, task.executionID)
 }
@@ -1351,35 +1351,35 @@ func testCancelTaskFirstContested(t *testing.T, harness *factory.Harness) {
 	waitWorkloadObservation(t, harness, task.executionID)
 	requireExecutionCredentialMaterial(t, harness, task.executionID, false, "running predecessor before cancel")
 
-	hold, err := harness.HoldTaskRow(ctx, task.taskID)
+	hold, err := harness.HoldTaskRow(ctx, task.threadID)
 	if err != nil {
 		t.Fatalf("hold task row: %v", err)
 	}
-	requireNoBlockedStatements(t, harness, hold, "tasks", "cancel-first contested")
-	before := raceReadTask(t, harness, task.taskID)
-	winner := invokeAsync(t, harness, harness.OperatorToken, "task.cancel", api.TaskCancelRequest{
-		TaskID: task.taskID,
+	requireNoBlockedStatements(t, harness, hold, "threads", "cancel-first contested")
+	before := raceReadTask(t, harness, task.threadID)
+	winner := invokeAsync(t, harness, harness.OperatorToken, "thread.cancel", api.ThreadCancelRequest{
+		ThreadID: task.threadID,
 	}, &before.LifecycleVersion, "race-cancel-task-first-contested")
-	winnerBlocked, err := harness.WaitForBlockedStatement(ctx, hold, "tasks", raceContentionTimeout)
+	winnerBlocked, err := harness.WaitForBlockedStatement(ctx, hold, "threads", raceContentionTimeout)
 	if err != nil {
 		t.Fatalf("cancel winner did not queue behind the hold: %v", err)
 	}
-	requireQueuedRowLock(t, winnerBlocked, "tasks", "cancel winner")
+	requireQueuedRowLock(t, winnerBlocked, "threads", "cancel winner")
 
-	loser := invokeAsync(t, harness, harness.ProjectToken, "task.ask", api.TaskAskRequest{
-		TaskID:     task.taskID,
+	loser := invokeAsync(t, harness, harness.ProjectToken, "thread.ask", api.ThreadAskRequest{
+		ThreadID:   task.threadID,
 		Question:   "Which artifact should be promoted?",
 		Assignment: "role/reviewer",
 	}, &before.LifecycleVersion, "race-cancel-task-first-contested-ask")
-	waiters := awaitContention(t, ctx, harness, hold, "tasks", 2, loser, "ask loser")
-	requireContendingWaiters(t, waiters, hold, winnerBlocked, "tasks", "cancel winner", "ask loser")
+	waiters := awaitContention(t, ctx, harness, hold, "threads", 2, loser, "ask loser")
+	requireContendingWaiters(t, waiters, hold, winnerBlocked, "threads", "cancel winner", "ask loser")
 
 	if err := hold.Release(ctx); err != nil {
 		t.Fatalf("release cancel-first contested hold: %v", err)
 	}
 	winnerOutcome := awaitInvocation(t, winner, 2*time.Minute, "cancel winner")
 	requireInvocationSuccess(t, winnerOutcome, "cancel winner")
-	var cancelled api.TaskCancelResult
+	var cancelled api.ThreadCancelResult
 	harness.Decode(winnerOutcome.result, &cancelled)
 	if cancelled.LifecycleVersion <= before.LifecycleVersion {
 		t.Fatalf("cancel lifecycle version = %d; want > %d", cancelled.LifecycleVersion, before.LifecycleVersion)
@@ -1387,7 +1387,7 @@ func testCancelTaskFirstContested(t *testing.T, harness *factory.Harness) {
 	loserOutcome := awaitInvocation(t, loser, 2*time.Minute, "ask loser")
 	requireStoreVersionConflict(t, loserOutcome, "ask loser")
 
-	closed := raceReadTask(t, harness, task.taskID)
+	closed := raceReadTask(t, harness, task.threadID)
 	if closed.State != "cancelled" {
 		t.Fatalf("task state after cancel = %q; want cancelled", closed.State)
 	}
@@ -1402,8 +1402,8 @@ func testCancelTaskFirstContested(t *testing.T, harness *factory.Harness) {
 	requireExecutionCredentialMaterial(t, harness, task.executionID, true, "cancelled predecessor")
 	raceReceiptCount(t, harness, "race-cancel-task-first-contested", 1, "cancel")
 	raceReceiptCount(t, harness, "race-cancel-task-first-contested-ask", 0, "loser ask")
-	requireSubjectEventCount(t, harness, "task.question", task.taskID, 0)
-	requireSubjectEventCount(t, harness, "task.cancelled", task.taskID, 1)
+	requireSubjectEventCount(t, harness, "thread.question", task.threadID, 0)
+	requireSubjectEventCount(t, harness, "thread.cancelled", task.threadID, 1)
 	requireSingleTerminalEvent(t, harness, task.executionID, "execution.cancelled")
 	assertExecutionResourcesReleased(t, harness, task.executionID)
 }

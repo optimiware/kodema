@@ -20,7 +20,7 @@
 //
 //	// Environment merges the already action-precedence-merged literal
 //	// container environment with the reserved execution context in the order
-//	// KODEMA_URL, KODEMA_EXECUTION, KODEMA_ACTION, then KODEMA_TASK only when
+//	// KODEMA_URL, KODEMA_EXECUTION, KODEMA_ACTION, then KODEMA_THREAD only when
 //	// the request has a task id. It never emits the credential or a secret
 //	// value and refuses a literal environment name that shadows reserved
 //	// context.
@@ -31,8 +31,8 @@
 //   - File bytes are exact: no newline is appended and no string is
 //     reinterpreted. Inputs materialize at /kodema/inputs/<key>, earlier
 //     succeeded outputs at /kodema/outputs/<action>/<key>, the task
-//     conversation at /kodema/task.json, and optional task specification files
-//     under /kodema/task/ only when a task snapshot exists.
+//     conversation at /kodema/thread.json, and optional task specification files
+//     under /kodema/thread/ only when a task snapshot exists.
 //   - Every File has an explicit regular, read-only mode. Secret values are
 //     returned in Materialization.Secrets (never as ordinary files) and the
 //     credential is returned in Materialization.Credential, so
@@ -44,7 +44,7 @@
 //     configured scope. Missing, extra, duplicate, oversized, reserved or
 //     shadowing names and a resolver failure return the zero Materialization
 //     and an error.
-//   - A task snapshot and a task id must be present together; a task-free
+//   - A task snapshot and a task id must be present together; a thread-free
 //     request has neither.
 package workspace_test
 

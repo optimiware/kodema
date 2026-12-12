@@ -17,12 +17,12 @@ func TestInboxStaleRenderingTableAndJSON(t *testing.T) {
 		shaCand = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	)
 
-	makeInboxResult := func() api.TaskInboxResult {
-		return api.TaskInboxResult{
+	makeInboxResult := func() api.ThreadInboxResult {
+		return api.ThreadInboxResult{
 			Items: []api.InboxItem{
 				{
 					Kind:        "request",
-					TaskID:      "task-1",
+					ThreadID:    "task-1",
 					ExecutionID: "exec-stale",
 					ActionID:    "act-stale",
 					Assignment:  "role/reviewer",
@@ -41,7 +41,7 @@ func TestInboxStaleRenderingTableAndJSON(t *testing.T) {
 				},
 				{
 					Kind:        "request",
-					TaskID:      "task-2",
+					ThreadID:    "task-2",
 					ExecutionID: "exec-deleted",
 					ActionID:    "act-deleted",
 					Assignment:  "role/reviewer",
@@ -58,7 +58,7 @@ func TestInboxStaleRenderingTableAndJSON(t *testing.T) {
 				},
 				{
 					Kind:        "request",
-					TaskID:      "task-3",
+					ThreadID:    "task-3",
 					ExecutionID: "exec-fresh",
 					ActionID:    "act-fresh",
 					Assignment:  "role/reviewer",
@@ -79,7 +79,7 @@ func TestInboxStaleRenderingTableAndJSON(t *testing.T) {
 	t.Run("table output renders STALE badge with short sha", func(t *testing.T) {
 		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 			switch inv.Operation {
-			case "task.inbox":
+			case "thread.inbox":
 				body, _ := json.Marshal(makeInboxResult())
 				return api.Result{Operation: inv.Operation, Body: body}, nil
 			case "execution.inspect":
@@ -122,7 +122,7 @@ func TestInboxStaleRenderingTableAndJSON(t *testing.T) {
 		if code != cli.ExitSuccess {
 			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
 		}
-		var parsed api.TaskInboxResult
+		var parsed api.ThreadInboxResult
 		if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
 			t.Fatalf("unmarshal json inbox: %v\n%s", err, out.String())
 		}

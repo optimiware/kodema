@@ -250,7 +250,8 @@ func TestRealCredentialAdminOnPostgreSQL(t *testing.T) {
 	shard.RequireGoldenRow(t, ctx, runtime, scope, "services", map[string]any{"id": "service-a"}, map[string]any{
 		"id": "service-a", "tenant_id": "tenant-a", "project_id": "project-a",
 		"name": "service-a", "state": "enabled", "roles": `["engineer"]`,
-		"token_nonce": pgtest.NullValue, "token_expires_at": pgtest.NullValue,
+		"capabilities": "[]",
+		"token_nonce":  pgtest.NullValue, "token_expires_at": pgtest.NullValue,
 		"version": int64(1), "created_at": pgtest.FixtureTime,
 	})
 	shard.RequireGoldenRow(t, ctx, runtime, scope, "receipts", map[string]any{"id": "receipt-1"}, map[string]any{
@@ -296,7 +297,8 @@ func TestRealCredentialAdminOnPostgreSQL(t *testing.T) {
 	shard.RequireGoldenRow(t, ctx, runtime, scope, "services", map[string]any{"id": "service-a"}, map[string]any{
 		"id": "service-a", "tenant_id": "tenant-a", "project_id": "project-a",
 		"name": "service-a", "state": "enabled", "roles": `["engineer"]`,
-		"token_nonce": pgtest.GoldenRandomBytes(32), "token_expires_at": pgtest.FixtureTime.Add(time.Hour),
+		"capabilities": "[]",
+		"token_nonce":  pgtest.GoldenRandomBytes(32), "token_expires_at": pgtest.FixtureTime.Add(time.Hour),
 		"version": int64(2), "created_at": pgtest.FixtureTime,
 	})
 	shard.RequireGoldenRow(t, ctx, runtime, scope, "receipts", map[string]any{"id": "receipt-2"}, map[string]any{
@@ -352,7 +354,8 @@ func TestRealCredentialAdminOnPostgreSQL(t *testing.T) {
 	shard.RequireGoldenRow(t, ctx, runtime, scope, "services", map[string]any{"id": "service-a"}, map[string]any{
 		"id": "service-a", "tenant_id": "tenant-a", "project_id": "project-a",
 		"name": "service-a", "state": "enabled", "roles": `["engineer"]`,
-		"token_nonce": pgtest.GoldenRandomBytes(32), "token_expires_at": pgtest.FixtureTime.Add(time.Hour),
+		"capabilities": "[]",
+		"token_nonce":  pgtest.GoldenRandomBytes(32), "token_expires_at": pgtest.FixtureTime.Add(time.Hour),
 		"version": int64(3), "created_at": pgtest.FixtureTime,
 	})
 	shard.RequireGoldenRow(t, ctx, runtime, scope, "receipts", map[string]any{"id": "receipt-4"}, map[string]any{
@@ -394,7 +397,8 @@ func TestRealCredentialAdminOnPostgreSQL(t *testing.T) {
 	shard.RequireGoldenRow(t, ctx, runtime, scope, "services", map[string]any{"id": "service-a"}, map[string]any{
 		"id": "service-a", "tenant_id": "tenant-a", "project_id": "project-a",
 		"name": "service-a", "state": "enabled", "roles": `["engineer"]`,
-		"token_nonce": pgtest.NullValue, "token_expires_at": pgtest.NullValue,
+		"capabilities": "[]",
+		"token_nonce":  pgtest.NullValue, "token_expires_at": pgtest.NullValue,
 		"version": int64(4), "created_at": pgtest.FixtureTime,
 	})
 	shard.RequireGoldenRow(t, ctx, runtime, scope, "receipts", map[string]any{"id": "receipt-5"}, map[string]any{
@@ -453,7 +457,8 @@ func TestRealCredentialAdminOnPostgreSQL(t *testing.T) {
 	shard.RequireGoldenRow(t, ctx, runtime, scope, "services", map[string]any{"id": "service-b"}, map[string]any{
 		"id": "service-b", "tenant_id": "tenant-a", "project_id": "project-a",
 		"name": "service-b", "state": "disabled", "roles": `["engineer"]`,
-		"token_nonce": pgtest.NullValue, "token_expires_at": pgtest.NullValue,
+		"capabilities": "[]",
+		"token_nonce":  pgtest.NullValue, "token_expires_at": pgtest.NullValue,
 		"version": int64(3), "created_at": pgtest.FixtureTime,
 	})
 	shard.RequireGoldenRow(t, ctx, runtime, scope, "receipts", map[string]any{"id": "receipt-8"}, map[string]any{
@@ -498,7 +503,8 @@ func TestRealCredentialAdminOnPostgreSQL(t *testing.T) {
 	shard.RequireGoldenRow(t, ctx, runtime, scope, "services", map[string]any{"id": "service-a"}, map[string]any{
 		"id": "service-a", "tenant_id": "tenant-a", "project_id": "project-a",
 		"name": "service-a", "state": "enabled", "roles": `["engineer","viewer"]`,
-		"token_nonce": pgtest.NullValue, "token_expires_at": pgtest.NullValue,
+		"capabilities": "[]",
+		"token_nonce":  pgtest.NullValue, "token_expires_at": pgtest.NullValue,
 		"version": int64(5), "created_at": pgtest.FixtureTime,
 	})
 	shard.RequireGoldenRow(t, ctx, runtime, scope, "receipts", map[string]any{"id": "receipt-9"}, map[string]any{
@@ -537,7 +543,8 @@ func TestRealCredentialAdminOnPostgreSQL(t *testing.T) {
 	shard.RequireGoldenRow(t, ctx, runtime, scope, "services", map[string]any{"id": "service-b"}, map[string]any{
 		"id": "service-b", "tenant_id": "tenant-a", "project_id": "project-a",
 		"name": "service-b", "state": "enabled", "roles": `["engineer"]`,
-		"token_nonce": pgtest.NullValue, "token_expires_at": pgtest.NullValue,
+		"capabilities": "[]",
+		"token_nonce":  pgtest.NullValue, "token_expires_at": pgtest.NullValue,
 		"version": int64(4), "created_at": pgtest.FixtureTime,
 	})
 	shard.RequireGoldenRow(t, ctx, runtime, scope, "receipts", map[string]any{"id": "receipt-10"}, map[string]any{

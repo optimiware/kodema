@@ -4,7 +4,7 @@
 # immutable artifact identifier/digest once, and promotes/publishes that exact
 # artifact without rebuilding.
 #
-# By default `completes_task: true`, so succeeding on a task-associated
+# By default `completes_thread: true`, so succeeding on a task-associated
 # execution automatically marks the task `done`.
 #
 # Optional: turn Stage 3 into an automatic post-merge Continuous Delivery
@@ -33,7 +33,7 @@ inputs:
     default: {{ .TargetRef }}
   - key: commit
     required: false
-completes_task: true
+completes_thread: true
 actions:
   - name: build
     # Default lightweight Alpine + git image for out-of-the-box dry runs.

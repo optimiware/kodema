@@ -45,8 +45,8 @@ func TestJetStreamThreadRoomLifecycle(t *testing.T) {
 	if cfg.Retention != jetstream.LimitsPolicy {
 		t.Fatalf("KODEMA_THREADS retention = %v; want limits", cfg.Retention)
 	}
-	if cfg.Discard != jetstream.DiscardOld {
-		t.Fatalf("KODEMA_THREADS discard = %v; want old", cfg.Discard)
+	if cfg.Discard != jetstream.DiscardNew {
+		t.Fatalf("KODEMA_THREADS discard = %v; want new", cfg.Discard)
 	}
 	if cfg.MaxAge != natsdriver.DefaultThreadsMaxAge {
 		t.Fatalf("KODEMA_THREADS max age = %v; want %v", cfg.MaxAge, natsdriver.DefaultThreadsMaxAge)
@@ -72,8 +72,8 @@ func TestJetStreamThreadRoomLifecycle(t *testing.T) {
 	bus := adapter.ThreadBus()
 
 	room := thread.Room{
-		Scope:  projectScope(),
-		TaskID: id.TaskID("task-thread-1"),
+		Scope:    projectScope(),
+		ThreadID: id.ThreadID("task-thread-1"),
 	}
 
 	// Reading an empty room returns immediately without hanging.
@@ -222,5 +222,61 @@ func TestJetStreamThreadRoomLifecycle(t *testing.T) {
 	emptyCaught := receive(t, emptySub.Events(), 5*time.Second, "empty room caught_up")
 	if emptyCaught.Kind != thread.StreamEventCaughtUp || emptyCaught.LastSeq != 0 {
 		t.Fatalf("emptyCaught = %+v; want caught_up lastSeq=0", emptyCaught)
+	}
+}
+
+// TestJetStreamCrashRecoveryReconciliation proves against real JetStream that
+// if a frame is published to the room before the database records an attempt or
+// delivery acknowledgement (attempts == 0), reconciling via ReadFrames finds the
+// exact retained logical frame and sequence without appending a duplicate.
+func TestJetStreamCrashRecoveryReconciliation(t *testing.T) {
+	support.TrackTest(t)
+	instance := support.StartNATS(t)
+	ctx := instance.Shard.Context()
+
+	driverClient := instance.DialDriver(t, instance.DriverConfig("conn-thread-crash"))
+	if err := driverClient.EnsureStreams(ctx, natsdriver.StreamConfig{}); err != nil {
+		t.Fatalf("EnsureStreams: %v", err)
+	}
+
+	directory, _, _ := serviceIdentity("service-thread-crash", projectScope())
+	adapter := newBroker(t, instance, directory, "conn-thread-crash-bus")
+	bus := adapter.ThreadBus()
+
+	room := thread.Room{
+		Scope:    projectScope(),
+		ThreadID: id.ThreadID("task-thread-crash-1"),
+	}
+	frame := thread.Frame{
+		ID:       "frm-js-crash-1",
+		TS:       testNow(),
+		Kind:     thread.KindChat,
+		Author:   "human/alice",
+		Mentions: []string{"service/coder"},
+		Body:     "Explain CI failure",
+		Meta:     map[string]string{"mode": "chat"},
+	}
+
+	// Simulate first publish succeeding on JetStream followed by process death
+	// before Postgres records attempts or delivered state.
+	pub, err := bus.PublishFrame(ctx, room, frame)
+	if err != nil {
+		t.Fatalf("PublishFrame initial: %v", err)
+	}
+	if pub.Seq == 0 {
+		t.Fatalf("PublishFrame seq = 0; want > 0")
+	}
+
+	// Recovery reads retained room history before attempting a second publish.
+	retained, err := bus.ReadFrames(ctx, room, 0, thread.MaxRoomMessages)
+	if err != nil {
+		t.Fatalf("ReadFrames reconciliation: %v", err)
+	}
+	if len(retained) != 1 {
+		t.Fatalf("retained frames = %d; want 1", len(retained))
+	}
+	got := retained[0]
+	if got.ID != frame.ID || got.Seq != pub.Seq || got.Author != frame.Author || got.Body != frame.Body || len(got.Mentions) != 1 || got.Mentions[0] != "service/coder" {
+		t.Fatalf("reconciled frame = %+v; want exact match for %+v at seq %d", got, frame, pub.Seq)
 	}
 }

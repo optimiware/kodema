@@ -11,16 +11,16 @@
           {"table": "cleanup", "tenant_id": "tenant-1", "project_id": "project-1", "id": "cleanup-1", "version": 1, "values": {"execution_id": "execution-1", "state": "pending"}},
           {"table": "events", "tenant_id": "tenant-1", "project_id": "project-1", "id": "event-1", "version": 1, "values": {"type": "execution.succeeded", "publish_sequence": 1}},
           {"table": "events", "tenant_id": "tenant-1", "project_id": "", "id": "event-2", "version": 1, "values": {"type": "project.created", "publish_sequence": 2}},
-          {"table": "tasks", "tenant_id": "tenant-1", "project_id": "project-1", "id": "task-1", "version": 1, "values": {"state": "open"}}
+          {"table": "threads", "tenant_id": "tenant-1", "project_id": "project-1", "id": "task-1", "version": 1, "values": {"state": "open"}}
         ]
       },
       "steps": [
         {"op": "read", "table": "executions", "id": "execution-1", "want_values": {"state": "running"}},
         {"op": "read", "table": "events", "id": "event-2", "want_values": {"type": "project.created"}},
-        {"op": "read", "table": "tasks", "id": "task-1", "want_error": "invalid_input"},
+        {"op": "read", "table": "threads", "id": "task-1", "want_error": "invalid_input"},
         {"op": "scan", "table": "actions", "equals": {"execution_id": "execution-1"}, "order_by": [{"column": "id"}], "limit": 10, "want_ids": ["action-1"]},
         {"op": "scan", "table": "events", "order_by": [{"column": "publish_sequence"}], "limit": 10, "want_ids": ["event-1", "event-2"]},
-        {"op": "scan", "table": "tasks", "order_by": [{"column": "id"}], "limit": 10, "want_error": "invalid_input"}
+        {"op": "scan", "table": "threads", "order_by": [{"column": "id"}], "limit": 10, "want_error": "invalid_input"}
       ]
     },
     {

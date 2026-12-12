@@ -145,7 +145,7 @@ func runExecutionList(ctx context.Context, config Config, args []string, ports P
 	)
 	spec := newArgSpec()
 	spec.stringFlag(&projectFlag, "--project", "-p")
-	spec.stringFlag(&taskFlag, "--task")
+	spec.stringFlag(&taskFlag, "--thread", "--task")
 	spec.stringFlag(&pipelineFlag, "--pipeline")
 	spec.stringFlag(&stateFlag, "--state", "--status")
 	spec.stringFlag(&outputFlag, "--output")
@@ -186,7 +186,7 @@ func runExecutionList(ctx context.Context, config Config, args []string, ports P
 
 	req := api.ExecutionListRequest{
 		ProjectID:  projectID,
-		TaskID:     strings.TrimSpace(taskFlag),
+		ThreadID:   strings.TrimSpace(taskFlag),
 		PipelineID: pipelineID,
 		State:      strings.TrimSpace(stateFlag),
 	}
@@ -218,13 +218,13 @@ func runExecutionList(ctx context.Context, config Config, args []string, ports P
 	}
 
 	tw := tabwriter.NewWriter(ports.Out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "EXECUTION\tSTATE\tVERSION\tTASK\tPIPELINE")
+	fmt.Fprintln(tw, "EXECUTION\tSTATE\tVERSION\tTHREAD\tPIPELINE")
 	for _, item := range executions {
 		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n",
 			orDash(item.ExecutionID),
 			orDash(item.State),
 			item.Version,
-			orDash(item.TaskID),
+			orDash(item.ThreadID),
 			orDash(item.PipelineID),
 		)
 	}
@@ -232,6 +232,81 @@ func runExecutionList(ctx context.Context, config Config, args []string, ports P
 		return failure(ports.Err, err)
 	}
 	return ExitSuccess
+}
+
+// inspectWaitingGate describes one active request action blocking an execution
+// in `kodema inspect --output json` and `kodema watch --output json`.
+type inspectWaitingGate struct {
+	ActionID   string `json:"action_id,omitempty"`
+	Index      int    `json:"index"`
+	Name       string `json:"name,omitempty"`
+	Kind       string `json:"kind"`
+	Assignment string `json:"assignment,omitempty"`
+	Label      string `json:"label"`
+}
+
+func inspectWaitingGates(inspected inspectedExecution) []inspectWaitingGate {
+	var waiting []inspectWaitingGate
+	for _, action := range inspected.Actions {
+		state := action.effectiveState()
+		if action.Kind == "request" && (state == "running" || state == "waiting") {
+			label := orDash(action.Name)
+			if action.Assignment != "" {
+				label += " (" + action.Assignment + ")"
+			}
+			waiting = append(waiting, inspectWaitingGate{
+				ActionID:   action.ActionID,
+				Index:      action.Index,
+				Name:       action.Name,
+				Kind:       action.Kind,
+				Assignment: action.Assignment,
+				Label:      label,
+			})
+		}
+	}
+	return waiting
+}
+
+// renderExecutionInspectJSON writes the execution.inspect JSON document. When
+// the execution has one or more active request gates, it enriches the JSON
+// object with `waiting_on` and `display_state` while preserving canonical
+// `state` and all server fields verbatim. Non-waiting executions pass through
+// unchanged.
+func renderExecutionInspectJSON(out io.Writer, result api.Result) error {
+	if len(result.Body) == 0 {
+		return renderResult(out, OutputJSON, result)
+	}
+	var inspected inspectedExecution
+	if err := json.Unmarshal(result.Body, &inspected); err != nil {
+		return renderResult(out, OutputJSON, result)
+	}
+	waiting := inspectWaitingGates(inspected)
+	if len(waiting) == 0 {
+		return renderResult(out, OutputJSON, result)
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(result.Body, &obj); err != nil || obj == nil {
+		return renderResult(out, OutputJSON, result)
+	}
+	if _, exists := obj["waiting_on"]; !exists {
+		rawWaiting, err := json.Marshal(waiting)
+		if err != nil {
+			return err
+		}
+		obj["waiting_on"] = rawWaiting
+	}
+	if _, exists := obj["display_state"]; !exists {
+		rawDisplay, err := json.Marshal("waiting (request)")
+		if err != nil {
+			return err
+		}
+		obj["display_state"] = rawDisplay
+	}
+	encoded, err := json.Marshal(obj)
+	if err != nil {
+		return err
+	}
+	return renderResult(out, OutputJSON, api.Result{Operation: result.Operation, Body: encoded})
 }
 
 // renderExecutionInspectTable writes a human-readable execution summary and
@@ -249,11 +324,14 @@ func renderExecutionInspectTable(out io.Writer, result api.Result) error {
 	if state := inspected.effectiveState(); state != "" {
 		fmt.Fprintf(summary, "state\t%s\n", state)
 	}
+	for _, gate := range inspectWaitingGates(inspected) {
+		fmt.Fprintf(summary, "waiting_on\t%s\n", gate.Label)
+	}
 	if inspected.Version > 0 {
 		fmt.Fprintf(summary, "version\t%d\n", inspected.Version)
 	}
-	if inspected.TaskID != "" {
-		fmt.Fprintf(summary, "task_id\t%s\n", inspected.TaskID)
+	if inspected.ThreadID != "" {
+		fmt.Fprintf(summary, "thread_id\t%s\n", inspected.ThreadID)
 	}
 	if inspected.PipelineID != "" {
 		fmt.Fprintf(summary, "pipeline_id\t%s\n", inspected.PipelineID)
@@ -331,12 +409,17 @@ func renderExecutionInspectTable(out io.Writer, result api.Result) error {
 		tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(tw, "INDEX\tACTION\tNAME\tKIND\tSTATE\tVERSION\tDETAIL")
 		for _, action := range inspected.Actions {
+			state := action.effectiveState()
+			displayState := orDash(state)
+			if action.Kind == "request" && (state == "running" || state == "waiting") {
+				displayState = "waiting (request)"
+			}
 			fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%d\t%s\n",
 				action.Index,
 				orDash(action.ActionID),
 				orDash(action.Name),
 				orDash(action.Kind),
-				orDash(action.effectiveState()),
+				displayState,
 				action.Version,
 				formatInspectedActionDetail(action),
 			)

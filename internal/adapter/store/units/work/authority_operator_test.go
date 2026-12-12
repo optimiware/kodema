@@ -1,7 +1,7 @@
 package work
 
 // In-transaction vectors for the conditional operator retry on
-// task.start. The commit boundary, not the grant stage, is the authority: it
+// thread.start. The commit boundary, not the grant stage, is the authority: it
 // re-reads the task state and the named current execution and refuses an
 // operator-only unit that is not open+failed or that omits the conditional
 // check entirely.
@@ -12,14 +12,14 @@ import (
 
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
 
-// operatorRequires is the task.start grant set: the operator is a
+// operatorRequires is the thread.start grant set: the operator is a
 // human-only conditional grant and the service grant stays engineer.
 func operatorRequires() authorize.Requires {
 	return authorize.Requires{
@@ -32,9 +32,9 @@ func operatorRequires() authorize.Requires {
 // operator-only retry.
 func operatorStartRead(scope tenancy.Scope, principal id.PrincipalID, executionID id.ExecutionID, version uint64) authorize.AuthorityRead {
 	return authorize.AuthorityRead{
-		Operation:       "task.start",
+		Operation:       "thread.start",
 		Required:        operatorRequires(),
-		Check:           authorize.CheckFailedTaskOperatorStart,
+		Check:           authorize.CheckFailedThreadOperatorStart,
 		Scope:           scope,
 		PrincipalID:     principal,
 		TargetID:        string(executionID),
@@ -44,12 +44,12 @@ func operatorStartRead(scope tenancy.Scope, principal id.PrincipalID, executionI
 
 // seedOperatorOpenTask inserts one open task whose current execution row has
 // the supplied state and version. An empty execution id seeds no pointer.
-func (f *fixture) seedOperatorOpenTask(t *testing.T, scope tenancy.Scope, taskID id.TaskID, executionID id.ExecutionID, state string, version uint64) {
+func (f *fixture) seedOperatorOpenTask(t *testing.T, scope tenancy.Scope, threadID id.ThreadID, executionID id.ExecutionID, state string, version uint64) {
 	t.Helper()
 	values := map[string]any{
 		"content_version":   int64(1),
 		"lifecycle_version": int64(2),
-		"state":             string(task.StateOpen),
+		"state":             string(thread.StateOpen),
 		"initiator_id":      testPrincipal,
 		"title":             "operator retry",
 		"created_at":        testNow,
@@ -59,8 +59,8 @@ func (f *fixture) seedOperatorOpenTask(t *testing.T, scope tenancy.Scope, taskID
 	}
 	if _, err := f.store.Execute(context.Background(), scope, store.Unit{
 		Writes: []store.Write{{
-			Table:  "tasks",
-			ID:     string(taskID),
+			Table:  "threads",
+			ID:     string(threadID),
 			Insert: true,
 			Values: values,
 		}},
@@ -70,18 +70,18 @@ func (f *fixture) seedOperatorOpenTask(t *testing.T, scope tenancy.Scope, taskID
 	if executionID != "" {
 		// The execution principal is distinct from the acting principal so the
 		// membership read is not mistaken for an execution principal.
-		f.seedExecutionForPrincipal(t, scope, executionID, taskID, "execution-principal-1", state, version)
+		f.seedExecutionForPrincipal(t, scope, executionID, threadID, "execution-principal-1", state, version)
 	}
 }
 
 // operatorStartUnit builds one start unit carrying the operator grant and the
 // conditional read (unless omitConditional is set).
-func (f *fixture) operatorStartUnit(t *testing.T, scope tenancy.Scope, executionID id.ExecutionID, current id.ExecutionID, currentVersion uint64, omitConditional bool) task.StartUnit {
+func (f *fixture) operatorStartUnit(t *testing.T, scope tenancy.Scope, executionID id.ExecutionID, current id.ExecutionID, currentVersion uint64, omitConditional bool) thread.StartUnit {
 	t.Helper()
-	unit := f.startUnit(scope, testTask, executionID, 2, 1, f.receipt("task.start", "operator-start-"+string(executionID), contentHashA))
+	unit := f.startUnit(scope, testTask, executionID, 2, 1, f.receipt("thread.start", "operator-start-"+string(executionID), contentHashA))
 	unit.Initiator = testPrincipal
 	unit.Authority = []authorize.AuthorityRead{
-		membershipRead(scope, "task.start", testPrincipal, operatorRequires()),
+		membershipRead(scope, "thread.start", testPrincipal, operatorRequires()),
 	}
 	if !omitConditional {
 		unit.Authority = append(unit.Authority, operatorStartRead(scope, testPrincipal, current, currentVersion))
@@ -99,7 +99,7 @@ func TestOperatorStartCommitsOnlyOpenFailedCurrentExecution(t *testing.T) {
 	fixture.seedMembership(t, scope, "membership-operator", testPrincipal, 1, tenancy.RoleOperator)
 	fixture.seedOperatorOpenTask(t, scope, testTask, testExecution, string(engine.ExecutionFailed), 3)
 
-	result, err := fixture.task.Start(context.Background(), fixture.operatorStartUnit(t, scope, "execution-retry", testExecution, 3, false))
+	result, err := fixture.thread.Start(context.Background(), fixture.operatorStartUnit(t, scope, "execution-retry", testExecution, 3, false))
 	if err != nil {
 		t.Fatalf("operator retry start: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestOperatorStartRefusesNonFailedCurrentExecution(t *testing.T) {
 				}
 			}
 
-			_, err := fixture.task.Start(context.Background(), fixture.operatorStartUnit(t, scope, "execution-retry", testCase.executionID, testCase.version, false))
+			_, err := fixture.thread.Start(context.Background(), fixture.operatorStartUnit(t, scope, "execution-retry", testCase.executionID, testCase.version, false))
 			mustClass(t, err, fault.Forbidden)
 			if _, ok := fixture.storedRow(t, scope, "executions", "execution-retry"); ok {
 				t.Fatal("a refused operator retry committed an execution")
@@ -160,7 +160,7 @@ func TestOperatorStartRefusesNonFailedCurrentExecution(t *testing.T) {
 // TestOperatorStartRefusesNonOpenTask proves a waiting/done/cancelled task is
 // forbidden even when its historical execution is failed.
 func TestOperatorStartRefusesNonOpenTask(t *testing.T) {
-	for _, state := range []task.State{task.StateWaiting, task.StateDone, task.StateCancelled} {
+	for _, state := range []thread.State{thread.StateWaiting, thread.StateDone, thread.StateCancelled} {
 		t.Run(string(state), func(t *testing.T) {
 			fixture := newFixture(t)
 			scope := testScope()
@@ -169,7 +169,7 @@ func TestOperatorStartRefusesNonOpenTask(t *testing.T) {
 			fixture.seedOperatorOpenTask(t, scope, testTask, testExecution, string(engine.ExecutionFailed), 3)
 			if _, err := fixture.store.Execute(context.Background(), scope, store.Unit{
 				Writes: []store.Write{{
-					Table:         "tasks",
+					Table:         "threads",
 					ID:            string(testTask),
 					ExpectVersion: 0,
 					Expect:        map[string]any{"lifecycle_version": int64(2)},
@@ -180,7 +180,7 @@ func TestOperatorStartRefusesNonOpenTask(t *testing.T) {
 			}
 			unit := fixture.operatorStartUnit(t, scope, "execution-retry", testExecution, 3, false)
 			unit.ExpectedLifecycleVersion = 3
-			_, err := fixture.task.Start(context.Background(), unit)
+			_, err := fixture.thread.Start(context.Background(), unit)
 			mustClass(t, err, fault.Forbidden)
 		})
 	}
@@ -197,7 +197,7 @@ func TestOperatorStartRefusesMovedExecutionVersion(t *testing.T) {
 	fixture.seedOperatorOpenTask(t, scope, testTask, testExecution, string(engine.ExecutionFailed), 3)
 
 	// The service observed version 2; the row already advanced to 3.
-	_, err := fixture.task.Start(context.Background(), fixture.operatorStartUnit(t, scope, "execution-retry", testExecution, 2, false))
+	_, err := fixture.thread.Start(context.Background(), fixture.operatorStartUnit(t, scope, "execution-retry", testExecution, 2, false))
 	mustClass(t, err, fault.VersionConflict)
 	if _, ok := fixture.storedRow(t, scope, "executions", "execution-retry"); ok {
 		t.Fatal("a stale operator retry committed an execution")
@@ -215,7 +215,7 @@ func TestOperatorStartRefusesMovedCurrentExecution(t *testing.T) {
 
 	// The read names an execution that is no longer the task's current one.
 	unit := fixture.operatorStartUnit(t, scope, "execution-retry", "execution-old", 3, false)
-	_, err := fixture.task.Start(context.Background(), unit)
+	_, err := fixture.thread.Start(context.Background(), unit)
 	mustClass(t, err, fault.VersionConflict)
 }
 
@@ -230,7 +230,7 @@ func TestOperatorStartRequiresTheConditionalRead(t *testing.T) {
 	fixture.seedMembership(t, scope, "membership-operator", testPrincipal, 1, tenancy.RoleOperator)
 	fixture.seedOperatorOpenTask(t, scope, testTask, testExecution, string(engine.ExecutionFailed), 3)
 
-	_, err := fixture.task.Start(context.Background(), fixture.operatorStartUnit(t, scope, "execution-retry", testExecution, 3, true))
+	_, err := fixture.thread.Start(context.Background(), fixture.operatorStartUnit(t, scope, "execution-retry", testExecution, 3, true))
 	mustClass(t, err, fault.Forbidden)
 	if _, ok := fixture.storedRow(t, scope, "executions", "execution-retry"); ok {
 		t.Fatal("an operator-only start without the conditional check committed an execution")
@@ -247,29 +247,29 @@ func TestEngineerStartNeedsNoConditionalRead(t *testing.T) {
 	fixture.seedMembership(t, scope, "membership-engineer", testPrincipal, 1, tenancy.RoleEngineer)
 	fixture.createTask(t, scope, testTask)
 
-	unit := fixture.startUnit(scope, testTask, "execution-engineer", 1, 1, fixture.receipt("task.start", "engineer-start", contentHashA))
-	unit.Authority = []authorize.AuthorityRead{membershipRead(scope, "task.start", testPrincipal, operatorRequires())}
-	if _, err := fixture.task.Start(context.Background(), unit); err != nil {
+	unit := fixture.startUnit(scope, testTask, "execution-engineer", 1, 1, fixture.receipt("thread.start", "engineer-start", contentHashA))
+	unit.Authority = []authorize.AuthorityRead{membershipRead(scope, "thread.start", testPrincipal, operatorRequires())}
+	if _, err := fixture.thread.Start(context.Background(), unit); err != nil {
 		t.Fatalf("engineer start without the conditional read: %v", err)
 	}
 }
 
 // TestOperatorStartGuardRefusesNoInitiatingPrincipal proves a unit that declares
-// task.start but carries no task.start membership read fails closed instead of
+// thread.start but carries no thread.start membership read fails closed instead of
 // silently skipping the conditional-grant guard.
 func TestOperatorStartGuardRefusesNoInitiatingPrincipal(t *testing.T) {
 	fixture := newFixture(t)
 	scope := testScope()
 	reads := []authorize.AuthorityRead{
-		newStartRead(scope, authorize.CheckTaskVersion, "", 0),
+		newStartRead(scope, authorize.CheckThreadVersion, "", 0),
 	}
 	mustClass(t, requireOperatorStartCondition(context.Background(), fixture.store, fixture.store, scope, reads), fault.Forbidden)
 }
 
-// newStartRead builds one task.start authority read for the guard tests.
+// newStartRead builds one thread.start authority read for the guard tests.
 func newStartRead(scope tenancy.Scope, check authorize.AuthorityCheck, target string, expected uint64) authorize.AuthorityRead {
 	return authorize.AuthorityRead{
-		Operation:       "task.start",
+		Operation:       "thread.start",
 		Required:        operatorRequires(),
 		Check:           check,
 		Scope:           scope,
@@ -315,9 +315,9 @@ func TestEngineerAndOperatorStoreStartNeedsNoConditionalRead(t *testing.T) {
 	fixture.seedMembership(t, scope, "membership-engineer-operator", testPrincipal, 1, tenancy.RoleEngineer, tenancy.RoleOperator)
 	fixture.createTask(t, scope, testTask)
 
-	unit := fixture.startUnit(scope, testTask, "execution-engineer-operator", 1, 1, fixture.receipt("task.start", "engineer-operator-start", contentHashA))
-	unit.Authority = []authorize.AuthorityRead{membershipRead(scope, "task.start", testPrincipal, operatorRequires())}
-	if _, err := fixture.task.Start(context.Background(), unit); err != nil {
+	unit := fixture.startUnit(scope, testTask, "execution-engineer-operator", 1, 1, fixture.receipt("thread.start", "engineer-operator-start", contentHashA))
+	unit.Authority = []authorize.AuthorityRead{membershipRead(scope, "thread.start", testPrincipal, operatorRequires())}
+	if _, err := fixture.thread.Start(context.Background(), unit); err != nil {
 		t.Fatalf("engineer+operator start without the conditional read: %v", err)
 	}
 }
@@ -331,7 +331,7 @@ func TestOperatorStartRefusesMissingTaskRow(t *testing.T) {
 	fixture.seedMembership(t, scope, "membership-operator", testPrincipal, 1, tenancy.RoleOperator)
 	resolver := authorityResolver{executor: fixture.store, scanner: fixture.store}
 	read := operatorStartRead(scope, testPrincipal, testExecution, 3)
-	_, err := resolver.failedTaskOperatorStartLocks(context.Background(), read, authorityContext{TaskID: testTask})
+	_, err := resolver.failedTaskOperatorStartLocks(context.Background(), read, authorityContext{ThreadID: testTask})
 	mustClass(t, err, fault.VersionConflict)
 }
 
@@ -353,13 +353,13 @@ func TestOperatorStartRefusesMissingExecutionRow(t *testing.T) {
 	}
 	resolver := authorityResolver{executor: fixture.store, scanner: fixture.store}
 	read := operatorStartRead(scope, testPrincipal, testExecution, 3)
-	_, err := resolver.failedTaskOperatorStartLocks(context.Background(), read, authorityContext{TaskID: testTask})
+	_, err := resolver.failedTaskOperatorStartLocks(context.Background(), read, authorityContext{ThreadID: testTask})
 	mustClass(t, err, fault.Forbidden)
 }
 
 // TestOperatorStartReplayLookupIsOperationScoped proves the pre-flight receipt
 // lookup is scoped by operation. A receipt for the same principal and caller key
-// but another operation must not be mistaken for this task.start retry: a fresh
+// but another operation must not be mistaken for this thread.start retry: a fresh
 // operator start at a running current execution still fails closed.
 func TestOperatorStartReplayLookupIsOperationScoped(t *testing.T) {
 	fixture := newFixture(t)
@@ -368,19 +368,19 @@ func TestOperatorStartReplayLookupIsOperationScoped(t *testing.T) {
 	fixture.seedMembership(t, scope, "membership-operator", testPrincipal, 1, tenancy.RoleOperator)
 	fixture.seedOperatorOpenTask(t, scope, testTask, testExecution, string(engine.ExecutionRunning), 3)
 
-	other := fixture.receipt("task.create", "shared-caller", contentHashB)
+	other := fixture.receipt("thread.create", "shared-caller", contentHashB)
 	other.Result = []byte(`{}`)
 	if _, err := fixture.store.Execute(context.Background(), scope, store.Unit{Receipt: &other}); err != nil {
 		t.Fatalf("seed other-operation receipt: %v", err)
 	}
 
-	unit := fixture.startUnit(scope, testTask, "execution-retry", 2, 1, fixture.receipt("task.start", "shared-caller", contentHashA))
+	unit := fixture.startUnit(scope, testTask, "execution-retry", 2, 1, fixture.receipt("thread.start", "shared-caller", contentHashA))
 	unit.Initiator = testPrincipal
 	unit.Authority = []authorize.AuthorityRead{
-		membershipRead(scope, "task.start", testPrincipal, operatorRequires()),
+		membershipRead(scope, "thread.start", testPrincipal, operatorRequires()),
 		operatorStartRead(scope, testPrincipal, testExecution, 3),
 	}
-	_, err := fixture.task.Start(context.Background(), unit)
+	_, err := fixture.thread.Start(context.Background(), unit)
 	mustClass(t, err, fault.Forbidden)
 	if _, ok := fixture.storedRow(t, scope, "executions", "execution-retry"); ok {
 		t.Fatal("a cross-operation receipt admitted a fresh operator start")
@@ -416,13 +416,13 @@ func (f *fixture) seedReplayReceipt(t *testing.T, scope tenancy.Scope, principal
 // receipt for this retry: the start is forbidden and commits nothing.
 func (f *fixture) assertFreshOperatorStartForbidden(t *testing.T, scope tenancy.Scope, callerKey string) {
 	t.Helper()
-	unit := f.startUnit(scope, testTask, "execution-retry", 2, 1, f.receipt("task.start", callerKey, contentHashA))
+	unit := f.startUnit(scope, testTask, "execution-retry", 2, 1, f.receipt("thread.start", callerKey, contentHashA))
 	unit.Initiator = testPrincipal
 	unit.Authority = []authorize.AuthorityRead{
-		membershipRead(scope, "task.start", testPrincipal, operatorRequires()),
+		membershipRead(scope, "thread.start", testPrincipal, operatorRequires()),
 		operatorStartRead(scope, testPrincipal, testExecution, 3),
 	}
-	_, err := f.task.Start(context.Background(), unit)
+	_, err := f.thread.Start(context.Background(), unit)
 	mustClass(t, err, fault.Forbidden)
 	if _, ok := f.storedRow(t, scope, "executions", "execution-retry"); ok {
 		t.Fatal("a foreign receipt admitted a fresh operator start")
@@ -430,16 +430,16 @@ func (f *fixture) assertFreshOperatorStartForbidden(t *testing.T, scope tenancy.
 }
 
 // TestOperatorStartReplayLookupIsPrincipalScoped proves the pre-flight receipt
-// lookup is scoped by principal. An engineer commits a task.start receipt under
+// lookup is scoped by principal. An engineer commits a thread.start receipt under
 // caller key "shared-caller"; an operator-only principal then sends a fresh
-// task.start with the same key for an open task whose current execution is
+// thread.start with the same key for an open task whose current execution is
 // RUNNING. The other principal's receipt must not take the replay path, so the
 // fresh start still fails closed and commits no execution.
 func TestOperatorStartReplayLookupIsPrincipalScoped(t *testing.T) {
 	fixture := newFixture(t)
 	scope := testScope()
 	fixture.seedOperatorRetryAtRunning(t, scope)
-	fixture.seedReplayReceipt(t, scope, "principal-someone-else", "task.start", "shared-caller")
+	fixture.seedReplayReceipt(t, scope, "principal-someone-else", "thread.start", "shared-caller")
 	fixture.assertFreshOperatorStartForbidden(t, scope, "shared-caller")
 }
 
@@ -460,7 +460,7 @@ func TestOperatorStartReplayLookupIsProjectScoped(t *testing.T) {
 			fixture := newFixture(t)
 			scope := testScope()
 			fixture.seedOperatorRetryAtRunning(t, scope)
-			fixture.seedReplayReceipt(t, testCase.scope, testPrincipal, "task.start", "shared-caller")
+			fixture.seedReplayReceipt(t, testCase.scope, testPrincipal, "thread.start", "shared-caller")
 			fixture.assertFreshOperatorStartForbidden(t, scope, "shared-caller")
 		})
 	}
@@ -473,7 +473,7 @@ func TestOperatorStartReplayLookupIsCallerKeyScoped(t *testing.T) {
 	fixture := newFixture(t)
 	scope := testScope()
 	fixture.seedOperatorRetryAtRunning(t, scope)
-	fixture.seedReplayReceipt(t, scope, testPrincipal, "task.start", "other-caller")
+	fixture.seedReplayReceipt(t, scope, testPrincipal, "thread.start", "other-caller")
 	fixture.assertFreshOperatorStartForbidden(t, scope, "shared-caller")
 }
 
@@ -485,7 +485,7 @@ func TestOperatorStartRefusesUnversionedObservedExecution(t *testing.T) {
 	fixture.seedOperatorOpenTask(t, scope, testTask, testExecution, string(engine.ExecutionFailed), 0)
 	resolver := authorityResolver{executor: fixture.store, scanner: fixture.store}
 	read := operatorStartRead(scope, testPrincipal, testExecution, 3)
-	_, err := resolver.failedTaskOperatorStartLocks(context.Background(), read, authorityContext{TaskID: testTask})
+	_, err := resolver.failedTaskOperatorStartLocks(context.Background(), read, authorityContext{ThreadID: testTask})
 	mustClass(t, err, fault.InvalidInput)
 }
 
@@ -497,6 +497,6 @@ func TestOperatorStartRefusesUnversionedRead(t *testing.T) {
 	fixture.seedOperatorOpenTask(t, scope, testTask, testExecution, string(engine.ExecutionFailed), 3)
 	resolver := authorityResolver{executor: fixture.store, scanner: fixture.store}
 	read := operatorStartRead(scope, testPrincipal, testExecution, 0)
-	_, err := resolver.failedTaskOperatorStartLocks(context.Background(), read, authorityContext{TaskID: testTask})
+	_, err := resolver.failedTaskOperatorStartLocks(context.Background(), read, authorityContext{ThreadID: testTask})
 	mustClass(t, err, fault.InvalidInput)
 }

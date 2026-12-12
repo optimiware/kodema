@@ -137,7 +137,7 @@ func TestNewRouterRejectsMissingDependencies(t *testing.T) {
 // handler that executes.
 func TestNewRouterCopiesBindings(t *testing.T) {
 	h := newHarness(t)
-	operation, _ := authorize.LookupOperation("task.read")
+	operation, _ := authorize.LookupOperation("thread.read")
 	h.prepare(operation)
 
 	h.bindings[0].Handler = fixedHandler{operation: "wrong"}
@@ -160,7 +160,7 @@ func TestNewRouterCopiesBindings(t *testing.T) {
 // handler, so no resource lookup can expose scoped information.
 func TestRouterAuthenticatesBeforeLookup(t *testing.T) {
 	h := newHarness(t)
-	operation, _ := authorize.LookupOperation("task.read")
+	operation, _ := authorize.LookupOperation("thread.read")
 	h.prepare(operation)
 	h.principals.set(humanPrincipal(projectScope(), tenancy.RoleEngineer),
 		fault.New(fault.Unauthenticated, "access token is not valid"))
@@ -193,15 +193,15 @@ func TestRouterAuthenticatesBeforeLookup(t *testing.T) {
 // resolved scope/targets and the unchanged request.
 func TestRouterCallOrderAndPropagation(t *testing.T) {
 	h := newHarness(t)
-	operation, _ := authorize.LookupOperation("task.read")
+	operation, _ := authorize.LookupOperation("thread.read")
 	h.prepare(operation)
 	h.scopes.set(ops.Resolution{
 		Scope:   projectScope(),
-		Targets: map[string]string{"task": "task-1"},
+		Targets: map[string]string{"thread": "task-1"},
 	}, nil)
 
 	request := api.Request{
-		Input:           json.RawMessage(`{"task":"task-1"}`),
+		Input:           json.RawMessage(`{"thread":"task-1"}`),
 		ExpectedVersion: new(testVersion),
 		IdempotencyKey:  "key-1",
 	}
@@ -237,7 +237,7 @@ func TestRouterCallOrderAndPropagation(t *testing.T) {
 	if call.Scope != projectScope() {
 		t.Fatalf("handler scope = %#v; want %#v", call.Scope, projectScope())
 	}
-	if !reflect.DeepEqual(call.Targets, map[string]string{"task": "task-1"}) {
+	if !reflect.DeepEqual(call.Targets, map[string]string{"thread": "task-1"}) {
 		t.Fatalf("handler targets = %#v; want the resolved targets", call.Targets)
 	}
 	if !reflect.DeepEqual(call.Request, request) {
@@ -276,7 +276,7 @@ func TestRouterDeniedAuthorizationNeverValidatesOrHandles(t *testing.T) {
 // refusal, never a fallback to an empty scope.
 func TestRouterRefusesScopeResolverFault(t *testing.T) {
 	h := newHarness(t)
-	operation, _ := authorize.LookupOperation("task.read")
+	operation, _ := authorize.LookupOperation("thread.read")
 	h.prepare(operation)
 	h.scopes.set(ops.Resolution{}, fault.New(fault.NotFound, "task is not visible"))
 
@@ -340,7 +340,7 @@ func TestRouterExecutionAuthorityPath(t *testing.T) {
 // no execution permission.
 func TestRouterExecutionPrincipalCannotUseHumanGrant(t *testing.T) {
 	h := newHarness(t)
-	operation, _ := authorize.LookupOperation("task.cancel")
+	operation, _ := authorize.LookupOperation("thread.cancel")
 	scope := projectScope()
 	principal := executionPrincipal(scope)
 	h.principals.set(principal, nil)
@@ -356,7 +356,7 @@ func TestRouterExecutionPrincipalCannotUseHumanGrant(t *testing.T) {
 	_, err := h.invoke(operation.Name, api.Request{IdempotencyKey: "key-1"}, nil)
 	mustCode(t, err, fault.Forbidden)
 	if got := h.probeFor(operation.Name).handler.callCount(); got != 0 {
-		t.Fatalf("handler calls = %d; want 0 for execution principal on task.cancel", got)
+		t.Fatalf("handler calls = %d; want 0 for execution principal on thread.cancel", got)
 	}
 }
 
@@ -364,7 +364,7 @@ func TestRouterExecutionPrincipalCannotUseHumanGrant(t *testing.T) {
 // is a post-authorization, pre-effect step.
 func TestRouterValidatesInputAfterAuthorize(t *testing.T) {
 	h := newHarness(t)
-	operation, _ := authorize.LookupOperation("task.create")
+	operation, _ := authorize.LookupOperation("thread.create")
 	h.prepare(operation)
 	h.probeFor(operation.Name).input.setError(fault.New(fault.InvalidInput, "unknown field"))
 
@@ -508,7 +508,7 @@ func TestRouterRejectsInvalidRequestEnvelope(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			h := newHarness(t)
-			operation, _ := authorize.LookupOperation("task.read")
+			operation, _ := authorize.LookupOperation("thread.read")
 			h.prepare(operation)
 
 			_, err := h.invoke(operation.Name, testCase.request, nil)
@@ -537,7 +537,7 @@ func TestRouterRejectsUnknownOperation(t *testing.T) {
 func TestRouterRejectsInvalidHandlerResults(t *testing.T) {
 	t.Run("operation mismatch", func(t *testing.T) {
 		h := newHarness(t)
-		operation, _ := authorize.LookupOperation("task.read")
+		operation, _ := authorize.LookupOperation("thread.read")
 		h.prepare(operation)
 		h.probeFor(operation.Name).handler.setFunc(func(context.Context, ops.AuthorizedCall) (api.Result, error) {
 			return api.Result{Operation: "pipeline.read", Body: json.RawMessage(`{"ok":true}`)}, nil
@@ -549,7 +549,7 @@ func TestRouterRejectsInvalidHandlerResults(t *testing.T) {
 
 	t.Run("result codec refusal", func(t *testing.T) {
 		h := newHarness(t)
-		operation, _ := authorize.LookupOperation("task.read")
+		operation, _ := authorize.LookupOperation("thread.read")
 		h.prepare(operation)
 		h.probeFor(operation.Name).result.setError(errors.New("SECRET-RESULT-CAUSE"))
 
@@ -568,7 +568,7 @@ func TestRouterMapsEveryHandlerFault(t *testing.T) {
 	for _, class := range fault.Classes() {
 		t.Run(string(class), func(t *testing.T) {
 			h := newHarness(t)
-			operation, _ := authorize.LookupOperation("task.read")
+			operation, _ := authorize.LookupOperation("thread.read")
 			h.prepare(operation)
 			h.probeFor(operation.Name).handler.setFunc(func(context.Context, ops.AuthorizedCall) (api.Result, error) {
 				return api.Result{}, fault.Wrap(class, "public message", errors.New("SECRET-PRIVATE-CAUSE"))
@@ -597,7 +597,7 @@ func TestRouterMapsEveryHandlerFault(t *testing.T) {
 // a generic internal failure rather than an echoed implementation error.
 func TestRouterSanitizesNonFaultHandlerError(t *testing.T) {
 	h := newHarness(t)
-	operation, _ := authorize.LookupOperation("task.read")
+	operation, _ := authorize.LookupOperation("thread.read")
 	h.prepare(operation)
 	h.probeFor(operation.Name).handler.setFunc(func(context.Context, ops.AuthorizedCall) (api.Result, error) {
 		return api.Result{}, errors.New("SECRET-HANDLER-CAUSE")
@@ -624,7 +624,7 @@ func TestRouterSanitizeLogsTheCauseWithoutCredentials(t *testing.T) {
 		bearerToken = "SENTINEL-ROUTER-BEARER"
 	)
 	h := newHarness(t)
-	operation, _ := authorize.LookupOperation("task.read")
+	operation, _ := authorize.LookupOperation("thread.read")
 	h.prepare(operation)
 	h.probeFor(operation.Name).handler.setFunc(func(context.Context, ops.AuthorizedCall) (api.Result, error) {
 		return api.Result{}, fmt.Errorf(`connect postgres://kodema_runtime:%s@db/kodema failed: header "Authorization: Bearer %s": constraint violation`,
@@ -727,7 +727,7 @@ func (capability *receiptCapability) callCount() int {
 // content is refused by the capability with changed_idempotency_content.
 func TestRouterReceiptRetrySemantics(t *testing.T) {
 	h := newHarness(t)
-	operation, _ := authorize.LookupOperation("task.create")
+	operation, _ := authorize.LookupOperation("thread.create")
 	h.prepare(operation)
 	capability := newReceiptCapability()
 	h.probeFor(operation.Name).handler.setFunc(capability.Handle)
@@ -780,7 +780,7 @@ func TestRouterReceiptRetrySemantics(t *testing.T) {
 // fails before the capability is reached.
 func TestRouterRetryReauthenticatesAfterRevocation(t *testing.T) {
 	h := newHarness(t)
-	operation, _ := authorize.LookupOperation("task.create")
+	operation, _ := authorize.LookupOperation("thread.create")
 	h.prepare(operation)
 	capability := newReceiptCapability()
 	h.probeFor(operation.Name).handler.setFunc(capability.Handle)
@@ -813,7 +813,7 @@ func TestRouterRetryReauthenticatesAfterRevocation(t *testing.T) {
 // concurrent callers keep their own operation and request identity.
 func TestRouterConcurrentInvocations(t *testing.T) {
 	h := newHarness(t)
-	operation, _ := authorize.LookupOperation("task.read")
+	operation, _ := authorize.LookupOperation("thread.read")
 	h.prepare(operation)
 	h.probeFor(operation.Name).handler.setFunc(func(_ context.Context, call ops.AuthorizedCall) (api.Result, error) {
 		body, err := json.Marshal(map[string]string{"key": call.Request.IdempotencyKey})
@@ -1108,7 +1108,7 @@ func TestRouterSanitizeLogWriterRedactsNamedCredentialForms(t *testing.T) {
 		scheme    = "router-scheme-sentinel"
 	)
 	h := newHarness(t)
-	operation, _ := authorize.LookupOperation("task.read")
+	operation, _ := authorize.LookupOperation("thread.read")
 	h.prepare(operation)
 	h.probeFor(operation.Name).handler.setFunc(func(context.Context, ops.AuthorizedCall) (api.Result, error) {
 		return api.Result{}, fmt.Errorf("wrap failed:\n-----BEGIN EC PRIVATE KEY-----\n%s\n-----END EC PRIVATE KEY-----\n"+

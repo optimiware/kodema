@@ -215,17 +215,17 @@ func protectedRetryForeignPipeline(t *testing.T, fixture *gitHarness, base strin
 
 // protectedRetryStartTask starts one task at the supplied observed lifecycle
 // version and waits for the task's current execution to advance.
-func protectedRetryStartTask(t *testing.T, fixture *gitHarness, token, taskID, key string, expected *uint64) string {
+func protectedRetryStartTask(t *testing.T, fixture *gitHarness, token, threadID, key string, expected *uint64) string {
 	t.Helper()
-	started := api.TaskStartResult{}
-	fixture.Decode(fixture.MustREST(token, "task.start", api.TaskStartRequest{
-		TaskID: taskID,
+	started := api.ThreadStartResult{}
+	fixture.Decode(fixture.MustREST(token, "thread.start", api.ThreadStartRequest{
+		ThreadID: threadID,
 	}, expected, key), &started)
 	if started.ExecutionID == "" {
-		t.Fatalf("task.start %q returned no execution", key)
+		t.Fatalf("thread.start %q returned no execution", key)
 	}
-	waitProtectedGoldenTask(t, fixture, fixture.engineerToken, taskID,
-		"task execution="+started.ExecutionID+" after "+key, func(read api.TaskReadResult) bool {
+	waitProtectedGoldenTask(t, fixture, fixture.engineerToken, threadID,
+		"task execution="+started.ExecutionID+" after "+key, func(read api.ThreadReadResult) bool {
 			return read.CurrentExecution == started.ExecutionID
 		})
 	return started.ExecutionID
@@ -325,24 +325,24 @@ func protectedRetryCreateTask(t *testing.T, fixture *gitHarness, pipelineID stri
 		"target_ref":    gitMainRef,
 		"expected_base": base,
 	}
-	created := api.TaskCreateResult{}
-	fixture.Decode(fixture.MustREST(fixture.engineerToken, "task.create", api.TaskCreateRequest{
+	created := api.ThreadCreateResult{}
+	fixture.Decode(fixture.MustREST(fixture.engineerToken, "thread.create", api.ThreadCreateRequest{
 		ProjectID:  factory.ProjectID,
 		Title:      protectedRetryTaskTitle,
 		PipelineID: pipelineID,
 		Inputs:     inputs,
 	}, nil, "create-protected-retry"), &created)
-	if created.TaskID == "" || created.LifecycleVersion == 0 {
-		t.Fatalf("task.create returned %+v; want a committed task", created)
+	if created.ThreadID == "" || created.LifecycleVersion == 0 {
+		t.Fatalf("thread.create returned %+v; want a committed task", created)
 	}
-	read := readProtectedGoldenTask(t, fixture, fixture.engineerToken, created.TaskID)
+	read := readProtectedGoldenTask(t, fixture, fixture.engineerToken, created.ThreadID)
 	if read.State != "open" || read.CurrentExecution != "" || read.SelectedPipeline != pipelineID {
 		t.Fatalf("created retry task = %+v; want open with the selected pipeline and no execution", read)
 	}
 	if !reflectEqualInputs(read.Inputs, inputs) {
 		t.Fatalf("created retry task inputs = %v; want %v", read.Inputs, inputs)
 	}
-	return created.TaskID, created.LifecycleVersion, inputs
+	return created.ThreadID, created.LifecycleVersion, inputs
 }
 
 // protectedRetryRunAttempt starts one execution of the task and drives it to
@@ -352,7 +352,7 @@ func protectedRetryRunAttempt(
 	t *testing.T,
 	fixture *gitHarness,
 	reviewerToken string,
-	taskID string,
+	threadID string,
 	startToken string,
 	startKey string,
 	expectedVersion *uint64,
@@ -361,16 +361,16 @@ func protectedRetryRunAttempt(
 	priorCandidate string,
 ) protectedRetryAttempt {
 	t.Helper()
-	started := api.TaskStartResult{}
-	fixture.Decode(fixture.MustREST(startToken, "task.start", api.TaskStartRequest{
-		TaskID: taskID,
+	started := api.ThreadStartResult{}
+	fixture.Decode(fixture.MustREST(startToken, "thread.start", api.ThreadStartRequest{
+		ThreadID: threadID,
 	}, expectedVersion, startKey), &started)
 	if started.ExecutionID == "" {
-		t.Fatalf("task.start %q returned no execution", startKey)
+		t.Fatalf("thread.start %q returned no execution", startKey)
 	}
 	attempt := protectedRetryAttempt{executionID: started.ExecutionID}
-	waitProtectedGoldenTask(t, fixture, fixture.engineerToken, taskID,
-		"task execution="+started.ExecutionID+" after "+startKey, func(read api.TaskReadResult) bool {
+	waitProtectedGoldenTask(t, fixture, fixture.engineerToken, threadID,
+		"task execution="+started.ExecutionID+" after "+startKey, func(read api.ThreadReadResult) bool {
 			return read.CurrentExecution == started.ExecutionID
 		})
 
@@ -378,11 +378,11 @@ func protectedRetryRunAttempt(
 	waitProtectedActionRunning(t, fixture, attempt.executionID, "implement")
 	implementContainer := waitProtectedGoldenContainer(t, fixture, attempt.executionID, "implement")
 	implementToken := waitProtectedGoldenCredential(t, fixture, attempt.executionID, "implement")
-	if got := protectedGoldenExec(t, fixture, implementContainer, "printenv", "KODEMA_TASK"); got != taskID {
-		t.Fatalf("%s implement KODEMA_TASK = %q; want the task %q", startKey, got, taskID)
+	if got := protectedGoldenExec(t, fixture, implementContainer, "printenv", "KODEMA_THREAD"); got != threadID {
+		t.Fatalf("%s implement KODEMA_THREAD = %q; want the task %q", startKey, got, threadID)
 	}
 	if snapshot := protectedGoldenRead(t, fixture, implementContainer, protectedGoldenTaskFile); !json.Valid([]byte(snapshot)) {
-		t.Fatalf("%s implement /kodema/task.json is not valid JSON: %q", startKey, snapshot)
+		t.Fatalf("%s implement /kodema/thread.json is not valid JSON: %q", startKey, snapshot)
 	}
 	if options.retainPrior {
 		if err := fixture.TouchContainerFile(t.Context(), implementContainer, protectedRetryRetainPrior); err != nil {
@@ -539,23 +539,23 @@ func waitProtectedRetryTerminal(t *testing.T, fixture *gitHarness, executionID s
 	return found
 }
 
-// protectedRetryFailedTask reads the operator's failed_task discovery for the
-// exact task. Its Version is the task lifecycle version task.start must name.
-func protectedRetryFailedTask(t *testing.T, fixture *gitHarness, taskID string) api.InboxItem {
+// protectedRetryFailedTask reads the operator's failed_thread discovery for the
+// exact task. Its Version is the task lifecycle version thread.start must name.
+func protectedRetryFailedTask(t *testing.T, fixture *gitHarness, threadID string) api.InboxItem {
 	t.Helper()
 	var found api.InboxItem
-	fixture.git.WaitFor(t, "failed_task inbox item for "+taskID, protectedGoldenTimeout, func() bool {
-		result, publicError := fixture.REST(fixture.OperatorToken, "task.inbox", api.TaskInboxRequest{
+	fixture.git.WaitFor(t, "failed_thread inbox item for "+threadID, protectedGoldenTimeout, func() bool {
+		result, publicError := fixture.REST(fixture.OperatorToken, "thread.inbox", api.ThreadInboxRequest{
 			ProjectID: factory.ProjectID,
-			Kinds:     []string{"failed_task"},
+			Kinds:     []string{"failed_thread"},
 		}, nil, "")
 		if publicError.Code != "" {
 			return false
 		}
-		var inbox api.TaskInboxResult
+		var inbox api.ThreadInboxResult
 		fixture.Decode(result, &inbox)
 		for _, item := range inbox.Items {
-			if item.Kind == "failed_task" && item.TaskID == taskID {
+			if item.Kind == "failed_thread" && item.ThreadID == threadID {
 				found = item
 				return true
 			}
@@ -565,7 +565,7 @@ func protectedRetryFailedTask(t *testing.T, fixture *gitHarness, taskID string) 
 	return found
 }
 
-// protectedRetryRunForeignApproval starts one task-free execution whose only
+// protectedRetryRunForeignApproval starts one thread-free execution whose only
 // action is a genuine role/reviewer pass for exactly this effect, then returns
 // the durable request action. The asking execution is deliberately different.
 func protectedRetryRunForeignApproval(t *testing.T, fixture *gitHarness, reviewerToken string, base, candidate string) (string, api.ExecutionAction) {

@@ -144,7 +144,7 @@ func TestValidateWorkspaceIDAndResourceName(t *testing.T) {
 
 func TestValidatePrepareContext(t *testing.T) {
 	if err := ValidatePrepareContext("build-step", ""); err != nil {
-		t.Fatalf("task-free context refused: %v", err)
+		t.Fatalf("thread-free context refused: %v", err)
 	}
 	if err := ValidatePrepareContext("build-step", "task-1"); err != nil {
 		t.Fatalf("tasked context refused: %v", err)

@@ -332,7 +332,7 @@ func cleanupAgentWorkloadImage(t *testing.T, plan agentWorkloadPlan, baseImageID
 type AgentWorkloadRun struct {
 	Mode        string
 	ProjectID   string
-	TaskID      string
+	ThreadID    string
 	ExecutionID string
 	Model       string
 	Messages    []string
@@ -376,7 +376,7 @@ type AgentWorkloadResult struct {
 type agentWorkloadRunSpec struct {
 	Mode                     string
 	ProjectID                string
-	TaskID                   string
+	ThreadID                 string
 	ExecutionID              string
 	Model                    string
 	Messages                 []string
@@ -407,7 +407,7 @@ func newAgentWorkloadCommand(image AgentWorkloadImage, spec agentWorkloadRunSpec
 	}
 	for name, value := range map[string]string{
 		"project":               spec.ProjectID,
-		"task":                  spec.TaskID,
+		"task":                  spec.ThreadID,
 		"execution":             spec.ExecutionID,
 		"model":                 spec.Model,
 		"api url":               spec.APIURL,
@@ -461,7 +461,7 @@ func newAgentWorkloadCommand(image AgentWorkloadImage, spec agentWorkloadRunSpec
 		"-credential-file", AgentWorkloadCredentialPath,
 		"-checkpoint-credential-file", AgentWorkloadCheckpointTokenPath,
 		"-project", spec.ProjectID,
-		"-task", spec.TaskID,
+		"-task", spec.ThreadID,
 		"-execution", spec.ExecutionID,
 		"-model", spec.Model,
 		"-ca-file", agentWorkloadCAFilePath,
@@ -515,7 +515,7 @@ func (workload *AgentWorkload) Run(t *testing.T, run AgentWorkloadRun) AgentWork
 	spec := agentWorkloadRunSpec{
 		Mode:                     run.Mode,
 		ProjectID:                run.ProjectID,
-		TaskID:                   run.TaskID,
+		ThreadID:                 run.ThreadID,
 		ExecutionID:              run.ExecutionID,
 		Model:                    run.Model,
 		Messages:                 append([]string(nil), run.Messages...),

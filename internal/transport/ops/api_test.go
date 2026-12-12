@@ -432,6 +432,9 @@ func (h *harness) prepare(operation authorize.Operation) {
 	case len(operation.Requires.ServiceRoles) > 0:
 		h.principals.set(servicePrincipal(scope, operation.Requires.ServiceRoles[0]), nil)
 		h.executions.set(authorize.AdmittedExecution{}, nil)
+	case operation.Requires.AnyEnabledService:
+		h.principals.set(servicePrincipal(scope), nil)
+		h.executions.set(authorize.AdmittedExecution{}, nil)
 	default:
 		principal := executionPrincipal(scope)
 		h.principals.set(principal, nil)

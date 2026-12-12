@@ -111,7 +111,7 @@ func (s *Store) Load(ctx context.Context, scope tenancy.Scope, executionID id.Ex
 
 // LoadWithAdmitted returns both the scoped kernel execution aggregate and its
 // decoded admitted snapshot document so callers (such as task execution
-// readers) can observe admission-time settings like CompletesTask without
+// readers) can observe admission-time settings like CompletesThread without
 // re-reading the execution row.
 func (s *Store) LoadWithAdmitted(ctx context.Context, scope tenancy.Scope, executionID id.ExecutionID) (engine.Execution, snapshotdoc.Admitted, error) {
 	if err := ctx.Err(); err != nil {
@@ -591,8 +591,8 @@ func (s *Store) List(ctx context.Context, scope tenancy.Scope, filter execution.
 		After:   filter.Cursor,
 		Limit:   limit,
 	}
-	if filter.TaskID != "" {
-		query.Equals["task_id"] = string(filter.TaskID)
+	if filter.ThreadID != "" {
+		query.Equals["thread_id"] = string(filter.ThreadID)
 	}
 	if filter.PipelineID != "" {
 		query.Equals["pipeline_id"] = string(filter.PipelineID)
@@ -635,7 +635,7 @@ func view(scope tenancy.Scope, row store.Row, aggregate engine.Execution, admitt
 	if err != nil {
 		return execution.View{}, err
 	}
-	taskID, err := rowString(row.Values, "task_id")
+	threadID, err := rowString(row.Values, "thread_id")
 	if err != nil {
 		return execution.View{}, err
 	}
@@ -658,15 +658,37 @@ func view(scope tenancy.Scope, row store.Row, aggregate engine.Execution, admitt
 			PreviousCommit: admitted.Trigger.PreviousCommit,
 		}
 	}
+	var writesWorkRef *bool
+	if admitted.Snapshot.WritesWorkRef != nil {
+		v := *admitted.Snapshot.WritesWorkRef
+		writesWorkRef = &v
+	}
+	var workOrder *pipeline.WorkOrder
+	if admitted.Snapshot.WorkOrder != nil {
+		cp := *admitted.Snapshot.WorkOrder
+		if len(cp.Metadata) > 0 {
+			meta := make(map[string]string, len(cp.Metadata))
+			for k, v := range cp.Metadata {
+				meta[k] = v
+			}
+			cp.Metadata = meta
+		}
+		if len(cp.References) > 0 {
+			cp.References = append([]string(nil), cp.References...)
+		}
+		workOrder = &cp
+	}
 	projection := execution.View{
 		Owner:         scope,
 		ExecutionID:   aggregate.ID,
-		TaskID:        id.TaskID(taskID),
+		ThreadID:      id.ThreadID(threadID),
 		PipelineID:    pipeline.PipelineID(pipelineID),
 		StartedBy:     admitted.StartedBy,
 		Inputs:        inputs,
 		Trigger:       triggerView,
 		CreatedAt:     createdAt,
+		WritesWorkRef: writesWorkRef,
+		WorkOrder:     workOrder,
 		State:         aggregate.State,
 		Version:       aggregate.Version,
 		CurrentAction: aggregate.CurrentAction,
@@ -674,8 +696,8 @@ func view(scope tenancy.Scope, row store.Row, aggregate engine.Execution, admitt
 		Cleanup:       aggregate.Cleanup,
 		Failure:       aggregate.Failure,
 	}
-	if aggregate.Snapshot != nil && projection.TaskID == "" {
-		projection.TaskID = aggregate.Snapshot.TaskID()
+	if aggregate.Snapshot != nil && projection.ThreadID == "" {
+		projection.ThreadID = aggregate.Snapshot.ThreadID()
 	}
 	projection.Actions = make([]execution.ActionView, 0, len(aggregate.Actions))
 	for _, action := range aggregate.Actions {

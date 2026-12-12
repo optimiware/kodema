@@ -27,37 +27,62 @@ import (
 // immutable prepared file. Preparation never materializes a writable file.
 const materializedFileMode os.FileMode = 0o444
 
-// Relative filenames materialized under /kodema/task/ for task-associated runs.
+// Relative filenames materialized under /kodema/thread/ for task-associated runs.
 const (
 	TaskTitleFile       = "title"
 	TaskDescriptionFile = "description"
-	TaskMetadataFile    = "metadata.json"
+	ThreadMetadataFile  = "metadata.json"
 	TaskSpecFile        = "spec.json"
+	TaskWorkOrderFile   = "work_order.json"
 )
 
+// TaskWorkOrderVersion is the schema version of /kodema/thread/work_order.json.
+const TaskWorkOrderVersion = 1
+
+// TaskWorkOrder is the versioned immutable work specification materialized at
+// /kodema/thread/work_order.json for thread-rooted container executions so
+// workloads consume explicit bounded instructions and pointers without
+// consulting live chat.
+type TaskWorkOrder struct {
+	Version              int               `json:"version"`
+	ThreadID             id.ThreadID       `json:"thread_id"`
+	ParentID             id.ThreadID       `json:"parent_id,omitempty"`
+	Title                string            `json:"title,omitempty"`
+	Description          string            `json:"description,omitempty"`
+	Metadata             map[string]string `json:"metadata,omitempty"`
+	RepositoryResourceID string            `json:"repository_resource_id,omitempty"`
+	WorkRef              string            `json:"work_ref,omitempty"`
+	WorkCommit           string            `json:"work_commit,omitempty"`
+	PlanRef              string            `json:"plan_ref,omitempty"`
+	PlanRevision         uint64            `json:"plan_revision,omitempty"`
+	Instruction          string            `json:"instruction,omitempty"`
+	HandoffAnswer        string            `json:"handoff_answer,omitempty"`
+	References           []string          `json:"references,omitempty"`
+}
+
 type taskSpecDocument struct {
-	ID          id.TaskID         `json:"id"`
-	ParentID    id.TaskID         `json:"parent_id,omitempty"`
+	ID          id.ThreadID       `json:"id"`
+	ParentID    id.ThreadID       `json:"parent_id,omitempty"`
 	Title       string            `json:"title"`
 	Description string            `json:"description"`
 	Metadata    map[string]string `json:"metadata"`
 }
 
 // BuildTaskFiles builds the deterministic read-only file set materialized under
-// /kodema/task/ for a task-associated execution: title (UTF-8), description
+// /kodema/thread/ for a task-associated execution: title (UTF-8), description
 // (UTF-8), metadata.json (deterministic JSON object, "{}" when empty), and
 // spec.json (structured JSON object combining id, title, description and
-// metadata). For a task-free execution (empty taskID), it returns nil.
-func BuildTaskFiles(taskID id.TaskID, title, description string, metadata map[string]string) (map[string][]byte, error) {
-	return BuildTaskFilesWithParent(taskID, "", title, description, metadata)
+// metadata). For a thread-free execution (empty threadID), it returns nil.
+func BuildTaskFiles(threadID id.ThreadID, title, description string, metadata map[string]string) (map[string][]byte, error) {
+	return BuildTaskFilesWithParent(threadID, "", title, description, metadata)
 }
 
 // BuildTaskFilesWithParent builds the deterministic read-only file set
-// materialized under /kodema/task/ for a task-associated execution, including
-// optional parent_id in spec.json when set. For a task-free execution (empty
-// taskID), it returns nil.
-func BuildTaskFilesWithParent(taskID, parentID id.TaskID, title, description string, metadata map[string]string) (map[string][]byte, error) {
-	if taskID == "" {
+// materialized under /kodema/thread/ for a task-associated execution, including
+// optional parent_id in spec.json when set. For a thread-free execution (empty
+// threadID), it returns nil.
+func BuildTaskFilesWithParent(threadID, parentID id.ThreadID, title, description string, metadata map[string]string) (map[string][]byte, error) {
+	if threadID == "" {
 		return nil, nil
 	}
 	meta := make(map[string]string, len(metadata))
@@ -67,7 +92,7 @@ func BuildTaskFilesWithParent(taskID, parentID id.TaskID, title, description str
 		return nil, fault.Wrap(fault.InternalFailure, "task metadata cannot be encoded", err)
 	}
 	specJSON, err := marshalCompactJSON(taskSpecDocument{
-		ID:          taskID,
+		ID:          threadID,
 		ParentID:    parentID,
 		Title:       title,
 		Description: description,
@@ -79,13 +104,54 @@ func BuildTaskFilesWithParent(taskID, parentID id.TaskID, title, description str
 	return map[string][]byte{
 		TaskTitleFile:       []byte(title),
 		TaskDescriptionFile: []byte(description),
-		TaskMetadataFile:    metadataJSON,
+		ThreadMetadataFile:  metadataJSON,
 		TaskSpecFile:        specJSON,
 	}, nil
 }
 
+// BuildTaskFilesWithWorkOrder builds the deterministic read-only file set
+// materialized under /kodema/thread/ for a task-associated execution, adding
+// /kodema/thread/work_order.json when an immutable work order was snapshotted
+// at admission. When workOrder is nil (for legacy snapshots without a work
+// order), the file set is identical to BuildTaskFilesWithParent.
+func BuildTaskFilesWithWorkOrder(
+	threadID, parentID id.ThreadID,
+	title, description string,
+	metadata map[string]string,
+	workOrder *TaskWorkOrder,
+) (map[string][]byte, error) {
+	files, err := BuildTaskFilesWithParent(threadID, parentID, title, description, metadata)
+	if err != nil || files == nil || workOrder == nil {
+		return files, err
+	}
+	doc := *workOrder
+	if doc.Version == 0 {
+		doc.Version = TaskWorkOrderVersion
+	}
+	if doc.ThreadID == "" {
+		doc.ThreadID = threadID
+	}
+	if doc.ParentID == "" {
+		doc.ParentID = parentID
+	}
+	if len(doc.Metadata) > 0 {
+		copiedMeta := make(map[string]string, len(doc.Metadata))
+		maps.Copy(copiedMeta, doc.Metadata)
+		doc.Metadata = copiedMeta
+	}
+	if len(doc.References) > 0 {
+		doc.References = append([]string(nil), doc.References...)
+	}
+	workOrderJSON, err := marshalCompactJSON(doc)
+	if err != nil {
+		return nil, fault.Wrap(fault.InternalFailure, "task work order cannot be encoded", err)
+	}
+	files[TaskWorkOrderFile] = workOrderJSON
+	return files, nil
+}
+
 // TaskMaterializationFiles validates, sorts and deep-copies opaque task files
-// into confined immutable /kodema/task/<name> File entries with the given
+// into confined immutable /kodema/thread/<name> File entries with the given
 // read-only mode.
 func TaskMaterializationFiles(taskFiles map[string][]byte, mode os.FileMode) ([]File, error) {
 	if len(taskFiles) == 0 {
@@ -237,7 +303,7 @@ func BuildMaterialization(ctx context.Context, request reconcile.PrepareRequest,
 
 // Environment merges the already action-precedence-merged literal container
 // environment with the reserved execution context in the order KODEMA_URL,
-// KODEMA_EXECUTION, KODEMA_ACTION, then KODEMA_TASK only when the request has a
+// KODEMA_EXECUTION, KODEMA_ACTION, then KODEMA_THREAD only when the request has a
 // task id. It never emits the credential or a secret value and refuses a
 // literal environment name that shadows reserved context.
 func Environment(request reconcile.PrepareRequest, url string) ([]string, error) {
@@ -260,9 +326,9 @@ func Environment(request reconcile.PrepareRequest, url string) ([]string, error)
 	if err != nil {
 		return nil, fault.Wrap(fault.InvalidInput, "reserved environment action name is invalid", err)
 	}
-	taskPresent := request.TaskID != ""
+	taskPresent := request.ThreadID != ""
 	if taskPresent {
-		if _, err := id.ParseTaskID(string(request.TaskID)); err != nil {
+		if _, err := id.ParseThreadID(string(request.ThreadID)); err != nil {
 			return nil, fault.Wrap(fault.InvalidInput, "reserved environment task id is invalid", err)
 		}
 	}
@@ -278,7 +344,7 @@ func Environment(request reconcile.PrepareRequest, url string) ([]string, error)
 		id.EnvAction+"="+string(action),
 	)
 	if taskPresent {
-		environment = append(environment, id.EnvTask+"="+string(request.TaskID))
+		environment = append(environment, id.EnvThread+"="+string(request.ThreadID))
 	}
 	return environment, nil
 }
@@ -302,9 +368,9 @@ func validatePrepareRequest(request reconcile.PrepareRequest, config Materializa
 	if request.Credential == "" {
 		return fault.New(fault.InvalidInput, "prepare has no execution credential")
 	}
-	taskPresent := request.TaskID != ""
+	taskPresent := request.ThreadID != ""
 	if taskPresent {
-		if _, err := id.ParseTaskID(string(request.TaskID)); err != nil {
+		if _, err := id.ParseThreadID(string(request.ThreadID)); err != nil {
 			return fault.Wrap(fault.InvalidInput, "prepare task id is invalid", err)
 		}
 	}

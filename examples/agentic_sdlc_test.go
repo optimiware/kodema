@@ -20,9 +20,9 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/client"
+	"github.com/optimiware/kodema/internal/apps/harness"
 	"github.com/optimiware/kodema/internal/apps/kit/sandbox"
 	"github.com/optimiware/kodema/internal/apps/merge"
-	"github.com/optimiware/kodema/internal/apps/opencode"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -143,15 +143,15 @@ func TestAgenticSDLCExamplePipelinesValidate(t *testing.T) {
 			}
 		}
 		planSubj := validateOpenCodeActionContract(t, "agentic-sdlc/pattern-b-worktree-sdlc.yaml", decoded.Actions[0])
-		if planSubj.Mode != opencode.OpenCodeModePlan {
+		if planSubj.Mode != harness.ModePlan {
 			t.Fatalf("plan mode = %q; want plan", planSubj.Mode)
 		}
 		implSubj := validateOpenCodeActionContract(t, "agentic-sdlc/pattern-b-worktree-sdlc.yaml", decoded.Actions[1])
-		if implSubj.Mode != opencode.OpenCodeModeImplement || implSubj.PlanKey == "" {
+		if implSubj.Mode != harness.ModeImplement || implSubj.PlanKey == "" {
 			t.Fatalf("implement subject = %+v; want mode=implement with plan_key", implSubj)
 		}
 		aiRevSubj := validateOpenCodeActionContract(t, "agentic-sdlc/pattern-b-worktree-sdlc.yaml", decoded.Actions[3])
-		if aiRevSubj.Mode != opencode.OpenCodeModeAIReview {
+		if aiRevSubj.Mode != harness.ModeAIReview {
 			t.Fatalf("ai-review mode = %q; want ai_review", aiRevSubj.Mode)
 		}
 	})
@@ -161,7 +161,7 @@ func TestAgenticSDLCExamplePipelinesValidate(t *testing.T) {
 		assertKinds(t, "agentic-sdlc/pattern-c-sandbox-polyglot.yaml", decoded, "request", "request", "request", "request", "request")
 
 		planSubj := validateOpenCodeActionContract(t, "agentic-sdlc/pattern-c-sandbox-polyglot.yaml", decoded.Actions[0])
-		if planSubj.Mode != opencode.OpenCodeModePlan || planSubj.SandboxImage != "" {
+		if planSubj.Mode != harness.ModePlan || planSubj.SandboxImage != "" {
 			t.Fatalf("sandbox-mode plan turn must be sandbox-free (mode=plan, sandbox_image empty); got %+v", planSubj)
 		}
 
@@ -176,7 +176,7 @@ func TestAgenticSDLCExamplePipelinesValidate(t *testing.T) {
 		}
 
 		aiRevSubj := validateOpenCodeActionContract(t, "agentic-sdlc/pattern-c-sandbox-polyglot.yaml", decoded.Actions[3])
-		if aiRevSubj.Mode != opencode.OpenCodeModeAIReview || aiRevSubj.SandboxImage != "" {
+		if aiRevSubj.Mode != harness.ModeAIReview || aiRevSubj.SandboxImage != "" {
 			t.Fatalf("sandbox-mode ai-review turn must be sandbox-free; got %+v", aiRevSubj)
 		}
 	})
@@ -227,7 +227,7 @@ func TestAgenticSDLCExamplePipelinesValidate(t *testing.T) {
 	})
 }
 
-func validateOpenCodeActionContract(t *testing.T, rel string, action definition.Action) opencode.OpenCodeSubject {
+func validateOpenCodeActionContract(t *testing.T, rel string, action definition.Action) harness.Subject {
 	t.Helper()
 	if action.Request == nil {
 		t.Fatalf("%s action %q is not a request action", rel, action.Name)
@@ -257,9 +257,9 @@ func validateOpenCodeActionContract(t *testing.T, rel string, action definition.
 			Value: v,
 		})
 	}
-	parsed, err := opencode.ParseOpenCodeSubject(resolved)
+	parsed, err := harness.ParseSubject(resolved)
 	if err != nil {
-		t.Fatalf("%s action %q subject failed ParseOpenCodeSubject: %v", rel, action.Name, err)
+		t.Fatalf("%s action %q subject failed ParseSubject: %v", rel, action.Name, err)
 	}
 	return parsed
 }
@@ -508,12 +508,12 @@ func resolveSDLCRequest(
 // Agentic SDLC lifecycle against Kodema's real Shell + Kernel composition:
 //   - applies the shipped Pattern A example pipelines,
 //   - stores and retrieves a spec in the immutable KV store (kv.put / kv.get),
-//   - runs Stage 1 with completes_task: false (task stays open),
+//   - runs Stage 1 with completes_thread: false (task stays open),
 //   - runs Stage 2, resolves review with `revise` (feedback appended to task,
-//     excluded from role/operator failed_task inbox),
+//     excluded from role/operator failed_thread inbox),
 //   - re-runs Stage 2 and resolves review with `pass` (mints decision_id),
 //   - verifies cross-execution approval via POST /api/v1/verify with decision_id,
-//   - runs Stage 3 (service/merge-coordinator) and closes via task.complete.
+//   - runs Stage 3 (service/merge-coordinator) and closes via thread.complete.
 func TestAgenticSDLCHermeticLifecycleEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -673,7 +673,7 @@ func TestAgenticSDLCHermeticLifecycleEndToEnd(t *testing.T) {
 					ExecutionID: string(prep.Identity.ExecutionID),
 					ActionID:    string(prep.Identity.ActionID),
 					Outputs: map[string]string{
-						"branch":      "refs/heads/work/" + string(prep.TaskID),
+						"branch":      "refs/heads/work/" + string(prep.ThreadID),
 						"base":        baseSHA,
 						"candidate":   candV1,
 						"summary_key": putRes.Key,
@@ -784,17 +784,17 @@ func TestAgenticSDLCHermeticLifecycleEndToEnd(t *testing.T) {
 		t.Fatalf("kv.get text = %v; want %q", specGet.Text, specText)
 	}
 
-	// 4. Create parent epic task and start child task on Stage 1 (completes_task: false).
-	epic := invokeSDLC[api.TaskCreateRequest, api.TaskCreateResult](
-		t, ctx, adminTr, "task.create", api.TaskCreateRequest{
+	// 4. Create parent epic task and start child task on Stage 1 (completes_thread: false).
+	epic := invokeSDLC[api.ThreadCreateRequest, api.ThreadCreateResult](
+		t, ctx, adminTr, "thread.create", api.ThreadCreateRequest{
 			ProjectID: projectID,
 			Title:     "Q4 Checkout Hardening",
 		}, nil, "create-epic",
 	)
-	stage1 := invokeSDLC[api.TaskCreateAndStartRequest, api.TaskCreateAndStartResult](
-		t, ctx, adminTr, "task.create_and_start", api.TaskCreateAndStartRequest{
+	stage1 := invokeSDLC[api.ThreadCreateAndStartRequest, api.ThreadCreateAndStartResult](
+		t, ctx, adminTr, "thread.create_and_start", api.ThreadCreateAndStartRequest{
 			ProjectID:  projectID,
-			ParentID:   epic.TaskID,
+			ParentID:   epic.ThreadID,
 			Title:      "Add checkout validation",
 			PipelineID: implPipelineID,
 			Inputs: map[string]string{
@@ -809,21 +809,21 @@ func TestAgenticSDLCHermeticLifecycleEndToEnd(t *testing.T) {
 	}, "stage 1 succeeded")
 	implOutputs := exec1.Actions[0].Outputs
 
-	// Verify completes_task: false kept the task open (not prematurely done!).
-	taskAfterStage1 := invokeSDLC[api.TaskReadRequest, api.TaskReadResult](
-		t, ctx, adminTr, "task.read", api.TaskReadRequest{TaskID: stage1.TaskID}, nil, "",
+	// Verify completes_thread: false kept the task open (not prematurely done!).
+	taskAfterStage1 := invokeSDLC[api.ThreadReadRequest, api.ThreadReadResult](
+		t, ctx, adminTr, "thread.read", api.ThreadReadRequest{ThreadID: stage1.ThreadID}, nil, "",
 	)
 	if taskAfterStage1.State != "open" {
-		t.Fatalf("task state after completes_task:false stage 1 = %q; want open", taskAfterStage1.State)
+		t.Fatalf("task state after completes_thread:false stage 1 = %q; want open", taskAfterStage1.State)
 	}
-	if taskAfterStage1.ParentID != epic.TaskID {
-		t.Fatalf("task parent_id = %q; want %q", taskAfterStage1.ParentID, epic.TaskID)
+	if taskAfterStage1.ParentID != epic.ThreadID {
+		t.Fatalf("task parent_id = %q; want %q", taskAfterStage1.ParentID, epic.ThreadID)
 	}
 
 	// 5. Advance to Stage 2 (verify + review) and resolve review with `revise`.
-	stage2v1 := invokeSDLC[api.TaskStartRequest, api.TaskStartResult](
-		t, ctx, adminTr, "task.start", api.TaskStartRequest{
-			TaskID:     stage1.TaskID,
+	stage2v1 := invokeSDLC[api.ThreadStartRequest, api.ThreadStartResult](
+		t, ctx, adminTr, "thread.start", api.ThreadStartRequest{
+			ThreadID:   stage1.ThreadID,
 			PipelineID: verifyPipelineID,
 			Inputs: map[string]string{
 				"repository":  "shop/web",
@@ -843,9 +843,9 @@ func TestAgenticSDLCHermeticLifecycleEndToEnd(t *testing.T) {
 	}, "stage 2 v1 failed with revision")
 
 	// Assert reviewer feedback was appended to task messages and operator inbox
-	// does NOT receive a failed_task alert for domain `revise` decisions.
-	taskAfterRevise := invokeSDLC[api.TaskReadRequest, api.TaskReadResult](
-		t, ctx, adminTr, "task.read", api.TaskReadRequest{TaskID: stage1.TaskID}, nil, "",
+	// does NOT receive a failed_thread alert for domain `revise` decisions.
+	taskAfterRevise := invokeSDLC[api.ThreadReadRequest, api.ThreadReadResult](
+		t, ctx, adminTr, "thread.read", api.ThreadReadRequest{ThreadID: stage1.ThreadID}, nil, "",
 	)
 	if taskAfterRevise.State != "open" {
 		t.Fatalf("task state after revise = %q; want open", taskAfterRevise.State)
@@ -860,19 +860,19 @@ func TestAgenticSDLCHermeticLifecycleEndToEnd(t *testing.T) {
 	if !foundFeedback {
 		t.Fatalf("task messages after revise missing feedback %q: %+v", reviseFeedback, taskAfterRevise.Messages)
 	}
-	operatorInbox := invokeSDLC[api.TaskInboxRequest, api.TaskInboxResult](
-		t, ctx, operatorTr, "task.inbox", api.TaskInboxRequest{ProjectID: projectID}, nil, "",
+	operatorInbox := invokeSDLC[api.ThreadInboxRequest, api.ThreadInboxResult](
+		t, ctx, operatorTr, "thread.inbox", api.ThreadInboxRequest{ProjectID: projectID}, nil, "",
 	)
 	for _, item := range operatorInbox.Items {
-		if item.Kind == "failed_task" && item.TaskID == stage1.TaskID {
-			t.Fatalf("operator inbox should exclude task %s after revise decision, got %+v", stage1.TaskID, item)
+		if item.Kind == "failed_thread" && item.ThreadID == stage1.ThreadID {
+			t.Fatalf("operator inbox should exclude task %s after revise decision, got %+v", stage1.ThreadID, item)
 		}
 	}
 
 	// 6. Re-run Stage 2 with revised candidate v2 and resolve review with `pass`.
-	stage2v2 := invokeSDLC[api.TaskStartRequest, api.TaskStartResult](
-		t, ctx, adminTr, "task.start", api.TaskStartRequest{
-			TaskID:     stage1.TaskID,
+	stage2v2 := invokeSDLC[api.ThreadStartRequest, api.ThreadStartResult](
+		t, ctx, adminTr, "thread.start", api.ThreadStartRequest{
+			ThreadID:   stage1.ThreadID,
 			PipelineID: verifyPipelineID,
 			Inputs: map[string]string{
 				"repository":  "shop/web",
@@ -899,12 +899,12 @@ func TestAgenticSDLCHermeticLifecycleEndToEnd(t *testing.T) {
 	// 7. Start Stage 3 (pattern-a-merge with decision_id) so service/merge-coordinator
 	// holds an active assigned merge request on the same task, then verify
 	// cross-execution approval via POST /api/v1/verify using the minted Decision ID.
-	taskBeforeMerge := invokeSDLC[api.TaskReadRequest, api.TaskReadResult](
-		t, ctx, adminTr, "task.read", api.TaskReadRequest{TaskID: stage1.TaskID}, nil, "",
+	taskBeforeMerge := invokeSDLC[api.ThreadReadRequest, api.ThreadReadResult](
+		t, ctx, adminTr, "thread.read", api.ThreadReadRequest{ThreadID: stage1.ThreadID}, nil, "",
 	)
-	stage3 := invokeSDLC[api.TaskStartRequest, api.TaskStartResult](
-		t, ctx, adminTr, "task.start", api.TaskStartRequest{
-			TaskID:     stage1.TaskID,
+	stage3 := invokeSDLC[api.ThreadStartRequest, api.ThreadStartResult](
+		t, ctx, adminTr, "thread.start", api.ThreadStartRequest{
+			ThreadID:   stage1.ThreadID,
 			PipelineID: mergePipelineID,
 			Inputs: map[string]string{
 				"repository":  "shop/web",
@@ -973,7 +973,7 @@ func TestAgenticSDLCHermeticLifecycleEndToEnd(t *testing.T) {
 	}
 
 	// 8. Settle Stage 3's merge request as service/merge-coordinator and
-	// explicitly complete the task via task.complete.
+	// explicitly complete the task via thread.complete.
 	resolveSDLCRequest(
 		t, ctx, adminTr, mergeTr, stage3.ExecutionID, 0, "pass", "",
 		map[string]string{
@@ -986,23 +986,23 @@ func TestAgenticSDLCHermeticLifecycleEndToEnd(t *testing.T) {
 		return res.State == "succeeded"
 	}, "stage 3 succeeded")
 
-	taskBeforeComplete := invokeSDLC[api.TaskReadRequest, api.TaskReadResult](
-		t, ctx, adminTr, "task.read", api.TaskReadRequest{TaskID: stage1.TaskID}, nil, "",
+	taskBeforeComplete := invokeSDLC[api.ThreadReadRequest, api.ThreadReadResult](
+		t, ctx, adminTr, "thread.read", api.ThreadReadRequest{ThreadID: stage1.ThreadID}, nil, "",
 	)
 	if taskBeforeComplete.State != "open" {
-		t.Fatalf("task state before explicit task.complete = %q; want open", taskBeforeComplete.State)
+		t.Fatalf("task state before explicit thread.complete = %q; want open", taskBeforeComplete.State)
 	}
-	invokeSDLC[api.TaskCompleteRequest, api.TaskCompleteResult](
-		t, ctx, adminTr, "task.complete", api.TaskCompleteRequest{
-			TaskID: stage1.TaskID,
-			Reason: fmt.Sprintf("Verified, approved (%s), and merged (%s)", passRes.DecisionID, mergedSHA),
+	invokeSDLC[api.ThreadCompleteRequest, api.ThreadCompleteResult](
+		t, ctx, adminTr, "thread.complete", api.ThreadCompleteRequest{
+			ThreadID: stage1.ThreadID,
+			Reason:   fmt.Sprintf("Verified, approved (%s), and merged (%s)", passRes.DecisionID, mergedSHA),
 		}, &taskBeforeComplete.LifecycleVersion, "complete-task",
 	)
-	finalTask := invokeSDLC[api.TaskReadRequest, api.TaskReadResult](
-		t, ctx, adminTr, "task.read", api.TaskReadRequest{TaskID: stage1.TaskID}, nil, "",
+	finalTask := invokeSDLC[api.ThreadReadRequest, api.ThreadReadResult](
+		t, ctx, adminTr, "thread.read", api.ThreadReadRequest{ThreadID: stage1.ThreadID}, nil, "",
 	)
 	if finalTask.State != "done" {
-		t.Fatalf("final task state after task.complete = %q; want done", finalTask.State)
+		t.Fatalf("final task state after thread.complete = %q; want done", finalTask.State)
 	}
 }
 
@@ -1115,15 +1115,15 @@ func TestAgenticSDLCSandboxServeAndPipelineAdmission(t *testing.T) {
 	// through Kodema's real pipeline admission parser.
 	sandboxCases := []struct {
 		name      string
-		req       opencode.OpenCodeSandboxRequest
+		req       harness.SandboxRequest
 		secretRef string
 	}{
 		{
 			name: "golang-1.24",
-			req: opencode.OpenCodeSandboxRequest{
+			req: harness.SandboxRequest{
 				TenantID:    "tenant-a",
 				ProjectID:   "shop",
-				TaskID:      "task-polyglot-1",
+				ThreadID:    "task-polyglot-1",
 				ExecutionID: "exec-1",
 				ActionID:    "act-1",
 				Image:       "docker.io/library/golang:1.24",
@@ -1140,10 +1140,10 @@ func TestAgenticSDLCSandboxServeAndPipelineAdmission(t *testing.T) {
 		},
 		{
 			name: "node-22",
-			req: opencode.OpenCodeSandboxRequest{
+			req: harness.SandboxRequest{
 				TenantID:    "tenant-a",
 				ProjectID:   "shop",
-				TaskID:      "task-polyglot-1",
+				ThreadID:    "task-polyglot-1",
 				ExecutionID: "exec-1",
 				ActionID:    "act-2",
 				Image:       "docker.io/library/node:22",
@@ -1161,7 +1161,7 @@ func TestAgenticSDLCSandboxServeAndPipelineAdmission(t *testing.T) {
 	}
 	for _, tc := range sandboxCases {
 		t.Run("admit-"+tc.name, func(t *testing.T) {
-			yamlBytes, err := opencode.BuildSandboxPipelineYAML(tc.req, tc.secretRef)
+			yamlBytes, err := harness.BuildSandboxPipelineYAML(tc.req, tc.secretRef)
 			if err != nil {
 				t.Fatalf("BuildSandboxPipelineYAML(%s): %v", tc.name, err)
 			}

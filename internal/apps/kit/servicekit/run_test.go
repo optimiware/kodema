@@ -30,7 +30,7 @@ func (transport *fakeTransport) Invoke(_ context.Context, invocation api.Invocat
 	switch invocation.Operation {
 	case "event.read":
 		return transport.events, nil
-	case "task.inbox":
+	case "thread.inbox":
 		return transport.inbox, nil
 	default:
 		return api.Result{}, errors.New("unexpected operation " + invocation.Operation)
@@ -63,11 +63,11 @@ func eventReadResult(t *testing.T, hasMore bool) api.Result {
 
 func inboxResult(t *testing.T) api.Result {
 	t.Helper()
-	body, err := json.Marshal(api.TaskInboxResult{})
+	body, err := json.Marshal(api.ThreadInboxResult{})
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
-	return api.Result{Operation: "task.inbox", Body: body}
+	return api.Result{Operation: "thread.inbox", Body: body}
 }
 
 func TestRunRefusesWithoutServiceConfiguration(t *testing.T) {
@@ -149,7 +149,7 @@ func TestPublicEventSourceReturnsCursorOnlyWhenMore(t *testing.T) {
 }
 
 func TestPublicEventSourceRefusesMismatchedOperation(t *testing.T) {
-	transport := &fakeTransport{events: api.Result{Operation: "task.inbox", Body: []byte(`{}`)}}
+	transport := &fakeTransport{events: api.Result{Operation: "thread.inbox", Body: []byte(`{}`)}}
 	source, err := NewPublicEventSource(transport, "project-1")
 	if err != nil {
 		t.Fatalf("NewPublicEventSource: %v", err)

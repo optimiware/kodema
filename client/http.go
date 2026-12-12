@@ -158,7 +158,7 @@ func (transport *HTTPTransport) prepare(invocation api.Invocation) (api.Route, [
 
 // selectBinding chooses the concrete REST binding of one invocation. Most
 // operations keep their canonical route. pipeline.start uses its additive
-// task-free executions binding for inline YAML, project.create/project.list
+// thread-free executions binding for inline YAML, project.create/project.list
 // use their tenant-omitted /api/v1/projects binding when tenant_id is omitted,
 // membership.grant/revoke/list use their project-omitted /api/v1/memberships
 // bindings when project_id is omitted, and service.create/service.list use
@@ -167,7 +167,9 @@ func selectBinding(canonical api.Route, request api.Request) (api.Route, error) 
 	switch canonical.Operation {
 	case "project.create", "project.list":
 		return selectOptionalParamBinding(canonical, request.Input, "tenant_id", "tenant")
-	case "membership.grant", "membership.revoke", "membership.list", "service.create", "service.list":
+	case "membership.grant", "membership.revoke", "membership.list",
+		"service.create", "service.list",
+		"secret.metadata.list", "secret.metadata.read", "secret.write", "secret.delete":
 		return selectOptionalParamBinding(canonical, request.Input, "project_id", "project")
 	case "pipeline.start":
 	default:

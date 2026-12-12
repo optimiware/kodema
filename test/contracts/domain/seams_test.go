@@ -383,7 +383,7 @@ func TestSnapshotCarriesAdmittedEnvironmentDefaults(t *testing.T) {
 }
 
 // TestSnapshotDistinguishesAbsentAndEmptyConversation pins the
-// nil-versus-empty rule: a task-free execution has an absent conversation
+// nil-versus-empty rule: a thread-free execution has an absent conversation
 // while an admitted empty conversation is present, both in memory and in the
 // serialized snapshot.
 func TestSnapshotDistinguishesAbsentAndEmptyConversation(t *testing.T) {
@@ -392,10 +392,10 @@ func TestSnapshotDistinguishesAbsentAndEmptyConversation(t *testing.T) {
 		t.Fatalf("NewSnapshot: %v", err)
 	}
 	if taskFree.ConversationBytes() != nil {
-		t.Fatalf("task-free conversation = %q; want nil", taskFree.ConversationBytes())
+		t.Fatalf("thread-free conversation = %q; want nil", taskFree.ConversationBytes())
 	}
 	if taskFree.HasConversation() {
-		t.Fatal("task-free snapshot reports an admitted conversation")
+		t.Fatal("thread-free snapshot reports an admitted conversation")
 	}
 
 	empty, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
@@ -428,7 +428,7 @@ func TestSnapshotDistinguishesAbsentAndEmptyConversation(t *testing.T) {
 
 	taskFreeJSON, err := json.Marshal(taskFree)
 	if err != nil {
-		t.Fatalf("marshal task-free snapshot: %v", err)
+		t.Fatalf("marshal thread-free snapshot: %v", err)
 	}
 	emptyJSON, err := json.Marshal(empty)
 	if err != nil {
@@ -441,10 +441,10 @@ func TestSnapshotDistinguishesAbsentAndEmptyConversation(t *testing.T) {
 		Conversation *string `json:"conversation"`
 	}
 	if err := json.Unmarshal(taskFreeJSON, &absentDocument); err != nil {
-		t.Fatalf("decode task-free snapshot: %v", err)
+		t.Fatalf("decode thread-free snapshot: %v", err)
 	}
 	if absentDocument.Conversation != nil {
-		t.Fatalf("task-free conversation serialized as %q; want null/absent", *absentDocument.Conversation)
+		t.Fatalf("thread-free conversation serialized as %q; want null/absent", *absentDocument.Conversation)
 	}
 	if err := json.Unmarshal(emptyJSON, &emptyDocument); err != nil {
 		t.Fatalf("decode empty-conversation snapshot: %v", err)

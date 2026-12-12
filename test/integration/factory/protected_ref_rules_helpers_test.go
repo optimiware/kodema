@@ -131,7 +131,7 @@ type protectedRefEvidence struct {
 	gates   protectedRefGates
 
 	pipelineID  string
-	taskID      string
+	threadID    string
 	executionID string
 	base        string
 	candidate   string
@@ -272,18 +272,18 @@ func runProtectedRefScenario(t *testing.T, fixture *gitHarness, spec protectedRe
 	}
 	evidence.pipelineID = applied.PipelineID
 
-	created := api.TaskCreateResult{}
-	fixture.Decode(fixture.MustREST(evidence.engineerToken, "task.create", api.TaskCreateRequest{
+	created := api.ThreadCreateResult{}
+	fixture.Decode(fixture.MustREST(evidence.engineerToken, "thread.create", api.ThreadCreateRequest{
 		ProjectID:  factory.ProjectID,
 		Title:      spec.taskTitle,
 		PipelineID: applied.PipelineID,
 		Inputs:     inputs,
 	}, nil, "create-"+spec.pipelineName), &created)
-	evidence.taskID = created.TaskID
-	if created.TaskID == "" || created.ContentVersion == 0 || created.LifecycleVersion == 0 {
-		t.Fatalf("task.create returned %+v; want a committed task", created)
+	evidence.threadID = created.ThreadID
+	if created.ThreadID == "" || created.ContentVersion == 0 || created.LifecycleVersion == 0 {
+		t.Fatalf("thread.create returned %+v; want a committed task", created)
 	}
-	createdRead := readProtectedGoldenTask(t, fixture, evidence.engineerToken, evidence.taskID)
+	createdRead := readProtectedGoldenTask(t, fixture, evidence.engineerToken, evidence.threadID)
 	if createdRead.State != "open" || createdRead.CurrentExecution != "" || len(createdRead.ExecutionHistory) != 0 {
 		t.Fatalf("created task = %+v; want open with no execution", createdRead)
 	}
@@ -292,16 +292,16 @@ func runProtectedRefScenario(t *testing.T, fixture *gitHarness, spec protectedRe
 			createdRead.SelectedPipeline, createdRead.Inputs, applied.PipelineID, inputs)
 	}
 
-	started := api.TaskStartResult{}
-	fixture.Decode(fixture.MustREST(evidence.engineerToken, "task.start", api.TaskStartRequest{
-		TaskID: evidence.taskID,
+	started := api.ThreadStartResult{}
+	fixture.Decode(fixture.MustREST(evidence.engineerToken, "thread.start", api.ThreadStartRequest{
+		ThreadID: evidence.threadID,
 	}, &createdRead.LifecycleVersion, "start-"+spec.pipelineName), &started)
 	evidence.executionID = started.ExecutionID
 	if started.ExecutionID == "" || started.LifecycleVersion <= createdRead.LifecycleVersion {
-		t.Fatalf("task.start returned %+v; want a new execution and an advanced lifecycle version", started)
+		t.Fatalf("thread.start returned %+v; want a new execution and an advanced lifecycle version", started)
 	}
-	waitProtectedGoldenTask(t, fixture, evidence.engineerToken, evidence.taskID,
-		"task execution="+started.ExecutionID+" after task.start", func(read api.TaskReadResult) bool {
+	waitProtectedGoldenTask(t, fixture, evidence.engineerToken, evidence.threadID,
+		"task execution="+started.ExecutionID+" after thread.start", func(read api.ThreadReadResult) bool {
 			return read.CurrentExecution == started.ExecutionID
 		})
 
@@ -310,11 +310,11 @@ func runProtectedRefScenario(t *testing.T, fixture *gitHarness, spec protectedRe
 	waitProtectedActionRunning(t, fixture, evidence.executionID, "implement")
 	implementContainer := waitProtectedGoldenContainer(t, fixture, evidence.executionID, "implement")
 	evidence.executionToken = waitProtectedGoldenCredential(t, fixture, evidence.executionID, "implement")
-	if got := protectedGoldenExec(t, fixture, implementContainer, "printenv", "KODEMA_TASK"); got != evidence.taskID {
-		t.Fatalf("implement KODEMA_TASK = %q; want the task %q", got, evidence.taskID)
+	if got := protectedGoldenExec(t, fixture, implementContainer, "printenv", "KODEMA_THREAD"); got != evidence.threadID {
+		t.Fatalf("implement KODEMA_THREAD = %q; want the task %q", got, evidence.threadID)
 	}
 	if snapshot := protectedGoldenRead(t, fixture, implementContainer, protectedGoldenTaskFile); !json.Valid([]byte(snapshot)) {
-		t.Fatalf("implement /kodema/task.json is not valid JSON: %q", snapshot)
+		t.Fatalf("implement /kodema/thread.json is not valid JSON: %q", snapshot)
 	}
 	requireProtectedGoldenCredentialUsable(t, fixture, evidence.executionID, evidence.executionToken)
 	releaseProtectedGoldenGate(t, fixture, implementContainer, evidence.gates.implement)
@@ -512,15 +512,15 @@ func collectProtectedRefFlow(t *testing.T, evidence *protectedRefEvidence) prote
 	}
 	executionActor := protectedGoldenExecutionActor(t, fixture, evidence.executionID)
 	reportEvent := fixture.waitReportEvent(t, verification.ID)
-	task := waitProtectedGoldenTask(t, fixture, evidence.engineerToken, evidence.taskID,
-		"task execution="+evidence.executionID+" succeeded", func(read api.TaskReadResult) bool {
+	task := waitProtectedGoldenTask(t, fixture, evidence.engineerToken, evidence.threadID,
+		"task execution="+evidence.executionID+" succeeded", func(read api.ThreadReadResult) bool {
 			return read.State == "done"
 		})
 
 	return protectedEdgeEvidence{
 		fixture:           fixture,
 		pipelineID:        evidence.pipelineID,
-		taskID:            evidence.taskID,
+		threadID:          evidence.threadID,
 		executionID:       evidence.executionID,
 		base:              evidence.base,
 		candidate:         evidence.candidate,
@@ -651,7 +651,7 @@ type protectedRefApprovalExecution struct {
 	credential  string
 }
 
-// startProtectedRefApprovalExecution starts one task-free approval execution: a
+// startProtectedRefApprovalExecution starts one thread-free approval execution: a
 // role/reviewer request for the exact canonical subject, a real human pass, and
 // a hold container that keeps the minted post-pass credential live.
 func startProtectedRefApprovalExecution(t *testing.T, fixture *gitHarness, name string, subject map[string]any, reviewerToken string) protectedRefApprovalExecution {
@@ -669,7 +669,7 @@ func startProtectedRefApprovalExecution(t *testing.T, fixture *gitHarness, name 
 				Image:   fixture.Image.Reference,
 				Timeout: protectedGoldenActionTimeout,
 				Commands: []string{
-					`test ! -e /kodema/task.json`,
+					`test ! -e /kodema/thread.json`,
 					`while [ ! -e /workspace/release ]; do sleep 1; done`,
 				},
 			},

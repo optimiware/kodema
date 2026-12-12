@@ -38,7 +38,7 @@ const (
 
 type serviceRequestSeed struct {
 	Scope          tenancy.Scope
-	TaskID         id.TaskID
+	ThreadID       id.ThreadID
 	ExecutionID    id.ExecutionID
 	ActionID       id.ActionID
 	ExecState      engine.ExecutionState
@@ -70,11 +70,11 @@ func seedServiceRequestExecution(t *testing.T, mem *memory.Store, cfg serviceReq
 			Values: map[string]any{"name": string(cfg.Scope.ProjectID), "version": int64(1), "created_at": time.Now().UTC()},
 		}},
 	})
-	if cfg.TaskID != "" {
+	if cfg.ThreadID != "" {
 		_, _ = mem.Execute(ctx, cfg.Scope, store.Unit{
 			Writes: []store.Write{{
-				Table:  "tasks",
-				ID:     string(cfg.TaskID),
+				Table:  "threads",
+				ID:     string(cfg.ThreadID),
 				Insert: true,
 				Values: map[string]any{
 					"title":             "service llm task",
@@ -94,9 +94,9 @@ func seedServiceRequestExecution(t *testing.T, mem *memory.Store, cfg serviceReq
 		assignStr = "service/" + string(llmProxyTestServiceID)
 	}
 	snap, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
-		YAML:   []byte("actions:\n  - name: implement\n    request: " + assignStr + "\n    subject:\n      mode: implement\n    outputs: [branch, candidate, summary_key]\n"),
-		Budget: cfg.PipelineBudget,
-		TaskID: cfg.TaskID,
+		YAML:     []byte("actions:\n  - name: implement\n    request: " + assignStr + "\n    subject:\n      mode: implement\n    outputs: [branch, candidate, summary_key]\n"),
+		Budget:   cfg.PipelineBudget,
+		ThreadID: cfg.ThreadID,
 	})
 	if err != nil {
 		t.Fatalf("NewSnapshot: %v", err)
@@ -131,8 +131,8 @@ func seedServiceRequestExecution(t *testing.T, mem *memory.Store, cfg serviceReq
 		assignmentBytes = raw
 	}
 	var nullableTask any
-	if cfg.TaskID != "" {
-		nullableTask = string(cfg.TaskID)
+	if cfg.ThreadID != "" {
+		nullableTask = string(cfg.ThreadID)
 	}
 	var nullableDecision any
 	if cfg.Decision != "" {
@@ -154,7 +154,7 @@ func seedServiceRequestExecution(t *testing.T, mem *memory.Store, cfg serviceReq
 				ID:     string(cfg.ExecutionID),
 				Insert: true,
 				Values: map[string]any{
-					"task_id":      nullableTask,
+					"thread_id":    nullableTask,
 					"principal_id": "exec-principal-" + string(cfg.ExecutionID),
 					"state":        string(cfg.ExecState),
 					"version":      int64(1),
@@ -214,8 +214,8 @@ func (r customActionBudgetReader) ReadExecutionBudget(ctx context.Context, scope
 	return res, nil
 }
 
-func (r customActionBudgetReader) ReadTaskExecutions(ctx context.Context, scope tenancy.Scope, taskID id.TaskID) ([]id.ExecutionID, error) {
-	return r.base.ReadTaskExecutions(ctx, scope, taskID)
+func (r customActionBudgetReader) ReadThreadExecutions(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID) ([]id.ExecutionID, error) {
+	return r.base.ReadThreadExecutions(ctx, scope, threadID)
 }
 
 func (r customActionBudgetReader) ReadUsageTotals(ctx context.Context, scope tenancy.Scope, execIDs []id.ExecutionID) ([]gateway.UsageSummaryRow, error) {
@@ -231,7 +231,7 @@ func TestLLMProxyServiceAttributedAnthropicAndOpenAIUsage(t *testing.T) {
 	actionID := id.ActionID("action-svc-1")
 	seedServiceRequestExecution(t, mem, serviceRequestSeed{
 		Scope:       scope,
-		TaskID:      "task-svc-1",
+		ThreadID:    "task-svc-1",
 		ExecutionID: execID,
 		ActionID:    actionID,
 		ExecState:   engine.ExecutionRunning,
@@ -449,7 +449,7 @@ func TestLLMProxyServiceRefusalsFailClosed(t *testing.T) {
 	// Seed valid running request action in scope.
 	seedServiceRequestExecution(t, mem, serviceRequestSeed{
 		Scope:       scope,
-		TaskID:      "task-valid",
+		ThreadID:    "task-valid",
 		ExecutionID: "exec-valid",
 		ActionID:    "action-valid",
 		ExecState:   engine.ExecutionRunning,
@@ -808,7 +808,7 @@ func TestLLMProxyServiceEnforcesActionExecutionAndTaskBudgets(t *testing.T) {
 
 		seedServiceRequestExecution(t, mem, serviceRequestSeed{
 			Scope:          scope,
-			TaskID:         "task-budget-1",
+			ThreadID:       "task-budget-1",
 			ExecutionID:    "exec-budget-1",
 			ActionID:       "action-budget-1",
 			ExecState:      engine.ExecutionRunning,
@@ -819,7 +819,7 @@ func TestLLMProxyServiceEnforcesActionExecutionAndTaskBudgets(t *testing.T) {
 		})
 		seedServiceRequestExecution(t, mem, serviceRequestSeed{
 			Scope:       scope,
-			TaskID:      "task-budget-1",
+			ThreadID:    "task-budget-1",
 			ExecutionID: "exec-budget-2",
 			ActionID:    "action-budget-2",
 			ExecState:   engine.ExecutionRunning,
@@ -845,7 +845,7 @@ func TestLLMProxyServiceEnforcesActionExecutionAndTaskBudgets(t *testing.T) {
 				SecretName: llmProxyTestOpenAISecretName,
 			}},
 			Budgets: gateway.BudgetConfig{
-				DefaultTask: gateway.BudgetLimits{MaxTokens: 200},
+				DefaultThread: gateway.BudgetLimits{MaxTokens: 200},
 			},
 			SecretRules: []secret.NameRule{{
 				Scope: scope,
@@ -933,7 +933,7 @@ func TestLLMProxyServiceEnforcesActionExecutionAndTaskBudgets(t *testing.T) {
 		// Seed a 3rd execution on the same task to prove task budget (200/200) rejects even a fresh action!
 		seedServiceRequestExecution(t, mem, serviceRequestSeed{
 			Scope:       scope,
-			TaskID:      "task-budget-1",
+			ThreadID:    "task-budget-1",
 			ExecutionID: "exec-budget-3",
 			ActionID:    "action-budget-3",
 			ExecState:   engine.ExecutionRunning,

@@ -44,7 +44,7 @@ func newStorageAt(t *testing.T, root string) *CheckpointStorage {
 func testRecord(sessionID session.SessionID, revision uint64) session.Record {
 	return session.Record{
 		Version:     session.RefVersion,
-		TaskID:      "task-1",
+		ThreadID:    "task-1",
 		ExecutionID: "execution-1",
 		SessionID:   sessionID,
 		Revision:    revision,
@@ -226,7 +226,7 @@ func TestCheckpointPortRoundTripsEffects(t *testing.T) {
 	}
 	checkpoint := agent.Checkpoint{
 		Version:     agent.CheckpointVersion,
-		TaskID:      "task-1",
+		ThreadID:    "task-1",
 		ExecutionID: "execution-1",
 		Messages:    []agent.Message{{Role: "user", Content: "do the work"}},
 		Completed:   []string{"effect-1"},
@@ -243,7 +243,7 @@ func TestCheckpointPortRoundTripsEffects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
-	if restored.TaskID != checkpoint.TaskID || restored.ExecutionID != checkpoint.ExecutionID {
+	if restored.ThreadID != checkpoint.ThreadID || restored.ExecutionID != checkpoint.ExecutionID {
 		t.Fatalf("restored identity = %+v", restored)
 	}
 	if len(restored.Completed) != 1 || restored.Completed[0] != "effect-1" {
@@ -277,7 +277,7 @@ func TestCheckpointPortRefusesMissingCheckpoint(t *testing.T) {
 func correlatedPortCheckpoint(createdAt time.Time) agent.Checkpoint {
 	return agent.Checkpoint{
 		Version:     agent.CheckpointVersion,
-		TaskID:      "task-1",
+		ThreadID:    "task-1",
 		ExecutionID: "execution-1",
 		Messages: []agent.Message{
 			{Role: "system", Content: "you are a test"},
@@ -399,8 +399,8 @@ func TestCheckpointPortRestoresIntoNewExecutionIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
-	if record.TaskID != "task-1" || record.ExecutionID != "execution-2" {
-		t.Fatalf("new checkpoint identity = task %q execution %q; want the new execution", record.TaskID, record.ExecutionID)
+	if record.ThreadID != "task-1" || record.ExecutionID != "execution-2" {
+		t.Fatalf("new checkpoint identity = task %q execution %q; want the new execution", record.ThreadID, record.ExecutionID)
 	}
 	if want := checkpointSessionID("task-1", "execution-2"); record.SessionID != want {
 		t.Fatalf("new checkpoint session = %q; want %q", record.SessionID, want)
@@ -503,7 +503,7 @@ func TestCheckpointPortRetentionPolicyAndExpiry(t *testing.T) {
 		if !strings.Contains(strings.ToLower(err.Error()), "expired") {
 			t.Fatalf("Restore at eight days error = %v; want it to name the expired transcript", err)
 		}
-		if expired.TaskID != "" || len(expired.Messages) != 0 {
+		if expired.ThreadID != "" || len(expired.Messages) != 0 {
 			t.Fatalf("a refused expired restore fabricated a checkpoint: %+v", expired)
 		}
 
@@ -585,7 +585,7 @@ func TestCheckpointPortRefusesCorruptAndVersionMismatchedContext(t *testing.T) {
 			if class, ok := fault.ClassOf(err); !ok || class != fault.InvalidInput {
 				t.Fatalf("Restore error = %v; want InvalidInput", err)
 			}
-			if restored.TaskID != "" || len(restored.Messages) != 0 {
+			if restored.ThreadID != "" || len(restored.Messages) != 0 {
 				t.Fatalf("a failed restore fabricated a checkpoint: %+v", restored)
 			}
 		})
@@ -600,7 +600,7 @@ func TestCheckpointPortConcurrentSavesHaveOneWinner(t *testing.T) {
 	}
 	checkpoint := agent.Checkpoint{
 		Version:     agent.CheckpointVersion,
-		TaskID:      "task-1",
+		ThreadID:    "task-1",
 		ExecutionID: "execution-1",
 		Messages:    []agent.Message{{Role: "user", Content: "work"}},
 		CreatedAt:   testNow,

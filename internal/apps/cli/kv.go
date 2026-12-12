@@ -125,9 +125,10 @@ func runKVGet(ctx context.Context, config Config, args []string, ports Ports, de
 	if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
 		return usage(ports.Err, "kv get requires exactly one key (kv:sha256:<hex>)")
 	}
-	key := strings.TrimSpace(positionals[0])
-	if !api.ValidKVKey(key) {
-		return usage(ports.Err, fmt.Sprintf("invalid kv key %q (want %s<64-lowercase-hex>)", key, api.KVKeyPrefix))
+	rawKey := strings.TrimSpace(positionals[0])
+	key, _, ok := api.ParseKVRef(rawKey)
+	if !ok {
+		return usage(ports.Err, fmt.Sprintf("invalid kv key %q (want %s<64-lowercase-hex> or %s<64-lowercase-hex>)", rawKey, api.KVKeyPrefix, api.KVURIPrefix))
 	}
 	format, err := resolveOutputFormat(outputFlag, config)
 	if err != nil {

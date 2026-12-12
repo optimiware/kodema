@@ -364,8 +364,8 @@ func validateAdmission(admission pipeline.AdmissionResult) error {
 	if admission.Snapshot.YAMLSHA256 == ([32]byte{}) {
 		return fault.New(fault.InvalidInput, "execution start requires an admitted snapshot")
 	}
-	if admission.Snapshot.TaskID != "" {
-		return fault.New(fault.InvalidInput, "execution start requires a task-free admitted snapshot")
+	if admission.Snapshot.ThreadID != "" {
+		return fault.New(fault.InvalidInput, "execution start requires a thread-free admitted snapshot")
 	}
 	for _, action := range admission.Actions {
 		if err := action.Validate(); err != nil {
@@ -375,7 +375,7 @@ func validateAdmission(admission pipeline.AdmissionResult) error {
 	return nil
 }
 
-// Start commits one authorized task-free pipeline start. It never carries a
+// Start commits one authorized thread-free pipeline start. It never carries a
 // task id or task version and never re-derives admission from YAML.
 func (s *Service) Start(ctx context.Context, command StartCommand) (StartResult, error) {
 	if err := checkActor(command.Actor); err != nil {

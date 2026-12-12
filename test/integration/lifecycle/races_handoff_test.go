@@ -6,8 +6,8 @@ package lifecycle
 //
 // Coverage map (docs/specs/06-shell-lifecycles.md S-HANDOFF/S-PROGRESS;
 // docs/specs/11-verification.md AC 17/18):
-//   - task.reply versus a runtime stop of its predecessor (gated Libpod stop);
-//   - task.start/admission versus a membership authority/version change
+//   - thread.reply versus a runtime stop of its predecessor (gated Libpod stop);
+//   - thread.start/admission versus a membership authority/version change
 //     (membership advisory-lock absence guard);
 //   - an older execution's success versus a new current execution on the same
 //     task (task-row hold).
@@ -33,7 +33,7 @@ import (
 	"github.com/optimiware/kodema/test/support/factory"
 )
 
-// TestRaceReplyStop races task.reply against the runtime stop confirmation of
+// TestRaceReplyStop races thread.reply against the runtime stop confirmation of
 // its predecessor execution. The runtime stop is gated inside the composition's
 // real Libpod client, so the test controls when the stop completes; the
 // execution-row hold then decides whether the stop confirmation or the reply
@@ -75,7 +75,7 @@ func testReplyBeforeUnconfirmedStop(t *testing.T, harness *factory.Harness, gate
 	// unconfirmed, so the replacement is committed and queued. It must not
 	// dispatch: no activation timestamp, deadline, workload container or
 	// retained workspace may exist while the stop is held.
-	replied := replyTask(t, harness, harness.ReviewerToken, task.taskID, &waiting.LifecycleVersion, api.TaskReplyRequest{
+	replied := replyTask(t, harness, harness.ReviewerToken, task.threadID, &waiting.LifecycleVersion, api.ThreadReplyRequest{
 		QuestionID:              waiting.Question.QuestionID,
 		ExpectedQuestionVersion: waiting.Question.Version,
 		Answer:                  "Restore candidate B.",
@@ -129,7 +129,7 @@ func testReplyBeforeUnconfirmedStop(t *testing.T, harness *factory.Harness, gate
 	}
 	fresh := waitExecution(t, harness, harness.ProjectToken, replied.ExecutionID)
 	requireSucceeded(t, fresh)
-	if done := waitTaskState(t, harness, harness.ProjectToken, task.taskID, "done"); done.CurrentExecution != replied.ExecutionID {
+	if done := waitThreadState(t, harness, harness.ProjectToken, task.threadID, "done"); done.CurrentExecution != replied.ExecutionID {
 		t.Fatalf("done task current execution = %q; want %q", done.CurrentExecution, replied.ExecutionID)
 	}
 	requireSubjectEventCount(t, harness, "execution.started", replied.ExecutionID, 1)
@@ -149,16 +149,16 @@ func startGatedReplyTask(t *testing.T, harness *factory.Harness, name string) ra
 
 // askForReply asks one reviewer-assigned question from the current task
 // lifecycle and returns the waiting task observation.
-func askForReply(t *testing.T, harness *factory.Harness, task raceTask, key string) api.TaskReadResult {
+func askForReply(t *testing.T, harness *factory.Harness, task raceTask, key string) api.ThreadReadResult {
 	t.Helper()
-	asked := askTaskCurrent(t, harness, harness.ProjectToken, task.taskID, api.TaskAskRequest{
+	asked := askTaskCurrent(t, harness, harness.ProjectToken, task.threadID, api.ThreadAskRequest{
 		Question:   "Which candidate should be restored?",
 		Assignment: "role/reviewer",
 	}, key)
 	if asked.QuestionVersion == 0 {
 		t.Fatalf("%s ask result = %+v; want a committed question", key, asked)
 	}
-	waiting := raceReadTask(t, harness, task.taskID)
+	waiting := raceReadTask(t, harness, task.threadID)
 	if waiting.State != "waiting" || waiting.Question == nil {
 		t.Fatalf("%s task after ask = %+v; want waiting with an outstanding question", key, waiting)
 	}
@@ -172,7 +172,7 @@ func askForReply(t *testing.T, harness *factory.Harness, task raceTask, key stri
 func testReplyAfterConfirmedStop(t *testing.T, harness *factory.Harness) {
 	task := startGatedReplyTask(t, harness, "race-reply-stop-confirmed")
 
-	before := raceReadTask(t, harness, task.taskID)
+	before := raceReadTask(t, harness, task.threadID)
 	askForReply(t, harness, task, "race-reply-stop-confirmed-ask")
 	predecessor := waitExecution(t, harness, harness.ProjectToken, task.executionID)
 	if predecessor.State != "cancelled" {
@@ -181,8 +181,8 @@ func testReplyAfterConfirmedStop(t *testing.T, harness *factory.Harness) {
 	requireRevokedExecutionCredential(t, harness, task.token, task.executionID)
 	requireExecutionCredentialMaterial(t, harness, task.executionID, true, "cancelled predecessor")
 
-	waiting := raceReadTask(t, harness, task.taskID)
-	replied := replyTask(t, harness, harness.ReviewerToken, task.taskID, &waiting.LifecycleVersion, api.TaskReplyRequest{
+	waiting := raceReadTask(t, harness, task.threadID)
+	replied := replyTask(t, harness, harness.ReviewerToken, task.threadID, &waiting.LifecycleVersion, api.ThreadReplyRequest{
 		QuestionID:              waiting.Question.QuestionID,
 		ExpectedQuestionVersion: waiting.Question.Version,
 		Answer:                  "Restore candidate B.",
@@ -198,14 +198,14 @@ func testReplyAfterConfirmedStop(t *testing.T, harness *factory.Harness) {
 	}
 	fresh := waitExecution(t, harness, harness.ProjectToken, replied.ExecutionID)
 	requireSucceeded(t, fresh)
-	if done := waitTaskState(t, harness, harness.ProjectToken, task.taskID, "done"); done.CurrentExecution != replied.ExecutionID {
+	if done := waitThreadState(t, harness, harness.ProjectToken, task.threadID, "done"); done.CurrentExecution != replied.ExecutionID {
 		t.Fatalf("done task current execution = %q; want %q", done.CurrentExecution, replied.ExecutionID)
 	}
 
 	// The handoff answered exactly one question and left exactly two
 	// executions; the predecessor's terminal event is unchanged by the reply.
-	requireSubjectEventCount(t, harness, "task.reply", task.taskID, 1)
-	requireSubjectEventCount(t, harness, "task.question", task.taskID, 1)
+	requireSubjectEventCount(t, harness, "thread.reply", task.threadID, 1)
+	requireSubjectEventCount(t, harness, "thread.question", task.threadID, 1)
 	requireSubjectEventCount(t, harness, "execution.cancelled", task.executionID, 1)
 	requireSubjectEventCount(t, harness, "execution.succeeded", replied.ExecutionID, 1)
 	raceReceiptCount(t, harness, "race-reply-stop-confirmed-reply", 1, "reply")
@@ -214,8 +214,8 @@ func testReplyAfterConfirmedStop(t *testing.T, harness *factory.Harness) {
 
 	// A committed answer removes the outstanding question: a second reply with
 	// the same question identity is refused and commits nothing.
-	_, publicError, err := harness.Invoke(t.Context(), harness.ReviewerToken, "task.reply", api.TaskReplyRequest{
-		TaskID:                  task.taskID,
+	_, publicError, err := harness.Invoke(t.Context(), harness.ReviewerToken, "thread.reply", api.ThreadReplyRequest{
+		ThreadID:                task.threadID,
 		QuestionID:              waiting.Question.QuestionID,
 		ExpectedQuestionVersion: waiting.Question.Version,
 		Answer:                  "Restore candidate C.",
@@ -233,7 +233,7 @@ func testReplyAfterConfirmedStop(t *testing.T, harness *factory.Harness) {
 // the task version guard and commits nothing.
 func testReplyStaleLifecycle(t *testing.T, harness *factory.Harness) {
 	task := startGatedReplyTask(t, harness, "race-reply-stop-stale")
-	before := raceReadTask(t, harness, task.taskID)
+	before := raceReadTask(t, harness, task.threadID)
 	waiting := askForReply(t, harness, task, "race-reply-stop-stale-ask")
 
 	predecessor := waitExecution(t, harness, harness.ProjectToken, task.executionID)
@@ -241,8 +241,8 @@ func testReplyStaleLifecycle(t *testing.T, harness *factory.Harness) {
 		t.Fatalf("predecessor state after ask = %q; want cancelled", predecessor.State)
 	}
 
-	_, publicError, err := harness.Invoke(t.Context(), harness.ReviewerToken, "task.reply", api.TaskReplyRequest{
-		TaskID:                  task.taskID,
+	_, publicError, err := harness.Invoke(t.Context(), harness.ReviewerToken, "thread.reply", api.ThreadReplyRequest{
+		ThreadID:                task.threadID,
 		QuestionID:              waiting.Question.QuestionID,
 		ExpectedQuestionVersion: waiting.Question.Version,
 		Answer:                  "Restore candidate B.",
@@ -254,7 +254,7 @@ func testReplyStaleLifecycle(t *testing.T, harness *factory.Harness) {
 		t.Fatalf("stale reply code = %q; want %q", publicError.Code, api.CodeVersionConflict)
 	}
 
-	after := raceReadTask(t, harness, task.taskID)
+	after := raceReadTask(t, harness, task.threadID)
 	if after.State != "waiting" || after.LifecycleVersion != waiting.LifecycleVersion || after.Question == nil ||
 		after.Question.QuestionID != waiting.Question.QuestionID {
 		t.Fatalf("stale reply changed the waiting task: before=%+v after=%+v", waiting, after)
@@ -263,7 +263,7 @@ func testReplyStaleLifecycle(t *testing.T, harness *factory.Harness) {
 		t.Fatalf("stale reply changed the current execution to %q; want %q", after.CurrentExecution, task.executionID)
 	}
 	raceReceiptCount(t, harness, "race-reply-stop-stale-reply", 0, "stale reply")
-	requireSubjectEventCount(t, harness, "task.reply", task.taskID, 0)
+	requireSubjectEventCount(t, harness, "thread.reply", task.threadID, 0)
 	count, err := harness.ExecutionCount(t.Context(), task.pipelineID)
 	if err != nil {
 		t.Fatalf("count executions after stale reply: %v", err)
@@ -310,8 +310,8 @@ func testReplyStopContested(t *testing.T, harness *factory.Harness, gate *factor
 	// The execution row is still the pre-stop version and the stop evidence is
 	// unconfirmed, so the reply passes every service read and queues its commit
 	// second.
-	reply := invokeAsync(t, harness, harness.ReviewerToken, "task.reply", api.TaskReplyRequest{
-		TaskID:                  task.taskID,
+	reply := invokeAsync(t, harness, harness.ReviewerToken, "thread.reply", api.ThreadReplyRequest{
+		ThreadID:                task.threadID,
 		QuestionID:              waiting.Question.QuestionID,
 		ExpectedQuestionVersion: waiting.Question.Version,
 		Answer:                  "Restore candidate B.",
@@ -328,7 +328,7 @@ func testReplyStopContested(t *testing.T, harness *factory.Harness, gate *factor
 	// The stop confirmation committed and the reply wrote nothing: the task is
 	// still waiting on the same question at the same lifecycle version, and no
 	// fresh execution exists.
-	after := raceReadTask(t, harness, task.taskID)
+	after := raceReadTask(t, harness, task.threadID)
 	if after.State != "waiting" || after.LifecycleVersion != waiting.LifecycleVersion {
 		t.Fatalf("losing reply changed the task: before=%+v after=%+v", waiting, after)
 	}
@@ -347,7 +347,7 @@ func testReplyStopContested(t *testing.T, harness *factory.Harness, gate *factor
 		t.Fatalf("losing reply queued executions: count=%d want=1", count)
 	}
 	raceReceiptCount(t, harness, "race-reply-stop-contested-reply", 0, "reply loser")
-	requireSubjectEventCount(t, harness, "task.reply", task.taskID, 0)
+	requireSubjectEventCount(t, harness, "thread.reply", task.threadID, 0)
 
 	// The winner really confirmed the stop: the predecessor is terminal, its
 	// stop evidence is confirmed, cleanup completed and the credential is gone.
@@ -362,11 +362,11 @@ func testReplyStopContested(t *testing.T, harness *factory.Harness, gate *factor
 	requireRevokedExecutionCredential(t, harness, task.token, task.executionID)
 	requireExecutionCredentialMaterial(t, harness, task.executionID, true, "stopped predecessor")
 	requireSubjectEventCount(t, harness, "execution.cancelled", task.executionID, 1)
-	requireSubjectEventCount(t, harness, "task.question", task.taskID, 1)
+	requireSubjectEventCount(t, harness, "thread.question", task.threadID, 1)
 	assertExecutionResourcesReleased(t, harness, task.executionID)
 }
 
-// TestRaceAdmissionAuthority races task.start (admission) against a membership
+// TestRaceAdmissionAuthority races thread.start (admission) against a membership
 // change. The membership change is a first project-scope grant whose absence
 // guard and the admission's absent tenant-wide membership pin take the same
 // transaction-scoped advisory lock; the test holds that advisory lock directly.
@@ -381,10 +381,10 @@ func TestRaceAdmissionAuthority(t *testing.T) {
 
 // admissionTask authors one blocking pipeline and creates (but does not start)
 // one task in it.
-func admissionTask(t *testing.T, harness *factory.Harness, name string) (api.PipelineApplyResult, api.TaskCreateResult) {
+func admissionTask(t *testing.T, harness *factory.Harness, name string) (api.PipelineApplyResult, api.ThreadCreateResult) {
 	t.Helper()
 	applied := applyRaceBlockingPipeline(t, harness, name)
-	created := createTask(t, harness, harness.ProjectToken, api.TaskCreateRequest{
+	created := createTask(t, harness, harness.ProjectToken, api.ThreadCreateRequest{
 		ProjectID:  factory.ProjectID,
 		Title:      name,
 		PipelineID: applied.PipelineID,
@@ -407,9 +407,9 @@ func testStartAfterDemotion(t *testing.T, harness *factory.Harness) {
 		Roles:       []string{"viewer"},
 	}, &one, "race-admission-demoted-grant")
 
-	task := raceReadTask(t, harness, created.TaskID)
-	_, publicError, err := harness.Invoke(t.Context(), harness.EngineerToken, "task.start", api.TaskStartRequest{
-		TaskID: created.TaskID,
+	task := raceReadTask(t, harness, created.ThreadID)
+	_, publicError, err := harness.Invoke(t.Context(), harness.EngineerToken, "thread.start", api.ThreadStartRequest{
+		ThreadID: created.ThreadID,
 	}, &task.LifecycleVersion, "race-admission-demoted-start")
 	if err != nil {
 		t.Fatalf("demoted start transport: %v", err)
@@ -418,7 +418,7 @@ func testStartAfterDemotion(t *testing.T, harness *factory.Harness) {
 		t.Fatalf("demoted start code = %q (%s); want %q", publicError.Code, publicError.Message, api.CodeForbidden)
 	}
 
-	after := raceReadTask(t, harness, created.TaskID)
+	after := raceReadTask(t, harness, created.ThreadID)
 	if after.State != "open" || after.LifecycleVersion != task.LifecycleVersion || after.CurrentExecution != "" {
 		t.Fatalf("refused demoted start changed the task: before=%+v after=%+v", task, after)
 	}
@@ -441,7 +441,7 @@ func testStartAfterDemotion(t *testing.T, harness *factory.Harness) {
 func testAdmissionAuthorityContested(t *testing.T, harness *factory.Harness) {
 	ctx := t.Context()
 	applied, created := admissionTask(t, harness, "race-admission-authority")
-	before := raceReadTask(t, harness, created.TaskID)
+	before := raceReadTask(t, harness, created.ThreadID)
 
 	// The admission principal is project-scoped with no exact-project
 	// membership; its tenant-wide engineer row is fixture state because the
@@ -477,8 +477,8 @@ func testAdmissionAuthorityContested(t *testing.T, harness *factory.Harness) {
 
 	// The admission's service pre-check runs while the grant is queued and
 	// uncommitted, so its tenant-wide engineer row still authorizes it.
-	start := invokeAsync(t, harness, harness.AdmissionToken, "task.start", api.TaskStartRequest{
-		TaskID: created.TaskID,
+	start := invokeAsync(t, harness, harness.AdmissionToken, "thread.start", api.ThreadStartRequest{
+		ThreadID: created.ThreadID,
 	}, &before.LifecycleVersion, "race-admission-authority-start")
 	waiters := awaitAdvisoryContention(t, ctx, harness, hold, 2, start, "admission loser")
 	requireContendingAdvisoryWaiters(t, waiters, hold, grantBlocked, "membership grant winner", "admission loser")
@@ -496,7 +496,7 @@ func testAdmissionAuthorityContested(t *testing.T, harness *factory.Harness) {
 	loser := awaitInvocation(t, start, 2*time.Minute, "admission loser")
 	requireStoreVersionConflict(t, loser, "admission loser")
 
-	after := raceReadTask(t, harness, created.TaskID)
+	after := raceReadTask(t, harness, created.ThreadID)
 	if after.State != "open" || after.LifecycleVersion != before.LifecycleVersion || after.CurrentExecution != "" {
 		t.Fatalf("losing admission changed the task: before=%+v after=%+v", before, after)
 	}
@@ -513,8 +513,8 @@ func testAdmissionAuthorityContested(t *testing.T, harness *factory.Harness) {
 	// Positive control: the committed grant does not revoke the tenant-wide
 	// engineer authority, so the same start now succeeds and runs to
 	// settlement.
-	current := raceReadTask(t, harness, created.TaskID)
-	started := startTask(t, harness, harness.AdmissionToken, created.TaskID, &current.LifecycleVersion, "race-admission-authority-control")
+	current := raceReadTask(t, harness, created.ThreadID)
+	started := startTask(t, harness, harness.AdmissionToken, created.ThreadID, &current.LifecycleVersion, "race-admission-authority-control")
 	container, _ := waitBlockingWorkload(t, harness, started.ExecutionID)
 	if err := harness.TouchContainerFile(ctx, container, raceWorkloadReleasePath); err != nil {
 		t.Fatalf("release control workload: %v", err)
@@ -543,27 +543,27 @@ func testOldSuccessNewExecutionContested(t *testing.T, harness *factory.Harness)
 	ctx := t.Context()
 	older := startRaceTask(t, harness, "race-old-success-new", "race-old-success-new")
 	waitWorkloadObservation(t, harness, older.executionID)
-	before := raceReadTask(t, harness, older.taskID)
+	before := raceReadTask(t, harness, older.threadID)
 	if before.CurrentExecution != older.executionID {
 		t.Fatalf("task current execution = %q; want the running older %q", before.CurrentExecution, older.executionID)
 	}
 
-	hold, err := harness.HoldTaskRow(ctx, older.taskID)
+	hold, err := harness.HoldTaskRow(ctx, older.threadID)
 	if err != nil {
 		t.Fatalf("hold task row: %v", err)
 	}
-	requireNoBlockedStatements(t, harness, hold, "tasks", "old-success contested")
+	requireNoBlockedStatements(t, harness, hold, "threads", "old-success contested")
 
 	// The replacement start is admitted while the older execution still runs
 	// and is the intended winner: it queues first behind the task row.
-	start := invokeAsync(t, harness, harness.ProjectToken, "task.start", api.TaskStartRequest{
-		TaskID: older.taskID,
+	start := invokeAsync(t, harness, harness.ProjectToken, "thread.start", api.ThreadStartRequest{
+		ThreadID: older.threadID,
 	}, &before.LifecycleVersion, "race-old-success-new-start")
-	startBlocked, err := harness.WaitForBlockedStatement(ctx, hold, "tasks", raceContentionTimeout)
+	startBlocked, err := harness.WaitForBlockedStatement(ctx, hold, "threads", raceContentionTimeout)
 	if err != nil {
 		t.Fatalf("replacement start did not queue behind the hold: %v", err)
 	}
-	requireQueuedRowLock(t, startBlocked, "tasks", "replacement start winner")
+	requireQueuedRowLock(t, startBlocked, "threads", "replacement start winner")
 	t.Logf("replacement start queued behind the hold: pid=%d wait=%s/%s query=%q",
 		startBlocked.PID, startBlocked.WaitEventType, startBlocked.WaitEvent, startBlocked.Query)
 
@@ -575,15 +575,15 @@ func testOldSuccessNewExecutionContested(t *testing.T, harness *factory.Harness)
 	}
 	olderFinished := waitExecution(t, harness, harness.ProjectToken, older.executionID)
 	requireSucceeded(t, olderFinished)
-	waiters := awaitContention(t, ctx, harness, hold, "tasks", 2, nil, "older success loser")
-	requireContendingWaiters(t, waiters, hold, startBlocked, "tasks", "replacement start winner", "older success loser")
+	waiters := awaitContention(t, ctx, harness, hold, "threads", 2, nil, "older success loser")
+	requireContendingWaiters(t, waiters, hold, startBlocked, "threads", "replacement start winner", "older success loser")
 
 	if err := hold.Release(ctx); err != nil {
 		t.Fatalf("release old-success contested hold: %v", err)
 	}
 	winner := awaitInvocation(t, start, 2*time.Minute, "replacement start winner")
 	requireInvocationSuccess(t, winner, "replacement start winner")
-	var started api.TaskStartResult
+	var started api.ThreadStartResult
 	harness.Decode(winner.result, &started)
 	if started.ExecutionID == "" || started.ExecutionID == older.executionID {
 		t.Fatalf("replacement start result = %+v; want a fresh execution distinct from %q",
@@ -593,8 +593,8 @@ func testOldSuccessNewExecutionContested(t *testing.T, harness *factory.Harness)
 	// The queued older-success completion has left the task lock queue; its
 	// task guard expected the older execution to still be current, so it wrote
 	// nothing. The task is still open with the new current execution.
-	waitNoBlockedStatements(t, harness, "tasks", "older success loser")
-	after := raceReadTask(t, harness, older.taskID)
+	waitNoBlockedStatements(t, harness, "threads", "older success loser")
+	after := raceReadTask(t, harness, older.threadID)
 	if after.State != "open" {
 		t.Fatalf("older execution success settled the task: state = %q; want open", after.State)
 	}
@@ -627,7 +627,7 @@ func testOldSuccessNewExecutionContested(t *testing.T, harness *factory.Harness)
 	}
 	newerFinished := waitExecution(t, harness, harness.ProjectToken, started.ExecutionID)
 	requireSucceeded(t, newerFinished)
-	done := waitTaskState(t, harness, harness.ProjectToken, older.taskID, "done")
+	done := waitThreadState(t, harness, harness.ProjectToken, older.threadID, "done")
 	if done.CurrentExecution != started.ExecutionID {
 		t.Fatalf("done task current execution = %q; want %q", done.CurrentExecution, started.ExecutionID)
 	}

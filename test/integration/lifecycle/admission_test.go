@@ -28,8 +28,8 @@ const (
 // TestAdmissionParity proves the in-scope admission/execution parity on the
 // real composition:
 //
-//   - an API-posted task-free pipeline runs to completion. Inline YAML on the
-//     task-free executions route is covered by TestInlineTaskFreeStart; this
+//   - an API-posted thread-free pipeline runs to completion. Inline YAML on the
+//     thread-free executions route is covered by TestInlineTaskFreeStart; this
 //     test keeps the stored-pipeline admission path.
 //   - the admitted YAML bytes and SHA-256 are immutable and a later pipeline
 //     edit changes neither the run nor its actions;
@@ -87,8 +87,8 @@ func TestAdmissionParity(t *testing.T) {
 
 	firstExecution := waitExecution(t, harness, harness.ProjectToken, first.ExecutionID)
 	requireSucceeded(t, firstExecution)
-	if firstExecution.TaskID != "" {
-		t.Fatalf("task-free execution reported task_id %q", firstExecution.TaskID)
+	if firstExecution.ThreadID != "" {
+		t.Fatalf("thread-free execution reported thread_id %q", firstExecution.ThreadID)
 	}
 	if len(firstExecution.Actions) != 2 {
 		t.Fatalf("execution has %d actions; want 2", len(firstExecution.Actions))

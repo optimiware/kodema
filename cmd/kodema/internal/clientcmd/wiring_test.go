@@ -179,13 +179,13 @@ func TestKodemaUsesSeededHumanSessionCredential(t *testing.T) {
 	token := "human-session-token-abc123"
 
 	recorder := &resultRecorder{}
-	server := newResultServer(t, "task.read", recorder)
+	server := newResultServer(t, "thread.read", recorder)
 	writeSessionFile(t, sessionPath, server.URL, token, time.Now().Add(time.Hour), 0o600)
 	args := []string{
 		"-server-url", server.URL,
 		"-session-file", sessionPath,
 		"-output", "json",
-		"call", "task.read", "--input={\"task_id\":\"task-1\"}",
+		"call", "thread.read", "--input={\"thread_id\":\"task-1\"}",
 	}
 	var stdout, stderr bytes.Buffer
 	if code := run(context.Background(), args, &stdout, &stderr, defaultCLIDeps()); code != 0 {
@@ -217,16 +217,16 @@ func TestKodemaRefusesSessionBoundToAnotherServer(t *testing.T) {
 	token := "server-a-bound-session-token"
 
 	recorderA := &resultRecorder{}
-	serverA := newResultServer(t, "task.read", recorderA)
+	serverA := newResultServer(t, "thread.read", recorderA)
 	recorderB := &resultRecorder{}
-	serverB := newResultServer(t, "task.read", recorderB)
+	serverB := newResultServer(t, "thread.read", recorderB)
 	writeSessionFile(t, sessionPath, serverA.URL, token, time.Now().Add(time.Hour), 0o600)
 
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{
 		"-server", serverB.URL,
 		"-session-file", sessionPath,
-		"call", "task.read", "--input={\"task_id\":\"task-1\"}",
+		"call", "thread.read", "--input={\"thread_id\":\"task-1\"}",
 	}, &stdout, &stderr, defaultCLIDeps())
 	if code != 1 {
 		t.Fatalf("exit code = %d; want failure (stderr=%q)", code, stderr.String())
@@ -262,13 +262,13 @@ func TestKodemaRefusesExpiredHumanSession(t *testing.T) {
 	token := "expired-session-token-abc123"
 
 	recorder := &resultRecorder{}
-	server := newResultServerWithoutDiscovery(t, "task.read", recorder)
+	server := newResultServerWithoutDiscovery(t, "thread.read", recorder)
 	writeSessionFile(t, sessionPath, server.URL, token, time.Now().Add(-time.Minute), 0o600)
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{
 		"-server-url", server.URL,
 		"-session-file", sessionPath,
-		"call", "task.read", "--input={\"task_id\":\"task-1\"}",
+		"call", "thread.read", "--input={\"thread_id\":\"task-1\"}",
 	}, &stdout, &stderr, defaultCLIDeps())
 	if code != 1 {
 		t.Fatalf("exit code = %d; want failure", code)
@@ -314,13 +314,13 @@ func TestKodemaEnforcesSessionFileAndDirectoryPermissions(t *testing.T) {
 			token := "permission-session-token-abc123"
 
 			recorder := &resultRecorder{}
-			server := newResultServer(t, "task.read", recorder)
+			server := newResultServer(t, "thread.read", recorder)
 			writeSessionFile(t, sessionPath, server.URL, token, time.Now().Add(time.Hour), testCase.fileMode)
 			var stdout, stderr bytes.Buffer
 			code := run(context.Background(), []string{
 				"-server-url", server.URL,
 				"-session-file", sessionPath,
-				"call", "task.read", "--input={\"task_id\":\"task-1\"}",
+				"call", "thread.read", "--input={\"thread_id\":\"task-1\"}",
 			}, &stdout, &stderr, defaultCLIDeps())
 			if code != testCase.wantCode {
 				t.Fatalf("exit code = %d; want %d (stderr %q)", code, testCase.wantCode, stderr.String())
@@ -350,12 +350,12 @@ func TestKodemaRereadsTheSessionOnEveryCommand(t *testing.T) {
 	firstToken := "first-human-session-token"
 
 	recorder := &resultRecorder{}
-	server := newResultServer(t, "task.read", recorder)
+	server := newResultServer(t, "thread.read", recorder)
 	writeSessionFile(t, sessionPath, server.URL, firstToken, time.Now().Add(time.Hour), 0o600)
 	args := []string{
 		"-server-url", server.URL,
 		"-session-file", sessionPath,
-		"call", "task.read", "--input={\"task_id\":\"task-1\"}",
+		"call", "thread.read", "--input={\"thread_id\":\"task-1\"}",
 	}
 	var stdout, stderr bytes.Buffer
 	if code := run(context.Background(), args, &stdout, &stderr, defaultCLIDeps()); code != 0 {
@@ -393,13 +393,13 @@ func TestKodemaRefusesOversizedHumanSessionToken(t *testing.T) {
 	token := strings.Repeat("x", api.MaxCredentialBytes+1)
 
 	recorder := &resultRecorder{}
-	server := newResultServer(t, "task.read", recorder)
+	server := newResultServer(t, "thread.read", recorder)
 	writeSessionFile(t, sessionPath, server.URL, token, time.Now().Add(time.Hour), 0o600)
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{
 		"-server-url", server.URL,
 		"-session-file", sessionPath,
-		"call", "task.read", "--input={\"task_id\":\"task-1\"}",
+		"call", "thread.read", "--input={\"thread_id\":\"task-1\"}",
 	}, &stdout, &stderr, defaultCLIDeps())
 	if code != 1 {
 		t.Fatalf("exit code = %d; want failure", code)
@@ -431,7 +431,7 @@ func TestKodemaLoginCannotReuseASeededSession(t *testing.T) {
 	}
 
 	recorder := &resultRecorder{}
-	server := newResultServerWithoutDiscovery(t, "task.read", recorder)
+	server := newResultServerWithoutDiscovery(t, "thread.read", recorder)
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{
 		"-server-url", server.URL,
@@ -700,7 +700,7 @@ func TestKodemaAutoDiscoversDefaultInstanceForClientCommands(t *testing.T) {
 					}
 				}
 				payload, _ := json.Marshal(api.Result{
-					Operation: "task.inbox",
+					Operation: "thread.inbox",
 					Body:      json.RawMessage(`{"items":[]}`),
 				})
 				writer.Header().Set("Content-Type", api.MediaType)
@@ -839,7 +839,7 @@ func TestKodemaLoginTightensSessionDirPermissionsAndWarnsOnShadowingEnv(t *testi
 	provider := newFakeProvider(t)
 	recorder := &resultRecorder{}
 	document := api.DiscoveryDocument{}
-	apiServer := newPublicServer(t, "task.read", &document, recorder)
+	apiServer := newPublicServer(t, "thread.read", &document, recorder)
 	document = provider.document(apiServer.URL)
 
 	deps := defaultCLIDeps()
@@ -883,7 +883,7 @@ func TestKodemaLoginTightensSessionDirPermissionsAndWarnsOnShadowingEnv(t *testi
 	code, _, stderr = runEntry(t, []string{
 		"--server", apiServer.URL,
 		"--session", sessionPath,
-		"call", "task.read", `--input={"task_id":"task-1"}`,
+		"call", "thread.read", `--input={"thread_id":"task-1"}`,
 	}, deps)
 	if code != cli.ExitSuccess {
 		t.Fatalf("subsequent call after login exit = %d; stderr=%q", code, stderr)

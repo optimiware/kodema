@@ -22,7 +22,7 @@ const (
 	EnvURL       = "KODEMA_URL"
 	EnvExecution = "KODEMA_EXECUTION"
 	EnvAction    = "KODEMA_ACTION"
-	EnvTask      = "KODEMA_TASK"
+	EnvThread    = "KODEMA_THREAD"
 )
 
 // SecretTokenName is the reserved execution-credential mount name. Stored
@@ -46,7 +46,7 @@ type OutputKey string
 
 // ReservedEnvNames returns the unshadowable environment names.
 func ReservedEnvNames() []string {
-	return []string{EnvURL, EnvExecution, EnvAction, EnvTask}
+	return []string{EnvURL, EnvExecution, EnvAction, EnvThread}
 }
 
 func isLowerAlpha(character byte) bool {

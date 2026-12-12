@@ -3,7 +3,7 @@
 // one execution identity.
 //
 // Both start paths that create an executions row use this package: the
-// task-free execution start in the execution store and the task/trigger start
+// thread-free execution start in the execution store and the task/trigger start
 // in the work store. They therefore write one document shape and derive one set
 // of row identities, so any started execution round-trips through the Kernel
 // engine's Load regardless of which adapter started it.

@@ -17,7 +17,7 @@ import (
 func TestExecuteCommitsWholeUnitAtomically(t *testing.T) {
 	s := New()
 	scope, unit := replyAndAdmitUnit(t)
-	seedRow(t, s, scope, "tasks", testTaskID, taskValues(1, "open"))
+	seedRow(t, s, scope, "threads", testThreadID, taskValues(1, "open"))
 
 	result := mustExecute(t, s, scope, unit)
 	if result.Replayed {
@@ -27,7 +27,7 @@ func TestExecuteCommitsWholeUnitAtomically(t *testing.T) {
 		t.Errorf("committed receipt caller key = %q; want reply-key", result.Receipt.Key.CallerKey)
 	}
 
-	task := mustSnapshot(t, s, scope, "tasks", testTaskID)
+	task := mustSnapshot(t, s, scope, "threads", testThreadID)
 	if got := rowString(t, task, "state"); got != "open" {
 		t.Errorf("task state = %q; want open", got)
 	}
@@ -37,7 +37,7 @@ func TestExecuteCommitsWholeUnitAtomically(t *testing.T) {
 	if got := rowString(t, task, "current_execution_id"); got != testExecutionID {
 		t.Errorf("task current execution = %q; want %q", got, testExecutionID)
 	}
-	if row, found := s.Snapshot(scope, "task_messages", "message-1"); !found {
+	if row, found := s.Snapshot(scope, "thread_messages", "message-1"); !found {
 		t.Error("the reply message was not committed with the unit")
 	} else if got := rowString(t, row, "body"); got != "answer" {
 		t.Errorf("message body = %q; want answer", got)
@@ -69,7 +69,7 @@ func TestExecuteCommitsWholeUnitAtomically(t *testing.T) {
 	if events[0].Sequence != 1 || events[1].Sequence != 2 {
 		t.Errorf("event sequences = %d,%d; want 1,2", events[0].Sequence, events[1].Sequence)
 	}
-	if got, want := auditOperations(s.Audit(scope)), []string{"task.reply"}; !equalStrings(got, want) {
+	if got, want := auditOperations(s.Audit(scope)), []string{"thread.reply"}; !equalStrings(got, want) {
 		t.Errorf("committed audit operations = %v; want %v", got, want)
 	}
 }
@@ -77,7 +77,7 @@ func TestExecuteCommitsWholeUnitAtomically(t *testing.T) {
 func TestExecuteFailureLeavesNoPartialVisibility(t *testing.T) {
 	s := New()
 	scope, unit := replyAndAdmitUnit(t)
-	seedRow(t, s, scope, "tasks", testTaskID, taskValues(1, "open"))
+	seedRow(t, s, scope, "threads", testThreadID, taskValues(1, "open"))
 
 	injected := errors.New("publish failed")
 	s.FailNextCommit(injected)
@@ -85,7 +85,7 @@ func TestExecuteFailureLeavesNoPartialVisibility(t *testing.T) {
 		t.Fatalf("Execute error = %v; want the armed failure", err)
 	}
 
-	task := mustSnapshot(t, s, scope, "tasks", testTaskID)
+	task := mustSnapshot(t, s, scope, "threads", testThreadID)
 	if got := rowString(t, task, "state"); got != "open" {
 		t.Errorf("task state after rollback = %q; want open", got)
 	}
@@ -95,7 +95,7 @@ func TestExecuteFailureLeavesNoPartialVisibility(t *testing.T) {
 	if raw, present := task.Values["current_execution_id"]; !present || raw != nil {
 		t.Errorf("task current execution after rollback = %v (present=%t); want present nil", raw, present)
 	}
-	assertAbsent(t, s, scope, "task_messages", "message-1")
+	assertAbsent(t, s, scope, "thread_messages", "message-1")
 	assertAbsent(t, s, scope, "executions", testExecutionID)
 	assertAbsent(t, s, scope, "actions", testActionID)
 	if _, found := s.Receipt(unit.Receipt.Key); found {
@@ -476,7 +476,7 @@ func TestExecuteEnforcesKVObjectsWriteOnceImmutability(t *testing.T) {
 }
 
 func TestExecuteRefusesInvalidUnitsBeforeAnyEffect(t *testing.T) {
-	badEvent := defaultEvent(projectScope(), "event-1", event.TypeTaskCreated, testTaskID)
+	badEvent := defaultEvent(projectScope(), "event-1", event.TypeThreadCreated, testThreadID)
 	badEvent.Type = "bogus"
 	badHash := defaultReceipt(t)
 	badHash.ContentHash = "not-a-hash"
@@ -492,7 +492,7 @@ func TestExecuteRefusesInvalidUnitsBeforeAnyEffect(t *testing.T) {
 		{"unknown write table", projectScope(), store.Unit{Writes: []store.Write{{Table: "not_a_table", ID: "id-1", Insert: true}}}, fault.InvalidInput},
 		{"unknown lock table", projectScope(), store.Unit{Locks: []store.Lock{{Table: "not_a_table", IDs: []string{"id-1"}}}}, fault.InvalidInput},
 		{"invalid event", projectScope(), store.Unit{Events: []event.Envelope{badEvent}}, fault.InvalidInput},
-		{"cross-scope event", projectScope(), store.Unit{Events: []event.Envelope{defaultEvent(scopeFor(otherTenantID, testProjectID), "event-1", event.TypeTaskCreated, testTaskID)}}, fault.Forbidden},
+		{"cross-scope event", projectScope(), store.Unit{Events: []event.Envelope{defaultEvent(scopeFor(otherTenantID, testProjectID), "event-1", event.TypeThreadCreated, testThreadID)}}, fault.Forbidden},
 		{"cross-scope audit", projectScope(), store.Unit{Audit: []event.Audit{defaultAudit(scopeFor(otherTenantID, testProjectID), "audit-1", "x")}}, fault.Forbidden},
 		{"malformed receipt hash", projectScope(), store.Unit{Receipt: &badHash}, fault.InvalidInput},
 		{"receipt identity scope mismatch", projectScope(), store.Unit{Receipt: &foreignReceipt}, fault.Forbidden},
@@ -502,7 +502,7 @@ func TestExecuteRefusesInvalidUnitsBeforeAnyEffect(t *testing.T) {
 		{"cross-project root lock", projectScope(), store.Unit{Locks: []store.Lock{{Table: "projects", IDs: []string{"project-2"}}}}, fault.Forbidden},
 		{"tenant-wide guard on project-required table", projectScope(), store.Unit{Locks: []store.Lock{{Table: "executions", IDs: []string{testExecutionID}, TenantWide: true}}}, fault.InvalidInput},
 		{"guarded lock names two rows", projectScope(), store.Unit{Locks: []store.Lock{{Table: "executions", IDs: []string{testExecutionID, "execution-2"}, ExpectVersion: 1}}}, fault.InvalidInput},
-		{"version guard on versionless table", projectScope(), store.Unit{Locks: []store.Lock{{Table: "tasks", IDs: []string{testTaskID}, ExpectVersion: 1}}}, fault.InvalidInput},
+		{"version guard on versionless table", projectScope(), store.Unit{Locks: []store.Lock{{Table: "threads", IDs: []string{testThreadID}, ExpectVersion: 1}}}, fault.InvalidInput},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -554,10 +554,10 @@ func TestReplyAndAdmitUnitCommitsOrVanishes(t *testing.T) {
 	t.Run("commit", func(t *testing.T) {
 		s := New()
 		scope, unit := replyAndAdmitUnit(t)
-		seedRow(t, s, scope, "tasks", testTaskID, taskValues(1, "open"))
+		seedRow(t, s, scope, "threads", testThreadID, taskValues(1, "open"))
 		mustExecute(t, s, scope, unit)
 
-		task := mustSnapshot(t, s, scope, "tasks", testTaskID)
+		task := mustSnapshot(t, s, scope, "threads", testThreadID)
 		if got := rowVersion(t, task, "lifecycle_version"); got != 2 {
 			t.Errorf("task lifecycle version = %d; want 2", got)
 		}
@@ -567,7 +567,7 @@ func TestReplyAndAdmitUnitCommitsOrVanishes(t *testing.T) {
 		if _, found := s.Snapshot(scope, "actions", testActionID); !found {
 			t.Error("the admitted action is missing")
 		}
-		if _, found := s.Snapshot(scope, "task_messages", "message-1"); !found {
+		if _, found := s.Snapshot(scope, "thread_messages", "message-1"); !found {
 			t.Error("the reply message is missing")
 		}
 		if events := s.Events(scope); len(events) != 2 {
@@ -578,13 +578,13 @@ func TestReplyAndAdmitUnitCommitsOrVanishes(t *testing.T) {
 	t.Run("failure", func(t *testing.T) {
 		s := New()
 		scope, unit := replyAndAdmitUnit(t)
-		seedRow(t, s, scope, "tasks", testTaskID, taskValues(1, "open"))
+		seedRow(t, s, scope, "threads", testThreadID, taskValues(1, "open"))
 		s.FailNextCommit(errors.New("publish failed"))
 		if _, err := s.Execute(context.Background(), scope, unit); err == nil {
 			t.Fatal("the armed failure did not fail the reply-and-admit unit")
 		}
 
-		task := mustSnapshot(t, s, scope, "tasks", testTaskID)
+		task := mustSnapshot(t, s, scope, "threads", testThreadID)
 		if got := rowVersion(t, task, "lifecycle_version"); got != 1 {
 			t.Errorf("task lifecycle version = %d; want 1", got)
 		}
@@ -593,7 +593,7 @@ func TestReplyAndAdmitUnitCommitsOrVanishes(t *testing.T) {
 		}
 		assertAbsent(t, s, scope, "executions", testExecutionID)
 		assertAbsent(t, s, scope, "actions", testActionID)
-		assertAbsent(t, s, scope, "task_messages", "message-1")
+		assertAbsent(t, s, scope, "thread_messages", "message-1")
 		if events := s.Events(scope); len(events) != 0 {
 			t.Errorf("a failed reply-and-admit unit left %d events", len(events))
 		}
@@ -605,9 +605,9 @@ func TestAskAndCancelUnitCommitsOrVanishes(t *testing.T) {
 		t.Helper()
 		task := taskValues(1, "open")
 		task["current_execution_id"] = testExecutionID
-		seedRow(t, s, scope, "tasks", testTaskID, task)
+		seedRow(t, s, scope, "threads", testThreadID, task)
 		execution := executionValues(1, "running")
-		execution["task_id"] = testTaskID
+		execution["thread_id"] = testThreadID
 		seedRow(t, s, scope, "executions", testExecutionID, execution)
 		seedRow(t, s, scope, "actions", testActionID, actionValues(1, "running"))
 	}
@@ -618,7 +618,7 @@ func TestAskAndCancelUnitCommitsOrVanishes(t *testing.T) {
 		seed(t, s, scope)
 		mustExecute(t, s, scope, unit)
 
-		task := mustSnapshot(t, s, scope, "tasks", testTaskID)
+		task := mustSnapshot(t, s, scope, "threads", testThreadID)
 		if got := rowString(t, task, "state"); got != "cancelled" {
 			t.Errorf("task state = %q; want cancelled", got)
 		}
@@ -639,7 +639,7 @@ func TestAskAndCancelUnitCommitsOrVanishes(t *testing.T) {
 		if got := rowVersion(t, action, "version"); got != 2 {
 			t.Errorf("action version = %d; want 2", got)
 		}
-		if _, found := s.Snapshot(scope, "task_messages", "message-cancel"); !found {
+		if _, found := s.Snapshot(scope, "thread_messages", "message-cancel"); !found {
 			t.Error("the cancellation message is missing")
 		}
 		if events := s.Events(scope); len(events) != 2 {
@@ -656,7 +656,7 @@ func TestAskAndCancelUnitCommitsOrVanishes(t *testing.T) {
 			t.Fatal("the armed failure did not fail the ask-and-cancel unit")
 		}
 
-		task := mustSnapshot(t, s, scope, "tasks", testTaskID)
+		task := mustSnapshot(t, s, scope, "threads", testThreadID)
 		if got := rowString(t, task, "state"); got != "open" {
 			t.Errorf("task state = %q; want open", got)
 		}
@@ -668,7 +668,7 @@ func TestAskAndCancelUnitCommitsOrVanishes(t *testing.T) {
 		if got := rowString(t, action, "state"); got != "running" {
 			t.Errorf("action state = %q; want running", got)
 		}
-		assertAbsent(t, s, scope, "task_messages", "message-cancel")
+		assertAbsent(t, s, scope, "thread_messages", "message-cancel")
 		if events := s.Events(scope); len(events) != 0 {
 			t.Errorf("a failed ask-and-cancel unit left %d events", len(events))
 		}
@@ -679,20 +679,20 @@ func TestEventSequenceIsMonotonicAcrossCommittedUnitsOnly(t *testing.T) {
 	s := New()
 	scope := projectScope()
 	mustExecute(t, s, scope, store.Unit{Events: []event.Envelope{
-		defaultEvent(scope, "event-a1", event.TypeTaskCreated, testTaskID),
-		defaultEvent(scope, "event-a2", event.TypeTaskQuestion, testTaskID),
+		defaultEvent(scope, "event-a1", event.TypeThreadCreated, testThreadID),
+		defaultEvent(scope, "event-a2", event.TypeThreadQuestion, testThreadID),
 	}})
 
 	injected := errors.New("publish failed")
 	s.FailNextCommit(injected)
 	if _, err := s.Execute(context.Background(), scope, store.Unit{Events: []event.Envelope{
-		defaultEvent(scope, "event-b", event.TypeTaskReply, testTaskID),
+		defaultEvent(scope, "event-b", event.TypeThreadReply, testThreadID),
 	}}); !errors.Is(err, injected) {
 		t.Fatalf("failed unit error = %v; want the armed failure", err)
 	}
 
 	mustExecute(t, s, scope, store.Unit{Events: []event.Envelope{
-		defaultEvent(scope, "event-c", event.TypeTaskCancelled, testTaskID),
+		defaultEvent(scope, "event-c", event.TypeThreadCancelled, testThreadID),
 	}})
 
 	events := s.Events(scope)
@@ -707,7 +707,7 @@ func TestEventSequenceIsMonotonicAcrossCommittedUnitsOnly(t *testing.T) {
 
 	other := otherProjectScope()
 	mustExecute(t, s, other, store.Unit{Events: []event.Envelope{
-		defaultEvent(other, "event-other", event.TypeTaskCreated, testTaskID),
+		defaultEvent(other, "event-other", event.TypeThreadCreated, testThreadID),
 	}})
 	if got := len(s.Events(scope)); got != 3 {
 		t.Errorf("project scope sees %d events; want 3", got)
@@ -798,27 +798,27 @@ func replyAndAdmitUnit(t *testing.T) (tenancy.Scope, store.Unit) {
 	t.Helper()
 	scope := projectScope()
 	record := receiptRecord(t, "receipt-reply",
-		keyFor(testTenantID, testProjectID, testPrincipalID, "task.reply", "reply-key"),
+		keyFor(testTenantID, testProjectID, testPrincipalID, "thread.reply", "reply-key"),
 		`{"task":"task-1","answer":"yes"}`,
 		`{"execution_id":"execution-1"}`)
 	return scope, store.Unit{
 		Locks: []store.Lock{
-			{Table: "tasks", IDs: []string{testTaskID}, Expect: map[string]any{"lifecycle_version": uint64(1)}},
+			{Table: "threads", IDs: []string{testThreadID}, Expect: map[string]any{"lifecycle_version": uint64(1)}},
 		},
 		Writes: []store.Write{
-			{Table: "tasks", ID: testTaskID, Expect: map[string]any{"lifecycle_version": uint64(1)}, Values: map[string]any{
+			{Table: "threads", ID: testThreadID, Expect: map[string]any{"lifecycle_version": uint64(1)}, Values: map[string]any{
 				"state": "open", "lifecycle_version": uint64(2), "current_execution_id": testExecutionID,
 			}},
-			{Table: "task_messages", ID: "message-1", Insert: true, Values: map[string]any{
-				"task_id": testTaskID, "author_id": testPrincipalID, "at": fixedTime(), "body": "answer",
+			{Table: "thread_messages", ID: "message-1", Insert: true, Values: map[string]any{
+				"thread_id": testThreadID, "author_id": testPrincipalID, "at": fixedTime(), "body": "answer",
 			}},
 			{Table: "executions", ID: testExecutionID, Insert: true, Values: insertValues("executions")},
 			{Table: "actions", ID: testActionID, Insert: true, Values: insertValues("actions")},
 		},
 		Receipt: &record,
-		Audit:   []event.Audit{defaultAudit(scope, "audit-reply", "task.reply")},
+		Audit:   []event.Audit{defaultAudit(scope, "audit-reply", "thread.reply")},
 		Events: []event.Envelope{
-			defaultEvent(scope, "event-reply", event.TypeTaskReply, testTaskID),
+			defaultEvent(scope, "event-reply", event.TypeThreadReply, testThreadID),
 			defaultEvent(scope, "event-queued", event.TypeExecutionQueued, testExecutionID),
 		},
 	}
@@ -828,29 +828,29 @@ func askAndCancelUnit(t *testing.T) (tenancy.Scope, store.Unit) {
 	t.Helper()
 	scope := projectScope()
 	record := receiptRecord(t, "receipt-cancel",
-		keyFor(testTenantID, testProjectID, testPrincipalID, "task.cancel", "cancel-key"),
+		keyFor(testTenantID, testProjectID, testPrincipalID, "thread.cancel", "cancel-key"),
 		`{"task":"task-1"}`,
 		`{"cancelled":true}`)
 	return scope, store.Unit{
 		Locks: []store.Lock{
-			{Table: "tasks", IDs: []string{testTaskID}, Expect: map[string]any{"lifecycle_version": uint64(1)}},
+			{Table: "threads", IDs: []string{testThreadID}, Expect: map[string]any{"lifecycle_version": uint64(1)}},
 			{Table: "executions", IDs: []string{testExecutionID}, ExpectVersion: 1},
 			{Table: "actions", IDs: []string{testActionID}, ExpectVersion: 1},
 		},
 		Writes: []store.Write{
-			{Table: "tasks", ID: testTaskID, Expect: map[string]any{"lifecycle_version": uint64(1)}, Values: map[string]any{
+			{Table: "threads", ID: testThreadID, Expect: map[string]any{"lifecycle_version": uint64(1)}, Values: map[string]any{
 				"state": "cancelled", "lifecycle_version": uint64(2),
 			}},
 			{Table: "executions", ID: testExecutionID, ExpectVersion: 1, Values: map[string]any{"state": "cancelled"}},
 			{Table: "actions", ID: testActionID, ExpectVersion: 1, Values: map[string]any{"state": "cancelled"}},
-			{Table: "task_messages", ID: "message-cancel", Insert: true, Values: map[string]any{
-				"task_id": testTaskID, "author_id": testPrincipalID, "at": fixedTime(), "body": "cancelled",
+			{Table: "thread_messages", ID: "message-cancel", Insert: true, Values: map[string]any{
+				"thread_id": testThreadID, "author_id": testPrincipalID, "at": fixedTime(), "body": "cancelled",
 			}},
 		},
 		Receipt: &record,
-		Audit:   []event.Audit{defaultAudit(scope, "audit-cancel", "task.cancel")},
+		Audit:   []event.Audit{defaultAudit(scope, "audit-cancel", "thread.cancel")},
 		Events: []event.Envelope{
-			defaultEvent(scope, "event-cancel", event.TypeTaskCancelled, testTaskID),
+			defaultEvent(scope, "event-cancel", event.TypeThreadCancelled, testThreadID),
 			defaultEvent(scope, "event-exec-cancel", event.TypeExecutionCancelled, testExecutionID),
 		},
 	}

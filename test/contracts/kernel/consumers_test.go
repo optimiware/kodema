@@ -702,17 +702,17 @@ func TestSnapshotIsImmutable(t *testing.T) {
 
 // TestSnapshotPresenceSurvivesKernelClone pins that the Kernel's defensive
 // snapshot copy (testkit.Seed/Load) preserves the nil-vs-empty task distinction
-// instead of turning a present-empty task into a task-free execution.
+// instead of turning a present-empty task into a thread-free execution.
 func TestSnapshotPresenceSurvivesKernelClone(t *testing.T) {
 	cases := []struct {
-		name    string
-		task    []byte
-		present bool
-		taskID  id.TaskID
+		name     string
+		task     []byte
+		present  bool
+		threadID id.ThreadID
 	}{
-		{name: "task-free", task: nil, present: false, taskID: ""},
-		{name: "empty-task", task: []byte{}, present: true, taskID: "task-empty"},
-		{name: "opaque-task", task: []byte(`{"title":"opaque"}`), present: true, taskID: "task-1"},
+		{name: "thread-free", task: nil, present: false, threadID: ""},
+		{name: "empty-task", task: []byte{}, present: true, threadID: "task-empty"},
+		{name: "opaque-task", task: []byte(`{"title":"opaque"}`), present: true, threadID: "task-1"},
 	}
 	for index, testCase := range cases {
 		executionID := id.ExecutionID(fmt.Sprintf("exec-clone-%d", index))
@@ -720,9 +720,9 @@ func TestSnapshotPresenceSurvivesKernelClone(t *testing.T) {
 			ID:          executionID,
 			WorkspaceID: "ws-clone",
 			Snapshot: definition.NewSnapshot(definition.SnapshotInput{
-				YAML:   []byte("actions:\n- name: implement\n"),
-				Task:   testCase.task,
-				TaskID: testCase.taskID,
+				YAML:     []byte("actions:\n- name: implement\n"),
+				Task:     testCase.task,
+				ThreadID: testCase.threadID,
 			}),
 		}
 		store := testkit.NewStore()
@@ -746,8 +746,8 @@ func TestSnapshotPresenceSurvivesKernelClone(t *testing.T) {
 		if string(task) != string(testCase.task) {
 			t.Fatalf("%s: cloned task bytes = %q, want %q", testCase.name, task, testCase.task)
 		}
-		if got := loaded.Snapshot.TaskID(); got != testCase.taskID {
-			t.Fatalf("%s: cloned task id = %q, want %q", testCase.name, got, testCase.taskID)
+		if got := loaded.Snapshot.ThreadID(); got != testCase.threadID {
+			t.Fatalf("%s: cloned task id = %q, want %q", testCase.name, got, testCase.threadID)
 		}
 	}
 }

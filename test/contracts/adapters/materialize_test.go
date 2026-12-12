@@ -22,11 +22,11 @@ func TestWorkspacePathRules(t *testing.T) {
 	valid := []string{
 		"/kodema/inputs/source",
 		"/kodema/outputs/build/artifact",
-		"/kodema/task.json",
-		"/kodema/task/title",
-		"/kodema/task/description",
-		"/kodema/task/metadata.json",
-		"/kodema/task/spec.json",
+		"/kodema/thread.json",
+		"/kodema/thread/title",
+		"/kodema/thread/description",
+		"/kodema/thread/metadata.json",
+		"/kodema/thread/spec.json",
 		"/kodema/secrets/DB_PASSWORD",
 	}
 	for _, path := range valid {
@@ -89,7 +89,7 @@ func TestWorkspaceMaterializationValidation(t *testing.T) {
 		WorkspaceID: id.WorkspaceID("ws-1"),
 		Files: []workspace.File{
 			{Path: "/kodema/inputs/source", Data: []byte("input"), Mode: 0o444},
-			{Path: "/kodema/task.json", Data: []byte(`{"id":"task-1"}`), Mode: 0o444},
+			{Path: "/kodema/thread.json", Data: []byte(`{"id":"task-1"}`), Mode: 0o444},
 		},
 		Secrets: []reconcile.SecretValue{
 			{Name: id.SecretName("DB_PASSWORD"), Value: "secret-value"},
@@ -142,7 +142,7 @@ func TestWorkspaceMaterializationValidation(t *testing.T) {
 		{"task spec file without task", func(m *workspace.Materialization) {
 			m.Task = nil
 			m.Files = []workspace.File{
-				{Path: "/kodema/task/title", Data: []byte("title"), Mode: 0o444},
+				{Path: "/kodema/thread/title", Data: []byte("title"), Mode: 0o444},
 			}
 		}},
 	}

@@ -181,7 +181,7 @@ func TestRunProducesOutcomeWithInjectedPorts(t *testing.T) {
 	transport := &fakeTransport{result: modelResult(t)}
 	err := Run(context.Background(), Config{
 		Run: agent.RunInput{
-			TaskID:      "task-1",
+			ThreadID:    "task-1",
 			ExecutionID: "execution-1",
 			Model:       "model-1",
 			Messages:    []agent.Message{{Role: "user", Content: "hi"}},
@@ -214,7 +214,7 @@ func TestRunRefusesMissingCheckpoint(t *testing.T) {
 	transport := &fakeTransport{result: modelResult(t)}
 	err := Run(context.Background(), Config{
 		Run: agent.RunInput{
-			TaskID:      "task-1",
+			ThreadID:    "task-1",
 			ExecutionID: "execution-1",
 			Model:       "model-1",
 			Messages:    []agent.Message{{Role: "user", Content: "hi"}},
@@ -263,7 +263,7 @@ func TestRunRetentionSelectionReachesCheckpointStorage(t *testing.T) {
 			var out bytes.Buffer
 			err := Run(context.Background(), Config{
 				Run: agent.RunInput{
-					TaskID:      "task-1",
+					ThreadID:    "task-1",
 					ExecutionID: "execution-1",
 					Model:       "model-1",
 					Messages:    []agent.Message{{Role: "user", Content: "hi"}},
@@ -362,7 +362,7 @@ func TestRunDefaultRawOffSaveAndRestoreRoundTrip(t *testing.T) {
 	var firstOut bytes.Buffer
 	err := Run(context.Background(), Config{
 		Run: agent.RunInput{
-			TaskID:      "task-1",
+			ThreadID:    "task-1",
 			ExecutionID: "execution-1",
 			Model:       "model-1",
 			Messages:    []agent.Message{{Role: "user", Content: "check docs API_KEY=" + userSecretCanary}},
@@ -435,7 +435,7 @@ func TestRunDefaultRawOffSaveAndRestoreRoundTrip(t *testing.T) {
 	var secondOut bytes.Buffer
 	err = Run(context.Background(), Config{
 		Run: agent.RunInput{
-			TaskID:      "task-1",
+			ThreadID:    "task-1",
 			ExecutionID: "execution-2",
 			Model:       "model-1",
 			Messages:    []agent.Message{{Role: "user", Content: "continue work"}},

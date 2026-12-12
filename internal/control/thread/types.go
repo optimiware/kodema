@@ -1,508 +1,306 @@
-// Package thread declares the domain contracts and ThreadBus port for Live
-// NATS JetStream Thread Rooms.
+// Package task declares the task conversation, its two independent optimistic
+// versions and the four atomic task commit units.
 //
-// Each open task has a project-scoped thread room that carries ordered durable
-// frames (chat, prompt, agent, diff, ci, decision) and ephemeral live frames
-// (delta, presence). When a task settles, its durable frames are archived to
-// the content-addressed KV store and linked from the task as a
-// "thread-archive:kv://sha256:<64-lowercase-hex>" reference.
+// Thread content (title, description, metadata, messages) has its own version;
+// lifecycle operations (select, start, ask, reply, cancel) advance the
+// lifecycle version. A content edit can never start work, answer a question,
+// replace the current execution or change the pipeline selection. A task
+// conversation's execution progress is derived from the execution itself, so
+// there is no divergent task "running" state.
 package thread
 
 import (
-	"encoding/json"
-	"fmt"
-	"math"
-	"strings"
 	"time"
-	"unicode/utf8"
 
-	"github.com/optimiware/kodema/api"
-	"github.com/optimiware/kodema/internal/control/identity"
-	"github.com/optimiware/kodema/internal/control/kv"
-	"github.com/optimiware/kodema/internal/fault"
+	"github.com/optimiware/kodema/internal/control/authorize"
+	"github.com/optimiware/kodema/internal/control/event"
+	"github.com/optimiware/kodema/internal/control/pipeline"
+	"github.com/optimiware/kodema/internal/control/receipt"
+	"github.com/optimiware/kodema/internal/control/request"
+	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/token"
+	"github.com/optimiware/kodema/internal/engine/flow"
+	"github.com/optimiware/kodema/internal/id"
 )
 
-// Kind classifies one durable frame in a task thread room.
-type Kind string
+// State is the durable task state. Execution progress is never duplicated here.
+type State string
 
 const (
-	// KindChat is a human or service chat message in the room.
-	KindChat Kind = api.ThreadKindChat
-	// KindPrompt is a prompt submitted to an agent or workflow.
-	KindPrompt Kind = api.ThreadKindPrompt
-	// KindAgent is a durable agent response or status message.
-	KindAgent Kind = api.ThreadKindAgent
-	// KindDiff records a code diff or patch reference.
-	KindDiff Kind = api.ThreadKindDiff
-	// KindCI records a CI or verification observation.
-	KindCI Kind = api.ThreadKindCI
-	// KindDecision records a durable decision or outcome note.
-	KindDecision Kind = api.ThreadKindDecision
+	// StateOpen means work can be started, is executing, or needs operator
+	// follow-up after failure.
+	StateOpen State = "open"
+	// StateWaiting means a conversation question is assigned and the prior
+	// execution was cancelled.
+	StateWaiting State = "waiting"
+	// StateDone means the current execution succeeded while the task was open.
+	StateDone State = "done"
+	// StateCancelled means the task was explicitly cancelled.
+	StateCancelled State = "cancelled"
+	// StateSettled means the thread has been explicitly or automatically settled
+	// and its room is read-only until retention purge.
+	StateSettled State = "settled"
 )
 
-var kindTable = [...]Kind{
-	KindChat,
-	KindPrompt,
-	KindAgent,
-	KindDiff,
-	KindCI,
-	KindDecision,
-}
+var states = [...]State{StateOpen, StateWaiting, StateDone, StateCancelled, StateSettled}
 
-// Kinds returns every durable frame kind in declaration order.
-func Kinds() []Kind {
-	return append([]Kind(nil), kindTable[:]...)
-}
-
-// Valid reports whether kind is one of the declared durable frame kinds.
-func (k Kind) Valid() bool {
-	for _, candidate := range kindTable {
-		if k == candidate {
+// Valid reports whether the state is one of the declared states.
+func (state State) Valid() bool {
+	for _, candidate := range states {
+		if state == candidate {
 			return true
 		}
 	}
 	return false
 }
 
-// LiveKind classifies one ephemeral live frame in a task thread room.
-type LiveKind string
+// QuestionID identifies one conversation question.
+type QuestionID string
 
-const (
-	// LiveKindDelta carries an incremental streaming output chunk.
-	LiveKindDelta LiveKind = api.ThreadLiveKindDelta
-	// LiveKindPresence carries ephemeral participant presence or activity state.
-	LiveKindPresence LiveKind = api.ThreadLiveKindPresence
-)
-
-var liveKindTable = [...]LiveKind{
-	LiveKindDelta,
-	LiveKindPresence,
+// Message is one conversation message. References are durable restoration
+// pointers, not proof of action success.
+type Message struct {
+	Author     id.PrincipalID `json:"author"`
+	At         time.Time      `json:"at"`
+	Body       string         `json:"body"`
+	References []string       `json:"references,omitempty"`
 }
 
-// LiveKinds returns every ephemeral live frame kind in declaration order.
-func LiveKinds() []LiveKind {
-	return append([]LiveKind(nil), liveKindTable[:]...)
+// Question is the single outstanding conversation question of a waiting thread.
+type Question struct {
+	ID         QuestionID         `json:"id"`
+	Body       string             `json:"body"`
+	Assignment request.Assignment `json:"assignment"`
+	References []string           `json:"references,omitempty"`
+	Version    uint64             `json:"version"`
+	AskedBy    id.PrincipalID     `json:"asked_by"`
+	At         time.Time          `json:"at"`
 }
 
-// Valid reports whether kind is one of the declared live frame kinds.
-func (k LiveKind) Valid() bool {
-	for _, candidate := range liveKindTable {
-		if k == candidate {
-			return true
-		}
-	}
-	return false
+// AdmittedAction is one resolved action row admitted with an execution. It is
+// the pipeline-owned admission value so the pipeline package need not import
+// the task package; Index is the ordered position and Kind/Timeout are resolved
+// at admission so the store persists them without re-deriving policy from YAML.
+// Exactly one of Container or Request is present for the matching Kind.
+type AdmittedAction = pipeline.AdmittedAction
+
+// ThreadArchiveStage records the immutable KV archive URI(s) for one settled
+// task lifecycle stage.
+type ThreadArchiveStage struct {
+	LifecycleVersion uint64   `json:"lifecycle_version"`
+	Refs             []string `json:"refs"`
 }
 
-// SystemAuthor is the canonical author identifier for system-emitted thread frames.
-const SystemAuthor = "system"
-
-// Thread room bounds and retention policy constants.
-const (
-	MaxBodyBytes      = api.ThreadMaxBodyBytes
-	MaxFrameBytes     = api.ThreadMaxFrameBytes
-	MaxLiveBytes      = api.ThreadMaxLiveBytes
-	MaxMentions       = api.ThreadMaxMentions
-	MaxRefs           = api.ThreadMaxRefs
-	MaxMetaEntries    = api.ThreadMaxMetaEntries
-	MaxMetaKeyBytes   = api.ThreadMaxMetaKeyBytes
-	MaxMetaValueBytes = api.ThreadMaxMetaValueBytes
-	MaxAuthorBytes    = api.ThreadMaxAuthorBytes
-	MaxIDBytes        = api.ThreadMaxIDBytes
-	MaxMentionBytes   = api.ThreadMaxMentionBytes
-	MaxRefBytes       = api.ThreadMaxRefBytes
-	ArchiveRefPrefix  = api.ThreadArchiveRefPrefix
-	KVURIPrefix       = api.ThreadKVURIPrefix
-	MaxRoomMessages   = 2000
-	DuplicateWindow   = time.Hour
-)
-
-// Frame is one durable frame in a task thread room.
-type Frame struct {
-	ID       string            `json:"id"`
-	Seq      uint64            `json:"seq"`
-	TS       time.Time         `json:"ts"`
-	Kind     Kind              `json:"kind"`
-	Author   string            `json:"author"`
-	Mentions []string          `json:"mentions,omitempty"`
-	Body     string            `json:"body,omitempty"`
-	Refs     []string          `json:"refs,omitempty"`
-	Meta     map[string]string `json:"meta,omitempty"`
+// Thread is one conversation and its lifecycle state.
+type Thread struct {
+	ID                   id.ThreadID            `json:"id"`
+	ParentID             id.ThreadID            `json:"parent_id,omitempty"`
+	Scope                tenancy.Scope          `json:"scope"`
+	Title                string                 `json:"title"`
+	Description          string                 `json:"description,omitempty"`
+	Metadata             map[string]string      `json:"metadata,omitempty"`
+	Messages             []Message              `json:"messages,omitempty"`
+	ThreadArchiveRefs    []ThreadArchiveStage   `json:"thread_archive_refs,omitempty"`
+	ContentVersion       uint64                 `json:"content_version"`
+	LifecycleVersion     uint64                 `json:"lifecycle_version"`
+	State                State                  `json:"state"`
+	SelectedPipeline     pipeline.PipelineID    `json:"selected_pipeline,omitempty"`
+	Inputs               map[id.InputKey]string `json:"inputs,omitempty"`
+	Initiator            id.PrincipalID         `json:"initiator"`
+	ExecutionHistory     []id.ExecutionID       `json:"execution_history,omitempty"`
+	CurrentExecution     id.ExecutionID         `json:"current_execution,omitempty"`
+	WriterExecutionID    id.ExecutionID         `json:"writer_execution_id,omitempty"`
+	SettledAt            *time.Time             `json:"settled_at,omitempty"`
+	SettledReason        string                 `json:"settled_reason,omitempty"`
+	LastActivityAt       *time.Time             `json:"last_activity_at,omitempty"`
+	PurgedAt             *time.Time             `json:"purged_at,omitempty"`
+	TopicKind            string                 `json:"topic_kind,omitempty"`
+	TopicKey             string                 `json:"topic_key,omitempty"`
+	RepositoryResourceID string                 `json:"repository_resource_id,omitempty"`
+	WorkRef              string                 `json:"work_ref,omitempty"`
+	PlanRef              string                 `json:"plan_ref,omitempty"`
+	PlanRevision         uint64                 `json:"plan_revision,omitempty"`
+	SummaryRef           string                 `json:"summary_ref,omitempty"`
+	Question             *Question              `json:"question,omitempty"`
 }
 
-// LiveFrame is one ephemeral live delta or presence frame in a task thread room.
-type LiveFrame struct {
-	TS     time.Time         `json:"ts"`
-	Kind   LiveKind          `json:"kind"`
-	Author string            `json:"author"`
-	Body   string            `json:"body,omitempty"`
-	Meta   map[string]string `json:"meta,omitempty"`
+// StartUnit is the complete atomic start/admission commit unit. It carries the
+// task and pipeline versions, the admitted snapshot, the resolved pipeline and
+// ordered action rows, the initiating and execution principals, the queued
+// execution identity and every write that must commit with it.
+//
+// Optional stage-transition fields (ExpectedState, Inputs, UpdateInputs,
+// UpdateInitiator) allow an atomic pipeline/input switch on thread.start or
+// thread.restart. Optional predecessor cancellation fields
+// (ExpectedExecutionVersion, CredentialUpdate, CancelCommit) allow thread.restart
+// to supersede a nonterminal predecessor execution atomically with queuing the
+// replacement execution.
+type StartUnit struct {
+	Owner                    tenancy.Scope             `json:"owner"`
+	ThreadID                 id.ThreadID               `json:"thread_id"`
+	PipelineID               pipeline.PipelineID       `json:"pipeline_id"`
+	ExpectedState            State                     `json:"expected_state,omitempty"`
+	ExpectedLifecycleVersion uint64                    `json:"expected_lifecycle_version"`
+	ExpectedPipelineVersion  uint64                    `json:"expected_pipeline_version"`
+	ExpectedExecutionVersion uint64                    `json:"expected_execution_version,omitempty"`
+	Inputs                   map[id.InputKey]string    `json:"inputs,omitempty"`
+	UpdateInputs             bool                      `json:"update_inputs,omitempty"`
+	UpdateInitiator          bool                      `json:"update_initiator,omitempty"`
+	CredentialUpdate         *token.Credential         `json:"credential_update,omitempty"`
+	CancelCommit             *flow.Commit              `json:"cancel_commit,omitempty"`
+	Snapshot                 pipeline.Snapshot         `json:"snapshot"`
+	Actions                  []AdmittedAction          `json:"actions"`
+	Initiator                id.PrincipalID            `json:"initiator"`
+	ExecutionPrincipal       id.PrincipalID            `json:"execution_principal"`
+	NewExecutionID           id.ExecutionID            `json:"new_execution_id"`
+	At                       time.Time                 `json:"at"`
+	Receipt                  receipt.Record            `json:"receipt"`
+	Audit                    []event.Audit             `json:"audit"`
+	Events                   []event.Envelope          `json:"events"`
+	Authority                []authorize.AuthorityRead `json:"authority"`
+	PostCommit               []event.PostCommitEffect  `json:"post_commit"`
 }
 
-// Clone returns a deep copy of f so callers cannot mutate shared slices or maps.
-func (f Frame) Clone() Frame {
-	cloned := f
-	if f.Mentions != nil {
-		cloned.Mentions = append([]string(nil), f.Mentions...)
-	}
-	if f.Refs != nil {
-		cloned.Refs = append([]string(nil), f.Refs...)
-	}
-	if f.Meta != nil {
-		cloned.Meta = make(map[string]string, len(f.Meta))
-		for key, value := range f.Meta {
-			cloned.Meta[key] = value
-		}
-	}
-	return cloned
+// StartResult is the committed start result. SupersededExecution is populated
+// only when a thread.restart cancelled a nonterminal predecessor execution.
+type StartResult struct {
+	ExecutionID         id.ExecutionID `json:"execution_id"`
+	SupersededExecution id.ExecutionID `json:"superseded_execution,omitempty"`
+	LifecycleVersion    uint64         `json:"lifecycle_version"`
+	Replayed            bool           `json:"replayed"`
 }
 
-// Clone returns a deep copy of f so callers cannot mutate shared metadata maps.
-func (f LiveFrame) Clone() LiveFrame {
-	cloned := f
-	if f.Meta != nil {
-		cloned.Meta = make(map[string]string, len(f.Meta))
-		for key, value := range f.Meta {
-			cloned.Meta[key] = value
-		}
-	}
-	return cloned
+// RestartResult is the committed restart result.
+type RestartResult struct {
+	ExecutionID         id.ExecutionID `json:"execution_id"`
+	SupersededExecution id.ExecutionID `json:"superseded_execution,omitempty"`
+	LifecycleVersion    uint64         `json:"lifecycle_version"`
+	Replayed            bool           `json:"replayed"`
 }
 
-// ToAPI converts f into its public wire DTO with deep-copied slices and maps.
-func (f Frame) ToAPI() api.ThreadFrame {
-	cloned := f.Clone()
-	return api.ThreadFrame{
-		ID:       cloned.ID,
-		Seq:      cloned.Seq,
-		TS:       cloned.TS,
-		Kind:     string(cloned.Kind),
-		Author:   cloned.Author,
-		Mentions: cloned.Mentions,
-		Body:     cloned.Body,
-		Refs:     cloned.Refs,
-		Meta:     cloned.Meta,
-	}
+// AskUnit is the complete atomic conversation-handoff commit unit. It appends
+// the question, marks the task waiting, cancels the nonterminal execution,
+// clears the credential and discards staged outputs in one transaction.
+//
+// Commit is the Kernel cancel reduction for the task's non-terminal current
+// execution (`flow.CancelFact`). It is nil when the task has no execution or
+// its current execution is already terminal: a terminal predecessor row is
+// preserved, never rewritten.
+type AskUnit struct {
+	Owner                    tenancy.Scope             `json:"owner"`
+	ThreadID                 id.ThreadID               `json:"thread_id"`
+	ExpectedLifecycleVersion uint64                    `json:"expected_lifecycle_version"`
+	ExpectedExecutionVersion uint64                    `json:"expected_execution_version"`
+	QuestionID               QuestionID                `json:"question_id"`
+	Question                 string                    `json:"question"`
+	Assignment               request.Assignment        `json:"assignment"`
+	References               []string                  `json:"references,omitempty"`
+	CredentialUpdate         *token.Credential         `json:"credential_update,omitempty"`
+	Commit                   *flow.Commit              `json:"commit,omitempty"`
+	ActorExecutionID         id.ExecutionID            `json:"actor_execution_id,omitempty"`
+	Receipt                  receipt.Record            `json:"receipt"`
+	Audit                    []event.Audit             `json:"audit"`
+	Events                   []event.Envelope          `json:"events"`
+	Authority                []authorize.AuthorityRead `json:"authority"`
+	PostCommit               []event.PostCommitEffect  `json:"post_commit"`
 }
 
-// ToAPI converts f into its public wire DTO with a deep-copied metadata map.
-func (f LiveFrame) ToAPI() api.ThreadLiveFrame {
-	cloned := f.Clone()
-	return api.ThreadLiveFrame{
-		TS:     cloned.TS,
-		Kind:   string(cloned.Kind),
-		Author: cloned.Author,
-		Body:   cloned.Body,
-		Meta:   cloned.Meta,
-	}
+// AskResult is the committed handoff result.
+type AskResult struct {
+	LifecycleVersion uint64 `json:"lifecycle_version"`
+	QuestionVersion  uint64 `json:"question_version"`
+	Replayed         bool   `json:"replayed"`
 }
 
-// FrameFromAPI validates and converts a wire ThreadFrame into a domain Frame.
-func FrameFromAPI(wire api.ThreadFrame) (Frame, error) {
-	frame := Frame{
-		ID:       wire.ID,
-		Seq:      wire.Seq,
-		TS:       wire.TS,
-		Kind:     Kind(wire.Kind),
-		Author:   wire.Author,
-		Mentions: wire.Mentions,
-		Body:     wire.Body,
-		Refs:     wire.Refs,
-		Meta:     wire.Meta,
-	}.Clone()
-	if err := frame.Validate(); err != nil {
-		return Frame{}, err
-	}
-	return frame, nil
+// ReplyUnit is the complete atomic reply commit unit. It appends the answer,
+// reopens the task and queues exactly one fresh execution with an updated
+// conversation snapshot and resolved action rows, after rechecking the
+// initiator's current start authority.
+type ReplyUnit struct {
+	Owner                    tenancy.Scope             `json:"owner"`
+	ThreadID                 id.ThreadID               `json:"thread_id"`
+	PipelineID               pipeline.PipelineID       `json:"pipeline_id"`
+	ExpectedLifecycleVersion uint64                    `json:"expected_lifecycle_version"`
+	QuestionID               QuestionID                `json:"question_id"`
+	ExpectedQuestionVersion  uint64                    `json:"expected_question_version"`
+	Assignment               request.Assignment        `json:"assignment"`
+	Answer                   string                    `json:"answer"`
+	Initiator                id.PrincipalID            `json:"initiator"`
+	ExpectedPipelineVersion  uint64                    `json:"expected_pipeline_version"`
+	Snapshot                 pipeline.Snapshot         `json:"snapshot"`
+	Actions                  []AdmittedAction          `json:"actions"`
+	ExecutionPrincipal       id.PrincipalID            `json:"execution_principal"`
+	NewExecutionID           id.ExecutionID            `json:"new_execution_id"`
+	At                       time.Time                 `json:"at"`
+	Receipt                  receipt.Record            `json:"receipt"`
+	Audit                    []event.Audit             `json:"audit"`
+	Events                   []event.Envelope          `json:"events"`
+	Authority                []authorize.AuthorityRead `json:"authority"`
+	PostCommit               []event.PostCommitEffect  `json:"post_commit"`
 }
 
-// LiveFrameFromAPI validates and converts a wire ThreadLiveFrame into a domain LiveFrame.
-func LiveFrameFromAPI(wire api.ThreadLiveFrame) (LiveFrame, error) {
-	frame := LiveFrame{
-		TS:     wire.TS,
-		Kind:   LiveKind(wire.Kind),
-		Author: wire.Author,
-		Body:   wire.Body,
-		Meta:   wire.Meta,
-	}.Clone()
-	if err := frame.Validate(); err != nil {
-		return LiveFrame{}, err
-	}
-	return frame, nil
+// ReplyResult is the committed reply result.
+type ReplyResult struct {
+	ExecutionID      id.ExecutionID `json:"execution_id"`
+	LifecycleVersion uint64         `json:"lifecycle_version"`
+	QuestionVersion  uint64         `json:"question_version"`
+	Replayed         bool           `json:"replayed"`
 }
 
-// Validate checks a committed durable frame against all domain bounds and
-// serialization limits. Failures use fault.InvalidInput.
-func (f Frame) Validate() error {
-	if err := validateFrameCommon(f); err != nil {
-		return err
-	}
-	if f.Seq == 0 {
-		return fault.New(fault.InvalidInput, "thread frame seq must be positive")
-	}
-	encoded, err := json.Marshal(f)
-	if err != nil {
-		return fault.Wrap(fault.InvalidInput, "thread frame cannot be encoded", err)
-	}
-	if len(encoded) > MaxFrameBytes {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("thread frame is %d bytes; at most %d are allowed", len(encoded), MaxFrameBytes))
-	}
-	return nil
+// ExecutionCancel carries the Kernel cancel reduction for one additional
+// nonterminal execution on a cancelled thread (such as a parallel reader or an
+// active writer distinct from CurrentExecution).
+type ExecutionCancel struct {
+	ExecutionID              id.ExecutionID `json:"execution_id"`
+	ExpectedExecutionVersion uint64         `json:"expected_execution_version"`
+	Commit                   *flow.Commit   `json:"commit,omitempty"`
 }
 
-// ValidateForPublish checks a durable frame prior to ThreadBus publication.
-// Seq may be zero because the ThreadBus assigns the authoritative sequence;
-// serialized size is checked with math.MaxUint64 stamped into Seq so the
-// committed frame cannot exceed MaxFrameBytes after sequence assignment.
-func (f Frame) ValidateForPublish() error {
-	if err := validateFrameCommon(f); err != nil {
-		return err
-	}
-	probe := f
-	probe.Seq = math.MaxUint64
-	encoded, err := json.Marshal(probe)
-	if err != nil {
-		return fault.Wrap(fault.InvalidInput, "thread frame cannot be encoded", err)
-	}
-	if len(encoded) > MaxFrameBytes {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("thread frame is %d bytes with max seq; at most %d are allowed", len(encoded), MaxFrameBytes))
-	}
-	return nil
+// CancelUnit is the complete atomic task-cancellation commit unit.
+//
+// Commit is the Kernel cancel reduction for the task's non-terminal current
+// execution (`flow.CancelFact`). It is nil when the task has no execution or
+// its current execution is already terminal: a terminal predecessor row is
+// preserved, never rewritten. AdditionalCancels carries Kernel cancel
+// reductions for every other nonterminal execution on the thread (such as
+// parallel readers or an active writer distinct from CurrentExecution).
+type CancelUnit struct {
+	Owner                    tenancy.Scope             `json:"owner"`
+	ThreadID                 id.ThreadID               `json:"thread_id"`
+	ExpectedLifecycleVersion uint64                    `json:"expected_lifecycle_version"`
+	ExpectedExecutionVersion uint64                    `json:"expected_execution_version"`
+	CredentialUpdate         *token.Credential         `json:"credential_update,omitempty"`
+	Commit                   *flow.Commit              `json:"commit,omitempty"`
+	AdditionalCancels        []ExecutionCancel         `json:"additional_cancels,omitempty"`
+	Receipt                  receipt.Record            `json:"receipt"`
+	Audit                    []event.Audit             `json:"audit"`
+	Events                   []event.Envelope          `json:"events"`
+	Authority                []authorize.AuthorityRead `json:"authority"`
+	PostCommit               []event.PostCommitEffect  `json:"post_commit"`
 }
 
-// Validate checks an ephemeral live frame against all domain bounds and
-// serialization limits. Failures use fault.InvalidInput.
-func (f LiveFrame) Validate() error {
-	if f.TS.IsZero() {
-		return fault.New(fault.InvalidInput, "thread live frame ts is zero")
-	}
-	if !f.Kind.Valid() {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("unknown thread live kind %q", f.Kind))
-	}
-	if !validPrintableToken(f.Author, MaxAuthorBytes) {
-		return fault.New(fault.InvalidInput, "thread live frame author is invalid")
-	}
-	if err := validateBody(f.Body); err != nil {
-		return err
-	}
-	if err := validateMeta(f.Meta); err != nil {
-		return err
-	}
-	encoded, err := json.Marshal(f)
-	if err != nil {
-		return fault.Wrap(fault.InvalidInput, "thread live frame cannot be encoded", err)
-	}
-	if len(encoded) > MaxLiveBytes {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("thread live frame is %d bytes; at most %d are allowed", len(encoded), MaxLiveBytes))
-	}
-	return nil
+// CancelResult is the committed cancellation result.
+type CancelResult struct {
+	LifecycleVersion uint64 `json:"lifecycle_version"`
+	Replayed         bool   `json:"replayed"`
 }
 
-// KVURI converts a canonical kv.Key ("kv:sha256:<64-lowercase-hex>") into its
-// thread URI form ("kv://sha256:<64-lowercase-hex>").
-func KVURI(key kv.Key) (string, error) {
-	canonical, err := kv.ParseKey(string(key))
-	if err != nil {
-		return "", err
-	}
-	uri, ok := api.KVURIForKey(string(canonical))
-	if !ok {
-		return "", fault.New(fault.InvalidInput, fmt.Sprintf("kv key %q is invalid", key))
-	}
-	return uri, nil
+// CompleteUnit is the complete atomic explicit-task-completion commit unit.
+type CompleteUnit struct {
+	Owner                    tenancy.Scope             `json:"owner"`
+	ThreadID                 id.ThreadID               `json:"thread_id"`
+	ExpectedLifecycleVersion uint64                    `json:"expected_lifecycle_version"`
+	ExpectedExecutionVersion uint64                    `json:"expected_execution_version,omitempty"`
+	Reason                   string                    `json:"reason,omitempty"`
+	Receipt                  receipt.Record            `json:"receipt"`
+	Audit                    []event.Audit             `json:"audit"`
+	Events                   []event.Envelope          `json:"events"`
+	Authority                []authorize.AuthorityRead `json:"authority"`
+	PostCommit               []event.PostCommitEffect  `json:"post_commit"`
 }
 
-// ParseKVURI parses a thread KV URI ("kv://sha256:<64-lowercase-hex>") into a
-// canonical kv.Key ("kv:sha256:<64-lowercase-hex>").
-func ParseKVURI(uri string) (kv.Key, error) {
-	rawKey, ok := api.KVKeyFromURI(uri)
-	if !ok {
-		return "", fault.New(fault.InvalidInput, fmt.Sprintf("kv uri must match %s<64-lowercase-hex>", KVURIPrefix))
-	}
-	return kv.ParseKey(rawKey)
-}
-
-// ArchiveRef formats a canonical kv.Key as a settled thread archive reference
-// ("thread-archive:kv://sha256:<64-lowercase-hex>").
-func ArchiveRef(key kv.Key) (string, error) {
-	uri, err := KVURI(key)
-	if err != nil {
-		return "", err
-	}
-	return ArchiveRefPrefix + uri, nil
-}
-
-// ParseArchiveRef parses a settled thread archive reference
-// ("thread-archive:kv://sha256:<64-lowercase-hex>") into its canonical kv.Key.
-func ParseArchiveRef(ref string) (kv.Key, error) {
-	uri, ok := strings.CutPrefix(ref, ArchiveRefPrefix)
-	if !ok {
-		return "", fault.New(fault.InvalidInput, fmt.Sprintf("thread archive reference must match %s%s<64-lowercase-hex>", ArchiveRefPrefix, KVURIPrefix))
-	}
-	key, err := ParseKVURI(uri)
-	if err != nil {
-		return "", fault.Wrap(fault.InvalidInput, fmt.Sprintf("thread archive reference must match %s%s<64-lowercase-hex>", ArchiveRefPrefix, KVURIPrefix), err)
-	}
-	return key, nil
-}
-
-// ExtractArchiveKeys scans a slice of task message references and returns all
-// valid settled thread archive kv.Keys in first-seen order without duplicates.
-func ExtractArchiveKeys(refs []string) []kv.Key {
-	var keys []kv.Key
-	var seen map[kv.Key]struct{}
-	for _, ref := range refs {
-		key, err := ParseArchiveRef(ref)
-		if err != nil {
-			continue
-		}
-		if seen == nil {
-			seen = make(map[kv.Key]struct{})
-		}
-		if _, exists := seen[key]; exists {
-			continue
-		}
-		seen[key] = struct{}{}
-		keys = append(keys, key)
-	}
-	return keys
-}
-
-// FormatAuthor derives the canonical thread author identifier from a verified
-// principal ("human/<id>", "service/<id>", or "execution/<execution_id>").
-func FormatAuthor(principal identity.Principal) (string, error) {
-	if err := principal.Validate(); err != nil {
-		return "", err
-	}
-	var author string
-	switch principal.Kind {
-	case identity.KindHuman:
-		author = "human/" + string(principal.ID)
-	case identity.KindService:
-		author = "service/" + string(principal.ID)
-	case identity.KindExecution:
-		if principal.ExecutionID != "" {
-			author = "execution/" + string(principal.ExecutionID)
-		} else {
-			author = "execution/" + string(principal.ID)
-		}
-	default:
-		return "", fault.New(fault.InvalidInput, fmt.Sprintf("unknown principal kind %q", principal.Kind))
-	}
-	if !validPrintableToken(author, MaxAuthorBytes) {
-		return "", fault.New(fault.InvalidInput, "formatted thread author is invalid")
-	}
-	return author, nil
-}
-
-func validateFrameCommon(f Frame) error {
-	if !validPrintableToken(f.ID, MaxIDBytes) {
-		return fault.New(fault.InvalidInput, "thread frame id is invalid")
-	}
-	if f.TS.IsZero() {
-		return fault.New(fault.InvalidInput, "thread frame ts is zero")
-	}
-	if !f.Kind.Valid() {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("unknown thread kind %q", f.Kind))
-	}
-	if !validPrintableToken(f.Author, MaxAuthorBytes) {
-		return fault.New(fault.InvalidInput, "thread frame author is invalid")
-	}
-	if err := validateBody(f.Body); err != nil {
-		return err
-	}
-	if err := validateMentions(f.Mentions); err != nil {
-		return err
-	}
-	if err := validateRefs(f.Refs); err != nil {
-		return err
-	}
-	return validateMeta(f.Meta)
-}
-
-func validPrintableToken(value string, maxBytes int) bool {
-	if value == "" || len(value) > maxBytes {
-		return false
-	}
-	for index := 0; index < len(value); index++ {
-		ch := value[index]
-		if ch <= 0x20 || ch >= 0x7f {
-			return false
-		}
-	}
-	return true
-}
-
-func validText(value string) bool {
-	return utf8.ValidString(value) && strings.IndexByte(value, 0) < 0
-}
-
-func validateBody(body string) error {
-	if len(body) > MaxBodyBytes {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("thread body is %d bytes; at most %d are allowed", len(body), MaxBodyBytes))
-	}
-	if !validText(body) {
-		return fault.New(fault.InvalidInput, "thread body must be valid UTF-8 without NUL bytes")
-	}
-	return nil
-}
-
-func validateMentions(mentions []string) error {
-	if len(mentions) > MaxMentions {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("thread mentions has %d entries; at most %d are allowed", len(mentions), MaxMentions))
-	}
-	for _, mention := range mentions {
-		if mention == "" {
-			return fault.New(fault.InvalidInput, "thread mention is empty")
-		}
-		if len(mention) > MaxMentionBytes {
-			return fault.New(fault.InvalidInput, fmt.Sprintf("thread mention is %d bytes; at most %d are allowed", len(mention), MaxMentionBytes))
-		}
-		if !validText(mention) {
-			return fault.New(fault.InvalidInput, "thread mention must be valid UTF-8 without NUL bytes")
-		}
-	}
-	return nil
-}
-
-func validateRefs(refs []string) error {
-	if len(refs) > MaxRefs {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("thread refs has %d entries; at most %d are allowed", len(refs), MaxRefs))
-	}
-	for _, ref := range refs {
-		if ref == "" {
-			return fault.New(fault.InvalidInput, "thread ref is empty")
-		}
-		if len(ref) > MaxRefBytes {
-			return fault.New(fault.InvalidInput, fmt.Sprintf("thread ref is %d bytes; at most %d are allowed", len(ref), MaxRefBytes))
-		}
-		if !validText(ref) {
-			return fault.New(fault.InvalidInput, "thread ref must be valid UTF-8 without NUL bytes")
-		}
-	}
-	return nil
-}
-
-func validateMeta(meta map[string]string) error {
-	if len(meta) > MaxMetaEntries {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("thread meta has %d entries; at most %d are allowed", len(meta), MaxMetaEntries))
-	}
-	for key, value := range meta {
-		if key == "" {
-			return fault.New(fault.InvalidInput, "thread meta key is empty")
-		}
-		if len(key) > MaxMetaKeyBytes {
-			return fault.New(fault.InvalidInput, fmt.Sprintf("thread meta key is %d bytes; at most %d are allowed", len(key), MaxMetaKeyBytes))
-		}
-		if !validText(key) {
-			return fault.New(fault.InvalidInput, "thread meta key must be valid UTF-8 without NUL bytes")
-		}
-		if len(value) > MaxMetaValueBytes {
-			return fault.New(fault.InvalidInput, fmt.Sprintf("thread meta value is %d bytes; at most %d are allowed", len(value), MaxMetaValueBytes))
-		}
-		if !validText(value) {
-			return fault.New(fault.InvalidInput, "thread meta value must be valid UTF-8 without NUL bytes")
-		}
-	}
-	return nil
+// CompleteResult is the committed explicit-completion result.
+type CompleteResult struct {
+	LifecycleVersion uint64 `json:"lifecycle_version"`
+	Replayed         bool   `json:"replayed"`
 }

@@ -134,13 +134,14 @@ const (
 
 // CreateCommand asks to create one service account in the actor's project.
 type CreateCommand struct {
-	Actor     authorize.Principal `json:"actor"`
-	ID        ServiceID           `json:"id"`
-	Scope     tenancy.Scope       `json:"scope"`
-	State     State               `json:"state"`
-	Roles     []tenancy.Role      `json:"roles,omitempty"`
-	CallerKey string              `json:"caller_key"`
-	Content   receipt.Content     `json:"content"`
+	Actor        authorize.Principal `json:"actor"`
+	ID           ServiceID           `json:"id"`
+	Scope        tenancy.Scope       `json:"scope"`
+	State        State               `json:"state"`
+	Roles        []tenancy.Role      `json:"roles,omitempty"`
+	Capabilities []Capability        `json:"capabilities,omitempty"`
+	CallerKey    string              `json:"caller_key"`
+	Content      receipt.Content     `json:"content"`
 }
 
 // UpdateCommand asks to replace one service account's complete role set at an
@@ -152,6 +153,7 @@ type UpdateCommand struct {
 	ServiceID       ServiceID           `json:"service_id"`
 	ExpectedVersion uint64              `json:"expected_version"`
 	Roles           []tenancy.Role      `json:"roles"`
+	Capabilities    []Capability        `json:"capabilities,omitempty"`
 	CallerKey       string              `json:"caller_key"`
 	Content         receipt.Content     `json:"content"`
 }
@@ -352,10 +354,11 @@ func (admin *Admin) Create(ctx context.Context, command CreateCommand) (CreateRe
 		return CreateResult{}, err
 	}
 	created, err := NewService(CreateRequest{
-		ID:    command.ID,
-		Scope: command.Scope,
-		State: command.State,
-		Roles: command.Roles,
+		ID:           command.ID,
+		Scope:        command.Scope,
+		State:        command.State,
+		Roles:        command.Roles,
+		Capabilities: command.Capabilities,
 	})
 	if err != nil {
 		return CreateResult{}, err
@@ -415,12 +418,17 @@ func (admin *Admin) Update(ctx context.Context, command UpdateCommand) (UpdateRe
 	if err != nil {
 		return UpdateResult{}, err
 	}
+	caps := current.Capabilities
+	if command.Capabilities != nil {
+		caps = normalizeCapabilities(command.Capabilities)
+	}
 	next := Service{
-		ID:      command.ServiceID,
-		Scope:   command.Scope,
-		State:   current.State,
-		Roles:   copyRoles(command.Roles),
-		Version: command.ExpectedVersion + 1,
+		ID:           command.ServiceID,
+		Scope:        command.Scope,
+		State:        current.State,
+		Roles:        copyRoles(command.Roles),
+		Capabilities: caps,
+		Version:      command.ExpectedVersion + 1,
 	}
 	if err := next.Validate(); err != nil {
 		return UpdateResult{}, err

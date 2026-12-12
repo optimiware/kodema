@@ -236,6 +236,9 @@ func TestBuildProductionAssemblesAValidComposition(t *testing.T) {
 	if len(build.TLS.Certificates) != 1 || build.TLS.MinVersion < 0x0303 {
 		t.Fatal("server TLS is not configured")
 	}
+	if len(build.TLS.NextProtos) < 2 || build.TLS.NextProtos[0] != "h2" || build.TLS.NextProtos[1] != "http/1.1" {
+		t.Fatalf("server TLS NextProtos = %v; want [h2 http/1.1]", build.TLS.NextProtos)
+	}
 	// The registry resolver refuses a nil transport, but only after every
 	// client has been built; this pins that the composed registry config
 	// carries one at all instead of relying on that later refusal.

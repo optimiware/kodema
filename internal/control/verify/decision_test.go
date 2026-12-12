@@ -30,7 +30,7 @@ func baseApprovalDecision(now time.Time) verify.ApprovalDecision {
 	return verify.ApprovalDecision{
 		ID:          id.DecisionID("dec_0123456789abcdef0123456789abcdef"),
 		Scope:       testScope(),
-		TaskID:      id.TaskID("task-a"),
+		ThreadID:    id.ThreadID("task-a"),
 		ExecutionID: id.ExecutionID("exec-review-1"),
 		ActionID:    id.ActionID("act-review-1"),
 		Assignment:  roleApproval(tenancy.RoleReviewer),
@@ -94,10 +94,10 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 	t.Run("same task cross-execution approval succeeds and pins decision version", func(t *testing.T) {
 		decision := baseApprovalDecision(now)
 		reader := &fakeDecisionReader{ctx: verify.DecisionContext{
-			Found:       true,
-			Decision:    decision,
-			TaskState:   "open",
-			ActorTaskID: id.TaskID("task-a"),
+			Found:         true,
+			Decision:      decision,
+			ThreadState:   "open",
+			ActorThreadID: id.ThreadID("task-a"),
 		}}
 		verifier, records := newVerifier(t, execActor, reader)
 		record, err := verifier.Verify(context.Background(), makeAttempt(decision.ID))
@@ -113,9 +113,9 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("same execution decision succeeds even when task-free", func(t *testing.T) {
+	t.Run("same execution decision succeeds even when thread-free", func(t *testing.T) {
 		decision := baseApprovalDecision(now)
-		decision.TaskID = ""
+		decision.ThreadID = ""
 		decision.ExecutionID = execActor.ExecutionID
 		reader := &fakeDecisionReader{ctx: verify.DecisionContext{
 			Found:    true,
@@ -136,7 +136,7 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 		reader := &fakeDecisionReader{ctx: verify.DecisionContext{
 			Found:           true,
 			Decision:        decision,
-			TaskState:       "open",
+			ThreadState:     "open",
 			ServiceAssigned: true,
 		}}
 		verifier, _ := newVerifier(t, mergeService, reader)
@@ -161,30 +161,30 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 			name:  "foreign task execution refused",
 			actor: execActor,
 			reader: &fakeDecisionReader{ctx: verify.DecisionContext{
-				Found:       true,
-				Decision:    baseApprovalDecision(now),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-b"),
+				Found:         true,
+				Decision:      baseApprovalDecision(now),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-b"),
 			}},
 		},
 		{
-			name:  "task-free execution borrowing tasked decision refused",
+			name:  "thread-free execution borrowing tasked decision refused",
 			actor: execActor,
 			reader: &fakeDecisionReader{ctx: verify.DecisionContext{
-				Found:       true,
-				Decision:    baseApprovalDecision(now),
-				TaskState:   "open",
-				ActorTaskID: "",
+				Found:         true,
+				Decision:      baseApprovalDecision(now),
+				ThreadState:   "open",
+				ActorThreadID: "",
 			}},
 		},
 		{
-			name:  "task-free execution borrowing another task-free execution decision refused",
+			name:  "thread-free execution borrowing another thread-free execution decision refused",
 			actor: execActor,
 			reader: &fakeDecisionReader{ctx: verify.DecisionContext{
 				Found: true,
 				Decision: func() verify.ApprovalDecision {
 					d := baseApprovalDecision(now)
-					d.TaskID = ""
+					d.ThreadID = ""
 					return d
 				}(),
 			}},
@@ -199,8 +199,8 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 					d.Scope.ProjectID = id.ProjectID("other-project")
 					return d
 				}(),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-a"),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 		},
 		{
@@ -213,8 +213,8 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 					d.Scope.TenantID = id.TenantID("other-tenant")
 					return d
 				}(),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-a"),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 		},
 		{
@@ -227,8 +227,8 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 					d.ExpiresAt = now
 					return d
 				}(),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-a"),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 		},
 		{
@@ -241,8 +241,8 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 					d.ExpiresAt = now.Add(-time.Second)
 					return d
 				}(),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-a"),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 		},
 		{
@@ -256,28 +256,28 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 					d.RevokedReason = "manual_revoke"
 					return d
 				}(),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-a"),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 		},
 		{
 			name:  "cancelled task decision refused even if revoked_at not set",
 			actor: execActor,
 			reader: &fakeDecisionReader{ctx: verify.DecisionContext{
-				Found:       true,
-				Decision:    baseApprovalDecision(now),
-				TaskState:   "cancelled",
-				ActorTaskID: id.TaskID("task-a"),
+				Found:         true,
+				Decision:      baseApprovalDecision(now),
+				ThreadState:   "cancelled",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 		},
 		{
 			name:  "wrong approval role refused",
 			actor: execActor,
 			reader: &fakeDecisionReader{ctx: verify.DecisionContext{
-				Found:       true,
-				Decision:    baseApprovalDecision(now),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-a"),
+				Found:         true,
+				Decision:      baseApprovalDecision(now),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 			mutate: func(a *verify.Attempt) {
 				a.Approval = request.Assignment{Kind: request.AssignmentRole, Role: tenancy.RoleOperator}
@@ -293,18 +293,18 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 					d.ResourceID = resource.ResourceID("other-repo")
 					return d
 				}(),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-a"),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 		},
 		{
 			name:  "mismatched subject candidate refused",
 			actor: execActor,
 			reader: &fakeDecisionReader{ctx: verify.DecisionContext{
-				Found:       true,
-				Decision:    baseApprovalDecision(now),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-a"),
+				Found:         true,
+				Decision:      baseApprovalDecision(now),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 			mutate: func(a *verify.Attempt) {
 				for i := range a.Subject.Fields {
@@ -318,10 +318,10 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 			name:  "human actor presenting decision_id refused",
 			actor: humanActor(),
 			reader: &fakeDecisionReader{ctx: verify.DecisionContext{
-				Found:       true,
-				Decision:    baseApprovalDecision(now),
-				TaskState:   "open",
-				ActorTaskID: id.TaskID("task-a"),
+				Found:         true,
+				Decision:      baseApprovalDecision(now),
+				ThreadState:   "open",
+				ActorThreadID: id.ThreadID("task-a"),
 			}},
 			mutate: func(a *verify.Attempt) { a.ActionID = "" },
 		},
@@ -331,7 +331,7 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 			reader: &fakeDecisionReader{ctx: verify.DecisionContext{
 				Found:           true,
 				Decision:        baseApprovalDecision(now),
-				TaskState:       "open",
+				ThreadState:     "open",
 				ServiceAssigned: false,
 			}},
 			mutate: func(a *verify.Attempt) { a.ActionID = "" },
@@ -371,4 +371,157 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestVerifyRefusesWritesWorkRefFalseForGitRefUpdateAndDecisionPiggyback(t *testing.T) {
+	now := fixedNow
+	scope := testScope()
+	callingService := attempt().Service
+	readOnlyExec := identity.Principal{
+		ID:          "exec-principal-ro",
+		Kind:        identity.KindExecution,
+		Scope:       scope,
+		Enabled:     true,
+		Version:     1,
+		ExecutionID: id.ExecutionID("exec-ro-1"),
+	}
+	mergeService := identity.Principal{
+		ID:      id.PrincipalID("svc-merge"),
+		Kind:    identity.KindService,
+		Scope:   scope,
+		Enabled: true,
+		Version: 1,
+	}
+	falseVal := false
+	trueVal := true
+
+	newVerifier := func(t *testing.T, actor identity.Principal, ops []resource.Operation, reader verify.DecisionReader) (*verify.Verifier, *fakeRecords) {
+		t.Helper()
+		principals := newFakePrincipals()
+		principals.set(actorCredential, actor, nil)
+		bindings := &fakeBindings{}
+		b := gitBinding()
+		b.Operations = ops
+		bindings.set(b, nil)
+		records := &fakeRecords{}
+		v, err := verify.New(verify.Config{
+			Principals: principals,
+			Bindings:   bindings,
+			Evidence:   &fakeEvidence{},
+			Decisions:  reader,
+			Records:    records,
+			Clock:      &fakeClock{now: now},
+			NewID:      newIDSequence("verification"),
+		})
+		if err != nil {
+			t.Fatalf("verify.New: %v", err)
+		}
+		return v, records
+	}
+
+	t.Run("writes_work_ref=false execution denied git.ref.update directly", func(t *testing.T) {
+		v, records := newVerifier(t, readOnlyExec, []resource.Operation{resource.OperationGitRefUpdate}, nil)
+		rec, err := v.Verify(context.Background(), verify.Attempt{
+			Scope:              scope,
+			Service:            callingService,
+			Credential:         actorCredential,
+			ResourceID:         testResourceID,
+			Operation:          resource.OperationGitRefUpdate,
+			Subject:            evidenceSubject(),
+			ActionID:           id.ActionID("act-ro-1"),
+			ActorWritesWorkRef: &falseVal,
+		})
+		if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+			t.Fatalf("Verify err = %v; want forbidden", err)
+		}
+		if rec.Result != verify.ResultRefused || len(records.all()) != 1 {
+			t.Fatalf("expected durable refused record; got rec=%+v count=%d", rec, len(records.all()))
+		}
+	})
+
+	t.Run("writes_work_ref=false execution cannot piggyback on writer decision_id", func(t *testing.T) {
+		reader := &fakeDecisionReader{ctx: verify.DecisionContext{
+			Found:              true,
+			Decision:           baseApprovalDecision(now),
+			ThreadState:        "open",
+			ActorThreadID:      id.ThreadID("task-a"),
+			ActorWritesWorkRef: &falseVal,
+		}}
+		v, records := newVerifier(t, readOnlyExec, []resource.Operation{resource.OperationGitRefUpdate}, reader)
+		rec, err := v.Verify(context.Background(), verify.Attempt{
+			Scope:              scope,
+			Service:            callingService,
+			Credential:         actorCredential,
+			ResourceID:         testResourceID,
+			Operation:          resource.OperationGitRefUpdate,
+			Subject:            baseApprovalDecision(now).Subject,
+			Approval:           request.Assignment{Kind: request.AssignmentRole, Role: tenancy.RoleReviewer},
+			DecisionID:         baseApprovalDecision(now).ID,
+			ActionID:           id.ActionID("act-ro-1"),
+			ActorWritesWorkRef: &falseVal,
+		})
+		if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden {
+			t.Fatalf("Verify piggyback err = %v; want forbidden", err)
+		}
+		if rec.Approved || rec.Result != verify.ResultRefused || len(records.all()) != 1 {
+			t.Fatalf("expected durable refused record; got rec=%+v", rec)
+		}
+	})
+
+	t.Run("service acting on decision from writes_work_ref=false execution denied git.ref.update", func(t *testing.T) {
+		reader := &fakeDecisionReader{ctx: verify.DecisionContext{
+			Found:           true,
+			Decision:        baseApprovalDecision(now),
+			ThreadState:     "open",
+			ServiceAssigned: true,
+		}}
+		v, _ := newVerifier(t, mergeService, []resource.Operation{resource.OperationGitRefUpdate}, reader)
+		rec, err := v.Verify(context.Background(), verify.Attempt{
+			Scope:                 scope,
+			Service:               callingService,
+			Credential:            actorCredential,
+			ResourceID:            testResourceID,
+			Operation:             resource.OperationGitRefUpdate,
+			Subject:               baseApprovalDecision(now).Subject,
+			Approval:              request.Assignment{Kind: request.AssignmentRole, Role: tenancy.RoleReviewer},
+			DecisionID:            baseApprovalDecision(now).ID,
+			DecisionWritesWorkRef: &falseVal,
+		})
+		if class, ok := fault.ClassOf(err); !ok || class != fault.Forbidden || rec.Result != verify.ResultRefused {
+			t.Fatalf("service verify on non-writer decision = (rec=%+v, err=%v); want refused/forbidden", rec, err)
+		}
+	})
+
+	t.Run("writes_work_ref=false execution still allowed git.read", func(t *testing.T) {
+		v, _ := newVerifier(t, readOnlyExec, []resource.Operation{resource.OperationGitRead}, nil)
+		rec, err := v.Verify(context.Background(), verify.Attempt{
+			Scope:              scope,
+			Service:            callingService,
+			Credential:         actorCredential,
+			ResourceID:         testResourceID,
+			Operation:          resource.OperationGitRead,
+			ActionID:           id.ActionID("act-ro-1"),
+			ActorWritesWorkRef: &falseVal,
+		})
+		if err != nil || rec.Result != verify.ResultApproved {
+			t.Fatalf("git.read for writes_work_ref=false = (rec=%+v, err=%v); want approved", rec, err)
+		}
+	})
+
+	t.Run("writes_work_ref=true execution allowed git.ref.update", func(t *testing.T) {
+		v, _ := newVerifier(t, readOnlyExec, []resource.Operation{resource.OperationGitRefUpdate}, nil)
+		rec, err := v.Verify(context.Background(), verify.Attempt{
+			Scope:              scope,
+			Service:            callingService,
+			Credential:         actorCredential,
+			ResourceID:         testResourceID,
+			Operation:          resource.OperationGitRefUpdate,
+			Subject:            evidenceSubject(),
+			ActionID:           id.ActionID("act-w-1"),
+			ActorWritesWorkRef: &trueVal,
+		})
+		if err != nil || rec.Result != verify.ResultApproved {
+			t.Fatalf("git.ref.update for writes_work_ref=true = (rec=%+v, err=%v); want approved", rec, err)
+		}
+	})
 }

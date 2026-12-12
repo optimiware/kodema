@@ -20,7 +20,10 @@ type scopedBudgetReader struct {
 	scanner  store.Scanner
 }
 
-var _ gateway.BudgetReader = (*scopedBudgetReader)(nil)
+var (
+	_ gateway.BudgetReader              = (*scopedBudgetReader)(nil)
+	_ gateway.ThreadAndTurnBudgetReader = (*scopedBudgetReader)(nil)
+)
 
 func newScopedBudgetReader(executor store.Executor, scanner store.Scanner) *scopedBudgetReader {
 	if scanner == nil && executor != nil {
@@ -57,8 +60,8 @@ func (reader *scopedBudgetReader) ReadExecutionBudget(
 		return gateway.ExecutionBudgetContext{}, err
 	}
 
-	if rawTaskID, ok := row.Values["task_id"].(string); ok && rawTaskID != "" {
-		result.TaskID = id.TaskID(rawTaskID)
+	if rawThreadID, ok := row.Values["thread_id"].(string); ok && rawThreadID != "" {
+		result.ThreadID = id.ThreadID(rawThreadID)
 	}
 
 	if rawSnap, exists := row.Values["snapshot"]; exists && rawSnap != nil {
@@ -71,8 +74,8 @@ func (reader *scopedBudgetReader) ReadExecutionBudget(
 			if decErr != nil {
 				return gateway.ExecutionBudgetContext{}, fault.Wrap(fault.InternalFailure, "execution snapshot is corrupt", decErr)
 			}
-			if result.TaskID == "" && admitted.Snapshot.TaskID != "" {
-				result.TaskID = admitted.Snapshot.TaskID
+			if result.ThreadID == "" && admitted.Snapshot.ThreadID != "" {
+				result.ThreadID = admitted.Snapshot.ThreadID
 			}
 			if admitted.Snapshot.Budget != nil {
 				result.Pipeline = budgetLimitsFromDefinition(admitted.Snapshot.Budget)
@@ -113,15 +116,15 @@ func (reader *scopedBudgetReader) actionIndex(ctx context.Context, scope tenancy
 	}
 }
 
-func (reader *scopedBudgetReader) ReadTaskExecutions(
+func (reader *scopedBudgetReader) ReadThreadExecutions(
 	ctx context.Context,
 	scope tenancy.Scope,
-	taskID id.TaskID,
+	threadID id.ThreadID,
 ) ([]id.ExecutionID, error) {
-	if reader == nil || reader.scanner == nil || !scope.ProjectScoped() || taskID == "" {
+	if reader == nil || reader.scanner == nil || !scope.ProjectScoped() || threadID == "" {
 		return nil, nil
 	}
-	return gateway.QueryTaskExecutionIDs(ctx, reader.scanner, scope, taskID)
+	return gateway.QueryThreadExecutionIDs(ctx, reader.scanner, scope, threadID)
 }
 
 func (reader *scopedBudgetReader) ReadUsageTotals(
@@ -133,6 +136,28 @@ func (reader *scopedBudgetReader) ReadUsageTotals(
 		return nil, nil
 	}
 	return gateway.QueryModelUsageRows(ctx, reader.scanner, scope, executionIDs)
+}
+
+func (reader *scopedBudgetReader) ReadThreadUsageTotals(
+	ctx context.Context,
+	scope tenancy.Scope,
+	threadID id.ThreadID,
+) ([]gateway.UsageSummaryRow, error) {
+	if reader == nil || reader.scanner == nil || !scope.ProjectScoped() || threadID == "" {
+		return nil, nil
+	}
+	return gateway.QueryThreadModelUsageRows(ctx, reader.scanner, scope, threadID)
+}
+
+func (reader *scopedBudgetReader) ReadTurnUsageTotals(
+	ctx context.Context,
+	scope tenancy.Scope,
+	turnID string,
+) ([]gateway.UsageSummaryRow, error) {
+	if reader == nil || reader.scanner == nil || !scope.ProjectScoped() || turnID == "" {
+		return nil, nil
+	}
+	return gateway.QueryTurnModelUsageRows(ctx, reader.scanner, scope, turnID)
 }
 
 func budgetLimitsFromDefinition(b *definition.Budget) gateway.BudgetLimits {
@@ -166,5 +191,30 @@ func newSharedBudgetTracker(
 			OnEvent:  onEvent,
 		}
 	}
-	return gateway.NewBudgetTracker(config.Budgets, config.Models, reader, recorder)
+	tracker, err := gateway.NewBudgetTracker(config.Budgets, config.Models, reader, recorder)
+	if err != nil {
+		return nil, err
+	}
+	if clock != nil {
+		tracker.SetClock(clock.Now)
+	}
+	if executor != nil && clock != nil && newEventID != nil {
+		newReservationID := func() (string, error) {
+			evID, err := newEventID()
+			if err != nil {
+				return "", err
+			}
+			return "bres-" + string(evID), nil
+		}
+		if atomicStore, ok := executor.(gateway.AtomicBudgetReservationStore); ok {
+			tracker.SetAtomicReservationStore(atomicStore, clock.Now, newReservationID)
+		} else if reader.scanner != nil {
+			tracker.SetReservationStore(
+				gateway.StoreBudgetReservationStore{Executor: executor, Scanner: reader.scanner},
+				clock.Now,
+				newReservationID,
+			)
+		}
+	}
+	return tracker, nil
 }

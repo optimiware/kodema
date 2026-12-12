@@ -65,7 +65,7 @@ func executionOperationReads(t *testing.T, operation authorize.OperationName, sc
 }
 
 // executionMembershipRead builds the registry's bare membership read for one
-// operation, matching what task.create/task.read/task.edit emit.
+// operation, matching what thread.create/thread.read/thread.edit emit.
 func executionMembershipRead(t *testing.T, operation authorize.OperationName, scope tenancy.Scope, principal id.PrincipalID) authorize.AuthorityRead {
 	t.Helper()
 	registered, ok := authorize.LookupOperation(operation)
@@ -83,7 +83,7 @@ func executionMembershipRead(t *testing.T, operation authorize.OperationName, sc
 
 // TestAuthorityReaderExecutionPrincipalHoldsRegistryGrant is a regression
 // test: the real services emit a membership read for an EXECUTION
-// principal (event.publish, model.invoke, tool.invoke, task.create/read/edit).
+// principal (event.publish, model.invoke, tool.invoke, thread.create/read/edit).
 // The registry's execution permission, not a membership row, satisfies that
 // read while the principal resolves to a running execution row in the same
 // scope, so authorize.Confirm must accept it instead of turning it into
@@ -93,9 +93,9 @@ func TestAuthorityReaderExecutionPrincipalHoldsRegistryGrant(t *testing.T) {
 	scope := projectScope("tenant-a", "project-a")
 	h.seedExecution(scope, "execution-a", "principal-exec", 1, "running", nil, nil)
 	operations := []authorize.OperationName{
-		"task.create",
-		"task.read",
-		"task.edit",
+		"thread.create",
+		"thread.read",
+		"thread.edit",
 		"event.publish",
 		"model.invoke",
 		"tool.invoke",
@@ -124,21 +124,21 @@ func TestAuthorityReaderExecutionPrincipalHoldsRegistryGrant(t *testing.T) {
 
 // TestAuthorityReaderExecutionPrincipalWithoutPermissionDenied proves the
 // registry execution permission gates the membership fact: an operation that
-// declares ExecNone (task.start) refuses every execution principal.
+// declares ExecNone (thread.start) refuses every execution principal.
 func TestAuthorityReaderExecutionPrincipalWithoutPermissionDenied(t *testing.T) {
 	h := newHarness(t)
 	scope := projectScope("tenant-a", "project-a")
 	h.seedExecution(scope, "execution-a", "principal-exec", 1, "running", nil, nil)
-	reads := []authorize.AuthorityRead{executionMembershipRead(t, "task.start", scope, "principal-exec")}
-	if registered, _ := authorize.LookupOperation("task.start"); registered.Requires.Execution != authorize.ExecNone {
-		t.Fatalf("task.start execution grant = %q; want ExecNone", registered.Requires.Execution)
+	reads := []authorize.AuthorityRead{executionMembershipRead(t, "thread.start", scope, "principal-exec")}
+	if registered, _ := authorize.LookupOperation("thread.start"); registered.Requires.Execution != authorize.ExecNone {
+		t.Fatalf("thread.start execution grant = %q; want ExecNone", registered.Requires.Execution)
 	}
 	facts, err := h.adapter.Read(context.Background(), reads)
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
 	if facts[0].Allowed {
-		t.Fatalf("fact = %+v; want denied because task.start grants no execution permission", facts[0])
+		t.Fatalf("fact = %+v; want denied because thread.start grants no execution permission", facts[0])
 	}
 	requireFaultClass(t, authorize.Confirm(reads, facts), fault.Forbidden)
 }
@@ -176,7 +176,7 @@ func TestAuthorityReaderExecutionPrincipalStoppedDenied(t *testing.T) {
 			h := newHarness(t)
 			scope := projectScope("tenant-a", "project-a")
 			h.seedExecution(scope, "execution-a", "principal-exec", 1, state, nil, nil)
-			reads := []authorize.AuthorityRead{executionMembershipRead(t, "task.create", scope, "principal-exec")}
+			reads := []authorize.AuthorityRead{executionMembershipRead(t, "thread.create", scope, "principal-exec")}
 			facts, err := h.adapter.Read(context.Background(), reads)
 			if err != nil {
 				t.Fatalf("Read: %v", err)
@@ -201,7 +201,7 @@ func TestAuthorityReaderExecutionPrincipalOtherScopeDenied(t *testing.T) {
 	}
 	for _, scope := range scopes {
 		t.Run(string(scope.TenantID)+"/"+string(scope.ProjectID), func(t *testing.T) {
-			reads := []authorize.AuthorityRead{executionMembershipRead(t, "task.create", scope, "principal-exec")}
+			reads := []authorize.AuthorityRead{executionMembershipRead(t, "thread.create", scope, "principal-exec")}
 			facts, err := h.adapter.Read(context.Background(), reads)
 			if err != nil {
 				t.Fatalf("Read: %v", err)
@@ -219,7 +219,7 @@ func TestAuthorityReaderExecutionPrincipalOtherScopeDenied(t *testing.T) {
 func TestAuthorityReaderExecutionPrincipalMissingRowDenied(t *testing.T) {
 	h := newHarness(t)
 	scope := projectScope("tenant-a", "project-a")
-	reads := []authorize.AuthorityRead{executionMembershipRead(t, "task.create", scope, "principal-exec")}
+	reads := []authorize.AuthorityRead{executionMembershipRead(t, "thread.create", scope, "principal-exec")}
 	facts, err := h.adapter.Read(context.Background(), reads)
 	if err != nil {
 		t.Fatalf("Read: %v", err)
@@ -312,9 +312,9 @@ func TestAuthorityReaderPushServiceAdminDeniesExecutionPrincipal(t *testing.T) {
 	h := newHarness(t)
 	scope := projectScope("tenant-a", "project-a")
 	h.seedExecution(scope, "execution-a", "principal-exec", 1, "running", nil, nil)
-	read := executionMembershipRead(t, "task.read", scope, "principal-exec")
+	read := executionMembershipRead(t, "thread.read", scope, "principal-exec")
 	if read.Required.Execution == authorize.ExecNone {
-		t.Fatal("task.read grants no execution permission; the vector needs an operation that does")
+		t.Fatal("thread.read grants no execution permission; the vector needs an operation that does")
 	}
 	read.Check = authorize.CheckPushServiceAdmin
 	reads := []authorize.AuthorityRead{read}

@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	cryptorand "crypto/rand"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -26,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/client"
 	"github.com/optimiware/kodema/internal/apps/cli"
 	"github.com/optimiware/kodema/internal/apps/cli/sessionlock"
@@ -126,7 +128,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps cliD
 		}
 		return 0
 	}
-	if flags.Arg(0) == "help" && !flagSet(flags, "ca-file") && !flagSet(flags, "config") {
+	if isHelpInvocation(flags.Args()) {
 		return deps.runCLI(ctx, cli.Config{}, flags.Args(), cli.Ports{Out: stdout, Err: stderr}, cli.CommandDeps{})
 	}
 	if flags.Arg(0) == "sandbox" {
@@ -265,13 +267,44 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps cliD
 		Store:       store,
 		Environment: environment,
 	}
+	explicitCredFlag := flagSet(flags, "credential-file")
+	explicitSessFlag := flagSet(flags, "session") || flagSet(flags, "session-file")
+	mountedPath := ""
+	if mountedCredentialPresent() {
+		mountedPath = mountedCredentialFile
+	}
+	// Determine whether a readable human session file exists (only for shadowing
+	// diagnostics; full permission checks run when reading the session).
+	hasReadableSession := readSessionAPIURL(sessionFile) != ""
+	envToken := environment("KODEMA_TOKEN")
+	envCredFile := environment("KODEMA_CREDENTIAL_FILE")
+	authDecision, authErr := cli.ResolveAuthPrecedence(cli.AuthPrecedenceInput{
+		ExplicitCredentialFile:        explicitCredFlag,
+		ExplicitSessionFile:           explicitSessFlag,
+		CredentialFile:                config.CredentialFile,
+		SessionFile:                   sessionFile,
+		MountedCredentialFile:         mountedPath,
+		EnvToken:                      envToken,
+		EnvCredentialFile:             envCredFile,
+		EnvTokenMatchesCredentialFile: envTokenMatchesCredentialFile(envToken, envCredFile),
+		HasReadableSession:            hasReadableSession,
+	})
+	if authErr != nil {
+		return usage(stderr, authErr.Error())
+	}
+	// Never emit auth shadowing warnings during login/logout/mcp install (those
+	// commands manage their own session/credential diagnostics).
+	if authDecision.Warning != "" && !isAuthManagementArgs(flags.Args()) {
+		fmt.Fprintln(stderr, authDecision.Warning)
+	}
 	credentialAPIURL := config.ServerURL
-	if isGitCredentialArgs(flags.Args()) && !serverExplicit && strings.TrimSpace(config.CredentialFile) == "" {
+	if isGitCredentialArgs(flags.Args()) && !serverExplicit &&
+		(authDecision.Kind == cli.AuthDefaultSession || authDecision.Kind == cli.AuthExplicitSession) {
 		if sessionAPIURL := readSessionAPIURL(sessionFile); sessionAPIURL != "" {
 			credentialAPIURL = sessionAPIURL
 		}
 	}
-	source := credentialSource(config.CredentialFile, sessionFile, store, lock, oidc, credentialAPIURL, clock, now)
+	source := credentialSourceForDecision(authDecision, environment("KODEMA_TOKEN"), sessionFile, store, lock, oidc, credentialAPIURL, clock, now, homeDir)
 	ports := cli.Ports{
 		Files:      files,
 		Session:    store,
@@ -506,7 +539,7 @@ func hoistGlobalFlags(args []string) []string {
 	}
 	isGitConfigure := subcmd == "git" && subcmdIdx+1 < len(args) && args[subcmdIdx+1] == "configure"
 	isRepoCreate := (subcmd == "repo" || subcmd == "repository") && subcmdIdx+1 < len(args) && args[subcmdIdx+1] == "create"
-	isDecisionCmd := subcmd == "approve" || subcmd == "reject"
+	isDecisionCmd := subcmd == "approve" || subcmd == "reject" || subcmd == "revise"
 
 	leading := make([]string, 0, len(args))
 	leading = append(leading, args[:subcmdIdx]...)
@@ -587,25 +620,50 @@ func hoistGlobalFlags(args []string) []string {
 	return append(leading, trailing...)
 }
 
-// credentialSource selects the human session file outside a container and the
-// mounted execution credential file inside one. The chosen source is read again
-// on every attempt. The human source keeps the owner-only file and directory
-// rule in front of the version 2 session logic.
-func credentialSource(credentialFile, sessionFile string, store cli.SessionRecordStore, lock cli.SessionLock,
-	oidc cli.OIDCClient, apiURL string, clock cli.Clock, now func() time.Time) client.CredentialSource {
-	if strings.TrimSpace(credentialFile) != "" {
-		return client.FileCredentialSource{Path: credentialFile}
+func isAuthManagementArgs(args []string) bool {
+	if len(args) == 0 {
+		return true
 	}
-	return sessionCredentialSource{
-		path: sessionFile,
-		inner: cli.SessionCredentialSource{
-			Store:  store,
-			Lock:   lock,
-			OIDC:   oidc,
-			APIURL: apiURL,
-			Now:    now,
-			Clock:  clock,
-		},
+	switch args[0] {
+	case "login", "logout", "refresh", "session", "help", "--help", "-h", "version", "--version":
+		return true
+	case "mcp":
+		return len(args) >= 2 && args[1] == "install"
+	}
+	return false
+}
+
+// credentialSourceForDecision builds the client.CredentialSource selected by
+// the shared cli.ResolveAuthPrecedence resolver.
+func credentialSourceForDecision(
+	decision cli.AuthPrecedenceDecision,
+	envToken, sessionFile string,
+	store cli.SessionRecordStore,
+	lock cli.SessionLock,
+	oidc cli.OIDCClient,
+	apiURL string,
+	clock cli.Clock,
+	now func() time.Time,
+	homeDir func() (string, error),
+) client.CredentialSource {
+	switch decision.Kind {
+	case cli.AuthExplicitCredentialFile, cli.AuthMountedCredential, cli.AuthEnvCredentialFile:
+		return client.FileCredentialSource{Path: decision.CredentialFile}
+	case cli.AuthEnvToken:
+		return cli.StaticTokenCredentialSource{Token: envToken}
+	default:
+		return sessionCredentialSource{
+			path:    sessionFile,
+			homeDir: homeDir,
+			inner: cli.SessionCredentialSource{
+				Store:  store,
+				Lock:   lock,
+				OIDC:   oidc,
+				APIURL: apiURL,
+				Now:    now,
+				Clock:  clock,
+			},
+		}
 	}
 }
 
@@ -613,8 +671,9 @@ func credentialSource(credentialFile, sessionFile string, store cli.SessionRecor
 // owner-only session directory mode before delegating to the renewing version 2
 // session credential source.
 type sessionCredentialSource struct {
-	inner client.CredentialSource
-	path  string
+	inner   client.CredentialSource
+	path    string
+	homeDir func() (string, error)
 }
 
 var _ client.CredentialSource = sessionCredentialSource{}
@@ -630,18 +689,28 @@ func (source sessionCredentialSource) Credential(ctx context.Context) (client.Cr
 	if source.inner == nil || strings.TrimSpace(source.path) == "" {
 		return client.Credential{}, fault.New(fault.Unauthenticated, "the human session store is not configured")
 	}
-	if err := checkSessionPermissions(source.path); err != nil {
+	if err := checkSessionPermissions(source.path, source.homeDir); err != nil {
 		return client.Credential{}, err
 	}
 	return source.inner.Credential(ctx)
 }
 
 // checkSessionPermissions enforces the restrictive session file mode and the
-// owner-only session directory mode.
-func checkSessionPermissions(path string) error {
+// owner-only session directory mode. When the session file is missing or
+// unreadable, it includes an actionable remediation hint.
+func checkSessionPermissions(path string, homeDir func() (string, error)) error {
 	fileInfo, err := os.Lstat(path)
 	if err != nil {
-		return fault.New(fault.Unauthenticated, "the human session file is unreadable")
+		hint := "run 'kodema login'"
+		if homeDir != nil {
+			if home, homeErr := homeDir(); homeErr == nil && strings.TrimSpace(home) != "" {
+				envScript := filepath.Join(home, ".kodema", "instances", "default", "env.sh")
+				if isRegularFile(envScript) {
+					hint = "run 'kodema login' or 'source ~/.kodema/instances/default/env.sh'"
+				}
+			}
+		}
+		return fault.New(fault.Unauthenticated, fmt.Sprintf("the human session file is unreadable (%s)", hint))
 	}
 	if !fileInfo.Mode().IsRegular() {
 		return fault.New(fault.Unauthenticated, "the human session file is not a regular file")
@@ -761,13 +830,6 @@ func (systemClock) Sleep(ctx context.Context, duration time.Duration) error {
 // optional custom root CAs.
 func newHTTPOIDCClientWithRootCAs(rootCAs *x509.CertPool) cli.OIDCClient {
 	return &cli.HTTPOIDCClient{RoundTripper: newOIDCTransportWithRootCAs(rootCAs)}
-}
-
-// newOIDCTransport clones the default HTTP transport, keeps certificate
-// verification at its default (InsecureSkipVerify is never set) and bypasses any
-// configured proxy for a loopback OAuth issuer.
-func newOIDCTransport() http.RoundTripper {
-	return newOIDCTransportWithRootCAs(nil)
 }
 
 // newVerifiedTransport clones the default HTTP transport, keeps certificate
@@ -1065,15 +1127,64 @@ func loadCABundleFile(path string) (*x509.CertPool, error) {
 
 // containsHelpArg reports whether args contains -h or --help before "--".
 func containsHelpArg(args []string) bool {
-	for _, arg := range args {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		if arg == "--" {
 			return false
+		}
+		if arg == "--harness-arg" && i+1 < len(args) {
+			i++
+			continue
 		}
 		if arg == "-h" || arg == "--help" {
 			return true
 		}
 	}
 	return false
+}
+
+// isHelpInvocation reports whether args asks for top-level or subcommand help
+// (`help ...`, `<cmd> help ...`, or `-h` / `--help` before `--`). Help
+// invocations never load config, touch session files, or emit auth precedence
+// warnings.
+func isHelpInvocation(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	if args[0] == "help" {
+		return true
+	}
+	if len(args) >= 2 && args[1] == "help" {
+		switch args[0] {
+		case "thread", "execution", "pipeline", "repo", "repository", "project",
+			"member", "membership", "secret", "kv", "service", "agent",
+			"mcp", "git", "context", "docs", "harness", "sandbox", "output":
+			return true
+		}
+	}
+	return containsHelpArg(args)
+}
+
+// envTokenMatchesCredentialFile reports whether KODEMA_TOKEN and
+// KODEMA_CREDENTIAL_FILE carry the exact same trimmed bearer token value.
+// It performs a bounded regular-file read and constant-time comparison so
+// sourcing a legacy env.sh that exported both does not emit a spurious
+// shadowing warning, while never exposing token material.
+func envTokenMatchesCredentialFile(envToken, credPath string) bool {
+	token := strings.TrimSpace(envToken)
+	path := strings.TrimSpace(credPath)
+	if token == "" || path == "" {
+		return false
+	}
+	data, err := (userlandfs.FileSystem{}).ReadRegularFile(path, api.MaxCredentialBytes+64)
+	if err != nil {
+		return false
+	}
+	fileToken := strings.TrimSpace(string(data))
+	if fileToken == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(fileToken)) == 1
 }
 
 // stringList is a repeatable flag value.

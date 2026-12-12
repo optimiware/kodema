@@ -36,6 +36,7 @@ type Inbox struct {
 	executor store.Executor
 	scanner  store.Scanner
 	refHeads request.RefHeadReader
+	clock    func() time.Time
 }
 
 // NewInbox validates the neutral seams and returns the inbox adapter.
@@ -47,7 +48,15 @@ func NewInbox(executor store.Executor, scanner store.Scanner) (*Inbox, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Inbox{executor: executor, scanner: scanner, refHeads: refHeads}, nil
+	return &Inbox{executor: executor, scanner: scanner, refHeads: refHeads, clock: time.Now}, nil
+}
+
+// SetClock overrides the time source used to evaluate claimable turn leases
+// and deadlines in inbox queries (useful in deterministic tests).
+func (adapter *Inbox) SetClock(clock func() time.Time) {
+	if adapter != nil && clock != nil {
+		adapter.clock = clock
+	}
 }
 
 // Pipelines adapts pipeline management commits and implements pipeline.Reader

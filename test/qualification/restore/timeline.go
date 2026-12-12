@@ -10,7 +10,7 @@ package restorequal
 //     objectives: RPO ≤15 minutes, RTO ≤4 hours, 30-day PostgreSQL recovery.
 //   - docs/specs/10-production.md §4 (backup and restore) and §5 (retention and
 //     measured targets).
-//   - docs/tasks/05-qualification.md Q03.
+//   - docs/threads/05-qualification.md Q03.
 //
 // This is a pre-G03 test-code landing; the Q03 card completes only after the
 // drills are re-run on the G03 revision or later.

@@ -47,7 +47,7 @@ func TestResourceVocabularyOrder(t *testing.T) {
 			t.Errorf("resource.ParseOperation(%q) = %q, %v", operation, parsed, err)
 		}
 	}
-	for _, name := range []string{"", "git.ref.read", "git.ref.delete", "resource.report", "task.start"} {
+	for _, name := range []string{"", "git.ref.read", "git.ref.delete", "resource.report", "thread.start"} {
 		if resource.Operation(name).Valid() {
 			t.Errorf("resource.Operation(%q) reported valid", name)
 		}
@@ -64,8 +64,8 @@ func TestResourceVocabularyOrder(t *testing.T) {
 // never accepts git.read, while a repository binding may declare it next to
 // git.ref.update.
 func TestGitReadIsNotAPublicOperationAndBindingsDeclareIt(t *testing.T) {
-	if len(authorize.Operations()) != 66 {
-		t.Fatalf("public registry has %d operations; want 66", len(authorize.Operations()))
+	if len(authorize.Operations()) != 74 {
+		t.Fatalf("public registry has %d operations; want 74", len(authorize.Operations()))
 	}
 	for _, operation := range authorize.Operations() {
 		if operation.Name == "git.read" || operation.Name == "git.ref.update" {

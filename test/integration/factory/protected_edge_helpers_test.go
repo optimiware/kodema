@@ -133,7 +133,7 @@ type protectedEdgeEvidence struct {
 	options protectedEdgeOptions
 
 	pipelineID  string
-	taskID      string
+	threadID    string
 	executionID string
 	base        string
 	candidate   string
@@ -160,7 +160,7 @@ type protectedEdgeEvidence struct {
 	approval       factory.ApprovalAssignment
 	executionActor string
 	reportEvent    factory.EventRow
-	task           api.TaskReadResult
+	task           api.ThreadReadResult
 	finished       api.ExecutionInspectResult
 	logs           string
 
@@ -285,18 +285,18 @@ func runProtectedEdgeScenario(t *testing.T, fixture *gitHarness, options protect
 
 	// One open task with the declared inputs, read back, then started at the
 	// observed lifecycle version.
-	created := api.TaskCreateResult{}
-	fixture.Decode(fixture.MustREST(fixture.engineerToken, "task.create", api.TaskCreateRequest{
+	created := api.ThreadCreateResult{}
+	fixture.Decode(fixture.MustREST(fixture.engineerToken, "thread.create", api.ThreadCreateRequest{
 		ProjectID:  factory.ProjectID,
 		Title:      protectedEdgeTaskTitle,
 		PipelineID: applied.PipelineID,
 		Inputs:     inputs,
 	}, nil, "create-protected-edge"), &created)
-	evidence.taskID = created.TaskID
-	if created.TaskID == "" || created.ContentVersion == 0 || created.LifecycleVersion == 0 {
-		t.Fatalf("task.create returned %+v; want a committed task", created)
+	evidence.threadID = created.ThreadID
+	if created.ThreadID == "" || created.ContentVersion == 0 || created.LifecycleVersion == 0 {
+		t.Fatalf("thread.create returned %+v; want a committed task", created)
 	}
-	createdRead := readProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.taskID)
+	createdRead := readProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.threadID)
 	if createdRead.State != "open" || createdRead.CurrentExecution != "" || len(createdRead.ExecutionHistory) != 0 {
 		t.Fatalf("created task = %+v; want open with no execution", createdRead)
 	}
@@ -305,16 +305,16 @@ func runProtectedEdgeScenario(t *testing.T, fixture *gitHarness, options protect
 			createdRead.SelectedPipeline, createdRead.Inputs, applied.PipelineID, inputs)
 	}
 
-	started := api.TaskStartResult{}
-	fixture.Decode(fixture.MustREST(fixture.engineerToken, "task.start", api.TaskStartRequest{
-		TaskID: evidence.taskID,
+	started := api.ThreadStartResult{}
+	fixture.Decode(fixture.MustREST(fixture.engineerToken, "thread.start", api.ThreadStartRequest{
+		ThreadID: evidence.threadID,
 	}, &createdRead.LifecycleVersion, "start-protected-edge"), &started)
 	evidence.executionID = started.ExecutionID
 	if started.ExecutionID == "" || started.LifecycleVersion <= createdRead.LifecycleVersion {
-		t.Fatalf("task.start returned %+v; want a new execution and an advanced lifecycle version", started)
+		t.Fatalf("thread.start returned %+v; want a new execution and an advanced lifecycle version", started)
 	}
-	waitProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.taskID,
-		"task execution="+started.ExecutionID+" after task.start", func(read api.TaskReadResult) bool {
+	waitProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.threadID,
+		"task execution="+started.ExecutionID+" after thread.start", func(read api.ThreadReadResult) bool {
 			return read.CurrentExecution == started.ExecutionID
 		})
 
@@ -324,11 +324,11 @@ func runProtectedEdgeScenario(t *testing.T, fixture *gitHarness, options protect
 	evidence.implement = actionByName(t, implementRunning, "implement")
 	implementContainer := waitProtectedGoldenContainer(t, fixture, evidence.executionID, "implement")
 	evidence.executionToken = waitProtectedGoldenCredential(t, fixture, evidence.executionID, "implement")
-	if got := protectedGoldenExec(t, fixture, implementContainer, "printenv", "KODEMA_TASK"); got != evidence.taskID {
-		t.Fatalf("implement KODEMA_TASK = %q; want the task %q", got, evidence.taskID)
+	if got := protectedGoldenExec(t, fixture, implementContainer, "printenv", "KODEMA_THREAD"); got != evidence.threadID {
+		t.Fatalf("implement KODEMA_THREAD = %q; want the task %q", got, evidence.threadID)
 	}
 	if snapshot := protectedGoldenRead(t, fixture, implementContainer, protectedGoldenTaskFile); !json.Valid([]byte(snapshot)) {
-		t.Fatalf("implement /kodema/task.json is not valid JSON: %q", snapshot)
+		t.Fatalf("implement /kodema/thread.json is not valid JSON: %q", snapshot)
 	}
 	requireProtectedGoldenCredentialUsable(t, fixture, evidence.executionID, evidence.executionToken)
 	releaseProtectedGoldenGate(t, fixture, implementContainer, protectedEdgeImplementGate)
@@ -453,8 +453,8 @@ func runProtectedEdgeScenario(t *testing.T, fixture *gitHarness, options protect
 	}
 	evidence.executionActor = protectedGoldenExecutionActor(t, fixture, evidence.executionID)
 	evidence.reportEvent = fixture.waitReportEvent(t, evidence.verification.ID)
-	evidence.task = waitProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.taskID,
-		"task execution="+evidence.executionID+" succeeded", func(read api.TaskReadResult) bool {
+	evidence.task = waitProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.threadID,
+		"task execution="+evidence.executionID+" succeeded", func(read api.ThreadReadResult) bool {
 			return read.State == "done"
 		})
 	return evidence
@@ -1113,9 +1113,9 @@ func assertProtectedEdgeFlow(t *testing.T, evidence protectedEdgeEvidence) {
 		t.Fatalf("execution state=%q cleanup=%q; want succeeded and complete",
 			finished.State, finished.Cleanup.State)
 	}
-	if finished.TaskID != evidence.taskID || finished.PipelineID != evidence.pipelineID {
+	if finished.ThreadID != evidence.threadID || finished.PipelineID != evidence.pipelineID {
 		t.Fatalf("execution task/pipeline = %q/%q; want %q/%q",
-			finished.TaskID, finished.PipelineID, evidence.taskID, evidence.pipelineID)
+			finished.ThreadID, finished.PipelineID, evidence.threadID, evidence.pipelineID)
 	}
 	if len(finished.Actions) != 4 {
 		t.Fatalf("execution admits %d actions; want 4", len(finished.Actions))

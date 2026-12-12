@@ -45,7 +45,7 @@ func TestGitReadVerifyShape(t *testing.T) {
 	if api.ResourceOperation("git.ref.read").Valid() {
 		t.Fatal("git.ref.read was added as a resource operation")
 	}
-	for _, name := range []string{"", "git.ref.read", "git.ref.delete", "git.read.all", "task.create"} {
+	for _, name := range []string{"", "git.ref.read", "git.ref.delete", "git.read.all", "thread.create"} {
 		if api.ResourceOperation(name).Valid() {
 			t.Errorf("resource operation %q accepted", name)
 		}
@@ -55,8 +55,8 @@ func TestGitReadVerifyShape(t *testing.T) {
 	if route, ok := api.LookupRoute("git.read"); ok {
 		t.Fatalf("git.read is also a public route %+v", route)
 	}
-	if len(api.Routes()) != 66 {
-		t.Fatalf("api.Routes() has %d rows; want 66", len(api.Routes()))
+	if len(api.Routes()) != 74 {
+		t.Fatalf("api.Routes() has %d rows; want 74", len(api.Routes()))
 	}
 	for _, route := range api.Routes() {
 		if route.Operation == "git.read" || route.MCPTool == "git.read" {

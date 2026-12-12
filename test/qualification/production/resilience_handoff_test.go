@@ -39,7 +39,7 @@ func TestStageResilienceUncertainStopBlocksHandoff(t *testing.T) {
 		t.Fatalf("apply the handoff pipeline: %v", err)
 	}
 	taskCreatedAt := time.Now().UTC()
-	result, err := resilienceMutateResult(ctx, stage, "task.create_and_start", api.TaskCreateAndStartRequest{
+	result, err := resilienceMutateResult(ctx, stage, "thread.create_and_start", api.ThreadCreateAndStartRequest{
 		ProjectID:  config.ProjectID,
 		Title:      "resilience uncertain stop handoff",
 		PipelineID: applied.PipelineID,
@@ -47,7 +47,7 @@ func TestStageResilienceUncertainStopBlocksHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create and start the handoff task: %v", err)
 	}
-	created, err := resilienceDecodeResult[api.TaskCreateAndStartResult](result, "task.create_and_start")
+	created, err := resilienceDecodeResult[api.ThreadCreateAndStartResult](result, "thread.create_and_start")
 	if err != nil {
 		t.Fatalf("decode the handoff task: %v", err)
 	}
@@ -71,24 +71,24 @@ func TestStageResilienceUncertainStopBlocksHandoff(t *testing.T) {
 	time.Sleep(time.Second)
 
 	askObserved := time.Now().UTC()
-	if _, err := resilienceAskCurrent(ctx, stage, created.TaskID, "Continue after the stop barrier?", "role/engineer", "resilience-handoff-ask-"+nonce); err != nil {
-		t.Fatalf("ask the handoff question for task %q: %v", created.TaskID, err)
+	if _, err := resilienceAskCurrent(ctx, stage, created.ThreadID, "Continue after the stop barrier?", "role/engineer", "resilience-handoff-ask-"+nonce); err != nil {
+		t.Fatalf("ask the handoff question for task %q: %v", created.ThreadID, err)
 	}
-	waiting, err := resilienceReadTask(ctx, stage, created.TaskID)
+	waiting, err := resilienceReadTask(ctx, stage, created.ThreadID)
 	if err != nil {
-		t.Fatalf("read waiting task %q: %v", created.TaskID, err)
+		t.Fatalf("read waiting task %q: %v", created.ThreadID, err)
 	}
 	if waiting.State != "waiting" || waiting.Question == nil {
-		t.Fatalf("task %q after ask = %+v, want waiting with an outstanding question", created.TaskID, waiting)
+		t.Fatalf("task %q after ask = %+v, want waiting with an outstanding question", created.ThreadID, waiting)
 	}
 
-	replied, err := resilienceReplyCurrent(ctx, stage, created.TaskID, answer, "resilience-handoff-reply-"+nonce)
+	replied, err := resilienceReplyCurrent(ctx, stage, created.ThreadID, answer, "resilience-handoff-reply-"+nonce)
 	if err != nil {
-		t.Fatalf("reply to the handoff question for task %q: %v", created.TaskID, err)
+		t.Fatalf("reply to the handoff question for task %q: %v", created.ThreadID, err)
 	}
 	replacementExecution := replied.ExecutionID
 	if replacementExecution == "" || replacementExecution == firstExecution {
-		t.Fatalf("reply execution for task %q = %q, want a fresh execution after %q", created.TaskID, replacementExecution, firstExecution)
+		t.Fatalf("reply execution for task %q = %q, want a fresh execution after %q", created.ThreadID, replacementExecution, firstExecution)
 	}
 	replyObserved := time.Now().UTC()
 	probe.Record("resilience-handoff-replacement-start", replyObserved, time.Now().UTC(), map[string]any{
@@ -207,12 +207,12 @@ func TestStageResilienceUncertainStopBlocksHandoff(t *testing.T) {
 		t.Fatalf("the predecessor marker appears %d times in replacement %q logs, err = %v; want zero", count, replacementExecution, err)
 	}
 
-	finishedTask, err := resilienceWaitTaskSettled(ctx, stage, created.TaskID, replacementExecution, "done", time.Minute)
+	finishedTask, err := resilienceWaitTaskSettled(ctx, stage, created.ThreadID, replacementExecution, "done", time.Minute)
 	if err != nil {
-		t.Fatalf("task %q did not settle done for replacement %q: %v", created.TaskID, replacementExecution, err)
+		t.Fatalf("task %q did not settle done for replacement %q: %v", created.ThreadID, replacementExecution, err)
 	}
 	if finishedTask.State != "done" || finishedTask.CurrentExecution != replacementExecution {
-		t.Fatalf("task %q after replacement %q = %+v, want done with the current execution", created.TaskID, replacementExecution, finishedTask)
+		t.Fatalf("task %q after replacement %q = %+v, want done with the current execution", created.ThreadID, replacementExecution, finishedTask)
 	}
 
 	predecessorLogs, err := resilienceReadAllLogs(ctx, stage, firstExecution, firstStopable.ActionID)

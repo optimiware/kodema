@@ -374,7 +374,7 @@ func (e *Engine) prepareRequest(execution engine.Execution, index int) PrepareRe
 		Identity:    effectIdentity(execution.ID, action),
 		WorkspaceID: execution.WorkspaceID,
 		ActionName:  action.Name,
-		TaskID:      execution.Snapshot.TaskID(),
+		ThreadID:    execution.Snapshot.ThreadID(),
 		Container:   container,
 		Caches:      caches,
 		Inputs:      inputs,

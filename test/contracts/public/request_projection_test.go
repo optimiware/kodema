@@ -3,7 +3,7 @@
 // A `request` inbox item is self-sufficient: it carries the immutable typed
 // `subject`, the declared response `outputs` names and the action deadline
 // (`at`). `execution.inspect` exposes the action view's `subject` and
-// `assignment`, and a task-free inline execution carries an empty optional
+// `assignment`, and a thread-free inline execution carries an empty optional
 // `pipeline_id` (omitted from the wire) rather than a fabricated one.
 package publiccontract
 
@@ -62,12 +62,12 @@ func requestInboxVector() []byte {
 // and shape of the self-sufficient request item and the strict codec round
 // trip. Unknown members are refused at every level.
 func TestRequestInboxItemWireCarriesSubjectAndOutputs(t *testing.T) {
-	codec := frozenCodec(t, "task.inbox")
+	codec := frozenCodec(t, "thread.inbox")
 	value, err := codec.DecodeResult(requestInboxVector())
 	if err != nil {
 		t.Fatalf("decode request inbox result: %v", err)
 	}
-	result := value.(api.TaskInboxResult)
+	result := value.(api.ThreadInboxResult)
 	if len(result.Items) != 1 {
 		t.Fatalf("decoded %d items; want 1", len(result.Items))
 	}
@@ -95,17 +95,17 @@ func TestRequestInboxItemWireCarriesSubjectAndOutputs(t *testing.T) {
 		t.Fatalf("unmarshal the re-encoded result: %v", err)
 	}
 	if !reflect.DeepEqual(decoded, reencoded) {
-		t.Fatalf("task.inbox codec round trip changed the request item:\nwant=%s\ngot =%s", requestInboxVector(), encoded)
+		t.Fatalf("thread.inbox codec round trip changed the request item:\nwant=%s\ngot =%s", requestInboxVector(), encoded)
 	}
 
 	// An unknown item member and an unknown nested subject member are refused.
 	withExtraMember := []byte(`{"items": [{"kind":"request","execution_id":"exe-1","action_id":"act-1","assignment":"role/reviewer","subject":{"fields":[{"name":"seed","kind":"string","value":"seed-1"}]},"outputs":["approved"],"version":2,"at":"2026-01-02T03:04:05Z","note":"x"}]}`)
 	if _, err := codec.DecodeResult(withExtraMember); err == nil {
-		t.Fatal("task.inbox accepted an unknown request item member")
+		t.Fatal("thread.inbox accepted an unknown request item member")
 	}
 	withExtraSubjectMember := []byte(`{"items": [{"kind":"request","execution_id":"exe-1","action_id":"act-1","assignment":"role/reviewer","subject":{"fields":[{"name":"seed","kind":"string","value":"seed-1","extra":true}]},"outputs":["approved"],"version":2,"at":"2026-01-02T03:04:05Z"}]}`)
 	if _, err := codec.DecodeResult(withExtraSubjectMember); err == nil {
-		t.Fatal("task.inbox accepted an unknown nested subject member")
+		t.Fatal("thread.inbox accepted an unknown nested subject member")
 	}
 }
 
@@ -156,11 +156,11 @@ func TestRequestInboxItemValidationRequiresImmutableSubject(t *testing.T) {
 		})
 	}
 
-	// The request projection is kind-owned: a waiting_task or failed_task item
+	// The request projection is kind-owned: a waiting_thread or failed_thread item
 	// never carries the request subject or its declared outputs.
 	waiting := api.InboxItem{
-		Kind:             "waiting_task",
-		TaskID:           "tsk-1",
+		Kind:             "waiting_thread",
+		ThreadID:         "tsk-1",
 		Assignment:       "role/reviewer",
 		QuestionID:       "qst-1",
 		Question:         "which base?",
@@ -168,8 +168,8 @@ func TestRequestInboxItemValidationRequiresImmutableSubject(t *testing.T) {
 		LifecycleVersion: 2,
 		At:               at,
 	}
-	failed := api.InboxItem{Kind: "failed_task", TaskID: "tsk-2", Version: 4, At: at}
-	for name, base := range map[string]api.InboxItem{"waiting_task": waiting, "failed_task": failed} {
+	failed := api.InboxItem{Kind: "failed_thread", ThreadID: "tsk-2", Version: 4, At: at}
+	for name, base := range map[string]api.InboxItem{"waiting_thread": waiting, "failed_thread": failed} {
 		withSubject := base
 		subjectCopy := requestItemSubject()
 		withSubject.Subject = &subjectCopy
@@ -181,7 +181,7 @@ func TestRequestInboxItemValidationRequiresImmutableSubject(t *testing.T) {
 }
 
 // TestExecutionProjectionOptionalPipelineID pins the optional pipeline_id: a
-// task-free inline execution omits `pipeline_id` instead of fabricating one, a
+// thread-free inline execution omits `pipeline_id` instead of fabricating one, a
 // stored-pipeline execution still carries it, and the strict decoder refuses an
 // explicit empty string rather than treating it as absent.
 func TestExecutionProjectionOptionalPipelineID(t *testing.T) {
@@ -296,13 +296,13 @@ func TestExecutionProjectionNullPipelineIDDecodesAsOmitted(t *testing.T) {
 
 // TestInboxItemNullSubjectOnNonRequestKindsDecodesAsOmitted pins that a JSON
 // `null` for `subject` decodes as the omitted optional subject for the
-// non-request kinds: a waiting_task and failed_task item omit the member on
+// non-request kinds: a waiting_thread and failed_thread item omit the member on
 // decode and on re-encode, so null is never a fabricated subject.
 func TestInboxItemNullSubjectOnNonRequestKindsDecodesAsOmitted(t *testing.T) {
-	codec := frozenCodec(t, "task.inbox")
+	codec := frozenCodec(t, "thread.inbox")
 	vectors := map[string][]byte{
-		"waiting_task": []byte(`{"items":[{"kind":"waiting_task","task_id":"tsk-1","assignment":"role/reviewer","question_id":"qst-1","question":"which base?","version":2,"lifecycle_version":3,"at":"2026-01-02T03:04:05Z","subject":null}]}`),
-		"failed_task":  []byte(`{"items":[{"kind":"failed_task","task_id":"tsk-2","version":4,"at":"2026-01-02T03:04:05Z","subject":null}]}`),
+		"waiting_thread": []byte(`{"items":[{"kind":"waiting_thread","thread_id":"tsk-1","assignment":"role/reviewer","question_id":"qst-1","question":"which base?","version":2,"lifecycle_version":3,"at":"2026-01-02T03:04:05Z","subject":null}]}`),
+		"failed_thread":  []byte(`{"items":[{"kind":"failed_thread","thread_id":"tsk-2","version":4,"at":"2026-01-02T03:04:05Z","subject":null}]}`),
 	}
 	for name, body := range vectors {
 		t.Run(name, func(t *testing.T) {
@@ -310,7 +310,7 @@ func TestInboxItemNullSubjectOnNonRequestKindsDecodesAsOmitted(t *testing.T) {
 			if err != nil {
 				t.Fatalf("decode %s result with a null subject: %v", name, err)
 			}
-			result := value.(api.TaskInboxResult)
+			result := value.(api.ThreadInboxResult)
 			if len(result.Items) != 1 {
 				t.Fatalf("decoded %d items; want 1", len(result.Items))
 			}
@@ -740,7 +740,7 @@ func TestExecutionActionRefusesRequestFactsOnNonRequestKinds(t *testing.T) {
 // stale fields on api.InboxItem and the allow_stale opt-in on
 // api.ExecutionRequestResolveRequest, including strict codecs and MCP schema.
 func TestStaleApprovalInboxAndResolveWireContract(t *testing.T) {
-	inboxCodec := frozenCodec(t, "task.inbox")
+	inboxCodec := frozenCodec(t, "thread.inbox")
 	staleVector := []byte(`{
 		"items": [{
 			"kind": "request",
@@ -763,14 +763,14 @@ func TestStaleApprovalInboxAndResolveWireContract(t *testing.T) {
 	}`)
 	decoded, err := inboxCodec.DecodeResult(staleVector)
 	if err != nil {
-		t.Fatalf("decode stale task.inbox result: %v", err)
+		t.Fatalf("decode stale thread.inbox result: %v", err)
 	}
-	item := decoded.(api.TaskInboxResult).Items[0]
+	item := decoded.(api.ThreadInboxResult).Items[0]
 	if !item.Stale || item.CurrentRefCommit != "2222222222222222222222222222222222222222" || item.StaleReason == "" {
 		t.Fatalf("decoded stale inbox item = %+v", item)
 	}
 	if _, err := inboxCodec.EncodeResult(decoded); err != nil {
-		t.Fatalf("re-encode stale task.inbox result: %v", err)
+		t.Fatalf("re-encode stale thread.inbox result: %v", err)
 	}
 
 	// Staleness details without stale=true are refused.
@@ -781,8 +781,8 @@ func TestStaleApprovalInboxAndResolveWireContract(t *testing.T) {
 	// Non-request inbox kinds refuse staleness fields.
 	at := time.Unix(1_700_000_000, 0).UTC()
 	waiting := api.InboxItem{
-		Kind:             "waiting_task",
-		TaskID:           "tsk-1",
+		Kind:             "waiting_thread",
+		ThreadID:         "tsk-1",
 		Assignment:       "role/reviewer",
 		QuestionID:       "qst-1",
 		Question:         "which base?",
@@ -791,15 +791,15 @@ func TestStaleApprovalInboxAndResolveWireContract(t *testing.T) {
 		LifecycleVersion: 2,
 		At:               at,
 	}
-	requireInvalid(t, waiting.Validate(), "waiting_task carrying stale=true")
+	requireInvalid(t, waiting.Validate(), "waiting_thread carrying stale=true")
 	failed := api.InboxItem{
-		Kind:    "failed_task",
-		TaskID:  "tsk-2",
-		Stale:   true,
-		Version: 4,
-		At:      at,
+		Kind:     "failed_thread",
+		ThreadID: "tsk-2",
+		Stale:    true,
+		Version:  4,
+		At:       at,
 	}
-	requireInvalid(t, failed.Validate(), "failed_task carrying stale=true")
+	requireInvalid(t, failed.Validate(), "failed_thread carrying stale=true")
 
 	// execution.request.resolve accepts allow_stale and advertises it as an
 	// optional boolean in the MCP input schema.

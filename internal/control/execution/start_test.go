@@ -90,7 +90,7 @@ func TestStartBuildsTaskFreeAdmissionUnit(t *testing.T) {
 
 	requireAuthority(t, unit.Authority, "pipeline.start", authorize.CheckMembership)
 	requireAuthority(t, unit.Authority, "pipeline.start", authorize.CheckPipelineVersion)
-	requireNoAuthority(t, unit.Authority, authorize.CheckTaskVersion)
+	requireNoAuthority(t, unit.Authority, authorize.CheckThreadVersion)
 
 	requirePostCommit(t, unit.PostCommit, event.PostPublishEvent)
 	requirePostCommit(t, unit.PostCommit, event.PostDispatch)
@@ -193,14 +193,14 @@ func TestStartRefusesChangedContentForSameReceipt(t *testing.T) {
 }
 
 func TestStartUnitDoesNotCarryTaskFields(t *testing.T) {
-	// A task-free start must not smuggle a task version or task id into the
+	// A thread-free start must not smuggle a task version or task id into the
 	// admission commit. The compile-time shape already excludes the fields;
 	// this behavioral check pins the authority reads and the empty task id in
 	// the admitted snapshot.
 	fixture := newTestService(t)
 	admission := pipelineAdmission(t, []byte("actions:\n  - name: build\n    image: registry.example.com/tool:1\n"), 1)
-	if admission.Snapshot.TaskID != "" {
-		t.Fatalf("task-free admission snapshot carries task id %q", admission.Snapshot.TaskID)
+	if admission.Snapshot.ThreadID != "" {
+		t.Fatalf("thread-free admission snapshot carries task id %q", admission.Snapshot.ThreadID)
 	}
 	_, err := fixture.service.Start(context.Background(), execution.StartCommand{
 		Actor:     humanActor("tenant-1", "project-1", "principal-1", tenancy.RoleEngineer),
@@ -211,5 +211,5 @@ func TestStartUnitDoesNotCarryTaskFields(t *testing.T) {
 	})
 	requireNoError(t, err, "Start")
 	unit := fixture.starts.captured()[0]
-	requireNoAuthority(t, unit.Authority, authorize.CheckTaskVersion)
+	requireNoAuthority(t, unit.Authority, authorize.CheckThreadVersion)
 }

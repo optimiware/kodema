@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -11,10 +12,10 @@ import (
 // The inbox is a scoped read, not a mutable request entity. A query names the
 // item kinds and an optional page; the result carries typed observations.
 
-// TaskInboxRequest is the task.inbox input. The project is carried explicitly
+// ThreadInboxRequest is the thread.inbox input. The project is carried explicitly
 // for MCP callers and is optional for REST callers whose route supplies it. An
 // empty kinds list asks for every inbox kind.
-type TaskInboxRequest struct {
+type ThreadInboxRequest struct {
 	ProjectID string   `json:"project_id,omitempty" schema:"id"`
 	Kinds     []string `json:"kinds,omitempty"`
 	Page      *Page    `json:"page,omitempty"`
@@ -22,7 +23,7 @@ type TaskInboxRequest struct {
 
 // Validate checks the optional project identity, inbox kind set and page
 // bounds. An omitted or empty kinds list is every kind.
-func (request TaskInboxRequest) Validate() error {
+func (request ThreadInboxRequest) Validate() error {
 	if request.ProjectID != "" && !validID(request.ProjectID) {
 		return invalid("project_id is invalid")
 	}
@@ -39,22 +40,22 @@ func (request TaskInboxRequest) Validate() error {
 
 // InboxItem is one scoped inbox observation. The identities are optional per
 // kind: a request item requires action_id and execution_id, while the two task
-// kinds require task_id and carry no execution or action. Assignment is the
+// kinds require thread_id and carry no execution or action. Assignment is the
 // `role/<role>` or `service/<id>` grammar.
 //
 // A request item is self-sufficient: it carries the immutable typed subject,
 // the declared response output names and the action deadline (At), so the exact
 // assignee can decide and answer without a second read. It refuses the
-// waiting-task question projection. A waiting_task item carries the complete
+// waiting-task question projection. A waiting_thread item carries the complete
 // outstanding question projection so the exact assignee can answer without a
 // second read: question_id, the question body, durable references and the task
 // lifecycle version. Version stays the QUESTION version (the reply's expected
 // question version) while LifecycleVersion is the task lifecycle version (the
-// reply envelope's expected_version). A failed_task item carries neither
+// reply envelope's expected_version). A failed_thread item carries neither
 // projection; its Version is already its lifecycle version.
 type InboxItem struct {
 	Kind             string    `json:"kind"`
-	TaskID           string    `json:"task_id,omitempty" schema:"id"`
+	ThreadID         string    `json:"thread_id,omitempty" schema:"id"`
 	ExecutionID      string    `json:"execution_id,omitempty" schema:"id"`
 	ActionID         string    `json:"action_id,omitempty" schema:"id"`
 	Assignment       string    `json:"assignment,omitempty"`
@@ -66,6 +67,10 @@ type InboxItem struct {
 	QuestionID       string    `json:"question_id,omitempty" schema:"id"`
 	Question         string    `json:"question,omitempty"`
 	References       []string  `json:"references,omitempty"`
+	TurnID           string    `json:"turn_id,omitempty" schema:"id"`
+	TurnMode         string    `json:"turn_mode,omitempty"`
+	TurnAttempt      int       `json:"turn_attempt,omitempty"`
+	TurnLeaseExpired bool      `json:"turn_lease_expired,omitempty"`
 	Version          uint64    `json:"version" schema:"version"`
 	LifecycleVersion uint64    `json:"lifecycle_version,omitempty" schema:"version"`
 	At               time.Time `json:"at"`
@@ -97,9 +102,9 @@ func (item *InboxItem) UnmarshalJSON(data []byte) error {
 // Validate checks the inbox kind, kind-specific identities, assignment, version
 // and time. A request item requires the immutable typed subject, the declared
 // response output names and the action deadline; it refuses the waiting-task
-// question projection. A waiting_task item requires the question identity,
+// question projection. A waiting_thread item requires the question identity,
 // body, durable references and lifecycle version and refuses the request
-// projection; failed_task refuses both, so a stale or injected projection can
+// projection; failed_thread refuses both, so a stale or injected projection can
 // never masquerade as another kind.
 func (item InboxItem) Validate() error {
 	if !validInboxKind(item.Kind) {
@@ -140,40 +145,59 @@ func (item InboxItem) Validate() error {
 		if err := item.validateNoQuestionProjection(); err != nil {
 			return err
 		}
-	case "waiting_task":
-		if !validID(item.TaskID) {
-			return invalid("inbox waiting_task task_id is invalid")
+	case "waiting_thread":
+		if !validID(item.ThreadID) {
+			return invalid("inbox waiting_thread thread_id is invalid")
 		}
 		if item.ExecutionID != "" || item.ActionID != "" {
-			return invalid("inbox waiting_task carries an execution or action identity")
+			return invalid("inbox waiting_thread carries an execution or action identity")
 		}
 		if !validAssignment(item.Assignment) {
-			return invalid("inbox waiting_task assignment %q must be role/<role> or service/<id>", item.Assignment)
+			return invalid("inbox waiting_thread assignment %q must be role/<role> or service/<id>", item.Assignment)
 		}
 		if err := item.validateNoRequestProjection(); err != nil {
 			return err
 		}
 		if !validID(item.QuestionID) {
-			return invalid("inbox waiting_task question_id is invalid")
+			return invalid("inbox waiting_thread question_id is invalid")
 		}
 		if item.Question == "" {
-			return invalid("inbox waiting_task question is empty")
+			return invalid("inbox waiting_thread question is empty")
 		}
 		if err := validateReferences(item.References); err != nil {
 			return err
 		}
 		if item.LifecycleVersion == 0 {
-			return invalid("inbox waiting_task lifecycle_version must be positive")
+			return invalid("inbox waiting_thread lifecycle_version must be positive")
 		}
-	case "failed_task":
-		if !validID(item.TaskID) {
-			return invalid("inbox failed_task task_id is invalid")
+	case "failed_thread":
+		if !validID(item.ThreadID) {
+			return invalid("inbox failed_thread thread_id is invalid")
 		}
 		if item.ExecutionID != "" || item.ActionID != "" {
-			return invalid("inbox failed_task carries an execution or action identity")
+			return invalid("inbox failed_thread carries an execution or action identity")
 		}
 		if item.Assignment != "" && !validAssignment(item.Assignment) {
-			return invalid("inbox failed_task assignment %q must be role/<role> or service/<id>", item.Assignment)
+			return invalid("inbox failed_thread assignment %q must be role/<role> or service/<id>", item.Assignment)
+		}
+		if err := item.validateNoRequestProjection(); err != nil {
+			return err
+		}
+		if err := item.validateNoQuestionProjection(); err != nil {
+			return err
+		}
+	case "turn":
+		if !validID(item.ThreadID) {
+			return invalid("inbox turn thread_id is invalid")
+		}
+		if !validID(item.TurnID) {
+			return invalid("inbox turn turn_id is invalid")
+		}
+		if item.ExecutionID != "" || item.ActionID != "" {
+			return invalid("inbox turn carries an execution or action identity")
+		}
+		if !validAssignment(item.Assignment) || !strings.HasPrefix(item.Assignment, "service/") {
+			return invalid("inbox turn assignment %q must be service/<id>", item.Assignment)
 		}
 		if err := item.validateNoRequestProjection(); err != nil {
 			return err
@@ -182,8 +206,8 @@ func (item InboxItem) Validate() error {
 			return err
 		}
 	}
-	if item.TaskID != "" && !validID(item.TaskID) {
-		return invalid("inbox task_id is invalid")
+	if item.ThreadID != "" && !validID(item.ThreadID) {
+		return invalid("inbox thread_id is invalid")
 	}
 	if item.ExecutionID != "" && !validID(item.ExecutionID) {
 		return invalid("inbox execution_id is invalid")
@@ -281,14 +305,14 @@ func (item InboxItem) validateNoQuestionProjection() error {
 	return nil
 }
 
-// TaskInboxResult is the task.inbox result.
-type TaskInboxResult struct {
+// ThreadInboxResult is the thread.inbox result.
+type ThreadInboxResult struct {
 	Items      []InboxItem `json:"items"`
 	NextCursor string      `json:"next_cursor,omitempty"`
 }
 
 // Validate checks every inbox item and the optional cursor bound.
-func (result TaskInboxResult) Validate() error {
+func (result ThreadInboxResult) Validate() error {
 	for _, item := range result.Items {
 		if err := item.Validate(); err != nil {
 			return err
@@ -301,7 +325,7 @@ func (result TaskInboxResult) Validate() error {
 }
 
 // inboxKinds is the inbox kind vocabulary.
-var inboxKinds = []string{"request", "waiting_task", "failed_task"}
+var inboxKinds = []string{"request", "waiting_thread", "failed_thread", "turn"}
 
 // validInboxKind reports whether kind is a declared inbox kind.
 func validInboxKind(kind string) bool {

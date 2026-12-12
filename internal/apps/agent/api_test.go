@@ -37,7 +37,7 @@
 //	func (OutcomeStatus) Valid() bool
 //
 //	type RunInput struct {
-//	    TaskID, ExecutionID string
+//	    ThreadID, ExecutionID string
 //	    TaskVersion uint64
 //	    Model string
 //	    Messages []Message
@@ -60,7 +60,7 @@
 //
 //	type Checkpoint struct {
 //	    Version int
-//	    TaskID, ExecutionID string
+//	    ThreadID, ExecutionID string
 //	    Messages []Message
 //	    Completed, InFlight, Uncertain []string
 //	    Usage Usage
@@ -88,9 +88,9 @@
 //	func (*Runtime) Run(context.Context, RunInput) (Outcome, error)
 //	func ValidCheckpointRef(string) bool
 //
-// Reserved tool names ("task.reply", "request.resolve", "role.escalate") are
-// refused even when allowlisted; "task.ask" is a runtime handoff and is never
-// forwarded to ToolPort. The task.ask input is a JSON object carrying
+// Reserved tool names ("thread.reply", "request.resolve", "role.escalate") are
+// refused even when allowlisted; "thread.ask" is a runtime handoff and is never
+// forwarded to ToolPort. The thread.ask input is a JSON object carrying
 // "checkpoint_ref", "question" and "assignee"; the invocation uses the input
 // task version as expected_version and a non-empty idempotency key. A
 // successful run requires a final "stop" response with non-empty content. Tool
@@ -227,7 +227,7 @@ func TestCheckpointValidationAndShape(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	valid := agent.Checkpoint{
 		Version:     agent.CheckpointVersion,
-		TaskID:      "tsk-1",
+		ThreadID:    "tsk-1",
 		ExecutionID: "exec-1",
 		Messages: []agent.Message{
 			{Role: "user", Content: "please continue"},
@@ -241,14 +241,14 @@ func TestCheckpointValidationAndShape(t *testing.T) {
 		t.Fatalf("valid checkpoint refused: %v", err)
 	}
 	invalid := []agent.Checkpoint{
-		{Version: 2, TaskID: "tsk-1", ExecutionID: "exec-1", Messages: valid.Messages, CreatedAt: now},
+		{Version: 2, ThreadID: "tsk-1", ExecutionID: "exec-1", Messages: valid.Messages, CreatedAt: now},
 		{Version: agent.CheckpointVersion, ExecutionID: "exec-1", Messages: valid.Messages, CreatedAt: now},
-		{Version: agent.CheckpointVersion, TaskID: "tsk-1", Messages: valid.Messages, CreatedAt: now},
-		{Version: agent.CheckpointVersion, TaskID: "tsk-1", ExecutionID: "exec-1", Messages: []agent.Message{{Role: "wizard", Content: "x"}}, CreatedAt: now},
-		{Version: agent.CheckpointVersion, TaskID: "tsk-1", ExecutionID: "exec-1", Messages: valid.Messages},
-		{Version: agent.CheckpointVersion, TaskID: "tsk-1", ExecutionID: "exec-1", Messages: valid.Messages, Completed: []string{""}, CreatedAt: now},
-		{Version: agent.CheckpointVersion, TaskID: "tsk-1", ExecutionID: "exec-1", Messages: valid.Messages, Completed: []string{"same"}, Uncertain: []string{"same"}, CreatedAt: now},
-		{Version: agent.CheckpointVersion, TaskID: "tsk-1", ExecutionID: "exec-1", Messages: valid.Messages, Usage: agent.Usage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 3}, CreatedAt: now},
+		{Version: agent.CheckpointVersion, ThreadID: "tsk-1", Messages: valid.Messages, CreatedAt: now},
+		{Version: agent.CheckpointVersion, ThreadID: "tsk-1", ExecutionID: "exec-1", Messages: []agent.Message{{Role: "wizard", Content: "x"}}, CreatedAt: now},
+		{Version: agent.CheckpointVersion, ThreadID: "tsk-1", ExecutionID: "exec-1", Messages: valid.Messages},
+		{Version: agent.CheckpointVersion, ThreadID: "tsk-1", ExecutionID: "exec-1", Messages: valid.Messages, Completed: []string{""}, CreatedAt: now},
+		{Version: agent.CheckpointVersion, ThreadID: "tsk-1", ExecutionID: "exec-1", Messages: valid.Messages, Completed: []string{"same"}, Uncertain: []string{"same"}, CreatedAt: now},
+		{Version: agent.CheckpointVersion, ThreadID: "tsk-1", ExecutionID: "exec-1", Messages: valid.Messages, Usage: agent.Usage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 3}, CreatedAt: now},
 	}
 	for index, checkpoint := range invalid {
 		if err := checkpoint.Validate(); err == nil {
@@ -270,7 +270,7 @@ func TestCheckpointValidationAndShape(t *testing.T) {
 
 func TestRunInputValidation(t *testing.T) {
 	valid := agent.RunInput{
-		TaskID:      "tsk-1",
+		ThreadID:    "tsk-1",
 		ExecutionID: "exec-1",
 		TaskVersion: 3,
 		Model:       "fixture-model",
@@ -282,21 +282,21 @@ func TestRunInputValidation(t *testing.T) {
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid RunInput refused: %v", err)
 	}
-	if err := (agent.RunInput{TaskID: "tsk-1", ExecutionID: "exec-1", Model: "m", Messages: valid.Messages, RestoreRef: "kodema-checkpoint/v1/ctx-1"}).Validate(); err != nil {
+	if err := (agent.RunInput{ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "m", Messages: valid.Messages, RestoreRef: "kodema-checkpoint/v1/ctx-1"}).Validate(); err != nil {
 		t.Fatalf("restoring RunInput refused: %v", err)
 	}
 	invalid := []agent.RunInput{
 		{ExecutionID: "exec-1", Model: "m", Messages: valid.Messages},
-		{TaskID: "tsk-1", Model: "m", Messages: valid.Messages},
-		{TaskID: "tsk-1", ExecutionID: "exec-1", Messages: valid.Messages},
-		{TaskID: "tsk-1", ExecutionID: "exec-1", Model: "m"},
-		{TaskID: "tsk-1", ExecutionID: "exec-1", Model: "m", Messages: []agent.Message{{Role: "wizard", Content: "x"}}},
-		{TaskID: "tsk-1", ExecutionID: "exec-1", Model: "m", Messages: valid.Messages, Tools: []string{"Repo.Read"}},
-		{TaskID: "tsk-1", ExecutionID: "exec-1", Model: "m", Messages: valid.Messages, Knowledge: []string{"/etc/passwd"}},
-		{TaskID: "tsk-1", ExecutionID: "exec-1", Model: "m", Messages: valid.Messages, Knowledge: []string{"../ctx"}},
-		{TaskID: "tsk-1", ExecutionID: "exec-1", Model: "m", Messages: valid.Messages, RestoreRef: "ctx-1"},
-		{TaskID: "tsk-1", ExecutionID: "exec-1", Model: "m", Messages: valid.Messages, Limits: agent.Limits{ModelCalls: -1}},
-		{TaskID: "tsk-1", ExecutionID: "exec-1", Model: "m", Messages: []agent.Message{{Role: "user", Content: "one"}, {Role: "user", Content: "two"}}, Limits: agent.Limits{Messages: 1}},
+		{ThreadID: "tsk-1", Model: "m", Messages: valid.Messages},
+		{ThreadID: "tsk-1", ExecutionID: "exec-1", Messages: valid.Messages},
+		{ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "m"},
+		{ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "m", Messages: []agent.Message{{Role: "wizard", Content: "x"}}},
+		{ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "m", Messages: valid.Messages, Tools: []string{"Repo.Read"}},
+		{ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "m", Messages: valid.Messages, Knowledge: []string{"/etc/passwd"}},
+		{ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "m", Messages: valid.Messages, Knowledge: []string{"../ctx"}},
+		{ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "m", Messages: valid.Messages, RestoreRef: "ctx-1"},
+		{ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "m", Messages: valid.Messages, Limits: agent.Limits{ModelCalls: -1}},
+		{ThreadID: "tsk-1", ExecutionID: "exec-1", Model: "m", Messages: []agent.Message{{Role: "user", Content: "one"}, {Role: "user", Content: "two"}}, Limits: agent.Limits{Messages: 1}},
 	}
 	for index, input := range invalid {
 		if err := input.Validate(); err == nil {
@@ -356,7 +356,7 @@ func TestRuntimeHasNoAutonomousAuthority(t *testing.T) {
 	// authority vocabulary may appear in its JSON shape.
 	payload, err := json.Marshal(agent.Checkpoint{
 		Version:     agent.CheckpointVersion,
-		TaskID:      "tsk-1",
+		ThreadID:    "tsk-1",
 		ExecutionID: "exec-1",
 		Messages:    []agent.Message{{Role: "user", Content: "continue"}},
 		CreatedAt:   time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),

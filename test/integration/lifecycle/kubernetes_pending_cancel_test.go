@@ -57,14 +57,14 @@ func TestKubernetesPendingCancellationCompletesCleanup(t *testing.T) {
 		}},
 	})
 	applied := applyPipeline(t, harness, "kubernetes-pending-cancel", document)
-	created := createAndStartTask(t, harness, harness.ProjectToken, api.TaskCreateAndStartRequest{
+	created := createAndStartTask(t, harness, harness.ProjectToken, api.ThreadCreateAndStartRequest{
 		ProjectID:  factory.ProjectID,
 		Title:      "pending cancellation cleanup",
 		PipelineID: applied.PipelineID,
 	}, "pending-cancel-create")
 	executionID := created.ExecutionID
 	if executionID == "" {
-		t.Fatalf("task.create_and_start returned an empty execution id: %+v", created)
+		t.Fatalf("thread.create_and_start returned an empty execution id: %+v", created)
 	}
 
 	// Require the Pending Job/pod observation before cancelling: a cancel that

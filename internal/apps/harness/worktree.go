@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -45,7 +46,10 @@ type GitWorktreeManager struct {
 	repoMu sync.Map // repo hash -> *sync.Mutex
 }
 
-var _ WorktreeManager = (*GitWorktreeManager)(nil)
+var (
+	_ WorktreeManager         = (*GitWorktreeManager)(nil)
+	_ ReadOnlyWorktreeManager = (*GitWorktreeManager)(nil)
+)
 
 // NewGitWorktreeManager validates configuration and creates the local mirror
 // and worktree parent directories.
@@ -139,15 +143,15 @@ func validateRemoteBaseURL(raw string) (string, error) {
 // Prepare ensures the project-scoped bare mirror is up to date and checks out
 // (or resumes) an isolated per-(repository, task) git worktree on
 // refs/heads/work/<task-id>.
-func (m *GitWorktreeManager) Prepare(ctx context.Context, repository, taskID, baseRef string) (WorktreeCheckout, error) {
+func (m *GitWorktreeManager) Prepare(ctx context.Context, repository, threadID, baseRef string) (WorktreeCheckout, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if !servicekit.ValidRepository(repository) {
 		return WorktreeCheckout{}, fmt.Errorf("repository %q is invalid", repository)
 	}
-	if !ValidSafePathSlug(taskID) {
-		return WorktreeCheckout{}, fmt.Errorf("task id %q is invalid for worktree", taskID)
+	if !ValidSafePathSlug(threadID) {
+		return WorktreeCheckout{}, fmt.Errorf("task id %q is invalid for worktree", threadID)
 	}
 	if baseRef == "" {
 		baseRef = DefaultBaseRef
@@ -159,7 +163,7 @@ func (m *GitWorktreeManager) Prepare(ctx context.Context, repository, taskID, ba
 	repoSlug := safeRepoSlug(repository)
 	mirrorPath := filepath.Join(m.reposDir, repoSlug+".git")
 	repoWorktreesDir := filepath.Join(m.worktreesDir, repoSlug)
-	worktreePath := filepath.Join(repoWorktreesDir, taskID)
+	worktreePath := filepath.Join(repoWorktreesDir, threadID)
 	if !isContainedPath(m.reposDir, mirrorPath) ||
 		!isContainedPath(m.worktreesDir, repoWorktreesDir) ||
 		!isContainedPath(repoWorktreesDir, worktreePath) {
@@ -172,7 +176,7 @@ func (m *GitWorktreeManager) Prepare(ctx context.Context, repository, taskID, ba
 		return WorktreeCheckout{}, err
 	}
 
-	branchShort := "work/" + taskID
+	branchShort := "work/" + threadID
 	branchRef := "refs/heads/" + branchShort
 
 	mu := m.mirrorLock(repoSlug)
@@ -190,7 +194,7 @@ func (m *GitWorktreeManager) Prepare(ctx context.Context, repository, taskID, ba
 	if m.worktreeHealthy(ctx, worktreePath, mirrorPath, branchRef) {
 		return WorktreeCheckout{
 			Repository:   repository,
-			TaskID:       taskID,
+			ThreadID:     threadID,
 			Branch:       branchRef,
 			WorktreePath: worktreePath,
 			BaseCommit:   baseCommit,
@@ -217,7 +221,7 @@ func (m *GitWorktreeManager) Prepare(ctx context.Context, repository, taskID, ba
 
 	return WorktreeCheckout{
 		Repository:   repository,
-		TaskID:       taskID,
+		ThreadID:     threadID,
 		Branch:       branchRef,
 		WorktreePath: worktreePath,
 		BaseCommit:   baseCommit,
@@ -233,15 +237,15 @@ func (m *GitWorktreeManager) CommitAndPush(ctx context.Context, checkout Worktre
 	if !servicekit.ValidRepository(checkout.Repository) {
 		return WorktreePushResult{}, fmt.Errorf("checkout repository %q is invalid", checkout.Repository)
 	}
-	if !ValidSafePathSlug(checkout.TaskID) {
-		return WorktreePushResult{}, fmt.Errorf("checkout task id %q is invalid", checkout.TaskID)
+	if !ValidSafePathSlug(checkout.ThreadID) {
+		return WorktreePushResult{}, fmt.Errorf("checkout task id %q is invalid", checkout.ThreadID)
 	}
-	expectedBranch := "refs/heads/work/" + checkout.TaskID
+	expectedBranch := "refs/heads/work/" + checkout.ThreadID
 	if checkout.Branch != expectedBranch {
 		return WorktreePushResult{}, fmt.Errorf("checkout branch %q does not match %q", checkout.Branch, expectedBranch)
 	}
 	repoSlug := safeRepoSlug(checkout.Repository)
-	expectedWorktree := filepath.Join(m.worktreesDir, repoSlug, checkout.TaskID)
+	expectedWorktree := filepath.Join(m.worktreesDir, repoSlug, checkout.ThreadID)
 	if !isContainedPath(m.worktreesDir, checkout.WorktreePath) || filepath.Clean(checkout.WorktreePath) != expectedWorktree {
 		return WorktreePushResult{}, fmt.Errorf("checkout worktree path escapes expected repository task worktree")
 	}
@@ -265,7 +269,7 @@ func (m *GitWorktreeManager) CommitAndPush(ctx context.Context, checkout Worktre
 		if _, err := m.require(ctx, checkout.WorktreePath, nil, nil, "add", "-A"); err != nil {
 			return WorktreePushResult{}, fmt.Errorf("stage task worktree changes: %w", err)
 		}
-		msg := sanitizeCommitMessage(commitMessage, "harness: apply changes for "+checkout.TaskID)
+		msg := sanitizeCommitMessage(commitMessage, "harness: apply changes for "+checkout.ThreadID)
 		commitEnv := []string{
 			"GIT_AUTHOR_NAME=" + m.authorName,
 			"GIT_AUTHOR_EMAIL=" + m.authorEmail,
@@ -341,17 +345,17 @@ func ParseGitDiffNumstat(output string) (filesChanged, linesAdded, linesDeleted 
 }
 
 // Remove deletes an isolated task worktree cleanly.
-func (m *GitWorktreeManager) Remove(ctx context.Context, repository, taskID string) error {
+func (m *GitWorktreeManager) Remove(ctx context.Context, repository, threadID string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if !servicekit.ValidRepository(repository) || !ValidSafePathSlug(taskID) {
+	if !servicekit.ValidRepository(repository) || !ValidSafePathSlug(threadID) {
 		return fmt.Errorf("invalid repository or task id")
 	}
 	repoSlug := safeRepoSlug(repository)
 	mirrorPath := filepath.Join(m.reposDir, repoSlug+".git")
 	repoWorktreesDir := filepath.Join(m.worktreesDir, repoSlug)
-	worktreePath := filepath.Join(repoWorktreesDir, taskID)
+	worktreePath := filepath.Join(repoWorktreesDir, threadID)
 	if !isContainedPath(m.reposDir, mirrorPath) ||
 		!isContainedPath(m.worktreesDir, repoWorktreesDir) ||
 		!isContainedPath(repoWorktreesDir, worktreePath) {
@@ -365,6 +369,137 @@ func (m *GitWorktreeManager) Remove(ctx context.Context, repository, taskID stri
 		_, _ = m.command(ctx, mirrorPath, nil, nil, "worktree", "prune")
 	}
 	return os.RemoveAll(worktreePath)
+}
+
+// ResolveRef refreshes the local bare mirror for repository and resolves ref
+// to an exact commit SHA without creating a writable worktree.
+func (m *GitWorktreeManager) ResolveRef(ctx context.Context, repository, ref string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !servicekit.ValidRepository(repository) {
+		return "", fmt.Errorf("repository %q is invalid", repository)
+	}
+	if strings.TrimSpace(ref) == "" {
+		ref = DefaultBaseRef
+	}
+	if !ValidGitRef(ref) {
+		return "", fmt.Errorf("git ref %q is invalid", ref)
+	}
+	repoSlug := safeRepoSlug(repository)
+	mirrorPath := filepath.Join(m.reposDir, repoSlug+".git")
+	if !isContainedPath(m.reposDir, mirrorPath) {
+		return "", fmt.Errorf("derived mirror path escapes state directory")
+	}
+	remoteURL := m.repositoryURL(repository)
+	env, remoteArgs, err := m.remoteEnvironment(remoteURL)
+	if err != nil {
+		return "", err
+	}
+
+	mu := m.mirrorLock(repoSlug)
+	mu.Lock()
+	defer mu.Unlock()
+
+	if err := m.ensureMirror(ctx, mirrorPath, remoteURL, env, remoteArgs); err != nil {
+		return "", err
+	}
+	return m.resolveMirrorRef(ctx, mirrorPath, ref)
+}
+
+// PrepareReadOnly materializes an ephemeral, detached read-only worktree
+// pinned to commitSHA, strictly isolated from any concurrent writer worktree.
+// Callers must invoke the returned ReadOnlyCheckout.Cleanup when the turn ends.
+func (m *GitWorktreeManager) PrepareReadOnly(ctx context.Context, repository, commitSHA, turnID string) (ReadOnlyCheckout, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !servicekit.ValidRepository(repository) {
+		return ReadOnlyCheckout{}, fmt.Errorf("repository %q is invalid", repository)
+	}
+	commitSHA = strings.TrimSpace(commitSHA)
+	if !ValidGitRef(commitSHA) {
+		return ReadOnlyCheckout{}, fmt.Errorf("pinned commit %q is invalid", commitSHA)
+	}
+	turnID = strings.TrimSpace(turnID)
+	if !ValidSafePathSlug(turnID) {
+		return ReadOnlyCheckout{}, fmt.Errorf("turn id %q is invalid for read-only checkout", turnID)
+	}
+
+	repoSlug := safeRepoSlug(repository)
+	mirrorPath := filepath.Join(m.reposDir, repoSlug+".git")
+	roRootDir := filepath.Join(m.worktreesDir, "_readonly")
+	roRepoDir := filepath.Join(roRootDir, repoSlug)
+	var suffixBytes [8]byte
+	if _, err := rand.Read(suffixBytes[:]); err != nil {
+		return ReadOnlyCheckout{}, fmt.Errorf("generate read-only checkout suffix: %w", err)
+	}
+	roDir := filepath.Join(roRepoDir, turnID+"-"+hex.EncodeToString(suffixBytes[:]))
+	if !isContainedPath(m.reposDir, mirrorPath) ||
+		!isContainedPath(m.worktreesDir, roRootDir) ||
+		!isContainedPath(roRootDir, roRepoDir) ||
+		!isContainedPath(roRepoDir, roDir) {
+		return ReadOnlyCheckout{}, fmt.Errorf("derived read-only checkout path escapes state directory")
+	}
+
+	remoteURL := m.repositoryURL(repository)
+	env, remoteArgs, err := m.remoteEnvironment(remoteURL)
+	if err != nil {
+		return ReadOnlyCheckout{}, err
+	}
+
+	mu := m.mirrorLock(repoSlug)
+	mu.Lock()
+	defer mu.Unlock()
+
+	var exactSHA string
+	if _, statErr := os.Stat(filepath.Join(mirrorPath, "HEAD")); statErr == nil {
+		if res, err := m.command(ctx, mirrorPath, nil, nil, "rev-parse", "--verify", commitSHA+"^{commit}"); err == nil && res.ExitCode == 0 {
+			exactSHA = strings.TrimSpace(string(res.Stdout))
+		}
+	}
+	if exactSHA == "" {
+		if err := m.ensureMirror(ctx, mirrorPath, remoteURL, env, remoteArgs); err != nil {
+			return ReadOnlyCheckout{}, err
+		}
+		resolved, err := m.resolveMirrorRef(ctx, mirrorPath, commitSHA)
+		if err != nil {
+			return ReadOnlyCheckout{}, fmt.Errorf("resolve pinned commit %q: %w", commitSHA, err)
+		}
+		exactSHA = resolved
+	}
+
+	if err := os.MkdirAll(roRepoDir, 0o700); err != nil {
+		return ReadOnlyCheckout{}, fmt.Errorf("create read-only checkouts directory: %w", err)
+	}
+	if _, err := m.require(ctx, mirrorPath, nil, nil, "worktree", "add", "--detach", roDir, exactSHA); err != nil {
+		_ = os.RemoveAll(roDir)
+		return ReadOnlyCheckout{}, fmt.Errorf("create detached read-only worktree at %s: %w", exactSHA, err)
+	}
+
+	var cleanupOnce sync.Once
+	cleanup := func() error {
+		var cleanErr error
+		cleanupOnce.Do(func() {
+			cleanCtx := context.Background()
+			mu := m.mirrorLock(repoSlug)
+			mu.Lock()
+			defer mu.Unlock()
+			if _, err := os.Stat(mirrorPath); err == nil {
+				_, _ = m.command(cleanCtx, mirrorPath, nil, nil, "worktree", "remove", "--force", roDir)
+				_, _ = m.command(cleanCtx, mirrorPath, nil, nil, "worktree", "prune")
+			}
+			cleanErr = os.RemoveAll(roDir)
+		})
+		return cleanErr
+	}
+
+	return ReadOnlyCheckout{
+		Repository: repository,
+		Commit:     exactSHA,
+		Dir:        roDir,
+		Cleanup:    cleanup,
+	}, nil
 }
 
 func (m *GitWorktreeManager) ensureMirror(ctx context.Context, mirrorPath, remoteURL string, env, remoteArgs []string) error {

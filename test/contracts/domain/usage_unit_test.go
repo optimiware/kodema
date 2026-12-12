@@ -67,8 +67,10 @@ func TestUsageUnitExecutionIdentityVectors(t *testing.T) {
 			}
 			want := map[string]any{
 				"principal_id":      "principal-1",
+				"thread_id":         nil,
 				"execution_id":      vector.want,
 				"action_id":         nil,
+				"turn_id":           nil,
 				"model":             "configured-model",
 				"upstream_model":    "upstream-model",
 				"outcome":           "succeeded",

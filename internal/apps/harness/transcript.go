@@ -2,26 +2,22 @@ package harness
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/optimiware/kodema/api"
-	"github.com/optimiware/kodema/internal/apps/kit/servicekit"
-	"github.com/optimiware/kodema/internal/fault"
 )
 
 const (
-	defaultWriteBackTimeout   = 15 * time.Second
-	maxCommentBodyBytes       = 4096
-	maxCommentConflictRetries = 3
+	defaultWriteBackTimeout = 15 * time.Second
+	maxCommentBodyBytes     = 4096
+
+	// MaxTranscriptSteps caps the number of structured tool/progress steps
+	// retained in a persisted TurnTranscript.
+	MaxTranscriptSteps = 200
 
 	// Turn status values recorded in TurnTranscript.
 	TurnStatusCompleted      = "completed"
@@ -29,38 +25,58 @@ const (
 	TurnStatusBudgetExceeded = "budget_exceeded"
 )
 
+// TranscriptStep records one secret-redacted tool or progress step observed
+// during a harness turn.
+type TranscriptStep struct {
+	Seq    int    `json:"seq"`
+	Phase  string `json:"phase"` // "tool_use" | "tool_result" | "progress" | "error"
+	Tool   string `json:"tool,omitempty"`
+	ToolID string `json:"tool_id,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	Status string `json:"status,omitempty"` // "running" | "ok" | "error"
+	TS     string `json:"ts,omitempty"`     // RFC3339 timestamp
+}
+
 // TurnTranscript is the structured, secret-redacted JSON transcript artifact
 // persisted in project KV after every harness turn finishes.
 type TurnTranscript struct {
-	Driver      string   `json:"driver,omitempty"`
-	Mode        string   `json:"mode"`
-	SessionID   string   `json:"session_id,omitempty"`
-	ExecutionID string   `json:"execution_id,omitempty"`
-	ActionID    string   `json:"action_id,omitempty"`
-	TaskID      string   `json:"task_id,omitempty"`
-	Prompt      string   `json:"prompt"`
-	Response    string   `json:"response,omitempty"`
-	ToolSummary []string `json:"tool_summary,omitempty"`
-	Branch      string   `json:"branch,omitempty"`
-	Candidate   string   `json:"candidate,omitempty"`
-	Status      string   `json:"status"`
-	Error       string   `json:"error,omitempty"`
-	RecordedAt  string   `json:"recorded_at,omitempty"`
+	Driver       string           `json:"driver,omitempty"`
+	Mode         string           `json:"mode"`
+	SessionID    string           `json:"session_id,omitempty"`
+	ExecutionID  string           `json:"execution_id,omitempty"`
+	ActionID     string           `json:"action_id,omitempty"`
+	ThreadID     string           `json:"thread_id,omitempty"`
+	Prompt       string           `json:"prompt"`
+	Response     string           `json:"response,omitempty"`
+	ToolSummary  []string         `json:"tool_summary,omitempty"`
+	Branch       string           `json:"branch,omitempty"`
+	Candidate    string           `json:"candidate,omitempty"`
+	Status       string           `json:"status"`
+	Error        string           `json:"error,omitempty"`
+	DurationMs   int64            `json:"duration_ms,omitempty"`
+	ToolCount    int              `json:"tool_count,omitempty"`
+	CommandCount int              `json:"command_count,omitempty"`
+	Steps        []TranscriptStep `json:"steps,omitempty"`
+	RecordedAt   string           `json:"recorded_at,omitempty"`
 }
 
 type transcriptInput struct {
-	ExecutionID string
-	ActionID    string
-	TaskID      string
-	Mode        Mode
-	SessionID   string
-	Prompt      string
-	Response    string
-	ToolSummary []string
-	Branch      string
-	Candidate   string
-	Status      string
-	ErrorText   string
+	ExecutionID  string
+	ActionID     string
+	ThreadID     string
+	Mode         Mode
+	SessionID    string
+	Prompt       string
+	Response     string
+	ToolSummary  []string
+	Branch       string
+	Candidate    string
+	Status       string
+	ErrorText    string
+	DurationMs   int64
+	ToolCount    int
+	CommandCount int
+	Steps        []TranscriptStep
 }
 
 const (
@@ -173,26 +189,63 @@ func RedactSlice(items []string) []string {
 	return out
 }
 
-func (a *Adapter) recordTurnTranscriptAndComment(ctx context.Context, in transcriptInput) string {
+func redactTranscriptSteps(steps []TranscriptStep) []TranscriptStep {
+	if len(steps) == 0 {
+		return nil
+	}
+	n := min(len(steps), MaxTranscriptSteps)
+	out := make([]TranscriptStep, n)
+	for i := 0; i < n; i++ {
+		s := steps[i]
+		out[i] = TranscriptStep{
+			Seq:    s.Seq,
+			Phase:  strings.TrimSpace(RedactSecrets(sanitizeThreadText(s.Phase))),
+			Tool:   strings.TrimSpace(RedactSecrets(sanitizeThreadText(s.Tool))),
+			ToolID: strings.TrimSpace(RedactSecrets(sanitizeThreadText(s.ToolID))),
+			Detail: truncateUTF8WithEllipsis(
+				strings.TrimSpace(RedactSecrets(sanitizeThreadText(s.Detail))),
+				MaxActivityBodyBytes,
+				threadMemoryEllipsisSuffix,
+			),
+			Status: strings.TrimSpace(RedactSecrets(sanitizeThreadText(s.Status))),
+			TS:     strings.TrimSpace(RedactSecrets(sanitizeThreadText(s.TS))),
+		}
+	}
+	return out
+}
+
+func buildTranscript(driver string, recordedAt time.Time, in transcriptInput) TurnTranscript {
+	return TurnTranscript{
+		Driver:       driver,
+		Mode:         string(in.Mode),
+		SessionID:    RedactSecrets(in.SessionID),
+		ExecutionID:  RedactSecrets(in.ExecutionID),
+		ActionID:     RedactSecrets(in.ActionID),
+		ThreadID:     RedactSecrets(in.ThreadID),
+		Prompt:       RedactSecrets(in.Prompt),
+		Response:     RedactSecrets(in.Response),
+		ToolSummary:  RedactSlice(in.ToolSummary),
+		Branch:       RedactSecrets(in.Branch),
+		Candidate:    RedactSecrets(in.Candidate),
+		Status:       in.Status,
+		Error:        RedactSecrets(in.ErrorText),
+		DurationMs:   max(int64(0), in.DurationMs),
+		ToolCount:    max(0, in.ToolCount),
+		CommandCount: max(0, in.CommandCount),
+		Steps:        redactTranscriptSteps(in.Steps),
+		RecordedAt:   recordedAt.UTC().Format(time.RFC3339),
+	}
+}
+
+// recordTurnTranscript stores the secret-redacted JSON transcript artifact in
+// project KV and returns its canonical KV key. Conversation visibility is
+// published exclusively through #140 live thread frames (no duplicate
+// thread.comment dual-writing).
+func (a *Adapter) recordTurnTranscript(ctx context.Context, in transcriptInput) string {
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultWriteBackTimeout)
 	defer cancel()
 
-	transcript := TurnTranscript{
-		Driver:      a.driver.Name(),
-		Mode:        string(in.Mode),
-		SessionID:   RedactSecrets(in.SessionID),
-		ExecutionID: in.ExecutionID,
-		ActionID:    in.ActionID,
-		TaskID:      in.TaskID,
-		Prompt:      RedactSecrets(in.Prompt),
-		Response:    RedactSecrets(in.Response),
-		ToolSummary: RedactSlice(in.ToolSummary),
-		Branch:      RedactSecrets(in.Branch),
-		Candidate:   RedactSecrets(in.Candidate),
-		Status:      in.Status,
-		Error:       RedactSecrets(in.ErrorText),
-		RecordedAt:  a.clock.Now().UTC().Format(time.RFC3339),
-	}
+	transcript := buildTranscript(a.driver.Name(), a.clock.Now(), in)
 
 	var transcriptKey string
 	encoded, err := json.Marshal(transcript)
@@ -201,7 +254,7 @@ func (a *Adapter) recordTurnTranscriptAndComment(ctx context.Context, in transcr
 			"driver", a.driver.Name(),
 			"execution_id", in.ExecutionID,
 			"action_id", in.ActionID,
-			"task_id", in.TaskID,
+			"thread_id", in.ThreadID,
 			"status", in.Status,
 			"error", err,
 		)
@@ -212,7 +265,7 @@ func (a *Adapter) recordTurnTranscriptAndComment(ctx context.Context, in transcr
 				"driver", a.driver.Name(),
 				"execution_id", in.ExecutionID,
 				"action_id", in.ActionID,
-				"task_id", in.TaskID,
+				"thread_id", in.ThreadID,
 				"status", in.Status,
 				"error", kvErr,
 			)
@@ -221,27 +274,14 @@ func (a *Adapter) recordTurnTranscriptAndComment(ctx context.Context, in transcr
 		}
 	}
 
-	if strings.TrimSpace(in.TaskID) == "" {
-		return transcriptKey
-	}
-
-	commentBody := formatTurnComment(in.Mode, in.Status, transcript.Response, transcript.Error)
-	var refs []string
-	if transcriptKey != "" {
-		refs = append(refs, "kv://"+transcriptKey)
-	}
-	if transcript.Branch != "" {
-		refs = append(refs, "branch://"+transcript.Branch)
-	}
-	if transcript.Candidate != "" {
-		refs = append(refs, "commit://"+transcript.Candidate)
-	}
-
-	a.postTaskCommentBestEffort(writeCtx, in.TaskID, in.ExecutionID, in.ActionID, in.Status, commentBody, refs)
 	return transcriptKey
 }
 
-func formatTurnComment(mode Mode, status, redactedResponse, redactedErr string) string {
+func formatTurnComment(mode Mode, status, redactedErr string) string {
+	prefix := ""
+	if strings.TrimSpace(string(mode)) != "" {
+		prefix = fmt.Sprintf("[%s] ", mode)
+	}
 	var body string
 	switch status {
 	case TurnStatusBudgetExceeded:
@@ -249,90 +289,13 @@ func formatTurnComment(mode Mode, status, redactedResponse, redactedErr string) 
 		if detail == "" {
 			detail = "LLM budget exceeded"
 		}
-		body = fmt.Sprintf("[%s] Turn stopped (budget_exceeded): %s", mode, detail)
-	case TurnStatusFailed:
+		body = fmt.Sprintf("%sTurn stopped (budget_exceeded): %s", prefix, detail)
+	default:
 		detail := strings.TrimSpace(redactedErr)
 		if detail == "" {
 			detail = "unknown error"
 		}
-		body = fmt.Sprintf("[%s] Turn failed: %s", mode, detail)
-	default:
-		resp := strings.TrimSpace(redactedResponse)
-		if mode == ModeChat {
-			if resp == "" {
-				resp = "(no textual response returned)"
-			}
-			body = resp
-		} else {
-			if resp == "" {
-				body = fmt.Sprintf("[%s] Turn completed.", mode)
-			} else {
-				body = fmt.Sprintf("[%s] %s", mode, resp)
-			}
-		}
+		body = fmt.Sprintf("%sTurn failed: %s", prefix, detail)
 	}
 	return truncateString(body, maxCommentBodyBytes)
-}
-
-func (a *Adapter) postTaskCommentBestEffort(
-	ctx context.Context,
-	taskID, executionID, actionID, status, body string,
-	references []string,
-) {
-	if strings.TrimSpace(taskID) == "" || strings.TrimSpace(body) == "" {
-		return
-	}
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s-comment:%s:%s:%s", a.driver.Name(), executionID, actionID, status)))
-	idemKey := "harness-comment:" + hex.EncodeToString(sum[:])[:32]
-
-	for attempt := 0; attempt <= maxCommentConflictRetries; attempt++ {
-		taskView, readErr := a.readTask(ctx, taskID)
-		if readErr != nil {
-			a.logger.Warn("harness best-effort task.read for comment failed",
-				"driver", a.driver.Name(),
-				"execution_id", executionID,
-				"action_id", actionID,
-				"task_id", taskID,
-				"attempt", attempt+1,
-				"error", readErr,
-			)
-			return
-		}
-		var expected *uint64
-		if taskView.ContentVersion > 0 {
-			v := taskView.ContentVersion
-			expected = &v
-		}
-		_, commentErr := servicekit.InvokePublicOperation(ctx, a.handler, OperationTaskComment, api.TaskCommentRequest{
-			TaskID:     taskID,
-			Body:       body,
-			References: references,
-		}, expected, idemKey)
-		if commentErr == nil {
-			return
-		}
-		if attempt < maxCommentConflictRetries && isVersionConflict(commentErr) {
-			continue
-		}
-		a.logger.Warn("harness best-effort task.comment failed",
-			"driver", a.driver.Name(),
-			"execution_id", executionID,
-			"action_id", actionID,
-			"task_id", taskID,
-			"attempt", attempt+1,
-			"error", commentErr,
-		)
-		return
-	}
-}
-
-func isVersionConflict(err error) bool {
-	var publicErr *api.Error
-	if errors.As(err, &publicErr) && publicErr.Code == api.CodeVersionConflict {
-		return true
-	}
-	if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
-		return true
-	}
-	return false
 }

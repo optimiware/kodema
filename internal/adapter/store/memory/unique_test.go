@@ -121,7 +121,11 @@ func TestUniqueRulesAreDerivedFromTheDeclaredSchema(t *testing.T) {
 			}
 			_, found := derived[index.Name]
 			if index.Predicate != "" {
-				if found {
+				if index.Name == "turns_running_lane" || index.Name == "threads_open_topic" {
+					if !found {
+						t.Errorf("mirrored partial unique index %s is not enforced", index.Name)
+					}
+				} else if found {
 					t.Errorf("partial unique index %s must not be enforced", index.Name)
 				}
 				partial = append(partial, index.Name)
@@ -142,15 +146,16 @@ func TestUniqueRulesAreDerivedFromTheDeclaredSchema(t *testing.T) {
 		"approval_decisions_scope_action", "kv_objects_scope_key",
 		"memberships_scope_principal", "pipelines_scope_name", "projects_tenant_name",
 		"resource_bindings_scope_resource_service", "secrets_scope_name", "services_scope_name",
+		"thread_deliveries_room_frame", "turns_frame_service",
 	}
 	wantPublication := []string{"events_publish_sequence", "receipts_identity"}
 	wantImplied := []string{
 		"actions_scope_id", "approval_decisions_scope_id", "content_records_scope_id", "event_consumptions_scope_id",
 		"executions_scope_id", "kv_objects_scope_id", "model_usage_scope_id", "pipelines_scope_id",
 		"projects_tenant_id", "resource_bindings_scope_id", "resources_scope_id",
-		"services_tenant_id", "tasks_scope_id",
+		"services_tenant_id", "thread_deliveries_scope_id", "thread_handoffs_scope_id", "threads_scope_id", "turns_scope_id",
 	}
-	wantPartial := []string{"actions_one_running", "receipts_resource_report_dedupe"}
+	wantPartial := []string{"actions_one_running", "receipts_resource_report_dedupe", "threads_open_topic", "turns_running_lane"}
 	if !slices.Equal(checked, wantChecked) {
 		t.Errorf("rules checked per write = %v; want %v", checked, wantChecked)
 	}
@@ -173,7 +178,7 @@ func TestUniqueDuplicatePipelineNameIsRefusedAndWritesNothing(t *testing.T) {
 	record := defaultReceipt(t)
 	_, err := s.Execute(context.Background(), scope, store.Unit{
 		Writes: []store.Write{
-			insertWrite("tasks", testTaskID, taskValues(1, "open")),
+			insertWrite("threads", testThreadID, taskValues(1, "open")),
 			insertWrite("pipelines", "pipeline-b", pipelineNamed("build")),
 		},
 		Receipt: &record,
@@ -183,7 +188,7 @@ func TestUniqueDuplicatePipelineNameIsRefusedAndWritesNothing(t *testing.T) {
 	assertUniqueViolation(t, err, "pipelines_scope_name", "build", "pipeline-a", "pipeline-b")
 
 	assertAbsent(t, s, scope, "pipelines", "pipeline-b")
-	assertAbsent(t, s, scope, "tasks", testTaskID)
+	assertAbsent(t, s, scope, "threads", testThreadID)
 	if _, found := s.Receipt(record.Key); found {
 		t.Error("a refused unit left its receipt behind")
 	}

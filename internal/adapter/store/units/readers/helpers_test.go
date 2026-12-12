@@ -14,8 +14,8 @@ import (
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
@@ -126,17 +126,17 @@ func (counter *receiptCounter) next(scope tenancy.Scope, principal id.PrincipalI
 
 // startedTask writes one open task with a nested queued execution through the
 // real work adapter. It returns the task and execution identities.
-func startedTask(t *testing.T, adapters *work.Task, pipelines *work.Pipelines, receipts *receiptCounter, scope tenancy.Scope) (id.TaskID, id.ExecutionID) {
+func startedTask(t *testing.T, adapters *work.Task, pipelines *work.Pipelines, receipts *receiptCounter, scope tenancy.Scope) (id.ThreadID, id.ExecutionID) {
 	t.Helper()
 	definitionValue, err := pipelines.Get(context.Background(), scope, testPipeline)
 	if err != nil {
 		t.Fatalf("read seeded pipeline: %v", err)
 	}
-	taskID := id.TaskID(testTask + "-" + string(scope.ProjectID))
+	threadID := id.ThreadID(testTask + "-" + string(scope.ProjectID))
 	executionID := id.ExecutionID(testExecution + "-" + string(scope.ProjectID))
 	snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
-		YAML:   definitionValue.YAML,
-		TaskID: taskID,
+		YAML:     definitionValue.YAML,
+		ThreadID: threadID,
 	})
 	if err != nil {
 		t.Fatalf("snapshot: %v", err)
@@ -149,18 +149,18 @@ func startedTask(t *testing.T, adapters *work.Task, pipelines *work.Pipelines, r
 		Timeout:   time.Minute,
 		Container: &container,
 	}}
-	record := receipts.next(scope, testPrincipal, "task.create_and_start", "create-"+string(scope.ProjectID))
-	created, err := adapters.Create(context.Background(), task.CreateUnit{
+	record := receipts.next(scope, testPrincipal, "thread.create_and_start", "create-"+string(scope.ProjectID))
+	created, err := adapters.Create(context.Background(), thread.CreateUnit{
 		Owner:            scope,
-		TaskID:           taskID,
+		ThreadID:         threadID,
 		Title:            "Fix the build",
 		SelectedPipeline: testPipeline,
 		Initiator:        testPrincipal,
 		At:               testNow,
 		Receipt:          record,
-		Start: &task.StartUnit{
+		Start: &thread.StartUnit{
 			Owner:                   scope,
-			TaskID:                  taskID,
+			ThreadID:                threadID,
 			PipelineID:              testPipeline,
 			ExpectedPipelineVersion: 1,
 			Snapshot:                snapshot,
@@ -174,7 +174,7 @@ func startedTask(t *testing.T, adapters *work.Task, pipelines *work.Pipelines, r
 	if err != nil {
 		t.Fatalf("create-and-start task: %v", err)
 	}
-	return created.TaskID, created.ExecutionID
+	return created.ThreadID, created.ExecutionID
 }
 
 // isClass reports whether err carries the given fault class.

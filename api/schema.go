@@ -99,11 +99,43 @@ var inputSelectionBranches = map[string][]string{
 	"kv.put":         {"text", "data_base64"},
 }
 
+// schemaProjector projects Go types into JSON Schema objects. When components
+// is non-nil, named structs are registered once under components[name] and
+// referenced via {"$ref": "#/components/schemas/" + name}; when components is
+// nil, every type is expanded inline for MCP tools/list schemas.
+type schemaProjector struct {
+	components map[string]map[string]any
+	visiting   map[reflect.Type]bool
+}
+
+var (
+	schemaTimeType       = reflect.TypeOf(time.Time{})
+	schemaRawMessageType = reflect.TypeOf(json.RawMessage(nil))
+)
+
+// newComponentSchemaProjector builds a projector that emits reusable
+// #/components/schemas/<TypeName> references for named struct types.
+func newComponentSchemaProjector() *schemaProjector {
+	return &schemaProjector{
+		components: make(map[string]map[string]any),
+		visiting:   make(map[reflect.Type]bool),
+	}
+}
+
 // schemaForType projects one Go type into a JSON Schema object. Nested declared
 // structs become strict objects; typed maps (for example map[string]string
 // task and resource binding metadata, inputs, and outputs) advertise their
 // value schema via additionalProperties; raw JSON remains an opaque object.
 func schemaForType(typ reflect.Type, seen map[reflect.Type]bool) map[string]any {
+	if seen == nil {
+		seen = make(map[reflect.Type]bool)
+	}
+	return (&schemaProjector{visiting: seen}).projectType(typ)
+}
+
+// projectType projects one Go type, returning a $ref when component mode is
+// active and typ is a named struct.
+func (p *schemaProjector) projectType(typ reflect.Type) map[string]any {
 	if typ == nil {
 		return map[string]any{"type": "object"}
 	}
@@ -111,57 +143,35 @@ func schemaForType(typ reflect.Type, seen map[reflect.Type]bool) map[string]any 
 	if typ == nil {
 		return map[string]any{"type": "object"}
 	}
-	if typ == reflect.TypeOf(time.Time{}) {
+	if typ == schemaTimeType {
 		return map[string]any{"type": "string", "format": "date-time"}
 	}
-	if typ == reflect.TypeOf(json.RawMessage(nil)) {
+	if typ == schemaRawMessageType {
 		return map[string]any{"type": "object"}
 	}
 	if typ.Kind() == reflect.Slice && typ.Elem().Kind() == reflect.Uint8 {
 		return map[string]any{"type": "string", "format": "byte"}
 	}
-	if seen[typ] {
+	if typ.Kind() == reflect.Struct && p.components != nil && typ.Name() != "" {
+		return p.refStruct(typ)
+	}
+	if p.visiting[typ] {
 		return map[string]any{"type": "object"}
 	}
 	switch typ.Kind() {
 	case reflect.Struct:
-		seen[typ] = true
-		defer delete(seen, typ)
-		properties := make(map[string]any)
-		required := make([]string, 0, typ.NumField())
-		for index := 0; index < typ.NumField(); index++ {
-			field := typ.Field(index)
-			if !field.IsExported() {
-				continue
-			}
-			name, omitempty, ok := schemaJSONName(field)
-			if !ok {
-				continue
-			}
-			properties[name] = schemaForField(field, seen)
-			if !omitempty {
-				required = append(required, name)
-			}
-		}
-		schema := map[string]any{
-			"type":                 "object",
-			"additionalProperties": false,
-			"properties":           properties,
-		}
-		if len(required) > 0 {
-			sort.Strings(required)
-			schema["required"] = required
-		}
-		return schema
+		p.visiting[typ] = true
+		defer delete(p.visiting, typ)
+		return p.projectStruct(typ)
 	case reflect.Slice:
-		return map[string]any{"type": "array", "items": schemaForType(typ.Elem(), seen)}
+		return map[string]any{"type": "array", "items": p.projectType(typ.Elem())}
 	case reflect.Map:
 		if typ.Elem().Kind() == reflect.Interface {
 			return map[string]any{"type": "object"}
 		}
 		return map[string]any{
 			"type":                 "object",
-			"additionalProperties": schemaForType(typ.Elem(), seen),
+			"additionalProperties": p.projectType(typ.Elem()),
 		}
 	case reflect.String:
 		return map[string]any{"type": "string"}
@@ -177,10 +187,59 @@ func schemaForType(typ reflect.Type, seen map[reflect.Type]bool) map[string]any 
 	}
 }
 
-// schemaForField projects one struct field and applies its bound tag.
-func schemaForField(field reflect.StructField, seen map[reflect.Type]bool) map[string]any {
-	schema := schemaForType(field.Type, seen)
-	switch field.Tag.Get("schema") {
+// refStruct registers a named struct in components and returns a $ref to it.
+func (p *schemaProjector) refStruct(typ reflect.Type) map[string]any {
+	name := typ.Name()
+	if _, exists := p.components[name]; !exists {
+		// Reserve the entry before recursing so self-referential structs emit a
+		// valid $ref instead of recursing indefinitely.
+		p.components[name] = nil
+		p.components[name] = p.projectStruct(typ)
+	}
+	return map[string]any{"$ref": "#/components/schemas/" + name}
+}
+
+// projectStruct builds the strict object schema of a struct type.
+func (p *schemaProjector) projectStruct(typ reflect.Type) map[string]any {
+	properties := make(map[string]any)
+	required := make([]string, 0, typ.NumField())
+	for index := 0; index < typ.NumField(); index++ {
+		field := typ.Field(index)
+		if !field.IsExported() {
+			continue
+		}
+		name, omitempty, ok := schemaJSONName(field)
+		if !ok {
+			continue
+		}
+		properties[name] = p.projectField(field)
+		if !omitempty {
+			required = append(required, name)
+		}
+	}
+	schema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties":           properties,
+	}
+	if len(required) > 0 {
+		sort.Strings(required)
+		schema["required"] = required
+	}
+	return schema
+}
+
+// projectField projects one struct field and applies its bound tag.
+func (p *schemaProjector) projectField(field reflect.StructField) map[string]any {
+	schema := p.projectType(field.Type)
+	applyFieldSchemaTag(schema, field.Tag.Get("schema"))
+	return schema
+}
+
+// applyFieldSchemaTag attaches declared field-level bounds from the `schema`
+// struct tag.
+func applyFieldSchemaTag(schema map[string]any, tag string) {
+	switch tag {
 	case "id":
 		schema["minLength"] = 1
 		schema["maxLength"] = maxIDLength
@@ -218,7 +277,6 @@ func schemaForField(field reflect.StructField, seen map[reflect.Type]bool) map[s
 		schema["maxLength"] = KVKeyLength
 		schema["pattern"] = "^kv:sha256:[0-9a-f]{64}$"
 	}
-	return schema
 }
 
 // indirectSchemaType strips pointer indirection.

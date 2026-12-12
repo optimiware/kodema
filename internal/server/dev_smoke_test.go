@@ -19,7 +19,7 @@ const smokePipeline = `actions:
   - name: inspect
     image: ` + smokeImage + `
     commands:
-      - echo "plain task-free work completed"
+      - echo "plain thread-free work completed"
 `
 
 func TestDevelopmentCompositionBootstrapToFirstTask(t *testing.T) {
@@ -64,14 +64,14 @@ func TestDevelopmentCompositionBootstrapToFirstTask(t *testing.T) {
 
 	// Task creation and start through the REST edge.
 	recorder, result, publicError = restCall(t, handler, http.MethodPost,
-		"/api/v1/projects/project-1/tasks/create-and-start", projectToken,
-		api.TaskCreateAndStartRequest{Title: "smoke", PipelineID: applied.PipelineID}, nil, "task-start-1")
+		"/api/v1/projects/project-1/threads/create-and-start", projectToken,
+		api.ThreadCreateAndStartRequest{Title: "smoke", PipelineID: applied.PipelineID}, nil, "task-start-1")
 	if recorder.Code != api.HTTPStatusSuccess {
-		t.Fatalf("task.create_and_start status=%d error=%+v", recorder.Code, publicError)
+		t.Fatalf("thread.create_and_start status=%d error=%+v", recorder.Code, publicError)
 	}
-	started := decodeBody[api.TaskCreateAndStartResult](t, result)
-	if started.TaskID == "" || started.ExecutionID == "" {
-		t.Fatalf("task.create_and_start result = %+v", started)
+	started := decodeBody[api.ThreadCreateAndStartResult](t, result)
+	if started.ThreadID == "" || started.ExecutionID == "" {
+		t.Fatalf("thread.create_and_start result = %+v", started)
 	}
 
 	// The Kernel reconcile loop drives the queued execution with the fake

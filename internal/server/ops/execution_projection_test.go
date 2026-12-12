@@ -164,7 +164,7 @@ func TestExecutionInspectHandlerFailsClosedThroughMapper(t *testing.T) {
 	}
 }
 
-// TestInspectResultOmitsEmptyPipelineIdentity pins the task-free inline
+// TestInspectResultOmitsEmptyPipelineIdentity pins the thread-free inline
 // projection: an execution with no pipeline identity validates and encodes
 // without a pipeline_id member rather than fabricating one. A stored-pipeline
 // execution keeps the present member.

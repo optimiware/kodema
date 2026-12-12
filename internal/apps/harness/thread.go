@@ -30,6 +30,10 @@ const (
 	// metadata overhead.
 	MaxDeltaChunkBytes = 6 << 10
 
+	// MaxActivityBodyBytes caps one ephemeral live activity body preview at
+	// 2 KiB, safely below api.ThreadMaxLiveBytes (8 KiB).
+	MaxActivityBodyBytes = 2 << 10
+
 	threadMemoryHeader         = "## Live Thread Room Context\n\n"
 	threadBodyTruncatedSuffix  = "\n... [truncated]"
 	threadMemoryEllipsisSuffix = "..."
@@ -67,47 +71,51 @@ func FrameAddressesService(frame api.ThreadFrame, serviceID string) bool {
 }
 
 // ShouldIncludeInMemory reports whether frame belongs to the shared durable
-// room working memory replayed when a harness agent wakes up for a turn.
+// room working memory replayed when a harness agent starts a governed turn.
+//
+// Explicit trigger model: idle harnesses never wake or execute ungoverned turns
+// from arbitrary live thread frames; turns are always triggered by an admitted
+// Kodema execution/request action in the service inbox, and live thread frames
+// only supply working memory and mid-turn control intents (/steer, /pause).
 func ShouldIncludeInMemory(frame api.ThreadFrame) bool {
 	return api.ValidThreadKind(frame.Kind)
 }
 
-// ShouldWakeOnFrame implements the quiet-by-default wake policy for live
-// thread rooms:
-//   - chat frames are ignored unless they explicitly address serviceID;
-//   - prompt frames wake serviceID when untargeted (empty Mentions) or when
-//     they explicitly address serviceID;
-//   - agent, diff, ci, and decision frames never wake the agent (preventing
-//     agent-to-agent infinite loops);
-//   - self-authored frames ("service/"+serviceID) never wake the agent.
-func ShouldWakeOnFrame(frame api.ThreadFrame, serviceID string) bool {
-	id := normalizeServiceID(serviceID)
-	if id == "" || isSelfAuthoredFrame(frame, id) {
-		return false
-	}
-	switch frame.Kind {
-	case api.ThreadKindChat:
-		return FrameAddressesService(frame, id)
-	case api.ThreadKindPrompt:
-		return len(frame.Mentions) == 0 || FrameAddressesService(frame, id)
-	default:
-		return false
-	}
+// ClassifyControlIntent inspects a frame for a server-authorized control
+// directive targeted specifically at serviceID.
+//
+// Security invariant: untrusted meta.intent, author prefixes, body text, quoted
+// commands, and mentions are NEVER control authorization. Only server-emitted
+// system control projections (author=="system", meta.system_event=="turn.control",
+// explicit meta.control_target=="service/<serviceID>", and non-empty
+// meta.control_turn_id) are recognized. All untrusted, untargeted, ambiguous,
+// or non-system frames return IntentNone.
+func ClassifyControlIntent(frame api.ThreadFrame, serviceID string) (ControlIntent, string) {
+	return ClassifyControlIntentForTurn(frame, serviceID, "")
 }
 
-// ClassifyControlIntent inspects a prompt frame addressed to serviceID (either
-// untargeted or explicitly addressing serviceID, excluding self-authored
-// frames) and extracts a mid-turn control intent ("steer" or "pause") along
-// with the trimmed directive body.
-func ClassifyControlIntent(frame api.ThreadFrame, serviceID string) (ControlIntent, string) {
-	if frame.Kind != api.ThreadKindPrompt {
-		return IntentNone, ""
-	}
+// ClassifyControlIntentForTurn behaves like ClassifyControlIntent and, when
+// expectedTurnID is non-empty, additionally requires meta.control_turn_id to
+// match expectedTurnID so stale directives targeting another turn are ignored.
+func ClassifyControlIntentForTurn(frame api.ThreadFrame, serviceID, expectedTurnID string) (ControlIntent, string) {
 	id := normalizeServiceID(serviceID)
 	if id == "" || isSelfAuthoredFrame(frame, id) {
 		return IntentNone, ""
 	}
-	if len(frame.Mentions) > 0 && !FrameAddressesService(frame, id) {
+	if strings.TrimSpace(frame.Author) != "system" {
+		return IntentNone, ""
+	}
+	if strings.TrimSpace(frame.Meta["system_event"]) != "turn.control" {
+		return IntentNone, ""
+	}
+	if strings.TrimSpace(frame.Meta["control_target"]) != "service/"+id {
+		return IntentNone, ""
+	}
+	controlTurnID := strings.TrimSpace(frame.Meta["control_turn_id"])
+	if controlTurnID == "" {
+		return IntentNone, ""
+	}
+	if expected := strings.TrimSpace(expectedTurnID); expected != "" && controlTurnID != expected {
 		return IntentNone, ""
 	}
 	switch strings.ToLower(strings.TrimSpace(frame.Meta["intent"])) {
@@ -394,6 +402,61 @@ func (c *DeltaCoalescer) drainAndPublish(ctx context.Context) error {
 	return firstErr
 }
 
+// ActivityFrameInput carries the structured live activity fields emitted for
+// tool calls, tool results, progress milestones, and stream errors during a
+// harness turn.
+type ActivityFrameInput struct {
+	ExecutionID string
+	ActionID    string
+	Mode        Mode
+	Phase       string
+	Tool        string
+	ToolID      string
+	Status      string
+	Seq         int
+	Detail      string
+}
+
+// BuildActivityRequest constructs a secret-redacted, bounded, wire-valid
+// ephemeral live activity publish request for a harness turn.
+func BuildActivityRequest(in ActivityFrameInput) api.ThreadPublishRequest {
+	meta := make(map[string]string, 8)
+	if v := sanitizeMetaText(in.ExecutionID); v != "" {
+		meta["execution_id"] = v
+	}
+	if v := sanitizeMetaText(in.ActionID); v != "" {
+		meta["action_id"] = v
+	}
+	if v := sanitizeMetaText(string(in.Mode)); v != "" {
+		meta["mode"] = v
+	}
+	if v := sanitizeMetaText(in.Phase); v != "" {
+		meta["phase"] = v
+	}
+	if v := sanitizeMetaText(in.Tool); v != "" {
+		meta["tool"] = v
+	}
+	if v := sanitizeMetaText(in.ToolID); v != "" {
+		meta["tool_id"] = v
+	}
+	if v := sanitizeMetaText(in.Status); v != "" {
+		meta["status"] = v
+	}
+	if in.Seq > 0 {
+		meta["seq"] = strconv.Itoa(in.Seq)
+	}
+
+	redactedBody := strings.TrimSpace(RedactSecrets(sanitizeThreadText(in.Detail)))
+	boundedBody := truncateUTF8WithEllipsis(redactedBody, MaxActivityBodyBytes, threadMemoryEllipsisSuffix)
+
+	req := api.ThreadPublishRequest{
+		Kind: api.ThreadLiveKindActivity,
+		Body: boundedBody,
+		Meta: redactThreadMeta(meta),
+	}
+	return fitLiveRequestFrameLimit(req)
+}
+
 // BuildPresenceRequest constructs a redacted, wire-valid ephemeral presence
 // publish request for a harness turn.
 func BuildPresenceRequest(status string, executionID, mode string) api.ThreadPublishRequest {
@@ -476,10 +539,19 @@ func BuildDiffRequest(branch, baseCommit, headCommit string, files, added, delet
 	return fitDurableRequestFrameLimit(req)
 }
 
+// AgentTurnStats carries optional execution correlation and turn telemetry
+// attached to durable agent thread frame metadata.
+type AgentTurnStats struct {
+	ExecutionID  string
+	DurationMs   int64
+	ToolCount    int
+	CommandCount int
+}
+
 // BuildAgentRequest constructs a redacted, bounded, wire-valid durable agent
 // frame publish request. Canonical KV keys ("kv:sha256:...") are converted to
 // thread KV URIs ("kv://sha256:...") via api.KVURIForKey.
-func BuildAgentRequest(body string, transcriptKVKey string, mode Mode, sessionID string, frameID string) api.ThreadPublishRequest {
+func BuildAgentRequest(body string, transcriptKVKey string, mode Mode, sessionID string, frameID string, stats ...AgentTurnStats) api.ThreadPublishRequest {
 	redactedBody := RedactSecrets(sanitizeThreadText(body))
 	boundedBody := truncateUTF8WithEllipsis(redactedBody, api.ThreadMaxBodyBytes, threadBodyTruncatedSuffix)
 
@@ -494,12 +566,21 @@ func BuildAgentRequest(body string, transcriptKVKey string, mode Mode, sessionID
 		}
 	}
 
-	meta := make(map[string]string, 2)
+	meta := make(map[string]string, 6)
 	if m := strings.TrimSpace(string(mode)); m != "" {
 		meta["mode"] = m
 	}
 	if sid := strings.TrimSpace(sessionID); sid != "" {
 		meta["session_id"] = sid
+	}
+	if len(stats) > 0 {
+		st := stats[0]
+		if execID := sanitizeMetaText(st.ExecutionID); execID != "" {
+			meta["execution_id"] = execID
+		}
+		meta["duration_ms"] = strconv.FormatInt(max(int64(0), st.DurationMs), 10)
+		meta["tool_count"] = strconv.Itoa(max(0, st.ToolCount))
+		meta["command_count"] = strconv.Itoa(max(0, st.CommandCount))
 	}
 
 	req := api.ThreadPublishRequest{
@@ -688,6 +769,64 @@ func fitLiveChunkJSONLimit(chunk string, meta map[string]string) string {
 		chunk = shrunk
 	}
 	return ""
+}
+
+func fitLiveRequestFrameLimit(req api.ThreadPublishRequest) api.ThreadPublishRequest {
+	for len(req.Body) > 0 {
+		encoded, err := json.Marshal(req)
+		if err == nil && len(encoded) <= api.ThreadMaxLiveBytes {
+			return req
+		}
+		nextLen := len(req.Body) / 2
+		if err == nil {
+			excess := len(encoded) - api.ThreadMaxLiveBytes
+			if excess > 0 && excess < len(req.Body) {
+				nextLen = len(req.Body) - excess
+			}
+		}
+		if nextLen >= len(req.Body) {
+			nextLen = len(req.Body) - 1
+		}
+		if nextLen <= 0 {
+			req.Body = ""
+			break
+		}
+		shrunk := truncateUTF8WithEllipsis(req.Body, nextLen, threadMemoryEllipsisSuffix)
+		if len(shrunk) >= len(req.Body) {
+			shrunk = truncateUTF8(req.Body, len(req.Body)-1)
+		}
+		req.Body = shrunk
+	}
+	for len(req.Meta) > 0 {
+		encoded, err := json.Marshal(req)
+		if err == nil && len(encoded) <= api.ThreadMaxLiveBytes {
+			return req
+		}
+		var longestKey string
+		longestLen := 0
+		for k, v := range req.Meta {
+			if len(v) > longestLen || (len(v) == longestLen && k < longestKey) {
+				longestKey = k
+				longestLen = len(v)
+			}
+		}
+		if longestLen == 0 {
+			break
+		}
+		shrunk := truncateUTF8(req.Meta[longestKey], longestLen/2)
+		if len(shrunk) >= longestLen {
+			shrunk = ""
+		}
+		if shrunk == "" {
+			delete(req.Meta, longestKey)
+		} else {
+			req.Meta[longestKey] = shrunk
+		}
+	}
+	if len(req.Meta) == 0 {
+		req.Meta = nil
+	}
+	return req
 }
 
 func fitDurableRequestFrameLimit(req api.ThreadPublishRequest) api.ThreadPublishRequest {

@@ -130,11 +130,11 @@ func TestGoldenEmptyRowFails(t *testing.T) {
 
 func TestUnitStateMatrixRenderAndCompare(t *testing.T) {
 	states := map[string][]string{
-		"task.start":     {"tasks", "audit"},
+		"thread.start":   {"threads", "audit"},
 		"ingress.replay": nil,
 	}
 	rendered := RenderUnitStateMatrix(states)
-	want := "| unit×state | changed tables |\n|---|---|\n| `ingress.replay` | none |\n| `task.start` | audit, tasks |\n"
+	want := "| unit×state | changed tables |\n|---|---|\n| `ingress.replay` | none |\n| `thread.start` | audit, threads |\n"
 	if rendered != want {
 		t.Fatalf("rendered matrix = %q; want %q", rendered, want)
 	}

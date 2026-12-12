@@ -287,10 +287,10 @@ func TestAbsenceGuardTwoGuardsInOneUnit(t *testing.T) {
 func TestAbsenceGuardOrdersWithOtherLocks(t *testing.T) {
 	s := New()
 	scope := projectScope()
-	seedRow(t, s, scope, "tasks", testTaskID, taskValues(1, "open"))
+	seedRow(t, s, scope, "threads", testThreadID, taskValues(1, "open"))
 
 	plan, err := planLocks(scope, []store.Lock{
-		{Table: "tasks", IDs: []string{testTaskID}},
+		{Table: "threads", IDs: []string{testThreadID}},
 		absenceMembershipLock(testProjectID, testPrincipalID),
 	})
 	if err != nil {
@@ -299,7 +299,7 @@ func TestAbsenceGuardOrdersWithOtherLocks(t *testing.T) {
 	if len(plan) != 2 {
 		t.Fatalf("planned locks = %d; want 2 (the absence guard must be planned)", len(plan))
 	}
-	if plan[0].table != "memberships" || plan[1].table != "tasks" {
+	if plan[0].table != "memberships" || plan[1].table != "threads" {
 		t.Fatalf("planned lock order = [%s %s]; want [memberships tasks]", plan[0].table, plan[1].table)
 	}
 	if plan[0].rank != writeRank("memberships") {
@@ -341,7 +341,7 @@ func TestAbsenceGuardOrdersWithOtherLocks(t *testing.T) {
 	enableAbsenceGuard(t)
 	unit := store.Unit{
 		Locks: []store.Lock{
-			{Table: "tasks", IDs: []string{testTaskID}},
+			{Table: "threads", IDs: []string{testThreadID}},
 			absenceMembershipLock(testProjectID, testPrincipalID),
 		},
 		Writes: []store.Write{{Table: "memberships", ID: "membership-1", Insert: true, Values: membershipValues(testPrincipalID)}},
@@ -357,7 +357,7 @@ func TestAbsenceGuardRollbackLeavesNoEffectAndReleasesTheKey(t *testing.T) {
 	enableAbsenceGuard(t)
 	s := New()
 	scope := projectScope()
-	seedRow(t, s, scope, "tasks", testTaskID, taskValues(1, "open"))
+	seedRow(t, s, scope, "threads", testThreadID, taskValues(1, "open"))
 
 	record := receiptRecord(t, "receipt-guard",
 		keyFor(testTenantID, testProjectID, testPrincipalID, "membership.grant", "caller-guard"),
@@ -365,7 +365,7 @@ func TestAbsenceGuardRollbackLeavesNoEffectAndReleasesTheKey(t *testing.T) {
 	unit := store.Unit{
 		Locks: []store.Lock{
 			absenceMembershipLock(testProjectID, testPrincipalID),
-			{Table: "tasks", IDs: []string{testTaskID}},
+			{Table: "threads", IDs: []string{testThreadID}},
 		},
 		Writes:  []store.Write{{Table: "memberships", ID: "membership-1", Insert: true, Values: membershipValues(testPrincipalID)}},
 		Receipt: &record,
@@ -420,7 +420,7 @@ func TestAbsenceGuardMalformedRefusedBeforeEffect(t *testing.T) {
 		{name: "absence with deadline", seed: true, lock: store.Lock{Table: "memberships", ExpectAbsent: true, Key: tenantWideKey(), Deadline: &store.DeadlineGuard{Column: "created_at"}}},
 		{name: "absence without key", seed: true, lock: store.Lock{Table: "memberships", ExpectAbsent: true}},
 		{name: "key without absence", seed: true, lock: store.Lock{Table: "memberships", Key: tenantWideKey()}},
-		{name: "unregistered table", seed: true, lock: store.Lock{Table: "tasks", ExpectAbsent: true, Key: tenantWideKey()}},
+		{name: "unregistered table", seed: true, lock: store.Lock{Table: "threads", ExpectAbsent: true, Key: tenantWideKey()}},
 		{name: "missing project column", seed: true, lock: store.Lock{Table: "memberships", ExpectAbsent: true, Key: map[string]any{"tenant_id": testTenantID, "principal_id": testPrincipalID}}},
 		{name: "extra key column", seed: true, lock: store.Lock{Table: "memberships", ExpectAbsent: true, Key: map[string]any{"tenant_id": testTenantID, "project_id": testProjectID, "principal_id": testPrincipalID, "roles": "engineer"}}},
 		{name: "empty tenant", seed: true, lock: store.Lock{Table: "memberships", ExpectAbsent: true, Key: map[string]any{"tenant_id": "", "project_id": nil, "principal_id": testPrincipalID}}},

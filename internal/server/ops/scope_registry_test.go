@@ -385,7 +385,7 @@ func TestScopeIDAddressedRegistrySweep(t *testing.T) {
 	// secret-project (which memberHuman does NOT belong to).
 	seedIDResources := func(projectID, suffix string) map[string]string {
 		scope := tenancy.Scope{TenantID: testTenant, ProjectID: id.ProjectID(projectID)}
-		taskID := "task-sweep-" + suffix
+		threadID := "task-sweep-" + suffix
 		execID := "execution-sweep-" + suffix
 		svcID := "service-sweep-" + suffix
 		resID := "resource-sweep-" + suffix
@@ -393,8 +393,8 @@ func TestScopeIDAddressedRegistrySweep(t *testing.T) {
 		if _, err := h.store.Execute(context.Background(), scope, store.Unit{
 			Writes: []store.Write{
 				{
-					Table:  "tasks",
-					ID:     taskID,
+					Table:  "threads",
+					ID:     threadID,
 					Insert: true,
 					Values: map[string]any{
 						"content_version":   int64(1),
@@ -454,12 +454,36 @@ func TestScopeIDAddressedRegistrySweep(t *testing.T) {
 						"created_at":        fixedNow,
 					},
 				},
+				{
+					Table:  "turns",
+					ID:     "turn-sweep-" + suffix,
+					Insert: true,
+					Values: map[string]any{
+						"thread_id":       threadID,
+						"service_id":      svcID,
+						"invoked_by":      "admin-1",
+						"frame_id":        "frm-" + suffix,
+						"admission_seq":   int64(1),
+						"mode":            "chat",
+						"session_policy":  "reuse",
+						"prompt":          "hello",
+						"pinned_context":  []byte(`{}`),
+						"state":           "queued",
+						"version":         int64(1),
+						"attempt":         int64(0),
+						"deadline":        fixedNow,
+						"input_confirmed": true,
+						"created_at":      fixedNow,
+						"updated_at":      fixedNow,
+					},
+				},
 			},
 		}); err != nil {
 			t.Fatalf("seed ID resources in %s: %v", projectID, err)
 		}
 		return map[string]string{
-			"task":      taskID,
+			"thread":    threadID,
+			"turn":      "turn-sweep-" + suffix,
 			"execution": execID,
 			"service":   svcID,
 			"binding":   bindID,

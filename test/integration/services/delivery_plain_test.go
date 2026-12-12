@@ -2,7 +2,7 @@
 
 package services
 
-// Delivery recipe: a plain task-free container pipeline runs on the real
+// Delivery recipe: a plain thread-free container pipeline runs on the real
 // factory with the optional services disabled.
 //
 // The composition used here has no Git service, model gateway, external MCP
@@ -35,8 +35,8 @@ func TestDeliveryPlainPipelineWithoutOptionalServices(t *testing.T) {
 			Timeout: deliveryActionTimeout,
 			Outputs: []string{"done"},
 			Commands: []string{
-				`test ! -e /kodema/task.json`,
-				`test -z "${KODEMA_TASK:-}"`,
+				`test ! -e /kodema/thread.json`,
+				`test -z "${KODEMA_THREAD:-}"`,
 				`test "$LOG_LEVEL" = info`,
 				`printf 'plain\n' > /workspace/marker`,
 				`DONE="plain:$(cat /workspace/marker)"`,

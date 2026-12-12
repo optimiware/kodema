@@ -458,7 +458,7 @@ func stopEvidenceEqual(persisted, candidate engine.StopEvidence) bool {
 // cleanupProgressEqual reports whether the candidate cleanup progress rewrites
 // exactly the persisted record. An identical write would only bump the
 // execution and action row versions, which is not a durable fact: it makes a
-// concurrent compare-and-commit (for example a user task.reply) lose with
+// concurrent compare-and-commit (for example a user thread.reply) lose with
 // version_conflict, so the reconciler skips it.
 func cleanupProgressEqual(persisted engine.Cleanup, state engine.CleanupState, workloadID id.WorkloadID, workspaceID id.WorkspaceID, attempts int, lastError string) bool {
 	return persisted.State == state &&

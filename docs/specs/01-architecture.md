@@ -10,7 +10,7 @@ Kodema uses a **two-sided (hourglass) architecture** joined at a narrow public c
 flowchart TB
     subgraph AW["Apps & Workloads — zero server imports, sibling-isolated"]
         direction LR
-        Apps["First-Party Apps (apps/)<br/>cli · git · agent · opencode · merge · email · up · auth"]
+        Apps["First-Party Apps (apps/)<br/>cli · git · agent · harness · merge · email · up · auth"]
         Workloads["External Workloads & Services<br/>containers · harnesses · recipes · UIs"]
     end
 
@@ -34,11 +34,11 @@ flowchart TB
 ```
 
 - **Execution Engine (`internal/engine`):** executes admitted ordered work. Pure, deterministic, stdlib-only state machine with zero knowledge of tasks, roles, Git, HTTP, SQL, NATS, identity, or agents. Task snapshot bytes reach preparation as opaque data; the Engine never interprets their fields.
-- **Control Capabilities (`internal/control`):** pure domain rules, authorization, verification, task/request lifecycles, immutable KV, secret custody, tokens, event publication intent, and push triggers. Zero infrastructure I/O (`net`, `database/sql`, `os/exec`, `crypto/tls`).
+- **Control Capabilities (`internal/control`):** pure domain rules, authorization, verification, the five work primitives (`Thread`, `Turn`, `Execution`, `Pipeline`, `Action` — see [thread-rooted primitives](thread-rooted-primitives.md)), thread/turn/request lifecycles, immutable KV, secret custody, tokens, event publication intent, and topic-rooted push triggers. Zero infrastructure I/O (`net`, `database/sql`, `os/exec`, `crypto/tls`).
 - **Adapters & Transports (`internal/adapter`, `internal/transport`):** concrete PostgreSQL/memory persistence, Process/Podman/Kubernetes runtimes, NATS/KMS/OIDC/OCI integrations, and one shared operation router behind thin REST and MCP edges. Only Control Plane adapters access the factory database.
 - **Composition (`internal/server`, `cmd/kodema`):** one explicit Control Plane composition root and CLI dispatch entrypoint.
 - **Public Contract (`api`, `client`):** stdlib-only wire DTOs/schemas (`api`) and the public REST/SSE/NATS Go client (`client`).
-- **Apps & Workloads (`internal/apps`, plus external containers/services):** independent first-party programs (`cli`, `git`, `agent`, `opencode`, `merge`, `email`, `up`, `auth`) and third-party workloads/services. Even when linked into the single `kodema` binary, apps use `api`/`client` contracts only, never import Control Plane or Engine internals, and remain isolated from sibling apps (sharing only `api`, `client`, neutral primitives, and a minimal `internal/apps/kit` helper layer).
+- **Apps & Workloads (`internal/apps`, plus external containers/services):** independent first-party programs (`cli`, `git`, `agent`, `harness`, `merge`, `email`, `up`, `auth`) and third-party workloads/services. Even when linked into the single `kodema` binary, apps use `api`/`client` contracts only, never import Control Plane or Engine internals, and remain isolated from sibling apps (sharing only `api`, `client`, neutral primitives, and a minimal `internal/apps/kit` helper layer).
 
 ## 2. Package layout
 
@@ -48,11 +48,11 @@ The repository mirrors the hexagonal Control Plane and `apps/` boundary directly
 |---|---|---|
 | Neutral & contract | `api`, `client`, `internal/id`, `internal/fault`, `internal/docs` | Public DTOs/schemas, Go client, typed IDs, error taxonomy, embedded docs |
 | Engine | `internal/engine`, `internal/engine/{definition,flow,script,reconcile,testkit}` | Root execution types, pure definition validation, ordered reducer, fail-fast script rendering, deterministic reconciler, fakes |
-| Control | `internal/control/{tenancy,resource,identity,token,service,authorize,verify,pipeline,execution,request,task,inbox,kv,event,receipt,trigger,secret,workspace,log,store,gateway,mcpproxy}` | Pure domain capabilities, authorization/verification, store/secret/workspace contracts, optional in-process gateways |
+| Control | `internal/control/{tenancy,resource,identity,token,service,authorize,verify,pipeline,execution,request,thread,turn,inbox,kv,event,receipt,trigger,secret,workspace,log,store,gateway,mcpproxy}` | Pure domain capabilities, authorization/verification, disposable turn lifecycle, store/secret/workspace contracts, optional in-process gateways |
 | Adapter | `internal/adapter/store/{memory,postgres,storetest,units/*}`, `internal/adapter/runtime/{container,containertest,process,podman,kube}`, `internal/adapter/integration/{keys,nats,oidc,platform,registry}` | Concrete persistence and store fixtures, process/Podman/Kubernetes runtimes, infrastructure integrations |
 | Transport | `internal/transport/{ops,httpapi,mcp}` | Single operation router and thin REST, SSE, and MCP edges |
 | Server | `internal/server` (`bridges`, `drivers`, `migrate`, `ops`) | Control Plane composition root, bridges, driver wiring, migrations, operation registration |
-| Apps | `internal/apps/{cli,git,agent,opencode,merge,email,up,auth}`, `internal/apps/kit/{principal,session,skill,sandbox,servicekit}` | Independent first-party programs speaking public contracts only (`cli` owns its `sessionlock`/`userlandfs` subpackages), plus shared app helpers in `kit/` |
+| Apps | `internal/apps/{cli,git,agent,harness,merge,email,up,auth}`, `internal/apps/kit/{principal,session,skill,sandbox,servicekit}` | Independent first-party programs speaking public contracts only (`cli` owns its `sessionlock`/`userlandfs` subpackages), plus shared app helpers in `kit/` |
 | Installation & examples | `internal/installation`, `deploy`, `examples` | Config/preflight, Helm/OpenTofu, reference delivery recipes |
 
 `api` contains public DTOs/schemas only. `internal/installation` is configuration and preflight logic, not a product layer or alternate composition root.
@@ -77,7 +77,7 @@ Every effectful port specifies input identity/version, success evidence, ambiguo
 
 Engine state ports must support load, compare-and-commit transitions/intents, and scanning due/unfinished work. The commit contains expected execution/action versions, output changes, cancellation/deadline effects, and credential-invalidation intent. Control Plane adapters apply audit, events, and token changes atomically without injecting identity policy into the Engine.
 
-Control Plane transaction ports express **complete commit units**, such as `AskTask`, `ReplyAndAdmit`, or `ResolveRequest`—never independently committing `SaveTask` and `CancelExecution` calls. Capability transitions run with authoritative locked/versioned state and an explicit current time. The persistence adapter stores facts; it is not a second state machine.
+Control Plane transaction ports express **complete commit units**, such as `Ask`, `Reply`, or `ResolveRequest`—never independently committing `SaveThread` and `CancelExecution` calls. Capability transitions run with authoritative locked/versioned state and an explicit current time. The persistence adapter stores facts; it is not a second state machine.
 
 External calls occur outside database transactions. Read/resolve external input first, then validate relevant versions and authority when committing. Persist external-effect intent before starting it; retry through observation, not guessed success.
 

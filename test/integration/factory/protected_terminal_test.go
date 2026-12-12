@@ -223,9 +223,9 @@ func testProtectedRefCancelled(t *testing.T) {
 // cancelled successor and the open task that kept the execution in history.
 func requireProtectedRefTerminal(t *testing.T, fixture *gitHarness, evidence *protectedRefEvidence, finished api.ExecutionInspectResult, want protectedRefTerminalExpect) {
 	t.Helper()
-	if finished.ExecutionID != evidence.executionID || finished.TaskID != evidence.taskID {
+	if finished.ExecutionID != evidence.executionID || finished.ThreadID != evidence.threadID {
 		t.Fatalf("terminal execution = %q task = %q; want %q/%q",
-			finished.ExecutionID, finished.TaskID, evidence.executionID, evidence.taskID)
+			finished.ExecutionID, finished.ThreadID, evidence.executionID, evidence.threadID)
 	}
 	if finished.State != want.state {
 		t.Fatalf("execution state = %q; want %q\n%s",
@@ -277,7 +277,7 @@ func requireProtectedRefTerminal(t *testing.T, fixture *gitHarness, evidence *pr
 		t.Fatalf("integrate successor state = %q; want cancelled", successor.State)
 	}
 
-	task := readProtectedGoldenTask(t, fixture, evidence.engineerToken, evidence.taskID)
+	task := readProtectedGoldenTask(t, fixture, evidence.engineerToken, evidence.threadID)
 	if task.State != "open" {
 		t.Fatalf("task state = %q after the terminal decision; want open", task.State)
 	}

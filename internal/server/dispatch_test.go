@@ -25,12 +25,12 @@ func TestDispatchGateBlocksNewDispatchUntilEnabled(t *testing.T) {
 	}
 	applied := decodeBody[api.PipelineApplyResult](t, result)
 	_, result, publicError = restCall(t, handler, http.MethodPost,
-		"/api/v1/projects/project-1/tasks/create-and-start", "dev-project-token",
-		api.TaskCreateAndStartRequest{Title: "gated", PipelineID: applied.PipelineID}, nil, "gate-start")
+		"/api/v1/projects/project-1/threads/create-and-start", "dev-project-token",
+		api.ThreadCreateAndStartRequest{Title: "gated", PipelineID: applied.PipelineID}, nil, "gate-start")
 	if publicError.Code != "" {
-		t.Fatalf("task.create_and_start error=%+v", publicError)
+		t.Fatalf("thread.create_and_start error=%+v", publicError)
 	}
-	started := decodeBody[api.TaskCreateAndStartResult](t, result)
+	started := decodeBody[api.ThreadCreateAndStartResult](t, result)
 
 	// The gate is closed: the execution stays queued and no workload starts.
 	time.Sleep(50 * time.Millisecond)

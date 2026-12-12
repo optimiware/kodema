@@ -35,7 +35,7 @@ package factorytest
 //
 // The positive counterpart is the display-context case: an otherwise exact
 // request subject carrying additional fields is still an exact approval, so the
-// real candidate integrates. The copied-string case is a live task-free
+// real candidate integrates. The copied-string case is a live thread-free
 // execution that carries decision/output-shaped strings but no matching request
 // grant; its protected push is refused and the same credential still pushes a
 // granted work ref.
@@ -99,7 +99,7 @@ const (
 	protectedSubjectDisplayField = "display_context"
 	protectedSubjectDisplayValue = "subject display context"
 
-	// protectedSubjectCopiedPipeline and CopiedAction name the task-free
+	// protectedSubjectCopiedPipeline and CopiedAction name the thread-free
 	// copied-string execution.
 	protectedSubjectCopiedPipeline = "protected-subject-copied-strings"
 	protectedSubjectCopiedAction   = "copy"
@@ -162,7 +162,7 @@ type protectedSubjectEvidence struct {
 	workRef     string
 	controlRef  string
 	pipelineID  string
-	taskID      string
+	threadID    string
 	executionID string
 
 	executionToken string
@@ -176,7 +176,7 @@ type protectedSubjectEvidence struct {
 	review    api.ExecutionAction
 	integrate api.ExecutionAction
 	finished  api.ExecutionInspectResult
-	task      api.TaskReadResult
+	task      api.ThreadReadResult
 	logs      string
 
 	verification factory.VerificationRow
@@ -291,32 +291,32 @@ func runProtectedSubjectScenario(t *testing.T, fixture *gitHarness, options prot
 	}
 	evidence.pipelineID = applied.PipelineID
 
-	created := api.TaskCreateResult{}
-	fixture.Decode(fixture.MustREST(fixture.engineerToken, "task.create", api.TaskCreateRequest{
+	created := api.ThreadCreateResult{}
+	fixture.Decode(fixture.MustREST(fixture.engineerToken, "thread.create", api.ThreadCreateRequest{
 		ProjectID:  factory.ProjectID,
 		Title:      protectedSubjectTaskTitle,
 		PipelineID: applied.PipelineID,
 		Inputs:     inputs,
 	}, nil, "create-protected-subject"), &created)
-	evidence.taskID = created.TaskID
-	if created.TaskID == "" || created.ContentVersion == 0 || created.LifecycleVersion == 0 {
-		t.Fatalf("task.create returned %+v; want a committed task", created)
+	evidence.threadID = created.ThreadID
+	if created.ThreadID == "" || created.ContentVersion == 0 || created.LifecycleVersion == 0 {
+		t.Fatalf("thread.create returned %+v; want a committed task", created)
 	}
-	createdRead := readProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.taskID)
+	createdRead := readProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.threadID)
 	if createdRead.State != "open" || createdRead.CurrentExecution != "" {
 		t.Fatalf("created task = %+v; want open with no execution", createdRead)
 	}
 
-	started := api.TaskStartResult{}
-	fixture.Decode(fixture.MustREST(fixture.engineerToken, "task.start", api.TaskStartRequest{
-		TaskID: evidence.taskID,
+	started := api.ThreadStartResult{}
+	fixture.Decode(fixture.MustREST(fixture.engineerToken, "thread.start", api.ThreadStartRequest{
+		ThreadID: evidence.threadID,
 	}, &createdRead.LifecycleVersion, "start-protected-subject"), &started)
 	evidence.executionID = started.ExecutionID
 	if started.ExecutionID == "" || started.LifecycleVersion <= createdRead.LifecycleVersion {
-		t.Fatalf("task.start returned %+v; want a new execution and an advanced lifecycle version", started)
+		t.Fatalf("thread.start returned %+v; want a new execution and an advanced lifecycle version", started)
 	}
-	waitProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.taskID,
-		"task execution="+started.ExecutionID+" after task.start", func(read api.TaskReadResult) bool {
+	waitProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.threadID,
+		"task execution="+started.ExecutionID+" after thread.start", func(read api.ThreadReadResult) bool {
 			return read.CurrentExecution == started.ExecutionID
 		})
 
@@ -325,11 +325,11 @@ func runProtectedSubjectScenario(t *testing.T, fixture *gitHarness, options prot
 	waitProtectedActionRunning(t, fixture, evidence.executionID, "implement")
 	implementContainer := waitProtectedGoldenContainer(t, fixture, evidence.executionID, "implement")
 	evidence.executionToken = waitProtectedGoldenCredential(t, fixture, evidence.executionID, "implement")
-	if got := protectedGoldenExec(t, fixture, implementContainer, "printenv", "KODEMA_TASK"); got != evidence.taskID {
-		t.Fatalf("implement KODEMA_TASK = %q; want the task %q", got, evidence.taskID)
+	if got := protectedGoldenExec(t, fixture, implementContainer, "printenv", "KODEMA_THREAD"); got != evidence.threadID {
+		t.Fatalf("implement KODEMA_THREAD = %q; want the task %q", got, evidence.threadID)
 	}
 	if snapshot := protectedGoldenRead(t, fixture, implementContainer, protectedGoldenTaskFile); !json.Valid([]byte(snapshot)) {
-		t.Fatalf("implement /kodema/task.json is not valid JSON: %q", snapshot)
+		t.Fatalf("implement /kodema/thread.json is not valid JSON: %q", snapshot)
 	}
 	requireProtectedGoldenCredentialUsable(t, fixture, evidence.executionID, evidence.executionToken)
 	releaseProtectedGoldenGate(t, fixture, implementContainer, protectedSubjectImplementGate)
@@ -410,8 +410,8 @@ func runProtectedSubjectScenario(t *testing.T, fixture *gitHarness, options prot
 			t.Fatalf("execution state = %q; want succeeded\n%s", finished.State, evidence.logs)
 		}
 		protectedSubjectCollectAccepted(t, fixture, &evidence)
-		evidence.task = waitProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.taskID,
-			"task execution="+evidence.executionID+" succeeded", func(read api.TaskReadResult) bool {
+		evidence.task = waitProtectedGoldenTask(t, fixture, fixture.engineerToken, evidence.threadID,
+			"task execution="+evidence.executionID+" succeeded", func(read api.ThreadReadResult) bool {
 				return read.State == "done"
 			})
 		return evidence
@@ -791,7 +791,7 @@ func protectedSubjectCopiedOutputs(candidate string) map[string]string {
 	}
 }
 
-// runProtectedSubjectCopiedScenario drives one live task-free execution that
+// runProtectedSubjectCopiedScenario drives one live thread-free execution that
 // clones a real candidate C, stages the exact decision/output strings, then
 // attempts the exact protected push. It has no request action, so no approval
 // evidence exists for its execution.

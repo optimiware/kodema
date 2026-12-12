@@ -15,7 +15,7 @@ import (
 
 	"github.com/optimiware/kodema/internal/control/gateway"
 	"github.com/optimiware/kodema/internal/control/secret"
-	"github.com/optimiware/kodema/internal/control/task"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
@@ -56,16 +56,16 @@ func (ids *IDs) NewContentID() (string, error) {
 	return ids.allocate("content")
 }
 
-// NewTaskID allocates one task identity.
-func (ids *IDs) NewTaskID() (id.TaskID, error) {
-	value, err := ids.allocate("task")
-	return id.TaskID(value), err
+// NewThreadID allocates one thread identity.
+func (ids *IDs) NewThreadID() (id.ThreadID, error) {
+	value, err := ids.allocate("thread")
+	return id.ThreadID(value), err
 }
 
 // NewQuestionID allocates one conversation question identity.
-func (ids *IDs) NewQuestionID() (task.QuestionID, error) {
+func (ids *IDs) NewQuestionID() (thread.QuestionID, error) {
 	value, err := ids.allocate("question")
-	return task.QuestionID(value), err
+	return thread.QuestionID(value), err
 }
 
 // NewExecutionID allocates one execution identity.

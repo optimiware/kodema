@@ -7,7 +7,7 @@ package domaincontract
 //	unit.Events = append(unit.Events,
 //	    event.ExcludeOwned(event.ProjectLifecycle(pre, commit))...)
 //
-// The unit's own event (`task.question` for AskUnit, `task.cancelled` for
+// The unit's own event (`thread.question` for AskUnit, `thread.cancelled` for
 // CancelUnit) is NOT a lifecycle projection class, so nothing is excluded and
 // nothing may be dropped. For a running container execution with one running
 // action and one pending action the union publishes, in the fixed order:
@@ -62,7 +62,7 @@ func cancelEventCases() []cancelEventCase {
 		{
 			name:  "running container cancellation stops the workload and cancels every action once",
 			pre:   runningExecution(),
-			owner: event.Envelope{Type: event.TypeTaskCancelled, SubjectID: string(cancelTask)},
+			owner: event.Envelope{Type: event.TypeThreadCancelled, SubjectID: string(cancelTask)},
 			wantProjected: []projectedEvent{
 				{Type: event.TypeExecutionCancelled, SubjectID: string(cancelExecution), SubjectVersion: 8},
 				{Type: event.TypeCleanup, SubjectID: string(cancelExecution), SubjectVersion: 8},
@@ -70,7 +70,7 @@ func cancelEventCases() []cancelEventCase {
 				{Type: event.TypeActionTransition, SubjectID: string(cancelPendingAction), SubjectVersion: 2},
 			},
 			wantPublished: []publishedEvent{
-				{Type: event.TypeTaskCancelled, SubjectID: string(cancelTask)},
+				{Type: event.TypeThreadCancelled, SubjectID: string(cancelTask)},
 				{Type: event.TypeExecutionCancelled, SubjectID: string(cancelExecution)},
 				{Type: event.TypeCleanup, SubjectID: string(cancelExecution)},
 				{Type: event.TypeActionTransition, SubjectID: string(cancelContainer)},
@@ -81,14 +81,14 @@ func cancelEventCases() []cancelEventCase {
 		{
 			name:  "queued ask cancellation never emits a start or stop for work that never started",
 			pre:   queuedExecution(),
-			owner: event.Envelope{Type: event.TypeTaskQuestion, SubjectID: string(cancelTask)},
+			owner: event.Envelope{Type: event.TypeThreadQuestion, SubjectID: string(cancelTask)},
 			wantProjected: []projectedEvent{
 				{Type: event.TypeExecutionCancelled, SubjectID: string(cancelExecution), SubjectVersion: 3},
 				{Type: event.TypeCleanup, SubjectID: string(cancelExecution), SubjectVersion: 3},
 				{Type: event.TypeActionTransition, SubjectID: string(cancelPendingAction), SubjectVersion: 2},
 			},
 			wantPublished: []publishedEvent{
-				{Type: event.TypeTaskQuestion, SubjectID: string(cancelTask)},
+				{Type: event.TypeThreadQuestion, SubjectID: string(cancelTask)},
 				{Type: event.TypeExecutionCancelled, SubjectID: string(cancelExecution)},
 				{Type: event.TypeCleanup, SubjectID: string(cancelExecution)},
 				{Type: event.TypeActionTransition, SubjectID: string(cancelPendingAction)},

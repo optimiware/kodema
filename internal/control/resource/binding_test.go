@@ -146,7 +146,7 @@ func TestRegisterBindingRefusesMalformedServiceOrOperation(t *testing.T) {
 	}{
 		{name: "empty service", service: "", operations: []resource.Operation{resource.OperationGitRefUpdate}},
 		{name: "malformed service", service: "bad/service", operations: []resource.Operation{resource.OperationGitRefUpdate}},
-		{name: "public operation claimed as resource operation", service: "git-service", operations: []resource.Operation{resource.Operation("task.create")}},
+		{name: "public operation claimed as resource operation", service: "git-service", operations: []resource.Operation{resource.Operation("thread.create")}},
 		{name: "empty operation", service: "git-service", operations: []resource.Operation{resource.Operation("")}},
 		{name: "unknown resource operation", service: "git-service", operations: []resource.Operation{resource.Operation("git.ref.read")}},
 	}

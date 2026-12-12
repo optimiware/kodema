@@ -9,29 +9,29 @@ import (
 	"time"
 )
 
-func TestTaskThreadPaths(t *testing.T) {
-	got, err := TaskThreadPath("proj_1", "task-42")
+func TestThreadFramesPaths(t *testing.T) {
+	got, err := ThreadFramesPath("proj_1", "task-42")
 	if err != nil {
-		t.Fatalf("TaskThreadPath valid: %v", err)
+		t.Fatalf("ThreadFramesPath valid: %v", err)
 	}
-	if want := "/api/v1/projects/proj_1/tasks/task-42/thread"; got != want {
-		t.Fatalf("TaskThreadPath = %q; want %q", got, want)
+	if want := "/api/v1/projects/proj_1/threads/task-42/frames"; got != want {
+		t.Fatalf("ThreadFramesPath = %q; want %q", got, want)
 	}
-	proj, task, ok := ParseTaskThreadPath(got)
+	proj, task, ok := ParseThreadFramesPath(got)
 	if !ok || proj != "proj_1" || task != "task-42" {
-		t.Fatalf("ParseTaskThreadPath(%q) = (%q, %q, %v); want (proj_1, task-42, true)", got, proj, task, ok)
+		t.Fatalf("ParseThreadFramesPath(%q) = (%q, %q, %v); want (proj_1, task-42, true)", got, proj, task, ok)
 	}
 
-	streamGot, err := TaskThreadStreamPath("proj_1", "task-42")
+	streamGot, err := ThreadStreamPath("proj_1", "task-42")
 	if err != nil {
-		t.Fatalf("TaskThreadStreamPath valid: %v", err)
+		t.Fatalf("ThreadStreamPath valid: %v", err)
 	}
-	if want := "/api/v1/projects/proj_1/tasks/task-42/thread/stream"; streamGot != want {
-		t.Fatalf("TaskThreadStreamPath = %q; want %q", streamGot, want)
+	if want := "/api/v1/projects/proj_1/threads/task-42/stream"; streamGot != want {
+		t.Fatalf("ThreadStreamPath = %q; want %q", streamGot, want)
 	}
-	proj, task, ok = ParseTaskThreadStreamPath(streamGot)
+	proj, task, ok = ParseThreadStreamPath(streamGot)
 	if !ok || proj != "proj_1" || task != "task-42" {
-		t.Fatalf("ParseTaskThreadStreamPath(%q) = (%q, %q, %v); want (proj_1, task-42, true)", streamGot, proj, task, ok)
+		t.Fatalf("ParseThreadStreamPath(%q) = (%q, %q, %v); want (proj_1, task-42, true)", streamGot, proj, task, ok)
 	}
 
 	invalidIDs := []string{
@@ -47,58 +47,58 @@ func TestTaskThreadPaths(t *testing.T) {
 		strings.Repeat("a", maxIDLength+1),
 	}
 	for _, bad := range invalidIDs {
-		if _, err := TaskThreadPath(bad, "task-1"); err == nil {
-			t.Errorf("TaskThreadPath(%q, task-1) succeeded; want error", bad)
+		if _, err := ThreadFramesPath(bad, "task-1"); err == nil {
+			t.Errorf("ThreadFramesPath(%q, task-1) succeeded; want error", bad)
 		}
-		if _, err := TaskThreadPath("proj-1", bad); err == nil {
-			t.Errorf("TaskThreadPath(proj-1, %q) succeeded; want error", bad)
+		if _, err := ThreadFramesPath("proj-1", bad); err == nil {
+			t.Errorf("ThreadFramesPath(proj-1, %q) succeeded; want error", bad)
 		}
-		if _, err := TaskThreadStreamPath(bad, "task-1"); err == nil {
-			t.Errorf("TaskThreadStreamPath(%q, task-1) succeeded; want error", bad)
+		if _, err := ThreadStreamPath(bad, "task-1"); err == nil {
+			t.Errorf("ThreadStreamPath(%q, task-1) succeeded; want error", bad)
 		}
-		if _, err := TaskThreadStreamPath("proj-1", bad); err == nil {
-			t.Errorf("TaskThreadStreamPath(proj-1, %q) succeeded; want error", bad)
+		if _, err := ThreadStreamPath("proj-1", bad); err == nil {
+			t.Errorf("ThreadStreamPath(proj-1, %q) succeeded; want error", bad)
 		}
 	}
 
 	badThreadPaths := []string{
 		"",
-		"/api/v1/projects//tasks/task-1/thread",
-		"/api/v1/projects/proj-1/tasks//thread",
-		"/api/v1/projects/proj-1/tasks/task-1/thread/stream",
-		"/api/v1/projects/proj-1/tasks/task-1/thread/",
-		"/api/v1/projects/proj-1/tasks/task-1/thread?ephemeral=true",
-		"/api/v1/projects/proj-1/tasks/task-1/thread#frag",
-		"/api/v1/projects/proj-1/tasks/task-1/thread*",
-		"/api/v1/projects/proj-1/tasks/task 1/thread",
-		"/api/v1/projects/proj-1/../tasks/task-1/thread",
-		"/api/v1/projects/proj-1/tasks/task-1/extra/thread",
-		"/api/v2/projects/proj-1/tasks/task-1/thread",
-		"api/v1/projects/proj-1/tasks/task-1/thread",
+		"/api/v1/projects//threads/task-1/frames",
+		"/api/v1/projects/proj-1/threads//thread",
+		"/api/v1/projects/proj-1/threads/task-1/stream",
+		"/api/v1/projects/proj-1/threads/task-1/thread/",
+		"/api/v1/projects/proj-1/threads/task-1/frames?ephemeral=true",
+		"/api/v1/projects/proj-1/threads/task-1/thread#frag",
+		"/api/v1/projects/proj-1/threads/task-1/thread*",
+		"/api/v1/projects/proj-1/threads/task 1/thread",
+		"/api/v1/projects/proj-1/../threads/task-1/frames",
+		"/api/v1/projects/proj-1/threads/task-1/extra/thread",
+		"/api/v2/projects/proj-1/threads/task-1/frames",
+		"api/v1/projects/proj-1/threads/task-1/frames",
 	}
 	for _, path := range badThreadPaths {
-		if p, tk, ok := ParseTaskThreadPath(path); ok {
-			t.Errorf("ParseTaskThreadPath(%q) = (%q, %q, true); want false", path, p, tk)
+		if p, tk, ok := ParseThreadFramesPath(path); ok {
+			t.Errorf("ParseThreadFramesPath(%q) = (%q, %q, true); want false", path, p, tk)
 		}
 	}
 
 	badStreamPaths := []string{
 		"",
-		"/api/v1/projects//tasks/task-1/thread/stream",
-		"/api/v1/projects/proj-1/tasks//thread/stream",
-		"/api/v1/projects/proj-1/tasks/task-1/thread",
-		"/api/v1/projects/proj-1/tasks/task-1/thread/stream/",
-		"/api/v1/projects/proj-1/tasks/task-1/thread/stream?after_seq=1",
-		"/api/v1/projects/proj-1/tasks/task-1/thread/stream#frag",
-		"/api/v1/projects/proj-1/tasks/task-1/thread/stream*",
-		"/api/v1/projects/proj-1/tasks/task 1/thread/stream",
-		"/api/v1/projects/proj-1/../tasks/task-1/thread/stream",
+		"/api/v1/projects//threads/task-1/stream",
+		"/api/v1/projects/proj-1/threads//thread/stream",
+		"/api/v1/projects/proj-1/threads/task-1/frames",
+		"/api/v1/projects/proj-1/threads/task-1/stream/",
+		"/api/v1/projects/proj-1/threads/task-1/stream?after_seq=1",
+		"/api/v1/projects/proj-1/threads/task-1/stream#frag",
+		"/api/v1/projects/proj-1/threads/task-1/stream*",
+		"/api/v1/projects/proj-1/threads/task 1/thread/stream",
+		"/api/v1/projects/proj-1/../threads/task-1/stream",
 		"/api/v1/projects/proj-1/events/stream",
-		"/api/v2/projects/proj-1/tasks/task-1/thread/stream",
+		"/api/v2/projects/proj-1/threads/task-1/stream",
 	}
 	for _, path := range badStreamPaths {
-		if p, tk, ok := ParseTaskThreadStreamPath(path); ok {
-			t.Errorf("ParseTaskThreadStreamPath(%q) = (%q, %q, true); want false", path, p, tk)
+		if p, tk, ok := ParseThreadStreamPath(path); ok {
+			t.Errorf("ParseThreadStreamPath(%q) = (%q, %q, true); want false", path, p, tk)
 		}
 	}
 }
@@ -124,6 +124,7 @@ func TestThreadKinds(t *testing.T) {
 	liveKinds := []string{
 		ThreadLiveKindDelta,
 		ThreadLiveKindPresence,
+		ThreadLiveKindActivity,
 	}
 	for _, kind := range liveKinds {
 		if !ValidThreadLiveKind(kind) {
@@ -144,11 +145,10 @@ func TestThreadKinds(t *testing.T) {
 	}
 }
 
-func TestThreadKVURIAndArchiveRef(t *testing.T) {
+func TestThreadKVURI(t *testing.T) {
 	digest := strings.Repeat("a1b2c3d4", 8)
 	canonicalKey := KVKeyPrefix + digest
 	wantURI := ThreadKVURIPrefix + digest
-	wantRef := ThreadArchiveRefKVPrefix + digest
 
 	uri, ok := KVURIForKey(canonicalKey)
 	if !ok || uri != wantURI {
@@ -157,15 +157,6 @@ func TestThreadKVURIAndArchiveRef(t *testing.T) {
 	gotKey, ok := KVKeyFromURI(uri)
 	if !ok || gotKey != canonicalKey {
 		t.Fatalf("KVKeyFromURI(%q) = (%q, %v); want (%q, true)", uri, gotKey, ok, canonicalKey)
-	}
-
-	ref, ok := FormatThreadArchiveRef(canonicalKey)
-	if !ok || ref != wantRef {
-		t.Fatalf("FormatThreadArchiveRef(%q) = (%q, %v); want (%q, true)", canonicalKey, ref, ok, wantRef)
-	}
-	gotKey, ok = ParseThreadArchiveRef(ref)
-	if !ok || gotKey != canonicalKey {
-		t.Fatalf("ParseThreadArchiveRef(%q) = (%q, %v); want (%q, true)", ref, gotKey, ok, canonicalKey)
 	}
 
 	upperDigest := strings.ToUpper(digest)
@@ -179,9 +170,6 @@ func TestThreadKVURIAndArchiveRef(t *testing.T) {
 	} {
 		if got, ok := KVURIForKey(badKey); ok {
 			t.Errorf("KVURIForKey(%q) = (%q, true); want false", badKey, got)
-		}
-		if got, ok := FormatThreadArchiveRef(badKey); ok {
-			t.Errorf("FormatThreadArchiveRef(%q) = (%q, true); want false", badKey, got)
 		}
 	}
 
@@ -197,18 +185,42 @@ func TestThreadKVURIAndArchiveRef(t *testing.T) {
 			t.Errorf("KVKeyFromURI(%q) = (%q, true); want false", badURI, got)
 		}
 	}
+}
 
-	for _, badRef := range []string{
-		"",
-		wantURI,
-		ThreadArchiveRefPrefix + canonicalKey, // strict: requires kv://sha256:
-		ThreadArchiveRefKVPrefix + upperDigest,
-		ThreadArchiveRefKVPrefix + digest[:63],
-		"archive:" + wantURI,
-	} {
-		if got, ok := ParseThreadArchiveRef(badRef); ok {
-			t.Errorf("ParseThreadArchiveRef(%q) = (%q, true); want false", badRef, got)
+func TestParseKVRefAndNormalizeKVURI(t *testing.T) {
+	const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const canonicalKey = "kv:sha256:" + digest
+	const canonicalURI = "kv://sha256:" + digest
+	const legacyDouble = "kv://kv:sha256:" + digest
+
+	for _, input := range []string{canonicalURI, canonicalKey, legacyDouble, "  " + legacyDouble + "  "} {
+		gotKey, gotURI, ok := ParseKVRef(input)
+		if !ok || gotKey != canonicalKey || gotURI != canonicalURI {
+			t.Fatalf("ParseKVRef(%q) = (%q, %q, %v); want (%q, %q, true)", input, gotKey, gotURI, ok, canonicalKey, canonicalURI)
 		}
+		if got := NormalizeKVURI(input); got != canonicalURI {
+			t.Fatalf("NormalizeKVURI(%q) = %q; want %q", input, got, canonicalURI)
+		}
+	}
+	if got := NormalizeKVURI("branch://work/task-1"); got != "branch://work/task-1" {
+		t.Fatalf("NormalizeKVURI(branch ref) = %q; want unchanged", got)
+	}
+	for _, bad := range []string{"", "kv://sha256:short", "kv://kv:sha256:short", "kv:sha256:" + strings.ToUpper(digest), "http://example.com"} {
+		if _, _, ok := ParseKVRef(bad); ok {
+			t.Fatalf("ParseKVRef(%q) = ok; want false", bad)
+		}
+	}
+}
+
+func TestThreadReplyResultOptionalExecutionID(t *testing.T) {
+	if err := (ThreadReplyResult{LifecycleVersion: 3, QuestionVersion: 2}).Validate(); err != nil {
+		t.Fatalf("ThreadReplyResult without ExecutionID failed Validate: %v", err)
+	}
+	if err := (ThreadReplyResult{ExecutionID: "exec-1", LifecycleVersion: 3, QuestionVersion: 2}).Validate(); err != nil {
+		t.Fatalf("ThreadReplyResult with ExecutionID failed Validate: %v", err)
+	}
+	if err := (ThreadReplyResult{ExecutionID: "bad id!", LifecycleVersion: 3, QuestionVersion: 2}).Validate(); err == nil {
+		t.Fatal("ThreadReplyResult with invalid ExecutionID unexpectedly passed Validate")
 	}
 }
 
@@ -238,6 +250,18 @@ func TestThreadPublishRequestValidate(t *testing.T) {
 	}
 	if err := liveReq.Validate(false); err == nil {
 		t.Fatalf("live request Validate(false) succeeded; want error")
+	}
+
+	activityReq := ThreadPublishRequest{
+		Kind: ThreadLiveKindActivity,
+		Body: "go test ./...",
+		Meta: map[string]string{"phase": "tool_use", "tool": "bash"},
+	}
+	if err := activityReq.Validate(true); err != nil {
+		t.Fatalf("activity live request Validate(true): %v", err)
+	}
+	if err := activityReq.Validate(false); err == nil {
+		t.Fatalf("activity request Validate(false) succeeded; want error")
 	}
 
 	// Ephemeral publish must reject ID, Mentions, and Refs.
@@ -451,6 +475,17 @@ func TestThreadFrameAndLiveFrameValidationBounds(t *testing.T) {
 	}
 	if err := validLive.Validate(); err != nil {
 		t.Fatalf("valid live frame failed: %v", err)
+	}
+
+	validActivity := ThreadLiveFrame{
+		TS:     now,
+		Kind:   ThreadLiveKindActivity,
+		Author: "execution/exec-1",
+		Body:   "running tests",
+		Meta:   map[string]string{"phase": "tool_use", "tool": "bash", "status": "running"},
+	}
+	if err := validActivity.Validate(); err != nil {
+		t.Fatalf("valid activity live frame failed: %v", err)
 	}
 
 	liveProbe := ThreadLiveFrame{TS: now, Kind: ThreadLiveKindDelta, Author: "execution/exec-1", Body: "x"}

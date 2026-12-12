@@ -777,11 +777,11 @@ func applyRequestPipeline(t *testing.T, harness *factory.Harness, name, requestT
 	return applyPipeline(t, harness, name, document)
 }
 
-// prepareRequestChecks verifies the task-free context and input, writes the
+// prepareRequestChecks verifies the thread-free context and input, writes the
 // shared workspace marker and sets the first output.
 func prepareRequestChecks() string {
-	return fmt.Sprintf(`test ! -e /kodema/task.json
-test -z "${KODEMA_TASK:-}"
+	return fmt.Sprintf(`test ! -e /kodema/thread.json
+test -z "${KODEMA_THREAD:-}"
 test "$(cat /kodema/inputs/seed)" = %q
 printf 'shared workspace\n' > /workspace/marker
 ARTIFACT="built:$(cat /kodema/inputs/seed)"`, requestSeed)
@@ -790,8 +790,8 @@ ARTIFACT="built:$(cat /kodema/inputs/seed)"`, requestSeed)
 // integrateRequestChecks verifies the same workspace and the promoted request
 // output before the final output is set.
 func integrateRequestChecks() string {
-	return fmt.Sprintf(`test ! -e /kodema/task.json
-test -z "${KODEMA_TASK:-}"
+	return fmt.Sprintf(`test ! -e /kodema/thread.json
+test -z "${KODEMA_THREAD:-}"
 test "$(cat /workspace/marker)" = "shared workspace"
 test "$(cat /kodema/outputs/prepare/artifact)" = %q
 test "$(cat /kodema/outputs/approve/approved)" = %q`, requestArtifact, requestApproval)
@@ -923,19 +923,19 @@ func requestResolveCurrent(t *testing.T, harness *factory.Harness, token, execut
 }
 
 // inboxRequests reads the request-kind inbox for one principal.
-func inboxRequests(t *testing.T, harness *factory.Harness, token string) api.TaskInboxResult {
+func inboxRequests(t *testing.T, harness *factory.Harness, token string) api.ThreadInboxResult {
 	t.Helper()
-	result := harness.MustREST(token, "task.inbox", api.TaskInboxRequest{
+	result := harness.MustREST(token, "thread.inbox", api.ThreadInboxRequest{
 		ProjectID: factory.ProjectID,
 		Kinds:     []string{"request"},
 	}, nil, "")
-	var inbox api.TaskInboxResult
+	var inbox api.ThreadInboxResult
 	harness.Decode(result, &inbox)
 	return inbox
 }
 
 // findRequestInbox returns the inbox item for one exact request action.
-func findRequestInbox(inbox api.TaskInboxResult, executionID, actionID string) (api.InboxItem, bool) {
+func findRequestInbox(inbox api.ThreadInboxResult, executionID, actionID string) (api.InboxItem, bool) {
 	for _, item := range inbox.Items {
 		if item.Kind == "request" && item.ExecutionID == executionID && item.ActionID == actionID {
 			return item, true

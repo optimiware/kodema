@@ -142,7 +142,7 @@ func TestExecutionAuthorityKeyedReaderDeniesAnotherExecution(t *testing.T) {
 func TestExecutionReaderCannotSubstituteAnotherPermission(t *testing.T) {
 	for _, permission := range []authorize.ExecutionPermission{
 		authorize.ExecNone,
-		authorize.ExecOwnTaskContent,
+		authorize.ExecOwnThreadContent,
 		authorize.ExecConfiguredModels,
 	} {
 		t.Run(string(permission), func(t *testing.T) {

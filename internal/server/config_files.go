@@ -70,7 +70,7 @@ type modelsFile struct {
 
 type budgetsFile struct {
 	DefaultExecution *budgetLimitsFile  `json:"default_execution,omitempty"`
-	DefaultTask      *budgetLimitsFile  `json:"default_task,omitempty"`
+	DefaultThread    *budgetLimitsFile  `json:"default_thread,omitempty"`
 	Pricing          []modelPricingFile `json:"pricing,omitempty"`
 }
 
@@ -266,10 +266,10 @@ func LoadModelsConfigFile(path string, profile Profile) (*ModelsConfig, error) {
 				MaxCostUSD: file.Budgets.DefaultExecution.MaxCostUSD,
 			}
 		}
-		if file.Budgets.DefaultTask != nil {
-			config.Budgets.DefaultTask = gateway.BudgetLimits{
-				MaxTokens:  file.Budgets.DefaultTask.MaxTokens,
-				MaxCostUSD: file.Budgets.DefaultTask.MaxCostUSD,
+		if file.Budgets.DefaultThread != nil {
+			config.Budgets.DefaultThread = gateway.BudgetLimits{
+				MaxTokens:  file.Budgets.DefaultThread.MaxTokens,
+				MaxCostUSD: file.Budgets.DefaultThread.MaxCostUSD,
 			}
 		}
 		for _, pricing := range file.Budgets.Pricing {

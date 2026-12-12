@@ -337,9 +337,64 @@ func (usage ExecutionModelUsage) Validate() error {
 	return nil
 }
 
-// ExecutionInspectResult is the execution.inspect result. TaskID is empty for a
-// task-free pipeline execution. PipelineID is the optional stored-pipeline
-// identity: it is empty (and omitted from the wire) for a task-free inline
+// ExecutionWorkOrder is the immutable, bounded work specification snapshotted
+// onto a thread-rooted execution at admission so containers and service
+// workloads consume explicit instructions without consulting live chat.
+type ExecutionWorkOrder struct {
+	Title                string            `json:"title,omitempty"`
+	Description          string            `json:"description,omitempty"`
+	Metadata             map[string]string `json:"metadata,omitempty"`
+	RepositoryResourceID string            `json:"repository_resource_id,omitempty" schema:"id"`
+	WorkRef              string            `json:"work_ref,omitempty"`
+	WorkCommit           string            `json:"work_commit,omitempty"`
+	PlanRef              string            `json:"plan_ref,omitempty"`
+	PlanRevision         uint64            `json:"plan_revision,omitempty"`
+	Instruction          string            `json:"instruction,omitempty"`
+	HandoffAnswer        string            `json:"handoff_answer,omitempty"`
+	References           []string          `json:"references,omitempty"`
+}
+
+// Validate checks bounded UTF-8 fields on an admitted execution work order.
+func (wo ExecutionWorkOrder) Validate() error {
+	if wo.RepositoryResourceID != "" && !validID(wo.RepositoryResourceID) {
+		return invalid("work_order repository_resource_id is invalid")
+	}
+	for _, field := range []struct {
+		name  string
+		value string
+		limit int
+	}{
+		{"title", wo.Title, MaxSubjectValueBytes},
+		{"description", wo.Description, ThreadMaxBodyBytes},
+		{"work_ref", wo.WorkRef, MaxSubjectValueBytes},
+		{"work_commit", wo.WorkCommit, MaxSubjectValueBytes},
+		{"plan_ref", wo.PlanRef, MaxSubjectValueBytes},
+		{"instruction", wo.Instruction, ThreadMaxBodyBytes},
+		{"handoff_answer", wo.HandoffAnswer, ThreadMaxBodyBytes},
+	} {
+		if len(field.value) > field.limit {
+			return invalid("work_order %s is %d bytes; at most %d are allowed", field.name, len(field.value), field.limit)
+		}
+		if !utf8.ValidString(field.value) {
+			return invalid("work_order %s is not valid UTF-8", field.name)
+		}
+	}
+	for key, val := range wo.Metadata {
+		if !utf8.ValidString(key) || !utf8.ValidString(val) {
+			return invalid("work_order metadata must be valid UTF-8")
+		}
+	}
+	for _, ref := range wo.References {
+		if len(ref) > MaxSubjectValueBytes || !utf8.ValidString(ref) {
+			return invalid("work_order reference is invalid")
+		}
+	}
+	return nil
+}
+
+// ExecutionInspectResult is the execution.inspect result. ThreadID is empty for a
+// thread-free pipeline execution. PipelineID is the optional stored-pipeline
+// identity: it is empty (and omitted from the wire) for a thread-free inline
 // execution, never fabricated. StartedBy, Inputs, Trigger and CreatedAt expose
 // credential-free execution provenance. ModelUsage is present when the
 // execution has attributed model gateway or LLM proxy calls. Failure is present
@@ -347,12 +402,14 @@ func (usage ExecutionModelUsage) Validate() error {
 // of the outcome.
 type ExecutionInspectResult struct {
 	ExecutionID   string               `json:"execution_id"`
-	TaskID        string               `json:"task_id,omitempty" schema:"id"`
+	ThreadID      string               `json:"thread_id,omitempty" schema:"id"`
 	PipelineID    string               `json:"pipeline_id,omitempty"`
 	StartedBy     string               `json:"started_by,omitempty" schema:"id"`
 	Inputs        map[string]string    `json:"inputs,omitempty"`
 	Trigger       *ExecutionTrigger    `json:"trigger,omitempty"`
 	CreatedAt     *time.Time           `json:"created_at,omitempty"`
+	WritesWorkRef *bool                `json:"writes_work_ref,omitempty"`
+	WorkOrder     *ExecutionWorkOrder  `json:"work_order,omitempty"`
 	State         string               `json:"state"`
 	Version       uint64               `json:"version" schema:"version"`
 	CurrentAction int                  `json:"current_action"`
@@ -392,8 +449,8 @@ func (result ExecutionInspectResult) Validate() error {
 	if !validID(result.ExecutionID) {
 		return invalid("execution_id is invalid")
 	}
-	if result.TaskID != "" && !validID(result.TaskID) {
-		return invalid("task_id is invalid")
+	if result.ThreadID != "" && !validID(result.ThreadID) {
+		return invalid("thread_id is invalid")
 	}
 	if result.PipelineID != "" && !validID(result.PipelineID) {
 		return invalid("pipeline_id is invalid")
@@ -411,6 +468,11 @@ func (result ExecutionInspectResult) Validate() error {
 	}
 	if result.CreatedAt != nil && result.CreatedAt.IsZero() {
 		return invalid("created_at is zero")
+	}
+	if result.WorkOrder != nil {
+		if err := result.WorkOrder.Validate(); err != nil {
+			return err
+		}
 	}
 	if !validExecutionState(result.State) {
 		return invalid("unknown execution state %q", result.State)
@@ -444,7 +506,7 @@ func (result ExecutionInspectResult) Validate() error {
 // supplies it.
 type ExecutionListRequest struct {
 	ProjectID  string `json:"project_id,omitempty" schema:"id"`
-	TaskID     string `json:"task_id,omitempty" schema:"id"`
+	ThreadID   string `json:"thread_id,omitempty" schema:"id"`
 	PipelineID string `json:"pipeline_id,omitempty" schema:"id"`
 	State      string `json:"state,omitempty"`
 	Page       *Page  `json:"page,omitempty"`
@@ -455,8 +517,8 @@ func (request ExecutionListRequest) Validate() error {
 	if request.ProjectID != "" && !validID(request.ProjectID) {
 		return invalid("project_id is invalid")
 	}
-	if request.TaskID != "" && !validID(request.TaskID) {
-		return invalid("task_id is invalid")
+	if request.ThreadID != "" && !validID(request.ThreadID) {
+		return invalid("thread_id is invalid")
 	}
 	if request.PipelineID != "" && !validID(request.PipelineID) {
 		return invalid("pipeline_id is invalid")
@@ -470,13 +532,13 @@ func (request ExecutionListRequest) Validate() error {
 	return nil
 }
 
-// ExecutionSummary is one scoped execution observation. TaskID is empty for a
-// task-free pipeline execution and PipelineID is the optional stored-pipeline
-// identity: it is empty (and omitted from the wire) for a task-free inline
+// ExecutionSummary is one scoped execution observation. ThreadID is empty for a
+// thread-free pipeline execution and PipelineID is the optional stored-pipeline
+// identity: it is empty (and omitted from the wire) for a thread-free inline
 // execution, never fabricated.
 type ExecutionSummary struct {
 	ExecutionID string     `json:"execution_id"`
-	TaskID      string     `json:"task_id,omitempty" schema:"id"`
+	ThreadID    string     `json:"thread_id,omitempty" schema:"id"`
 	PipelineID  string     `json:"pipeline_id,omitempty"`
 	StartedBy   string     `json:"started_by,omitempty" schema:"id"`
 	CreatedAt   *time.Time `json:"created_at,omitempty"`
@@ -513,8 +575,8 @@ func (summary ExecutionSummary) Validate() error {
 	if !validID(summary.ExecutionID) {
 		return invalid("execution_id is invalid")
 	}
-	if summary.TaskID != "" && !validID(summary.TaskID) {
-		return invalid("task_id is invalid")
+	if summary.ThreadID != "" && !validID(summary.ThreadID) {
+		return invalid("thread_id is invalid")
 	}
 	if summary.PipelineID != "" && !validID(summary.PipelineID) {
 		return invalid("pipeline_id is invalid")

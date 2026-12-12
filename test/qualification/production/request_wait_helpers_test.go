@@ -85,7 +85,7 @@ const (
 	requestWaitLabelWorkspace = "kodema.dev/workspace"
 	requestWaitTokenKey       = "KODEMA_TOKEN"
 
-	// requestWaitInboxPageLimit is the page size the probe asks task.inbox for.
+	// requestWaitInboxPageLimit is the page size the probe asks thread.inbox for.
 	// The served inbox handler bound a page at the old package-local 100 in the
 	// first Q02 run; it now enforces api.MaxPageLimit (200), the same bound as
 	// api.Page. The probe keeps asking for the product default (50), which is
@@ -1132,10 +1132,10 @@ func (probe *requestWaitProbe) assertStaleServiceCredentialRefused(ctx context.C
 	if !probe.revokedToken.IsSet() {
 		return fmt.Errorf("the probe has no revoked service credential to test")
 	}
-	_, err := probe.Client.Get(ctx, probe.revokedToken, "task.inbox",
-		api.TaskInboxRequest{ProjectID: probe.ProjectID}, "")
-	if err := publicRefusalError(probe.refused("task.inbox", err), 401, api.CodeUnauthenticated); err != nil {
-		return fmt.Errorf("the revoked service credential's task.inbox: %w", err)
+	_, err := probe.Client.Get(ctx, probe.revokedToken, "thread.inbox",
+		api.ThreadInboxRequest{ProjectID: probe.ProjectID}, "")
+	if err := publicRefusalError(probe.refused("thread.inbox", err), 401, api.CodeUnauthenticated); err != nil {
+		return fmt.Errorf("the revoked service credential's thread.inbox: %w", err)
 	}
 	_, err = probe.Client.Post(ctx, probe.revokedToken, "execution.request.resolve",
 		probe.resolveRequest(executionID, item), "q02-rw-revoked-resolve")
@@ -1303,7 +1303,7 @@ func requestWaitPhaseLabel(phase string) string {
 func (probe *requestWaitProbe) rediscover(ctx context.Context, executionID, actionID string) (api.InboxItem, error) {
 	items, err := probe.readInbox(ctx, probe.serviceToken)
 	if err != nil {
-		return api.InboxItem{}, fmt.Errorf("the fresh service credential's task.inbox was refused: %w", err)
+		return api.InboxItem{}, fmt.Errorf("the fresh service credential's thread.inbox was refused: %w", err)
 	}
 	item, ok := requestWaitFindRequest(items, executionID)
 	if !ok || item.ActionID != actionID {
@@ -1448,12 +1448,12 @@ func (probe *requestWaitProbe) readInbox(ctx context.Context, token Secret) ([]a
 	var items []api.InboxItem
 	cursor := ""
 	for range requestWaitMaxPages {
-		request := api.TaskInboxRequest{ProjectID: probe.ProjectID, Page: &api.Page{Limit: requestWaitInboxPageLimit, Cursor: cursor}}
-		result, err := probe.Client.Get(ctx, token, "task.inbox", request, "")
+		request := api.ThreadInboxRequest{ProjectID: probe.ProjectID, Page: &api.Page{Limit: requestWaitInboxPageLimit, Cursor: cursor}}
+		result, err := probe.Client.Get(ctx, token, "thread.inbox", request, "")
 		if err != nil {
-			return nil, probe.refused("task.inbox", err)
+			return nil, probe.refused("thread.inbox", err)
 		}
-		decoded, err := decodeStageResult[api.TaskInboxResult](result, "task.inbox")
+		decoded, err := decodeStageResult[api.ThreadInboxResult](result, "thread.inbox")
 		if err != nil {
 			return nil, err
 		}

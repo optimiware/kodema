@@ -23,25 +23,25 @@ func TestIdempotencyReplayChangedContentAndNoDuplicateExecution(t *testing.T) {
 	pipelineID := environment.applyPipeline("build")
 
 	// Equal replay over the other transport returns the original result.
-	create := api.TaskCreateRequest{ProjectID: projectID, Title: "idempotent task"}
-	rest := environment.mustInvoke(projectToken, "task.create", create, nil, "idem-task-1")
-	var created api.TaskCreateResult
+	create := api.ThreadCreateRequest{ProjectID: projectID, Title: "idempotent task"}
+	rest := environment.mustInvoke(projectToken, "thread.create", create, nil, "idem-task-1")
+	var created api.ThreadCreateResult
 	environment.decode(rest, &created)
-	replay := environment.mcpMustCall(projectToken, "task.create", create, nil, "idem-task-1")
-	var replayed api.TaskCreateResult
+	replay := environment.mcpMustCall(projectToken, "thread.create", create, nil, "idem-task-1")
+	var replayed api.ThreadCreateResult
 	environment.decode(replay, &replayed)
-	if replayed.TaskID != created.TaskID {
-		t.Fatalf("equal replay task = %q; want %q", replayed.TaskID, created.TaskID)
+	if replayed.ThreadID != created.ThreadID {
+		t.Fatalf("equal replay task = %q; want %q", replayed.ThreadID, created.ThreadID)
 	}
 
 	// Changed content under the same key refuses with the declared code on both
 	// transports.
-	changed := api.TaskCreateRequest{ProjectID: projectID, Title: "changed task"}
-	_, changedRest := environment.call(projectToken, "task.create", changed, nil, "idem-task-1")
+	changed := api.ThreadCreateRequest{ProjectID: projectID, Title: "changed task"}
+	_, changedRest := environment.call(projectToken, "thread.create", changed, nil, "idem-task-1")
 	if changedRest.Code != api.CodeChangedIdempotencyContent {
 		t.Fatalf("changed REST replay code = %q; want %q", changedRest.Code, api.CodeChangedIdempotencyContent)
 	}
-	_, changedMCP, err := environment.mcpCall(projectToken, "task.create", changed, nil, "idem-task-1")
+	_, changedMCP, err := environment.mcpCall(projectToken, "thread.create", changed, nil, "idem-task-1")
 	if err != nil {
 		t.Fatalf("changed MCP replay: %v", err)
 	}
@@ -51,25 +51,25 @@ func TestIdempotencyReplayChangedContentAndNoDuplicateExecution(t *testing.T) {
 
 	// A lost response is retried with the same key: the committed execution is
 	// replayed instead of launching a second one.
-	startRequest := api.TaskCreateAndStartRequest{
+	startRequest := api.ThreadCreateAndStartRequest{
 		ProjectID:  projectID,
 		Title:      "lost response task",
 		PipelineID: pipelineID,
 	}
-	first := environment.mustInvoke(projectToken, "task.create_and_start", startRequest, nil, "idem-start-1")
-	var started api.TaskCreateAndStartResult
+	first := environment.mustInvoke(projectToken, "thread.create_and_start", startRequest, nil, "idem-start-1")
+	var started api.ThreadCreateAndStartResult
 	environment.decode(first, &started)
-	retried := environment.mcpMustCall(projectToken, "task.create_and_start", startRequest, nil, "idem-start-1")
-	var retriedStart api.TaskCreateAndStartResult
+	retried := environment.mcpMustCall(projectToken, "thread.create_and_start", startRequest, nil, "idem-start-1")
+	var retriedStart api.ThreadCreateAndStartResult
 	environment.decode(retried, &retriedStart)
-	if retriedStart.TaskID != started.TaskID || retriedStart.ExecutionID != started.ExecutionID {
+	if retriedStart.ThreadID != started.ThreadID || retriedStart.ExecutionID != started.ExecutionID {
 		t.Fatalf("lost-response retry = %+v; want the original %+v", retriedStart, started)
 	}
 
 	environment.eventually(10*time.Second, func() bool {
 		result, publicError := environment.call(projectToken, "execution.list", api.ExecutionListRequest{
 			ProjectID: projectID,
-			TaskID:    started.TaskID,
+			ThreadID:  started.ThreadID,
 		}, nil, "")
 		if publicError.Code != "" {
 			return false

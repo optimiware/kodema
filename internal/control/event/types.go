@@ -24,16 +24,16 @@ import (
 type Type string
 
 const (
-	// TypeTaskCreated reports a newly created task.
-	TypeTaskCreated Type = "task.created"
-	// TypeTaskQuestion reports a conversation question and waiting handoff.
-	TypeTaskQuestion Type = "task.question"
-	// TypeTaskReply reports an answer and the fresh queued execution.
-	TypeTaskReply Type = "task.reply"
-	// TypeTaskCancelled reports an explicit task cancellation.
-	TypeTaskCancelled Type = "task.cancelled"
-	// TypeTaskCompleted reports an explicit task completion.
-	TypeTaskCompleted Type = "task.completed"
+	// TypeThreadCreated reports a newly created task.
+	TypeThreadCreated Type = "thread.created"
+	// TypeThreadQuestion reports a conversation question and waiting handoff.
+	TypeThreadQuestion Type = "thread.question"
+	// TypeThreadReply reports an answer and the fresh queued execution.
+	TypeThreadReply Type = "thread.reply"
+	// TypeThreadCancelled reports an explicit task cancellation.
+	TypeThreadCancelled Type = "thread.cancelled"
+	// TypeThreadCompleted reports an explicit task completion.
+	TypeThreadCompleted Type = "thread.completed"
 	// TypeExecutionQueued reports an admitted queued execution.
 	TypeExecutionQueued Type = "execution.queued"
 	// TypeExecutionStarted reports an execution that left queued.
@@ -70,14 +70,28 @@ const (
 	// TypeModelBudgetExceeded reports an LLM invocation refused because an
 	// execution, action, or task token/cost budget was reached or exceeded.
 	TypeModelBudgetExceeded Type = "model.budget_exceeded"
+	// TypeTurnQueued reports a confirmed disposable agent turn ready for claim.
+	TypeTurnQueued Type = "turn.queued"
+	// TypeTurnClaimed reports a service claiming or reclaiming an active turn.
+	TypeTurnClaimed Type = "turn.claimed"
+	// TypeTurnCompleted reports a committed turn answer.
+	TypeTurnCompleted Type = "turn.completed"
+	// TypeTurnFailed reports a failed turn.
+	TypeTurnFailed Type = "turn.failed"
+	// TypeTurnCancelled reports an explicitly cancelled or paused turn.
+	TypeTurnCancelled Type = "turn.cancelled"
+	// TypeTurnExpired reports a turn whose deadline or attempt limit expired.
+	TypeTurnExpired Type = "turn.expired"
+	// TypeTurnSteered reports an authorized steer directive on a running turn.
+	TypeTurnSteered Type = "turn.steered"
 )
 
 var types = [...]Type{
-	TypeTaskCreated,
-	TypeTaskQuestion,
-	TypeTaskReply,
-	TypeTaskCancelled,
-	TypeTaskCompleted,
+	TypeThreadCreated,
+	TypeThreadQuestion,
+	TypeThreadReply,
+	TypeThreadCancelled,
+	TypeThreadCompleted,
 	TypeExecutionQueued,
 	TypeExecutionStarted,
 	TypeExecutionSucceeded,
@@ -94,6 +108,13 @@ var types = [...]Type{
 	TypeCleanup,
 	TypePipelineStartRefused,
 	TypeModelBudgetExceeded,
+	TypeTurnQueued,
+	TypeTurnClaimed,
+	TypeTurnCompleted,
+	TypeTurnFailed,
+	TypeTurnCancelled,
+	TypeTurnExpired,
+	TypeTurnSteered,
 }
 
 // Types returns every event type in declaration order.

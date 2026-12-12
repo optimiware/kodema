@@ -14,7 +14,7 @@ import (
 // check; an adapter must refuse a unit whose actor holds only the conditional
 // grant and omitted the read.
 //
-// There is one such grant: task.start admits the operator role only as a
+// There is one such grant: thread.start admits the operator role only as a
 // failed-task retry. The condition is evaluated only when the grant comes from
 // the operator role and not from the admin or engineer grant, so an admin or
 // engineer (even when also holding operator) returns no conditional check. The
@@ -30,10 +30,10 @@ func ConditionalGrantChecks(operation Operation, principal Principal) []Authorit
 	if !principal.HasRole(tenancy.RoleOperator) {
 		return nil
 	}
-	if operation.Name != "task.start" || !declaresAuthorityCheck(operation, CheckFailedTaskOperatorStart) {
+	if operation.Name != "thread.start" || !declaresAuthorityCheck(operation, CheckFailedThreadOperatorStart) {
 		return nil
 	}
-	return []AuthorityCheck{CheckFailedTaskOperatorStart}
+	return []AuthorityCheck{CheckFailedThreadOperatorStart}
 }
 
 // declaresAuthorityCheck reports whether the registry row declares the check.

@@ -70,7 +70,7 @@ func (a *Adapter) Prepare(ctx context.Context, request reconcile.PrepareRequest)
 	if err := container.ValidateWorkspaceID(request.WorkspaceID); err != nil {
 		return reconcile.Preparation{}, err
 	}
-	if err := container.ValidatePrepareContext(request.ActionName, request.TaskID); err != nil {
+	if err := container.ValidatePrepareContext(request.ActionName, request.ThreadID); err != nil {
 		return reconcile.Preparation{}, err
 	}
 	if err := workspace.ValidateCacheMounts(request.Container.Caches, request.Caches); err != nil {
@@ -266,7 +266,7 @@ func (a *Adapter) Prepare(ctx context.Context, request reconcile.PrepareRequest)
 		project:    projectID,
 		role:       container.WorkloadRole(request),
 		actionName: request.ActionName,
-		taskID:     request.TaskID,
+		threadID:   request.ThreadID,
 		container: containerDeclaration{
 			image: request.Container.Image,
 			env:   append([]definition.EnvVar(nil), request.Container.Env...),

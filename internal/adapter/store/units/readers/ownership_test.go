@@ -18,8 +18,8 @@ import (
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/store"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/engine/flow"
@@ -64,15 +64,15 @@ func (sink *retainedSink) count() int {
 // logFixture owns the real log reader over the real identity adapter and the
 // ownership reader under test.
 type logFixture struct {
-	store  *memory.Store
-	tasks  *work.Task
-	pipes  *work.Pipelines
-	exec   *executionstore.Store
-	reader *log.Reader
-	sink   *retainedSink
-	scope  tenancy.Scope
-	taskID id.TaskID
-	execID id.ExecutionID
+	store    *memory.Store
+	tasks    *work.Task
+	pipes    *work.Pipelines
+	exec     *executionstore.Store
+	reader   *log.Reader
+	sink     *retainedSink
+	scope    tenancy.Scope
+	threadID id.ThreadID
+	execID   id.ExecutionID
 }
 
 func newLogFixture(t *testing.T) *logFixture {
@@ -97,7 +97,7 @@ func newLogFixture(t *testing.T) *logFixture {
 	}
 	seedPipeline(t, backend, scope, testPipeline, "build", []byte("actions:\n  - name: run\n"), 1)
 	receipts := &receiptCounter{}
-	taskID, execID := startedTask(t, tasks, pipes, receipts, scope)
+	threadID, execID := startedTask(t, tasks, pipes, receipts, scope)
 	sink := &retainedSink{}
 	reader, err := log.NewReader(log.ReaderConfig{
 		Authorizer: allowAuthorizer{},
@@ -111,15 +111,15 @@ func newLogFixture(t *testing.T) *logFixture {
 		t.Fatalf("log.NewReader: %v", err)
 	}
 	return &logFixture{
-		store:  backend,
-		tasks:  tasks,
-		pipes:  pipes,
-		exec:   executionstore.New(backend, backend),
-		reader: reader,
-		sink:   sink,
-		scope:  scope,
-		taskID: taskID,
-		execID: execID,
+		store:    backend,
+		tasks:    tasks,
+		pipes:    pipes,
+		exec:     executionstore.New(backend, backend),
+		reader:   reader,
+		sink:     sink,
+		scope:    scope,
+		threadID: threadID,
+		execID:   execID,
 	}
 }
 
@@ -178,13 +178,13 @@ func TestOwnershipReaderBindsExecutionToItsTask(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ownership: %v", err)
 	}
-	if binding.TaskID != fixture.taskID || binding.CurrentExecution != fixture.execID {
-		t.Fatalf("binding = %+v; want task %q current %q", binding, fixture.taskID, fixture.execID)
+	if binding.ThreadID != fixture.threadID || binding.CurrentExecution != fixture.execID {
+		t.Fatalf("binding = %+v; want task %q current %q", binding, fixture.threadID, fixture.execID)
 	}
 }
 
 // TestOwnershipReaderScopeIsolationAndAbsence proves a cross-scope or unknown
-// execution is not_found, and a task-free execution has no association.
+// execution is not_found, and a thread-free execution has no association.
 func TestOwnershipReaderScopeIsolationAndAbsence(t *testing.T) {
 	fixture := newLogFixture(t)
 	ownership, err := readers.NewOwnershipReader(fixture.store)
@@ -197,30 +197,30 @@ func TestOwnershipReaderScopeIsolationAndAbsence(t *testing.T) {
 	if _, err := ownership.Ownership(context.Background(), fixture.scope, "execution-missing"); !isClass(err, fault.NotFound) {
 		t.Fatalf("absent ownership error = %v; want not_found", err)
 	}
-	// A task-free execution row carries no task association.
+	// A thread-free execution row carries no task association.
 	_, err = fixture.store.Execute(context.Background(), fixture.scope, store.Unit{
 		Writes: []store.Write{{
 			Table:  "executions",
-			ID:     "execution-task-free",
+			ID:     "execution-thread-free",
 			Insert: true,
 			Values: map[string]any{
 				"pipeline_id":  nil,
-				"task_id":      nil,
+				"thread_id":    nil,
 				"principal_id": "execution-principal-2",
 				"state":        string(engine.ExecutionRunning),
 				"version":      int64(1),
 				"yaml_sha256":  []byte("sha256"),
 				"snapshot":     []byte(`{}`),
-				"workspace_id": "ws-task-free",
+				"workspace_id": "ws-thread-free",
 				"created_at":   testNow,
 			},
 		}},
 	})
 	if err != nil {
-		t.Fatalf("insert task-free execution: %v", err)
+		t.Fatalf("insert thread-free execution: %v", err)
 	}
-	if _, err := ownership.Ownership(context.Background(), fixture.scope, "execution-task-free"); !isClass(err, fault.NotFound) {
-		t.Fatalf("task-free ownership error = %v; want not_found", err)
+	if _, err := ownership.Ownership(context.Background(), fixture.scope, "execution-thread-free"); !isClass(err, fault.NotFound) {
+		t.Fatalf("thread-free ownership error = %v; want not_found", err)
 	}
 }
 
@@ -237,39 +237,50 @@ func TestRealLogReaderReadsOwnTaskThroughOwnershipReader(t *testing.T) {
 		t.Fatalf("sink reads = %d; want one", fixture.sink.count())
 	}
 
-	// A second start makes the first execution stale; its principal may no
-	// longer read the task's retained content.
+	// A parallel read-only execution (writes_work_ref: false) runs alongside the
+	// active writer without clobbering writer/current execution ownership.
+	startParallelReaderExecution(t, fixture)
+	if _, err := fixture.reader.Read(context.Background(), fixture.readCommand()); err != nil {
+		t.Fatalf("active writer log read while parallel reader runs: %v", err)
+	}
+	if fixture.sink.count() != 2 {
+		t.Fatalf("sink reads = %d; want two", fixture.sink.count())
+	}
+
+	// A superseding writer start (cancelling the first writer) makes the first
+	// execution stale; its principal may no longer read the task's retained content.
 	startSecondExecution(t, fixture)
 	if _, err := fixture.reader.Read(context.Background(), fixture.readCommand()); !isClass(err, fault.Forbidden) {
 		t.Fatalf("stale execution log read error = %v; want forbidden", err)
 	}
-	if fixture.sink.count() != 1 {
-		t.Fatalf("sink reads after stale refusal = %d; want still one", fixture.sink.count())
+	if fixture.sink.count() != 2 {
+		t.Fatalf("sink reads after stale refusal = %d; want still two", fixture.sink.count())
 	}
 }
 
-// startSecondExecution commits a second queued execution through the real work
-// adapter, moving the task's current execution.
-func startSecondExecution(t *testing.T, fixture *logFixture) {
+// startParallelReaderExecution starts an isolated non-writer execution while
+// the first writer is still running.
+func startParallelReaderExecution(t *testing.T, fixture *logFixture) {
 	t.Helper()
 	definitionValue, err := fixture.pipes.Get(context.Background(), fixture.scope, testPipeline)
 	if err != nil {
 		t.Fatalf("read pipeline: %v", err)
 	}
-	snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{YAML: definitionValue.YAML, TaskID: fixture.taskID})
+	falseVal := false
+	snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{YAML: definitionValue.YAML, ThreadID: fixture.threadID, WritesWorkRef: &falseVal})
 	if err != nil {
 		t.Fatalf("snapshot: %v", err)
 	}
 	container := definition.Container{Image: integrationImg, Commands: []string{"echo", "ok"}}
 	record := receipt.Record{
-		ID:          "receipt-second-start",
-		Key:         receipt.Key{TenantID: fixture.scope.TenantID, ProjectID: fixture.scope.ProjectID, PrincipalID: testPrincipal, Operation: "task.start", CallerKey: "second-start"},
+		ID:          "receipt-parallel-reader-start",
+		Key:         receipt.Key{TenantID: fixture.scope.TenantID, ProjectID: fixture.scope.ProjectID, PrincipalID: testPrincipal, Operation: "thread.start", CallerKey: "parallel-reader-start"},
 		ContentHash: contentHashA,
 		At:          testNow,
 	}
-	if _, err := fixture.tasks.Start(context.Background(), task.StartUnit{
+	if _, err := fixture.tasks.Start(context.Background(), thread.StartUnit{
 		Owner:                    fixture.scope,
-		TaskID:                   fixture.taskID,
+		ThreadID:                 fixture.threadID,
 		PipelineID:               testPipeline,
 		ExpectedLifecycleVersion: 2,
 		ExpectedPipelineVersion:  1,
@@ -282,7 +293,59 @@ func startSecondExecution(t *testing.T, fixture *logFixture) {
 			Container: &container,
 		}},
 		Initiator:          testPrincipal,
-		ExecutionPrincipal: id.PrincipalID("execution-principal-1"),
+		ExecutionPrincipal: id.PrincipalID("execution-principal-reader"),
+		NewExecutionID:     "execution-reader",
+		At:                 testNow,
+		Receipt:            record,
+	}); err != nil {
+		t.Fatalf("start parallel reader execution: %v", err)
+	}
+}
+
+// startSecondExecution commits a superseding second writer execution through
+// the real work adapter, cancelling the first writer and moving current_execution.
+func startSecondExecution(t *testing.T, fixture *logFixture) {
+	t.Helper()
+	definitionValue, err := fixture.pipes.Get(context.Background(), fixture.scope, testPipeline)
+	if err != nil {
+		t.Fatalf("read pipeline: %v", err)
+	}
+	snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{YAML: definitionValue.YAML, ThreadID: fixture.threadID})
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	container := definition.Container{Image: integrationImg, Commands: []string{"echo", "ok"}}
+	record := receipt.Record{
+		ID:          "receipt-second-start",
+		Key:         receipt.Key{TenantID: fixture.scope.TenantID, ProjectID: fixture.scope.ProjectID, PrincipalID: testPrincipal, Operation: "thread.start", CallerKey: "second-start"},
+		ContentHash: contentHashA,
+		At:          testNow,
+	}
+	cancelCommit := flow.Commit{
+		ExecutionID:              fixture.execID,
+		ExpectedExecutionVersion: 2,
+		NextExecutionState:       engine.ExecutionCancelled,
+		Output:                   flow.OutputChange{Action: flow.OutputNone},
+		At:                       testNow,
+	}
+	if _, err := fixture.tasks.Start(context.Background(), thread.StartUnit{
+		Owner:                    fixture.scope,
+		ThreadID:                 fixture.threadID,
+		PipelineID:               testPipeline,
+		ExpectedLifecycleVersion: 3,
+		ExpectedPipelineVersion:  1,
+		ExpectedExecutionVersion: 2,
+		CancelCommit:             &cancelCommit,
+		Snapshot:                 snapshot,
+		Actions: []pipeline.AdmittedAction{{
+			Index:     0,
+			Name:      id.ActionName("run"),
+			Kind:      definition.ActionKindContainer,
+			Timeout:   time.Minute,
+			Container: &container,
+		}},
+		Initiator:          testPrincipal,
+		ExecutionPrincipal: id.PrincipalID("execution-principal-2"),
 		NewExecutionID:     "execution-2",
 		At:                 testNow,
 		Receipt:            record,

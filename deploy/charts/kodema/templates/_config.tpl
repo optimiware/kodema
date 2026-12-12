@@ -241,7 +241,7 @@ Kodema's own encrypted secret store in PostgreSQL.
   {{- end -}}
   {{- $budgets = $m.budgets -}}
 {{- end -}}
-{{- $allowedBudgetKeys := list "defaultExecution" "defaultTask" "pricing" -}}
+{{- $allowedBudgetKeys := list "defaultExecution" "defaultThread" "pricing" -}}
 {{- range $k, $_ := $budgets -}}
   {{- if not (has $k $allowedBudgetKeys) -}}
     {{- fail (printf "config.models.budgets contains unsupported property %q" $k) -}}
@@ -251,7 +251,7 @@ Kodema's own encrypted secret store in PostgreSQL.
 {{- if and (hasKey $budgets "defaultExecution") (not (kindIs "invalid" $budgets.defaultExecution)) -}}
   {{- $hasBudgets = true -}}
 {{- end -}}
-{{- if and (hasKey $budgets "defaultTask") (not (kindIs "invalid" $budgets.defaultTask)) -}}
+{{- if and (hasKey $budgets "defaultThread") (not (kindIs "invalid" $budgets.defaultThread)) -}}
   {{- $hasBudgets = true -}}
 {{- end -}}
 {{- if and (hasKey $budgets "pricing") (not (kindIs "invalid" $budgets.pricing)) -}}
@@ -540,7 +540,7 @@ Kodema's own encrypted secret store in PostgreSQL.
   {{- $renderedBudgets := dict -}}
   {{- if $hasBudgets -}}
     {{- $allowedLimitKeys := list "maxTokens" "maxCostUSD" -}}
-    {{- range $pair := list (list "defaultExecution" "default_execution") (list "defaultTask" "default_task") -}}
+    {{- range $pair := list (list "defaultExecution" "default_execution") (list "defaultThread" "default_thread") -}}
       {{- $yamlKey := index $pair 0 -}}
       {{- $jsonKey := index $pair 1 -}}
       {{- if and (hasKey $budgets $yamlKey) (not (kindIs "invalid" (get $budgets $yamlKey))) -}}

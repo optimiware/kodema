@@ -35,7 +35,7 @@ type StateReader interface {
 
 // ListFilter selects one scoped execution page.
 type ListFilter struct {
-	TaskID     id.TaskID
+	ThreadID   id.ThreadID
 	PipelineID pipeline.PipelineID
 	State      engine.ExecutionState
 	Limit      int
@@ -62,12 +62,14 @@ type TriggerView struct {
 type View struct {
 	Owner         tenancy.Scope
 	ExecutionID   id.ExecutionID
-	TaskID        id.TaskID
+	ThreadID      id.ThreadID
 	PipelineID    pipeline.PipelineID
 	StartedBy     id.PrincipalID
 	Inputs        map[id.InputKey]string
 	Trigger       *TriggerView
 	CreatedAt     time.Time
+	WritesWorkRef *bool
+	WorkOrder     *pipeline.WorkOrder
 	State         engine.ExecutionState
 	Version       uint64
 	CurrentAction int
@@ -113,7 +115,7 @@ type Reader interface {
 	List(context.Context, tenancy.Scope, ListFilter) (Page, error)
 }
 
-// StartUnit is the complete atomic task-free execution-start commit unit.
+// StartUnit is the complete atomic thread-free execution-start commit unit.
 type StartUnit struct {
 	Owner                   tenancy.Scope
 	PipelineID              pipeline.PipelineID
@@ -146,7 +148,7 @@ type StartPort interface {
 	Start(context.Context, StartUnit) (StartResult, error)
 }
 
-// StartCommand is one authorized task-free pipeline start.
+// StartCommand is one authorized thread-free pipeline start.
 type StartCommand struct {
 	Actor     authorize.Principal
 	Scope     tenancy.Scope

@@ -76,7 +76,7 @@ func TestCheckpointReferenceFormat(t *testing.T) {
 
 	record := session.Record{
 		Version:     session.RefVersion,
-		TaskID:      "tsk-1",
+		ThreadID:    "tsk-1",
 		ExecutionID: "exec-1",
 		Messages: []session.Message{
 			{Role: "user", Content: "please continue"},
@@ -88,12 +88,12 @@ func TestCheckpointReferenceFormat(t *testing.T) {
 		t.Fatalf("valid session record refused: %v", err)
 	}
 	for _, invalid := range []session.Record{
-		{Version: "v2", TaskID: "tsk-1", ExecutionID: "exec-1", Messages: record.Messages, CreatedAt: record.CreatedAt},
-		{Version: session.RefVersion, TaskID: "", ExecutionID: "exec-1", Messages: record.Messages, CreatedAt: record.CreatedAt},
-		{Version: session.RefVersion, TaskID: "tsk/1", ExecutionID: "exec-1", Messages: record.Messages, CreatedAt: record.CreatedAt},
-		{Version: session.RefVersion, TaskID: "tsk-1", ExecutionID: "exec-1", CreatedAt: record.CreatedAt},
-		{Version: session.RefVersion, TaskID: "tsk-1", ExecutionID: "exec-1", Messages: []session.Message{{Role: "wizard", Content: "x"}}, CreatedAt: record.CreatedAt},
-		{Version: session.RefVersion, TaskID: "tsk-1", ExecutionID: "exec-1", Messages: record.Messages},
+		{Version: "v2", ThreadID: "tsk-1", ExecutionID: "exec-1", Messages: record.Messages, CreatedAt: record.CreatedAt},
+		{Version: session.RefVersion, ThreadID: "", ExecutionID: "exec-1", Messages: record.Messages, CreatedAt: record.CreatedAt},
+		{Version: session.RefVersion, ThreadID: "tsk/1", ExecutionID: "exec-1", Messages: record.Messages, CreatedAt: record.CreatedAt},
+		{Version: session.RefVersion, ThreadID: "tsk-1", ExecutionID: "exec-1", CreatedAt: record.CreatedAt},
+		{Version: session.RefVersion, ThreadID: "tsk-1", ExecutionID: "exec-1", Messages: []session.Message{{Role: "wizard", Content: "x"}}, CreatedAt: record.CreatedAt},
+		{Version: session.RefVersion, ThreadID: "tsk-1", ExecutionID: "exec-1", Messages: record.Messages},
 	} {
 		if err := invalid.Validate(); err == nil {
 			t.Errorf("Record.Validate accepted %+v", invalid)
@@ -138,7 +138,7 @@ func TestSessionStoreRestoration(t *testing.T) {
 	store := &fakeSessionStore{}
 	record := session.Record{
 		Version:     session.RefVersion,
-		TaskID:      "tsk-1",
+		ThreadID:    "tsk-1",
 		ExecutionID: "exec-1",
 		Messages:    []session.Message{{Role: "user", Content: "continue"}},
 		CreatedAt:   time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
@@ -574,7 +574,7 @@ func TestAgentMessageCorrelation(t *testing.T) {
 		{Role: "tool", ToolCallID: "call/1"},
 		{Role: "assistant", ToolCalls: []agent.ToolCall{call, call}},
 		{Role: "assistant", ToolCalls: tooManyCalls},
-		{Role: "assistant", ToolCalls: []agent.ToolCall{{ID: "call-1", Name: "task.ask", Arguments: `{}`}}},
+		{Role: "assistant", ToolCalls: []agent.ToolCall{{ID: "call-1", Name: "thread.ask", Arguments: `{}`}}},
 		{Role: "assistant", ToolCalls: []agent.ToolCall{{ID: "call-1", Name: "repo_read", Arguments: `[]`}}},
 		{Role: "assistant", ToolCalls: []agent.ToolCall{{ID: "call-1", Name: "repo_read", Arguments: emptyToolArguments(agent.MaxToolArgumentsBytes + 1)}}},
 	}
@@ -710,12 +710,12 @@ func TestAgentResponseCallIdentities(t *testing.T) {
 // translation applied by the public model bridge. Native names are dotted;
 // provider function names accept only [A-Za-z0-9_-]. The `kd_` prefix plus a
 // prefix-free escape (`.` -> `_0`, `_` -> `_1`) is reversible for every valid
-// native name and therefore collision-free, including `task.ask` versus
-// `task_ask`, which a naive dot-to-underscore alias would merge.
+// native name and therefore collision-free, including `thread.ask` versus
+// `thread_ask`, which a naive dot-to-underscore alias would merge.
 func TestProviderToolNameTranslation(t *testing.T) {
 	cases := map[string]string{
-		"task.ask":       "kd_task_0ask",
-		"task_ask":       "kd_task_1ask",
+		"thread.ask":     "kd_thread_0ask",
+		"thread_ask":     "kd_thread_1ask",
 		"git.ref.update": "kd_git_0ref_0update",
 		"a.b_c-d.9":      "kd_a_0b_1c-d_09",
 		"task__dot__ask": "kd_task_1_1dot_1_1ask",
@@ -789,12 +789,12 @@ func TestProviderToolNameTranslation(t *testing.T) {
 	if decoded, err := agent.NativeToolName(providerOverBound); err == nil {
 		t.Fatalf("NativeToolName(%q) = %q; want refusal over the %d-byte provider bound", providerOverBound, decoded, agent.MaxToolNameBytes)
 	}
-	for _, native := range []string{"", "Task.ask", "task/ask", "task..ask", "task.ask.", "."} {
+	for _, native := range []string{"", "Task.ask", "task/ask", "task..ask", "thread.ask.", "."} {
 		if encoded, err := agent.ProviderToolName(native); err == nil {
 			t.Errorf("ProviderToolName(%q) = %q; want refusal", native, encoded)
 		}
 	}
-	for _, provider := range []string{"", "task_ask", "kd_", "kd_task_0", "kd_task_2", "kd_task.ask", "kd_Task", strings.Repeat("a", 65)} {
+	for _, provider := range []string{"", "thread_ask", "kd_", "kd_task_0", "kd_task_2", "kd_thread.ask", "kd_Task", strings.Repeat("a", 65)} {
 		if decoded, err := agent.NativeToolName(provider); err == nil {
 			t.Errorf("NativeToolName(%q) = %q; want refusal", provider, decoded)
 		}
@@ -807,7 +807,7 @@ func TestProviderToolNameTranslation(t *testing.T) {
 func TestAgentModelRequestDecodesToolCorrelation(t *testing.T) {
 	body := `{"model":"fixture-model","messages":[` +
 		`{"role":"user","content":"go"},` +
-		`{"role":"assistant","content":"","tool_calls":[{"id":"call-1","name":"task_ask","arguments":"{}"}]},` +
+		`{"role":"assistant","content":"","tool_calls":[{"id":"call-1","name":"thread_ask","arguments":"{}"}]},` +
 		`{"role":"tool","content":"ok","tool_call_id":"call-1"}]}`
 	var request agent.ModelRequest
 	if err := json.Unmarshal([]byte(body), &request); err != nil {
@@ -819,7 +819,7 @@ func TestAgentModelRequestDecodesToolCorrelation(t *testing.T) {
 	if len(request.Messages) != 3 || len(request.Messages[1].ToolCalls) != 1 || request.Messages[2].ToolCallID != "call-1" {
 		t.Fatalf("decoded request messages = %+v", request.Messages)
 	}
-	if err := json.Unmarshal([]byte(`{"model":"fixture-model","messages":[{"role":"assistant","content":"","tool_calls":[{"id":"call-1","name":"task_ask","arguments":"{}","extra":true}]}]}`), &request); err == nil {
+	if err := json.Unmarshal([]byte(`{"model":"fixture-model","messages":[{"role":"assistant","content":"","tool_calls":[{"id":"call-1","name":"thread_ask","arguments":"{}","extra":true}]}]}`), &request); err == nil {
 		t.Fatal("unknown nested tool-call member accepted")
 	}
 }

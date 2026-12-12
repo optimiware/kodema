@@ -368,7 +368,7 @@ persona_access_checks() {
 	expect_status reviewer GET "/api/v1/projects/${PROJECT}/executions" \
 		"$(jq -cn --arg project "$PROJECT" '{project_id: $project}')" 200
 	expect_status operator GET "/api/v1/projects/${PROJECT}/inbox" \
-		"$(jq -cn --arg project "$PROJECT" '{project_id: $project, kinds: ["failed_task"]}')" 200
+		"$(jq -cn --arg project "$PROJECT" '{project_id: $project, kinds: ["failed_thread"]}')" 200
 	expect_status operator GET "/api/v1/projects/${PROJECT}/executions" \
 		"$(jq -cn --arg project "$PROJECT" '{project_id: $project}')" 200
 	# A reviewer cannot start a pipeline; a missing pipeline keeps the refusal

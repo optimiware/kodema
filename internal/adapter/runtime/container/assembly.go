@@ -31,7 +31,7 @@ type EnvOptions struct {
 	KodemaURL   string
 	ExecutionID id.ExecutionID
 	ActionName  id.ActionName
-	TaskID      id.TaskID
+	ThreadID    id.ThreadID
 	CAFile      string
 	GitURL      string
 	Toolbox     bool
@@ -79,8 +79,8 @@ func BuildContainerEnv(admitted []definition.EnvVar, opts EnvOptions) ([]EnvVar,
 		EnvVar{Name: id.EnvExecution, Value: string(opts.ExecutionID)},
 		EnvVar{Name: id.EnvAction, Value: string(opts.ActionName)},
 	)
-	if opts.TaskID != "" {
-		env = append(env, EnvVar{Name: id.EnvTask, Value: string(opts.TaskID)})
+	if opts.ThreadID != "" {
+		env = append(env, EnvVar{Name: id.EnvThread, Value: string(opts.ThreadID)})
 	}
 	if opts.CAFile != "" {
 		env = append(env, EnvVar{Name: workspace.EnvCAFile, Value: opts.CAFile})
@@ -96,7 +96,7 @@ func isReservedRuntimeEnv(name string) bool {
 	return name == id.EnvURL ||
 		name == id.EnvExecution ||
 		name == id.EnvAction ||
-		name == id.EnvTask
+		name == id.EnvThread
 }
 
 // EnvStrings formats literal environment entries as "NAME=VALUE" strings.
@@ -198,7 +198,7 @@ func PreparationDigest(request reconcile.PrepareRequest, materialization workspa
 	writeDigestString(digest, request.Identity.IdempotencyKey)
 	writeDigestString(digest, string(request.WorkspaceID))
 	writeDigestString(digest, string(request.ActionName))
-	writeDigestString(digest, string(request.TaskID))
+	writeDigestString(digest, string(request.ThreadID))
 	writeDigestString(digest, request.Container.Image)
 	writeDigestCount(digest, len(request.Container.Commands))
 	for _, command := range request.Container.Commands {

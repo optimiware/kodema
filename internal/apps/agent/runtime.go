@@ -18,7 +18,7 @@ import (
 // escalates a role or approves on a human's behalf, plus the former declaration
 // names. A run may not allowlist them and a model may not request them.
 var reservedToolNames = []string{
-	"task.reply",
+	"thread.reply",
 	"execution.request.resolve",
 	"request.resolve",
 	"role.escalate",
@@ -84,7 +84,7 @@ func (runtime *Runtime) Run(ctx context.Context, input RunInput) (Outcome, error
 			return Outcome{Status: OutcomeFailed, Class: fault.InvalidInput, CheckpointRef: input.RestoreRef},
 				fault.New(fault.InvalidInput, "restored checkpoint is invalid")
 		}
-		if restored.TaskID != input.TaskID {
+		if restored.ThreadID != input.ThreadID {
 			return Outcome{Status: OutcomeFailed, Class: fault.InvalidInput, CheckpointRef: input.RestoreRef},
 				fault.New(fault.InvalidInput, "restored checkpoint belongs to another task")
 		}
@@ -360,7 +360,7 @@ func (runtime *Runtime) runToolCall(ctx context.Context, input RunInput, state *
 		summary := "tool is not in the run allowlist"
 		return refusalOutcome(state, summary), fault.New(fault.Forbidden, summary), true
 	}
-	if call.Name == "task.ask" {
+	if call.Name == "thread.ask" {
 		return runtime.handoff(ctx, input, state, call)
 	}
 	if len(call.Arguments) > MaxToolArgumentBytes {
@@ -440,12 +440,12 @@ func (runtime *Runtime) runToolCall(ctx context.Context, input RunInput, state *
 	return Outcome{}, nil, false
 }
 
-// handoff persists durable context, publishes one versioned/keyed task.ask and
-// exits. It never forwards task.ask to the tool port. The durable conversation
+// handoff persists durable context, publishes one versioned/keyed thread.ask and
+// exits. It never forwards thread.ask to the tool port. The durable conversation
 // is the closed prefix of the current turn: calls already answered in the same
-// model turn keep their assistant call and tool messages, while task.ask and
+// model turn keep their assistant call and tool messages, while thread.ask and
 // every later unrun call are dropped. The served task snapshot owns the
-// outstanding question/reply, so restoration never replays task.ask or forwards
+// outstanding question/reply, so restoration never replays thread.ask or forwards
 // an orphan assistant/tool turn.
 func (runtime *Runtime) handoff(ctx context.Context, input RunInput, state *runState, call ToolRequest) (Outcome, error, bool) {
 	var arguments struct {
@@ -453,32 +453,32 @@ func (runtime *Runtime) handoff(ctx context.Context, input RunInput, state *runS
 		Assignment string `json:"assignment"`
 	}
 	if len(call.Arguments) == 0 || len(call.Arguments) > MaxToolArgumentBytes {
-		summary := "task.ask arguments are missing or oversized"
+		summary := "thread.ask arguments are missing or oversized"
 		return invalidOutcome(state, summary), fault.New(fault.InvalidInput, summary), true
 	}
 	if err := json.Unmarshal(call.Arguments, &arguments); err != nil {
-		summary := "task.ask arguments are malformed"
+		summary := "thread.ask arguments are malformed"
 		return invalidOutcome(state, summary), fault.New(fault.InvalidInput, summary), true
 	}
 	if strings.TrimSpace(arguments.Question) == "" || len(arguments.Question) > MaxQuestionBytes {
-		summary := "task.ask question is missing or oversized"
+		summary := "thread.ask question is missing or oversized"
 		return invalidOutcome(state, summary), fault.New(fault.InvalidInput, summary), true
 	}
 	if strings.TrimSpace(arguments.Assignment) == "" || len(arguments.Assignment) > 256 {
-		summary := "task.ask assignment is missing or oversized"
+		summary := "thread.ask assignment is missing or oversized"
 		return invalidOutcome(state, summary), fault.New(fault.InvalidInput, summary), true
 	}
-	request := api.TaskAskRequest{
-		TaskID:     input.TaskID,
+	request := api.ThreadAskRequest{
+		ThreadID:   input.ThreadID,
 		Question:   arguments.Question,
 		Assignment: arguments.Assignment,
 	}
 	if err := request.Validate(); err != nil {
-		summary := "task.ask request is invalid"
+		summary := "thread.ask request is invalid"
 		return invalidOutcome(state, summary), fault.New(fault.InvalidInput, summary), true
 	}
 	if input.TaskVersion == 0 {
-		summary := "task.ask requires the current task version"
+		summary := "thread.ask requires the current task version"
 		return invalidOutcome(state, summary), fault.New(fault.InvalidInput, summary), true
 	}
 
@@ -501,12 +501,12 @@ func (runtime *Runtime) handoff(ctx context.Context, input RunInput, state *runS
 	request.References = []string{ref}
 	payload, err := json.Marshal(request)
 	if err != nil {
-		summary := "task.ask input could not be encoded"
+		summary := "thread.ask input could not be encoded"
 		return invalidOutcome(state, summary), fault.New(fault.InternalFailure, summary), true
 	}
 	version := input.TaskVersion
 	invocation := api.Invocation{
-		Operation: "task.ask",
+		Operation: "thread.ask",
 		Request: api.Request{
 			Input:           payload,
 			ExpectedVersion: &version,
@@ -514,7 +514,7 @@ func (runtime *Runtime) handoff(ctx context.Context, input RunInput, state *runS
 		},
 	}
 	if err := invocation.Validate(); err != nil {
-		summary := "task.ask invocation is invalid"
+		summary := "thread.ask invocation is invalid"
 		return invalidOutcome(state, summary), fault.New(fault.InvalidInput, summary), true
 	}
 
@@ -523,7 +523,7 @@ func (runtime *Runtime) handoff(ctx context.Context, input RunInput, state *runS
 			return cancelledOutcome(state), nil, true
 		}
 		class := faultClassOf(err, fault.InternalFailure)
-		summary := "task.ask could not be published"
+		summary := "thread.ask could not be published"
 		return Outcome{
 				Status:        OutcomeFailed,
 				Summary:       summary,
@@ -549,7 +549,7 @@ func (runtime *Runtime) handoff(ctx context.Context, input RunInput, state *runS
 func (runtime *Runtime) saveCheckpoint(ctx context.Context, input RunInput, state *runState, messages []Message, completed, inFlight, uncertain []string) (string, error) {
 	checkpoint := Checkpoint{
 		Version:     CheckpointVersion,
-		TaskID:      input.TaskID,
+		ThreadID:    input.ThreadID,
 		ExecutionID: input.ExecutionID,
 		Messages:    runtime.durableMessages(closedConversation(messages)),
 		Completed:   append([]string(nil), completed...),
@@ -674,14 +674,14 @@ func normalizeToolName(name string) string {
 // native tool whose payload is validated by the runtime and its tool port.
 const genericToolParameters = `{"type":"object","properties":{}}`
 
-// askToolParameters makes the task.ask requirements explicit to the provider:
+// askToolParameters makes the thread.ask requirements explicit to the provider:
 // one bounded question and one assignment.
 const askToolParameters = `{"type":"object","properties":{"question":{"type":"string"},"assignment":{"type":"string"}},"required":["question","assignment"],"additionalProperties":false}`
 
 // toolDeclarations translates the run allowlist into provider-facing tool
 // declarations. Only allowlisted native tools are advertised, each name is
 // translated before validation, the declaration count and encoded name bounds
-// are enforced, and task.ask carries its explicit question/assignment schema.
+// are enforced, and thread.ask carries its explicit question/assignment schema.
 func toolDeclarations(native []string) ([]ToolDeclaration, error) {
 	if len(native) > MaxToolDeclarations {
 		return nil, fmt.Errorf("run allowlists %d tools; at most %d are allowed", len(native), MaxToolDeclarations)
@@ -698,7 +698,7 @@ func toolDeclarations(native []string) ([]ToolDeclaration, error) {
 		}
 		seen[encoded] = struct{}{}
 		parameters := genericToolParameters
-		if name == "task.ask" {
+		if name == "thread.ask" {
 			parameters = askToolParameters
 		}
 		declarations = append(declarations, ToolDeclaration{
@@ -712,7 +712,7 @@ func toolDeclarations(native []string) ([]ToolDeclaration, error) {
 
 // toolDescription describes one advertised native tool.
 func toolDescription(native string) string {
-	if native == "task.ask" {
+	if native == "thread.ask" {
 		return "Ask the task owner one bounded question and assign the reply."
 	}
 	return "Invoke the native Kodema tool " + native + "."
@@ -771,8 +771,8 @@ func callArguments(arguments json.RawMessage) string {
 	return string(arguments)
 }
 
-// askIdempotencyKey derives a stable bounded key for one task.ask handoff.
+// askIdempotencyKey derives a stable bounded key for one thread.ask handoff.
 func askIdempotencyKey(input RunInput, effect string) string {
-	sum := sha256.Sum256([]byte(input.TaskID + "\x00" + input.ExecutionID + "\x00" + effect))
+	sum := sha256.Sum256([]byte(input.ThreadID + "\x00" + input.ExecutionID + "\x00" + effect))
 	return "ask:" + hex.EncodeToString(sum[:20])
 }

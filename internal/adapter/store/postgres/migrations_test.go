@@ -29,12 +29,42 @@ func normalizeSQL(sql string) string {
 	return strings.Join(strings.Fields(sql), " ")
 }
 
+// applyEffectiveRenames parses ALTER ... RENAME DDL statements actually emitted
+// by the migration set and projects their post-migration effective identifier
+// names so static SchemaDesign checks verify the final schema state honestly.
+func applyEffectiveRenames(sql string) string {
+	renamePatterns := []*regexp.Regexp{
+		regexp.MustCompile(`alter\s+table\s+([a-z_][a-z0-9_]*)\s+rename\s+to\s+([a-z_][a-z0-9_]*)`),
+		regexp.MustCompile(`alter\s+table\s+[a-z_][a-z0-9_]*\s+rename\s+column\s+([a-z_][a-z0-9_]*)\s+to\s+([a-z_][a-z0-9_]*)`),
+		regexp.MustCompile(`alter\s+table\s+[a-z_][a-z0-9_]*\s+rename\s+constraint\s+([a-z_][a-z0-9_]*)\s+to\s+([a-z_][a-z0-9_]*)`),
+		regexp.MustCompile(`alter\s+index\s+([a-z_][a-z0-9_]*)\s+rename\s+to\s+([a-z_][a-z0-9_]*)`),
+		regexp.MustCompile(`alter\s+policy\s+([a-z_][a-z0-9_]*)\s+on\s+[a-z_][a-z0-9_]*\s+rename\s+to\s+([a-z_][a-z0-9_]*)`),
+	}
+	seen := make(map[string]string)
+	var pairs [][2]string
+	for _, pat := range renamePatterns {
+		for _, match := range pat.FindAllStringSubmatch(sql, -1) {
+			oldName, newName := match[1], match[2]
+			if oldName != newName && seen[oldName] == "" {
+				seen[oldName] = newName
+				pairs = append(pairs, [2]string{oldName, newName})
+			}
+		}
+	}
+	effective := sql
+	for _, pair := range pairs {
+		word := regexp.MustCompile(`\b` + regexp.QuoteMeta(pair[0]) + `\b`)
+		effective = word.ReplaceAllString(effective, pair[1])
+	}
+	return effective
+}
+
 func allMigrationSQL() string {
 	parts := make([]string, 0, len(Migrations()))
 	for _, migration := range Migrations() {
 		parts = append(parts, migration.SQL)
 	}
-	return normalizeSQL(strings.Join(parts, "\n;\n"))
+	return applyEffectiveRenames(normalizeSQL(strings.Join(parts, "\n;\n")))
 }
 
 func ident(name string) string {
@@ -562,8 +592,8 @@ func TestMigration0009PreservesBaselineAndAddsApprovalDecisions(t *testing.T) {
 
 func TestMigration0010PreservesBaselineAndCreatesKVStore(t *testing.T) {
 	migrations := Migrations()
-	if len(migrations) != 10 {
-		t.Fatalf("Migrations() count = %d; want 10", len(migrations))
+	if len(migrations) < 10 {
+		t.Fatalf("Migrations() count = %d; want >= 10", len(migrations))
 	}
 	if migrations[9].Name != "0010_kv_store.sql" {
 		t.Fatalf("migration 10 name = %q; want 0010_kv_store.sql", migrations[9].Name)
@@ -598,8 +628,51 @@ func TestMigration0010PreservesBaselineAndCreatesKVStore(t *testing.T) {
 	}
 }
 
-// TestFrozenBaselineMigrationChecksums pins the exact SHA-256 checksums of the
-// frozen v0.6.0 baseline migrations (0001..0006) so any accidental edit to an
+func TestMigration0011PreservesBaselineAndAddsThreadArchiveRefs(t *testing.T) {
+	migrations := Migrations()
+	if len(migrations) < 11 {
+		t.Fatalf("Migrations() count = %d; want >= 11", len(migrations))
+	}
+	if migrations[10].Name != "0011_thread_archive_refs.sql" {
+		t.Fatalf("migration 11 name = %q; want 0011_thread_archive_refs.sql", migrations[10].Name)
+	}
+	for index := 0; index < 10; index++ {
+		if strings.Contains(normalizeSQL(migrations[index].SQL), "thread_archive_refs") {
+			t.Errorf("%s must not reference thread_archive_refs (belongs in 0011)", migrations[index].Name)
+		}
+	}
+	mig11 := normalizeSQL(migrations[10].SQL)
+	if !strings.Contains(mig11, "alter table tasks add column thread_archive_refs jsonb") {
+		t.Errorf("0011_thread_archive_refs.sql missing thread_archive_refs column:\n%s", migrations[10].SQL)
+	}
+}
+
+func TestMigration0012RenamesTasksToThreads(t *testing.T) {
+	migrations := Migrations()
+	if len(migrations) < 12 {
+		t.Fatalf("Migrations() count = %d; want at least 12", len(migrations))
+	}
+	if migrations[11].Name != "0012_rename_tasks_to_threads.sql" {
+		t.Fatalf("migration 12 name = %q; want 0012_rename_tasks_to_threads.sql", migrations[11].Name)
+	}
+	mig12 := normalizeSQL(migrations[11].SQL)
+	for _, want := range []string{
+		"alter table tasks rename to threads",
+		"alter table task_messages rename to thread_messages",
+		"alter table thread_messages rename column task_id to thread_id",
+		"alter table executions rename column task_id to thread_id",
+		"alter table approval_decisions rename column task_id to thread_id",
+		"alter policy tasks_scope on threads rename to threads_scope",
+		"alter policy task_messages_scope on thread_messages rename to thread_messages_scope",
+	} {
+		if !strings.Contains(mig12, want) {
+			t.Errorf("0012_rename_tasks_to_threads.sql missing %q:\n%s", want, migrations[11].SQL)
+		}
+	}
+}
+
+// TestFrozenBaselineMigrationChecksums pins the exact SHA-256 checksums of all
+// frozen historical migrations (0001..0012) so any accidental edit to an
 // already-released migration fails immediately.
 func TestFrozenBaselineMigrationChecksums(t *testing.T) {
 	pinned := []struct {
@@ -612,6 +685,12 @@ func TestFrozenBaselineMigrationChecksums(t *testing.T) {
 		{name: "0004_indexes.sql", checksum: "sha256:8c3443ebf7b1bf5d2d866044ca907d46845345cd774901e2dee6399cebf705ec"},
 		{name: "0005_row_level_security.sql", checksum: "sha256:8364206dd9e02eac1ea7da5e6d646a6dadf43b945d8d4340f57622214f07f67a"},
 		{name: "0006_privileges.sql", checksum: "sha256:d9c8f9c14cd78219f3c27aab8c4d65fd083b79d1a697e8e3fa4d6ec6aad4e7ae"},
+		{name: "0007_model_usage_action_id.sql", checksum: "sha256:2842d591efb12c447515aa906b7e8abff813999a369ef8d62d6e61a74abed48f"},
+		{name: "0008_task_review_lifecycle.sql", checksum: "sha256:8a8b00a5f9fadb3269b77bd4de82fc0188d4dd26f1942329e16f458ac75016e1"},
+		{name: "0009_approval_decisions.sql", checksum: "sha256:fa43e917a70189e03145e59fc06bbca13823728b1db230c81666c8d0835d8d24"},
+		{name: "0010_kv_store.sql", checksum: "sha256:cebfaa38e98326eb5c622b56dc07bcfb2549eedac926aae250115a1bdace317c"},
+		{name: "0011_thread_archive_refs.sql", checksum: "sha256:9a9ffc0ebdd0938d5a8fa44550a12d51906437621b041b4342bdf499baaabefd"},
+		{name: "0012_rename_tasks_to_threads.sql", checksum: "sha256:c6d456eac1f8ea0e7ff5bc47a5cd1d47e304c101b85e85bfe606330dfa9b213f"},
 	}
 	migrations := Migrations()
 	if len(migrations) < len(pinned) {

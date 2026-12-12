@@ -416,7 +416,7 @@ func TestHarnessKMSNegativeMatrix(t *testing.T) {
 
 // TestHarnessIdentityCredentialMatrix is Q02 failure probe (g7). It exercises
 // the real authorization matrix for every credential kind and pins the
-// no-fallback invariants: project reads (such as task.inbox) follow the project
+// no-fallback invariants: project reads (such as thread.inbox) follow the project
 // read boundary while roles remain distinct for mutations (Admin is not
 // Engineer/Reviewer, Reviewer is not Admin/Engineer), a service never becomes
 // Admin, an execution cannot resolve requests or administer, a foreign tenant
@@ -451,20 +451,20 @@ func TestHarnessIdentityCredentialMatrix(t *testing.T) {
 		return got
 	}
 
-	if got := decision(t, human("admin", tenancy.RoleAdmin, project, true), "task.inbox", project); got != authorize.DecisionAllow {
-		t.Fatalf("Admin task.inbox = %s; want allow (project read boundary)", got)
+	if got := decision(t, human("admin", tenancy.RoleAdmin, project, true), "thread.inbox", project); got != authorize.DecisionAllow {
+		t.Fatalf("Admin thread.inbox = %s; want allow (project read boundary)", got)
 	}
 	if got := decision(t, human("admin", tenancy.RoleAdmin, project, true), "pipeline.apply", project); got != authorize.DecisionAllow {
 		t.Fatalf("Admin pipeline.apply = %s; want allow (Admin operational superset)", got)
 	}
-	if got := decision(t, human("admin", tenancy.RoleAdmin, project, true), "task.edit", project); got != authorize.DecisionAllow {
-		t.Fatalf("Admin task.edit = %s; want allow (Admin operational superset)", got)
+	if got := decision(t, human("admin", tenancy.RoleAdmin, project, true), "thread.edit", project); got != authorize.DecisionAllow {
+		t.Fatalf("Admin thread.edit = %s; want allow (Admin operational superset)", got)
 	}
 	if got := decision(t, human("admin", tenancy.RoleAdmin, tenant, true), "membership.grant", tenant); got != authorize.DecisionAllow {
 		t.Fatalf("Admin membership.grant = %s; want allow", got)
 	}
-	if got := decision(t, human("reviewer", tenancy.RoleReviewer, project, true), "task.inbox", project); got != authorize.DecisionAllow {
-		t.Fatalf("Reviewer task.inbox = %s; want allow", got)
+	if got := decision(t, human("reviewer", tenancy.RoleReviewer, project, true), "thread.inbox", project); got != authorize.DecisionAllow {
+		t.Fatalf("Reviewer thread.inbox = %s; want allow", got)
 	}
 	if got := decision(t, human("reviewer", tenancy.RoleReviewer, tenant, true), "membership.grant", tenant); got != authorize.DecisionDeny {
 		t.Fatalf("Reviewer membership.grant = %s; Reviewer must not imply Admin", got)
@@ -475,8 +475,8 @@ func TestHarnessIdentityCredentialMatrix(t *testing.T) {
 	if got := decision(t, human("engineer", tenancy.RoleEngineer, project, true), "pipeline.apply", project); got != authorize.DecisionAllow {
 		t.Fatalf("Engineer pipeline.apply = %s; want allow", got)
 	}
-	if got := decision(t, human("viewer", tenancy.RoleViewer, project, true), "task.read", project); got != authorize.DecisionAllow {
-		t.Fatalf("Viewer task.read = %s; want allow", got)
+	if got := decision(t, human("viewer", tenancy.RoleViewer, project, true), "thread.read", project); got != authorize.DecisionAllow {
+		t.Fatalf("Viewer thread.read = %s; want allow", got)
 	}
 	if got := decision(t, human("viewer", tenancy.RoleViewer, project, true), "secret.write", project); got != authorize.DecisionDeny {
 		t.Fatalf("Viewer secret.write = %s; want deny", got)

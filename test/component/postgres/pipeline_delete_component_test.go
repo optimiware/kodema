@@ -15,8 +15,8 @@ import (
 	"testing"
 
 	"github.com/optimiware/kodema/internal/control/pipeline"
-	"github.com/optimiware/kodema/internal/control/task"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/fault"
 	pgtest "github.com/optimiware/kodema/test/support/infrastructure/postgres"
@@ -58,7 +58,7 @@ func deleteRowCount(ctx context.Context, t *testing.T, shard *pgtest.Shard, tabl
 func deleteCommittedRows(ctx context.Context, t *testing.T, shard *pgtest.Shard) map[string]int64 {
 	t.Helper()
 	counts := make(map[string]int64)
-	for _, table := range []string{"tasks", "task_messages", "executions", "actions", "receipts", "audit", "events"} {
+	for _, table := range []string{"threads", "thread_messages", "executions", "actions", "receipts", "audit", "events"} {
 		counts[table] = deleteRowCount(ctx, t, shard, table)
 	}
 	return counts
@@ -85,9 +85,9 @@ func seedPipelineDeleteScope(ctx context.Context, shard *pgtest.Shard) {
 // that both name it, committed through the real services.
 type pipelineHistory struct {
 	pipelineID  pipeline.PipelineID
-	started     task.CreateResult
-	selected    task.CreateResult
-	selectedCmd task.CreateCommand
+	started     thread.CreateResult
+	selected    thread.CreateResult
+	selectedCmd thread.CreateCommand
 }
 
 func seedPipelineHistory(ctx context.Context, t *testing.T, env *serviceEnv) pipelineHistory {
@@ -99,18 +99,18 @@ func seedPipelineHistory(ctx context.Context, t *testing.T, env *serviceEnv) pip
 	if err != nil {
 		t.Fatalf("pipeline apply: %v%s", err, pgtest.CauseText(err))
 	}
-	started, err := env.task.Create(ctx, task.CreateCommand{
+	started, err := env.thread.Create(ctx, thread.CreateCommand{
 		Actor: env.actor(), Scope: env.scope, Title: "Started", PipelineID: applied.PipelineID, Start: true,
 		CallerKey: "task-create-and-start", Content: integrationContent("task-create-and-start"),
 	})
 	if err != nil {
 		t.Fatalf("task create-and-start: %v%s", err, pgtest.CauseText(err))
 	}
-	selectedCmd := task.CreateCommand{
+	selectedCmd := thread.CreateCommand{
 		Actor: env.actor(), Scope: env.scope, Title: "Selected", PipelineID: applied.PipelineID,
 		CallerKey: "task-create", Content: integrationContent("task-create"),
 	}
-	selected, err := env.task.Create(ctx, selectedCmd)
+	selected, err := env.thread.Create(ctx, selectedCmd)
 	if err != nil {
 		t.Fatalf("plain task create: %v%s", err, pgtest.CauseText(err))
 	}
@@ -149,8 +149,8 @@ func pipelineHistoryRows(ctx context.Context, t *testing.T, env *serviceEnv, his
 	t.Helper()
 	rows := make(map[string]string)
 	for _, key := range []string{
-		"tasks/" + string(history.started.TaskID),
-		"tasks/" + string(history.selected.TaskID),
+		"threads/" + string(history.started.ThreadID),
+		"threads/" + string(history.selected.ThreadID),
 		"executions/" + string(history.started.ExecutionID),
 	} {
 		table, identity, _ := strings.Cut(key, "/")
@@ -178,7 +178,7 @@ func requireDeletedPipelineAdmitsNothing(ctx context.Context, t *testing.T, env 
 	if view.PipelineID != history.pipelineID {
 		t.Fatalf("inspected pipeline id = %q; want %q", view.PipelineID, history.pipelineID)
 	}
-	read, err := env.reader.Get(ctx, env.scope, history.selected.TaskID)
+	read, err := env.reader.Get(ctx, env.scope, history.selected.ThreadID)
 	if err != nil {
 		t.Fatalf("read the task after the delete: %v%s", err, pgtest.CauseText(err))
 	}
@@ -187,15 +187,15 @@ func requireDeletedPipelineAdmitsNothing(ctx context.Context, t *testing.T, env 
 	}
 
 	before := deleteCommittedRows(ctx, t, env.shard)
-	_, err = env.task.Start(ctx, task.StartCommand{
-		Actor: env.actor(), Scope: env.scope, TaskID: history.selected.TaskID, ExpectedLifecycleVersion: 1,
+	_, err = env.thread.Start(ctx, thread.StartCommand{
+		Actor: env.actor(), Scope: env.scope, ThreadID: history.selected.ThreadID, ExpectedLifecycleVersion: 1,
 		CallerKey: "task-start-deleted", Content: integrationContent("task-start-deleted"),
 	})
 	if class, ok := fault.ClassOf(err); !ok || class != fault.NotFound {
 		t.Fatalf("start against the deleted pipeline error = %v; want not_found", err)
 	}
 	requireRowsUnchanged(ctx, t, env.shard, before, "a refused start")
-	_, err = env.task.Create(ctx, task.CreateCommand{
+	_, err = env.thread.Create(ctx, thread.CreateCommand{
 		Actor: env.actor(), Scope: env.scope, Title: "Fresh", PipelineID: history.pipelineID,
 		CallerKey: "task-create-deleted", Content: integrationContent("task-create-deleted"),
 	})
@@ -207,13 +207,13 @@ func requireDeletedPipelineAdmitsNothing(ctx context.Context, t *testing.T, env 
 	// The lost-response retry of the create that committed before the delete
 	// still converges on its receipt.
 	saved := env.ids.snapshot()
-	replayed, err := env.task.Create(ctx, history.selectedCmd)
+	replayed, err := env.thread.Create(ctx, history.selectedCmd)
 	env.ids.restore(saved)
 	if err != nil {
 		t.Fatalf("retried create after the pipeline delete: %v%s", err, pgtest.CauseText(err))
 	}
-	if !replayed.Replayed || replayed.TaskID != history.selected.TaskID {
-		t.Fatalf("retried create = %+v; want the replayed original task %q", replayed, history.selected.TaskID)
+	if !replayed.Replayed || replayed.ThreadID != history.selected.ThreadID {
+		t.Fatalf("retried create = %+v; want the replayed original task %q", replayed, history.selected.ThreadID)
 	}
 	requireRowsUnchanged(ctx, t, env.shard, before, "a replayed create")
 }
@@ -272,8 +272,8 @@ func TestStartRacingPipelineDeleteWritesNothingOnPostgreSQL(t *testing.T) {
 	})
 	created := applyPipelineAndCreateTask(t, env)
 	armed = true
-	_, err := env.task.Start(ctx, task.StartCommand{
-		Actor: env.actor(), Scope: env.scope, TaskID: created, ExpectedLifecycleVersion: 1,
+	_, err := env.thread.Start(ctx, thread.StartCommand{
+		Actor: env.actor(), Scope: env.scope, ThreadID: created, ExpectedLifecycleVersion: 1,
 		CallerKey: "task-start-racing-delete", Content: integrationContent("task-start-racing-delete"),
 	})
 	if class, ok := fault.ClassOf(err); !ok || class != fault.VersionConflict {
@@ -285,7 +285,7 @@ func TestStartRacingPipelineDeleteWritesNothingOnPostgreSQL(t *testing.T) {
 	requireRowsUnchanged(ctx, t, env.shard, before, "a start that lost the race with the delete")
 	requireNoExecutionRows(t, ctx, env)
 	row, err := pgtest.QueryOne(ctx, env.shard.Admin(), 2,
-		`SELECT lifecycle_version::text, COALESCE(current_execution_id, '<null>') FROM tasks WHERE id = $1`, string(created))
+		`SELECT lifecycle_version::text, COALESCE(current_execution_id, '<null>') FROM threads WHERE id = $1`, string(created))
 	if err != nil || row[0] != "1" || row[1] != "<null>" {
 		t.Fatalf("task after the refused start = %v, err=%v; want lifecycle 1 and no current execution", row, err)
 	}
@@ -317,7 +317,7 @@ func TestCreateRacingPipelineDeleteWritesNothingOnPostgreSQL(t *testing.T) {
 		t.Fatalf("pipeline apply: %v%s", err, pgtest.CauseText(err))
 	}
 	armed = true
-	_, err = env.task.Create(ctx, task.CreateCommand{
+	_, err = env.thread.Create(ctx, thread.CreateCommand{
 		Actor: env.actor(), Scope: env.scope, Title: "Racing", PipelineID: applied.PipelineID,
 		CallerKey: "task-create-racing-delete", Content: integrationContent("task-create-racing-delete"),
 	})
@@ -328,7 +328,7 @@ func TestCreateRacingPipelineDeleteWritesNothingOnPostgreSQL(t *testing.T) {
 		t.Fatal("the create never reached its commit unit")
 	}
 	requireRowsUnchanged(ctx, t, env.shard, before, "a create that lost the race with the delete")
-	if count := deleteRowCount(ctx, t, env.shard, "tasks"); count != 0 {
+	if count := deleteRowCount(ctx, t, env.shard, "threads"); count != 0 {
 		t.Fatalf("tasks after the refused create = %d; want 0", count)
 	}
 }

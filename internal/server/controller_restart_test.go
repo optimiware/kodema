@@ -31,7 +31,7 @@ func durableCompositionConfig(t *testing.T, runtime installation.RuntimeAdapter)
 
 // startStuckTask applies the smoke pipeline and starts one task so the runtime
 // has accepted a live workload.
-func startStuckTask(t *testing.T, app *App) api.TaskCreateAndStartResult {
+func startStuckTask(t *testing.T, app *App) api.ThreadCreateAndStartResult {
 	t.Helper()
 	handler := app.Handler()
 	grantProjectEngineer(t, handler, "dev-admin-token")
@@ -43,12 +43,12 @@ func startStuckTask(t *testing.T, app *App) api.TaskCreateAndStartResult {
 	}
 	applied := decodeBody[api.PipelineApplyResult](t, result)
 	recorder, result, publicError = restCall(t, handler, http.MethodPost,
-		"/api/v1/projects/project-1/tasks/create-and-start", "dev-project-token",
-		api.TaskCreateAndStartRequest{Title: "restart", PipelineID: applied.PipelineID}, nil, "start-restart")
+		"/api/v1/projects/project-1/threads/create-and-start", "dev-project-token",
+		api.ThreadCreateAndStartRequest{Title: "restart", PipelineID: applied.PipelineID}, nil, "start-restart")
 	if recorder.Code != api.HTTPStatusSuccess {
-		t.Fatalf("task.create_and_start status=%d error=%+v", recorder.Code, publicError)
+		t.Fatalf("thread.create_and_start status=%d error=%+v", recorder.Code, publicError)
 	}
-	return decodeBody[api.TaskCreateAndStartResult](t, result)
+	return decodeBody[api.ThreadCreateAndStartResult](t, result)
 }
 
 // TestShutdownStopsOnlyProcessOwnedWorkloads is the unit-level check:

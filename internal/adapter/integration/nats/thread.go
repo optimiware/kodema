@@ -38,17 +38,18 @@ func (broker *Broker) ThreadBus() *ThreadBus {
 	return &ThreadBus{broker: broker}
 }
 
-// NewThreadBus constructs a thread.ThreadBus backed by broker.
-func NewThreadBus(broker *Broker) (*ThreadBus, error) {
-	if broker == nil {
-		return nil, fault.New(fault.InvalidInput, "nats broker is nil")
-	}
-	return &ThreadBus{broker: broker}, nil
+// ThreadFrameBrokerID returns a stable, scope- and room-qualified JetStream
+// Nats-Msg-Id for one logical frame ID. Because JetStream deduplication IDs are
+// stream-wide across all rooms in KODEMA_THREADS, qualifying by
+// (tenant, project, thread) prevents two rooms from conflating identical frame
+// IDs while preserving per-room idempotent retry semantics.
+func ThreadFrameBrokerID(room thread.Room, frameID string) string {
+	return string(room.Scope.TenantID) + "/" + string(room.Scope.ProjectID) + "/" + string(room.ThreadID) + "/" + frameID
 }
 
 // PublishFrame validates and publishes one durable thread frame to JetStream
-// using frame.ID as the deduplication identity. Retries preserve frame.ID so
-// JetStream deduplicates retries after transient broker errors.
+// using a scope- and room-qualified deduplication identity. Retries preserve
+// the same broker ID so JetStream deduplicates retries after transient errors.
 func (bus *ThreadBus) PublishFrame(ctx context.Context, room thread.Room, frame thread.Frame) (thread.PublishResult, error) {
 	if bus == nil || bus.broker == nil {
 		return thread.PublishResult{}, fault.New(fault.InvalidInput, "nats thread bus is nil")
@@ -59,7 +60,7 @@ func (bus *ThreadBus) PublishFrame(ctx context.Context, room thread.Room, frame 
 	if err := frame.ValidateForPublish(); err != nil {
 		return thread.PublishResult{}, err
 	}
-	subject, err := ThreadSubject(room.Scope, room.TaskID)
+	subject, err := ThreadSubject(room.Scope, room.ThreadID)
 	if err != nil {
 		return thread.PublishResult{}, err
 	}
@@ -91,7 +92,8 @@ func (bus *ThreadBus) PublishFrame(ctx context.Context, room thread.Room, frame 
 			if !ok {
 				return thread.PublishResult{}, fault.New(fault.DependencyUnavailable, "broker client does not support JetStream thread rooms")
 			}
-			ack, pubErr := tc.PublishJetStreamSeq(ctx, subject, frame.ID, payload)
+			brokerID := ThreadFrameBrokerID(room, frame.ID)
+			ack, pubErr := tc.PublishJetStreamSeq(ctx, subject, brokerID, payload)
 			if pubErr == nil {
 				return thread.PublishResult{
 					ID:        frame.ID,
@@ -126,7 +128,7 @@ func (bus *ThreadBus) PublishLive(ctx context.Context, room thread.Room, liveFra
 	if err := liveFrame.Validate(); err != nil {
 		return err
 	}
-	subject, err := ThreadLiveSubject(room.Scope, room.TaskID)
+	subject, err := ThreadLiveSubject(room.Scope, room.ThreadID)
 	if err != nil {
 		return err
 	}
@@ -160,7 +162,7 @@ func (bus *ThreadBus) ReadFrames(ctx context.Context, room thread.Room, afterSeq
 	if err := room.Validate(); err != nil {
 		return nil, err
 	}
-	subject, err := ThreadSubject(room.Scope, room.TaskID)
+	subject, err := ThreadSubject(room.Scope, room.ThreadID)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +207,7 @@ func (bus *ThreadBus) Purge(ctx context.Context, room thread.Room) error {
 	if err := room.Validate(); err != nil {
 		return err
 	}
-	subject, err := ThreadSubject(room.Scope, room.TaskID)
+	subject, err := ThreadSubject(room.Scope, room.ThreadID)
 	if err != nil {
 		return err
 	}
@@ -245,7 +247,7 @@ func (bus *ThreadBus) Subscribe(ctx context.Context, room thread.Room, opts thre
 	if err := ctx.Err(); err != nil {
 		return nil, fault.Wrap(fault.DeadlineExpired, "thread subscription was canceled", err)
 	}
-	threadSubject, err := ThreadSubject(room.Scope, room.TaskID)
+	threadSubject, err := ThreadSubject(room.Scope, room.ThreadID)
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +261,7 @@ func (bus *ThreadBus) Subscribe(ctx context.Context, room thread.Room, opts thre
 	}
 	var liveSubject Subject
 	if opts.IncludeLive {
-		liveSubject, err = ThreadLiveSubject(room.Scope, room.TaskID)
+		liveSubject, err = ThreadLiveSubject(room.Scope, room.ThreadID)
 		if err != nil {
 			return nil, err
 		}

@@ -410,7 +410,7 @@ type preparedWorkload struct {
 	project          id.ProjectID
 	role             string
 	actionName       id.ActionName
-	taskID           id.TaskID
+	threadID         id.ThreadID
 	container        containerDeclaration
 	claimName        string
 	configMap        string

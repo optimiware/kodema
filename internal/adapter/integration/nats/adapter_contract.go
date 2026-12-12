@@ -7,8 +7,8 @@
 //	kodema.v1.<tenant>.<project|_>.invalidations
 //	kodema.v1.<tenant>.<project|_>.logs.<execution>
 //	kodema.v1.<tenant>.<project|_>.ingress
-//	kodema.v1.<tenant>.<project>.thread.<task_id>
-//	kodema.v1.<tenant>.<project>.thread-live.<task_id>
+//	kodema.v1.<tenant>.<project>.thread.<thread_id>
+//	kodema.v1.<tenant>.<project>.thread-live.<thread_id>
 //
 // The broker publishes already-committed event rows and live log chunks; it is
 // never the durable source of either. The ingress subject is the separate
@@ -91,27 +91,27 @@ func IngressSubject(scope tenancy.Scope) (Subject, error) {
 
 // ThreadSubject returns the project-scoped JetStream subject for one task
 // thread room. Tenant-wide scopes are refused.
-func ThreadSubject(scope tenancy.Scope, taskID id.TaskID) (Subject, error) {
-	return buildThreadSubject(scope, subjectThread, taskID)
+func ThreadSubject(scope tenancy.Scope, threadID id.ThreadID) (Subject, error) {
+	return buildThreadSubject(scope, subjectThread, threadID)
 }
 
 // ThreadLiveSubject returns the project-scoped Core NATS subject for ephemeral
 // live frames in one task thread room. Tenant-wide scopes are refused.
-func ThreadLiveSubject(scope tenancy.Scope, taskID id.TaskID) (Subject, error) {
-	return buildThreadSubject(scope, subjectThreadLive, taskID)
+func ThreadLiveSubject(scope tenancy.Scope, threadID id.ThreadID) (Subject, error) {
+	return buildThreadSubject(scope, subjectThreadLive, threadID)
 }
 
-func buildThreadSubject(scope tenancy.Scope, kind string, taskID id.TaskID) (Subject, error) {
+func buildThreadSubject(scope tenancy.Scope, kind string, threadID id.ThreadID) (Subject, error) {
 	if err := scope.Validate(); err != nil {
 		return "", err
 	}
 	if !scope.ProjectScoped() {
 		return "", fault.New(fault.InvalidInput, "thread subject requires a project scope")
 	}
-	if _, err := id.ParseTaskID(string(taskID)); err != nil {
+	if _, err := id.ParseThreadID(string(threadID)); err != nil {
 		return "", fault.Wrap(fault.InvalidInput, "thread subject task id is invalid", err)
 	}
-	return buildSubject(scope, kind, string(taskID))
+	return buildSubject(scope, kind, string(threadID))
 }
 
 func buildSubject(scope tenancy.Scope, kind, executionID string) (Subject, error) {
@@ -169,7 +169,7 @@ func (subject Subject) Validate() error {
 		if tokens[3] == TenantWideProject {
 			return fault.New(fault.InvalidInput, fmt.Sprintf("thread subject %q requires a project scope", subject))
 		}
-		if _, err := id.ParseTaskID(tokens[5]); err != nil {
+		if _, err := id.ParseThreadID(tokens[5]); err != nil {
 			return fault.Wrap(fault.InvalidInput, "subject task token is invalid", err)
 		}
 	default:

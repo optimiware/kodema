@@ -39,14 +39,14 @@ func TestUnitTypesAreQualifiedByPackageAndSkipTestsAndNonStructs(t *testing.T) {
 }
 
 func coverageFixture() (types []string, observed map[string][]string, mapping map[string][]string, exempt, nonUnit map[string]string) {
-	types = []string{"store.Unit", "task.CreateUnit", "task.StartUnit"}
+	types = []string{"store.Unit", "thread.CreateUnit", "thread.StartUnit"}
 	observed = map[string][]string{
-		"task.create": nil, "task.create.replay": nil, "task.create.loser": nil,
-		"task.start": nil, "engine.commit": nil,
+		"thread.create": nil, "thread.create.replay": nil, "thread.create.loser": nil,
+		"thread.start": nil, "engine.commit": nil,
 	}
 	mapping = map[string][]string{
-		"task.CreateUnit": {"task.create"},
-		"task.StartUnit":  {"task.start"},
+		"thread.CreateUnit": {"thread.create"},
+		"thread.StartUnit":  {"thread.start"},
 	}
 	exempt = map[string]string{"store.Unit": "generic envelope"}
 	nonUnit = map[string]string{"engine.commit": "engine port"}
@@ -67,11 +67,11 @@ func TestCoverageGateFailsEveryKindOfGap(t *testing.T) {
 		wantErr string
 	}{
 		{"unmapped source type", func(types *[]string, _ map[string][]string, _ map[string][]string, _, _ map[string]string) {
-			*types = append(*types, "task.AskUnit")
-		}, "task.AskUnit has no mapped"},
+			*types = append(*types, "thread.AskUnit")
+		}, "thread.AskUnit has no mapped"},
 		{"mapped state never observed", func(_ *[]string, observed map[string][]string, _ map[string][]string, _, _ map[string]string) {
-			delete(observed, "task.start")
-		}, `state "task.start" was never observed`},
+			delete(observed, "thread.start")
+		}, `state "thread.start" was never observed`},
 		{"stale mapping for a removed type", func(_ *[]string, _ map[string][]string, mapping map[string][]string, _, _ map[string]string) {
 			mapping["task.GoneUnit"] = []string{"task.gone"}
 		}, "task.GoneUnit does not exist in product source"},
@@ -97,11 +97,11 @@ func TestCoverageGateFailsEveryKindOfGap(t *testing.T) {
 			nonUnit["engine.commit"] = ""
 		}, `non-unit state "engine.commit" has no reason`},
 		{"state claimed twice", func(_ *[]string, _ map[string][]string, mapping map[string][]string, _, _ map[string]string) {
-			mapping["task.StartUnit"] = []string{"task.start", "task.create"}
-		}, `state "task.create" is claimed by both`},
+			mapping["thread.StartUnit"] = []string{"thread.start", "thread.create"}
+		}, `state "thread.create" is claimed by both`},
 		{"type both mapped and exempt", func(_ *[]string, _ map[string][]string, _ map[string][]string, exempt, _ map[string]string) {
-			exempt["task.StartUnit"] = "reason"
-		}, "task.StartUnit is both mapped and exempt"},
+			exempt["thread.StartUnit"] = "reason"
+		}, "thread.StartUnit is both mapped and exempt"},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -121,7 +121,7 @@ func TestCoverageGateFailsEveryKindOfGap(t *testing.T) {
 func TestCoverageGateReadsSourceAndRefusesAnEmptyRegistry(t *testing.T) {
 	root := t.TempDir()
 	writeUnitSource(t, root, "example", "example", "type ImaginaryUnit struct{ ID string }\n")
-	if err := unitStateCoverageError(root, map[string][]string{"task.start": nil}); err == nil ||
+	if err := unitStateCoverageError(root, map[string][]string{"thread.start": nil}); err == nil ||
 		!strings.Contains(err.Error(), "example.ImaginaryUnit has no mapped") {
 		t.Fatalf("gate = %v; want it to name example.ImaginaryUnit", err)
 	}

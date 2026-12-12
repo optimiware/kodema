@@ -383,7 +383,7 @@ func TestKodemaBrowserLoginRunsTheRealRuntime(t *testing.T) {
 	provider := newFakeProvider(t)
 	recorder := &resultRecorder{}
 	document := api.DiscoveryDocument{}
-	apiServer := newPublicServer(t, "task.read", &document, recorder)
+	apiServer := newPublicServer(t, "thread.read", &document, recorder)
 	t.Cleanup(apiServer.Close)
 	document = provider.document(apiServer.URL)
 
@@ -464,7 +464,7 @@ func TestKodemaDeviceLoginRunsTheRealRuntime(t *testing.T) {
 	provider := newFakeProvider(t)
 	recorder := &resultRecorder{}
 	document := api.DiscoveryDocument{}
-	apiServer := newPublicServer(t, "task.read", &document, recorder)
+	apiServer := newPublicServer(t, "thread.read", &document, recorder)
 	t.Cleanup(apiServer.Close)
 	document = provider.document(apiServer.URL)
 
@@ -515,7 +515,7 @@ func TestKodemaLogoutRevokesThenDeletes(t *testing.T) {
 	provider := newFakeProvider(t)
 	document := api.DiscoveryDocument{}
 	recorder := &resultRecorder{}
-	apiServer := newPublicServer(t, "task.read", &document, recorder)
+	apiServer := newPublicServer(t, "thread.read", &document, recorder)
 	t.Cleanup(apiServer.Close)
 	document = provider.document(apiServer.URL)
 	seedRecord(t, sessionPath, recordFor(document, time.Now().Add(time.Hour)))
@@ -551,7 +551,7 @@ func TestKodemaStatusRendersNoToken(t *testing.T) {
 	_, sessionPath := sessionPaths(t)
 	provider := newFakeProvider(t)
 	document := api.DiscoveryDocument{}
-	apiServer := newPublicServer(t, "task.read", &document, &resultRecorder{})
+	apiServer := newPublicServer(t, "thread.read", &document, &resultRecorder{})
 	t.Cleanup(apiServer.Close)
 	document = provider.document(apiServer.URL)
 	seedRecord(t, sessionPath, recordFor(document, time.Now().Add(time.Hour)))
@@ -586,7 +586,7 @@ func TestKodemaClientRenewsExpiringSession(t *testing.T) {
 	provider := newFakeProvider(t)
 	recorder := &resultRecorder{}
 	document := api.DiscoveryDocument{}
-	apiServer := newPublicServer(t, "task.read", &document, recorder)
+	apiServer := newPublicServer(t, "thread.read", &document, recorder)
 	t.Cleanup(apiServer.Close)
 	document = provider.document(apiServer.URL)
 	base := time.Now().Truncate(time.Second)
@@ -598,7 +598,7 @@ func TestKodemaClientRenewsExpiringSession(t *testing.T) {
 	code, stdout, stderr := runEntry(t, []string{
 		"-server", apiServer.URL,
 		"-session", sessionPath,
-		"call", "task.read", "--input={\"task_id\":\"task-1\"}",
+		"call", "thread.read", "--input={\"thread_id\":\"task-1\"}",
 	}, deps)
 	if code != cli.ExitSuccess {
 		t.Fatalf("exit = %d; stderr=%q", code, stderr)
@@ -658,7 +658,7 @@ func TestKodemaHungLockHolderTimesOut(t *testing.T) {
 	provider := newFakeProvider(t)
 	recorder := &resultRecorder{}
 	document := api.DiscoveryDocument{}
-	apiServer := newPublicServer(t, "task.read", &document, recorder)
+	apiServer := newPublicServer(t, "thread.read", &document, recorder)
 	t.Cleanup(apiServer.Close)
 	document = provider.document(apiServer.URL)
 	base := time.Now().Truncate(time.Second)
@@ -678,7 +678,7 @@ func TestKodemaHungLockHolderTimesOut(t *testing.T) {
 	code, stdout, stderr := runEntry(t, []string{
 		"-server", apiServer.URL,
 		"-session", sessionPath,
-		"call", "task.read", "--input={\"task_id\":\"task-1\"}",
+		"call", "thread.read", "--input={\"thread_id\":\"task-1\"}",
 	}, deps)
 	elapsed := time.Since(started)
 	if code != cli.ExitFailure {
@@ -801,7 +801,7 @@ func TestKodemaLoginNeverRepersistsASeededSession(t *testing.T) {
 	_, sessionPath := sessionPaths(t)
 	provider := newFakeProvider(t)
 	document := api.DiscoveryDocument{}
-	apiServer := newPublicServer(t, "task.read", &document, &resultRecorder{})
+	apiServer := newPublicServer(t, "thread.read", &document, &resultRecorder{})
 	t.Cleanup(apiServer.Close)
 	document = provider.document(apiServer.URL)
 	seedRecord(t, sessionPath, recordFor(document, time.Now().Add(time.Hour)))
@@ -850,7 +850,7 @@ func TestKodemaExecutionCredentialFileStillWins(t *testing.T) {
 	provider := newFakeProvider(t)
 	recorder := &resultRecorder{}
 	document := api.DiscoveryDocument{}
-	apiServer := newPublicServer(t, "task.read", &document, recorder)
+	apiServer := newPublicServer(t, "thread.read", &document, recorder)
 	t.Cleanup(apiServer.Close)
 	document = provider.document(apiServer.URL)
 	seedRecord(t, sessionPath, recordFor(document, time.Now().Add(time.Hour)))
@@ -865,7 +865,7 @@ func TestKodemaExecutionCredentialFileStillWins(t *testing.T) {
 		"-server", apiServer.URL,
 		"-session", sessionPath,
 		"-credential-file", credentialPath,
-		"call", "task.read", "--input={\"task_id\":\"task-1\"}",
+		"call", "thread.read", "--input={\"thread_id\":\"task-1\"}",
 	}, deps)
 	if code != cli.ExitSuccess {
 		t.Fatalf("exit = %d; stderr=%q", code, stderr)
@@ -887,7 +887,7 @@ func TestKodemaRefreshCommandRotatesTheSession(t *testing.T) {
 	provider := newFakeProvider(t)
 	document := api.DiscoveryDocument{}
 	recorder := &resultRecorder{}
-	apiServer := newPublicServer(t, "task.read", &document, recorder)
+	apiServer := newPublicServer(t, "thread.read", &document, recorder)
 	t.Cleanup(apiServer.Close)
 	document = provider.document(apiServer.URL)
 	base := time.Now().Truncate(time.Second)
@@ -929,9 +929,9 @@ func TestKodemaRefreshCommandRotatesTheSession(t *testing.T) {
 // transport construction: certificate verification stays enabled and loopback
 // endpoints never use a proxy.
 func TestOIDCTransportUsesTLSDefaultsAndNoLoopbackProxy(t *testing.T) {
-	transport, ok := newOIDCTransport().(*http.Transport)
+	transport, ok := newOIDCTransportWithRootCAs(nil).(*http.Transport)
 	if !ok || transport == nil {
-		t.Fatalf("newOIDCTransport returned %T", newOIDCTransport())
+		t.Fatalf("newOIDCTransportWithRootCAs(nil) returned %T", newOIDCTransportWithRootCAs(nil))
 	}
 	if transport.TLSClientConfig == nil {
 		t.Fatal("the OIDC transport has no TLS configuration")
@@ -1001,7 +1001,7 @@ func TestKodemaSessionFlagAndServerAliases(t *testing.T) {
 	provider := newFakeProvider(t)
 	recorder := &resultRecorder{}
 	document := api.DiscoveryDocument{}
-	apiServer := newPublicServer(t, "task.read", &document, recorder)
+	apiServer := newPublicServer(t, "thread.read", &document, recorder)
 	t.Cleanup(apiServer.Close)
 	document = provider.document(apiServer.URL)
 	seedRecord(t, sessionPath, recordFor(document, time.Now().Add(time.Hour)))
@@ -1011,7 +1011,7 @@ func TestKodemaSessionFlagAndServerAliases(t *testing.T) {
 	deps.clock = fixedClock{now: time.Now()}
 	t.Setenv("KODEMA_SERVER", apiServer.URL)
 	t.Setenv("KODEMA_SESSION", sessionPath)
-	code, _, stderr := runEntry(t, []string{"call", "task.read", "--input={\"task_id\":\"task-1\"}"}, deps)
+	code, _, stderr := runEntry(t, []string{"call", "thread.read", "--input={\"thread_id\":\"task-1\"}"}, deps)
 	if code != cli.ExitSuccess {
 		t.Fatalf("environment aliases exit = %d; stderr=%q", code, stderr)
 	}
@@ -1033,7 +1033,7 @@ func TestKodemaRelativeSessionPathWorksForLoginAndLogout(t *testing.T) {
 	provider := newFakeProvider(t)
 	recorder := &resultRecorder{}
 	document := api.DiscoveryDocument{}
-	apiServer := newPublicServer(t, "task.read", &document, recorder)
+	apiServer := newPublicServer(t, "thread.read", &document, recorder)
 	t.Cleanup(apiServer.Close)
 	document = provider.document(apiServer.URL)
 
