@@ -143,13 +143,13 @@ See also [`examples/pipelines/external-harness.yaml`](../../examples/pipelines/e
 
 ## Active LLM token and cost budgets
 
-Active budgets are enforced **live inside the LLM proxy** before dialing upstream across three scopes:
+The LLM proxy checks applicable budgets before dialing upstream. Configure these limits:
 
 1. **Per-action:** `budget: {max_tokens, max_cost_usd}` on a container action.
 2. **Per-execution:** top-level `budget: {max_tokens, max_cost_usd}` on a pipeline (combined with installation defaults in `models.json`; the stricter bound applies).
-3. **Per-task:** installation default task budget accumulated across all sibling executions of the same task.
+3. **Per-thread:** `budgets.default_thread` in `models.json` covers conversational turns and sibling executions in the same thread.
 
-When any active limit is reached or exceeded, Kodema immediately rejects the call with HTTP `429` (`budget_exceeded`) and records a `model.budget.exceeded` event.
+Budget refusals return HTTP `429` (`budget_exceeded`) and record a `model.budget.exceeded` event. Reservations estimate usage. Concurrent calls without estimates can currently reserve more than the remaining allowance; actual provider charges can also exceed estimates. See [BUD-01](../specs/07-runtime-secrets.md#bud-01) for the target admission guarantee.
 
 Cost budgets (`max_cost_usd`) look up per-million-token rates from `budgets.pricing` in `models.json` in specificity order: exact model name, `upstream_model`, `provider/*` wildcard, and `*` fallback:
 
@@ -369,7 +369,7 @@ Key Option 2 characteristics:
 
 ## Multi-harness CLI services (`--kind claude|codex|pi`) & interactive threads
 
-Kodema's universal harness runtime drives headless CLI coding agents (**Claude Code**, **Codex**, and **Pi**) using the exact same `request: service/<id>` subject contract (`chat`, `plan`, `implement`, `fix`, `revise`, `ai_review`), durable `thread_id -> session_id` state, isolated per-thread Git worktrees (`refs/heads/work/<thread-id>`), live `event.publish` tool progress, and automatic secret-redacted KV transcript upload + `#140` `agent` thread frame publication (referencing canonical `kv://sha256:<hex>`):
+Kodema's universal harness runtime drives headless CLI coding agents (**Claude Code**, **Codex**, and **Pi**) using the same `request: service/<id>` subject contract (`chat`, `plan`, `implement`, `fix`, `revise`, `ai_review`), durable `thread_id -> session_id` state, isolated per-thread Git worktrees (`refs/heads/work/<thread-id>`) and live `event.publish` tool progress. These are governed request actions. For conversational turns the service also needs the `agent` capability.
 
 ```sh
 # Claude Code headless service (no engineer role required; --git-url optional for chat/plan-only)
@@ -420,17 +420,19 @@ Converse with any running harness service (`opencode`, `claude`, `codex`, or `pi
 
 ```sh
 kodema thread create --title "Harden checkout retry loop"
-kodema thread prompt <task-id> "Outline the design" --mode plan --repo shop/web
-kodema thread comment <task-id> "Keep retries bounded to 3 attempts"
-kodema thread chat <task-id> --mode implement --repo shop/web   # live interactive loop (--watch for read-only)
-kodema thread show <task-id> --expand-refs                      # inspect thread + inline kv:// transcripts
+kodema thread prompt <thread-id> "Outline the design" --mode plan --repo shop/web
+kodema thread comment <thread-id> "Keep retries bounded to 3 attempts"
+kodema thread chat <thread-id> --repo shop/web
+kodema thread show <thread-id> --expand-refs    # expand explicit references
 ```
 
-`kodema thread prompt` posts the prompt via `thread.comment`, ensures a single-turn `completes_thread: false` pipeline for `--service` (auto-selecting when one enabled project service exists), and tails live SSE tool/turn events until completion (or returns immediately with `--no-watch`). `kodema thread chat` keeps the live thread open for multi-turn collaboration (`/note`, `/mode chat|plan|implement|fix`, `/run <pipeline> [k=v...]`, `/status`, `/quit`).
+Without `--pipeline`, `thread prompt` publishes a room frame that requests a read-only `chat` or `plan` turn. Use `--service` to select an agent and `--no-watch` to return after submission. Replies carry compact redacted tool summaries; turns do not create KV transcripts.
+
+In `thread chat`, use `/status` to inspect current work and `/run <pipeline> [key=value...]` for an explicit execution. On an open thread with a current execution, `/run` uses `thread.restart` and can supersede active work. Use `/cancel <turn-id>` for one conversational turn and `/quit` to leave. A chat message never authorizes implementation or approval.
 
 ## Inspecting per-execution token usage
 
-Every proxied LLM call (both `kodex.` workloads and attributed `kodsvc.` services) is attributed to the execution ID in `model_usage` and returned by `execution.inspect` (REST and MCP):
+Workload calls and service calls for assigned requests are attributed to their execution in `model_usage`. Conversational calls are attributed to the claimed turn and thread. For an execution, use `execution.inspect` (REST and MCP) or:
 
 ```sh
 kodema inspect <execution-id>

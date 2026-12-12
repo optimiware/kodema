@@ -60,14 +60,17 @@ Authentication checks current nonce/key/expiry, principal state, scope, running 
 
 Input names the actor credential, registered resource, typed operation/effect subject, and optional `approval: role/<role>`. Output contains verified principal, current roles in resource scope, approval fact when requested, and a verification record ID. It is not an access decision or bearer grant.
 
-Approval is true only if all of these hold:
+Approval requires a `pass` by a human authorized at resolution for exactly the required `role/<role>`. Match scope, operation, resource and every supplied effect field against the immutable request subject. The actor must also qualify by **one** evidence path:
 
-1. Either:
-   - **Same-execution proof:** actor is an eligible execution and the evidence is an earlier succeeded request in **that same execution**, or
-   - **Cross-execution `decision_id` proof:** an explicit immutable `decision_id` from `approval_decisions` (minted when a human-role request resolved with `pass` in the same `(tenant_id, project_id)` scope and not revoked by cancellation) is supplied by the enforcing service (for example via Git push option `-o kodema.decision_id=<id>`).
-2. Assignment is exactly the required human `role/<role>`; a service with that role is insufficient.
-3. Recorded decision is pass, authorized at resolution, with intact immutable subject metadata.
-4. Operation, resource, and every effect subject field supplied by the enforcing service match exactly (with disjoint-rebase candidate verification when enabled by `approve-rebase`).
+| Actor | Without `decision_id` | With explicit `decision_id` |
+|---|---|---|
+| Eligible execution | Earlier succeeded request in this execution only | Decision from this execution or another execution on the same nonempty thread |
+| Enabled service | Never | Currently holds an active request assigned to that exact service on the decision's execution or same nonempty thread |
+| Human | Never | Never |
+
+An explicit ID must identify a decision in the same tenant and project, unrevoked, with `now < expires_at` (default lifetime 72 hours, maximum 30 days). Thread cancellation revokes its decisions. Reject a missing or cancelled owning thread for a thread-bound decision. An invalid supplied ID never falls back to implicit evidence. Neither a service assignment nor a role held by a service mints a human decision.
+
+For `git.ref.update`, refuse a reader execution as actor or as the source of an explicit decision (`writes_work_ref: false`). Approval does not grant Git write access. The Git service checks [disjoint rebases](09-userland.md#git-01) locally; verification never treats different commit IDs as equal.
 
 Extra request subject fields are immutable display context, not verified facts, and are ignored by matching. C01 fixes typed equality; do not stringify unequal JSON types or compare only a caller-supplied digest of selected fields.
 
@@ -83,7 +86,7 @@ Tokens use HTTPS Bearer. Git helper supplies a current token as password for use
 - Every operation's allow/deny matrix and cross-scope combinations; Admin is an operational superset of Engineer/Operator/Viewer but is never Reviewer; Engineers can self-serve projects, project repositories, and project-scoped services/initial credentials while remaining strictly barred from tenant-scoped service administration, service lifecycle mutations, and RoleAdmin; project-scoped operational reads admit all human project roles and any enabled service (`roles: []`), `membership.list` admits all human tenant roles, and roleless enabled services answer only explicit `service/<id>` assignments.
 - Concurrent revocation/renewal and request-wait/terminal lifecycle preconditions through fake atomic state.
 - Separate service and actor identities; unknown binding/operation; no service impersonation.
-- Prior/foreign execution, wrong role/service assignment, failed/expired/cancelled request, wrong resource/operation/candidate/base, forged output strings, display-field handling.
+- Prior execution with and without explicit proof, unrelated or absent thread, expired decision at equality, service assignment ending, wrong role, failed/revised/cancelled request, wrong resource/operation/candidate/base, forged output strings, display-field handling.
 - Current role removal/cancellation/service disablement invalidates a previously allowed attempt.
 - Redaction and secret-bearing field rejection across verification journals/log serializers.
 - Trusted-origin helper and live broker invalidation state-machine cases with fake transports.

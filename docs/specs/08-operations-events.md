@@ -1,12 +1,12 @@
 # S08 — Operations, public edges, events, and push starts
 
-Source: [events](../../KODEMA.md#events-and-operations), [push](../../KODEMA.md#pipeline-push-triggers-and-independent-services), [public operations](../../KODEMA.md#public-operations). Owners: P07, P08, P18, P21, P22. AC: 3, 14, 15, 19.
+Source: [events](../../KODEMA.md#events-and-operations), [push](../../KODEMA.md#pipeline-push-triggers-and-independent-services), [public operations](../../KODEMA.md#public-operations). Owners: P07, P08, P18, P21, P22. AC: 3, 14, 15, 19, 21.
 
 ## 1. One operation router
 
 Every application operation has one typed schema, authorization rule, shared handler binding, result schema, and error mapping. REST and MCP JSON-RPC decode into the same operation invocation. The client commands of `kodema` use REST through `client`. NATS never submits operations.
 
-C01/C03 freeze the complete 66-operation canonical inventory (plus 12 alternate bindings) and 1:1 REST/MCP parity, published as OpenAPI 3.1 (`api/openapi.yaml` and `GET /api/v1/openapi.json`). Required families:
+The [route registry](../../api/routes.go) defines the canonical operations and alternate REST bindings. Each canonical operation has one MCP tool. Derive the inventory from the registry and check the [generated OpenAPI 3.1 contract](../../api/openapi.yaml) with `make openapi-check`. Standalone HTTP surfaces such as SSE and template rendering are outside this parity count. Required families:
 
 - Tenant/project/membership, authenticated `principal.whoami` discovery, project listing (defaulting `tenant_id` from the caller's tenant), resource binding administration/listing, and managed Git repository onboarding/listing/policy management (`repository.create`, `repository.list`, `repository.grant`, `repository.protect`).
 - Pipeline apply/read/list/update/delete and immutable execution start (plus `POST /api/v1/projects/{project}/pipelines/render` for compile-time template rendering).
@@ -37,7 +37,7 @@ Product-fixed endpoints:
 
 Other routes are implementation decisions frozen in C03. Expected versions and idempotency keys have one consistent transport representation; REST `GET` routes accept an empty request body as `{}` while non-`GET` methods continue to require an explicit JSON object body. Unknown fields/operations and oversized input are refused. Authenticate before resource lookup exposes scoped information; map error codes consistently. Credential issuance returns secrets only in its authorized response, never general reads.
 
-The MCP Streamable HTTP edge (`/mcp`) negotiates MCP protocol versions (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`, with `2025-06-18` fallback for other `202x-xx-xx` revisions), reports the running Kodema version in `serverInfo.version`, returns concise Kodema instructions in `initialize` (`instructions`), serves embedded version-matched Kodema documentation via `resources/list`, `resources/templates/list`, `resources/read` (`kodema://docs/<topic>`), `prompts/list`, and `prompts/get` without altering the 66-operation tool catalog, accepts `ping` (`{}`) and JSON-RPC notifications (`notifications/initialized`, `notifications/cancelled` -> `202 Accepted` with empty body), returns `405 Method Not Allowed` (`Allow: POST`) on `GET`/`DELETE /mcp`, and responds `401 Unauthorized` with `WWW-Authenticate: Bearer` (plus RFC 9728 `resource_metadata` pointing to `/.well-known/oauth-protected-resource` when discovery is configured) on unauthenticated `initialize`, `tools/list`, `tools/call`, `resources/*`, and `prompts/*` requests. `tools/list` advertises underscore-sanitized tool names (`^[A-Za-z0-9_-]{1,64}$`) with descriptions, `tools/call` accepts both underscore and canonical dotted operation names and both flat top-level arguments and the canonical `api.Request` envelope, `EncodeMCPResult` emits standard MCP `CallToolResult` (`content` + `structuredContent`), and domain/authorization refusals from `tools/call` return `CallToolResult` with `isError: true` carrying the structured `api.Error` (keeping JSON-RPC errors for protocol errors, `unauthenticated`, and `internal_failure`).
+The MCP Streamable HTTP edge (`/mcp`) negotiates MCP protocol versions (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`, with `2025-06-18` fallback for other `202x-xx-xx` revisions), reports the running Kodema version in `serverInfo.version`, returns concise Kodema instructions in `initialize` (`instructions`), serves embedded version-matched Kodema documentation via `resources/list`, `resources/templates/list`, `resources/read` (`kodema://docs/<topic>`), `prompts/list`, and `prompts/get` without altering the registered tool catalog, accepts `ping` (`{}`) and JSON-RPC notifications (`notifications/initialized`, `notifications/cancelled` -> `202 Accepted` with empty body), returns `405 Method Not Allowed` (`Allow: POST`) on `GET`/`DELETE /mcp`, and responds `401 Unauthorized` with `WWW-Authenticate: Bearer` (plus RFC 9728 `resource_metadata` pointing to `/.well-known/oauth-protected-resource` when discovery is configured) on unauthenticated `initialize`, `tools/list`, `tools/call`, `resources/*`, and `prompts/*` requests. `tools/list` advertises underscore-sanitized tool names (`^[A-Za-z0-9_-]{1,64}$`) with descriptions, `tools/call` accepts both underscore and canonical dotted operation names and both flat top-level arguments and the canonical `api.Request` envelope, `EncodeMCPResult` emits standard MCP `CallToolResult` (`content` + `structuredContent`), and domain/authorization refusals from `tools/call` return `CallToolResult` with `isError: true` carrying the structured `api.Error` (keeping JSON-RPC errors for protocol errors, `unauthenticated`, and `internal_failure`).
 
 REST handler tests use in-process request/recorder objects; MCP tests use message fixtures and a fake dispatcher. Before G2 neither edge is connected to real capabilities. Schema parity tests enumerate the operation registry and ensure neither edge invents grants or hidden operations.
 
@@ -49,18 +49,28 @@ State mutation, audit, and event publication intent commit together in PostgreSQ
 
 NATS subject scope/source derives from identity. Separate Shell-owned facts and Userland observations. JetStream supplies durable at-least-once event delivery/replay; Core NATS supplies live logs/progress. Consumers deduplicate by event ID and tolerate reordering.
 
+### EVT-01
+
+**A project cursor marks a complete prefix.** `event.read`, `event.subscribe` and the project SSE stream MUST agree on replay order. Once a cursor is exposed, no later commit can add an event at or below that position. The event ID identifies a fact; the cursor identifies how far a reader can safely advance. Thread-room sequences and broker acknowledgments are separate.
+
+An insert-time `nextval` alone is insufficient: transaction A can reserve 1, B commit 2, and A commit after a reader checkpoints 2. A scan for positions greater than 2 then misses A forever. One valid implementation serializes position assignment per project until commit. Other implementations must prove the same prefix property, including rollback. Positions may have gaps.
+
+- Advance only past a fully examined prefix. A filtered read can pass nonmatching events but never an unreturned matching event. Resume with the same filter; changing it does not backfill previously excluded events.
+- Reconnect strictly after the supplied checkpoint. A client that reconnects from an older checkpoint can see events again and must deduplicate by stable ID. Delivery is not exactly-once processing by the client.
+- Refuse malformed cursors with `invalid_input`. If retention or a cursor-format migration makes complete replay impossible, return `version_conflict` before opening SSE. The client must obtain a new checkpoint, refresh authoritative state, then resume from that checkpoint. Never silently jump to the live tail.
+
 ### Project HTTP Server-Sent Events stream (CLI, TUI, Web UI)
 
-Alongside the 66 JSON RPC routes (plus 12 alternate bindings) and `/mcp`, the public HTTP edge exposes authorized, read-only Server-Sent Events (`text/event-stream`) streams for a project's event feed and for individual thread rooms (`GET /api/v1/projects/{project}/threads/{thread}/stream`), starting with:
+The public HTTP edge exposes authorized, read-only Server-Sent Events (`text/event-stream`) for individual thread rooms (`GET /api/v1/projects/{project}/threads/{thread}/stream`) and for the project event feed:
 
 `GET /api/v1/projects/{project}/events/stream`
 
 - **Authentication, scope visibility, and authorization:** Uses the exact same Bearer authentication, project visibility boundary (`not_found` for foreign tenants/projects), `event.subscribe` grant and current-membership confirmation, and credential expiry (`ExpiresAt`, including human OIDC verified `exp` and service store `token_expires_at`) as `event.subscribe` and `event.read`. Execution credentials are refused (`forbidden`).
 - **Query parameters and resume headers:**
-  - `since` or `after` (optional opaque public event cursor matching `event.read`/`event.subscribe`) — backfills committed events strictly after that sequence (pass the encoded cursor for `0` to backfill from the beginning). When omitted, starts live at the current committed cursor.
+  - `since` or `after` (optional opaque public event cursor matching `event.read`/`event.subscribe`) — backfills committed events strictly after that position (encoded `0` starts at the beginning of retained history). When omitted, starts live at the current committed cursor.
   - `Last-Event-ID` HTTP header (standard `EventSource` reconnect header) — takes precedence over `since`/`after` when present.
   - `type` (repeatable query parameter) — optional canonical lifecycle event type filter; unknown types or query parameters are refused with `400 invalid_input`.
-- **Zero-gap, zero-duplicate delivery:** The server subscribes to live per-scope wakeups (in-process post-commit/post-publish hub plus best-effort NATS wakeup subscription on `kodema.v1.<tenant>.<project>.events` when NATS is composed) **before** backfilling committed rows from the durable `events` table through `event.read`. Events are emitted strictly in monotonic `publish_sequence` order and deduplicated across the backfill-to-live boundary and reconnects. A bounded safety poll keeps streams responsive even when NATS is temporarily unavailable.
+- **Backfill to live:** Subscribe to per-scope wakeups (in-process hub plus best-effort NATS wakeups on `kodema.v1.<tenant>.<project>.events`) **before** backfilling from the durable `events` table through `event.read`. Emit each matching event once per connection in increasing [replay order](#evt-01). Wakeups and a bounded safety poll prompt another read; neither advances the cursor.
 - **Credential expiry and revocation:** Active streams re-check credential expiry (`ExpiresAt`), principal enablement, and current membership on every drain and keepalive; the stream terminates cleanly at or before `ExpiresAt` (emitting no events past expiry) or when revoked/disabled/disconnected.
 - **SSE frame schema:** Each event is flushed immediately as:
   ```text
@@ -84,11 +94,15 @@ Accepted effects can be reported after the actor token expires/is revoked. Repor
 
 ## 4. Push processor
 
-The processor scans **accepted events in the Shell event table**, not NATS. It selects API-posted pipeline definitions with exact `on.push` ref matches and their bound repository/source. Ignore deletions and any execution-originated push, including delayed reports and cross-pipeline cases.
+The processor scans **accepted events in the Control Plane event table**, not NATS. It selects API-posted pipeline definitions with [exact or anchored-prefix ref matches](03-admission.md#4-push-definitions) and their bound repository/source. Ignore deletions and any execution-originated push, including delayed reports and cross-pipeline cases.
 
 For each `(pipeline ID, event ID)`, one common receipt freezes event content identity, first selected YAML, automatic-start service, supplied inputs, derived canonical push topic (`topic_kind`, `topic_key` via `DerivePushTopic` from trusted `(resource_id, canonical_ref, pipeline_id)`), any attached `thread_id`, and eventual result. Feature-branch pushes (`git.change`, `ShouldOpenVisibleTopicThread == true`) atomically find or open the single open topic thread via `FindOrOpenTopicThread` (`threads_open_topic`), freeze its `thread_id` into the selection receipt, pass `ThreadContext` into admission, and write `executions.thread_id`; default-branch CI (`ci.branch`, `QuietOnSuccess: true`) stays quiet before failure without opening a visible thread. Definition/binding edits and subsequent thread settlements cannot change a replay selection or mint a different thread: replay always targets the frozen `thread_id` from the persisted receipt. Current authority is still rechecked before a new effect; stored selection never becomes a permission cache.
 
-Use the shared start operation. Record permanent refusal and publish its event; retry transient dependencies without skipping unfinished work. Advance the cursor only after recorded results for relevant selections. A resumable internal receipt state may record selection while external image resolution is pending; it is not another execution/start-intent lifecycle. The queued execution remains the sole dispatch record.
+Use the shared start operation. Record permanent refusal and publish its event; retry transient dependencies without skipping unfinished work. Mark an event complete only after durable results for all relevant selections. A resumable internal receipt state may record selection while external image resolution is pending; it is not another execution/start-intent lifecycle. The queued execution remains the sole dispatch record.
+
+### TRG-01
+
+**Isolate stalled push starts.** Preserve feed order for selections of the same `(tenant, project, resource, ref, pipeline)`. A transient failure in one such sequence MUST NOT prevent unrelated sequences from progressing. Keep deferred selections discoverable by due time, with bounded backoff. Bound each pass by work examined, not just results returned; finding pending work must not require rereading every completed event. Neither a retry nor a later selection may substitute a different thread or definition for a frozen receipt.
 
 ## 5. Broker independence and credential enforcement
 

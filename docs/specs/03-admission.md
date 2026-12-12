@@ -1,6 +1,6 @@
 # S03 — Pipeline definitions and immutable admission
 
-Source: [core model](../../KODEMA.md#core-model), [ordered flow](../../KODEMA.md#ordered-flow), [push triggers](../../KODEMA.md#pipeline-push-triggers-and-independent-services). Owners: K01, P04, P08, P20. AC: 2, 11, 13, 14.
+Source: [core model](../../KODEMA.md#core-model), [ordered flow](../../KODEMA.md#ordered-flow), [push triggers](../../KODEMA.md#pipeline-push-triggers-and-independent-services). Owners: K01, P04, P08, P20. AC: 2, 11, 13, 14, 18.
 
 ## 1. Authoring boundary
 
@@ -38,6 +38,8 @@ Admission verifies declarations and order. Activation resolves from immutable in
 
 ## 3. Admission sequence
 
+For a receipt-bearing command, follow [CMD-01](04-persistence.md#cmd-01) first. This sequence admits **new** work.
+
 1. Authenticate and authorize the start operation in the owning project.
 2. Select an existing pipeline's exact current YAML, or authorized inline YAML for a task-free run.
 3. Decode and validate declaration/input/reference/schema/runtime constraints, applying declared input defaults for omitted inputs while leaving omitted optional inputs without defaults absent.
@@ -45,12 +47,22 @@ Admission verifies declarations and order. Activation resolves from immutable in
 5. Resolve image references to immutable digests through the registry port; reject unsupported/unresolvable images.
 6. When a pipeline or container action declares `scripts:` (shorthand `repo`, `repo@ref`, `repo@<40-hex-sha>`, or `{repository, ref, path}`; merged pipeline-then-action and deduplicated up to 4 mounts per container), authorize read (`R`) permission for the caller against the tenant's committed `admin/conf/git.conf` through the `ScriptResolver` port, pin every mount to an exact lowercase 40-hex commit SHA (and discovered path), and refuse unconfigured resolvers (`dependency_unavailable`), unauthorized repositories (`forbidden`), missing refs/paths (`not_found`), symlinks/gitlinks/`.git`/`kodema` names, path collisions, or aggregate bounds above 64 files or 512 KiB before execution starts.
 7. Resolve timeout durations from declarations or the configured default; all are finite and within 1 minute–30 days.
-8. Construct a snapshot with exact YAML bytes, SHA-256 of those **bytes**, pinned images, pinned script mounts, resolved input values (including any snapshotted `expected_base` SHA), declared secret **names**, runtime requirements, `writes_work_ref` (default `true`), `settles_thread` (or legacy `completes_thread`), and an immutable bounded `WorkOrder` (title, description, metadata, `repository_resource_id`, `work_ref`, `work_commit`, `plan_ref`, `plan_revision`, `instruction`, `handoff_answer`, explicit references; never an automatic JetStream room dump) when thread-rooted.
-9. In the admission transaction, recheck current authority and relevant selection/thread/resource versions; for writer executions (`writes_work_ref: true`) acquire `threads.writer_execution_id` atomically (refusing concurrent writers with `version_conflict`), while isolated readers (`writes_work_ref: false`) admit in parallel; write queued execution/actions, thread changes if any, receipt, audit, and events atomically.
+8. Construct a snapshot with exact YAML bytes, SHA-256 of those **bytes**, pinned images, pinned script mounts, resolved input values (including any snapshotted `expected_base` SHA), declared secret **names**, runtime requirements, `writes_work_ref` (default `true`), the effective [settlement policy](#adm-01), and an immutable bounded `WorkOrder` (title, description, metadata, `repository_resource_id`, `work_ref`, `work_commit`, `plan_ref`, `plan_revision`, `instruction`, `handoff_answer`, explicit references; never an automatic JetStream room dump) when thread-rooted.
+9. In the admission transaction, recheck current authority and relevant selection/thread/resource versions. Apply [THR-01](06-shell-lifecycles.md#thr-01) to writer acquisition, supersession and parallel readers. Write queued execution/actions, thread changes if any, receipt, audit, and events atomically.
 
 Registry and other network calls run before the transaction. If versions changed, rebuild/revalidate rather than commit a mismatched definition. Action deadlines remain unset until activation. Secret values are never resolved or stored in the admission snapshot.
 
 No definition blob store, pipeline version table, canonicalized YAML hash, mutable image reference, or Git-specific execution field is needed. Commits, refs, and artifact digests are ordinary values. Edits do not change an admitted run.
+
+### ADM-01
+
+**One settlement policy per admission.** Resolve whether success of the current execution completes an open thread in this order:
+
+1. Reject contradictory YAML aliases (`settles_thread` and legacy `completes_thread`), even when the caller supplies an override.
+2. Use the explicit per-start `completes_thread` override when present, including `false`. A handoff uses the interrupted execution's effective value.
+3. Otherwise use the declared YAML value, defaulting to `true` if neither spelling is present.
+
+Persist one effective boolean. The original YAML remains evidence, not another policy source. For older snapshots read the resolved `completes_thread` field first, then `settles_thread`, then `true`. Use the same decoder for inspection, recovery, handoff and completion. Never reinterpret a terminal outcome. The flag grants no right to complete a thread from a parallel or superseded execution.
 
 ## 4. Push definitions
 

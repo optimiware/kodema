@@ -49,19 +49,36 @@ Rules live in tenant `admin/conf/git.conf`. Repository names are tenant-relative
 
 Evaluate in order: first ref/principal match whose permission covers the attempt allows; matching deny refuses; no match refuses. Ref-less rule covers all refs; other refs match exactly or by prefix only when ending `/`. No regex or implicit Admin bypass.
 
-`option resource = <resource-id>` binds the repository stanza to its registered Kodema resource identity (required for every non-`admin` stanza without a static `--resource` pin, refusing duplicate `option resource` lines in the same stanza and refusing any mismatch against a static `--resource` pin). `option approve.<ref> = <role>` additionally requires passed human-role request approval matching `git.ref.update`, resource, exact `ref`, `expected_base` (treating `""` and Git's all-zero null OID equivalently for unborn ref creation), and `candidate`—either from an earlier succeeded request in the same execution or via an explicit cross-execution `decision_id` (`-o kodema.decision_id=<id>`). `option approve-rebase.<ref> = disjoint` permits safe disjoint-path rebases of an approved candidate onto an advanced target ref. Humans/services cannot directly update approval-guarded refs. Rule changes apply after accepting the `admin` push, affecting the next attempt.
+`option resource = <resource-id>` binds the repository stanza to its registered Kodema resource identity (required for every non-`admin` stanza without a static `--resource` pin, refusing duplicate `option resource` lines in the same stanza and refusing any mismatch against a static `--resource` pin).
+
+`option approve.<ref> = <role>` additionally requires human approval matching `git.ref.update`, resource, exact `ref`, `expected_base` (treat `""` and Git's all-zero null OID equivalently for unborn ref creation), and `candidate`. Apply the [actor/evidence matrix](05-identity-authorization.md#4-verification-protocol). A service needs both a covering write rule and a valid explicit `-o kodema.decision_id=<id>` tied to its active assignment. The default `@service` work-branch grant does not grant default-branch access. Humans cannot directly update guarded refs. Changes to `admin` apply on the next attempt.
 
 Provision defaults follow KODEMA.md: append-only Admin `admin` history; repository provisioning seeds an initial empty root commit on the default branch by default (opt out via `init: false` / `--empty`) and commits `option resource = <resource-id>`, repository read for `@all`, work-branch `RW+` for `@admin`, `@engineer`, `@execution`, and `@service`, and default-branch `RW` for `@execution` with `reviewer` approval and `disjoint` rebase (`policy: "governed"`). The optional `policy: "open"` (`--open`) preset grants `@admin`, `@engineer`, and `@execution` default-branch `RW` without approval gates for rapid prototyping; Admins can upgrade branches to governed protection via `repository.protect` (`POST /_kodema/repositories/protect`) or add declarative per-ref grants via `repository.grant` (`POST /_kodema/repositories/grant`) atomically under the tenant lock.
 
 ### Receive/recovery sequence
 
 1. Verify current actor and effect, evaluate current rules and required approval.
-2. Persist intent with stable source-event ID and verification ID; never forwarded credential.
+2. Persist intent with stable source-event ID, effect verification ID and [protected-update evidence](#git-01) when applicable; never the forwarded credential.
 3. Atomically update only if current ref equals expected base; require fast-forward unless `RW+`.
 4. Observe Git result and durably record acceptance.
 5. Report verified `git.ref.updated`; retry report with identical identity/content.
 
-Uncertain mutation is reconciled from repository/journal evidence before any retry. A failed response is not permission to push again. Serialization is service-owned; Kodema has no cross-store transaction. Retain commits referenced by retained executions, discovering them through authorized queries and using events only as hints.
+Uncertain mutation is reconciled from repository/journal evidence before any retry. A failed response is not permission to push again. Serialization is service-owned; Kodema has no cross-store transaction. Retain commits referenced by retained executions and their approval evidence. Use durable references, including retention refs, rather than relying on event delivery.
+
+### GIT-01
+
+**Explain a protected update from its accepted report.** The Git service MUST journal intent and the evidence below before mutation, then record the observed result before reporting. Keep the evidence reachable by the report's stable source-event ID for the report's retention period, including after journal compaction.
+
+| Question | Evidence |
+|---|---|
+| What was reviewed? | Resource, ref, reviewed base and candidate, required role, approval verification ID and its matched request or explicit decision ID |
+| What landed? | Actual old and new OIDs, effect verification ID, observed ref result |
+| Why was it allowed? | Actor, committed `admin` policy revision, exact-match or disjoint mode, and the equivalence result for a rebase |
+| What was tested? | References to candidate-bound checks when available; otherwise record that evidence is absent |
+
+For an exact match one verification can serve both purposes. For a [disjoint rebase](../../KODEMA.md#git-access-rules), verify the reviewed pair, prove equivalence locally, then verify the **same actor** for the actual pair. Preserve both verification IDs. The `git.ref.updated` report uses the **effect** verification ID and actual pair; it must never claim the reviewer saw the rebased commit. A retry after acceptance repeats only the report with the original identity and content.
+
+Patch equivalence does not establish test equivalence. If delivery policy requires a passing check on the final candidate, a check on the pre-rebase candidate alone cannot satisfy it. Display-only request fields and a workload's `test_result` string cannot establish independent verification.
 
 Unit seams include native-command executor, verification/report client, durable journal storage, ref observer and clock. Test rules, compare-and-swap intent, journal crash boundaries, reporting-only retry, retention, and no credential persistence using fakes. Actual Git protocol/hooks/ref atomicity require I03 after G2.
 
@@ -71,7 +88,7 @@ External harnesses run as ordinary container commands. Native `kodema agent` add
 
 P24 defines versioned external checkpoint references and restoration errors. Disposable conversational agent turns claim work via `turn.claim`, attribute LLM proxy calls via `X-Kodema-Turn` + `X-Kodema-Turn-Claim`, and submit bounded replies plus compact redacted `tool_summaries` (≤8 KiB) via `turn.complete` (never writing KV chat transcripts or KV room archives; `kv_objects` stores intentional artifacts, plans, and summaries, while legacy historical transcript pointers remain readable). Native agent checkpoint files live in Userland-controlled storage. P25 uses fake model/tool/client/checkpoint ports before integration; provider protocol/version and resource bounds freeze in C03.
 
-Planned decisions use declared requests. For unplanned input: save durable context → ask with references → exit/cancelled execution → assigned reply → fresh execution → restore from task snapshot. No live agent process is preserved across waits. Missing context fails the restoring action. Old session results or approvals do not authorize the fresh attempt.
+Planned decisions use declared requests. For unplanned input: save durable context → ask with references → exit/cancelled execution → assigned reply → fresh execution → restore from thread snapshot. No live agent process is preserved across waits. Missing context fails the restoring action. Neither session history nor implicit approval carries over.
 
 Raw model/tool content is off by default; authorized opt-in retention starts at seven days. Always record attributable usage/outcomes without leaking credentials. Deterministic model fixtures gate correctness; live model quality is separate qualification.
 

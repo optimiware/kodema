@@ -363,24 +363,38 @@ thread, and approve its proposed changes from the inbox:
    kodema agent logs --kind claude -f                        # offline log tail/follow
    ```
 
-3. **Prompt, post, watch, or chat interactively on a shared thread:**
+3. **Ask for a read-only plan.** Use the ID printed by `thread create` below.
+
    ```sh
    kodema thread create --title "Add Pomodoro timer endpoint"
    kodema thread prompt <thread-id> "Outline the API and tests" --mode plan --repo pomodoro
-   kodema thread post <thread-id> --kind chat "Looks great — proceed to implementation"
-   kodema thread watch <thread-id> --expand-refs
-   kodema thread chat <thread-id> --mode implement --repo pomodoro
+   kodema thread chat <thread-id> --repo pomodoro
    ```
-   Every turn persists a secret-redacted transcript in project KV and publishes a
-   single `#140` `agent` frame referencing canonical `kv://sha256:<hex>` onto the
-   thread timeline (`kodema thread show <thread-id> --expand-refs`).
-   When a pipeline waits at a human gate, review and approve it from the inbox:
+
+   `chat` and `plan` contribute replies and compact tool summaries. They
+   neither start an execution nor save an automatic KV transcript. Put
+   any plan the pipeline needs in an explicit input or durable reference.
+
+4. **Start governed work explicitly.** For a local demonstration, apply the
+   [review pipeline](#ask-for-an-approval) in a second terminal in this project
+   with `kodema pipeline apply review.yaml`. In the chat session type
+   `/run <pipeline-id>` using the returned ID. This example asks for a local
+   decision. For a real change, use a configured [implementation and review
+   pipeline](../../examples/agentic-sdlc/README.md) with its required inputs.
+
+   In the second terminal, inspect the execution and its request subject
+   before answering as the assigned reviewer:
 
    ```sh
    kodema inbox
+   kodema inspect <execution-id>
    kodema approve <execution-id> --note "LGTM"   # or: kodema revise / kodema reject
+   kodema watch <execution-id>
    kodema agent down --kind claude               # offline clean shutdown when done
    ```
+
+   A pass settles the request. For protected Git integration, confirm the
+   actual target ref and the `git.ref.updated` report after the push.
 
 ## Onboard your AI harness as PM & Orchestrator (zero local app builds)
 
