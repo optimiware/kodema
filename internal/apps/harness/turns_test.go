@@ -124,6 +124,26 @@ func TestReadOnlyWorkspaceConfinementSymlinksAndPinnedGit(t *testing.T) {
 	if !strings.Contains(logOut, "commit 1") || strings.Contains(logOut, "commit 2") {
 		t.Fatalf("GitLog = %q; must see pinned commit 1 and NOT later commit 2", logOut)
 	}
+
+	// 5. GitLog enforces the requested line limit on multi-commit history.
+	wsHead, err := NewReadOnlyWorkspace(repoDir, "")
+	if err != nil {
+		t.Fatalf("NewReadOnlyWorkspace(HEAD): %v", err)
+	}
+	fullLog, err := wsHead.GitLog(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("GitLog(10): %v", err)
+	}
+	if !strings.Contains(fullLog, "commit 2") || !strings.Contains(fullLog, "commit 1") {
+		t.Fatalf("GitLog(10) = %q; want both commit 2 and commit 1", fullLog)
+	}
+	oneLog, err := wsHead.GitLog(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("GitLog(1): %v", err)
+	}
+	if !strings.Contains(oneLog, "commit 2") || strings.Contains(oneLog, "commit 1") {
+		t.Fatalf("GitLog(1) = %q; want strictly commit 2", oneLog)
+	}
 }
 
 func TestDriverReadOnlyPolicyAllSupportedDrivers(t *testing.T) {

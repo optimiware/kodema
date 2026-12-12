@@ -365,7 +365,21 @@ func (w *ReadOnlyWorkspace) GitLog(ctx context.Context, limit int) (string, erro
 	if err != nil {
 		return "", fmt.Errorf("invalid pinned git revision %q: %w", rev, err)
 	}
-	return w.runSafeReadOnlyGit(ctx, "", "log", fmt.Sprintf("-n%d", limit), "--oneline", "--no-decorate", commitSHA, "--")
+	// Always pass a hardcoded maximum count to git argv and slice in Go so no
+	// request-derived value ever enters exec arguments.
+	out, err := w.runSafeReadOnlyGit(ctx, "", "log", "-n50", "--oneline", "--no-decorate", commitSHA, "--")
+	if err != nil {
+		return "", err
+	}
+	trimmed := strings.TrimRight(out, "\n")
+	if trimmed == "" {
+		return "", nil
+	}
+	lines := strings.Split(trimmed, "\n")
+	if len(lines) <= limit {
+		return out, nil
+	}
+	return strings.Join(lines[:limit], "\n") + "\n", nil
 }
 
 // GitDiff implements the allowlisted git_diff tool between two pinned commits
