@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/optimiware/kodema/api"
@@ -22,6 +23,52 @@ type sseRoundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (fn sseRoundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return fn(r)
+}
+
+func TestStreamEventsCloseInterruptsBackoff(t *testing.T) {
+	for _, mode := range []string{"dial error", "empty stream"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				tr := &client.HTTPTransport{
+					BaseURL: "https://api.kodema.example",
+					Source:  &fakeSource{credentials: []client.Credential{{Kind: client.KindExecution, Token: "tok"}}},
+					Retry:   client.RetryPolicy{MaxAttempts: 2, BaseDelay: time.Minute, MaxDelay: time.Minute},
+					RoundTripper: sseRoundTripperFunc(func(*http.Request) (*http.Response, error) {
+						calls++
+						if calls > 1 && mode == "dial error" {
+							return nil, io.ErrUnexpectedEOF
+						}
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": {api.EventStreamMediaType}},
+							Body:       http.NoBody,
+						}, nil
+					}),
+				}
+				stream, err := tr.StreamEvents(t.Context(), client.EventStreamRequest{ProjectID: "proj-1"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				done := make(chan error, 1)
+				go func() {
+					_, err := stream.Next(t.Context())
+					done <- err
+				}()
+				synctest.Wait()
+				_ = stream.Close()
+				synctest.Wait()
+				select {
+				case err := <-done:
+					if !errors.Is(err, io.EOF) || calls != 2 {
+						t.Fatalf("Next returned %v after %d calls; want EOF after 2", err, calls)
+					}
+				default:
+					t.Fatal("Close left Next waiting for the retry timer")
+				}
+			})
+		})
+	}
 }
 
 func TestHTTPTransportStreamEventsReconnectAndDeduplicate(t *testing.T) {

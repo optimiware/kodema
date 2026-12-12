@@ -1,8 +1,20 @@
 package api
 
-import (
-	"strings"
-)
+import "strings"
+
+// Project endpoints outside the RPC table match raw, non-empty path segments.
+// ID validation and visibility checks belong after authentication.
+func parseProjectPath(path, suffix string) (string, bool) {
+	path, ok := strings.CutPrefix(path, "/api/v1/projects/")
+	if !ok {
+		return "", false
+	}
+	project, ok := strings.CutSuffix(path, suffix)
+	if !ok || project == "" || strings.ContainsAny(project, "/?#* ") {
+		return "", false
+	}
+	return project, true
+}
 
 // routeSpec is one registry row: the operation name and its one REST binding.
 // The MCP tool name is the underscore-sanitized operation name and both schema

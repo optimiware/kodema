@@ -50,64 +50,85 @@ func (transport *HTTPTransport) Invoke(ctx context.Context, invocation api.Invoc
 		return api.Result{}, err
 	}
 
+	data, err := transport.sendJSON(ctx, jsonRequest{
+		method: string(route.Method), target: target, body: body,
+		mutation: route.Method != api.MethodGet,
+		hasKey:   invocation.Request.IdempotencyKey != "",
+		limit:    api.MaxOperationResponseBytes(route.Operation),
+	})
+	if err != nil {
+		return api.Result{}, err
+	}
+	result, err := api.DecodeOperationResult(route.Operation, data)
+	if err != nil {
+		return api.Result{}, fault.New(fault.InternalFailure, "the response is not a valid public result")
+	}
+	if result.Operation != route.Operation {
+		return api.Result{}, fault.New(fault.InternalFailure, "the response names a different operation")
+	}
+	return result, nil
+}
+
+type jsonRequest struct {
+	method string
+	target *url.URL
+	body   []byte
+	limit  int
+	// Retry safety depends on the operation, not just the HTTP method:
+	// rendering is a read-only POST; ephemeral publication is never replayable.
+	mutation bool
+	hasKey   bool
+}
+
+func (transport *HTTPTransport) bearer(ctx context.Context) (string, error) {
 	now := time.Now
 	if transport.Now != nil {
 		now = transport.Now
 	}
-	sleep := transport.Sleep
+	return Bearer(ctx, transport.Source, now())
+}
 
-	mutation := route.Method != api.MethodGet
-	hasKey := invocation.Request.IdempotencyKey != ""
-
-	var lastErr error
-	for attempt := 1; attempt <= transport.Retry.MaxAttempts; attempt++ {
+// sendJSON replays only the prepared bytes, reading a fresh credential for
+// every attempt. A successful response is decoded by the endpoint exactly once.
+func (transport *HTTPTransport) sendJSON(ctx context.Context, req jsonRequest) ([]byte, error) {
+	for attempt := 1; ; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return api.Result{}, err
+			return nil, err
 		}
-		header, err := Bearer(ctx, transport.Source, now())
+		header, err := transport.bearer(ctx)
 		if err != nil {
-			return api.Result{}, err
+			return nil, err
 		}
-		request, err := http.NewRequestWithContext(ctx, string(route.Method), target.String(), bytes.NewReader(body))
+		request, err := http.NewRequestWithContext(ctx, req.method, req.target.String(), bytes.NewReader(req.body))
 		if err != nil {
-			return api.Result{}, fault.New(fault.InternalFailure, "cannot build the public request")
+			return nil, fault.New(fault.InternalFailure, "cannot build the public request")
 		}
 		request.Header.Set("Content-Type", api.MediaType)
 		request.Header.Set("Accept", api.MediaType)
 		request.Header.Set("Authorization", header)
-		request.ContentLength = int64(len(body))
 
 		response, err := transport.RoundTripper.RoundTrip(request)
-		if err != nil {
-			if contextErr := ctx.Err(); contextErr != nil {
-				return api.Result{}, contextErr
+		var retryable bool
+		if err == nil {
+			var data []byte
+			data, err, retryable = transport.readResponse(response, req.limit, req.mutation, req.hasKey)
+			if err == nil {
+				return data, nil
 			}
-			lastErr = fault.New(fault.DependencyUnavailable, "the public endpoint is unavailable")
-			if !RetryAllowed(fault.CodeDependencyUnavailable, mutation, hasKey) || attempt == transport.Retry.MaxAttempts {
-				return api.Result{}, lastErr
-			}
-			if err := wait(ctx, sleep, transport.Retry, attempt); err != nil {
-				return api.Result{}, err
-			}
-			continue
-		}
-
-		result, failure, retryable := transport.decode(route.Operation, response, mutation, hasKey)
-		if failure == nil {
-			return result, nil
+		} else {
+			err = fault.New(fault.DependencyUnavailable, "the public endpoint is unavailable")
+			retryable = RetryAllowed(fault.CodeDependencyUnavailable, req.mutation, req.hasKey)
 		}
 		if contextErr := ctx.Err(); contextErr != nil {
-			return api.Result{}, contextErr
+			return nil, contextErr
 		}
-		lastErr = failure
-		if !retryable || attempt == transport.Retry.MaxAttempts {
-			return api.Result{}, failure
+		if !retryable || attempt >= transport.Retry.MaxAttempts {
+			return nil, err
 		}
-		if err := wait(ctx, sleep, transport.Retry, attempt); err != nil {
-			return api.Result{}, err
+		if err := wait(ctx, transport.Sleep, transport.Retry, attempt); err != nil {
+			return nil, err
 		}
 	}
-	return api.Result{}, lastErr
 }
 
 // prepare validates the invocation and transport configuration, resolves the
@@ -230,51 +251,43 @@ func selectOptionalParamBinding(canonical api.Route, input json.RawMessage, fiel
 	return canonical, nil
 }
 
-// decode reads one bounded response and returns either a result or a public
+// readResponse returns either a bounded success body or a public
 // fault plus whether a retry is allowed. A redirect, malformed body or
 // inconsistent status is internal_failure and never retried.
-func (transport *HTTPTransport) decode(operation string, response *http.Response, mutation, hasKey bool) (api.Result, error, bool) {
+func (transport *HTTPTransport) readResponse(response *http.Response, limit int, mutation, hasKey bool) ([]byte, error, bool) {
 	if response == nil {
-		return api.Result{}, fault.New(fault.InternalFailure, "the HTTP transport returned no response"), false
+		return nil, fault.New(fault.InternalFailure, "the HTTP transport returned no response"), false
 	}
 	if response.Body != nil {
 		defer func() { _ = response.Body.Close() }()
 	}
 	if response.StatusCode >= 300 && response.StatusCode < 400 {
-		return api.Result{}, fault.New(fault.InternalFailure, "redirect responses are never followed"), false
+		return nil, fault.New(fault.InternalFailure, "redirect responses are never followed"), false
 	}
-	max := transport.MaxResponseBytes
-	if max <= 0 {
-		max = api.MaxOperationResponseBytes(operation)
+	if transport.MaxResponseBytes > 0 {
+		limit = transport.MaxResponseBytes
 	}
-	data, err := readBounded(response.Body, max)
+	data, err := readBounded(response.Body, limit)
 	if err != nil {
-		return api.Result{}, fault.New(fault.InternalFailure, "the response body is unreadable or oversized"), false
+		return nil, fault.New(fault.InternalFailure, "the response body is unreadable or oversized"), false
 	}
 	if response.StatusCode == api.HTTPStatusSuccess {
-		result, err := api.DecodeOperationResult(operation, data)
-		if err != nil {
-			return api.Result{}, fault.New(fault.InternalFailure, "the response is not a valid public result"), false
-		}
-		if result.Operation != operation {
-			return api.Result{}, fault.New(fault.InternalFailure, "the response names a different operation"), false
-		}
-		return result, nil, false
+		return data, nil, false
 	}
 	public, err := decodeError(data)
 	if err != nil {
-		return api.Result{}, fault.New(fault.InternalFailure, "the response is not a valid public error"), false
+		return nil, fault.New(fault.InternalFailure, "the response is not a valid public error"), false
 	}
 	status, ok := api.HTTPStatus(public.Code)
 	if !ok || status != response.StatusCode {
-		return api.Result{}, fault.New(fault.InternalFailure, "the response status does not match its public code"), false
+		return nil, fault.New(fault.InternalFailure, "the response status does not match its public code"), false
 	}
 	class, ok := fault.ClassFor(fault.Code(public.Code))
 	if !ok {
-		return api.Result{}, fault.New(fault.InternalFailure, "the response code is not a public code"), false
+		return nil, fault.New(fault.InternalFailure, "the response code is not a public code"), false
 	}
 	failure := fault.New(class, public.Message)
-	return api.Result{}, failure, RetryAllowed(fault.Code(public.Code), mutation, hasKey)
+	return nil, failure, RetryAllowed(fault.Code(public.Code), mutation, hasKey)
 }
 
 // parseBaseURL validates one absolute http(s) base URL without userinfo, query
