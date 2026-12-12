@@ -118,7 +118,9 @@ func TestRunPipelineApply(t *testing.T) {
 		t.Fatalf("keys = %v; want one per pipeline", firstKeys)
 	}
 
-	// Replaying the same directory sends the same per-pipeline keys.
+	// Re-applying the same directory mints fresh per-invocation idempotency keys
+	// so applying after pipeline.delete or rolling back YAML never replays a
+	// stale historical receipt (issue #164).
 	replay := &scriptedTransport{respond: func(_ context.Context, _ int, invocation api.Invocation) (api.Result, error) {
 		return api.Result{Operation: invocation.Operation, Body: json.RawMessage(`{}`)}, nil
 	}}
@@ -129,8 +131,11 @@ func TestRunPipelineApply(t *testing.T) {
 	}
 	secondKeys := pipelineKeys(t, replay.recorded())
 	for pipeline, key := range firstKeys {
-		if secondKeys[pipeline] != key {
-			t.Errorf("pipeline %q key changed across replay: %q vs %q", pipeline, key, secondKeys[pipeline])
+		if secondKeys[pipeline] == "" {
+			t.Errorf("pipeline %q missing idempotency key on re-apply", pipeline)
+		}
+		if secondKeys[pipeline] == key {
+			t.Errorf("pipeline %q reused historical idempotency key %q across separate invocations", pipeline, key)
 		}
 	}
 
@@ -143,11 +148,29 @@ func TestRunPipelineApply(t *testing.T) {
 	if code := cli.Run(context.Background(), tableCfg, []string{"pipeline", "apply", directory + "/z.yaml"}, singlePorts); code != cli.ExitSuccess {
 		t.Fatalf("single file exit code = %d (stderr: %s)", code, singleErr.String())
 	}
-	if keys := pipelineKeys(t, single.recorded()); len(keys) != 1 || keys["z"] != firstKeys["z"] {
-		t.Fatalf("single file keys = %v; want only z with its directory key", keys)
+	if keys := pipelineKeys(t, single.recorded()); len(keys) != 1 || keys["z"] == "" || keys["z"] == firstKeys["z"] {
+		t.Fatalf("single file keys = %v; want only z with a fresh key distinct from %q", keys, firstKeys["z"])
 	}
 	if singleOut.String() != "applied z (pipeline_id=pipeline-z1)\n" {
 		t.Fatalf("single file stdout = %q", singleOut.String())
+	}
+
+	// Explicit --idempotency-key is honored for a single file and refused for a directory.
+	explicit := &scriptedTransport{respond: func(_ context.Context, _ int, invocation api.Invocation) (api.Result, error) {
+		return api.Result{Operation: invocation.Operation, Body: json.RawMessage(`{"pipeline_id":"pipeline-z1","version":1}`)}, nil
+	}}
+	explicitPorts, _, explicitErr := testPorts(explicit)
+	explicitPorts.Files = filesystem
+	if code := cli.Run(context.Background(), tableCfg, []string{"pipeline", "apply", "--idempotency-key", "caller-apply-z", directory + "/z.yaml"}, explicitPorts); code != cli.ExitSuccess {
+		t.Fatalf("explicit key exit code = %d (stderr: %s)", code, explicitErr.String())
+	}
+	if keys := pipelineKeys(t, explicit.recorded()); keys["z"] != "caller-apply-z" {
+		t.Fatalf("explicit key = %q; want caller-apply-z", keys["z"])
+	}
+	dirKeyPorts, _, dirKeyErr := testPorts(explicit)
+	dirKeyPorts.Files = filesystem
+	if code := cli.Run(context.Background(), tableCfg, []string{"pipeline", "apply", "--idempotency-key", "caller-dir", directory}, dirKeyPorts); code != cli.ExitUsage {
+		t.Fatalf("directory with --idempotency-key exit code = %d; want %d (stderr: %s)", code, cli.ExitUsage, dirKeyErr.String())
 	}
 
 	// With --output json, applying one file emits valid JSON with pipeline_id and version.
@@ -1047,6 +1070,164 @@ func TestRunPipelineRenderAndTemplates(t *testing.T) {
 			t.Fatalf("stderr = %q", errOut.String())
 		}
 	})
+}
+
+// TestRunPipelineApplyAfterDeleteAndRollback pins issue #164: with a server
+// enforcing durable idempotency receipts, deleting a pipeline and re-applying
+// the identical YAML (or rolling back A -> B -> A) must commit fresh mutations
+// rather than replaying historical receipts.
+func TestRunPipelineApplyAfterDeleteAndRollback(t *testing.T) {
+	type storedPipeline struct {
+		id      string
+		name    string
+		yaml    string
+		version uint64
+	}
+	receipts := make(map[string]api.Result)
+	active := make(map[string]storedPipeline)
+	nextID := 0
+
+	transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+		if inv.Request.IdempotencyKey != "" {
+			if cached, ok := receipts[inv.Operation+":"+inv.Request.IdempotencyKey]; ok {
+				return cached, nil
+			}
+		}
+		switch inv.Operation {
+		case "pipeline.apply":
+			var in pipelineInput
+			if err := json.Unmarshal(inv.Request.Input, &in); err != nil {
+				return api.Result{}, err
+			}
+			cur, exists := active[in.Name]
+			if !exists {
+				nextID++
+				cur = storedPipeline{
+					id:      "pipeline-" + strconv.Itoa(nextID),
+					name:    in.Name,
+					yaml:    string(in.YAML),
+					version: 1,
+				}
+			} else {
+				cur.yaml = string(in.YAML)
+				cur.version++
+			}
+			active[in.Name] = cur
+			body, _ := json.Marshal(api.PipelineApplyResult{
+				PipelineID: cur.id,
+				Version:    cur.version,
+			})
+			res := api.Result{Operation: inv.Operation, Body: body}
+			receipts[inv.Operation+":"+inv.Request.IdempotencyKey] = res
+			return res, nil
+		case "pipeline.delete":
+			var req api.PipelineDeleteRequest
+			if err := json.Unmarshal(inv.Request.Input, &req); err != nil {
+				return api.Result{}, err
+			}
+			for name, p := range active {
+				if p.id == req.PipelineID {
+					delete(active, name)
+					body, _ := json.Marshal(api.PipelineDeleteResult{
+						Version: p.version + 1,
+					})
+					res := api.Result{Operation: inv.Operation, Body: body}
+					receipts[inv.Operation+":"+inv.Request.IdempotencyKey] = res
+					return res, nil
+				}
+			}
+			return api.Result{}, fault.New(fault.NotFound, "pipeline not found")
+		case "pipeline.read":
+			var req api.PipelineReadRequest
+			if err := json.Unmarshal(inv.Request.Input, &req); err != nil {
+				return api.Result{}, err
+			}
+			for _, p := range active {
+				if p.id == req.PipelineID {
+					body, _ := json.Marshal(api.PipelineReadResult{
+						PipelineID: p.id,
+						Name:       p.name,
+						Version:    p.version,
+						YAML:       []byte(p.yaml),
+					})
+					return api.Result{Operation: inv.Operation, Body: body}, nil
+				}
+			}
+			return api.Result{}, fault.New(fault.NotFound, "pipeline not found")
+		case "pipeline.list":
+			items := make([]api.PipelineSummaryView, 0, len(active))
+			for _, p := range active {
+				items = append(items, api.PipelineSummaryView{
+					PipelineID: p.id,
+					Name:       p.name,
+					Version:    p.version,
+				})
+			}
+			body, _ := json.Marshal(api.PipelineListResult{Pipelines: items})
+			return api.Result{Operation: inv.Operation, Body: body}, nil
+		default:
+			t.Fatalf("unexpected operation %q", inv.Operation)
+			return api.Result{}, nil
+		}
+	}}
+
+	fs := newFakeFS()
+	const filePath = "/repo/uc04-push-ci.yaml"
+	fs.files[filePath] = []byte("version: v1\n")
+
+	runApply := func() (string, uint64) {
+		ports, out, errOut := testPorts(transport)
+		ports.Files = fs
+		code := cli.Run(context.Background(), testConfig(), []string{"pipeline", "apply", filePath}, ports)
+		if code != cli.ExitSuccess {
+			t.Fatalf("pipeline apply exit = %d (stderr=%q)", code, errOut.String())
+		}
+		var res struct {
+			PipelineID string `json:"pipeline_id"`
+			Version    uint64 `json:"version"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+			t.Fatalf("decode apply output %q: %v", out.String(), err)
+		}
+		return res.PipelineID, res.Version
+	}
+
+	// 1. Apply -> Delete -> Re-apply exact same file must recreate the pipeline.
+	firstID, firstVer := runApply()
+	if firstID != "pipeline-1" || firstVer != 1 {
+		t.Fatalf("first apply = (%q, %d); want (pipeline-1, 1)", firstID, firstVer)
+	}
+
+	delPorts, _, delErr := testPorts(transport)
+	if code := cli.Run(context.Background(), testConfig(), []string{"pipeline", "delete", firstID}, delPorts); code != cli.ExitSuccess {
+		t.Fatalf("pipeline delete exit = %d (stderr=%q)", code, delErr.String())
+	}
+	if _, exists := active["uc04-push-ci"]; exists {
+		t.Fatal("pipeline still active after delete")
+	}
+
+	secondID, secondVer := runApply()
+	if secondID == firstID || secondID != "pipeline-2" || secondVer != 1 {
+		t.Fatalf("re-apply after delete = (%q, %d); want recreated (pipeline-2, 1)", secondID, secondVer)
+	}
+	if cur, exists := active["uc04-push-ci"]; !exists || cur.id != secondID {
+		t.Fatalf("active pipeline after re-apply = (%+v, %v); want %q", cur, exists, secondID)
+	}
+
+	// 2. Rollback A -> B -> A must restore A as version 3 instead of replaying version 1.
+	fs.files[filePath] = []byte("version: v2\n")
+	v2ID, v2Ver := runApply()
+	if v2ID != secondID || v2Ver != 2 {
+		t.Fatalf("apply v2 = (%q, %d); want (%q, 2)", v2ID, v2Ver, secondID)
+	}
+	fs.files[filePath] = []byte("version: v1\n")
+	v3ID, v3Ver := runApply()
+	if v3ID != secondID || v3Ver != 3 {
+		t.Fatalf("rollback apply v1 = (%q, %d); want (%q, 3)", v3ID, v3Ver, secondID)
+	}
+	if got := active["uc04-push-ci"].yaml; got != "version: v1\n" {
+		t.Fatalf("active YAML after rollback = %q; want version: v1\\n", got)
+	}
 }
 
 func TestPipelineInit(t *testing.T) {

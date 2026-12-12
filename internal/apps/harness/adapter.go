@@ -1790,10 +1790,7 @@ func (a *Adapter) needsSandbox(subject Subject) bool {
 	if subject.Mode.MutatesCode() {
 		return true
 	}
-	if strings.TrimSpace(subject.SandboxImage) != "" {
-		return true
-	}
-	return strings.TrimSpace(subject.Repository) != "" && strings.TrimSpace(a.sandbox.DefaultSandboxImage) != ""
+	return strings.TrimSpace(subject.SandboxImage) != ""
 }
 
 func (a *Adapter) buildSandboxRequest(
