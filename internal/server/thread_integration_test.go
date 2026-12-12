@@ -970,7 +970,7 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 			t.Fatalf("forged thread.comment err = %v (class=%v); want invalid_input", commentErr, class)
 		}
 
-		// 2. Stage 1: publish Stage 1 frame, start pipeline 1, wait until settled to done + archived.
+		// 2. Publish the first chat frame and run the first stage to completion.
 		if _, err := engAClient.PublishThreadFrame(ctx, client.ThreadPublishOptions{
 			ProjectID: string(projA),
 			ThreadID:  created.ThreadID,
@@ -1003,51 +1003,49 @@ func TestThreadRoom_CompositionEndToEnd(t *testing.T) {
 			return afterStage2.State == "done" && afterStage2.LifecycleVersion > afterStage1.LifecycleVersion
 		})
 
-		// 4. Streaming the settled multi-stage task MUST replay BOTH Stage 1 and Stage 2 frames!
-		replayStream, err := viewerAClient.StreamThread(ctx, client.ThreadStreamRequest{
-			ProjectID: string(projA),
-			ThreadID:  created.ThreadID,
-			AfterSeq:  0,
-		})
-		if err != nil {
-			t.Fatalf("multi-stage replay StreamThread: %v", err)
+		// Settlement commits before the asynchronous room emitter finishes.
+		// Require one complete replay containing both specific executions.
+		if afterStage1.CurrentExecution == "" || afterStage2.CurrentExecution == "" || afterStage1.CurrentExecution == afterStage2.CurrentExecution {
+			t.Fatalf("expected two stage executions, got %q and %q", afterStage1.CurrentExecution, afterStage2.CurrentExecution)
 		}
-		defer replayStream.Close()
-
-		var (
-			sawStage1Chat bool
-			execIDsSeen   = map[string]struct{}{}
-			gotSettled    *api.ThreadSettledEvent
-		)
-		for {
-			ev, err := nextEvent(t, replayStream, 2*time.Second)
-			if errors.Is(err, io.EOF) {
-				break
-			}
+		eventually(t, 5*time.Second, func() bool {
+			replayStream, err := viewerAClient.StreamThread(ctx, client.ThreadStreamRequest{
+				ProjectID: string(projA),
+				ThreadID:  created.ThreadID,
+				AfterSeq:  0,
+			})
 			if err != nil {
-				t.Fatalf("multi-stage replay Next: %v", err)
+				t.Fatalf("multi-stage replay StreamThread: %v", err)
 			}
-			switch ev.Type {
-			case api.ThreadSSEEventFrame:
-				if ev.Frame.ID == "ms-stage1-chat" {
-					sawStage1Chat = true
+			defer replayStream.Close()
+			var sawChat, sawFirst, sawSecond bool
+			var settled *api.ThreadSettledEvent
+			for {
+				ev, err := nextEvent(t, replayStream, 2*time.Second)
+				if errors.Is(err, io.EOF) {
+					break
 				}
-				if eid := ev.Frame.Meta["execution_id"]; eid != "" {
-					execIDsSeen[eid] = struct{}{}
+				if err != nil {
+					t.Fatalf("multi-stage replay Next: %v", err)
 				}
-			case api.ThreadSSEEventSettled:
-				gotSettled = ev.Settled
+				switch ev.Type {
+				case api.ThreadSSEEventFrame:
+					sawChat = sawChat || ev.Frame.ID == "ms-stage1-chat"
+					eid := ev.Frame.Meta["execution_id"]
+					sawFirst = sawFirst || eid == afterStage1.CurrentExecution
+					sawSecond = sawSecond || eid == afterStage2.CurrentExecution
+				case api.ThreadSSEEventSettled:
+					settled = ev.Settled
+				}
 			}
-		}
-		if !sawStage1Chat {
-			t.Fatal("multi-stage replay lost Stage 1 chat frame")
-		}
-		if len(execIDsSeen) < 2 {
-			t.Fatalf("multi-stage replay saw execution IDs %v; want frames from BOTH Stage 1 and Stage 2 executions", execIDsSeen)
-		}
-		if gotSettled == nil || gotSettled.State != "done" || gotSettled.ArchiveRef != "" {
-			t.Fatalf("multi-stage replay settled event = %+v; want State=done ArchiveRef=\"\"", gotSettled)
-		}
+			if !sawChat {
+				t.Fatal("multi-stage replay lost Stage 1 chat frame")
+			}
+			if settled == nil || settled.State != "done" || settled.ArchiveRef != "" {
+				t.Fatalf("multi-stage replay settled event = %+v; want State=done ArchiveRef=\"\"", settled)
+			}
+			return sawFirst && sawSecond
+		})
 	})
 }
 
