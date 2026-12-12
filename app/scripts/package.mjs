@@ -362,20 +362,20 @@ function stageArtifacts(releaseDir, outputDir, platform, arches, version) {
 }
 
 function hasMacNotarizeCredentials(env) {
-  const hasAppleId = Boolean(
+  const appleIdConfigured = Boolean(
     env.APPLE_ID?.trim() &&
       env.APPLE_APP_SPECIFIC_PASSWORD?.trim() &&
       env.APPLE_TEAM_ID?.trim(),
   );
-  const hasApiKey = Boolean(
+  const appStoreConnectConfigured = Boolean(
     env.APPLE_API_KEY?.trim() &&
       env.APPLE_API_KEY_ID?.trim() &&
       env.APPLE_API_ISSUER?.trim(),
   );
-  const hasKeychain = Boolean(
+  const keychainProfileConfigured = Boolean(
     env.APPLE_KEYCHAIN?.trim() && env.APPLE_KEYCHAIN_PROFILE?.trim(),
   );
-  return hasAppleId || hasApiKey || hasKeychain;
+  return appleIdConfigured || appStoreConnectConfigured || keychainProfileConfigured;
 }
 
 async function main() {
@@ -462,9 +462,10 @@ async function main() {
     );
   } else if (opts.platform === "darwin") {
     const enableNotarize = !opts.dirOnly && hasMacNotarizeCredentials(builderEnv);
-    builderArgs.push(`-c.mac.notarize=${enableNotarize ? "true" : "false"}`);
+    builderArgs.push(enableNotarize ? "-c.mac.notarize=true" : "-c.mac.notarize=false");
+    const mode = enableNotarize ? "signed and notarized" : "signed";
     console.log(
-      `package.mjs: CSC_LINK set — building signed macOS desktop artifacts (notarize=${enableNotarize}, arches=${opts.arches.join(",")}, version=${opts.version})`,
+      `package.mjs: building ${mode} macOS desktop artifacts (arches=${opts.arches.join(",")}, version=${opts.version})`,
     );
   } else {
     console.log(
