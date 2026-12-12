@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/optimiware/kodema/api"
 	storepg "github.com/optimiware/kodema/internal/adapter/store/postgres"
 	"github.com/optimiware/kodema/internal/control/gateway"
 	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 	pgtest "github.com/optimiware/kodema/test/support/infrastructure/postgres"
 )
@@ -97,16 +99,22 @@ func TestMigrations0013And0014UpgradePartialUniquesAndRLSOnPostgreSQL(t *testing
 		t.Fatalf("seed pre-0013 upgrade executions: %v", err)
 	}
 
-	// 2. Incrementally upgrade to latest (0013 + 0014 + 0015).
+	// 2. Incrementally upgrade through the entire append-only suffix.
 	upgraded, err := runner.Apply(ctx, 0)
 	if err != nil {
 		t.Fatalf("apply incremental 0013..0015: %v", err)
 	}
-	if len(upgraded) != 3 ||
+	suffix := storepg.Migrations()[12:]
+	if len(upgraded) != len(suffix) ||
 		upgraded[0].Name != "0013_turns_and_thread_deliveries.sql" ||
 		upgraded[1].Name != "0014_model_usage_turns_budgets_and_handoffs.sql" ||
 		upgraded[2].Name != "0015_thread_writer_and_settlement_backfill.sql" {
-		t.Fatalf("upgraded = %+v; want [0013, 0014, 0015]", upgraded)
+		t.Fatalf("unexpected migrations after 0012: %+v", upgraded)
+	}
+	for i, migration := range suffix {
+		if upgraded[i].Name != migration.Name {
+			t.Fatalf("migration %d: want %s, got %s", i+13, migration.Name, upgraded[i].Name)
+		}
 	}
 	again, err := runner.Apply(ctx, 0)
 	if err != nil || len(again) != 0 {
@@ -301,7 +309,8 @@ func TestMigrations0013And0014UpgradePartialUniquesAndRLSOnPostgreSQL(t *testing
 		"action_id": pgtest.NullValue, "turn_id": "turn-2",
 		"reserved_tokens": int64(4096), "reserved_cost_micros": int64(1000),
 		"state": "active", "lease_expires_at": now.Add(5 * time.Minute),
-		"created_at": now, "updated_at": now,
+		"budget_basis": pgtest.NullValue,
+		"created_at":   now, "updated_at": now,
 	})
 }
 
@@ -390,4 +399,57 @@ func TestAtomicBudgetReservationConcurrencyOnPostgreSQL(t *testing.T) {
 		t.Fatalf("Acquire after hold released: %v", err)
 	}
 	afterHold.Reconcile()
+}
+
+func TestBudgetFallbackExpiryAndLateUsageOnPostgreSQL(t *testing.T) {
+	shard := migratedShard(t)
+	ctx := t.Context()
+	scope := pgtest.Scope("tenant-1", "project-1")
+	shard.SeedScope(ctx, "tenant-1", "project-1")
+	now := time.Now().UTC()
+	replica := func(name string) (*gateway.BudgetTracker, *storepg.Store) {
+		db := shard.Runtime(4)
+		t.Cleanup(db.Close)
+		s := storepg.New(db)
+		tr, err := gateway.NewBudgetTracker(gateway.BudgetConfig{DefaultThread: gateway.BudgetLimits{MaxTokens: 1500}}, nil, &gateway.StoreBudgetReader{Scanner: s}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr.SetAtomicReservationStore(s, func() time.Time { return now }, func() (string, error) { return name, nil })
+		return tr, s
+	}
+	a, db := replica("call-a")
+	b, other := replica("call-b")
+	req := gateway.BudgetCheckRequest{Scope: scope, PrincipalID: "agent", ThreadID: "thread", TurnID: "turn", Model: "m", UpstreamModel: "m"}
+	h, err := a.Acquire(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = h.Renew(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	blocked := func() {
+		if _, err := b.Acquire(ctx, req); err == nil {
+			t.Fatal("oversubscribed hold")
+		} else if class, _ := fault.ClassOf(err); class != fault.BudgetExceeded {
+			t.Fatal(err)
+		}
+	}
+	blocked()
+	now = now.Add(2 * gateway.DefaultBudgetReservationLease)
+	blocked()
+	if err := h.Settle(ctx, db, gateway.UsageRecord{Scope: scope, PrincipalID: "agent", TurnID: "turn", Model: "m", UpstreamModel: "m", Outcome: gateway.UsageUncertain, At: now}); err != nil {
+		t.Fatal(err)
+	}
+	blocked()
+	for range 2 {
+		if err := gateway.ReconcileBudgetUsage(ctx, other, scope, "call-a", api.ChatUsage{PromptTokens: 476, TotalTokens: 476}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fit, err := b.Acquire(ctx, req)
+	if err != nil {
+		t.Fatalf("476 + 1024 must fit once: %v", err)
+	}
+	fit.Release()
 }

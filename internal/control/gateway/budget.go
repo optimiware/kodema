@@ -156,6 +156,7 @@ type ExecutionBudgetContext struct {
 // UsageSummaryRow is one persisted model_usage projection used for active
 // budget aggregation.
 type UsageSummaryRow struct {
+	Charge           *BudgetCharge
 	ID               string
 	ThreadID         id.ThreadID
 	ExecutionID      id.ExecutionID
@@ -180,6 +181,7 @@ type ThreadAndTurnBudgetReader interface {
 
 // BudgetReservation is one persistent cross-replica in-flight budget hold.
 type BudgetReservation struct {
+	Basis              BudgetCharge
 	ID                 string
 	Scope              tenancy.Scope
 	ThreadID           id.ThreadID
@@ -267,16 +269,17 @@ type BudgetEventRecorder interface {
 // BudgetCheckRequest identifies one inbound execution or turn LLM call to
 // check before upstream dispatch.
 type BudgetCheckRequest struct {
-	Scope            tenancy.Scope
-	PrincipalID      id.PrincipalID
-	ThreadID         id.ThreadID
-	ExecutionID      id.ExecutionID
-	ActionID         id.ActionID
-	TurnID           string
-	Model            string
-	UpstreamModel    string
-	EstimatedTokens  int64
-	EstimatedCostUSD float64
+	EstimatedInputTokens, EstimatedOutputTokens int64
+	Scope                                       tenancy.Scope
+	PrincipalID                                 id.PrincipalID
+	ThreadID                                    id.ThreadID
+	ExecutionID                                 id.ExecutionID
+	ActionID                                    id.ActionID
+	TurnID                                      string
+	Model                                       string
+	UpstreamModel                               string
+	EstimatedTokens                             int64
+	EstimatedCostUSD                            float64
 }
 
 type scopedPricingKey struct {
@@ -294,8 +297,24 @@ type budgetGate struct {
 // upstream contact + usage persistence, or Release on pre-dispatch abort)
 // executes once; further calls are idempotent no-ops.
 type BudgetHold struct {
-	once   sync.Once
-	finish func(state string)
+	separate    bool
+	unlock      func()
+	reservation BudgetReservation
+	now         func() time.Time
+	once        sync.Once
+	finish      func(state string)
+}
+
+// EndDispatch releases only a local serialization gate. A durable charge
+// remains until a successful atomic Settle or late reconciliation.
+func (h *BudgetHold) EndDispatch() {
+	if h != nil {
+		h.once.Do(func() {
+			if h.unlock != nil {
+				h.unlock()
+			}
+		})
+	}
 }
 
 // Reconcile marks the reservation reconciled after upstream contact completes
@@ -637,7 +656,10 @@ func (tracker *BudgetTracker) Acquire(ctx context.Context, req BudgetCheckReques
 			return nil, fault.New(fault.DependencyUnavailable, "budget reservation store returned an empty reservation id")
 		}
 		reservationID := reserved.ID
+		_, shared := atomicStore.(store.Executor)
 		return &BudgetHold{
+			separate:    !shared,
+			reservation: reserved, now: tracker.now,
 			finish: func(state string) {
 				cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
@@ -773,6 +795,8 @@ func (tracker *BudgetTracker) Acquire(ctx context.Context, req BudgetCheckReques
 	}
 
 	return &BudgetHold{
+		reservation: res, now: tracker.now,
+		unlock: releaseGate,
 		finish: func(state string) {
 			if resStore != nil && reservationID != "" {
 				cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -851,6 +875,12 @@ func (tracker *BudgetTracker) evaluateSnapshot(
 		rowNeedsPrice := (inAction && plan.actionCostActive) || (inExec && plan.execCostActive) || (inTurn && plan.turnCostActive) || (inThreadWindow && plan.taskCostActive)
 
 		cost, priced := tracker.costUSD(req.Scope, row.Model, row.UpstreamModel, prompt, completion)
+		if row.Charge != nil {
+			tokens = row.Charge.Tokens
+			if row.Charge.Rate != nil {
+				cost, priced = float64(row.Charge.Micros)/1e6, true
+			}
+		}
 		if !priced && rowNeedsPrice && (prompt > 0 || completion > 0) {
 			return BudgetReservation{}, nil, fault.New(fault.UnsupportedCapability,
 				fmt.Sprintf("cost budget enforcement cannot price recorded usage for model %q: no matching pricing rate is configured %s", row.Model, missingPricingHint(row.Model)))
@@ -882,7 +912,9 @@ func (tracker *BudgetTracker) evaluateSnapshot(
 			}
 			seenRes[res.ID] = struct{}{}
 		}
-		if !res.LeaseExpiresAt.IsZero() && !now.Before(res.LeaseExpiresAt) {
+		// An expired lease is an uncertain charge, not free capacity. The
+		// same call may already have settled between snapshot reads.
+		if _, settled := seenUsage[res.ID]; settled && res.ID != "" {
 			continue
 		}
 		resTokens := clampNonNegative(res.ReservedTokens)
@@ -905,8 +937,19 @@ func (tracker *BudgetTracker) evaluateSnapshot(
 		}
 	}
 
-	requestedTokens := clampNonNegative(req.EstimatedTokens)
-	requestedCostUSD := finiteNonNegativeFloat(req.EstimatedCostUSD)
+	input, output := clampNonNegative(req.EstimatedInputTokens), clampNonNegative(req.EstimatedOutputTokens)
+	classified := saturatingAddInt64(input, output)
+	requestedTokens := max(classified, clampNonNegative(req.EstimatedTokens))
+	if requestedTokens == 0 {
+		requestedTokens = DefaultReservationTokens
+	}
+	basis := BudgetCharge{Model: req.Model, Upstream: req.UpstreamModel, Principal: req.PrincipalID, Tokens: requestedTokens}
+	if rate, ok := tracker.lookupPricing(req.Scope, req.Model, req.UpstreamModel); ok {
+		basis.Rate = &rate
+		basis.Micros = priceMicros(rate, input, output, requestedTokens-classified)
+	}
+	basis.Micros = max(basis.Micros, roundMicros(finiteNonNegativeFloat(req.EstimatedCostUSD)*1e6))
+	requestedCostUSD := float64(basis.Micros) / 1e6
 
 	checkScope := func(scopeKind string, enabled, costActive bool, usedTokens int64, usedCostUSD float64, limits BudgetLimits) (*BudgetExceededEvent, error) {
 		if !enabled {
@@ -917,13 +960,13 @@ func (tracker *BudgetTracker) evaluateSnapshot(
 		case limits.MaxTokens > 0 && usedTokens >= limits.MaxTokens:
 			limitKind = "tokens"
 			message = fmt.Sprintf("%s LLM token budget exceeded (%d/%d tokens used)", scopeKind, usedTokens, limits.MaxTokens)
-		case limits.MaxTokens > 0 && requestedTokens > 0 && saturatingAddInt64(usedTokens, requestedTokens) > limits.MaxTokens:
+		case limits.MaxTokens > 0 && requestedTokens > limits.MaxTokens-usedTokens:
 			limitKind = "tokens"
 			message = fmt.Sprintf("%s LLM token budget exceeded (%d used + %d requested > %d tokens)", scopeKind, usedTokens, requestedTokens, limits.MaxTokens)
 		case costActive && costExceeded(usedCostUSD, limits.MaxCostUSD):
 			limitKind = "cost_usd"
 			message = fmt.Sprintf("%s LLM cost budget exceeded ($%.4f/$%.4f USD used)", scopeKind, finiteNonNegativeFloat(usedCostUSD), limits.MaxCostUSD)
-		case costActive && requestedCostUSD > 0 && safeAddCostUSD(usedCostUSD, requestedCostUSD) > limits.MaxCostUSD:
+		case costActive && requestedCostUSD > 0 && math.Round(usedCostUSD*1e6)+float64(basis.Micros) > limits.MaxCostUSD*1e6:
 			limitKind = "cost_usd"
 			message = fmt.Sprintf("%s LLM cost budget exceeded ($%.4f used + $%.4f requested > $%.4f USD)", scopeKind, finiteNonNegativeFloat(usedCostUSD), requestedCostUSD, limits.MaxCostUSD)
 		default:
@@ -971,26 +1014,16 @@ func (tracker *BudgetTracker) evaluateSnapshot(
 		return BudgetReservation{}, nil, fault.New(fault.DependencyUnavailable, "budget reservation identity source returned an empty id")
 	}
 
-	estTokens := requestedTokens
-	if estTokens <= 0 {
-		estTokens = DefaultReservationTokens
-	}
-	estCostUSD := requestedCostUSD
-	if estCostUSD <= 0 && plan.anyCostActive {
-		if c, ok := tracker.costUSD(req.Scope, req.Model, req.UpstreamModel, estTokens, 0); ok {
-			estCostUSD = c
-		}
-	}
-	costMicros := int64(math.Ceil(finiteNonNegativeFloat(estCostUSD) * 1_000_000.0))
 	return BudgetReservation{
+		Basis:              basis,
 		ID:                 rid,
 		Scope:              req.Scope,
 		ThreadID:           threadID,
 		ExecutionID:        req.ExecutionID,
 		ActionID:           req.ActionID,
 		TurnID:             req.TurnID,
-		ReservedTokens:     estTokens,
-		ReservedCostMicros: costMicros,
+		ReservedTokens:     basis.Tokens,
+		ReservedCostMicros: basis.Micros,
 		State:              "active",
 		LeaseExpiresAt:     now.Add(DefaultBudgetReservationLease),
 	}, nil, nil
@@ -1299,6 +1332,7 @@ func decodeUsageSummaryRow(row store.Row) UsageSummaryRow {
 	usageKnown, _ := row.Values["usage_known"].(bool)
 	recordedAt, _ := row.Values["recorded_at"].(time.Time)
 	return UsageSummaryRow{
+		Charge:           DecodeBudgetCharge(row.Values["budget_charge"]),
 		ID:               rowID,
 		ThreadID:         id.ThreadID(threadID),
 		ExecutionID:      id.ExecutionID(execID),
@@ -1396,10 +1430,6 @@ func (s StoreBudgetReservationStore) ListActiveReservations(
 		}
 		for _, row := range page.Rows {
 			leaseExp, _ := row.Values["lease_expires_at"].(time.Time)
-			if !leaseExp.IsZero() && !now.Before(leaseExp) {
-				// Abandoned reservation whose lease expired: mark abandoned asynchronously or skip.
-				continue
-			}
 			rid, _ := row.Values["id"].(string)
 			rThread, _ := row.Values["thread_id"].(string)
 			rExec, _ := row.Values["execution_id"].(string)
@@ -1460,6 +1490,7 @@ func (s StoreBudgetReservationStore) CreateReservation(ctx context.Context, res 
 				"action_id":            actionVal,
 				"turn_id":              turnVal,
 				"reserved_tokens":      res.ReservedTokens,
+				"budget_basis":         res.Basis.JSON(),
 				"reserved_cost_micros": res.ReservedCostMicros,
 				"state":                "active",
 				"lease_expires_at":     res.LeaseExpiresAt,

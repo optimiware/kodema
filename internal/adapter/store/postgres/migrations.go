@@ -61,6 +61,7 @@ func buildMigrations() []Migration {
 		{Name: "0016_question_selection.sql", SQL: "ALTER TABLE threads ADD COLUMN question_selection JSONB;\n"},
 		{Name: "0017_event_prefix.sql", SQL: eventPrefixMigration},
 		{Name: "0018_trigger_pending.sql", SQL: triggerPendingMigration},
+		{Name: "0019_budget_attribution.sql", SQL: "ALTER TABLE model_usage ADD COLUMN budget_charge JSONB;\nALTER TABLE budget_reservations ADD COLUMN budget_basis JSONB;\n"},
 	}
 }
 
@@ -121,7 +122,7 @@ func baselineSchemaDesign() store.Schema {
 		case store.ModelUsageTable:
 			cols := make([]store.Column, 0, len(tables[index].Columns))
 			for _, col := range tables[index].Columns {
-				if col.Name == "action_id" || col.Name == "thread_id" || col.Name == "turn_id" {
+				if col.Name == "action_id" || col.Name == "thread_id" || col.Name == "turn_id" || col.Name == "budget_charge" {
 					continue
 				}
 				cols = append(cols, col)
@@ -511,6 +512,13 @@ func renderTurnsAndDeliveriesMigration() string {
 func renderModelUsageBudgetsAndHandoffsMigration() string {
 	design := store.SchemaDesign()
 	reservationsTable := mustSchemaTable(design, store.BudgetReservationsTable)
+	columns := []store.Column{}
+	for _, c := range reservationsTable.Columns {
+		if c.Name != "budget_basis" {
+			columns = append(columns, c)
+		}
+	}
+	reservationsTable.Columns = columns
 	handoffsTable := mustSchemaTable(design, store.ThreadHandoffsTable)
 	var b strings.Builder
 	b.WriteString("-- Migration 0014: model_usage thread/turn attribution, persistent budget reservations, and scoped thread handoffs.\n")

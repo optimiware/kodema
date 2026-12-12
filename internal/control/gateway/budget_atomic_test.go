@@ -229,6 +229,29 @@ func TestReview159Budget(t *testing.T) {
 	}
 }
 
+func TestUnclassifiedHoldUsesHigherRateRoundedUp(t *testing.T) {
+	for _, maxCost := range []float64{0.000001, 0.000002} {
+		tr, err := gateway.NewBudgetTracker(gateway.BudgetConfig{
+			DefaultTurn: gateway.BudgetLimits{MaxCostUSD: maxCost},
+			Pricing:     []gateway.ModelPricing{{Model: "m", InputUSDPerMillionTokens: 0.1, OutputUSDPerMillionTokens: 1.1}},
+		}, nil, &gateway.StoreBudgetReader{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr.SetAtomicReservationStore(newAtomicMemoryReservations(), func() time.Time { return fixedNow }, func() (string, error) { return "cost", nil })
+		hold, err := tr.Acquire(t.Context(), gateway.BudgetCheckRequest{Scope: testScope(), TurnID: "t", Model: "m", EstimatedTokens: 1})
+		if maxCost < 0.000002 {
+			if class, _ := fault.ClassOf(err); class != fault.BudgetExceeded {
+				t.Fatalf("sub-micro rounding: %v", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		} else {
+			hold.Release()
+		}
+	}
+}
+
 func TestBudgetTracker_FailClosedPersistenceAndIDAllocation(t *testing.T) {
 	scope := testScope()
 
@@ -296,9 +319,10 @@ func TestBudgetTracker_FailClosedPersistenceAndIDAllocation(t *testing.T) {
 			func() (string, error) { return "", errors.New("entropy exhausted") },
 		)
 		_, err = tracker.Acquire(context.Background(), gateway.BudgetCheckRequest{
-			Scope:    scope,
-			ThreadID: "thr-1",
-			TurnID:   "turn-1",
+			EstimatedTokens: 1000,
+			Scope:           scope,
+			ThreadID:        "thr-1",
+			TurnID:          "turn-1",
 		})
 		if class, ok := fault.ClassOf(err); !ok || class != fault.DependencyUnavailable {
 			t.Fatalf("err = %v; want dependency_unavailable", err)
@@ -577,10 +601,11 @@ func TestBudgetTracker_ConservativeUnknownUsageAndTighterScopeLimits(t *testing.
 		// Action 2 has 0/1000 action usage and 400/1000 thread-window usage,
 		// BUT execution total is 1500+400 = 1900 >= 1900 pipeline limit!
 		_, err = tracker.Acquire(context.Background(), gateway.BudgetCheckRequest{
-			Scope:       scope,
-			ExecutionID: testExecution,
-			ActionID:    "act-2",
-			Model:       "openai/gpt-4o",
+			EstimatedTokens: 600,
+			Scope:           scope,
+			ExecutionID:     testExecution,
+			ActionID:        "act-2",
+			Model:           "openai/gpt-4o",
 		})
 		if class, ok := fault.ClassOf(err); !ok || class != fault.BudgetExceeded {
 			t.Fatalf("act-2 err = %v; want budget_exceeded", err)

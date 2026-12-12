@@ -94,6 +94,7 @@ func (s *Store) TryReserve(
 			"action_id":            nullableBudgetText(string(res.ActionID)),
 			"turn_id":              nullableBudgetText(res.TurnID),
 			"reserved_tokens":      res.ReservedTokens,
+			"budget_basis":         res.Basis.JSON(),
 			"reserved_cost_micros": res.ReservedCostMicros,
 			"state":                "active",
 			"lease_expires_at":     res.LeaseExpiresAt,
@@ -188,6 +189,11 @@ func readBudgetSnapshotInTx(
 		execIDs = append(execIDs, eid)
 	}
 	sort.Slice(execIDs, func(i, j int) bool { return execIDs[i] < execIDs[j] })
+	// Settlement atomically replaces the active row with usage. Pin active
+	// rows before the first usage read so READ COMMITTED cannot see neither.
+	if _, err := tx.Exec(ctx, store.Statement{SQL: `SELECT id FROM budget_reservations WHERE tenant_id=$1 AND project_id=$2 AND state='active' AND (thread_id=$3 OR execution_id=$4 OR turn_id=$5) ORDER BY id FOR UPDATE`, Args: []any{string(req.Scope.TenantID), string(req.Scope.ProjectID), string(req.ThreadID), string(req.ExecutionID), req.TurnID}}); err != nil {
+		return gateway.BudgetUsageSnapshot{}, err
+	}
 
 	seenUsage := make(map[string]struct{})
 	var usageRows []gateway.UsageSummaryRow
@@ -236,7 +242,6 @@ func readBudgetSnapshotInTx(
 		rows, err := scanAllInTx(ctx, tx, req.Scope, store.ScanQuery{
 			Table:   store.BudgetReservationsTable,
 			Equals:  equals,
-			Range:   []store.RangeFilter{{Column: "lease_expires_at", After: now}},
 			OrderBy: []store.Order{{Column: "created_at"}, {Column: "id"}},
 			Limit:   store.MaxQueryLimit,
 		})
@@ -245,9 +250,6 @@ func readBudgetSnapshotInTx(
 		}
 		for _, row := range rows {
 			decoded := decodeBudgetReservationRow(req.Scope, row)
-			if !decoded.LeaseExpiresAt.IsZero() && !now.Before(decoded.LeaseExpiresAt) {
-				continue
-			}
 			if decoded.ID != "" {
 				if _, dup := seenRes[decoded.ID]; dup {
 					continue
@@ -325,6 +327,7 @@ func decodeBudgetUsageRow(row store.Row) gateway.UsageSummaryRow {
 	usageKnown, _ := row.Values["usage_known"].(bool)
 	recordedAt, _ := row.Values["recorded_at"].(time.Time)
 	return gateway.UsageSummaryRow{
+		Charge:           gateway.DecodeBudgetCharge(row.Values["budget_charge"]),
 		ID:               rowID,
 		ThreadID:         id.ThreadID(threadID),
 		ExecutionID:      id.ExecutionID(execID),

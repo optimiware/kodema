@@ -78,6 +78,7 @@ func (s *Store) TryReserve(
 				"action_id":            nullableString(string(res.ActionID)),
 				"turn_id":              nullableString(res.TurnID),
 				"reserved_tokens":      res.ReservedTokens,
+				"budget_basis":         res.Basis.JSON(),
 				"reserved_cost_micros": res.ReservedCostMicros,
 				"state":                "active",
 				"lease_expires_at":     res.LeaseExpiresAt,
@@ -174,6 +175,7 @@ func (s *Store) snapshotBudgetLocked(req gateway.AtomicReserveRequest, now time.
 		completion, _ := asInt64(values["completion_tokens"])
 		total, _ := asInt64(values["total_tokens"])
 		usageRows = append(usageRows, gateway.UsageSummaryRow{
+			Charge:           gateway.DecodeBudgetCharge(values["budget_charge"]),
 			ID:               rowID,
 			ThreadID:         id.ThreadID(rawThread),
 			ExecutionID:      id.ExecutionID(rawExec),
@@ -206,9 +208,6 @@ func (s *Store) snapshotBudgetLocked(req gateway.AtomicReserveRequest, now time.
 			continue
 		}
 		leaseExp, _ := values["lease_expires_at"].(time.Time)
-		if !leaseExp.IsZero() && !now.Before(leaseExp) {
-			continue
-		}
 		rawThread, _ := values["thread_id"].(string)
 		rawExec, _ := values["execution_id"].(string)
 		rawAction, _ := values["action_id"].(string)
