@@ -1297,9 +1297,12 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 		}
 		taskValues["pipeline_id"] = string(unit.PipelineID)
 		taskValues["initiator_id"] = string(unit.Initiator)
-		taskValues["inputs"], err = jsonColumn(unit.Snapshot.Inputs)
-		if err != nil {
-			return thread.ReplyResult{}, err
+		taskValues["inputs"] = nil
+		if len(unit.Snapshot.Inputs) > 0 {
+			taskValues["inputs"], err = jsonColumn(unit.Snapshot.Inputs)
+			if err != nil {
+				return thread.ReplyResult{}, err
+			}
 		}
 		taskValues["current_execution_id"] = string(unit.NewExecutionID)
 		taskValues["execution_history"] = historyValue
@@ -1748,7 +1751,7 @@ func (adapter *Task) Complete(ctx context.Context, unit thread.CompleteUnit) (th
 				lockExpect["writer_execution_id"] = string(columns.writerExecutionID)
 				writeExpect["writer_execution_id"] = string(columns.writerExecutionID)
 			}
-			if err := adapter.completionBarrier(ctx, unit.Owner, unit.ThreadID, row, lockExpect, ""); err != nil {
+			if err := adapter.completionBarrier(ctx, unit.Owner, unit.ThreadID, row, lockExpect); err != nil {
 				return thread.CompleteResult{}, err
 			}
 			// Refuse to complete a thread if ANY execution on the thread
@@ -2055,12 +2058,15 @@ func (adapter *Task) Apply(ctx context.Context, unit thread.ProgressUnit) (threa
 		lockExpect["writer_execution_id"] = string(columns.writerExecutionID)
 		writeExpect["writer_execution_id"] = string(columns.writerExecutionID)
 	}
-	if err := adapter.completionBarrier(ctx, unit.Owner, unit.ThreadID, row, lockExpect, unit.ExecutionID); err != nil {
+	if columns.currentExecution != unit.ExecutionID {
+		return thread.ProgressResult{}, fault.New(fault.VersionConflict, "execution is not current")
+	}
+	if err := adapter.completionBarrier(ctx, unit.Owner, unit.ThreadID, row, lockExpect); err != nil {
 		return thread.ProgressResult{}, err
 	}
 	result := thread.ProgressResult{LifecycleVersion: unit.ExpectedLifecycleVersion + 1}
 	if _, err := execute(ctx, adapter.executor, unit.Owner, store.Unit{
-		Locks:  []store.Lock{taskLock(unit.ThreadID, lockExpect)},
+		Locks:  []store.Lock{taskLock(unit.ThreadID, lockExpect), executionStateLock(unit.ExecutionID, engine.ExecutionSucceeded)},
 		Writes: []store.Write{taskWrite(unit.ThreadID, writeExpect, values)},
 	}); err != nil {
 		return thread.ProgressResult{}, err
@@ -2070,25 +2076,20 @@ func (adapter *Task) Apply(ctx context.Context, unit thread.ProgressUnit) (threa
 
 // Lifecycle and turn admission counters fence new siblings between scan and
 // commit. Existing terminal rows cannot become active again.
-func (adapter *Task) completionBarrier(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, row store.Row, expect map[string]any, success id.ExecutionID) error {
+func (adapter *Task) completionBarrier(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, row store.Row, expect map[string]any) error {
 	expect["next_admission_seq"] = row.Values["next_admission_seq"]
 	expect["question_id"] = nil
 	for _, check := range []struct{ table, state string }{
 		{store.TurnsTable, "queued"}, {store.TurnsTable, "running"}, {store.ThreadHandoffsTable, "open"},
 		{"executions", "queued"}, {"executions", "running"},
 	} {
-		if success == "" && check.table == "executions" {
-			continue // Complete also checks the caller's observed execution versions.
-		}
 		page, err := adapter.scanner.Query(ctx, scope, store.ScanQuery{Table: check.table,
-			Equals: map[string]any{"thread_id": string(threadID), "state": check.state}, OrderBy: []store.Order{{Column: "id"}}, Limit: 2})
+			Equals: map[string]any{"thread_id": string(threadID), "state": check.state}, OrderBy: []store.Order{{Column: "id"}}, Limit: 1})
 		if err != nil {
 			return err
 		}
-		for _, active := range page.Rows {
-			if check.table != "executions" || textValue(active, "id") != string(success) {
-				return fault.New(fault.VersionConflict, "thread still has active work")
-			}
+		if len(page.Rows) > 0 {
+			return fault.New(fault.VersionConflict, "thread still has active work")
 		}
 	}
 	return nil

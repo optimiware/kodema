@@ -454,6 +454,7 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 		t.Fatalf("read asked task question = %+v; want the asked question at version 1", current.Question)
 	}
 	taskGolden := func(state string, lifecycle int64, current any, hasQuestion bool, history string) {
+		selection := any(pgtest.NullValue)
 		questionID, questionBody, questionAssignment, questionVersion := any(pgtest.NullValue), any(pgtest.NullValue), any(pgtest.NullValue), any(pgtest.NullValue)
 		askedBy, askedAt, questionReferences := any(pgtest.NullValue), any(pgtest.NullValue), any(pgtest.NullValue)
 		if hasQuestion {
@@ -463,6 +464,7 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 			// An ask without references stores the JSON value null (not SQL NULL):
 			// jsonColumn(nil) in internal/shell/store/units/work/task.go encodes it.
 			questionReferences = "null"
+			selection = pgtest.GoldenJSONOf(map[string]any{"initiator": "principal-1", "pipeline_id": string(applied.PipelineID), "inputs": nil, "completes_thread": true, "yaml_sha256": sha256.Sum256(pipelineYAML)})
 		}
 		var writerExec any = pgtest.NullValue
 		var settledAt any = pgtest.NullValue
@@ -484,6 +486,7 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 			"initiator_id": "principal-1", "title": "Fix the build", "description": pgtest.NullValue,
 			"metadata": pgtest.NullValue, "inputs": pgtest.NullValue, "execution_history": history,
 			"question_id": questionID, "question_body": questionBody, "question_assignment": questionAssignment,
+			"question_selection":  selection,
 			"question_references": questionReferences, "question_version": questionVersion,
 			"question_asked_by": askedBy, "question_at": askedAt, "created_at": pgtest.FixtureTime,
 		}))
@@ -722,7 +725,14 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 	})
 	taskGolden("cancelled", 6, string(replied.ExecutionID), false,
 		`["`+string(started.ExecutionID)+`","`+string(replied.ExecutionID)+`"]`)
-	cancelObserver.Finish(map[string]int{"threads": 1, "receipts": 1, "audit": 1, "events": 1})
+	const secondHandoff = "msg-l00000000000000000005-c2f23e3dd7d01584f1e6399c8ec00f2c"
+	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "thread_handoffs", map[string]any{"id": secondHandoff}, map[string]any{
+		"id": secondHandoff, "tenant_id": "tenant-1", "project_id": "project-1", "thread_id": string(created.ThreadID), "source_execution_id": string(replied.ExecutionID),
+		"state": "cancelled", "assignment": `{"kind":"role","role":"engineer"}`, "question_body": "Anything else?", "references_json": "null",
+		"asked_by": "principal-1", "created_at": pgtest.FixtureTime, "answer_body": pgtest.NullValue, "answer_references": pgtest.NullValue, "answered_by": pgtest.NullValue,
+		"answered_at": pgtest.NullValue, "reply_execution_id": pgtest.NullValue, "version": int64(2),
+	})
+	cancelObserver.Finish(map[string]int{"threads": 1, "thread_handoffs": 1, "receipts": 1, "audit": 1, "events": 1})
 	saved = env.ids.snapshot()
 	cancelReplay := env.shard.ObserveUnit(t, "thread", "cancel.replay")
 	cancelledAgain, err := env.thread.Cancel(ctx, thread.CancelCommand{
@@ -1632,6 +1642,12 @@ func TestObservedTaskProgressOnPostgreSQL(t *testing.T) {
 		}
 	}
 
+	if _, err := env.reader.Apply(ctx, progressUnit); err == nil {
+		t.Fatal("queued stage was completed")
+	}
+	if _, err := pgtest.ExecSQL(ctx, env.shard.Admin(), `UPDATE executions SET state='succeeded' WHERE id=$1`, string(started.ExecutionID)); err != nil {
+		t.Fatal(err)
+	}
 	progressObserver := env.shard.ObserveUnit(t, "task", "progress")
 	progressed, err := env.reader.Apply(ctx, progressUnit)
 	if err != nil {

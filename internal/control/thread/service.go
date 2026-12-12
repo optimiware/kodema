@@ -480,13 +480,10 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 		return StartResult{}, err
 	}
 	dispatch := !admitted.Snapshot.WritesWorkRefEnabled() || current.CurrentExecution == "" || (known && (predecessor.ReadOnly || predecessor.StopEvidence.IsConfirmed()))
-	if dispatch && admitted.Snapshot.WritesWorkRefEnabled() && current.WriterExecutionID != "" && current.WriterExecutionID != current.CurrentExecution {
-		writerPred, writerKnown, err := service.predecessor(ctx, command.Scope, current.WriterExecutionID)
+	if dispatch && admitted.Snapshot.WritesWorkRefEnabled() {
+		dispatch, err = service.otherWritersStopped(ctx, current)
 		if err != nil {
 			return StartResult{}, err
-		}
-		if !writerKnown || !writerPred.StopEvidence.IsConfirmed() {
-			dispatch = false
 		}
 	}
 	// A conditional grant is completed only by the commit-boundary read. The
@@ -725,6 +722,12 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 		}
 	}
 	dispatch := !admitted.Snapshot.WritesWorkRefEnabled() || targetPredecessor == "" || (cancelCommit == nil && known && predecessor.StopEvidence.IsConfirmed())
+	if dispatch && admitted.Snapshot.WritesWorkRefEnabled() {
+		dispatch, err = service.otherWritersStopped(ctx, current)
+		if err != nil {
+			return RestartResult{}, err
+		}
+	}
 	effects := []event.PostCommitEffect{{Kind: event.PostPublishEvent}}
 	if dispatch {
 		effects = append(effects, event.PostCommitEffect{Kind: event.PostDispatch, Target: string(newExecutionID)})
@@ -1088,6 +1091,12 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 		dispatch = !admitted.Snapshot.WritesWorkRefEnabled() || hasPredecessor && (predecessor.ReadOnly || predecessor.StopEvidence.IsConfirmed())
 		if hasPredecessor {
 			authority = append(authority, newAuthorityRead(operation, requires, authorize.CheckExecutionVersion, command.Scope, command.Actor.ID, string(predecessor.ID), predecessor.Version))
+		}
+	}
+	if dispatch && admitted.Snapshot.WritesWorkRefEnabled() {
+		dispatch, err = service.otherWritersStopped(ctx, current)
+		if err != nil {
+			return ReplyResult{}, err
 		}
 	}
 	hash := admitted.Snapshot.YAMLSHA256
@@ -1565,6 +1574,22 @@ func (service *Service) resolveLifecycleTargetExecution(ctx context.Context, sco
 		return "", ExecutionView{}, false, err
 	}
 	return current.CurrentExecution, view, known, nil
+}
+
+// The post-commit hint must respect the same barrier as discovery. In a
+// restart chain an immediately preceding queued writer may already be
+// stopped while an older workload is still being cancelled.
+func (service *Service) otherWritersStopped(ctx context.Context, current Thread) (bool, error) {
+	for _, execID := range otherThreadExecutionIDs(current) {
+		view, known, err := service.predecessor(ctx, current.Scope, execID)
+		if err != nil {
+			return false, err
+		}
+		if !known || !view.ReadOnly && !view.StopEvidence.IsConfirmed() {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // otherThreadExecutionIDs returns all non-empty, deduplicated execution IDs

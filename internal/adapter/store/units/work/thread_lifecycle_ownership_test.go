@@ -147,6 +147,11 @@ func TestThreadWriterOwnership_ParallelReaderPreservesWriterAndBlocksComplete(t 
 	} else if class, ok := fault.ClassOf(err); !ok || class != fault.VersionConflict {
 		t.Fatalf("Complete err = %v; want version_conflict", err)
 	}
+	if _, err := f.thread.Apply(ctx, thread.ProgressUnit{Owner: scope, ThreadID: testTask, ExecutionID: "exec-writer-1", ExpectedLifecycleVersion: 3, At: testNow}); err == nil {
+		t.Fatal("automatic completion ignored the active reader")
+	} else if class, _ := fault.ClassOf(err); class != fault.VersionConflict {
+		t.Fatal(err)
+	}
 
 	// Mark reader terminal too -> Complete now succeeds and clears writer_execution_id.
 	if _, err := f.store.Execute(ctx, scope, store.Unit{

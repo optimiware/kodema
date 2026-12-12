@@ -504,6 +504,10 @@ func TestTaskProgressCurrentOnly(t *testing.T) {
 	fixture.seedPipeline(t, scope, testPipeline, "build", []byte("kind: Pipeline\n"), 1)
 	fixture.createTask(t, scope, testTask)
 	fixture.startTask(t, scope, testTask, 1, testExecution)
+	if _, err := fixture.thread.Apply(t.Context(), thread.ProgressUnit{Owner: scope, ThreadID: testTask, ExecutionID: testExecution, ExpectedLifecycleVersion: 2, At: testNow}); err == nil {
+		t.Fatal("queued execution completed a thread")
+	}
+	fixture.succeed(t, scope, testExecution)
 	result, err := fixture.thread.Apply(context.Background(), thread.ProgressUnit{
 		Owner:                    scope,
 		ThreadID:                 testTask,
@@ -892,6 +896,7 @@ func TestTaskWritePortsRollBackOnCommitFailure(t *testing.T) {
 				f.seedPipeline(t, scope, testPipeline, "build", []byte("kind: Pipeline\n"), 1)
 				f.createTask(t, scope, testTask)
 				f.startTask(t, scope, testTask, 1, testExecution)
+				f.succeed(t, scope, testExecution)
 			},
 			apply: func(f *fixture, scope tenancy.Scope) error {
 				_, err := f.thread.Apply(context.Background(), thread.ProgressUnit{
@@ -1027,6 +1032,7 @@ func TestTaskProgressRaceOneWinner(t *testing.T) {
 	fixture.seedPipeline(t, scope, testPipeline, "build", []byte("kind: Pipeline\n"), 1)
 	fixture.createTask(t, scope, testTask)
 	fixture.startTask(t, scope, testTask, 1, testExecution)
+	fixture.succeed(t, scope, testExecution)
 	unit := thread.ProgressUnit{Owner: scope, ThreadID: testTask, ExecutionID: testExecution, ExpectedLifecycleVersion: 2, At: testNow}
 	results := runConcurrently(
 		func() error { _, err := fixture.thread.Apply(context.Background(), unit); return err },
@@ -1123,6 +1129,7 @@ func TestTaskAskRefusesNonOpenStatesAndReplaysReceipt(t *testing.T) {
 		if _, err := fixture.thread.Reply(context.Background(), reply); err != nil {
 			t.Fatalf("Reply: %v", err)
 		}
+		fixture.succeed(t, scope, "execution-2")
 		if _, err := fixture.thread.Apply(context.Background(), thread.ProgressUnit{
 			Owner:                    scope,
 			ThreadID:                 testTask,
@@ -1216,6 +1223,7 @@ func TestTaskCancelRefusesDoneAndCancelledAndReplaysReceipt(t *testing.T) {
 		fixture.seedPipeline(t, scope, testPipeline, "build", []byte("kind: Pipeline\n"), 1)
 		fixture.createTask(t, scope, testTask)
 		fixture.startTask(t, scope, testTask, 1, testExecution)
+		fixture.succeed(t, scope, testExecution)
 		if _, err := fixture.thread.Apply(context.Background(), thread.ProgressUnit{
 			Owner:                    scope,
 			ThreadID:                 testTask,

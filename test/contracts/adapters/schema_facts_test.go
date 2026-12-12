@@ -51,7 +51,7 @@ func TestSchemaPersistsDomainFacts(t *testing.T) {
 		"thread.Thread.PlanRef":              {{"threads", "plan_ref"}},
 		"thread.Thread.PlanRevision":         {{"threads", "plan_revision"}},
 		"thread.Thread.SummaryRef":           {{"threads", "summary_ref"}},
-		"thread.Thread.Question":             {{"threads", "question_id"}, {"threads", "question_body"}, {"threads", "question_assignment"}, {"threads", "question_references"}, {"threads", "question_version"}, {"threads", "question_asked_by"}, {"threads", "question_at"}},
+		"thread.Thread.Question":             {{"threads", "question_id"}, {"threads", "question_body"}, {"threads", "question_assignment"}, {"threads", "question_references"}, {"threads", "question_version"}, {"threads", "question_asked_by"}, {"threads", "question_at"}, {"threads", "question_selection"}},
 
 		"thread.Question.ID":              {{"threads", "question_id"}},
 		"thread.Thread.ThreadArchiveRefs": {{"threads", "thread_archive_refs"}},
@@ -61,6 +61,7 @@ func TestSchemaPersistsDomainFacts(t *testing.T) {
 		"thread.Question.Version":         {{"threads", "question_version"}},
 		"thread.Question.AskedBy":         {{"threads", "question_asked_by"}},
 		"thread.Question.At":              {{"threads", "question_at"}},
+		"thread.Question.Selection":       {{"threads", "question_selection"}},
 
 		"receipt.Record.ID":           {{"receipts", "id"}},
 		"receipt.Record.Key":          {{"receipts", "tenant_id"}, {"receipts", "project_id"}, {"receipts", "principal_id"}, {"receipts", "operation"}, {"receipts", "caller_key"}},

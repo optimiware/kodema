@@ -357,6 +357,14 @@ func (f *fixture) createTask(t *testing.T, scope tenancy.Scope, identity id.Thre
 }
 
 // startTask commits one start against a seeded pipeline at version 1.
+func (f *fixture) succeed(t *testing.T, scope tenancy.Scope, executionID id.ExecutionID) {
+	t.Helper()
+	_, err := f.store.Execute(t.Context(), scope, store.Unit{Writes: []store.Write{{Table: "executions", ID: string(executionID), ExpectVersion: 1, Expect: map[string]any{"state": "queued"}, Values: map[string]any{"state": "succeeded"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (f *fixture) startTask(t *testing.T, scope tenancy.Scope, identity id.ThreadID, expectedLifecycle uint64, executionID id.ExecutionID) thread.StartResult {
 	t.Helper()
 	unit := f.startUnit(scope, identity, executionID, expectedLifecycle, 1, f.receipt("thread.start", "start-"+string(identity)+"-"+string(executionID), contentHashA))
