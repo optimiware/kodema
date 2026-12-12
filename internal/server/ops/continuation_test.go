@@ -87,4 +87,43 @@ func TestParallelAdmissionCannotRedirectHandoff(t *testing.T) {
 	if string(admitted.PipelineID) != writer || admitted.StartedBy == bob.ID || !admitted.Snapshot.CompletesThreadOnSuccess() || !admitted.Snapshot.WritesWorkRefEnabled() || admitted.Snapshot.Inputs["repository"] != "shop/web" {
 		t.Fatalf("wrong continuation: %+v", admitted)
 	}
+	apply("edit-again", stageTwoReviewYAML)
+	replayed, err := reply()
+	if err != nil || string(replayed.Body) != string(raw.Body) || len(read().ExecutionHistory) != 3 {
+		t.Fatalf("lost reply response replay: %s, %v", replayed.Body, err)
+	}
+}
+
+func TestThreadStartReplayUsesOriginalCallerSelection(t *testing.T) {
+	h := newHarness(t)
+	p := applyNamedPipeline(t, h, "stage", stageOneYAML)
+	raw, err := h.invoke(t, testToken, "thread.create", `{"title":"work"}`, map[string]string{"project": testProject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created api.ThreadCreateResult
+	decodeResult(t, raw, &created)
+	body := map[string]any{"pipeline_id": p, "inputs": map[string]string{"repository": "web"}}
+	start, err := invokeKey(t, h, testToken, "thread.start", "lost", jsonBody(t, body), &created.LifecycleVersion, map[string]string{"thread": created.ThreadID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = invokeKey(t, h, testToken, "pipeline.apply", "change", jsonBody(t, map[string]any{"name": "stage", "yaml": []byte(stageTwoReviewYAML)}), nil, map[string]string{"project": testProject, "pipeline": "stage"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body["thread_id"] = created.ThreadID
+	retry := func() (api.Result, error) {
+		return invokeKey(t, h, testToken, "thread.start", "lost", jsonBody(t, body), &created.LifecycleVersion, nil)
+	}
+	replay, err := retry()
+	if err != nil || string(start.Body) != string(replay.Body) {
+		t.Fatalf("retry: %s, %v", replay.Body, err)
+	}
+	body["inputs"] = map[string]string{"repository": "docs"}
+	if _, err := retry(); err == nil {
+		t.Fatal("changed request replayed")
+	} else if class, _ := fault.ClassOf(err); class != fault.ChangedIdempotencyContent {
+		t.Fatal(err)
+	}
 }

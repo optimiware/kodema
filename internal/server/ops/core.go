@@ -282,7 +282,16 @@ func receiptContent[T any](call ops.AuthorizedCall, request T) receipt.Content {
 	payload := struct {
 		Request         T       `json:"request"`
 		ExpectedVersion *uint64 `json:"expected_version,omitempty"`
+		ClearInputs     bool    `json:"clear_inputs,omitempty"`
 	}{Request: request, ExpectedVersion: call.Request.ExpectedVersion}
+	// These commands distinguish inheriting inputs from explicitly clearing
+	// them. The public DTO has omitempty for compatibility with old clients.
+	switch r := any(request).(type) {
+	case api.ThreadStartRequest:
+		payload.ClearInputs = r.Inputs != nil && len(r.Inputs) == 0
+	case api.ThreadRestartRequest:
+		payload.ClearInputs = r.Inputs != nil && len(r.Inputs) == 0
+	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		// Every receipt-bearing request DTO is composed of JSON-serializable
@@ -291,6 +300,51 @@ func receiptContent[T any](call ops.AuthorizedCall, request T) receipt.Content {
 		encoded = []byte(`{"request":null}`)
 	}
 	return receipt.Content{MediaType: api.MediaType, Bytes: encoded}
+}
+
+// recordedCommand runs after authenticated target resolution and typed decode.
+// Only admission-independent authority applies to a receipt. Recheck it on
+// the error path too: a competing submission may have won during preparation.
+func recordedCommand[C, R any](ctx context.Context, deps Dependencies, call ops.AuthorizedCall, content receipt.Content, run func(context.Context, C) (R, error), cmd C) (R, error) {
+	var zero R
+	lookup := func() (R, bool, error) {
+		if call.Request.IdempotencyKey == "" {
+			return zero, false, nil
+		}
+		authority := call
+		authority.Operation.Authority = []authorize.AuthorityCheck{authorize.CheckMembership}
+		if err := confirmReadAuthority(ctx, deps, authority, call.Scope); err != nil {
+			return zero, false, err
+		}
+		key := receipt.Key{TenantID: call.Scope.TenantID, ProjectID: call.Scope.ProjectID, PrincipalID: call.Principal.ID, Operation: string(call.Operation.Name), CallerKey: call.Request.IdempotencyKey}
+		record, found, err := deps.Receipts.Lookup(ctx, key)
+		if err != nil || !found {
+			return zero, false, err
+		}
+		hash, err := receipt.Fingerprint(content)
+		if err != nil {
+			return zero, false, err
+		}
+		outcome, err := receipt.Match(&record, receipt.Record{Key: key, ContentHash: hash})
+		if err != nil {
+			return zero, false, err
+		}
+		var result R
+		if outcome != receipt.OutcomeReplay || json.Unmarshal(record.Result, &result) != nil {
+			return zero, false, fault.New(fault.InternalFailure, "invalid committed command receipt")
+		}
+		return result, true, nil
+	}
+	if result, ok, err := lookup(); ok || err != nil {
+		return result, err
+	}
+	result, err := run(ctx, cmd)
+	if err != nil {
+		if winner, ok, lookupErr := lookup(); ok || lookupErr != nil {
+			return winner, lookupErr
+		}
+	}
+	return result, err
 }
 
 // expectedVersion returns the envelope's expected version, or zero when the
