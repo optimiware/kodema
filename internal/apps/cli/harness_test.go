@@ -280,8 +280,8 @@ func runHarnessHelperProxyChecks() {
 		}
 	}
 	_ = respAnth.Body.Close()
-	if len(sseLines) < 2 {
-		fmt.Fprintf(os.Stderr, "anthropic sse lines = %v; want >= 2\n", sseLines)
+	if scanner.Err() != nil || len(sseLines) < 2 {
+		fmt.Fprintf(os.Stderr, "anthropic sse lines = %v, err = %v; want >= 2\n", sseLines, scanner.Err())
 		os.Exit(25)
 	}
 
@@ -439,6 +439,40 @@ func generateTestTLSServer(t *testing.T, handler http.Handler) (*httptest.Server
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	return srv, caFile
+}
+
+func TestHarnessExec_ResponseFlushDoesNotCloseUpload(t *testing.T) {
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("kodex.exec-1.tok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KODEMA_TEST_HARNESS_HELPER", "1")
+	t.Setenv("KODEMA_TEST_HARNESS_MODE", "single-call")
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		// Like net/http's fixed-length transfer writer, copy ContentLength
+		// bytes and then check for extra bytes. Force that final EOF read
+		// to occur after the proxy has flushed the first response chunk.
+		if _, err := io.CopyN(io.Discard, r.Body, r.ContentLength); err != nil {
+			_ = r.Body.Close()
+			return nil, err
+		}
+		stream := io.MultiReader(strings.NewReader("data: start\n\n"), r.Body, strings.NewReader("data: done\n\n"))
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body: struct {
+				io.Reader
+				io.Closer
+			}{stream, r.Body},
+		}, nil
+	})
+	var out, errOut bytes.Buffer
+	code := cli.RunWithDeps(t.Context(), cli.Config{ServerURL: "https://kodema.example.test"},
+		[]string{"harness", "exec", "--token-file", tokenFile, "--", os.Args[0], "-test.run=^TestHarnessExecHelperProcess$"},
+		cli.Ports{Out: &out, Err: &errOut}, cli.CommandDeps{HarnessHTTP: transport})
+	if code != 0 || !strings.Contains(out.String(), "data: start\n\ndata: done") {
+		t.Fatalf("upload interrupted during response: code=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
+	}
 }
 
 func TestHarnessExec_TLSStreamingAndLiveTokenRotation(t *testing.T) {

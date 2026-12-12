@@ -638,6 +638,15 @@ func (p *harnessLoopbackProxy) ServeHTTP(writer http.ResponseWriter, request *ht
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	// The transport can still be reading request.Body (including its final
+	// EOF check) when response headers arrive. Don't let the first HTTP/1
+	// flush close that body and abort the upstream stream.
+	if request.ProtoMajor == 1 && request.ContentLength != 0 {
+		if err := http.NewResponseController(writer).EnableFullDuplex(); err != nil {
+			writeHarnessJSONError(writer, http.StatusInternalServerError, api.CodeInternalFailure, "cannot stream the upstream response")
+			return
+		}
+	}
 	copyHarnessHeaders(writer.Header(), resp.Header, false)
 	flusher, canFlush := writer.(http.Flusher)
 	writer.WriteHeader(resp.StatusCode)
