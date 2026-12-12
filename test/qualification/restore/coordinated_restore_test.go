@@ -38,6 +38,7 @@ import (
 	recovery "github.com/optimiware/kodema/internal/server/drivers/recovery"
 	"github.com/optimiware/kodema/test/support/infrastructure/harness"
 	"github.com/optimiware/kodema/test/support/infrastructure/messaging"
+	pgtest "github.com/optimiware/kodema/test/support/infrastructure/postgres"
 	recoverysupport "github.com/optimiware/kodema/test/support/infrastructure/recovery"
 )
 
@@ -88,7 +89,6 @@ func TestLocalCoordinatedRestore(t *testing.T) {
 	}
 
 	// JetStream state resumes with the same event count and consumer position.
-	target.StartNATS(t)
 	if got := target.NATS.StreamMessages(t); got != 3 {
 		t.Fatalf("restored stream messages = %d; want 3", got)
 	}
@@ -122,16 +122,8 @@ func TestLocalCoordinatedRestore(t *testing.T) {
 	if !ok {
 		t.Fatalf("restored Git journal has no entry %q", drill.JournalKey)
 	}
-	if entry.State != gitpkg.JournalIntended || entry.Candidate != drill.GitCandidate || entry.ExpectedBase != drill.GitExpected {
-		t.Fatalf("restored journal entry = %+v; want the intended candidate %q over base %q", entry, drill.GitCandidate, drill.GitExpected)
-	}
-	observed := gitpkg.RefState{Ref: "refs/heads/main", Commit: drill.GitCandidate}
-	outcome, err := entry.Reconcile(observed)
-	if err != nil {
-		t.Fatalf("reconcile restored journal entry: %v", err)
-	}
-	if outcome != gitpkg.RecoveryApplied {
-		t.Fatalf("restored journal reconciliation = %q; want applied (report, never reapply)", outcome)
+	if entry.State != gitpkg.JournalAccepted || entry.Candidate != drill.GitCandidate || entry.ExpectedBase != drill.GitExpected {
+		t.Fatalf("restored journal entry = %+v; want report-only acceptance of %q over %q", entry, drill.GitCandidate, drill.GitExpected)
 	}
 
 	// The service-owned checkpoint store restores through the product session
@@ -365,6 +357,12 @@ func prepareCoordinatedBackup(t *testing.T) *preparedCoordinatedBackup {
 	source.NATS.AckFirst(t, 2)
 
 	service := seedServiceOwnedState(t, source)
+	// This fixture has one unprotected update. Bind the exact real OIDs to
+	// its verification before taking the database backup.
+	if _, err := pgtest.ExecSQL(t.Context(), source.Postgres.Admin(), `UPDATE verifications SET subject=jsonb_build_object('ref','refs/heads/main','expected_base',$1::text,'candidate',$2::text) WHERE id='verification-1'`, service.expected, service.candidate); err != nil {
+		t.Fatal(err)
+	}
+	wantDurable = recoverysupport.SnapshotDurable(t, source.Postgres)
 
 	// Old actors are live before the failure. The fence inventory is explicit;
 	// no host-wide discovery happens.
@@ -493,6 +491,7 @@ func runCoordinatedDrill(t *testing.T) *coordinatedDrill {
 	}
 	dispatch := &countingDispatch{}
 	result, err := (installation.Recovery{
+		Git:      coordinatedInventory{t, prepared, target},
 		Restore:  restoreDriver,
 		Fence:    fence,
 		Dispatch: dispatch,
@@ -508,6 +507,10 @@ func runCoordinatedDrill(t *testing.T) *coordinatedDrill {
 	}
 	if _, err := timeline.Mark(MilestoneRestoreCompleted); err != nil {
 		t.Fatalf("Mark(restore.completed): %v", err)
+	}
+	target.StartNATS(t)
+	if target.NATS.StreamMessages(t) != 3 || target.NATS.AckFloor(t) != 2 {
+		t.Fatal("restored consumer did not resume at its checkpoint")
 	}
 	if _, err := timeline.Mark(MilestoneServiceResumed); err != nil {
 		t.Fatalf("Mark(service.resumed): %v", err)
@@ -569,7 +572,7 @@ type serviceBackup struct {
 func seedServiceOwnedState(t *testing.T, source *recoverysupport.Shard) serviceOwnedState {
 	t.Helper()
 	ctx := t.Context()
-	tenant, err := id.ParseTenantID("tenant-q03")
+	tenant, err := id.ParseTenantID(string(recoverysupport.FixtureScope().TenantID))
 	if err != nil {
 		t.Fatalf("ParseTenantID: %v", err)
 	}
@@ -606,13 +609,14 @@ func seedServiceOwnedState(t *testing.T, source *recoverysupport.Shard) serviceO
 	const journalKey = "event-q03-journal-1"
 	entry := gitpkg.JournalEntry{
 		Version:        gitpkg.JournalVersion,
-		ResourceID:     "resource-q03-git",
+		ResourceID:     "resource-1",
 		Repository:     repository,
 		Ref:            "refs/heads/main",
 		ExpectedBase:   expectedBase,
 		Candidate:      candidate,
 		SourceEventID:  journalKey,
-		VerificationID: "verification-q03-git",
+		VerificationID: "verification-1",
+		ActorID:        "principal-1",
 		State:          gitpkg.JournalIntended,
 		At:             time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC),
 	}
@@ -675,6 +679,77 @@ func seedServiceOwnedState(t *testing.T, source *recoverysupport.Shard) serviceO
 		artifact:      artifact,
 		registry:      registry,
 	}
+}
+
+// coordinatedInventory observes the single-update fixture while the source
+// actors are fenced. Missing facts leave the intent intact for investigation.
+type coordinatedInventory struct {
+	t        *testing.T
+	prepared *preparedCoordinatedBackup
+	target   *recoverysupport.Shard
+}
+
+func (o coordinatedInventory) ObserveGitRecovery(ctx context.Context, identity installation.BackupIdentity) (installation.GitRecoveryEvidence, error) {
+	p, t := o.prepared, o.t
+	completed, _ := p.timeline.Milestone(MilestoneBackupCompleted)
+	points := installation.GitRecoveryEvidence{Backup: p.backup.Identity, Database: p.committedAt, Refs: completed.At, Journal: completed.At, Through: completed.At}
+	if identity != points.Backup {
+		return points, fmt.Errorf("wrong restore identity")
+	}
+	db, err := o.target.Postgres.NewDB("postgres", 2)
+	if err != nil {
+		return points, err
+	}
+	defer db.Close()
+	// Compare independent, fenced authority inventories without exposing
+	// credentials in the drill evidence.
+	const authority = `SELECT md5(concat_ws(':',(SELECT jsonb_agg(t ORDER BY id) FROM tenants t),(SELECT jsonb_agg(s ORDER BY id) FROM services s),(SELECT jsonb_agg(m ORDER BY id) FROM memberships m),(SELECT jsonb_agg(e ORDER BY id) FROM executions e),(SELECT jsonb_agg(a ORDER BY id) FROM approval_decisions a)))`
+	source, err := pgtest.ScalarString(ctx, p.source.Postgres.Admin(), authority)
+	if err != nil {
+		return points, err
+	}
+	restored, err := pgtest.ScalarString(ctx, db, authority)
+	if err != nil {
+		return points, err
+	}
+	if source == restored {
+		points.RevocationsThrough = points.Through
+	}
+	journal, err := gitpkg.NewFileJournal(filepath.Join(o.target.Root, "git-journal"))
+	if err != nil {
+		return points, err
+	}
+	entry, found, err := journal.Load(ctx, p.service.journalKey)
+	if err != nil || !found || entry.State != gitpkg.JournalIntended || entry.ExpectedBase != p.service.expected || entry.Candidate != p.service.candidate {
+		return points, fmt.Errorf("missing or changed restored Git intent: %v", err)
+	}
+	path := filepath.Join(o.target.Root, "git-storage", string(p.service.tenant), entry.Repository)
+	head := requireGit(t, path, "rev-parse", entry.Ref)
+	result, err := entry.Reconcile(gitpkg.RefState{Ref: entry.Ref, Commit: head})
+	if err != nil || result != gitpkg.RecoveryApplied {
+		return points, fmt.Errorf("unresolved Git effect: %s", entry.SourceEventID)
+	}
+	u := installation.RecoveredUpdate{SourceEventID: entry.SourceEventID, ObservedCommit: head, Effect: installation.RecoveryFact{
+		VerificationID: entry.VerificationID, Service: "service-1", Actor: entry.ActorID, Resource: entry.ResourceID, Ref: entry.Ref, Base: entry.ExpectedBase, Candidate: entry.Candidate,
+	}}
+	scope := recoverysupport.FixtureScope()
+	rows, err := pgtest.QueryStringsN(ctx, db, 7, `SELECT id,service_id,actor_id,resource_id,subject->>'ref',subject->>'expected_base',subject->>'candidate' FROM verifications WHERE id=$1 AND tenant_id=$2 AND project_id=$3 AND operation='git.ref.update' AND result='approved'`, entry.VerificationID, scope.TenantID, scope.ProjectID)
+	if err != nil {
+		return points, err
+	}
+	if len(rows) == 1 {
+		r := rows[0]
+		u.VerifiedEffect = installation.RecoveryFact{VerificationID: r[0], Service: r[1], Actor: r[2], Resource: r[3], Ref: r[4], Base: r[5], Candidate: r[6]}
+		if u.VerifiedEffect == u.Effect {
+			entry.State = gitpkg.JournalAccepted
+			if err := journal.Record(ctx, entry); err != nil {
+				return points, err
+			}
+			u.DurableReportID = entry.SourceEventID
+		}
+	}
+	points.Updates = []installation.RecoveredUpdate{u}
+	return points, nil
 }
 
 func backupServiceOwnedState(t *testing.T, source *recoverysupport.Shard, runID string) serviceBackup {
