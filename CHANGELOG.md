@@ -33,12 +33,14 @@ Added:
   `make openapi-check`), hardened HTTP/2 SSE streaming (including clean closure
   of `?live=false` streams after `caught_up`), and added the typed `@kodema/sdk`
   client and browser SSE/thread bridge in `sdk/ts`.
-- **Kodema Desktop App (`app/`) (#147, #157, #159, #161):**
+- **Kodema Desktop App (`app/`) & multi-OS desktop releases (#147, #157, #159, #161, #162):**
   Added an Electron + Vite + React + TypeScript + shadcn/Base UI desktop client
   with multiplayer thread rooms, mention-to-wake, live agent tool activity,
   in-place collapsible CI execution frames and step logs, Inspector drawer
-  (artifacts, KV, runs, approvals), RBAC-aligned composer/review controls, and
-  paginated sidebar navigation.
+  (artifacts, KV, runs, approvals), RBAC-aligned composer/review controls,
+  paginated sidebar navigation, and native `electron-builder` release packaging
+  for macOS (`arm64`/`x64` `.dmg`/`.zip`), Linux (`x64`/`arm64` `.AppImage`/`.deb`),
+  and Windows (`x64` `.exe`) with `SHA256SUMS` verification.
 - **Thread-rooted turns & read-only harness isolation (#157, #159, #160, #161):**
   Introduced thread-rooted durable turns, single-writer execution ownership with
   disposable read-only chat/plan turns, mention-to-wake routing, and strictly

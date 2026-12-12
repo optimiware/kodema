@@ -97,6 +97,22 @@ export function isTokenAllowedForOrigin(
 export interface AllowedRendererConfig {
   devServerUrl?: string;
   prodIndexFilePath: string;
+  platform?: NodeJS.Platform;
+}
+
+/**
+ * Returns the Vite dev server URL only when running unpackaged in development.
+ * Packaged desktop builds must never honor `VITE_DEV_SERVER_URL`.
+ */
+export function resolveDevServerUrl(
+  isPackaged: boolean,
+  rawDevServerUrl: string | undefined,
+): string | undefined {
+  if (isPackaged) {
+    return undefined;
+  }
+  const trimmed = rawDevServerUrl?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : undefined;
 }
 
 /**
@@ -131,8 +147,12 @@ export function isAllowedRendererUrl(
     return false;
   }
   try {
+    const platform = allowed.platform ?? process.platform;
     const targetPath = path.resolve(fileURLToPath(parsed));
     const expectedPath = path.resolve(allowed.prodIndexFilePath);
+    if (platform === "win32") {
+      return targetPath.toLowerCase() === expectedPath.toLowerCase();
+    }
     return targetPath === expectedPath;
   } catch {
     return false;

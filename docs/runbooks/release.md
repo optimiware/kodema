@@ -5,17 +5,20 @@ This runbook describes how a Kodema version is built, versioned and published.
 - Workflows: [`release.yml`](../../.github/workflows/release.yml) and
   [`ci.yml`](../../.github/workflows/ci.yml)
 - Build and version scripts: [`scripts/dist`](../../scripts/dist),
-  [`scripts/image`](../../scripts/image) and
-  [`scripts/release-version`](../../scripts/release-version)
+  [`scripts/image`](../../scripts/image),
+  [`scripts/release-version`](../../scripts/release-version) and
+  [`app/scripts/package.mjs`](../../app/scripts/package.mjs)
+- Desktop packaging config: [`app/electron-builder.yml`](../../app/electron-builder.yml)
 - Changes and known limitations per version: [CHANGELOG.md](../../CHANGELOG.md)
 
 ## Versions
 
 The [`VERSION`](../../VERSION) file holds the base release version of the tree.
 `TestReleaseVersionIsConsistent` (`internal/installation`) fails `make check`
-unless both charts, the stack chart's dependency, the default image tags and
-the default tag of `scripts/lib/deploy.sh` carry the same value. Change
-`VERSION` with `make release-prepare VERSION=<version>`, never by hand.
+unless both charts, the stack chart's dependency, the default image tags,
+the default tag of `scripts/lib/deploy.sh`, and the Electron desktop app
+manifests (`app/package.json`, `app/package-lock.json`) carry the same value.
+Change `VERSION` with `make release-prepare VERSION=<version>`, never by hand.
 
 A version has one of three forms:
 
@@ -42,8 +45,11 @@ kodema 0.1.0 (revision <40 hex>, go1.27.3, linux/amd64)
 |---|---|
 | `kodema` image (`linux/amd64`, `linux/arm64`) | `ghcr.io/optimiware/kodema/kodema:<version>` (and `:latest` for non-prerelease versions); the release notes give the manifest index digest |
 | Charts `kodema` and `kodema-stack` | `oci://ghcr.io/optimiware/kodema/charts`, and attached to the GitHub release |
-| `kodema` for linux and darwin, amd64 and arm64 | `kodema_<version>_<os>_<arch>.tar.gz` attached to the GitHub release |
-| `SHA256SUMS` | attached to the GitHub release; covers the archives and chart packages |
+| `kodema` CLI (`linux`/`darwin`, `amd64`/`arm64`) | `kodema_<version>_<os>_<arch>.tar.gz` attached to the GitHub release |
+| Kodema Desktop for macOS (`arm64`, `x64`) | `kodema-desktop_<version>_darwin_<arch>.dmg` and `kodema-desktop_<version>_darwin_<arch>.zip` attached to the GitHub release |
+| Kodema Desktop for Linux (`x64`, `arm64`) | `kodema-desktop_<version>_linux_<arch>.AppImage` and `kodema-desktop_<version>_linux_<arch>.deb` attached to the GitHub release |
+| Kodema Desktop for Windows (`x64`) | `kodema-desktop_<version>_windows_x64.exe` (NSIS installer) attached to the GitHub release |
+| `SHA256SUMS` | attached to the GitHub release; covers all CLI archives, chart packages, and desktop installers |
 
 [`install.sh`](../../install.sh) installs the archive of the latest release
 from those attachments. It is read from `master`, not from a release, so a
@@ -57,9 +63,30 @@ The packages are named after this repository because
 `ghcr.io/optimiware/kodema` holds the images of the archived v1 repository.
 The image is published as a multi-architecture OCI manifest index covering
 `linux/amd64` and `linux/arm64`; non-prerelease versions (`PRERELEASE=false`)
-also push the `:latest` tag pointing to the same manifest digest. Nothing is
-signed and no SBOM is produced. The GHCR packages are public, like the
-repository.
+also push the `:latest` tag pointing to the same manifest digest. No SBOM is
+produced. The GHCR packages are public, like the repository.
+
+### Desktop code signing & notarization (optional)
+
+By default, desktop installers build cleanly **unsigned** when signing secrets
+are unset (`CSC_IDENTITY_AUTO_DISCOVERY=false`). To enable signed (and
+notarized on macOS) desktop installers in `release.yml`, configure the standard
+`electron-builder` GitHub Actions repository secrets:
+
+| Secret | Purpose |
+|---|---|
+| `CSC_LINK` | Base64-encoded `.p12`/`.pfx` code-signing certificate (macOS Developer ID; also used on Windows if `WIN_CSC_LINK` is unset) |
+| `CSC_KEY_PASSWORD` | Password for `CSC_LINK` |
+| `WIN_CSC_LINK` | Optional Windows-specific base64-encoded Authenticode `.pfx` certificate |
+| `WIN_CSC_KEY_PASSWORD` | Password for `WIN_CSC_LINK` |
+| `APPLE_ID` | Apple ID email for macOS notarization (requires `CSC_LINK`) |
+| `APPLE_APP_SPECIFIC_PASSWORD` | App-specific password for macOS notarization |
+| `APPLE_TEAM_ID` | 10-character Apple Developer Team ID |
+
+When `CSC_LINK` is set on macOS along with `APPLE_ID`,
+`APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID`, [`app/scripts/package.mjs`](../../app/scripts/package.mjs)
+automatically enables notarization with hardened runtime entitlements
+([`app/build/entitlements.mac.plist`](../../app/build/entitlements.mac.plist)).
 
 ## Cut a release
 
@@ -74,12 +101,15 @@ Every merge to `master` that leaves an already-released `MAJOR.MINOR.PATCH`
   `v<version>` and becomes the release.
 - [`scripts/release-version`](../../scripts/release-version) finds the highest
   existing `vMAJOR.MINOR.*` tag on `origin` and increments its patch number.
-- `scripts/dist --version <version>` and `scripts/image --version <version>`
-  stamp the binaries, image and packaged Helm charts with the resolved patch
-  version without modifying the checkout.
-- The workflow runs the CI jobs and [`scripts/release-smoke`](../../scripts/release-smoke)
-  before pushing the image (including `:latest`), charts and GitHub release
-  (with commit summary notes).
+- `scripts/dist --version <version>`, `scripts/image --version <version>`,
+  and `node app/scripts/package.mjs --version <version>` stamp the CLI
+  binaries, container image, packaged Helm charts, and native Electron desktop
+  installers with the resolved patch version without modifying the checkout.
+- The workflow runs the CI jobs, the multi-OS desktop build matrix
+  (`macos-latest`, `ubuntu-latest`, `windows-latest`), and
+  [`scripts/release-smoke`](../../scripts/release-smoke) before pushing the
+  image (including `:latest`), charts and GitHub release (with commit summary
+  notes).
 
 ### Manual minor, major, and pre-release releases
 
@@ -134,8 +164,12 @@ gh workflow run release.yml --ref <branch>
 # kodema, into ~/.local/bin
 curl -fsSL https://raw.githubusercontent.com/optimiware/kodema/master/install.sh | KODEMA_VERSION=<version> sh
 
-# or by hand
+# or by hand (CLI archive or desktop installer)
 gh release download v<version> --pattern '*_linux_amd64.tar.gz' --pattern SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+
+# desktop installer (e.g. macOS arm64 .dmg, Linux x64 .AppImage/.deb, Windows x64 .exe)
+gh release download v<version> --pattern 'kodema-desktop_<version>_darwin_arm64.dmg' --pattern SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 
 # image, pinned by the digest from the release notes

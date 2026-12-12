@@ -90,3 +90,6 @@ jobs:
           npm run typecheck
           npm test
           npm run build
+      - name: Verify unpackaged Linux desktop bundle
+        working-directory: app
+        run: npm run package:dir -- --skip-build

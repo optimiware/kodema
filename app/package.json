@@ -1,8 +1,12 @@
 {
   "name": "@kodema/app",
-  "version": "0.1.0",
+  "version": "0.10.0-rc.2",
   "private": true,
-  "description": "Kodema Desktop UI — Electron + Vite + React + TypeScript + shadcn/Base UI.",
+  "description": "Kodema Desktop — Electron desktop client for the Kodema software factory.",
+  "author": "Kodema Contributors <opensource@optimiware.com>",
+  "homepage": "https://github.com/optimiware/kodema",
+  "license": "Apache-2.0",
+  "desktopName": "kodema-desktop.desktop",
   "type": "module",
   "main": "dist/electron/main.js",
   "scripts": {
@@ -12,6 +16,8 @@
     "build:electron": "node -e \"import('node:fs').then(fs => { fs.rmSync('dist/electron', { recursive: true, force: true }); fs.rmSync('dist/tsconfig.electron.tsbuildinfo', { force: true }); })\" && tsc -p tsconfig.electron.json && node -e \"import('node:fs').then(fs => fs.writeFileSync('dist/electron/package.json', JSON.stringify({ type: 'commonjs' }, null, 2) + '\\n'))\"",
     "build:renderer": "vite build",
     "build": "npm run build:sdk && npm run build:electron && npm run build:renderer",
+    "package": "node scripts/package.mjs",
+    "package:dir": "node scripts/package.mjs --dir --verify",
     "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "node -e \"import('node:fs').then(fs => fs.rmSync('.test-dist', { recursive: true, force: true }))\" && tsc -p tsconfig.test.json && node --test .test-dist/test/*.test.js",
     "preview": "vite preview"
@@ -33,6 +39,7 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.3.1",
     "electron": "^45.7.0",
+    "electron-builder": "26.18.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.8.3",
     "vite": "^8.4.2"

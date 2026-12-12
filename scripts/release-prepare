@@ -50,6 +50,9 @@ for chart in kodema kodema-stack; do
 done
 replace deploy/charts/kodema-stack/Chart.yaml "    version: \"${old}\"" "    version: \"${new}\""
 replace scripts/lib/deploy.sh "KODEMA_IMAGE_TAG:-${old}}" "KODEMA_IMAGE_TAG:-${new}}"
+replace app/package.json "\"name\": \"@kodema/app\","$'\n'"  \"version\": \"${old}\"," "\"name\": \"@kodema/app\","$'\n'"  \"version\": \"${new}\","
+replace app/package-lock.json "\"name\": \"@kodema/app\","$'\n'"  \"version\": \"${old}\"," "\"name\": \"@kodema/app\","$'\n'"  \"version\": \"${new}\","
+replace app/package-lock.json "\"name\": \"@kodema/app\","$'\n'"      \"version\": \"${old}\"," "\"name\": \"@kodema/app\","$'\n'"      \"version\": \"${new}\","
 
 if [[ "$new" != *-* ]]; then
   # A release: the documents install it, and its changes get their section.
