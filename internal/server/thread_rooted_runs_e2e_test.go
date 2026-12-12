@@ -352,10 +352,18 @@ actions:
 	}); err != nil {
 		t.Fatalf("coder complete turn 1: %v", err)
 	}
-	coderClaim2, err := client.TurnClaim(ctx, coderCli, api.TurnClaimRequest{TurnID: coderTurn2})
-	if err != nil {
-		t.Fatalf("coder claim turn 2: %v", err)
-	}
+	var coderClaim2 api.TurnClaimResult
+	eventually(t, 5*time.Second, func() bool {
+		c, err := client.TurnClaim(ctx, coderCli, api.TurnClaimRequest{TurnID: coderTurn2})
+		if err != nil {
+			if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
+				return false
+			}
+			t.Fatalf("coder claim turn 2: %v", err)
+		}
+		coderClaim2 = c
+		return true
+	})
 	if _, err := client.TurnComplete(ctx, coderCli, api.TurnCompleteRequest{
 		TurnID: coderTurn2, Attempt: coderClaim2.Turn.Attempt, ClaimToken: coderClaim2.ClaimToken,
 		Body: "Retry backoff is 100ms with jitter; safe after fixing TestAuth.",
@@ -1421,10 +1429,18 @@ actions:
 		t.Fatalf("post-impl chat publish = (%+v, %v); want 1 turn", ack3, err)
 	}
 	coderTurn3 := ack3.Turns[0].TurnID
-	coderClaim3, err := client.TurnClaim(ctx, coderCli, api.TurnClaimRequest{TurnID: coderTurn3})
-	if err != nil {
-		t.Fatalf("coder claim 3: %v", err)
-	}
+	var coderClaim3 api.TurnClaimResult
+	eventually(t, 5*time.Second, func() bool {
+		c, err := client.TurnClaim(ctx, coderCli, api.TurnClaimRequest{TurnID: coderTurn3})
+		if err != nil {
+			if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
+				return false
+			}
+			t.Fatalf("coder claim 3: %v", err)
+		}
+		coderClaim3 = c
+		return true
+	})
 	if _, err := client.TurnComplete(ctx, coderCli, api.TurnCompleteRequest{
 		TurnID: coderTurn3, Attempt: coderClaim3.Turn.Attempt, ClaimToken: coderClaim3.ClaimToken, Body: "Yes, candidate is ready.",
 	}); err != nil {

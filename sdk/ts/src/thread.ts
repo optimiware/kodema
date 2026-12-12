@@ -225,6 +225,9 @@ export async function postLivePulse(
 /**
  * Lists active/queued (or recent) disposable agent turns rooted in `threadId`
  * via `GET /api/v1/threads/{thread}/turns`.
+ *
+ * Applies `activeOnly` and `limit` client-side because Kodema's HTTP router
+ * rejects query strings on registry `GET` routes.
  */
 export async function listThreadTurns(
   client: KodemaClient,
@@ -232,24 +235,26 @@ export async function listThreadTurns(
   options: ListThreadTurnsOptions = {},
 ): Promise<TurnView[]> {
   const validThreadId = assertValidKodemaId(threadId, "threadId");
-  const query: Record<string, string | number | boolean> = {};
-  if (options.activeOnly) {
-    query.active_only = true;
-  }
-  if (options.limit !== undefined) {
-    query.limit = options.limit;
-  }
   const res = await client.requestJson<components["schemas"]["TurnListResult"]>(
     "GET",
     `/api/v1/threads/${encodeURIComponent(validThreadId)}/turns`,
     {
-      query,
       headers: options.headers,
       signal: options.signal,
       operation: "turn.list",
     },
   );
-  return res.turns ?? [];
+  let turns = res.turns ?? [];
+  if (options.activeOnly) {
+    turns = turns.filter((turn) => {
+      const state = turn.state?.trim().toLowerCase();
+      return state === "queued" || state === "running";
+    });
+  }
+  if (options.limit !== undefined && options.limit >= 0) {
+    turns = turns.slice(0, options.limit);
+  }
+  return turns;
 }
 
 /**
