@@ -626,17 +626,7 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 		return RestartResult{}, err
 	}
 	now := service.clock.Now()
-	targetPredecessor := current.CurrentExecution
-	if current.WriterExecutionID != "" && current.WriterExecutionID != current.CurrentExecution {
-		writerPred, writerKnown, err := service.predecessor(ctx, command.Scope, current.WriterExecutionID)
-		if err != nil {
-			return RestartResult{}, err
-		}
-		if writerKnown && !writerPred.State.Terminal() {
-			targetPredecessor = current.WriterExecutionID
-		}
-	}
-	predecessor, known, err := service.predecessor(ctx, command.Scope, targetPredecessor)
+	targetPredecessor, predecessor, known, err := service.resolveLifecycleTargetExecution(ctx, command.Scope, current)
 	if err != nil {
 		return RestartResult{}, err
 	}
@@ -832,19 +822,16 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 		return AskResult{}, err
 	}
 	now := service.clock.Now()
-	targetExec := current.CurrentExecution
+	var (
+		targetExec id.ExecutionID
+		known      bool
+	)
 	if actor.Kind == identity.KindExecution {
 		targetExec = actor.ExecutionID
-	} else if current.WriterExecutionID != "" && current.WriterExecutionID != current.CurrentExecution {
-		writerView, writerKnown, err := service.predecessor(ctx, command.Scope, current.WriterExecutionID)
-		if err != nil {
-			return AskResult{}, err
-		}
-		if writerKnown && !writerView.State.Terminal() {
-			targetExec = current.WriterExecutionID
-		}
+		_, known, err = service.predecessor(ctx, command.Scope, targetExec)
+	} else {
+		targetExec, _, known, err = service.resolveLifecycleTargetExecution(ctx, command.Scope, current)
 	}
-	_, known, err := service.predecessor(ctx, command.Scope, targetExec)
 	if err != nil {
 		return AskResult{}, err
 	}
@@ -1170,23 +1157,7 @@ func (service *Service) Cancel(ctx context.Context, command CancelCommand) (Canc
 		commit *flow.Commit
 	}
 	var additionalAggs []additionalAggregate
-	seenExecs := map[id.ExecutionID]struct{}{}
-	if current.CurrentExecution != "" {
-		seenExecs[current.CurrentExecution] = struct{}{}
-	}
-	extraCandidates := make([]id.ExecutionID, 0, len(current.ExecutionHistory)+1)
-	if current.WriterExecutionID != "" {
-		extraCandidates = append(extraCandidates, current.WriterExecutionID)
-	}
-	extraCandidates = append(extraCandidates, current.ExecutionHistory...)
-	for _, candidateID := range extraCandidates {
-		if candidateID == "" {
-			continue
-		}
-		if _, seen := seenExecs[candidateID]; seen {
-			continue
-		}
-		seenExecs[candidateID] = struct{}{}
+	for _, candidateID := range otherThreadExecutionIDs(current) {
 		view, candidateKnown, err := service.predecessor(ctx, command.Scope, candidateID)
 		if err != nil {
 			return CancelResult{}, err
@@ -1296,23 +1267,7 @@ func (service *Service) Complete(ctx context.Context, command CompleteCommand) (
 		if known && !predecessor.State.Terminal() {
 			return CompleteResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("cannot complete task while current execution %q is %q", predecessor.ID, predecessor.State))
 		}
-		seenExecs := map[id.ExecutionID]struct{}{}
-		if current.CurrentExecution != "" {
-			seenExecs[current.CurrentExecution] = struct{}{}
-		}
-		extraChecks := make([]id.ExecutionID, 0, len(current.ExecutionHistory)+1)
-		if current.WriterExecutionID != "" {
-			extraChecks = append(extraChecks, current.WriterExecutionID)
-		}
-		extraChecks = append(extraChecks, current.ExecutionHistory...)
-		for _, execID := range extraChecks {
-			if execID == "" {
-				continue
-			}
-			if _, seen := seenExecs[execID]; seen {
-				continue
-			}
-			seenExecs[execID] = struct{}{}
+		for _, execID := range otherThreadExecutionIDs(current) {
 			view, viewKnown, err := service.predecessor(ctx, command.Scope, execID)
 			if err != nil {
 				return CompleteResult{}, err
@@ -1546,6 +1501,53 @@ func (service *Service) predecessor(ctx context.Context, scope tenancy.Scope, ex
 		return ExecutionView{}, false, err
 	}
 	return view, true, nil
+}
+
+// resolveLifecycleTargetExecution selects the primary execution targeted by a
+// thread lifecycle transition (Restart or human Ask): an active nonterminal
+// WriterExecutionID takes precedence over CurrentExecution; otherwise it falls
+// back to CurrentExecution.
+func (service *Service) resolveLifecycleTargetExecution(ctx context.Context, scope tenancy.Scope, current Thread) (id.ExecutionID, ExecutionView, bool, error) {
+	if current.WriterExecutionID != "" && current.WriterExecutionID != current.CurrentExecution {
+		writerView, writerKnown, err := service.predecessor(ctx, scope, current.WriterExecutionID)
+		if err != nil {
+			return "", ExecutionView{}, false, err
+		}
+		if writerKnown && !writerView.State.Terminal() {
+			return current.WriterExecutionID, writerView, true, nil
+		}
+	}
+	view, known, err := service.predecessor(ctx, scope, current.CurrentExecution)
+	if err != nil {
+		return "", ExecutionView{}, false, err
+	}
+	return current.CurrentExecution, view, known, nil
+}
+
+// otherThreadExecutionIDs returns all non-empty, deduplicated execution IDs
+// belonging to current other than CurrentExecution, ordered with
+// WriterExecutionID first followed by ExecutionHistory.
+func otherThreadExecutionIDs(current Thread) []id.ExecutionID {
+	seen := make(map[id.ExecutionID]struct{}, len(current.ExecutionHistory)+2)
+	if current.CurrentExecution != "" {
+		seen[current.CurrentExecution] = struct{}{}
+	}
+	out := make([]id.ExecutionID, 0, len(current.ExecutionHistory)+1)
+	appendUnique := func(execID id.ExecutionID) {
+		if execID == "" {
+			return
+		}
+		if _, ok := seen[execID]; ok {
+			return
+		}
+		seen[execID] = struct{}{}
+		out = append(out, execID)
+	}
+	appendUnique(current.WriterExecutionID)
+	for _, execID := range current.ExecutionHistory {
+		appendUnique(execID)
+	}
+	return out
 }
 
 func (service *Service) authorize(ctx context.Context, actor authorize.Principal, operation authorize.OperationName, scope tenancy.Scope) error {
