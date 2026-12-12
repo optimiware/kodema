@@ -9,8 +9,9 @@ import (
 
 // TestReleaseVersionIsConsistent proves the VERSION file is the one release
 // version of the tree: both charts, the stack chart's dependency on the
-// control-plane chart, the default image tags and the deploy script's default
-// tag all carry it. The release workflow refuses a tag that differs from it.
+// control-plane chart, the default image tags, the deploy script's default
+// tag, and the Electron desktop app manifests all carry it. The release
+// workflow refuses a tag that differs from it.
 func TestReleaseVersionIsConsistent(t *testing.T) {
 	root := repoRoot(t)
 	version := strings.TrimSpace(readText(t, filepath.Join(root, "VERSION")))
@@ -35,6 +36,9 @@ func TestReleaseVersionIsConsistent(t *testing.T) {
 		{stackChartPath(t, "Chart.yaml"), `(?m)^  - name: kodema\n    version: "` + quoted + `"$`, "kodema-stack dependency on the kodema chart"},
 		{stackChartPath(t, "values.yaml"), `(?m)^  image:\n    repository: \S+\n    tag: "` + quoted + `"$`, "kodema-stack default image tag"},
 		{filepath.Join(root, "scripts", "lib", "deploy.sh"), `\$\{KODEMA_IMAGE_TAG:-` + quoted + `\}`, "deploy script default image tag"},
+		{filepath.Join(root, "app", "package.json"), `(?m)^  "name": "@kodema/app",\n  "version": "` + quoted + `",$`, "desktop app package.json version"},
+		{filepath.Join(root, "app", "package-lock.json"), `(?m)^  "name": "@kodema/app",\n  "version": "` + quoted + `",$`, "desktop app package-lock.json top-level version"},
+		{filepath.Join(root, "app", "package-lock.json"), `(?m)^      "name": "@kodema/app",\n      "version": "` + quoted + `",$`, "desktop app package-lock.json root package version"},
 	} {
 		if !regexp.MustCompile(check.expression).MatchString(readText(t, check.path)) {
 			t.Errorf("%s does not carry VERSION %s (%s)", check.path, version, check.description)

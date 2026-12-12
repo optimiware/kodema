@@ -21,6 +21,7 @@ import {
   isAllowedRendererUrl,
   isTokenAllowedForOrigin,
   normalizeOrigin,
+  resolveDevServerUrl,
   timingSafeEqualStrings,
   validateAndReadCAFile,
   verifyIdTokenClaims,
@@ -111,7 +112,10 @@ function trimTrailingSlash(url: string): string {
 
 function allowedRendererConfig(): AllowedRendererConfig {
   return {
-    devServerUrl: process.env.VITE_DEV_SERVER_URL?.trim() || undefined,
+    devServerUrl: resolveDevServerUrl(
+      app.isPackaged,
+      process.env.VITE_DEV_SERVER_URL,
+    ),
     prodIndexFilePath: path.join(__dirname, "..", "renderer", "index.html"),
   };
 }
@@ -1895,7 +1899,10 @@ function configureSessionSecurity(): void {
   });
   session.defaultSession.setPermissionCheckHandler(() => false);
 
-  const devServerUrl = process.env.VITE_DEV_SERVER_URL?.trim();
+  const devServerUrl = resolveDevServerUrl(
+    app.isPackaged,
+    process.env.VITE_DEV_SERVER_URL,
+  );
   const cspHeader = devServerUrl
     ? "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' ws://127.0.0.1:* ws://localhost:* http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; form-action 'self';"
     : PROD_CSP;
@@ -1907,8 +1914,25 @@ function configureSessionSecurity(): void {
   });
 }
 
+function resolveWindowIconPath(): string | undefined {
+  if (process.platform === "darwin") {
+    return undefined;
+  }
+  const candidates = [
+    path.join(process.resourcesPath, "icon.png"),
+    path.join(__dirname, "..", "..", "build", "icon.png"),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
 function createMainWindow(): BrowserWindow {
   const allowed = allowedRendererConfig();
+  const windowIcon = resolveWindowIconPath();
 
   const win = new BrowserWindow({
     width: 1420,
@@ -1916,6 +1940,7 @@ function createMainWindow(): BrowserWindow {
     minWidth: 1024,
     minHeight: 640,
     title: "Kodema",
+    ...(windowIcon ? { icon: windowIcon } : {}),
     backgroundColor: "#0a0a0c",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     trafficLightPosition:

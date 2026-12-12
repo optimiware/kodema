@@ -9,6 +9,7 @@ import {
   isAllowedRendererUrl,
   isTokenAllowedForOrigin,
   normalizeOrigin,
+  resolveDevServerUrl,
   timingSafeEqualStrings,
   validateAndReadCAFile,
   verifyIdTokenClaims,
@@ -92,6 +93,42 @@ test("isAllowedRendererUrl strictly pins dev origin and packaged prod index.html
   assert.equal(isAllowedRendererUrl(exactFileUrl, prodCfg), true);
   assert.equal(isAllowedRendererUrl(siblingFileUrl, prodCfg), false);
   assert.equal(isAllowedRendererUrl("https://127.0.0.1:5173/", prodCfg), false);
+
+  // Packaged asar path with spaces and case-insensitive Windows drive/path comparison
+  const asarIndex = path.resolve(
+    "/opt/Kodema App/resources/app.asar/dist/renderer/index.html",
+  );
+  const asarCfg = { prodIndexFilePath: asarIndex };
+  assert.equal(
+    isAllowedRendererUrl(pathToFileURL(asarIndex).toString(), asarCfg),
+    true,
+  );
+  assert.equal(
+    isAllowedRendererUrl(
+      pathToFileURL(asarIndex.toUpperCase()).toString(),
+      { prodIndexFilePath: asarIndex, platform: "win32" },
+    ),
+    true,
+  );
+  assert.equal(
+    isAllowedRendererUrl(
+      pathToFileURL(asarIndex.toUpperCase()).toString(),
+      { prodIndexFilePath: asarIndex, platform: "linux" },
+    ),
+    false,
+  );
+});
+
+test("resolveDevServerUrl ignores VITE_DEV_SERVER_URL when packaged", () => {
+  assert.equal(
+    resolveDevServerUrl(false, " http://127.0.0.1:5173 "),
+    "http://127.0.0.1:5173",
+  );
+  assert.equal(resolveDevServerUrl(false, "   "), undefined);
+  assert.equal(
+    resolveDevServerUrl(true, "http://127.0.0.1:5173"),
+    undefined,
+  );
 });
 
 test("origin-scoped token helpers prevent cross-server token reuse", () => {
