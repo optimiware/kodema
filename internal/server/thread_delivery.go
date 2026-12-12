@@ -215,7 +215,7 @@ func (c *threadDeliveryCoordinator) DrainRoom(ctx context.Context, room thread.R
 		dlv := pending[0]
 
 		if !hasLeaseStore {
-			if err := c.deliverOne(ctx, room, dlv); err != nil {
+			if err := c.deliverOne(ctx, room, dlv, nil); err != nil {
 				return err
 			}
 			continue
@@ -259,26 +259,39 @@ func (c *threadDeliveryCoordinator) DrainRoom(ctx context.Context, room thread.R
 
 		lastContendedID = ""
 		contentionCount = 0
-		if err := c.deliverOneWithLease(ctx, room, dlv, leaseStore, leaseAttempt, leaseExpiresAt); err != nil {
+		lease := &deliveryLease{
+			store:     leaseStore,
+			attempt:   leaseAttempt,
+			expiresAt: leaseExpiresAt,
+		}
+		if err := c.deliverOne(ctx, room, dlv, lease); err != nil {
 			return err
 		}
 	}
 }
 
-func (c *threadDeliveryCoordinator) deliverOneWithLease(
+type deliveryLease struct {
+	store     turn.DeliveryLeaseStore
+	attempt   int
+	expiresAt time.Time
+}
+
+func (c *threadDeliveryCoordinator) deliverOne(
 	ctx context.Context,
 	room thread.Room,
 	dlv turn.Delivery,
-	leaseStore turn.DeliveryLeaseStore,
-	leaseAttempt int,
-	leaseExpiresAt time.Time,
+	lease *deliveryLease,
 ) error {
 	if dlv.State != turn.DeliveryStatePending {
 		return nil
 	}
 
 	failAttempt := func(err error) error {
-		_ = leaseStore.ReleaseDeliveryLease(ctx, dlv.Scope, dlv.ID, leaseAttempt, err.Error())
+		if lease != nil {
+			_ = lease.store.ReleaseDeliveryLease(ctx, dlv.Scope, dlv.ID, lease.attempt, err.Error())
+		} else {
+			_ = c.store.RecordDeliveryAttemptError(ctx, dlv.Scope, dlv.ID, err.Error())
+		}
 		return err
 	}
 
@@ -302,8 +315,8 @@ func (c *threadDeliveryCoordinator) deliverOneWithLease(
 		return failAttempt(fault.New(fault.InternalFailure, fmt.Sprintf("pending delivery %q has no staged payload", dlv.ID)))
 	}
 
-	if !c.clock.Now().UTC().Before(leaseExpiresAt) {
-		_ = leaseStore.ReleaseDeliveryLease(ctx, dlv.Scope, dlv.ID, leaseAttempt, "")
+	if lease != nil && !c.clock.Now().UTC().Before(lease.expiresAt) {
+		_ = lease.store.ReleaseDeliveryLease(ctx, dlv.Scope, dlv.ID, lease.attempt, "")
 		return fault.New(fault.VersionConflict, fmt.Sprintf("delivery lease for frame %q expired before publish", dlv.FrameID))
 	}
 
@@ -313,44 +326,6 @@ func (c *threadDeliveryCoordinator) deliverOneWithLease(
 	}
 	if err := c.finishDelivery(ctx, dlv, pubRes.Seq); err != nil {
 		return failAttempt(err)
-	}
-	return nil
-}
-
-func (c *threadDeliveryCoordinator) deliverOne(ctx context.Context, room thread.Room, dlv turn.Delivery) error {
-	if dlv.State != turn.DeliveryStatePending {
-		return nil
-	}
-
-	// ALWAYS reconcile against retained room history BEFORE publishing, even
-	// when dlv.Attempts == 0 or dlv.Payload == nil.
-	seq, found, err := c.reconcileRetainedFrame(ctx, room, dlv)
-	if err != nil {
-		_ = c.store.RecordDeliveryAttemptError(ctx, dlv.Scope, dlv.ID, err.Error())
-		return err
-	}
-	if found {
-		if err := c.finishDelivery(ctx, dlv, seq); err != nil {
-			_ = c.store.RecordDeliveryAttemptError(ctx, dlv.Scope, dlv.ID, err.Error())
-			return err
-		}
-		return nil
-	}
-
-	if dlv.Payload == nil {
-		err := fault.New(fault.InternalFailure, fmt.Sprintf("pending delivery %q has no staged payload", dlv.ID))
-		_ = c.store.RecordDeliveryAttemptError(ctx, dlv.Scope, dlv.ID, err.Error())
-		return err
-	}
-
-	pubRes, err := c.bus.PublishFrame(ctx, room, *dlv.Payload)
-	if err != nil {
-		_ = c.store.RecordDeliveryAttemptError(ctx, dlv.Scope, dlv.ID, err.Error())
-		return err
-	}
-	if err := c.finishDelivery(ctx, dlv, pubRes.Seq); err != nil {
-		_ = c.store.RecordDeliveryAttemptError(ctx, dlv.Scope, dlv.ID, err.Error())
-		return err
 	}
 	return nil
 }
@@ -408,32 +383,20 @@ func verifyRetainedFrameMatchesDelivery(retained thread.Frame, dlv turn.Delivery
 		if !retainedFrameMatchesPayload(retained, *dlv.Payload) {
 			return fault.New(fault.ChangedIdempotencyContent, fmt.Sprintf("retained frame %q in room %q does not match staged delivery payload", dlv.FrameID, dlv.ThreadID))
 		}
-		if dlv.ContentSHA256 != ([32]byte{}) {
-			gotHash := turn.ComputeFrameContentHash(
-				dlv.Scope,
-				dlv.ThreadID,
-				dlv.ActorID,
-				retained.Kind,
-				retained.Mentions,
-				retained.Body,
-				retained.Refs,
-				retained.Meta,
-			)
-			if gotHash != dlv.ContentSHA256 {
-				return fault.New(fault.ChangedIdempotencyContent, fmt.Sprintf("retained frame %q in room %q does not match delivery content hash", dlv.FrameID, dlv.ThreadID))
-			}
+		if dlv.ContentSHA256 == ([32]byte{}) {
+			return nil
 		}
-		return nil
+	} else {
+		// When staged payload bytes are absent, verify both the authoritative actor
+		// identity and ComputeFrameContentHash against dlv.ContentSHA256.
+		if dlv.ContentSHA256 == ([32]byte{}) {
+			return fault.New(fault.ChangedIdempotencyContent, fmt.Sprintf("pending delivery %q has no staged payload or content hash to verify retained frame %q", dlv.ID, dlv.FrameID))
+		}
+		if !retainedFrameMatchesDeliveryActor(retained, dlv) {
+			return fault.New(fault.ChangedIdempotencyContent, fmt.Sprintf("retained frame %q in room %q has mismatched author %q for actor %q", dlv.FrameID, dlv.ThreadID, retained.Author, dlv.ActorID))
+		}
 	}
 
-	// When staged payload bytes are absent, verify both the authoritative actor
-	// identity and ComputeFrameContentHash against dlv.ContentSHA256.
-	if dlv.ContentSHA256 == ([32]byte{}) {
-		return fault.New(fault.ChangedIdempotencyContent, fmt.Sprintf("pending delivery %q has no staged payload or content hash to verify retained frame %q", dlv.ID, dlv.FrameID))
-	}
-	if !retainedFrameMatchesDeliveryActor(retained, dlv) {
-		return fault.New(fault.ChangedIdempotencyContent, fmt.Sprintf("retained frame %q in room %q has mismatched author %q for actor %q", dlv.FrameID, dlv.ThreadID, retained.Author, dlv.ActorID))
-	}
 	gotHash := turn.ComputeFrameContentHash(
 		dlv.Scope,
 		dlv.ThreadID,
