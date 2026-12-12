@@ -173,11 +173,12 @@ func (gateway *Gateway) Invoke(ctx context.Context, invocation Invocation) (api.
 		}
 		defer func() {
 			if upstreamDispatched {
-				budgetHold.Reconcile()
+				budgetHold.EndDispatch()
 			} else {
 				budgetHold.Release()
 			}
 		}()
+		current.hold = budgetHold
 	}
 	credential, err := gateway.resolveSecret(ctx, scope, model.SecretName)
 	if err != nil {
@@ -198,6 +199,7 @@ func (gateway *Gateway) Invoke(ctx context.Context, invocation Invocation) (api.
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, model.Timeout)
+	defer budgetHold.Watch(callCtx, gateway.deps.Store, cancel)()
 	defer cancel()
 	request, err := http.NewRequestWithContext(callCtx, http.MethodPost, model.Endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -295,6 +297,7 @@ func (gateway *Gateway) authenticate(ctx context.Context, credential string) (au
 // admitted execution context is populated only for an execution principal and
 // is the sole source of the execution permission; the caller never supplies it.
 type caller struct {
+	hold      *BudgetHold
 	principal authorize.Principal
 	admitted  authorize.AdmittedExecution
 	execution bool
@@ -616,7 +619,7 @@ func (gateway *Gateway) settle(
 	if err := conformUnit(unit, UsageTable); err != nil {
 		return fault.Wrap(fault.InternalFailure, "model usage unit does not conform to the frozen schema", err)
 	}
-	if _, err := gateway.deps.Store.Execute(context.WithoutCancel(ctx), scope, unit); err != nil {
+	if err := current.hold.Settle(context.WithoutCancel(ctx), gateway.deps.Store, record); err != nil {
 		return fault.Wrap(fault.InternalFailure, "model usage could not be persisted", err)
 	}
 	return nil

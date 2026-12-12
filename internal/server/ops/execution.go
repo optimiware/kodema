@@ -103,7 +103,7 @@ func executionHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Executions.Cancel(ctx, execution.CancelCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Executions.Cancel, execution.CancelCommand{
 				Actor:                    call.Principal,
 				Scope:                    call.Scope,
 				ExecutionID:              id.ExecutionID(request.ExecutionID),
@@ -125,7 +125,7 @@ func executionHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Executions.StageOutputs(ctx, execution.OutputsCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Executions.StageOutputs, execution.OutputsCommand{
 				Actor:                    call.Principal,
 				Scope:                    call.Scope,
 				ExecutionID:              id.ExecutionID(request.ExecutionID),

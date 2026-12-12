@@ -134,7 +134,7 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Tasks.Edit(ctx, thread.EditCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Edit, thread.EditCommand{
 				Actor:                  call.Principal,
 				Scope:                  call.Scope,
 				ThreadID:               id.ThreadID(request.ThreadID),
@@ -167,7 +167,7 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Tasks.Edit(ctx, thread.EditCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Edit, thread.EditCommand{
 				Actor:                  call.Principal,
 				Scope:                  call.Scope,
 				ThreadID:               id.ThreadID(request.ThreadID),
@@ -202,7 +202,7 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Tasks.Edit(ctx, thread.EditCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Edit, thread.EditCommand{
 				Actor:                    call.Principal,
 				Scope:                    call.Scope,
 				ThreadID:                 id.ThreadID(request.ThreadID),
@@ -227,7 +227,7 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Tasks.Start(ctx, thread.StartCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Start, thread.StartCommand{
 				Actor:                    call.Principal,
 				Scope:                    call.Scope,
 				ThreadID:                 id.ThreadID(request.ThreadID),
@@ -255,7 +255,7 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Tasks.Restart(ctx, thread.RestartCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Restart, thread.RestartCommand{
 				Actor:                    call.Principal,
 				Scope:                    call.Scope,
 				ThreadID:                 id.ThreadID(request.ThreadID),
@@ -289,7 +289,7 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Tasks.Ask(ctx, thread.AskCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Ask, thread.AskCommand{
 				Actor:                    call.Principal,
 				Scope:                    call.Scope,
 				ThreadID:                 id.ThreadID(request.ThreadID),
@@ -325,7 +325,7 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				if err != nil {
 					return api.Result{}, err
 				}
-				if current.Question != nil {
+				if current.Question != nil && current.LifecycleVersion == committed.LifecycleVersion {
 					result.QuestionID = string(current.Question.ID)
 				}
 			}
@@ -340,7 +340,7 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Tasks.Reply(ctx, thread.ReplyCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Reply, thread.ReplyCommand{
 				Actor:                    call.Principal,
 				Scope:                    call.Scope,
 				ThreadID:                 id.ThreadID(request.ThreadID),
@@ -369,7 +369,7 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Tasks.Cancel(ctx, thread.CancelCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Cancel, thread.CancelCommand{
 				Actor:                    call.Principal,
 				Scope:                    call.Scope,
 				ThreadID:                 id.ThreadID(request.ThreadID),
@@ -391,7 +391,7 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Tasks.Complete(ctx, thread.CompleteCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Complete, thread.CompleteCommand{
 				Actor:                    call.Principal,
 				Scope:                    call.Scope,
 				ThreadID:                 id.ThreadID(request.ThreadID),
@@ -553,7 +553,7 @@ func createTask(ctx context.Context, deps Dependencies, call ops.AuthorizedCall,
 		if err != nil {
 			return api.Result{}, err
 		}
-		committed, err := deps.Tasks.Create(ctx, thread.CreateCommand{
+		committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Create, thread.CreateCommand{
 			Actor:           call.Principal,
 			Scope:           call.Scope,
 			ParentID:        id.ThreadID(request.ParentID),
@@ -584,7 +584,7 @@ func createTask(ctx context.Context, deps Dependencies, call ops.AuthorizedCall,
 	if err != nil {
 		return api.Result{}, err
 	}
-	committed, err := deps.Tasks.Create(ctx, thread.CreateCommand{
+	committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Create, thread.CreateCommand{
 		Actor:       call.Principal,
 		Scope:       call.Scope,
 		ParentID:    id.ThreadID(request.ParentID),

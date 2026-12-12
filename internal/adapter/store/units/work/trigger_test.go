@@ -552,6 +552,37 @@ func TestTriggerSelectInsertsIncompleteReceipt(t *testing.T) {
 	}
 }
 
+func TestFrozenPushDoesNotBlockLaneAfterTopicCancellation(t *testing.T) {
+	f := newFixture(t)
+	scope := testScope()
+	f.seedPushEnvironment(t, scope)
+	f.seedTaskRow(t, scope, "topic", "open", "", 1)
+	record := f.receiptFor(scope, startOperationName, selectionCallerKey(testPipeline, testEvent), contentHashA)
+	selectUnit := f.selectUnit(scope, testPipeline, testEvent, "binding-1", record)
+	selectUnit.Selection.ThreadID = "topic"
+	if _, err := f.triggers.Select(t.Context(), selectUnit); err != nil {
+		t.Fatal(err)
+	}
+	start := f.triggerStartUnit(scope, testPipeline, testEvent, "binding-1", record, "execution-1", trigger.StatusSelected, 1, 1)
+	start.Selection = selectUnit.Selection
+	f.updateTask(t, scope, "topic", 1, map[string]any{"state": "waiting", "lifecycle_version": int64(2)})
+	_, err := f.triggers.Start(t.Context(), start)
+	mustClass(t, err, fault.DependencyUnavailable)
+
+	f.updateTask(t, scope, "topic", 2, map[string]any{"state": "cancelled", "lifecycle_version": int64(3)})
+	result, err := f.triggers.Start(t.Context(), start)
+	if err != nil || result.Status != trigger.StatusRefused {
+		t.Fatalf("cancelled topic start = (%+v, %v); want permanent refusal", result, err)
+	}
+	stored, found, err := f.triggers.Lookup(t.Context(), scope, testPipeline, testEvent)
+	if err != nil || !found || stored.Status != trigger.StatusRefused || stored.ExecutionID != "" {
+		t.Fatalf("frozen push still unresolved: (%+v, %v, %v)", stored, found, err)
+	}
+	if events := f.store.Events(scope); len(events) != 1 || events[0].Envelope.Type != event.TypePipelineStartRefused {
+		t.Fatalf("want one refusal event, got %+v", events)
+	}
+}
+
 func TestTriggerStartCompletesReceiptAndReplays(t *testing.T) {
 	fixture := newFixture(t)
 	scope := testScope()

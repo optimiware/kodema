@@ -59,6 +59,22 @@ func assertCanonicalSubject(t *testing.T, subject api.Subject, resourceID, ref, 
 	}
 }
 
+func TestProtectedUpdateRequiresReportableApprovalBeforeEffect(t *testing.T) {
+	f := newFixture(t)
+	script := executionScript("exe-1")
+	script.matchedRequest = "" // Older verifier: approved but no request identity.
+	f.verifier.script(testCredential, script)
+	f.executor.setAncestor("shop/web", testBase, testCandidate, true)
+	f.executor.setRef("shop/web", testRef, testBase)
+
+	if _, err := f.service.Update(t.Context(), f.updateRequest()); err == nil {
+		t.Fatal("accepted a protected update without a decision or matched request")
+	}
+	if f.executor.updateRefCount() != 0 || len(f.verifier.reportRequests()) != 0 {
+		t.Fatal("unreportable approval reached ref mutation or reporting")
+	}
+}
+
 // TestUpdateVerifiesCanonicalSubjectBeforeEffect pins the receive sequence for
 // one successful push: verify the exact `git.ref.update` subject, persist the
 // intent with the stable source/verification IDs, compare-and-swap the ref,

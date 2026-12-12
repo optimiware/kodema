@@ -36,7 +36,9 @@ func eventHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			// would widen the observation to a tenant-wide event.
 			publisher := call.Principal
 			publisher.Scope = call.Scope
-			committed, err := deps.Events.Publish(ctx, publisher, attempt)
+			committed, err := recordedCommand(ctx, deps, call, attempt.Content, func(ctx context.Context, attempt event.PublishAttempt) (event.IngressResult, error) {
+				return deps.Events.Publish(ctx, publisher, attempt)
+			}, attempt)
 			if err != nil {
 				return api.Result{}, err
 			}

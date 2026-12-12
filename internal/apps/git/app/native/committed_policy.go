@@ -360,6 +360,7 @@ func (policy *CommittedPolicy) committedConfig(ctx context.Context, commit strin
 	if err != nil {
 		return git.Config{}, fmt.Errorf("trusted admin policy %s in commit %s: %w", CommittedPolicyFile, commit, err)
 	}
+	config.Revision = commit
 	return config, nil
 }
 

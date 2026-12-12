@@ -146,6 +146,7 @@ type llmProxyHandler struct {
 // and deadline for one authorized LLM proxy call (either workload kodex. or
 // attributed service kodsvc.).
 type admittedLLMCaller struct {
+	hold        *gateway.BudgetHold
 	Principal   identity.Principal
 	ThreadID    id.ThreadID
 	ExecutionID id.ExecutionID
@@ -448,12 +449,13 @@ func (handler *llmProxyHandler) ServeHTTP(writer http.ResponseWriter, request *h
 				return
 			}
 			defer func() {
-				if upstreamDispatched {
-					budgetHold.Reconcile()
-				} else {
+				if !upstreamDispatched {
 					budgetHold.Release()
+				} else {
+					budgetHold.EndDispatch()
 				}
 			}()
+			admitted.hold = budgetHold
 		}
 		body = ensureOpenAIStreamIncludeUsage(upstreamPath, body)
 	}
@@ -479,6 +481,7 @@ func (handler *llmProxyHandler) ServeHTTP(writer http.ResponseWriter, request *h
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, remaining)
+	defer budgetHold.Watch(callCtx, handler.store, cancel)()
 	var stopWatch func()
 	switch {
 	case admitted.TurnMode:
@@ -821,13 +824,9 @@ func (handler *llmProxyHandler) recordUsage(
 		Usage:         usage,
 		At:            now,
 	}
-	unit, err := record.Unit()
-	if err != nil {
-		return
-	}
 	usageCtx, cancelUsage := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelUsage()
-	_, _ = handler.store.Execute(usageCtx, scope, unit)
+	_ = admitted.hold.Settle(usageCtx, handler.store, record)
 }
 
 func (handler *llmProxyHandler) authenticateAndAuthorize(

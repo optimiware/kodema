@@ -4,29 +4,17 @@
 
 ## 1. Test levels and gates
 
-| Level | Allowed proof | First phase |
+| Level | Allowed proof | Environment |
 |---|---|---|
-| U0 | Format/vet, compile, imports, ownership, contract hashes, static fixture and Markdown/JSON/config checks | F01 onward |
-| U1 | Pure rules, deterministic fakes, temp filesystem, in-process transport messages, fuzz seed/property cases | Kernel/package work |
-| U2 | Race detector and deterministic concurrent port/transaction schedules | Kernel/package work |
-| R1 | Real PostgreSQL/NATS/Process/Podman/Git/OIDC/registry/KMS component contracts | **After G2** |
-| R2 | Composed Shell/Kernel/public clients, cross-boundary races and outages | **After G2** |
-| A1 | End-to-end product ACs and optional-capability independence | After G3 |
-| O1 | Production isolation, provider qualification, resilience, restore/retention objectives | After G3 |
+| U0 | Format/vet, compile, imports, ownership, contract hashes, static fixture and Markdown/JSON/config checks | Checkout |
+| U1 | Pure rules, deterministic fakes, temp filesystem, in-process transport messages, fuzz seed/property cases | Hermetic |
+| U2 | Race detector and deterministic concurrent port/transaction schedules | Hermetic |
+| R1 | Real PostgreSQL/NATS/Process/Podman/Git/OIDC/registry/KMS component contracts | Actual adapter dependency |
+| R2 | Composed Control Plane, Engine and public clients, cross-boundary races and outages | Integration installation |
+| A1 | End-to-end product ACs and optional-capability independence | Installed product |
+| O1 | Production isolation, provider qualification, resilience, restore/retention objectives | Qualified deployment |
 
-Before G2, tests do not launch processes/containers or contact external services. Fake `RoundTripper`, SDK interfaces, SQL seam and request recorders are permitted; socket-backed stacks and real databases are not. Testing pure helper packages within a capability is still a unit test. A Kernel assembled entirely through deterministic injected fakes is the G1 unit subject.
-
-Before F01 creates the Go module, this repository ships no product code and no development harness. Documentation/configuration changes are verified with static Markdown link, JSON parse, task-DAG and configuration checks; a transient ignored checker may be used as evidence but is not committed source. F01 introduces the normal Go module and the `go` baseline; it does not rebuild the former harness.
-
-Test commands are introduced by F01; planned baseline:
-
-```sh
-go vet ./...
-go test ./...
-go test -race ./internal/engine/...
-```
-
-Run targeted package commands per card while building. G1/G2 run full applicable U0/U1 and affected U2 on the exact assembled source revision. Integration tests live in explicit later-phase packages/build tags so ordinary unit commands remain hermetic. No skipped future acceptance test is counted as evidence.
+Use `make docs-check` for documentation links and anchors, `make openapi-check` for generated schema drift and `make check` for the full local baseline. The [infrastructure suite](../runbooks/unified-test-suite.md) runs real dependencies separately. A deterministic fake can demonstrate a bad schedule, but cannot qualify PostgreSQL isolation, container behavior or a cloud deployment.
 
 ## 2. Required fixtures
 
@@ -64,15 +52,27 @@ Every AC requires both its local cases and the later real proof.
 | 17 Handoffs | S-HANDOFF, checkpoint restoration; P06/P24/P25 | I04, I06 atomic reply/queue, stop ordering, missing refs |
 | 18 Task progress | S-PROGRESS/EDIT; P06/P12/P13 | I04 old-event immunity and operator retry history |
 | 19 Authorization/verification | Operation matrix, exact matching, secrecy; P03/P21 | I03, I05, Q02 local/remote parity and fresh revocation |
-| 20 Userland Git | Import boundary, rules, journal/retention; P23 | I03, I05, Q03 real journal replay/retention/restore (there is no Userland HTTP commit-retention discovery; Shell-managed `refs/kodema/keep/<sha>` enforces retention) |
+| 20 Independent Git | Import boundary, rules, journal/retention; P23 | I03, I05, Q03 real journal replay/retention/restore, including `refs/kodema/keep/<sha>` |
+| 21 Installed thread workflow | Thread materialization, stage transition, restart and cursor cases | [TestE2E_AC21V06Capabilities](../../test/e2e/ac_v06_test.go): discovery, files, multi-stage handoff, supersession and SSE resume |
+
+### Cross-operation scenarios
+
+These are **required target cases**, not a list of passing tests. The [portable suite inventory](../../test/suite/selection.go) names existing proofs. An AC number alone does not establish coverage of every interleaving below.
+
+| Invariant · AC | Schedule | Required observation | Proof |
+|---|---|---|---|
+| [THR-01](06-shell-lifecycles.md#thr-01) · 17, 18, 21 | Alice starts a writer for `shop/web`. Bob inspects `shop/docs` in a parallel reader. Ask, then reply before and after writer stop. Vary when the reader finishes. | One fresh writer for `shop/web` under Alice's authority; no early dispatch. Revoking Alice before reply leaves the question open. Editing the definition cannot redirect it. | U2 + R2 |
+| [ADM-01](03-admission.md#adm-01) · 2, 18 | Admit `settles_thread: false` with a true start override; reverse both. Restart the controller and exercise a handoff. | Inspection, recovery and completion agree with the override. Contradictory YAML aliases fail before admission. Repeat with historical snapshots. | U1 + R2 |
+| [CMD-01](04-persistence.md#cmd-01) · 3 | Lose a successful REST `thread.start` response. Add a required input to the pipeline, take the registry offline, retry the original command through MCP. | Same execution ID, no registry call, second execution or duplicate event. A changed target conflicts; a revoked caller cannot obtain the result. Race two first submissions too. | U2 + R2 |
+| [EVT-01](08-operations-events.md#evt-01) · 14, 15, 21 | Hold transaction A open after event allocation. Let B attempt to commit. Read, finish A, then resume via `Last-Event-ID`. Repeat with rollback, filtering and NATS down. | Either B cannot overtake A or replay positions reflect visibility. Combined pages contain each matching committed fact once, no rolled-back fact and no late gap. Use barriers, not sleeps. | R1 PostgreSQL + R2 SSE |
+| [BUD-01](07-runtime-secrets.md#bud-01) · 10 | Two replicas request unestimated calls against 1,500 thread tokens. Hold the first stream past its lease; cancel after dispatch without a usage trailer. | Only one 1,024-token hold fits; refused call never reaches provider. No free window on lease expiry or double charge on late usage. Also test exact fit, cost rounding and missing pricing. | U2 + R2 with PostgreSQL and a controlled provider |
+| [GIT-01](09-userland.md#git-01) · 5, 19, 20 | Review and test `B→C`. Advance the target to `B′`. Integrate permitted disjoint `B′→C′`; crash after ref mutation before reporting. | One accepted report links both pairs and verifications; no second push, no claim that `C′` passed tests of `C`. Refuse an expired ID, ended service assignment or missing write grant on a new attempt. | R2 with real Git |
+| [TRG-01](08-operations-events.md#trg-01) · 14 | Stall tenant A's registry and submit B's healthy push. Grow the completed event history and repeat. | B starts while A is still deferred. A recovers once with its frozen selection. Record rows examined per pass, query count and time to admission. | R2 |
+| [OPS-01](10-production.md#ops-01) · 7, 20 | Restore PostgreSQL from before a protected push and revocation, with a newer Git journal. | No repeat push or reuse of uncertain authority. Prove reconciliation and resumed service, or report dispatch still fenced and the drill unsuccessful. | O1 |
 
 ## 4. Evidence and gate validity
 
-Record task ID, source/base SHA, contract revisions, environment/toolchain, exact commands/exit codes, relevant test names, findings, and deferred real proofs. No wall-clock date or narrative “tests pass” substitutes for a revision.
-
-Contract or implementation changes invalidate affected evidence. G2 is evaluated on one source revision containing all functional packages; package-only green branches are insufficient. The gate runs unit/static checks, not system assembly. A missing operation, placeholder implementation, unsupported stub on a required path, skipped invariant, or unreviewed contract change blocks G2.
-
-After G2, a discovered package defect goes back to its owning card, gets a failing unit reproducer where feasible, and refreshes affected unit and integration evidence. Integration cannot create an unplanned subsystem under the label “glue.”
+For each claim record the invariant and AC, source revision, test name, level, environment/toolchain, exact command and exit status, observed result and remaining proof. Mark each required level **passed**, **failed** or **unverified**. Missing or skipped tests are unverified. Contract or implementation changes invalidate affected evidence. Keep earlier results tied to their original revisions.
 
 ## 5. Efficiency
 

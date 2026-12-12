@@ -348,8 +348,8 @@ func TestLLMProxyTurnAttributionFencingBudgetsAndHeaderStripping(t *testing.T) {
 			SecretName: llmProxyTestOpenAISecretName,
 		}},
 		Budgets: gateway.BudgetConfig{
-			DefaultTurn:   gateway.BudgetLimits{MaxTokens: 100},
-			DefaultThread: gateway.BudgetLimits{MaxTokens: 500},
+			DefaultTurn:   gateway.BudgetLimits{MaxTokens: 1024},
+			DefaultThread: gateway.BudgetLimits{MaxTokens: 2048},
 		},
 		SecretRules: []secret.NameRule{{
 			Scope: scope,

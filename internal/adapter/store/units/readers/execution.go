@@ -50,9 +50,15 @@ func (reader *ExecutionReader) Get(ctx context.Context, scope tenancy.Scope, exe
 		return thread.ExecutionView{}, err
 	}
 	return thread.ExecutionView{
-		ID:      execution.ID,
-		Version: execution.Version,
-		State:   execution.State,
+		Selection: &thread.Continuation{
+			PipelineID: admitted.PipelineID, Hash: admitted.Snapshot.YAMLSHA256,
+			Inputs: admitted.Snapshot.Inputs, Initiator: admitted.StartedBy,
+			CompletesThread: admitted.Snapshot.CompletesThread,
+		},
+		ReadOnly: !admitted.Snapshot.WritesWorkRefEnabled(),
+		ID:       execution.ID,
+		Version:  execution.Version,
+		State:    execution.State,
 		// The execution store owns the one persisted stop-evidence derivation,
 		// so the task service's dispatch decision and the Shell predecessor
 		// barrier used by queued discovery and activation cannot drift.

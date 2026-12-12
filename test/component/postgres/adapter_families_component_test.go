@@ -497,6 +497,66 @@ func TestInboxAdapterOnPostgreSQL(t *testing.T) {
 	}
 }
 
+type measuredTriggerScan struct {
+	store.Controller
+	queries, rows int
+}
+
+func (s *measuredTriggerScan) Scan(ctx context.Context, scan store.ControllerScan) (store.QueryPage, error) {
+	s.queries++
+	page, err := s.Controller.Scan(ctx, scan)
+	s.rows += len(page.Rows)
+	return page, err
+}
+
+func TestTriggerQueueAcrossCompletedHistoryOnPostgreSQL(t *testing.T) {
+	ctx := t.Context()
+	shard, scoped := adapterScoped(t)
+	now := pgtest.FixtureTime
+	scans := &measuredTriggerScan{Controller: adapterController(t, shard)}
+	q, err := work.NewTriggers(scoped, scoped, scans, func() time.Time { return now }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Bulk seed the same terminal projection as Complete. No cursor or
+	// per-row marker checks should be needed to reach the two new pushes.
+	_, err = pgtest.ExecSQL(ctx, shard.Admin(), `INSERT INTO events(id,tenant_id,project_id,type,subject_id,subject_version,source_kind,source_principal,at,publish_state,trigger_due,trigger_blockers)
+		SELECT 'old-'||n,'tenant-1','project-1','execution.queued','work',1,'shell','principal-1',now(),'published',9223372036854775807,'[]'::jsonb FROM generate_series(1,2000)n`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"push-1", "push-2"} {
+		_, err = pgtest.ExecSQL(ctx, shard.Admin(), `INSERT INTO events(id,tenant_id,project_id,type,report_type,subject_id,subject_version,source_kind,source_principal,at,publish_state,data) VALUES($1,'tenant-1','project-1','resource.verified','git.ref.updated','repo-1',1,'service','git',now(),'pending',convert_to('{"resource":"repo-1","ref":"refs/heads/main","operation":"git.ref.update","candidate":"new"}','UTF8'))`, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	rows, err := q.Pending(ctx, 0, 4)
+	if err != nil || len(rows) != 2 || scans.queries != 2 || scans.rows != 2 {
+		t.Fatalf("scan %+v: %v %v", scans, rows, err)
+	}
+	t.Logf("completed history=2000 discovery queries=%d returned rows=%d elapsed=%v", scans.queries, scans.rows, time.Since(start))
+	if err := q.Defer(ctx, rows[0], []pipeline.PipelineID{"slow"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []pipeline.PipelineID{"slow", "independent"} {
+		blocked, err := q.Blocked(ctx, rows[1], "refs/heads/main", p)
+		if err != nil || blocked != (p == "slow") {
+			t.Fatalf("%s: blocked=%v err=%v", p, blocked, err)
+		}
+	}
+	fresh, err := q.Pending(ctx, 0, 1)
+	if err != nil || len(fresh) != 1 || fresh[0].Event.ID != "push-2" {
+		t.Fatalf("deferred head blocked fresh work: %v %v", fresh, err)
+	}
+	now = now.Add(2 * time.Second)
+	retry, err := q.Pending(ctx, 0, 1)
+	if err != nil || len(retry) != 1 || retry[0].Event.ID != "push-1" {
+		t.Fatalf("retry lost: %v %v", retry, err)
+	}
+}
+
 func TestTriggersAdapterOnPostgreSQL(t *testing.T) {
 	ctx := context.Background()
 	shard, scoped := adapterScoped(t)
@@ -625,7 +685,13 @@ func TestTriggersAdapterOnPostgreSQL(t *testing.T) {
 		"id": "event-1", "tenant_id": "tenant-1", "project_id": "project-1",
 		"consumer": "trigger", "completed_at": pgtest.FixtureTime, "version": int64(1),
 	})
-	completeObserver.Finish(map[string]int{"event_consumptions": 1})
+	shard.RequireGoldenRow(t, ctx, scopedDB(t, shard), scope, "events", map[string]any{"id": "event-1"}, map[string]any{
+		"id": "event-1", "tenant_id": "tenant-1", "project_id": "project-1", "type": "execution.queued", "report_type": pgtest.NullValue,
+		"subject_id": "subject-1", "subject_version": int64(1), "source_kind": "shell", "source_principal": "principal-1",
+		"correlation_id": pgtest.NullValue, "causation_id": pgtest.NullValue, "at": pgtest.FixtureTime, "data": pgtest.NullValue,
+		"publish_state": "pending", "publish_sequence": int64(1), "trigger_due": int64(1<<63 - 1), "trigger_blockers": pgtest.GoldenJSONOf([]string{}),
+	})
+	completeObserver.Finish(map[string]int{"event_consumptions": 1, "events": 1})
 	// A consumed event is not offered again; a wrong sequence is refused and
 	// leaves no marker.
 	remaining, err := adapter.Pending(ctx, 0, 10)

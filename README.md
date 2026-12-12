@@ -43,14 +43,14 @@ shape:
   plain Kubernetes Job, so capacity is your cluster's, and work that waits for
   a person holds a volume and no CPU.
 - **People where you choose.** A pipeline can ask a role for a decision. The
-  Git service refuses a push to a protected branch without a passed review of
-  that exact commit.
+  Git service checks the reviewed base and candidate before a protected push.
+  A branch may also allow [verified disjoint rebases](KODEMA.md#git-access-rules).
 - **Yours.** Apache-2.0, written in Go, self-hosted. Your code, pipelines and
   decisions stay in your cluster and your database.
 
 > A pipeline is an ordered list of actions; an action runs a container or
-> requests an answer; an execution runs a pipeline once; a task is a
-> conversation that starts executions.
+> requests an answer; an execution runs a pipeline once. A thread links the
+> conversation, read-only agent turns and governed executions.
 
 ## One contract for every harness
 
@@ -60,11 +60,11 @@ container action is given the same things:
 | A harness needs | Kodema provides |
 |---|---|
 | The code | `/workspace`, shared by the actions of one execution and kept across approval waits, plus optional non-authoritative named dependency caches (`caches: [...]`) mounted at `/kodema/cache/<name>` per project. |
-| The task | `/kodema/thread/` (`title`, `description`, `metadata.json`, `spec.json`), `/kodema/thread.json` (shared task conversation updated via `kodema thread comment`, `kodema thread prompt`, `kodema thread chat`, and automatic KV transcript write-back), inputs (including optional defaults and `expected_base: auto`) and earlier outputs as files, plus the project-scoped immutable KV store (`kodema kv put` / `kodema kv get`, `kv:sha256:...`, up to 16 MiB) for large specs, plans, and review reports. |
+| The task | `/kodema/thread/` (`title`, `description`, `metadata.json`, `spec.json`) and `/kodema/thread.json` (bounded handoff and message snapshot at admission), inputs (including optional defaults and `expected_base: auto`) and earlier outputs as files, plus the project-scoped immutable KV store (`kodema kv put` / `kodema kv get`, `kv:sha256:...`, up to 16 MiB) for large specs, plans, and review reports. |
 | An identity | `/kodema/secrets/KODEMA_TOKEN`, an execution credential that is renewed automatically during long runs and revoked while the execution waits for a decision or ends. |
 | Tools & scripts | `/kodema/bin/kodema` on `PATH` (`step`, `harness exec`, `kv`, `sandbox serve`, `docs`, `context`, `output push`, `git credential`), plus immutable Git-backed `scripts:` mounts projected read-only at `/kodema/scripts` on `PATH` (SHA-pinned at admission). Git authenticates as the execution automatically when the workload Git endpoint is configured. |
 | A model | The native credential-injecting LLM proxy (`/llm/<provider>/*`, supporting `Authorization`, `x-api-key`, and `x-goog-api-key`) with live token/USD budgets (`budget: {max_tokens, max_cost_usd}`). Wrap any harness with `kodema harness exec -- <cmd>` for rotation-safe loopback proxying and zero CA boilerplate; provider keys stay in the control plane. |
-| A person | Planned `request` gates (`pass`, `revise`, or `fail`, minting immutable cross-execution Decision IDs on `pass`), unplanned `thread.ask` / `thread.reply` conversation handoffs across fresh executions, and live shared task threads (`kodema thread prompt` / `kodema thread chat`). |
+| A person | Planned `request` gates (`pass`, `revise`, or `fail`; only human-role passes mint approval IDs), unplanned `thread.ask` / `thread.reply` handoffs, and shared threads (`kodema thread prompt` / `kodema thread chat`). |
 
 Compose pipelines from plain container/request actions, built-in `kodema step` helpers, Git-backed `scripts:` mounts, and compile-time `uses:` templates (built-in `kodema/*@v1`, local `./`, and tenant Git `git://<repo>/<path>@<ref>`):
 

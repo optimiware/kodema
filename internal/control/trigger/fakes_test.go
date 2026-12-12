@@ -650,7 +650,7 @@ func join(values []string) string {
 	return out
 }
 
-func newProcessor(t *testing.T, events *fakeEvents, candidates *fakeCandidates, selections *fakeSelections, admission *fakeAdmission, start *fakeStart, completion *fakeCompletion) *trigger.Processor {
+func newProcessor(t *testing.T, events trigger.EventReader, candidates *fakeCandidates, selections *fakeSelections, admission *fakeAdmission, start *fakeStart, completion *fakeCompletion) *trigger.Processor {
 	t.Helper()
 	processor, err := trigger.NewProcessor(trigger.ProcessorConfig{
 		Events:         events,

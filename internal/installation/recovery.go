@@ -7,6 +7,7 @@ package installation
 
 import (
 	"context"
+	"slices"
 
 	"github.com/optimiware/kodema/internal/fault"
 )
@@ -42,6 +43,8 @@ type ReconcileResult struct {
 
 // Recovery drives backup and restore over injected ports.
 type Recovery struct {
+	Git      GitRecoveryObserver
+	Reset    AuthorityReset
 	Backup   BackupPort
 	Restore  RestorePort
 	Fence    FencePort
@@ -145,6 +148,11 @@ func (recovery Recovery) RunRestore(ctx context.Context, identity BackupIdentity
 	}
 	if !reconcile.Reconciled || len(reconcile.Unresolved) > 0 {
 		return RestoreResult{}, fault.New(fault.UncertainExternalEffect, "reconciliation left unresolved external effects; dispatch stays blocked")
+	}
+	if recovery.Git != nil || slices.Contains(reconcile.Services, "git") {
+		if err := recovery.reconcileGit(ctx, identity); err != nil {
+			return RestoreResult{}, err
+		}
 	}
 
 	if err := recovery.Dispatch.EnableDispatch(ctx); err != nil {

@@ -282,8 +282,14 @@ func TestSettlementIgnoresOlderExecutionSuccess(t *testing.T) {
 	// actually been started. Without this the subsequent start-count snapshot
 	// can precede the predecessor's own late Start and misattribute it to the
 	// replacement.
-	awaitExecutionState(t, handler, token, started.ExecutionID, "running", "predecessor")
+	running := awaitExecutionState(t, handler, token, started.ExecutionID, "running", "predecessor")
 	awaitStartedExecution(t, runtimeAdapter, olderID, "predecessor")
+	// Start returns before the first running observation is durable. Wait
+	// for that version change so it cannot legitimately race the restart.
+	eventually(t, settlementWait, func() bool {
+		row, err := app.settlement.executions.Read(t.Context(), "actions", running.Actions[0].ActionID)
+		return err == nil && row.Values["observation"] != nil
+	})
 
 	// The two admissions carry distinct creation instants so this test stays
 	// on the ordinary ordering path; the same-instant order is covered by the

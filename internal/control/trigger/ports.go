@@ -25,8 +25,8 @@ type SelectPort interface {
 }
 
 // EventReader reads committed accepted event rows from the Shell event table in
-// durable sequence order. The zero sequence means "from the beginning"; the
-// processor always rescans from zero so a committed row can never be skipped.
+// durable sequence order within the bounded due set. The processor supplies
+// a zero lower bound so no late commit can fall behind a cached cursor.
 //
 // Pending is the one deliberately cross-scope read of the domain: the trigger
 // processor scans accepted events for every project, so implementations run it

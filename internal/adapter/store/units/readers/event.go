@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/optimiware/kodema/internal/adapter/store/units/eventcursor"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/store"
@@ -31,6 +32,10 @@ func NewCursorReader(scanner store.Scanner) (*CursorReader, error) {
 }
 
 var _ event.CursorPort = (*CursorReader)(nil)
+
+func (reader *CursorReader) Checkpoint(ctx context.Context, scope tenancy.Scope, sequence uint64) error {
+	return eventcursor.Check(ctx, reader.scanner, scope, sequence)
+}
 
 // Cursor returns the latest committed event-table sequence for one scope. An
 // empty stream is sequence zero.

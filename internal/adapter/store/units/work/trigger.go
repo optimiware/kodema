@@ -3,6 +3,7 @@ package work
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -26,83 +27,74 @@ import (
 // "<pipeline>/<event>".
 const startOperationName = "pipeline.start"
 
-// Pending reads committed event rows across every scope in durable sequence
-// order under the controller's read authority. The zero cursor means "from the
-// beginning"; the processor always rescans from zero so a committed row can
-// never be skipped. The returned scope travels with each row.
-//
-// Pending returns only events that have no durable trigger completion marker:
-// the trigger processor always asks from sequence zero and relies on the reader
-// to skip events it already settled, so returning the completed prefix would
-// stall every event past the first batch forever. The event table is scanned in
-// sequence order and the marker of each row is read in that row's own scope;
-// scanning continues until limit unconsumed rows are collected or the table is
-// exhausted, keeping the pass bounded while still returning a late
-// lower-sequence unconsumed row.
+// Pending scans the indexed due set, not a high-water mark or completed
+// history. Reserve room for both retries and arrivals when both are busy.
 func (adapter *Triggers) Pending(ctx context.Context, after event.Sequence, limit int) ([]event.PendingEvent, error) {
 	if limit <= 0 || limit > store.MaxQueryLimit {
 		limit = store.MaxQueryLimit
 	}
 	pending := make([]event.PendingEvent, 0, limit)
-	cursor := int64(after)
-	for len(pending) < limit {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	now := adapter.clock().UnixMilli()
+	for _, retry := range []bool{true, false} {
+		n := limit - len(pending)
+		if n == 0 {
+			break
+		}
+		due := store.RangeFilter{Column: "trigger_due", Before: int64(1)}
+		if retry {
+			n = (limit + 1) / 2
+			due = store.RangeFilter{Column: "trigger_due", After: int64(0), Before: now + 1}
 		}
 		page, err := adapter.controller.Scan(ctx, store.ControllerScan{
 			Table:   "events",
-			Range:   []store.RangeFilter{{Column: "publish_sequence", After: cursor}},
-			OrderBy: []store.Order{{Column: "publish_sequence"}},
-			Limit:   limit})
+			Range:   []store.RangeFilter{due, {Column: "publish_sequence", After: int64(after)}},
+			OrderBy: []store.Order{{Column: "trigger_due"}, {Column: "publish_sequence"}},
+			Limit:   n})
 		if err != nil {
 			return nil, err
 		}
-		if len(page.Rows) == 0 {
-			return pending, nil
-		}
 		for _, row := range page.Rows {
-			sequence := event.Sequence(versionValue(row, "publish_sequence"))
-			cursor = int64(sequence)
-			consumed, err := adapter.eventConsumed(ctx, row, sequence)
-			if err != nil {
-				return nil, err
-			}
-			if consumed {
-				continue
-			}
 			entry, err := pendingEvent(row)
 			if err != nil {
 				return nil, err
 			}
 			pending = append(pending, entry)
-			if len(pending) == limit {
-				return pending, nil
-			}
-		}
-		if !page.HasMore {
-			return pending, nil
 		}
 	}
+	sort.Slice(pending, func(i, j int) bool { return pending[i].Sequence < pending[j].Sequence })
 	return pending, nil
 }
 
-// eventConsumed reports whether one event row already has the trigger
-// completion marker. The marker lives in the event's own scope, so it is read
-// through the scoped executor rather than the controller seam (which may read
-// only the event table). A missing marker means the event is unconsumed.
-func (adapter *Triggers) eventConsumed(ctx context.Context, row store.Row, sequence event.Sequence) (bool, error) {
-	scope := tenancy.Scope{
-		TenantID:  id.TenantID(textValue(row, "tenant_id")),
-		ProjectID: id.ProjectID(textValue(row, "project_id")),
-	}
-	marker, err := adapter.executor.Read(ctx, scope, store.EventConsumptionsTable, textValue(row, "id"))
+func (adapter *Triggers) Blocked(ctx context.Context, row event.PendingEvent, ref string, pipelineID pipeline.PipelineID) (bool, error) {
+	page, err := adapter.scanner.Query(ctx, row.Event.Scope, store.ScanQuery{Table: "events", PendingPipeline: string(pipelineID), TriggerRef: ref,
+		Equals: map[string]any{"subject_id": row.Event.SubjectID}, Range: []store.RangeFilter{{Column: "publish_sequence", Before: int64(row.Sequence)}},
+		OrderBy: []store.Order{{Column: "publish_sequence"}}, Limit: 1})
+	return len(page.Rows) > 0, err
+}
+
+func triggerSchedule(row store.Row, due int64, blockers []byte) store.Write {
+	return store.Write{Table: "events", ID: textValue(row, "id"), Expect: map[string]any{"trigger_due": intValue(row, "trigger_due"), "publish_sequence": intValue(row, "publish_sequence")},
+		Values: map[string]any{"trigger_due": due, "trigger_blockers": blockers}}
+}
+
+func (adapter *Triggers) Defer(ctx context.Context, work event.PendingEvent, blocked []pipeline.PipelineID) error {
+	row, err := adapter.executor.Read(ctx, work.Event.Scope, "events", string(work.Event.ID))
 	if err != nil {
-		if class, ok := fault.ClassOf(err); ok && class == fault.NotFound {
-			return false, nil
-		}
-		return false, err
+		return err
 	}
-	return textValue(marker, "consumer") == trigger.CompletionConsumer && versionValue(marker, "version") == uint64(sequence), nil
+	now := adapter.clock()
+	if intValue(row, "trigger_due") > now.UnixMilli() {
+		return nil
+	}
+	if len(blocked) == 0 {
+		blocked = []pipeline.PipelineID{"*"}
+	}
+	data, err := json.Marshal(blocked)
+	if err != nil {
+		return err
+	}
+	_, err = execute(ctx, adapter.executor, work.Event.Scope, store.Unit{Writes: []store.Write{triggerSchedule(row, now.Add(time.Second).UnixMilli(), data)}})
+	return err
 }
 
 // pendingEvent decodes one committed events row into its durable envelope.
@@ -159,7 +151,7 @@ func (adapter *Triggers) Complete(ctx context.Context, unit trigger.CompletionUn
 		return err
 	}
 	_, err = execute(ctx, adapter.executor, unit.Owner, store.Unit{
-		Writes: []store.Write{{
+		Writes: []store.Write{triggerSchedule(row, math.MaxInt64, []byte("[]")), {
 			Table:  store.EventConsumptionsTable,
 			ID:     string(unit.EventID),
 			Insert: true,
@@ -397,6 +389,14 @@ func (adapter *Triggers) startSelected(ctx context.Context, unit trigger.StartUn
 		if decErr != nil {
 			return trigger.Result{}, decErr
 		}
+		// A frozen selection cannot move to a different topic. Cancellation
+		// and purge are permanent, so settle the receipt and unblock the lane.
+		if cols.state == thread.StateCancelled || cols.purgedAt != nil {
+			return trigger.Result{}, fault.New(fault.Forbidden, "topic thread is permanently closed")
+		}
+		if cols.state == thread.StateWaiting {
+			return trigger.Result{}, fault.New(fault.DependencyUnavailable, "topic thread is waiting for a reply")
+		}
 		var activeWriter bool
 		var staleWriterLock *store.Lock
 		if cols.writerExecutionID != "" {
@@ -429,6 +429,8 @@ func (adapter *Triggers) startSelected(ctx context.Context, unit trigger.StartUn
 			return trigger.Result{}, histErr
 		}
 		taskExpect := map[string]any{
+			"state":               string(cols.state),
+			"purged_at":           nil,
 			"lifecycle_version":   int64(cols.lifecycleVersion),
 			"writer_execution_id": nullableText(string(cols.writerExecutionID)),
 		}
@@ -437,11 +439,27 @@ func (adapter *Triggers) startSelected(ctx context.Context, unit trigger.StartUn
 			"execution_history": historyValue,
 			"last_activity_at":  unit.At,
 		}
+		parallel := activeWriter
+		if !writesWorkRef && !activeWriter && cols.currentExecution != "" {
+			current, err := adapter.executor.Read(ctx, unit.Owner, "executions", string(cols.currentExecution))
+			if err != nil {
+				return trigger.Result{}, err
+			}
+			state := engine.ExecutionState(textValue(current, "state"))
+			locks = append(locks, executionStateLock(cols.currentExecution, state))
+			parallel = !state.Terminal()
+		}
 		if writesWorkRef {
 			taskValues["writer_execution_id"] = string(unit.NewExecutionID)
+		}
+		if !parallel {
 			taskValues["current_execution_id"] = string(unit.NewExecutionID)
-		} else if !activeWriter {
-			taskValues["current_execution_id"] = string(unit.NewExecutionID)
+			taskValues["pipeline_id"] = string(unit.PipelineID)
+			taskValues["initiator_id"] = string(unit.Initiator)
+			taskValues["inputs"], err = jsonColumn(unit.Admission.Snapshot.Inputs)
+			if err != nil {
+				return trigger.Result{}, err
+			}
 		}
 		locks = append(locks, store.Lock{
 			Table:  "threads",
@@ -660,10 +678,11 @@ func (adapter *Triggers) Unfinished(ctx context.Context, scope tenancy.Scope, ev
 		return nil, err
 	}
 	rows, err := scanAll(ctx, adapter.scanner, scope, store.ScanQuery{
-		Table:   "receipts",
-		Equals:  map[string]any{"operation": startOperationName},
-		OrderBy: []store.Order{{Column: "created_at"}, {Column: "id"}},
-		Limit:   store.MaxQueryLimit,
+		Table:           "receipts",
+		UnfinishedEvent: string(eventID),
+		Equals:          map[string]any{"operation": startOperationName},
+		OrderBy:         []store.Order{{Column: "created_at"}, {Column: "id"}},
+		Limit:           store.MaxQueryLimit,
 	})
 	if err != nil {
 		return nil, err

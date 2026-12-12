@@ -229,6 +229,7 @@ func TestRealVerifierAndReporterOnPostgreSQL(t *testing.T) {
 		"subject":            `{"fields":[{"name":"ref","kind":"string","value":"refs/heads/main"}]}`,
 		"requested_approval": pgtest.NullValue, "result": "approved", "approved": false,
 		"decision_id": pgtest.NullValue, "created_at": pgtest.FixtureTime,
+		"matched_request_id": pgtest.NullValue,
 	})
 	verifyObserver.Finish(map[string]int{"verifications": 1})
 
@@ -280,6 +281,7 @@ func TestRealVerifierAndReporterOnPostgreSQL(t *testing.T) {
 		"subject":            `{"fields":[{"name":"ref","kind":"string","value":"refs/heads/main"}]}`,
 		"requested_approval": pgtest.NullValue, "result": "approved", "approved": false,
 		"decision_id": pgtest.NullValue, "created_at": pgtest.FixtureTime,
+		"matched_request_id": pgtest.NullValue,
 	})
 	shard.RequireGoldenRow(t, ctx, scopedDB(t, shard), platformScope(), "receipts", map[string]any{"id": "receipt-with-intent"}, map[string]any{
 		"id": "receipt-with-intent", "tenant_id": "tenant-1", "project_id": "project-1",

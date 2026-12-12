@@ -7,7 +7,9 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
+	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/receipt"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 	"github.com/optimiware/kodema/internal/transport/ops"
@@ -264,7 +266,16 @@ func receiptContent[T any](call ops.AuthorizedCall, request T) receipt.Content {
 	payload := struct {
 		Request         T       `json:"request"`
 		ExpectedVersion *uint64 `json:"expected_version,omitempty"`
+		ClearInputs     bool    `json:"clear_inputs,omitempty"`
 	}{Request: request, ExpectedVersion: call.Request.ExpectedVersion}
+	// These commands distinguish inheriting inputs from explicitly clearing
+	// them. The public DTO has omitempty for compatibility with old clients.
+	switch r := any(request).(type) {
+	case api.ThreadStartRequest:
+		payload.ClearInputs = r.Inputs != nil && len(r.Inputs) == 0
+	case api.ThreadRestartRequest:
+		payload.ClearInputs = r.Inputs != nil && len(r.Inputs) == 0
+	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		// Every receipt-bearing request DTO is composed of JSON-serializable
@@ -273,6 +284,80 @@ func receiptContent[T any](call ops.AuthorizedCall, request T) receipt.Content {
 		encoded = []byte(`{"request":null}`)
 	}
 	return receipt.Content{MediaType: api.MediaType, Bytes: encoded}
+}
+
+// recordedCommand runs after authenticated target resolution and typed decode.
+// Only admission-independent authority applies to a receipt. Recheck it on
+// the error path too: a competing submission may have won during preparation.
+func recordedCommand[C, R any](ctx context.Context, deps Dependencies, call ops.AuthorizedCall, content receipt.Content, run func(context.Context, C) (R, error), cmd C) (R, error) {
+	var zero R
+	lookup := func() (R, bool, error) {
+		if call.Request.IdempotencyKey == "" {
+			return zero, false, nil
+		}
+		authority := call
+		authority.Operation.Authority = nil
+		for _, check := range call.Operation.Authority {
+			switch check {
+			case authorize.CheckMembership, authorize.CheckPrincipalEnabled:
+				authority.Operation.Authority = append(authority.Operation.Authority, check)
+			}
+		}
+		authorityScope := call.Scope
+		if call.Operation.Name == "tenant.create" {
+			// The new tenant owns the receipt, but the bootstrap actor's
+			// enabled state belongs to their existing tenant.
+			authorityScope = call.Principal.Scope
+		}
+		if err := confirmReadAuthority(ctx, deps, authority, authorityScope); err != nil {
+			return zero, false, err
+		}
+		key := receipt.Key{TenantID: call.Scope.TenantID, ProjectID: call.Scope.ProjectID, PrincipalID: call.Principal.ID, Operation: string(call.Operation.Name), CallerKey: call.Request.IdempotencyKey}
+		record, found, err := deps.Receipts.Lookup(ctx, key)
+		if err != nil || !found {
+			return zero, false, err
+		}
+		hash, err := receipt.Fingerprint(content)
+		if err != nil {
+			return zero, false, err
+		}
+		outcome, err := receipt.Match(&record, receipt.Record{Key: key, ContentHash: hash})
+		if err != nil {
+			return zero, false, err
+		}
+		var result R
+		if outcome != receipt.OutcomeReplay {
+			return zero, false, fault.New(fault.InternalFailure, "invalid committed command receipt")
+		}
+		// Event publication predates JSON result envelopes: its receipt
+		// stores the raw event ID.
+		if published, ok := any(&result).(*event.IngressResult); ok {
+			eventID, err := id.ParseEventID(string(record.Result))
+			if err != nil {
+				return zero, false, fault.New(fault.InternalFailure, "invalid published event receipt")
+			}
+			*published = event.IngressResult{EventID: eventID, ReceiptID: record.ID, Replayed: true}
+			return result, true, nil
+		}
+		if json.Unmarshal(record.Result, &result) != nil {
+			return zero, false, fault.New(fault.InternalFailure, "invalid committed command result")
+		}
+		// The comment hook publishes a live frame only on a fresh commit.
+		if edit, ok := any(&result).(*thread.EditResult); ok {
+			edit.Replayed = true
+		}
+		return result, true, nil
+	}
+	if result, ok, err := lookup(); ok || err != nil {
+		return result, err
+	}
+	result, err := run(ctx, cmd)
+	if err != nil {
+		if winner, ok, lookupErr := lookup(); ok || lookupErr != nil {
+			return winner, lookupErr
+		}
+	}
+	return result, err
 }
 
 // expectedVersion returns the envelope's expected version, or zero when the

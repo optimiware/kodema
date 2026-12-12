@@ -341,7 +341,10 @@ func TestTimelineEvidenceAllowlist(t *testing.T) {
 	if err := timeline.Restore(Watermark{At: timelineEpoch.Add(time.Minute), IDs: []string{"receipt-1"}}); err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
-	evidence, err := TimelineEvidence("local-restore", "run-abc123", "local-podman", "confirmed", RPOBaseBackupAge, timeline.Timeline)
+	if _, err := TimelineEvidence("local-restore", "run-abc123", "local-podman", "confirmed", RPOBaseBackupAge, timeline.Timeline); err == nil {
+		t.Fatal("reported a lost decision as recovered")
+	}
+	evidence, err := TimelineEvidence("local-restore", "run-abc123", "local-podman", "failed", RPOBaseBackupAge, timeline.Timeline)
 	if err != nil {
 		t.Fatalf("TimelineEvidence: %v", err)
 	}
@@ -360,7 +363,7 @@ func TestTimelineEvidenceAllowlist(t *testing.T) {
 	if evidence.Milestones[0].At.Location() != time.UTC {
 		t.Fatalf("evidence milestone location = %v; want UTC", evidence.Milestones[0].At.Location())
 	}
-	if evidence.Outcome != "confirmed" || evidence.CommittedWatermark == nil || evidence.RestoredWatermark == nil {
+	if evidence.Outcome != "failed" || evidence.CommittedWatermark == nil || evidence.RestoredWatermark == nil {
 		t.Fatalf("evidence = %+v; want outcome and both watermarks", evidence)
 	}
 	if evidence.RPOBase != RPOBaseBackupAge {

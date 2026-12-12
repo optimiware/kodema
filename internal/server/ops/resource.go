@@ -19,7 +19,7 @@ func resourceHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Bindings.RegisterBinding(ctx, resource.RegisterBindingCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Bindings.RegisterBinding, resource.RegisterBindingCommand{
 				Actor:            call.Principal,
 				Scope:            call.Scope,
 				BindingID:        resource.BindingID(request.BindingID),
@@ -49,7 +49,7 @@ func resourceHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Bindings.UpdateBinding(ctx, resource.UpdateBindingCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Bindings.UpdateBinding, resource.UpdateBindingCommand{
 				Actor:            call.Principal,
 				Scope:            call.Scope,
 				BindingID:        resource.BindingID(request.BindingID),
@@ -77,7 +77,7 @@ func resourceHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := deps.Bindings.DeleteBinding(ctx, resource.DeleteBindingCommand{
+			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Bindings.DeleteBinding, resource.DeleteBindingCommand{
 				Actor:           call.Principal,
 				Scope:           call.Scope,
 				BindingID:       resource.BindingID(request.BindingID),

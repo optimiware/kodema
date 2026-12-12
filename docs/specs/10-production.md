@@ -45,6 +45,10 @@ Restore order:
 
 The coordinated run is preflight → fence → restore → reconcile → enable dispatch.
 
+### OPS-01
+
+**Restore across different backup times.** A restored database may predate a Git update, a revocation or a receipt. Compare the recovery points of PostgreSQL, Git refs and receive journals before enabling dispatch. Reconcile accepted effects using [GIT-01](09-userland.md#git-01); never repeat a push to recreate a missing record. If verification linkage is missing, retain the unresolved report. If revocation history cannot be established across the gap, invalidate affected credentials and require fresh approval for new effects. Keep dispatch fenced until the uncertainty is resolved. A readable database alone is not a successful recovery.
+
 P28 unit-tests restore planning/preflight and failure behavior with fake command/storage ports. Real destructive restore drills happen only in Q03 after integration. Missing fencing or unresolved effect evidence must block dispatch, not trigger replay.
 
 ## 5. Retention and measured targets

@@ -159,12 +159,17 @@ type Scanner interface {
 // so a nullable column is refused instead of silently skipping or stalling a
 // page.
 type ScanQuery struct {
-	Table   string
-	Equals  map[string]any
-	Range   []RangeFilter
-	OrderBy []Order
-	After   string
-	Limit   int
+	// PendingPipeline restricts event scans to unclassified pushes or a
+	// specific unfinished pipeline in the same ref lane.
+	PendingPipeline string
+	TriggerRef      string
+	UnfinishedEvent string
+	Table           string
+	Equals          map[string]any
+	Range           []RangeFilter
+	OrderBy         []Order
+	After           string
+	Limit           int
 }
 
 // RangeFilter is one strict range bound on a single column. After is exclusive
@@ -203,6 +208,9 @@ type QueryPage struct {
 // comparison are unspecified), a Limit outside 1..MaxQueryLimit and a malformed
 // cursor token.
 func (query ScanQuery) Validate() error {
+	if (query.PendingPipeline != "" || query.TriggerRef != "") && (query.Table != "events" || query.PendingPipeline == "" || query.TriggerRef == "") || query.UnfinishedEvent != "" && query.Table != "receipts" {
+		return fault.New(fault.InvalidInput, "invalid trigger scan")
+	}
 	if query.Table == "" {
 		return fault.New(fault.InvalidInput, "query table is empty")
 	}
@@ -918,6 +926,7 @@ func SchemaDesign() Schema {
 					column("question_version", "bigint", true),
 					column("question_asked_by", "text", true),
 					column("question_at", "timestamptz", true),
+					column("question_selection", "jsonb", true),
 					column("last_activity_at", "timestamptz", true),
 					column("next_admission_seq", "bigint", false, "0"),
 					column("settled_at", "timestamptz", true),
@@ -995,6 +1004,8 @@ func SchemaDesign() Schema {
 					column("data", "bytea", true),
 					column("publish_state", "text", false),
 					column("publish_sequence", "bigint", false),
+					column("trigger_due", "bigint", false, "0"),
+					column("trigger_blockers", "jsonb", true),
 				},
 				ForeignKeys: []ForeignKey{
 					foreignKey("events_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
@@ -1092,6 +1103,7 @@ func SchemaDesign() Schema {
 					column("operation", "text", false),
 					column("subject", "jsonb", false),
 					column("requested_approval", "jsonb", true),
+					column("matched_request_id", "text", true),
 					column("decision_id", "text", true),
 					column("result", "text", false),
 					column("approved", "boolean", false),
@@ -1208,6 +1220,7 @@ func SchemaDesign() Schema {
 					column("prompt_tokens", "bigint", false),
 					column("completion_tokens", "bigint", false),
 					column("total_tokens", "bigint", false),
+					column("budget_charge", "jsonb", true),
 					column("recorded_at", "timestamptz", false),
 					column("version", "bigint", false),
 				},
@@ -1480,6 +1493,7 @@ func SchemaDesign() Schema {
 					column("action_id", "text", true),
 					column("turn_id", "text", true),
 					column("reserved_tokens", "bigint", false),
+					column("budget_basis", "jsonb", true),
 					column("reserved_cost_micros", "bigint", false),
 					column("state", "text", false),
 					column("lease_expires_at", "timestamptz", false),

@@ -1,6 +1,6 @@
-# S06 — Control-plane executions, requests, tasks, and configuration
+# S06 — Control-plane executions, requests, threads, and configuration
 
-Source: [Control-plane capabilities](../../KODEMA.md#3-control-plane-capabilities). Owners: P01, P04–P06. AC: 2, 4, 16–18.
+Source: [Control-plane capabilities](../../KODEMA.md#3-control-plane-capabilities). Owners: P01, P04–P06. AC: 2, 4, 16–18, 21.
 
 ## 1. Execution operations
 
@@ -14,7 +14,7 @@ Shell passes Kernel transitions through transaction ports that couple state to c
 
 An activated request is a running action with fixed subject, assignment and deadline, no workload, and no execution credential. It leaves the execution running and any task open. The inbox is a query over this state, not an independently mutable request entity.
 
-Resolution contains exact execution/action, expected action version, `decision: pass|revise|fail`, optional reviewer `note`, declared response object, and idempotency identity. In one transaction:
+Resolution contains exact execution/action, expected action version, `decision: pass|revise|fail`, optional reviewer `note`, declared response object, and idempotency identity. After [receipt lookup](04-persistence.md#cmd-01), apply a fresh resolution in one transaction:
 
 1. Validate the current authenticated respondent and owning scope.
 2. Validate running execution/action, kind, version, and authoritative time before deadline.
@@ -32,39 +32,51 @@ Thread content includes title, Markdown description/messages, optional same-proj
 |---|---|---|
 | Create | Current create authority (optional valid same-project `parent_id`) | Open thread, no execution |
 | Edit/comment | Content version and authority | Content/message update only (comment projected onto thread room) |
-| Select pipeline | Explicit versioned operation and authority | Selection/inputs plus start-authority principal recorded |
-| Start/create-and-start | Open thread (or completed stage transitioning pipelines); current authority; an operator-only start also requires a failed current execution; refuses a second concurrent writer (`writes_work_ref: true`) with `version_conflict` naming the active `writer_execution_id` while allowing parallel `writes_work_ref: false` readers; honors `settles_thread` / legacy `completes_thread` | Queued execution snapshot (immutable `WorkOrder`, no automatic JetStream room dump), `writer_execution_id` acquisition for writers, current pointer/history, receipt/events |
-| Restart | Open thread; current authority; optional reason/pipeline/inputs | Atomically cancels active execution as `superseded` and queues a fresh replacement execution |
-| Ask | Open thread; authorized human or its current execution; expected thread version | Question/assignment + `thread_handoffs` row, waiting state, cancel nonterminal execution (reason `requested`, as an explicit cancel), revoke credential |
-| Reply | Matching outstanding question/version and assigned respondent; when a pipeline is selected, initiator still authorized to start | Answer + `thread_handoffs` update, reopen, and (when a pipeline is selected) one fresh queued execution with updated work order; pipeline-less threads reopen with `execution_id: ""` |
-| Complete | Open thread; versioned current authority; optional reason | Done/settled (`settled_at`, `settled_reason`; room remains read-only in JetStream for 30 days before sweeper purge) |
-| Cancel | Versioned current authority | Cancelled thread and nonterminal execution, credential revocation, `writer_execution_id` cleared guarded by matching ID |
-| Current execution succeeds | Thread still open and current pointer matches | Clears `writer_execution_id` (if matching); settles/completes thread if `settles_thread` / `completes_thread` is true, otherwise remains `open` |
-| Current execution fails | Thread open | Clears `writer_execution_id` (if matching); remains open for operator follow-up |
+| Select pipeline | Open; selection authority and expected version; no nonterminal current execution | Record selection, inputs and initiating principal together |
+| Start/create-and-start | Open; current authority; operator-only start requires a failed current execution | Queue immutable snapshot, apply [THR-01](#thr-01), append history, receipt/events |
+| Start another stage | Unpurged `done` with a different pipeline, or unpurged `settled`; same start and selection checks | Reopen and clear settlement markers in the start transaction |
+| Restart | Open; start and cancellation authority; optional reason/pipeline/inputs | Cancel current nonterminal execution as `superseded` and queue its replacement atomically |
+| Ask | Open; authorized human or current writer; expected thread version | Bind question, assignment and selection; enter `waiting`, cancel current nonterminal execution (`requested`), revoke its credential |
+| Reply | Waiting; matching question/version, assigned respondent; for bound work, initiator still authorized to start | Record answer and reopen; queue exactly one fresh execution for bound work, otherwise return `execution_id: ""` |
+| Complete | Open; versioned current authority; completion barrier below | Enter `done` with optional reason |
+| Cancel | Open or waiting; versioned current authority | Enter `cancelled`, close any question, revoke decisions, cancel all nonterminal executions and revoke their credentials; clear only the matching writer |
+| Current execution succeeds | Open, current ID matches, [effective policy](03-admission.md#adm-01) true and completion barrier satisfied | Enter `done`; otherwise do not complete |
+| Current execution fails | Open | Remain open; operator follow-up except for `needs_revision` |
+| Idle settlement | Open for 30 days since last substantive activity; no active executions, turns, handoffs or pending deliveries | Enter `settled` |
+| Room purge | Still closed 30 days after `settled_at`; same settlement generation | Mark purged and remove disposable room data per [retention](../../KODEMA.md#thread-rooted-runs-and-disposable-agent-turns); never reopen |
 
-States are `open`, `waiting`, `done`, `cancelled`, and `settled`. A waiting thread cannot use ordinary start. Stale replies cannot reopen cancelled/settled work. Edits/comments and conversational room frames (`POST .../frames`) cannot answer requests, start or replace executions, change pipeline selection implicitly, or steer/cancel governed runs.
+`done`, `settled` and `cancelled` close the room to new input and record `settled_at` and `settled_reason`. A stale purge must not delete a reopened room. While `waiting`, only reply or cancellation may settle the handoff. Edits, comments and room frames cannot answer a request, start or replace executions, change pipeline selection implicitly, or steer/cancel governed runs.
+
+**Completion barrier:** neither manual completion nor success may close a thread with a nonterminal execution, queued/running turn or open handoff. Refuse manual completion with `version_conflict`; defer automatic completion and recheck the current ID, success and policy when the barrier clears. A turn finishing is never itself evidence of execution success.
 
 Disposable conversational **turns** (`queued` -> `running` -> `done | failed | cancelled | expired`) run concurrently alongside governed executions under the [five core primitives](thread-rooted-primitives.md): at most one `running` turn and five `queued` turns per `(thread, service)` lane, claimed in submission order via `turn.claim` with SHA-256 `kodturn.` claim-proof fencing, steered/paused strictly via `turn.control` (`steer`/`pause`), and cancelled individually via `turn.cancel` without affecting sibling turns or executions. A turn never mutates the thread's selected pipeline, inputs, initiator, `current_execution`, `execution_history`, or lifecycle state.
 
-Besides the caller-supplied task version, ask and cancel are bound to the current execution's version, and a reply to the version of the execution it replaces: a concurrent execution commit refuses them with `version_conflict`, nothing is committed, and the caller re-reads the task and retries with the same idempotency key.
+In addition to the caller-supplied lifecycle version, guard ask against the current execution's version, reply against the interrupted execution's version, and cancel against every affected nonterminal execution's version. A competing commit yields `version_conflict` with no partial changes. Re-read the thread before retrying.
 
-A replacement writer execution may be admitted and queued while the predecessor is still nonterminal (via `restart`); it becomes the active writer and dispatches only after **all prior writer workloads are confirmed stopped**, while isolated read-only executions (`writes_work_ref: false`) run in parallel without blocking on writer stop barriers. Reply/stop confirmation may arrive in either order. Use durable predecessor/resource evidence; do not rely on the last NATS message or a lease timeout.
+### THR-01
+
+**Keep the current execution and its selection together.** The current execution owns thread progress. The writer ID serializes writers. Execution history records every admission. These three facts serve different purposes.
+
+- A writer (`writes_work_ref: true`, the default) becomes current and acquires `writer_execution_id` in its admission transaction. A second ordinary writer start fails with `version_conflict` naming the active writer. Only explicit restart may supersede that writer.
+- A reader (`writes_work_ref: false`) can be current when started alone. An ordinary reader start alongside a nonterminal current execution is a parallel admission. Record its own snapshot, inputs, principal, results and history. It **MUST NOT** replace the current ID, writer ID, selected pipeline, inputs, initiator or effective settlement policy. A new writer may become current alongside a reader. Finishing a reader never promotes it from history.
+- Check ownership and execution state in the same transaction as admission. If the observed owner changes before commit, return `version_conflict` rather than silently turning a parallel start into a stage change.
+- On every terminal transition, clear the writer ID only if it still matches. Queuing a replacement does not prove stop: dispatch the next writer only after **all prior writer workloads are confirmed stopped**. Readers do not wait on that barrier.
 
 ## 4. Handoff semantics
 
-Ask cancels the current execution and discards any staged outputs. It creates a conversation message, not a request action and not approval evidence. Before asking, the workload saves context in a durable external store and references it in the question. Disposable paths and process-local IDs cannot be restoration sources.
+Ask cancels the current nonterminal execution, if any, and discards its staged outputs. It creates a conversation message, not a request action and not approval evidence. Before asking, the workload saves context in a durable external store and references it in the question. Disposable paths and process-local IDs cannot be restoration sources.
 
-Ask refuses a `done` or `cancelled` task with `version_conflict` before it reads the current execution or reaches the commit. A `waiting` task is not refused up front, because it may be a retry of an ask whose response was lost: the commit resolves the receipt first, so an equal idempotency key replays the stored result, and any other ask fails the commit's `open`-state guard with `version_conflict`.
+Apply [CMD-01](04-persistence.md#cmd-01) before fresh-state checks. A new ask requires `open`. Bind the handoff to the interrupted execution's selection (pipeline ID, exact YAML hash, resolved inputs, initiating principal and effective settlement policy). If there is no interrupted execution, bind the explicit thread selection and definition at ask time, or record that no pipeline was selected. Do not infer a selection from the most recent history entry.
 
-Reply checks current assignment and the initiating principal's current start authority; response authority grants no execution permissions or pipeline choice. Failure to authorize/admit rolls back the reply and state change. One receipt returns the same new execution ID on duplicate retry.
+Reply checks current assignment; response authority grants no execution permissions or pipeline choice. For a bound pipeline, recheck the initiator's current start authority and run fresh admission with the bound inputs and updated conversation. Pin the checked definition version at commit. A different YAML hash yields `version_conflict`, not silent substitution. On failure leave the question outstanding and commit no answer or execution. Restore the selected definition before retrying, or cancel and start new work. An identical authorized retry of a committed reply returns the same result even after the pipeline changes.
 
 The new execution starts at the first action with new workspace/credential/deadlines and its own decisions. Admitted thread-rooted executions receive an immutable bounded `WorkOrder` (`title`, `description`, `metadata`, `repository_resource_id`, `work_ref`, `work_commit`, `plan_ref`, `plan_revision`, `instruction`, `handoff_answer`, explicit `references`) materialized read-only under `/kodema/thread/` (`title`, `description`, `metadata.json`, `spec.json`) plus bounded handoff messages in `/kodema/thread.json` (≤64 KiB, never an automatic JetStream chat dump). The Userland restoring action loads referenced context; a missing reference fails **that action**, rather than silently starting from incomplete context. Kernel does not understand agent checkpoints.
 
 ## 5. Progress and inbox
 
-Task progress combines task state with a rebuildable execution/action view. It cannot maintain a divergent task `running`/`failed` progress field. Only current execution success while open marks done. Older events cannot overwrite waiting/cancelled state or newer work.
+Thread progress combines thread state with a rebuildable execution/action view. It cannot maintain a divergent thread `running`/`failed` progress field. Only the current execution can cause automatic completion. Older events cannot overwrite waiting/cancelled state or newer work.
 
-Inbox query applies current scope/roles and returns active human-assigned requests, waiting human-assigned tasks, and failed open tasks for authorized operators. Services see only explicitly service-assigned questions/requests. Stable pagination and authoritative state prevent stale events from stranding a request.
+Inbox queries apply current scope/roles and return active human-assigned requests, waiting human-assigned threads, and open threads whose current execution failed (except `needs_revision`) for authorized operators. Services see only explicitly service-assigned questions/requests. Stable pagination and authoritative state prevent stale events from stranding a request.
 
 ## 6. Configuration capabilities
 
@@ -74,8 +86,8 @@ Scope comes from ownership, not caller body assertions. Stored secret management
 
 ## 7. Unit scenarios
 
-- **S-REQUEST:** exact assignment, stale version, deadline equality, pass/fail/timeout/cancel races; rejected answers not downstream.
-- **S-START:** create does not start; one current execution; atomic create-and-start; duplicate receipt returns one execution.
+- **S-REQUEST:** exact assignment, stale version, deadline equality, pass/revise/fail/timeout/cancel races; rejected answers not downstream; only `revise` appends revision feedback and suppresses failure escalation.
+- **S-START:** create does not start; one current execution despite parallel readers; atomic create-and-start; duplicate receipt returns one execution.
 - **S-HANDOFF:** ask/cancel conflict, staged-output discard, reply rollback on admission/authority failure, reply/stop ordering.
 - **S-PROGRESS:** older success ignored; current failure remains open; retry preserves history; waiting/cancelled never overwritten.
 - **S-EDIT:** content-version conflict and separation from state/pipeline operations.

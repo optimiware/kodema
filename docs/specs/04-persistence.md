@@ -31,13 +31,13 @@ Ownership and queryable states are relational. JSON may store snapshots, output 
 
 | Commit unit | Atomic contents and checks |
 |---|---|
-| Admission/start | Current authority/version, exact snapshot, queued execution and actions, task update, receipt, audit/events |
+| Admission/start | Current authority/version, exact snapshot including [ADM-01](03-admission.md#adm-01), queued execution and actions, [thread ownership](06-shell-lifecycles.md#thr-01) and history, receipt, audit/events |
 | Kernel transition | Expected versions, state/output promotion or discard, effect intent, token revocation where required, audit/events |
 | Request activation | Stop evidence, resolved subject/assignment/deadline, running state, token clearing, `action.requested` |
 | Request resolve | Current assignment authority, live state/version/deadline, response validation, decision/actor/time, settlement/outputs, receipt/events |
-| Task ask | Task version/open state, question/assignee, waiting state, active execution cancellation, token clearing, receipt/events |
-| Task reply | Question/task version, assigned responder, current initiator start authority, answer/open, one queued execution/new snapshot, receipt/events |
-| Task cancel | Task lifecycle/version, execution cancellation and token clearing, receipt/events |
+| Thread ask | Open thread/version, question/assignee, bound selection or explicit absence, waiting state, current nonterminal execution cancellation and credential clearing, receipt/events |
+| Thread reply | Question/thread version, assigned responder, answer/open, receipt/events; only for a bound pipeline: current initiator start authority, admission checks and one queued execution/new snapshot |
+| Thread cancel | Thread lifecycle/version, handoff closure, cancellation and token clearing for all nonterminal executions, decision revocation, receipt/events |
 | Token issue/rotate/revoke | Eligible principal state, nonce/expiry replacement/clearing, audit/events; delivery follows commit |
 | Binding/config mutation | Admin/current authority, expected version, metadata change, audit/event |
 | Verified report | Current service/binding, verification linkage, source-ID/content dedupe, causation and event |
@@ -53,11 +53,16 @@ C02 defines a consistent lock order for affected task/execution/action/authority
 
 State transitions compare expected versions. Task content has its own optimistic version; content edits cannot implicitly advance lifecycle, replace execution, or answer a question. A stale state command returns a stable conflict result without partial changes.
 
-Receipt identity is `(tenant, project, principal, operation, caller key)` with explicit handling of tenant-scoped operations. Equal normalized request content returns the original result; changed content returns an idempotency conflict. Normalization is for operation content identity, never the exact-YAML execution hash. C01/C03 freeze treatment of JSON ordering, omitted/default values, and binary content.
+### CMD-01
 
-Authenticate and recheck applicable current authority before exposing a receipt result. This does not repeat the effect. Authorization and verification themselves are never satisfied from cached receipts. Request-specific duplicate handling may return a previously committed answer to an authorized retry despite now-terminal state; it cannot accept a replacement or authorize another effect.
+**Recover a committed result before attempting new admission.** REST and MCP use the same order for receipt-bearing commands, including `pipeline.start`, `thread.start`, `thread.restart`, `thread.create_and_start` and `thread.reply`:
 
-Receipts survive until project deletion; tenant-level operations need a documented equivalent lifecycle. A crash after commit/before response must converge on the same result, including execution ID. No partial answer without admission and no admitted execution without the corresponding task update/receipt.
+1. Authenticate, establish the owning scope, validate the envelope and typed command, and check the caller's current authority to receive the operation result. Revocation still applies. Never replay an authorization or verification check.
+2. Look up `(tenant, project or absent, principal, operation, caller key)`. Compare the fingerprint of the **caller’s command** including route-derived target, supplied inputs and expected version, before applying mutable defaults or resolving dependencies. JSON object order and whitespace do not matter. Preserve distinctions the schema makes between omission and explicit values; compare byte fields exactly. The admitted YAML hash is a different fact.
+3. **Committed hit:** return the original durable result, including execution ID, or `changed_idempotency_content` on mismatch. Do not recheck first-use conditions such as “still waiting” or “current execution failed”, re-resolve images, or emit another domain transition. A credential issuance/rotation replay returns metadata only, never a token.
+4. **Miss:** validate fresh-work preconditions, resolve dependencies outside the transaction, then recheck receipt, authority and versions at commit. Concurrent misses must converge on one winner. If preparation fails while a competing attempt commits, check for that winner before returning the preparation error. An unfinished push selection follows [S08](08-operations-events.md#4-push-processor), not the committed-hit path.
+
+Receipts survive until project deletion; tenant-level operations need an equivalent lifecycle. A failed optimistic check that committed nothing does not consume the key. If the response was lost, retry the original command unchanged before deciding whether to submit new work. Optional live fields may disappear (for example, a resolved `thread.ask` question ID); a replay must never substitute a later question's ID.
 
 ## 4. PostgreSQL isolation
 

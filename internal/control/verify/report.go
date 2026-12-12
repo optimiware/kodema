@@ -78,6 +78,7 @@ type ReportConfig struct {
 // push processor parses, the envelope carries the verified subject fields
 // instead; every other type carries no derived data.
 type ReportCommand struct {
+	GitEvidence    *api.GitUpdateEvidence
 	Scope          tenancy.Scope
 	Service        identity.Principal
 	SourceEventID  string
@@ -204,6 +205,53 @@ func (reporter *Reporter) Report(ctx context.Context, command ReportCommand) (Re
 	if err := validateVerificationLinkage(command, binding, record); err != nil {
 		return ReportResult{}, err
 	}
+	var approvalID VerificationID
+	if evidence := command.GitEvidence; evidence != nil {
+		if command.EventType != reportGitRefUpdated || command.Operation != resource.OperationGitRefUpdate || evidence.Validate() != nil || len(command.Data) != 0 {
+			return ReportResult{}, fault.New(fault.InvalidInput, "invalid Git evidence")
+		}
+		approvalID = VerificationID(evidence.ApprovalVerificationID)
+		approval := record
+		if approvalID != record.ID {
+			approval, err = reporter.verifications.ReadVerification(ctx, command.Scope, approvalID)
+			if err != nil {
+				return ReportResult{}, reportDependencyError(err, "approval verification unavailable")
+			}
+		}
+		review := command
+		review.VerificationID = approvalID
+		review.Subject.Fields = append([]SubjectField(nil), record.Subject.Fields...)
+		for i, f := range review.Subject.Fields {
+			switch f.Name {
+			case "expected_base":
+				review.Subject.Fields[i].Value = evidence.ReviewedBase
+			case "candidate":
+				review.Subject.Fields[i].Value = evidence.ReviewedCandidate
+			}
+		}
+		if err := validateVerificationLinkage(review, binding, approval); err != nil {
+			return ReportResult{}, err
+		}
+		if !approval.Approved || approval.Actor.ID != record.Actor.ID || approval.ExecutionID != record.ExecutionID ||
+			approval.RequestedApproval.String() != "role/"+evidence.ApprovalRole || string(approval.DecisionID) != evidence.DecisionID ||
+			string(approval.MatchedRequestID) != evidence.MatchedRequestID ||
+			(evidence.Mode == "exact") != sameSubject(approval.Subject, record.Subject) {
+			return ReportResult{}, fault.New(fault.Forbidden, "Git review does not match the approved actor and update")
+		}
+		fields := map[string]any{}
+		for _, f := range record.Subject.Fields {
+			fields[f.Name] = f.Value
+		}
+		fields["git_evidence"] = evidence
+		fields["source_event_id"] = command.SourceEventID
+		fields["effect_verification_id"] = record.ID
+		fields["actor_id"] = record.Actor.ID
+		fields["observed_result"] = "applied"
+		command.Data, err = json.Marshal(fields)
+		if err != nil || len(command.Data) > event.DefaultBounds.MaxDataBytes {
+			return ReportResult{}, fault.New(fault.InvalidInput, "Git evidence exceeds event bounds")
+		}
+	}
 
 	at := reporter.clock.Now()
 	eventID, err := reporter.ids.NewEventID()
@@ -256,16 +304,17 @@ func (reporter *Reporter) Report(ctx context.Context, command ReportCommand) (Re
 	}
 
 	unit := ReportUnit{
-		Owner:            command.Scope,
-		ReportingService: service.ServiceID(command.Service.ID),
-		BindingID:        binding.ID,
-		SourceEventID:    command.SourceEventID,
-		EventType:        command.EventType,
-		VerificationID:   record.ID,
-		ResourceID:       command.ResourceID,
-		Operation:        string(command.Operation),
-		Subject:          command.Subject,
-		Receipt:          receiptRecord,
+		ApprovalVerificationID: approvalID,
+		Owner:                  command.Scope,
+		ReportingService:       service.ServiceID(command.Service.ID),
+		BindingID:              binding.ID,
+		SourceEventID:          command.SourceEventID,
+		EventType:              command.EventType,
+		VerificationID:         record.ID,
+		ResourceID:             command.ResourceID,
+		Operation:              string(command.Operation),
+		Subject:                command.Subject,
+		Receipt:                receiptRecord,
 		Audit: []event.Audit{{
 			ID:        auditID,
 			Scope:     command.Scope,

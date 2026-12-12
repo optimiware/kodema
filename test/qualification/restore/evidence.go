@@ -162,6 +162,17 @@ func TimelineEvidence(drill, runID, environment, outcome string, basis RPOBase, 
 }
 
 func (evidence Evidence) validate() error {
+	if len(evidence.LostIDs) > 0 && evidence.Outcome != "failed" && evidence.Outcome != "blocked" {
+		return fmt.Errorf("%w: lost committed state cannot be confirmed", ErrInvalidEvidence)
+	}
+	if len(evidence.UnresolvedResources) > 0 && (evidence.Outcome != "blocked" || evidence.MeetsRTO) {
+		return fmt.Errorf("%w: unresolved recovery cannot be confirmed or meet RTO", ErrInvalidEvidence)
+	}
+	for _, m := range evidence.Milestones {
+		if m.Name == MilestoneServiceResumed && len(evidence.UnresolvedResources) > 0 {
+			return fmt.Errorf("%w: unresolved restore cannot claim resumed service", ErrInvalidEvidence)
+		}
+	}
 	if !validEvidenceID(evidence.Drill) {
 		return fmt.Errorf("%w: drill is required and must be a bounded identifier", ErrInvalidEvidence)
 	}

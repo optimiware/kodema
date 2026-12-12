@@ -58,8 +58,32 @@ func buildMigrations() []Migration {
 		{Name: "0013_turns_and_thread_deliveries.sql", SQL: renderTurnsAndDeliveriesMigration()},
 		{Name: "0014_model_usage_turns_budgets_and_handoffs.sql", SQL: renderModelUsageBudgetsAndHandoffsMigration()},
 		{Name: "0015_thread_writer_and_settlement_backfill.sql", SQL: renderThreadWriterAndSettlementBackfillMigration()},
+		{Name: "0016_question_selection.sql", SQL: "ALTER TABLE threads ADD COLUMN question_selection JSONB;\n"},
+		{Name: "0017_event_prefix.sql", SQL: eventPrefixMigration},
+		{Name: "0018_trigger_pending.sql", SQL: triggerPendingMigration},
+		{Name: "0019_budget_attribution.sql", SQL: "ALTER TABLE model_usage ADD COLUMN budget_charge JSONB;\nALTER TABLE budget_reservations ADD COLUMN budget_basis JSONB;\n"},
+		{Name: "0020_verified_request.sql", SQL: "ALTER TABLE verifications ADD COLUMN matched_request_id TEXT;\n"},
 	}
 }
+
+const triggerPendingMigration = `ALTER TABLE events ADD COLUMN trigger_due BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE events ADD COLUMN trigger_blockers JSONB;
+DO $$ BEGIN ALTER TABLE events NO FORCE ROW LEVEL SECURITY; ALTER TABLE event_consumptions NO FORCE ROW LEVEL SECURITY; UPDATE events e SET trigger_due=9223372036854775807, trigger_blockers='[]' FROM event_consumptions c WHERE e.id=c.id AND e.tenant_id=c.tenant_id AND e.project_id IS NOT DISTINCT FROM c.project_id AND e.publish_sequence=c.version AND c.consumer='trigger'; ALTER TABLE event_consumptions FORCE ROW LEVEL SECURITY; ALTER TABLE events FORCE ROW LEVEL SECURITY; END $$;
+CREATE INDEX events_trigger_due ON events(trigger_due,publish_sequence,id) WHERE trigger_due < 9223372036854775807;
+CREATE INDEX events_trigger_lane ON events(tenant_id,project_id,subject_id,publish_sequence) WHERE trigger_due < 9223372036854775807 AND report_type='git.ref.updated';
+CREATE INDEX receipts_trigger_selection ON receipts(tenant_id,project_id,operation,caller_key);
+CREATE INDEX receipts_unfinished_event ON receipts(tenant_id,project_id,split_part(caller_key,'/',2)) WHERE completed_at IS NULL AND operation='pipeline.start';
+`
+
+// A column default runs *before* a BEFORE INSERT trigger. Move allocation
+// itself under the scope lock. Both controller and scoped inserts go through
+// this boundary, including older writers during a rolling upgrade. Hash
+// collisions only serialize unrelated scopes. Rollback leaves a harmless gap.
+const eventPrefixMigration = `ALTER TABLE events ALTER COLUMN publish_sequence DROP DEFAULT;
+ALTER SEQUENCE events_publish_sequence_seq CACHE 1;
+CREATE FUNCTION kodema_assign_event_position() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(hashtext(NEW.tenant_id), hashtext(coalesce(NEW.project_id,''))); NEW.publish_sequence := nextval('events_publish_sequence_seq'); RETURN NEW; END $$;
+CREATE TRIGGER kodema_event_prefix BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION kodema_assign_event_position();
+`
 
 // baselineSchemaDesign returns the frozen 0001..0006 baseline declaration
 // prior to incremental migrations 0007+ so baseline checksums stay immutable.
@@ -77,6 +101,8 @@ func baselineSchemaDesign() store.Schema {
 	}
 	for index := range tables {
 		switch tables[index].Name {
+		case "events":
+			tables[index].Columns = tables[index].Columns[:len(tables[index].Columns)-2]
 		case "services":
 			cols := make([]store.Column, 0, len(tables[index].Columns))
 			for _, col := range tables[index].Columns {
@@ -97,7 +123,7 @@ func baselineSchemaDesign() store.Schema {
 		case store.ModelUsageTable:
 			cols := make([]store.Column, 0, len(tables[index].Columns))
 			for _, col := range tables[index].Columns {
-				if col.Name == "action_id" || col.Name == "thread_id" || col.Name == "turn_id" {
+				if col.Name == "action_id" || col.Name == "thread_id" || col.Name == "turn_id" || col.Name == "budget_charge" {
 					continue
 				}
 				cols = append(cols, col)
@@ -130,7 +156,7 @@ func baselineSchemaDesign() store.Schema {
 		case "verifications":
 			cols := make([]store.Column, 0, len(tables[index].Columns))
 			for _, col := range tables[index].Columns {
-				if col.Name == "decision_id" {
+				if col.Name == "decision_id" || col.Name == "matched_request_id" {
 					continue
 				}
 				cols = append(cols, col)
@@ -174,7 +200,7 @@ func baselineSchemaDesign() store.Schema {
 					"topic_kind", "topic_key",
 					"repository_resource_id", "work_ref",
 					"plan_ref", "plan_revision", "summary_ref",
-					"writer_execution_id":
+					"writer_execution_id", "question_selection":
 					continue
 				}
 				columns = append(columns, col)
@@ -487,6 +513,13 @@ func renderTurnsAndDeliveriesMigration() string {
 func renderModelUsageBudgetsAndHandoffsMigration() string {
 	design := store.SchemaDesign()
 	reservationsTable := mustSchemaTable(design, store.BudgetReservationsTable)
+	columns := []store.Column{}
+	for _, c := range reservationsTable.Columns {
+		if c.Name != "budget_basis" {
+			columns = append(columns, c)
+		}
+	}
+	reservationsTable.Columns = columns
 	handoffsTable := mustSchemaTable(design, store.ThreadHandoffsTable)
 	var b strings.Builder
 	b.WriteString("-- Migration 0014: model_usage thread/turn attribution, persistent budget reservations, and scoped thread handoffs.\n")

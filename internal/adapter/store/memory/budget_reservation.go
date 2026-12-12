@@ -13,11 +13,9 @@ import (
 
 var _ gateway.AtomicBudgetReservationStore = (*Store)(nil)
 
-// TryReserve atomically snapshots scoped model_usage and active unexpired
-// budget_reservations, invokes the pure evaluate callback, and inserts the
-// resulting budget_reservations row under the store's single lock. Any error
-// from evaluate or commit (including FailNextCommit) leaves committed state
-// unchanged and fails closed.
+// TryReserve settles expired holds, evaluates the scoped snapshot, and
+// inserts the checked reservation under one lock. Refusing a new call does
+// not roll back settlement of earlier calls.
 func (s *Store) TryReserve(
 	ctx context.Context,
 	req gateway.AtomicReserveRequest,
@@ -49,6 +47,15 @@ func (s *Store) TryReserve(
 		return gateway.BudgetReservation{}, err
 	}
 
+	expired, err := snap.Expire(now)
+	if err != nil {
+		return gateway.BudgetReservation{}, err
+	}
+	if len(expired.Writes) > 0 {
+		if _, err := s.executeLocked(req.Scope, expired, false); err != nil {
+			return gateway.BudgetReservation{}, err
+		}
+	}
 	res, err := evaluate(snap)
 	if err != nil {
 		return gateway.BudgetReservation{}, err
@@ -78,6 +85,7 @@ func (s *Store) TryReserve(
 				"action_id":            nullableString(string(res.ActionID)),
 				"turn_id":              nullableString(res.TurnID),
 				"reserved_tokens":      res.ReservedTokens,
+				"budget_basis":         res.Basis.JSON(),
 				"reserved_cost_micros": res.ReservedCostMicros,
 				"state":                "active",
 				"lease_expires_at":     res.LeaseExpiresAt,
@@ -174,6 +182,7 @@ func (s *Store) snapshotBudgetLocked(req gateway.AtomicReserveRequest, now time.
 		completion, _ := asInt64(values["completion_tokens"])
 		total, _ := asInt64(values["total_tokens"])
 		usageRows = append(usageRows, gateway.UsageSummaryRow{
+			Charge:           gateway.DecodeBudgetCharge(values["budget_charge"]),
 			ID:               rowID,
 			ThreadID:         id.ThreadID(rawThread),
 			ExecutionID:      id.ExecutionID(rawExec),
@@ -206,9 +215,6 @@ func (s *Store) snapshotBudgetLocked(req gateway.AtomicReserveRequest, now time.
 			continue
 		}
 		leaseExp, _ := values["lease_expires_at"].(time.Time)
-		if !leaseExp.IsZero() && !now.Before(leaseExp) {
-			continue
-		}
 		rawThread, _ := values["thread_id"].(string)
 		rawExec, _ := values["execution_id"].(string)
 		rawAction, _ := values["action_id"].(string)
@@ -234,6 +240,9 @@ func (s *Store) snapshotBudgetLocked(req gateway.AtomicReserveRequest, now time.
 			State:              "active",
 			LeaseExpiresAt:     leaseExp,
 		})
+		if basis := gateway.DecodeBudgetCharge(values["budget_basis"]); basis != nil {
+			activeRes[len(activeRes)-1].Basis = *basis
+		}
 	}
 	sort.Slice(activeRes, func(i, j int) bool {
 		return activeRes[i].ID < activeRes[j].ID

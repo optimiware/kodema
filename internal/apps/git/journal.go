@@ -270,6 +270,9 @@ func journalTransitionAllowed(from, to JournalState) bool {
 
 // sameJournalIdentity reports whether two entries describe the same attempt.
 func sameJournalIdentity(first, second JournalEntry) bool {
+	if first.ActorID != second.ActorID || (first.Evidence == nil) != (second.Evidence == nil) || first.Evidence != nil && *first.Evidence != *second.Evidence {
+		return false
+	}
 	return first.ResourceID == second.ResourceID &&
 		first.Repository == second.Repository &&
 		first.Ref == second.Ref &&

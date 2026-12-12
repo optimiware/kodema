@@ -128,14 +128,14 @@ func TestGatewayBudget_ExecutionTokensAndCostUSD(t *testing.T) {
 	t.Run("enforces execution max_tokens before calling upstream", func(t *testing.T) {
 		fake := newFakes()
 		fake.transport.handler = func(*http.Request) (*http.Response, error) {
-			return fake.transport.reply(http.StatusOK, "application/json", []byte(completionWithUsage(400, 200))), nil
+			return fake.transport.reply(http.StatusOK, "application/json", []byte(completionWithUsage(800, 400))), nil
 		}
 		budgetReader := &fakeBudgetReader{store: fake.store}
 		budgetEvents := &fakeBudgetEvents{}
 
 		cfg := validConfig()
 		cfg.Budgets = gateway.BudgetConfig{
-			DefaultExecution: gateway.BudgetLimits{MaxTokens: 1000},
+			DefaultExecution: gateway.BudgetLimits{MaxTokens: 2224},
 		}
 		gw, err := gateway.New(
 			cfg,
@@ -149,11 +149,11 @@ func TestGatewayBudget_ExecutionTokensAndCostUSD(t *testing.T) {
 		}
 
 		inv := gateway.Invocation{Credential: testCredential, ProjectID: testProject, Request: validRequest()}
-		// Call 1: 0 -> 600 tokens (allowed)
+		// Call 1: 0 -> 1200 tokens (allowed)
 		if _, err := gw.Invoke(context.Background(), inv); err != nil {
 			t.Fatalf("call 1: %v", err)
 		}
-		// Call 2: 600 -> 1200 tokens (allowed, reaches/exceeds 1000)
+		// Call 2: 1200 + 1024 fits exactly, actual usage reaches 2400.
 		if _, err := gw.Invoke(context.Background(), inv); err != nil {
 			t.Fatalf("call 2: %v", err)
 		}
@@ -180,7 +180,7 @@ func TestGatewayBudget_ExecutionTokensAndCostUSD(t *testing.T) {
 			t.Fatalf("secret resolver called after budget refusal: %d -> %d", secretsBefore, fake.secrets.count())
 		}
 		evs := budgetEvents.list()
-		if len(evs) != 1 || evs[0].ScopeKind != "execution" || evs[0].LimitKind != "tokens" || evs[0].UsedTokens != 1200 || evs[0].MaxTokens != 1000 {
+		if len(evs) != 1 || evs[0].ScopeKind != "execution" || evs[0].LimitKind != "tokens" || evs[0].UsedTokens != 2400 || evs[0].MaxTokens != 2224 {
 			t.Fatalf("budget events = %+v; want 1 execution/tokens event", evs)
 		}
 	})
@@ -266,7 +266,7 @@ func TestGatewayBudget_TaskScopeAndConcurrency(t *testing.T) {
 
 		cfg := validConfig()
 		cfg.Budgets = gateway.BudgetConfig{
-			DefaultThread: gateway.BudgetLimits{MaxTokens: 500},
+			DefaultThread: gateway.BudgetLimits{MaxTokens: 1024},
 		}
 		gw, err := gateway.New(
 			cfg,
@@ -279,7 +279,7 @@ func TestGatewayBudget_TaskScopeAndConcurrency(t *testing.T) {
 			t.Fatalf("gateway.New: %v", err)
 		}
 
-		// Execution 1 consumes 500 tokens (reaching task budget).
+		// Execution 1 consumes 500 tokens, leaving less than the next hold.
 		if _, err := gw.Invoke(context.Background(), gateway.Invocation{
 			Credential: testCredential, ProjectID: testProject, Request: validRequest(),
 		}); err != nil {
@@ -311,7 +311,7 @@ func TestGatewayBudget_TaskScopeAndConcurrency(t *testing.T) {
 
 		cfg := validConfig()
 		cfg.Budgets = gateway.BudgetConfig{
-			DefaultExecution: gateway.BudgetLimits{MaxTokens: 100},
+			DefaultExecution: gateway.BudgetLimits{MaxTokens: 1024},
 		}
 		gw, err := gateway.New(
 			cfg,
@@ -582,7 +582,7 @@ func TestGatewayBudget_TaskSiblingExecutionsRefreshedInsideGate(t *testing.T) {
 
 	cfg := validConfig()
 	cfg.Budgets = gateway.BudgetConfig{
-		DefaultThread: gateway.BudgetLimits{MaxTokens: 500},
+		DefaultThread: gateway.BudgetLimits{MaxTokens: 1024},
 	}
 	gw, err := gateway.New(
 		cfg,

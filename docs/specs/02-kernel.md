@@ -29,6 +29,7 @@ Resource preparation, launch uncertainty, stop observation, and cleanup are reco
 | Running container | Confirmed exit zero | Succeed once; promote staged outputs; advance only when stop confirmed |
 | Running container | Confirmed nonzero exit | Fail action/execution; discard staged outputs; cancel pending actions `upstream_failed` |
 | Running request before deadline | Authorized pass | Succeed once, record response; same execution may advance |
+| Running request before deadline | Authorized revise | Fail action/execution with `needs_revision`; retain answer, discard downstream outputs, cancel pending actions |
 | Running request before deadline | Authorized fail | Fail action/execution; retain response for inspection; cancel pending actions |
 | Any running action at/past deadline | Expire | Fail with `timeout`; invalidate execution authority; stop workload if any |
 | Queued/running execution | Cancel | Cancel active and pending actions; discard staging; revoke authority; stop/cleanup |
@@ -99,7 +100,7 @@ Use deterministic fake time and fault barriers; no sleeps, broker, real processe
 
 - **K-ORDER:** zero/one/many container/request combinations; only success advances; no overlapping active action.
 - **K-DEADLINE:** queued delay, exact deadline boundary, restart with old deadline, late answer, timeouts across both kinds.
-- **K-REQUEST:** pass/fail/expiry/cancel; immutable subject; missing subject; competing facts and identical retry.
+- **K-REQUEST:** pass/revise/fail/expiry/cancel; immutable subject; missing subject; competing facts and identical retry. [Control owns revision feedback and inbox routing](06-shell-lifecycles.md#2-request-resolution).
 - **K-OUTPUT:** byte/key/type limits, staging/settlement races, failed answer retention, successful-only visibility.
 - **K-RECOVER:** crash before intent, after intent/before start, after start/before response, after settlement/before next activation.
 - **K-STOP:** lost stop, absent workload, expired controller lease, confirmed stop, replacement barrier.

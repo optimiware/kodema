@@ -17,8 +17,15 @@ Breaking Changes / Upgrade Notes:
   `0015_thread_writer_and_settlement_backfill.sql` (renaming `tasks` to
   `threads`, introducing durable turns, thread deliveries, budget reservations,
   and handoffs, and backfilling `writer_execution_id`, `settled_at`, and
-  `last_activity_at`). Run database migrations before rolling out `0.10.0`
-  control-plane replicas.
+  `last_activity_at`).
+- **PostgreSQL migrations `0016`–`0020` and Git upgrade order (#168):**
+  These migrations persist handoff selections, serialize project event positions,
+  index pending triggers, and store budget and approval evidence. Stop old trigger
+  workers before migrating so they cannot write completion markers after the
+  backfill. Run migrations before starting `0.10.0` control-plane replicas.
+  Resume protected pushes once both the control plane and Git service are
+  upgraded: protected updates require a matched request ID or an explicit
+  decision ID.
 
 Added:
 
@@ -61,6 +68,11 @@ Added:
 
 Fixed:
 
+- **Concurrent work and retries (#168):** Parallel readers preserve the writer's
+  handoff, explicit settlement overrides take precedence, and retries recover
+  committed starts even after pipeline edits. A cancelled topic no longer holds
+  up later pushes. Budget checks include the fallback reservation, and the
+  harness proxy keeps streaming when a provider responds during upload.
 - **Pipeline and agent startup (#166, #167):** Independent `pipeline apply`
   calls use fresh idempotency keys. Non-coding turns no longer start a sandbox
   just because a default image is configured. Container actions that time out

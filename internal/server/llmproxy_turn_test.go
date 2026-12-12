@@ -593,7 +593,7 @@ func TestLLMProxyTurn_PreDispatchAbortReleasesReservation(t *testing.T) {
 	defer upstream.Close()
 
 	handler := f.newProxyHandler(t, upstream, gateway.BudgetConfig{
-		DefaultTurn: gateway.BudgetLimits{MaxTokens: 500},
+		DefaultTurn: gateway.BudgetLimits{MaxTokens: 1024},
 	}, 20*time.Millisecond)
 
 	// Force secret lookup to fail AFTER budget reservation is acquired.
@@ -678,7 +678,7 @@ func TestReview159Budget_TwoProxyReplicasSharedMemoryStore(t *testing.T) {
 	defer upstream.Close()
 
 	budgets := gateway.BudgetConfig{
-		DefaultThread: gateway.BudgetLimits{MaxTokens: 1000},
+		DefaultThread: gateway.BudgetLimits{MaxTokens: 1500},
 	}
 	// Two completely independent proxy replicas sharing ONE *memory.Store!
 	replicaA := f.newProxyHandler(t, upstream, budgets, 20*time.Millisecond)

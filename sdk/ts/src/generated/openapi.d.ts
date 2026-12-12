@@ -1545,6 +1545,20 @@ export interface components {
             work_commit?: string;
             work_ref?: string;
         };
+        GitUpdateEvidence: {
+            applied_check_id?: string;
+            approval_role: string;
+            approval_verification_id: string;
+            decision_id?: string;
+            equivalent: boolean;
+            matched_request_id?: string;
+            mode: string;
+            policy_revision: string;
+            reviewed_base: string;
+            reviewed_candidate: string;
+            reviewed_check_id?: string;
+            test_evidence: string;
+        };
         InboxItem: {
             action_id?: string;
             assignment?: string;
@@ -1779,6 +1793,7 @@ export interface components {
         };
         ReportRequest: {
             event_type: string;
+            git_evidence?: components["schemas"]["GitUpdateEvidence"];
             operation: string;
             resource_id: string;
             source_event_id: string;
@@ -2553,6 +2568,7 @@ export interface components {
         };
         VerifyResponse: {
             approval?: boolean;
+            matched_request_id?: string;
             principal: components["schemas"]["VerifiedPrincipal"];
             roles?: string[];
             verification_id: string;
