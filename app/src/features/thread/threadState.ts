@@ -714,44 +714,6 @@ export function parseDiffFrameMeta(
   };
 }
 
-function mergePreservingFailures(
-  existing: readonly ThreadDisplayFrame[],
-  incoming: ThreadDisplayFrame | readonly ThreadDisplayFrame[],
-): ThreadDisplayFrame[] {
-  const failureMap = new Map<string, string>();
-  const pendingDeliveryMap = new Map<string, string>();
-  for (const f of existing) {
-    if (f.failed) {
-      failureMap.set(f.id, f.errorMessage ?? "Failed to send");
-    }
-    if (f.pending && f.deliveryStatus) {
-      pendingDeliveryMap.set(f.id, f.deliveryStatus);
-    }
-  }
-
-  const reconciled = reconcileFrames(existing, incoming);
-  return reconciled.map((frame) => {
-    if (!frame.pending) {
-      return frame;
-    }
-    let next: ThreadDisplayFrame = frame;
-    if (failureMap.has(frame.id)) {
-      next = {
-        ...next,
-        failed: true,
-        errorMessage: failureMap.get(frame.id),
-      };
-    }
-    if (!next.deliveryStatus && pendingDeliveryMap.has(frame.id)) {
-      next = {
-        ...next,
-        deliveryStatus: pendingDeliveryMap.get(frame.id),
-      };
-    }
-    return next;
-  });
-}
-
 export function threadRoomReducer(
   state: ThreadRoomState,
   action: ThreadRoomAction,
@@ -771,7 +733,7 @@ export function threadRoomReducer(
       };
 
     case "FRAME_RECEIVED": {
-      const nextFrames = mergePreservingFailures(state.frames, action.frame);
+      const nextFrames = reconcileFrames(state.frames, action.frame);
       const nextActivities = clearActivitiesForAgentFrame(
         state.activities,
         action.frame,
@@ -784,35 +746,27 @@ export function threadRoomReducer(
     }
 
     case "OPTIMISTIC_ADD": {
-      const nextFrames = mergePreservingFailures(state.frames, {
-        ...action.frame,
-        pending: true,
-      });
+      if (state.frames.some((frame) => frame.id === action.frame.id)) return state;
       return {
         ...state,
-        frames: nextFrames,
+        frames: [...state.frames, { ...action.frame, pending: true }],
       };
     }
 
     case "OPTIMISTIC_COMMITTED": {
       const target = state.frames.find((f) => f.id === action.id);
-      if (!target) {
+      // The stream may have already delivered the authoritative frame.
+      if (!target?.pending) {
         return state;
       }
-      const committed: ThreadFrame = {
-        id: target.id,
-        seq: action.seq,
-        ts: action.ts || target.ts,
-        author: target.author,
-        kind: target.kind,
-        ...(target.body !== undefined ? { body: target.body } : {}),
-        ...(target.mentions !== undefined ? { mentions: target.mentions } : {}),
-        ...(target.refs !== undefined ? { refs: target.refs } : {}),
-        ...(target.meta !== undefined ? { meta: target.meta } : {}),
-      };
+      const { pending, failed, errorMessage, deliveryStatus, ...frame } = target;
       return {
         ...state,
-        frames: mergePreservingFailures(state.frames, committed),
+        frames: reconcileFrames(state.frames, {
+          ...frame,
+          seq: action.seq,
+          ts: action.ts || frame.ts,
+        }),
       };
     }
 
@@ -847,7 +801,7 @@ export function threadRoomReducer(
       return {
         ...state,
         frames: state.frames.map((frame) => {
-          if (frame.id !== action.id) return frame;
+          if (frame.id !== action.id || !frame.pending) return frame;
           const {
             failed: _f,
             errorMessage: _e,
@@ -862,7 +816,7 @@ export function threadRoomReducer(
     case "OPTIMISTIC_DISMISS": {
       return {
         ...state,
-        frames: state.frames.filter((frame) => frame.id !== action.id),
+        frames: state.frames.filter((frame) => frame.id !== action.id || !frame.pending),
       };
     }
 
@@ -1329,43 +1283,12 @@ export function resolveQuickPauseTarget(
 /**
  * Clears live deltas in `batcher` for one exact `turnId` (clearing both pending
  * and accumulated entries) without wiping sibling turns from the same author.
- * Falls back to clearing by `fallbackAuthor` only when `turnId` is absent.
+ * The SDK also handles streams keyed by stream_id instead of turn_id.
  */
 export function resetDeltaBatcherForTurn(
   batcher: DeltaBatcher,
   turnId?: string,
   fallbackAuthor?: string,
 ): void {
-  const cleanTurn = turnId?.trim();
-  if (!cleanTurn) {
-    if (fallbackAuthor) {
-      batcher.reset(fallbackAuthor);
-    }
-    return;
-  }
-
-  const snap = batcher.snapshot();
-  let matchedAny = false;
-  for (const [key, entry] of snap.entries()) {
-    const entryTurn = entry.meta?.turn_id?.trim();
-    if (
-      entryTurn === cleanTurn ||
-      (fallbackAuthor && key === `${fallbackAuthor}:${cleanTurn}`) ||
-      key.endsWith(`:${cleanTurn}`)
-    ) {
-      batcher.reset(key);
-      matchedAny = true;
-    }
-  }
-  if (fallbackAuthor) {
-    // Also clear any unflushed pending entry keyed by `${author}:${turn_id}`.
-    batcher.reset(`${fallbackAuthor}:${cleanTurn}`);
-    if (!matchedAny) {
-      for (const [key, entry] of snap.entries()) {
-        if (entry.author === fallbackAuthor && !entry.meta?.turn_id?.trim()) {
-          batcher.reset(key);
-        }
-      }
-    }
-  }
+  batcher.resetTurn(turnId ?? "", fallbackAuthor);
 }

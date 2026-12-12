@@ -81,6 +81,7 @@ export class SSEParser {
   private dataLines: string[] = [];
   private eventBytes = 0;
   private lastEventId?: string;
+  private resumeId?: string;
   private eventRetryMs?: number;
 
   constructor(callbacks: SSEParserCallbacks = {}, initialLastEventId?: string) {
@@ -94,11 +95,17 @@ export class SSEParser {
       DEFAULT_MAX_SSE_EVENT_BYTES,
     );
     this.lastEventId = initialLastEventId;
+    this.resumeId = initialLastEventId;
   }
 
   /** Most recent valid `id:` value observed by this parser. */
   get currentLastEventId(): string | undefined {
     return this.lastEventId;
+  }
+
+  /** Cursor after the last complete block, including ID-only keepalives. */
+  get lastCompleteEventId(): string | undefined {
+    return this.resumeId;
   }
 
   /** Feeds a raw byte or string chunk and returns any complete SSE events emitted. */
@@ -196,6 +203,8 @@ export class SSEParser {
 
   private processLine(line: string): SSEEvent | undefined {
     if (line.length === 0) {
+      // An id: line alone must not advance the reconnect cursor mid-event.
+      this.resumeId = this.lastEventId;
       if (this.dataLines.length === 0) {
         this.eventType = "";
         this.eventRetryMs = undefined;
@@ -418,54 +427,6 @@ export function computeBackoffDelay(
   return Math.min(safeMax, Math.round(raw * jitter));
 }
 
-function readChunkWithAbort(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  signal?: AbortSignal,
-): Promise<ReadableStreamReadResult<Uint8Array>> {
-  if (!signal) {
-    return reader.read();
-  }
-  if (signal.aborted) {
-    return Promise.resolve({ done: true, value: undefined });
-  }
-
-  return new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
-    let settled = false;
-    const onAbort = () => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      resolve({ done: true, value: undefined });
-    };
-
-    signal.addEventListener("abort", onAbort, { once: true });
-
-    reader.read().then(
-      (result) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        signal.removeEventListener("abort", onAbort);
-        resolve(result);
-      },
-      (error) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        signal.removeEventListener("abort", onAbort);
-        if (signal.aborted) {
-          resolve({ done: true, value: undefined });
-        } else {
-          reject(error);
-        }
-      },
-    );
-  });
-}
-
 async function resolveStreamHeaders(
   options: SSEStreamOptions,
   lastEventId: string | undefined,
@@ -567,9 +528,24 @@ export async function* streamSSE(
   let attempt = 0;
   let consecutive401s = 0;
   let tokenOverride: string | undefined;
-  let isReconnect = false;
+
+  const waitToReconnect = async (reason: unknown, cursor: string | undefined) => {
+    if (signal?.aborted) return;
+    if (!reconnect || attempt >= maxRetries) throw reason;
+    const delayMs = computeBackoffDelay(
+      attempt,
+      serverRetryMs ?? initialRetryMs,
+      maxRetryMs,
+      backoffFactor,
+      random,
+    );
+    attempt += 1;
+    options.onReconnect?.({ attempt, delayMs, lastEventId: cursor, reason });
+    await sleep(delayMs, signal);
+  };
 
   while (!signal?.aborted) {
+    const isReconnect = attempt > 0;
     const effectiveLastEventId = options.resolveLastEventId
       ? options.resolveLastEventId(lastEventId, isReconnect)
       : lastEventId;
@@ -595,28 +571,7 @@ export async function* streamSSE(
         signal,
       });
     } catch (error) {
-      if (signal?.aborted) {
-        return;
-      }
-      if (!reconnect || attempt >= maxRetries) {
-        throw error;
-      }
-      const delayMs = computeBackoffDelay(
-        attempt,
-        serverRetryMs ?? initialRetryMs,
-        maxRetryMs,
-        backoffFactor,
-        random,
-      );
-      attempt += 1;
-      isReconnect = true;
-      options.onReconnect?.({
-        attempt,
-        delayMs,
-        lastEventId: effectiveLastEventId,
-        reason: error,
-      });
-      await sleep(delayMs, signal);
+      await waitToReconnect(error, effectiveLastEventId);
       continue;
     }
 
@@ -653,30 +608,10 @@ export async function* streamSSE(
       if (signal?.aborted) {
         return;
       }
-      if (
-        NON_RETRYABLE_STATUSES.has(response.status) ||
-        !reconnect ||
-        attempt >= maxRetries
-      ) {
+      if (NON_RETRYABLE_STATUSES.has(response.status)) {
         throw apiError;
       }
-
-      const delayMs = computeBackoffDelay(
-        attempt,
-        serverRetryMs ?? initialRetryMs,
-        maxRetryMs,
-        backoffFactor,
-        random,
-      );
-      attempt += 1;
-      isReconnect = true;
-      options.onReconnect?.({
-        attempt,
-        delayMs,
-        lastEventId: effectiveLastEventId,
-        reason: apiError,
-      });
-      await sleep(delayMs, signal);
+      await waitToReconnect(apiError, effectiveLastEventId);
       continue;
     }
 
@@ -686,28 +621,7 @@ export async function* streamSSE(
       const contentTypeError = new Error(
         `Expected text/event-stream response, got ${contentType || "missing Content-Type"}`,
       );
-      if (signal?.aborted) {
-        return;
-      }
-      if (!reconnect || attempt >= maxRetries) {
-        throw contentTypeError;
-      }
-      const delayMs = computeBackoffDelay(
-        attempt,
-        serverRetryMs ?? initialRetryMs,
-        maxRetryMs,
-        backoffFactor,
-        random,
-      );
-      attempt += 1;
-      isReconnect = true;
-      options.onReconnect?.({
-        attempt,
-        delayMs,
-        lastEventId: effectiveLastEventId,
-        reason: contentTypeError,
-      });
-      await sleep(delayMs, signal);
+      await waitToReconnect(contentTypeError, effectiveLastEventId);
       continue;
     }
 
@@ -717,41 +631,18 @@ export async function* streamSSE(
     }
 
     if (!response.body) {
-      const emptyBodyError = new Error("SSE response body was empty");
-      if (signal?.aborted) {
-        return;
-      }
-      if (!reconnect || attempt >= maxRetries) {
-        throw emptyBodyError;
-      }
-      const delayMs = computeBackoffDelay(
-        attempt,
-        serverRetryMs ?? initialRetryMs,
-        maxRetryMs,
-        backoffFactor,
-        random,
+      await waitToReconnect(
+        new Error("SSE response body was empty"),
+        effectiveLastEventId,
       );
-      attempt += 1;
-      isReconnect = true;
-      options.onReconnect?.({
-        attempt,
-        delayMs,
-        lastEventId: effectiveLastEventId,
-        reason: emptyBodyError,
-      });
-      await sleep(delayMs, signal);
       continue;
     }
 
     options.onOpen?.(response);
 
-    let receivedActivity = false;
     const markStreamHealthy = () => {
-      if (!receivedActivity) {
-        receivedActivity = true;
-        attempt = 0;
-        consecutive401s = 0;
-      }
+      attempt = 0;
+      consecutive401s = 0;
     };
 
     const parser = new SSEParser(
@@ -759,9 +650,6 @@ export async function* streamSSE(
         onComment: (comment) => {
           markStreamHealthy();
           options.onComment?.(comment);
-        },
-        onLastEventId: (id) => {
-          lastEventId = id;
         },
         onRetry: (ms) => {
           serverRetryMs = ms;
@@ -773,47 +661,28 @@ export async function* streamSSE(
     );
 
     const reader = response.body.getReader();
+    const onAbort = () => {
+      void reader.cancel().catch(() => {});
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     let streamError: unknown = undefined;
-    let reachedEOF = false;
 
     try {
       while (!signal?.aborted) {
-        const { done, value } = await readChunkWithAbort(reader, signal);
-        if (done) {
-          if (!signal?.aborted) {
-            reachedEOF = true;
-          }
-          break;
-        }
-        if (value) {
-          const events = parser.push(value);
-          for (const evt of events) {
-            markStreamHealthy();
-            if (evt.id !== undefined) {
-              lastEventId = evt.id;
-            }
-            const terminal = isTerminalEvent(evt);
-            yield evt;
-            if (terminal) {
-              return;
-            }
-          }
-        }
-      }
-
-      if (!signal?.aborted) {
-        const tailEvents = parser.finish();
-        for (const evt of tailEvents) {
+        const { done, value } = await reader.read();
+        if (signal?.aborted) return;
+        const events = done ? parser.finish() : parser.push(value);
+        for (const evt of events) {
+          if (signal?.aborted) return;
           markStreamHealthy();
-          if (evt.id !== undefined) {
-            lastEventId = evt.id;
-          }
           const terminal = isTerminalEvent(evt);
           yield evt;
           if (terminal) {
             return;
           }
         }
+        lastEventId = parser.lastCompleteEventId;
+        if (done) break;
       }
     } catch (error) {
       if (signal?.aborted) {
@@ -824,9 +693,8 @@ export async function* streamSSE(
       }
       streamError = error;
     } finally {
-      if (!reachedEOF) {
-        await reader.cancel().catch(() => {});
-      }
+      signal?.removeEventListener("abort", onAbort);
+      await reader.cancel().catch(() => {});
       reader.releaseLock();
     }
 
@@ -841,24 +709,12 @@ export async function* streamSSE(
       return;
     }
 
-    const delayMs = computeBackoffDelay(
-      attempt,
-      serverRetryMs ?? initialRetryMs,
-      maxRetryMs,
-      backoffFactor,
-      random,
-    );
-    attempt += 1;
-    isReconnect = true;
-    options.onReconnect?.({
-      attempt,
-      delayMs,
-      lastEventId: options.resolveLastEventId
+    await waitToReconnect(
+      streamError ?? "stream closed",
+      options.resolveLastEventId
         ? options.resolveLastEventId(lastEventId, true)
         : lastEventId,
-      reason: streamError ?? "stream closed",
-    });
-    await sleep(delayMs, signal);
+    );
   }
 }
 

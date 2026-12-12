@@ -163,6 +163,29 @@ describe("SSEParser & streamSSE", () => {
     assert.deepEqual(sleeps, [100, 200, 100]);
   });
 
+  it("resumes at the last complete block, including id-only keepalives", async () => {
+    const encoder = new TextEncoder();
+    const cursors: (string | null)[] = [];
+    const responses = [
+      "id: 1\ndata: one\n\nid: 2\n: keepalive\n\n",
+      "id: 3\ndata: truncated\n",
+      "id: 3\nevent: settled\ndata: done\n\n",
+    ];
+    const received: string[] = [];
+    for await (const evt of streamSSE("/stream", {
+      fetch: async (_, init) => {
+        cursors.push(new Headers(init?.headers).get("Last-Event-ID"));
+        return sseResponse([encoder.encode(responses.shift())]);
+      },
+      maxRetries: 2,
+      sleep: async () => {},
+    })) {
+      received.push(evt.data);
+    }
+    assert.deepEqual(cursors, [null, "2", "2"]);
+    assert.deepEqual(received, ["one", "done"]);
+  });
+
   it("refreshes once on 401 via KodemaClient and throws KodemaApiError if refresh fails or repeats", async () => {
     const encoder = new TextEncoder();
     let token = "stale";
@@ -256,7 +279,9 @@ describe("SSEParser & streamSSE", () => {
       calls += 1;
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
-          controller.enqueue(encoder.encode("id: 1\ndata: first\n\n"));
+          controller.enqueue(
+            encoder.encode("id: 1\ndata: first\n\nid: 2\ndata: second\n\n"),
+          );
           // Never close stream on its own — wait for AbortSignal.
         },
         cancel() {

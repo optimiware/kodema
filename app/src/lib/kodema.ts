@@ -100,48 +100,31 @@ export function createDesktopFetch(
 
     if (isEventStream) {
       const streamId = crypto.randomUUID();
-      let streamController: ReadableStreamDefaultController<Uint8Array> | null =
-        null;
-      const bufferedChunks: Uint8Array[] = [];
-      let ended = false;
-      let streamErr: Error | null = null;
-      let aborted = false;
-
-      const onAbort = () => {
-        if (aborted) return;
-        aborted = true;
+      let streamController!: ReadableStreamDefaultController<Uint8Array>;
+      let closed = false;
+      const finish = () => {
+        if (closed) return false;
+        closed = true;
+        signal?.removeEventListener("abort", onAbort);
+        return true;
+      };
+      const cancel = () => {
+        if (!finish()) return;
         void desktop.abortStream(streamId).catch(() => {});
-        if (streamController && !ended && !streamErr) {
-          ended = true;
-          try {
-            streamController.close();
-          } catch {
-            // Stream already closed/errored
-          }
-        }
+      };
+      const onAbort = () => {
+        cancel();
+        streamController.close();
       };
 
-      signal?.addEventListener("abort", onAbort, { once: true });
-
+      // start runs synchronously, so early IPC chunks go straight into the stream queue.
       const readable = new ReadableStream<Uint8Array>({
         start(controller) {
           streamController = controller;
-          for (const chunk of bufferedChunks) {
-            controller.enqueue(chunk);
-          }
-          bufferedChunks.length = 0;
-          if (streamErr) {
-            controller.error(streamErr);
-          } else if (ended || aborted) {
-            controller.close();
-          }
         },
-        cancel() {
-          signal?.removeEventListener("abort", onAbort);
-          aborted = true;
-          void desktop.abortStream(streamId).catch(() => {});
-        },
+        cancel,
       });
+      signal?.addEventListener("abort", onAbort, { once: true });
 
       let openResult;
       try {
@@ -150,57 +133,33 @@ export function createDesktopFetch(
           { method, path: urlStr, headers, body },
           {
             onChunk: (chunk) => {
-              if (aborted || ended || streamErr) return;
-              const copy =
-                chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
-              if (streamController) {
-                try {
-                  streamController.enqueue(copy);
-                } catch {
-                  // Stream already closed
-                }
-              } else {
-                bufferedChunks.push(copy);
+              if (!closed) {
+                streamController.enqueue(
+                  chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk),
+                );
               }
             },
             onEnd: () => {
-              signal?.removeEventListener("abort", onAbort);
-              if (ended || streamErr) return;
-              ended = true;
-              if (streamController) {
-                try {
-                  streamController.close();
-                } catch {
-                  // Stream already closed
-                }
-              }
+              if (finish()) streamController.close();
             },
             onError: (message) => {
-              signal?.removeEventListener("abort", onAbort);
-              if (ended || streamErr) return;
-              const err = new Error(message || "Desktop SSE stream error");
-              streamErr = err;
-              if (streamController) {
-                try {
-                  streamController.error(err);
-                } catch {
-                  // Stream already closed
-                }
+              if (finish()) {
+                streamController.error(
+                  new Error(message || "Desktop SSE stream error"),
+                );
               }
             },
           },
         );
       } catch (err) {
-        signal?.removeEventListener("abort", onAbort);
-        if (aborted || signal?.aborted) {
+        finish();
+        if (signal?.aborted) {
           throw createAbortError();
         }
         throw err;
       }
 
-      if (aborted || signal?.aborted) {
-        signal?.removeEventListener("abort", onAbort);
-        void desktop.abortStream(streamId).catch(() => {});
+      if (signal?.aborted) {
         throw createAbortError();
       }
 
@@ -209,8 +168,7 @@ export function createDesktopFetch(
         openResult.status === 304 ||
         method === "HEAD";
       if (nullBody) {
-        signal?.removeEventListener("abort", onAbort);
-        void desktop.abortStream(streamId).catch(() => {});
+        cancel();
       }
 
       return new Response(nullBody ? null : readable, {
