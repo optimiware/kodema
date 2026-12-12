@@ -77,13 +77,10 @@ func (s *Store) executeLocked(scope tenancy.Scope, unit store.Unit, controller b
 		return store.UnitResult{}, err
 	}
 
-	plan := receiptPlan{}
 	if unit.Receipt != nil {
-		plan, err = planReceipt(scope, *unit.Receipt, unit.ReceiptMode)
-		if err != nil {
+		if err := store.ValidateReceipt(scope, *unit.Receipt); err != nil {
 			return store.UnitResult{}, err
 		}
-		plan.expect = unit.ReceiptExpect
 	}
 	// Every event and audit row is validated against the same scope the unit is
 	// applied under. For the controller that scope was derived from the
@@ -105,44 +102,45 @@ func (s *Store) executeLocked(scope tenancy.Scope, unit store.Unit, controller b
 	// event. A completion unit compare-and-sets on the stored completion marker
 	// and content hash, so a concurrent second completer replays the first
 	// result instead of overwriting it.
-	var receiptRecord receipt.Record
-	completing := false
-	if plan.has {
-		switch plan.mode {
-		case store.ReceiptInsert, store.ReceiptInsertIncomplete:
-			if existing, found := s.state.receipts[plan.record.Key]; found {
-				if !store.SameContentHash(existing.ContentHash, plan.record.ContentHash) {
-					return store.UnitResult{}, fault.New(fault.ChangedIdempotencyContent,
-						"a receipt with the same caller key already holds different request content")
-				}
-				return store.UnitResult{Replayed: true, Receipt: copyReceipt(existing)}, nil
-			}
-		case store.ReceiptComplete:
-			existing, found := s.state.receipts[plan.record.Key]
-			if !found {
-				return store.UnitResult{}, faultConflict("the receipt to complete is missing")
-			}
-			if !store.SameContentHash(existing.ContentHash, plan.expect.ContentHash) ||
-				!store.SameContentHash(existing.ContentHash, plan.record.ContentHash) {
+	var stored storedReceipt
+	insertReceipt := unit.Receipt
+	if record := unit.Receipt; record != nil {
+		existing, found := s.state.receipts[record.Key]
+		completing := unit.ReceiptMode == store.ReceiptComplete
+		if completing && !found {
+			return store.UnitResult{}, faultConflict("the receipt to complete is missing")
+		}
+		if found {
+			if !store.SameContentHash(existing.ContentHash, record.ContentHash) ||
+				(completing && !store.SameContentHash(existing.ContentHash, unit.ReceiptExpect.ContentHash)) {
 				return store.UnitResult{}, fault.New(fault.ChangedIdempotencyContent,
 					"a receipt with the same caller key already holds different request content")
 			}
-			if s.state.receiptCompleted[plan.record.Key] {
-				return store.UnitResult{Replayed: true, Receipt: copyReceipt(existing)}, nil
+			if !completing || !existing.completedAt.IsZero() {
+				return store.UnitResult{Replayed: true, Receipt: copyReceipt(existing.Record)}, nil
 			}
-			if plan.expect.Completed {
+			if unit.ReceiptExpect.Completed {
 				return store.UnitResult{}, faultConflict("the receipt is not at the expected completion state")
 			}
-			completing = true
-			receiptRecord = existing
+			// Completion updates the original row, retaining its identity and creation time.
+			insertReceipt = nil
+			stored = existing
+			stored.Result = record.Result
+			stored.ExecutionID = record.ExecutionID
+			if record.SnapshotHash != nil {
+				stored.SnapshotHash = record.SnapshotHash
+			}
+		} else {
+			stored.Record = *record
+		}
+		if unit.ReceiptMode != store.ReceiptInsertIncomplete {
+			stored.completedAt = record.At
+			if stored.Result == nil {
+				stored.Result = []byte{}
+			}
 		}
 	}
-
-	var recordPointer *receipt.Record
-	if plan.has && !completing {
-		recordPointer = &plan.record
-	}
-	if err := checkPublicationIdentities(s.state, recordPointer, unit.Audit, unit.Events); err != nil {
+	if err := checkPublicationIdentities(s.state, insertReceipt, unit.Audit, unit.Events); err != nil {
 		return store.UnitResult{}, err
 	}
 
@@ -155,40 +153,9 @@ func (s *Store) executeLocked(scope tenancy.Scope, unit store.Unit, controller b
 			return store.UnitResult{}, err
 		}
 	}
-	if plan.has {
-		switch plan.mode {
-		case store.ReceiptInsert:
-			stored := copyReceipt(plan.record)
-			if stored.Result == nil {
-				stored.Result = []byte{}
-			}
-			staged.receipts[stored.Key] = stored
-			staged.receiptCompleted[stored.Key] = true
-			receiptRecord = stored
-		case store.ReceiptInsertIncomplete:
-			// The receipt completion check lets an incomplete receipt carry
-			// the in-progress result (the trigger Select's persisted
-			// selection). The NULL completion marker is what keeps it
-			// incomplete; a later completion overwrites the result.
-			stored := copyReceipt(plan.record)
-			staged.receipts[stored.Key] = stored
-			staged.receiptCompleted[stored.Key] = false
-			receiptRecord = stored
-		case store.ReceiptComplete:
-			stored := copyReceipt(receiptRecord)
-			stored.Result = copyBytes(plan.record.Result)
-			if stored.Result == nil {
-				stored.Result = []byte{}
-			}
-			stored.ExecutionID = plan.record.ExecutionID
-			if plan.record.SnapshotHash != nil {
-				digest := *plan.record.SnapshotHash
-				stored.SnapshotHash = &digest
-			}
-			staged.receipts[stored.Key] = stored
-			staged.receiptCompleted[stored.Key] = true
-			receiptRecord = stored
-		}
+	if unit.Receipt != nil {
+		stored.Record = copyReceipt(stored.Record)
+		staged.receipts[stored.Key] = stored
 	}
 	staged.audits = append(staged.audits, unit.Audit...)
 	for _, envelope := range unit.Events {
@@ -211,29 +178,10 @@ func (s *Store) executeLocked(scope tenancy.Scope, unit store.Unit, controller b
 
 	s.state = staged
 	result := store.UnitResult{Replayed: false}
-	if plan.has {
-		result.Receipt = copyReceipt(receiptRecord)
+	if unit.Receipt != nil {
+		result.Receipt = copyReceipt(stored.Record)
 	}
 	return result, nil
-}
-
-// receiptPlan is one validated receipt operation: the record, its mode and, for
-// a completion unit, the required prior state.
-type receiptPlan struct {
-	has    bool
-	mode   store.ReceiptMode
-	record receipt.Record
-	expect *store.ReceiptExpect
-}
-
-// planReceipt validates one receipt record against the unit scope. The
-// receipt-mode shape is already checked by store.Unit.Validate; the durable
-// completion marker is resolved later, inside the same atomic section.
-func planReceipt(scope tenancy.Scope, record receipt.Record, mode store.ReceiptMode) (receiptPlan, error) {
-	if err := store.ValidateReceipt(scope, record); err != nil {
-		return receiptPlan{}, err
-	}
-	return receiptPlan{has: true, mode: mode, record: record}, nil
 }
 
 // applyLocks verifies every locked row exists inside the unit scope, then
