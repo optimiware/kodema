@@ -17,13 +17,13 @@ var _ gateway.AtomicBudgetReservationStore = (*Store)(nil)
 // TryReserve opens ONE short-lived scoped transaction, acquires sorted
 // transaction-scoped advisory locks across the affected budget scopes
 // (budget:exec:..., budget:thread:..., budget:turn:...), reads sibling
-// executions, model_usage, and active unexpired budget_reservations inside that
+// executions, model_usage, and outstanding budget_reservations inside that
 // transaction, invokes the pure evaluate callback, inserts the resulting
 // budget_reservations row, and commits immediately before returning.
 //
 // No database transaction is ever held across an upstream provider call. Any
-// evaluation rejection or database error rolls the transaction back and
-// releases all advisory locks immediately.
+// evaluation rejection leaves no new reservation. Expired calls can still
+// settle in that transaction. Database errors fail closed.
 func (s *Store) TryReserve(
 	ctx context.Context,
 	req gateway.AtomicReserveRequest,

@@ -22,8 +22,8 @@ const (
 	// token/cost budgets aggregate turns and executions.
 	DefaultThreadBudgetWindowDays = 30
 
-	// DefaultBudgetReservationLease bounds how long an in-flight reservation
-	// holds budget across replicas before being treated as abandoned.
+	// DefaultBudgetReservationLease bounds the time before an unrenewed
+	// reservation becomes uncertain spend.
 	DefaultBudgetReservationLease = 5 * time.Minute
 
 	// DefaultReservationTokens is the conservative per-call reservation floor
@@ -610,7 +610,6 @@ func (tracker *BudgetTracker) Acquire(ctx context.Context, req BudgetCheckReques
 		execCostActive:   execCostActive,
 		turnCostActive:   turnCostActive,
 		taskCostActive:   taskCostActive,
-		anyCostActive:    anyCostActive,
 	}
 
 	if atomicStore != nil {
@@ -819,7 +818,6 @@ type budgetEvalPlan struct {
 	execCostActive   bool
 	turnCostActive   bool
 	taskCostActive   bool
-	anyCostActive    bool
 }
 
 // evaluateSnapshot is a pure budget evaluation over a consistent point-in-time
@@ -874,14 +872,20 @@ func (tracker *BudgetTracker) evaluateSnapshot(
 		inThreadWindow := threadID != "" && (row.RecordedAt.IsZero() || !row.RecordedAt.Before(threadCutoff))
 		rowNeedsPrice := (inAction && plan.actionCostActive) || (inExec && plan.execCostActive) || (inTurn && plan.turnCostActive) || (inThreadWindow && plan.taskCostActive)
 
-		cost, priced := tracker.costUSD(req.Scope, row.Model, row.UpstreamModel, prompt, completion)
+		var cost float64
+		rate, priced := tracker.lookupPricing(req.Scope, row.Model, row.UpstreamModel)
+		if priced {
+			// Historical usage predates the pinned charge. Use the same
+			// upward rounding as new records, including unclassified tokens.
+			cost = float64(priceMicros(rate, prompt, completion, max(0, tokens-saturatingAddInt64(prompt, completion)))) / 1e6
+		}
 		if row.Charge != nil {
 			tokens = row.Charge.Tokens
 			if row.Charge.Rate != nil {
 				cost, priced = float64(row.Charge.Micros)/1e6, true
 			}
 		}
-		if !priced && rowNeedsPrice && (prompt > 0 || completion > 0) {
+		if !priced && rowNeedsPrice && (prompt > 0 || completion > 0 || tokens > 0) {
 			return BudgetReservation{}, nil, fault.New(fault.UnsupportedCapability,
 				fmt.Sprintf("cost budget enforcement cannot price recorded usage for model %q: no matching pricing rate is configured %s", row.Model, missingPricingHint(row.Model)))
 		}
@@ -1062,23 +1066,6 @@ func (tracker *BudgetTracker) acquireGate(ctx context.Context, key string) (func
 		tracker.mu.Unlock()
 		return nil, deadlineFault()
 	}
-}
-
-func (tracker *BudgetTracker) costUSD(scope tenancy.Scope, model, upstreamModel string, promptTokens, completionTokens int64) (float64, bool) {
-	rate, ok := tracker.lookupPricing(scope, model, upstreamModel)
-	if !ok {
-		return 0, false
-	}
-	prompt := clampNonNegative(promptTokens)
-	completion := clampNonNegative(completionTokens)
-	cost := (float64(prompt)*rate.InputUSDPerMillionTokens + float64(completion)*rate.OutputUSDPerMillionTokens) / 1_000_000.0
-	if math.IsNaN(cost) || math.IsInf(cost, 0) {
-		return math.MaxFloat64, true
-	}
-	if cost < 0 {
-		return 0, true
-	}
-	return cost, true
 }
 
 func (tracker *BudgetTracker) lookupPricing(scope tenancy.Scope, model, upstreamModel string) (ModelPricing, bool) {

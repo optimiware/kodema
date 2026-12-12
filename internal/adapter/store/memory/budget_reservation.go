@@ -13,11 +13,9 @@ import (
 
 var _ gateway.AtomicBudgetReservationStore = (*Store)(nil)
 
-// TryReserve atomically snapshots scoped model_usage and active unexpired
-// budget_reservations, invokes the pure evaluate callback, and inserts the
-// resulting budget_reservations row under the store's single lock. Any error
-// from evaluate or commit (including FailNextCommit) leaves committed state
-// unchanged and fails closed.
+// TryReserve settles expired holds, evaluates the scoped snapshot, and
+// inserts the checked reservation under one lock. Refusing a new call does
+// not roll back settlement of earlier calls.
 func (s *Store) TryReserve(
 	ctx context.Context,
 	req gateway.AtomicReserveRequest,
