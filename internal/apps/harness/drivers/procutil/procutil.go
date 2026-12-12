@@ -564,6 +564,49 @@ func HasBudgetExceededMarker(text string) bool {
 		strings.Contains(lower, "budget exceeded")
 }
 
+// ClassifyRunError maps a CLI subprocess outcome, optional stream-level error,
+// and runner error into a redacted, budget/non-transient-classified error.
+func ClassifyRunError(ctx context.Context, driverName, turnErrPrefix string, proxy harness.TurnProxyBinding, outcome RunOutcome, streamErr string, runErr error) error {
+	if runErr != nil {
+		if proxy.IsBudgetExceeded() || HasBudgetExceededMarker(outcome.Stderr) || HasBudgetExceededMarker(runErr.Error()) {
+			return fmt.Errorf("%w: %v", harness.ErrBudgetExceeded, runErr)
+		}
+		if ctx.Err() == nil && !outcome.Aborted {
+			if proxyDetail, ok := proxy.LastNonTransientError(); ok {
+				return fmt.Errorf("%w: %v (%s)", harness.ErrNonTransientTurn, runErr, proxyDetail)
+			}
+			if harness.IsNonTransientProviderErrorText(outcome.Stderr) || harness.IsNonTransientProviderErrorText(runErr.Error()) {
+				return fmt.Errorf("%w: %v", harness.ErrNonTransientTurn, runErr)
+			}
+		}
+		return runErr
+	}
+	classify := func(msg, rawPrimary, rawSecondary string) error {
+		if proxy.IsBudgetExceeded() || HasBudgetExceededMarker(rawPrimary) || HasBudgetExceededMarker(rawSecondary) {
+			return fmt.Errorf("%w: %s", harness.ErrBudgetExceeded, msg)
+		}
+		if proxyDetail, ok := proxy.LastNonTransientError(); ok {
+			return fmt.Errorf("%w: %s (%s)", harness.ErrNonTransientTurn, msg, proxyDetail)
+		}
+		if harness.IsNonTransientProviderErrorText(rawPrimary) || harness.IsNonTransientProviderErrorText(rawSecondary) {
+			return fmt.Errorf("%w: %s", harness.ErrNonTransientTurn, msg)
+		}
+		return errors.New(msg)
+	}
+	if streamErr != "" {
+		return classify(fmt.Sprintf("%s: %s", turnErrPrefix, harness.RedactSecrets(streamErr)), streamErr, outcome.Stderr)
+	}
+	if outcome.ExitCode != 0 {
+		stderrDiag := harness.RedactSecrets(outcome.Stderr)
+		base := fmt.Sprintf("%s exited with code %d", driverName, outcome.ExitCode)
+		if stderrDiag != "" {
+			base += ": " + stderrDiag
+		}
+		return classify(base, outcome.Stderr, "")
+	}
+	return nil
+}
+
 type boundedBuffer struct {
 	mu    sync.Mutex
 	buf   bytes.Buffer

@@ -213,59 +213,7 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 		ToolSummary: state.toolSummary,
 	}
 
-	if runErr != nil {
-		if req.Proxy.IsBudgetExceeded() || procutil.HasBudgetExceededMarker(outcome.Stderr) || procutil.HasBudgetExceededMarker(runErr.Error()) {
-			return result, fmt.Errorf("%w: %v", harness.ErrBudgetExceeded, runErr)
-		}
-		if ctx.Err() == nil && !outcome.Aborted {
-			if proxyDetail, ok := req.Proxy.LastNonTransientError(); ok {
-				return result, fmt.Errorf("%w: %v (%s)", harness.ErrNonTransientTurn, runErr, proxyDetail)
-			}
-			if harness.IsNonTransientProviderErrorText(outcome.Stderr) || harness.IsNonTransientProviderErrorText(runErr.Error()) {
-				return result, fmt.Errorf("%w: %v", harness.ErrNonTransientTurn, runErr)
-			}
-		}
-		return result, runErr
-	}
-
-	if state.turnErr != "" {
-		detail := harness.RedactSecrets(state.turnErr)
-		if req.Proxy.IsBudgetExceeded() || procutil.HasBudgetExceededMarker(state.turnErr) || procutil.HasBudgetExceededMarker(outcome.Stderr) {
-			return result, fmt.Errorf("%w: codex turn failed: %s", harness.ErrBudgetExceeded, detail)
-		}
-		if proxyDetail, ok := req.Proxy.LastNonTransientError(); ok {
-			return result, fmt.Errorf("%w: codex turn failed: %s (%s)", harness.ErrNonTransientTurn, detail, proxyDetail)
-		}
-		if harness.IsNonTransientProviderErrorText(state.turnErr) || harness.IsNonTransientProviderErrorText(outcome.Stderr) {
-			return result, fmt.Errorf("%w: codex turn failed: %s", harness.ErrNonTransientTurn, detail)
-		}
-		return result, fmt.Errorf("codex turn failed: %s", detail)
-	}
-
-	if outcome.ExitCode != 0 {
-		stderrDiag := harness.RedactSecrets(outcome.Stderr)
-		if req.Proxy.IsBudgetExceeded() || procutil.HasBudgetExceededMarker(outcome.Stderr) {
-			if stderrDiag != "" {
-				return result, fmt.Errorf("%w: codex exited with code %d: %s", harness.ErrBudgetExceeded, outcome.ExitCode, stderrDiag)
-			}
-			return result, fmt.Errorf("%w: codex exited with code %d", harness.ErrBudgetExceeded, outcome.ExitCode)
-		}
-		if proxyDetail, ok := req.Proxy.LastNonTransientError(); ok {
-			if stderrDiag != "" {
-				return result, fmt.Errorf("%w: codex exited with code %d: %s (%s)", harness.ErrNonTransientTurn, outcome.ExitCode, stderrDiag, proxyDetail)
-			}
-			return result, fmt.Errorf("%w: codex exited with code %d (%s)", harness.ErrNonTransientTurn, outcome.ExitCode, proxyDetail)
-		}
-		if harness.IsNonTransientProviderErrorText(outcome.Stderr) {
-			return result, fmt.Errorf("%w: codex exited with code %d: %s", harness.ErrNonTransientTurn, outcome.ExitCode, stderrDiag)
-		}
-		if stderrDiag != "" {
-			return result, fmt.Errorf("codex exited with code %d: %s", outcome.ExitCode, stderrDiag)
-		}
-		return result, fmt.Errorf("codex exited with code %d", outcome.ExitCode)
-	}
-
-	return result, nil
+	return result, procutil.ClassifyRunError(ctx, "codex", "codex turn failed", req.Proxy, outcome, state.turnErr, runErr)
 }
 
 type streamState struct {
