@@ -1073,7 +1073,7 @@ func TestStackUpStatusAndDownWithMockEngine(t *testing.T) {
 	if strings.Contains(string(envSh), "GIT_SSL_CAINFO") {
 		t.Fatalf("env.sh must not export global GIT_SSL_CAINFO (would break non-Kodema HTTPS remotes):\n%s", envSh)
 	}
-	if !strings.Contains(string(envSh), `kodema git configure --credential-file "$KODEMA_CREDENTIAL_FILE" --global`) {
+	if !strings.Contains(string(envSh), `kodema git configure --origin "$KODEMA_SERVER" --credential-file "$KODEMA_CREDENTIAL_FILE" --global`) {
 		t.Fatalf("env.sh missing host-scoped git configure hint:\n%s", envSh)
 	}
 	if gotContext, readErr := os.ReadFile(userContextPath); readErr != nil || string(gotContext) != wantUserContext {
@@ -1123,7 +1123,7 @@ func TestStackUpStatusAndDownWithMockEngine(t *testing.T) {
 		"3. Read version-locked docs: kodema docs quickstart",
 		"4. Optional harness setup:   kodema mcp install <claude|opencode|codex|cursor>",
 		"kodema docs install --target <agents|claude|opencode|all>",
-		`5. Optional Git HTTPS setup: kodema git configure --credential-file "$KODEMA_CREDENTIAL_FILE" --global`,
+		`5. Optional Git HTTPS setup: kodema git configure --origin "$KODEMA_SERVER" --credential-file "$KODEMA_CREDENTIAL_FILE" --global`,
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("Up stdout missing %q:\n%s", want, out.String())
@@ -2987,7 +2987,7 @@ func TestWriteEnvFilesTenantAdminAndFallback(t *testing.T) {
 		if strings.Contains(envText, "GIT_SSL_CAINFO") {
 			t.Fatalf("env.sh must not export global GIT_SSL_CAINFO:\n%s", envText)
 		}
-		if !strings.Contains(envText, `kodema git configure --credential-file "$KODEMA_CREDENTIAL_FILE" --global`) {
+		if !strings.Contains(envText, `kodema git configure --origin "$KODEMA_SERVER" --credential-file "$KODEMA_CREDENTIAL_FILE" --global`) {
 			t.Fatalf("env.sh missing host-scoped git configure hint:\n%s", envText)
 		}
 	})
@@ -3063,7 +3063,7 @@ func TestWriteEnvFilesTenantAdminAndFallback(t *testing.T) {
 		if strings.Contains(envText, "GIT_SSL_CAINFO") {
 			t.Fatalf("env.sh must not export global GIT_SSL_CAINFO:\n%s", envText)
 		}
-		if !strings.Contains(envText, "kodema git configure --global") {
+		if !strings.Contains(envText, `kodema git configure --origin "$KODEMA_SERVER" --global`) {
 			t.Fatalf("env.sh missing fallback git configure hint:\n%s", envText)
 		}
 	})

@@ -979,6 +979,11 @@ func loadConfig(flags *flag.FlagSet, configFile, serverURL, caFile, credentialFi
 	}
 	serverFlag := flagSet(flags, "server") || flagSet(flags, "server-url") || flagSet(flags, "url")
 	if serverFlag || envSet("KODEMA_SERVER") || envSet("KODEMA_SERVER_URL") || envSet("KODEMA_URL") {
+		// A saved Git origin belongs to the configured installation. Sourcing
+		// another stack's env.sh must not bind its credentials to that origin.
+		if strings.TrimSuffix(config.ServerURL, "/") != strings.TrimSuffix(serverURL, "/") {
+			config.TrustedOrigins = nil
+		}
 		config.ServerURL = serverURL
 	}
 	caExplicit := flagSet(flags, "ca-file") || envSet("KODEMA_CA_FILE")
@@ -1039,7 +1044,9 @@ func loadConfig(flags *flag.FlagSet, configFile, serverURL, caFile, credentialFi
 		config.Output = cli.OutputTable
 	}
 	if len(trustedOrigins) > 0 {
-		config.TrustedOrigins = append(append([]string(nil), config.TrustedOrigins...), trustedOrigins...)
+		// Generated Git helpers pass their exact scope. Do not widen it with
+		// origins from the user's current configuration file.
+		config.TrustedOrigins = trustedOrigins
 	}
 	var rootCAs *x509.CertPool
 	if caPath := strings.TrimSpace(config.CAFile); caPath != "" {

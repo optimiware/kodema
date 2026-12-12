@@ -74,8 +74,25 @@ func runGitConfigure(ctx context.Context, config Config, args []string, ports Po
 	if explicitCred && explicitSess {
 		return usage(ports.Err, "specify only one of --credential-file or --session")
 	}
-	if seen["--credential-file"] && strings.TrimSpace(credentialFileFlag) == "" {
+	if !seen["--credential-file"] && deps.ExplicitCredentialFile {
+		credentialFileFlag = config.CredentialFile
+	}
+	if !seen["--session"] && deps.ExplicitSessionFile {
+		sessionFlag = config.SessionFile
+	}
+	// A missing path must not consume --print and turn a preview into a write.
+	missingPath := func(value string) bool {
+		value = strings.TrimSpace(value)
+		return value == "" || strings.HasPrefix(value, "--")
+	}
+	if explicitCred && missingPath(credentialFileFlag) {
 		return usage(ports.Err, "--credential-file requires a path")
+	}
+	if explicitSess && missingPath(sessionFlag) {
+		return usage(ports.Err, "--session requires a path")
+	}
+	if seen["--ca-file"] && missingPath(caFileFlag) {
+		return usage(ports.Err, "--ca-file requires a path")
 	}
 	format, err := resolveOutputFormat(outputFlag, config)
 	if err != nil {
@@ -83,6 +100,9 @@ func runGitConfigure(ctx context.Context, config Config, args []string, ports Po
 	}
 
 	rawOrigin := strings.TrimSpace(originFlag)
+	if seen["--origin"] && rawOrigin == "" {
+		return usage(ports.Err, "--origin requires a URL")
+	}
 	if rawOrigin == "" && len(positionals) == 1 {
 		rawOrigin = strings.TrimSpace(positionals[0])
 	}
@@ -106,13 +126,7 @@ func runGitConfigure(ctx context.Context, config Config, args []string, ports Po
 		caFile = strings.TrimSpace(config.CAFile)
 	}
 	credentialFile := strings.TrimSpace(credentialFileFlag)
-	if credentialFile == "" && deps.ExplicitCredentialFile {
-		credentialFile = strings.TrimSpace(config.CredentialFile)
-	}
 	sessionFile := strings.TrimSpace(sessionFlag)
-	if sessionFile == "" && deps.ExplicitSessionFile {
-		sessionFile = strings.TrimSpace(config.SessionFile)
-	}
 
 	scopeFlag := "--local"
 	if globalFlag {

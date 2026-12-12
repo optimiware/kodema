@@ -211,6 +211,8 @@ type EnvFileSpec struct {
 	TenantAdminToken     string
 }
 
+const stackGitSetup = `kodema git configure --origin "$KODEMA_SERVER" --credential-file "$KODEMA_CREDENTIAL_FILE" --global`
+
 // WriteEnvFiles writes <state-dir>/admin-token, <state-dir>/tenant-admin-token
 // (when configured), and <state-dir>/env.sh with 0600 permissions.
 func WriteEnvFiles(spec EnvFileSpec) error {
@@ -254,9 +256,9 @@ func WriteEnvFiles(spec EnvFileSpec) error {
 		}
 		buf.WriteString("# For host-scoped HTTPS Git trust & credentials (preserves external remotes like GitHub):\n")
 		if credPath != "" {
-			buf.WriteString("#   kodema git configure --credential-file \"$KODEMA_CREDENTIAL_FILE\" --global\n")
+			buf.WriteString("#   " + stackGitSetup + "\n")
 		} else {
-			buf.WriteString("#   kodema git configure --global\n")
+			buf.WriteString("#   kodema git configure --origin \"$KODEMA_SERVER\" --global\n")
 		}
 		if err := writeFileAtomic(spec.EnvFilePath, buf.Bytes(), 0o600); err != nil {
 			return fmt.Errorf("write env.sh: %w", err)
@@ -971,7 +973,7 @@ func Up(ctx context.Context, cfg UpConfig, stdout io.Writer) (_ StackDescriptor,
 	fmt.Fprintf(stdout, "  3. Read version-locked docs: kodema docs quickstart\n")
 	fmt.Fprintf(stdout, "  4. Optional harness setup:   kodema mcp install <claude|opencode|codex|cursor>\n")
 	fmt.Fprintf(stdout, "                               kodema docs install --target <agents|claude|opencode|all>\n")
-	fmt.Fprintf(stdout, "  5. Optional Git HTTPS setup: kodema git configure --credential-file \"$KODEMA_CREDENTIAL_FILE\" --global\n")
+	fmt.Fprintf(stdout, "  5. Optional Git HTTPS setup: %s\n", stackGitSetup)
 	return desc, nil
 }
 

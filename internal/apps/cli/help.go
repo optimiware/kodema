@@ -1094,7 +1094,7 @@ store and erase do nothing. A <url> argument replaces the request on standard
 input. Inside a container action Kodema configures it itself.
 
 Global Flags:
-  --trusted-origin <url>   Registered trusted Git HTTPS origin (repeatable)
+  --trusted-origin <url>   Trusted Git HTTPS origin (repeatable; replaces saved origins)
   --session <path>         Human session file ($KODEMA_SESSION)
   --ca-file <path>         PEM CA bundle for TLS trust ($KODEMA_CA_FILE)
   --server <url>           Kodema server URL (defaults to session api_url or default instance)`,

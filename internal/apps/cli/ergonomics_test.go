@@ -715,6 +715,21 @@ func TestRunGitConfigure(t *testing.T) {
 		}
 	})
 
+	t.Run("missing file paths never turn --print into a write", func(t *testing.T) {
+		for _, flag := range []string{"--credential-file", "--session", "--session-file", "--ca-file"} {
+			ports, _, errOut := testPorts(nil)
+			code := cli.RunWithDeps(t.Context(), cfg, []string{
+				"git", "configure", "--global", flag, "--print",
+			}, ports, cli.CommandDeps{GitConfig: func(context.Context, []string) error {
+				t.Fatalf("git config ran with no value for %s", flag)
+				return nil
+			}})
+			if code != cli.ExitUsage || !strings.Contains(errOut.String(), "requires a path") {
+				t.Fatalf("%s: exit=%d stderr=%q; want missing path error", flag, code, errOut.String())
+			}
+		}
+	})
+
 	t.Run("rejects combining --credential-file with --session or --session-file", func(t *testing.T) {
 		for _, sessFlag := range []string{"--session", "--session-file"} {
 			ports, _, errOut := testPorts(nil)
