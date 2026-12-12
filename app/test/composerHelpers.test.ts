@@ -5,10 +5,13 @@ import {
   STANDARD_ROLE_MENTIONS,
   buildThreadPublishInput,
   classifyMentionHandle,
+  deriveComposerStrip,
   detectMentionTrigger,
   detectSlashTrigger,
   extractMentions,
+  filterAgentServiceHandles,
   groupMentionOptions,
+  isAgentCapableService,
   parseComposerInput,
 } from "../src/features/composer/composerHelpers.js";
 
@@ -187,4 +190,143 @@ test("groupMentionOptions classifies and groups candidates into Agents, People, 
     filtered.map((g) => [g.title, g.options.map((o) => o.handle)]),
     [["Roles", ["role/reviewer"]]],
   );
+});
+
+test("filterAgentServiceHandles keeps only enabled services with the agent capability", () => {
+  const services = [
+    { service_id: "opencode", state: "enabled", capabilities: ["agent", "code"] },
+    { service_id: "git", state: "enabled", capabilities: ["git"] },
+    { service_id: "engineer", state: "enabled", capabilities: [] },
+    { service_id: "ci-runner", state: "enabled" },
+    { service_id: "retired-agent", state: "disabled", capabilities: ["agent"] },
+    { service_id: "reviewer-bot", state: "enabled", capabilities: ["agent"] },
+  ];
+
+  assert.equal(isAgentCapableService(services[0]!), true);
+  assert.equal(isAgentCapableService(services[1]!), false);
+  assert.equal(isAgentCapableService(services[2]!), false);
+  assert.equal(isAgentCapableService(services[3]!), false);
+  assert.equal(isAgentCapableService(services[4]!), false);
+
+  assert.deepEqual(filterAgentServiceHandles(services), [
+    "service/opencode",
+    "service/reviewer-bot",
+  ]);
+});
+
+test("deriveComposerStrip separates active agent turns, waiting approval gates, non-agent pipelines, and idle RBAC", () => {
+  const base = {
+    isArchived: false,
+    effectiveState: "open",
+    activeTurnCount: 0,
+    runningTurnCount: 0,
+    activeAgentPresenceCount: 0,
+    liveAgentStreamCount: 0,
+    activeAgentLabel: "agent",
+    isWaitingGate: false,
+    isCurrentExecutionActive: false,
+    lastRunFailed: false,
+    canQuickRun: true,
+  };
+
+  // Non-agent container pipeline running must NOT look like an active agent run
+  const pipelineOnly = deriveComposerStrip({
+    ...base,
+    isCurrentExecutionActive: true,
+    pipelineName: "qa-protected-review",
+    activePipelineStep: "container",
+  });
+  assert.equal(pipelineOnly.hasActiveAgentTurn, false);
+  assert.equal(pipelineOnly.activeRun, null);
+  assert.equal(pipelineOnly.waitingGate, null);
+  assert.equal(pipelineOnly.idleRun, null);
+  assert.deepEqual(pipelineOnly.pipelineRun, {
+    pipelineName: "qa-protected-review",
+    activeStep: "container",
+  });
+
+  // Pipeline paused on human approval gate shows waitingGate (no activeRun / Steer / Pause)
+  const waitingGate = deriveComposerStrip({
+    ...base,
+    isCurrentExecutionActive: true,
+    isWaitingGate: true,
+    waitingAssignment: "role/reviewer",
+    waitingActionName: "review",
+  });
+  assert.equal(waitingGate.hasActiveAgentTurn, false);
+  assert.equal(waitingGate.activeRun, null);
+  assert.equal(waitingGate.pipelineRun, null);
+  assert.equal(waitingGate.idleRun, null);
+  assert.deepEqual(waitingGate.waitingGate, {
+    assignment: "role/reviewer",
+    actionName: "review",
+  });
+
+  // Active running agent turn enables activeRun + canPause + activeRunOnly slash commands
+  const runningAgent = deriveComposerStrip({
+    ...base,
+    activeTurnCount: 1,
+    runningTurnCount: 1,
+    activeAgentLabel: "opencode",
+    activeAgentMode: "plan",
+  });
+  assert.equal(runningAgent.hasActiveAgentTurn, true);
+  assert.deepEqual(runningAgent.activeRun, {
+    agentLabel: "opencode",
+    mode: "plan",
+    canPause: true,
+  });
+  assert.equal(runningAgent.waitingGate, null);
+  assert.equal(runningAgent.pipelineRun, null);
+
+  // Queued-only agent turn (no running turn, no agent presence) omits Pause
+  const queuedAgent = deriveComposerStrip({
+    ...base,
+    activeTurnCount: 1,
+    runningTurnCount: 0,
+    activeAgentLabel: "opencode",
+  });
+  assert.equal(queuedAgent.hasActiveAgentTurn, true);
+  assert.deepEqual(queuedAgent.activeRun, {
+    agentLabel: "opencode",
+    canPause: false,
+  });
+
+  // Idle open thread respects RBAC canQuickRun and lastRunFailed
+  const idleReadonly = deriveComposerStrip({
+    ...base,
+    lastRunFailed: false,
+    canQuickRun: false,
+  });
+  assert.equal(idleReadonly.hasActiveAgentTurn, false);
+  assert.deepEqual(idleReadonly.idleRun, {
+    lastRunFailed: false,
+    canQuickRun: false,
+  });
+
+  // Archived thread suppresses all strips
+  const archived = deriveComposerStrip({
+    ...base,
+    isArchived: true,
+    activeTurnCount: 1,
+    runningTurnCount: 1,
+    isCurrentExecutionActive: true,
+  });
+  assert.deepEqual(archived, {
+    hasActiveAgentTurn: false,
+    activeRun: null,
+    waitingGate: null,
+    pipelineRun: null,
+    idleRun: null,
+  });
+
+  // Waiting question thread (non-open, no active execution/agent/gate) suppresses idle strip
+  const waitingQuestion = deriveComposerStrip({
+    ...base,
+    effectiveState: "waiting",
+  });
+  assert.equal(waitingQuestion.idleRun, null);
+  assert.equal(waitingQuestion.activeRun, null);
+  assert.equal(waitingQuestion.waitingGate, null);
+  assert.equal(waitingQuestion.pipelineRun, null);
 });

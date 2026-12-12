@@ -15,13 +15,17 @@ import {
   Sparkles,
   Terminal,
   Trash2,
+  User,
   XCircle,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { decodeKvContent, parseKvUri } from "@/features/inspector/kvUtils";
-import { formatAuthorDisplay } from "@/lib/authorDisplay";
+import {
+  formatAuthorDisplay,
+  formatGovernanceDecisionBody,
+} from "@/lib/authorDisplay";
 import { cn } from "@/lib/utils";
 import { MarkdownBody } from "./MarkdownBody";
 import {
@@ -429,11 +433,15 @@ function DecisionBanner({
       </div>
 
       {frame.body && (
-        <div className="mt-1.5">
+        <div className="mt-1.5 break-words" title={frame.body}>
           <MarkdownBody
-            text={frame.body}
+            text={formatGovernanceDecisionBody(
+              frame.body,
+              frame.meta,
+              currentPrincipalId,
+            )}
             onSelectKvRef={onSelectKvRef}
-            className="text-xs"
+            className="text-xs break-words"
           />
         </div>
       )}
@@ -576,7 +584,13 @@ export function ThreadFrameRow({
             : colorClassForAuthor(frame.author),
         )}
       >
-        {isAgent ? <Bot className="size-3.5" /> : authorDisplay.initials}
+        {isAgent ? (
+          <Bot className="size-3.5" />
+        ) : authorDisplay.isOpaqueId ? (
+          <User className="size-3.5" />
+        ) : (
+          authorDisplay.initials
+        )}
       </div>
 
       {/* Message Body */}

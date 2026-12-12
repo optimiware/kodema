@@ -1,9 +1,11 @@
 import type { KodemaClient, components } from "@kodema/sdk";
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
   FileCode2,
   Loader2,
   RefreshCw,
@@ -107,10 +109,12 @@ export function ExecutionRunCard({
   const [logTruncated, setLogTruncated] = useState(false);
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsError, setLogsError] = useState<string | null>(null);
+  const [logCopied, setLogCopied] = useState(false);
 
   const logsReqIdRef = useRef(0);
   const detailReqIdRef = useRef(0);
   const detailAbortRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isElectron =
     typeof window !== "undefined" && Boolean(window.kodemaDesktop);
@@ -120,8 +124,33 @@ export function ExecutionRunCard({
       detailAbortRef.current?.abort();
       detailReqIdRef.current += 1;
       logsReqIdRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
     };
   }, []);
+
+  useEffect(() => {
+    setLogCopied(false);
+  }, [selectedActionId, logStream]);
+
+  const handleCopyLogs = useCallback(async () => {
+    if (!logText) return;
+    try {
+      await navigator.clipboard.writeText(logText);
+      setLogCopied(true);
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        setLogCopied(false);
+      }, 1800);
+    } catch {
+      // Clipboard API may be unavailable in restricted contexts
+    }
+  }, [logText]);
 
   // Keep a default selected step when steps arrive
   useEffect(() => {
@@ -293,34 +322,39 @@ export function ExecutionRunCard({
       {/* Compact single-line header */}
       <button
         type="button"
+        aria-expanded={expanded}
+        data-testid="execution-run-card-toggle"
         onClick={() => setExpanded((v) => !v)}
         className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-accent/40 cursor-pointer"
       >
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           {expanded ? (
             <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
           ) : (
             <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
           )}
           <StatusIcon state={effectiveStatus} />
-          <span className="truncate text-xs font-medium text-foreground">
+          <span
+            className="min-w-0 truncate text-xs font-medium text-foreground"
+            title={headerTitle}
+          >
             {headerTitle}
           </span>
           <Badge
             variant={badgeVariantForState(effectiveStatus)}
-            className="uppercase"
+            className="shrink-0 uppercase"
           >
             {effectiveStatus}
           </Badge>
           <span
-            className="hidden font-mono text-[10px] text-muted-foreground sm:inline"
+            className="hidden shrink-0 font-mono text-[10px] text-muted-foreground xl:inline"
             title={execution.executionId}
           >
             {shortExecId(execution.executionId)}
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground">
+        <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[11px] text-muted-foreground">
           <span className="font-mono text-[10px]">
             {formatTime(execution.updatedAt)}
           </span>
@@ -342,6 +376,7 @@ export function ExecutionRunCard({
                   <button
                     key={step.actionId}
                     type="button"
+                    data-testid="execution-step-btn"
                     onClick={() => setSelectedActionId(step.actionId)}
                     className={cn(
                       "inline-flex items-center gap-1.5 rounded-[2px] border px-2 py-0.5 font-mono text-[11px] transition-colors cursor-pointer",
@@ -351,7 +386,7 @@ export function ExecutionRunCard({
                     )}
                   >
                     <StatusIcon state={step.state} />
-                    <span>{step.label}</span>
+                    <span>{step.label}</span>{" "}
                     <span className="text-[10px] opacity-65">{step.state}</span>
                   </button>
                 );
@@ -440,19 +475,40 @@ export function ExecutionRunCard({
                         </span>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void loadStepLogs(selectedActionId, logStream)
-                      }
-                      disabled={logsLoading}
-                      className="inline-flex items-center gap-1 font-mono text-[10px] text-muted-foreground hover:text-foreground cursor-pointer disabled:opacity-50"
-                    >
-                      <RefreshCw
-                        className={cn("size-2.5", logsLoading && "animate-spin")}
-                      />
-                      refresh
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyLogs()}
+                        disabled={!logText}
+                        title={logText ? "Copy log output" : "No log output to copy"}
+                        className="inline-flex items-center gap-1 font-mono text-[10px] text-muted-foreground hover:text-foreground cursor-pointer disabled:opacity-50"
+                      >
+                        {logCopied ? (
+                          <>
+                            <Check className="size-2.5 text-emerald-400" />
+                            <span className="text-emerald-400">copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="size-2.5" />
+                            copy
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void loadStepLogs(selectedActionId, logStream)
+                        }
+                        disabled={logsLoading}
+                        className="inline-flex items-center gap-1 font-mono text-[10px] text-muted-foreground hover:text-foreground cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={cn("size-2.5", logsLoading && "animate-spin")}
+                        />
+                        refresh
+                      </button>
+                    </div>
                   </div>
 
                   {logsError ? (

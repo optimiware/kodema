@@ -1,6 +1,8 @@
 import {
   Archive,
   AtSign,
+  Clock,
+  Loader2,
   Pause,
   Play,
   RotateCcw,
@@ -16,25 +18,30 @@ import {
   detectSlashTrigger,
   groupMentionOptions,
   parseComposerInput,
+  type ComposerActiveRunInfo,
+  type ComposerIdleRunInfo,
+  type ComposerPipelineRunInfo,
+  type ComposerWaitingGateInfo,
   type MentionOption,
   type ParsedComposerSubmission,
 } from "./composerHelpers";
 
-export interface ComposerActiveRunInfo {
-  agentLabel: string;
-  mode?: string;
-}
-
-export interface ComposerIdleRunInfo {
-  lastRunFailed?: boolean;
-}
+export type {
+  ComposerActiveRunInfo,
+  ComposerIdleRunInfo,
+  ComposerPipelineRunInfo,
+  ComposerWaitingGateInfo,
+};
 
 export interface ThreadComposerProps {
   disabled?: boolean;
   archivedReason?: string | null;
   participants: readonly (string | MentionOption)[];
   hasActiveExecution?: boolean;
+  hasActiveAgentTurn?: boolean;
   activeRun?: ComposerActiveRunInfo | null;
+  waitingGate?: ComposerWaitingGateInfo | null;
+  pipelineRun?: ComposerPipelineRunInfo | null;
   idleRun?: ComposerIdleRunInfo | null;
   quickActionBusy?: boolean;
   onQuickPause?: () => void;
@@ -52,7 +59,10 @@ export function ThreadComposer({
   archivedReason = null,
   participants,
   hasActiveExecution = false,
+  hasActiveAgentTurn,
   activeRun = null,
+  waitingGate = null,
+  pipelineRun = null,
   idleRun = null,
   quickActionBusy = false,
   onQuickPause,
@@ -67,6 +77,8 @@ export function ThreadComposer({
   const [activeIndex, setActiveIndex] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const hasActiveAgent = hasActiveAgentTurn ?? hasActiveExecution;
 
   const mentionMatch = useMemo(
     () => detectMentionTrigger(text, cursorPos),
@@ -297,7 +309,7 @@ export function ThreadComposer({
                 <span className="font-mono text-xs font-semibold">
                   {cmd.label}
                 </span>
-                {cmd.activeRunOnly && !hasActiveExecution && (
+                {cmd.activeRunOnly && !hasActiveAgent && (
                   <span className="text-[10px] text-muted-foreground italic">
                     (active run only)
                   </span>
@@ -313,7 +325,10 @@ export function ThreadComposer({
 
       {/* Slim 1-line Composer State Strip */}
       {activeRun ? (
-        <div className="flex h-7 items-center justify-between gap-2 border-b border-border/60 bg-card/60 px-3 text-[11px]">
+        <div
+          data-testid="composer-strip-active-agent"
+          className="flex h-7 items-center justify-between gap-2 border-b border-border/60 bg-card/60 px-3 text-[11px]"
+        >
           <div className="flex min-w-0 items-center gap-1.5 truncate font-mono text-muted-foreground">
             <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-emerald-400" />
             <span className="truncate text-foreground/90">
@@ -335,7 +350,7 @@ export function ThreadComposer({
             >
               Steer
             </button>
-            {onQuickPause && (
+            {onQuickPause && activeRun.canPause !== false && (
               <button
                 type="button"
                 disabled={disabled || quickActionBusy}
@@ -348,8 +363,40 @@ export function ThreadComposer({
             )}
           </div>
         </div>
+      ) : waitingGate ? (
+        <div
+          data-testid="composer-strip-waiting-gate"
+          className="flex h-7 items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-500/5 px-3 text-[11px]"
+        >
+          <div className="flex min-w-0 items-center gap-1.5 truncate font-mono text-amber-200/90">
+            <Clock className="size-3 shrink-0 text-amber-400" />
+            <span className="truncate">
+              {waitingGate.assignment
+                ? `Waiting on ${waitingGate.assignment} approval`
+                : "Waiting on human approval"}
+              {waitingGate.actionName ? ` · ${waitingGate.actionName}` : ""}
+            </span>
+          </div>
+        </div>
+      ) : pipelineRun ? (
+        <div
+          data-testid="composer-strip-pipeline-run"
+          className="flex h-7 items-center justify-between gap-2 border-b border-border/60 bg-card/50 px-3 text-[11px]"
+        >
+          <div className="flex min-w-0 items-center gap-1.5 truncate font-mono text-muted-foreground">
+            <Loader2 className="size-3 shrink-0 animate-spin text-muted-foreground" />
+            <span className="truncate text-foreground/85">
+              Pipeline running
+              {pipelineRun.pipelineName ? ` · ${pipelineRun.pipelineName}` : ""}
+              {pipelineRun.activeStep ? ` (${pipelineRun.activeStep})` : ""}
+            </span>
+          </div>
+        </div>
       ) : idleRun ? (
-        <div className="flex h-7 items-center justify-between gap-2 border-b border-border/60 bg-card/40 px-3 text-[11px]">
+        <div
+          data-testid="composer-strip-idle"
+          className="flex h-7 items-center justify-between gap-2 border-b border-border/60 bg-card/40 px-3 text-[11px]"
+        >
           <span
             className={cn(
               "truncate text-[11px]",
@@ -360,7 +407,7 @@ export function ThreadComposer({
               ? "Last run failed · retry or @mention an agent"
               : "Idle · @mention an agent or use /plan, /implement, /fix"}
           </span>
-          {onQuickRun && (
+          {onQuickRun && idleRun.canQuickRun !== false && (
             <button
               type="button"
               disabled={disabled || quickActionBusy}
@@ -427,14 +474,14 @@ export function ThreadComposer({
                 type="button"
                 disabled={disabled}
                 title={
-                  cmd.activeRunOnly && !hasActiveExecution
+                  cmd.activeRunOnly && !hasActiveAgent
                     ? `${cmd.description} (active run only)`
                     : cmd.description
                 }
                 onClick={() => applySlashCommand(cmd.command)}
                 className={cn(
                   "rounded-[2px] px-1.5 py-0.5 font-mono text-[10px] hover:bg-accent hover:text-foreground cursor-pointer disabled:opacity-50",
-                  cmd.activeRunOnly && !hasActiveExecution && "opacity-55",
+                  cmd.activeRunOnly && !hasActiveAgent && "opacity-55",
                 )}
               >
                 {cmd.command}

@@ -340,3 +340,178 @@ export function detectSlashTrigger(
   }
   return `/${match[1] ?? ""}`;
 }
+
+export interface ProjectServiceLike {
+  service_id: string;
+  state?: string;
+  capabilities?: readonly string[];
+}
+
+/**
+ * Returns true only for enabled services that explicitly advertise the
+ * `"agent"` capability, keeping non-agent infrastructure services (such as
+ * `git` or `engineer`) out of the `@` Agents autocomplete group.
+ */
+export function isAgentCapableService(svc: ProjectServiceLike): boolean {
+  return (
+    svc.state === "enabled" &&
+    Array.isArray(svc.capabilities) &&
+    svc.capabilities.includes("agent")
+  );
+}
+
+/**
+ * Filters project services to enabled agent-capable `service/<id>` handles.
+ */
+export function filterAgentServiceHandles(
+  services: readonly ProjectServiceLike[],
+): string[] {
+  return services
+    .filter(isAgentCapableService)
+    .map((svc) => `service/${svc.service_id}`);
+}
+
+export interface ComposerActiveRunInfo {
+  agentLabel: string;
+  mode?: string;
+  canPause?: boolean;
+}
+
+export interface ComposerWaitingGateInfo {
+  assignment?: string;
+  actionName?: string;
+}
+
+export interface ComposerPipelineRunInfo {
+  pipelineName?: string;
+  activeStep?: string;
+}
+
+export interface ComposerIdleRunInfo {
+  lastRunFailed?: boolean;
+  canQuickRun?: boolean;
+}
+
+export interface DeriveComposerStripInput {
+  isArchived: boolean;
+  effectiveState: string;
+  activeTurnCount: number;
+  runningTurnCount: number;
+  activeAgentPresenceCount: number;
+  liveAgentStreamCount: number;
+  activeAgentLabel?: string;
+  activeAgentMode?: string;
+  isWaitingGate: boolean;
+  waitingAssignment?: string;
+  waitingActionName?: string;
+  isCurrentExecutionActive: boolean;
+  pipelineName?: string;
+  activePipelineStep?: string;
+  lastRunFailed: boolean;
+  canQuickRun: boolean;
+}
+
+export interface DerivedComposerStrip {
+  hasActiveAgentTurn: boolean;
+  activeRun: ComposerActiveRunInfo | null;
+  waitingGate: ComposerWaitingGateInfo | null;
+  pipelineRun: ComposerPipelineRunInfo | null;
+  idleRun: ComposerIdleRunInfo | null;
+}
+
+/**
+ * Derives the mutually exclusive 1-line composer strip state:
+ * - `activeRun`: ONLY when an agent turn, agent presence, or live agent stream is active
+ * - `waitingGate`: non-agent pipeline execution paused on a human approval request
+ * - `pipelineRun`: non-agent pipeline execution actively running
+ * - `idleRun`: open thread with no active agent or pipeline execution
+ */
+export function deriveComposerStrip(
+  input: DeriveComposerStripInput,
+): DerivedComposerStrip {
+  if (input.isArchived) {
+    return {
+      hasActiveAgentTurn: false,
+      activeRun: null,
+      waitingGate: null,
+      pipelineRun: null,
+      idleRun: null,
+    };
+  }
+
+  const hasActiveAgent =
+    input.activeTurnCount > 0 ||
+    input.activeAgentPresenceCount > 0 ||
+    input.liveAgentStreamCount > 0;
+
+  if (hasActiveAgent) {
+    const canPause =
+      input.runningTurnCount > 0 || input.activeAgentPresenceCount > 0;
+    return {
+      hasActiveAgentTurn: true,
+      activeRun: {
+        agentLabel: input.activeAgentLabel?.trim() || "agent",
+        ...(input.activeAgentMode ? { mode: input.activeAgentMode } : {}),
+        canPause,
+      },
+      waitingGate: null,
+      pipelineRun: null,
+      idleRun: null,
+    };
+  }
+
+  if (input.isWaitingGate) {
+    return {
+      hasActiveAgentTurn: false,
+      activeRun: null,
+      waitingGate: {
+        ...(input.waitingAssignment?.trim()
+          ? { assignment: input.waitingAssignment.trim() }
+          : {}),
+        ...(input.waitingActionName?.trim()
+          ? { actionName: input.waitingActionName.trim() }
+          : {}),
+      },
+      pipelineRun: null,
+      idleRun: null,
+    };
+  }
+
+  if (input.isCurrentExecutionActive) {
+    return {
+      hasActiveAgentTurn: false,
+      activeRun: null,
+      waitingGate: null,
+      pipelineRun: {
+        ...(input.pipelineName?.trim()
+          ? { pipelineName: input.pipelineName.trim() }
+          : {}),
+        ...(input.activePipelineStep?.trim()
+          ? { activeStep: input.activePipelineStep.trim() }
+          : {}),
+      },
+      idleRun: null,
+    };
+  }
+
+  if (input.effectiveState.trim().toLowerCase() === "open") {
+    return {
+      hasActiveAgentTurn: false,
+      activeRun: null,
+      waitingGate: null,
+      pipelineRun: null,
+      idleRun: {
+        lastRunFailed: input.lastRunFailed,
+        canQuickRun: input.canQuickRun,
+      },
+    };
+  }
+
+  return {
+    hasActiveAgentTurn: false,
+    activeRun: null,
+    waitingGate: null,
+    pipelineRun: null,
+    idleRun: null,
+  };
+}
