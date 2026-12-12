@@ -397,10 +397,7 @@ func applyWrite(staged *state, scope tenancy.Scope, write plannedWrite, now time
 	}
 }
 
-// applyEventPublishWrite applies the publisher's acknowledgement to one
-// committed event row. It is the only generic write events accepts: the row
-// identity and scope must already match, the explicit expectation is checked,
-// and only publish_state may move (pending -> published).
+// applyEventPublishWrite updates guarded delivery metadata on a scoped event.
 func applyEventPublishWrite(staged *state, scope tenancy.Scope, write plannedWrite) error {
 	for index := range staged.events {
 		committed := &staged.events[index]

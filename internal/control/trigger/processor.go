@@ -55,9 +55,8 @@ type ProcessorConfig struct {
 }
 
 // Processor scans committed accepted events and drives the exact push
-// selection/start commit units. It keeps no in-memory work cursor: every pass
-// rescans from the zero sequence, so a committed row is never skipped and a
-// retry resumes from the persisted first selection and its receipt.
+// selection/start commit units. Each pass queries the durable pending set.
+// A retry resumes from the persisted first selection and its receipt.
 type Processor struct {
 	events         EventReader
 	candidates     CandidateReader
@@ -136,7 +135,7 @@ func NewProcessor(config ProcessorConfig) (*Processor, error) {
 
 // Run processes committed events until the context is canceled. A pass with
 // more work continues immediately; otherwise the injected idle wait runs. Run
-// never owns a goroutine, so canceling the context always joins it.
+// joins all work in a pass before returning to the caller.
 func (processor *Processor) Run(ctx context.Context) error {
 	for {
 		if err := ctx.Err(); err != nil {

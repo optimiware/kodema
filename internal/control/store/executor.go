@@ -203,10 +203,8 @@ func IsPublicationTable(name string) bool {
 	return slices.Contains(publicationTables[:], name)
 }
 
-// validateEventPublishWrite restricts a generic events write to the publisher's
-// acknowledgement. The event row itself is committed publication intent and may
-// not be inserted, deleted or rewritten; only publish_state moves, and only to
-// one of the two declared values.
+// Only delivery metadata can change: a guarded trigger schedule or the
+// publisher's acknowledgement. The committed fact is immutable.
 func validateEventPublishWrite(write Write) error {
 	if write.Insert || write.Delete {
 		return fault.New(fault.InvalidInput, "events rows are committed as publication intent, not inserted or deleted as business rows")
