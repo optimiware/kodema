@@ -5,13 +5,19 @@ import {
   INITIAL_INSPECTOR_TRANSIENT_STATE,
   buildStartPipelinePlan,
   canStartPipelineForThread,
+  deriveOverviewRunLabel,
+  getPipelineStartPermission,
   inspectorTransientReducer,
+  isMarkdownContentType,
+  isTerminalExecutionState,
   openKvArtifactInInspector,
   parsePipelineInputsText,
+  resolvePipelineDisplayName,
   shouldRefreshInspectorForProjectEvent,
   type InspectorTabId,
 } from "../src/features/inspector/inspectorHelpers.js";
 import { formatAuthorDisplay } from "../src/lib/authorDisplay.js";
+import type { WhoamiLike } from "../src/lib/rbac.js";
 
 test("buildStartPipelinePlan targets thread.start with task lifecycle_version when an active task is loaded", () => {
   const plan = buildStartPipelinePlan({
@@ -373,4 +379,168 @@ test("formatAuthorDisplay formats raw KV created_by principal IDs cleanly", () =
 
   const execCreator = formatAuthorDisplay("execution/exec-9f8e7d6c", "oidc-me");
   assert.equal(execCreator.label, "exec-9f8e7d6c");
+});
+
+test("resolvePipelineDisplayName maps raw pipeline IDs to friendly names with raw ID preserved", () => {
+  const pipelines = [
+    { pipeline_id: "pip-6f12abcd", name: "qa-protected-review" },
+    { pipeline_id: "pip-blank", name: "   " },
+  ];
+
+  assert.deepEqual(resolvePipelineDisplayName("pip-6f12abcd", pipelines), {
+    name: "qa-protected-review",
+    rawId: "pip-6f12abcd",
+    isResolved: true,
+  });
+
+  assert.deepEqual(resolvePipelineDisplayName("pip-unknown", pipelines), {
+    name: "pip-unknown",
+    rawId: "pip-unknown",
+    isResolved: false,
+  });
+
+  assert.deepEqual(resolvePipelineDisplayName("pip-blank", pipelines), {
+    name: "pip-blank",
+    rawId: "pip-blank",
+    isResolved: false,
+  });
+
+  assert.equal(resolvePipelineDisplayName("", pipelines), null);
+  assert.equal(resolvePipelineDisplayName(null, pipelines), null);
+});
+
+test("deriveOverviewRunLabel switches between Active Run and Latest Run based on thread and execution state", () => {
+  assert.equal(isTerminalExecutionState("succeeded"), true);
+  assert.equal(isTerminalExecutionState("failed"), true);
+  assert.equal(isTerminalExecutionState("cancelled"), true);
+  assert.equal(isTerminalExecutionState("running"), false);
+  assert.equal(isTerminalExecutionState(null), false);
+
+  assert.deepEqual(
+    deriveOverviewRunLabel({ threadState: "open", executionState: "running" }),
+    { label: "Active Run", executionState: "running" },
+  );
+
+  assert.deepEqual(
+    deriveOverviewRunLabel({ threadState: "open", executionState: null }),
+    { label: "Active Run", executionState: null },
+  );
+
+  assert.deepEqual(
+    deriveOverviewRunLabel({ threadState: "done", executionState: null }),
+    { label: "Latest Run", executionState: null },
+  );
+
+  assert.deepEqual(
+    deriveOverviewRunLabel({
+      threadState: "open",
+      executionState: "succeeded",
+    }),
+    { label: "Latest Run", executionState: "succeeded" },
+  );
+
+  assert.deepEqual(
+    deriveOverviewRunLabel({
+      threadState: "open",
+      executionState: "cancelled",
+    }),
+    { label: "Latest Run", executionState: "cancelled" },
+  );
+
+  assert.deepEqual(
+    deriveOverviewRunLabel({
+      threadState: "open",
+      executionState: null,
+      hasFailedThreadInbox: true,
+    }),
+    { label: "Latest Run", executionState: "failed" },
+  );
+});
+
+test("getPipelineStartPermission enforces engineer/admin start and operator retry-only rules", () => {
+  const makeWhoami = (roles: string[]): WhoamiLike => ({
+    principal_id: "alice",
+    kind: "human",
+    roles,
+    memberships: [{ project_id: "prj_1", roles }],
+  });
+
+  assert.deepEqual(
+    getPipelineStartPermission({
+      whoami: null,
+      projectId: "prj_1",
+      isFailedLatestRun: false,
+    }),
+    { allowed: true, isRetryOnly: false, disabledReason: null },
+  );
+
+  assert.deepEqual(
+    getPipelineStartPermission({
+      whoami: makeWhoami(["engineer"]),
+      projectId: "prj_1",
+      isFailedLatestRun: false,
+    }),
+    { allowed: true, isRetryOnly: false, disabledReason: null },
+  );
+
+  assert.deepEqual(
+    getPipelineStartPermission({
+      whoami: makeWhoami(["operator"]),
+      projectId: "prj_1",
+      isFailedLatestRun: false,
+    }),
+    {
+      allowed: false,
+      isRetryOnly: true,
+      disabledReason:
+        "Starting a pipeline requires engineer role (operators may retry failed runs).",
+    },
+  );
+
+  assert.deepEqual(
+    getPipelineStartPermission({
+      whoami: makeWhoami(["operator"]),
+      projectId: "prj_1",
+      isFailedLatestRun: true,
+    }),
+    { allowed: true, isRetryOnly: true, disabledReason: null },
+  );
+
+  assert.deepEqual(
+    getPipelineStartPermission({
+      whoami: makeWhoami(["reviewer"]),
+      projectId: "prj_1",
+      isFailedLatestRun: true,
+    }),
+    {
+      allowed: false,
+      isRetryOnly: false,
+      disabledReason: "Starting a pipeline requires engineer role.",
+    },
+  );
+
+  assert.deepEqual(
+    getPipelineStartPermission({
+      whoami: makeWhoami(["viewer"]),
+      projectId: "prj_1",
+      isFailedLatestRun: false,
+    }),
+    {
+      allowed: false,
+      isRetryOnly: false,
+      disabledReason: "Starting a pipeline requires engineer role.",
+    },
+  );
+});
+
+test("isMarkdownContentType detects Markdown MIME types accurately", () => {
+  assert.equal(isMarkdownContentType("text/markdown"), true);
+  assert.equal(isMarkdownContentType("text/markdown; charset=utf-8"), true);
+  assert.equal(isMarkdownContentType("text/x-markdown"), true);
+  assert.equal(isMarkdownContentType("application/markdown"), true);
+  assert.equal(isMarkdownContentType("text/plain"), false);
+  assert.equal(isMarkdownContentType("text/x-diff"), false);
+  assert.equal(isMarkdownContentType("application/json"), false);
+  assert.equal(isMarkdownContentType(""), false);
+  assert.equal(isMarkdownContentType(null), false);
 });

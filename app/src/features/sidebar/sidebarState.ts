@@ -24,6 +24,34 @@ export interface SidebarInboxPill {
   stale?: boolean;
 }
 
+export interface ProjectDisplayLabel {
+  /** Primary display name (project name or project_id fallback). */
+  primary: string;
+  /** Distinct project_id slug when name differs from project_id; otherwise null. */
+  slug: string | null;
+  /** Full tooltip label combining name and slug when they differ. */
+  title: string;
+}
+
+/**
+ * Formats a project for the sidebar project switcher trigger so generic names
+ * like `Local project` also expose their `project_id` slug concisely.
+ */
+export function formatProjectDisplay(
+  project: Pick<ProjectView, "project_id" | "name">,
+): ProjectDisplayLabel {
+  const id = project.project_id.trim();
+  const name = project.name?.trim() || "";
+  if (!name || name === id) {
+    return { primary: id, slug: null, title: id };
+  }
+  return {
+    primary: name,
+    slug: id,
+    title: `${name} (${id})`,
+  };
+}
+
 export interface SidebarThreadIndicators {
   settled: boolean;
   isRunning: boolean;

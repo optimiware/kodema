@@ -34,6 +34,8 @@ export interface NewThreadDialogProps {
   projectId: string | null;
   parentId?: string | null;
   parentTitle?: string | null;
+  canCreateThread?: boolean;
+  pipelines?: readonly PipelineSummary[];
   onCreated: (threadId: string) => void;
 }
 
@@ -46,6 +48,8 @@ export function NewThreadDialog({
   projectId,
   parentId = null,
   parentTitle = null,
+  canCreateThread = true,
+  pipelines: pipelinesProp,
   onCreated,
 }: NewThreadDialogProps) {
   const [title, setTitle] = useState("");
@@ -54,27 +58,32 @@ export function NewThreadDialog({
   const [startImmediately, setStartImmediately] = useState(false);
   const [showInputs, setShowInputs] = useState(false);
   const [inputsText, setInputsText] = useState("");
-  const [pipelines, setPipelines] = useState<PipelineSummary[]>([]);
+  const [fetchedPipelines, setFetchedPipelines] = useState<PipelineSummary[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const pipelines = pipelinesProp ?? fetchedPipelines;
 
   useEffect(() => {
     if (!open || !projectId) {
       return;
     }
-    let active = true;
     setError(null);
+    if (pipelinesProp !== undefined) {
+      return;
+    }
+    let active = true;
     const loadPipelines = async () => {
       try {
         const res = await client.get("/api/v1/projects/{project}/pipelines", {
           params: { path: { project: projectId } },
         });
         if (active) {
-          setPipelines(res.pipelines ?? []);
+          setFetchedPipelines(res.pipelines ?? []);
         }
       } catch {
         if (active) {
-          setPipelines([]);
+          setFetchedPipelines([]);
         }
       }
     };
@@ -82,7 +91,7 @@ export function NewThreadDialog({
     return () => {
       active = false;
     };
-  }, [open, projectId, client]);
+  }, [open, projectId, client, pipelinesProp]);
 
   const resetForm = () => {
     setTitle("");
@@ -96,7 +105,7 @@ export function NewThreadDialog({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!projectId) return;
+    if (!projectId || !canCreateThread) return;
     const trimmedTitle = title.trim();
     if (!trimmedTitle) {
       setError("Thread title is required.");
@@ -307,6 +316,12 @@ export function NewThreadDialog({
             </div>
           )}
 
+          {!canCreateThread && (
+            <div className="rounded-md border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+              Requires engineer or admin role to create threads.
+            </div>
+          )}
+
           {error && (
             <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 font-mono text-xs text-destructive-foreground">
               {error}
@@ -326,7 +341,8 @@ export function NewThreadDialog({
             <Button
               type="submit"
               size="sm"
-              disabled={submitting || !title.trim()}
+              disabled={!canCreateThread || submitting || !title.trim()}
+              title={!canCreateThread ? "Requires engineer or admin role" : undefined}
             >
               {submitting ? (
                 <Loader2 className="size-3.5 animate-spin" />

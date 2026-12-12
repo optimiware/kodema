@@ -14,12 +14,15 @@ import {
   Copy,
   FileCode2,
   Loader2,
+  Maximize2,
   Play,
   RefreshCw,
   RotateCcw,
   Search,
   Send,
   Terminal,
+  WrapText,
+  X,
   XCircle,
 } from "lucide-react";
 import {
@@ -32,6 +35,13 @@ import {
 } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -48,21 +58,32 @@ import {
   isSettledThreadState,
   taskStateBadgeVariant,
 } from "@/features/sidebar/sidebarState";
+import { MarkdownBody } from "@/features/thread/MarkdownBody";
 import {
   replyToThreadQuestion,
   resolveRequestAction,
 } from "@/features/thread/threadActions";
+import { foldThreadTimeline } from "@/features/thread/threadState";
 import type { ActiveThreadState } from "@/features/thread/useActiveThread";
 import { formatAuthorDisplay } from "@/lib/authorDisplay";
 import { desktopGetWithEnvelope } from "@/lib/kodema";
+import {
+  getThreadRoleCapabilities,
+  hasRoleForAssignment,
+  type WhoamiLike,
+} from "@/lib/rbac";
 import { cn } from "@/lib/utils";
 import {
   INITIAL_INSPECTOR_TRANSIENT_STATE,
   buildStartPipelinePlan,
   canStartPipelineForThread,
+  deriveOverviewRunLabel,
+  getPipelineStartPermission,
   inspectorTransientReducer,
+  isMarkdownContentType,
   openKvArtifactInInspector,
   parsePipelineInputsText,
+  resolvePipelineDisplayName,
   shouldRefreshInspectorForProjectEvent,
   type InspectorRefreshPlan,
 } from "./inspectorHelpers";
@@ -90,6 +111,10 @@ export interface InspectorDrawerProps {
   threadId: string | null;
   activeThread: ActiveThreadState;
   currentPrincipalId?: string | null;
+  whoami?: WhoamiLike | null;
+  pipelines?: readonly PipelineSummaryView[];
+  isOverlay?: boolean;
+  onClose?: () => void;
   frames: readonly ThreadFrame[];
   activeTab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
@@ -118,15 +143,41 @@ function formatBytes(bytes: number): string {
 function RenderedArtifactContent({
   content,
   contentType,
+  wrapLines = false,
+  showRawMarkdown = false,
+  onSelectKvRef,
+  className,
 }: {
   content: string;
   contentType: string;
+  wrapLines?: boolean;
+  showRawMarkdown?: boolean;
+  onSelectKvRef?: (kvUri: string) => void;
+  className?: string;
 }) {
+  if (isMarkdownContentType(contentType) && !showRawMarkdown) {
+    return (
+      <div
+        className={cn(
+          "overflow-auto rounded-md border border-border bg-muted/20 p-3",
+          className,
+        )}
+      >
+        <MarkdownBody text={content} onSelectKvRef={onSelectKvRef} />
+      </div>
+    );
+  }
+
   const diff = isUnifiedDiff(content, contentType);
   const lines = content.split("\n");
 
   return (
-    <pre className="overflow-auto rounded-md border border-border bg-zinc-950/90 p-2.5 font-mono text-[11px] leading-relaxed">
+    <pre
+      className={cn(
+        "overflow-auto rounded-md border border-border bg-zinc-950/90 p-2.5 font-mono text-[11px] leading-relaxed",
+        className,
+      )}
+    >
       {lines.map((line, idx) => {
         let cls = "text-zinc-200";
         if (diff) {
@@ -141,11 +192,24 @@ function RenderedArtifactContent({
           }
         }
         return (
-          <div key={idx} className={cn("flex gap-2 px-1 whitespace-pre", cls)}>
+          <div
+            key={idx}
+            className={cn(
+              "flex gap-2 px-1",
+              wrapLines ? "whitespace-pre-wrap" : "whitespace-pre",
+              cls,
+            )}
+          >
             <span className="w-8 shrink-0 text-right text-zinc-600 select-none">
               {idx + 1}
             </span>
-            <span>{line || " "}</span>
+            <span
+              className={
+                wrapLines ? "min-w-0 flex-1 [overflow-wrap:anywhere]" : undefined
+              }
+            >
+              {line || " "}
+            </span>
           </div>
         );
       })}
@@ -159,6 +223,10 @@ export function InspectorDrawer({
   threadId,
   activeThread,
   currentPrincipalId,
+  whoami = null,
+  pipelines: pipelinesProp,
+  isOverlay = false,
+  onClose,
   frames,
   activeTab,
   onTabChange,
@@ -174,10 +242,14 @@ export function InspectorDrawer({
   const taskLoading = activeThread.loading;
   const taskError = activeThread.error;
   const refreshTaskDetail = activeThread.refresh;
-  const [pipelines, setPipelines] = useState<PipelineSummaryView[]>([]);
+  const [fetchedPipelines, setFetchedPipelines] = useState<
+    PipelineSummaryView[]
+  >([]);
+  const pipelines = pipelinesProp ?? fetchedPipelines;
   const [selectedPipelineId, setSelectedPipelineId] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
   const [resolveBusy, setResolveBusy] = useState(false);
+  const [copiedPipelineId, setCopiedPipelineId] = useState(false);
 
   // Transient form & feedback state (reset on thread / execution / action switch)
   const [transient, dispatchTransient] = useReducer(
@@ -201,6 +273,9 @@ export function InspectorDrawer({
   const [kvLoading, setKvLoading] = useState(false);
   const [kvError, setKvError] = useState<string | null>(null);
   const [copiedArtifact, setCopiedArtifact] = useState(false);
+  const [artifactWrapLines, setArtifactWrapLines] = useState(false);
+  const [artifactRawMode, setArtifactRawMode] = useState(false);
+  const [artifactExpanded, setArtifactExpanded] = useState(false);
 
   // Executions & Logs state
   const [executions, setExecutions] = useState<ExecutionSummary[]>([]);
@@ -219,7 +294,7 @@ export function InspectorDrawer({
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsError, setLogsError] = useState<string | null>(null);
 
-  const pipelinesRef = useRef<PipelineSummaryView[]>([]);
+  const pipelinesRef = useRef<readonly PipelineSummaryView[]>([]);
   pipelinesRef.current = pipelines;
   const taskDetailRef = useRef<ThreadReadResult | null>(null);
   taskDetailRef.current = taskDetail;
@@ -237,6 +312,8 @@ export function InspectorDrawer({
   const executionDetailReqIdRef = useRef(0);
   const executionDetailAbortRef = useRef<AbortController | null>(null);
   const logsReqIdRef = useRef(0);
+  const copyArtifactTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyPipelineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sseRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const ssePendingRefreshRef = useRef<InspectorRefreshPlan>({
     refreshTask: false,
@@ -264,6 +341,12 @@ export function InspectorDrawer({
   useEffect(() => {
     return () => {
       clearSseRefreshTimer();
+      if (copyArtifactTimerRef.current !== null) {
+        clearTimeout(copyArtifactTimerRef.current);
+      }
+      if (copyPipelineTimerRef.current !== null) {
+        clearTimeout(copyPipelineTimerRef.current);
+      }
       kvAbortRef.current?.abort();
       executionsAbortRef.current?.abort();
       executionDetailAbortRef.current?.abort();
@@ -277,18 +360,18 @@ export function InspectorDrawer({
     [onSelectKvUri, onTabChange],
   );
 
-  // Sync selected pipeline from shared activeThread detail
+  // Sync selected pipeline from shared activeThread detail and loaded pipelines
   useEffect(() => {
     if (taskDetail?.selected_pipeline) {
       setSelectedPipelineId(taskDetail.selected_pipeline);
-    } else if (taskDetail) {
-      setSelectedPipelineId((prev) =>
-        prev && pipelinesRef.current.some((p) => p.pipeline_id === prev)
-          ? prev
-          : (pipelinesRef.current[0]?.pipeline_id ?? ""),
-      );
+      return;
     }
-  }, [taskDetail]);
+    setSelectedPipelineId((prev) =>
+      prev && pipelines.some((p) => p.pipeline_id === prev)
+        ? prev
+        : (pipelines[0]?.pipeline_id ?? ""),
+    );
+  }, [taskDetail, pipelines]);
 
   // Reset inspector-local execution & transient state when switching threads
   useEffect(() => {
@@ -313,12 +396,17 @@ export function InspectorDrawer({
     setLogText("");
     setLogTruncated(false);
     setLogsError(null);
+    setArtifactExpanded(false);
+    setCopiedPipelineId(false);
   }, [threadId, clearSseRefreshTimer]);
 
-  // Load project pipelines for thread.start / pipeline.start
+  // Fallback: load project pipelines only when not provided by parent App.tsx
   useEffect(() => {
+    if (pipelinesProp !== undefined) {
+      return;
+    }
     if (!projectId) {
-      setPipelines([]);
+      setFetchedPipelines([]);
       setSelectedPipelineId("");
       return;
     }
@@ -331,19 +419,9 @@ export function InspectorDrawer({
           signal: controller.signal,
         });
         if (!active || controller.signal.aborted) return;
-        const list = res.pipelines ?? [];
-        setPipelines(list);
-        if (list.length > 0) {
-          setSelectedPipelineId((prev) =>
-            prev && list.some((p) => p.pipeline_id === prev)
-              ? prev
-              : list[0]!.pipeline_id,
-          );
-        } else {
-          setSelectedPipelineId("");
-        }
+        setFetchedPipelines(res.pipelines ?? []);
       } catch {
-        if (active && !controller.signal.aborted) setPipelines([]);
+        if (active && !controller.signal.aborted) setFetchedPipelines([]);
       }
     };
     void load();
@@ -351,7 +429,7 @@ export function InspectorDrawer({
       active = false;
       controller.abort();
     };
-  }, [client, projectId]);
+  }, [client, projectId, pipelinesProp]);
 
   // Load selected KV artifact with request-ID & AbortController guard
   const loadKvArtifact = useCallback(
@@ -402,6 +480,7 @@ export function InspectorDrawer({
   );
 
   useEffect(() => {
+    setArtifactRawMode(false);
     if (selectedKvUri && projectId) {
       void loadKvArtifact(selectedKvUri);
     } else {
@@ -410,6 +489,7 @@ export function InspectorDrawer({
       setKvResult(null);
       setKvError(null);
       setKvLoading(false);
+      setArtifactExpanded(false);
     }
   }, [selectedKvUri, projectId, loadKvArtifact]);
 
@@ -890,7 +970,29 @@ export function InspectorDrawer({
     try {
       await navigator.clipboard.writeText(decodeKvContent(kvResult));
       setCopiedArtifact(true);
-      setTimeout(() => setCopiedArtifact(false), 1600);
+      if (copyArtifactTimerRef.current !== null) {
+        clearTimeout(copyArtifactTimerRef.current);
+      }
+      copyArtifactTimerRef.current = setTimeout(() => {
+        copyArtifactTimerRef.current = null;
+        setCopiedArtifact(false);
+      }, 1600);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const handleCopyPipelineId = async (pipelineId: string) => {
+    try {
+      await navigator.clipboard.writeText(pipelineId);
+      setCopiedPipelineId(true);
+      if (copyPipelineTimerRef.current !== null) {
+        clearTimeout(copyPipelineTimerRef.current);
+      }
+      copyPipelineTimerRef.current = setTimeout(() => {
+        copyPipelineTimerRef.current = null;
+        setCopiedPipelineId(false);
+      }, 1600);
     } catch {
       // Ignore clipboard failure
     }
@@ -899,44 +1001,118 @@ export function InspectorDrawer({
   const settled = taskDetail ? isSettledThreadState(taskDetail.state) : false;
   const canStartPipeline = canStartPipelineForThread(taskDetail);
 
+  const roleCaps = useMemo(
+    () => getThreadRoleCapabilities(whoami, projectId),
+    [whoami, projectId],
+  );
+  const canCompleteThread = !whoami || roleCaps.canCompleteThread;
+  const canCancelThread = !whoami || roleCaps.canCancelThread;
+  const hasFailedThreadInbox = activeThread.inboxItems.some(
+    (item) => item.kind.trim().toLowerCase() === "failed_thread",
+  );
+  const currentExecutionState = useMemo(() => {
+    const execId = taskDetail?.current_execution;
+    if (!execId) return null;
+    if (executionDetail && executionDetail.execution_id === execId) {
+      return executionDetail.state;
+    }
+    const fromList = executions.find((e) => e.execution_id === execId)?.state;
+    if (fromList) return fromList;
+    const timeline = foldThreadTimeline(frames);
+    for (let i = timeline.length - 1; i >= 0; i -= 1) {
+      const item = timeline[i]!;
+      if (item.type === "execution" && item.execution.executionId === execId) {
+        return item.execution.status;
+      }
+    }
+    return null;
+  }, [taskDetail?.current_execution, executionDetail, executions, frames]);
+
+  const latestExecutionState =
+    currentExecutionState ?? executions[0]?.state ?? null;
+  const isFailedLatestRun =
+    hasFailedThreadInbox ||
+    latestExecutionState?.trim().toLowerCase() === "failed";
+
+  const overviewRunInfo = deriveOverviewRunLabel({
+    threadState: taskDetail?.state,
+    executionState: currentExecutionState,
+    hasFailedThreadInbox,
+  });
+
+  const pipelineStartPerm = getPipelineStartPermission({
+    whoami,
+    projectId,
+    isFailedLatestRun,
+  });
+
+  const resolvedThreadPipeline = resolvePipelineDisplayName(
+    taskDetail?.selected_pipeline,
+    pipelines,
+  );
+  const decodedArtifactContent = kvResult ? decodeKvContent(kvResult) : "";
+  const isMarkdownArtifact = kvResult
+    ? isMarkdownContentType(kvResult.content_type)
+    : false;
+
   return (
-    <aside className="flex w-96 shrink-0 flex-col border-l border-border bg-card">
+    <aside
+      className={cn(
+        "flex shrink-0 flex-col border-l border-border bg-card",
+        isOverlay ? "h-full w-96 max-w-[90vw]" : "w-96",
+      )}
+    >
       <div className="flex h-10 shrink-0 items-center justify-between border-b border-border px-3">
         <span className="text-xs font-medium text-muted-foreground">
           Inspector
         </span>
-        {threadId && (
-          <Button
-            type="button"
-            size="icon"
-            variant="ghost"
-            className="size-6 text-muted-foreground"
-            aria-label="Refresh inspector"
-            onClick={() => {
-              void refreshTaskDetail();
-              if (activeTab === "executions") {
-                void loadExecutions();
-                if (selectedExecutionId) {
-                  void loadExecutionDetail(selectedExecutionId);
+        <div className="flex items-center gap-1">
+          {threadId && (
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              className="size-6 text-muted-foreground"
+              aria-label="Refresh inspector"
+              onClick={() => {
+                void refreshTaskDetail();
+                if (activeTab === "executions") {
+                  void loadExecutions();
+                  if (selectedExecutionId) {
+                    void loadExecutionDetail(selectedExecutionId);
+                  }
                 }
-              }
-              if (activeTab === "artifacts" && selectedKvUri) {
-                void loadKvArtifact(selectedKvUri);
-              }
-            }}
-          >
-            <RefreshCw
-              className={cn(
-                "size-3",
-                (taskLoading ||
-                  executionsLoading ||
-                  executionDetailLoading ||
-                  kvLoading) &&
-                  "animate-spin",
-              )}
-            />
-          </Button>
-        )}
+                if (activeTab === "artifacts" && selectedKvUri) {
+                  void loadKvArtifact(selectedKvUri);
+                }
+              }}
+            >
+              <RefreshCw
+                className={cn(
+                  "size-3",
+                  (taskLoading ||
+                    executionsLoading ||
+                    executionDetailLoading ||
+                    kvLoading) &&
+                    "animate-spin",
+                )}
+              />
+            </Button>
+          )}
+          {isOverlay && onClose && (
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              className="size-6 text-muted-foreground"
+              aria-label="Close inspector"
+              title="Close inspector"
+              onClick={onClose}
+            >
+              <X className="size-3.5" />
+            </Button>
+          )}
+        </div>
       </div>
 
       {!projectId || !threadId ? (
@@ -1031,28 +1207,66 @@ export function InspectorDrawer({
                             v{taskDetail.content_version}
                           </div>
                         </div>
-                        {taskDetail.selected_pipeline && (
-                          <div className="col-span-2">
+                        {resolvedThreadPipeline && (
+                          <div className="col-span-2 min-w-0">
                             <div className="text-muted-foreground">Pipeline</div>
-                            <div className="font-mono text-foreground">
-                              {taskDetail.selected_pipeline}
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span
+                                className={cn(
+                                  "truncate text-foreground",
+                                  resolvedThreadPipeline.isResolved
+                                    ? "font-medium"
+                                    : "font-mono",
+                                )}
+                                title={resolvedThreadPipeline.rawId}
+                              >
+                                {resolvedThreadPipeline.name}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleCopyPipelineId(
+                                    resolvedThreadPipeline.rawId,
+                                  )
+                                }
+                                title={`Copy pipeline ID (${resolvedThreadPipeline.rawId})`}
+                                aria-label="Copy pipeline ID"
+                                className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+                              >
+                                {copiedPipelineId ? (
+                                  <Check className="size-3 text-emerald-400" />
+                                ) : (
+                                  <Copy className="size-3" />
+                                )}
+                              </button>
                             </div>
                           </div>
                         )}
                         {taskDetail.current_execution && (
-                          <div className="col-span-2">
-                            <div className="text-muted-foreground">
-                              Active Execution
+                          <div className="col-span-2 min-w-0">
+                            <div className="flex items-center justify-between gap-1.5 text-muted-foreground">
+                              <span>{overviewRunInfo.label}</span>
+                              {overviewRunInfo.executionState && (
+                                <Badge
+                                  variant={taskStateBadgeVariant(
+                                    overviewRunInfo.executionState,
+                                  )}
+                                  className="h-4 px-1.5 text-[9px]"
+                                >
+                                  {overviewRunInfo.executionState}
+                                </Badge>
+                              )}
                             </div>
                             <button
                               type="button"
+                              title={taskDetail.current_execution}
                               onClick={() => {
                                 setSelectedExecutionId(
                                   taskDetail.current_execution!,
                                 );
                                 onTabChange("executions");
                               }}
-                              className="font-mono text-sky-400 hover:underline cursor-pointer"
+                              className="block max-w-full truncate text-left font-mono text-sky-400 hover:underline cursor-pointer"
                             >
                               {taskDetail.current_execution}
                             </button>
@@ -1150,14 +1364,19 @@ export function InspectorDrawer({
                               }
                               placeholder="Optional completion note…"
                               className="h-8 text-xs"
-                              disabled={actionBusy}
+                              disabled={actionBusy || !canCompleteThread}
                             />
                             <div className="grid grid-cols-2 gap-2">
                               <Button
                                 type="button"
                                 size="sm"
                                 variant="default"
-                                disabled={actionBusy}
+                                disabled={actionBusy || !canCompleteThread}
+                                title={
+                                  !canCompleteThread
+                                    ? "Requires engineer, operator, or admin role"
+                                    : undefined
+                                }
                                 onClick={() => void handleCompleteTask()}
                               >
                                 <CheckCircle2 className="size-3.5" />
@@ -1167,26 +1386,42 @@ export function InspectorDrawer({
                                 type="button"
                                 size="sm"
                                 variant="destructive"
-                                disabled={actionBusy}
+                                disabled={actionBusy || !canCancelThread}
+                                title={
+                                  !canCancelThread
+                                    ? "Requires engineer, operator, or admin role"
+                                    : undefined
+                                }
                                 onClick={() => void handleCancelTask()}
                               >
                                 <Ban className="size-3.5" />
                                 Cancel
                               </Button>
                             </div>
+                            {whoami && !canCompleteThread && !canCancelThread && (
+                              <p className="text-[11px] text-muted-foreground">
+                                Lifecycle actions require engineer or operator
+                                role.
+                              </p>
+                            )}
                           </div>
 
                           {/* Start Pipeline */}
                           {canStartPipeline && (
                             <div className="space-y-2 rounded-md border border-border/70 bg-muted/20 p-2.5">
                               <div className="text-[11px] font-medium text-foreground">
-                                Start Pipeline (thread.start)
+                                Start Pipeline
                               </div>
                               {pipelines.length > 0 ? (
                                 <div className="flex gap-2">
                                   <div className="min-w-0 flex-1">
                                     <Select
                                       value={selectedPipelineId}
+                                      disabled={
+                                        actionBusy ||
+                                        !pipelineStartPerm.allowed ||
+                                        pipelineStartPerm.isRetryOnly
+                                      }
                                       onValueChange={(v) =>
                                         setSelectedPipelineId(v ?? "")
                                       }
@@ -1216,7 +1451,17 @@ export function InspectorDrawer({
                                     type="button"
                                     size="sm"
                                     variant="secondary"
-                                    disabled={actionBusy || !selectedPipelineId}
+                                    disabled={
+                                      actionBusy ||
+                                      !selectedPipelineId ||
+                                      !pipelineStartPerm.allowed
+                                    }
+                                    title={
+                                      pipelineStartPerm.disabledReason ??
+                                      (pipelineStartPerm.isRetryOnly
+                                        ? "Retry failed run"
+                                        : undefined)
+                                    }
                                     onClick={() => void handleStartPipeline()}
                                   >
                                     <Play className="size-3.5" />
@@ -1228,7 +1473,15 @@ export function InspectorDrawer({
                                   No pipelines registered in this project.
                                 </p>
                               )}
-                              {pipelines.length > 0 && (
+                              {!pipelineStartPerm.allowed &&
+                                pipelineStartPerm.disabledReason && (
+                                  <p className="text-[11px] text-muted-foreground">
+                                    {pipelineStartPerm.disabledReason}
+                                  </p>
+                                )}
+                              {pipelines.length > 0 &&
+                                pipelineStartPerm.allowed &&
+                                !pipelineStartPerm.isRetryOnly && (
                                 <div className="space-y-1.5 pt-1">
                                   <button
                                     type="button"
@@ -1384,9 +1637,12 @@ export function InspectorDrawer({
                   </div>
                 ) : kvResult ? (
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="space-y-1.5">
                       <div className="min-w-0">
-                        <div className="truncate font-mono text-[11px] font-medium text-foreground">
+                        <div
+                          className="truncate font-mono text-[11px] font-medium text-foreground"
+                          title={kvResult.key}
+                        >
                           {kvResult.key}
                         </div>
                         <div className="text-[10px] text-muted-foreground">
@@ -1402,24 +1658,88 @@ export function InspectorDrawer({
                           </span>
                         </div>
                       </div>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-6 px-2 text-[10px]"
-                        onClick={() => void handleCopyArtifact()}
-                      >
-                        {copiedArtifact ? (
-                          <Check className="size-3 text-emerald-400" />
-                        ) : (
-                          <Copy className="size-3" />
+                      <div className="flex flex-wrap items-center gap-1">
+                        {isMarkdownArtifact && (
+                          <div className="inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setArtifactRawMode(false)}
+                              className={cn(
+                                "rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors cursor-pointer",
+                                !artifactRawMode
+                                  ? "bg-background text-foreground shadow-xs"
+                                  : "text-muted-foreground hover:text-foreground",
+                              )}
+                            >
+                              Rendered
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setArtifactRawMode(true)}
+                              className={cn(
+                                "rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors cursor-pointer",
+                                artifactRawMode
+                                  ? "bg-background text-foreground shadow-xs"
+                                  : "text-muted-foreground hover:text-foreground",
+                              )}
+                            >
+                              Raw
+                            </button>
+                          </div>
                         )}
-                        {copiedArtifact ? "Copied" : "Copy"}
-                      </Button>
+                        {(!isMarkdownArtifact || artifactRawMode) && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={artifactWrapLines ? "secondary" : "outline"}
+                            className="h-6 px-2 text-[10px]"
+                            aria-pressed={artifactWrapLines}
+                            onClick={() =>
+                              setArtifactWrapLines((prev) => !prev)
+                            }
+                            title={
+                              artifactWrapLines
+                                ? "Disable line wrapping"
+                                : "Soft-wrap long lines"
+                            }
+                          >
+                            <WrapText className="size-3" />
+                            {artifactWrapLines ? "No wrap" : "Wrap"}
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-6 px-2 text-[10px]"
+                          onClick={() => setArtifactExpanded(true)}
+                          title="Expand artifact in full-width modal"
+                        >
+                          <Maximize2 className="size-3" />
+                          Expand
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-6 px-2 text-[10px]"
+                          onClick={() => void handleCopyArtifact()}
+                        >
+                          {copiedArtifact ? (
+                            <Check className="size-3 text-emerald-400" />
+                          ) : (
+                            <Copy className="size-3" />
+                          )}
+                          {copiedArtifact ? "Copied" : "Copy"}
+                        </Button>
+                      </div>
                     </div>
                     <RenderedArtifactContent
-                      content={decodeKvContent(kvResult)}
+                      content={decodedArtifactContent}
                       contentType={kvResult.content_type}
+                      wrapLines={artifactWrapLines}
+                      showRawMarkdown={artifactRawMode}
+                      onSelectKvRef={handleOpenKvArtifact}
                     />
                   </div>
                 ) : (
@@ -1498,11 +1818,20 @@ export function InspectorDrawer({
                               <div className="truncate font-mono text-[11px] font-medium">
                                 {ex.execution_id}
                               </div>
-                              {ex.pipeline_id && (
-                                <div className="truncate text-[10px] text-muted-foreground">
-                                  pipeline: {ex.pipeline_id}
-                                </div>
-                              )}
+                              {ex.pipeline_id && (() => {
+                                const resolved = resolvePipelineDisplayName(
+                                  ex.pipeline_id,
+                                  pipelines,
+                                );
+                                return (
+                                  <div
+                                    className="truncate text-[10px] text-muted-foreground"
+                                    title={ex.pipeline_id}
+                                  >
+                                    pipeline: {resolved?.name ?? ex.pipeline_id}
+                                  </div>
+                                );
+                              })()}
                             </div>
                             <Badge
                               variant={taskStateBadgeVariant(ex.state)}
@@ -1594,6 +1923,18 @@ export function InspectorDrawer({
                           ? Object.entries(selectedAct.outputs)
                           : [];
                         const subjectFields = selectedAct.subject?.fields ?? [];
+                        const canResolveRequest =
+                          !whoami ||
+                          !selectedAct.assignment ||
+                          hasRoleForAssignment(
+                            whoami,
+                            projectId,
+                            selectedAct.assignment,
+                          );
+                        const resolveRoleNotice =
+                          !canResolveRequest && selectedAct.assignment
+                            ? `Requires ${selectedAct.assignment} authority to resolve`
+                            : null;
                         return (
                           <div className="space-y-2">
                             {isWaitingReq && (
@@ -1639,6 +1980,11 @@ export function InspectorDrawer({
                                     })}
                                   </div>
                                 )}
+                                {resolveRoleNotice && (
+                                  <div className="rounded border border-border/60 bg-background/50 px-2 py-1.5 text-[11px] text-muted-foreground">
+                                    {resolveRoleNotice}
+                                  </div>
+                                )}
                                 <Input
                                   value={resolveNote}
                                   onChange={(e) =>
@@ -1649,14 +1995,15 @@ export function InspectorDrawer({
                                   }
                                   placeholder="Optional approval / revision note…"
                                   className="h-8 text-xs"
-                                  disabled={resolveBusy}
+                                  disabled={resolveBusy || !canResolveRequest}
                                 />
                                 <div className="grid grid-cols-3 gap-1.5">
                                   <Button
                                     type="button"
                                     size="sm"
                                     variant="default"
-                                    disabled={resolveBusy}
+                                    disabled={resolveBusy || !canResolveRequest}
+                                    title={resolveRoleNotice ?? undefined}
                                     onClick={() =>
                                       void handleResolveRequest(
                                         selectedAct.action_id,
@@ -1672,7 +2019,8 @@ export function InspectorDrawer({
                                     type="button"
                                     size="sm"
                                     variant="secondary"
-                                    disabled={resolveBusy}
+                                    disabled={resolveBusy || !canResolveRequest}
+                                    title={resolveRoleNotice ?? undefined}
                                     onClick={() =>
                                       void handleResolveRequest(
                                         selectedAct.action_id,
@@ -1688,7 +2036,8 @@ export function InspectorDrawer({
                                     type="button"
                                     size="sm"
                                     variant="destructive"
-                                    disabled={resolveBusy}
+                                    disabled={resolveBusy || !canResolveRequest}
+                                    title={resolveRoleNotice ?? undefined}
                                     onClick={() =>
                                       void handleResolveRequest(
                                         selectedAct.action_id,
@@ -1831,6 +2180,105 @@ export function InspectorDrawer({
           </TabsContent>
         </Tabs>
       )}
+
+      <Dialog
+        open={artifactExpanded && kvResult !== null}
+        onOpenChange={setArtifactExpanded}
+      >
+        <DialogContent className="flex max-h-[85vh] w-[calc(100vw-2rem)] max-w-4xl flex-col gap-3 overflow-hidden">
+          {kvResult && (
+            <>
+              <DialogHeader className="pr-8">
+                <DialogTitle className="truncate font-mono text-sm">
+                  {kvResult.key}
+                </DialogTitle>
+                <DialogDescription>
+                  {kvResult.content_type} · {formatBytes(kvResult.size_bytes)} ·{" "}
+                  <span title={kvResult.created_by}>
+                    {
+                      formatAuthorDisplay(
+                        kvResult.created_by,
+                        currentPrincipalId,
+                      ).label
+                    }
+                  </span>
+                </DialogDescription>
+              </DialogHeader>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {isMarkdownArtifact && (
+                    <div className="inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setArtifactRawMode(false)}
+                        className={cn(
+                          "rounded px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
+                          !artifactRawMode
+                            ? "bg-background text-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        Rendered
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setArtifactRawMode(true)}
+                        className={cn(
+                          "rounded px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
+                          artifactRawMode
+                            ? "bg-background text-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        Raw
+                      </button>
+                    </div>
+                  )}
+                  {(!isMarkdownArtifact || artifactRawMode) && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={artifactWrapLines ? "secondary" : "outline"}
+                      className="h-7 px-2.5 text-[11px]"
+                      aria-pressed={artifactWrapLines}
+                      onClick={() => setArtifactWrapLines((prev) => !prev)}
+                    >
+                      <WrapText className="size-3.5" />
+                      {artifactWrapLines ? "No wrap" : "Wrap"}
+                    </Button>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2.5 text-[11px]"
+                  onClick={() => void handleCopyArtifact()}
+                >
+                  {copiedArtifact ? (
+                    <Check className="size-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="size-3.5" />
+                  )}
+                  {copiedArtifact ? "Copied" : "Copy"}
+                </Button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-auto">
+                <RenderedArtifactContent
+                  content={decodedArtifactContent}
+                  contentType={kvResult.content_type}
+                  wrapLines={artifactWrapLines}
+                  showRawMarkdown={artifactRawMode}
+                  onSelectKvRef={(uri) => {
+                    setArtifactExpanded(false);
+                    handleOpenKvArtifact(uri);
+                  }}
+                />
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </aside>
   );
 }

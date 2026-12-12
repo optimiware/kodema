@@ -3,6 +3,7 @@ import {
   streamProjectEvents,
   type KodemaClient,
   type StreamEvent,
+  type components,
 } from "@kodema/sdk";
 import {
   Plus,
@@ -27,11 +28,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { desktopGetWithEnvelope } from "@/lib/kodema";
+import { getThreadRoleCapabilities, type WhoamiLike } from "@/lib/rbac";
 import { cn } from "@/lib/utils";
 import { NewThreadDialog } from "./NewThreadDialog";
 import {
   INITIAL_SIDEBAR_TASKS_STATE,
   filterSidebarThreads,
+  formatProjectDisplay,
   getSidebarInboxPill,
   getSidebarThreadIndicators,
   groupSidebarThreadsHierarchy,
@@ -46,6 +50,8 @@ import {
   type ThreadSummaryView,
 } from "./sidebarState";
 
+type PipelineSummaryView = components["schemas"]["PipelineSummaryView"];
+
 export interface SubthreadParentTarget {
   parentId: string;
   parentTitle: string;
@@ -54,6 +60,8 @@ export interface SubthreadParentTarget {
 export interface SidebarProps {
   client: KodemaClient;
   connected: boolean;
+  whoami?: WhoamiLike | null;
+  pipelines?: readonly PipelineSummaryView[];
   defaultProjectId?: string;
   selectedProjectId: string | null;
   selectedTaskId: string | null;
@@ -69,6 +77,8 @@ export interface SidebarProps {
 export function Sidebar({
   client,
   connected,
+  whoami = null,
+  pipelines,
   defaultProjectId,
   selectedProjectId,
   selectedTaskId,
@@ -97,12 +107,22 @@ export function Sidebar({
   const [dialogParent, setDialogParent] =
     useState<SubthreadParentTarget | null>(null);
 
+  const roleCaps = useMemo(
+    () => getThreadRoleCapabilities(whoami, selectedProjectId),
+    [whoami, selectedProjectId],
+  );
+  const canCreateThread = !whoami || roleCaps.canCreateThread;
+
   useEffect(() => {
     if (subthreadTarget) {
+      if (!canCreateThread) {
+        onSubthreadTargetClear?.();
+        return;
+      }
       setDialogParent(subthreadTarget);
       setNewTaskOpen(true);
     }
-  }, [subthreadTarget]);
+  }, [subthreadTarget, canCreateThread, onSubthreadTargetClear]);
 
   useEffect(() => {
     onTasksChange?.(tasks);
@@ -216,7 +236,28 @@ export function Sidebar({
         if (requestId !== tasksReqIdRef.current || controller.signal.aborted) {
           return null;
         }
-        const list = threadsRes.threads ?? [];
+        let list = [...(threadsRes.threads ?? [])];
+        let nextCursor: string | undefined = threadsRes.next_cursor;
+        if (nextCursor && window.kodemaDesktop) {
+          for (let page = 0; page < 5 && nextCursor; page += 1) {
+            if (requestId !== tasksReqIdRef.current || controller.signal.aborted) {
+              return null;
+            }
+            const more: components["schemas"]["ThreadListResult"] =
+              await desktopGetWithEnvelope<
+                components["schemas"]["ThreadListResult"]
+              >(
+                `/api/v1/projects/${encodeURIComponent(projectId)}/threads`,
+                { page: { cursor: nextCursor, limit: 100 } },
+                "thread.list",
+              );
+            list = [...list, ...(more.threads ?? [])];
+            nextCursor = more.next_cursor;
+          }
+        }
+        if (requestId !== tasksReqIdRef.current || controller.signal.aborted) {
+          return null;
+        }
         dispatchTasks({
           type: "MERGE",
           incoming: list,
@@ -348,6 +389,9 @@ export function Sidebar({
   const selectedProject = projects.find(
     (p) => p.project_id === selectedProjectId,
   );
+  const selectedProjectDisplay = selectedProject
+    ? formatProjectDisplay(selectedProject)
+    : null;
 
   const handleTaskCreated = async (threadId: string) => {
     if (!selectedProjectId) return;
@@ -360,7 +404,7 @@ export function Sidebar({
   };
 
   return (
-    <aside className="flex w-72 shrink-0 flex-col border-r border-border bg-card">
+    <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-card xl:w-72">
       {/* Project Switcher (h-10 aligned with ThreadRoom & Inspector) */}
       <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border px-2.5">
         <div className="min-w-0 flex-1">
@@ -376,16 +420,30 @@ export function Sidebar({
           >
             <SelectTrigger
               aria-label="Select project"
+              title={selectedProjectDisplay?.title}
               className="h-7 border-transparent px-1.5 font-medium hover:border-border"
             >
               <SelectValue>
-                {selectedProject
-                  ? selectedProject.name || selectedProject.project_id
-                  : connected
-                    ? projectsLoading
-                      ? "Loading projects…"
-                      : "No projects"
-                    : "Not connected"}
+                {selectedProjectDisplay ? (
+                  <span className="inline-flex max-w-full min-w-0 items-baseline gap-1 overflow-hidden">
+                    <span className="truncate">
+                      {selectedProjectDisplay.primary}
+                    </span>
+                    {selectedProjectDisplay.slug && (
+                      <span className="max-w-[55%] shrink-0 truncate font-mono text-[10px] font-normal text-muted-foreground">
+                        · {selectedProjectDisplay.slug}
+                      </span>
+                    )}
+                  </span>
+                ) : connected ? (
+                  projectsLoading ? (
+                    "Loading projects…"
+                  ) : (
+                    "No projects"
+                  )
+                ) : (
+                  "Not connected"
+                )}
               </SelectValue>
             </SelectTrigger>
             <SelectContent>
@@ -451,8 +509,10 @@ export function Sidebar({
           variant="ghost"
           className="size-6 text-muted-foreground"
           aria-label="New thread"
-          title="New thread"
-          disabled={!connected || !selectedProjectId}
+          title={
+            !canCreateThread ? "Requires engineer or admin role" : "New thread"
+          }
+          disabled={!connected || !selectedProjectId || !canCreateThread}
           onClick={() => {
             setDialogParent(null);
             onSubthreadTargetClear?.();
@@ -663,6 +723,8 @@ export function Sidebar({
         projectId={selectedProjectId}
         parentId={dialogParent?.parentId ?? null}
         parentTitle={dialogParent?.parentTitle ?? null}
+        canCreateThread={canCreateThread}
+        pipelines={pipelines}
         onCreated={(threadId) => void handleTaskCreated(threadId)}
       />
     </aside>
