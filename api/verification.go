@@ -143,13 +143,22 @@ type GitUpdateEvidence struct {
 	Mode                   string `json:"mode"`
 	Equivalent             bool   `json:"equivalent"`
 	TestEvidence           string `json:"test_evidence"`
+	// References are bound to the reviewed and actual candidates respectively.
+	// TestEvidence describes the applied candidate only.
+	ReviewedCheckID string `json:"reviewed_check_id,omitempty"`
+	AppliedCheckID  string `json:"applied_check_id,omitempty"`
 }
 
 func (e GitUpdateEvidence) Validate() error {
 	if !validID(e.ApprovalVerificationID) || !validHumanRole(e.ApprovalRole) || e.PolicyRevision == "" || len(e.PolicyRevision) > 128 ||
 		e.ReviewedCandidate == "" || len(e.ReviewedCandidate) > 128 || len(e.ReviewedBase) > 128 ||
-		e.Mode != "exact" && e.Mode != "disjoint" || e.Equivalent != (e.Mode == "disjoint") || e.TestEvidence != "absent" {
+		e.Mode != "exact" && e.Mode != "disjoint" || e.Equivalent != (e.Mode == "disjoint") {
 		return invalid("invalid protected Git update evidence")
+	}
+	if e.ReviewedCheckID != "" && !validID(e.ReviewedCheckID) || e.AppliedCheckID != "" && !validID(e.AppliedCheckID) ||
+		e.AppliedCheckID == "" && e.TestEvidence != "absent" || e.AppliedCheckID != "" && e.TestEvidence != "passed" ||
+		e.Mode == "disjoint" && e.AppliedCheckID != "" && e.AppliedCheckID == e.ReviewedCheckID {
+		return invalid("invalid candidate check evidence")
 	}
 	if e.DecisionID != "" && (!validID(e.DecisionID) || e.MatchedRequestID != "") || e.MatchedRequestID != "" && !validID(e.MatchedRequestID) {
 		return invalid("invalid approval linkage")

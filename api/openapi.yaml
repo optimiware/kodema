@@ -8109,6 +8109,8 @@ components:
     GitUpdateEvidence:
       additionalProperties: false
       properties:
+        applied_check_id:
+          type: string
         approval_role:
           type: string
         approval_verification_id:
@@ -8126,6 +8128,8 @@ components:
         reviewed_base:
           type: string
         reviewed_candidate:
+          type: string
+        reviewed_check_id:
           type: string
         test_evidence:
           type: string

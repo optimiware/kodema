@@ -524,6 +524,7 @@ func subjectsEqual(a, b api.Subject) bool {
 // realRepoHarness sets up a real bare repository managed by git.Service plus a
 // working clone to construct commits, branches, rebases, and edge cases.
 type realRepoHarness struct {
+	checks   candidateChecks
 	t        *testing.T
 	barePath string
 	workPath string
@@ -532,6 +533,12 @@ type realRepoHarness struct {
 	journal  *fakeJournal
 	observer realGitObserver
 	seq      int
+}
+
+type candidateChecks map[string]string
+
+func (checks candidateChecks) PassingCheck(_ context.Context, _, _, candidate string) (string, error) {
+	return checks[candidate], nil
 }
 
 func newRealRepoHarness(t *testing.T, policyConf string) *realRepoHarness {
@@ -559,7 +566,9 @@ func newRealRepoHarness(t *testing.T, policyConf string) *realRepoHarness {
 	verifier := newShellMirrorVerifier()
 	journal := newFakeJournal(&callLog{})
 	observer := realGitObserver{storage: storage}
+	checks := candidateChecks{}
 	service, err := git.NewService(git.ServiceConfig{
+		Checks:      checks,
 		TenantID:    testTenant,
 		Storage:     storage,
 		Policies:    &fakePolicySource{config: config},
@@ -575,6 +584,7 @@ func newRealRepoHarness(t *testing.T, policyConf string) *realRepoHarness {
 		t.Fatalf("NewService: %v", err)
 	}
 	return &realRepoHarness{
+		checks:   checks,
 		t:        t,
 		barePath: bareLoc.Path,
 		workPath: workPath,
@@ -676,6 +686,7 @@ func TestDisjointRebaseRealGitAcceptsAndRefuses(t *testing.T) {
 		runGitIn(t, h.workPath, "checkout", "-q", "-b", "work")
 		h.writeFile("feature", []byte("change\n"), 0o644)
 		reviewed := h.commitAll("reviewed")
+		h.checks[reviewed] = "check-before-rebase"
 		h.pushRef("HEAD", "refs/heads/work/approved")
 		runGitIn(t, h.workPath, "checkout", "-q", "main")
 		h.writeFile("other", []byte("advance\n"), 0o644)
@@ -703,6 +714,9 @@ func TestDisjointRebaseRealGitAcceptsAndRefuses(t *testing.T) {
 		}
 		report := h.verifier.reports[0]
 		e := report.GitEvidence
+		if e == nil || e.ReviewedCheckID != "check-before-rebase" || e.AppliedCheckID != "" {
+			t.Fatalf("reviewed tests were lost or transferred: %+v", e)
+		}
 		actual := subjectFieldMap(report.Subject)
 		if e == nil || e.ApprovalVerificationID == report.VerificationID || e.MatchedRequestID != "review-1" || e.ReviewedBase != base || e.ReviewedCandidate != reviewed || !e.Equivalent || e.Mode != "disjoint" || e.PolicyRevision == "" || e.TestEvidence != "absent" || actual["candidate"] != applied || actual["expected_base"] != moved || entry.ActorID == "" {
 			t.Fatalf("incomplete review trail: %+v %+v", report, e)

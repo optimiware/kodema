@@ -83,20 +83,28 @@ type PolicySource interface {
 	Current(context.Context) (Config, error)
 }
 
+// CandidateChecks reads independent, immutable passing checks. The trust
+// boundary is the service configuration, never a workload or push option.
+type CandidateChecks interface {
+	PassingCheck(ctx context.Context, resource, ref, candidate string) (checkID string, err error)
+}
+
 // ServiceConfig is the complete dependency set of one tenant-bound Git service.
 // Every boundary is required: a missing seam would silently skip verification,
 // journaling or observation.
 type ServiceConfig struct {
-	TenantID    id.TenantID
-	Storage     Storage
-	Policies    PolicySource
-	Executor    CommandExecutor
-	Observer    RefObserver
-	Journal     JournalStore
-	Verify      VerificationClient
-	Retention   RetentionQuery
-	Clock       Clock
-	ResourceIDs map[string]string
+	Checks              CandidateChecks
+	RequireAppliedCheck bool
+	TenantID            id.TenantID
+	Storage             Storage
+	Policies            PolicySource
+	Executor            CommandExecutor
+	Observer            RefObserver
+	Journal             JournalStore
+	Verify              VerificationClient
+	Retention           RetentionQuery
+	Clock               Clock
+	ResourceIDs         map[string]string
 }
 
 // UpdateRequest is one received ref update attempt.
@@ -164,17 +172,19 @@ type BackupManifest struct {
 // smart-HTTP read authorization seam and the atomic ref receive sequence. It
 // starts no process itself and never imports Shell or Kernel internals.
 type Service struct {
-	tenant      id.TenantID
-	storage     Storage
-	policies    PolicySource
-	executor    CommandExecutor
-	observer    RefObserver
-	journal     JournalStore
-	verify      VerificationClient
-	retention   RetentionQuery
-	clock       Clock
-	keepRefs    *KeepRefStore
-	resourceIDs map[string]string
+	checks              CandidateChecks
+	requireAppliedCheck bool
+	tenant              id.TenantID
+	storage             Storage
+	policies            PolicySource
+	executor            CommandExecutor
+	observer            RefObserver
+	journal             JournalStore
+	verify              VerificationClient
+	retention           RetentionQuery
+	clock               Clock
+	keepRefs            *KeepRefStore
+	resourceIDs         map[string]string
 
 	locks lockTable
 }
@@ -186,6 +196,8 @@ func NewService(config ServiceConfig) (*Service, error) {
 		return nil, fmt.Errorf("git service tenant: %w", err)
 	}
 	switch {
+	case config.RequireAppliedCheck && config.Checks == nil:
+		return nil, fmt.Errorf("applied candidate checks are required but no evidence source is configured")
 	case config.Storage == nil:
 		return nil, fmt.Errorf("git service storage boundary is missing")
 	case config.Policies == nil:
@@ -223,6 +235,7 @@ func NewService(config ServiceConfig) (*Service, error) {
 		}
 	}
 	return &Service{
+		checks: config.Checks, requireAppliedCheck: config.RequireAppliedCheck,
 		tenant:      tenant,
 		storage:     config.Storage,
 		policies:    config.Policies,
@@ -643,6 +656,23 @@ func (service *Service) prepareLocked(ctx context.Context, request UpdateRequest
 		})
 	}
 	approvalID := verificationID
+	var reviewedCheck, appliedCheck string
+	if guarded && service.checks != nil {
+		reviewedCheck, err = service.checks.PassingCheck(ctx, request.ResourceID, request.Ref, verifyCandidate)
+		if err != nil {
+			return JournalEntry{}, err
+		}
+		appliedCheck = reviewedCheck
+		if useDisjointRebase {
+			appliedCheck, err = service.checks.PassingCheck(ctx, request.ResourceID, request.Ref, request.Candidate)
+			if err != nil {
+				return JournalEntry{}, err
+			}
+		}
+		if service.requireAppliedCheck && appliedCheck == "" {
+			return service.refuse(ctx, request, verificationID, &RefusalError{Category: "candidate_check_required", ClientMessage: "missing passing check for the applied candidate", Ref: request.Ref, ActorID: actorID, Cause: ErrPolicyDenied})
+		}
+	}
 	if useDisjointRebase {
 		if kind != UpdateFastForward {
 			return service.refuse(ctx, request, verificationID, &RefusalError{
@@ -695,7 +725,10 @@ func (service *Service) prepareLocked(ctx context.Context, request UpdateRequest
 		}
 		entry.Evidence = &api.GitUpdateEvidence{ReviewedBase: verifyBase, ReviewedCandidate: verifyCandidate, ApprovalVerificationID: approvalID,
 			ApprovalRole: approvalRole, DecisionID: request.DecisionID, MatchedRequestID: matched, PolicyRevision: policy.Revision,
-			Mode: mode, Equivalent: useDisjointRebase, TestEvidence: "absent"}
+			Mode: mode, Equivalent: useDisjointRebase, TestEvidence: "absent", ReviewedCheckID: reviewedCheck, AppliedCheckID: appliedCheck}
+		if appliedCheck != "" {
+			entry.Evidence.TestEvidence = "passed"
+		}
 	}
 	if err := entry.Validate(); err != nil {
 		return entry, err
@@ -1418,6 +1451,15 @@ func approvalEligible(identity Identity, decisionID string) bool {
 // as the delivered request. The forwarded credential is intentionally not part
 // of the comparison or the durable entry.
 func sameUpdateContent(entry JournalEntry, request UpdateRequest) bool {
+	if e := entry.Evidence; e != nil {
+		base, candidate := request.ApprovedBase, request.ApprovedCandidate
+		if base == "" && candidate == "" {
+			base, candidate = request.ExpectedBase, request.Candidate
+		}
+		if e.DecisionID != request.DecisionID || e.ReviewedBase != base || e.ReviewedCandidate != candidate {
+			return false
+		}
+	}
 	return entry.ResourceID == request.ResourceID &&
 		entry.Repository == request.Repository &&
 		entry.Ref == request.Ref &&
