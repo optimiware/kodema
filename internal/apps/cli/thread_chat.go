@@ -191,6 +191,52 @@ func resolveActiveTurnTarget(ctx context.Context, ports Ports, threadID, service
 	}
 }
 
+func handleChatTurnControl(
+	ctx context.Context,
+	ports Ports,
+	threadID string,
+	defaultServiceID string,
+	intent string,
+	rawArg string,
+	out *lockedWriter,
+	errOut *lockedWriter,
+) {
+	msg := strings.TrimSpace(rawArg)
+	if msg == "" {
+		if intent == "steer" {
+			errOut.Println("usage: /steer <message>")
+			return
+		}
+		msg = "pause requested"
+	}
+	targetSvc := defaultServiceID
+	if mentions := extractServiceMentions(msg); len(mentions) > 1 {
+		errOut.Printf("error: multiple services mentioned (%s); specify exactly one @service/<id> to /%s\n", strings.Join(mentions, ", "), intent)
+		return
+	} else if len(mentions) == 1 {
+		targetSvc = strings.TrimPrefix(mentions[0], "service/")
+	}
+	targetTurn, resolveErr := resolveActiveTurnTarget(ctx, ports, threadID, targetSvc)
+	if resolveErr != nil {
+		errOut.Printf("error: %v\n", resolveErr)
+		return
+	}
+	res, ctlErr := client.TurnControl(ctx, ports.Client, api.TurnControlRequest{
+		TurnID: targetTurn.TurnID,
+		Intent: intent,
+		Body:   msg,
+	})
+	if ctlErr != nil {
+		errOut.Printf("error: %v\n", ctlErr)
+		return
+	}
+	if intent == "pause" {
+		out.Printf("paused turn %s (service/%s state=%s)\n", res.Turn.TurnID, res.Turn.ServiceID, res.Turn.State)
+		return
+	}
+	out.Printf("steer sent to turn %s (service/%s)\n", res.Turn.TurnID, res.Turn.ServiceID)
+}
+
 type promptTurnView struct {
 	api.TurnView
 	Answer string `json:"answer,omitempty"`
@@ -2926,63 +2972,12 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 		}
 
 		if line == "/steer" || strings.HasPrefix(line, "/steer ") || strings.HasPrefix(line, "/steer\t") {
-			steerMsg := strings.TrimSpace(strings.TrimPrefix(line, "/steer"))
-			if steerMsg == "" {
-				errOut.Println("usage: /steer <message>")
-				continue
-			}
-			targetSvc := session.getServiceID()
-			if mentions := extractServiceMentions(steerMsg); len(mentions) > 1 {
-				errOut.Printf("error: multiple services mentioned (%s); specify exactly one @service/<id> to /steer\n", strings.Join(mentions, ", "))
-				continue
-			} else if len(mentions) == 1 {
-				targetSvc = strings.TrimPrefix(mentions[0], "service/")
-			}
-			targetTurn, resolveErr := resolveActiveTurnTarget(ctx, ports, threadID, targetSvc)
-			if resolveErr != nil {
-				errOut.Printf("error: %v\n", resolveErr)
-				continue
-			}
-			res, ctlErr := client.TurnControl(ctx, ports.Client, api.TurnControlRequest{
-				TurnID: targetTurn.TurnID,
-				Intent: "steer",
-				Body:   steerMsg,
-			})
-			if ctlErr != nil {
-				errOut.Printf("error: %v\n", ctlErr)
-				continue
-			}
-			out.Printf("steer sent to turn %s (service/%s)\n", res.Turn.TurnID, res.Turn.ServiceID)
+			handleChatTurnControl(ctx, ports, threadID, session.getServiceID(), "steer", strings.TrimPrefix(line, "/steer"), out, errOut)
 			continue
 		}
 
 		if line == "/pause" || strings.HasPrefix(line, "/pause ") || strings.HasPrefix(line, "/pause\t") {
-			pauseMsg := strings.TrimSpace(strings.TrimPrefix(line, "/pause"))
-			if pauseMsg == "" {
-				pauseMsg = "pause requested"
-			}
-			targetSvc := session.getServiceID()
-			if mentions := extractServiceMentions(pauseMsg); len(mentions) > 1 {
-				errOut.Printf("error: multiple services mentioned (%s); specify exactly one @service/<id> to /pause\n", strings.Join(mentions, ", "))
-				continue
-			} else if len(mentions) == 1 {
-				targetSvc = strings.TrimPrefix(mentions[0], "service/")
-			}
-			targetTurn, resolveErr := resolveActiveTurnTarget(ctx, ports, threadID, targetSvc)
-			if resolveErr != nil {
-				errOut.Printf("error: %v\n", resolveErr)
-				continue
-			}
-			res, ctlErr := client.TurnControl(ctx, ports.Client, api.TurnControlRequest{
-				TurnID: targetTurn.TurnID,
-				Intent: "pause",
-				Body:   pauseMsg,
-			})
-			if ctlErr != nil {
-				errOut.Printf("error: %v\n", ctlErr)
-				continue
-			}
-			out.Printf("paused turn %s (service/%s state=%s)\n", res.Turn.TurnID, res.Turn.ServiceID, res.Turn.State)
+			handleChatTurnControl(ctx, ports, threadID, session.getServiceID(), "pause", strings.TrimPrefix(line, "/pause"), out, errOut)
 			continue
 		}
 
