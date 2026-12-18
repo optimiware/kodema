@@ -407,8 +407,8 @@ func (request ThreadRestartRequest) Validate() error {
 	if request.ThreadID != "" && !validID(request.ThreadID) {
 		return invalid("thread_id is invalid")
 	}
-	if !utf8.ValidString(request.Reason) {
-		return invalid("restart reason is not valid UTF-8")
+	if !validThreadText(request.Reason) {
+		return invalid("invalid restart reason")
 	}
 	if len(request.Reason) > MaxSubjectValueBytes {
 		return invalid("restart reason is %d bytes; at most %d are allowed", len(request.Reason), MaxSubjectValueBytes)
@@ -452,22 +452,20 @@ type ThreadCreateAndStartRequest struct {
 	Title           string            `json:"title"`
 	Description     string            `json:"description,omitempty"`
 	PipelineID      string            `json:"pipeline_id,omitempty" schema:"id"`
-	Inputs          map[string]string `json:"inputs,omitempty"`
-	Metadata        map[string]string `json:"metadata,omitempty"`
+	Inputs          map[string]string `json:"inputs,omitzero"`
+	Metadata        map[string]string `json:"metadata,omitzero"`
 	CompletesThread *bool             `json:"completes_thread,omitempty"`
 }
 
 // Validate checks the optional project identity, optional parent identity,
 // title, optional description, pipeline identity, inputs and bounded metadata.
 func (request ThreadCreateAndStartRequest) Validate() error {
-	if request.HasRunOptions() {
-		if !validThreadText(request.Title) || !validThreadText(request.Description) {
-			return invalid("invalid thread title or description")
-		}
-		for key, value := range request.Metadata {
-			if !validThreadText(key) || !validThreadText(value) {
-				return invalid("invalid thread metadata")
-			}
+	if !validThreadText(request.Title) || !validThreadText(request.Description) {
+		return invalid("invalid thread title or description")
+	}
+	for key, value := range request.Metadata {
+		if !validThreadText(key) || !validThreadText(value) {
+			return invalid("invalid thread metadata")
 		}
 	}
 	if request.ProjectID != "" && !validID(request.ProjectID) {

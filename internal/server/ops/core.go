@@ -301,6 +301,17 @@ func receiptContent[T any](call ops.AuthorizedCall, request T) receipt.Content {
 			r.Inputs = nil
 			payload.Request, payload.ClearInputs = r, true
 		}
+	case api.ThreadCreateAndStartRequest:
+		// Pre-continuity creates omitted empty maps from the fingerprint.
+		if !r.HasRunOptions() {
+			if len(r.Inputs) == 0 {
+				r.Inputs = nil
+			}
+			if len(r.Metadata) == 0 {
+				r.Metadata = nil
+			}
+			payload.Request = r
+		}
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {

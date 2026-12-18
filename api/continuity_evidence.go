@@ -40,12 +40,14 @@ func (a ExecutionAction) validateContinuity() error {
 		}
 	}
 	if c := a.ChecksRevision; c != nil {
-		if key, input := strings.CutPrefix(c.From, "inputs."); input {
-			if !validKey(key) {
-				return invalid("invalid check input")
+		// "inputs" is also a legal action name: inputs.outputs.result
+		// denotes an output, while inputs.result denotes an input.
+		if name, key, output := strings.Cut(c.From, ".outputs."); output {
+			if !validActionName(name) || name == a.Name || !validKey(key) {
+				return invalid("invalid check source")
 			}
-		} else if name, key, ok := strings.Cut(c.From, ".outputs."); !ok || !validActionName(name) || name == a.Name || !validKey(key) {
-			return invalid("invalid check source")
+		} else if key, input := strings.CutPrefix(c.From, "inputs."); !input || !validKey(key) {
+			return invalid("invalid check input")
 		}
 	}
 	return nil
@@ -94,7 +96,14 @@ func (r ExecutionInspectResult) validateBindings() error {
 		}
 	}
 	producerSource := ""
-	for _, action := range r.Actions {
+	names, ids := map[string]bool{}, map[string]bool{}
+	for i, action := range r.Actions {
+		if values != nil {
+			if action.Index != i || names[action.Name] || ids[action.ActionID] {
+				return invalid("ambiguous coding action identity or order")
+			}
+			names[action.Name], ids[action.ActionID] = true, true
+		}
 		if mapping := action.PublishesRevision; mapping != nil {
 			if producerSource != "" || r.WritesWorkRef != nil && !*r.WritesWorkRef {
 				return invalid("duplicate or read-only producer")
@@ -102,13 +111,12 @@ func (r ExecutionInspectResult) validateBindings() error {
 			producerSource = action.Name + ".outputs." + mapping.Commit
 		}
 		if check := action.ChecksRevision; check != nil {
+			if producerSource != "" && check.From == producerSource {
+				continue
+			}
 			key, input := strings.CutPrefix(check.From, "inputs.")
-			if input {
-				if r.InputBindings[key] != "thread.work_commit" || r.WorkOrder == nil || r.WorkOrder.Intent == IntentBuild {
-					return invalid("check is not bound to the admitted candidate")
-				}
-			} else if producerSource == "" || producerSource != check.From {
-				return invalid("check is not bound to an earlier producer")
+			if !input || r.InputBindings[key] != "thread.work_commit" || r.WorkOrder == nil || r.WorkOrder.Intent == IntentBuild {
+				return invalid("check is not bound to the admitted candidate or an earlier producer")
 			}
 		}
 	}

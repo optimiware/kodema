@@ -277,6 +277,7 @@ func TestContinuityHandoffReferenceBoundary(t *testing.T) {
 		"Authorization: Bearer kodsvc.agent.faketoken", "Basic ZmFrZTpmYWtl", "token=kodex.ex1.faketoken",
 		"opaque:kodturn.claim.faketoken", "artifact/kodsvc.agent.faketoken", "urn:test:kodex.ex1.faketoken",
 		"Bearer fake", "authorization: custom fake", "api_key=hidden", "C:/Users/alice/dev/repo",
+		"OPENAI_API_KEY=sk-fake", "client_secret=fake", "repo:C:/Users/alice/repo", "repo:/home/alice",
 		`D:\repo\checkout`, "../checkout", "file:///tmp/w", "repo=/home/alice/repo", "worktree:/tmp/checkout",
 		"session:123", "https://a:b@example.org/a", "https://a@example.org", "https://example.org/?token=x",
 	} {
@@ -299,6 +300,7 @@ func TestContinuityStrictRevisionDeclarations(t *testing.T) {
 	const action = `{"action_id":"a","index":0,"name":"verify","kind":"container","state":"pending","version":1`
 	for _, decl := range []string{
 		`"publishes_revision":null`, `"checks_revision":null`,
+		`"stale":null`, `"stale_reason":null`, `"current_ref_commit":null`,
 		`"publishes_revision":{"commit":"a","commit":"b"}`,
 		`"publishes_revision":{"commit":"a","summary":null}`,
 		`"publishes_revision":{"commit":"a","summary":""}`,
@@ -314,6 +316,7 @@ func TestContinuityStrictRevisionDeclarations(t *testing.T) {
 	roundTripContinuity(t, []byte(action+`}`), new(api.ExecutionAction))
 	for _, decl := range []string{
 		`"input_bindings":null`,
+		`"completes_thread":null`, `"writes_work_ref":null`,
 		`"input_bindings":{"x":"thread.repository","x":"thread.work_commit"}`,
 		`"input_bindings":{},"input_bindings":{}`,
 		`"actions":[],"actions":[]`,
@@ -428,6 +431,26 @@ func TestContinuityMappings(t *testing.T) {
 		}
 		roundTripContinuity(t, raw, new(api.ExecutionInspectResult))
 		if wo.Intent == api.IntentBuild {
+			producer := &result.Actions[0]
+			check := &result.Actions[1]
+			producer.Name = "inputs"
+			check.ChecksRevision.From = "inputs.outputs." + producer.PublishesRevision.Commit
+			if err := result.Validate(); err != nil {
+				t.Fatalf("legal producer named inputs: %v", err)
+			}
+			producer.Index, check.Index = 1, 0
+			if result.Validate() == nil {
+				t.Fatal("accepted a forward check reference")
+			}
+			producer.Index, check.Index = 0, 1
+			duplicate := *producer
+			duplicate.Index, duplicate.ActionID, duplicate.PublishesRevision = 2, "another", nil
+			result.Actions = append(result.Actions, duplicate)
+			if result.Validate() == nil {
+				t.Fatal("accepted ambiguous producer name")
+			}
+			result.Actions = result.Actions[:2]
+			result.Actions[0].Name = "implement"
 			result.Actions[1].ChecksRevision.From = "implement.outputs.unmapped"
 			if result.Validate() == nil {
 				t.Fatalf("%s accepted unrelated check output", file)
@@ -590,6 +613,7 @@ func TestContinuityMCPGuardCannotBeOverwritten(t *testing.T) {
 }
 
 func TestContinuityLosslessRunFields(t *testing.T) {
+	roundTripContinuity(t, []byte(`{"project_id":"p","title":"Cart","intent":"build","instruction":"fix","inputs":{},"metadata":{}}`), new(api.ThreadCreateAndStartRequest))
 	for _, operation := range []string{"thread.start", "thread.restart"} {
 		codec := codecFor(t, operation)
 		for _, raw := range []string{`{"thread_id":"t"}`, `{"thread_id":"t","inputs":{}}`} {
@@ -605,6 +629,10 @@ func TestContinuityLosslessRunFields(t *testing.T) {
 		}
 	}
 	for _, bad := range []map[string]string{{"x": "\xff"}, {"\xff": "x"}, {"x": "\x00"}} {
+		if (api.ThreadStartRequest{Inputs: bad}).Validate() == nil || (api.ThreadRestartRequest{Inputs: bad}).Validate() == nil ||
+			(api.ThreadCreateAndStartRequest{Title: "T", PipelineID: "p", Metadata: bad}).Validate() == nil {
+			t.Fatal("legacy command would silently rewrite invalid text")
+		}
 		run := api.ThreadRunOptions{Instruction: "fix"}
 		if (api.ThreadStartRequest{ThreadRunOptions: run, Inputs: bad}).Validate() == nil {
 			t.Fatal("invalid input survived before encoding")

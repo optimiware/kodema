@@ -34,6 +34,16 @@ func TestContinuityReceiptIdentity(t *testing.T) {
 	if hash("thread.create_and_start", create, params) != hash("thread.create_and_start", goCreate, params) {
 		t.Fatal("Go null envelope or route fill changed identity")
 	}
+	const legacy = `{"idempotency_key":"k","input":{"title":"Cart","pipeline_id":"p"}}`
+	for _, option := range []string{`"metadata":{},`, `"inputs":{},`} {
+		withEmpty := func(raw string) string { return strings.Replace(raw, `"title":`, option+`"title":`, 1) }
+		if hash("thread.create_and_start", create, params) == hash("thread.create_and_start", withEmpty(create), params) {
+			t.Fatalf("coding create lost %s", option)
+		}
+		if hash("thread.create_and_start", legacy, params) != hash("thread.create_and_start", withEmpty(legacy), params) {
+			t.Fatalf("legacy create receipt changed for %s", option)
+		}
+	}
 	digest := strings.Repeat("a", 64)
 	seen := map[string]string{}
 	for _, options := range []string{

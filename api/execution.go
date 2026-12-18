@@ -81,6 +81,17 @@ type ExecutionAction struct {
 	Note           string                 `json:"note,omitempty"`
 }
 
+// An omitted observation is unknown. An explicit null must never turn a
+// policy or stale flag into an omitted observation when an SDK relays it.
+type inspectionField[T bool | string] struct{ value *T }
+
+func (f *inspectionField[T]) UnmarshalJSON(raw []byte) error {
+	if err := jsonv2.Unmarshal(raw, &f.value); err != nil || f.value == nil || any(*f.value) == "" {
+		return invalid("invalid inspection field")
+	}
+	return nil
+}
+
 // UnmarshalJSON decodes one action strictly. The request subject is decoded
 // with member presence exactly like an inbox item: a field missing its name,
 // kind or value is refused instead of defaulting the absent value to an empty
@@ -89,9 +100,12 @@ func (action *ExecutionAction) UnmarshalJSON(data []byte) error {
 	type alias ExecutionAction
 	var wire struct {
 		alias
-		Subject           json.RawMessage `json:"subject"`
-		PublishesRevision json.RawMessage `json:"publishes_revision"`
-		ChecksRevision    json.RawMessage `json:"checks_revision"`
+		Subject           json.RawMessage         `json:"subject"`
+		PublishesRevision json.RawMessage         `json:"publishes_revision"`
+		ChecksRevision    json.RawMessage         `json:"checks_revision"`
+		Stale             inspectionField[bool]   `json:"stale"`
+		StaleReason       inspectionField[string] `json:"stale_reason"`
+		CurrentRefCommit  inspectionField[string] `json:"current_ref_commit"`
 	}
 	// A repeated declaration must not overwrite the original, and null is
 	// not an omitted mapping. Preserve historical optional subject handling.
@@ -103,6 +117,13 @@ func (action *ExecutionAction) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	wire.alias.Subject = subject
+	wire.alias.Stale = wire.Stale.value
+	if wire.StaleReason.value != nil {
+		wire.alias.StaleReason = *wire.StaleReason.value
+	}
+	if wire.CurrentRefCommit.value != nil {
+		wire.alias.CurrentRefCommit = *wire.CurrentRefCommit.value
+	}
 	if wire.PublishesRevision != nil {
 		var mapping RevisionMapping
 		if err := decodeContinuity(wire.PublishesRevision, &mapping, "commit"); err != nil {
@@ -481,12 +502,16 @@ func (result *ExecutionInspectResult) UnmarshalJSON(data []byte) error {
 	type alias ExecutionInspectResult
 	var wire struct {
 		alias
-		PipelineID    *string         `json:"pipeline_id"`
-		InputBindings json.RawMessage `json:"input_bindings"`
+		PipelineID      *string               `json:"pipeline_id"`
+		InputBindings   json.RawMessage       `json:"input_bindings"`
+		CompletesThread inspectionField[bool] `json:"completes_thread"`
+		WritesWorkRef   inspectionField[bool] `json:"writes_work_ref"`
 	}
 	if err := jsonv2.Unmarshal(data, &wire, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return invalid("invalid execution inspection")
 	}
+	wire.alias.CompletesThread = wire.CompletesThread.value
+	wire.alias.WritesWorkRef = wire.WritesWorkRef.value
 	if wire.InputBindings != nil {
 		if err := decodeContinuity(wire.InputBindings, &wire.alias.InputBindings); err != nil {
 			return err

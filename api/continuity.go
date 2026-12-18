@@ -163,11 +163,9 @@ func (o ThreadRunOptions) validate(pipeline string, inputs map[string]string, co
 		o.ExpectedWorkRevision != nil && *o.ExpectedWorkRevision > MaxSafeRevision {
 		return invalid("invalid candidate guard")
 	}
-	if o.HasRunOptions() {
-		for k, v := range inputs {
-			if !validThreadText(k) || !validThreadText(v) || o.Intent != "" && !validKey(k) {
-				return invalid("invalid coding input")
-			}
+	for k, v := range inputs {
+		if !validThreadText(k) || !validThreadText(v) || o.Intent != "" && !validKey(k) {
+			return invalid("invalid run input")
 		}
 	}
 	return validateInputs(inputs)
