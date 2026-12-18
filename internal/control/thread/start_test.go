@@ -1,6 +1,7 @@
 package thread_test
 
 import (
+	"crypto/sha256"
 	"sync"
 	"testing"
 
@@ -107,7 +108,10 @@ func TestStartAdmitsOneQueuedExecution(t *testing.T) {
 	requirePublish(t, unit.PostCommit)
 	requireDispatch(t, unit.PostCommit)
 
-	requireAuthority(t, unit.Authority, "thread.start", authorize.CheckMembership)
+	grant := requireStartAuthority(t, unit.Authority, actor.ID)
+	if grant.Required.AllowsRoles(false, []tenancy.Role{tenancy.RoleOperator}) || !grant.Required.Allows(actor) {
+		t.Fatalf("fresh admission must retain unconditional authority: %+v", grant.Required)
+	}
 	taskVersion := requireAuthority(t, unit.Authority, "thread.start", authorize.CheckThreadVersion)
 	if taskVersion.ExpectedVersion != 4 {
 		t.Fatalf("thread_version read = %d; want 4", taskVersion.ExpectedVersion)
@@ -305,6 +309,7 @@ func failedOpenTask(t *testing.T, env *testEnv, version uint64) thread.Thread {
 	value := baseTask()
 	env.executions.put(thread.ExecutionView{
 		ID: executionOne, Version: version, State: engine.ExecutionFailed, StopEvidence: confirmedStop(),
+		Selection: &thread.Continuation{PipelineID: pipelineID, Hash: sha256.Sum256(testPipelineYAML), Initiator: engineerPrincipal, Inputs: value.Inputs},
 	})
 	return value
 }
@@ -369,20 +374,17 @@ func TestEngineerAndOperatorStartOmitsOperatorConditionalRead(t *testing.T) {
 	requireNoAuthority(t, env.ports.lastStart(t).Authority, authorize.CheckFailedThreadOperatorStart)
 }
 
-// TestOperatorStartWithoutExecutionCarriesEmptyTarget proves a task with no
-// current execution still carries the conditional read, with the contract's
-// empty target and zero version, so the commit boundary fails closed.
-func TestOperatorStartWithoutExecutionCarriesEmptyTarget(t *testing.T) {
+func TestOperatorWithoutFailedSelectionCannotPrepareWork(t *testing.T) {
 	env := newTestEnv(t)
 	env.reader.put(openTaskWithoutExecution())
 	actor := humanActor(operatorPrincipal, tenancy.RoleOperator)
 
 	_, err := env.service.Start(t.Context(), startCommand(actor, 4))
-	requireNoError(t, err, "operator Start without execution")
-	conditional := requireAuthority(t, env.ports.lastStart(t).Authority, "thread.start", authorize.CheckFailedThreadOperatorStart)
-	if conditional.TargetID != "" || conditional.ExpectedVersion != 0 {
-		t.Fatalf("no-execution conditional read = %+v; want an empty target and zero version", conditional)
+	requireFaultClass(t, err, fault.Forbidden)
+	if env.admission.callCount() != 0 {
+		t.Fatal("operator without a failed execution reached admission")
 	}
+	requireNoPortCalls(t, env.ports)
 }
 
 // TestOperatorStartRefusesNonOpenTask proves the existing task-state rule still

@@ -12,6 +12,7 @@ import (
 	executionstore "github.com/optimiware/kodema/internal/adapter/store/units/execution"
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
+	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
@@ -186,6 +187,59 @@ func (adapter *Task) readTaskRow(ctx context.Context, scope tenancy.Scope, ident
 		return store.Row{}, err
 	}
 	return readRow(ctx, adapter.executor, scope, "threads", string(identity))
+}
+
+func (adapter *Task) ReadCodingFence(ctx context.Context, scope tenancy.Scope, identity id.ThreadID) (store.CodingFence, error) {
+	return readers.ReadCodingFence(ctx, adapter.executor, scope, identity)
+}
+
+func (adapter *Task) ReadThreadReceipt(ctx context.Context, key receipt.Key, content receipt.Content) ([]byte, error) {
+	lookup, err := readers.NewReceiptLookup(adapter.scanner)
+	if err != nil {
+		return nil, err
+	}
+	record, found, err := lookup.Lookup(ctx, key)
+	if err != nil || !found {
+		return nil, err
+	}
+	op, ok := authorize.LookupOperation(authorize.OperationName(key.Operation))
+	if !ok {
+		return nil, fault.New(fault.InternalFailure, "unknown thread receipt operation")
+	}
+	read := authorize.AuthorityRead{Operation: op.Name, Required: op.Requires, Check: authorize.CheckMembership,
+		PrincipalID: key.PrincipalID, Scope: tenancy.Scope{TenantID: key.TenantID, ProjectID: key.ProjectID}}
+	if _, err := authorityLocks(ctx, adapter.executor, adapter.scanner, []authorize.AuthorityRead{read}, authorityContext{}); err != nil {
+		return nil, err
+	}
+	hash, err := receipt.Fingerprint(content)
+	if err != nil {
+		return nil, err
+	}
+	if outcome, err := receipt.Match(&record, receipt.Record{Key: key, ContentHash: hash}); err != nil || outcome != receipt.OutcomeReplay {
+		return nil, err
+	}
+	if len(record.Result) == 0 {
+		return nil, fault.New(fault.InternalFailure, "missing thread receipt result")
+	}
+	return record.Result, nil
+}
+
+// Guard the complete mutation, including a create's own insert, before the
+// executor begins its receipt-first transaction. Guards perform no I/O.
+func (adapter *Task) admit(ctx context.Context, scope tenancy.Scope, guard thread.AdmissionGuard, unit store.Unit) (store.UnitResult, error) {
+	if guard != nil {
+		if err := guard(&unit); err != nil {
+			return store.UnitResult{}, err
+		}
+		// The starter or respondent can also be the enforcing service.
+		// Membership locks must not upgrade #175's shared FK-safe locks.
+		for i, lock := range unit.Locks {
+			if (lock.Table == "services" || lock.Table == "resources") && lock.ExpectBindingCount == 0 {
+				unit.Locks[i].ReferenceOnly = true
+			}
+		}
+	}
+	return execute(ctx, adapter.executor, scope, unit)
 }
 
 // decodeTaskColumns decodes the durable columns of one tasks row.
@@ -536,7 +590,11 @@ func (adapter *Task) Create(ctx context.Context, unit thread.CreateUnit) (thread
 		return thread.CreateResult{}, err
 	}
 	locks = append(locks, authority...)
-	committed, err := execute(ctx, adapter.executor, unit.Owner, store.Unit{
+	var guard thread.AdmissionGuard
+	if unit.Start != nil {
+		guard = unit.Start.Guard
+	}
+	committed, err := adapter.admit(ctx, unit.Owner, guard, store.Unit{
 		Locks:   locks,
 		Writes:  writes,
 		Receipt: &record,
@@ -864,7 +922,7 @@ func (adapter *Task) Start(ctx context.Context, unit thread.StartUnit) (thread.S
 	writes = append(writes, taskWrite(unit.ThreadID, taskExpect, taskValues))
 	locks = append(locks, taskLock(unit.ThreadID, taskExpect))
 	locks = append(locks, authority...)
-	committed, err := execute(ctx, adapter.executor, unit.Owner, store.Unit{
+	committed, err := adapter.admit(ctx, unit.Owner, unit.Guard, store.Unit{
 		Locks:   locks,
 		Writes:  writes,
 		Receipt: &record,
@@ -1088,7 +1146,7 @@ func (adapter *Task) Ask(ctx context.Context, unit thread.AskUnit) (thread.AskRe
 		return thread.AskResult{}, err
 	}
 	locks = append(locks, authority...)
-	committed, err := execute(ctx, adapter.executor, unit.Owner, store.Unit{
+	committed, err := adapter.admit(ctx, unit.Owner, unit.Guard, store.Unit{
 		Locks:   locks,
 		Writes:  writes,
 		Receipt: &record,
@@ -1263,6 +1321,12 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 			}
 		}
 	}
+	if !replaying && unit.Assignment.Valid() {
+		if columns.question == nil || columns.question.Assignment != unit.Assignment {
+			return thread.ReplyResult{}, fault.New(fault.VersionConflict, "question assignment changed")
+		}
+		taskExpect["question_assignment"] = bytesValue(row, "question_assignment")
+	}
 	authority, err := authorityLocks(ctx, adapter.executor, adapter.scanner, unit.Authority, authorityContext{ThreadID: unit.ThreadID})
 	if err != nil {
 		return thread.ReplyResult{}, err
@@ -1293,8 +1357,8 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 		taskValues["pipeline_id"] = string(unit.PipelineID)
 		taskValues["initiator_id"] = string(unit.Initiator)
 		taskValues["inputs"] = nil
-		if len(unit.Snapshot.Inputs) > 0 {
-			taskValues["inputs"], err = jsonColumn(unit.Snapshot.Inputs)
+		if ordinary := unit.Snapshot.OrdinaryInputs(); len(ordinary) > 0 {
+			taskValues["inputs"], err = jsonColumn(ordinary)
 			if err != nil {
 				return thread.ReplyResult{}, err
 			}
@@ -1399,7 +1463,7 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 	})
 	locks = append(locks, taskLock(unit.ThreadID, taskExpect))
 	locks = append(locks, authority...)
-	committed, err := execute(ctx, adapter.executor, unit.Owner, store.Unit{
+	committed, err := adapter.admit(ctx, unit.Owner, unit.Guard, store.Unit{
 		Locks:   locks,
 		Writes:  writes,
 		Receipt: &record,

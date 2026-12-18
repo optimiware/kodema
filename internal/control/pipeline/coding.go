@@ -186,7 +186,9 @@ func (doc parsedDocument) codingPolicy() (CodingPolicy, error) {
 	return policy, nil
 }
 
-func (p CodingPolicy) validateIntent(intent string, completes bool) error {
+// ValidateIntent checks eligibility before live observation and again when
+// compiling the exact selected bytes into a snapshot.
+func (p CodingPolicy) ValidateIntent(intent string, completes bool) error {
 	switch intent {
 	case api.IntentBuild:
 		if p.BuildEligible && !completes {
@@ -233,7 +235,7 @@ func (s Snapshot) ValidateRevisions(actions []AdmittedAction) error {
 	if err != nil {
 		return err
 	}
-	if err := doc.policy.validateIntent(s.WorkOrder.Intent, *s.CompletesThread); err != nil {
+	if err := doc.policy.ValidateIntent(s.WorkOrder.Intent, *s.CompletesThread); err != nil {
 		return err
 	}
 	if *s.WritesWorkRef != doc.policy.WritesWorkRef || len(actions) != len(doc.pipeline.Actions) {

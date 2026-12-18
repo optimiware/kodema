@@ -236,10 +236,8 @@ func decodeRequest[T any](call ops.AuthorizedCall) (T, error) {
 	if err != nil {
 		return zero, ops.WireRefusal(err)
 	}
-	// TC03 rollout fence. Keep after authorization and strict route binding,
-	// before receipt lookup or any legacy handler can discard new assertions.
-	// #176/#180 replace the run fence with governed admission; #181 replaces
-	// the attempt fences with sandbox linkage and managed verification.
+	// #181 replaces these attempt fences with sandbox linkage and managed
+	// verification. Run options are checked in thread admission after replay.
 	if continuityUnavailable(value) {
 		return zero, fault.New(fault.UnsupportedCapability, "thread continuity is not enabled")
 	}
@@ -252,8 +250,6 @@ func decodeRequest[T any](call ops.AuthorizedCall) (T, error) {
 
 func continuityUnavailable(request any) bool {
 	switch r := request.(type) {
-	case interface{ HasRunOptions() bool }:
-		return r.HasRunOptions()
 	case api.PipelineStartRequest:
 		return r.WorkAttempt != nil
 	case api.VerifyRequest:
@@ -334,6 +330,11 @@ func recordedCommand[C, R any](ctx context.Context, deps Dependencies, call ops.
 		}
 		authority := call
 		authority.Operation.Authority = nil
+		if start, ok := any(cmd).(thread.StartCommand); ok && !start.AllowsOperatorRetry() {
+			// Only a guards-only command could have been an operator retry.
+			// A demotion cannot recover a prior unconditional Build grant.
+			authority.Operation.Requires = thread.UnconditionalStartRequires(authority.Operation.Requires)
+		}
 		for _, check := range call.Operation.Authority {
 			switch check {
 			case authorize.CheckMembership, authorize.CheckPrincipalEnabled:
@@ -389,12 +390,39 @@ func recordedCommand[C, R any](ctx context.Context, deps Dependencies, call ops.
 		return result, err
 	}
 	result, err := run(ctx, cmd)
-	if err != nil {
+	if err != nil || concurrentThreadReplay(result) {
 		if winner, ok, lookupErr := lookup(); ok || lookupErr != nil {
 			return winner, lookupErr
 		}
+		if err == nil {
+			return zero, fault.New(fault.InternalFailure, "committed thread receipt missing")
+		}
+	}
+	if err != nil {
+		switch any(cmd).(type) {
+		case thread.CreateCommand, thread.StartCommand, thread.RestartCommand, thread.AskCommand, thread.ReplyCommand:
+			return zero, ops.WireRefusal(err)
+		}
 	}
 	return result, err
+}
+
+// The executor matches a competing receipt before touching any grant locks.
+// Recover it through the same current-visibility check as a lost response.
+func concurrentThreadReplay(result any) bool {
+	switch r := result.(type) {
+	case thread.CreateResult:
+		return r.Replayed
+	case thread.StartResult:
+		return r.Replayed
+	case thread.RestartResult:
+		return r.Replayed
+	case thread.AskResult:
+		return r.Replayed
+	case thread.ReplyResult:
+		return r.Replayed
+	}
+	return false
 }
 
 // expectedVersion returns the envelope's expected version, or zero when the

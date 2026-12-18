@@ -470,6 +470,9 @@ func TestReplyRollsBackOnAdmissionFailure(t *testing.T) {
 // authority is re-read before admission; a revoked initiator commits nothing.
 func TestReplyRollsBackOnRevokedInitiator(t *testing.T) {
 	cases := map[string]func(*testEnv){
+		"initiator membership removed": func(env *testEnv) {
+			delete(env.principals.principals, engineerPrincipal)
+		},
 		"disabled initiator": func(env *testEnv) {
 			env.principals.put(identity.Principal{
 				ID: engineerPrincipal, Kind: identity.KindHuman, Scope: projectScope(),

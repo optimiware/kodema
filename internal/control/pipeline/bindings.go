@@ -177,8 +177,12 @@ func (input Snapshot) validateBindings() error {
 		}
 	}
 	if w == nil || w.Version != 2 {
-		if len(input.InputBindings) != 0 || input.ExplicitInstruction != "" {
-			return invalidInputf("coding provenance requires a v2 work order")
+		if len(input.InputBindings) != 0 {
+			return invalidInputf("input bindings require a v2 work order")
+		}
+		if text := input.ExplicitInstruction; text != "" && (w == nil || text != w.Instruction ||
+			!utf8.ValidString(text) || strings.ContainsRune(text, 0) || strings.TrimSpace(text) == "" || len(text) > api.ThreadMaxBodyBytes) {
+			return invalidInputf("invalid explicit instruction in legacy work order")
 		}
 		if w != nil && w.Version == 1 && (w.ThreadID != string(input.ThreadID) || w.ParentID != string(input.ParentID)) {
 			return invalidInputf("legacy work order identity differs from thread snapshot")

@@ -12,6 +12,7 @@ package thread
 import (
 	"time"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/event"
@@ -88,6 +89,12 @@ type Continuation struct {
 	Initiator       id.PrincipalID         `json:"initiator"`
 	Inputs          map[id.InputKey]string `json:"inputs"`
 	CompletesThread *bool                  `json:"completes_thread,omitempty"`
+	Intent          string                 `json:"intent,omitempty"`
+	AgentServiceID  string                 `json:"agent_service_id,omitempty"`
+	Instruction     string                 `json:"instruction,omitempty"`
+	References      []string               `json:"references,omitempty"`
+	InputBindings   map[id.InputKey]string `json:"input_bindings,omitempty"`
+	Pin             *api.CodingPin         `json:"pin,omitempty"`
 }
 
 // AdmittedAction is one resolved action row admitted with an execution. It is
@@ -145,6 +152,7 @@ type Thread struct {
 // to supersede a nonterminal predecessor execution atomically with queuing the
 // replacement execution.
 type StartUnit struct {
+	Guard                    AdmissionGuard            `json:"-"`
 	ObservedCurrent          id.ExecutionID            `json:"observed_current,omitempty"`
 	ObservedState            engine.ExecutionState     `json:"observed_state,omitempty"`
 	Owner                    tenancy.Scope             `json:"owner"`
@@ -198,6 +206,7 @@ type RestartResult struct {
 // its current execution is already terminal: a terminal predecessor row is
 // preserved, never rewritten.
 type AskUnit struct {
+	Guard                    AdmissionGuard            `json:"-"`
 	Selection                *Continuation             `json:"selection,omitempty"`
 	DefinitionVersion        uint64                    `json:"definition_version,omitempty"`
 	SourceExecution          id.ExecutionID            `json:"source_execution,omitempty"`
@@ -231,6 +240,7 @@ type AskResult struct {
 // conversation snapshot and resolved action rows, after rechecking the
 // initiator's current start authority.
 type ReplyUnit struct {
+	Guard                    AdmissionGuard            `json:"-"`
 	Owner                    tenancy.Scope             `json:"owner"`
 	ThreadID                 id.ThreadID               `json:"thread_id"`
 	PipelineID               pipeline.PipelineID       `json:"pipeline_id"`

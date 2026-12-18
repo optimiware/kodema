@@ -38,6 +38,7 @@ const maxRestartReasonBytes = 4096
 // lost-response retry reaches the receipt-first replay instead of failing
 // early.
 type Service struct {
+	coding          *CodingAdmission
 	clock           Clock
 	ids             IDSource
 	authorizer      authorize.Authorizer
@@ -72,6 +73,7 @@ func NewService(config ServiceConfig) (*Service, error) {
 		return nil, fault.New(fault.InternalFailure, "task service requires clock, ids, authorizer, authority, principals, pipelines, reader, executions, aggregates, admission, every commit port and a positive default timeout")
 	}
 	return &Service{
+		coding:          config.Coding,
 		clock:           config.Clock,
 		ids:             config.IDs,
 		authorizer:      config.Authorizer,
@@ -124,8 +126,18 @@ func (service *Service) Create(ctx context.Context, command CreateCommand) (Crea
 	if err != nil {
 		return CreateResult{}, err
 	}
-	if command.Start && command.PipelineID == "" {
+	if !command.Start && command.Run.HasRunOptions() || command.Run.Intent != "" && command.Run.Intent != api.IntentBuild {
+		return CreateResult{}, fault.New(fault.InvalidInput, "only create_and_start accepts Build intent")
+	}
+	if err := validateRun(command.Run, command.PipelineID, command.Inputs, command.CompletesThread); err != nil {
+		return CreateResult{}, err
+	}
+	if command.Start && command.PipelineID == "" && command.Run.Intent != api.IntentBuild {
 		return CreateResult{}, fault.New(fault.InvalidInput, "create_and_start requires a selected pipeline")
+	}
+	if result, hit, err := recoverCommand[CreateResult](ctx, service, command.Scope, actor.ID, operation, command.CallerKey, command.Content); hit || err != nil {
+		result.Replayed = hit
+		return result, err
 	}
 	requires, err := registryRequires(operation)
 	if err != nil {
@@ -134,6 +146,22 @@ func (service *Service) Create(ctx context.Context, command CreateCommand) (Crea
 	membership := newAuthorityRead(operation, requires, authorize.CheckMembership, command.Scope, command.Actor.ID, "", 0)
 	if err := service.confirm(ctx, []authorize.AuthorityRead{membership}); err != nil {
 		return CreateResult{}, err
+	}
+	var extra []authorize.AuthorityRead
+	if command.Start {
+		for _, op := range []authorize.OperationName{"thread.start", "thread.select_pipeline"} {
+			if err := service.authorize(ctx, command.Actor, op, command.Scope); err != nil {
+				return CreateResult{}, err
+			}
+			required, err := registryRequires(op)
+			if err != nil {
+				return CreateResult{}, err
+			}
+			extra = append(extra, newAuthorityRead(op, UnconditionalStartRequires(required), authorize.CheckMembership, command.Scope, actor.ID, "", 0))
+		}
+		if err := service.confirm(ctx, extra); err != nil {
+			return CreateResult{}, err
+		}
 	}
 	if command.ParentID != "" {
 		parent, err := service.reader.Get(ctx, command.Scope, command.ParentID)
@@ -188,9 +216,32 @@ func (service *Service) Create(ctx context.Context, command CreateCommand) (Crea
 		Authority:        []authorize.AuthorityRead{membership},
 		PostCommit:       []event.PostCommitEffect{{Kind: event.PostPublishEvent}},
 	}
-	var executionID id.ExecutionID
-	var snapshotHash *[32]byte
-	if command.Start {
+	commit := func(executionID id.ExecutionID, snapshotHash *[32]byte) (CreateResult, error) {
+		record, audit, err := service.operationRecord(command.Scope, command.Actor.ID, string(operation), command.CallerKey, command.Content, now, executionID, snapshotHash)
+		if err != nil {
+			return CreateResult{}, err
+		}
+		unit.Receipt = record
+		unit.Audit = []event.Audit{audit}
+		result, err := service.creates.Create(ctx, unit)
+		if err != nil && missingPipeline != nil {
+			if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
+				return CreateResult{}, missingPipeline
+			}
+		}
+		return result, err
+	}
+	if !command.Start {
+		return commit("", nil)
+	}
+	run := runPlan{
+		operation: operation, actor: actor, authenticated: command.Actor, options: command.Run,
+		current: Thread{Scope: command.Scope, ID: threadID, ParentID: command.ParentID,
+			Title: command.Title, Description: command.Description, Metadata: metadata},
+		pipelineID: command.PipelineID, inputs: command.Inputs, completes: command.CompletesThread,
+		conversation: []byte(emptyConversationJSON), metadata: command.Metadata,
+	}
+	return withAdmission(ctx, service, run, func(admitted pipeline.AdmissionResult, guard AdmissionGuard, authority []authorize.AuthorityRead) (CreateResult, error) {
 		executionPrincipal, err := service.ids.NewPrincipalID()
 		if err != nil {
 			return CreateResult{}, err
@@ -199,33 +250,12 @@ func (service *Service) Create(ctx context.Context, command CreateCommand) (Crea
 		if err != nil {
 			return CreateResult{}, err
 		}
-		admitted, err := service.admission.Admit(ctx, pipeline.AdmitRequest{
-			Scope:      command.Scope,
-			Actor:      actor,
-			Definition: pipeline.Definition{ID: command.PipelineID},
-			Inputs:     cloneInputs(command.Inputs),
-			Thread: pipeline.ThreadContext{
-				ThreadID:    threadID,
-				ParentID:    command.ParentID,
-				Title:       command.Title,
-				Description: command.Description,
-				// A brand-new task has zero messages, so its admitted
-				// conversation is the present JSON empty array (never nil): a
-				// task-bound execution must still materialize /kodema/thread.json.
-				Conversation:         []byte(emptyConversationJSON),
-				Metadata:             cloneBytes(command.Metadata),
-				RepositoryResourceID: firstNonEmpty(metadata["repository_resource_id"], command.Inputs["repository_resource_id"]),
-				WorkRef:              firstNonEmpty(command.Inputs["work_ref"], metadata["work_ref"]),
-				WorkCommit:           firstNonEmpty(command.Inputs["work_commit"], metadata["work_commit"]),
-				Instruction:          firstNonEmpty(command.Inputs["instruction"], command.Description),
-			},
-			CompletesThread: cloneOptionalBool(command.CompletesThread),
-			DefaultTimeout:  service.defaultTimeout,
-		})
-		if err != nil {
-			return CreateResult{}, err
+		unit.SelectedPipeline = admitted.PipelineID
+		if command.Run.Intent != "" {
+			unit.Inputs = admitted.Snapshot.OrdinaryInputs()
 		}
 		unit.Start = &StartUnit{
+			Guard:                    guard,
 			Owner:                    command.Scope,
 			ThreadID:                 threadID,
 			PipelineID:               admitted.PipelineID,
@@ -238,30 +268,18 @@ func (service *Service) Create(ctx context.Context, command CreateCommand) (Crea
 			NewExecutionID:           newExecutionID,
 			At:                       now,
 		}
+		unit.Authority = append(unit.Authority, extra...)
+		unit.Authority = append(unit.Authority, authority...)
 		unit.Authority = append(unit.Authority, newAuthorityRead(operation, requires, authorize.CheckPipelineVersion, command.Scope, command.Actor.ID, string(admitted.PipelineID), admitted.PipelineVersion))
-		executionID = newExecutionID
 		hash := admitted.Snapshot.YAMLSHA256
-		snapshotHash = &hash
 		queued, err := service.newEvent(event.TypeExecutionQueued, command.Actor.ID, now, command.Scope, string(newExecutionID), 1)
 		if err != nil {
 			return CreateResult{}, err
 		}
 		unit.Events = append(unit.Events, queued)
 		unit.PostCommit = append(unit.PostCommit, event.PostCommitEffect{Kind: event.PostDispatch, Target: string(newExecutionID)})
-	}
-	record, audit, err := service.operationRecord(command.Scope, command.Actor.ID, string(operation), command.CallerKey, command.Content, now, executionID, snapshotHash)
-	if err != nil {
-		return CreateResult{}, err
-	}
-	unit.Receipt = record
-	unit.Audit = []event.Audit{audit}
-	result, err := service.creates.Create(ctx, unit)
-	if err != nil && missingPipeline != nil {
-		if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
-			return CreateResult{}, missingPipeline
-		}
-	}
-	return result, err
+		return commit(newExecutionID, &hash)
+	})
 }
 
 // Edit authorizes and commits one content, comment or explicit selection edit.
@@ -383,6 +401,22 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 	if err != nil {
 		return StartResult{}, err
 	}
+	if err := validateRun(command.Run, command.PipelineID, command.Inputs, command.CompletesThread); err != nil {
+		return StartResult{}, err
+	}
+	registered, ok := authorize.LookupOperation(operation)
+	if !ok {
+		return StartResult{}, fault.New(fault.InternalFailure, fmt.Sprintf("operation %q is not registered", operation))
+	}
+	conditional := authorize.ConditionalGrantChecks(registered, actor)
+	operator := len(conditional) != 0
+	if operator && !command.AllowsOperatorRetry() {
+		return StartResult{}, fault.New(fault.Forbidden, "operator retries cannot override the failed execution")
+	}
+	if result, hit, err := recoverCommand[StartResult](ctx, service, command.Scope, actor.ID, operation, command.CallerKey, command.Content); hit || err != nil {
+		result.Replayed = hit
+		return result, err
+	}
 	current, err := service.reader.Get(ctx, command.Scope, command.ThreadID)
 	if err != nil {
 		return StartResult{}, err
@@ -392,7 +426,7 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 	}
 	pipelineChanged := command.PipelineID != "" && command.PipelineID != current.SelectedPipeline
 	inputsProvided := command.Inputs != nil
-	changingSelection := pipelineChanged || inputsProvided
+	changingSelection := command.PipelineID != "" || inputsProvided || command.Run.Intent != ""
 	if changingSelection {
 		if err := service.authorize(ctx, command.Actor, selectOperation, command.Scope); err != nil {
 			return StartResult{}, err
@@ -410,7 +444,7 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 		// A completed stage may transition atomically to a different pipeline
 		// stage when authorized with pipeline-selection authority; an ordinary
 		// start without a pipeline switch keeps done terminal.
-		if !pipelineChanged {
+		if !pipelineChanged && command.Run.Intent != api.IntentBuild {
 			return StartResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("task state %q does not permit start", current.State))
 		}
 	case StateSettled:
@@ -419,23 +453,23 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 		return StartResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("task state %q does not permit start", current.State))
 	}
 	targetPipeline := current.SelectedPipeline
-	if command.PipelineID != "" {
+	if command.PipelineID != "" || command.Run.Intent != "" {
 		targetPipeline = command.PipelineID
 	}
-	if targetPipeline == "" {
+	if targetPipeline == "" && command.Run.Intent != api.IntentBuild && !operator {
 		return StartResult{}, fault.New(fault.InvalidInput, "task has no selected pipeline")
 	}
 	targetInputs := cloneInputs(current.Inputs)
-	if inputsProvided {
+	if inputsProvided || command.Run.Intent != "" {
 		targetInputs = cloneInputs(command.Inputs)
 	}
-	registered, ok := authorize.LookupOperation(operation)
-	if !ok {
-		return StartResult{}, fault.New(fault.InternalFailure, fmt.Sprintf("operation %q is not registered", operation))
-	}
 	requires := registered.Requires
-	conditional := authorize.ConditionalGrantChecks(registered, actor)
 	membership := newAuthorityRead(operation, requires, authorize.CheckMembership, command.Scope, command.Actor.ID, "", 0)
+	if !operator {
+		// A demotion during preparation must not turn a fresh start into a
+		// conditional retry without the failed-current execution guard.
+		membership.Required = UnconditionalStartRequires(requires)
+	}
 	preConfirm := []authorize.AuthorityRead{membership}
 	var selectMembership *authorize.AuthorityRead
 	if changingSelection {
@@ -467,91 +501,80 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 	if err != nil {
 		return StartResult{}, err
 	}
-	admitted, err := service.admission.Admit(ctx, pipeline.AdmitRequest{
-		Scope:           command.Scope,
-		Actor:           actor,
-		Definition:      pipeline.Definition{ID: targetPipeline},
-		Inputs:          cloneInputs(targetInputs),
-		Thread:          buildThreadContext(current, conversation, targetInputs, "", "", nil),
-		CompletesThread: cloneOptionalBool(command.CompletesThread),
-		DefaultTimeout:  service.defaultTimeout,
-	})
-	if err != nil {
-		return StartResult{}, err
+	run := runPlan{
+		operation: operation, current: current, actor: actor, authenticated: command.Actor, expected: command.ExpectedLifecycleVersion,
+		options: command.Run, pipelineID: targetPipeline, inputs: targetInputs, completes: command.CompletesThread,
+		prior: predecessor, conversation: conversation, operator: operator,
 	}
-	dispatch := !admitted.Snapshot.WritesWorkRefEnabled() || current.CurrentExecution == "" || (known && (predecessor.ReadOnly || predecessor.StopEvidence.IsConfirmed()))
-	if dispatch && admitted.Snapshot.WritesWorkRefEnabled() {
-		dispatch, err = service.otherWritersStopped(ctx, current)
+	if operator {
+		if current.State != StateOpen || !known || predecessor.State != engine.ExecutionFailed ||
+			predecessor.Selection == nil || predecessor.Selection.PipelineID == "" {
+			return StartResult{}, fault.New(fault.Forbidden, "operator retry requires a failed current execution")
+		}
+		run.resume(predecessor.Selection)
+	}
+	return withAdmission(ctx, service, run, func(admitted pipeline.AdmissionResult, guard AdmissionGuard, selected []authorize.AuthorityRead) (StartResult, error) {
+		dispatch := !admitted.Snapshot.WritesWorkRefEnabled() || current.CurrentExecution == "" || (known && (predecessor.ReadOnly || predecessor.StopEvidence.IsConfirmed()))
+		if dispatch && admitted.Snapshot.WritesWorkRefEnabled() {
+			dispatch, err = service.otherWritersStopped(ctx, current)
+			if err != nil {
+				return StartResult{}, err
+			}
+		}
+		authority := []authorize.AuthorityRead{
+			membership,
+			newAuthorityRead(operation, requires, authorize.CheckThreadVersion, command.Scope, command.Actor.ID, "", command.ExpectedLifecycleVersion),
+			newAuthorityRead(operation, requires, authorize.CheckPipelineVersion, command.Scope, command.Actor.ID, string(admitted.PipelineID), admitted.PipelineVersion),
+		}
+		if selectMembership != nil {
+			authority = append(authority, *selectMembership)
+		}
+		for _, check := range conditional {
+			authority = append(authority, newAuthorityRead(operation, requires, check, command.Scope, actor.ID, string(current.CurrentExecution), predecessor.Version))
+		}
+		hash := admitted.Snapshot.YAMLSHA256
+		record, audit, err := service.operationRecord(command.Scope, command.Actor.ID, string(operation), command.CallerKey, command.Content, now, newExecutionID, &hash)
 		if err != nil {
 			return StartResult{}, err
 		}
-	}
-	// A conditional grant is completed only by the commit-boundary read. The
-	// operator retry names the observed current execution (empty when the task
-	// has none) and its observed version, so the store re-reads the task state
-	// and that execution atomically with the start commit and fails closed on a
-	// missing or moved row.
-	conditionalTarget := ""
-	var conditionalVersion uint64
-	if current.CurrentExecution != "" {
-		conditionalTarget = string(current.CurrentExecution)
-		if known {
-			conditionalVersion = predecessor.Version
+		queued, err := service.newEvent(event.TypeExecutionQueued, command.Actor.ID, now, command.Scope, string(newExecutionID), 1)
+		if err != nil {
+			return StartResult{}, err
 		}
-	}
-	authority := []authorize.AuthorityRead{
-		membership,
-		newAuthorityRead(operation, requires, authorize.CheckThreadVersion, command.Scope, command.Actor.ID, "", command.ExpectedLifecycleVersion),
-		newAuthorityRead(operation, requires, authorize.CheckPipelineVersion, command.Scope, command.Actor.ID, string(admitted.PipelineID), admitted.PipelineVersion),
-	}
-	if selectMembership != nil {
-		authority = append(authority, *selectMembership)
-	}
-	for _, check := range conditional {
-		authority = append(authority, newAuthorityRead(operation, requires, check, command.Scope, actor.ID, conditionalTarget, conditionalVersion))
-	}
-	hash := admitted.Snapshot.YAMLSHA256
-	record, audit, err := service.operationRecord(command.Scope, command.Actor.ID, string(operation), command.CallerKey, command.Content, now, newExecutionID, &hash)
-	if err != nil {
-		return StartResult{}, err
-	}
-	queued, err := service.newEvent(event.TypeExecutionQueued, command.Actor.ID, now, command.Scope, string(newExecutionID), 1)
-	if err != nil {
-		return StartResult{}, err
-	}
-	effects := []event.PostCommitEffect{{Kind: event.PostPublishEvent}}
-	if dispatch {
-		effects = append(effects, event.PostCommitEffect{Kind: event.PostDispatch, Target: string(newExecutionID)})
-	}
-	initiator := current.Initiator
-	if changingSelection {
-		initiator = command.Actor.ID
-	}
-	unit := StartUnit{
-		ObservedCurrent:          current.CurrentExecution,
-		ObservedState:            predecessor.State,
-		Owner:                    command.Scope,
-		ThreadID:                 command.ThreadID,
-		PipelineID:               admitted.PipelineID,
-		ExpectedState:            current.State,
-		ExpectedLifecycleVersion: command.ExpectedLifecycleVersion,
-		ExpectedPipelineVersion:  admitted.PipelineVersion,
-		Inputs:                   cloneInputs(command.Inputs),
-		UpdateInputs:             inputsProvided,
-		UpdateInitiator:          changingSelection,
-		Snapshot:                 admitted.Snapshot,
-		Actions:                  cloneActions(admitted.Actions),
-		Initiator:                initiator,
-		ExecutionPrincipal:       executionPrincipal,
-		NewExecutionID:           newExecutionID,
-		At:                       now,
-		Receipt:                  record,
-		Audit:                    []event.Audit{audit},
-		Events:                   []event.Envelope{queued},
-		Authority:                authority,
-		PostCommit:               effects,
-	}
-	return service.starts.Start(ctx, unit)
+		effects := []event.PostCommitEffect{{Kind: event.PostPublishEvent}}
+		if dispatch {
+			effects = append(effects, event.PostCommitEffect{Kind: event.PostDispatch, Target: string(newExecutionID)})
+		}
+		unit := StartUnit{
+			Guard:                    guard,
+			ObservedCurrent:          current.CurrentExecution,
+			ObservedState:            predecessor.State,
+			Owner:                    command.Scope,
+			ThreadID:                 command.ThreadID,
+			PipelineID:               admitted.PipelineID,
+			ExpectedState:            current.State,
+			ExpectedLifecycleVersion: command.ExpectedLifecycleVersion,
+			ExpectedPipelineVersion:  admitted.PipelineVersion,
+			Inputs:                   cloneInputs(command.Inputs),
+			UpdateInputs:             inputsProvided,
+			UpdateInitiator:          true,
+			Snapshot:                 admitted.Snapshot,
+			Actions:                  cloneActions(admitted.Actions),
+			Initiator:                actor.ID,
+			ExecutionPrincipal:       executionPrincipal,
+			NewExecutionID:           newExecutionID,
+			At:                       now,
+			Receipt:                  record,
+			Audit:                    []event.Audit{audit},
+			Events:                   []event.Envelope{queued},
+			Authority:                append(authority, selected...),
+			PostCommit:               effects,
+		}
+		if command.Run.Intent != "" || operator {
+			unit.Inputs, unit.UpdateInputs = admitted.Snapshot.OrdinaryInputs(), true
+		}
+		return service.starts.Start(ctx, unit)
+	})
 }
 
 // Restart atomically cancels any active nonterminal execution on an open task
@@ -566,11 +589,14 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 	if err := validateProjectScope(command.Scope); err != nil {
 		return RestartResult{}, err
 	}
-	if !utf8.ValidString(command.Reason) {
+	if !utf8.ValidString(command.Reason) || strings.ContainsRune(command.Reason, 0) {
 		return RestartResult{}, fault.New(fault.InvalidInput, "restart reason is not valid UTF-8")
 	}
 	if len(command.Reason) > maxRestartReasonBytes {
 		return RestartResult{}, fault.New(fault.InvalidInput, fmt.Sprintf("restart reason is %d bytes; at most %d are allowed", len(command.Reason), maxRestartReasonBytes))
+	}
+	if err := validateRun(command.Run, command.PipelineID, command.Inputs, command.CompletesThread); err != nil {
+		return RestartResult{}, err
 	}
 	if err := service.authorize(ctx, command.Actor, operation, command.Scope); err != nil {
 		return RestartResult{}, err
@@ -585,6 +611,10 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 	if err != nil {
 		return RestartResult{}, err
 	}
+	if result, hit, err := recoverCommand[RestartResult](ctx, service, command.Scope, actor.ID, operation, command.CallerKey, command.Content); hit || err != nil {
+		result.Replayed = hit
+		return result, err
+	}
 	current, err := service.reader.Get(ctx, command.Scope, command.ThreadID)
 	if err != nil {
 		return RestartResult{}, err
@@ -595,9 +625,8 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 	if current.State != StateOpen {
 		return RestartResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("task state %q does not permit restart", current.State))
 	}
-	pipelineChanged := command.PipelineID != "" && command.PipelineID != current.SelectedPipeline
 	inputsProvided := command.Inputs != nil
-	changingSelection := pipelineChanged || inputsProvided
+	changingSelection := command.PipelineID != "" || inputsProvided || command.Run.Intent != ""
 	if changingSelection {
 		if err := service.authorize(ctx, command.Actor, selectOperation, command.Scope); err != nil {
 			return RestartResult{}, err
@@ -607,14 +636,14 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 		}
 	}
 	targetPipeline := current.SelectedPipeline
-	if command.PipelineID != "" {
+	if command.PipelineID != "" || command.Run.Intent != "" {
 		targetPipeline = command.PipelineID
 	}
-	if targetPipeline == "" {
+	if targetPipeline == "" && command.Run.Intent != api.IntentBuild {
 		return RestartResult{}, fault.New(fault.InvalidInput, "task has no selected pipeline")
 	}
 	targetInputs := cloneInputs(current.Inputs)
-	if inputsProvided {
+	if inputsProvided || command.Run.Intent != "" {
 		targetInputs = cloneInputs(command.Inputs)
 	}
 	requires, err := registryRequires(operation)
@@ -642,26 +671,22 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 		if err := ValidateCancellationCommit(aggregate.Version, targetPredecessor, aggregate, cancelCommit); err != nil {
 			return RestartResult{}, err
 		}
-		if cancelCommit != nil {
-			if err := service.authorize(ctx, command.Actor, cancelOperation, command.Scope); err != nil {
-				return RestartResult{}, err
-			}
-			if _, err := service.confirmActor(ctx, command.Actor, cancelOperation, command.Scope); err != nil {
-				return RestartResult{}, err
-			}
-		}
+	}
+	if err := service.authorize(ctx, command.Actor, cancelOperation, command.Scope); err != nil {
+		return RestartResult{}, err
+	}
+	if _, err := service.confirmActor(ctx, command.Actor, cancelOperation, command.Scope); err != nil {
+		return RestartResult{}, err
 	}
 	membershipReads := []authorize.AuthorityRead{
 		newAuthorityRead(operation, requires, authorize.CheckMembership, command.Scope, command.Actor.ID, "", 0),
-		newAuthorityRead(startOperation, unconditionalStartRequires(startRequires), authorize.CheckMembership, command.Scope, command.Actor.ID, "", 0),
+		newAuthorityRead(startOperation, UnconditionalStartRequires(startRequires), authorize.CheckMembership, command.Scope, command.Actor.ID, "", 0),
 	}
-	if cancelCommit != nil {
-		cancelRequires, err := registryRequires(cancelOperation)
-		if err != nil {
-			return RestartResult{}, err
-		}
-		membershipReads = append(membershipReads, newAuthorityRead(cancelOperation, cancelRequires, authorize.CheckMembership, command.Scope, command.Actor.ID, "", 0))
+	cancelRequires, err := registryRequires(cancelOperation)
+	if err != nil {
+		return RestartResult{}, err
 	}
+	membershipReads = append(membershipReads, newAuthorityRead(cancelOperation, cancelRequires, authorize.CheckMembership, command.Scope, command.Actor.ID, "", 0))
 	if changingSelection {
 		selectRequires, err := registryRequires(selectOperation)
 		if err != nil {
@@ -684,97 +709,100 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 	if err != nil {
 		return RestartResult{}, err
 	}
-	admitted, err := service.admission.Admit(ctx, pipeline.AdmitRequest{
-		Scope:           command.Scope,
-		Actor:           actor,
-		Definition:      pipeline.Definition{ID: targetPipeline},
-		Inputs:          cloneInputs(targetInputs),
-		Thread:          buildThreadContext(current, conversation, targetInputs, command.Reason, "", nil),
-		CompletesThread: cloneOptionalBool(command.CompletesThread),
-		DefaultTimeout:  service.defaultTimeout,
-	})
-	if err != nil {
-		return RestartResult{}, err
+	run := runPlan{
+		operation: operation, current: current, actor: actor, authenticated: command.Actor, expected: command.ExpectedLifecycleVersion,
+		options: command.Run, pipelineID: targetPipeline, inputs: targetInputs, completes: command.CompletesThread,
+		prior: predecessor, conversation: conversation,
 	}
-	authority := append([]authorize.AuthorityRead(nil), membershipReads...)
-	authority = append(authority,
-		newAuthorityRead(operation, requires, authorize.CheckThreadVersion, command.Scope, command.Actor.ID, "", command.ExpectedLifecycleVersion),
-		newAuthorityRead(operation, requires, authorize.CheckPipelineVersion, command.Scope, command.Actor.ID, string(admitted.PipelineID), admitted.PipelineVersion),
-	)
-	if known {
-		authority = append(authority, newAuthorityRead(operation, requires, authorize.CheckExecutionVersion, command.Scope, command.Actor.ID, string(targetPredecessor), aggregate.Version))
+	if command.Run.Intent == "" && predecessor.Selection != nil && predecessor.Selection.Intent != "" {
+		if changingSelection || command.CompletesThread != nil {
+			return RestartResult{}, fault.New(fault.InvalidInput, "changing a coding selection requires explicit intent")
+		}
+		run.resume(predecessor.Selection)
 	}
-	hash := admitted.Snapshot.YAMLSHA256
-	record, audit, err := service.operationRecord(command.Scope, command.Actor.ID, string(operation), command.CallerKey, command.Content, now, newExecutionID, &hash)
-	if err != nil {
-		return RestartResult{}, err
-	}
-	audit.Detail = command.Reason
-	queued, err := service.newEvent(event.TypeExecutionQueued, command.Actor.ID, now, command.Scope, string(newExecutionID), 1)
-	if err != nil {
-		return RestartResult{}, err
-	}
-	events := []event.Envelope{queued}
-	if cancelCommit != nil {
-		events, err = event.AppendLifecycleProjection(events, event.NewExecutionPreImage(command.Scope, aggregate), *cancelCommit)
+	return withAdmission(ctx, service, run, func(admitted pipeline.AdmissionResult, guard AdmissionGuard, selected []authorize.AuthorityRead) (RestartResult, error) {
+		authority := append(membershipReads, selected...)
+		authority = append(authority,
+			newAuthorityRead(operation, requires, authorize.CheckThreadVersion, command.Scope, command.Actor.ID, "", command.ExpectedLifecycleVersion),
+			newAuthorityRead(operation, requires, authorize.CheckPipelineVersion, command.Scope, command.Actor.ID, string(admitted.PipelineID), admitted.PipelineVersion),
+		)
+		if known {
+			authority = append(authority, newAuthorityRead(operation, requires, authorize.CheckExecutionVersion, command.Scope, command.Actor.ID, string(targetPredecessor), aggregate.Version))
+		}
+		hash := admitted.Snapshot.YAMLSHA256
+		record, audit, err := service.operationRecord(command.Scope, command.Actor.ID, string(operation), command.CallerKey, command.Content, now, newExecutionID, &hash)
 		if err != nil {
 			return RestartResult{}, err
 		}
-	}
-	dispatch := !admitted.Snapshot.WritesWorkRefEnabled() || targetPredecessor == "" || (cancelCommit == nil && known && predecessor.StopEvidence.IsConfirmed())
-	if dispatch && admitted.Snapshot.WritesWorkRefEnabled() {
-		dispatch, err = service.otherWritersStopped(ctx, current)
+		audit.Detail = command.Reason
+		queued, err := service.newEvent(event.TypeExecutionQueued, command.Actor.ID, now, command.Scope, string(newExecutionID), 1)
 		if err != nil {
 			return RestartResult{}, err
 		}
-	}
-	effects := []event.PostCommitEffect{{Kind: event.PostPublishEvent}}
-	if dispatch {
-		effects = append(effects, event.PostCommitEffect{Kind: event.PostDispatch, Target: string(newExecutionID)})
-	}
-	initiator := current.Initiator
-	if changingSelection {
-		initiator = command.Actor.ID
-	}
-	unit := StartUnit{
-		Owner:                    command.Scope,
-		ThreadID:                 command.ThreadID,
-		PipelineID:               admitted.PipelineID,
-		ExpectedState:            StateOpen,
-		ExpectedLifecycleVersion: command.ExpectedLifecycleVersion,
-		ExpectedPipelineVersion:  admitted.PipelineVersion,
-		Inputs:                   cloneInputs(command.Inputs),
-		UpdateInputs:             inputsProvided,
-		UpdateInitiator:          changingSelection,
-		Snapshot:                 admitted.Snapshot,
-		Actions:                  cloneActions(admitted.Actions),
-		Initiator:                initiator,
-		ExecutionPrincipal:       executionPrincipal,
-		NewExecutionID:           newExecutionID,
-		At:                       now,
-		Receipt:                  record,
-		Audit:                    []event.Audit{audit},
-		Events:                   events,
-		Authority:                authority,
-		PostCommit:               effects,
-	}
-	if known {
-		unit.ExpectedExecutionVersion = aggregate.Version
-		unit.CancelCommit = cancelCommit
+		events := []event.Envelope{queued}
 		if cancelCommit != nil {
-			unit.CredentialUpdate = &token.Credential{}
+			events, err = event.AppendLifecycleProjection(events, event.NewExecutionPreImage(command.Scope, aggregate), *cancelCommit)
+			if err != nil {
+				return RestartResult{}, err
+			}
 		}
-	}
-	committed, err := service.starts.Start(ctx, unit)
-	if err != nil {
-		return RestartResult{}, err
-	}
-	return RestartResult{
-		ExecutionID:         committed.ExecutionID,
-		SupersededExecution: committed.SupersededExecution,
-		LifecycleVersion:    committed.LifecycleVersion,
-		Replayed:            committed.Replayed,
-	}, nil
+		dispatch := !admitted.Snapshot.WritesWorkRefEnabled() || targetPredecessor == "" || (cancelCommit == nil && known && predecessor.StopEvidence.IsConfirmed())
+		if dispatch && admitted.Snapshot.WritesWorkRefEnabled() {
+			dispatch, err = service.otherWritersStopped(ctx, current)
+			if err != nil {
+				return RestartResult{}, err
+			}
+		}
+		effects := []event.PostCommitEffect{{Kind: event.PostPublishEvent}}
+		if dispatch {
+			effects = append(effects, event.PostCommitEffect{Kind: event.PostDispatch, Target: string(newExecutionID)})
+		}
+		unit := StartUnit{
+			Guard:                    guard,
+			ObservedCurrent:          current.CurrentExecution,
+			ObservedState:            predecessor.State,
+			Owner:                    command.Scope,
+			ThreadID:                 command.ThreadID,
+			PipelineID:               admitted.PipelineID,
+			ExpectedState:            StateOpen,
+			ExpectedLifecycleVersion: command.ExpectedLifecycleVersion,
+			ExpectedPipelineVersion:  admitted.PipelineVersion,
+			Inputs:                   cloneInputs(command.Inputs),
+			UpdateInputs:             inputsProvided,
+			UpdateInitiator:          true,
+			Snapshot:                 admitted.Snapshot,
+			Actions:                  cloneActions(admitted.Actions),
+			Initiator:                actor.ID,
+			ExecutionPrincipal:       executionPrincipal,
+			NewExecutionID:           newExecutionID,
+			At:                       now,
+			Receipt:                  record,
+			Audit:                    []event.Audit{audit},
+			Events:                   events,
+			Authority:                authority,
+			PostCommit:               effects,
+		}
+		if run.options.Intent != "" {
+			unit.Inputs, unit.UpdateInputs = admitted.Snapshot.OrdinaryInputs(), true
+		}
+		if known {
+			unit.ExpectedExecutionVersion = aggregate.Version
+			unit.CancelCommit = cancelCommit
+			if cancelCommit != nil {
+				unit.CredentialUpdate = &token.Credential{}
+			}
+		}
+		committed, err := service.starts.Start(ctx, unit)
+		if err != nil {
+			return RestartResult{}, err
+		}
+		return RestartResult{
+			ExecutionID:         committed.ExecutionID,
+			SupersededExecution: committed.SupersededExecution,
+			LifecycleVersion:    committed.LifecycleVersion,
+			Replayed:            committed.Replayed,
+		}, nil
+	})
 }
 
 // Ask authorizes and commits one indivisible conversation handoff.
@@ -790,6 +818,10 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 	if err != nil {
 		return AskResult{}, err
 	}
+	if result, hit, err := recoverCommand[AskResult](ctx, service, command.Scope, actor.ID, operation, command.CallerKey, command.Content); hit || err != nil {
+		result.Replayed = hit
+		return result, err
+	}
 	current, err := service.reader.Get(ctx, command.Scope, command.ThreadID)
 	if err != nil {
 		return AskResult{}, err
@@ -803,13 +835,17 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 	switch current.State {
 	case StateDone, StateCancelled:
 		return AskResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("task state %q does not permit ask", current.State))
-	case StateOpen, StateWaiting:
-		// A waiting task is a possible lost-response retry: the receipt-first
-		// port decides whether this exact ask already committed.
+	case StateOpen:
+	case StateWaiting:
+		// Legacy ports without a receipt reader can still recover an ask
+		// at commit. Never observe coding work for a non-open thread.
+		if current.BaseCommit != "" {
+			return AskResult{}, conflict("lifecycle_changed", "thread is already waiting")
+		}
 	default:
 		return AskResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("task state %q does not permit ask", current.State))
 	}
-	if command.Question == "" {
+	if command.Question == "" || !utf8.ValidString(command.Question) || strings.ContainsRune(command.Question, 0) {
 		return AskResult{}, fault.New(fault.InvalidInput, "question is empty")
 	}
 	if !command.Assignment.Valid() {
@@ -862,17 +898,44 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 		unit.ActorExecutionID = actor.ExecutionID
 	}
 	if known && view.Selection != nil && view.Selection.PipelineID != "" {
-		unit.Selection = view.Selection
+		interrupted := *view.Selection
+		unit.Selection = &interrupted
 		if unit.Selection.Initiator == "" {
 			unit.Selection.Initiator = current.Initiator
 		}
-	} else if current.SelectedPipeline != "" && !known {
+	} else if current.SelectedPipeline != "" && !known && current.BaseCommit == "" {
 		def, err := service.pipelines.Get(ctx, command.Scope, current.SelectedPipeline)
 		if err != nil {
 			return AskResult{}, err
 		}
 		unit.Selection.Hash = sha256.Sum256(def.YAML)
 		unit.DefinitionVersion = def.Version
+		if policy, err := pipeline.InspectCoding(def.YAML); err != nil || policy.Coding {
+			return AskResult{}, fault.New(fault.InvalidInput, "an idle selection cannot authorize a coding handoff")
+		}
+	}
+	coding := current.BaseCommit != "" || unit.Selection.Intent != "" || unit.Selection.Pin != nil
+	if coding {
+		if actor.Kind == identity.KindExecution && view.ReadOnly {
+			return AskResult{}, fault.New(fault.Forbidden, "a reader may not interrupt a coding thread")
+		}
+		if !validHandoffText(command.Question) {
+			return AskResult{}, fault.New(fault.InvalidInput, "ineligible coding handoff")
+		}
+		if current.BaseCommit == "" || targetExec != "" && (!known || view.Selection == nil || view.Selection.PipelineID == "") {
+			return AskResult{}, fault.New(fault.VersionConflict, "missing interrupted workspace")
+		}
+		if unit.Selection.PipelineID != "" {
+			start, _, err := service.initiatorStartRead(ctx, current.Scope, unit.Selection.Initiator)
+			if err != nil {
+				return AskResult{}, err
+			}
+			authority = append(authority, start)
+		}
+		unit.References = normalizedRefs(command.References)
+		if err := api.ValidateHandoffReferences(slices.Concat(unit.Selection.References, unit.References)); err != nil {
+			return AskResult{}, fault.Wrap(fault.InvalidInput, "invalid coding handoff references", err)
+		}
 	}
 	var aggregate engine.Execution
 	if known {
@@ -896,7 +959,7 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 		QuestionID: questionID,
 		Question:   command.Question,
 		Assignment: command.Assignment.String(),
-		References: normalizeTaskReferences(command.References),
+		References: normalizeTaskReferences(unit.References),
 	})
 	if err != nil {
 		return AskResult{}, err
@@ -913,6 +976,9 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 	unit.Events = events
 	unit.Authority = authority
 	unit.PostCommit = []event.PostCommitEffect{{Kind: event.PostPublishEvent}}
+	if coding && (unit.Selection.PipelineID != "" || targetExec != "") {
+		return service.askWorkspace(ctx, current, command.Actor, view, unit)
+	}
 	return service.asks.Ask(ctx, unit)
 }
 
@@ -930,6 +996,10 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 	actor, err := service.confirmActor(ctx, command.Actor, operation, command.Scope)
 	if err != nil {
 		return ReplyResult{}, err
+	}
+	if result, hit, err := recoverCommand[ReplyResult](ctx, service, command.Scope, actor.ID, operation, command.CallerKey, command.Content); hit || err != nil {
+		result.Replayed = hit
+		return result, err
 	}
 	current, err := service.reader.Get(ctx, command.Scope, command.ThreadID)
 	if err != nil {
@@ -954,12 +1024,15 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 		}
 		assignment = current.Question.Assignment
 	case StateOpen:
-		// An open task is a possible lost-response retry: the receipt-first
-		// port decides whether this exact reply already committed.
+		// Do not even attempt a bound observation without an outstanding
+		// question and verified assignment. Older ports also replay at commit.
+		if current.BaseCommit != "" {
+			return ReplyResult{}, conflict("lifecycle_changed", "thread is not waiting")
+		}
 	default:
 		return ReplyResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("task state %q does not permit reply", current.State))
 	}
-	if command.Answer == "" {
+	if command.Answer == "" || !utf8.ValidString(command.Answer) || strings.ContainsRune(command.Answer, 0) {
 		return ReplyResult{}, fault.New(fault.InvalidInput, "reply answer is empty")
 	}
 	var binding *Continuation
@@ -967,7 +1040,7 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 		binding = current.Question.Selection
 	}
 	// Pre-upgrade waiting threads may only have the interrupted execution.
-	if binding == nil && current.CurrentExecution != "" {
+	if binding == nil && current.CurrentExecution != "" && current.BaseCommit == "" {
 		view, _, err := service.predecessor(ctx, command.Scope, current.CurrentExecution)
 		if err != nil {
 			return ReplyResult{}, err
@@ -980,11 +1053,27 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 			current.Initiator = binding.Initiator
 		}
 	}
+	if current.BaseCommit != "" || binding != nil && (binding.Intent != "" || binding.Pin != nil) {
+		if binding == nil || binding.PipelineID == "" && (binding.Intent != "" || binding.Pin != nil || current.CurrentExecution != "") {
+			return ReplyResult{}, fault.New(fault.VersionConflict, "missing coding handoff selection")
+		}
+		if !validHandoffText(command.Answer) {
+			return ReplyResult{}, fault.New(fault.InvalidInput, "invalid coding handoff answer")
+		}
+	}
 	requires, err := registryRequires(operation)
 	if err != nil {
 		return ReplyResult{}, err
 	}
 	membership := newAuthorityRead(operation, requires, authorize.CheckMembership, command.Scope, command.Actor.ID, "", 0)
+	// A current grant to read a reply result does not suffice to answer a
+	// live question. Carry the narrower assignment through the commit too.
+	assignmentGrant := membership
+	if assignment.Kind == request.AssignmentRole {
+		assignmentGrant.Required = authorize.Requires{HumanRoles: []tenancy.Role{assignment.Role}, Execution: authorize.ExecNone}
+	} else if assignment.Kind == request.AssignmentService {
+		assignmentGrant.Required = authorize.Requires{AnyEnabledService: true, Execution: authorize.ExecNone}
+	}
 	if current.SelectedPipeline == "" {
 		if err := service.confirm(ctx, []authorize.AuthorityRead{membership}); err != nil {
 			return ReplyResult{}, err
@@ -1005,6 +1094,7 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 		}
 		authority := []authorize.AuthorityRead{
 			membership,
+			assignmentGrant,
 			newAuthorityRead(operation, requires, authorize.CheckThreadVersion, command.Scope, command.Actor.ID, "", command.ExpectedLifecycleVersion),
 		}
 		unit := ReplyUnit{
@@ -1058,93 +1148,86 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 			completesThread = cloneOptionalBool(predecessor.CompletesThread)
 		}
 	}
-	var handoffRefs []string
-	var expectedYAML *[32]byte
+	run := runPlan{
+		operation: operation, current: current, actor: initiatorPrincipal, authenticated: command.Actor, expected: command.ExpectedLifecycleVersion,
+		pipelineID: current.SelectedPipeline, inputs: current.Inputs, completes: completesThread,
+		prior: predecessor, conversation: conversation, answer: command.Answer,
+	}
 	if binding != nil {
-		expectedYAML = &binding.Hash
-		completesThread = binding.CompletesThread
+		run.resume(binding)
 	}
 	if current.Question != nil && len(current.Question.References) > 0 {
-		handoffRefs = cloneStrings(current.Question.References)
+		run.options.References = slices.Concat(run.options.References, current.Question.References)
 	}
-	admitted, err := service.admission.Admit(ctx, pipeline.AdmitRequest{
-		Scope:           command.Scope,
-		Actor:           initiatorPrincipal,
-		ExpectedYAML:    expectedYAML,
-		Definition:      pipeline.Definition{ID: current.SelectedPipeline},
-		Inputs:          cloneInputs(current.Inputs),
-		Thread:          buildThreadContext(current, conversation, current.Inputs, "", command.Answer, handoffRefs),
-		CompletesThread: completesThread,
-		DefaultTimeout:  service.defaultTimeout,
-	})
-	if err != nil {
-		return ReplyResult{}, err
-	}
-	authority := []authorize.AuthorityRead{
-		membership,
-		newAuthorityRead(operation, requires, authorize.CheckThreadVersion, command.Scope, command.Actor.ID, "", command.ExpectedLifecycleVersion),
-		newAuthorityRead(operation, requires, authorize.CheckPipelineVersion, command.Scope, command.Actor.ID, string(admitted.PipelineID), admitted.PipelineVersion),
-		startRead,
-	}
-	dispatch := current.CurrentExecution == ""
-	if current.CurrentExecution != "" {
-		dispatch = !admitted.Snapshot.WritesWorkRefEnabled() || hasPredecessor && (predecessor.ReadOnly || predecessor.StopEvidence.IsConfirmed())
-		if hasPredecessor {
-			authority = append(authority, newAuthorityRead(operation, requires, authorize.CheckExecutionVersion, command.Scope, command.Actor.ID, string(predecessor.ID), predecessor.Version))
+	return withAdmission(ctx, service, run, func(admitted pipeline.AdmissionResult, guard AdmissionGuard, _ []authorize.AuthorityRead) (ReplyResult, error) {
+		authority := []authorize.AuthorityRead{
+			membership,
+			assignmentGrant,
+			newAuthorityRead(operation, requires, authorize.CheckThreadVersion, command.Scope, command.Actor.ID, "", command.ExpectedLifecycleVersion),
+			newAuthorityRead(operation, requires, authorize.CheckPipelineVersion, command.Scope, command.Actor.ID, string(admitted.PipelineID), admitted.PipelineVersion),
+			startRead,
 		}
-	}
-	if dispatch && admitted.Snapshot.WritesWorkRefEnabled() {
-		dispatch, err = service.otherWritersStopped(ctx, current)
+		dispatch := current.CurrentExecution == ""
+		if current.CurrentExecution != "" {
+			dispatch = !admitted.Snapshot.WritesWorkRefEnabled() || hasPredecessor && (predecessor.ReadOnly || predecessor.StopEvidence.IsConfirmed())
+			if hasPredecessor {
+				authority = append(authority, newAuthorityRead(operation, requires, authorize.CheckExecutionVersion, command.Scope, command.Actor.ID, string(predecessor.ID), predecessor.Version))
+			}
+		}
+		if dispatch && admitted.Snapshot.WritesWorkRefEnabled() {
+			dispatch, err = service.otherWritersStopped(ctx, current)
+			if err != nil {
+				return ReplyResult{}, err
+			}
+		}
+		hash := admitted.Snapshot.YAMLSHA256
+		record, audit, err := service.operationRecord(command.Scope, command.Actor.ID, string(operation), command.CallerKey, command.Content, now, newExecutionID, &hash)
 		if err != nil {
 			return ReplyResult{}, err
 		}
-	}
-	hash := admitted.Snapshot.YAMLSHA256
-	record, audit, err := service.operationRecord(command.Scope, command.Actor.ID, string(operation), command.CallerKey, command.Content, now, newExecutionID, &hash)
-	if err != nil {
-		return ReplyResult{}, err
-	}
-	replied, err := service.newTaskEventWithData(event.TypeThreadReply, command.Actor.ID, now, command.Scope, string(command.ThreadID), command.ExpectedLifecycleVersion+1, taskEventData{
-		ParentID:    current.ParentID,
-		ActorKind:   actor.Kind,
-		QuestionID:  command.QuestionID,
-		Answer:      command.Answer,
-		ExecutionID: newExecutionID,
+		replied, err := service.newTaskEventWithData(event.TypeThreadReply, command.Actor.ID, now, command.Scope, string(command.ThreadID), command.ExpectedLifecycleVersion+1, taskEventData{
+			ParentID:    current.ParentID,
+			ActorKind:   actor.Kind,
+			QuestionID:  command.QuestionID,
+			Answer:      command.Answer,
+			ExecutionID: newExecutionID,
+		})
+		if err != nil {
+			return ReplyResult{}, err
+		}
+		queued, err := service.newEvent(event.TypeExecutionQueued, initiatorPrincipal.ID, now, command.Scope, string(newExecutionID), 1)
+		if err != nil {
+			return ReplyResult{}, err
+		}
+		effects := []event.PostCommitEffect{{Kind: event.PostPublishEvent}}
+		if dispatch {
+			effects = append(effects, event.PostCommitEffect{Kind: event.PostDispatch, Target: string(newExecutionID)})
+		}
+		unit := ReplyUnit{
+			Guard:                    guard,
+			Owner:                    command.Scope,
+			ThreadID:                 command.ThreadID,
+			PipelineID:               admitted.PipelineID,
+			ExpectedLifecycleVersion: command.ExpectedLifecycleVersion,
+			QuestionID:               command.QuestionID,
+			ExpectedQuestionVersion:  command.ExpectedQuestionVersion,
+			Assignment:               assignment,
+			Answer:                   command.Answer,
+			Initiator:                current.Initiator,
+			ExpectedPipelineVersion:  admitted.PipelineVersion,
+			Snapshot:                 admitted.Snapshot,
+			Actions:                  cloneActions(admitted.Actions),
+			ExecutionPrincipal:       executionPrincipal,
+			NewExecutionID:           newExecutionID,
+			At:                       now,
+			Receipt:                  record,
+			Audit:                    []event.Audit{audit},
+			Events:                   []event.Envelope{replied, queued},
+			Authority:                authority,
+			PostCommit:               effects,
+		}
+		return service.replies.Reply(ctx, unit)
 	})
-	if err != nil {
-		return ReplyResult{}, err
-	}
-	queued, err := service.newEvent(event.TypeExecutionQueued, command.Actor.ID, now, command.Scope, string(newExecutionID), 1)
-	if err != nil {
-		return ReplyResult{}, err
-	}
-	effects := []event.PostCommitEffect{{Kind: event.PostPublishEvent}}
-	if dispatch {
-		effects = append(effects, event.PostCommitEffect{Kind: event.PostDispatch, Target: string(newExecutionID)})
-	}
-	unit := ReplyUnit{
-		Owner:                    command.Scope,
-		ThreadID:                 command.ThreadID,
-		PipelineID:               admitted.PipelineID,
-		ExpectedLifecycleVersion: command.ExpectedLifecycleVersion,
-		QuestionID:               command.QuestionID,
-		ExpectedQuestionVersion:  command.ExpectedQuestionVersion,
-		Assignment:               assignment,
-		Answer:                   command.Answer,
-		Initiator:                current.Initiator,
-		ExpectedPipelineVersion:  admitted.PipelineVersion,
-		Snapshot:                 admitted.Snapshot,
-		Actions:                  cloneActions(admitted.Actions),
-		ExecutionPrincipal:       executionPrincipal,
-		NewExecutionID:           newExecutionID,
-		At:                       now,
-		Receipt:                  record,
-		Audit:                    []event.Audit{audit},
-		Events:                   []event.Envelope{replied, queued},
-		Authority:                authority,
-		PostCommit:               effects,
-	}
-	return service.replies.Reply(ctx, unit)
 }
 
 // Cancel authorizes and commits one task cancellation.
@@ -1681,7 +1764,7 @@ func (service *Service) confirmActor(ctx context.Context, actor authorize.Princi
 	if err != nil {
 		return identity.Principal{}, err
 	}
-	if principal.Scope != scope {
+	if principal.Scope != scope || principal.ID != actor.ID || principal.Kind != actor.Kind {
 		return identity.Principal{}, fault.New(fault.Forbidden, "principal is not present in the actor scope")
 	}
 	if !principal.Enabled {
@@ -1778,7 +1861,8 @@ func buildThreadContext(
 		WorkCommit:           firstNonEmpty(inputs["work_commit"], current.Metadata["work_commit"]),
 		PlanRef:              current.PlanRef,
 		PlanRevision:         current.PlanRevision,
-		Instruction:          firstNonEmpty(explicitInstruction, inputs["instruction"], current.Description),
+		LegacyExplicit:       explicitInstruction != "",
+		Instruction:          firstNonEmpty(explicitInstruction, handoffAnswer, inputs["instruction"], current.Description),
 		HandoffAnswer:        handoffAnswer,
 	}
 }
@@ -1804,12 +1888,15 @@ func (service *Service) initiatorStartRead(ctx context.Context, scope tenancy.Sc
 		return authorize.AuthorityRead{}, identity.Principal{}, fault.New(fault.InternalFailure, "operation \"thread.start\" is not registered")
 	}
 	requires := registered.Requires
-	read := newAuthorityRead("thread.start", unconditionalStartRequires(requires), authorize.CheckMembership, scope, initiator, "", 0)
+	read := newAuthorityRead("thread.start", UnconditionalStartRequires(requires), authorize.CheckMembership, scope, initiator, "", 0)
 	principal, err := service.principals.ReadPrincipal(ctx, identity.PrincipalRequest{Scope: scope, PrincipalID: initiator})
 	if err != nil {
+		if class, _ := fault.ClassOf(err); class == fault.NotFound {
+			return authorize.AuthorityRead{}, identity.Principal{}, fault.New(fault.Forbidden, "task initiator no longer holds start authority")
+		}
 		return authorize.AuthorityRead{}, identity.Principal{}, err
 	}
-	if principal.Scope != scope || !principal.Enabled || !requires.Allows(principal) {
+	if principal.ID != initiator || principal.Scope != scope || !principal.Enabled || !requires.Allows(principal) {
 		return authorize.AuthorityRead{}, identity.Principal{}, fault.New(fault.Forbidden, "task initiator no longer holds start authority")
 	}
 	if len(authorize.ConditionalGrantChecks(registered, principal)) > 0 {
@@ -1818,12 +1905,12 @@ func (service *Service) initiatorStartRead(ctx context.Context, scope tenancy.Sc
 	return read, principal, nil
 }
 
-// unconditionalStartRequires returns the thread.start grant set without the
+// UnconditionalStartRequires returns the thread.start grant set without the
 // conditional operator human role. The reply's initiator read is a fresh-start
 // membership check that cannot evaluate the failed-task condition, so it must
 // never accept the operator role as sufficient. Service roles and the execution
 // permission are unchanged.
-func unconditionalStartRequires(requires authorize.Requires) authorize.Requires {
+func UnconditionalStartRequires(requires authorize.Requires) authorize.Requires {
 	humanRoles := make([]tenancy.Role, 0, len(requires.HumanRoles))
 	for _, role := range requires.HumanRoles {
 		if role == tenancy.RoleOperator {
