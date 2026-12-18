@@ -20,6 +20,7 @@ actions:
     outputs: [result]
     publishes_revision: {commit: result}
   - name: test
+    checks_revision: {from: implement.outputs.result}
     image: registry.example.com/check:1
     commands:
       - test-exact "$(cat /kodema/outputs/implement/result)" "$(cat /kodema/inputs/suite)"

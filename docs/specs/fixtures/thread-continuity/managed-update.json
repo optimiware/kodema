@@ -24,7 +24,12 @@
     }
   },
   "report_result": {"verification_id": "v1", "event_id": "applied1"},
-  "expect_before_pass": {"work_revision": 0, "publication_events": 0},
+  "expect_before_pass": {
+    "work_revision": 0, "publication_events": 0,
+    "report_event": {"correlation_id": "e1", "causation_id": "v1"},
+    "actor": {"kind": "service", "id": "agent-a"},
+    "matching_push_trigger_starts": 0
+  },
   "event_after_pass": {
     "type": "thread.revision.published",
     "subject_id": "t1", "subject_version": 2,

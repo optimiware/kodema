@@ -7,6 +7,19 @@
       "expect": {"pipeline_id": "service", "work_revision": 0, "work_ref_unborn": true, "instruction": "修正 ✓\n"}
     },
     {
+      "given": "Exact retry of new from the Go client. Envelope null has the same meaning as omission.",
+      "operation": "thread.create_and_start",
+      "request": {"idempotency_key": "new", "expected_version": null, "input": {"project_id": "shop", "title": "Unicode", "intent": "build", "instruction": "修正 ✓\n", "expected_work_commit": "", "expected_work_revision": 0}},
+      "expect": {"replayed": true, "executions_added": 0}
+    },
+    {
+      "given": "C1 recorded at lifecycle 8. e3 pushed C2 before settlement and now asks a question.",
+      "operation": "thread.ask",
+      "request": {"idempotency_key": "after-push", "expected_version": 8, "input": {"thread_id": "t1", "question": "Which API?", "assignment": "role/reviewer"}},
+      "error": {"code": "revision_drift", "message": "Unpublished work prevents handoff.", "details": {"reason": "work_ref_mismatch", "work_ref": "refs/heads/work/t1", "work_revision": 1, "recorded_work_commit": "1111111111111111111111111111111111111111", "observed_work_commit": "2222222222222222222222222222222222222222"}},
+      "expect": {"state": "open", "writer_execution_id": "e3", "questions_added": 0, "cancellations": 0, "receipts_added": 0}
+    },
+    {
       "given": "Journey build-1 already committed with guard omitted; add empty guard on retry.",
       "operation": "thread.start",
       "request": {"idempotency_key": "build-1", "expected_version": 1, "input": {"thread_id": "t1", "intent": "build", "instruction": "Handle an empty cart.", "expected_work_commit": ""}},
@@ -120,12 +133,18 @@
       "inputs: [{key: x, from: thread.work_commit, default: main}]",
       "inputs: [{key: x, from: thread.work_revision, kind: number}]",
       "subject: {candidate: {from: thread.work_commit}}",
+      "checks_revision: {from: inputs.unbound}",
+      "checks_revision: {from: implement.outputs.summary_key}",
       "outputs: [result]\npublishes_revision: {commit: candidate}",
       "request: role/reviewer\nsubject: {mode: implement}\noutputs: [result]\npublishes_revision: {commit: result}"
     ],
     "code": "invalid_input"
   },
   "settlement": [
+    {"given": "Delivery succeeded for C1; sibling delayed closure. Adopt C2 before the sibling drains.", "expect": {"state": "open", "work_revision": 2, "automatic_completions": 0}},
+    {"given": "Delivery succeeded for C1; reset rotates its work ref before the last sibling drains.", "expect": {"state": "open", "work_revision": 1, "work_ref_unborn": true, "automatic_completions": 0}},
+    {"given": "Container named test exits zero but checks_revision is absent.", "expect": {"passing_checks_added": 0}},
+    {"given": "Replay the managed service update after e1 exits with an on.push prefix matching refs/heads/work/.", "expect": {"correlation_id": "e1", "causation_id": "v1", "trigger_starts": 0}},
     {"given": "C1 recorded and live", "output": "1111111111111111111111111111111111111111", "push": false, "expect": {"action_state": "succeeded", "work_revision": 1, "producer_changed": false, "publication_events": 0}},
     {"given": "C1 recorded, C2 live, only pre-receive verification, no applied proof", "expect": {"advance": false, "work_revision": 1, "retry": "observe until deadline"}},
     {"given": "C2 output staged, then nonzero exit or supersession", "expect": {"advance": false, "work_revision": 1, "staged_outputs_retained": false}},

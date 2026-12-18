@@ -24,6 +24,7 @@ actions:
     outputs: [candidate, summary_key]
     publishes_revision: {commit: candidate, summary: summary_key}
   - name: test
+    checks_revision: {from: implement.outputs.candidate}
     image: registry.example.com/check:1
     commands:
       - test-exact "$(cat /kodema/outputs/implement/candidate)"

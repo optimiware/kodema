@@ -37,7 +37,7 @@ Thread content includes title, Markdown description/messages, optional same-proj
 | Start another stage | Unpurged `done` with a different pipeline, or unpurged `settled`; same start and selection checks | Reopen and clear settlement markers in the start transaction |
 | Restart | Open; start and cancellation authority; optional reason/pipeline/inputs | Cancel current nonterminal execution as `superseded` and queue its replacement atomically |
 | Ask | Open; authorized human or current writer; expected thread version | Bind question, assignment and selection; enter `waiting`, cancel current nonterminal execution (`requested`), revoke its credential |
-| Reply | Waiting; matching question/version, assigned respondent; for bound work, initiator still authorized to start | Record answer and reopen; queue exactly one fresh execution for bound work, otherwise return `execution_id: ""` |
+| Reply | Waiting; matching question/version, assigned respondent; for bound work, initiator still authorized to start | Record answer and reopen; queue exactly one fresh execution for bound work, otherwise omit `execution_id` (empty Go value) |
 | Complete | Open; versioned current authority; completion barrier below | Enter `done` with optional reason |
 | Cancel | Open or waiting; versioned current authority | Enter `cancelled`, close any question, revoke decisions, cancel all nonterminal executions and revoke their credentials; clear only the matching writer |
 | Current execution succeeds | Open, current ID matches, [effective policy](03-admission.md#adm-01) true and completion barrier satisfied | Enter `done`; otherwise do not complete |

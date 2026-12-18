@@ -5,6 +5,7 @@ inputs:
   - {key: candidate, from: thread.work_commit, required: true}
 actions:
   - name: verify
+    checks_revision: {from: inputs.candidate}
     image: registry.example.com/check:1
     commands:
       - test-exact "$(cat /kodema/inputs/candidate)"
