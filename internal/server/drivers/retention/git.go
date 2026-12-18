@@ -2,10 +2,7 @@ package retention
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"encoding/json/jsontext"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +11,7 @@ import (
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/control/turn"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
@@ -359,26 +357,13 @@ func (i *gitInventory) add(kind, key, body, extra string) bool {
 		}
 		return i.pin(&change.Pin, change.PreviousWorkCommit, observed)
 	case "turn":
-		var p api.TurnPinnedContext
-		raw := jsontext.Value(body)
-		if json.Unmarshal(raw, &p) != nil || p.Pin() == nil {
+		// A retention scan must reject the same damaged or downgraded
+		// coding snapshots that would prevent a worker from restoring them.
+		p, err := turn.DecodePin(turn.TurnID(key), id.ThreadID(extra), []byte(body))
+		if err != nil || p.BaseCommit == "" {
 			return false
 		}
-		if strings.HasPrefix(key, "ct1-") {
-			if raw.Canonicalize() != nil {
-				return false
-			}
-			digest := sha256.Sum256(raw)
-			event, ok := strings.CutSuffix(strings.TrimPrefix(key, "ct1-"), "-"+hex.EncodeToString(digest[:16]))
-			if !ok || !id.Valid(event) {
-				return false
-			}
-		}
-		var internal coding.Pin
-		if json.Unmarshal(raw, &internal) != nil || !internal.ValidFor(extra) {
-			return false
-		}
-		return i.pin(p.Pin())
+		return i.pin(turn.PinView(p).Pin())
 	case "execution":
 		return i.execution(key, body, extra)
 	}
