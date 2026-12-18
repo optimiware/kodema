@@ -104,27 +104,8 @@ func definitionSnapshot(admitted snapshotdoc.Admitted) (*definition.Snapshot, er
 	}
 	var taskFiles map[string][]byte
 	if snapshot.ThreadID != "" && snapshot.HasConversation() {
-		var workOrder *workspace.TaskWorkOrder
-		if snapshot.WorkOrder != nil {
-			workOrder = &workspace.TaskWorkOrder{
-				Version:              workspace.TaskWorkOrderVersion,
-				ThreadID:             snapshot.ThreadID,
-				ParentID:             snapshot.ParentID,
-				Title:                snapshot.WorkOrder.Title,
-				Description:          snapshot.WorkOrder.Description,
-				Metadata:             snapshot.WorkOrder.Metadata,
-				RepositoryResourceID: snapshot.WorkOrder.RepositoryResourceID,
-				WorkRef:              snapshot.WorkOrder.WorkRef,
-				WorkCommit:           snapshot.WorkOrder.WorkCommit,
-				PlanRef:              snapshot.WorkOrder.PlanRef,
-				PlanRevision:         snapshot.WorkOrder.PlanRevision,
-				Instruction:          snapshot.WorkOrder.Instruction,
-				HandoffAnswer:        snapshot.WorkOrder.HandoffAnswer,
-				References:           snapshot.WorkOrder.References,
-			}
-		}
 		var err error
-		taskFiles, err = workspace.BuildTaskFilesWithWorkOrder(snapshot.ThreadID, snapshot.ParentID, snapshot.Title, snapshot.Description, snapshot.Metadata, workOrder)
+		taskFiles, err = workspace.BuildTaskFilesWithWorkOrder(snapshot.ThreadID, snapshot.ParentID, snapshot.Title, snapshot.Description, snapshot.Metadata, snapshot.WorkOrder)
 		if err != nil {
 			return nil, err
 		}

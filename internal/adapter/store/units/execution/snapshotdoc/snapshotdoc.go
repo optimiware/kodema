@@ -1,9 +1,11 @@
 package snapshotdoc
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 
 	"github.com/optimiware/kodema/internal/control/pipeline"
@@ -14,8 +16,12 @@ import (
 	"github.com/optimiware/kodema/internal/id"
 )
 
-// documentVersion is the only document schema this codec reads or writes.
-const documentVersion = 1
+// A separate envelope discriminator prevents missing coding data from
+// turning an incomplete v2 admission into a legacy one.
+const (
+	documentVersion       = 1
+	codingDocumentVersion = 2
+)
 
 // TriggerMetadata is the optional push-trigger provenance persisted inside the
 // immutable executions.snapshot document for automatically started executions.
@@ -53,6 +59,16 @@ type Admitted struct {
 	Trigger         *TriggerMetadata
 }
 
+func (admitted Admitted) validateDefinition() error {
+	if err := validateActions(admitted.Actions); err != nil {
+		return err
+	}
+	if w := admitted.Snapshot.WorkOrder; w != nil && w.Version == 2 && (admitted.PipelineID == "" || admitted.Trigger != nil) {
+		return fault.New(fault.InvalidInput, "coding snapshot requires a stored non-trigger pipeline")
+	}
+	return admitted.Snapshot.ValidateRevisions(admitted.Actions)
+}
+
 // Encode renders the authoritative executions.snapshot document. It validates
 // the admitted action list so a writer cannot persist a document a reader must
 // refuse.
@@ -60,7 +76,7 @@ func Encode(admitted Admitted) ([]byte, error) {
 	if len(admitted.Snapshot.YAMLBytes()) == 0 {
 		return nil, fault.New(fault.InvalidInput, "admitted snapshot yaml is empty")
 	}
-	if err := validateActions(admitted.Actions); err != nil {
+	if err := admitted.validateDefinition(); err != nil {
 		return nil, err
 	}
 	var trigger *TriggerMetadata
@@ -77,6 +93,9 @@ func Encode(admitted Admitted) ([]byte, error) {
 		PipelineVersion: admitted.PipelineVersion,
 		StartedBy:       admitted.StartedBy,
 		Trigger:         trigger,
+	}
+	if w := admitted.Snapshot.WorkOrder; w != nil && w.Version == 2 {
+		document.Version = codingDocumentVersion
 	}
 	encoded, err := json.Marshal(document)
 	if err != nil {
@@ -96,7 +115,17 @@ func Decode(data []byte) (Admitted, error) {
 	if err := json.Unmarshal(data, &document); err != nil {
 		return Admitted{}, fault.Wrap(fault.InternalFailure, "execution snapshot row is malformed", err)
 	}
-	if document.Version != documentVersion {
+	coding := document.Snapshot.WorkOrder != nil && document.Snapshot.WorkOrder.Version == 2
+	switch document.Version {
+	case documentVersion:
+		if coding {
+			return Admitted{}, fault.New(fault.InternalFailure, "coding work order in legacy execution snapshot")
+		}
+	case codingDocumentVersion:
+		if !coding || !exactCodingDocument(data, document) {
+			return Admitted{}, fault.New(fault.InternalFailure, "incomplete or malformed coding execution snapshot")
+		}
+	default:
 		return Admitted{}, fault.New(fault.InternalFailure, fmt.Sprintf("execution snapshot version %d is not supported", document.Version))
 	}
 	snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
@@ -118,6 +147,9 @@ func Decode(data []byte) (Admitted, error) {
 		SettlesThread:   document.Snapshot.SettlesThread,
 		WritesWorkRef:   document.Snapshot.WritesWorkRef,
 		WorkOrder:       document.Snapshot.WorkOrder,
+
+		InputBindings:       document.Snapshot.InputBindings,
+		ExplicitInstruction: document.Snapshot.ExplicitInstruction,
 	})
 	if err != nil {
 		return Admitted{}, fault.Wrap(fault.InternalFailure, "execution snapshot could not be rebuilt", err)
@@ -125,22 +157,38 @@ func Decode(data []byte) (Admitted, error) {
 	if snapshot.YAMLSHA256 != document.Snapshot.YAMLSHA256 {
 		return Admitted{}, fault.New(fault.InternalFailure, "execution snapshot does not match its yaml digest")
 	}
-	if err := validateActions(document.Actions); err != nil {
-		return Admitted{}, fault.Wrap(fault.InternalFailure, "execution snapshot actions are malformed", err)
-	}
 	var trigger *TriggerMetadata
 	if document.Trigger != nil {
 		copied := *document.Trigger
 		trigger = &copied
 	}
-	return Admitted{
+	admitted := Admitted{
 		PipelineID:      document.PipelineID,
 		PipelineVersion: document.PipelineVersion,
 		Snapshot:        snapshot,
 		Actions:         append([]pipeline.AdmittedAction(nil), document.Actions...),
 		StartedBy:       document.StartedBy,
 		Trigger:         trigger,
-	}, nil
+	}
+	if err := admitted.validateDefinition(); err != nil {
+		return Admitted{}, fault.Wrap(fault.InternalFailure, "execution snapshot definition is malformed", err)
+	}
+	return admitted, nil
+}
+
+// The v1 decoder tolerates unknown members and collapses explicit nulls to
+// zero values. Require the exact typed v2 shape, including nested mappings,
+// before rebuilding any defaults. JSONB can reorder members and change
+// whitespace/escaping; compare canonical values, preserving integer precision.
+func exactCodingDocument(data []byte, doc document) bool {
+	raw := jsontext.Value(data).Clone()
+	encoded, err := json.Marshal(doc)
+	if err != nil {
+		return false
+	}
+	typed := jsontext.Value(encoded)
+	return raw.Canonicalize(jsontext.CanonicalizeRawInts(false)) == nil &&
+		typed.Canonicalize(jsontext.CanonicalizeRawInts(false)) == nil && bytes.Equal(raw, typed)
 }
 
 // validateActions refuses an empty, non-contiguous or invalid admitted action
