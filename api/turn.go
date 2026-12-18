@@ -256,7 +256,7 @@ func (r *TurnClaimRequest) UnmarshalJSON(data []byte) error {
 		ClaimNonce    string            `json:"claim_nonce"`
 		PinnedContext *TurnClaimContext `json:"pinned_context"`
 	}
-	if err := decodeStrict(data, &wire); err != nil {
+	if err := decodeContinuity(data, &wire); err != nil {
 		return err
 	}
 	*r = TurnClaimRequest{TurnID: wire.TurnID, ClaimNonce: wire.ClaimNonce}

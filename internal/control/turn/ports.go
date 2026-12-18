@@ -54,6 +54,8 @@ type AdmitUnit struct {
 	ThreadID               id.ThreadID
 	ExpectedContentVersion uint64
 	ExpectedNextSeq        uint64
+	ExpectedPin            PinnedContext // relational observation, including private binding identity
+	ServiceVersions        map[service.ServiceID]uint64
 	NextAdmissionSeq       uint64
 	Delivery               Delivery
 	Turns                  []Turn
@@ -80,10 +82,15 @@ type MarkDeliveredUnit struct {
 // ClaimUnit atomically claims a FIFO head or reclaims an expired lease.
 type ClaimUnit struct {
 	Scope           tenancy.Scope
+	ThreadID        id.ThreadID
+	ServiceID       service.ServiceID
+	ServiceVersion  uint64
 	TurnID          TurnID
 	ExpectedVersion uint64
 	ExpectedState   State
+	ExpectedPin     PinnedContext
 	ExpectedAttempt int
+	ExpectedLease   *time.Time
 	NextAttempt     int
 	ClaimTokenHash  [32]byte
 	ClaimedAt       time.Time
@@ -93,11 +100,12 @@ type ClaimUnit struct {
 	Events          []event.Envelope
 }
 
-// HeartbeatUnit renews lease_expires_at without bumping version so heartbeats
-// never invalidate an in-flight valid completion.
+// HeartbeatUnit renews a still-live claim. Concurrent valid completions
+// may retry the bumped row version under the same claim proof.
 type HeartbeatUnit struct {
 	Scope              tenancy.Scope
 	TurnID             TurnID
+	ServiceVersion     uint64
 	ExpectedAttempt    int
 	ExpectedClaimHash  [32]byte
 	NextLeaseExpiresAt time.Time
@@ -110,13 +118,13 @@ type CompleteUnit struct {
 	Scope                tenancy.Scope
 	ThreadID             id.ThreadID
 	TurnID               TurnID
+	ServiceVersion       uint64
 	ExpectedAttempt      int
 	ExpectedClaimHash    [32]byte
 	ExpectedVersion      uint64
 	ReplyFrameID         string
 	Result               Result
 	Delivery             Delivery
-	UpdatePlanRef        string
 	ExpectedPlanRevision *uint64
 	At                   time.Time
 	Audit                []event.Audit
@@ -127,6 +135,7 @@ type CompleteUnit struct {
 type FailUnit struct {
 	Scope             tenancy.Scope
 	TurnID            TurnID
+	ServiceVersion    uint64
 	ExpectedAttempt   int
 	ExpectedClaimHash [32]byte
 	ExpectedVersion   uint64
@@ -173,6 +182,7 @@ type ExpireUnit struct {
 	TurnID          TurnID
 	ExpectedVersion uint64
 	ExpectedState   State
+	ExpectedExpiry  time.Time
 	FailureCode     string
 	FailureReason   string
 	At              time.Time
