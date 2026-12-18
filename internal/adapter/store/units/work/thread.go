@@ -11,6 +11,8 @@ import (
 
 	executionstore "github.com/optimiware/kodema/internal/adapter/store/units/execution"
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
+	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
+	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/request"
@@ -151,32 +153,28 @@ func (adapter *Task) executionWritesWorkRefEnabled(ctx context.Context, scope te
 
 // taskColumns is the decoded durable task conversation.
 type taskColumns struct {
-	parentID             id.ThreadID
-	contentVersion       uint64
-	lifecycleVersion     uint64
-	state                thread.State
-	title                string
-	description          string
-	metadata             map[string]string
-	inputs               map[id.InputKey]string
-	history              []id.ExecutionID
-	threadArchiveRefs    []thread.ThreadArchiveStage
-	pipelineID           pipeline.PipelineID
-	currentExecution     id.ExecutionID
-	writerExecutionID    id.ExecutionID
-	settledAt            *time.Time
-	settledReason        string
-	lastActivityAt       *time.Time
-	purgedAt             *time.Time
-	topicKind            string
-	topicKey             string
-	repositoryResourceID string
-	workRef              string
-	planRef              string
-	planRevision         uint64
-	summaryRef           string
-	initiator            id.PrincipalID
-	question             *thread.Question
+	parentID          id.ThreadID
+	contentVersion    uint64
+	lifecycleVersion  uint64
+	state             thread.State
+	title             string
+	description       string
+	metadata          map[string]string
+	inputs            map[id.InputKey]string
+	history           []id.ExecutionID
+	threadArchiveRefs []thread.ThreadArchiveStage
+	pipelineID        pipeline.PipelineID
+	currentExecution  id.ExecutionID
+	writerExecutionID id.ExecutionID
+	settledAt         *time.Time
+	settledReason     string
+	lastActivityAt    *time.Time
+	purgedAt          *time.Time
+	topicKind         string
+	topicKey          string
+	pin               coding.Pin
+	initiator         id.PrincipalID
+	question          *thread.Question
 }
 
 // readTaskRow reads and decodes one scoped tasks row.
@@ -192,25 +190,25 @@ func (adapter *Task) readTaskRow(ctx context.Context, scope tenancy.Scope, ident
 
 // decodeTaskColumns decodes the durable columns of one tasks row.
 func decodeTaskColumns(row store.Row) (taskColumns, error) {
+	pin, err := readers.CodingPin(row)
+	if err != nil {
+		return taskColumns{}, err
+	}
 	columns := taskColumns{
-		parentID:             id.ThreadID(textValue(row, "parent_id")),
-		contentVersion:       versionValue(row, "content_version"),
-		lifecycleVersion:     versionValue(row, "lifecycle_version"),
-		state:                thread.State(textValue(row, "state")),
-		title:                textValue(row, "title"),
-		description:          textValue(row, "description"),
-		pipelineID:           pipeline.PipelineID(textValue(row, "pipeline_id")),
-		currentExecution:     id.ExecutionID(textValue(row, "current_execution_id")),
-		writerExecutionID:    id.ExecutionID(textValue(row, "writer_execution_id")),
-		settledReason:        textValue(row, "settled_reason"),
-		topicKind:            textValue(row, "topic_kind"),
-		topicKey:             textValue(row, "topic_key"),
-		repositoryResourceID: textValue(row, "repository_resource_id"),
-		workRef:              textValue(row, "work_ref"),
-		planRef:              textValue(row, "plan_ref"),
-		planRevision:         versionValue(row, "plan_revision"),
-		summaryRef:           textValue(row, "summary_ref"),
-		initiator:            id.PrincipalID(textValue(row, "initiator_id")),
+		parentID:          id.ThreadID(textValue(row, "parent_id")),
+		contentVersion:    versionValue(row, "content_version"),
+		lifecycleVersion:  versionValue(row, "lifecycle_version"),
+		state:             thread.State(textValue(row, "state")),
+		title:             textValue(row, "title"),
+		description:       textValue(row, "description"),
+		pipelineID:        pipeline.PipelineID(textValue(row, "pipeline_id")),
+		currentExecution:  id.ExecutionID(textValue(row, "current_execution_id")),
+		writerExecutionID: id.ExecutionID(textValue(row, "writer_execution_id")),
+		settledReason:     textValue(row, "settled_reason"),
+		topicKind:         textValue(row, "topic_kind"),
+		topicKey:          textValue(row, "topic_key"),
+		pin:               pin,
+		initiator:         id.PrincipalID(textValue(row, "initiator_id")),
 	}
 	if ts := timeValue(row, "settled_at"); !ts.IsZero() {
 		columns.settledAt = &ts
@@ -271,35 +269,31 @@ func decodeTaskColumns(row store.Row) (taskColumns, error) {
 // taskValue shapes one decoded task row as the capability value.
 func taskValue(identity id.ThreadID, scope tenancy.Scope, columns taskColumns, messages []thread.Message) thread.Thread {
 	return thread.Thread{
-		ID:                   identity,
-		ParentID:             columns.parentID,
-		Scope:                scope,
-		Title:                columns.title,
-		Description:          columns.description,
-		Metadata:             columns.metadata,
-		Messages:             messages,
-		ThreadArchiveRefs:    columns.threadArchiveRefs,
-		ContentVersion:       columns.contentVersion,
-		LifecycleVersion:     columns.lifecycleVersion,
-		State:                columns.state,
-		SelectedPipeline:     columns.pipelineID,
-		Inputs:               columns.inputs,
-		Initiator:            columns.initiator,
-		ExecutionHistory:     columns.history,
-		CurrentExecution:     columns.currentExecution,
-		WriterExecutionID:    columns.writerExecutionID,
-		SettledAt:            columns.settledAt,
-		SettledReason:        columns.settledReason,
-		LastActivityAt:       columns.lastActivityAt,
-		PurgedAt:             columns.purgedAt,
-		TopicKind:            columns.topicKind,
-		TopicKey:             columns.topicKey,
-		RepositoryResourceID: columns.repositoryResourceID,
-		WorkRef:              columns.workRef,
-		PlanRef:              columns.planRef,
-		PlanRevision:         columns.planRevision,
-		SummaryRef:           columns.summaryRef,
-		Question:             columns.question,
+		ID:                identity,
+		ParentID:          columns.parentID,
+		Scope:             scope,
+		Title:             columns.title,
+		Description:       columns.description,
+		Metadata:          columns.metadata,
+		Messages:          messages,
+		ThreadArchiveRefs: columns.threadArchiveRefs,
+		ContentVersion:    columns.contentVersion,
+		LifecycleVersion:  columns.lifecycleVersion,
+		State:             columns.state,
+		SelectedPipeline:  columns.pipelineID,
+		Inputs:            columns.inputs,
+		Initiator:         columns.initiator,
+		ExecutionHistory:  columns.history,
+		CurrentExecution:  columns.currentExecution,
+		WriterExecutionID: columns.writerExecutionID,
+		SettledAt:         columns.settledAt,
+		SettledReason:     columns.settledReason,
+		LastActivityAt:    columns.lastActivityAt,
+		PurgedAt:          columns.purgedAt,
+		TopicKind:         columns.topicKind,
+		TopicKey:          columns.topicKey,
+		Pin:               columns.pin,
+		Question:          columns.question,
 	}
 }
 
@@ -571,6 +565,7 @@ func creationWrites(unit thread.CreateUnit) ([]store.Write, []store.Lock, error)
 		"state":              string(thread.StateOpen),
 		"next_admission_seq": int64(0),
 		"plan_revision":      int64(0),
+		"work_revision":      int64(0),
 		"last_activity_at":   unit.At,
 		"initiator_id":       string(unit.Initiator),
 		"title":              unit.Title,

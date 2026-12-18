@@ -81,9 +81,10 @@ func seedFirstAdmin(
 			ID:     string(bootstrap.ProjectID),
 			Insert: true,
 			Values: map[string]any{
-				"name":       bootstrap.ProjectName,
-				"version":    uint64(1),
-				"created_at": now,
+				"name":                    bootstrap.ProjectName,
+				"version":                 uint64(1),
+				"coding_defaults_version": uint64(1),
+				"created_at":              now,
 			},
 		}}}); err != nil {
 			return err

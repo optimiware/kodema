@@ -228,17 +228,14 @@ type PendingRoomLister interface {
 // ThreadMeta carries the thread row fields needed for atomic turn admission
 // and plan revision CAS without altering lifecycle_version.
 type ThreadMeta struct {
-	ID                   id.ThreadID
-	Scope                tenancy.Scope
-	State                thread.State
-	ContentVersion       uint64
-	LifecycleVersion     uint64
-	NextAdmissionSeq     uint64
-	RepositoryResourceID string
-	WorkRef              string
-	PlanRef              string
-	PlanRevision         uint64
-	SettledAt            *time.Time
+	ID               id.ThreadID
+	Scope            tenancy.Scope
+	State            thread.State
+	ContentVersion   uint64
+	LifecycleVersion uint64
+	NextAdmissionSeq uint64
+	PinnedContext
+	SettledAt *time.Time
 }
 
 // ClaimableTurn is one service-inbox candidate offered to an eligible service.

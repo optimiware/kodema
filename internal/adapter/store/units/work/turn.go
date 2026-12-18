@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
 	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -77,23 +78,20 @@ func (t *Turns) readThreadMetaRow(ctx context.Context, scope tenancy.Scope, thre
 		return turn.ThreadMeta{}, store.Row{}, err
 	}
 	nextSeq, _ := uintColumn(row.Values, "next_admission_seq")
-	planRev, _ := uintColumn(row.Values, "plan_revision")
-	repoRes, _ := optionalStringColumn(row.Values, "repository_resource_id")
-	workRef, _ := optionalStringColumn(row.Values, "work_ref")
-	planRef, _ := optionalStringColumn(row.Values, "plan_ref")
+	pin, err := readers.CodingPin(row)
+	if err != nil {
+		return turn.ThreadMeta{}, store.Row{}, err
+	}
 	settledAt, _ := optionalTimeColumn(row.Values, "settled_at")
 	return turn.ThreadMeta{
-		ID:                   threadID,
-		Scope:                scope,
-		State:                thread.State(stateText),
-		ContentVersion:       contentVer,
-		LifecycleVersion:     lifecycleVer,
-		NextAdmissionSeq:     nextSeq,
-		RepositoryResourceID: repoRes,
-		WorkRef:              workRef,
-		PlanRef:              planRef,
-		PlanRevision:         planRev,
-		SettledAt:            settledAt,
+		ID:               threadID,
+		Scope:            scope,
+		State:            thread.State(stateText),
+		ContentVersion:   contentVer,
+		LifecycleVersion: lifecycleVer,
+		NextAdmissionSeq: nextSeq,
+		PinnedContext:    pin,
+		SettledAt:        settledAt,
 	}, row, nil
 }
 
@@ -1304,7 +1302,9 @@ func decodeTurnRow(scope tenancy.Scope, row store.Row) (turn.Turn, error) {
 
 	var pinned turn.PinnedContext
 	if rawPinned, ok := row.Values["pinned_context"].([]byte); ok && len(rawPinned) > 0 {
-		_ = json.Unmarshal(rawPinned, &pinned)
+		if err := json.Unmarshal(rawPinned, &pinned); err != nil || (pinned.BaseCommit != "" && !pinned.ValidFor(threadIDStr)) {
+			return turn.Turn{}, fault.New(fault.InternalFailure, "invalid persisted turn pin")
+		}
 	}
 	var directive *turn.ControlDirective
 	if rawDir, ok := row.Values["control_directive"].([]byte); ok && len(rawDir) > 0 {

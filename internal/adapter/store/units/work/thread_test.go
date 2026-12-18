@@ -2,11 +2,14 @@ package work
 
 import (
 	"context"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
+	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
@@ -41,6 +44,10 @@ func TestTaskCreateRoundTrip(t *testing.T) {
 	}
 	if len(got.Messages) != 0 || got.Question != nil || got.CurrentExecution != "" {
 		t.Fatalf("a plain create must not carry conversation or execution state: %+v", got)
+	}
+	row, ok := fixture.storedRow(t, scope, "threads", string(testTask))
+	if !ok || row.Values["work_revision"] != int64(0) || row.Values["base_commit"] != nil || got.CheckoutCommit() != "" {
+		t.Fatalf("plain create acquired a coding binding: %+v", row)
 	}
 }
 
@@ -537,6 +544,59 @@ func TestTaskProgressCurrentOnly(t *testing.T) {
 		At:                       testNow,
 	})
 	mustClass(t, err, fault.VersionConflict)
+}
+
+func TestTaskEditAndCurrentProgressPreserveCodingPin(t *testing.T) {
+	ctx, scope := t.Context(), testScope()
+	f := newFixture(t)
+	f.createTask(t, scope, testTask)
+	f.seedPipeline(t, scope, testPipeline, "build", []byte("kind: Pipeline\n"), 1)
+	f.seedBinding(t, scope, "binding", "repo", "git", 1)
+	commit := func(u store.Unit) {
+		t.Helper()
+		if _, err := f.store.Execute(ctx, scope, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit(store.Unit{Writes: []store.Write{{Table: "resource_bindings", ID: "binding", ExpectVersion: 1,
+		Values: map[string]any{"metadata": []byte(`{"repository":"shop/cart"}`)}}}})
+	binding, _ := f.storedRow(t, scope, "resource_bindings", "binding")
+	fence := store.CodingFence{ThreadID: testTask, Binding: binding, Pin: coding.Pin{
+		RepositoryResourceID: "repo", RepositoryBindingVersion: 2, Repository: "shop/cart",
+		TargetRef: "refs/heads/main", BaseCommit: strings.Repeat("a", 40),
+		WorkRef: "refs/heads/work/" + string(testTask), WorkRefUnborn: true,
+	}}
+	var bind, adopt store.Unit
+	if err := fence.Bind(&bind); err != nil {
+		t.Fatal(err)
+	}
+	commit(bind)
+	if err := fence.Adopt(&adopt, 1, "alice", strings.Repeat("1", 40), testNow); err != nil {
+		t.Fatal(err)
+	}
+	commit(adopt)
+	before, err := f.thread.Get(ctx, scope, testTask)
+	if err != nil || before.WorkRevision != 1 {
+		t.Fatalf("adopted pin: %+v %v", before, err)
+	}
+	if _, err := f.thread.Edit(ctx, thread.EditUnit{
+		Owner: scope, ThreadID: testTask, Kind: thread.EditContent, ExpectedContentVersion: 1,
+		Title: "Edited", Metadata: map[string]string{"work_commit": strings.Repeat("2", 40)},
+		Receipt: f.receipt("thread.edit", "edit", contentHashA),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.startTask(t, scope, testTask, 2, testExecution)
+	f.succeed(t, scope, testExecution)
+	if _, err := f.thread.Apply(ctx, thread.ProgressUnit{Owner: scope, ThreadID: testTask, ExecutionID: testExecution,
+		ExpectedLifecycleVersion: 3, At: testNow}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := f.thread.Get(ctx, scope, testTask)
+	if err != nil || after.Title != "Edited" || after.WriterExecutionID != "" || after.CurrentExecution != testExecution ||
+		!reflect.DeepEqual(before.Pin, after.Pin) {
+		t.Fatalf("current execution overwrote the adopted pin: %+v %v", after, err)
+	}
 }
 
 func TestTaskProgressRefusesNonCurrentExecution(t *testing.T) {

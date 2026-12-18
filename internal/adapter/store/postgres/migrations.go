@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/optimiware/kodema/internal/control/store"
@@ -63,7 +64,70 @@ func buildMigrations() []Migration {
 		{Name: "0018_trigger_pending.sql", SQL: triggerPendingMigration},
 		{Name: "0019_budget_attribution.sql", SQL: "ALTER TABLE model_usage ADD COLUMN budget_charge JSONB;\nALTER TABLE budget_reservations ADD COLUMN budget_basis JSONB;\n"},
 		{Name: "0020_verified_request.sql", SQL: "ALTER TABLE verifications ADD COLUMN matched_request_id TEXT;\n"},
+		{Name: "0021_thread_continuity.sql", SQL: renderThreadContinuityMigration()},
 	}
+}
+
+// Keep the additive inventory explicit in both directions. No historical
+// renderer may see the new columns, checks or the reverse producer FKs.
+func continuityColumn(table, name string) bool {
+	switch table {
+	case "projects":
+		switch name {
+		case "coding_defaults_version", "default_coding_pipeline_id", "default_repository_resource_id",
+			"default_target_ref", "default_agent_service_id":
+			return true
+		}
+	case "threads":
+		switch name {
+		case "repository_binding_version", "repository", "target_ref", "base_commit", "work_ref_unborn",
+			"work_revision", "work_commit", "work_origin", "work_actor_kind", "work_actor_id", "work_at",
+			"work_execution_id", "work_action_name":
+			return true
+		}
+	}
+	return false
+}
+
+func continuityCheck(check store.Check) bool {
+	return check.Name == "projects_coding_defaults" || check.Name == "threads_coding_binding" || check.Name == "threads_coding_revision"
+}
+
+func renderThreadContinuityMigration() string {
+	var b strings.Builder
+	for _, table := range store.SchemaDesign().Tables {
+		for _, col := range table.Columns {
+			if continuityColumn(table.Name, col.Name) {
+				fmt.Fprintf(&b, "ALTER TABLE %s ADD COLUMN %s;\n", table.Name, renderColumnDefinition(table, col))
+			}
+		}
+		for _, check := range table.Checks {
+			if continuityCheck(check) {
+				fmt.Fprintf(&b, "ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s);\n", table.Name, check.Name, check.Expression)
+			}
+		}
+	}
+	b.WriteString(`ALTER TABLE executions ADD CONSTRAINT executions_scope_thread_id UNIQUE (tenant_id, project_id, thread_id, id);
+ALTER TABLE threads ADD CONSTRAINT threads_work_execution FOREIGN KEY (tenant_id, project_id, id, work_execution_id) REFERENCES executions (tenant_id, project_id, thread_id, id);
+ALTER TABLE threads ADD CONSTRAINT threads_work_action FOREIGN KEY (work_execution_id, work_action_name) REFERENCES actions (execution_id, name);
+CREATE UNIQUE INDEX threads_managed_ref ON threads (tenant_id, project_id, repository_resource_id, work_ref) WHERE base_commit IS NOT NULL;
+CREATE FUNCTION kodema_preserve_thread_binding() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+  IF OLD.base_commit IS NOT NULL AND
+     (OLD.repository_resource_id, OLD.repository_binding_version, OLD.repository, OLD.target_ref, OLD.base_commit)
+     IS DISTINCT FROM
+     (NEW.repository_resource_id, NEW.repository_binding_version, NEW.repository, NEW.target_ref, NEW.base_commit) THEN
+    RAISE EXCEPTION 'immutable coding binding' USING ERRCODE = '23514';
+  END IF;
+  IF OLD.base_commit IS NULL AND NEW.base_commit IS NOT NULL AND
+     (OLD.topic_kind IS NOT NULL OR OLD.repository_resource_id IS NOT NULL OR OLD.work_ref IS NOT NULL OR OLD.summary_ref IS NOT NULL) THEN
+    RAISE EXCEPTION 'legacy thread cannot be bound' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER threads_preserve_binding BEFORE UPDATE OF repository_resource_id, repository_binding_version, repository, target_ref, base_commit
+ON threads FOR EACH ROW EXECUTE FUNCTION kodema_preserve_thread_binding();
+`)
+	return b.String()
 }
 
 const triggerPendingMigration = `ALTER TABLE events ADD COLUMN trigger_due BIGINT NOT NULL DEFAULT 0;
@@ -100,6 +164,9 @@ func baselineSchemaDesign() store.Schema {
 		tables = append(tables, table)
 	}
 	for index := range tables {
+		table := &tables[index]
+		table.Columns = slices.DeleteFunc(table.Columns, func(c store.Column) bool { return continuityColumn(table.Name, c.Name) })
+		table.Checks = slices.DeleteFunc(table.Checks, continuityCheck)
 		switch tables[index].Name {
 		case "events":
 			tables[index].Columns = tables[index].Columns[:len(tables[index].Columns)-2]
@@ -163,6 +230,7 @@ func baselineSchemaDesign() store.Schema {
 			}
 			tables[index].Columns = cols
 		case "executions":
+			table.Unique = slices.DeleteFunc(table.Unique, func(u store.UniqueConstraint) bool { return u.Name == "executions_scope_thread_id" })
 			cols := make([]store.Column, len(tables[index].Columns))
 			copy(cols, tables[index].Columns)
 			for ci := range cols {
@@ -208,7 +276,7 @@ func baselineSchemaDesign() store.Schema {
 			tables[index].Columns = columns
 			fks := make([]store.ForeignKey, 0, len(tables[index].ForeignKeys))
 			for _, fk := range tables[index].ForeignKeys {
-				if fk.Name == "threads_parent" {
+				if fk.Name == "threads_parent" || fk.Name == "threads_work_execution" || fk.Name == "threads_work_action" {
 					continue
 				}
 				switch fk.Name {
@@ -245,7 +313,7 @@ func baselineSchemaDesign() store.Schema {
 			tables[index].Checks = checks
 			indexes := make([]store.Index, 0, len(tables[index].Indexes))
 			for _, idx := range tables[index].Indexes {
-				if idx.Name == "threads_scope_parent" || idx.Name == "threads_open_topic" {
+				if idx.Name == "threads_scope_parent" || idx.Name == "threads_open_topic" || idx.Name == "threads_managed_ref" {
 					continue
 				}
 				if idx.Name == "threads_scope_state" {

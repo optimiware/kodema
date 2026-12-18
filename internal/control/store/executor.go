@@ -141,6 +141,14 @@ func ValidateWrite(write Write) error {
 	if write.Insert && write.Delete {
 		return fault.New(fault.InvalidInput, "a write cannot be both an insert and a delete")
 	}
+	if err := validateCodingWrite(write); err != nil {
+		return err
+	}
+	// A complete coding-defaults replacement uses only its own CAS. Rename
+	// continues to compare and increment the ordinary project version.
+	if write.coding && write.Table == "projects" {
+		hasVersion = false
+	}
 	if write.Table == KVObjectsTable && !write.Insert {
 		return fault.New(fault.InvalidInput, "kv_objects is write-once immutable and does not allow updates or deletes")
 	}
@@ -379,6 +387,9 @@ type Write struct {
 	// strictly after the transaction clock before the write applies. A nil guard
 	// performs no deadline check; a failed guard is deadline_expired.
 	Deadline *DeadlineGuard
+	// Only the narrow continuity builders may supply authoritative columns.
+	// This is a shape restriction, not a grant of caller authority.
+	coding bool
 }
 
 // Row is one scoped row read through the seam. Values holds the adapter-decoded

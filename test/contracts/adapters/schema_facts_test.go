@@ -4,10 +4,12 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/secret"
 	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
 )
 
@@ -24,34 +26,57 @@ func TestSchemaPersistsDomainFacts(t *testing.T) {
 	schema := store.SchemaDesign()
 
 	recordMappings := map[string][]columnRef{
-		"thread.Thread.ID":                   {{"threads", "id"}},
-		"thread.Thread.ParentID":             {{"threads", "parent_id"}},
-		"thread.Thread.Scope":                {{"threads", "tenant_id"}, {"threads", "project_id"}},
-		"thread.Thread.Title":                {{"threads", "title"}},
-		"thread.Thread.Description":          {{"threads", "description"}},
-		"thread.Thread.Metadata":             {{"threads", "metadata"}},
-		"thread.Thread.Messages":             {{"thread_messages", "thread_id"}, {"thread_messages", "author_id"}, {"thread_messages", "at"}, {"thread_messages", "body"}, {"thread_messages", "refs"}},
-		"thread.Thread.ContentVersion":       {{"threads", "content_version"}},
-		"thread.Thread.LifecycleVersion":     {{"threads", "lifecycle_version"}},
-		"thread.Thread.State":                {{"threads", "state"}},
-		"thread.Thread.SelectedPipeline":     {{"threads", "pipeline_id"}},
-		"thread.Thread.Inputs":               {{"threads", "inputs"}},
-		"thread.Thread.Initiator":            {{"threads", "initiator_id"}},
-		"thread.Thread.ExecutionHistory":     {{"threads", "execution_history"}},
-		"thread.Thread.CurrentExecution":     {{"threads", "current_execution_id"}},
-		"thread.Thread.WriterExecutionID":    {{"threads", "writer_execution_id"}},
-		"thread.Thread.SettledAt":            {{"threads", "settled_at"}},
-		"thread.Thread.SettledReason":        {{"threads", "settled_reason"}},
-		"thread.Thread.LastActivityAt":       {{"threads", "last_activity_at"}},
-		"thread.Thread.PurgedAt":             {{"threads", "purged_at"}},
-		"thread.Thread.TopicKind":            {{"threads", "topic_kind"}},
-		"thread.Thread.TopicKey":             {{"threads", "topic_key"}},
-		"thread.Thread.RepositoryResourceID": {{"threads", "repository_resource_id"}},
-		"thread.Thread.WorkRef":              {{"threads", "work_ref"}},
-		"thread.Thread.PlanRef":              {{"threads", "plan_ref"}},
-		"thread.Thread.PlanRevision":         {{"threads", "plan_revision"}},
-		"thread.Thread.SummaryRef":           {{"threads", "summary_ref"}},
-		"thread.Thread.Question":             {{"threads", "question_id"}, {"threads", "question_body"}, {"threads", "question_assignment"}, {"threads", "question_references"}, {"threads", "question_version"}, {"threads", "question_asked_by"}, {"threads", "question_at"}, {"threads", "question_selection"}},
+		"thread.Thread.ID":                                   {{"threads", "id"}},
+		"thread.Thread.ParentID":                             {{"threads", "parent_id"}},
+		"thread.Thread.Scope":                                {{"threads", "tenant_id"}, {"threads", "project_id"}},
+		"thread.Thread.Title":                                {{"threads", "title"}},
+		"thread.Thread.Description":                          {{"threads", "description"}},
+		"thread.Thread.Metadata":                             {{"threads", "metadata"}},
+		"thread.Thread.Messages":                             {{"thread_messages", "thread_id"}, {"thread_messages", "author_id"}, {"thread_messages", "at"}, {"thread_messages", "body"}, {"thread_messages", "refs"}},
+		"thread.Thread.ContentVersion":                       {{"threads", "content_version"}},
+		"thread.Thread.LifecycleVersion":                     {{"threads", "lifecycle_version"}},
+		"thread.Thread.State":                                {{"threads", "state"}},
+		"thread.Thread.SelectedPipeline":                     {{"threads", "pipeline_id"}},
+		"thread.Thread.Inputs":                               {{"threads", "inputs"}},
+		"thread.Thread.Initiator":                            {{"threads", "initiator_id"}},
+		"thread.Thread.ExecutionHistory":                     {{"threads", "execution_history"}},
+		"thread.Thread.CurrentExecution":                     {{"threads", "current_execution_id"}},
+		"thread.Thread.WriterExecutionID":                    {{"threads", "writer_execution_id"}},
+		"thread.Thread.SettledAt":                            {{"threads", "settled_at"}},
+		"thread.Thread.SettledReason":                        {{"threads", "settled_reason"}},
+		"thread.Thread.LastActivityAt":                       {{"threads", "last_activity_at"}},
+		"thread.Thread.PurgedAt":                             {{"threads", "purged_at"}},
+		"thread.Thread.TopicKind":                            {{"threads", "topic_kind"}},
+		"thread.Thread.TopicKey":                             {{"threads", "topic_key"}},
+		"thread.Thread.Pin":                                  {{"threads", "base_commit"}},
+		"coding.Pin.RepositoryResourceID":                    {{"threads", "repository_resource_id"}},
+		"coding.Pin.RepositoryBindingVersion":                {{"threads", "repository_binding_version"}},
+		"coding.Pin.Repository":                              {{"threads", "repository"}},
+		"coding.Pin.TargetRef":                               {{"threads", "target_ref"}},
+		"coding.Pin.BaseCommit":                              {{"threads", "base_commit"}},
+		"coding.Pin.WorkRef":                                 {{"threads", "work_ref"}},
+		"coding.Pin.WorkRefUnborn":                           {{"threads", "work_ref_unborn"}},
+		"coding.Pin.WorkCommit":                              {{"threads", "work_commit"}},
+		"coding.Pin.WorkRevision":                            {{"threads", "work_revision"}},
+		"coding.Pin.WorkOrigin":                              {{"threads", "work_origin"}},
+		"coding.Pin.WorkActor":                               {{"threads", "work_actor_kind"}, {"threads", "work_actor_id"}},
+		"coding.Pin.WorkAt":                                  {{"threads", "work_at"}},
+		"coding.Pin.WorkExecutionID":                         {{"threads", "work_execution_id"}},
+		"coding.Pin.WorkActionName":                          {{"threads", "work_action_name"}},
+		"coding.Pin.PlanRef":                                 {{"threads", "plan_ref"}},
+		"coding.Pin.PlanRevision":                            {{"threads", "plan_revision"}},
+		"coding.Pin.SummaryRef":                              {{"threads", "summary_ref"}},
+		"tenancy.Project.ID":                                 {{"projects", "id"}},
+		"tenancy.Project.TenantID":                           {{"projects", "tenant_id"}},
+		"tenancy.Project.Name":                               {{"projects", "name"}},
+		"tenancy.Project.Version":                            {{"projects", "version"}},
+		"tenancy.Project.CodingDefaultsVersion":              {{"projects", "coding_defaults_version"}},
+		"tenancy.Project.CodingDefaults":                     {{"projects", "default_coding_pipeline_id"}},
+		"tenancy.CodingDefaults.DefaultCodingPipelineID":     {{"projects", "default_coding_pipeline_id"}},
+		"tenancy.CodingDefaults.DefaultRepositoryResourceID": {{"projects", "default_repository_resource_id"}},
+		"tenancy.CodingDefaults.DefaultTargetRef":            {{"projects", "default_target_ref"}},
+		"tenancy.CodingDefaults.DefaultAgentServiceID":       {{"projects", "default_agent_service_id"}},
+		"thread.Thread.Question":                             {{"threads", "question_id"}, {"threads", "question_body"}, {"threads", "question_assignment"}, {"threads", "question_references"}, {"threads", "question_version"}, {"threads", "question_asked_by"}, {"threads", "question_at"}, {"threads", "question_selection"}},
 
 		"thread.Question.ID":              {{"threads", "question_id"}},
 		"thread.Thread.ThreadArchiveRefs": {{"threads", "thread_archive_refs"}},
@@ -102,6 +127,9 @@ func TestSchemaPersistsDomainFacts(t *testing.T) {
 		value any
 	}{
 		{"thread.Thread", thread.Thread{}},
+		{"coding.Pin", coding.Pin{}},
+		{"tenancy.Project", tenancy.Project{}},
+		{"tenancy.CodingDefaults", tenancy.CodingDefaults{}},
 		{"thread.Question", thread.Question{}},
 		{"receipt.Record", receipt.Record{}},
 		{"event.Envelope", event.Envelope{}},
