@@ -11,6 +11,40 @@ import {
   type ExecutionWorkOrder,
 } from "../src/index.js";
 
+it("uses the independent coding defaults version across read, replace and clear", async () => {
+  const path = "/api/v1/projects/{project}/coding-defaults";
+  const params = { path: { project: "shop" } };
+  const calls: unknown[] = [];
+  const client = new KodemaClient({
+    baseUrl: "https://kodema.example",
+    fetch: async (input, init) => {
+      const request = new Request(input, init);
+      assert.equal(new URL(request.url).pathname, "/api/v1/projects/shop/coding-defaults");
+      calls.push([request.method, request.body ? await request.json() : null]);
+      return Response.json({
+        operation: `project.coding_defaults.${["read", "set", "clear"][calls.length - 1]}`,
+        body: { project_id: "shop", coding_defaults_version: calls.length },
+      });
+    },
+  });
+  const initial = await client.get(path, { params });
+  const set = {
+    expected_version: initial.coding_defaults_version,
+    idempotency_key: "replace",
+    input: { coding_defaults: { default_coding_pipeline_id: "service" } },
+  };
+  const configured = await client.put(path, { params, body: set });
+  const clear = {
+    expected_version: configured.coding_defaults_version,
+    idempotency_key: "clear",
+    input: {},
+  };
+  const cleared = await client.delete(path, { params, body: clear });
+  assert.equal(cleared.coding_defaults_version, 3);
+  assert.equal(cleared.coding_defaults, undefined);
+  assert.deepEqual(calls, [["GET", null], ["PUT", set], ["DELETE", clear]]);
+});
+
 it("round-trips explicit zero, false, empty and omitted guards without changing the key", async () => {
   const calls: { url: string; body: unknown }[] = [];
   const client = new KodemaClient({

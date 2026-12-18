@@ -18,8 +18,8 @@ import (
 func TestEveryRegistryOperationHasARealBinding(t *testing.T) {
 	h := newHarness(t)
 	operations := authorize.Operations()
-	if len(operations) != 74 {
-		t.Fatalf("registry operations = %d; want 74", len(operations))
+	if len(operations) != 77 {
+		t.Fatalf("registry operations = %d; want 77", len(operations))
 	}
 	if len(h.bindingsTable) != len(operations) {
 		t.Fatalf("bindings = %d; want %d", len(h.bindingsTable), len(operations))

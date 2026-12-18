@@ -187,6 +187,9 @@ var wantRoutes = []wantRoute{
 	{"project.create", api.MethodPost, "/api/v1/tenants/{tenant}/projects"},
 	{"project.update", api.MethodPatch, "/api/v1/projects/{project}"},
 	{"project.list", api.MethodGet, "/api/v1/tenants/{tenant}/projects"},
+	{"project.coding_defaults.read", api.MethodGet, "/api/v1/projects/{project}/coding-defaults"},
+	{"project.coding_defaults.set", api.MethodPut, "/api/v1/projects/{project}/coding-defaults"},
+	{"project.coding_defaults.clear", api.MethodDelete, "/api/v1/projects/{project}/coding-defaults"},
 	{"membership.grant", api.MethodPut, "/api/v1/projects/{project}/memberships/{principal}"},
 	{"membership.revoke", api.MethodDelete, "/api/v1/projects/{project}/memberships/{principal}"},
 	{"membership.list", api.MethodGet, "/api/v1/projects/{project}/memberships"},
@@ -291,8 +294,8 @@ var fixedRoutes = []fixedRoute{
 // invented operation, and the registry schema names.
 func TestRouteInventoryAndOperationParity(t *testing.T) {
 	operations := authorize.Operations()
-	if len(operations) != 74 {
-		t.Fatalf("the operation registry has %d operations; the public contract pins 74", len(operations))
+	if len(operations) != 77 {
+		t.Fatalf("the operation registry has %d operations; the public contract pins 77", len(operations))
 	}
 	if len(wantRoutes) != len(operations) {
 		t.Fatalf("pinned route table has %d rows; the registry has %d operations", len(wantRoutes), len(operations))

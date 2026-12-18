@@ -329,6 +329,172 @@ func TestCodingContinuityPostgreSQL(t *testing.T) {
 	continuity.Run(t, storepg.New(runtime))
 }
 
+func TestCodingDefaultsPostgreSQL(t *testing.T) {
+	shard := migratedShard(t)
+	runtime := shard.Runtime(4)
+	defer runtime.Close()
+	pgtest.RequireNonOwnerSession(t, t.Context(), runtime, "kodema_runtime")
+	continuity.RunDefaults(t, storepg.New(runtime))
+}
+
+// An ordinary writer holds membership before its receipt FK asks for KEY
+// SHARE on the project. A defaults write or a first Build must be able to
+// wait for membership without blocking that FK and forming a deadlock.
+func TestCodingDefaultsMembershipRacePostgreSQL(t *testing.T) {
+	shard := migratedShard(t)
+	runtime := shard.Runtime(4)
+	defer runtime.Close()
+	ctx := t.Context()
+	pgtest.RequireNonOwnerSession(t, ctx, runtime, "kodema_runtime")
+	db := storepg.New(runtime)
+	for _, name := range []string{"defaults", "sole", "named"} {
+		t.Run(name, func(t *testing.T) {
+			scope := pgtest.Scope("tenant-"+name, "shop-"+name)
+			shard.SeedScope(ctx, string(scope.TenantID), string(scope.ProjectID))
+			shard.SeedMembership(ctx, scope, "member-"+name, "alice", 1, "admin")
+			shard.SeedService(ctx, scope, "git-"+name, "git", "viewer")
+			shard.SeedResource(ctx, scope, "repo-"+name)
+			shard.SeedBinding(ctx, scope, "binding-"+name, "repo-"+name, "git-"+name)
+			member := store.Lock{Table: "memberships", IDs: []string{"member-" + name}, ExpectVersion: 1}
+			ordinary, err := db.Begin(ctx, scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ordinary.Rollback(ctx)
+			if err := storepg.LockRows(ctx, ordinary, scope, []store.Lock{member}); err != nil {
+				t.Fatal(err)
+			}
+			u := store.Unit{Locks: []store.Lock{member}}
+			if err := u.ReplaceCodingDefaults(scope.ProjectID, 1, nil); err != nil {
+				t.Fatal(err)
+			}
+			if name != "defaults" {
+				parent := store.Lock{Table: "projects", IDs: []string{string(scope.ProjectID)}, ExpectBindingCount: 1}
+				if name == "named" {
+					parent.Table, parent.IDs = "resources", []string{"repo-" + name}
+				}
+				u.Locks = append(u.Locks, parent)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := db.Execute(ctx, scope, u)
+				done <- err
+			}()
+			waitForBlockedMembershipWriter(t, shard)
+			_, err = ordinary.Exec(ctx, store.Statement{
+				SQL: `INSERT INTO receipts (id,tenant_id,project_id,principal_id,operation,caller_key,content_sha256,result,completed_at,created_at)
+					VALUES ($1,$2,$3,'alice','thread.comment','key',$4,$5,now(),now())`,
+				Args: []any{"receipt-" + name, string(scope.TenantID), string(scope.ProjectID), make([]byte, 32), []byte(`{}`)},
+			})
+			if err != nil {
+				t.Fatalf("ordinary writer could not acquire project FK: %v", err)
+			}
+			if err := ordinary.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("concurrent defaults unit: %v", err)
+			}
+		})
+	}
+}
+
+// TestCodingDefaultsBindingRacePostgreSQL proves that the FK parent guard
+// serializes selection against a registration that was not in the scan. Use
+// separate runtime sessions and observe the lock wait before choosing a winner.
+func TestCodingDefaultsBindingRacePostgreSQL(t *testing.T) {
+	shard := migratedShard(t)
+	runtime := shard.Runtime(4)
+	defer runtime.Close()
+	ctx := t.Context()
+	pgtest.RequireNonOwnerSession(t, ctx, runtime, "kodema_runtime")
+	db := storepg.New(runtime)
+	for _, parent := range []string{"projects", "resources"} {
+		for _, selectionFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/selection-first=%t", parent, selectionFirst), func(t *testing.T) {
+				key := fmt.Sprintf("%s-%t", parent, selectionFirst)
+				scope := pgtest.Scope("tenant-"+key, "shop-"+key)
+				shard.SeedScope(ctx, string(scope.TenantID), string(scope.ProjectID))
+				shard.SeedResource(ctx, scope, "git-"+key)
+				shard.SeedService(ctx, scope, "first-"+key, "first", "viewer")
+				shard.SeedService(ctx, scope, "second-"+key, "second", "viewer")
+				shard.SeedBinding(ctx, scope, "old-"+key, "git-"+key, "first-"+key)
+				parentID := string(scope.ProjectID)
+				if parent == "resources" {
+					parentID = "git-" + key
+				}
+				locks := []store.Lock{
+					{Table: parent, IDs: []string{parentID}, ExpectBindingCount: 1},
+					{Table: "resource_bindings", IDs: []string{"old-" + key}, ExpectVersion: 1},
+				}
+				insert := store.Statement{
+					SQL: `INSERT INTO resource_bindings (id,tenant_id,project_id,resource_id,service_id,origins,operations,reportable_events,metadata,version,created_at)
+						VALUES ($1,$2,$3,$4,$5,'[]','["git.read","git.ref.update"]','["git.ref.updated"]','{"repository":"shop/web"}',1,now())`,
+					Args: []any{"new-" + key, string(scope.TenantID), string(scope.ProjectID), "git-" + key, "second-" + key},
+				}
+				first, err := db.BeginReadCommitted(ctx, scope)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer first.Rollback(ctx)
+				if selectionFirst {
+					err = storepg.LockRows(ctx, first, scope, locks)
+				} else {
+					_, err = first.Exec(ctx, insert)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				done := make(chan error, 1)
+				go func() {
+					if !selectionFirst {
+						_, err := db.Execute(ctx, scope, store.Unit{Locks: locks})
+						done <- err
+						return
+					}
+					tx, err := db.Begin(ctx, scope)
+					if err == nil {
+						defer tx.Rollback(ctx)
+						if _, err = tx.Exec(ctx, insert); err == nil {
+							err = tx.Commit(ctx)
+						}
+					}
+					done <- err
+				}()
+				barrier, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				for {
+					waiting, err := pgtest.ScalarInt(barrier, shard.Admin(), `SELECT count(*) FROM pg_stat_activity
+						WHERE datname = current_database() AND wait_event_type = 'Lock' AND state = 'active'
+						AND (query LIKE 'INSERT INTO resource_bindings %' OR query LIKE 'SELECT id FROM % FOR UPDATE')`)
+					if err != nil {
+						t.Fatalf("registration did not serialize on %s: %v", parent, err)
+					}
+					if waiting == 1 {
+						break
+					}
+					select {
+					case early := <-done:
+						t.Fatalf("second transaction completed without waiting: %v", early)
+					default:
+					}
+				}
+				if err := first.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				err = <-done
+				if selectionFirst {
+					if err != nil {
+						t.Fatal(err)
+					}
+				} else if class, _ := fault.ClassOf(err); class != fault.VersionConflict {
+					t.Fatalf("guard did not observe the new binding after waiting: %v", err)
+				}
+			})
+		}
+	}
+}
+
 func TestCodingBindingIdentityPostgreSQL(t *testing.T) {
 	shard := migratedShard(t)
 	runtime := shard.Runtime(4)

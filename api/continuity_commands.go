@@ -2,8 +2,8 @@ package api
 
 import "strings"
 
-// Reserved operation names. Route owners register these together with
-// authorization and handlers. All mutations require an idempotency key.
+// All mutations require an idempotency key. Repair names remain reserved
+// until their authorization and handlers are registered.
 const (
 	OperationCodingDefaultsRead  = "project.coding_defaults.read"
 	OperationCodingDefaultsSet   = "project.coding_defaults.set"

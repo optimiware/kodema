@@ -5,7 +5,7 @@ import (
 	"github.com/optimiware/kodema/internal/fault"
 )
 
-// This file is the declared operation registry: 66 operations in 13 families.
+// This file is the declared operation registry.
 // Schema names follow one convention so REST/MCP parity checks can enumerate
 // the registry without a second table:
 //
@@ -130,6 +130,17 @@ var registry = []Operation{
 		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer, tenancy.RoleReviewer, tenancy.RoleOperator, tenancy.RoleViewer},
 		[]tenancy.Role{tenancy.RoleEngineer, tenancy.RoleReviewer, tenancy.RoleOperator, tenancy.RoleViewer}, ExecNone,
 		[]AuthorityCheck{CheckMembership}, ReceiptNone, readErrors()),
+	// Defaults are project configuration. Project Admin does not confer
+	// tenant-scoped project.update, and choosing a producer is not agent.invoke.
+	withAnyEnabledService(operation("project.coding_defaults.read", FamilyTenancy, ScopeProject,
+		allHumanRoles(), nil, ExecNone,
+		[]AuthorityCheck{CheckMembership}, ReceiptNone, readErrors())),
+	operation("project.coding_defaults.set", FamilyTenancy, ScopeProject,
+		[]tenancy.Role{tenancy.RoleAdmin}, nil, ExecNone,
+		[]AuthorityCheck{CheckMembership}, ReceiptRequired, receiptErrors()),
+	operation("project.coding_defaults.clear", FamilyTenancy, ScopeProject,
+		[]tenancy.Role{tenancy.RoleAdmin}, nil, ExecNone,
+		[]AuthorityCheck{CheckMembership}, ReceiptRequired, receiptErrors()),
 	operation("membership.grant", FamilyTenancy, ScopeTenant,
 		[]tenancy.Role{tenancy.RoleAdmin}, nil, ExecNone,
 		[]AuthorityCheck{CheckMembership}, ReceiptRequired, receiptErrors()),

@@ -35,6 +35,10 @@ func (a *Adapter) ReadMembership(ctx context.Context, scope tenancy.Scope, princ
 // project rows, so neither query can observe a row outside the requested
 // scope. The canonical row order makes a duplicate row deterministic.
 func (a *Adapter) readMembershipRows(ctx context.Context, scope tenancy.Scope, principal id.PrincipalID) (authorize.MembershipRows, error) {
+	return a.observeMembershipRows(ctx, scope, principal, nil)
+}
+
+func (a *Adapter) observeMembershipRows(ctx context.Context, scope tenancy.Scope, principal id.PrincipalID, roles map[string][]byte) (authorize.MembershipRows, error) {
 	rows := authorize.MembershipRows{}
 	tenantRow, tenantWide, found, err := a.membershipRowInScope(ctx, tenancy.Scope{TenantID: scope.TenantID}, principal)
 	if err != nil {
@@ -42,6 +46,9 @@ func (a *Adapter) readMembershipRows(ctx context.Context, scope tenancy.Scope, p
 	}
 	if found {
 		rows.TenantWide = authorize.MembershipRow{RowID: mustRowID(tenantRow), Membership: &tenantWide}
+		if roles != nil {
+			roles[rows.TenantWide.RowID] = tenantRow.Values["roles"].([]byte)
+		}
 	}
 	if !scope.ProjectScoped() {
 		return rows, nil
@@ -52,6 +59,9 @@ func (a *Adapter) readMembershipRows(ctx context.Context, scope tenancy.Scope, p
 	}
 	if found {
 		rows.Project = authorize.MembershipRow{RowID: mustRowID(projectRow), Membership: &project}
+		if roles != nil {
+			roles[rows.Project.RowID] = projectRow.Values["roles"].([]byte)
+		}
 	}
 	return rows, nil
 }
