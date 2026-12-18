@@ -1,10 +1,15 @@
 package work_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/adapter/store/units/work"
+	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/turn"
 	"github.com/optimiware/kodema/internal/fault"
 )
@@ -52,9 +57,15 @@ func TestLegacyTurnClaimSupplementAndPlanSelection(t *testing.T) {
 		!*selected.Result.PlanSelected || selected.Result.PlanRef != key || selected.Result.PlanRevision != 1 {
 		t.Fatalf("selection = %+v / %v", selected.Result, err)
 	}
-	other, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.revBot, Scope: e.scope, TurnID: turn.TurnID(res.Turns[1].TurnID)})
+	other, err := e.svc.Claim(ctx, turn.ClaimCommand{
+		Actor: e.revBot, Scope: e.scope, TurnID: turn.TurnID(res.Turns[1].TurnID),
+		PinnedContext: &turn.PinnedContext{WorkCommit: "safe", PlanRef: key, PlanRevision: 1},
+	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if p := other.Turn.PinnedContext; p.PlanRevision != 0 || p.PlanRef != "" || p.WorkCommit != "safe" {
+		t.Fatalf("first claim replaced the observed plan fence: %+v", p)
 	}
 	proposal.Actor, proposal.TurnID = e.revBot, other.Turn.ID
 	proposal.Attempt, proposal.ClaimToken = other.Turn.Attempt, other.ClaimToken
@@ -68,6 +79,60 @@ func TestLegacyTurnClaimSupplementAndPlanSelection(t *testing.T) {
 	meta, err := e.turnStore.GetThreadMeta(ctx, e.scope, e.threadID)
 	if err != nil || meta.PlanRevision != 1 || meta.PlanRef != key {
 		t.Fatalf("plan changed: %+v / %v", meta, err)
+	}
+}
+
+type failingTurnRead struct {
+	store.Executor
+	target string
+}
+
+func (f failingTurnRead) Read(ctx context.Context, scope tenancy.Scope, table, key string) (store.Row, error) {
+	if table == store.TurnsTable && key == f.target {
+		return store.Row{}, fault.New(fault.DependencyUnavailable, "transient read error")
+	}
+	return f.Executor.Read(ctx, scope, table, key)
+}
+
+func TestTurnDeliveryRetriesAllAgentsAfterTransientReadFailure(t *testing.T) {
+	e := newTurnTestEnv(t)
+	ctx := t.Context()
+	res, err := e.svc.AdmitFrame(ctx, turn.AdmitFrameCommand{
+		Actor: e.alice, Scope: e.scope, ThreadID: e.threadID,
+		Frame: thread.Frame{ID: "retry", TS: e.clock.Now(), Kind: thread.KindChat, Author: "human/alice",
+			Body: "hello", Mentions: []string{"service/coder", "service/reviewer-bot"}},
+	})
+	if err != nil || len(res.Turns) != 2 {
+		t.Fatalf("admission: %+v / %v", res, err)
+	}
+	ids := []turn.TurnID{turn.TurnID(res.Turns[0].TurnID), turn.TurnID(res.Turns[1].TurnID)}
+	adapter, err := work.NewTurns(failingTurnRead{e.mem, res.Turns[1].TurnID}, e.mem, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = adapter.CommitMarkDelivered(ctx, turn.MarkDeliveredUnit{
+		Scope: e.scope, ThreadID: e.threadID, DeliveryID: res.DeliveryID, FrameID: res.FrameID,
+		Kind: turn.DeliveryKindInput, TurnIDs: ids, BrokerSeq: 1, At: e.clock.Now(),
+	})
+	if class, _ := fault.ClassOf(err); class != fault.DependencyUnavailable {
+		t.Fatalf("transient read failure was swallowed: %v", err)
+	}
+	d, ok, err := e.turnStore.GetDeliveryByFrame(ctx, e.scope, e.threadID, res.FrameID)
+	if err != nil || !ok || d.State != turn.DeliveryStatePending || d.Payload == nil {
+		t.Fatalf("lost pending delivery: %+v / %v", d, err)
+	}
+	for _, confirmed := range []bool{false, true} {
+		if confirmed {
+			if err := e.svc.MarkDelivered(ctx, d, 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, tid := range ids {
+			tr, err := e.svc.Read(ctx, e.scope, tid)
+			if err != nil || tr.InputConfirmed != confirmed {
+				t.Fatalf("turn %s confirmation=%v, want %v: %v", tid, tr.InputConfirmed, confirmed, err)
+			}
+		}
 	}
 }
 
@@ -92,5 +157,31 @@ func TestLegacyRepoFreeTurnAndDisplayOnlyPlan(t *testing.T) {
 	if err != nil || done.Result == nil || done.Result.PlanRef != "opaque-legacy-pointer" ||
 		done.Result.PlanSelected != nil || done.Result.PlanRevision != 0 {
 		t.Fatalf("display-only proposal: %+v / %v", done.Result, err)
+	}
+}
+
+func TestTurnHeartbeatAtExactLeaseBoundaryCannotRenew(t *testing.T) {
+	e := newTurnTestEnv(t)
+	ctx := t.Context()
+	res := e.admitAndConfirm(e.alice, "expiry", []string{"service/coder"}, "hello", nil)
+	claim, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: turn.TurnID(res.Turns[0].TurnID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := turn.HeartbeatUnit{
+		Scope: e.scope, TurnID: claim.Turn.ID, ExpectedAttempt: claim.Turn.Attempt, ServiceVersion: 1,
+		ExpectedClaimHash:  turn.HashClaimToken(claim.ClaimToken),
+		NextLeaseExpiresAt: claim.Turn.LeaseExpiresAt.Add(turn.DefaultLeaseDuration), At: e.clock.Now(),
+	}
+	// Advance the transaction clock to equality after preparing the unit,
+	// without updating the version, lease, claim proof or any other row.
+	e.clock.Advance(turn.DefaultLeaseDuration)
+	err = e.turnStore.CommitHeartbeat(ctx, unit)
+	if class, _ := fault.ClassOf(err); class != fault.DeadlineExpired {
+		t.Fatalf("renewal exactly at lease expiry: %v", err)
+	}
+	got, err := e.svc.Read(ctx, e.scope, claim.Turn.ID)
+	if err != nil || got.Version != claim.Turn.Version || !got.LeaseExpiresAt.Equal(e.clock.Now()) {
+		t.Fatalf("expired heartbeat altered the lease: %+v / %v", got, err)
 	}
 }

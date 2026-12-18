@@ -79,3 +79,38 @@ func TestTurnViewCodingPins(t *testing.T) {
 	p.WorkRef, p.WorkRefUnborn = "refs/heads/work/recovery.0123456789abcdef0123456789abcdef", true
 	check("reset", false, 0)
 }
+
+func TestTurnClaimStrictLegacyPatchRESTAndMCP(t *testing.T) {
+	rest := func(raw []byte) (any, error) {
+		return api.DecodeRESTRequest("turn.claim", raw, map[string]string{"turn": "t"})
+	}
+	mcp := func(raw []byte) (any, error) {
+		args, err := api.DecodeMCPOperationArguments("turn.claim", raw)
+		if err != nil {
+			return nil, err
+		}
+		return api.DecodeMCPOperationRequest("turn.claim", args.Input)
+	}
+	for name, decode := range map[string]func([]byte) (any, error){"REST": rest, "MCP": mcp} {
+		t.Run(name, func(t *testing.T) {
+			for _, raw := range []string{
+				`{"turn_id":"t","pinned_context":null}`,
+				`{"turn_id":"t","pinned_context":{},"PINNED_CONTEXT":null}`,
+				`{"turn_id":"t","pinned_context":{"repository":"ok","Repository":"wrong"}}`,
+				`{"turn_id":"t","pinned_context":{"plan_revision":null}}`,
+				`{"turn_id":"t","pinned_context":{"work_commit":"bad\u0000sha"}}`,
+				`{"turn_id":"t","pinned_context":{"checkout_commit":"untrusted"}}`,
+			} {
+				if _, err := decode([]byte(raw)); err == nil {
+					t.Errorf("accepted %s", raw)
+				}
+			}
+			for _, raw := range []string{`{"turn_id":"t"}`, `{"turn_id":"t","pinned_context":{}}`,
+				`{"turn_id":"t","pinned_context":{"work_commit":"legacy-sha","plan_revision":0}}`} {
+				if _, err := decode([]byte(raw)); err != nil {
+					t.Errorf("refused legacy request %s: %v", raw, err)
+				}
+			}
+		})
+	}
+}

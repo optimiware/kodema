@@ -98,7 +98,7 @@ func TestThreadDeliveryCoordinator_CrashRecoveryAndLostAckBeyondDedupeWindow(t *
 	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	clk := &mutableTestClock{now: now}
-	mem := memory.New()
+	mem := memory.NewWithClock(clk.Now)
 
 	if _, err := mem.Execute(ctx, tenancy.Scope{TenantID: "tenant-1"}, store.Unit{
 		Writes: []store.Write{
@@ -245,7 +245,7 @@ func TestLLMProxyTurnAttributionFencingBudgetsAndHeaderStripping(t *testing.T) {
 	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	clk := &mutableTestClock{now: now}
-	mem := memory.New()
+	mem := memory.NewWithClock(clk.Now)
 
 	if _, err := mem.Execute(ctx, tenancy.Scope{TenantID: "tenant-1"}, store.Unit{
 		Writes: []store.Write{
@@ -535,7 +535,7 @@ func newDeliveryTestRig(t *testing.T, extraScopes []tenancy.Scope, maxQueued, ma
 	allScopes := append([]tenancy.Scope{scope}, extraScopes...)
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	clk := &mutableTestClock{now: now}
-	mem := memory.New()
+	mem := memory.NewWithClock(clk.Now)
 
 	tenantWrites := []store.Write{
 		{Table: "tenants", ID: "tenant-1", Insert: true, Values: map[string]any{"name": "Acme", "version": int64(1), "derivation_key": []byte(`{"version":1}`), "created_at": now}},

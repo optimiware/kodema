@@ -1,10 +1,12 @@
 package turn
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/json/jsontext"
+	"io"
 	"strings"
 
 	"github.com/optimiware/kodema/api"
@@ -126,6 +128,18 @@ func DecodePin(turnID TurnID, threadID id.ThreadID, raw []byte) (PinnedContext, 
 	if !strings.HasPrefix(string(turnID), codingTurnPrefix) {
 		if v.CodingRevision != nil {
 			return PinnedContext{}, invalid
+		}
+		// The public legacy projection permits opaque strings. On disk,
+		// never collapse a null member into an absent field or retain NUL.
+		dec := jsontext.NewDecoder(bytes.NewReader(raw))
+		for {
+			tok, err := dec.ReadToken()
+			if err == io.EOF {
+				break
+			}
+			if err != nil || tok.Kind() == 'n' || tok.Kind() == '"' && strings.ContainsRune(tok.String(), 0) {
+				return PinnedContext{}, invalid
+			}
 		}
 		return p, nil
 	}

@@ -72,6 +72,20 @@ func TestStoredCodingPinCannotBecomeLegacyOrChangeCheckout(t *testing.T) {
 	}
 }
 
+func TestLegacyPinDecodeRejectsLossyFields(t *testing.T) {
+	for _, bad := range []string{`{"work_commit":null}`, `{"plan_revision":null}`, `{"repository":"bad\u0000path"}`,
+		`{"plan_ref":"a","plan_ref":"b"}`, `{"work_revision":0}`, `null`} {
+		if _, err := DecodePin("turn-old", "t1", []byte(bad)); err == nil {
+			t.Errorf("accepted legacy corruption: %s", bad)
+		}
+	}
+	for _, raw := range []string{`{}`, `{"work_commit":"legacy-sha","plan_ref":"opaque:null\\u0000"}`} {
+		if _, err := DecodePin("turn-old", "t1", []byte(raw)); err != nil {
+			t.Errorf("refused valid legacy pin %s: %v", raw, err)
+		}
+	}
+}
+
 func TestPlanRequiresBothObservedFences(t *testing.T) {
 	p := initialPin()
 	p.WorkCommit, p.WorkRevision, p.WorkRefUnborn = strings.Repeat("1", 40), 1, false

@@ -65,7 +65,7 @@ func newExplorePG(t *testing.T) *explorePG {
 	pgtest.RequireNonOwnerSession(t, ctx, runtime, "kodema_runtime")
 	e := &explorePG{
 		t: t, ctx: ctx, shard: shard, scope: scope, db: &hookedStore{Store: storepg.New(runtime)},
-		clock: &integrationClock{now: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)}, ids: &integrationIDs{},
+		clock: &integrationClock{now: time.Now().UTC().Truncate(time.Microsecond)}, ids: &integrationIDs{},
 		alice: identity.Principal{ID: "alice", Kind: identity.KindHuman, Scope: scope, Roles: []tenancy.Role{tenancy.RoleEngineer}, Enabled: true},
 	}
 	e.sql(`UPDATE services SET capabilities='["agent"]' WHERE id IN ('agent-a','agent-b')`)
@@ -569,4 +569,135 @@ func TestTurnLegacyBeforeBindingPostgreSQL(t *testing.T) {
 		done.Result.PlanRevision != 0 || meta.PlanRevision != 0 || meta.BaseCommit != f.Pin.BaseCommit {
 		t.Fatalf("legacy proposal changed work after binding: %+v / %+v", done.Result, meta)
 	}
+}
+
+func (e *explorePG) invalidateClaim(tid string, reason string) {
+	e.t.Helper()
+	switch reason {
+	case "lease":
+		e.sql(`UPDATE turns SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1`, tid)
+	case "deadline":
+		e.sql(`UPDATE turns SET deadline=clock_timestamp()-interval '1 second' WHERE id=$1`, tid)
+	case "closed":
+		e.sql(`UPDATE threads SET state='cancelled', settled_at=clock_timestamp(), settled_reason='cancelled',
+			lifecycle_version=lifecycle_version+1, writer_execution_id=NULL WHERE id='t1'`)
+	case "disabled":
+		e.sql(`UPDATE services SET state='disabled', version=version+1 WHERE id='agent-a'`)
+	default:
+		e.t.Fatalf("unexpected invalidation %q", reason)
+	}
+}
+
+func TestTurnCodingCommitFencesPostgreSQL(t *testing.T) {
+	for _, reason := range []string{"lease", "deadline", "closed"} {
+		for _, retry := range []bool{false, true} {
+			name := reason
+			if retry {
+				name += "-on-retry"
+			}
+			t.Run(name, func(t *testing.T) {
+				e := newExplorePG(t)
+				c := e.claim(e.admit("fenced")[0])
+				tid := string(c.Turn.ID)
+				before, err := e.turns.GetThreadMeta(e.ctx, e.scope, "t1")
+				e.must(err)
+				// Interpose on the SQL unit itself, after all reads. On the
+				// retry path first simulate a heartbeat winning the row CAS.
+				attempts := 0
+				e.db.hook = func() {
+					attempts++
+					if retry && attempts == 1 {
+						e.sql(`UPDATE turns SET version=version+1 WHERE id=$1`, tid)
+						return
+					}
+					e.db.hook = nil
+					e.invalidateClaim(tid, reason)
+				}
+				done, err := e.svc.Complete(e.ctx, e.proposal(c))
+				want := fault.DeadlineExpired
+				if reason == "closed" {
+					want = fault.VersionConflict
+				}
+				if !isFaultClass(err, want) || done.Result != nil || retry && attempts != 2 {
+					t.Fatalf("completion after %s: result=%+v err=%v attempts=%d", name, done.Result, err, attempts)
+				}
+				got, err := e.svc.Read(e.ctx, e.scope, c.Turn.ID)
+				e.must(err)
+				after, err := e.turns.GetThreadMeta(e.ctx, e.scope, "t1")
+				e.must(err)
+				if got.State != turn.StateRunning || got.Result != nil || got.ReplyFrameID != "" || got.CompletedAt != nil ||
+					after.NextAdmissionSeq != before.NextAdmissionSeq || !reflect.DeepEqual(after.PinnedContext, before.PinnedContext) {
+					t.Fatalf("refusal left partial state: turn=%+v thread=%+v", got, after)
+				}
+				if reason == "closed" && after.State != thread.StateCancelled {
+					t.Fatal("completion undid cancellation")
+				}
+				for label, q := range map[string]string{
+					"reply": `SELECT count(*) FROM thread_deliveries WHERE kind='reply'`,
+					"event": `SELECT count(*) FROM events WHERE type='turn.completed'`,
+					"audit": `SELECT count(*) FROM audit WHERE operation='turn.complete'`,
+				} {
+					pgtest.RequireRowCount(t, e.ctx, e.shard.Admin(), q, 0, label)
+				}
+			})
+		}
+	}
+}
+
+func TestTurnCodingClaimAndRenewalFencesPostgreSQL(t *testing.T) {
+	for _, reason := range []string{"lease", "deadline", "closed", "disabled"} {
+		t.Run("heartbeat-"+reason, func(t *testing.T) {
+			e := newExplorePG(t)
+			cmd := e.admit("renew")[0]
+			c := e.claim(cmd)
+			e.clock.now = e.clock.now.Add(time.Second)
+			e.db.hook = sync.OnceFunc(func() { e.invalidateClaim(string(cmd.TurnID), reason) })
+			_, err := e.svc.Heartbeat(e.ctx, turn.HeartbeatCommand{
+				Actor: cmd.Actor, Scope: cmd.Scope, TurnID: cmd.TurnID, Attempt: c.Turn.Attempt, ClaimToken: c.ClaimToken,
+			})
+			want := fault.DeadlineExpired
+			if reason == "closed" || reason == "disabled" {
+				want = fault.VersionConflict
+			}
+			if !isFaultClass(err, want) {
+				t.Fatalf("renewal after %s: %v", reason, err)
+			}
+			got, err := e.svc.Read(e.ctx, e.scope, cmd.TurnID)
+			e.must(err)
+			if got.Version != c.Turn.Version || got.LeaseExpiresAt == nil || got.LeaseExpiresAt.After(*c.Turn.LeaseExpiresAt) ||
+				reason == "lease" && !got.LeaseExpiresAt.Before(e.clock.now) {
+				t.Fatalf("lost lease renewed: %+v", got)
+			}
+		})
+	}
+	t.Run("first-claim-deadline", func(t *testing.T) {
+		e := newExplorePG(t)
+		cmd := e.admit("claim")[0]
+		e.db.hook = sync.OnceFunc(func() { e.invalidateClaim(string(cmd.TurnID), "deadline") })
+		if _, err := e.svc.Claim(e.ctx, cmd); !isFaultClass(err, fault.DeadlineExpired) {
+			t.Fatalf("claimed past deadline: %v", err)
+		}
+		got, err := e.svc.Read(e.ctx, e.scope, cmd.TurnID)
+		e.must(err)
+		if got.Attempt != 0 || got.State != turn.StateQueued {
+			t.Fatalf("failed claim took a lease: %+v", got)
+		}
+	})
+	t.Run("reclaim-lost-to-renewal", func(t *testing.T) {
+		e := newExplorePG(t)
+		cmd := e.admit("claim")[0]
+		c := e.claim(cmd)
+		e.clock.now = e.clock.now.Add(turn.DefaultLeaseDuration)
+		e.db.hook = sync.OnceFunc(func() {
+			e.sql(`UPDATE turns SET lease_expires_at=clock_timestamp()+interval '2 minutes' WHERE id=$1`, string(cmd.TurnID))
+		})
+		if _, err := e.svc.Claim(e.ctx, cmd); !isFaultClass(err, fault.VersionConflict) {
+			t.Fatalf("stole a renewed lease: %v", err)
+		}
+		got, err := e.svc.Read(e.ctx, e.scope, cmd.TurnID)
+		e.must(err)
+		if got.Attempt != c.Turn.Attempt || !got.LeaseExpiresAt.After(e.clock.now) {
+			t.Fatalf("failed reclaim altered lease: %+v", got)
+		}
+	})
 }

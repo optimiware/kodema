@@ -885,9 +885,10 @@ func (s *Service) Claim(ctx context.Context, cmd ClaimCommand) (ClaimResult, err
 		if merged.WorkCommit == "" {
 			merged.WorkCommit = cmd.PinnedContext.WorkCommit
 		}
-		if merged.PlanRef == "" {
+		// A legacy pointer may supplement the observed revision, never
+		// advance the comparison to a plan selected after submission.
+		if merged.PlanRef == "" && cmd.PinnedContext.PlanRevision == merged.PlanRevision {
 			merged.PlanRef = cmd.PinnedContext.PlanRef
-			merged.PlanRevision = cmd.PinnedContext.PlanRevision
 		}
 		pinnedToSave = &merged
 	}
@@ -912,6 +913,7 @@ func (s *Service) Claim(ctx context.Context, cmd ClaimCommand) (ClaimResult, err
 		ExpectedState:   current.State,
 		ExpectedPin:     current.PinnedContext,
 		ExpectedAttempt: current.Attempt,
+		ExpectedLease:   current.LeaseExpiresAt,
 		NextAttempt:     nextAttempt,
 		ClaimTokenHash:  claimHash,
 		ClaimedAt:       now,
@@ -953,6 +955,7 @@ func (s *Service) Heartbeat(ctx context.Context, cmd HeartbeatCommand) (Turn, er
 	if err := s.store.CommitHeartbeat(ctx, HeartbeatUnit{
 		Scope:              cmd.Scope,
 		TurnID:             current.ID,
+		ServiceVersion:     proof.serviceVersion,
 		ExpectedAttempt:    current.Attempt,
 		ExpectedClaimHash:  proof.hash,
 		NextLeaseExpiresAt: nextLease,
@@ -1179,6 +1182,7 @@ func (s *Service) Fail(ctx context.Context, cmd FailCommand) (Turn, error) {
 	if err := s.store.CommitFail(ctx, FailUnit{
 		Scope:             cmd.Scope,
 		TurnID:            current.ID,
+		ServiceVersion:    proof.serviceVersion,
 		ExpectedAttempt:   current.Attempt,
 		ExpectedClaimHash: proof.hash,
 		ExpectedVersion:   current.Version,

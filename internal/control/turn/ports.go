@@ -90,6 +90,7 @@ type ClaimUnit struct {
 	ExpectedState   State
 	ExpectedPin     PinnedContext
 	ExpectedAttempt int
+	ExpectedLease   *time.Time
 	NextAttempt     int
 	ClaimTokenHash  [32]byte
 	ClaimedAt       time.Time
@@ -99,11 +100,12 @@ type ClaimUnit struct {
 	Events          []event.Envelope
 }
 
-// HeartbeatUnit renews lease_expires_at without bumping version so heartbeats
-// never invalidate an in-flight valid completion.
+// HeartbeatUnit renews a still-live claim. Concurrent valid completions
+// may retry the bumped row version under the same claim proof.
 type HeartbeatUnit struct {
 	Scope              tenancy.Scope
 	TurnID             TurnID
+	ServiceVersion     uint64
 	ExpectedAttempt    int
 	ExpectedClaimHash  [32]byte
 	NextLeaseExpiresAt time.Time
@@ -133,6 +135,7 @@ type CompleteUnit struct {
 type FailUnit struct {
 	Scope             tenancy.Scope
 	TurnID            TurnID
+	ServiceVersion    uint64
 	ExpectedAttempt   int
 	ExpectedClaimHash [32]byte
 	ExpectedVersion   uint64
