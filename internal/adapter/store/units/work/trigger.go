@@ -841,6 +841,7 @@ func (adapter *Triggers) FindOrOpenTopicThread(
 				"state":                  string(thread.StateOpen),
 				"next_admission_seq":     int64(0),
 				"plan_revision":          int64(0),
+				"work_revision":          int64(0),
 				"last_activity_at":       now,
 				"initiator_id":           string(initiator),
 				"title":                  title,

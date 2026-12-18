@@ -128,6 +128,8 @@ func TestRealTenancyAdminOnPostgreSQL(t *testing.T) {
 	}
 	shard.RequireGoldenRow(t, ctx, runtime, pgtest.TenantScope("tenant-b"), "projects", map[string]any{"id": "project-b"}, map[string]any{
 		"id": "project-b", "tenant_id": "tenant-b", "name": "Project b",
+		"coding_defaults_version": int64(1), "default_coding_pipeline_id": pgtest.NullValue,
+		"default_repository_resource_id": pgtest.NullValue, "default_target_ref": pgtest.NullValue, "default_agent_service_id": pgtest.NullValue,
 		"version": int64(1), "created_at": pgtest.FixtureTime,
 	})
 	shard.RequireGoldenRow(t, ctx, runtime, pgtest.TenantScope("tenant-b"), "receipts", map[string]any{"id": "receipt-2"}, map[string]any{
@@ -163,6 +165,8 @@ func TestRealTenancyAdminOnPostgreSQL(t *testing.T) {
 	}
 	shard.RequireGoldenRow(t, ctx, runtime, pgtest.TenantScope("tenant-b"), "projects", map[string]any{"id": "project-b"}, map[string]any{
 		"id": "project-b", "tenant_id": "tenant-b", "name": "Project b renamed",
+		"coding_defaults_version": int64(1), "default_coding_pipeline_id": pgtest.NullValue,
+		"default_repository_resource_id": pgtest.NullValue, "default_target_ref": pgtest.NullValue, "default_agent_service_id": pgtest.NullValue,
 		"version": int64(2), "created_at": pgtest.FixtureTime,
 	})
 	shard.RequireGoldenRow(t, ctx, runtime, pgtest.TenantScope("tenant-b"), "receipts", map[string]any{"id": "receipt-3"}, map[string]any{

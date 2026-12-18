@@ -100,6 +100,8 @@ var expectedForeignKeys = []string{
 	"threads_parent",
 	"threads_project",
 	"threads_tenant",
+	"threads_work_execution",
+	"threads_work_action",
 	"turns_project",
 	"turns_service",
 	"turns_tenant",

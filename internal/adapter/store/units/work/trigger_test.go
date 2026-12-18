@@ -1242,6 +1242,10 @@ func TestTriggerRealPushTopicThreadAttachmentAndReplayAfterSettlement(t *testing
 	if textValue(threadRow, "topic_kind") != trigger.TopicKindGitChange || textValue(threadRow, "work_ref") != "refs/heads/feat/topic-e2e" {
 		t.Fatalf("topic thread row = %+v", threadRow.Values)
 	}
+	if threadRow.Values["work_revision"] != int64(0) || threadRow.Values["base_commit"] != nil ||
+		threadRow.Values["work_commit"] != nil || threadRow.Values["work_ref_unborn"] != nil {
+		t.Fatalf("topic acquired a coding binding: %+v", threadRow.Values)
+	}
 	if id.ExecutionID(textValue(threadRow, "writer_execution_id")) != res1.Started[0] ||
 		id.ExecutionID(textValue(threadRow, "current_execution_id")) != res1.Started[0] {
 		t.Fatalf("topic thread writer/current not linked to push #1 execution %s: %+v", res1.Started[0], threadRow.Values)

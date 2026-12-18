@@ -294,6 +294,10 @@ func TestCreateProjectAndUpdateProject(t *testing.T) {
 	if got := mustInt(t, row, "version"); got != 2 {
 		t.Fatalf("project version = %d; want 2", got)
 	}
+	project, err := h.adapter.ReadProject(t.Context(), projectScope("tenant-a", "project-a"))
+	if err != nil || project.CodingDefaultsVersion != 1 || project.CodingDefaults != nil || project.Name != "Renamed" {
+		t.Fatalf("read renamed project: %+v %v", project, err)
+	}
 	stale := update
 	stale.Receipt = h.receipt(scope, "principal-admin", "project.update", "caller-stale", tenancyadmin.ProjectUpdateResult{Version: 2})
 	_, err = h.adapter.UpdateProject(context.Background(), stale)

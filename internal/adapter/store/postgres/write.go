@@ -253,7 +253,7 @@ func renderWrite(meta *tableMeta, scope tenancy.Scope, write store.Write, names,
 		args = append(args, write.Values[name])
 		assignments = append(assignments, fmt.Sprintf("%s = $%d", name, len(args)))
 	}
-	if meta.hasVersion {
+	if meta.hasVersion && write.ExpectVersion != 0 {
 		assignments = append(assignments, "version = version + 1")
 	}
 
@@ -272,7 +272,7 @@ func renderWrite(meta *tableMeta, scope tenancy.Scope, write store.Write, names,
 			predicates = append(predicates, fmt.Sprintf("project_id = $%d", len(args)))
 		}
 	}
-	if meta.hasVersion {
+	if meta.hasVersion && write.ExpectVersion != 0 {
 		args = append(args, write.ExpectVersion)
 		predicates = append(predicates, fmt.Sprintf("version = $%d", len(args)))
 	}
@@ -475,7 +475,7 @@ func writeDeadlineQuery(meta *tableMeta, planned plannedWrite, guard store.Deadl
 			add("project_id", string(planned.scope.ProjectID))
 		}
 	}
-	if meta.hasVersion {
+	if meta.hasVersion && planned.expectVersion != 0 {
 		add("version", planned.expectVersion)
 	}
 	for _, name := range planned.expectNames {

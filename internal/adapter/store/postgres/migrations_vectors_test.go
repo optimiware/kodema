@@ -159,7 +159,11 @@ func TestMigrationsMatchSchemaVectors(t *testing.T) {
 				t.Errorf("column %q.%q is nullable; want NOT NULL", table.Name, column.Name)
 			}
 			if column.Default != "" {
-				if !strings.Contains(definition, "default '"+strings.ToLower(column.Default)+"'") {
+				literal := "'" + strings.ToLower(column.Default) + "'"
+				if column.Type == "bigint" {
+					literal = column.Default
+				}
+				if !strings.HasSuffix(definition, "default "+literal) {
 					t.Errorf("column %q.%q definition %q has no default %q", table.Name, column.Name, definition, column.Default)
 				}
 			}
@@ -318,11 +322,12 @@ func TestMigrationsMatchSchemaVectors(t *testing.T) {
 // column, either inside the CREATE TABLE block or in an ADD COLUMN statement.
 func renderedColumnDefinition(t *testing.T, sql, block, table, column string) string {
 	t.Helper()
-	columnPattern := regexp.MustCompile(`(?:^|[,\n(])\s*` + ident(column) + `\s+([a-z0-9_]+(?:\s+not\s+null)?(?:\s+default\s+'[^']*')?)`)
+	const definition = `\s+([a-z0-9_]+(?:\s+not\s+null)?(?:\s+default\s+(?:'[^']*'|[0-9]+))?)`
+	columnPattern := regexp.MustCompile(`(?:^|[,\n(])\s*` + ident(column) + definition)
 	if match := columnPattern.FindStringSubmatch(block); match != nil {
 		return strings.Join(strings.Fields(match[1]), " ")
 	}
-	addedPattern := regexp.MustCompile(`alter\s+table\s+` + qualified(table) + `\s+add\s+column\s+` + ident(column) + `\s+([a-z0-9_]+(?:\s+not\s+null)?(?:\s+default\s+'[^']*')?)`)
+	addedPattern := regexp.MustCompile(`alter\s+table\s+` + qualified(table) + `\s+add\s+column\s+` + ident(column) + definition)
 	if match := addedPattern.FindStringSubmatch(sql); match != nil {
 		return strings.Join(strings.Fields(match[1]), " ")
 	}
