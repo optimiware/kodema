@@ -181,6 +181,10 @@ func aggregateFromRowWithAdmitted(ctx context.Context, source aggregateSource, r
 	if err != nil {
 		return engine.Execution{}, snapshotdoc.Admitted{}, nil, err
 	}
+	coding := admitted.Snapshot.WorkOrder != nil && admitted.Snapshot.WorkOrder.Version == 2
+	if coding && row.Values["thread_id"] != string(admitted.Snapshot.ThreadID) {
+		return engine.Execution{}, snapshotdoc.Admitted{}, nil, fault.New(fault.InternalFailure, "execution thread differs from coding admission")
+	}
 	snapshot, err := definitionSnapshot(admitted)
 	if err != nil {
 		return engine.Execution{}, snapshotdoc.Admitted{}, nil, err
@@ -192,6 +196,18 @@ func aggregateFromRowWithAdmitted(ctx context.Context, source aggregateSource, r
 	actions, current, assignments, err := actionsOf(ctx, source, id.ExecutionID(executionID), snapshot.Pipeline().Actions, id.WorkspaceID(workspace))
 	if err != nil {
 		return engine.Execution{}, snapshotdoc.Admitted{}, nil, err
+	}
+	// A missing successor must not turn producer success into terminal
+	// success. Both inspection and runtime recovery use this ordered read.
+	if coding {
+		if len(actions) != len(admitted.Actions) {
+			return engine.Execution{}, snapshotdoc.Admitted{}, nil, fault.New(fault.InternalFailure, "incomplete coding execution action set")
+		}
+		for i, action := range actions {
+			if action.Index != i {
+				return engine.Execution{}, snapshotdoc.Admitted{}, nil, fault.New(fault.InternalFailure, "coding execution actions are not contiguous")
+			}
+		}
 	}
 	cleanup, err := cleanupOf(ctx, source, id.ExecutionID(executionID))
 	if err != nil {
@@ -240,6 +256,9 @@ func actionsOf(ctx context.Context, source aggregateSource, executionID id.Execu
 			}
 			if !assignment.Valid() {
 				return nil, 0, nil, fault.New(fault.InternalFailure, "request action has no readable assignment")
+			}
+			if assignment.String() != action.Request.Definition.Assignment {
+				return nil, 0, nil, fault.New(fault.InternalFailure, "request assignment differs from admitted action")
 			}
 			assignments[action.ID] = assignment
 		}
@@ -663,20 +682,10 @@ func view(scope tenancy.Scope, row store.Row, aggregate engine.Execution, admitt
 		v := *admitted.Snapshot.WritesWorkRef
 		writesWorkRef = &v
 	}
-	var workOrder *pipeline.WorkOrder
-	if admitted.Snapshot.WorkOrder != nil {
-		cp := *admitted.Snapshot.WorkOrder
-		if len(cp.Metadata) > 0 {
-			meta := make(map[string]string, len(cp.Metadata))
-			for k, v := range cp.Metadata {
-				meta[k] = v
-			}
-			cp.Metadata = meta
-		}
-		if len(cp.References) > 0 {
-			cp.References = append([]string(nil), cp.References...)
-		}
-		workOrder = &cp
+	var completesThread *bool
+	if admitted.Snapshot.ThreadID != "" {
+		effective := admitted.Snapshot.CompletesThreadOnSuccess()
+		completesThread = &effective
 	}
 	projection := execution.View{
 		Owner:         scope,
@@ -688,13 +697,16 @@ func view(scope tenancy.Scope, row store.Row, aggregate engine.Execution, admitt
 		Trigger:       triggerView,
 		CreatedAt:     createdAt,
 		WritesWorkRef: writesWorkRef,
-		WorkOrder:     workOrder,
+		WorkOrder:     pipeline.CloneWorkOrder(admitted.Snapshot.WorkOrder),
 		State:         aggregate.State,
 		Version:       aggregate.Version,
 		CurrentAction: aggregate.CurrentAction,
 		WorkspaceID:   aggregate.WorkspaceID,
 		Cleanup:       aggregate.Cleanup,
 		Failure:       aggregate.Failure,
+
+		InputBindings:   maps.Clone(admitted.Snapshot.InputBindings),
+		CompletesThread: completesThread,
 	}
 	if aggregate.Snapshot != nil && projection.ThreadID == "" {
 		projection.ThreadID = aggregate.Snapshot.ThreadID()
@@ -702,6 +714,8 @@ func view(scope tenancy.Scope, row store.Row, aggregate engine.Execution, admitt
 	projection.Actions = make([]execution.ActionView, 0, len(aggregate.Actions))
 	for _, action := range aggregate.Actions {
 		actionView := execution.ActionView{
+			RevisionDeclarations: admitted.Actions[action.Index].RevisionDeclarations.Clone(),
+
 			ID:               action.ID,
 			Index:            action.Index,
 			Name:             action.Name,

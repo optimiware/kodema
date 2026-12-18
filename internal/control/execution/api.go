@@ -77,6 +77,9 @@ type View struct {
 	Actions       []ActionView
 	Cleanup       engine.Cleanup
 	Failure       *engine.Failure
+
+	InputBindings   map[id.InputKey]string
+	CompletesThread *bool
 }
 
 // ActionView is the credential-free inspection projection of one action.
@@ -86,6 +89,7 @@ type View struct {
 // activation and the exact role/<role> or service/<id> assignee. They are empty
 // for a container action and for a request action that is not answerable yet.
 type ActionView struct {
+	pipeline.RevisionDeclarations
 	ID               id.ActionID
 	Index            int
 	Name             id.ActionName
