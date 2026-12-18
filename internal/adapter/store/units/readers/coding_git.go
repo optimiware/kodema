@@ -88,10 +88,11 @@ func (g *CodingGit) WithObservation(ctx context.Context, req observation.Request
 				return err
 			}
 		} else {
-			v := f.Binding.Values
-			unit.Locks = append(unit.Locks, store.Lock{Table: "resource_bindings", IDs: []string{string(b.ID)}, ExpectVersion: b.Version,
-				Expect: map[string]any{"resource_id": v["resource_id"], "service_id": v["service_id"], "created_at": v["created_at"],
-					"origins": v["origins"], "operations": v["operations"], "metadata": v["metadata"], "reportable_events": v["reportable_events"]}})
+			lock, err := store.CodingBindingLock(f.Binding)
+			if err != nil {
+				return err
+			}
+			unit.Locks = append(unit.Locks, lock)
 		}
 		_, err := g.DB.Execute(ctx, req.Scope, unit)
 		return err
@@ -222,7 +223,9 @@ func (g *CodingGit) authority(ctx context.Context, scope tenancy.Scope, actor, w
 			v["version"] != int64(p.Version) || json.Unmarshal(raw, &roles) != nil || !slices.Equal(tenancy.AssignableServiceRoles(roles), p.Roles) {
 			return denied
 		}
-		locks = append(locks, store.Lock{Table: "services", IDs: []string{string(p.ID)}, TenantWide: wide,
+		// The final decision can also guard project-wide binding cardinality.
+		// Do not block registration's service FK while waiting on that fence.
+		locks = append(locks, store.Lock{Table: "services", IDs: []string{string(p.ID)}, TenantWide: wide, ReferenceOnly: true,
 			ExpectVersion: p.Version, Expect: map[string]any{"state": "enabled", "roles": v["roles"], "created_at": v["created_at"]}})
 		return nil
 	}

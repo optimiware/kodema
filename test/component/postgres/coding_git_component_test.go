@@ -32,14 +32,20 @@ import (
 )
 
 type observedGit struct {
-	db     store.Executor
-	scope  tenancy.Scope
-	calls  int
-	during func()
+	db        store.Executor
+	scope     tenancy.Scope
+	calls     int
+	during    func()
+	serviceID string
 }
 
-func (g *observedGit) DefaultServiceID(id.TenantID) string { return "git" }
-func (g *observedGit) Now() time.Time                      { return time.Now() }
+func (g *observedGit) DefaultServiceID(id.TenantID) string {
+	if g.serviceID != "" {
+		return g.serviceID
+	}
+	return "git"
+}
+func (g *observedGit) Now() time.Time { return time.Now() }
 func (g *observedGit) ObserveGit(ctx context.Context, q api.GitObservationRequest) (api.GitObservationResult, error) {
 	g.calls++
 	if g.during != nil {
