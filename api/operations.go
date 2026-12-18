@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"reflect"
 )
 
@@ -444,13 +445,47 @@ func DecodeOperationRequest(operation string, data []byte) (Request, error) {
 		return Request{}, invalid("request body is %d bytes; at most %d are allowed", len(data), bound)
 	}
 	var request Request
-	if err := decodeStrict(data, &request); err != nil {
+	if err := decodeOperationObject(operation, data, &request); err != nil {
 		return Request{}, err
 	}
 	if err := request.Validate(); err != nil {
 		return Request{}, err
 	}
+	if err := validateContinuityEnvelope(operation, request); err != nil {
+		return Request{}, err
+	}
 	return request, nil
+}
+
+// Both edges must reject duplicate names and invalid Unicode before a flat
+// MCP argument map can collapse them or REST can bind route parameters.
+func decodeOperationObject(operation string, data []byte, dst any) error {
+	switch operation {
+	case "thread.start", "thread.restart", "thread.create_and_start", "thread.ask", "thread.reply",
+		"actor.verify", "pipeline.start", "turn.complete", "turn.claim", OperationAdoptRevision,
+		OperationResetRevision, OperationCodingDefaultsRead, OperationCodingDefaultsSet, OperationCodingDefaultsClear:
+		if !jsonObject(data) || jsonv2.Unmarshal(data, dst, jsonv2.RejectUnknownMembers(true)) != nil {
+			return invalid("invalid operation object")
+		}
+		return nil
+	}
+	return decodeStrict(data, dst)
+}
+
+// The router and operation handlers check mandatory keys and versions after
+// authentication. At the structural boundary only check supplied values.
+func validateContinuityEnvelope(operation string, request Request) error {
+	switch operation {
+	case "thread.create_and_start":
+		if request.ExpectedVersion != nil {
+			return invalid("create_and_start has no lifecycle precondition")
+		}
+	case "thread.start", "thread.restart", "thread.ask", "thread.reply", OperationAdoptRevision, OperationResetRevision, OperationCodingDefaultsSet, OperationCodingDefaultsClear:
+		if request.ExpectedVersion != nil && !validVersion(*request.ExpectedVersion) {
+			return invalid("expected_version must be a positive safe integer")
+		}
+	}
+	return nil
 }
 
 // routeParamsFor returns the route-derived input fields of one operation in

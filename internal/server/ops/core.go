@@ -236,11 +236,30 @@ func decodeRequest[T any](call ops.AuthorizedCall) (T, error) {
 	if err != nil {
 		return zero, ops.WireRefusal(err)
 	}
+	// TC03 rollout fence. Keep after authorization and strict route binding,
+	// before receipt lookup or any legacy handler can discard new assertions.
+	// #176/#180 replace the run fence with governed admission; #181 replaces
+	// the attempt fences with sandbox linkage and managed verification.
+	if continuityUnavailable(value) {
+		return zero, fault.New(fault.UnsupportedCapability, "thread continuity is not enabled")
+	}
 	typed, ok := value.(T)
 	if !ok {
 		return zero, fault.New(fault.InternalFailure, "operation request decoded into an unexpected type")
 	}
 	return typed, nil
+}
+
+func continuityUnavailable(request any) bool {
+	switch r := request.(type) {
+	case interface{ HasRunOptions() bool }:
+		return r.HasRunOptions()
+	case api.PipelineStartRequest:
+		return r.WorkAttempt != nil
+	case api.VerifyRequest:
+		return r.WorkAttempt != nil
+	}
+	return false
 }
 
 // respond encodes one typed result DTO as the transport result.
@@ -264,17 +283,35 @@ func respond[T any](call ops.AuthorizedCall, value T) (api.Result, error) {
 // replay the first result for a different target.
 func receiptContent[T any](call ops.AuthorizedCall, request T) receipt.Content {
 	payload := struct {
-		Request         T       `json:"request"`
+		Request         any     `json:"request"`
 		ExpectedVersion *uint64 `json:"expected_version,omitempty"`
 		ClearInputs     bool    `json:"clear_inputs,omitempty"`
 	}{Request: request, ExpectedVersion: call.Request.ExpectedVersion}
-	// These commands distinguish inheriting inputs from explicitly clearing
-	// them. The public DTO has omitempty for compatibility with old clients.
+	// On the wire {} explicitly clears inputs. Historical receipts encoded
+	// that fact only in clear_inputs, with the empty map omitted from request.
+	// Preserve this representation without mutating the submitted command.
 	switch r := any(request).(type) {
 	case api.ThreadStartRequest:
-		payload.ClearInputs = r.Inputs != nil && len(r.Inputs) == 0
+		if r.Inputs != nil && len(r.Inputs) == 0 {
+			r.Inputs = nil
+			payload.Request, payload.ClearInputs = r, true
+		}
 	case api.ThreadRestartRequest:
-		payload.ClearInputs = r.Inputs != nil && len(r.Inputs) == 0
+		if r.Inputs != nil && len(r.Inputs) == 0 {
+			r.Inputs = nil
+			payload.Request, payload.ClearInputs = r, true
+		}
+	case api.ThreadCreateAndStartRequest:
+		// Pre-continuity creates omitted empty maps from the fingerprint.
+		if !r.HasRunOptions() {
+			if len(r.Inputs) == 0 {
+				r.Inputs = nil
+			}
+			if len(r.Metadata) == 0 {
+				r.Metadata = nil
+			}
+			payload.Request = r
+		}
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {

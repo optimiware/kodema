@@ -388,8 +388,8 @@ func TestEventEnvelopeRoundTrip(t *testing.T) {
 
 	publicTypes := api.EventTypes()
 	domainTypes := event.Types()
-	if len(publicTypes) != 27 {
-		t.Fatalf("public event types = %v; want the 27 canonical domain types", publicTypes)
+	if len(publicTypes) != 33 {
+		t.Fatalf("public event types = %v; want the 33 canonical domain types", publicTypes)
 	}
 	domainSet := make(map[string]bool, len(domainTypes))
 	for _, domainType := range domainTypes {

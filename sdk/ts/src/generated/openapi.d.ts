@@ -1258,6 +1258,45 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        Actor: {
+            id: string;
+            /** @enum {string} */
+            kind: "human" | "service" | "execution";
+        };
+        AppliedWorkUpdate: {
+            actor: components["schemas"]["Actor"];
+            candidate: string;
+            event_id: string;
+            old_tip: string;
+            repository_binding_version: number;
+            repository_resource_id: string;
+            source_event_id: string;
+            verification_id: string;
+            work_attempt: components["schemas"]["WorkAttempt"];
+            work_ref: string;
+            work_revision: number;
+        };
+        CandidateCheck: {
+            action_name: string;
+            applied_candidate?: string;
+            /** Format: date-time */
+            at: string;
+            current: boolean;
+            decision_id?: string;
+            execution_id: string;
+            expected_base?: string;
+            /** @enum {string} */
+            kind: "check" | "review" | "delivery";
+            repository_resource_id: string;
+            reviewed_candidate?: string;
+            /** @enum {string} */
+            stale_reason?: "stale_candidate" | "target_moved" | "superseded" | "unavailable";
+            /** @enum {string} */
+            status: "pending" | "passed" | "failed" | "missing";
+            target_ref?: string;
+            work_commit: string;
+            work_revision: number;
+        };
         ChatChoice: {
             finish_reason: string;
             index: number;
@@ -1298,6 +1337,57 @@ export interface components {
             prompt_tokens: number;
             total_tokens: number;
         };
+        CodingDefaults: {
+            default_agent_service_id?: string;
+            default_coding_pipeline_id: string;
+            default_repository_resource_id?: string;
+            default_target_ref?: string;
+        };
+        CodingDefaultsRequest: {
+            project_id?: string;
+        };
+        CodingDefaultsResult: {
+            coding_defaults?: components["schemas"]["CodingDefaults"];
+            coding_defaults_version: number;
+            project_id: string;
+        };
+        CodingDefaultsSetRequest: {
+            coding_defaults: components["schemas"]["CodingDefaults"];
+            project_id?: string;
+        };
+        CodingPin: {
+            base_commit: string;
+            checkout_commit: string;
+            plan_ref?: string;
+            plan_revision: number;
+            repository: string;
+            repository_binding_version: number;
+            repository_resource_id: string;
+            summary_ref?: string;
+            target_ref: string;
+            work_action_name?: string;
+            work_actor?: components["schemas"]["Actor"];
+            /** Format: date-time */
+            work_at?: string;
+            work_commit?: string;
+            work_execution_id?: string;
+            /** @enum {string} */
+            work_origin?: "producer" | "adoption";
+            work_ref: string;
+            work_ref_unborn: boolean;
+            work_revision: number;
+        };
+        ContinuityErrorDetails: {
+            current_ref_commit?: string;
+            field?: string;
+            observed_work_commit?: string;
+            /** @enum {string} */
+            reason: "ambiguous_repository" | "binding_changed" | "ineligible_pipeline" | "invalid_field" | "lifecycle_changed" | "missing_defaults" | "missing_input" | "selection_changed" | "stale_candidate" | "stale_observation" | "superseded" | "target_moved" | "work_ref_mismatch" | "writer_active";
+            recorded_work_commit?: string;
+            work_ref?: string;
+            work_revision?: number;
+            writer_execution_id?: string;
+        };
         DiscoveryDocument: {
             api_url: string;
             audience: string;
@@ -1311,6 +1401,7 @@ export interface components {
         };
         Error: {
             code: components["schemas"]["ErrorCode"];
+            details?: components["schemas"]["ContinuityErrorDetails"];
             message: string;
             request_id?: string;
         };
@@ -1318,7 +1409,7 @@ export interface components {
          * @description Stable public Kodema error code.
          * @enum {string}
          */
-        ErrorCode: "invalid_input" | "unauthenticated" | "forbidden" | "not_found" | "version_conflict" | "changed_idempotency_content" | "deadline_expired" | "budget_exceeded" | "unsupported_capability" | "dependency_unavailable" | "uncertain_external_effect" | "internal_failure";
+        ErrorCode: "invalid_input" | "unauthenticated" | "forbidden" | "not_found" | "version_conflict" | "revision_drift" | "changed_idempotency_content" | "deadline_expired" | "budget_exceeded" | "unsupported_capability" | "dependency_unavailable" | "uncertain_external_effect" | "internal_failure";
         Event: {
             /** Format: date-time */
             at: string;
@@ -1386,6 +1477,8 @@ export interface components {
             /** Format: date-time */
             answered_at?: string;
             assignment?: string;
+            checks_revision?: components["schemas"]["RevisionCheck"];
+            current_ref_commit?: string;
             /** Format: date-time */
             deadline?: string;
             decision?: string;
@@ -1397,6 +1490,10 @@ export interface components {
             outputs?: {
                 [key: string]: string;
             };
+            publishes_revision?: components["schemas"]["RevisionMapping"];
+            stale?: boolean;
+            /** @enum {string} */
+            stale_reason?: "stale_candidate" | "target_moved" | "superseded" | "unavailable";
             state: string;
             stop?: components["schemas"]["ExecutionStopEvidence"];
             subject?: components["schemas"]["Subject"];
@@ -1438,11 +1535,15 @@ export interface components {
         ExecutionInspectResult: {
             actions: components["schemas"]["ExecutionAction"][];
             cleanup: components["schemas"]["ExecutionCleanup"];
+            completes_thread?: boolean;
             /** Format: date-time */
             created_at?: string;
             current_action: number;
             execution_id: string;
             failure?: components["schemas"]["ExecutionFailure"];
+            input_bindings?: {
+                [key: string]: string;
+            };
             inputs?: {
                 [key: string]: string;
             };
@@ -1537,13 +1638,54 @@ export interface components {
             metadata?: {
                 [key: string]: string;
             };
+            parent_id?: string;
             plan_ref?: string;
             plan_revision?: number;
             references?: string[];
             repository_resource_id?: string;
+            thread_id?: string;
             title?: string;
+            /** @constant */
+            version?: 1;
             work_commit?: string;
             work_ref?: string;
+        } | {
+            base_commit: string;
+            checkout_commit: string;
+            description: string;
+            expected_base?: string;
+            feedback?: components["schemas"]["RevisionFeedback"][];
+            handoff_answer?: string;
+            instruction?: string;
+            /** @enum {string} */
+            intent: "build" | "stage" | "delivery";
+            metadata: {
+                [key: string]: string;
+            };
+            parent_id?: string;
+            plan_ref?: string;
+            plan_revision: number;
+            references?: string[];
+            repository: string;
+            repository_binding_version: number;
+            repository_resource_id: string;
+            summary_ref?: string;
+            target_ref: string;
+            thread_id: string;
+            title: string;
+            /** @constant */
+            version: 2;
+            work_action_name?: string;
+            work_actor?: components["schemas"]["Actor"];
+            /** Format: date-time */
+            work_at?: string;
+            work_commit?: string;
+            work_execution_id?: string;
+            /** @enum {string} */
+            work_origin?: "producer" | "adoption";
+            work_ref: string;
+            work_ref_unborn: boolean;
+            work_revision: number;
         };
         GitUpdateEvidence: {
             applied_check_id?: string;
@@ -1573,6 +1715,7 @@ export interface components {
             question_id?: string;
             references?: string[];
             stale?: boolean;
+            /** @description Coding reviews: stale_candidate, target_moved, superseded, unavailable. Legacy reviews may carry free-form text. */
             stale_reason?: string;
             subject?: components["schemas"]["Subject"];
             thread_id?: string;
@@ -1725,6 +1868,8 @@ export interface components {
                 [key: string]: string;
             };
             project_id?: string;
+            /** @description Reserved during rollout; requires managed work verification and sandbox linkage. */
+            work_attempt?: components["schemas"]["WorkAttempt"];
             /** Format: byte */
             yaml: string;
         };
@@ -1787,6 +1932,8 @@ export interface components {
             version: number;
         };
         ProjectView: {
+            coding_defaults?: components["schemas"]["CodingDefaults"];
+            coding_defaults_version?: number;
             name: string;
             project_id: string;
             version: number;
@@ -1957,6 +2104,76 @@ export interface components {
             resource_id: string;
             trusted_origins: string[];
             version: number;
+        };
+        RevisionChange: {
+            actor: components["schemas"]["Actor"];
+            /** Format: date-time */
+            at: string;
+            /** @enum {string} */
+            kind: "bound" | "published" | "adopted" | "reset";
+            lifecycle_version: number;
+            observed_work_commit?: string;
+            pin: components["schemas"]["CodingPin"];
+            previous_work_commit: string;
+            previous_work_ref?: string;
+            previous_work_revision: number;
+            source_event_id?: string;
+            thread_id: string;
+            verification_id?: string;
+        };
+        RevisionCheck: {
+            from: string;
+        };
+        RevisionFeedback: {
+            action_name: string;
+            /** Format: date-time */
+            at: string;
+            author: components["schemas"]["Actor"];
+            /** @constant */
+            decision: "revise";
+            execution_id: string;
+            note?: string;
+            references?: string[];
+            work_commit: string;
+            work_revision: number;
+        };
+        RevisionMapping: {
+            commit: string;
+            summary?: string;
+        };
+        RevisionRepairRequest: {
+            expected_work_commit: string;
+            expected_work_revision: number;
+            observed_work_commit: string;
+            reason: string;
+            repository_binding_version: number;
+            repository_resource_id: string;
+            thread_id?: string;
+            work_ref: string;
+        };
+        RevisionRepairResult: {
+            base_commit: string;
+            checkout_commit: string;
+            lifecycle_version: number;
+            plan_ref?: string;
+            plan_revision: number;
+            repository: string;
+            repository_binding_version: number;
+            repository_resource_id: string;
+            summary_ref?: string;
+            target_ref: string;
+            thread_id: string;
+            work_action_name?: string;
+            work_actor?: components["schemas"]["Actor"];
+            /** Format: date-time */
+            work_at?: string;
+            work_commit?: string;
+            work_execution_id?: string;
+            /** @enum {string} */
+            work_origin?: "producer" | "adoption";
+            work_ref: string;
+            work_ref_unborn: boolean;
+            work_revision: number;
         };
         SecretDeleteRequest: {
             project_id?: string;
@@ -2151,18 +2368,28 @@ export interface components {
         ThreadCompleteResult: {
             lifecycle_version: number;
         };
+        /** @description Continuity fields are reserved during rollout. Servers without governed admission return unsupported_capability; never retry by dropping intent or guards. */
         ThreadCreateAndStartRequest: {
+            agent_service_id?: string;
             completes_thread?: boolean;
             description?: string;
+            expected_work_commit?: string;
+            expected_work_revision?: number;
             inputs?: {
                 [key: string]: string;
             };
+            instruction?: string;
+            /** @constant */
+            intent?: "build";
             metadata?: {
                 [key: string]: string;
             };
             parent_id?: string;
-            pipeline_id: string;
+            pipeline_id?: string;
             project_id?: string;
+            references?: string[];
+            repository_resource_id?: string;
+            target_ref?: string;
             title: string;
         };
         ThreadCreateAndStartResult: {
@@ -2303,6 +2530,9 @@ export interface components {
             thread_id?: string;
         };
         ThreadReadResult: {
+            base_commit?: string;
+            checkout_commit?: string;
+            checks?: components["schemas"]["CandidateCheck"][];
             content_version: number;
             current_execution?: string;
             description?: string;
@@ -2322,18 +2552,32 @@ export interface components {
             plan_ref?: string;
             plan_revision?: number;
             question?: components["schemas"]["ThreadQuestion"];
+            repository?: string;
+            repository_binding_version?: number;
             repository_resource_id?: string;
+            revisions?: components["schemas"]["RevisionChange"][];
             selected_pipeline?: string;
             /** Format: date-time */
             settled_at?: string;
             settled_reason?: string;
             state: string;
             summary_ref?: string;
+            target_ref?: string;
             thread_id: string;
             title: string;
             topic_key?: string;
             topic_kind?: string;
+            work_action_name?: string;
+            work_actor?: components["schemas"]["Actor"];
+            /** Format: date-time */
+            work_at?: string;
+            work_commit?: string;
+            work_execution_id?: string;
+            /** @enum {string} */
+            work_origin?: "producer" | "adoption";
             work_ref?: string;
+            work_ref_unborn?: boolean;
+            work_revision?: number;
             writer_execution_id?: string;
         };
         ThreadReplyRequest: {
@@ -2347,13 +2591,23 @@ export interface components {
             lifecycle_version: number;
             question_version: number;
         };
+        /** @description Continuity fields are reserved during rollout. Servers without governed admission return unsupported_capability; never retry by dropping intent or guards. */
         ThreadRestartRequest: {
+            agent_service_id?: string;
             completes_thread?: boolean;
+            expected_work_commit?: string;
+            expected_work_revision?: number;
             inputs?: {
                 [key: string]: string;
             };
+            instruction?: string;
+            /** @enum {string} */
+            intent?: "build" | "stage" | "delivery";
             pipeline_id?: string;
             reason?: string;
+            references?: string[];
+            repository_resource_id?: string;
+            target_ref?: string;
             thread_id?: string;
         };
         ThreadRestartResult: {
@@ -2376,12 +2630,22 @@ export interface components {
             last_seq?: number;
             state?: string;
         };
+        /** @description Continuity fields are reserved during rollout. Servers without governed admission return unsupported_capability; never retry by dropping intent or guards. */
         ThreadStartRequest: {
+            agent_service_id?: string;
             completes_thread?: boolean;
+            expected_work_commit?: string;
+            expected_work_revision?: number;
             inputs?: {
                 [key: string]: string;
             };
+            instruction?: string;
+            /** @enum {string} */
+            intent?: "build" | "stage" | "delivery";
             pipeline_id?: string;
+            references?: string[];
+            repository_resource_id?: string;
+            target_ref?: string;
             thread_id?: string;
         };
         ThreadStartResult: {
@@ -2427,9 +2691,17 @@ export interface components {
         TurnCancelResult: {
             turn: components["schemas"]["TurnView"];
         };
+        TurnClaimContext: {
+            plan_ref?: string;
+            plan_revision?: number;
+            repository?: string;
+            repository_resource_id?: string;
+            work_commit?: string;
+            work_ref?: string;
+        };
         TurnClaimRequest: {
             claim_nonce?: string;
-            pinned_context?: components["schemas"]["TurnPinnedContext"];
+            pinned_context?: components["schemas"]["TurnClaimContext"];
             turn_id?: string;
         };
         TurnClaimResult: {
@@ -2497,12 +2769,26 @@ export interface components {
             turns: components["schemas"]["TurnView"][];
         };
         TurnPinnedContext: {
+            base_commit?: string;
+            checkout_commit?: string;
             plan_ref?: string;
             plan_revision?: number;
             repository?: string;
+            repository_binding_version?: number;
             repository_resource_id?: string;
+            summary_ref?: string;
+            target_ref?: string;
+            work_action_name?: string;
+            work_actor?: components["schemas"]["Actor"];
+            /** Format: date-time */
+            work_at?: string;
             work_commit?: string;
+            work_execution_id?: string;
+            /** @enum {string} */
+            work_origin?: "producer" | "adoption";
             work_ref?: string;
+            work_ref_unborn?: boolean;
+            work_revision?: number;
         };
         TurnReadRequest: {
             turn_id?: string;
@@ -2515,6 +2801,7 @@ export interface components {
             duration_ms?: number;
             plan_ref?: string;
             plan_revision?: number;
+            plan_selected?: boolean;
             reply_frame_id?: string;
             session_id?: string;
             tool_count?: number;
@@ -2558,6 +2845,13 @@ export interface components {
             kind: string;
             project_scoped?: boolean;
         };
+        VerifiedWorkPush: {
+            checkout_commit: string;
+            old_tip: string;
+            repository_binding_version: number;
+            work_attempt: components["schemas"]["WorkAttempt"];
+            work_revision: number;
+        };
         VerifyRequest: {
             actor_credential: string;
             approval?: string;
@@ -2565,6 +2859,8 @@ export interface components {
             operation: string;
             resource_id: string;
             subject: components["schemas"]["Subject"];
+            /** @description Reserved during rollout; requires managed work verification and sandbox linkage. */
+            work_attempt?: components["schemas"]["WorkAttempt"];
         };
         VerifyResponse: {
             approval?: boolean;
@@ -2572,6 +2868,12 @@ export interface components {
             principal: components["schemas"]["VerifiedPrincipal"];
             roles?: string[];
             verification_id: string;
+            work_push?: components["schemas"]["VerifiedWorkPush"];
+        };
+        WorkAttempt: {
+            action_id: string;
+            execution_id: string;
+            expected_action_version: number;
         };
     };
     responses: {
@@ -2640,6 +2942,15 @@ export interface components {
         };
         /** @description Error response (not_found). */
         NotFoundError: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description Error response (revision_drift). */
+        RevisionDriftError: {
             headers: {
                 [name: string]: unknown;
             };
@@ -2787,6 +3098,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -2835,6 +3147,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -2883,6 +3196,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -2931,6 +3245,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -2981,6 +3296,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -3031,6 +3347,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -3079,6 +3396,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -3127,6 +3445,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -3172,6 +3491,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -3220,6 +3540,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -3268,6 +3589,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -3340,6 +3662,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -3385,6 +3708,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -3433,6 +3757,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -3481,6 +3806,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -3529,6 +3855,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -3577,6 +3904,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -3625,6 +3953,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -3641,7 +3970,7 @@ export interface operations {
                 /** @description Alias for since; if both are supplied they must agree. */
                 after?: string;
                 /** @description Repeatable canonical lifecycle event type filter. */
-                type?: ("thread.created" | "thread.question" | "thread.reply" | "thread.cancelled" | "thread.completed" | "execution.queued" | "execution.started" | "execution.succeeded" | "execution.failed" | "execution.cancelled" | "action.transition" | "action.requested" | "request.resolved" | "config.changed" | "service.changed" | "resource.verified" | "observation.custom" | "execution.cleanup" | "pipeline.start_refused" | "model.budget_exceeded" | "turn.queued" | "turn.claimed" | "turn.completed" | "turn.failed" | "turn.cancelled" | "turn.expired" | "turn.steered")[];
+                type?: ("thread.created" | "thread.question" | "thread.reply" | "thread.cancelled" | "thread.completed" | "execution.queued" | "execution.started" | "execution.succeeded" | "execution.failed" | "execution.cancelled" | "action.transition" | "action.requested" | "request.resolved" | "config.changed" | "service.changed" | "resource.verified" | "observation.custom" | "execution.cleanup" | "pipeline.start_refused" | "model.budget_exceeded" | "turn.queued" | "turn.claimed" | "turn.completed" | "turn.failed" | "turn.cancelled" | "turn.expired" | "turn.steered" | "project.coding_defaults.set" | "project.coding_defaults.cleared" | "thread.workspace.bound" | "thread.revision.published" | "thread.revision.adopted" | "thread.revision.reset")[];
             };
             header?: {
                 /** @description Standard EventSource reconnect cursor; takes precedence over since and after. */
@@ -3715,6 +4044,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -3763,6 +4093,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -3811,6 +4142,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -3859,6 +4191,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -3907,6 +4240,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -3957,6 +4291,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4005,6 +4340,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4055,6 +4391,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4105,6 +4442,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4155,6 +4493,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4203,6 +4542,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4243,6 +4583,7 @@ export interface operations {
             405: components["responses"]["InvalidInputError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4293,6 +4634,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4343,6 +4685,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4393,6 +4736,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4443,6 +4787,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4493,6 +4838,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4541,6 +4887,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4589,6 +4936,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4637,6 +4985,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4685,6 +5034,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4733,6 +5083,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4783,6 +5134,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4833,6 +5185,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4883,6 +5236,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4931,6 +5285,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -4979,6 +5334,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -5027,6 +5383,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -5075,6 +5432,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -5096,7 +5454,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    expected_version?: number;
+                    expected_version?: null;
                     idempotency_key: string;
                     input: components["schemas"]["ThreadCreateAndStartRequest"];
                 };
@@ -5123,6 +5481,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -5253,6 +5612,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -5298,6 +5658,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -5343,6 +5704,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -5391,6 +5753,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -5439,6 +5802,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -5487,6 +5851,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -5532,6 +5897,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -5577,6 +5943,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -5625,6 +5992,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -5673,6 +6041,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -5721,6 +6090,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -5769,6 +6139,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -5817,6 +6188,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -5865,6 +6237,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -5910,6 +6283,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -5958,6 +6332,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6006,6 +6381,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6054,6 +6430,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6102,6 +6479,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6150,6 +6528,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6198,6 +6577,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6246,6 +6626,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6294,6 +6675,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6342,6 +6724,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6390,6 +6773,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6438,6 +6822,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6486,6 +6871,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6534,6 +6920,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6582,6 +6969,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6630,6 +7018,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6678,6 +7067,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6726,6 +7116,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6774,6 +7165,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6822,6 +7214,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6870,6 +7263,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6918,6 +7312,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -6966,6 +7361,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -7011,6 +7407,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];
@@ -7056,6 +7453,7 @@ export interface operations {
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["DeadlineExpiredError"];
             409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
             422: components["responses"]["ChangedIdempotencyContentError"];
             429: components["responses"]["BudgetExceededError"];
             500: components["responses"]["InternalFailureError"];

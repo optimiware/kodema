@@ -13,6 +13,7 @@ func expectedCodes() map[Class]Code {
 		Forbidden:                 CodeForbidden,
 		NotFound:                  CodeNotFound,
 		VersionConflict:           CodeVersionConflict,
+		RevisionDrift:             CodeRevisionDrift,
 		ChangedIdempotencyContent: CodeChangedIdempotencyContent,
 		DeadlineExpired:           CodeDeadlineExpired,
 		BudgetExceeded:            CodeBudgetExceeded,

@@ -28,6 +28,8 @@ const (
 	NotFound Class = "not_found"
 	// VersionConflict reports a stale expected version.
 	VersionConflict Class = "version_conflict"
+	// RevisionDrift reports a confirmed live work-ref mismatch.
+	RevisionDrift Class = "revision_drift"
 	// ChangedIdempotencyContent reports a retry whose content changed.
 	ChangedIdempotencyContent Class = "changed_idempotency_content"
 	// DeadlineExpired reports work refused at or past its deadline.
@@ -50,6 +52,7 @@ const (
 	CodeForbidden                 Code = "forbidden"
 	CodeNotFound                  Code = "not_found"
 	CodeVersionConflict           Code = "version_conflict"
+	CodeRevisionDrift             Code = "revision_drift"
 	CodeChangedIdempotencyContent Code = "changed_idempotency_content"
 	CodeDeadlineExpired           Code = "deadline_expired"
 	CodeBudgetExceeded            Code = "budget_exceeded"
@@ -72,6 +75,7 @@ var classCodes = []classCode{
 	{Forbidden, CodeForbidden},
 	{NotFound, CodeNotFound},
 	{VersionConflict, CodeVersionConflict},
+	{RevisionDrift, CodeRevisionDrift},
 	{ChangedIdempotencyContent, CodeChangedIdempotencyContent},
 	{DeadlineExpired, CodeDeadlineExpired},
 	{BudgetExceeded, CodeBudgetExceeded},

@@ -401,8 +401,8 @@ func wireFieldNames(typ reflect.Type) []string {
 		return nil
 	}
 	names := make([]string, 0, typ.NumField())
-	for field := range typ.Fields() {
-		if !field.IsExported() {
+	for _, field := range reflect.VisibleFields(typ) {
+		if !field.IsExported() || field.Anonymous {
 			continue
 		}
 		tag, present := field.Tag.Lookup("json")

@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -83,19 +85,30 @@ type InboxItem struct {
 func (item *InboxItem) UnmarshalJSON(data []byte) error {
 	type alias InboxItem
 	var wire struct {
-		*alias
-		Subject json.RawMessage `json:"subject"`
+		alias
+		Subject          json.RawMessage         `json:"subject"`
+		Stale            inspectionField[bool]   `json:"stale"`
+		StaleReason      inspectionField[string] `json:"stale_reason"`
+		CurrentRefCommit inspectionField[string] `json:"current_ref_commit"`
 	}
-	wire.alias = (*alias)(item)
-	if err := decodeStrict(data, &wire); err != nil {
-		return err
+	if err := jsonv2.Unmarshal(data, &wire, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return invalid("invalid inbox item")
 	}
-	item.Subject = nil
 	subject, err := decodeStrictSubject(wire.Subject)
 	if err != nil {
 		return err
 	}
+	*item = InboxItem(wire.alias)
 	item.Subject = subject
+	if wire.Stale.value != nil {
+		item.Stale = *wire.Stale.value
+	}
+	if wire.StaleReason.value != nil {
+		item.StaleReason = *wire.StaleReason.value
+	}
+	if wire.CurrentRefCommit.value != nil {
+		item.CurrentRefCommit = *wire.CurrentRefCommit.value
+	}
 	return nil
 }
 
@@ -237,6 +250,12 @@ func (item InboxItem) validateNoRequestProjection() error {
 // CurrentRefCommit and StaleReason are only allowed when Stale is true, and
 // both must be bounded UTF-8 strings.
 func (item InboxItem) validateStaleness() error {
+	// Legacy inbox explanations are free-form. Coding reasons are stable
+	// discriminators; only target movement may disclose the current tip.
+	if slices.Contains(staleReasons, item.StaleReason) && item.CurrentRefCommit != "" &&
+		(item.StaleReason != "target_moved" || !validOID(item.CurrentRefCommit)) {
+		return invalid("invalid current tip on a coding review")
+	}
 	if !item.Stale && (item.CurrentRefCommit != "" || item.StaleReason != "") {
 		return invalid("inbox request carries staleness details without stale=true")
 	}
