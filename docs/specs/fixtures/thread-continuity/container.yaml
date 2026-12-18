@@ -1,0 +1,25 @@
+writes_work_ref: true
+settles_thread: false
+inputs:
+  - {key: repository, from: thread.repository, required: true}
+  - {key: initial, from: thread.base_commit, required: true}
+  - {key: checkout, from: thread.checkout_commit, required: true}
+  - {key: previous, from: thread.work_commit}
+  - {key: target, from: thread.target_ref, required: true}
+  - {key: target_tip, from: thread.expected_base, required: true}
+  - {key: task, from: thread.instruction, required: true}
+  - {key: plan, from: thread.plan_ref}
+  - {key: summary, from: thread.summary_ref}
+  - {key: suite, default: unit}
+actions:
+  - name: implement
+    image: registry.example.com/agent-b:1
+    commands:
+      - restore-and-edit /kodema/thread/work_order.json
+      - push-with-exact-lease /kodema/thread/work_order.json > /kodema/outputs/implement/result
+    outputs: [result]
+    publishes_revision: {commit: result}
+  - name: test
+    image: registry.example.com/check:1
+    commands:
+      - test-exact "$(cat /kodema/outputs/implement/result)" "$(cat /kodema/inputs/suite)"

@@ -1,0 +1,48 @@
+{
+  "verification_result": {
+    "principal": {"kind": "service", "id": "agent-a", "project_scoped": true},
+    "verification_id": "v1",
+    "work_push": {
+      "work_attempt": {"execution_id": "e1", "action_id": "a1", "expected_action_version": 2},
+      "repository_binding_version": 3, "work_revision": 0, "old_tip": "",
+      "checkout_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  "operation": "resource.report",
+  "request": {
+    "idempotency_key": "git-receive1",
+    "input": {
+      "resource_id": "git-cart", "source_event_id": "receive1",
+      "event_type": "git.ref.updated", "operation": "git.ref.update", "verification_id": "v1",
+      "subject": {"fields": [
+        {"name": "operation", "kind": "string", "value": "git.ref.update"},
+        {"name": "resource", "kind": "string", "value": "git-cart"},
+        {"name": "ref", "kind": "string", "value": "refs/heads/work/t1"},
+        {"name": "expected_base", "kind": "string", "value": ""},
+        {"name": "candidate", "kind": "string", "value": "1111111111111111111111111111111111111111"}
+      ]}
+    }
+  },
+  "report_result": {"verification_id": "v1", "event_id": "applied1"},
+  "expect_before_pass": {"work_revision": 0, "publication_events": 0},
+  "event_after_pass": {
+    "type": "thread.revision.published",
+    "subject_id": "t1", "subject_version": 2,
+    "data": {
+      "kind": "published",
+      "thread_id": "t1", "actor": {"kind": "service", "id": "agent-a"}, "at": "2026-12-18T09:00:00Z",
+      "lifecycle_version": 2, "previous_work_revision": 0, "previous_work_commit": "",
+      "previous_work_ref": "refs/heads/work/t1", "verification_id": "v1", "source_event_id": "receive1",
+      "pin": {
+        "repository_resource_id": "git-cart", "repository_binding_version": 3, "repository": "shop/cart",
+        "target_ref": "refs/heads/main", "base_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "work_ref": "refs/heads/work/t1", "work_ref_unborn": false,
+        "work_revision": 1, "work_commit": "1111111111111111111111111111111111111111",
+        "checkout_commit": "1111111111111111111111111111111111111111",
+        "work_origin": "producer", "work_actor": {"kind": "service", "id": "agent-a"}, "work_at": "2026-12-18T09:00:00Z",
+        "work_execution_id": "e1", "work_action_name": "implement", "plan_revision": 0,
+        "summary_ref": "kv:sha256:761b7ad8ad439b2855fcbb611331c646ef0870b0631247bba3f3025cb6df5a53"
+      }
+    }
+  }
+}
