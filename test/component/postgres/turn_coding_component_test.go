@@ -651,9 +651,13 @@ func TestTurnCodingClaimAndRenewalFencesPostgreSQL(t *testing.T) {
 		e := newExplorePG(t)
 		cmd := e.admit("final-attempt")[0]
 		last := e.claim(cmd)
-		for last.Turn.Attempt < turn.DefaultMaxAttempts {
+		for attempt := 2; attempt <= turn.DefaultMaxAttempts; attempt++ {
 			e.invalidateClaim(string(cmd.TurnID), "lease")
+			e.clock.now = time.Now().UTC().Truncate(time.Microsecond)
 			last = e.claim(cmd)
+			if last.Turn.Attempt != attempt {
+				t.Fatalf("reclaim attempt = %d, want %d", last.Turn.Attempt, attempt)
+			}
 		}
 		for _, fast := range []time.Time{*last.Turn.LeaseExpiresAt, last.Turn.Deadline} {
 			e.clock.now = fast
