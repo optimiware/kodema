@@ -271,29 +271,41 @@ func TestCodingImmutableInventory(t *testing.T) {
 	}
 }
 
-func TestCodingServiceAssignmentMustMatchRow(t *testing.T) {
-	admission := seededAdmission(t, "service")
-	adapter, backend := newStore(t)
-	scope := projectScope()
-	seedPipeline(t, backend, scope, 3)
-	start := startUnit(scope, "service-run", "service-run", admission.Actions...)
-	start.Snapshot = admission.Snapshot
-	if _, err := adapter.Start(t.Context(), start); err != nil {
-		t.Fatal(err)
+func TestCodingServiceAdmissionMustMatchRows(t *testing.T) {
+	for _, change := range []string{"assignment", "missing-check", "wrong-thread", "missing-thread"} {
+		t.Run(change, func(t *testing.T) {
+			admission := seededAdmission(t, "service")
+			adapter, backend := newStore(t)
+			scope := projectScope()
+			seedPipeline(t, backend, scope, 3)
+			start := startUnit(scope, "service-run", "service-run", admission.Actions...)
+			start.Snapshot = admission.Snapshot
+			if _, err := adapter.Start(t.Context(), start); err != nil {
+				t.Fatal(err)
+			}
+			view, err := adapter.Inspect(t.Context(), scope, "service-run")
+			if err != nil || len(view.Actions) != 2 || view.Actions[0].Assignment.String() != "service/agent-a" {
+				t.Fatalf("valid service admission: %v", err)
+			}
+			write := store.Write{Table: "executions", ID: "service-run", ExpectVersion: 1}
+			switch change {
+			case "assignment":
+				write.Table, write.ID = "actions", string(view.Actions[0].ID)
+				write.Values = map[string]any{"request_assignment": []byte(`{"kind":"service","service_id":"different"}`)}
+			case "missing-check":
+				write.Table, write.ID, write.Delete = "actions", string(view.Actions[1].ID), true
+			case "wrong-thread":
+				write.Values = map[string]any{"thread_id": "t2"}
+			case "missing-thread":
+				write.Values = map[string]any{"thread_id": nil}
+			}
+			if _, err := backend.Execute(t.Context(), scope, store.Unit{Writes: []store.Write{write}}); err != nil {
+				t.Fatal(err)
+			}
+			_, err = adapter.Inspect(t.Context(), scope, "service-run")
+			requireClass(t, err, fault.InternalFailure)
+			_, err = adapter.Load(t.Context(), scope, "service-run")
+			requireClass(t, err, fault.InternalFailure)
+		})
 	}
-	view, err := adapter.Inspect(t.Context(), scope, "service-run")
-	if err != nil || view.Actions[0].Assignment.String() != "service/agent-a" {
-		t.Fatalf("valid service assignment: %v", err)
-	}
-	_, err = backend.Execute(t.Context(), scope, store.Unit{Writes: []store.Write{{
-		Table: "actions", ID: string(view.Actions[0].ID), ExpectVersion: 1,
-		Values: map[string]any{"request_assignment": []byte(`{"kind":"service","service_id":"different"}`)},
-	}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = adapter.Inspect(t.Context(), scope, "service-run")
-	requireClass(t, err, fault.InternalFailure)
-	_, err = adapter.Load(t.Context(), scope, "service-run")
-	requireClass(t, err, fault.InternalFailure)
 }

@@ -181,6 +181,10 @@ func aggregateFromRowWithAdmitted(ctx context.Context, source aggregateSource, r
 	if err != nil {
 		return engine.Execution{}, snapshotdoc.Admitted{}, nil, err
 	}
+	coding := admitted.Snapshot.WorkOrder != nil && admitted.Snapshot.WorkOrder.Version == 2
+	if coding && row.Values["thread_id"] != string(admitted.Snapshot.ThreadID) {
+		return engine.Execution{}, snapshotdoc.Admitted{}, nil, fault.New(fault.InternalFailure, "execution thread differs from coding admission")
+	}
 	snapshot, err := definitionSnapshot(admitted)
 	if err != nil {
 		return engine.Execution{}, snapshotdoc.Admitted{}, nil, err
@@ -192,6 +196,18 @@ func aggregateFromRowWithAdmitted(ctx context.Context, source aggregateSource, r
 	actions, current, assignments, err := actionsOf(ctx, source, id.ExecutionID(executionID), snapshot.Pipeline().Actions, id.WorkspaceID(workspace))
 	if err != nil {
 		return engine.Execution{}, snapshotdoc.Admitted{}, nil, err
+	}
+	// A missing successor must not turn producer success into terminal
+	// success. Both inspection and runtime recovery use this ordered read.
+	if coding {
+		if len(actions) != len(admitted.Actions) {
+			return engine.Execution{}, snapshotdoc.Admitted{}, nil, fault.New(fault.InternalFailure, "incomplete coding execution action set")
+		}
+		for i, action := range actions {
+			if action.Index != i {
+				return engine.Execution{}, snapshotdoc.Admitted{}, nil, fault.New(fault.InternalFailure, "coding execution actions are not contiguous")
+			}
+		}
 	}
 	cleanup, err := cleanupOf(ctx, source, id.ExecutionID(executionID))
 	if err != nil {
