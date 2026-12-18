@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +34,7 @@ const (
 // Container or Request is present for the matching Kind. There is deliberately
 // no admission-time deadline: it is set at activation.
 type AdmittedAction struct {
+	RevisionDeclarations
 	Index     int                   `json:"index"`
 	Name      id.ActionName         `json:"name"`
 	Kind      definition.ActionKind `json:"kind"`
@@ -83,6 +85,9 @@ func (action AdmittedAction) Validate() error {
 // ThreadContext is the optional task title/description/conversation/reference/
 // metadata carried by one admission. ThreadID is empty for a thread-free inline run.
 type ThreadContext struct {
+	// Coding is set only by the authorized stored-thread admission path.
+	// Legacy partial work fields below never establish a coding pin.
+	Coding               *ResolvedCodingContext
 	ThreadID             id.ThreadID
 	ParentID             id.ThreadID
 	Title                string
@@ -191,14 +196,6 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 	if request.ExpectedYAML != nil && sha256.Sum256(canonicalYAML) != *request.ExpectedYAML {
 		return AdmissionResult{}, fault.New(fault.VersionConflict, "handoff pipeline definition changed")
 	}
-	resolvedInputs, err := ResolveInputs(parsed.inputs, request.Inputs)
-	if err != nil {
-		return AdmissionResult{}, err
-	}
-	resolvedInputs, err = service.resolveAutoExpectedBase(ctx, request.Scope, parsed, resolvedInputs)
-	if err != nil {
-		return AdmissionResult{}, err
-	}
 	metadata, err := validateThreadContext(request.Thread)
 	if err != nil {
 		return AdmissionResult{}, err
@@ -217,26 +214,47 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 		description = request.Thread.Description
 		conversation = request.Thread.Conversation
 	}
-	actions, images, secretNames, err := service.admitActions(ctx, request.Scope, request.Actor, parsed.pipeline, resolvedInputs, request.DefaultTimeout)
-	if err != nil {
-		return AdmissionResult{}, err
-	}
-	completesThread := true
-	if parsed.completesThread != nil {
-		completesThread = *parsed.completesThread
-	}
-	if parsed.settlesThread != nil {
-		completesThread = *parsed.settlesThread
-	}
+	completesThread := parsed.policy.CompletesThread
 	if request.CompletesThread != nil {
 		completesThread = *request.CompletesThread
 	}
-	writesWorkRef := true
-	if parsed.writesWorkRef != nil {
-		writesWorkRef = *parsed.writesWorkRef
-	}
+	writesWorkRef := parsed.policy.WritesWorkRef
+	var resolvedInputs, bindings map[id.InputKey]string
+	var explicitInstruction string
+	references := request.Thread.References
 	var workOrder *WorkOrder
-	if request.Thread.ThreadID != "" {
+	if coding := request.Thread.Coding; parsed.policy.Coding || coding != nil {
+		if coding == nil || request.Thread.ThreadID == "" || selected.ID == "" || selected.ID != request.Definition.ID ||
+			selected.Push != nil || len(selected.PushTriggers) != 0 {
+			return AdmissionResult{}, invalidInputf("coding admission requires a stored non-trigger pipeline and resolved thread context")
+		}
+		if err := parsed.policy.validateIntent(coding.Intent, completesThread); err != nil {
+			return AdmissionResult{}, err
+		}
+		workOrder, err = request.Thread.codingOrder(metadata)
+		if err != nil {
+			return AdmissionResult{}, err
+		}
+		resolvedInputs, bindings, err = parsed.bindInputs(workOrder, request.Inputs)
+		if err != nil {
+			return AdmissionResult{}, err
+		}
+		explicitInstruction = request.Thread.Instruction
+		references = workOrder.References
+		if conversation == nil {
+			conversation = []byte("[]")
+		}
+	} else {
+		resolvedInputs, err = ResolveInputs(parsed.inputs, request.Inputs)
+		if err != nil {
+			return AdmissionResult{}, err
+		}
+		resolvedInputs, err = service.resolveAutoExpectedBase(ctx, request.Scope, parsed, resolvedInputs)
+		if err != nil {
+			return AdmissionResult{}, err
+		}
+	}
+	if request.Thread.ThreadID != "" && workOrder == nil {
 		workOrder = &WorkOrder{
 			Title:                title,
 			Description:          description,
@@ -251,6 +269,13 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 			References:           append([]string(nil), request.Thread.References...),
 		}
 	}
+	actions, images, secretNames, err := service.admitActions(ctx, request.Scope, request.Actor, parsed.pipeline, resolvedInputs, request.DefaultTimeout)
+	if err != nil {
+		return AdmissionResult{}, err
+	}
+	for i := range actions {
+		actions[i].RevisionDeclarations = parsed.revisions[i]
+	}
 	snapshot, err := NewSnapshot(SnapshotInput{
 		YAML:            selected.YAML,
 		Inputs:          resolvedInputs,
@@ -264,11 +289,14 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 		Title:           title,
 		Description:     description,
 		Conversation:    conversation,
-		References:      request.Thread.References,
+		References:      references,
 		Metadata:        metadata,
 		CompletesThread: &completesThread,
 		WritesWorkRef:   &writesWorkRef,
 		WorkOrder:       workOrder,
+
+		InputBindings:       bindings,
+		ExplicitInstruction: explicitInstruction,
 	})
 	if err != nil {
 		return AdmissionResult{}, err
@@ -664,6 +692,11 @@ func validateThreadContext(task ThreadContext) (map[string]string, error) {
 	}
 	if len(task.Conversation) > maxTaskConversationBytes {
 		return nil, fault.New(fault.InvalidInput, fmt.Sprintf("task conversation is %d bytes; at most %d are allowed", len(task.Conversation), maxTaskConversationBytes))
+	}
+	// The legacy JSON decoder replaces invalid UTF-8 and unpaired surrogates.
+	// A coding snapshot must retain the exact text or reject it.
+	if task.Coding != nil && len(task.Metadata) > 0 && !jsontext.Value(task.Metadata).IsValid() {
+		return nil, invalidInputf("invalid coding thread metadata")
 	}
 	metadata, err := ParseThreadMetadata(task.Metadata)
 	if err != nil {
