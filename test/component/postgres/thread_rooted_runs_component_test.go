@@ -461,6 +461,10 @@ func TestMigration0021CodingConstraints(t *testing.T) {
 	refuse(`UPDATE threads SET base_commit=repeat('a',40)`, "23514")
 	bind := `UPDATE threads SET repository_resource_id='git-shop', repository='shop/cart', repository_binding_version=1, target_ref='refs/heads/main',
 		base_commit=repeat('a',64), work_ref='refs/heads/work/t1', work_ref_unborn=true WHERE id='t1'`
+	for _, reserved := range []string{"admin", "git-admin"} {
+		refuse(`UPDATE projects SET default_coding_pipeline_id='p', default_repository_resource_id='`+reserved+`'`, "23514")
+		refuse(strings.Replace(bind, "git-shop", reserved, 1), "23514")
+	}
 	if _, err := pgtest.ExecSQL(ctx, shard.Admin(), bind); err != nil {
 		t.Fatal(err)
 	}

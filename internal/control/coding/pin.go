@@ -77,6 +77,10 @@ func ValidRepository(path string) bool {
 		!strings.HasPrefix(path, "admin/") && !strings.Contains(path, ".git/")
 }
 
+func ValidResourceID(resource string) bool {
+	return id.Valid(resource) && resource != "admin" && resource != "git-admin"
+}
+
 func ValidPlan(ref string, revision uint64) bool {
 	return revision <= MaxRevision && (ref == "" || kv.MatchString(ref))
 }
@@ -84,7 +88,7 @@ func ValidPlan(ref string, revision uint64) bool {
 // ValidFor checks the complete bound shape, not the live binding, grants,
 // object type or ancestry. An unborn recovery ref may retain a publication.
 func (p Pin) ValidFor(threadID string) bool {
-	if !id.Valid(threadID) || !id.Valid(p.RepositoryResourceID) || p.RepositoryResourceID == "git-admin" ||
+	if !id.Valid(threadID) || !ValidResourceID(p.RepositoryResourceID) ||
 		p.RepositoryBindingVersion == 0 || p.RepositoryBindingVersion > MaxRevision ||
 		!ValidRepository(p.Repository) || !ValidTarget(p.TargetRef) || !ValidOID(p.BaseCommit) ||
 		p.WorkRevision > MaxRevision || !ValidPlan(p.PlanRef, p.PlanRevision) {

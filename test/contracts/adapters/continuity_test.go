@@ -60,6 +60,15 @@ func TestCodingPinContract(t *testing.T) {
 	if !order.ValidFor(order.ThreadID) || order.CheckoutCommit() != order.Checkout || order.Checkout == order.BaseCommit {
 		t.Fatalf("invalid published fixture: %+v", order)
 	}
+	for _, resource := range []string{"admin", "git-admin"} {
+		p := order.Pin
+		p.RepositoryResourceID = resource
+		if p.ValidFor(order.ThreadID) || store.ValidCodingDefaults(tenancy.CodingDefaults{
+			DefaultCodingPipelineID: "build", DefaultRepositoryResourceID: resource,
+		}) {
+			t.Errorf("accepted reserved resource %q", resource)
+		}
+	}
 	for name, corrupt := range map[string]func(*coding.Pin){
 		"another thread":      func(p *coding.Pin) { p.WorkRef = "refs/heads/work/t2" },
 		"wrong format":        func(p *coding.Pin) { p.WorkCommit = v.SHA256 },
@@ -67,7 +76,6 @@ func TestCodingPinContract(t *testing.T) {
 		"execution mismatch":  func(p *coding.Pin) { p.WorkActor = &coding.Actor{Kind: "execution", ID: "other"} },
 		"missing time":        func(p *coding.Pin) { p.WorkAt = nil },
 		"action":              func(p *coding.Pin) { p.WorkActionName = "bad--name" },
-		"admin binding":       func(p *coding.Pin) { p.RepositoryResourceID = "git-admin" },
 		"admin repository":    func(p *coding.Pin) { p.Repository = "admin/project" },
 		"clone URL":           func(p *coding.Pin) { p.Repository = "https://somewhere" },
 		"nested git":          func(p *coding.Pin) { p.Repository = "shop/.git/objects" },

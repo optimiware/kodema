@@ -70,7 +70,7 @@ func nullableCodingText(s string) any {
 
 func ValidCodingDefaults(d tenancy.CodingDefaults) bool {
 	return id.Valid(d.DefaultCodingPipelineID) &&
-		(d.DefaultRepositoryResourceID == "" || (id.Valid(d.DefaultRepositoryResourceID) && d.DefaultRepositoryResourceID != "git-admin")) &&
+		(d.DefaultRepositoryResourceID == "" || coding.ValidResourceID(d.DefaultRepositoryResourceID)) &&
 		(d.DefaultTargetRef == "" || coding.ValidTarget(d.DefaultTargetRef)) &&
 		(d.DefaultAgentServiceID == "" || id.Valid(d.DefaultAgentServiceID))
 }
