@@ -11,6 +11,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
+	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	tenancyadmin "github.com/optimiware/kodema/internal/control/tenancy/admin"
@@ -23,35 +24,74 @@ var _ tenancyadmin.CodingDefaultsPort = (*Adapter)(nil)
 // CodingAuthority pins the current grant before selection. Use the verified
 // actor kind: a same-named service can never stand in for a human or vice versa.
 func (a *Adapter) CodingAuthority(ctx context.Context, actor authorize.Principal, reads []authorize.AuthorityRead) ([]store.Lock, error) {
-	var locks []store.Lock
+	if len(reads) == 0 {
+		return nil, fault.New(fault.Forbidden, "missing coding authority")
+	}
+	scope := reads[0].Scope
 	for _, read := range reads {
-		if read.Check != authorize.CheckMembership || !read.Scope.ProjectScoped() || read.PrincipalID != actor.ID || !actor.Scope.Contains(read.Scope) {
+		if read.Check != authorize.CheckMembership || read.Scope != scope || !scope.ProjectScoped() || read.PrincipalID != actor.ID || !actor.Scope.Contains(scope) {
 			return nil, fault.New(fault.Forbidden, "invalid coding authority")
 		}
-		var fact authorize.AuthorityFact
-		var pins []store.Lock
-		var err error
-		switch actor.Kind {
-		case identity.KindHuman:
-			fact, pins, err = a.humanMembershipFact(ctx, read, authorityFact(read))
-		case identity.KindService:
-			row, readErr := a.executor.Read(ctx, actor.Scope, "services", string(actor.ID))
-			if readErr != nil {
-				return nil, readErr
-			}
-			fact, pins, err = a.serviceMembershipFact(read, authorityFact(read), row, actor.Scope.TenantScoped())
-		default:
-			return nil, fault.New(fault.Forbidden, "invalid coding principal")
-		}
+	}
+	if actor.Kind == identity.KindService {
+		svc, lock, err := a.ReadCodingService(ctx, service.ServiceReadRequest{Scope: actor.Scope, ServiceID: service.ServiceID(actor.ID)})
 		if err != nil {
 			return nil, err
 		}
-		if !fact.Allowed {
-			return nil, fault.New(fault.Forbidden, "coding authority denied")
+		for _, read := range reads {
+			if !svc.Active() || !read.Required.AllowsRoles(true, svc.Roles) {
+				return nil, fault.New(fault.Forbidden, "coding authority denied")
+			}
 		}
-		locks = append(locks, pins...)
+		return []store.Lock{lock}, nil
+	}
+	if actor.Kind != identity.KindHuman {
+		return nil, fault.New(fault.Forbidden, "invalid coding principal")
+	}
+	// Evaluate all grants against one observation. Keep the actual stored
+	// JSON, since ID and version can both be reused after a revoke/regrant.
+	roles := make(map[string][]byte, 2)
+	rows, err := a.observeMembershipRows(ctx, scope, actor.ID, roles)
+	if err != nil {
+		return nil, err
+	}
+	var fact authorize.MembershipFact
+	for _, read := range reads {
+		fact, err = authorize.EvaluateMembership(read, false, rows)
+		if err != nil {
+			return nil, err
+		}
+	}
+	locks, err := membershipLocks(reads[0], fact.Targets)
+	if err != nil {
+		return nil, err
+	}
+	for i := range locks {
+		if !locks[i].ExpectAbsent {
+			locks[i].Expect = map[string]any{"principal_id": string(actor.ID), "roles": roles[locks[i].IDs[0]]}
+		}
 	}
 	return locks, nil
+}
+
+// ReadCodingService guards the same scoped row used for the grant, including
+// service roles and explicit capabilities, without carrying credential bytes.
+func (a *Adapter) ReadCodingService(ctx context.Context, req service.ServiceReadRequest) (service.Service, store.Lock, error) {
+	row, err := a.executor.Read(ctx, req.Scope, "services", string(req.ServiceID))
+	if err != nil {
+		return service.Service{}, store.Lock{}, err
+	}
+	svc, err := decodeService(row)
+	if err != nil {
+		return service.Service{}, store.Lock{}, err
+	}
+	if svc.ID != req.ServiceID || svc.Scope != req.Scope || svc.Version == 0 {
+		return service.Service{}, store.Lock{}, fault.New(fault.NotFound, "service not found")
+	}
+	svc.TokenNonce, svc.TokenExpiry = nil, nil
+	return svc, store.Lock{Table: "services", IDs: []string{string(svc.ID)}, TenantWide: svc.Scope.TenantScoped(),
+		ExpectVersion: svc.Version, Expect: map[string]any{"state": string(service.StateEnabled),
+			"roles": row.Values["roles"], "capabilities": row.Values["capabilities"]}}, nil
 }
 
 // ReadCodingDefinition returns the stored bytes, never a fresh expansion.

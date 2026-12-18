@@ -523,8 +523,11 @@ type plannedLock struct {
 	table     string
 	id        string
 	statement store.Statement
-	guard     *store.Query
-	deadline  *store.DeadlineGuard
+	// A project-wide binding count needs a stronger FK fence, but only
+	// after ordinary membership and dependency locks have been acquired.
+	fence    *store.Statement
+	guard    *store.Query
+	deadline *store.DeadlineGuard
 	// absence marks an absence guard. It takes advisory before the guard
 	// phase and issues absenceGuard there, refusing when any row matches.
 	absence      bool
@@ -563,6 +566,15 @@ func applyLocksWith(ctx context.Context, tx store.Transaction, plans plannedLock
 				return reclassify(ctx, tx, entry.table, entry.id)
 			}
 			return faultConflict("a locked row is missing or out of scope")
+		}
+	}
+	// A registration may hold KEY SHARE while it finishes. The count in
+	// the guard phase must run in a new statement *after* this wait.
+	for _, entry := range plans.entries {
+		if entry.fence != nil {
+			if _, err := tx.Exec(ctx, *entry.fence); err != nil {
+				return err
+			}
 		}
 	}
 	var now time.Time
@@ -697,6 +709,14 @@ func planLocks(scope tenancy.Scope, locks []store.Lock) (plannedLocks, error) {
 			if err != nil {
 				return plannedLocks{}, err
 			}
+			var fence *store.Statement
+			if lock.Table == "projects" && lock.ExpectBindingCount > 0 {
+				strong, err := lockStatement(meta, scope, store.Lock{}, id)
+				if err != nil {
+					return plannedLocks{}, err
+				}
+				fence = &strong
+			}
 			var guard *store.Query
 			if guarded || lock.Deadline != nil {
 				rendered := guardStatement(meta, scope, lock, id, lock.Deadline)
@@ -708,6 +728,7 @@ func planLocks(scope tenancy.Scope, locks []store.Lock) (plannedLocks, error) {
 				table:     lock.Table,
 				id:        id,
 				statement: statement,
+				fence:     fence,
 				guard:     guard,
 				deadline:  lock.Deadline,
 			})
@@ -776,11 +797,19 @@ func addInsertAdvisories(plans plannedLocks, writes []plannedWrite) plannedLocks
 	return plans
 }
 
-// lockStatement renders one parameterized row lock. It selects the identity with
-// FOR UPDATE so a concurrent unit blocks until this transaction completes, and
-// it filters on the transaction scope so a lock can never reach outside it. The
-// tenant and project root rows are bound to the scope's own identity, and
-// TenantWide selects a tenant-wide (NULL project) row from a project scope.
+func lockStrength(lock store.Lock) string {
+	// Defaults are not FK keys. Do not make a project operation holding
+	// membership wait to insert a receipt while we wait for that membership.
+	if lock.Table == "projects" && (lock.Expect["coding_defaults_version"] != nil || lock.ExpectBindingCount > 0) {
+		return "FOR NO KEY UPDATE"
+	}
+	return "FOR UPDATE"
+}
+
+// lockStatement renders one parameterized row lock. It filters on the
+// transaction scope so a lock can never reach outside it. The tenant and
+// project root rows are bound to the scope's own identity, and TenantWide
+// selects a tenant-wide (NULL project) row from a project scope.
 func lockStatement(meta *tableMeta, scope tenancy.Scope, lock store.Lock, id string) (store.Statement, error) {
 	if err := checkRowIdentityScope(meta, scope, id); err != nil {
 		return store.Statement{}, err
@@ -804,8 +833,8 @@ func lockStatement(meta *tableMeta, scope tenancy.Scope, lock store.Lock, id str
 	}
 	return store.Statement{
 		SQL: fmt.Sprintf(
-			"SELECT id FROM %s WHERE %s FOR UPDATE",
-			meta.table.Name, strings.Join(predicates, " AND "),
+			"SELECT id FROM %s WHERE %s %s",
+			meta.table.Name, strings.Join(predicates, " AND "), lockStrength(lock),
 		),
 		Args: args,
 	}, nil
@@ -839,6 +868,9 @@ func guardStatement(meta *tableMeta, scope tenancy.Scope, lock store.Lock, id st
 		add("version", lock.ExpectVersion)
 	}
 	if lock.ExpectBindingCount > 0 {
+		// LockRows can also run in a transaction supplied by another
+		// caller. Refuse a snapshot which could hide a new registration.
+		predicates = append(predicates, "current_setting('transaction_isolation') = 'read committed'")
 		// All observed rows and their FK parent are already locked FOR
 		// UPDATE. Concurrent registrations cannot slip in after this read.
 		count := "(SELECT count(*) FROM resource_bindings b WHERE b.tenant_id = projects.tenant_id AND b.project_id = projects.id)"
@@ -865,8 +897,8 @@ func guardStatement(meta *tableMeta, scope tenancy.Scope, lock store.Lock, id st
 	}
 	return store.Query{
 		SQL: fmt.Sprintf(
-			"SELECT %s FROM %s WHERE %s FOR UPDATE",
-			selectList, meta.table.Name, strings.Join(predicates, " AND "),
+			"SELECT %s FROM %s WHERE %s %s",
+			selectList, meta.table.Name, strings.Join(predicates, " AND "), lockStrength(lock),
 		),
 		Args: args,
 	}

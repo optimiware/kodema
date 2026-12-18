@@ -191,6 +191,47 @@ func RunDefaults(t *testing.T, db backend) {
 		t.Fatalf("default inherited prior inputs or selection: %+v", a)
 	}
 	checkGuard(a, "")
+	// IDs and versions can be reused after deletion. Vary exactly one
+	// authority-bearing fact, keeping the row identity and version fixed.
+	replace := func(row store.Write) {
+		t.Helper()
+		apply(scope, store.Write{Table: row.Table, ID: row.ID, Delete: true, ExpectVersion: 1})
+		apply(scope, row)
+	}
+	member := func(principal, roles string) store.Write {
+		return insert("memberships", "member-shop", map[string]any{
+			"principal_id": principal, "roles": []byte(roles), "version": 1,
+		})
+	}
+	for _, changed := range []store.Write{member("mallory", `["admin"]`), member("admin", `["viewer"]`)} {
+		replace(changed)
+		checkGuard(a, fault.VersionConflict)
+		replace(member("admin", `["admin"]`))
+	}
+	for _, field := range []string{"roles", "capabilities"} {
+		producer := svc("agent-a")
+		if field == "roles" {
+			producer.Values[field] = []byte(`["viewer"]`)
+		} else {
+			producer.Values[field] = []byte(`[]`)
+		}
+		replace(producer)
+		checkGuard(a, fault.VersionConflict)
+		replace(svc("agent-a"))
+	}
+	serviceActor := identity.Principal{ID: "starter", Kind: identity.KindService, Scope: scope,
+		Roles: []tenancy.Role{tenancy.RoleEngineer}, Enabled: true}
+	starter := svc("starter")
+	starter.Values["roles"] = []byte(`["engineer"]`)
+	apply(scope, starter)
+	start, err := resolver.Resolve(ctx, serviceActor, scope, selection.Request{})
+	must(t, err)
+	checkGuard(start, "")
+	replace(svc("starter"))
+	checkGuard(start, fault.VersionConflict)
+	starter.Values["capabilities"] = []byte(`[]`)
+	replace(starter)
+	checkGuard(start, fault.VersionConflict)
 	_, err = resolver.Resolve(ctx, actor, scope, selection.Request{PipelineID: "container", AgentServiceID: "agent-a"})
 	requireReason(t, err, "invalid_field")
 	_, err = change("stale", 1, nil)

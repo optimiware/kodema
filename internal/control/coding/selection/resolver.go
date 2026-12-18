@@ -28,7 +28,7 @@ type Reader interface {
 	ReadProject(context.Context, tenancy.Scope) (tenancy.Project, error)
 	ReadCodingDefinition(context.Context, tenancy.Scope, pipeline.PipelineID) (pipeline.Definition, error)
 	ReadCodingBindings(context.Context, tenancy.Scope, string) ([]Binding, error)
-	ReadService(context.Context, service.ServiceReadRequest) (service.Service, error)
+	ReadCodingService(context.Context, service.ServiceReadRequest) (service.Service, store.Lock, error)
 	CodingAuthority(context.Context, authorize.Principal, []authorize.AuthorityRead) ([]store.Lock, error)
 }
 
@@ -167,7 +167,7 @@ func (r Resolver) definition(ctx context.Context, scope tenancy.Scope, choice Ch
 	out.locks = []store.Lock{{Table: "pipelines", IDs: []string{choice.PipelineID}, ExpectVersion: def.Version,
 		Expect: map[string]any{"yaml_sha256": hash[:]}}}
 	if policy.ProducerServiceID != "" {
-		agent, err := r.Reader.ReadService(ctx, service.ServiceReadRequest{Scope: scope, ServiceID: service.ServiceID(policy.ProducerServiceID)})
+		agent, lock, err := r.Reader.ReadCodingService(ctx, service.ServiceReadRequest{Scope: scope, ServiceID: service.ServiceID(policy.ProducerServiceID)})
 		if err != nil {
 			return Result{}, err
 		}
@@ -178,7 +178,7 @@ func (r Resolver) definition(ctx context.Context, scope tenancy.Scope, choice Ch
 			return Result{}, invalid("ineligible_pipeline", "agent_service_id", "producer must be an enabled project agent")
 		}
 		out.AgentVersion = agent.Version
-		out.locks = append(out.locks, serviceLock(agent))
+		out.locks = append(out.locks, lock)
 	}
 	return out, nil
 }
@@ -218,10 +218,10 @@ func (r Resolver) repository(ctx context.Context, scope tenancy.Scope, choice Ch
 func (r Resolver) enforcer(ctx context.Context, scope tenancy.Scope, out *Result) error {
 	row := out.Binding.Values
 	enforcer, _ := row["service_id"].(string)
-	svc, err := r.Reader.ReadService(ctx, service.ServiceReadRequest{Scope: scope, ServiceID: service.ServiceID(enforcer)})
+	svc, serviceLock, err := r.Reader.ReadCodingService(ctx, service.ServiceReadRequest{Scope: scope, ServiceID: service.ServiceID(enforcer)})
 	if class, _ := fault.ClassOf(err); class == fault.NotFound {
 		// The installed Git companion is normally a tenant-wide service.
-		svc, err = r.Reader.ReadService(ctx, service.ServiceReadRequest{
+		svc, serviceLock, err = r.Reader.ReadCodingService(ctx, service.ServiceReadRequest{
 			Scope: tenancy.Scope{TenantID: scope.TenantID}, ServiceID: service.ServiceID(enforcer)})
 	}
 	if err != nil {
@@ -234,11 +234,6 @@ func (r Resolver) enforcer(ctx context.Context, scope tenancy.Scope, out *Result
 	if err != nil {
 		return err
 	}
-	out.locks = append(out.locks, lock, serviceLock(svc), store.Lock{Table: "resources", IDs: []string{out.RepositoryResourceID}})
+	out.locks = append(out.locks, lock, serviceLock, store.Lock{Table: "resources", IDs: []string{out.RepositoryResourceID}})
 	return nil
-}
-
-func serviceLock(svc service.Service) store.Lock {
-	return store.Lock{Table: "services", IDs: []string{string(svc.ID)}, TenantWide: svc.Scope.TenantScoped(),
-		ExpectVersion: svc.Version, Expect: map[string]any{"state": string(service.StateEnabled)}}
 }
