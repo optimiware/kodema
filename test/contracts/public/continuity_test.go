@@ -278,6 +278,7 @@ func TestContinuityHandoffReferenceBoundary(t *testing.T) {
 		"opaque:kodturn.claim.faketoken", "artifact/kodsvc.agent.faketoken", "urn:test:kodex.ex1.faketoken",
 		"Bearer fake", "authorization: custom fake", "api_key=hidden", "C:/Users/alice/dev/repo",
 		"OPENAI_API_KEY=sk-fake", "client_secret=fake", "repo:C:/Users/alice/repo", "repo:/home/alice",
+		"opaque_Bearer fake", "opaque_Basic ZmFrZTpmYWtl", "AWS_SECRET_ACCESS_KEY=fake",
 		`D:\repo\checkout`, "../checkout", "file:///tmp/w", "repo=/home/alice/repo", "worktree:/tmp/checkout",
 		"session:123", "https://a:b@example.org/a", "https://a@example.org", "https://example.org/?token=x",
 	} {
@@ -298,6 +299,17 @@ func TestContinuityHandoffReferenceBoundary(t *testing.T) {
 
 func TestContinuityStrictRevisionDeclarations(t *testing.T) {
 	const action = `{"action_id":"a","index":0,"name":"verify","kind":"container","state":"pending","version":1`
+	for _, field := range []string{"stale", "stale_reason", "current_ref_commit"} {
+		if err := json.Unmarshal([]byte(`{"`+field+`":null}`), new(api.InboxItem)); err == nil {
+			t.Errorf("inbox lost explicit null %s", field)
+		}
+	}
+	for _, index := range []string{"", `"index":null,`} {
+		producer := strings.Replace(action, `"index":0,`, index, 1) + `,"publishes_revision":{"commit":"result"}}`
+		if err := json.Unmarshal([]byte(producer), new(api.ExecutionAction)); err == nil {
+			t.Errorf("inferred producer index from %s", producer)
+		}
+	}
 	for _, decl := range []string{
 		`"publishes_revision":null`, `"checks_revision":null`,
 		`"stale":null`, `"stale_reason":null`, `"current_ref_commit":null`,

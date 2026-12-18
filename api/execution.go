@@ -100,6 +100,7 @@ func (action *ExecutionAction) UnmarshalJSON(data []byte) error {
 	type alias ExecutionAction
 	var wire struct {
 		alias
+		Index             *int                    `json:"index"`
 		Subject           json.RawMessage         `json:"subject"`
 		PublishesRevision json.RawMessage         `json:"publishes_revision"`
 		ChecksRevision    json.RawMessage         `json:"checks_revision"`
@@ -109,9 +110,10 @@ func (action *ExecutionAction) UnmarshalJSON(data []byte) error {
 	}
 	// A repeated declaration must not overwrite the original, and null is
 	// not an omitted mapping. Preserve historical optional subject handling.
-	if err := jsonv2.Unmarshal(data, &wire, jsonv2.RejectUnknownMembers(true)); err != nil {
+	if err := jsonv2.Unmarshal(data, &wire, jsonv2.RejectUnknownMembers(true)); err != nil || wire.Index == nil {
 		return invalid("invalid execution action")
 	}
+	wire.alias.Index = *wire.Index
 	subject, err := decodeStrictSubject(wire.Subject)
 	if err != nil {
 		return err

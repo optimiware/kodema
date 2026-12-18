@@ -139,7 +139,7 @@ func (w ExecutionWorkOrder) validateV2() error {
 
 // Credential markers can occur inside a header, URL path or opaque pointer.
 // Do not echo a rejected reference in a public error.
-var handoffCredential = regexp.MustCompile(`(?:kodex|kodsvc|kodturn)\.|\b(?:bearer|basic)\s+|(?:^|[^a-z0-9])(?:authorization|(?:access[_-]?|refresh[_-]?|claim[_-]?)?token|api[_-]?key|password|secret)\s*[:=]`)
+var handoffCredential = regexp.MustCompile(`(?:kodex|kodsvc|kodturn)\.|(?:^|[^a-z0-9])(?:(?:bearer|basic)\s+|(?:authorization|(?:access[_-]?|refresh[_-]?|claim[_-]?)?token|(?:api|access|secret|private)[_-]?key|password|secret)\s*[:=])`)
 var localHandoffPath = regexp.MustCompile(`(?:^|[\s=])/|:/[^/]|(?:^|[\s=:])(?:[a-z]:/|(?:~|\.\.?)(?:/|$)|(?:file|session|worktree):)`)
 
 // Only a bound question can contribute an opaque restoration reference.
