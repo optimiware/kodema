@@ -271,11 +271,8 @@ func absenceMatch(staged *state, lock plannedLock) (string, bool) {
 // strictly after the transaction clock. A NULL value or a value at or before
 // the clock is deadline_expired.
 func checkDeadline(values map[string]any, guard store.DeadlineGuard, now time.Time) error {
-	stamp, ok := values[guard.Column].(time.Time)
-	if !ok || !stamp.After(now) {
-		return fault.New(fault.DeadlineExpired, "the guarded timestamp is not strictly after the transaction clock")
-	}
-	return nil
+	stamp, _ := values[guard.Column].(time.Time)
+	return guard.CheckTime(now, stamp)
 }
 
 // applyWrite applies one validated write to the staged state. A duplicate insert

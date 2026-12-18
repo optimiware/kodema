@@ -817,11 +817,16 @@ func (t *Turns) CommitClaim(ctx context.Context, unit turn.ClaimUnit) error {
 	if err := expectTurnPin(expect, unit.ExpectedPin); err != nil {
 		return err
 	}
+	if unit.LeaseExpiresAt.IsZero() || !unit.LeaseExpiresAt.After(unit.ClaimedAt) {
+		return fault.New(fault.InvalidInput, "claim requires a future lease")
+	}
+	window := &store.DeadlineGuard{Column: "deadline", Before: unit.LeaseExpiresAt}
 	if unit.ExpectedState == turn.StateRunning {
-		if unit.ExpectedLease == nil || unit.ExpectedLease.After(unit.ClaimedAt) {
+		if unit.ExpectedLease == nil || unit.ExpectedLease.IsZero() || unit.ExpectedLease.After(unit.ClaimedAt) {
 			return fault.New(fault.VersionConflict, "reclaim requires an observed expired lease")
 		}
 		expect["lease_expires_at"] = *unit.ExpectedLease
+		window.NotBefore = *unit.ExpectedLease
 	}
 	room, err := t.workerRoomLock(ctx, unit.Scope, unit.ThreadID)
 	if err != nil {
@@ -831,7 +836,7 @@ func (t *Turns) CommitClaim(ctx context.Context, unit turn.ClaimUnit) error {
 		room,
 		turnAgentLock(unit.ServiceID, unit.ServiceVersion),
 		{Table: store.TurnsTable, IDs: []string{string(unit.TurnID)}, ExpectVersion: unit.ExpectedVersion, Expect: expect,
-			Deadline: &store.DeadlineGuard{Column: "deadline"}},
+			Deadline: window},
 	}
 	values := map[string]any{
 		"state":            string(turn.StateRunning),

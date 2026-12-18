@@ -448,10 +448,7 @@ func checkWriteDeadline(ctx context.Context, tx store.Transaction, planned plann
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if !stamp.Valid || !stamp.Time.After(now) {
-		return fault.New(fault.DeadlineExpired, "the guarded timestamp is not strictly after the transaction clock")
-	}
-	return nil
+	return guard.CheckTime(now, stamp.Time)
 }
 
 // writeDeadlineQuery selects the deadline column with the same identity, scope,
@@ -618,9 +615,9 @@ func applyLocksWith(ctx context.Context, tx store.Transaction, plans plannedLock
 				_ = rows.Close()
 				return fault.Wrap(fault.InternalFailure, "scan deadline guard", err)
 			}
-			if !stamp.Valid || !stamp.Time.After(now) {
+			if err := entry.deadline.CheckTime(now, stamp.Time); err != nil {
 				_ = rows.Close()
-				return fault.New(fault.DeadlineExpired, "the guarded timestamp is not strictly after the transaction clock")
+				return err
 			}
 		}
 		err = rows.Err()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/adapter/store/units/work"
@@ -158,6 +159,50 @@ func TestLegacyRepoFreeTurnAndDisplayOnlyPlan(t *testing.T) {
 		done.Result.PlanSelected != nil || done.Result.PlanRevision != 0 {
 		t.Fatalf("display-only proposal: %+v / %v", done.Result, err)
 	}
+}
+
+func TestTurnClaimUsesTransactionClock(t *testing.T) {
+	e := newTurnTestEnv(t)
+	ctx := t.Context()
+	res := e.admitAndConfirm(e.alice, "claim-window", []string{"service/coder"}, "hello", nil)
+	id := turn.TurnID(res.Turns[0].TurnID)
+	queued, err := e.svc.Read(ctx, e.scope, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := e.clock.Now()
+	first := turn.ClaimUnit{
+		Scope: e.scope, TurnID: id, ThreadID: e.threadID, ServiceID: queued.ServiceID, ServiceVersion: 1,
+		ExpectedVersion: queued.Version, ExpectedState: turn.StateQueued, ExpectedPin: queued.PinnedContext,
+		NextAttempt: 1, ClaimedAt: now.Add(-turn.DefaultLeaseDuration), LeaseExpiresAt: now, At: now,
+	}
+	if err := e.turnStore.CommitClaim(ctx, first); !faultIs(err, fault.DeadlineExpired) {
+		t.Fatalf("delayed first claim at proposed expiry: %v", err)
+	}
+	claim, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: id})
+	if err != nil || claim.Turn.Attempt != 1 {
+		t.Fatalf("first valid claim: %v", err)
+	}
+	expiry := *claim.Turn.LeaseExpiresAt
+	reclaim := turn.ClaimUnit{
+		Scope: e.scope, TurnID: id, ThreadID: e.threadID, ServiceID: queued.ServiceID, ServiceVersion: 1,
+		ExpectedVersion: claim.Turn.Version, ExpectedState: turn.StateRunning, ExpectedPin: claim.Turn.PinnedContext,
+		ExpectedAttempt: 1, ExpectedLease: &expiry, NextAttempt: 2,
+		ClaimedAt: expiry, LeaseExpiresAt: expiry.Add(turn.DefaultLeaseDuration), At: expiry,
+	}
+	e.clock.Advance(turn.DefaultLeaseDuration - time.Second)
+	if err := e.turnStore.CommitClaim(ctx, reclaim); !faultIs(err, fault.VersionConflict) {
+		t.Fatalf("fast replica acquired an active lease: %v", err)
+	}
+	e.clock.Advance(time.Second)
+	if err := e.turnStore.CommitClaim(ctx, reclaim); err != nil {
+		t.Fatalf("reclaim at exact prior expiry: %v", err)
+	}
+}
+
+func faultIs(err error, want fault.Class) bool {
+	got, ok := fault.ClassOf(err)
+	return ok && got == want
 }
 
 func TestTurnHeartbeatAtExactLeaseBoundaryCannotRenew(t *testing.T) {

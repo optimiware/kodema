@@ -261,7 +261,9 @@ func TestTurnCodingPinsPostgreSQL(t *testing.T) {
 	if retry := e.claim(claims[0]); retry.ClaimToken != a.ClaimToken || retry.Turn.PinnedContext != p || b.Turn.PinnedContext != p {
 		t.Fatal("publication rebound an already admitted turn")
 	}
-	e.clock.now = e.clock.now.Add(turn.DefaultLeaseDuration)
+	// Advance the persisted leases to expiry, not just the replica clock.
+	e.sql(`UPDATE turns SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id IN ($1,$2)`, string(a.Turn.ID), string(b.Turn.ID))
+	e.clock.now = time.Now().UTC().Truncate(time.Microsecond)
 	reclaim := e.claim(claims[0])
 	if reclaim.Turn.PinnedContext != p || reclaim.Turn.Attempt != 2 {
 		t.Fatal("lease recovery changed the pin")
@@ -645,6 +647,29 @@ func TestTurnCodingCommitFencesPostgreSQL(t *testing.T) {
 }
 
 func TestTurnCodingClaimAndRenewalFencesPostgreSQL(t *testing.T) {
+	t.Run("transaction-claim-window", func(t *testing.T) {
+		e := newExplorePG(t)
+		cmd := e.admit("clock-skew")[0]
+		issued := e.clock.now
+		e.clock.now = issued.Add(-2 * turn.DefaultLeaseDuration)
+		if _, err := e.svc.Claim(e.ctx, cmd); !isFaultClass(err, fault.DeadlineExpired) {
+			t.Fatalf("committed a first claim already expired on arrival: %v", err)
+		}
+		e.clock.now = issued
+		first := e.claim(cmd)
+		if first.Turn.Attempt != 1 {
+			t.Fatal("late attempt consumed the first claim")
+		}
+		e.clock.now = *first.Turn.LeaseExpiresAt
+		if _, err := e.svc.Claim(e.ctx, cmd); !isFaultClass(err, fault.VersionConflict) {
+			t.Fatalf("fast replica took a live lease: %v", err)
+		}
+		e.clock.now = issued
+		retry := e.claim(cmd)
+		if retry.Turn.Attempt != 1 || retry.ClaimToken != first.ClaimToken {
+			t.Fatal("failed takeover invalidated the original claim")
+		}
+	})
 	for _, reason := range []string{"lease", "deadline", "closed", "disabled"} {
 		t.Run("heartbeat-"+reason, func(t *testing.T) {
 			e := newExplorePG(t)

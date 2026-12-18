@@ -38,6 +38,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/fault"
@@ -1975,12 +1976,32 @@ func (expect ReceiptExpect) Validate() error {
 // strictly after the clock is deadline_expired.
 type DeadlineGuard struct {
 	Column string
+	// A lease transfer additionally requires NotBefore <= transaction
+	// time < Before. The old lease is also compared in the row's Expect.
+	// A zero value omits that bound.
+	NotBefore time.Time
+	Before    time.Time
 }
 
 // Validate checks that the guard names a column.
 func (guard DeadlineGuard) Validate() error {
 	if guard.Column == "" {
 		return fault.New(fault.InvalidInput, "deadline guard column is empty")
+	}
+	if !guard.Before.IsZero() && !guard.NotBefore.IsZero() && !guard.Before.After(guard.NotBefore) {
+		return fault.New(fault.InvalidInput, "empty transaction time window")
+	}
+	return nil
+}
+
+// CheckTime applies the same half-open window in memory and PostgreSQL
+// after acquiring the row locks. The persisted deadline is always required.
+func (guard DeadlineGuard) CheckTime(now, deadline time.Time) error {
+	if !deadline.After(now) || !guard.Before.IsZero() && !now.Before(guard.Before) {
+		return fault.New(fault.DeadlineExpired, "the guarded timestamp is not strictly after the transaction clock")
+	}
+	if !guard.NotBefore.IsZero() && now.Before(guard.NotBefore) {
+		return fault.New(fault.VersionConflict, "the guarded lease is still active")
 	}
 	return nil
 }
