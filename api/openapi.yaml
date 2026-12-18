@@ -1396,6 +1396,252 @@ paths:
         - resource
       x-kodema-mcp-tool: resource_binding_register
       x-kodema-operation: resource.binding.register
+  /api/v1/projects/{project}/coding-defaults:
+    delete:
+      operationId: project.coding_defaults.clear
+      parameters:
+        - description: Route parameter bound to input field "project_id".
+          in: path
+          name: project
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                expected_version:
+                  maximum: 9007199254740991
+                  minimum: 1
+                  type: integer
+                idempotency_key:
+                  maxLength: 128
+                  minLength: 1
+                  pattern: ^[A-Za-z0-9._:-]+$
+                  type: string
+                input:
+                  $ref: '#/components/schemas/CodingDefaultsRequest'
+              required:
+                - expected_version
+                - idempotency_key
+                - input
+              type: object
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  body:
+                    $ref: '#/components/schemas/CodingDefaultsResult'
+                  operation:
+                    const: project.coding_defaults.clear
+                    type: string
+                  replayed:
+                    type: boolean
+                required:
+                  - body
+                  - operation
+                type: object
+          description: Successful project.coding_defaults.clear operation result envelope.
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "401":
+          $ref: '#/components/responses/UnauthenticatedError'
+        "403":
+          $ref: '#/components/responses/ForbiddenError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "408":
+          $ref: '#/components/responses/DeadlineExpiredError'
+        "409":
+          $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
+        "422":
+          $ref: '#/components/responses/ChangedIdempotencyContentError'
+        "429":
+          $ref: '#/components/responses/BudgetExceededError'
+        "500":
+          $ref: '#/components/responses/InternalFailureError'
+        "501":
+          $ref: '#/components/responses/UnsupportedCapabilityError'
+        "502":
+          $ref: '#/components/responses/UncertainExternalEffectError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      summary: project.coding_defaults.clear
+      tags:
+        - project
+      x-kodema-mcp-tool: project_coding_defaults_clear
+      x-kodema-operation: project.coding_defaults.clear
+    get:
+      operationId: project.coding_defaults.read
+      parameters:
+        - description: Route parameter bound to input field "project_id".
+          in: path
+          name: project
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                expected_version:
+                  minimum: 1
+                  type: integer
+                idempotency_key:
+                  maxLength: 128
+                  type: string
+                input:
+                  $ref: '#/components/schemas/CodingDefaultsRequest'
+              type: object
+        required: false
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  body:
+                    $ref: '#/components/schemas/CodingDefaultsResult'
+                  operation:
+                    const: project.coding_defaults.read
+                    type: string
+                  replayed:
+                    type: boolean
+                required:
+                  - body
+                  - operation
+                type: object
+          description: Successful project.coding_defaults.read operation result envelope.
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "401":
+          $ref: '#/components/responses/UnauthenticatedError'
+        "403":
+          $ref: '#/components/responses/ForbiddenError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "408":
+          $ref: '#/components/responses/DeadlineExpiredError'
+        "409":
+          $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
+        "422":
+          $ref: '#/components/responses/ChangedIdempotencyContentError'
+        "429":
+          $ref: '#/components/responses/BudgetExceededError'
+        "500":
+          $ref: '#/components/responses/InternalFailureError'
+        "501":
+          $ref: '#/components/responses/UnsupportedCapabilityError'
+        "502":
+          $ref: '#/components/responses/UncertainExternalEffectError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      summary: project.coding_defaults.read
+      tags:
+        - project
+      x-kodema-mcp-tool: project_coding_defaults_read
+      x-kodema-operation: project.coding_defaults.read
+    put:
+      operationId: project.coding_defaults.set
+      parameters:
+        - description: Route parameter bound to input field "project_id".
+          in: path
+          name: project
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                expected_version:
+                  maximum: 9007199254740991
+                  minimum: 1
+                  type: integer
+                idempotency_key:
+                  maxLength: 128
+                  minLength: 1
+                  pattern: ^[A-Za-z0-9._:-]+$
+                  type: string
+                input:
+                  $ref: '#/components/schemas/CodingDefaultsSetRequest'
+              required:
+                - expected_version
+                - idempotency_key
+                - input
+              type: object
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  body:
+                    $ref: '#/components/schemas/CodingDefaultsResult'
+                  operation:
+                    const: project.coding_defaults.set
+                    type: string
+                  replayed:
+                    type: boolean
+                required:
+                  - body
+                  - operation
+                type: object
+          description: Successful project.coding_defaults.set operation result envelope.
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "401":
+          $ref: '#/components/responses/UnauthenticatedError'
+        "403":
+          $ref: '#/components/responses/ForbiddenError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "408":
+          $ref: '#/components/responses/DeadlineExpiredError'
+        "409":
+          $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
+        "422":
+          $ref: '#/components/responses/ChangedIdempotencyContentError'
+        "429":
+          $ref: '#/components/responses/BudgetExceededError'
+        "500":
+          $ref: '#/components/responses/InternalFailureError'
+        "501":
+          $ref: '#/components/responses/UnsupportedCapabilityError'
+        "502":
+          $ref: '#/components/responses/UncertainExternalEffectError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      summary: project.coding_defaults.set
+      tags:
+        - project
+      x-kodema-mcp-tool: project_coding_defaults_set
+      x-kodema-operation: project.coding_defaults.set
   /api/v1/projects/{project}/events:
     get:
       operationId: event.read

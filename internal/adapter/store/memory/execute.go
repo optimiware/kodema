@@ -225,6 +225,18 @@ func applyLocks(staged *state, scope tenancy.Scope, locks []plannedLock, now tim
 			}
 			return faultConflict("a locked row is missing or out of scope")
 		}
+		if lock.bindingCount > 0 {
+			count := 0
+			for _, row := range staged.rows["resource_bindings"] {
+				if row["tenant_id"] == string(scope.TenantID) && row["project_id"] == string(scope.ProjectID) &&
+					(lock.table == "projects" || row["resource_id"] == lock.identity) {
+					count++
+				}
+			}
+			if count != lock.bindingCount {
+				return faultConflict("the observed binding set changed")
+			}
+		}
 		if lock.guarded {
 			if lock.expectVersion != 0 {
 				current, ok := asUint64(values["version"])

@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/receipt"
@@ -187,6 +188,31 @@ func tenancyHandlers(deps Dependencies) map[authorize.OperationName]ops.Handler 
 			}
 			return respond(call, api.ProjectUpdateResult{Version: committed.Version})
 		}),
+		api.OperationCodingDefaultsRead: handlerFunc(func(ctx context.Context, call ops.AuthorizedCall) (api.Result, error) {
+			if _, err := decodeRequest[api.CodingDefaultsRequest](call); err != nil {
+				return api.Result{}, err
+			}
+			result, err := deps.Tenancy.ReadCodingDefaults(ctx, call.Principal, call.Scope)
+			if err != nil {
+				return api.Result{}, err
+			}
+			return respond(call, result)
+		}),
+		api.OperationCodingDefaultsSet: handlerFunc(func(ctx context.Context, call ops.AuthorizedCall) (api.Result, error) {
+			request, err := decodeRequest[api.CodingDefaultsSetRequest](call)
+			if err != nil {
+				return api.Result{}, err
+			}
+			next := tenancy.CodingDefaults(request.CodingDefaults)
+			return changeCodingDefaults(ctx, deps, call, receiptContent(call, request), &next)
+		}),
+		api.OperationCodingDefaultsClear: handlerFunc(func(ctx context.Context, call ops.AuthorizedCall) (api.Result, error) {
+			request, err := decodeRequest[api.CodingDefaultsRequest](call)
+			if err != nil {
+				return api.Result{}, err
+			}
+			return changeCodingDefaults(ctx, deps, call, receiptContent(call, request), nil)
+		}),
 		"project.list": handlerFunc(func(ctx context.Context, call ops.AuthorizedCall) (api.Result, error) {
 			request, err := decodeRequest[api.ProjectListRequest](call)
 			if err != nil {
@@ -231,23 +257,11 @@ func tenancyHandlers(deps Dependencies) map[authorize.OperationName]ops.Handler 
 			}
 			projects := make([]api.ProjectView, 0, len(committed.Rows))
 			for _, row := range committed.Rows {
-				projectID, err := scanRowString(row, "id")
+				view, err := projectView(row)
 				if err != nil {
 					return api.Result{}, err
 				}
-				name, err := scanRowString(row, "name")
-				if err != nil {
-					return api.Result{}, err
-				}
-				version, err := scanRowUint(row, "version")
-				if err != nil {
-					return api.Result{}, err
-				}
-				projects = append(projects, api.ProjectView{
-					ProjectID: projectID,
-					Name:      name,
-					Version:   version,
-				})
+				projects = append(projects, view)
 			}
 			return respond(call, api.ProjectListResult{
 				Projects:   projects,
@@ -359,6 +373,37 @@ func tenancyHandlers(deps Dependencies) map[authorize.OperationName]ops.Handler 
 	}
 }
 
+func changeCodingDefaults(ctx context.Context, deps Dependencies, call ops.AuthorizedCall, content receipt.Content, next *tenancy.CodingDefaults) (api.Result, error) {
+	version, err := requiredVersion(call)
+	if err != nil {
+		return api.Result{}, err
+	}
+	if deps.Authority == nil {
+		return api.Result{}, fault.New(fault.DependencyUnavailable, "current authority unavailable")
+	}
+	result, err := recordedCommand(ctx, deps, call, content, deps.Tenancy.ChangeCodingDefaults, tenancyadmin.CodingDefaultsCommand{
+		Actor: call.Principal, Scope: call.Scope, ExpectedVersion: version, Next: next,
+		CallerKey: call.Request.IdempotencyKey, Content: content,
+	})
+	if err != nil {
+		return api.Result{}, ops.WireRefusal(err)
+	}
+	return respond(call, result)
+}
+
+func projectView(row store.Row) (api.ProjectView, error) {
+	p, err := readers.ProjectFromRow(row)
+	if err != nil {
+		return api.ProjectView{}, err
+	}
+	view := api.ProjectView{ProjectID: string(p.ID), Name: p.Name, Version: p.Version}
+	if p.CodingDefaults != nil {
+		view.CodingDefaultsVersion = p.CodingDefaultsVersion
+		view.CodingDefaults = (*api.CodingDefaults)(p.CodingDefaults)
+	}
+	return view, nil
+}
+
 // membershipScope builds the membership row scope from the tenant the caller is
 // authorized in and the optional project named by the route or request
 // project_id. When projectID is empty, the returned scope is tenant-wide; when
@@ -454,19 +499,8 @@ func listMemberProjects(
 			if !found || len(roles) == 0 {
 				return api.ProjectView{}, false, nil
 			}
-			name, err := scanRowString(row, "name")
-			if err != nil {
-				return api.ProjectView{}, false, err
-			}
-			version, err := scanRowUint(row, "version")
-			if err != nil {
-				return api.ProjectView{}, false, err
-			}
-			return api.ProjectView{
-				ProjectID: projectID,
-				Name:      name,
-				Version:   version,
-			}, true, nil
+			view, err := projectView(row)
+			return view, true, err
 		},
 	)
 	if err != nil {

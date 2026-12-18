@@ -116,9 +116,9 @@ func TestMCPResourcesListAndRead(t *testing.T) {
 		}
 	}
 
-	// Tool catalog parity remains untouched (74 operations).
-	if got := len(mcp.ToolCatalog()); got != 74 {
-		t.Fatalf("ToolCatalog length = %d; want 74", got)
+	// Tool catalog parity remains untouched (77 operations).
+	if got := len(mcp.ToolCatalog()); got != 77 {
+		t.Fatalf("ToolCatalog length = %d; want 77", got)
 	}
 	if got := router.callCount(); got != 0 {
 		t.Fatalf("router calls = %d; want 0", got)

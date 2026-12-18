@@ -44,6 +44,7 @@ var unitTypeStates = map[string][]string{
 	"tenancyadmin.TenantKeyRotationUnit": {"tenancy.tenant.key.rotate"},
 	"tenancyadmin.ProjectCreateUnit":     {"tenancy.project.create"},
 	"tenancyadmin.ProjectUpdateUnit":     {"tenancy.project.update"},
+	"tenancyadmin.CodingDefaultsUnit":    {"tenancy.coding_defaults.set", "tenancy.coding_defaults.clear"},
 	"tenancyadmin.MembershipGrantUnit":   {"membership.first-grant.tenant-wide", "membership.first-grant.project", "tenancy.membership.grant.existing"},
 	"tenancyadmin.MembershipRevokeUnit":  {"tenancy.membership.revoke"},
 	"verify.RecordUnit":                  {"verification.record", "verification.record.with-intent"},

@@ -95,7 +95,14 @@ var _ store.ScopedConnection = (*Store)(nil)
 // refused before any database call; a scope statement failure rolls the
 // connection back so no half-scoped transaction survives.
 func (s *Store) Begin(ctx context.Context, scope tenancy.Scope) (store.Transaction, error) {
-	return s.begin(ctx, scope, false)
+	return s.begin(ctx, scope, "")
+}
+
+// BeginReadCommitted is for guards that must see the winner of a lock
+// wait in their next statement. Set isolation before even the scope query
+// takes a snapshot, independent of the connection's default isolation.
+func (s *Store) BeginReadCommitted(ctx context.Context, scope tenancy.Scope) (store.Transaction, error) {
+	return s.begin(ctx, scope, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
 }
 
 // beginRead starts one read-only transaction with the same transaction-local
@@ -104,10 +111,10 @@ func (s *Store) Begin(ctx context.Context, scope tenancy.Scope) (store.Transacti
 // setting follows and both reset when the transaction completes. A failure in
 // either setup statement rolls the connection back.
 func (s *Store) beginRead(ctx context.Context, scope tenancy.Scope) (store.Transaction, error) {
-	return s.begin(ctx, scope, true)
+	return s.begin(ctx, scope, beginReadOnlySQL)
 }
 
-func (s *Store) begin(ctx context.Context, scope tenancy.Scope, readOnly bool) (store.Transaction, error) {
+func (s *Store) begin(ctx context.Context, scope tenancy.Scope, setup string) (store.Transaction, error) {
 	if err := scope.Validate(); err != nil {
 		return nil, err
 	}
@@ -118,8 +125,8 @@ func (s *Store) begin(ctx context.Context, scope tenancy.Scope, readOnly bool) (
 	if err != nil {
 		return nil, err
 	}
-	if readOnly {
-		if _, err := conn.Exec(ctx, beginReadOnlySQL); err != nil {
+	if setup != "" {
+		if _, err := conn.Exec(ctx, setup); err != nil {
 			_ = conn.Rollback(context.WithoutCancel(ctx))
 			return nil, err
 		}
