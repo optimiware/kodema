@@ -16,6 +16,7 @@ type SeededWorkspace struct {
 	Target, Tip      string
 	Pending, Offline bool
 	Before           func(thread.WorkspaceRequest)
+	AuthorityLocks   []store.Lock
 	Requests         []thread.WorkspaceRequest
 	Outcomes         []thread.WorkspaceOutcome
 }
@@ -47,6 +48,7 @@ func (s *SeededWorkspace) WithWorkspace(_ context.Context, req thread.WorkspaceR
 			RecordedWorkCommit: &f.Pin.WorkCommit, ObservedWorkCommit: &s.Tip}}
 	}
 	w := thread.Workspace{Fence: f, GuardAuthority: func(u *store.Unit) error {
+		u.Locks = append(u.Locks, s.AuthorityLocks...)
 		u.Locks = append(u.Locks, store.Lock{Table: "resources", IDs: []string{f.Pin.RepositoryResourceID}, ReferenceOnly: true})
 		return nil
 	}}

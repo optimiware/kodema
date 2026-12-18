@@ -109,6 +109,34 @@ func RunIntent(t *testing.T, db backend) {
 	}
 	live.Before = nil
 	changeDefault(3, "container")
+	// The final transaction can reject a credential after the observer
+	// returns. Release its hold, leave no binding, and allow a fresh retry.
+	apply(store.Unit{Writes: []store.Write{insert("services", "starter", map[string]any{
+		"name": "starter", "state": "enabled", "roles": []byte(`["engineer"]`), "capabilities": []byte(`[]`),
+		"version": 1, "token_nonce": make([]byte, 32), "token_expires_at": time.Unix(1, 0).UTC(),
+	})}})
+	serviceCmd := cmd
+	serviceCmd.Actor = identity.Principal{ID: "starter", Kind: identity.KindService, Scope: scope,
+		Enabled: true, Roles: []tenancy.Role{tenancy.RoleEngineer}, Version: 1}
+	live.AuthorityLocks = []store.Lock{{Table: "services", IDs: []string{"starter"}, ExpectVersion: 1,
+		Deadline: &store.DeadlineGuard{Column: "token_expires_at"}}}
+	_, err = s.Create(ctx, serviceCmd)
+	requireClass(t, err, fault.DeadlineExpired)
+	if !slices.Equal(live.Outcomes, []thread.WorkspaceOutcome{thread.WorkspaceRolledBack, thread.WorkspaceRolledBack}) {
+		t.Fatalf("refused credential left an uncertain Git observation: %v", live.Outcomes)
+	}
+	_, err = tasks.Get(ctx, scope, live.Requests[1].Thread.ID)
+	requireClass(t, err, fault.NotFound)
+	apply(store.Unit{Writes: []store.Write{{Table: "services", ID: "starter", ExpectVersion: 1,
+		Values: map[string]any{"token_expires_at": time.Now().UTC().Add(time.Hour)}}}})
+	serviceCmd.Actor.Version = 2
+	live.AuthorityLocks[0].ExpectVersion = 2
+	retry, err := s.Create(ctx, serviceCmd)
+	must(t, err)
+	if retry.Replayed || retry.ExecutionID == "" || live.Outcomes[len(live.Outcomes)-1] != thread.WorkspaceCommitted {
+		t.Fatalf("expired credential consumed the start: %+v, outcomes %v", retry, live.Outcomes)
+	}
+	live.AuthorityLocks = nil
 	first, err := s.Create(ctx, cmd)
 	must(t, err)
 	get := func() thread.Thread {

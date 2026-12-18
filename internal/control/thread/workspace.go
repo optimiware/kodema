@@ -341,7 +341,8 @@ func commitOutcome(err error) WorkspaceOutcome {
 		return WorkspaceCommitted
 	}
 	switch class, _ := fault.ClassOf(err); class {
-	case fault.InvalidInput, fault.Forbidden, fault.Unauthenticated, fault.NotFound, fault.VersionConflict, fault.ChangedIdempotencyContent:
+	case fault.InvalidInput, fault.Forbidden, fault.Unauthenticated, fault.NotFound, fault.VersionConflict, fault.ChangedIdempotencyContent,
+		fault.DeadlineExpired: // A store guard refused the unit, unlike a context timeout during commit.
 		return WorkspaceRolledBack
 	default:
 		return WorkspaceUncertain
