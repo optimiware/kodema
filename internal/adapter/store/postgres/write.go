@@ -640,6 +640,9 @@ func planLocks(scope tenancy.Scope, locks []store.Lock) (plannedLocks, error) {
 	}
 	planned := make([]plannedLock, 0, len(locks))
 	for position, lock := range locks {
+		if err := lock.ValidateBindingCount(scope); err != nil {
+			return plannedLocks{}, err
+		}
 		if lock.ExpectAbsent {
 			entry, err := planAbsenceLock(scope, lock, position)
 			if err != nil {
@@ -674,7 +677,7 @@ func planLocks(scope tenancy.Scope, locks []store.Lock) (plannedLocks, error) {
 				return plannedLocks{}, faultInvalid(fmt.Sprintf("lock id %q is not a valid identity", id))
 			}
 		}
-		guarded := lock.ExpectVersion != 0 || len(lock.Expect) > 0
+		guarded := lock.ExpectVersion != 0 || len(lock.Expect) > 0 || lock.ExpectBindingCount > 0
 		if guarded || lock.Deadline != nil {
 			if len(ids) != 1 {
 				return plannedLocks{}, faultInvalid("a guarded lock must name exactly one row")
@@ -834,6 +837,15 @@ func guardStatement(meta *tableMeta, scope tenancy.Scope, lock store.Lock, id st
 	}
 	if lock.ExpectVersion != 0 {
 		add("version", lock.ExpectVersion)
+	}
+	if lock.ExpectBindingCount > 0 {
+		// All observed rows and their FK parent are already locked FOR
+		// UPDATE. Concurrent registrations cannot slip in after this read.
+		count := "(SELECT count(*) FROM resource_bindings b WHERE b.tenant_id = projects.tenant_id AND b.project_id = projects.id)"
+		if lock.Table == "resources" {
+			count = "(SELECT count(*) FROM resource_bindings b WHERE b.tenant_id = resources.tenant_id AND b.project_id = resources.project_id AND b.resource_id = resources.id)"
+		}
+		add(count, lock.ExpectBindingCount)
 	}
 	names := make([]string, 0, len(lock.Expect))
 	for name := range lock.Expect {

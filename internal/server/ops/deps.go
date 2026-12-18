@@ -125,6 +125,8 @@ type TenancyAdmin interface {
 	RotateTenantKey(context.Context, tenancyadmin.TenantKeyRotationCommand) (tenancyadmin.TenantKeyRotationResult, error)
 	CreateProject(context.Context, tenancyadmin.ProjectCreateCommand) (tenancyadmin.ProjectCreateResult, error)
 	UpdateProject(context.Context, tenancyadmin.ProjectUpdateCommand) (tenancyadmin.ProjectUpdateResult, error)
+	ReadCodingDefaults(context.Context, authorize.Principal, tenancy.Scope) (api.CodingDefaultsResult, error)
+	ChangeCodingDefaults(context.Context, tenancyadmin.CodingDefaultsCommand) (api.CodingDefaultsResult, error)
 	GrantMembership(context.Context, tenancyadmin.MembershipGrantCommand) (tenancyadmin.MembershipGrantResult, error)
 	RevokeMembership(context.Context, tenancyadmin.MembershipRevokeCommand) (tenancyadmin.MembershipRevokeResult, error)
 	ListMemberships(context.Context, tenancyadmin.MembershipListCommand) (tenancyadmin.MembershipPage, error)

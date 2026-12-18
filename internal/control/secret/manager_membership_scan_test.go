@@ -47,6 +47,7 @@ func (ids *membershipRowIDs) NewRowID() (string, error) {
 // store. Only the membership grant and revoke paths are exercised; every other
 // port refuses an unexpected call instead of silently succeeding.
 type adminPorts struct {
+	tenancyadmin.CodingDefaultsPort
 	store *replayStore
 	ids   *membershipRowIDs
 }

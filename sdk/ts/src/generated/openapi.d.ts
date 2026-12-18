@@ -256,6 +256,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project}/coding-defaults": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** project.coding_defaults.read */
+        get: operations["project.coding_defaults.read"];
+        /** project.coding_defaults.set */
+        put: operations["project.coding_defaults.set"];
+        post?: never;
+        /** project.coding_defaults.clear */
+        delete: operations["project.coding_defaults.clear"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project}/events": {
         parameters: {
             query?: never;
@@ -3845,6 +3864,153 @@ export interface operations {
                         body: components["schemas"]["ResourceBindingRegisterResult"];
                         /** @constant */
                         operation: "resource.binding.register";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "project.coding_defaults.read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "project_id". */
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    expected_version?: number;
+                    idempotency_key?: string;
+                    input?: components["schemas"]["CodingDefaultsRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful project.coding_defaults.read operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["CodingDefaultsResult"];
+                        /** @constant */
+                        operation: "project.coding_defaults.read";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "project.coding_defaults.set": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "project_id". */
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version: number;
+                    idempotency_key: string;
+                    input: components["schemas"]["CodingDefaultsSetRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful project.coding_defaults.set operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["CodingDefaultsResult"];
+                        /** @constant */
+                        operation: "project.coding_defaults.set";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "project.coding_defaults.clear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "project_id". */
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version: number;
+                    idempotency_key: string;
+                    input: components["schemas"]["CodingDefaultsRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful project.coding_defaults.clear operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["CodingDefaultsResult"];
+                        /** @constant */
+                        operation: "project.coding_defaults.clear";
                         replayed?: boolean;
                     };
                 };

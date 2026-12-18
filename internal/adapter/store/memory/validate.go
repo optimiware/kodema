@@ -27,6 +27,7 @@ type plannedLock struct {
 	tenantWide    bool
 	guarded       bool
 	expectVersion uint64
+	bindingCount  int
 	expect        map[string]any
 	deadline      *store.DeadlineGuard
 	absence       bool
@@ -300,6 +301,9 @@ func planLocks(scope tenancy.Scope, locks []store.Lock) ([]plannedLock, error) {
 	}
 	plans := make([]plannedLock, 0, len(locks))
 	for position, lock := range locks {
+		if err := lock.ValidateBindingCount(scope); err != nil {
+			return nil, err
+		}
 		meta, ok := lookupTable(lock.Table)
 		if !ok {
 			return nil, faultInvalid(fmt.Sprintf("unknown table %q", lock.Table))
@@ -389,6 +393,7 @@ func planLocks(scope tenancy.Scope, locks []store.Lock) ([]plannedLock, error) {
 				tenantWide:    lock.TenantWide,
 				guarded:       guarded,
 				expectVersion: lock.ExpectVersion,
+				bindingCount:  lock.ExpectBindingCount,
 				expect:        expect,
 				deadline:      deadline,
 				rank:          writeRank(lock.Table),

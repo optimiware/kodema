@@ -21,6 +21,9 @@ Product-fixed endpoints:
 
 | Method/path | Meaning |
 |---|---|
+| `GET /api/v1/projects/{project}/coding-defaults` | `project.coding_defaults.read`: current configuration and its independent version |
+| `PUT /api/v1/projects/{project}/coding-defaults` | `project.coding_defaults.set`: replace the complete configuration |
+| `DELETE /api/v1/projects/{project}/coding-defaults` | `project.coding_defaults.clear`: remove the configuration |
 | `PUT /api/v1/executions/{execution}/actions/{action}/outputs` | Stage container outputs |
 | `POST /api/v1/executions/{execution}/actions/{action}/resolve` | Settle assigned request |
 | `POST /api/v1/threads/{thread}/ask` | Atomic conversation handoff |
@@ -37,7 +40,17 @@ Product-fixed endpoints:
 
 Other routes are implementation decisions frozen in C03. Expected versions and idempotency keys have one consistent transport representation; REST `GET` routes accept an empty request body as `{}` while non-`GET` methods continue to require an explicit JSON object body. Unknown fields/operations and oversized input are refused. Authenticate before resource lookup exposes scoped information; map error codes consistently. Credential issuance returns secrets only in its authorized response, never general reads.
 
-Proposed coding extension: [selection and defaults](thread-continuity-contract.md#selection), [repair](thread-continuity-contract.md#repair), [errors](thread-continuity-contract.md#refusals) and [committed event data](thread-continuity-contract.md#evidence). Use the existing receipt and cursor rules. Only implemented routes enter the registry.
+**Coding defaults.** A project member or enabled project service can read them. Only a human Admin in the project can write them. Tenant-scoped `project.update` still only renames the project and preserves coding defaults. Both `project.list` paths include configured defaults; use the dedicated GET for the current `coding_defaults_version` even when unconfigured (initially 1). Set and clear require this version as `expected_version` and an idempotency key. A successful change advances only the defaults version, records before/after audit detail and publishes [the new value](thread-continuity-contract.md#evidence). An authorized exact retry returns the original result after later edits or deletions.
+
+Example PUT body (MCP also includes `project_id` in `input`):
+
+```json
+{"idempotency_key":"defaults-1","expected_version":1,"input":{"coding_defaults":{"default_coding_pipeline_id":"service","default_repository_resource_id":"git-cart","default_target_ref":"refs/heads/main","default_agent_service_id":"agent-a"}}}
+```
+
+Omitted options on PUT are removed. DELETE takes `input: {}` and works even if a referenced pipeline, service or binding is gone. Neither operation starts work or rewrites a waiting handoff or execution. A named repository is a registered resource ID, never a clone path. If omitted, the [first Build](thread-continuity-contract.md#selection) must name one or resolve a sole eligible Git binding. Its short `default_branch` becomes `refs/heads/<branch>` when caller and configuration both omit a target; missing or invalid metadata requires an explicit target. A fixed service producer must be an enabled project agent. A one-shot pipeline override ignores the default agent assertion. Stored defaults grant no start or Git authority.
+
+Further coding extension: [repair](thread-continuity-contract.md#repair) and [errors](thread-continuity-contract.md#refusals). Use the existing receipt and cursor rules. Only implemented routes enter the registry.
 
 The MCP Streamable HTTP edge (`/mcp`) negotiates MCP protocol versions (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`, with `2025-06-18` fallback for other `202x-xx-xx` revisions), reports the running Kodema version in `serverInfo.version`, returns concise Kodema instructions in `initialize` (`instructions`), serves embedded version-matched Kodema documentation via `resources/list`, `resources/templates/list`, `resources/read` (`kodema://docs/<topic>`), `prompts/list`, and `prompts/get` without altering the registered tool catalog, accepts `ping` (`{}`) and JSON-RPC notifications (`notifications/initialized`, `notifications/cancelled` -> `202 Accepted` with empty body), returns `405 Method Not Allowed` (`Allow: POST`) on `GET`/`DELETE /mcp`, and responds `401 Unauthorized` with `WWW-Authenticate: Bearer` (plus RFC 9728 `resource_metadata` pointing to `/.well-known/oauth-protected-resource` when discovery is configured) on unauthenticated `initialize`, `tools/list`, `tools/call`, `resources/*`, and `prompts/*` requests. `tools/list` advertises underscore-sanitized tool names (`^[A-Za-z0-9_-]{1,64}$`) with descriptions, `tools/call` accepts both underscore and canonical dotted operation names and both flat top-level arguments and the canonical `api.Request` envelope, `EncodeMCPResult` emits standard MCP `CallToolResult` (`content` + `structuredContent`), and domain/authorization refusals from `tools/call` return `CallToolResult` with `isError: true` carrying the structured `api.Error` (keeping JSON-RPC errors for protocol errors, `unauthenticated`, and `internal_failure`).
 

@@ -141,6 +141,10 @@ type CodingFence struct {
 // sorts metadata keys. Keep this v1 representation stable across releases.
 func (f CodingFence) observedBinding() (Lock, [32]byte, error) {
 	p := f.Pin
+	lock, err := CodingBindingLock(f.Binding)
+	if err != nil {
+		return Lock{}, [32]byte{}, err
+	}
 	v := f.Binding.Values
 	identity, _ := v["id"].(string)
 	tenant, _ := v["tenant_id"].(string)
@@ -153,8 +157,7 @@ func (f CodingFence) observedBinding() (Lock, [32]byte, error) {
 	events, _ := v["reportable_events"].([]byte)
 	var m map[string]string
 	var routes, ops, reports []string
-	if !p.ValidFor(string(f.ThreadID)) || f.Binding.Table != "resource_bindings" || !id.Valid(identity) ||
-		!id.Valid(tenant) || !id.Valid(project) || !id.Valid(service) || created.IsZero() ||
+	if !p.ValidFor(string(f.ThreadID)) ||
 		v["resource_id"] != p.RepositoryResourceID || v["version"] != int64(p.RepositoryBindingVersion) ||
 		json.Unmarshal(origins, &routes) != nil || json.Unmarshal(operations, &ops) != nil || json.Unmarshal(events, &reports) != nil ||
 		json.Unmarshal(metadata, &m) != nil || m["repository"] != p.Repository {
@@ -165,15 +168,36 @@ func (f CodingFence) observedBinding() (Lock, [32]byte, error) {
 	if err != nil {
 		return Lock{}, [32]byte{}, fault.Wrap(fault.InternalFailure, "cannot fingerprint repository binding", err)
 	}
-	// Scope and ID are part of the executor's lock predicate. Compare the
-	// rest of the observed facts too, even if version has returned to one.
-	lock := Lock{Table: "resource_bindings", IDs: []string{identity}, ExpectVersion: p.RepositoryBindingVersion,
+	return lock, sha256.Sum256(data), nil
+}
+
+// CodingBindingLock guards the exact observation before a first pin exists
+// (configuration and selection) and afterwards. Scope and ID are part of the
+// executor's predicate. Compare all other facts even after delete/recreate.
+func CodingBindingLock(row Row) (Lock, error) {
+	v := row.Values
+	identity, _ := v["id"].(string)
+	tenant, _ := v["tenant_id"].(string)
+	project, _ := v["project_id"].(string)
+	service, _ := v["service_id"].(string)
+	resource, _ := v["resource_id"].(string)
+	version, _ := v["version"].(int64)
+	created, _ := v["created_at"].(time.Time)
+	metadata, _ := v["metadata"].([]byte)
+	origins, _ := v["origins"].([]byte)
+	operations, _ := v["operations"].([]byte)
+	events, _ := v["reportable_events"].([]byte)
+	if row.Table != "resource_bindings" || !id.Valid(identity) || !id.Valid(tenant) || !id.Valid(project) ||
+		!id.Valid(service) || !coding.ValidResourceID(resource) || created.IsZero() || version <= 0 || version > coding.MaxRevision ||
+		metadata == nil || origins == nil || operations == nil || events == nil {
+		return Lock{}, fault.New(fault.VersionConflict, "invalid coding repository binding")
+	}
+	return Lock{Table: "resource_bindings", IDs: []string{identity}, ExpectVersion: uint64(version),
 		Expect: map[string]any{
-			"resource_id": p.RepositoryResourceID, "service_id": service, "created_at": created,
+			"resource_id": resource, "service_id": service, "created_at": created,
 			"origins": bytes.Clone(origins), "operations": bytes.Clone(operations),
 			"reportable_events": bytes.Clone(events), "metadata": bytes.Clone(metadata),
-		}}
-	return lock, sha256.Sum256(data), nil
+		}}, nil
 }
 
 func (f CodingFence) bindingLock() (Lock, error) {

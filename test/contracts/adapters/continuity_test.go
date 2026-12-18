@@ -18,6 +18,10 @@ func TestCodingContinuityMemory(t *testing.T) {
 	continuity.Run(t, memory.New())
 }
 
+func TestCodingDefaultsMemory(t *testing.T) {
+	continuity.RunDefaults(t, memory.New())
+}
+
 func TestCodingBindingIdentityMemory(t *testing.T) {
 	continuity.RunBindingIdentity(t, memory.New())
 }
