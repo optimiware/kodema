@@ -182,6 +182,7 @@ type ExpireUnit struct {
 	TurnID          TurnID
 	ExpectedVersion uint64
 	ExpectedState   State
+	ExpectedExpiry  time.Time
 	FailureCode     string
 	FailureReason   string
 	At              time.Time

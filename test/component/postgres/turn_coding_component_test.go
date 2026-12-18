@@ -647,6 +647,30 @@ func TestTurnCodingCommitFencesPostgreSQL(t *testing.T) {
 }
 
 func TestTurnCodingClaimAndRenewalFencesPostgreSQL(t *testing.T) {
+	t.Run("fast-final-attempt", func(t *testing.T) {
+		e := newExplorePG(t)
+		cmd := e.admit("final-attempt")[0]
+		last := e.claim(cmd)
+		for last.Turn.Attempt < turn.DefaultMaxAttempts {
+			e.invalidateClaim(string(cmd.TurnID), "lease")
+			last = e.claim(cmd)
+		}
+		for _, fast := range []time.Time{*last.Turn.LeaseExpiresAt, last.Turn.Deadline} {
+			e.clock.now = fast
+			if _, err := e.svc.Claim(e.ctx, cmd); err == nil {
+				t.Fatal("allowed another attempt after the last claim")
+			}
+			got, err := e.svc.Read(e.ctx, e.scope, cmd.TurnID)
+			e.must(err)
+			if got.State != turn.StateRunning || got.Version != last.Turn.Version || got.LeaseExpiresAt == nil {
+				t.Fatalf("fast clock revoked the live final lease: state=%s version=%d", got.State, got.Version)
+			}
+		}
+		e.clock.now = time.Now().UTC().Truncate(time.Microsecond)
+		if retry := e.claim(cmd); retry.ClaimToken != last.ClaimToken {
+			t.Fatal("original claim proof changed")
+		}
+	})
 	t.Run("transaction-claim-window", func(t *testing.T) {
 		e := newExplorePG(t)
 		cmd := e.admit("clock-skew")[0]

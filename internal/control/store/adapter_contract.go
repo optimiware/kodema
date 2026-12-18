@@ -1972,10 +1972,13 @@ func (expect ReceiptExpect) Validate() error {
 //
 // The adapter reads the clock once inside the same transaction (the injected
 // clock for the memory adapter, the database/transaction clock for SQL) and
-// compares the stored value before any write. A NULL value or a value not
-// strictly after the clock is deadline_expired.
+// compares the stored value before any write. For expiry transitions the
+// caller can require the inverse comparison. A NULL timestamp never passes.
 type DeadlineGuard struct {
 	Column string
+	// RequireElapsed is for expiry only. A still-live row conflicts instead
+	// of being expired by an application clock that is ahead of the store.
+	RequireElapsed bool
 	// A lease transfer additionally requires NotBefore <= transaction
 	// time < Before. The old lease is also compared in the row's Expect.
 	// A zero value omits that bound.
@@ -1988,6 +1991,9 @@ func (guard DeadlineGuard) Validate() error {
 	if guard.Column == "" {
 		return fault.New(fault.InvalidInput, "deadline guard column is empty")
 	}
+	if guard.RequireElapsed && (!guard.Before.IsZero() || !guard.NotBefore.IsZero()) {
+		return fault.New(fault.InvalidInput, "expiry cannot acquire a lease")
+	}
 	if !guard.Before.IsZero() && !guard.NotBefore.IsZero() && !guard.Before.After(guard.NotBefore) {
 		return fault.New(fault.InvalidInput, "empty transaction time window")
 	}
@@ -1997,6 +2003,12 @@ func (guard DeadlineGuard) Validate() error {
 // CheckTime applies the same half-open window in memory and PostgreSQL
 // after acquiring the row locks. The persisted deadline is always required.
 func (guard DeadlineGuard) CheckTime(now, deadline time.Time) error {
+	if guard.RequireElapsed {
+		if deadline.IsZero() || deadline.After(now) {
+			return fault.New(fault.VersionConflict, "the guarded timestamp has not elapsed")
+		}
+		return nil
+	}
 	if !deadline.After(now) || !guard.Before.IsZero() && !now.Before(guard.Before) {
 		return fault.New(fault.DeadlineExpired, "the guarded timestamp is not strictly after the transaction clock")
 	}

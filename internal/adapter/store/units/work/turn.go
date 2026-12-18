@@ -817,6 +817,9 @@ func (t *Turns) CommitClaim(ctx context.Context, unit turn.ClaimUnit) error {
 	if err := expectTurnPin(expect, unit.ExpectedPin); err != nil {
 		return err
 	}
+	// Compare the exact value the timestamptz column will store. Otherwise
+	// a sub-microsecond remainder can admit a lease already at expiry.
+	unit.LeaseExpiresAt = unit.LeaseExpiresAt.Truncate(time.Microsecond)
 	if unit.LeaseExpiresAt.IsZero() || !unit.LeaseExpiresAt.After(unit.ClaimedAt) {
 		return fault.New(fault.InvalidInput, "claim requires a future lease")
 	}
@@ -1225,12 +1228,28 @@ func (t *Turns) CommitSteer(ctx context.Context, unit turn.SteerUnit) error {
 // CommitExpire atomically expires a queued or running turn whose deadline or
 // max attempts have elapsed.
 func (t *Turns) CommitExpire(ctx context.Context, unit turn.ExpireUnit) error {
+	column := "deadline"
+	switch unit.FailureCode {
+	case "deadline_expired":
+	case "lease_expired", "max_attempts_exceeded":
+		column = "lease_expires_at"
+	default:
+		return fault.New(fault.InvalidInput, "unknown turn expiry reason")
+	}
+	if unit.ExpectedExpiry.IsZero() || unit.ExpectedState != turn.StateRunning && (unit.ExpectedState != turn.StateQueued || column != "deadline") {
+		return fault.New(fault.InvalidInput, "invalid turn expiry observation")
+	}
+	expect := map[string]any{"state": string(unit.ExpectedState), column: unit.ExpectedExpiry}
 	_, err := t.executor.Execute(ctx, unit.Scope, store.Unit{
+		Locks: []store.Lock{{
+			Table: store.TurnsTable, IDs: []string{string(unit.TurnID)}, ExpectVersion: unit.ExpectedVersion,
+			Expect: expect, Deadline: &store.DeadlineGuard{Column: column, RequireElapsed: true},
+		}},
 		Writes: []store.Write{{
 			Table:         store.TurnsTable,
 			ID:            string(unit.TurnID),
 			ExpectVersion: unit.ExpectedVersion,
-			Expect:        map[string]any{"state": string(unit.ExpectedState)},
+			Expect:        expect,
 			Values: map[string]any{
 				"state":            string(turn.StateExpired),
 				"claim_token_hash": nil,

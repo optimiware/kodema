@@ -179,6 +179,10 @@ func TestTurnClaimUsesTransactionClock(t *testing.T) {
 	if err := e.turnStore.CommitClaim(ctx, first); !faultIs(err, fault.DeadlineExpired) {
 		t.Fatalf("delayed first claim at proposed expiry: %v", err)
 	}
+	first.LeaseExpiresAt = now.Add(123 * time.Nanosecond)
+	if err := e.turnStore.CommitClaim(ctx, first); !faultIs(err, fault.DeadlineExpired) {
+		t.Fatalf("sub-microsecond remainder extended a persisted lease: %v", err)
+	}
 	claim, err := e.svc.Claim(ctx, turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: id})
 	if err != nil || claim.Turn.Attempt != 1 {
 		t.Fatalf("first valid claim: %v", err)
@@ -203,6 +207,39 @@ func TestTurnClaimUsesTransactionClock(t *testing.T) {
 func faultIs(err error, want fault.Class) bool {
 	got, ok := fault.ClassOf(err)
 	return ok && got == want
+}
+
+func TestTurnExpirationRequiresElapsedTransactionTime(t *testing.T) {
+	e := newTurnTestEnv(t)
+	ctx := t.Context()
+	res := e.admitAndConfirm(e.alice, "fast-reaper", []string{"service/coder"}, "hello", nil)
+	cmd := turn.ClaimCommand{Actor: e.coder, Scope: e.scope, TurnID: turn.TurnID(res.Turns[0].TurnID)}
+	var last turn.ClaimResult
+	for i := 0; i < turn.DefaultMaxAttempts; i++ {
+		if i > 0 {
+			e.clock.Advance(turn.DefaultLeaseDuration)
+		}
+		var err error
+		last, err = e.svc.Claim(ctx, cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for code, expiry := range map[string]time.Time{
+		"lease_expired": *last.Turn.LeaseExpiresAt, "deadline_expired": last.Turn.Deadline,
+	} {
+		err := e.turnStore.CommitExpire(ctx, turn.ExpireUnit{
+			Scope: e.scope, TurnID: cmd.TurnID, ExpectedState: turn.StateRunning,
+			ExpectedVersion: last.Turn.Version, ExpectedExpiry: expiry, FailureCode: code, At: expiry,
+		})
+		if !faultIs(err, fault.VersionConflict) {
+			t.Fatalf("fast %s changed the live attempt: %v", code, err)
+		}
+	}
+	e.clock.Advance(turn.DefaultLeaseDuration)
+	if count, err := e.svc.ReapExpired(ctx); err != nil || count != 1 {
+		t.Fatalf("reap at exact final expiry: %d, %v", count, err)
+	}
 }
 
 func TestTurnHeartbeatAtExactLeaseBoundaryCannotRenew(t *testing.T) {

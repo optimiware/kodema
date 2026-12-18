@@ -952,6 +952,7 @@ func (s *Service) Heartbeat(ctx context.Context, cmd HeartbeatCommand) (Turn, er
 	if nextLease.After(current.Deadline) {
 		nextLease = current.Deadline
 	}
+	nextLease = nextLease.Truncate(time.Microsecond)
 	if err := s.store.CommitHeartbeat(ctx, HeartbeatUnit{
 		Scope:              cmd.Scope,
 		TurnID:             current.ID,
@@ -1615,6 +1616,13 @@ func (s *Service) ReapExpired(ctx context.Context) (int, error) {
 }
 
 func (s *Service) expireTurn(ctx context.Context, current Turn, code, reason string, now time.Time) error {
+	expiry := current.Deadline
+	if code != "deadline_expired" {
+		if current.LeaseExpiresAt == nil || current.Attempt < s.maxAttempts {
+			return fault.New(fault.VersionConflict, "turn is not at its final lease")
+		}
+		expiry = *current.LeaseExpiresAt
+	}
 	env, err := s.newTurnEvent(event.TypeTurnExpired, id.PrincipalID("system"), now, current.Scope, current.ID, current.Version+1, map[string]any{
 		"thread_id":  string(current.ThreadID),
 		"turn_id":    string(current.ID),
@@ -1629,6 +1637,7 @@ func (s *Service) expireTurn(ctx context.Context, current Turn, code, reason str
 		TurnID:          current.ID,
 		ExpectedVersion: current.Version,
 		ExpectedState:   current.State,
+		ExpectedExpiry:  expiry,
 		FailureCode:     code,
 		FailureReason:   reason,
 		At:              now,

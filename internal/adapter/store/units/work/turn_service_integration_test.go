@@ -645,9 +645,9 @@ func TestTurnFollowupGatingInboxClaimAndTerminalRelease(t *testing.T) {
 
 func TestTurnPaginationReapAndPurgeBeyondFirstPage(t *testing.T) {
 	ctx := context.Background()
-	mem := memory.New()
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	clk := &fakeClock{now: now}
+	mem := memory.NewWithClock(clk.Now)
 	ids := &seqIDSource{}
 
 	scope1 := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
