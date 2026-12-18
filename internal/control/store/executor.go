@@ -334,6 +334,14 @@ type Lock struct {
 	ExpectVersion uint64
 	Expect        map[string]any
 	TenantWide    bool
+	// ExpectBindingCount is a positive cardinality guard on one locked
+	// project or resource. Together with the observed binding row locks it
+	// detects a newly inserted competing binding after selection. Zero omits it.
+	ExpectBindingCount int `json:"expect_binding_count,omitempty"`
+	// ReferenceOnly guards a service or resource observation against edits
+	// and deletion while permitting new foreign keys to reference its ID.
+	// A binding-count parent always requires the stronger insertion fence.
+	ReferenceOnly bool `json:"reference_only,omitempty"`
 	// Deadline asserts that the named timestamp column of the locked row is
 	// strictly after the transaction clock. A nil guard performs no deadline
 	// check; a failed guard is deadline_expired.
@@ -344,6 +352,14 @@ type Lock struct {
 	// AbsenceKeyColumns order. A nullable column such as a tenant-wide
 	// project_id is carried as an explicit nil, never omitted.
 	Key map[string]any `json:"key,omitempty"`
+}
+
+func (lock Lock) ValidateBindingCount(scope tenancy.Scope) error {
+	if lock.ExpectBindingCount != 0 && (lock.ExpectBindingCount < 0 || !scope.ProjectScoped() ||
+		lock.Table != "projects" && lock.Table != "resources" || len(lock.IDs) != 1 || lock.TenantWide || lock.ExpectAbsent) {
+		return fault.New(fault.InvalidInput, "binding count requires one scoped project or resource lock")
+	}
+	return nil
 }
 
 // HasAbsenceGuard reports whether the unit carries at least one absence guard.

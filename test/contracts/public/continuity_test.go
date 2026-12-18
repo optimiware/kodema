@@ -667,7 +667,7 @@ func TestContinuityPinDiscriminator(t *testing.T) {
 }
 
 func TestContinuityClosedProjections(t *testing.T) {
-	for _, op := range []string{api.OperationCodingDefaultsRead, api.OperationCodingDefaultsSet, api.OperationCodingDefaultsClear, api.OperationAdoptRevision, api.OperationResetRevision} {
+	for _, op := range []string{api.OperationAdoptRevision, api.OperationResetRevision} {
 		if _, ok := api.LookupRoute(op); ok {
 			t.Fatalf("unexpected route for %s", op)
 		}

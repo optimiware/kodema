@@ -341,6 +341,8 @@ a changed written table set cannot leave the documentation stale.
 | `task.progress` | threads |
 | `task.progress.stale` | none |
 | `task.progress.wrong_execution` | none |
+| `tenancy.coding_defaults.clear` | audit, events, projects, receipts |
+| `tenancy.coding_defaults.set` | audit, events, projects, receipts |
 | `tenancy.membership.grant.existing` | audit, events, memberships, receipts |
 | `tenancy.membership.revoke` | audit, events, memberships, receipts |
 | `tenancy.project.create` | audit, events, projects, receipts |

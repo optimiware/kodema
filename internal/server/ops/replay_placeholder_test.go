@@ -39,6 +39,7 @@ func TestReceiptReplayReturnsTheOriginalResult(t *testing.T) {
 
 // recordingTenancy records the complete command one handler builds.
 type recordingTenancy struct {
+	opsapp.TenancyAdmin
 	calls []tenancyadmin.TenantCreateCommand
 }
 

@@ -51,6 +51,7 @@ func unexpectedCall(name string) error {
 // the callbacks they exercise; an unexpected call is a test failure rather than
 // a silent zero result.
 type fakeAdminPorts struct {
+	tenancyadmin.CodingDefaultsPort
 	createTenant     func(context.Context, tenancyadmin.TenantCreateUnit) (tenancyadmin.TenantCreateResult, error)
 	rotateTenantKey  func(context.Context, tenancyadmin.TenantKeyRotationUnit) (tenancyadmin.TenantKeyRotationResult, error)
 	createProject    func(context.Context, tenancyadmin.ProjectCreateUnit) (tenancyadmin.ProjectCreateResult, error)

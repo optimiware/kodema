@@ -90,7 +90,16 @@ func ExecuteUnit(ctx context.Context, connector store.ScopedConnection, scope te
 		}
 	}
 
-	tx, err := connector.Begin(ctx, scope)
+	begin := connector.Begin
+	if scoped, ok := connector.(*Store); ok {
+		for _, lock := range unit.Locks {
+			if lock.ExpectBindingCount > 0 {
+				begin = scoped.BeginReadCommitted
+				break
+			}
+		}
+	}
+	tx, err := begin(ctx, scope)
 	if err != nil {
 		return store.UnitResult{}, err
 	}
