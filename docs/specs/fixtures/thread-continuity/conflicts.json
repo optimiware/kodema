@@ -1,0 +1,155 @@
+{
+  "cases": [
+    {
+      "given": "New thread, valid journey defaults, absent work ref. Positive empty-guard control.",
+      "operation": "thread.create_and_start",
+      "request": {"idempotency_key": "new", "input": {"project_id": "shop", "title": "Unicode", "intent": "build", "instruction": "修正 ✓\n", "expected_work_commit": "", "expected_work_revision": 0}},
+      "expect": {"pipeline_id": "service", "work_revision": 0, "work_ref_unborn": true, "instruction": "修正 ✓\n"}
+    },
+    {
+      "given": "Exact retry of new from the Go client. Envelope null has the same meaning as omission.",
+      "operation": "thread.create_and_start",
+      "request": {"idempotency_key": "new", "expected_version": null, "input": {"project_id": "shop", "title": "Unicode", "intent": "build", "instruction": "修正 ✓\n", "expected_work_commit": "", "expected_work_revision": 0}},
+      "expect": {"replayed": true, "executions_added": 0}
+    },
+    {
+      "given": "C1 recorded at lifecycle 8. e3 pushed C2 before settlement and now asks a question.",
+      "operation": "thread.ask",
+      "request": {"idempotency_key": "after-push", "expected_version": 8, "input": {"thread_id": "t1", "question": "Which API?", "assignment": "role/reviewer"}},
+      "error": {"code": "revision_drift", "message": "Unpublished work prevents handoff.", "details": {"reason": "work_ref_mismatch", "work_ref": "refs/heads/work/t1", "work_revision": 1, "recorded_work_commit": "1111111111111111111111111111111111111111", "observed_work_commit": "2222222222222222222222222222222222222222"}},
+      "expect": {"state": "open", "writer_execution_id": "e3", "questions_added": 0, "cancellations": 0, "receipts_added": 0}
+    },
+    {
+      "given": "Journey build-1 already committed with guard omitted; add empty guard on retry.",
+      "operation": "thread.start",
+      "request": {"idempotency_key": "build-1", "expected_version": 1, "input": {"thread_id": "t1", "intent": "build", "instruction": "Handle an empty cart.", "expected_work_commit": ""}},
+      "error": {"code": "changed_idempotency_content", "message": "Command changed."}
+    },
+    {
+      "given": "C1 published, open at lifecycle 5.",
+      "operation": "thread.start",
+      "request": {"idempotency_key": "empty", "expected_version": 5, "input": {"thread_id": "t1", "intent": "build", "instruction": "Continue.", "expected_work_commit": ""}},
+      "error": {"code": "version_conflict", "message": "Candidate changed.", "details": {"reason": "stale_candidate", "recorded_work_commit": "1111111111111111111111111111111111111111", "work_revision": 1}}
+    },
+    {
+      "given": "C2 published, lifecycle still 8. The client observed C1.",
+      "operation": "thread.start",
+      "request": {"idempotency_key": "late", "expected_version": 8, "input": {"thread_id": "t1", "intent": "stage", "pipeline_id": "verify", "expected_work_commit": "1111111111111111111111111111111111111111", "expected_work_revision": 1}},
+      "error": {"code": "version_conflict", "message": "Candidate changed.", "details": {"reason": "stale_candidate", "recorded_work_commit": "2222222222222222222222222222222222222222", "work_revision": 2}}
+    },
+    {
+      "given": "C1 → C2 → human adoption of C1. Current lifecycle but stale revision.",
+      "operation": "thread.start",
+      "request": {"idempotency_key": "aba", "expected_version": 9, "input": {"thread_id": "t1", "intent": "build", "instruction": "Continue.", "expected_work_commit": "1111111111111111111111111111111111111111", "expected_work_revision": 1}},
+      "error": {"code": "version_conflict", "message": "Revision changed.", "details": {"reason": "stale_candidate", "recorded_work_commit": "1111111111111111111111111111111111111111", "work_revision": 3}}
+    },
+    {
+      "given": "t1 unbound. git-private belongs to another project in north; Alice belongs to both.",
+      "operation": "thread.start",
+      "request": {"idempotency_key": "foreign", "expected_version": 1, "input": {"thread_id": "t1", "intent": "build", "instruction": "Continue.", "repository_resource_id": "git-private"}},
+      "error": {"code": "not_found", "message": "Resource not found."},
+      "expect": {"git_requests": 0, "binding_created": false, "execution_created": false}
+    },
+    {
+      "given": "e2 handoff. Bob lost start or repository access after ask. Ruth remains assigned.",
+      "operation": "thread.reply",
+      "request": {"idempotency_key": "reply", "expected_version": 7, "input": {"thread_id": "t1", "question_id": "q1", "expected_question_version": 1, "answer": "Use the public API."}},
+      "error": {"code": "forbidden", "message": "Continuation denied."},
+      "expect": {"state": "waiting", "question_id": "q1", "answers_added": 0, "executions_added": 0, "receipts_added": 0}
+    },
+    {
+      "given": "e2 handoff. The stored pipeline now hashes differently.",
+      "operation": "thread.reply",
+      "request": {"idempotency_key": "reply", "expected_version": 7, "input": {"thread_id": "t1", "question_id": "q1", "expected_question_version": 1, "answer": "Use the public API."}},
+      "error": {"code": "version_conflict", "message": "Definition changed.", "details": {"reason": "selection_changed"}},
+      "expect": {"state": "waiting", "answers_added": 0}
+    },
+    {
+      "given": "Bound at revision zero. No candidate to verify.",
+      "operation": "thread.start",
+      "request": {"idempotency_key": "no-pin", "expected_version": 2, "input": {"thread_id": "t1", "intent": "stage", "pipeline_id": "verify"}},
+      "error": {"code": "invalid_input", "message": "Required input is absent.", "details": {"reason": "missing_input", "field": "candidate"}}
+    },
+    {
+      "given": "Bound at C1. Even the identical value is not caller-owned.",
+      "operation": "thread.start",
+      "request": {"idempotency_key": "shadow", "expected_version": 5, "input": {"thread_id": "t1", "intent": "stage", "pipeline_id": "verify", "inputs": {"candidate": "1111111111111111111111111111111111111111"}}},
+      "error": {"code": "invalid_input", "message": "Bound input supplied.", "details": {"reason": "invalid_field", "field": "candidate"}}
+    },
+    {
+      "given": "Operator-only caller tries changing a failed run.",
+      "operation": "thread.start",
+      "request": {"idempotency_key": "escalate", "expected_version": 5, "input": {"thread_id": "t1", "intent": "build", "instruction": "Run a different task."}},
+      "error": {"code": "forbidden", "message": "Start denied."}
+    },
+    {
+      "given": "Work tip deleted after admission. Restart cannot cancel then discover drift.",
+      "operation": "thread.restart",
+      "request": {"idempotency_key": "restart", "expected_version": 6, "input": {"thread_id": "t1", "reason": "Stalled.", "instruction": "Try again."}},
+      "error": {"code": "revision_drift", "message": "Published work ref missing.", "details": {"reason": "work_ref_mismatch", "work_revision": 1, "work_ref": "refs/heads/work/t1", "recorded_work_commit": "1111111111111111111111111111111111111111", "observed_work_commit": ""}},
+      "expect": {"writer_execution_id": "e2"}
+    },
+    {
+      "given": "Verified event exists but live companion unavailable.",
+      "operation": "thread.start",
+      "request": {"idempotency_key": "offline", "expected_version": 5, "input": {"thread_id": "t1", "intent": "build", "instruction": "Resume."}},
+      "error": {"code": "dependency_unavailable", "message": "Live observation unavailable."}
+    },
+    {
+      "given": "Repair scenario. Observed C2 was replaced before the decision.",
+      "operation": "thread.adopt_revision",
+      "request": {"idempotency_key": "repair", "expected_version": 8, "input": {"thread_id": "t1", "repository_resource_id": "git-cart", "repository_binding_version": 3, "work_ref": "refs/heads/work/t1", "expected_work_revision": 1, "expected_work_commit": "1111111111111111111111111111111111111111", "observed_work_commit": "2222222222222222222222222222222222222222", "reason": "Keep the patch."}},
+      "error": {"code": "version_conflict", "message": "Observation changed.", "details": {"reason": "stale_observation"}},
+      "expect": {"work_revision": 1, "ref_writes": 0}
+    },
+    {
+      "given": "agent-a assigned at e1/a1. Different enabled project service responds.",
+      "operation": "execution.request.resolve",
+      "request": {"idempotency_key": "wrong-service", "input": {"execution_id": "e1", "action_id": "a1", "expected_action_version": 2, "decision": "pass", "outputs": {"candidate": "1111111111111111111111111111111111111111"}}},
+      "error": {"code": "forbidden", "message": "Assignment mismatch."}
+    },
+    {
+      "given": "Assigned service claims success without its mapped output.",
+      "operation": "execution.request.resolve",
+      "request": {"idempotency_key": "missing", "input": {"execution_id": "e1", "action_id": "a1", "expected_action_version": 2, "decision": "pass"}},
+      "error": {"code": "invalid_input", "message": "Producer output required.", "details": {"reason": "missing_input", "field": "candidate"}},
+      "expect": {"action_state": "running", "publications": 0}
+    },
+    {
+      "given": "Inject a stale C1 subject into an otherwise active review at C2. Acknowledging a moved base cannot bypass candidate freshness.",
+      "operation": "execution.request.resolve",
+      "request": {"idempotency_key": "old-review", "input": {"execution_id": "review2", "action_id": "r2", "expected_action_version": 2, "decision": "pass", "allow_stale": true}},
+      "error": {"code": "version_conflict", "message": "Candidate changed.", "details": {"reason": "stale_candidate", "work_revision": 2, "recorded_work_commit": "2222222222222222222222222222222222222222"}},
+      "expect": {"decisions_added": 0}
+    }
+  ],
+  "validation": {
+    "valid_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "invalid_expected_work_commit": [null, "1234", "0000000000000000000000000000000000000000", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],
+    "invalid_target_ref": ["main", "refs/heads/work/t1", "refs/heads/main.lock", "refs/heads/a/../b", "refs/tags/latest"],
+    "invalid_references": [[""], ["kv:sha256:abcd"], ["file:///tmp/repo"]],
+    "invalid_yaml_fragments": [
+      "inputs: [{key: x, from: thread.metadata.branch}]",
+      "inputs: [{key: x, from: thread.work_commit, default: main}]",
+      "inputs: [{key: x, from: thread.work_revision, kind: number}]",
+      "subject: {candidate: {from: thread.work_commit}}",
+      "checks_revision: {from: inputs.unbound}",
+      "checks_revision: {from: implement.outputs.summary_key}",
+      "outputs: [result]\npublishes_revision: {commit: candidate}",
+      "request: role/reviewer\nsubject: {mode: implement}\noutputs: [result]\npublishes_revision: {commit: result}"
+    ],
+    "code": "invalid_input"
+  },
+  "settlement": [
+    {"given": "Delivery succeeded for C1; sibling delayed closure. Adopt C2 before the sibling drains.", "expect": {"state": "open", "work_revision": 2, "automatic_completions": 0}},
+    {"given": "Delivery succeeded for C1; reset rotates its work ref before the last sibling drains.", "expect": {"state": "open", "work_revision": 1, "work_ref_unborn": true, "automatic_completions": 0}},
+    {"given": "Container named test exits zero but checks_revision is absent.", "expect": {"passing_checks_added": 0}},
+    {"given": "Replay the managed service update after e1 exits with an on.push prefix matching refs/heads/work/.", "expect": {"correlation_id": "e1", "causation_id": "v1", "trigger_starts": 0}},
+    {"given": "C1 recorded and live", "output": "1111111111111111111111111111111111111111", "push": false, "expect": {"action_state": "succeeded", "work_revision": 1, "producer_changed": false, "publication_events": 0}},
+    {"given": "C1 recorded, C2 live, only pre-receive verification, no applied proof", "expect": {"advance": false, "work_revision": 1, "retry": "observe until deadline"}},
+    {"given": "C2 output staged, then nonzero exit or supersession", "expect": {"advance": false, "work_revision": 1, "staged_outputs_retained": false}},
+    {"given": "C2 live but applied proof is another action's; container exited zero", "expect": {"action_state": "failed", "reason": "invalid_publication", "work_revision": 1}},
+    {"given": "C1 admitted old tip, C2 live, proposed C3 descends from C2", "expect": {"git_applied": false, "work_revision": 1}},
+    {"given": "Human reader pass presented as git.ref.update decision", "expect": {"approved": false, "git_applied": false}}
+  ]
+}

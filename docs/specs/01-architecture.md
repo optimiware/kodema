@@ -81,6 +81,8 @@ Control Plane transaction ports express **complete commit units**, such as `Ask`
 
 External calls occur outside database transactions. Read/resolve external input first, then validate relevant versions and authority when committing. Persist external-effect intent before starting it; retry through observation, not guessed success.
 
+For proposed [coding threads](thread-continuity.md#decision), Control consumes live Git observations and applied reports through scoped ports. The Git app retains protocol, policy and object ownership. Keep [publication](thread-continuity.md#tc-03) at the transaction boundary; the Engine still sees opaque files and generic action transitions.
+
 ## 5. Errors and determinism
 
 Required error classes: invalid input, unauthenticated, forbidden, not found, version conflict, changed idempotency content, expired/deadline, unsupported capability, dependency unavailable, uncertain external effect, and internal failure. Stable public codes map consistently across REST/MCP; private causes never expose tokens or secrets.

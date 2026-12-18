@@ -65,6 +65,8 @@ Provision defaults follow KODEMA.md: append-only Admin `admin` history; reposito
 
 Uncertain mutation is reconciled from repository/journal evidence before any retry. A failed response is not permission to push again. Serialization is service-owned; Kodema has no cross-store transaction. Retain commits referenced by retained executions and their approval evidence. Use durable references, including retention refs, rather than relying on event delivery.
 
+For proposed [managed work refs](thread-continuity-contract.md#managed-push), both container and assigned-service producers restore the recorded SHA, use the admitted exact lease and require an applied report. A push can succeed before [publication](thread-continuity.md#tc-03); preserve unrecorded work through [explicit repair](thread-continuity.md#tc-04).
+
 ### GIT-01
 
 **Explain a protected update from its accepted report.** The Git service MUST journal intent and the evidence below before mutation, then record the observed result before reporting. Keep the evidence reachable by the report's stable source-event ID for the report's retention period, including after journal compaction.

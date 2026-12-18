@@ -18,6 +18,8 @@ Compile-time `uses:` templates (`kodema/*@v1` built-ins, CLI-offline local `./` 
 
 Legacy string-only `inputs` entries remain required string inputs with no default. Structured input items declare `{key, kind?, required?, default?}` (with mutually exclusive aliases `name` for `key` and `optional` for `!required`); `kind` defaults to `string`, `required` defaults to `false`, and `default` must match `kind` and be non-null. Required inputs without a default fail admission if omitted; inputs with a default fill in their default value when omitted (explicit caller values, including empty string `""`, override defaults); optional inputs without a default remain absent from the admitted snapshot when omitted.
 
+Proposed extension for opted-in stored pipelines: [bound inputs and `publishes_revision`](thread-continuity-contract.md#authoring). Resolve these inputs from [one coding pin](thread-continuity.md#tc-02) before subject activation. The legacy event fallback for `auto` below cannot establish a coding pin.
+
 Exactly one action kind is present. Actions are nonempty and uniquely named; no condition, parallel action, dependency declaration, loop, join, skipped state, or dynamic request insertion is supported. Runtime requirements from the admitted model must be supported by the selected adapter; C01 records their exact supported encoding rather than inventing ad hoc YAML extensions.
 
 Environment values are literals. Action values override pipeline defaults; neither can shadow `KODEMA_URL`, `KODEMA_EXECUTION`, `KODEMA_ACTION`, or `KODEMA_THREAD`. Secret name `KODEMA_TOKEN` is reserved. Paths/slugs/keys cannot escape their materialization roots.
@@ -52,7 +54,7 @@ For a receipt-bearing command, follow [CMD-01](04-persistence.md#cmd-01) first. 
 
 Registry and other network calls run before the transaction. If versions changed, rebuild/revalidate rather than commit a mismatched definition. Action deadlines remain unset until activation. Secret values are never resolved or stored in the admission snapshot.
 
-No definition blob store, pipeline version table, canonicalized YAML hash, mutable image reference, or Git-specific execution field is needed. Commits, refs, and artifact digests are ordinary values. Edits do not change an admitted run.
+No definition blob store, pipeline version table, canonicalized YAML hash or mutable image reference is needed. Commits, refs, and artifact digests are ordinary values to the Engine. Edits do not change an admitted run.
 
 ### ADM-01
 

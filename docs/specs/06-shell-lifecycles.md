@@ -37,7 +37,7 @@ Thread content includes title, Markdown description/messages, optional same-proj
 | Start another stage | Unpurged `done` with a different pipeline, or unpurged `settled`; same start and selection checks | Reopen and clear settlement markers in the start transaction |
 | Restart | Open; start and cancellation authority; optional reason/pipeline/inputs | Cancel current nonterminal execution as `superseded` and queue its replacement atomically |
 | Ask | Open; authorized human or current writer; expected thread version | Bind question, assignment and selection; enter `waiting`, cancel current nonterminal execution (`requested`), revoke its credential |
-| Reply | Waiting; matching question/version, assigned respondent; for bound work, initiator still authorized to start | Record answer and reopen; queue exactly one fresh execution for bound work, otherwise return `execution_id: ""` |
+| Reply | Waiting; matching question/version, assigned respondent; for bound work, initiator still authorized to start | Record answer and reopen; queue exactly one fresh execution for bound work, otherwise omit `execution_id` (empty Go value) |
 | Complete | Open; versioned current authority; completion barrier below | Enter `done` with optional reason |
 | Cancel | Open or waiting; versioned current authority | Enter `cancelled`, close any question, revoke decisions, cancel all nonterminal executions and revoke their credentials; clear only the matching writer |
 | Current execution succeeds | Open, current ID matches, [effective policy](03-admission.md#adm-01) true and completion barrier satisfied | Enter `done`; otherwise do not complete |
@@ -70,7 +70,9 @@ Apply [CMD-01](04-persistence.md#cmd-01) before fresh-state checks. A new ask re
 
 Reply checks current assignment; response authority grants no execution permissions or pipeline choice. For a bound pipeline, recheck the initiator's current start authority and run fresh admission with the bound inputs and updated conversation. Pin the checked definition version at commit. A different YAML hash yields `version_conflict`, not silent substitution. On failure leave the question outstanding and commit no answer or execution. Restore the selected definition before retrying, or cancel and start new work. An identical authorized retry of a committed reply returns the same result even after the pipeline changes.
 
-The new execution starts at the first action with new workspace/credential/deadlines and its own decisions. Admitted thread-rooted executions receive an immutable bounded `WorkOrder` (`title`, `description`, `metadata`, `repository_resource_id`, `work_ref`, `work_commit`, `plan_ref`, `plan_revision`, `instruction`, `handoff_answer`, explicit `references`) materialized read-only under `/kodema/thread/` (`title`, `description`, `metadata.json`, `spec.json`) plus bounded handoff messages in `/kodema/thread.json` (≤64 KiB, never an automatic JetStream chat dump). The Userland restoring action loads referenced context; a missing reference fails **that action**, rather than silently starting from incomplete context. Kernel does not understand agent checkpoints.
+The new execution starts at the first action with new workspace/credential/deadlines and its own decisions. [Materialize](07-runtime-secrets.md#1-preparation) thread content, the admitted `work_order.json` when present and bounded handoff messages in `/kodema/thread.json` (≤64 KiB, never an automatic JetStream chat dump). The Userland restoring action loads referenced context; a missing reference fails **that action**, rather than silently starting from incomplete context. Kernel does not understand agent checkpoints.
+
+For proposed coding runs, use [TC-01](thread-continuity.md#tc-01) to bind ordinary inputs separately from server-derived values and recheck the original initiator on reply. [TC-05](thread-continuity.md#tc-05) restricts automatic completion to eligible delivery.
 
 ## 5. Progress and inbox
 
