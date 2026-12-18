@@ -365,8 +365,8 @@ func (loop *retentionLoop) reconcileKeepRefs(ctx context.Context, scopes []insta
 			continue
 		}
 		projects[scope.TenantID] = append(projects[scope.TenantID], sets)
-		if sets.UnmappedReport {
-			failures = append(failures, fault.New(fault.DependencyUnavailable, "applied Git evidence requires ownership reconciliation"))
+		if sets.UnmappedReport || sets.UnmappedApproval {
+			failures = append(failures, fault.New(fault.DependencyUnavailable, "required Git evidence needs ownership reconciliation"))
 		}
 		if len(sets.Unmapped) > 0 {
 			legacy[scope.TenantID] = append(legacy[scope.TenantID], sets.Unmapped...)
@@ -385,6 +385,10 @@ func (loop *retentionLoop) reconcileKeepRefs(ctx context.Context, scopes []insta
 			}
 		}
 	}
+	for tenant, oids := range legacy {
+		slices.Sort(oids)
+		legacy[tenant] = slices.Compact(oids)
+	}
 	var pending []api.GitKeepRequest
 	for _, q := range tickets {
 		pins := all[q.GitRepository]
@@ -398,6 +402,18 @@ func (loop *retentionLoop) reconcileKeepRefs(ctx context.Context, scopes []insta
 		commits = slices.Compact(commits)
 		q.Operation, q.Commits, q.Attempts = api.GitApplyScan, &commits, pins.Attempts
 		q.AddOnly = len(legacy[q.TenantID]) > 0
+		if q.AddOnly && len(legacy[q.TenantID]) <= api.MaxGitKeepRefs {
+			// Never infer ownership from a matching object. Protect available
+			// objects as attempts on each eligible path, without deleting.
+			attempts := slices.Concat(pins.Attempts, legacy[q.TenantID])
+			slices.Sort(attempts)
+			attempts = slices.DeleteFunc(slices.Compact(attempts), func(oid string) bool { _, ok := slices.BinarySearch(commits, oid); return ok })
+			if len(attempts)+len(commits) <= api.MaxGitKeepRefs {
+				q.Attempts = attempts
+			}
+			// Larger unions use the independent bounded additive pass below;
+			// never drop known required pins to make room for uncertain ones.
+		}
 		if !q.Valid() {
 			failed[q.TenantID] = true
 			failures = append(failures, fault.New(fault.DependencyUnavailable, "invalid retention set"))
@@ -405,18 +421,23 @@ func (loop *retentionLoop) reconcileKeepRefs(ctx context.Context, scopes []insta
 		}
 		pending = append(pending, q)
 	}
-	for tenant, oids := range legacy {
-		slices.Sort(oids)
-		if err := protectLegacy(ctx, loop.keepRefs, tenant, slices.Compact(oids)); err != nil {
-			failures = append(failures, err)
-		}
-	}
 	for _, q := range pending {
 		if failed[q.TenantID] {
 			continue
 		}
 		if err := loop.keepRefs.KeepGit(ctx, q); err != nil {
 			failures = append(failures, fmt.Errorf("keep refs in %s: %w", q.TenantID, err))
+		}
+	}
+	// Run after applying the scoped tickets: installing an additive pin
+	// invalidates older scans, including on paths that were just reassigned.
+	for tenant, oids := range legacy {
+		if len(oids) > api.MaxGitKeepRefs {
+			failures = append(failures, fault.New(fault.DependencyUnavailable, "legacy Git inventory exceeds protection limit"))
+			continue
+		}
+		if err := protectLegacy(ctx, loop.keepRefs, tenant, oids); err != nil {
+			failures = append(failures, err)
 		}
 	}
 	return errors.Join(failures...)

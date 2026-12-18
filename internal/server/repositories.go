@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"container/list"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"fmt"
@@ -528,6 +530,17 @@ func (p *httpRepositoryProvisioner) KeepGit(ctx context.Context, q api.GitKeepRe
 		return fault.New(fault.DependencyUnavailable, "unconfirmed Git retention")
 	}
 	return nil
+}
+
+// ProtectLegacy covers historical paths absent from the live binding inventory.
+// KeepGit supplies the same pinned tenant endpoint, token and response checks.
+func (p *httpRepositoryProvisioner) ProtectLegacy(ctx context.Context, tenant string, oids []string) error {
+	var nonce [16]byte
+	rand.Read(nonce[:])
+	return p.KeepGit(ctx, api.GitKeepRequest{
+		GitRepository: api.GitRepository{TenantID: tenant, ServiceID: p.DefaultServiceID(id.TenantID(tenant))},
+		Operation:     api.GitProtectLegacy, GuardID: hex.EncodeToString(nonce[:]), AddOnly: true, Attempts: oids,
+	})
 }
 
 func (p *httpRepositoryProvisioner) ProvisionRepository(ctx context.Context, req opsapp.RepositoryProvisionRequest) (opsapp.RepositoryProvisionResult, error) {

@@ -127,24 +127,24 @@ func (s *Server) hasGuard(repository string, decisionsOnly bool) (bool, error) {
 	}
 }
 
-func (s *Server) hold(q api.GitObservationRequest) error {
+func (s *Server) hold(repo api.GitRepository, guardID string, fenceReceives bool) error {
 	s.receiveMutex.Lock()
 	defer s.receiveMutex.Unlock()
 	prefix := "pin-"
 	// Even a reader must not reacquire a same-OID keep while an old
 	// worker's native delete can still succeed with that OID as its CAS.
-	if _, err := os.Lstat(filepath.Join(s.guardDir(q.Repository), "prune")); !os.IsNotExist(err) {
+	if _, err := os.Lstat(filepath.Join(s.guardDir(repo.Repository), "prune")); !os.IsNotExist(err) {
 		return fault.New(fault.DependencyUnavailable, "repository prune in progress")
 	}
-	if q.FenceReceives {
-		busy, err := s.hasGuard(q.Repository, true)
-		if err != nil || busy || len(s.activeReceives[q.Repository]) != 0 {
+	if fenceReceives {
+		busy, err := s.hasGuard(repo.Repository, true)
+		if err != nil || busy || len(s.activeReceives[repo.Repository]) != 0 {
 			return fault.New(fault.DependencyUnavailable, "receive in progress")
 		}
 		prefix = "decision-"
 	}
-	delete(s.scans, q.Repository)
-	return s.installGuard(q.Repository, prefix+guardName(q.GitRepository, q.GuardID))
+	delete(s.scans, repo.Repository)
+	return s.installGuard(repo.Repository, prefix+guardName(repo, guardID))
 }
 
 func (s *Server) installGuard(repository, name string) error {
@@ -230,7 +230,7 @@ func (s *Server) ObserveGit(ctx context.Context, q api.GitObservationRequest) (r
 	if !lock.TryLock() {
 		return result, fault.New(fault.DependencyUnavailable, "repository busy")
 	}
-	err = s.hold(q)
+	err = s.hold(q.GitRepository, q.GuardID, q.FenceReceives)
 	lock.Unlock()
 	if err != nil {
 		return result, err
@@ -257,6 +257,9 @@ func (s *Server) ObserveGit(ctx context.Context, q api.GitObservationRequest) (r
 func (s *Server) KeepGit(ctx context.Context, q api.GitKeepRequest) error {
 	if q.TenantID != string(s.tenant) || !q.Valid() {
 		return fault.New(fault.Forbidden, "retention refused")
+	}
+	if q.Operation == api.GitProtectLegacy {
+		return s.protectLegacy(ctx, q)
 	}
 	if q.Operation == api.GitFinishObservation {
 		// A changed/deleted binding cannot prevent releasing our own hold.
@@ -317,4 +320,65 @@ func (s *Server) KeepGit(ctx context.Context, q api.GitKeepRequest) error {
 		return errors.Join(err, removeErr)
 	}
 	return errors.Join(err, syncGuardDir(dir))
+}
+
+// protectLegacy has no repository selector or read result. Only a verified
+// tenant worker can protect existing objects in its own durable volume when
+// their historical repository mapping is unavailable. This never provisions
+// repositories, follows another tenant's mappings, or deletes refs.
+func (s *Server) protectLegacy(ctx context.Context, q api.GitKeepRequest) error {
+	if s.transport == nil || s.localStorage == nil {
+		return fault.New(fault.DependencyUnavailable, "tenant worker unavailable")
+	}
+	const op = "principal.whoami"
+	res, err := s.transport.Invoke(ctx, api.Invocation{Operation: op, Request: api.Request{Input: json.RawMessage(`{}`)}})
+	if err != nil {
+		return fault.New(fault.DependencyUnavailable, "worker identity unavailable")
+	}
+	worker, err := decodePublicResult[api.PrincipalWhoamiResult](res, op)
+	if err != nil {
+		return err
+	}
+	if worker.Kind != "service" || worker.PrincipalID != q.ServiceID || worker.TenantID != string(s.tenant) || worker.ProjectID != "" {
+		return fault.New(fault.Forbidden, "tenant worker required")
+	}
+	names, err := s.localStorage.RetentionRepositories(ctx, s.tenant)
+	if err != nil {
+		return err
+	}
+	// Bound the product of repositories and native object probes as well
+	// as the wire batch, not just each dimension independently.
+	if len(names) > 1024 || len(names)*len(q.Attempts) > 65536 {
+		return fault.New(fault.DependencyUnavailable, "legacy Git protection exceeds scan limit")
+	}
+	keeper, err := git.NewKeepRefStore(s.storage, s.executor)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if name == "admin" || strings.HasPrefix(name, "admin/") {
+			continue
+		}
+		// The same pin guard used by live reads excludes a surviving prune
+		// and invalidates older tickets until protection has been installed.
+		q.Repository = name
+		lock := s.repositoryProvisionLock(name)
+		if !lock.TryLock() {
+			failures = append(failures, fault.New(fault.DependencyUnavailable, "repository busy"))
+			continue
+		}
+		err = s.hold(q.GitRepository, q.GuardID, false)
+		lock.Unlock()
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		err = keeper.ProtectEvidence(ctx, s.tenant, name, []string{}, q.Attempts)
+		failures = append(failures, err, s.finish(q.GitRepository, q.GuardID))
+	}
+	return errors.Join(failures...)
 }

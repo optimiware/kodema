@@ -348,12 +348,27 @@ objects too; a denied push whose proposal never left quarantine does not
 prevent a sweep. An orphaned historical binding blocks pruning for its tenant,
 even if another project now registers the old path. Only the next complete
 scan after the last source disappears
-releases the ref; ordinary Git reachability still applies. For surviving
-verification evidence without a provable original path (including manual
-bindings without repository metadata), the mounted keeper can only add
-protection for matching local objects in the same tenant. Pruning is disabled
-for that volume. Reconcile ambiguous ownership of applied reports before
-maintenance. Retire bindings
+releases the ref; ordinary Git reachability still applies.
+
+**Uncertain repository ownership.** An accepted report names the binding
+version at report time. It does not prove which path was active at verification.
+Only the original, unedited version-one binding with matching identity, worker,
+resource, scope and creation time can locate those objects. Later changes,
+missing metadata or an approval whose owner disappeared leave the OIDs
+unmapped. Unmapped evidence disables pruning for that tenant volume. Required
+unmapped approvals and reports also signal a sweep failure until reconciled.
+
+The sweep still protects locally available objects. It adds the deduplicated
+OIDs to eligible repositories' add-only scans when the union fits the 4096
+limit. A separate add-only pass covers old paths absent from today's binding
+inventory. The mounted keeper uses its tenant root. An HTTP companion uses
+`protect-legacy` on `/_kodema/keep-refs`, verifies its own tenant service
+identity through `principal.whoami`, and probes only existing, non-admin
+repositories on its own volume. The response contains no discovered paths or
+object matches. The worker refuses more than 4096 OIDs, 65,536 filesystem
+entries, 1024 repositories or 65,536 repository/OID pairs. An unavailable
+worker, missing tenant-wide grant or exceeded bound requires investigation;
+no other worker or mounted fallback takes over. Retire bindings
 only after draining references: a deleted binding cannot authorize cleanup.
 
 The worker journals pending observations as `guards-<repository digest>/`

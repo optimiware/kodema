@@ -99,7 +99,9 @@ LEFT JOIN verifications v ON v.tenant_id=e.tenant_id AND v.project_id=e.project_
   AND v.operation='git.ref.update' AND v.result='approved'
 LEFT JOIN resource_bindings b ON b.tenant_id=v.tenant_id AND b.project_id=v.project_id
   AND b.resource_id=v.resource_id AND b.service_id=v.service_id AND b.id=v.binding_id
-  AND b.version=e.subject_version AND b.created_at<=v.created_at
+  -- subject_version is observed at report time. A delayed report may
+  -- already describe a new path; the verification has no version column.
+  AND b.version=1 AND e.subject_version=1 AND b.created_at<=v.created_at
 WHERE e.tenant_id=$1 AND e.project_id=$2 AND e.type='resource.verified'
   AND e.report_type='git.ref.updated' AND e.source_kind='service' AND e.subject_id NOT IN ('admin','git-admin')
 UNION ALL
@@ -124,11 +126,12 @@ type GitPins struct {
 // GitProject separates project-authoritative pins from tenant-relative
 // script paths and historical evidence whose original binding is unknown.
 type GitProject struct {
-	Scope          installation.RetentionScope
-	Repositories   map[api.GitRepository]GitPins
-	Scripts        map[string][]string
-	Unmapped       []string
-	UnmappedReport bool
+	Scope            installation.RetentionScope
+	Repositories     map[api.GitRepository]GitPins
+	Scripts          map[string][]string
+	Unmapped         []string
+	UnmappedReport   bool
+	UnmappedApproval bool
 }
 
 // ResolveScripts joins only tenant-relative script paths, after each project
@@ -169,13 +172,14 @@ func ResolveScripts(tenant string, projects []*GitProject) error {
 }
 
 type gitInventory struct {
-	byResource     map[string]api.GitRepository
-	byPath         map[string]api.GitRepository
-	bindings       map[string]api.GitRepository
-	objects        map[api.GitRepository]map[string]bool // true = required
-	scripts        map[string]map[string]bool
-	unmapped       map[string]bool
-	unmappedReport bool
+	byResource       map[string]api.GitRepository
+	byPath           map[string]api.GitRepository
+	bindings         map[string]api.GitRepository
+	objects          map[api.GitRepository]map[string]bool // true = required
+	scripts          map[string]map[string]bool
+	unmapped         map[string]bool
+	unmappedReport   bool
+	unmappedApproval bool
 }
 
 func invalidInventory() error {
@@ -242,7 +246,8 @@ func (a *RetentionStore) RetainedGit(ctx context.Context, scope installation.Ret
 	if len(i.bindings) != 0 {
 		return nil, invalidInventory()
 	}
-	result := &GitProject{Scope: scope, Repositories: make(map[api.GitRepository]GitPins, len(repos)), Scripts: make(map[string][]string), UnmappedReport: i.unmappedReport}
+	result := &GitProject{Scope: scope, Repositories: make(map[api.GitRepository]GitPins, len(repos)), Scripts: make(map[string][]string),
+		UnmappedReport: i.unmappedReport, UnmappedApproval: i.unmappedApproval}
 	for r, objects := range i.objects {
 		pins := GitPins{Required: []string{}}
 		for oid, required := range objects {
@@ -341,7 +346,16 @@ func (i *gitInventory) add(kind, key, body, extra string) bool {
 		fields := subject.Fields()
 		for _, name := range []string{"candidate", "expected_base"} {
 			value := fields[name]
-			if value.Kind == definition.SubjectLiteral && coding.ValidOID(value.Literal) && !i.keep(r, true, value.Literal) {
+			if value.Kind != definition.SubjectLiteral || !coding.ValidOID(value.Literal) {
+				continue
+			}
+			if r.BindingID == "" {
+				i.unmapped[value.Literal] = true
+				i.unmappedApproval = true
+				if len(i.unmapped) > api.MaxGitKeepRefs {
+					return false
+				}
+			} else if !i.keep(r, true, value.Literal) {
 				return false
 			}
 		}

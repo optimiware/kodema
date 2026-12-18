@@ -11,12 +11,12 @@ import (
 // authenticated companion channel. These are not public operation inputs.
 type GitRepository struct {
 	TenantID                 string `json:"tenant_id"`
-	ProjectID                string `json:"project_id"`
+	ProjectID                string `json:"project_id,omitempty"`
 	ServiceID                string `json:"service_id"`
-	BindingID                string `json:"binding_id"`
-	RepositoryBindingVersion uint64 `json:"repository_binding_version"`
-	ResourceID               string `json:"resource_id"`
-	Repository               string `json:"repository"`
+	BindingID                string `json:"binding_id,omitempty"`
+	RepositoryBindingVersion uint64 `json:"repository_binding_version,omitempty"`
+	ResourceID               string `json:"resource_id,omitempty"`
+	Repository               string `json:"repository,omitempty"`
 }
 
 func (r GitRepository) Valid() bool {
@@ -127,6 +127,7 @@ const (
 	GitFinishObservation = "finish"
 	GitBeginScan         = "begin"
 	GitApplyScan         = "apply"
+	GitProtectLegacy     = "protect-legacy"
 	MaxGitKeepRefs       = 4096
 )
 
@@ -146,7 +147,18 @@ type GitKeepRequest struct {
 }
 
 func (r GitKeepRequest) Valid() bool {
-	if !r.GitRepository.Valid() || !validGuardID(r.GuardID) {
+	if !validGuardID(r.GuardID) {
+		return false
+	}
+	// The pathless, tenant-local pass cannot address a repository, name
+	// a desired set, authorize deletion, or return any object matches.
+	if r.Operation == GitProtectLegacy {
+		return r.GitRepository == (GitRepository{TenantID: r.TenantID, ServiceID: r.ServiceID}) &&
+			validID(r.TenantID) && validID(r.ServiceID) && r.AddOnly && r.Commits == nil &&
+			len(r.Attempts) > 0 && len(r.Attempts) <= MaxGitKeepRefs &&
+			!slices.ContainsFunc(r.Attempts, func(oid string) bool { return !validOID(oid) })
+	}
+	if !r.GitRepository.Valid() {
 		return false
 	}
 	switch r.Operation {

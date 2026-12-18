@@ -366,10 +366,16 @@ func TestCodingGitApprovalOnlyPostgreSQL(t *testing.T) {
 			t.Fatalf("partial approval %s: %v %v", tc.field, got, err)
 		}
 	}
-	sql(`UPDATE approval_decisions SET resource_id=NULL`)
-	if got, err := reader.RetainedRepositoryCommits(ctx, repos[0], env.now); err != nil || len(got) != 0 {
-		t.Fatalf("non-pinning decision: %v %v", got, err)
-	}
+	// Restore both literals; the real approval keeps its resource throughout
+	// reassignment and deletion, alongside the surviving rejected proposal.
+	sql(`UPDATE approval_decisions SET subject=$1::jsonb`, subject)
+	// A separate, non-pinning subject with NULL resource_id must not
+	// interfere with the original approval or the unmapped attempt.
+	shard.SeedActionNamed(ctx, scope, "display-only", string(execID), "display", 1, "succeeded", 1)
+	sql(`INSERT INTO approval_decisions
+		(id,tenant_id,project_id,execution_id,action_id,assignment,operation,resource_id,subject,approver,resolved_at,expires_at,version)
+		SELECT 'display-decision',tenant_id,project_id,execution_id,'display-only',assignment,operation,NULL,'{}',
+			approver,resolved_at,expires_at,1 FROM approval_decisions WHERE id=$1`, string(result.DecisionID))
 	// Without trustworthy original path + worker, even optional evidence
 	// prevents destructive reconciliation on a reassigned repository.
 	shard.SeedService(ctx, scope, "replacement", "replacement", "viewer")
@@ -385,13 +391,22 @@ func TestCodingGitApprovalOnlyPostgreSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 		inventory, err := reader.RetainedGit(ctx, owner, repos, env.now)
-		if err != nil || !slices.Equal(inventory.Unmapped, []string{strings.Repeat("f", 40)}) {
+		want := []string{strings.Repeat("f", 40)}
+		if len(repos) == 0 {
+			want = []string{candidate, base, strings.Repeat("f", 40)}
+		}
+		if err != nil || inventory.UnmappedApproval != (len(repos) == 0) || !slices.Equal(inventory.Unmapped, want) {
 			t.Fatalf("lost historical evidence on %s: %+v %v", change, inventory, err)
 		}
 	}
 }
 
 func TestCodingGitReportOnlyPostgreSQL(t *testing.T) {
+	t.Run("untouched", func(t *testing.T) { testRetainedGitReport(t, false) })
+	t.Run("reassigned-before-report", func(t *testing.T) { testRetainedGitReport(t, true) })
+}
+
+func testRetainedGitReport(t *testing.T, delayed bool) {
 	ctx := t.Context()
 	shard, db := platformSeed(t)
 	sql := func(q string, args ...any) {
@@ -425,8 +440,13 @@ func TestCodingGitReportOnlyPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	version := uint64(1)
+	if delayed {
+		sql(`UPDATE resource_bindings SET metadata='{"repository":"shop/new"}',version=2 WHERE id='binding-1'`)
+		version = 2
+	}
 	reporter, err := verify.NewReporter(verify.ReportConfig{Authorizer: platformAuthorizer{decision: authorize.DecisionAllow},
-		Authority: platformAuthority{}, Bindings: platformBindings{version: 1}, Verifications: platformVerifications{record: record},
+		Authority: platformAuthority{}, Bindings: platformBindings{version: version}, Verifications: platformVerifications{record: record},
 		Reports: reports, Clock: platformClock{}, IDs: &platformIDs{}})
 	if err != nil {
 		t.Fatal(err)
@@ -462,6 +482,28 @@ func TestCodingGitReportOnlyPostgreSQL(t *testing.T) {
 		return got
 	}
 	got := read()
+	if delayed {
+		reportVersion, err := pgtest.ScalarInt(ctx, shard.Admin(), `SELECT subject_version FROM events WHERE type='resource.verified'`)
+		if err != nil || reportVersion != 2 {
+			t.Fatalf("report did not use the post-verification version: %d %v", reportVersion, err)
+		}
+		if !got.UnmappedReport || !slices.Equal(got.Unmapped, []string{candidate, base}) {
+			t.Fatalf("delayed report followed edited path: %+v", got)
+		}
+		shard.SeedResource(ctx, platformScope(), "replacement")
+		shard.SeedBinding(ctx, platformScope(), "binding-2", "replacement", "service-a")
+		sql(`UPDATE resource_bindings SET operations='["git.read"]',metadata='{"repository":"shop/cart"}' WHERE id='binding-2'`)
+		got = read()
+		if len(got.Repositories) != 2 || !got.UnmappedReport || !slices.Equal(got.Unmapped, []string{candidate, base}) {
+			t.Fatalf("lost delayed report after reuse: %+v", got)
+		}
+		for _, pins := range got.Repositories {
+			if len(pins.Required)+len(pins.Attempts) != 0 {
+				t.Fatalf("report transferred ownership: %+v", pins)
+			}
+		}
+		return
+	}
 	if len(got.Repositories) != 1 || len(got.Unmapped) != 0 {
 		t.Fatalf("unexpected report owner: %+v", got)
 	}

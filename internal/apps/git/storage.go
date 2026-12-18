@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -70,6 +71,16 @@ func (storage *LocalStorage) RepositoryPath(tenant id.TenantID, repository strin
 // sweep treats it as a no-op. Hidden provisioning leftovers and anything that
 // is not a bare repository are skipped.
 func (storage *LocalStorage) Repositories(tenant id.TenantID) ([]string, error) {
+	return storage.repositories(context.Background(), tenant, 0)
+}
+
+// RetentionRepositories is a bounded inventory of an individual worker's
+// tenant volume. Never return a partial inventory as a successful scan.
+func (storage *LocalStorage) RetentionRepositories(ctx context.Context, tenant id.TenantID) ([]string, error) {
+	return storage.repositories(ctx, tenant, 65536)
+}
+
+func (storage *LocalStorage) repositories(ctx context.Context, tenant id.TenantID, entryLimit int) ([]string, error) {
 	if _, err := id.ParseTenantID(string(tenant)); err != nil {
 		return nil, fmt.Errorf("%w: tenant %q", ErrInvalidRepository, tenant)
 	}
@@ -84,7 +95,15 @@ func (storage *LocalStorage) Repositories(tenant id.TenantID) ([]string, error) 
 		return nil, fmt.Errorf("%w: tenant %q is not a directory", ErrInvalidRepository, tenant)
 	}
 	repositories := make([]string, 0)
+	entries := 0
 	err = filepath.WalkDir(base, func(path string, entry os.DirEntry, walkErr error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		entries++
+		if entryLimit > 0 && entries > entryLimit {
+			return fmt.Errorf("Git repository inventory exceeds limit")
+		}
 		if walkErr != nil {
 			return walkErr
 		}

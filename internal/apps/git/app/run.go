@@ -94,16 +94,17 @@ type Config struct {
 // Server is one constructed smart-HTTP Git service. It owns no goroutine until
 // Serve, StartHooks or StartRecovery is called.
 type Server struct {
-	handler     http.Handler
-	hook        *git.Hook
-	service     *git.Service
-	logger      *slog.Logger
-	storage     git.Storage
-	storageRoot string
-	executor    git.CommandExecutor
-	tenant      id.TenantID
-	journal     *git.FileJournal
-	clock       git.Clock
+	handler      http.Handler
+	hook         *git.Hook
+	service      *git.Service
+	logger       *slog.Logger
+	storage      git.Storage
+	localStorage *git.LocalStorage
+	storageRoot  string
+	executor     git.CommandExecutor
+	tenant       id.TenantID
+	journal      *git.FileJournal
+	clock        git.Clock
 	// journalDirectory is the canonical receive-journal directory the recovery
 	// sweep scans. It is outside every served repository path by construction.
 	journalDirectory  string
@@ -351,6 +352,7 @@ func newServer(ctx context.Context, config Config) (*Server, error) {
 		service:            service,
 		logger:             logger,
 		storage:            storage,
+		localStorage:       localStorage,
 		storageRoot:        storageRoot,
 		executor:           executor,
 		tenant:             config.TenantID,
