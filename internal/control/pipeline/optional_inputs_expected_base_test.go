@@ -3,6 +3,9 @@ package pipeline_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"maps"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -20,6 +23,205 @@ type fakeRefHeadResolver struct {
 	calls  []pipeline.RefHeadResolveRequest
 	result pipeline.RefHeadResolveResult
 	err    error
+}
+
+func codingFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile("../../../docs/specs/fixtures/thread-continuity/" + name)
+	requireNoError(t, err, name)
+	return data
+}
+
+func codingRequest(t *testing.T, name, intent string) pipeline.AdmitRequest {
+	t.Helper()
+	var order api.ExecutionWorkOrder
+	requireNoError(t, json.Unmarshal(codingFixture(t, "work-order.json"), &order), "work order fixture")
+	context := &pipeline.ResolvedCodingContext{Intent: intent, Pin: *order.Pin(), Feedback: order.Feedback}
+	if name == "container" || name == "delivery" {
+		context.ExpectedBase = order.ExpectedBase
+	}
+	return pipeline.AdmitRequest{
+		Scope: projectScope("tenant-a", "project-a"), DefaultTimeout: time.Minute,
+		Definition: pipeline.Definition{ID: pipeline.PipelineID(name), Version: 1, YAML: codingFixture(t, name+".yaml")},
+		Thread: pipeline.ThreadContext{
+			ThreadID: "t1", ParentID: "parent", Title: order.Title, Description: order.Description,
+			Metadata: []byte(`{"priority":"normal"}`), Conversation: []byte{},
+			References: order.References, Instruction: order.Instruction, HandoffAnswer: order.HandoffAnswer,
+			Coding: context,
+		},
+	}
+}
+
+func unbornPin(length int) api.CodingPin {
+	base := strings.Repeat("a", length)
+	return api.CodingPin{
+		RepositoryResourceID: "git-cart", Repository: "shop/cart", WorkRef: "refs/heads/work/t1",
+		CodingRevision: api.CodingRevision{
+			RepositoryBindingVersion: 3, TargetRef: "refs/heads/main", BaseCommit: base,
+			WorkRefUnborn: true, CheckoutCommit: base,
+		},
+	}
+}
+
+func TestCodingFirstBuildAndOptionalRequestSubject(t *testing.T) {
+	heads := &fakeRefHeadResolver{}
+	service, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{Resolver: &fakeResolver{}, RefHeads: heads})
+	requireNoError(t, err, "admission")
+	for _, length := range []int{40, 64} {
+		req := codingRequest(t, "service", api.IntentBuild)
+		pin := unbornPin(length)
+		req.Thread.Coding = &pipeline.ResolvedCodingContext{Intent: api.IntentBuild, Pin: pin}
+		req.Thread.Instruction, req.Thread.HandoffAnswer = "", ""
+		// The legacy fields are never a source for an absent coding candidate.
+		req.Thread.WorkCommit = strings.Repeat("e", length)
+		req.Thread.WorkRef = "refs/heads/legacy"
+		got, err := service.Admit(t.Context(), req)
+		requireNoError(t, err, "first service build")
+		s := got.Snapshot
+		if !reflect.DeepEqual(s.WorkOrder.Pin(), &pin) || s.WorkOrder.Instruction != req.Thread.Description ||
+			s.ExplicitInstruction != "" || s.InputBindings["previous"] != "thread.work_commit" || len(s.OrdinaryInputs()) != 0 {
+			t.Fatalf("wrong initial order or provenance: %+v %+v", s.WorkOrder, s.InputBindings)
+		}
+		values := map[string]string{}
+		for k, v := range s.Inputs {
+			values[string(k)] = v
+		}
+		if !maps.Equal(values, map[string]string{"repo": "shop/cart", "resource_id": "git-cart", "branch": pin.WorkRef,
+			"checkout": pin.BaseCommit, "revision": "0", "unborn": "true"}) {
+			t.Fatalf("initial inputs: %v", values)
+		}
+		subject, err := definition.ResolveSubject(got.Actions[0].Request.Subject, values, nil)
+		requireNoError(t, err, "service subject")
+		if fields := subject.Fields(); fields["checkout_commit"].Literal != pin.BaseCommit || fields["work_revision"].Literal != "0" {
+			t.Fatalf("service subject: %v", fields)
+		} else if _, ok := fields["work_commit"]; ok {
+			t.Fatal("absent candidate was supplied to service")
+		}
+		if got.Actions[0].PublishesRevision.Summary != "summary_key" || got.Actions[1].ChecksRevision.From != "implement.outputs.candidate" {
+			t.Fatalf("declarations: %+v", got.Actions)
+		}
+		req = codingRequest(t, "container", api.IntentBuild)
+		req.Thread.Coding = &pipeline.ResolvedCodingContext{Intent: api.IntentBuild, Pin: pin, ExpectedBase: pin.BaseCommit}
+		first, err := service.Admit(t.Context(), req)
+		requireNoError(t, err, "first container build")
+		for _, key := range []id.InputKey{"previous", "plan", "summary"} {
+			if _, present := first.Snapshot.Inputs[key]; present || first.Snapshot.InputBindings[key] == "" {
+				t.Fatalf("missing optional %s must retain only its binding", key)
+			}
+		}
+	}
+	if len(heads.calls) != 0 {
+		t.Fatalf("coding admission consulted legacy HEAD: %+v", heads.calls)
+	}
+}
+
+func TestCodingRebindAndImmutableOrder(t *testing.T) {
+	service, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{Resolver: &fakeResolver{}})
+	requireNoError(t, err, "admission")
+	req := codingRequest(t, "container", api.IntentBuild)
+	req.Inputs = map[id.InputKey]string{"suite": ""}
+	want := req.Thread.Instruction
+	req.Thread.Conversation = []byte(`[{"body":"not part of the order"}]`)
+	admitted, err := service.Admit(t.Context(), req)
+	requireNoError(t, err, "build")
+	s := admitted.Snapshot
+	var expected api.ExecutionWorkOrder
+	requireNoError(t, json.Unmarshal(codingFixture(t, "work-order.json"), &expected), "fixture")
+	if !reflect.DeepEqual(api.ExecutionWorkOrder(*s.WorkOrder), expected) || s.ExplicitInstruction != want {
+		t.Fatalf("admission does not match work-order.json: %+v", s.WorkOrder)
+	}
+	if s.Inputs["initial"] != expected.BaseCommit || s.Inputs["target_tip"] != expected.ExpectedBase ||
+		s.Inputs["checkout"] != expected.WorkCommit || s.Inputs["task"] != want || s.Inputs["plan"] != expected.PlanRef ||
+		s.Inputs["summary"] != expected.SummaryRef || !maps.Equal(s.OrdinaryInputs(), map[id.InputKey]string{"suite": ""}) {
+		t.Fatalf("unexpected inputs: %v", s.Inputs)
+	}
+	ordinary := s.OrdinaryInputs()
+	ordinary["suite"] = "edit"
+	req.Inputs["suite"] = "edit"
+	req.Thread.Coding.Pin.WorkActor.ID = "edited"
+	*req.Thread.Coding.Pin.WorkAt = time.Time{}
+	req.Thread.Coding.Feedback[0].Note = "edited"
+	req.Thread.Coding.Feedback[0].References[0] = "edited"
+	req.Thread.References[0] = "edited"
+	s.Metadata["priority"] = "edited"
+	s.References[1] = "edited"
+	extracted := s.WorkOrder.Pin()
+	extracted.WorkActor.ID = "changed-through-pin"
+	*extracted.WorkAt = time.Time{}
+	if !reflect.DeepEqual(api.ExecutionWorkOrder(*s.WorkOrder), expected) || s.Inputs["suite"] != "" {
+		t.Fatal("admitted work order aliases source context, snapshot or continuation")
+	}
+
+	req = codingRequest(t, "container", api.IntentBuild)
+	req.Thread.Coding.Pin.WorkRef = "refs/heads/work/recovery." + strings.Repeat("d", 32)
+	req.Thread.Coding.Pin.WorkRefUnborn = true
+	req.Thread.Instruction = ""
+	req.Thread.References = []string{api.NormalizeKVURI(expected.PlanRef), expected.PlanRef, "opaque:question"}
+	rebound, err := service.Admit(t.Context(), req)
+	requireNoError(t, err, "rotated branch")
+	r := rebound.Snapshot
+	if !r.WorkOrder.WorkRefUnborn || r.Inputs["previous"] != expected.WorkCommit || r.Inputs["checkout"] != expected.WorkCommit ||
+		r.ExplicitInstruction != "" || r.Inputs["task"] != req.Thread.HandoffAnswer || r.OrdinaryInputs()["suite"] != "unit" ||
+		!reflect.DeepEqual(r.WorkOrder.References, []string{expected.PlanRef, expected.PlanRef, "opaque:question"}) {
+		t.Fatalf("wrong rebound order: %+v inputs=%v", r.WorkOrder, r.Inputs)
+	}
+}
+
+func TestCodingBaseDoesNotObserveLiveTarget(t *testing.T) {
+	req := codingRequest(t, "service", api.IntentBuild)
+	req.Definition.YAML = []byte(`settles_thread: false
+inputs:
+  - {key: first, from: thread.base_commit, required: true}
+  - {key: plan_number, from: thread.plan_revision}
+  - {key: branch_absent, from: thread.work_ref_unborn}
+  - {key: extra, kind: number, default: 42}
+actions:
+  - {name: edit, image: agent, commands: [edit], outputs: [sha], publishes_revision: {commit: sha}}
+  - {name: test, image: checker, commands: [check]}
+`)
+	req.Thread.Metadata = nil
+	req.Thread.Coding.Pin.PlanRevision = 12
+	heads := &fakeRefHeadResolver{}
+	service, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{Resolver: &fakeResolver{}, RefHeads: heads})
+	requireNoError(t, err, "admission")
+	got, err := service.Admit(t.Context(), req)
+	requireNoError(t, err, "base only")
+	if len(heads.calls) != 0 || got.Snapshot.WorkOrder.ExpectedBase != "" || got.Snapshot.WorkOrder.Metadata == nil ||
+		got.Actions[1].ChecksRevision != nil || !maps.Equal(got.Snapshot.Inputs, map[id.InputKey]string{
+		"first": req.Thread.Coding.Pin.BaseCommit, "plan_number": "12", "branch_absent": "false", "extra": "42",
+	}) {
+		t.Fatalf("unexpected base-only snapshot: %+v", got.Snapshot)
+	}
+}
+
+func TestCodingRefusesOverridesAndMissingSources(t *testing.T) {
+	registry := &fakeResolver{}
+	service, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{Resolver: registry})
+	requireNoError(t, err, "admission")
+	for _, tc := range []struct{ name, value, reason string }{
+		{"zero", "", "missing_input"},
+		{"equal", strings.Repeat("1", 40), "invalid_field"},
+		{"different", strings.Repeat("9", 40), "invalid_field"},
+		{"empty", "", "invalid_field"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := codingRequest(t, "verify", api.IntentStage)
+			if tc.name == "zero" {
+				req.Thread.Coding = &pipeline.ResolvedCodingContext{Intent: api.IntentStage, Pin: unbornPin(40)}
+			} else {
+				req.Inputs = map[id.InputKey]string{"candidate": tc.value}
+			}
+			_, err := service.Admit(t.Context(), req)
+			requireFaultClass(t, err, fault.InvalidInput)
+			detail, ok := errors.AsType[*pipeline.BindingError](err)
+			if !ok || detail.Field != "candidate" || detail.Reason != tc.reason {
+				t.Fatalf("wrong binding error: %v", err)
+			}
+		})
+	}
+	if registry.callCount() != 0 {
+		t.Fatal("input rejection occurred after registry resolution")
+	}
 }
 
 func (f *fakeRefHeadResolver) ResolveRefHead(_ context.Context, req pipeline.RefHeadResolveRequest) (pipeline.RefHeadResolveResult, error) {

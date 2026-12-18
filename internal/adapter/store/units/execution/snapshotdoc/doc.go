@@ -31,6 +31,11 @@
 //	  }
 //	}
 //
+// Version 2 is reserved for coding admissions. It requires a v2 work_order,
+// a stored pipeline, explicit effective booleans and the exact binding and
+// revision declarations of the flat admitted YAML. Version 1 retains its
+// historic unversioned or absent work_order and decoding policy.
+//
 // started_by and trigger are optional provenance fields (omitted when absent):
 // started_by records the initiating principal and trigger records push-trigger
 // metadata (event_id, repository, ref, commit, previous_commit) for
