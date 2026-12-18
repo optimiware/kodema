@@ -16,7 +16,7 @@ import (
 	"os"
 	"slices"
 
-	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/secret"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/engine/reconcile"
@@ -44,7 +44,7 @@ const TaskWorkOrderVersion = 1
 // /kodema/thread/work_order.json for thread-rooted container executions so
 // workloads consume explicit bounded instructions and pointers without
 // consulting live chat.
-type TaskWorkOrder = api.ExecutionWorkOrder
+type TaskWorkOrder = pipeline.WorkOrder
 
 type taskSpecDocument struct {
 	ID          id.ThreadID       `json:"id"`
@@ -121,9 +121,10 @@ func BuildTaskFilesWithWorkOrder(
 		if doc.ParentID == "" {
 			doc.ParentID = string(parentID)
 		}
-	} else if doc.ThreadID != string(threadID) || doc.ParentID != string(parentID) ||
-		doc.Title != title || doc.Description != description || !maps.Equal(doc.Metadata, metadata) {
-		return nil, fault.New(fault.InternalFailure, "coding work order differs from task specification")
+	}
+	if doc.ThreadID != string(threadID) || doc.ParentID != string(parentID) ||
+		doc.Version == 2 && (doc.Title != title || doc.Description != description || !maps.Equal(doc.Metadata, metadata)) {
+		return nil, fault.New(fault.InternalFailure, "work order differs from task specification")
 	}
 	workOrderJSON, err := doc.MarshalJSON()
 	if err != nil {

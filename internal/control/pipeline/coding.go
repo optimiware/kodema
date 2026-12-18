@@ -1,6 +1,8 @@
 package pipeline
 
 import (
+	"crypto/sha256"
+	"maps"
 	"slices"
 
 	"github.com/optimiware/kodema/api"
@@ -202,39 +204,69 @@ func (p CodingPolicy) validateIntent(intent string, completes bool) error {
 	return invalidInputf("pipeline or completion policy is ineligible for coding intent %q", intent)
 }
 
-// ValidateRevisions checks the frozen mappings against validated admitted
-// actions, without reparsing YAML or consulting a current definition. Required
-// input presence was checked at admission; non-Build orders retain a candidate.
+// ValidateRevisions checks both sides of persistence against the exact flat
+// admitted bytes. Never expand uses, read a current definition or call a
+// resolver here. Historical admissions need no new YAML interpretation.
 func (s Snapshot) ValidateRevisions(actions []AdmittedAction) error {
-	coding := s.WorkOrder != nil && s.WorkOrder.Version == 2
-	candidates := make(map[id.InputKey]bool)
-	for key, source := range s.InputBindings {
-		if source == "thread.work_commit" {
-			candidates[key] = true
-		}
+	if s.coding != (s.WorkOrder != nil && s.WorkOrder.Version == 2) {
+		return invalidInputf("work order version differs from admission")
 	}
-	var plan revisionPlan
-	for _, a := range actions {
-		if a.PublishesRevision == nil && a.ChecksRevision == nil {
-			continue
-		}
-		if !coding {
-			return invalidInputf("revision declarations require a coding work order")
-		}
-		action := definition.Action{Name: a.Name, Container: a.Container, Request: a.Request}
-		if err := plan.add(action, a.RevisionDeclarations, candidates); err != nil {
-			return err
-		}
+	if err := s.validateBindings(); err != nil {
+		return err
 	}
-	if !coding {
+	if !s.coding {
+		for _, action := range actions {
+			if action.PublishesRevision != nil || action.ChecksRevision != nil {
+				return invalidInputf("revision declarations require a coding work order")
+			}
+		}
 		return nil
 	}
-	if plan.producer == "" && len(candidates) == 0 {
-		return invalidInputf("non-producing snapshot lacks a work_commit binding")
+	if s.YAMLSHA256 != sha256.Sum256(s.yaml) {
+		return invalidInputf("coding admission YAML digest changed")
 	}
-	policy := CodingPolicy{
-		Coding: true, WritesWorkRef: s.WritesWorkRefEnabled(), ProducerAction: plan.producer,
-		BuildEligible: plan.producer != "" && s.WritesWorkRefEnabled(),
+	root, err := decodeSingleYAMLRoot(s.yaml, DefaultLimits, "admitted pipeline")
+	if err != nil {
+		return err
 	}
-	return policy.validateIntent(s.WorkOrder.Intent, s.CompletesThreadOnSuccess())
+	doc, err := parsePipeline(root)
+	if err != nil {
+		return err
+	}
+	if err := doc.policy.validateIntent(s.WorkOrder.Intent, *s.CompletesThread); err != nil {
+		return err
+	}
+	if *s.WritesWorkRef != doc.policy.WritesWorkRef || len(actions) != len(doc.pipeline.Actions) {
+		return invalidInputf("coding writer policy or actions differ from admission")
+	}
+	values, bindings, err := doc.bindInputs(s.WorkOrder, s.OrdinaryInputs())
+	if err != nil {
+		return err
+	}
+	if !maps.Equal(values, s.Inputs) || !maps.Equal(bindings, s.InputBindings) {
+		return invalidInputf("coding inputs or binding inventory differ from admission")
+	}
+	for i, action := range actions {
+		declared := doc.pipeline.Actions[i]
+		mapping := doc.revisions[i]
+		if action.Name != declared.Name || action.Index != i ||
+			!sameDeclaration(action.PublishesRevision, mapping.PublishesRevision) ||
+			!sameDeclaration(action.ChecksRevision, mapping.ChecksRevision) {
+			return invalidInputf("revision declarations differ from admitted action %d", i)
+		}
+		if declared.Request != nil {
+			if action.Request == nil || action.Request.Assignment != declared.Request.Assignment ||
+				!slices.Equal(action.Request.Outputs, declared.Request.Outputs) ||
+				!maps.Equal(action.Request.Subject.Fields(), declared.Request.Subject.Fields()) {
+				return invalidInputf("request %q differs from admission", action.Name)
+			}
+		} else if action.Container == nil || !slices.Equal(action.Container.Outputs, declared.Container.Outputs) {
+			return invalidInputf("container %q differs from admission", action.Name)
+		}
+	}
+	return nil
+}
+
+func sameDeclaration[T comparable](a, b *T) bool {
+	return a == b || a != nil && b != nil && *a == *b
 }

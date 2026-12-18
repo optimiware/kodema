@@ -239,7 +239,7 @@ func inspectResult(view execution.View) (api.ExecutionInspectResult, error) {
 		StartedBy:     string(view.StartedBy),
 		Inputs:        inputStringsOf(view.Inputs),
 		InputBindings: inputStringsOf(view.InputBindings),
-		WorkOrder:     pipeline.CloneWorkOrder(view.WorkOrder),
+		WorkOrder:     (*api.ExecutionWorkOrder)(pipeline.CloneWorkOrder(view.WorkOrder)),
 		State:         string(view.State),
 		Version:       view.Version,
 		CurrentAction: view.CurrentAction,

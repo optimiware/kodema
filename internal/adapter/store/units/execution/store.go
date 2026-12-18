@@ -241,6 +241,9 @@ func actionsOf(ctx context.Context, source aggregateSource, executionID id.Execu
 			if !assignment.Valid() {
 				return nil, 0, nil, fault.New(fault.InternalFailure, "request action has no readable assignment")
 			}
+			if assignment.String() != action.Request.Definition.Assignment {
+				return nil, 0, nil, fault.New(fault.InternalFailure, "request assignment differs from admitted action")
+			}
 			assignments[action.ID] = assignment
 		}
 		actions = append(actions, action)

@@ -16,6 +16,59 @@ import (
 	"github.com/optimiware/kodema/internal/id"
 )
 
+// Generic create-and-start predates the smaller execution.inspect field
+// bounds. Neither storage nor a container's v1 file is a public projection.
+func TestLegacyCreateAndStartOutsideInspectBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name, title, description, instruction, resource string
+	}{
+		{"long-title", strings.Repeat("t", 4097), "description", "task", ""},
+		{"opaque-resource", "title", "description", "task", "org/repo"},
+		{"long-body", "title", strings.Repeat("d", api.ThreadMaxBodyBytes+1), strings.Repeat("i", api.ThreadMaxBodyBytes+1), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newActivationFixture(t, nil)
+			handler := fixture.environment.startApp(t).Handler()
+			grantProjectEngineer(t, handler, "dev-admin-token")
+			yaml := append([]byte("inputs: [instruction]\n"), activationPipeline(activationAction{name: "work"})...)
+			applied := applyActivationPipeline(t, handler, "dev-project-token", yaml, "legacy")
+			req := api.ThreadCreateAndStartRequest{
+				Title: tc.title, Description: tc.description, PipelineID: applied.PipelineID,
+				Inputs: map[string]string{"instruction": tc.instruction},
+			}
+			if tc.resource != "" {
+				req.Metadata = map[string]string{"repository_resource_id": tc.resource}
+			}
+			rec, body, publicErr := restCall(t, handler, http.MethodPost,
+				"/api/v1/projects/project-1/threads/create-and-start", "dev-project-token", req, nil, "legacy-start")
+			if rec.Code != api.HTTPStatusSuccess {
+				t.Fatalf("thread.create_and_start status=%d error=%+v", rec.Code, publicErr)
+			}
+			started := decodeBody[api.ThreadCreateAndStartResult](t, body)
+			prepare := waitForActivationPrepares(t, fixture.runtime, 1)[0]
+			mat, err := workspace.BuildMaterialization(t.Context(), prepare, workspace.MaterializationConfig{
+				Scope: tenancy.Scope{TenantID: "dev-tenant", ProjectID: "project-1"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var order workspace.TaskWorkOrder
+			for _, file := range mat.Files {
+				if file.Path == workspace.TaskWorkOrderPath {
+					if err := json.Unmarshal(file.Data, &order); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if order.Version != 1 || order.ThreadID != started.ThreadID || order.Title != tc.title ||
+				order.Description != tc.description || order.Instruction != tc.instruction ||
+				order.RepositoryResourceID != tc.resource || order.Metadata["repository_resource_id"] != tc.resource {
+				t.Fatal("v1 file lost or changed admitted task content")
+			}
+		})
+	}
+}
+
 // TestTaskSpecMaterializationEndToEnd proves that task title, description, and
 // metadata are snapshotted at admission and materialized under /kodema/thread/
 // alongside /kodema/thread.json, stay pinned across later task edits, reflect

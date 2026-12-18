@@ -18,7 +18,6 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/resource"
 	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -225,12 +224,6 @@ type PushTrigger struct {
 	Refs       []string            `json:"refs"`
 }
 
-// WorkOrder is the immutable, bounded work specification snapshotted onto new
-// thread-rooted executions so workloads and non-container request harnesses
-// receive explicit instructions and pinned pointers without consulting the live
-// chat room or dumping room history.
-type WorkOrder = api.ExecutionWorkOrder
-
 // CloneWorkOrder detaches the nested pin, feedback and run pointers for each
 // consumer of the admitted order. Presence of an empty v2 collection matters.
 func CloneWorkOrder(order *WorkOrder) *WorkOrder {
@@ -244,18 +237,7 @@ func CloneWorkOrder(order *WorkOrder) *WorkOrder {
 	for i := range out.Feedback {
 		out.Feedback[i].References = slices.Clone(order.Feedback[i].References)
 	}
-	if order.CodingRevision != nil {
-		revision := *order.CodingRevision
-		if revision.WorkActor != nil {
-			actor := *revision.WorkActor
-			revision.WorkActor = &actor
-		}
-		if revision.WorkAt != nil {
-			at := *revision.WorkAt
-			revision.WorkAt = &at
-		}
-		out.CodingRevision = &revision
-	}
+	out.CodingRevision = order.cloneRevision()
 	return &out
 }
 
@@ -321,7 +303,8 @@ type Snapshot struct {
 	InputBindings       map[id.InputKey]string `json:"input_bindings,omitempty"`
 	ExplicitInstruction string                 `json:"explicit_instruction,omitempty"`
 
-	yaml []byte
+	yaml   []byte
+	coding bool // retain admission kind even if a mutable projection is cleared
 }
 
 // NewSnapshot validates and copies one admission snapshot. Empty YAML is
@@ -356,12 +339,13 @@ func NewSnapshot(input SnapshotInput) (Snapshot, error) {
 		copied := *input.Budget
 		budget = &copied
 	}
-	if err := input.validateBindings(); err != nil {
-		return Snapshot{}, err
+	coding := input.WorkOrder != nil && input.WorkOrder.Version == 2
+	if coding && (input.CompletesThread == nil || input.WritesWorkRef == nil || input.SettlesThread != nil) {
+		return Snapshot{}, invalidInputf("coding admission requires explicit effective policies")
 	}
 	yaml := append([]byte(nil), input.YAML...)
 	effective := Snapshot{CompletesThread: input.CompletesThread, SettlesThread: input.SettlesThread}.CompletesThreadOnSuccess()
-	return Snapshot{
+	snapshot := Snapshot{
 		YAMLSHA256:      sha256.Sum256(yaml),
 		Inputs:          cloneInputs(input.Inputs),
 		Env:             cloneEnv(input.Env),
@@ -380,10 +364,15 @@ func NewSnapshot(input SnapshotInput) (Snapshot, error) {
 		WritesWorkRef:   cloneOptionalBool(input.WritesWorkRef),
 		WorkOrder:       CloneWorkOrder(input.WorkOrder),
 		yaml:            yaml,
+		coding:          coding,
 
 		InputBindings:       maps.Clone(input.InputBindings),
 		ExplicitInstruction: input.ExplicitInstruction,
-	}, nil
+	}
+	if err := snapshot.validateBindings(); err != nil {
+		return Snapshot{}, err
+	}
+	return snapshot, nil
 }
 
 // OrdinaryInputs returns a detached continuation input set, including resolved

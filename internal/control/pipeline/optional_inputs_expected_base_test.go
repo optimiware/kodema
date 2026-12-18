@@ -127,7 +127,7 @@ func TestCodingRebindAndImmutableOrder(t *testing.T) {
 	s := admitted.Snapshot
 	var expected api.ExecutionWorkOrder
 	requireNoError(t, json.Unmarshal(codingFixture(t, "work-order.json"), &expected), "fixture")
-	if !reflect.DeepEqual(*s.WorkOrder, expected) || s.ExplicitInstruction != want {
+	if !reflect.DeepEqual(api.ExecutionWorkOrder(*s.WorkOrder), expected) || s.ExplicitInstruction != want {
 		t.Fatalf("admission does not match work-order.json: %+v", s.WorkOrder)
 	}
 	if s.Inputs["initial"] != expected.BaseCommit || s.Inputs["target_tip"] != expected.ExpectedBase ||
@@ -145,7 +145,10 @@ func TestCodingRebindAndImmutableOrder(t *testing.T) {
 	req.Thread.References[0] = "edited"
 	s.Metadata["priority"] = "edited"
 	s.References[1] = "edited"
-	if !reflect.DeepEqual(*s.WorkOrder, expected) || s.Inputs["suite"] != "" {
+	extracted := s.WorkOrder.Pin()
+	extracted.WorkActor.ID = "changed-through-pin"
+	*extracted.WorkAt = time.Time{}
+	if !reflect.DeepEqual(api.ExecutionWorkOrder(*s.WorkOrder), expected) || s.Inputs["suite"] != "" {
 		t.Fatal("admitted work order aliases source context, snapshot or continuation")
 	}
 

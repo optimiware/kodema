@@ -505,6 +505,19 @@ func TestBuildTaskFilesAndMaterialization(t *testing.T) {
 }
 
 func TestBuildTaskFilesWithWorkOrderAndLegacyCompatibility(t *testing.T) {
+	t.Run("legacy explicit identities must match task", func(t *testing.T) {
+		for _, order := range []workspace.TaskWorkOrder{
+			{Version: 1, ThreadID: "other", ParentID: "parent"},
+			{Version: 1, ThreadID: "t1", ParentID: "other"},
+			{ThreadID: "other"}, {ParentID: "other"},
+		} {
+			files, err := workspace.BuildTaskFilesWithWorkOrder("t1", "parent", "", "", nil, &order)
+			if err == nil || files != nil {
+				t.Fatalf("accepted misplaced legacy identity: %+v", order)
+			}
+		}
+	})
+
 	t.Run("v2 exact read-only bytes and separate legacy spec", func(t *testing.T) {
 		raw, err := os.ReadFile("../../../docs/specs/fixtures/thread-continuity/work-order.json")
 		if err != nil {

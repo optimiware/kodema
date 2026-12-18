@@ -169,16 +169,24 @@ func (doc parsedDocument) bindInputs(order *WorkOrder, caller map[id.InputKey]st
 	return values, bindings, nil
 }
 
-func (input SnapshotInput) validateBindings() error {
+func (input Snapshot) validateBindings() error {
 	w := input.WorkOrder
-	if w == nil || w.Version == 0 || w.Version == 1 {
+	if w != nil {
+		if err := w.Validate(); err != nil {
+			return invalidInputWrap("invalid admitted work order", err)
+		}
+	}
+	if w == nil || w.Version != 2 {
 		if len(input.InputBindings) != 0 || input.ExplicitInstruction != "" {
 			return invalidInputf("coding provenance requires a v2 work order")
 		}
+		if w != nil && w.Version == 1 && (w.ThreadID != string(input.ThreadID) || w.ParentID != string(input.ParentID)) {
+			return invalidInputf("legacy work order identity differs from thread snapshot")
+		}
 		return nil
 	}
-	if err := w.Validate(); err != nil {
-		return invalidInputWrap("invalid admitted work order", err)
+	if input.CompletesThread == nil || input.WritesWorkRef == nil || input.SettlesThread != nil {
+		return invalidInputf("coding admission requires explicit effective policies")
 	}
 	if w.ThreadID != string(input.ThreadID) || w.ParentID != string(input.ParentID) ||
 		w.Title != input.Title || w.Description != input.Description || !maps.Equal(w.Metadata, input.Metadata) ||

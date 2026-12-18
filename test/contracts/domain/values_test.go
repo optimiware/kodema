@@ -166,7 +166,7 @@ func TestCodingInputOwnership(t *testing.T) {
 		YAML: []byte("stored"), ThreadID: "t1", ParentID: "parent", Conversation: []byte{},
 		Title: order.Title, Description: order.Description, Metadata: order.Metadata, References: order.References,
 		Inputs:        map[id.InputKey]string{"candidate": "", "code": order.WorkCommit, "live": order.ExpectedBase},
-		InputBindings: bindings, WorkOrder: &order, ExplicitInstruction: order.Instruction, CompletesThread: new(false),
+		InputBindings: bindings, WorkOrder: &order, ExplicitInstruction: order.Instruction, CompletesThread: new(false), WritesWorkRef: new(true),
 	})
 	if err != nil {
 		t.Fatal(err)
