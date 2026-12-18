@@ -17,9 +17,12 @@ import (
 	"github.com/optimiware/kodema/api"
 	identityunits "github.com/optimiware/kodema/internal/adapter/store/units/identity"
 	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
+	"github.com/optimiware/kodema/internal/adapter/store/units/work"
+	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/coding/selection"
 	"github.com/optimiware/kodema/internal/control/identity"
+	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -38,30 +41,48 @@ func (c *defaultsClock) NewReceiptID() (id.ReceiptID, error) {
 	return id.ReceiptID(fmt.Sprintf("defaults-receipt-%d", c.seq.Add(1))), nil
 }
 
-// A typed compiler seam over the accepted fixture bytes, not a YAML parser.
-func defaultsPipelines(t *testing.T) ([]store.Write, selection.Inspector) {
+// Apply the actual definitions via the authoring service. Deterministic IDs
+// keep the journey fixture's selectors usable on either store.
+func defaultsPipelines(t *testing.T, db backend, adapter *identityunits.Adapter, clock *defaultsClock, actor identity.Principal) int {
 	t.Helper()
-	projections := map[string]selection.Policy{}
-	var writes []store.Write
-	for _, name := range []string{"service", "container", "verify", "delivery"} {
-		raw, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "specs", "fixtures", "thread-continuity", name+".yaml"))
+	var key pipeline.PipelineID
+	pipes, err := work.NewPipelines(db, db, func() (pipeline.PipelineID, error) { return key, nil })
+	must(t, err)
+	management, err := pipeline.NewManagement(pipeline.ManagementConfig{
+		Clock: clock, IDs: clock, Authorizer: authorize.NewMatrix(), Authority: adapter,
+		Changes: pipes, Reader: pipes, Services: adapter,
+	})
+	must(t, err)
+	names := []string{"service", "container", "verify", "delivery", "legacy"}
+	for _, name := range names {
+		raw := []byte("writes_work_ref: true\nsettles_thread: false\nactions:\n  - name: build\n    image: example.test/build:1\n    commands: [echo]\n")
+		if name != "legacy" {
+			raw, err = os.ReadFile(filepath.Join("..", "..", "..", "docs", "specs", "fixtures", "thread-continuity", name+".yaml"))
+			must(t, err)
+		}
+		key = pipeline.PipelineID(name)
+		content, err := json.Marshal(api.PipelineApplyRequest{Name: name, YAML: raw})
 		must(t, err)
-		hash := sha256.Sum256(raw)
-		writes = append(writes, insert("pipelines", name, map[string]any{
-			"name": name, "version": 1, "yaml": raw, "yaml_sha256": hash[:],
-		}))
-		p := selection.Policy{Coding: true, WritesWorkRef: name != "verify", CompletesThread: name == "delivery"}
-		if name == "service" || name == "container" {
-			p.BuildEligible, p.ProducerAction = true, "implement"
+		result, err := management.Apply(t.Context(), pipeline.ApplyCommand{
+			Actor: actor, Scope: scope, Name: name, YAML: raw, CallerKey: "apply-" + name,
+			Content: receipt.Content{MediaType: api.MediaType, Bytes: content},
+		})
+		must(t, err)
+		if result.PipelineID != key || result.Version != 1 {
+			t.Fatalf("unexpected pipeline.apply result: %+v", result)
 		}
-		if name == "service" {
-			p.ProducerServiceID = "agent-a"
-		}
-		projections[string(raw)] = p
 	}
-	return writes, func(raw []byte) (selection.Policy, error) {
-		return projections[string(raw)], nil
-	}
+	return len(names)
+}
+
+type racingDefaultsStore struct {
+	tenancyadmin.ProjectStore
+	before func(tenancyadmin.CodingDefaultsUnit)
+}
+
+func (s *racingDefaultsStore) CommitCodingDefaults(ctx context.Context, unit tenancyadmin.CodingDefaultsUnit) (store.UnitResult, error) {
+	s.before(unit)
+	return s.ProjectStore.CommitCodingDefaults(ctx, unit)
 }
 
 func requireReason(t *testing.T, err error, reason string) {
@@ -107,21 +128,25 @@ func RunDefaults(t *testing.T, db backend) {
 	apply(sibling, repo("git-private", "other/private")...)
 	apply(scope, repo("git-admin", "admin")...)
 	apply(scope, repo("git-cart", "shop/cart")...)
-	defs, inspect := defaultsPipelines(t)
-	apply(scope, defs...)
 	apply(scope, svc("agent-a"), svc("agent-b"),
 		insert("threads", "thread", map[string]any{"title": "Cart", "initiator_id": "alice", "content_version": 1, "lifecycle_version": 1,
 			"state": "open", "metadata": []byte(`{}`), "inputs": []byte(`{"delivery_only":"do not reuse"}`)}))
 	clock := &defaultsClock{}
 	adapter, err := identityunits.New(identityunits.Config{Executor: db, Scanner: db, Clock: clock})
 	must(t, err)
-	admin, err := tenancyadmin.NewService(tenancyadmin.Config{
-		Clock: clock, IDs: clock, TenantCreate: adapter, TenantKeyRotation: adapter, ProjectCreate: adapter, ProjectUpdate: adapter,
-		MembershipGrant: adapter, MembershipRevoke: adapter, MembershipQuery: adapter, InspectCoding: inspect,
-	})
-	must(t, err)
+	newAdmin := func(projects tenancyadmin.ProjectStore) *tenancyadmin.Service {
+		t.Helper()
+		admin, err := tenancyadmin.NewService(tenancyadmin.Config{
+			Clock: clock, IDs: clock, TenantCreate: adapter, TenantKeyRotation: adapter, ProjectCreate: adapter, ProjectUpdate: projects,
+			MembershipGrant: adapter, MembershipRevoke: adapter, MembershipQuery: adapter,
+		})
+		must(t, err)
+		return admin
+	}
+	admin := newAdmin(adapter)
 	actor := identity.Principal{ID: "admin", Kind: identity.KindHuman, Scope: scope, Roles: []tenancy.Role{tenancy.RoleAdmin}, Enabled: true}
-	resolver := selection.Resolver{Reader: adapter, Inspect: inspect}
+	applied := defaultsPipelines(t, db, adapter, clock, actor)
+	resolver := selection.Resolver{Reader: adapter}
 	resolve := func(req selection.Request) selection.Result {
 		t.Helper()
 		got, err := resolver.Resolve(ctx, actor, scope, req)
@@ -160,8 +185,10 @@ func RunDefaults(t *testing.T, db backend) {
 	}
 	d := tenancy.CodingDefaults{DefaultCodingPipelineID: "service", DefaultRepositoryResourceID: "git-cart",
 		DefaultAgentServiceID: "agent-a", DefaultTargetRef: "refs/heads/stable"}
-	for _, name := range []string{"verify", "delivery"} {
+	for _, name := range []string{"legacy", "verify", "delivery"} {
 		_, err = change("set", 1, &tenancy.CodingDefaults{DefaultCodingPipelineID: name})
+		requireReason(t, err, "ineligible_pipeline")
+		_, err = resolver.Resolve(ctx, actor, scope, selection.Request{PipelineID: name})
 		requireReason(t, err, "ineligible_pipeline")
 	}
 	for _, key := range []string{"git-private", "cart"} {
@@ -176,18 +203,37 @@ func RunDefaults(t *testing.T, db backend) {
 	bad.DefaultAgentServiceID = "agent-b"
 	_, err = change("set", 1, &bad)
 	requireReason(t, err, "invalid_field")
-	written, err := change("set", 1, &d)
+	// Reproduce a competing receipt committed after preparation, followed
+	// by revocation. The store's receipt hit precedes all fresh-write locks.
+	admin = newAdmin(&racingDefaultsStore{ProjectStore: adapter, before: func(u tenancyadmin.CodingDefaultsUnit) {
+		won, err := adapter.CommitCodingDefaults(ctx, u)
+		must(t, err)
+		if won.Replayed {
+			t.Fatal("unexpected receipt before the competing set")
+		}
+		apply(scope, store.Write{Table: "memberships", ID: "member-shop", Delete: true, ExpectVersion: 1})
+	}})
+	refused, err := change("set", 1, &d)
+	requireClass(t, err, fault.Forbidden)
+	if refused.CodingDefaults != nil || refused.CodingDefaultsVersion != 0 {
+		t.Fatal("revoked replay exposed the winning configuration")
+	}
+	apply(scope, insert("memberships", "member-shop", map[string]any{"principal_id": "admin", "version": 1, "roles": []byte(`["admin"]`)}))
+	admin = newAdmin(adapter)
+	written, err := admin.ReadCodingDefaults(ctx, actor, scope)
 	must(t, err)
 	if written.CodingDefaultsVersion != 2 || written.CodingDefaults == nil || *written.CodingDefaults != api.CodingDefaults(d) {
 		t.Fatalf("set returned %+v", written)
 	}
 	checkGuard(explicit, fault.VersionConflict)
 	b := resolve(selection.Request{PipelineID: "container", Inputs: map[id.InputKey]string{"suite": "integration"}})
-	if b.Policy.ProducerServiceID != "" || b.Inputs["suite"] != "integration" || b.TargetRef != d.DefaultTargetRef {
+	if !b.Policy.NeedsExpectedBase || b.Policy.ProducerAction != "implement" || b.Policy.ProducerServiceID != "" ||
+		b.Inputs["suite"] != "integration" || b.TargetRef != d.DefaultTargetRef {
 		t.Fatalf("explicit selection %+v", b)
 	}
 	a := resolve(selection.Request{})
-	if a.Definition.ID != "service" || len(a.Inputs) != 0 || a.DefaultsVersion != 2 || a.AgentVersion != 1 || a.Binding.Values["id"] != "binding-git-cart" {
+	if a.Definition.ID != "service" || a.Policy.ProducerServiceID != "agent-a" || a.Policy.NeedsExpectedBase ||
+		len(a.Inputs) != 0 || a.DefaultsVersion != 2 || a.AgentVersion != 1 || a.Binding.Values["id"] != "binding-git-cart" {
 		t.Fatalf("default inherited prior inputs or selection: %+v", a)
 	}
 	checkGuard(a, "")
@@ -308,17 +354,10 @@ func RunDefaults(t *testing.T, db backend) {
 	// The loser must leave neither its values nor a receipt, audit or event.
 	var barrier sync.WaitGroup
 	barrier.Add(2)
-	racing, err := tenancyadmin.NewService(tenancyadmin.Config{
-		Clock: clock, IDs: clock, TenantCreate: adapter, TenantKeyRotation: adapter, ProjectCreate: adapter, ProjectUpdate: adapter,
-		MembershipGrant: adapter, MembershipRevoke: adapter, MembershipQuery: adapter,
-		InspectCoding: func(raw []byte) (selection.Policy, error) {
-			barrier.Done()
-			barrier.Wait()
-			return inspect(raw)
-		},
-	})
-	must(t, err)
-	admin = racing
+	admin = newAdmin(&racingDefaultsStore{ProjectStore: adapter, before: func(tenancyadmin.CodingDefaultsUnit) {
+		barrier.Done()
+		barrier.Wait()
+	}})
 	type outcome struct {
 		result api.CodingDefaultsResult
 		err    error
@@ -331,6 +370,7 @@ func RunDefaults(t *testing.T, db backend) {
 		}()
 	}
 	winner, loser := <-results, <-results
+	admin = newAdmin(adapter)
 	if winner.err != nil {
 		winner, loser = loser, winner
 	}
@@ -351,13 +391,13 @@ func RunDefaults(t *testing.T, db backend) {
 	if !reflect.DeepEqual(view, winner.result) {
 		t.Fatalf("revocation changed defaults: %+v", view)
 	}
-	verifyDefaultsFacts(ctx, t, db, written)
+	verifyDefaultsFacts(ctx, t, db, written, applied)
 }
 
-func verifyDefaultsFacts(ctx context.Context, t *testing.T, db backend, written api.CodingDefaultsResult) {
+func verifyDefaultsFacts(ctx context.Context, t *testing.T, db backend, written api.CodingDefaultsResult, applied int) {
 	t.Helper()
-	for table, count := range map[string]int{"receipts": 5, "audit": 5, "events": 5, "executions": 0} {
-		page, err := db.Query(ctx, scope, store.ScanQuery{Table: table, Limit: 10})
+	for table, count := range map[string]int{"receipts": applied + 5, "audit": applied + 5, "events": applied + 5, "executions": 0} {
+		page, err := db.Query(ctx, scope, store.ScanQuery{Table: table, Limit: count + 1})
 		must(t, err)
 		if len(page.Rows) != count {
 			t.Fatalf("%s: got %d, expected %d committed facts", table, len(page.Rows), count)

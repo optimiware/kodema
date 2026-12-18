@@ -13,7 +13,6 @@ import (
 	"github.com/optimiware/kodema/api"
 	storepg "github.com/optimiware/kodema/internal/adapter/store/postgres"
 	identityunits "github.com/optimiware/kodema/internal/adapter/store/units/identity"
-	"github.com/optimiware/kodema/internal/control/coding/selection"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -69,9 +68,6 @@ func TestCodingDefaultsGoldenRowsPostgreSQL(t *testing.T) {
 	admin, err := tenancyadmin.NewService(tenancyadmin.Config{
 		Clock: clock, IDs: &identityIDs{}, TenantCreate: adapter, TenantKeyRotation: adapter,
 		ProjectCreate: adapter, ProjectUpdate: adapter, MembershipGrant: adapter, MembershipRevoke: adapter, MembershipQuery: adapter,
-		InspectCoding: func([]byte) (selection.Policy, error) {
-			return selection.Policy{Coding: true, BuildEligible: true, WritesWorkRef: true, ProducerAction: "implement", ProducerServiceID: "agent-a"}, nil
-		},
 	})
 	if err != nil {
 		t.Fatal(err)

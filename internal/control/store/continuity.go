@@ -93,10 +93,10 @@ func (u *Unit) ReplaceCodingDefaults(project id.ProjectID, expected uint64, next
 		}
 		u.Locks = append(u.Locks, Lock{Table: "pipelines", IDs: []string{d.DefaultCodingPipelineID}})
 		if d.DefaultRepositoryResourceID != "" {
-			u.Locks = append(u.Locks, Lock{Table: "resources", IDs: []string{d.DefaultRepositoryResourceID}})
+			u.Locks = append(u.Locks, Lock{Table: "resources", IDs: []string{d.DefaultRepositoryResourceID}, ReferenceOnly: true})
 		}
 		if d.DefaultAgentServiceID != "" {
-			u.Locks = append(u.Locks, Lock{Table: "services", IDs: []string{d.DefaultAgentServiceID}})
+			u.Locks = append(u.Locks, Lock{Table: "services", IDs: []string{d.DefaultAgentServiceID}, ReferenceOnly: true})
 		}
 	}
 	guard := map[string]any{"coding_defaults_version": int64(expected)}

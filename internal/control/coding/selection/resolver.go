@@ -15,15 +15,6 @@ import (
 	"github.com/optimiware/kodema/internal/id"
 )
 
-// Policy is the compiler's projection of the exact stored, expanded bytes.
-// An absent Inspector must fail closed during compiler rollout.
-type Policy struct {
-	Coding, BuildEligible, WritesWorkRef, CompletesThread, NeedsExpectedBase bool
-	ProducerAction, ProducerServiceID                                        string
-}
-
-type Inspector func([]byte) (Policy, error)
-
 type Reader interface {
 	ReadProject(context.Context, tenancy.Scope) (tenancy.Project, error)
 	ReadCodingDefinition(context.Context, tenancy.Scope, pipeline.PipelineID) (pipeline.Definition, error)
@@ -33,8 +24,7 @@ type Reader interface {
 }
 
 type Resolver struct {
-	Reader  Reader
-	Inspect Inspector
+	Reader Reader
 }
 
 // Result is internal admission evidence, not a wire projection or a grant.
@@ -44,7 +34,7 @@ type Resolver struct {
 type Result struct {
 	Definition                                  pipeline.Definition
 	Inputs                                      map[id.InputKey]string
-	Policy                                      Policy
+	Policy                                      pipeline.CodingPolicy
 	Binding                                     store.Row `json:"-"`
 	RepositoryResourceID, Repository, TargetRef string
 	DefaultsVersion, AgentVersion               uint64
@@ -145,9 +135,6 @@ func (r Resolver) ValidateDefaults(ctx context.Context, scope tenancy.Scope, d t
 }
 
 func (r Resolver) definition(ctx context.Context, scope tenancy.Scope, choice Choice) (Result, error) {
-	if r.Inspect == nil {
-		return Result{}, fault.New(fault.DependencyUnavailable, "coding compiler unavailable")
-	}
 	def, err := r.Reader.ReadCodingDefinition(ctx, scope, pipeline.PipelineID(choice.PipelineID))
 	if err != nil {
 		return Result{}, err
@@ -155,8 +142,8 @@ func (r Resolver) definition(ctx context.Context, scope tenancy.Scope, choice Ch
 	if string(def.ID) != choice.PipelineID || def.Version == 0 {
 		return Result{}, fault.New(fault.NotFound, "coding pipeline not found")
 	}
-	policy, err := r.Inspect(def.YAML)
-	if err != nil || !policy.Coding || !policy.BuildEligible || !policy.WritesWorkRef || policy.CompletesThread || policy.ProducerAction == "" {
+	policy, err := pipeline.InspectCoding(def.YAML)
+	if err != nil || !policy.BuildEligible {
 		return Result{}, invalid("ineligible_pipeline", "pipeline_id", "choose a non-completing Build pipeline with one revision producer")
 	}
 	if choice.AgentServiceID != "" && choice.AgentServiceID != policy.ProducerServiceID {
@@ -234,6 +221,6 @@ func (r Resolver) enforcer(ctx context.Context, scope tenancy.Scope, out *Result
 	if err != nil {
 		return err
 	}
-	out.locks = append(out.locks, lock, serviceLock, store.Lock{Table: "resources", IDs: []string{out.RepositoryResourceID}})
+	out.locks = append(out.locks, lock, serviceLock, store.Lock{Table: "resources", IDs: []string{out.RepositoryResourceID}, ReferenceOnly: true})
 	return nil
 }

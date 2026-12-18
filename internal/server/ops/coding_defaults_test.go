@@ -2,7 +2,7 @@ package opsapp_test
 
 import (
 	"bytes"
-	"crypto/sha256"
+	"context"
 	"encoding/json"
 	"os"
 	"reflect"
@@ -18,50 +18,111 @@ import (
 	tenancyadmin "github.com/optimiware/kodema/internal/control/tenancy/admin"
 	"github.com/optimiware/kodema/internal/control/token"
 	"github.com/optimiware/kodema/internal/fault"
+	"github.com/optimiware/kodema/internal/id"
 	"github.com/optimiware/kodema/internal/transport/mcp"
 	"github.com/optimiware/kodema/internal/transport/ops"
 )
 
-func defaultsHarness(t *testing.T, inspect selection.Inspector) *harness {
+func defaultsHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t)
-	var err error
-	h.tenancy, err = tenancyadmin.NewService(tenancyadmin.Config{
-		Clock: fixedClock{}, IDs: h.ids, TenantCreate: h.adapter, TenantKeyRotation: h.adapter,
-		ProjectCreate: h.adapter, ProjectUpdate: h.adapter, MembershipGrant: h.adapter,
-		MembershipRevoke: h.adapter, MembershipQuery: h.adapter, InspectCoding: inspect,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.buildRouter(t)
 	if _, err := h.invoke(t, "token-admin", "project.create", `{"project_id":"project-a","name":"Cart"}`, nil); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile("../../../docs/specs/fixtures/thread-continuity/container.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	hash := sha256.Sum256(raw)
-	scope := tenancy.Scope{TenantID: testTenant, ProjectID: testProject}
-	if _, err := h.store.Execute(t.Context(), scope, store.Unit{Writes: []store.Write{{
-		Table: "pipelines", ID: "container", Insert: true, Values: map[string]any{
-			"name": "container", "yaml": raw, "yaml_sha256": hash[:], "version": 1, "created_at": fixedNow,
-		},
-	}}}); err != nil {
 		t.Fatal(err)
 	}
 	return h
 }
 
+func applyCodingFixture(t *testing.T, h *harness, name string) string {
+	t.Helper()
+	raw, err := os.ReadFile("../../../docs/specs/fixtures/thread-continuity/" + name + ".yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return applyNamedPipeline(t, h, name, string(raw))
+}
+
+func TestCodingDefaultsServiceProducer(t *testing.T) {
+	h := defaultsHarness(t)
+	ctx := t.Context()
+	scope := tenancy.Scope{TenantID: testTenant, ProjectID: testProject}
+	project := map[string]string{"project": testProject}
+	setupGitRepoAndReport(t, h, scope, testToken, "git", "git-token", "git-cart", "shop/cart", "main")
+	for _, svc := range []string{"agent-a", "agent-b", "other-agent"} {
+		credential, params := testToken, project
+		if svc == "other-agent" {
+			credential, params = "token-engineer-b", map[string]string{"project": "project-b"}
+		}
+		if _, err := h.invokeKey(t, credential, "service.create", jsonBody(t, map[string]any{
+			"service_id": svc, "roles": []string{}, "capabilities": []string{"agent"},
+		}), "create-"+svc, params); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := applyCodingFixture(t, h, "service")
+	container := applyCodingFixture(t, h, "container")
+	foreign := applyNamedPipeline(t, h, "foreign", `settles_thread: false
+actions:
+  - name: implement
+    request: service/other-agent
+    subject: {mode: implement}
+    outputs: [candidate]
+    publishes_revision: {commit: candidate}
+`)
+	actor := h.principals.principals[testToken]
+	resolver := selection.Resolver{Reader: h.adapter}
+	set := func(pipelineID, agent, key string, version uint64) (api.Result, error) {
+		t.Helper()
+		body := jsonBody(t, api.CodingDefaultsSetRequest{CodingDefaults: api.CodingDefaults{
+			DefaultCodingPipelineID: pipelineID, DefaultAgentServiceID: agent, DefaultRepositoryResourceID: "git-cart",
+		}})
+		return invokeKeyVersion(t, h, testToken, api.OperationCodingDefaultsSet, body, key, version, project)
+	}
+	for _, bad := range []string{applyNamedPipeline(t, h, "legacy", stageOneYAML), applyCodingFixture(t, h, "delivery"), applyCodingFixture(t, h, "verify")} {
+		if _, err := set(bad, "", "configure", 1); err == nil || ops.PublicFault(err).Code != api.CodeInvalidInput {
+			t.Fatalf("ineligible default %s: %v", bad, err)
+		}
+	}
+	if _, err := set(foreign, "", "configure", 1); ops.PublicFault(err).Code != api.CodeNotFound {
+		t.Fatalf("foreign producer: %v", err)
+	}
+	if _, err := set(service, "agent-b", "configure", 1); ops.PublicFault(err).Code != api.CodeInvalidInput {
+		t.Fatalf("mismatched assertion: %v", err)
+	}
+	configured, err := set(service, "agent-a", "configure", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	override, err := resolver.Resolve(ctx, actor, scope, selection.Request{PipelineID: container, Inputs: map[id.InputKey]string{"suite": "integration"}})
+	if err != nil || override.Policy.ProducerServiceID != "" || override.Inputs["suite"] != "integration" {
+		t.Fatalf("one-shot container: %+v, %v", override, err)
+	}
+	selected, err := resolver.Resolve(ctx, actor, scope, selection.Request{})
+	if err != nil || string(selected.Definition.ID) != service || selected.Policy.ProducerServiceID != "agent-a" ||
+		selected.AgentVersion != 1 || selected.TargetRef != "refs/heads/main" || len(selected.Inputs) != 0 {
+		t.Fatalf("ordinary service selection: %+v, %v", selected, err)
+	}
+	_, err = h.invoke(t, testToken, "thread.create_and_start", `{"title":"not yet","intent":"build","instruction":"Fix the cart."}`, project)
+	requireRolloutRefusal(t, err)
+	if _, err := h.invokeVersion(t, testToken, "service.disable", `{}`, 1, map[string]string{"service": "agent-a"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := set(service, "", "disabled", 2); ops.PublicFault(err).Code != api.CodeInvalidInput {
+		t.Fatalf("disabled fixed producer: %v", err)
+	}
+	if _, err := resolver.Resolve(ctx, actor, scope, selection.Request{}); err == nil {
+		t.Fatal("selected disabled producer")
+	}
+	retry, err := set(service, "agent-a", "configure", 1)
+	if err != nil || !bytes.Equal(configured.Body, retry.Body) {
+		t.Fatalf("lost response retry after disable: %s, %v", retry.Body, err)
+	}
+}
+
 func TestCodingDefaultsRESTAndMCP(t *testing.T) {
 	ctx := t.Context()
 	scope := tenancy.Scope{TenantID: testTenant, ProjectID: testProject}
-	inspections := 0
-	h := defaultsHarness(t, func(raw []byte) (selection.Policy, error) {
-		inspections++
-		return selection.Policy{Coding: true, BuildEligible: true, WritesWorkRef: true, ProducerAction: "implement"}, nil
-	})
+	h := defaultsHarness(t)
+	setupGitRepoAndReport(t, h, scope, testToken, "git", "git-token", "git-cart", "shop/cart", "main")
 	// Match the installed profile: OIDC identity with current membership
 	// from the store, plus a member with no tenant-wide grant.
 	h.seedMembership(t, scope, "member-local", "member", 1, tenancy.RoleEngineer)
@@ -108,9 +169,22 @@ func TestCodingDefaultsRESTAndMCP(t *testing.T) {
 	if first.CodingDefaultsVersion != 1 || first.CodingDefaults != nil {
 		t.Fatalf("initial defaults: %+v", first)
 	}
+	raw, err := os.ReadFile("../../../docs/specs/fixtures/thread-continuity/container.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, err := rest.Invoke(ctx, api.Invocation{Operation: "pipeline.apply", Request: api.Request{
+		IdempotencyKey: "apply-container", Input: json.RawMessage(jsonBody(t, api.PipelineApplyRequest{ProjectID: testProject, Name: "container", YAML: raw})),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var container api.PipelineApplyResult
+	decodeResult(t, applied, &container)
 	set := api.Invocation{Operation: api.OperationCodingDefaultsSet, Request: api.Request{
 		ExpectedVersion: new(uint64(1)), IdempotencyKey: "defaults",
-		Input: json.RawMessage(`{"project_id":"project-a","coding_defaults":{"default_coding_pipeline_id":"container","default_target_ref":"refs/heads/main"}}`),
+		Input: json.RawMessage(jsonBody(t, api.CodingDefaultsSetRequest{ProjectID: testProject,
+			CodingDefaults: api.CodingDefaults{DefaultCodingPipelineID: container.PipelineID, DefaultTargetRef: "refs/heads/main"}})),
 	}}
 	if _, err := call("jwt-member", set.Operation, set.Request); err == nil {
 		t.Fatal("member changed project configuration")
@@ -123,6 +197,11 @@ func TestCodingDefaultsRESTAndMCP(t *testing.T) {
 	decodeResult(t, configured, &config)
 	if config.CodingDefaultsVersion != 2 || config.CodingDefaults == nil || config.CodingDefaults.DefaultTargetRef != "refs/heads/main" {
 		t.Fatalf("configured: %+v", config)
+	}
+	selected, err := (selection.Resolver{Reader: h.adapter}).Resolve(ctx, h.principals.principals[testToken], scope, selection.Request{})
+	if err != nil || string(selected.Definition.ID) != container.PipelineID || !bytes.Equal(selected.Definition.YAML, raw) ||
+		!selected.Policy.NeedsExpectedBase || selected.Policy.ProducerServiceID != "" || selected.Repository != "shop/cart" {
+		t.Fatalf("container selection: %+v, %v", selected, err)
 	}
 	if _, err := rest.Invoke(ctx, api.Invocation{Operation: "project.update", Request: api.Request{
 		IdempotencyKey: "bad-rename", ExpectedVersion: new(uint64(1)), Input: json.RawMessage(`{"project_id":"project-a","name":"Unauthorized"}`),
@@ -144,9 +223,10 @@ func TestCodingDefaultsRESTAndMCP(t *testing.T) {
 			t.Fatalf("%s listing: %+v", principal, list)
 		}
 	}
-	if _, err := h.store.Execute(ctx, scope, store.Unit{Writes: []store.Write{{
-		Table: "pipelines", ID: "container", Delete: true, ExpectVersion: 1,
-	}}}); err != nil {
+	if _, err := rest.Invoke(ctx, api.Invocation{Operation: "pipeline.delete", Request: api.Request{
+		IdempotencyKey: "delete", ExpectedVersion: new(uint64(1)),
+		Input: json.RawMessage(jsonBody(t, api.PipelineDeleteRequest{ProjectID: testProject, PipelineID: container.PipelineID})),
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	clear := api.Request{Input: read.Request.Input, ExpectedVersion: new(uint64(2)), IdempotencyKey: "clear"}
@@ -159,15 +239,15 @@ func TestCodingDefaultsRESTAndMCP(t *testing.T) {
 		t.Fatalf("clear followed by read: %s / %s (%v)", current.Body, cleared.Body, err)
 	}
 	replayed, err := call("jwt-local", "project_coding_defaults_set", set.Request)
-	if err != nil || !bytes.Equal(replayed.Body, configured.Body) || inspections != 1 {
-		t.Fatalf("MCP replay: %s, inspections %d, err %v", replayed.Body, inspections, err)
+	if err != nil || !bytes.Equal(replayed.Body, configured.Body) {
+		t.Fatalf("MCP replay after pipeline deletion: %s, err %v", replayed.Body, err)
 	}
 	if retry, err := rest.Invoke(ctx, api.Invocation{Operation: api.OperationCodingDefaultsClear, Request: clear}); err != nil || !bytes.Equal(retry.Body, cleared.Body) {
 		t.Fatalf("REST replay: %s, err %v", retry.Body, err)
 	}
 	changed := set
 	changed.Request.ExpectedVersion = new(uint64(3))
-	if _, err := rest.Invoke(ctx, changed); err == nil || inspections != 1 {
+	if _, err := rest.Invoke(ctx, changed); err == nil {
 		t.Fatal("changed content replayed or revalidated deleted dependency")
 	}
 	var facts int
@@ -196,29 +276,142 @@ func TestCodingDefaultsRESTAndMCP(t *testing.T) {
 	}
 }
 
-func TestCodingDefaultsFailClosedAndRetryAfterObservationChange(t *testing.T) {
-	params := map[string]string{"project": testProject}
-	body := `{"coding_defaults":{"default_coding_pipeline_id":"container"}}`
-	h := defaultsHarness(t, nil)
-	if _, err := h.invokeVersion(t, testToken, api.OperationCodingDefaultsSet, body, 1, params); err == nil {
-		t.Fatal("accepted defaults without a compiler")
+type raceDefaultsCommit struct {
+	tenancyadmin.ProjectStore
+	before func()
+}
+
+func (s *raceDefaultsCommit) CommitCodingDefaults(ctx context.Context, unit tenancyadmin.CodingDefaultsUnit) (store.UnitResult, error) {
+	if s.before != nil {
+		before := s.before
+		s.before = nil
+		before()
 	}
-	var changed bool
-	h = defaultsHarness(t, func(raw []byte) (selection.Policy, error) {
-		if !changed {
-			changed = true
-			_, err := h.store.Execute(t.Context(), tenancy.Scope{TenantID: testTenant, ProjectID: testProject}, store.Unit{Writes: []store.Write{{
-				Table: "pipelines", ID: "container", ExpectVersion: 1, Values: map[string]any{"name": "edited"},
-			}}})
+	return s.ProjectStore.CommitCodingDefaults(ctx, unit)
+}
+
+func beforeDefaultsCommit(t *testing.T, h *harness, before func()) {
+	t.Helper()
+	admin, err := tenancyadmin.NewService(tenancyadmin.Config{
+		Clock: fixedClock{}, IDs: h.ids, TenantCreate: h.adapter, TenantKeyRotation: h.adapter,
+		ProjectCreate: h.adapter, ProjectUpdate: &raceDefaultsCommit{ProjectStore: h.adapter, before: before}, MembershipGrant: h.adapter,
+		MembershipRevoke: h.adapter, MembershipQuery: h.adapter,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.tenancy = admin
+	h.buildRouter(t)
+}
+
+func TestCodingDefaultsConcurrentRESTAndMCPReplay(t *testing.T) {
+	for _, revoke := range []bool{false, true} {
+		name := "authorized"
+		if revoke {
+			name = "revoked"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := defaultsHarness(t)
+			container := applyCodingFixture(t, h, "container")
+			ready, resume := make(chan struct{}), make(chan struct{})
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			beforeDefaultsCommit(t, h, func() {
+				close(ready)
+				select {
+				case <-resume:
+				case <-ctx.Done():
+				}
+			})
+			rest, closeREST := newRESTClient(t, h.router, testToken)
+			defer closeREST()
+			defer cancel()
+			edge, err := mcp.NewEdge(mcp.Config{Router: h.router, Principals: h.principals,
+				ServerInfo: api.MCPImplementation{Name: "kodema", Version: "test"}})
 			if err != nil {
 				t.Fatal(err)
 			}
+			req := api.Request{ExpectedVersion: new(uint64(1)), IdempotencyKey: "racing-set",
+				Input: json.RawMessage(jsonBody(t, api.CodingDefaultsSetRequest{ProjectID: testProject,
+					CodingDefaults: api.CodingDefaults{DefaultCodingPipelineID: container}}))}
+			type outcome struct {
+				result api.Result
+				err    error
+			}
+			done := make(chan outcome, 1)
+			go func() {
+				r, err := rest.Invoke(ctx, api.Invocation{Operation: api.OperationCodingDefaultsSet, Request: req})
+				done <- outcome{r, err}
+			}()
+			select {
+			case <-ready: // REST missed CMD-01 and prepared the write.
+			case early := <-done:
+				t.Fatalf("REST did not reach commit: %v", early.err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			raw := jsonBody(t, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+				"params": map[string]any{"name": "project_coding_defaults_set", "arguments": req}})
+			response := edge.Handle(ctx, testToken, []byte(raw))
+			var msg api.MCPResponse
+			if err := json.Unmarshal(response, &msg); err != nil || msg.Error != nil {
+				t.Fatalf("MCP: %s (%v)", response, err)
+			}
+			winner, err := api.DecodeMCPResult(msg.Result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The winner's dependency is gone. Reauthorize only result
+			// visibility, even if the original selection no longer works.
+			scope := tenancy.Scope{TenantID: testTenant, ProjectID: testProject}
+			writes := []store.Write{{Table: "pipelines", ID: container, Delete: true, ExpectVersion: 1}}
+			if revoke {
+				writes = append(writes, store.Write{Table: "memberships", ID: "membership-engineer", Delete: true, ExpectVersion: 1})
+			}
+			if _, err := h.store.Execute(ctx, scope, store.Unit{Writes: writes}); err != nil {
+				t.Fatal(err)
+			}
+			close(resume)
+			loser := <-done
+			if revoke {
+				if class, _ := fault.ClassOf(loser.err); class != fault.Forbidden || len(loser.result.Body) != 0 {
+					t.Fatalf("revoked replay: %s, %v", loser.result.Body, loser.err)
+				}
+			} else if loser.err != nil || !bytes.Equal(loser.result.Body, winner.Body) {
+				t.Fatalf("authorized replay: %s, %v", loser.result.Body, loser.err)
+			}
+		})
+	}
+}
+
+func TestCodingDefaultsRetryAfterObservationChange(t *testing.T) {
+	params := map[string]string{"project": testProject}
+	h := defaultsHarness(t)
+	container := applyCodingFixture(t, h, "container")
+	body := jsonBody(t, api.CodingDefaultsSetRequest{CodingDefaults: api.CodingDefaults{DefaultCodingPipelineID: container}})
+	beforeDefaultsCommit(t, h, func() {
+		_, err := h.invokeVersion(t, testToken, "pipeline.update", jsonBody(t, map[string]any{
+			"name": "edited", "yaml": []byte(stageOneYAML),
+		}), 1, map[string]string{"project": testProject, "pipeline": container})
+		if err != nil {
+			t.Fatal(err)
 		}
-		return selection.Policy{Coding: true, BuildEligible: true, WritesWorkRef: true, ProducerAction: "implement"}, nil
 	})
 	_, err := h.invokeVersion(t, testToken, api.OperationCodingDefaultsSet, body, 1, params)
 	if class, _ := fault.ClassOf(err); class != fault.VersionConflict {
 		t.Fatalf("pipeline changed between observation and CAS: %v", err)
+	}
+	_, err = h.invokeVersion(t, testToken, api.OperationCodingDefaultsSet, body, 1, params)
+	if e := ops.PublicFault(err); e.Details == nil || e.Details.Reason != "ineligible_pipeline" {
+		t.Fatalf("accepted changed legacy definition: %v", err)
+	}
+	raw, err := os.ReadFile("../../../docs/specs/fixtures/thread-continuity/container.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := invokeKeyVersion(t, h, testToken, "pipeline.update",
+		jsonBody(t, map[string]any{"name": "container", "yaml": raw}), "restore", 2,
+		map[string]string{"project": testProject, "pipeline": container}); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := h.invokeVersion(t, testToken, api.OperationCodingDefaultsSet, body, 1, params); err != nil {
 		t.Fatalf("retry after conflict: %v", err)
@@ -230,9 +423,8 @@ func TestCodingDefaultsFailClosedAndRetryAfterObservationChange(t *testing.T) {
 }
 
 func TestCodingDefaultsDoNotChangeWaitingSelectionOrSnapshot(t *testing.T) {
-	h := defaultsHarness(t, func(_ []byte) (selection.Policy, error) {
-		return selection.Policy{Coding: true, BuildEligible: true, WritesWorkRef: true, ProducerAction: "implement"}, nil
-	})
+	h := defaultsHarness(t)
+	container := applyCodingFixture(t, h, "container")
 	scope := tenancy.Scope{TenantID: testTenant, ProjectID: testProject}
 	project := map[string]string{"project": testProject}
 	legacy := applyNamedPipeline(t, h, "legacy", stageOneYAML)
@@ -263,7 +455,8 @@ func TestCodingDefaultsDoNotChangeWaitingSelectionOrSnapshot(t *testing.T) {
 	for _, table := range []string{"threads", "thread_handoffs", "executions"} {
 		before[table] = read(table)
 	}
-	if _, err := h.invokeVersion(t, testToken, api.OperationCodingDefaultsSet, `{"coding_defaults":{"default_coding_pipeline_id":"container"}}`, 1, project); err != nil {
+	body := jsonBody(t, api.CodingDefaultsSetRequest{CodingDefaults: api.CodingDefaults{DefaultCodingPipelineID: container}})
+	if _, err := h.invokeVersion(t, testToken, api.OperationCodingDefaultsSet, body, 1, project); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.invokeVersion(t, testToken, api.OperationCodingDefaultsClear, `{}`, 2, project); err != nil {
@@ -282,7 +475,7 @@ func TestCodingDefaultsDoNotChangeWaitingSelectionOrSnapshot(t *testing.T) {
 }
 
 func TestCodingDefaultsProjectBoundary(t *testing.T) {
-	h := defaultsHarness(t, nil)
+	h := defaultsHarness(t)
 	params := map[string]string{"project": testProject}
 	scope := tenancy.Scope{TenantID: testTenant, ProjectID: testProject}
 	if _, err := h.invoke(t, testToken, "service.create", `{"service_id":"roleless","roles":[]}`, params); err != nil {

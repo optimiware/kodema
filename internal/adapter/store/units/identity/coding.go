@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 
-	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/coding/selection"
 	"github.com/optimiware/kodema/internal/control/event"
@@ -89,7 +88,7 @@ func (a *Adapter) ReadCodingService(ctx context.Context, req service.ServiceRead
 		return service.Service{}, store.Lock{}, fault.New(fault.NotFound, "service not found")
 	}
 	svc.TokenNonce, svc.TokenExpiry = nil, nil
-	return svc, store.Lock{Table: "services", IDs: []string{string(svc.ID)}, TenantWide: svc.Scope.TenantScoped(),
+	return svc, store.Lock{Table: "services", IDs: []string{string(svc.ID)}, TenantWide: svc.Scope.TenantScoped(), ReferenceOnly: true,
 		ExpectVersion: svc.Version, Expect: map[string]any{"state": string(service.StateEnabled),
 			"roles": row.Values["roles"], "capabilities": row.Values["capabilities"]}}, nil
 }
@@ -155,31 +154,23 @@ func (a *Adapter) ReadCodingBindings(ctx context.Context, scope tenancy.Scope, r
 	}
 }
 
-func (a *Adapter) CommitCodingDefaults(ctx context.Context, unit tenancyadmin.CodingDefaultsUnit) (api.CodingDefaultsResult, error) {
+func (a *Adapter) CommitCodingDefaults(ctx context.Context, unit tenancyadmin.CodingDefaultsUnit) (store.UnitResult, error) {
 	if !unit.Scope.ProjectScoped() || len(unit.Authority) == 0 {
-		return api.CodingDefaultsResult{}, fault.New(fault.InvalidInput, "project coding defaults require current project authority")
+		return store.UnitResult{}, fault.New(fault.InvalidInput, "project coding defaults require current project authority")
 	}
 	change := store.Unit{Locks: unit.Authority, Receipt: &unit.Receipt, Audit: []event.Audit{unit.Audit}, Events: []event.Envelope{unit.Event}}
 	if unit.Next != nil {
 		if string(unit.Selection.Definition.ID) != unit.Next.DefaultCodingPipelineID ||
 			unit.Selection.RepositoryResourceID != unit.Next.DefaultRepositoryResourceID ||
 			unit.Next.DefaultAgentServiceID != "" && unit.Next.DefaultAgentServiceID != unit.Selection.Policy.ProducerServiceID {
-			return api.CodingDefaultsResult{}, fault.New(fault.VersionConflict, "coding defaults observation changed")
+			return store.UnitResult{}, fault.New(fault.VersionConflict, "coding defaults observation changed")
 		}
 		if err := unit.Selection.Guard(&change); err != nil {
-			return api.CodingDefaultsResult{}, err
+			return store.UnitResult{}, err
 		}
 	}
 	if err := change.ReplaceCodingDefaults(unit.Scope.ProjectID, unit.ExpectedVersion, unit.Next); err != nil {
-		return api.CodingDefaultsResult{}, err
+		return store.UnitResult{}, err
 	}
-	result, err := a.executor.Execute(ctx, unit.Scope, change)
-	if err != nil {
-		return api.CodingDefaultsResult{}, err
-	}
-	if replay, ok, err := decodeReceiptResult[api.CodingDefaultsResult](result); ok {
-		return replay, err
-	}
-	return api.CodingDefaultsResult{ProjectID: string(unit.Scope.ProjectID), CodingDefaultsVersion: unit.ExpectedVersion + 1,
-		CodingDefaults: (*api.CodingDefaults)(unit.Next)}, nil
+	return a.executor.Execute(ctx, unit.Scope, change)
 }

@@ -24,7 +24,7 @@ type ProjectStore interface {
 
 type CodingDefaultsPort interface {
 	selection.Reader
-	CommitCodingDefaults(context.Context, CodingDefaultsUnit) (api.CodingDefaultsResult, error)
+	CommitCodingDefaults(context.Context, CodingDefaultsUnit) (store.UnitResult, error)
 }
 
 type CodingDefaultsCommand struct {
@@ -47,18 +47,22 @@ type CodingDefaultsUnit struct {
 	Event           event.Envelope
 }
 
-func (s *Service) observeDefaults(ctx context.Context, actor authorize.Principal, scope tenancy.Scope, name authorize.OperationName) (api.CodingDefaultsResult, []store.Lock, error) {
+func (s *Service) defaultsAuthority(ctx context.Context, actor authorize.Principal, scope tenancy.Scope, name authorize.OperationName) ([]store.Lock, error) {
 	op, err := authorize.AdmitPrincipalKind(actor, name)
 	if err != nil {
-		return api.CodingDefaultsResult{}, nil, err
+		return nil, err
 	}
 	if !scope.ProjectScoped() || !actor.Scope.Contains(scope) {
-		return api.CodingDefaultsResult{}, nil, fault.New(fault.NotFound, "project not found")
+		return nil, fault.New(fault.NotFound, "project not found")
 	}
 	if !op.Requires.Allows(actor) {
-		return api.CodingDefaultsResult{}, nil, fault.New(fault.Forbidden, "coding defaults access denied")
+		return nil, fault.New(fault.Forbidden, "coding defaults access denied")
 	}
-	locks, err := s.projectUpdate.CodingAuthority(ctx, actor, authorityReads(op, scope, actor.ID))
+	return s.projectUpdate.CodingAuthority(ctx, actor, authorityReads(op, scope, actor.ID))
+}
+
+func (s *Service) observeDefaults(ctx context.Context, actor authorize.Principal, scope tenancy.Scope, name authorize.OperationName) (api.CodingDefaultsResult, []store.Lock, error) {
+	locks, err := s.defaultsAuthority(ctx, actor, scope, name)
 	if err != nil {
 		return api.CodingDefaultsResult{}, nil, err
 	}
@@ -98,7 +102,7 @@ func (s *Service) ChangeCodingDefaults(ctx context.Context, cmd CodingDefaultsCo
 	}
 	var observed selection.Result
 	if cmd.Next != nil {
-		resolver := selection.Resolver{Reader: s.projectUpdate, Inspect: s.inspectCoding}
+		resolver := selection.Resolver{Reader: s.projectUpdate}
 		observed, err = resolver.ValidateDefaults(ctx, cmd.Scope, *cmd.Next)
 		if err != nil {
 			return api.CodingDefaultsResult{}, err
@@ -131,8 +135,25 @@ func (s *Service) ChangeCodingDefaults(ctx context.Context, cmd CodingDefaultsCo
 	if cmd.Next != nil {
 		envelope.Type = event.TypeCodingDefaultsSet
 	}
-	return s.projectUpdate.CommitCodingDefaults(ctx, CodingDefaultsUnit{
+	result, err := s.projectUpdate.CommitCodingDefaults(ctx, CodingDefaultsUnit{
 		Scope: cmd.Scope, ExpectedVersion: cmd.ExpectedVersion, Next: cmd.Next, Authority: locks,
 		Selection: observed, Receipt: record, Audit: audit, Event: envelope,
 	})
+	if err != nil {
+		return api.CodingDefaultsResult{}, err
+	}
+	if result.Replayed {
+		// Another request won between the CMD-01 miss and commit. Both
+		// executors return its receipt before taking the fresh-write locks.
+		// Recheck only the current write grant, never mutable dependencies.
+		if _, err := s.defaultsAuthority(ctx, cmd.Actor, cmd.Scope, authorize.OperationName(name)); err != nil {
+			return api.CodingDefaultsResult{}, err
+		}
+		var replay api.CodingDefaultsResult
+		if json.Unmarshal(result.Receipt.Result, &replay) != nil || replay.Validate() != nil || replay.ProjectID != string(cmd.Scope.ProjectID) {
+			return api.CodingDefaultsResult{}, fault.New(fault.InternalFailure, "invalid coding defaults receipt")
+		}
+		return replay, nil
+	}
+	return next, nil
 }

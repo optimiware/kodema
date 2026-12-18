@@ -798,6 +798,12 @@ func addInsertAdvisories(plans plannedLocks, writes []plannedWrite) plannedLocks
 }
 
 func lockStrength(lock store.Lock) string {
+	// A registering writer can already hold KEY SHARE on the project
+	// before it needs KEY SHARE on its resource and enforcing service.
+	// Do not block those FK checks while awaiting the project count fence.
+	if lock.ReferenceOnly && lock.ExpectBindingCount == 0 && (lock.Table == "services" || lock.Table == "resources") {
+		return "FOR NO KEY UPDATE"
+	}
 	// Defaults are not FK keys. Do not make a project operation holding
 	// membership wait to insert a receipt while we wait for that membership.
 	if lock.Table == "projects" && (lock.Expect["coding_defaults_version"] != nil || lock.ExpectBindingCount > 0) {

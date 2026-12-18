@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/optimiware/kodema/internal/control/authorize"
-	"github.com/optimiware/kodema/internal/control/coding/selection"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -31,8 +30,8 @@ type IDSource interface {
 }
 
 // Config is the complete set of injected boundaries a tenancy administration
-// service needs. All store ports are required. Without a coding compiler,
-// configuration attempts fail closed before writing a receipt.
+// service needs. Every field is required: a missing port is a construction
+// failure rather than a partially wired service.
 type Config struct {
 	Clock             Clock
 	IDs               IDSource
@@ -40,7 +39,6 @@ type Config struct {
 	TenantKeyRotation TenantKeyRotationPort
 	ProjectCreate     ProjectCreatePort
 	ProjectUpdate     ProjectStore
-	InspectCoding     selection.Inspector
 	MembershipGrant   MembershipGrantPort
 	MembershipRevoke  MembershipRevokePort
 	MembershipQuery   MembershipQueryPort
@@ -57,7 +55,6 @@ type Service struct {
 	tenantKeyRotation TenantKeyRotationPort
 	projectCreate     ProjectCreatePort
 	projectUpdate     ProjectStore
-	inspectCoding     selection.Inspector
 	membershipGrant   MembershipGrantPort
 	membershipRevoke  MembershipRevokePort
 	membershipQuery   MembershipQueryPort
@@ -93,7 +90,6 @@ func NewService(config Config) (*Service, error) {
 		tenantKeyRotation: config.TenantKeyRotation,
 		projectCreate:     config.ProjectCreate,
 		projectUpdate:     config.ProjectUpdate,
-		inspectCoding:     config.InspectCoding,
 		membershipGrant:   config.MembershipGrant,
 		membershipRevoke:  config.MembershipRevoke,
 		membershipQuery:   config.MembershipQuery,

@@ -338,6 +338,10 @@ type Lock struct {
 	// project or resource. Together with the observed binding row locks it
 	// detects a newly inserted competing binding after selection. Zero omits it.
 	ExpectBindingCount int `json:"expect_binding_count,omitempty"`
+	// ReferenceOnly guards a service or resource observation against edits
+	// and deletion while permitting new foreign keys to reference its ID.
+	// A binding-count parent always requires the stronger insertion fence.
+	ReferenceOnly bool `json:"reference_only,omitempty"`
 	// Deadline asserts that the named timestamp column of the locked row is
 	// strictly after the transaction clock. A nil guard performs no deadline
 	// check; a failed guard is deadline_expired.
