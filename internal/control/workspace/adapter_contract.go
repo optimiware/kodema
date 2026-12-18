@@ -41,6 +41,8 @@ const (
 	ThreadMetadataPath = TaskRoot + "/metadata.json"
 	// TaskSpecPath is the admitted task specification JSON object.
 	TaskSpecPath = TaskRoot + "/spec.json"
+	// TaskWorkOrderPath holds the optional versioned admission document.
+	TaskWorkOrderPath = TaskRoot + "/" + TaskWorkOrderFile
 	// SecretRoot holds declared activation-time secret values.
 	SecretRoot = "/kodema/secrets"
 	// ReservedCredentialPath is the sole mutable mounted credential file. A

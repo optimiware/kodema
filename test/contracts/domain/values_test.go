@@ -144,6 +144,39 @@ func TestAdmissionInputRequiredness(t *testing.T) {
 	}
 }
 
+// The generic input resolver has no authority to turn a declaration into a
+// caller-owned string. A continuation filters by provenance, even for aliases.
+func TestCodingInputOwnership(t *testing.T) {
+	specs := []pipeline.InputSpec{{Key: "code", Kind: pipeline.InputString, From: "thread.work_commit"}}
+	for _, caller := range []map[id.InputKey]string{nil, {"code": ""}, {"code": "provided"}} {
+		if _, err := pipeline.ResolveInputs(specs, caller); err == nil {
+			t.Fatal("resolved a thread source without a trusted context")
+		}
+	}
+	var order pipeline.WorkOrder
+	data, err := os.ReadFile("../../../docs/specs/fixtures/thread-continuity/work-order.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &order); err != nil {
+		t.Fatal(err)
+	}
+	bindings := map[id.InputKey]string{"code": "thread.work_commit", "live": "thread.expected_base"}
+	snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
+		YAML: []byte("stored"), ThreadID: "t1", ParentID: "parent", Conversation: []byte{},
+		Title: order.Title, Description: order.Description, Metadata: order.Metadata, References: order.References,
+		Inputs:        map[id.InputKey]string{"candidate": "", "code": order.WorkCommit, "live": order.ExpectedBase},
+		InputBindings: bindings, WorkOrder: &order, ExplicitInstruction: order.Instruction, CompletesThread: new(false),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(bindings, "code")
+	if !reflect.DeepEqual(snapshot.OrdinaryInputs(), map[id.InputKey]string{"candidate": ""}) {
+		t.Fatalf("continuation confused spelling with ownership: %v", snapshot.OrdinaryInputs())
+	}
+}
+
 func TestResponseRequiredness(t *testing.T) {
 	schema := request.ResponseSchema{
 		Keys:     []id.OutputKey{id.OutputKey("approved"), id.OutputKey("note")},

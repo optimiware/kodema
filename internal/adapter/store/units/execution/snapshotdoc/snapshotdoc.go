@@ -53,6 +53,16 @@ type Admitted struct {
 	Trigger         *TriggerMetadata
 }
 
+func (admitted Admitted) validateDefinition() error {
+	if err := validateActions(admitted.Actions); err != nil {
+		return err
+	}
+	if w := admitted.Snapshot.WorkOrder; w != nil && w.Version == 2 && (admitted.PipelineID == "" || admitted.Trigger != nil) {
+		return fault.New(fault.InvalidInput, "coding snapshot requires a stored non-trigger pipeline")
+	}
+	return admitted.Snapshot.ValidateRevisions(admitted.Actions)
+}
+
 // Encode renders the authoritative executions.snapshot document. It validates
 // the admitted action list so a writer cannot persist a document a reader must
 // refuse.
@@ -60,7 +70,7 @@ func Encode(admitted Admitted) ([]byte, error) {
 	if len(admitted.Snapshot.YAMLBytes()) == 0 {
 		return nil, fault.New(fault.InvalidInput, "admitted snapshot yaml is empty")
 	}
-	if err := validateActions(admitted.Actions); err != nil {
+	if err := admitted.validateDefinition(); err != nil {
 		return nil, err
 	}
 	var trigger *TriggerMetadata
@@ -118,6 +128,9 @@ func Decode(data []byte) (Admitted, error) {
 		SettlesThread:   document.Snapshot.SettlesThread,
 		WritesWorkRef:   document.Snapshot.WritesWorkRef,
 		WorkOrder:       document.Snapshot.WorkOrder,
+
+		InputBindings:       document.Snapshot.InputBindings,
+		ExplicitInstruction: document.Snapshot.ExplicitInstruction,
 	})
 	if err != nil {
 		return Admitted{}, fault.Wrap(fault.InternalFailure, "execution snapshot could not be rebuilt", err)
@@ -125,22 +138,23 @@ func Decode(data []byte) (Admitted, error) {
 	if snapshot.YAMLSHA256 != document.Snapshot.YAMLSHA256 {
 		return Admitted{}, fault.New(fault.InternalFailure, "execution snapshot does not match its yaml digest")
 	}
-	if err := validateActions(document.Actions); err != nil {
-		return Admitted{}, fault.Wrap(fault.InternalFailure, "execution snapshot actions are malformed", err)
-	}
 	var trigger *TriggerMetadata
 	if document.Trigger != nil {
 		copied := *document.Trigger
 		trigger = &copied
 	}
-	return Admitted{
+	admitted := Admitted{
 		PipelineID:      document.PipelineID,
 		PipelineVersion: document.PipelineVersion,
 		Snapshot:        snapshot,
 		Actions:         append([]pipeline.AdmittedAction(nil), document.Actions...),
 		StartedBy:       document.StartedBy,
 		Trigger:         trigger,
-	}, nil
+	}
+	if err := admitted.validateDefinition(); err != nil {
+		return Admitted{}, fault.Wrap(fault.InternalFailure, "execution snapshot definition is malformed", err)
+	}
+	return admitted, nil
 }
 
 // validateActions refuses an empty, non-contiguous or invalid admitted action

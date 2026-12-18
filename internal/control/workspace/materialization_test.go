@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -504,6 +505,53 @@ func TestBuildTaskFilesAndMaterialization(t *testing.T) {
 }
 
 func TestBuildTaskFilesWithWorkOrderAndLegacyCompatibility(t *testing.T) {
+	t.Run("v2 exact read-only bytes and separate legacy spec", func(t *testing.T) {
+		raw, err := os.ReadFile("../../../docs/specs/fixtures/thread-continuity/work-order.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var order workspace.TaskWorkOrder
+		if err := json.Unmarshal(raw, &order); err != nil {
+			t.Fatal(err)
+		}
+		order.Metadata = map[string]string{"z": "last", "a": "<&>"}
+		files, err := workspace.BuildTaskFilesWithWorkOrder("t1", "parent", order.Title, order.Description, order.Metadata, &order)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := order.MarshalJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := testPrepareRequest()
+		request.ThreadID, request.Task, request.TaskFiles = "t1", []byte("[]"), files
+		request.Inputs = map[id.InputKey]string{"checkout": order.CheckoutCommit, "task": order.Instruction}
+		resolver := &fakeSecretResolver{values: map[id.SecretName]string{"DB_PASSWORD": "value"}}
+		mat, err := workspace.BuildMaterialization(t.Context(), request, buildConfig(projectScope("tenant-a", "project-a"), resolver))
+		if err != nil {
+			t.Fatal(err)
+		}
+		order.Metadata["a"] = "edited"
+		files[workspace.TaskWorkOrderFile][0] = '!'
+		file := fileByPath(t, mat, workspace.TaskWorkOrderPath)
+		if file.Mode != 0o444 || !bytes.Equal(file.Data, want) || bytes.HasSuffix(file.Data, []byte("\n")) ||
+			!bytes.Contains(file.Data, []byte(`"metadata":{"a":"<&>","z":"last"}`)) {
+			t.Fatalf("wrong work order: %s", file.Data)
+		}
+		if spec := fileByPath(t, mat, workspace.TaskSpecPath); string(spec.Data) !=
+			`{"id":"t1","parent_id":"parent","title":"Empty cart","description":"Handle empty carts.","metadata":{"a":"<&>","z":"last"}}` {
+			t.Fatalf("changed legacy spec: %s", spec.Data)
+		}
+		if got := fileByPath(t, mat, workspace.InputRoot+"/task"); string(got.Data) != order.Instruction {
+			t.Fatal("lost exact instruction bytes")
+		}
+		requireNoFileAt(t, mat, workspace.InputRoot+"/previous")
+		order.Version = 3
+		if files, err := workspace.BuildTaskFilesWithWorkOrder("t1", "parent", order.Title, order.Description, order.Metadata, &order); err == nil || files != nil {
+			t.Fatal("materialized unknown work order version")
+		}
+	})
+
 	t.Run("materializes /kodema/thread/work_order.json when work order is present", func(t *testing.T) {
 		files, err := workspace.BuildTaskFilesWithWorkOrder(
 			"task-wo-1",

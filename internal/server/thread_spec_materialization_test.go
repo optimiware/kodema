@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -79,6 +80,18 @@ func TestTaskSpecMaterializationEndToEnd(t *testing.T) {
 			`{"a":"first","z":"last"}`,
 			"[]",
 		)
+		if !bytes.Equal(prepares[0].TaskFiles[workspace.TaskWorkOrderFile], prepares[1].TaskFiles[workspace.TaskWorkOrderFile]) {
+			t.Fatal("editing the thread changed the legacy work order between actions")
+		}
+		rec, res, publicErr := restCall(t, handler, http.MethodGet, "/api/v1/executions/"+started.ExecutionID, "dev-project-token", nil, nil, "")
+		if rec.Code != api.HTTPStatusSuccess {
+			t.Fatalf("execution.inspect: %v", publicErr)
+		}
+		inspected := decodeBody[api.ExecutionInspectResult](t, res)
+		if inspected.WorkOrder == nil || inspected.WorkOrder.Version != 0 || inspected.WorkOrder.Title != "Fix login race" ||
+			inspected.WorkOrder.Pin() != nil || len(inspected.InputBindings) != 0 {
+			t.Fatalf("legacy inspection changed: %+v", inspected.WorkOrder)
+		}
 	})
 
 	t.Run("start with empty metadata/description and reply picks up edited task spec", func(t *testing.T) {
@@ -274,6 +287,13 @@ func assertMaterializedTaskSpec(
 	checkFile(workspace.TaskTitlePath, wantTitle)
 	checkFile(workspace.TaskDescriptionPath, wantDescription)
 	checkFile(workspace.ThreadMetadataPath, wantMetadataJSON)
+	legacy := files[workspace.TaskWorkOrderPath]
+	var order api.ExecutionWorkOrder
+	if err := json.Unmarshal(legacy.Data, &order); err != nil || legacy.Mode != 0o444 ||
+		order.Version != 1 || order.ThreadID != wantThreadID || order.Title != wantTitle ||
+		order.Description != wantDescription || order.Pin() != nil {
+		t.Fatalf("legacy work order = %s, error = %v", legacy.Data, err)
+	}
 
 	specFile, ok := files[workspace.TaskSpecPath]
 	if !ok {

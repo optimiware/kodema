@@ -10,6 +10,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/execution"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/log"
+	"github.com/optimiware/kodema/internal/control/pipeline"
 	shellrequest "github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -237,6 +238,8 @@ func inspectResult(view execution.View) (api.ExecutionInspectResult, error) {
 		PipelineID:    string(view.PipelineID),
 		StartedBy:     string(view.StartedBy),
 		Inputs:        inputStringsOf(view.Inputs),
+		InputBindings: inputStringsOf(view.InputBindings),
+		WorkOrder:     pipeline.CloneWorkOrder(view.WorkOrder),
 		State:         string(view.State),
 		Version:       view.Version,
 		CurrentAction: view.CurrentAction,
@@ -256,27 +259,9 @@ func inspectResult(view execution.View) (api.ExecutionInspectResult, error) {
 		w := *view.WritesWorkRef
 		result.WritesWorkRef = &w
 	}
-	if view.WorkOrder != nil {
-		var meta map[string]string
-		if len(view.WorkOrder.Metadata) > 0 {
-			meta = make(map[string]string, len(view.WorkOrder.Metadata))
-			for k, v := range view.WorkOrder.Metadata {
-				meta[k] = v
-			}
-		}
-		result.WorkOrder = &api.ExecutionWorkOrder{
-			Title:                view.WorkOrder.Title,
-			Description:          view.WorkOrder.Description,
-			Metadata:             meta,
-			RepositoryResourceID: view.WorkOrder.RepositoryResourceID,
-			WorkRef:              view.WorkOrder.WorkRef,
-			WorkCommit:           view.WorkOrder.WorkCommit,
-			PlanRef:              view.WorkOrder.PlanRef,
-			PlanRevision:         view.WorkOrder.PlanRevision,
-			Instruction:          view.WorkOrder.Instruction,
-			HandoffAnswer:        view.WorkOrder.HandoffAnswer,
-			References:           append([]string(nil), view.WorkOrder.References...),
-		}
+	if view.CompletesThread != nil {
+		completes := *view.CompletesThread
+		result.CompletesThread = &completes
 	}
 	if view.Trigger != nil {
 		result.Trigger = &api.ExecutionTrigger{
@@ -322,7 +307,11 @@ func inputStringsOf(values map[id.InputKey]string) map[string]string {
 // carries an unresolved lookup, or a running request without one, is corruption
 // and fails the read closed instead of fabricating a partial subject.
 func inspectAction(action execution.ActionView) (api.ExecutionAction, error) {
+	revisions := action.RevisionDeclarations.Clone()
 	converted := api.ExecutionAction{
+		PublishesRevision: revisions.PublishesRevision,
+		ChecksRevision:    revisions.ChecksRevision,
+
 		ActionID:       string(action.ID),
 		Index:          action.Index,
 		Name:           string(action.Name),

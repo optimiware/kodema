@@ -3,8 +3,11 @@ package executionstore
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"reflect"
 	"testing"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/workspace"
@@ -13,6 +16,79 @@ import (
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
+
+func TestCodingSnapshotCodecPreservesBindingProvenance(t *testing.T) {
+	raw, err := os.ReadFile("../../../../../docs/specs/fixtures/thread-continuity/work-order.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order pipeline.WorkOrder
+	if err := json.Unmarshal(raw, &order); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
+		YAML: []byte("settles_thread: false\ninputs: [{key: tip, from: thread.expected_base}]\n" +
+			"actions: [{name: build, image: tool, commands: [run], outputs: [artifact], publishes_revision: {commit: artifact}}]\n"),
+		Inputs: map[id.InputKey]string{"tip": order.ExpectedBase}, InputBindings: map[id.InputKey]string{"tip": "thread.expected_base"},
+		ThreadID: "t1", ParentID: "parent", Conversation: []byte{}, Title: order.Title,
+		Description: order.Description, Metadata: order.Metadata, References: order.References,
+		WorkOrder: &order, ExplicitInstruction: order.Instruction, CompletesThread: new(false), WritesWorkRef: new(true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	action := containerAction()
+	action.PublishesRevision = &api.RevisionMapping{Commit: "artifact"}
+	doc, err := snapshotdoc.Encode(snapshotdoc.Admitted{
+		Snapshot: snap, PipelineID: "pipeline", PipelineVersion: 1, Actions: []pipeline.AdmittedAction{action},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted, err := snapshotdoc.Decode(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(admitted.Snapshot, snap) || !reflect.DeepEqual(admitted.Actions[0], action) {
+		t.Fatalf("coding document did not round trip: %+v", admitted)
+	}
+	kernel, err := definitionSnapshot(admitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := order.MarshalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted.Snapshot.WorkOrder.Feedback[0].References[0] = "edited"
+	admitted.Snapshot.Inputs["tip"] = "edited"
+	if task, present := kernel.Task(); !present || task == nil || len(task) != 0 ||
+		!bytes.Equal(kernel.TaskFiles()[workspace.TaskWorkOrderFile], want) || kernel.Inputs()["tip"] != order.ExpectedBase {
+		t.Fatal("kernel snapshot lost empty conversation or aliases the admission")
+	}
+	for _, tc := range []struct{ before, after string }{
+		{`"version":2`, `"version":99`},
+		{`"version":2,`, ``},
+		{`"tip":"thread.expected_base"`, `"tip":"thread.base_commit"`},
+		{`"tip":"` + order.ExpectedBase + `"`, `"tip":"spoofed"`},
+		{`"commit":"artifact"`, `"commit":"undeclared"`},
+		{`"publishes_revision":{"commit":"artifact"},`, ``},
+		{`"work_ref_unborn":false,`, ``},
+		{`"completes_thread":false`, `"completes_thread":true`},
+		{`"pipeline_id":"pipeline"`, `"pipeline_id":""`},
+		{`"pipeline_id":"pipeline"`, `"pipeline_id":"pipeline","trigger":{"event_id":"push"}`},
+	} {
+		bad := bytes.Replace(doc, []byte(tc.before), []byte(tc.after), 1)
+		if bytes.Equal(bad, doc) || !json.Valid(bad) {
+			t.Fatalf("bad test mutation %s", tc.before)
+		}
+		if _, err := snapshotdoc.Decode(bad); err == nil {
+			t.Errorf("accepted corrupted %s", tc.before)
+		} else if class, _ := fault.ClassOf(err); class != fault.InternalFailure {
+			t.Errorf("wrong class %v for %s", class, tc.before)
+		}
+	}
+}
 
 // decodeSnapshot rebuilds the immutable kernel snapshot from the shared
 // snapshot document.

@@ -13,9 +13,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strconv"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/resource"
 	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -63,12 +66,14 @@ func (kind InputKind) Valid() bool {
 // Required inputs without a Default must be supplied at admission. When Default
 // is non-nil and the caller omits Key, admission populates the default value.
 // When Required is false and Default is nil, omitting Key leaves it absent from
-// admitted inputs and omits any subject field referencing it cleanly.
+// admitted inputs and omits any subject field referencing it cleanly. From
+// reserves a string key exclusively for the trusted coding admission path.
 type InputSpec struct {
 	Key      id.InputKey `json:"key"`
 	Kind     InputKind   `json:"kind"`
 	Required bool        `json:"required"`
 	Default  *string     `json:"default,omitempty"`
+	From     string      `json:"from,omitempty"`
 }
 
 // ValidateInputs enforces the declared input set, required values, default
@@ -78,6 +83,9 @@ type InputSpec struct {
 func ValidateInputs(specs []InputSpec, values map[id.InputKey]string) error {
 	declared := make(map[id.InputKey]InputSpec, len(specs))
 	for _, spec := range specs {
+		if spec.From != "" {
+			return invalidInputf("input %q requires a resolved coding context", spec.Key)
+		}
 		if _, err := id.ParseInputKey(string(spec.Key)); err != nil {
 			return fault.Wrap(fault.InvalidInput, "declared input key is invalid", err)
 		}
@@ -221,18 +229,34 @@ type PushTrigger struct {
 // thread-rooted executions so workloads and non-container request harnesses
 // receive explicit instructions and pinned pointers without consulting the live
 // chat room or dumping room history.
-type WorkOrder struct {
-	Title                string            `json:"title,omitempty"`
-	Description          string            `json:"description,omitempty"`
-	Metadata             map[string]string `json:"metadata,omitempty"`
-	RepositoryResourceID string            `json:"repository_resource_id,omitempty"`
-	WorkRef              string            `json:"work_ref,omitempty"`
-	WorkCommit           string            `json:"work_commit,omitempty"`
-	PlanRef              string            `json:"plan_ref,omitempty"`
-	PlanRevision         uint64            `json:"plan_revision,omitempty"`
-	Instruction          string            `json:"instruction,omitempty"`
-	HandoffAnswer        string            `json:"handoff_answer,omitempty"`
-	References           []string          `json:"references,omitempty"`
+type WorkOrder = api.ExecutionWorkOrder
+
+// CloneWorkOrder detaches the nested pin, feedback and run pointers for each
+// consumer of the admitted order. Presence of an empty v2 collection matters.
+func CloneWorkOrder(order *WorkOrder) *WorkOrder {
+	if order == nil {
+		return nil
+	}
+	out := *order
+	out.Metadata = maps.Clone(order.Metadata)
+	out.References = slices.Clone(order.References)
+	out.Feedback = slices.Clone(order.Feedback)
+	for i := range out.Feedback {
+		out.Feedback[i].References = slices.Clone(order.Feedback[i].References)
+	}
+	if order.CodingRevision != nil {
+		revision := *order.CodingRevision
+		if revision.WorkActor != nil {
+			actor := *revision.WorkActor
+			revision.WorkActor = &actor
+		}
+		if revision.WorkAt != nil {
+			at := *revision.WorkAt
+			revision.WorkAt = &at
+		}
+		out.CodingRevision = &revision
+	}
+	return &out
 }
 
 // SnapshotInput is the admission input for one immutable snapshot. Env carries
@@ -257,6 +281,9 @@ type SnapshotInput struct {
 	SettlesThread   *bool
 	WritesWorkRef   *bool
 	WorkOrder       *WorkOrder
+
+	InputBindings       map[id.InputKey]string
+	ExplicitInstruction string
 }
 
 // Snapshot is the immutable admitted definition. It owns copies of every input
@@ -288,6 +315,11 @@ type Snapshot struct {
 	SettlesThread   *bool                  `json:"settles_thread,omitempty"`
 	WritesWorkRef   *bool                  `json:"writes_work_ref,omitempty"`
 	WorkOrder       *WorkOrder             `json:"work_order,omitempty"`
+
+	// Continuations rebind even the absent optional keys, and keep explicit
+	// author intent separate from the WorkOrder's effective instruction.
+	InputBindings       map[id.InputKey]string `json:"input_bindings,omitempty"`
+	ExplicitInstruction string                 `json:"explicit_instruction,omitempty"`
 
 	yaml []byte
 }
@@ -324,12 +356,8 @@ func NewSnapshot(input SnapshotInput) (Snapshot, error) {
 		copied := *input.Budget
 		budget = &copied
 	}
-	var workOrder *WorkOrder
-	if input.WorkOrder != nil {
-		copied := *input.WorkOrder
-		copied.Metadata = cloneMetadata(input.WorkOrder.Metadata)
-		copied.References = append([]string(nil), input.WorkOrder.References...)
-		workOrder = &copied
+	if err := input.validateBindings(); err != nil {
+		return Snapshot{}, err
 	}
 	yaml := append([]byte(nil), input.YAML...)
 	effective := Snapshot{CompletesThread: input.CompletesThread, SettlesThread: input.SettlesThread}.CompletesThreadOnSuccess()
@@ -350,9 +378,22 @@ func NewSnapshot(input SnapshotInput) (Snapshot, error) {
 		Metadata:        cloneMetadata(input.Metadata),
 		CompletesThread: &effective,
 		WritesWorkRef:   cloneOptionalBool(input.WritesWorkRef),
-		WorkOrder:       workOrder,
+		WorkOrder:       CloneWorkOrder(input.WorkOrder),
 		yaml:            yaml,
+
+		InputBindings:       maps.Clone(input.InputBindings),
+		ExplicitInstruction: input.ExplicitInstruction,
 	}, nil
+}
+
+// OrdinaryInputs returns a detached continuation input set, including resolved
+// defaults and explicit empty strings, without resubmitting trusted values.
+func (snapshot Snapshot) OrdinaryInputs() map[id.InputKey]string {
+	ordinary := cloneInputs(snapshot.Inputs)
+	for key := range snapshot.InputBindings {
+		delete(ordinary, key)
+	}
+	return ordinary
 }
 
 // CompletesThreadOnSuccess reports whether this execution completing with

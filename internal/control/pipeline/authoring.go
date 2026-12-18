@@ -118,6 +118,8 @@ func Decode(data []byte, limits Limits) (definition.Pipeline, error) {
 type parsedDocument struct {
 	pipeline        definition.Pipeline
 	inputs          []InputSpec
+	revisions       []RevisionDeclarations
+	policy          CodingPolicy
 	repository      resource.ResourceID
 	push            *PushTrigger
 	completesThread *bool
@@ -347,7 +349,7 @@ func parsePipeline(root *yaml.Node) (parsedDocument, error) {
 			return parsedDocument{}, err
 		}
 	}
-	actions, err := parseActions(actionsNode)
+	actions, revisions, err := parseActions(actionsNode)
 	if err != nil {
 		return parsedDocument{}, err
 	}
@@ -437,6 +439,7 @@ func parsePipeline(root *yaml.Node) (parsedDocument, error) {
 			Actions:    actions,
 		},
 		inputs:          specs,
+		revisions:       revisions,
 		repository:      repositoryID,
 		push:            push,
 		completesThread: completesThread,
@@ -445,6 +448,19 @@ func parsePipeline(root *yaml.Node) (parsedDocument, error) {
 	}
 	if err := validateDefinition(parsed.pipeline); err != nil {
 		return parsedDocument{}, err
+	}
+	parsed.policy, err = parsed.codingPolicy()
+	if err != nil {
+		return parsedDocument{}, err
+	}
+	// yaml.v3's bool decoder also accepts YAML 1.1 strings like "yes" and
+	// "off". Keep that legacy behavior out of coding authority decisions.
+	if parsed.policy.Coding {
+		for _, flag := range []*yaml.Node{writesWorkRefNode, completesThreadNode, settlesThreadNode} {
+			if flag != nil && flag.Tag != "!!bool" {
+				return parsedDocument{}, invalidInputf("coding pipeline writer and completion flags must be booleans")
+			}
+		}
 	}
 	return parsed, nil
 }
@@ -518,6 +534,7 @@ func parseInputs(node *yaml.Node) ([]id.InputKey, []InputSpec, []definition.Inpu
 				keyNode     *yaml.Node
 				nameNode    *yaml.Node
 				defaultNode *yaml.Node
+				flagNode    *yaml.Node
 				hasRequired bool
 				hasOptional bool
 			)
@@ -528,6 +545,15 @@ func parseInputs(node *yaml.Node) ([]id.InputKey, []InputSpec, []definition.Inpu
 					keyNode = entry.value
 				case "name":
 					nameNode = entry.value
+				case "from":
+					source, err := scalarValue(entry.value, "input from")
+					if err != nil {
+						return nil, nil, nil, err
+					}
+					if _, ok := threadSources[source]; !ok {
+						return nil, nil, nil, invalidInputf("input %d has unsupported source %q", index, source)
+					}
+					spec.From = source
 				case "kind":
 					value, err := scalarValue(entry.value, "input kind")
 					if err != nil {
@@ -543,6 +569,7 @@ func parseInputs(node *yaml.Node) ([]id.InputKey, []InputSpec, []definition.Inpu
 						return nil, nil, nil, err
 					}
 					hasRequired = true
+					flagNode = entry.value
 					spec.Required = value
 				case "optional":
 					value, err := boolValue(entry.value, "input optional")
@@ -550,6 +577,7 @@ func parseInputs(node *yaml.Node) ([]id.InputKey, []InputSpec, []definition.Inpu
 						return nil, nil, nil, err
 					}
 					hasOptional = true
+					flagNode = entry.value
 					spec.Required = !value
 				case "default":
 					defaultNode = entry.value
@@ -579,6 +607,12 @@ func parseInputs(node *yaml.Node) ([]id.InputKey, []InputSpec, []definition.Inpu
 				return nil, nil, nil, invalidInputWrap(fmt.Sprintf("input %d key is invalid", index), err)
 			}
 			spec.Key = key
+			if spec.From != "" && (spec.Kind != InputString || defaultNode != nil) {
+				return nil, nil, nil, invalidInputf("bound input %q must be a string without a default", key)
+			}
+			if spec.From != "" && flagNode != nil && flagNode.Tag != "!!bool" {
+				return nil, nil, nil, invalidInputf("bound input %q requiredness must be a boolean", key)
+			}
 			if defaultNode != nil {
 				defaultVal, err := parseInputDefault(defaultNode, spec, fmt.Sprintf("input %q default", spec.Key))
 				if err != nil {
@@ -675,26 +709,27 @@ func parseEnv(node *yaml.Node, label string) ([]definition.EnvVar, error) {
 	return env, nil
 }
 
-func parseActions(node *yaml.Node) ([]definition.Action, error) {
+func parseActions(node *yaml.Node) ([]definition.Action, []RevisionDeclarations, error) {
 	items, err := sequenceNodes(node, "actions")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(items) == 0 {
-		return nil, invalidInputf("pipeline declares no actions")
+		return nil, nil, invalidInputf("pipeline declares no actions")
 	}
 	actions := make([]definition.Action, 0, len(items))
+	revisions := make([]RevisionDeclarations, len(items))
 	for index, item := range items {
-		action, err := parseAction(index, item)
+		action, err := parseAction(index, item, &revisions[index])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		actions = append(actions, action)
 	}
-	return actions, nil
+	return actions, revisions, nil
 }
 
-func parseAction(index int, node *yaml.Node) (definition.Action, error) {
+func parseAction(index int, node *yaml.Node, revisions *RevisionDeclarations) (definition.Action, error) {
 	label := fmt.Sprintf("action %d", index)
 	entries, err := mappingEntries(node, label)
 	if err != nil {
@@ -721,6 +756,10 @@ func parseAction(index int, node *yaml.Node) (definition.Action, error) {
 			timeoutNode = entry.value
 		case "outputs":
 			outputsNode = entry.value
+		case "publishes_revision", "checks_revision":
+			if err := revisions.parse(entry, label); err != nil {
+				return definition.Action{}, err
+			}
 		case "resources":
 			resourcesNode = entry.value
 		case "caches":
