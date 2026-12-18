@@ -130,6 +130,9 @@ func TestFrozenSchemaFactsMatchPostgreSQL(t *testing.T) {
 	} else if len(applied) != storepgMigrations() {
 		t.Fatalf("applied %d migrations; want %d", len(applied), storepgMigrations())
 	}
+	if again, err := runner.Apply(ctx, 0); err != nil || len(again) != 0 {
+		t.Fatalf("fresh database migration replay applied %d changes: %v", len(again), err)
+	}
 	document := loadSchemaVector(t)
 	failures := schemaFailures(ctx, t, shard, document)
 	if len(failures) > 0 {

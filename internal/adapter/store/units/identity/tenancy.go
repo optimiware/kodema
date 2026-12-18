@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -127,6 +128,18 @@ func (a *Adapter) RotateTenantKey(ctx context.Context, unit tenancyadmin.TenantK
 	}, nil
 }
 
+// ReadProject returns both independent project versions in one scoped read.
+func (a *Adapter) ReadProject(ctx context.Context, scope tenancy.Scope) (tenancy.Project, error) {
+	if !scope.ProjectScoped() {
+		return tenancy.Project{}, fault.New(fault.InvalidInput, "project read requires a project scope")
+	}
+	row, err := a.executor.Read(ctx, scope, "projects", string(scope.ProjectID))
+	if err != nil {
+		return tenancy.Project{}, err
+	}
+	return readers.ProjectFromRow(row)
+}
+
 // CreateProject commits one project row in the owner tenant.
 func (a *Adapter) CreateProject(ctx context.Context, unit tenancyadmin.ProjectCreateUnit) (tenancyadmin.ProjectCreateResult, error) {
 	if err := unit.Project.Validate(); err != nil {
@@ -150,9 +163,10 @@ func (a *Adapter) CreateProject(ctx context.Context, unit tenancyadmin.ProjectCr
 			ID:     string(unit.Project.ID),
 			Insert: true,
 			Values: map[string]any{
-				"name":       unit.Project.Name,
-				"version":    int64(unit.Project.Version),
-				"created_at": unit.At,
+				"name":                    unit.Project.Name,
+				"version":                 int64(unit.Project.Version),
+				"coding_defaults_version": int64(1),
+				"created_at":              unit.At,
 			},
 		}},
 		Receipt: &unit.Receipt,

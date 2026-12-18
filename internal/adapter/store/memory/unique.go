@@ -57,6 +57,10 @@ func uniqueRules(table store.Table) []uniqueRule {
 // PostgreSQL without altering the existing actions_one_running contract test.
 func compileSimplePredicate(indexName, predicate string) func(map[string]any) bool {
 	switch indexName {
+	case "threads_managed_ref":
+		if predicate == "base_commit IS NOT NULL" {
+			return func(values map[string]any) bool { return values["base_commit"] != nil }
+		}
 	case "turns_running_lane":
 		if predicate == "state = 'running'" {
 			return func(values map[string]any) bool {

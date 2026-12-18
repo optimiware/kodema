@@ -672,7 +672,7 @@ func TestMigration0012RenamesTasksToThreads(t *testing.T) {
 }
 
 // TestFrozenBaselineMigrationChecksums pins the exact SHA-256 checksums of all
-// frozen historical migrations (0001..0012) so any accidental edit to an
+// frozen historical migrations (0001..0020) so any accidental edit to an
 // already-released migration fails immediately.
 func TestFrozenBaselineMigrationChecksums(t *testing.T) {
 	pinned := []struct {
@@ -691,6 +691,14 @@ func TestFrozenBaselineMigrationChecksums(t *testing.T) {
 		{name: "0010_kv_store.sql", checksum: "sha256:cebfaa38e98326eb5c622b56dc07bcfb2549eedac926aae250115a1bdace317c"},
 		{name: "0011_thread_archive_refs.sql", checksum: "sha256:9a9ffc0ebdd0938d5a8fa44550a12d51906437621b041b4342bdf499baaabefd"},
 		{name: "0012_rename_tasks_to_threads.sql", checksum: "sha256:c6d456eac1f8ea0e7ff5bc47a5cd1d47e304c101b85e85bfe606330dfa9b213f"},
+		{name: "0013_turns_and_thread_deliveries.sql", checksum: "sha256:77be2a60a627426853d9ce907372b3fba24bdce182b996012eadb9e8964eded6"},
+		{name: "0014_model_usage_turns_budgets_and_handoffs.sql", checksum: "sha256:e97ddbcfb042e9a05b2df36259737fafeef9731fd45344c03691c82649c24e8d"},
+		{name: "0015_thread_writer_and_settlement_backfill.sql", checksum: "sha256:75683434b74f36679d76cf7b9004319906c32b27feb105b781bd3255403e1baf"},
+		{name: "0016_question_selection.sql", checksum: "sha256:dd4921b3f70e46b0400f44a144f7d657efe40005ed8c8b9e4864ca7e923252e2"},
+		{name: "0017_event_prefix.sql", checksum: "sha256:413f16f9e3177a873016401613c2a776d4343f1116feb9d67c58f37256c4671f"},
+		{name: "0018_trigger_pending.sql", checksum: "sha256:58a0bb9ffa31c3fc5edae82d21607f186b9c6f3709da90953fb67de0af322747"},
+		{name: "0019_budget_attribution.sql", checksum: "sha256:947dcf76684aca8835cb6282b7f75b8fb2fe23002ce1249dfcc863da4ca9c0e1"},
+		{name: "0020_verified_request.sql", checksum: "sha256:5b7fcdf2ffecfad5619194bb39f921df35eb74b0d3946ddcbddb5508a69db622"},
 	}
 	migrations := Migrations()
 	if len(migrations) < len(pinned) {
