@@ -353,7 +353,7 @@ type ThreadStartRequest struct {
 	ThreadRunOptions
 	ThreadID        string            `json:"thread_id,omitempty" schema:"id"`
 	PipelineID      string            `json:"pipeline_id,omitempty" schema:"id"`
-	Inputs          map[string]string `json:"inputs,omitempty"`
+	Inputs          map[string]string `json:"inputs,omitzero"`
 	CompletesThread *bool             `json:"completes_thread,omitempty"`
 }
 
@@ -397,7 +397,7 @@ type ThreadRestartRequest struct {
 	ThreadID        string            `json:"thread_id,omitempty" schema:"id"`
 	Reason          string            `json:"reason,omitempty"`
 	PipelineID      string            `json:"pipeline_id,omitempty" schema:"id"`
-	Inputs          map[string]string `json:"inputs,omitempty"`
+	Inputs          map[string]string `json:"inputs,omitzero"`
 	CompletesThread *bool             `json:"completes_thread,omitempty"`
 }
 
@@ -460,6 +460,16 @@ type ThreadCreateAndStartRequest struct {
 // Validate checks the optional project identity, optional parent identity,
 // title, optional description, pipeline identity, inputs and bounded metadata.
 func (request ThreadCreateAndStartRequest) Validate() error {
+	if request.HasRunOptions() {
+		if !validThreadText(request.Title) || !validThreadText(request.Description) {
+			return invalid("invalid thread title or description")
+		}
+		for key, value := range request.Metadata {
+			if !validThreadText(key) || !validThreadText(value) {
+				return invalid("invalid thread metadata")
+			}
+		}
+	}
 	if request.ProjectID != "" && !validID(request.ProjectID) {
 		return invalid("project_id is invalid")
 	}
@@ -476,7 +486,7 @@ func (request ThreadCreateAndStartRequest) Validate() error {
 		if request.Instruction == "" && strings.TrimSpace(request.Description) == "" {
 			return invalid("build requires an instruction or description")
 		}
-		if len(request.Title) > MaxSubjectValueBytes || !validThreadText(request.Title) || validateThreadBody(request.Description) != nil {
+		if len(request.Title) > MaxSubjectValueBytes || len(request.Description) > ThreadMaxBodyBytes {
 			return invalid("invalid build title or description")
 		}
 	} else if request.ExpectedWorkCommit != nil || request.ExpectedWorkRevision != nil {

@@ -58,9 +58,17 @@ var threadSources = []string{
 }
 
 func (r ExecutionInspectResult) validateBindings() error {
+	candidateBound := false
 	for key, source := range r.InputBindings {
 		if !validKey(key) || !slices.Contains(threadSources, source) {
 			return invalid("invalid bound input")
+		}
+		if source == "thread.work_commit" {
+			commit, present := r.Inputs[key]
+			if r.WorkOrder == nil || present != (r.WorkOrder.WorkCommit != "") || commit != r.WorkOrder.WorkCommit {
+				return invalid("bound candidate differs from the admitted work order")
+			}
+			candidateBound = true
 		}
 	}
 	producerSource := ""
@@ -74,8 +82,7 @@ func (r ExecutionInspectResult) validateBindings() error {
 		if check := action.ChecksRevision; check != nil {
 			key, input := strings.CutPrefix(check.From, "inputs.")
 			if input {
-				if r.InputBindings[key] != "thread.work_commit" || r.WorkOrder == nil || r.WorkOrder.Intent == IntentBuild ||
-					r.Inputs[key] != r.WorkOrder.WorkCommit {
+				if r.InputBindings[key] != "thread.work_commit" || r.WorkOrder == nil || r.WorkOrder.Intent == IntentBuild {
 					return invalid("check is not bound to the admitted candidate")
 				}
 			} else if producerSource == "" || producerSource != check.From {
@@ -90,6 +97,8 @@ func (r ExecutionInspectResult) validateBindings() error {
 		return nil
 	}
 	if (r.WorkOrder.Intent == IntentBuild) != (producerSource != "") ||
+		r.WorkOrder.Intent != IntentBuild && !candidateBound ||
+		r.WorkOrder.Intent == IntentDelivery && r.WritesWorkRef != nil && !*r.WritesWorkRef ||
 		r.CompletesThread != nil && *r.CompletesThread != (r.WorkOrder.Intent == IntentDelivery) {
 		return invalid("execution policy conflicts with admitted intent")
 	}

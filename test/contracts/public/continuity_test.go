@@ -299,6 +299,20 @@ func TestContinuityMappings(t *testing.T) {
 			if result.Validate() == nil {
 				t.Fatalf("%s accepted unrelated check output", file)
 			}
+		} else if wo.Intent == api.IntentDelivery {
+			result.WritesWorkRef = new(false)
+			if result.Validate() == nil {
+				t.Fatal("read-only delivery was accepted")
+			}
+			result.WritesWorkRef = new(true)
+			result.Inputs["candidate"] = strings.Repeat("2", 40)
+			if result.Validate() == nil {
+				t.Fatal("delivery accepted a candidate other than its WorkOrder pin")
+			}
+			result.InputBindings = nil
+			if result.Validate() == nil {
+				t.Fatal("delivery accepted an unbound candidate")
+			}
 		}
 	}
 }
@@ -412,6 +426,70 @@ func TestContinuityFlatMCPAndEnvelopes(t *testing.T) {
 	}
 	if _, err := api.DecodeOperationRequest("thread.create_and_start", []byte(`{"input":{},"expected_version":1}`)); err == nil {
 		t.Fatal("accepted a lifecycle guard on create")
+	}
+}
+
+func TestContinuityMCPGuardCannotBeOverwritten(t *testing.T) {
+	const rpc = `{"jsonrpc":"2.0","id":1,"method":"tools/call",`
+	const params = `{"name":"thread_start","arguments":{"thread_id":"t","expected_version":1,"idempotency_key":"k","expected_work_commit":""}`
+	const replacement = `{"thread_id":"t","expected_version":1,"idempotency_key":"k"}`
+	const unguarded = `{"name":"thread_start","arguments":` + replacement + `}`
+	if _, err := api.DecodeMCPToolsCall([]byte(rpc + `"params":` + params + `}}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"params", "PARAMS", "arguments", "ARGUMENTS"} {
+		var body string
+		if strings.EqualFold(field, "params") {
+			body = rpc + `"params":` + params + `},"` + field + `":` + unguarded + `}`
+		} else {
+			body = rpc + `"params":` + params + `,"` + field + `":` + replacement + `}}`
+		}
+		if !json.Valid([]byte(body)) {
+			t.Fatalf("bad fixture: %s", body)
+		}
+		if _, err := api.DecodeMCPToolsCall([]byte(body)); err == nil {
+			t.Fatalf("guard replaced via %q", field)
+		}
+		if _, err := api.DecodeMCPRequest([]byte(body)); err == nil {
+			t.Fatalf("request accepted ambiguous %q", field)
+		}
+	}
+}
+
+func TestContinuityLosslessRunFields(t *testing.T) {
+	for _, operation := range []string{"thread.start", "thread.restart"} {
+		codec := codecFor(t, operation)
+		for _, raw := range []string{`{"thread_id":"t"}`, `{"thread_id":"t","inputs":{}}`} {
+			request, err := codec.DecodeRequest([]byte(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire, err := codec.EncodeRequest(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireJSONEquivalent(t, wire, []byte(raw), operation)
+		}
+	}
+	for _, bad := range []map[string]string{{"x": "\xff"}, {"\xff": "x"}, {"x": "\x00"}} {
+		run := api.ThreadRunOptions{Instruction: "fix"}
+		if (api.ThreadStartRequest{ThreadRunOptions: run, Inputs: bad}).Validate() == nil {
+			t.Fatal("invalid input survived before encoding")
+		}
+		run.Intent = api.IntentBuild
+		if (api.ThreadCreateAndStartRequest{ThreadRunOptions: run, Title: "Build", Metadata: bad}).Validate() == nil {
+			t.Fatal("invalid metadata survived before encoding")
+		}
+	}
+}
+
+func TestContinuityPinDiscriminator(t *testing.T) {
+	for _, raw := range []string{`{"BASE_COMMIT":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`, `{"work_revision":0}`, `{"work_actor":null}`, `{"work_ref_unborn":false}`} {
+		for _, dst := range []any{new(api.ThreadReadResult), new(api.TurnPinnedContext)} {
+			if err := json.Unmarshal([]byte(raw), dst); err == nil {
+				t.Fatalf("%T accepted coding fields without canonical base_commit: %s", dst, raw)
+			}
+		}
 	}
 }
 
@@ -538,12 +616,17 @@ func TestContinuityBoundedFeedbackAndSelection(t *testing.T) {
 		}
 	}
 	plan := api.TurnCompleteRequest{Attempt: 1, ClaimToken: "proof", Body: "proposal", ExpectedPlanRevision: new(uint64), PlanRef: order.PlanRef}
-	if err := plan.Validate(); err != nil {
-		t.Fatal(err)
+	for _, ref := range []string{order.PlanRef, api.NormalizeKVURI(order.PlanRef), "kv://" + order.PlanRef} {
+		plan.PlanRef = ref
+		if err := plan.Validate(); err != nil {
+			t.Fatalf("plan selection rejected %q: %v", ref, err)
+		}
 	}
-	plan.PlanRef = "session:local"
-	if plan.Validate() == nil {
-		t.Fatal("selected a non-KV plan")
+	for _, ref := range []string{"session:local", " " + order.PlanRef} {
+		plan.PlanRef = ref
+		if plan.Validate() == nil {
+			t.Fatalf("selected an invalid plan: %q", ref)
+		}
 	}
 	read := loadOperationVectors(t)["turn.read"].Result
 	var turn api.TurnReadResult

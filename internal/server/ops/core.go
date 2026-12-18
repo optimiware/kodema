@@ -283,17 +283,24 @@ func respond[T any](call ops.AuthorizedCall, value T) (api.Result, error) {
 // replay the first result for a different target.
 func receiptContent[T any](call ops.AuthorizedCall, request T) receipt.Content {
 	payload := struct {
-		Request         T       `json:"request"`
+		Request         any     `json:"request"`
 		ExpectedVersion *uint64 `json:"expected_version,omitempty"`
 		ClearInputs     bool    `json:"clear_inputs,omitempty"`
 	}{Request: request, ExpectedVersion: call.Request.ExpectedVersion}
-	// These commands distinguish inheriting inputs from explicitly clearing
-	// them. The public DTO has omitempty for compatibility with old clients.
+	// On the wire {} explicitly clears inputs. Historical receipts encoded
+	// that fact only in clear_inputs, with the empty map omitted from request.
+	// Preserve this representation without mutating the submitted command.
 	switch r := any(request).(type) {
 	case api.ThreadStartRequest:
-		payload.ClearInputs = r.Inputs != nil && len(r.Inputs) == 0
+		if r.Inputs != nil && len(r.Inputs) == 0 {
+			r.Inputs = nil
+			payload.Request, payload.ClearInputs = r, true
+		}
 	case api.ThreadRestartRequest:
-		payload.ClearInputs = r.Inputs != nil && len(r.Inputs) == 0
+		if r.Inputs != nil && len(r.Inputs) == 0 {
+			r.Inputs = nil
+			payload.Request, payload.ClearInputs = r, true
+		}
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {

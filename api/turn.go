@@ -357,8 +357,10 @@ func (r *TurnCompleteRequest) UnmarshalJSON(data []byte) error {
 func (r TurnCompleteRequest) Validate() error {
 	// A legacy reply may display a plan without selecting it. A selection
 	// assertion always needs a durable plan and a non-exhausted CAS value.
-	if r.ExpectedPlanRevision != nil && (!ValidKVKey(r.PlanRef) || *r.ExpectedPlanRevision >= MaxSafeRevision) {
-		return invalid("invalid plan selection")
+	if r.ExpectedPlanRevision != nil {
+		if _, _, ok := ParseKVRef(r.PlanRef); !ok || strings.TrimSpace(r.PlanRef) != r.PlanRef || *r.ExpectedPlanRevision >= MaxSafeRevision {
+			return invalid("invalid plan selection")
+		}
 	}
 	if r.TurnID != "" && !validID(r.TurnID) {
 		return invalid("turn_id is invalid")

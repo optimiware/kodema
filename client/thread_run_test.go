@@ -30,7 +30,7 @@ func TestThreadRunRetryAndDrift(t *testing.T) {
 	}}
 	transport := newTransport(rt, &fakeSource{credentials: []client.Credential{validCredential()}})
 	options := api.ThreadRunOptions{Intent: api.IntentBuild, Instruction: "修正 ✓\n", References: []string{}, ExpectedWorkCommit: new(string), ExpectedWorkRevision: new(uint64)}
-	start := api.ThreadStartRequest{ThreadID: "t", ThreadRunOptions: options, CompletesThread: new(false)}
+	start := api.ThreadStartRequest{ThreadID: "t", ThreadRunOptions: options, CompletesThread: new(false), Inputs: map[string]string{}}
 	result, err := client.ThreadStart(t.Context(), transport, start, 2, "once")
 	if err != nil || result.ExecutionID != "e" || result.LifecycleVersion != 3 {
 		t.Fatalf("retry: %+v %v", result, err)
@@ -54,10 +54,13 @@ func TestThreadRunRetryAndDrift(t *testing.T) {
 	if err := json.Unmarshal(calls[0].body, &got); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal([]byte(`{"input":{"thread_id":"t","intent":"build","instruction":"修正 ✓\n","references":[],"completes_thread":false,"expected_work_commit":"","expected_work_revision":0},"expected_version":2,"idempotency_key":"once"}`), &want); err != nil {
+	if err := json.Unmarshal([]byte(`{"input":{"thread_id":"t","intent":"build","instruction":"修正 ✓\n","references":[],"inputs":{},"completes_thread":false,"expected_work_commit":"","expected_work_revision":0},"expected_version":2,"idempotency_key":"once"}`), &want); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Go client wire: %s", calls[0].body)
+	}
+	if bytes.Contains(calls[2].body, []byte(`"inputs"`)) {
+		t.Fatalf("restart cleared omitted inputs: %s", calls[2].body)
 	}
 }

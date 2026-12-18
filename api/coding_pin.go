@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"strings"
 	"time"
 )
@@ -145,15 +146,20 @@ func (p *TurnPinnedContext) UnmarshalJSON(data []byte) error {
 
 func decodePinView[T any](data []byte, dst *T) error {
 	var probe map[string]json.RawMessage
-	if err := json.Unmarshal(data, &probe); err != nil {
+	if err := jsonv2.Unmarshal(data, &probe); err != nil || probe == nil {
 		return invalid("invalid pin")
 	}
 	if _, bound := probe["base_commit"]; bound {
 		return decodeContinuity(data, dst, "work_revision", "work_ref_unborn", "plan_revision")
 	}
+	for _, field := range []string{"repository_binding_version", "target_ref", "work_revision", "checkout_commit", "work_ref_unborn", "work_origin", "work_actor", "work_at", "work_execution_id", "work_action_name"} {
+		if _, present := probe[field]; present {
+			return invalid("coding pin requires base_commit")
+		}
+	}
 	var decoded T
-	if err := decodeStrict(data, &decoded); err != nil {
-		return err
+	if err := jsonv2.Unmarshal(data, &decoded, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return invalid("invalid legacy pin")
 	}
 	*dst = decoded
 	return nil

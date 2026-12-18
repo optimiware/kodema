@@ -48,3 +48,17 @@ func TestContinuityReceiptIdentity(t *testing.T) {
 		seen[sum] = options
 	}
 }
+
+func TestContinuityExplicitClearPreservesLegacyReceipt(t *testing.T) {
+	for _, operation := range []string{"thread.start", "thread.restart"} {
+		request, err := api.DecodeRESTRequest(operation, []byte(`{"inputs":{}}`), map[string]string{"thread": "t"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		call := ops.AuthorizedCall{Request: api.Request{ExpectedVersion: new(uint64(2))}}
+		content := receiptContent(call, request)
+		if got := string(content.Bytes); got != `{"request":{"thread_id":"t"},"expected_version":2,"clear_inputs":true}` {
+			t.Fatalf("%s changed a legacy receipt: %s", operation, got)
+		}
+	}
+}

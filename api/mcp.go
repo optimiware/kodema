@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"reflect"
 	"strconv"
 	"strings"
@@ -371,8 +372,8 @@ func DecodeMCPRequest(data []byte) (MCPRequest, error) {
 		return MCPRequest{}, invalid("MCP request is %d bytes; at most %d are allowed", len(data), MaxRequestBytes)
 	}
 	var request MCPRequest
-	if err := decodeStrict(data, &request); err != nil {
-		return MCPRequest{}, err
+	if err := jsonv2.Unmarshal(data, &request, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return MCPRequest{}, invalid("invalid MCP request")
 	}
 	if err := request.Validate(); err != nil {
 		return MCPRequest{}, err
@@ -391,8 +392,10 @@ func DecodeMCPToolsCall(data []byte) (MCPToolsCallParams, error) {
 		return MCPToolsCallParams{}, invalid("MCP request is %d bytes; at most %d are allowed", len(data), MaxKVRequestBytes)
 	}
 	var request MCPRequest
-	if err := decodeStrict(data, &request); err != nil {
-		return MCPToolsCallParams{}, err
+	// Reject duplicate and case-aliased params/arguments before extracting
+	// the operation. Last-value-wins decoding could erase a caller's guard.
+	if err := jsonv2.Unmarshal(data, &request, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return MCPToolsCallParams{}, invalid("invalid MCP request")
 	}
 	if err := request.Validate(); err != nil {
 		return MCPToolsCallParams{}, err
@@ -401,7 +404,7 @@ func DecodeMCPToolsCall(data []byte) (MCPToolsCallParams, error) {
 		return MCPToolsCallParams{}, invalid("MCP method %q is not %q", request.Method, MCPMethodToolsCall)
 	}
 	var params MCPToolsCallParams
-	if err := decodeStrict(request.Params, &params); err != nil {
+	if err := jsonv2.Unmarshal(request.Params, &params, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return MCPToolsCallParams{}, invalid("tools/call params are invalid")
 	}
 	canonical, ok := MCPToolOperationName(params.Name)
@@ -468,7 +471,7 @@ func (request MCPRequest) Validate() error {
 		return nil
 	case MCPMethodToolsCall:
 		var params MCPToolsCallParams
-		if err := decodeStrict(request.Params, &params); err != nil {
+		if err := jsonv2.Unmarshal(request.Params, &params, jsonv2.RejectUnknownMembers(true)); err != nil {
 			return invalid("tools/call params are invalid")
 		}
 		if !optionalJSONObject(params.Meta) {
