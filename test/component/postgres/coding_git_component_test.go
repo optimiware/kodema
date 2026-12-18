@@ -18,13 +18,18 @@ import (
 	storepg "github.com/optimiware/kodema/internal/adapter/store/postgres"
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	identitystore "github.com/optimiware/kodema/internal/adapter/store/units/identity"
+	"github.com/optimiware/kodema/internal/adapter/store/units/platform"
 	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
+	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/coding/observation"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
+	"github.com/optimiware/kodema/internal/control/resource"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/verify"
 	"github.com/optimiware/kodema/internal/engine/definition"
+	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 	"github.com/optimiware/kodema/internal/installation"
 	retentiondriver "github.com/optimiware/kodema/internal/server/drivers/retention"
@@ -342,7 +347,338 @@ func TestCodingGitApprovalOnlyPostgreSQL(t *testing.T) {
 		VALUES ('refused','tenant-1','project-1','git','principal-1','binding','git-cart','git.ref.update',
 		jsonb_build_object('fields',jsonb_build_array(jsonb_build_object('name','candidate','value',repeat('f',40)))),'approved',true,$1)`, env.now)
 	sets, err := reader.RetainedGit(ctx, owner, repos, env.now)
-	if err != nil || !slices.Equal(sets[repos[0]].Required, pins) || !slices.Equal(sets[repos[0]].Attempts, []string{strings.Repeat("f", 40)}) {
+	if err != nil || !slices.Equal(sets.Repositories[repos[0]].Required, pins) || !slices.Equal(sets.Repositories[repos[0]].Attempts, []string{strings.Repeat("f", 40)}) {
 		t.Fatalf("verification classification: %+v %v", sets, err)
+	}
+	for _, tc := range []struct {
+		field string
+		want  []string
+	}{
+		{"candidate", []string{candidate}}, {"expected_base", []string{base}}, {"ref", nil},
+	} {
+		value, err := json.Marshal(definition.NewSubject(map[string]definition.SubjectValue{tc.field: fields[tc.field]}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sql(`UPDATE approval_decisions SET subject=$1::jsonb`, value)
+		got, err := reader.RetainedRepositoryCommits(ctx, repos[0], env.now)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Fatalf("partial approval %s: %v %v", tc.field, got, err)
+		}
+	}
+	sql(`UPDATE approval_decisions SET resource_id=NULL`)
+	if got, err := reader.RetainedRepositoryCommits(ctx, repos[0], env.now); err != nil || len(got) != 0 {
+		t.Fatalf("non-pinning decision: %v %v", got, err)
+	}
+	// Without trustworthy original path + worker, even optional evidence
+	// prevents destructive reconciliation on a reassigned repository.
+	shard.SeedService(ctx, scope, "replacement", "replacement", "viewer")
+	for _, change := range []string{
+		`UPDATE resource_bindings SET service_id='replacement'`,
+		`UPDATE resource_bindings SET service_id='git',metadata='{"repository":"another/path"}',version=2`,
+		`UPDATE resource_bindings SET version=1,metadata='{}'`,
+		`DELETE FROM resource_bindings`,
+	} {
+		sql(change)
+		repos, err := reader.GitRepositories(ctx, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inventory, err := reader.RetainedGit(ctx, owner, repos, env.now)
+		if err != nil || !slices.Equal(inventory.Unmapped, []string{strings.Repeat("f", 40)}) {
+			t.Fatalf("lost historical evidence on %s: %+v %v", change, inventory, err)
+		}
+	}
+}
+
+func TestCodingGitReportOnlyPostgreSQL(t *testing.T) {
+	ctx := t.Context()
+	shard, db := platformSeed(t)
+	sql := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pgtest.ExecSQL(ctx, shard.Admin(), q, args...); err != nil {
+			t.Fatal(err, pgtest.CauseText(err))
+		}
+	}
+	sql(`UPDATE resource_bindings SET operations='["git.read","git.ref.update"]',reportable_events='["git.ref.updated"]',metadata='{"repository":"shop/cart"}'`)
+	records, err := platform.NewRecordAdapter(db, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := verify.New(verify.Config{Principals: platformPrincipals{principal: platformHuman()},
+		Bindings: platformBindings{version: 1}, Evidence: platformEvidence{}, Records: records, Clock: platformClock{},
+		NewID: func() (verify.VerificationID, error) { return "verification-1", nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, base := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	subject := verify.Subject{Fields: []verify.SubjectField{
+		{Name: "operation", Kind: "string", Value: "git.ref.update"}, {Name: "resource", Kind: "string", Value: "resource-1"},
+		{Name: "ref", Kind: "string", Value: "refs/heads/main"}, {Name: "candidate", Kind: "string", Value: candidate}, {Name: "expected_base", Kind: "string", Value: base},
+	}}
+	record, err := verifier.Verify(ctx, verify.Attempt{Scope: platformScope(), Service: platformService(), Credential: "credential",
+		ResourceID: "resource-1", Operation: resource.OperationGitRefUpdate, Subject: subject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports, err := platform.NewReportAdapter(db, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reporter, err := verify.NewReporter(verify.ReportConfig{Authorizer: platformAuthorizer{decision: authorize.DecisionAllow},
+		Authority: platformAuthority{}, Bindings: platformBindings{version: 1}, Verifications: platformVerifications{record: record},
+		Reports: reports, Clock: platformClock{}, IDs: &platformIDs{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = reporter.Report(ctx, verify.ReportCommand{Scope: platformScope(), Service: platformService(), SourceEventID: "source-event-1",
+		EventType: "git.ref.updated", VerificationID: record.ID, ResourceID: "resource-1", Operation: resource.OperationGitRefUpdate, Subject: subject,
+		Data: []byte(`{"candidate":"ffffffffffffffffffffffffffffffffffffffff"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := shard.Runtime(1)
+	defer runtime.Close()
+	r := retentiondriver.NewRetentionStore(runtime)
+	scope := installation.RetentionScope{TenantID: "tenant-1", ProjectID: "project-1"}
+	now := pgtest.FixtureTime.Add(365 * 24 * time.Hour)
+	candidates, err := r.Candidates(ctx, scope, installation.RetentionEvidence, now)
+	if err != nil || len(candidates) != 1 || !candidates[0].ActiveReferences {
+		t.Fatalf("linked verification not retained: %+v %v", candidates, err)
+	}
+	if deleted, err := r.Delete(ctx, scope, installation.RetentionEvidence, candidates[0], now); err != nil || deleted {
+		t.Fatalf("lost report linkage: %v %v", deleted, err)
+	}
+	read := func() *retentiondriver.GitProject {
+		t.Helper()
+		repos, err := r.GitRepositories(ctx, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.RetainedGit(ctx, scope, repos, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	got := read()
+	if len(got.Repositories) != 1 || len(got.Unmapped) != 0 {
+		t.Fatalf("unexpected report owner: %+v", got)
+	}
+	for _, pins := range got.Repositories {
+		if !slices.Equal(pins.Required, []string{candidate, base}) || len(pins.Attempts) != 0 {
+			t.Fatalf("wrong applied pair: %+v", pins)
+		}
+	}
+	sql(`UPDATE resource_bindings SET metadata='{"repository":"shop/new"}',version=2`)
+	if got := read(); !got.UnmappedReport || !slices.Equal(got.Unmapped, []string{candidate, base}) {
+		t.Fatalf("reassigned report: %+v", got)
+	}
+	sql(`DELETE FROM resource_bindings`)
+	if got := read(); !got.UnmappedReport || !slices.Equal(got.Unmapped, []string{candidate, base}) {
+		t.Fatalf("orphaned report: %+v", got)
+	}
+	sql(`UPDATE events SET source_principal='other' WHERE type='resource.verified'`)
+	if _, err := r.RetainedGit(ctx, scope, nil, now); err == nil {
+		t.Fatal("cross-service linkage accepted")
+	}
+}
+
+func TestCodingGitTenantScriptsPostgreSQL(t *testing.T) {
+	ctx := t.Context()
+	shard := migratedShard(t)
+	shard.SeedScope(ctx, "north", "shop")
+	shard.SeedProject(ctx, "north", "tools")
+	shard.SeedScope(ctx, "south", "tools-south")
+	runtime := shard.Runtime(1)
+	defer runtime.Close()
+	r := retentiondriver.NewRetentionStore(runtime)
+	read := func(tenant, project string) *retentiondriver.GitProject {
+		t.Helper()
+		scope := installation.RetentionScope{TenantID: tenant, ProjectID: project}
+		repos, err := r.GitRepositories(ctx, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := r.RetainedGit(ctx, scope, repos, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	sql := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pgtest.ExecSQL(ctx, shard.Admin(), q, args...); err != nil {
+			t.Fatal(err, pgtest.CauseText(err))
+		}
+	}
+	for _, sc := range []tenancy.Scope{pgtest.Scope("north", "tools"), pgtest.Scope("south", "tools-south")} {
+		key := string(sc.ProjectID)
+		shard.SeedService(ctx, sc, "git-"+key, "worker", "viewer")
+		shard.SeedResource(ctx, sc, "res-"+key)
+		shard.SeedBinding(ctx, sc, "binding-"+key, "res-"+key, "git-"+key)
+	}
+	sql(`UPDATE resource_bindings SET operations='["git.read"]',metadata='{"repository":"platform/toolkit"}'`)
+	shard.SeedExecution(ctx, pgtest.Scope("north", "shop"), "e1", "succeeded", 1, "", "")
+	script := strings.Repeat("d", 40)
+	snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{YAML: []byte("scripts: [platform/toolkit]\nactions: [{name: run, image: tool}]")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := snapshotdoc.Encode(snapshotdoc.Admitted{Snapshot: snapshot, Actions: []pipeline.AdmittedAction{{
+		Kind: definition.ActionKindContainer, Name: "run", Timeout: time.Minute, Container: &definition.Container{Image: "tool",
+			Commands: []string{"run"}, Scripts: []definition.ScriptMount{{Repository: "platform/toolkit", Commit: script}}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql(`UPDATE executions SET snapshot=$1::jsonb WHERE id='e1'`, doc)
+	consumer, owner, foreign := read("north", "shop"), read("north", "tools"), read("south", "tools-south")
+	if err := retentiondriver.ResolveScripts("north", []*retentiondriver.GitProject{consumer, foreign}); err == nil {
+		t.Fatal("cross-tenant ownership accepted")
+	}
+	if err := retentiondriver.ResolveScripts("north", []*retentiondriver.GitProject{consumer, owner}); err != nil {
+		t.Fatal(err)
+	}
+	if len(consumer.Repositories) != 0 || len(owner.Repositories) != 1 || len(foreign.Repositories) != 1 {
+		t.Fatal("script mount changed repository scope")
+	}
+	for _, pins := range owner.Repositories {
+		if !slices.Equal(pins.Required, []string{script}) {
+			t.Fatalf("missing script: %+v", pins)
+		}
+	}
+	for _, pins := range foreign.Repositories {
+		if len(pins.Required) != 0 {
+			t.Fatal("foreign script retained")
+		}
+	}
+}
+
+func TestCodingGitCredentialPostgreSQL(t *testing.T) {
+	ctx := t.Context()
+	shard := migratedShard(t)
+	scope := pgtest.Scope("north", "shop")
+	shard.SeedScope(ctx, "north", "shop")
+	shard.SeedTask(ctx, scope, "t1", "open", 1, "")
+	shard.SeedMembership(ctx, scope, "member", "alice", 1, "engineer")
+	shard.SeedService(ctx, tenancy.Scope{TenantID: "north"}, "git", "worker", "viewer")
+	shard.SeedService(ctx, scope, "agent", "agent", "engineer")
+	shard.SeedResource(ctx, scope, "git-cart")
+	shard.SeedBinding(ctx, scope, "binding", "git-cart", "git")
+	shard.SeedExecution(ctx, scope, "e1", "running", 1, "t1", "")
+	shard.SeedAction(ctx, scope, "a1", "e1", 0, "running", 1)
+	sql := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pgtest.ExecSQL(ctx, shard.Admin(), q, args...); err != nil {
+			t.Fatal(err, pgtest.CauseText(err))
+		}
+	}
+	sql(`UPDATE resource_bindings SET operations='["git.read"]',metadata='{"repository":"shop/cart"}'`)
+	sql(`UPDATE actions SET deadline=now()+interval '1 hour' WHERE id='a1'`)
+	runtime := shard.Runtime(1)
+	defer runtime.Close()
+	db := storepg.New(runtime)
+	live := &observedGit{db: db, scope: scope}
+	principals, err := identitystore.New(identitystore.Config{Executor: db, Scanner: db, Clock: live})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := readers.CodingGit{DB: db, Scanner: db, Principals: principals, Live: live, Now: live.Now}
+	binding, err := db.Read(ctx, scope, "resource_bindings", "binding")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := observation.Request{Scope: scope, ThreadID: "t1", Actor: identity.Principal{ID: "alice", Kind: identity.KindHuman, Scope: scope, Enabled: true},
+		First: &observation.FirstBinding{Binding: binding, TargetRef: "refs/heads/main"}}
+	if err := g.WithObservation(ctx, req, func(o observation.GitObservation) (observation.Outcome, error) {
+		var u store.Unit
+		if err := o.GuardAuthority(&u); err != nil {
+			return observation.RolledBack, err
+		}
+		if err := o.Fence.Bind(&u); err != nil {
+			return observation.RolledBack, err
+		}
+		if _, err := db.Execute(ctx, scope, u); err != nil {
+			return observation.Uncertain, err
+		}
+		return observation.Committed, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sql(`UPDATE threads SET writer_execution_id='e1' WHERE id='t1'`)
+	req.First = nil
+	for _, tc := range []struct {
+		table, key string
+		actor      identity.Principal
+		source     observation.Source
+	}{
+		{"services", "agent", identity.Principal{Scope: scope, Kind: identity.KindService, ID: "agent", Enabled: true}, observation.BoundContinuation},
+		{"executions", "e1", identity.Principal{Scope: scope, Kind: identity.KindExecution, ID: "principal-1", ExecutionID: "e1", Enabled: true}, observation.ParentSettlement},
+	} {
+		t.Run(tc.table, func(t *testing.T) {
+			q := req
+			q.Actor = tc.actor
+			reject := func() {
+				t.Helper()
+				calls := live.calls
+				err := g.WithObservation(ctx, q, func(observation.GitObservation) (observation.Outcome, error) {
+					t.Fatal("revoked caller got Git facts")
+					return observation.Uncertain, nil
+				})
+				if err == nil || live.calls != calls {
+					t.Fatalf("revoked caller reached Git: %v", err)
+				}
+			}
+			update := func(values string) { sql("UPDATE "+tc.table+" SET "+values+" WHERE id=$1", tc.key) }
+			update(`token_nonce=decode(repeat('01',32),'hex'),token_expires_at=now()+interval '1 hour',version=2`)
+			reject() // no authenticated version
+			q.Actor.Version = 1
+			reject() // old credential, new version active
+			q.Actor.Version = 2
+			err := g.WithObservation(ctx, q, func(o observation.GitObservation) (observation.Outcome, error) {
+				var u store.Unit
+				if err := o.GuardAuthority(&u); err != nil {
+					t.Fatal(err)
+				}
+				for _, l := range u.Locks {
+					if l.Table == "services" && (!l.ReferenceOnly || l.IDs[0] == "git" && l.Deadline != nil) {
+						t.Fatal("changed worker lock or required worker token")
+					}
+				}
+				update(`token_expires_at=now()-interval '1 minute'`)
+				_, err := db.Execute(ctx, scope, u)
+				return observation.RolledBack, err
+			})
+			if class, _ := fault.ClassOf(err); class != fault.DeadlineExpired {
+				t.Fatalf("expiry lost at commit: %v", err)
+			}
+			reject()
+			update(`token_expires_at=now()+interval '1 hour'`)
+			live.during = func() { update(`token_nonce=NULL,token_expires_at=NULL,version=3`) }
+			err = g.WithObservation(ctx, q, func(observation.GitObservation) (observation.Outcome, error) {
+				t.Fatal("revoked during Git")
+				return observation.Uncertain, nil
+			})
+			live.during = nil
+			if err == nil {
+				t.Fatal("missing recheck")
+			}
+			q.Actor.Version = 3
+			reject() // credential revoked, actor still enabled
+			q.Source = tc.source
+			err = g.WithObservation(ctx, q, func(o observation.GitObservation) (observation.Outcome, error) {
+				var u store.Unit
+				if err := o.GuardAuthority(&u); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Execute(ctx, scope, u); err != nil {
+					t.Fatal(err)
+				}
+				return observation.Committed, nil
+			})
+			if err != nil {
+				t.Fatalf("internal observation borrowed a credential: %v", err)
+			}
+		})
 	}
 }

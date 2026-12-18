@@ -67,6 +67,17 @@ func TestKeepGitTargetsOnlyNamedRepositoryAndRejectsIncompleteSet(t *testing.T) 
 	if run(path, "rev-parse", git.KeepRefPrefix+commit) != commit || run(path, "rev-parse", git.KeepRefPrefix+newPin) != newPin {
 		t.Fatal("missing object suppressed new protection or released an old keep")
 	}
+	// Legacy manual registration supplies no path. Only add existing objects
+	// inside this tenant's volume; a missing quarantine proposal is normal.
+	foreign := filepath.Join(root, "foreign", "cart")
+	run(root, "clone", "--bare", path, foreign)
+	if err := keeper.ProtectLegacy(t.Context(), testTenant, []string{commit, strings.Repeat("f", 40)}); err != nil {
+		t.Fatal(err)
+	}
+	if run(other, "rev-parse", git.KeepRefPrefix+commit) != commit || run(path, "rev-parse", git.KeepRefPrefix+newPin) != newPin ||
+		run(foreign, "for-each-ref", git.KeepRefPrefix) != "" {
+		t.Fatal("legacy protection removed refs or escaped its tenant")
+	}
 }
 
 // fakeExecutor is a scripted native Git boundary keyed by repository directory.

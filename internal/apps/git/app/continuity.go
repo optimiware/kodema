@@ -131,6 +131,11 @@ func (s *Server) hold(q api.GitObservationRequest) error {
 	s.receiveMutex.Lock()
 	defer s.receiveMutex.Unlock()
 	prefix := "pin-"
+	// Even a reader must not reacquire a same-OID keep while an old
+	// worker's native delete can still succeed with that OID as its CAS.
+	if _, err := os.Lstat(filepath.Join(s.guardDir(q.Repository), "prune")); !os.IsNotExist(err) {
+		return fault.New(fault.DependencyUnavailable, "repository prune in progress")
+	}
 	if q.FenceReceives {
 		busy, err := s.hasGuard(q.Repository, true)
 		if err != nil || busy || len(s.activeReceives[q.Repository]) != 0 {
@@ -139,14 +144,18 @@ func (s *Server) hold(q api.GitObservationRequest) error {
 		prefix = "decision-"
 	}
 	delete(s.scans, q.Repository)
-	dir := s.guardDir(q.Repository)
+	return s.installGuard(q.Repository, prefix+guardName(q.GitRepository, q.GuardID))
+}
+
+func (s *Server) installGuard(repository, name string) error {
+	dir := s.guardDir(repository)
 	if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
 		return err
 	}
 	if err := syncGuardDir(s.journalDirectory); err != nil {
 		return err
 	}
-	if err := os.Mkdir(filepath.Join(dir, prefix+guardName(q.GitRepository, q.GuardID)), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, name), 0700); err != nil {
 		return err
 	}
 	return syncGuardDir(dir)
@@ -279,12 +288,10 @@ func (s *Server) KeepGit(ctx context.Context, q api.GitKeepRequest) error {
 	valid := q.Operation == api.GitApplyScan && q.Commits != nil && s.scans[q.Repository] == ticket
 	if valid {
 		delete(s.scans, q.Repository)
-		s.applying[q.Repository] = true
-		defer func() {
-			s.receiveMutex.Lock()
-			delete(s.applying, q.Repository)
+		if err := s.installGuard(q.Repository, "prune"); err != nil {
 			s.receiveMutex.Unlock()
-		}()
+			return err
+		}
 	}
 	s.receiveMutex.Unlock()
 	if !valid {
@@ -294,5 +301,20 @@ func (s *Server) KeepGit(ctx context.Context, q api.GitKeepRequest) error {
 	if err != nil {
 		return err
 	}
-	return keeper.KeepEvidence(ctx, s.tenant, q.Repository, *q.Commits, q.Attempts)
+	if q.AddOnly {
+		err = keeper.ProtectEvidence(ctx, s.tenant, q.Repository, *q.Commits, q.Attempts)
+	} else {
+		err = keeper.KeepEvidence(ctx, s.tenant, q.Repository, *q.Commits, q.Attempts)
+	}
+	if errors.Is(err, git.ErrUncertain) {
+		return err
+	}
+	// No defer: a panic or process loss conservatively preserves ownership.
+	s.receiveMutex.Lock()
+	defer s.receiveMutex.Unlock()
+	dir := s.guardDir(q.Repository)
+	if removeErr := os.Remove(filepath.Join(dir, "prune")); removeErr != nil {
+		return errors.Join(err, removeErr)
+	}
+	return errors.Join(err, syncGuardDir(dir))
 }

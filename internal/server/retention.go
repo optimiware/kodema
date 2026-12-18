@@ -57,12 +57,23 @@ type retentionScopeReader interface {
 // loop never invents a window of its own.
 type retainedCommitReader interface {
 	GitRepositories(context.Context, installation.RetentionScope) ([]api.GitRepository, error)
-	RetainedGit(context.Context, installation.RetentionScope, []api.GitRepository, time.Time) (map[api.GitRepository]retention.GitPins, error)
+	RetainedGit(context.Context, installation.RetentionScope, []api.GitRepository, time.Time) (*retention.GitProject, error)
 }
 
 // retainedCommitKeeper reconciles only a complete, scoped scan.
 type retainedCommitKeeper interface {
 	KeepGit(context.Context, api.GitKeepRequest) error
+}
+
+type legacyProtector interface {
+	ProtectLegacy(context.Context, string, []string) error
+}
+
+func protectLegacy(ctx context.Context, k retainedCommitKeeper, tenant string, oids []string) error {
+	if mounted, ok := k.(legacyProtector); ok {
+		return mounted.ProtectLegacy(ctx, tenant, oids)
+	}
+	return fault.New(fault.DependencyUnavailable, "unmapped Git evidence requires reconciliation")
 }
 
 // Routing is static for the lifetime of the process. A worker outage,
@@ -77,6 +88,13 @@ func (k tenantKeepers) KeepGit(ctx context.Context, q api.GitKeepRequest) error 
 		return k.companion.KeepGit(ctx, q)
 	}
 	return k.mounted.KeepGit(ctx, q)
+}
+
+func (k tenantKeepers) ProtectLegacy(ctx context.Context, tenant string, oids []string) error {
+	if slices.Contains(k.tenants, tenant) {
+		return protectLegacy(ctx, k.companion, tenant, oids)
+	}
+	return protectLegacy(ctx, k.mounted, tenant, oids)
 }
 
 // controllerRetentionScopes derives the sweep scope set from the cross-scope
@@ -126,17 +144,17 @@ func (source controllerRetentionScopes) scopes(ctx context.Context) ([]installat
 			add(string(project.TenantID), string(project.ProjectID))
 		}
 	}
-	tables := []string{"executions"}
+	queries := []store.ControllerScan{{Table: "executions"}}
 	if source.scanner != nil {
 		// Discover tenants outside a static installation list via the
 		// controller's existing event grant; events never supply Git truth.
-		tables = append(tables, "events")
+		queries = append(queries,
+			store.ControllerScan{Table: "events", Equals: map[string]any{"type": "thread.created"}},
+			store.ControllerScan{Table: "events", Equals: map[string]any{"type": "resource.verified", "report_type": "git.ref.updated", "source_kind": "service"}})
 	}
-	for _, table := range tables {
-		query := store.ControllerScan{Table: table, OrderBy: []store.Order{{Column: "id"}}, Limit: retentionScopePage}
-		if table == "events" {
-			query.Equals = map[string]any{"type": "thread.created"}
-		}
+	for _, query := range queries {
+		query.OrderBy = []store.Order{{Column: "id"}}
+		query.Limit = retentionScopePage
 		for {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -293,7 +311,10 @@ func (loop *retentionLoop) reconcileKeepRefs(ctx context.Context, scopes []insta
 	if loop.commits == nil || loop.keepRefs == nil {
 		return nil
 	}
-	var pending []api.GitKeepRequest
+	var tickets []api.GitKeepRequest
+	inventory := make(map[installation.RetentionScope][]api.GitRepository)
+	projects := make(map[string][]*retention.GitProject)
+	legacy := make(map[string][]string)
 	seen := make(map[[2]string]api.GitRepository)
 	failed := make(map[string]bool)
 	var failures []error
@@ -309,7 +330,7 @@ func (loop *retentionLoop) reconcileKeepRefs(ctx context.Context, scopes []insta
 			failures = append(failures, fmt.Errorf("retained commits in %s/%s: %w", scope.TenantID, scope.ProjectID, err))
 			continue
 		}
-		var tickets []api.GitKeepRequest
+		inventory[scope] = repos
 		for _, repo := range repos {
 			key := [2]string{repo.TenantID, repo.Repository}
 			prev, exists := seen[key]
@@ -331,31 +352,63 @@ func (loop *retentionLoop) reconcileKeepRefs(ctx context.Context, scopes []insta
 			}
 			tickets = append(tickets, q)
 		}
+	}
+	// Acquire every ticket before reading any snapshot: a project's
+	// script mount may refer to an owner encountered later in the list.
+	for scope, repos := range inventory {
 		// Even a project with zero current bindings can still own a
 		// historical path. Never prune that volume on behalf of its new owner.
 		sets, err := loop.commits.RetainedGit(ctx, scope, repos, now)
-		if err != nil || len(sets) != len(repos) {
+		if err != nil || sets == nil || sets.Scope != scope || len(sets.Repositories) != len(repos) {
 			failed[scope.TenantID] = true
 			failures = append(failures, fault.Wrap(fault.DependencyUnavailable, "incomplete retained Git inventory", err))
 			continue
 		}
-		for _, q := range tickets {
-			pins := sets[q.GitRepository]
-			commits := pins.Required
-			if commits == nil {
-				failed[scope.TenantID] = true
-				failures = append(failures, fault.New(fault.DependencyUnavailable, "missing retention set"))
-				break
+		projects[scope.TenantID] = append(projects[scope.TenantID], sets)
+		if sets.UnmappedReport {
+			failures = append(failures, fault.New(fault.DependencyUnavailable, "applied Git evidence requires ownership reconciliation"))
+		}
+		if len(sets.Unmapped) > 0 {
+			legacy[scope.TenantID] = append(legacy[scope.TenantID], sets.Unmapped...)
+		}
+	}
+	all := make(map[api.GitRepository]retention.GitPins)
+	for tenant, group := range projects {
+		if err := retention.ResolveScripts(tenant, group); err != nil {
+			failed[tenant] = true
+			failures = append(failures, err)
+			continue
+		}
+		for _, p := range group {
+			for repo, pins := range p.Repositories {
+				all[repo] = pins
 			}
-			slices.Sort(commits)
-			commits = slices.Compact(commits)
-			q.Operation, q.Commits, q.Attempts = api.GitApplyScan, &commits, pins.Attempts
-			if !q.Valid() {
-				failed[scope.TenantID] = true
-				failures = append(failures, fault.New(fault.DependencyUnavailable, "invalid retention set"))
-				break
-			}
-			pending = append(pending, q)
+		}
+	}
+	var pending []api.GitKeepRequest
+	for _, q := range tickets {
+		pins := all[q.GitRepository]
+		commits := pins.Required
+		if commits == nil {
+			failed[q.TenantID] = true
+			failures = append(failures, fault.New(fault.DependencyUnavailable, "missing retention set"))
+			continue
+		}
+		slices.Sort(commits)
+		commits = slices.Compact(commits)
+		q.Operation, q.Commits, q.Attempts = api.GitApplyScan, &commits, pins.Attempts
+		q.AddOnly = len(legacy[q.TenantID]) > 0
+		if !q.Valid() {
+			failed[q.TenantID] = true
+			failures = append(failures, fault.New(fault.DependencyUnavailable, "invalid retention set"))
+			continue
+		}
+		pending = append(pending, q)
+	}
+	for tenant, oids := range legacy {
+		slices.Sort(oids)
+		if err := protectLegacy(ctx, loop.keepRefs, tenant, slices.Compact(oids)); err != nil {
+			failures = append(failures, err)
 		}
 	}
 	for _, q := range pending {

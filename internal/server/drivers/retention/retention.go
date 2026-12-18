@@ -37,6 +37,16 @@ type RetentionStore struct {
 	store *postgres.Store
 }
 
+// A report is durable, but its event payload can be caller-supplied. Keep
+// its exact verified subject available for as long as the report survives.
+const linkedGitReport = `EXISTS (
+	SELECT 1 FROM events e
+	WHERE e.tenant_id=v.tenant_id AND e.project_id=v.project_id
+	  AND e.type='resource.verified' AND e.report_type='git.ref.updated'
+	  AND e.source_kind='service' AND e.source_principal=v.service_id
+	  AND e.subject_id=v.resource_id AND e.causation_id=v.id
+)`
+
 // NewRetentionStore builds the retention adapter over one role pool. The pool
 // is normally the runtime role, so the same least-privilege session that serves
 // requests also proves the retention delete.
@@ -47,8 +57,8 @@ func NewRetentionStore(db postgres.DB) *RetentionStore {
 var _ installation.RetentionStore = (*RetentionStore)(nil)
 
 // Candidates returns the rows of class in scope older than before. The evidence
-// family reports an active reference when the row names an execution that is
-// still queued or running; terminal executions do not extend the deadline.
+// family reports an active reference for a queued/running execution or
+// durable accepted Git report, even if the linked execution has ended.
 // Tenant-wide audit rows (project_id NULL) are reached by a tenant scope.
 func (adapter *RetentionStore) Candidates(ctx context.Context, scope installation.RetentionScope, class installation.RetentionClass, before time.Time) ([]installation.RetentionCandidate, error) {
 	if ctx == nil {
@@ -76,7 +86,7 @@ func (adapter *RetentionStore) Candidates(ctx context.Context, scope installatio
 			             AND e.project_id = v.project_id
 			             AND e.id = v.execution_id
 			             AND e.state IN ('queued', 'running')
-			       )
+			       ) OR `+linkedGitReport+`
 			FROM verifications v
 			WHERE v.tenant_id = $1 AND v.project_id = $2 AND v.created_at < $3
 			ORDER BY v.created_at, v.id`,
@@ -169,7 +179,7 @@ func (adapter *RetentionStore) Delete(ctx context.Context, scope installation.Re
 				        AND e.project_id = v.project_id
 				        AND e.id = v.execution_id
 				        AND e.state IN ('queued', 'running')
-				  )`,
+				  ) AND NOT ` + linkedGitReport,
 			Args: []any{candidate.ID, string(typed.TenantID), string(typed.ProjectID), candidate.CreatedAt, before},
 		}
 	case installation.RetentionAudit:
@@ -233,6 +243,13 @@ func (adapter *RetentionStore) Delete(ctx context.Context, scope installation.Re
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if class == installation.RetentionEvidence {
+		// Report ingress also locks this row. Wait first, then take the
+		// DELETE's fresh snapshot so a just-committed report is visible.
+		if _, err := tx.Exec(ctx, store.Statement{SQL: `SELECT id FROM verifications WHERE id=$1 AND tenant_id=$2 AND project_id=$3 FOR UPDATE`, Args: statement.Args[:3]}); err != nil {
+			return false, err
+		}
+	}
 	result, err := tx.Exec(ctx, statement)
 	if err != nil {
 		return false, err
@@ -270,12 +287,26 @@ func (adapter *RetentionStore) RetainedCommits(ctx context.Context, scope instal
 	if err != nil {
 		return nil, err
 	}
-	for _, pins := range sets {
+	for _, pins := range sets.Repositories {
 		for _, oid := range pins.Required {
 			if !seen[oid] {
 				seen[oid] = true
 				commits = append(commits, oid)
 			}
+		}
+	}
+	for _, oids := range sets.Scripts {
+		for _, oid := range oids {
+			if !seen[oid] {
+				seen[oid] = true
+				commits = append(commits, oid)
+			}
+		}
+	}
+	for _, oid := range sets.Unmapped {
+		if !seen[oid] {
+			seen[oid] = true
+			commits = append(commits, oid)
 		}
 	}
 	policy := installation.RetentionPolicy{}

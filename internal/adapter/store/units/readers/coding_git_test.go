@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/optimiware/kodema/api"
 	identitystore "github.com/optimiware/kodema/internal/adapter/store/units/identity"
@@ -29,6 +30,17 @@ type liveCodingGit struct {
 type changingGrantScanner struct {
 	store.Scanner
 	change func()
+}
+
+type confirmingStore struct {
+	store.Executor
+	after func()
+}
+
+func (s confirmingStore) Execute(ctx context.Context, scope tenancy.Scope, u store.Unit) (store.UnitResult, error) {
+	res, err := s.Executor.Execute(ctx, scope, u)
+	s.after()
+	return res, err
 }
 
 func (r changingGrantScanner) Query(ctx context.Context, scope tenancy.Scope, q store.ScanQuery) (store.QueryPage, error) {
@@ -205,5 +217,59 @@ func TestCodingGitChecksSelectedRowAndCurrentPrincipalBeforeLiveAccess(t *testin
 	refuse(req)
 	if live.calls != calls {
 		t.Fatal("torn grant reached Git")
+	}
+}
+
+func TestCodingGitRechecksBeforeDisclosingRefusals(t *testing.T) {
+	for _, kind := range []fault.Class{fault.NotFound, fault.VersionConflict, fault.DependencyUnavailable} {
+		t.Run(string(kind), func(t *testing.T) {
+			db := newStore()
+			scope := testScope()
+			seedGitBindingWithMetadata(t, db, scope, "binding", "git-cart", "git", []string{"git.read"}, []string{}, map[string]string{"repository": "shop/cart"})
+			seedService(t, db, scope, "git", 1, []tenancy.Role{}, nil)
+			seedMembership(t, db, scope, "member", "alice", 1, tenancy.RoleEngineer)
+			binding, err := db.Read(t.Context(), scope, "resource_bindings", "binding")
+			if err != nil {
+				t.Fatal(err)
+			}
+			principals, err := identitystore.New(identitystore.Config{Executor: db, Scanner: db, Clock: serviceClock{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := observation.Request{Scope: scope, ThreadID: "t1", Actor: identity.Principal{ID: "alice", Scope: scope, Kind: identity.KindHuman, Enabled: true},
+				First: &observation.FirstBinding{Binding: binding, TargetRef: "refs/heads/main"}}
+			now := testNow
+			live := &liveCodingGit{service: "git", err: fault.New(kind, "protected Git result")}
+			g := readers.CodingGit{DB: db, Scanner: db, Principals: principals, Now: func() time.Time { return now }, Live: live}
+			decide := func(observation.GitObservation) (observation.Outcome, error) {
+				t.Fatal("refusal reached decision")
+				return observation.Uncertain, nil
+			}
+			if err := g.WithObservation(t.Context(), req, decide); err != live.err {
+				t.Fatalf("authorized refusal: %v", err)
+			}
+			req.Actor = req.Actor.WithVerifiedExpiry(now.Add(time.Second))
+			confirmations := 0
+			g.DB = confirmingStore{db, func() {
+				confirmations++
+				if confirmations == 2 {
+					now = now.Add(time.Second)
+				}
+			}}
+			if err := g.WithObservation(t.Context(), req, decide); !isClass(err, fault.Forbidden) || live.calls != 2 {
+				t.Fatalf("expired during confirmation: %v", err)
+			}
+			g.DB = db
+			req.Actor = req.Actor.WithVerifiedExpiry(time.Time{})
+			live.during = func() {
+				_, err := db.Execute(t.Context(), scope, store.Unit{Writes: []store.Write{{Table: "memberships", ID: "member", ExpectVersion: 1, Delete: true}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := g.WithObservation(t.Context(), req, decide); err == nil || err == live.err || strings.Contains(err.Error(), "protected Git result") || live.finishes != 3 {
+				t.Fatalf("revoked actor learned worker outcome: %v", err)
+			}
+		})
 	}
 }

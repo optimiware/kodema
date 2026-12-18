@@ -4,6 +4,8 @@ package native_test
 
 import (
 	"context"
+	"net/http"
+	"strings"
 	"sync"
 	"testing"
 
@@ -73,6 +75,31 @@ func TestNonFastForwardPushIsRefusedAndDoesNotMoveTheRef(t *testing.T) {
 	}
 	if got := harness.RemoteRef(t, nativefix.Repository, git.KeepRefPrefix+winnerCommit); got != winnerCommit {
 		t.Fatalf("winner lost protection: %s", got)
+	}
+}
+
+func TestMalformedReceiveDoesNotStrandLaterPush(t *testing.T) {
+	h := newHarness(t, nativefix.Options{})
+	dir, _ := seedMain(t, h)
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.BaseURL+"/"+nativefix.Repository+".git/git-receive-pack", strings.NewReader("zzzz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+	r.SetBasicAuth("kodema", nativefix.ExecutionToken)
+	response, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusBadGateway {
+		t.Fatalf("malformed CGI exit: %d", response.StatusCode)
+	}
+	next := h.Commit(t, dir, "after-malformed-receive")
+	stderr, code := h.Push(t, dir, nativefix.ExecutionToken, "origin", "HEAD:refs/heads/main")
+	requireSuccess(t, stderr, code)
+	if h.RemoteRef(t, nativefix.Repository, "refs/heads/main") != next {
+		t.Fatal("subsequent push lost")
 	}
 }
 

@@ -140,6 +140,9 @@ type GitKeepRequest struct {
 	// Attempts can name a proposed object that never left quarantine.
 	// They are never proof of publication or required checkout objects.
 	Attempts []string `json:"attempts,omitempty"`
+	// AddOnly protects available objects without pruning on ambiguous
+	// historical ownership elsewhere on this tenant volume.
+	AddOnly bool `json:"add_only,omitempty"`
 }
 
 func (r GitKeepRequest) Valid() bool {
@@ -148,7 +151,7 @@ func (r GitKeepRequest) Valid() bool {
 	}
 	switch r.Operation {
 	case GitFinishObservation, GitBeginScan:
-		return r.Commits == nil && len(r.Attempts) == 0
+		return r.Commits == nil && len(r.Attempts) == 0 && !r.AddOnly
 	case GitApplyScan:
 		if r.Commits != nil && *r.Commits != nil && len(*r.Commits)+len(r.Attempts) <= MaxGitKeepRefs {
 			for _, oid := range slices.Concat(*r.Commits, r.Attempts) {

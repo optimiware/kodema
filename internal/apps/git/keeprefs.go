@@ -73,7 +73,7 @@ func NewKeepRefStore(storage Storage, executor CommandExecutor) (*KeepRefStore, 
 // managed ref. Running it with the same set is idempotent: an already-correct
 // ref is not written again.
 func (store *KeepRefStore) KeepRefs(ctx context.Context, tenant id.TenantID, repository string, retained []string) (KeepRefsResult, error) {
-	return store.reconcile(ctx, tenant, repository, retained, false)
+	return store.reconcile(ctx, tenant, repository, retained, false, true)
 }
 
 // KeepScoped reconciles only a complete per-repository scan. Unlike the
@@ -87,6 +87,16 @@ func (store *KeepRefStore) KeepScoped(ctx context.Context, tenant id.TenantID, r
 // an attempt: an object missing from storage after quarantine is expected.
 // Uncertain reads still veto deletion of any existing keep.
 func (store *KeepRefStore) KeepEvidence(ctx context.Context, tenant id.TenantID, repository string, required, attempts []string) error {
+	return store.keepEvidence(ctx, tenant, repository, required, attempts, true)
+}
+
+// ProtectEvidence is deliberately non-destructive, including for an empty
+// or partially mapped legacy set.
+func (store *KeepRefStore) ProtectEvidence(ctx context.Context, tenant id.TenantID, repository string, required, attempts []string) error {
+	return store.keepEvidence(ctx, tenant, repository, required, attempts, false)
+}
+
+func (store *KeepRefStore) keepEvidence(ctx context.Context, tenant id.TenantID, repository string, required, attempts []string, prune bool) error {
 	if required == nil || len(required)+len(attempts) > MaxKeepRefs {
 		return fmt.Errorf("incomplete retained set")
 	}
@@ -95,11 +105,11 @@ func (store *KeepRefStore) KeepEvidence(ctx context.Context, tenant id.TenantID,
 			return fmt.Errorf("invalid retained commit")
 		}
 	}
-	_, err := store.reconcile(ctx, tenant, repository, required, true, attempts...)
+	_, err := store.reconcile(ctx, tenant, repository, required, true, prune, attempts...)
 	return err
 }
 
-func (store *KeepRefStore) reconcile(ctx context.Context, tenant id.TenantID, repository string, retained []string, scoped bool, attempts ...string) (KeepRefsResult, error) {
+func (store *KeepRefStore) reconcile(ctx context.Context, tenant id.TenantID, repository string, retained []string, scoped, prune bool, attempts ...string) (KeepRefsResult, error) {
 	if ctx == nil {
 		return KeepRefsResult{}, fmt.Errorf("keep ref sweep requires a context")
 	}
@@ -200,7 +210,7 @@ func (store *KeepRefStore) reconcile(ctx context.Context, tenant id.TenantID, re
 			incomplete = err
 		}
 	}
-	if incomplete != nil {
+	if incomplete != nil || !prune {
 		return result, incomplete
 	}
 	for ref, commit := range existing {
@@ -290,6 +300,9 @@ func (store *KeepRefStore) updateRef(ctx context.Context, path string, scoped bo
 		Args: append(prefix, args...),
 	})
 	if err != nil {
+		if scoped && args[0] == "-d" {
+			return errors.Join(ErrUncertain, err)
+		}
 		return err
 	}
 	if result.ExitCode != 0 {
@@ -422,6 +435,24 @@ func (store *KeepRefStore) observe(ctx context.Context, tenant id.TenantID, q ap
 		return zero, err
 	}
 	result.Found = result.Commit != ""
+	if q.FenceReceives && !result.Found {
+		// for-each-ref omits dangling symbolic children. Have Git itself
+		// prepare the exact creation, then abort without publishing any ref.
+		// Both inputs have already passed strict ref/OID validation.
+		commit := q.CheckoutCommit
+		if commit == "" {
+			commit = result.TargetCommit
+		}
+		if !validCommitID(commit) {
+			return zero, fault.New(fault.DependencyUnavailable, "unconfirmed checkout")
+		}
+		probe, err := store.executor.Run(ctx, Command{Name: "git",
+			Args:  []string{"--no-replace-objects", "--git-dir", path, "update-ref", "--no-deref", "--stdin"},
+			Stdin: "start\ncreate " + q.Ref + " " + commit + "\nprepare\nabort\n"})
+		if err != nil || probe.ExitCode != 0 || string(probe.Stdout) != "start: ok\nprepare: ok\nabort: ok\n" {
+			return zero, fault.New(fault.DependencyUnavailable, "work ref creation could not be confirmed")
+		}
+	}
 	seen := make(map[string]bool)
 	for _, oid := range []string{q.BaseCommit, q.CheckoutCommit, result.TargetCommit, result.Commit} {
 		if oid == "" || seen[oid] {

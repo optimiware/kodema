@@ -125,7 +125,6 @@ type Server struct {
 	// receive-pack may still apply it.
 	receiveMutex   sync.Mutex
 	activeReceives map[string]map[string]bool
-	applying       map[string]bool
 	// A scan ticket is valid only on this worker and until the next pin or
 	// receive. Durable guards live alongside the journal, not in this map.
 	scans          map[string]api.GitKeepResult
@@ -365,7 +364,6 @@ func newServer(ctx context.Context, config Config) (*Server, error) {
 		provisionLocks:     make(map[string]*sync.Mutex),
 		dynamicReady:       make(map[string]bool),
 		activeReceives:     make(map[string]map[string]bool),
-		applying:           make(map[string]bool),
 		scans:              make(map[string]api.GitKeepResult),
 		transport:          config.Transport,
 		credentialFile:     config.CredentialFile,

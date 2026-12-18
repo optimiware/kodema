@@ -337,14 +337,23 @@ release. Investigate sweep failures before scheduling GC, especially for
 legacy evidence whose first keep ref appears only at sweep time. The base and
 published SHA survive through thread purge. Execution WorkOrders, typed push
 provenance, admitted scripts, successful declared producer outputs, surviving
-turns, revision and recovery history (including divergent tips), and approval
-decisions independently extend protection. Git protects available required
-objects first. Unexpired or active verification attempts retain available
+turns, revision and recovery history (including divergent tips), and literal
+approval OIDs independently extend protection. A surviving `resource.verified`
+Git update also keeps its scoped verification row and verified commit pair;
+the report's free-form event data cannot name a commit. Tenant-relative
+scripts retain the SHA in the unique owning repository even when another
+project admitted the mount. This grants no additional access to that project.
+Git protects available required objects first. Unexpired or active verification attempts retain available
 objects too; a denied push whose proposal never left quarantine does not
 prevent a sweep. An orphaned historical binding blocks pruning for its tenant,
 even if another project now registers the old path. Only the next complete
 scan after the last source disappears
-releases the ref; ordinary Git reachability still applies. Retire bindings
+releases the ref; ordinary Git reachability still applies. For surviving
+verification evidence without a provable original path (including manual
+bindings without repository metadata), the mounted keeper can only add
+protection for matching local objects in the same tenant. Pruning is disabled
+for that volume. Reconcile ambiguous ownership of applied reports before
+maintenance. Retire bindings
 only after draining references: a deleted binding cannot authorize cleanup.
 
 The worker journals pending observations as `guards-<repository digest>/`
@@ -359,8 +368,11 @@ a lost commit acknowledgement) leaves the durable guard in place.
 
 Smart HTTP authenticates and authorizes the repository before `BeginReceive`.
 A `receive-` marker then covers the POST, including fresh effect verification
-in pre-receive and the native ref update. An unconfirmed native exit leaves
-the marker. Restart discards scan tickets but preserves guards; an orphan
+in pre-receive and the native ref update. A normal exit, including rejection
+of a malformed pack, releases the marker once the process group is empty.
+An unconfirmed native exit leaves the marker. A `prune` marker also excludes
+new pins, receives and sweeps while native keep deletes may still run, even
+when the replacement pin would have the same SHA. Restart discards scan tickets but preserves guards; an orphan
 receive blocks pruning, new receives, fenced decisions and refusal based on
 the old tip. Fence the old Control and Git processes **and their descendants**,
 confirm outstanding transactions and native receives stopped, and back up the

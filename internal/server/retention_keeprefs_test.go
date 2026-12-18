@@ -68,7 +68,7 @@ func (r *reassignedRepository) GitRepositories(_ context.Context, scope installa
 		ServiceID: "git", BindingID: "replacement", ResourceID: "git-new", RepositoryBindingVersion: 1}}, nil
 }
 
-func (r *reassignedRepository) RetainedGit(ctx context.Context, scope installation.RetentionScope, repos []api.GitRepository, now time.Time) (map[api.GitRepository]retention.GitPins, error) {
+func (r *reassignedRepository) RetainedGit(ctx context.Context, scope installation.RetentionScope, repos []api.GitRepository, now time.Time) (*retention.GitProject, error) {
 	if scope.ProjectID == "old" && len(repos) == 0 {
 		return nil, errors.New("historical pins without binding")
 	}
@@ -93,7 +93,7 @@ func (reader *keepRefsTestCommits) GitRepositories(_ context.Context, scope inst
 	}}, nil
 }
 
-func (reader *keepRefsTestCommits) RetainedGit(_ context.Context, scope installation.RetentionScope, repos []api.GitRepository, _ time.Time) (map[api.GitRepository]retention.GitPins, error) {
+func (reader *keepRefsTestCommits) RetainedGit(_ context.Context, scope installation.RetentionScope, repos []api.GitRepository, _ time.Time) (*retention.GitProject, error) {
 	reader.mu.Lock()
 	defer reader.mu.Unlock()
 	key := scope.TenantID + "/" + scope.ProjectID
@@ -101,7 +101,7 @@ func (reader *keepRefsTestCommits) RetainedGit(_ context.Context, scope installa
 	if err := reader.errs[key]; err != nil {
 		return nil, err
 	}
-	return map[api.GitRepository]retention.GitPins{repos[0]: {Required: append([]string{}, reader.byScope[key]...)}}, nil
+	return &retention.GitProject{Scope: scope, Repositories: map[api.GitRepository]retention.GitPins{repos[0]: {Required: append([]string{}, reader.byScope[key]...)}}}, nil
 }
 
 type keepRefsTestKeeper struct {
@@ -138,6 +138,44 @@ func TestMixedGitRetentionNeverFallsBackOnOutage(t *testing.T) {
 	}
 	if !reflect.DeepEqual(viaWorker, []string{"north"}) || !reflect.DeepEqual(viaMount, []string{"south"}) {
 		t.Fatalf("worker=%v mount=%v", viaWorker, viaMount)
+	}
+}
+
+type legacyRetentionSource struct{ keepRefsTestCommits }
+
+func (s *legacyRetentionSource) RetainedGit(ctx context.Context, scope installation.RetentionScope, repos []api.GitRepository, now time.Time) (*retention.GitProject, error) {
+	p, err := s.keepRefsTestCommits.RetainedGit(ctx, scope, repos, now)
+	if scope.TenantID == "north" {
+		p.Unmapped = []string{strings.Repeat("1", 40)}
+	}
+	return p, err
+}
+
+type legacyRetentionSink struct {
+	addOnly map[string]bool
+	legacy  map[string][]string
+}
+
+func (s *legacyRetentionSink) KeepGit(_ context.Context, q api.GitKeepRequest) error {
+	if q.Operation == api.GitApplyScan {
+		s.addOnly[q.TenantID] = q.AddOnly
+	}
+	return nil
+}
+func (s *legacyRetentionSink) ProtectLegacy(_ context.Context, tenant string, oids []string) error {
+	s.legacy[tenant] = oids
+	return nil
+}
+
+func TestUnmappedEvidenceDisablesPruneOnlyForItsOwnVolume(t *testing.T) {
+	sink := &legacyRetentionSink{addOnly: map[string]bool{}, legacy: map[string][]string{}}
+	loop := retentionLoop{commits: &legacyRetentionSource{}, keepRefs: sink}
+	err := loop.reconcileKeepRefs(t.Context(), []installation.RetentionScope{
+		{TenantID: "north", ProjectID: "shop"}, {TenantID: "south", ProjectID: "shop"},
+	}, time.Now())
+	if err != nil || !reflect.DeepEqual(sink.addOnly, map[string]bool{"north": true, "south": false}) ||
+		!reflect.DeepEqual(sink.legacy, map[string][]string{"north": {strings.Repeat("1", 40)}}) {
+		t.Fatalf("legacy protection scope: %+v %v", sink, err)
 	}
 }
 

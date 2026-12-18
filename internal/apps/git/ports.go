@@ -9,8 +9,9 @@ import (
 
 // Command is one native Git command. It never carries a credential.
 type Command struct {
-	Name string   `json:"name"`
-	Args []string `json:"args,omitempty"`
+	Name  string   `json:"name"`
+	Args  []string `json:"args,omitempty"`
+	Stdin string   `json:"-"` // internally constructed update-ref transaction
 }
 
 // CommandResult is one native command outcome.

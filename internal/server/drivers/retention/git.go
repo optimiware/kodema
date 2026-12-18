@@ -92,12 +92,28 @@ WHERE tenant_id=$1 AND project_id=$2 AND source_kind='shell'
   AND type IN ('thread.revision.published','thread.revision.adopted','thread.revision.reset')
 UNION ALL
 SELECT 'approval',resource_id,subject::text,'' FROM approval_decisions
-WHERE tenant_id=$1 AND project_id=$2 AND operation='git.ref.update'
+WHERE tenant_id=$1 AND project_id=$2 AND operation='git.ref.update' AND resource_id IS NOT NULL
 UNION ALL
-SELECT DISTINCT 'attempt',v.resource_id,v.service_id,f->>'value'
-FROM verifications v, jsonb_array_elements(v.subject->'fields') f
+SELECT 'report',e.subject_id,coalesce(b.id,''),coalesce(v.subject::text,'')
+FROM events e
+LEFT JOIN verifications v ON v.tenant_id=e.tenant_id AND v.project_id=e.project_id
+  AND v.id=e.causation_id AND v.service_id=e.source_principal AND v.resource_id=e.subject_id
+  AND v.operation='git.ref.update' AND v.result='approved'
+LEFT JOIN resource_bindings b ON b.tenant_id=v.tenant_id AND b.project_id=v.project_id
+  AND b.resource_id=v.resource_id AND b.service_id=v.service_id AND b.id=v.binding_id
+  AND b.version=e.subject_version AND b.created_at<=v.created_at
+WHERE e.tenant_id=$1 AND e.project_id=$2 AND e.type='resource.verified'
+  AND e.report_type='git.ref.updated' AND e.source_kind='service' AND e.subject_id NOT IN ('admin','git-admin')
+UNION ALL
+SELECT DISTINCT 'attempt',v.resource_id,coalesce(b.id,''),f->>'value'
+FROM verifications v
+LEFT JOIN resource_bindings b ON b.tenant_id=v.tenant_id AND b.project_id=v.project_id
+  AND b.resource_id=v.resource_id AND b.service_id=v.service_id AND b.id=v.binding_id
+  AND b.version=1 AND b.created_at<=v.created_at
+CROSS JOIN LATERAL jsonb_array_elements(v.subject->'fields') f
 WHERE v.tenant_id=$1 AND v.project_id=$2 AND v.operation='git.ref.update'
-  AND f->>'name' IN ('candidate','expected_base')
+  AND v.resource_id NOT IN ('admin','git-admin')
+  AND f->>'name' IN ('candidate','expected_base') AND NOT ` + linkedGitReport + `
   AND (v.created_at >= $3 OR EXISTS (
     SELECT 1 FROM executions e WHERE e.tenant_id=$1 AND e.project_id=$2
       AND e.id=v.execution_id AND e.state IN ('queued','running')))
@@ -107,11 +123,61 @@ type GitPins struct {
 	Required, Attempts []string
 }
 
+// GitProject separates project-authoritative pins from tenant-relative
+// script paths and historical evidence whose original binding is unknown.
+type GitProject struct {
+	Scope          installation.RetentionScope
+	Repositories   map[api.GitRepository]GitPins
+	Scripts        map[string][]string
+	Unmapped       []string
+	UnmappedReport bool
+}
+
+// ResolveScripts joins only tenant-relative script paths, after each project
+// was independently scanned under its own runtime scope. It never changes a
+// resource's owner or lends the consuming project the owner's read grant.
+func ResolveScripts(tenant string, projects []*GitProject) error {
+	owners := make(map[string]*GitProject)
+	byPath := make(map[string]api.GitRepository)
+	for _, p := range projects {
+		if p == nil || p.Scope.TenantID != tenant || p.Scope.ProjectID == "" {
+			return invalidInventory()
+		}
+		for r := range p.Repositories {
+			if r.TenantID != tenant || r.ProjectID != p.Scope.ProjectID || owners[r.Repository] != nil {
+				return invalidInventory()
+			}
+			owners[r.Repository], byPath[r.Repository] = p, r
+		}
+	}
+	for _, p := range projects {
+		for path, oids := range p.Scripts {
+			owner, r := owners[path], byPath[path]
+			if owner == nil {
+				return invalidInventory()
+			}
+			pins := owner.Repositories[r]
+			pins.Required = append(pins.Required, oids...)
+			slices.Sort(pins.Required)
+			pins.Required = slices.Compact(pins.Required)
+			pins.Attempts = slices.DeleteFunc(pins.Attempts, func(oid string) bool { _, ok := slices.BinarySearch(pins.Required, oid); return ok })
+			if len(pins.Required)+len(pins.Attempts) > api.MaxGitKeepRefs {
+				return invalidInventory()
+			}
+			owner.Repositories[r] = pins
+		}
+	}
+	return nil
+}
+
 type gitInventory struct {
-	byResource map[string]api.GitRepository
-	byPath     map[string]api.GitRepository
-	bindings   map[string]api.GitRepository
-	objects    map[api.GitRepository]map[string]bool // true = required
+	byResource     map[string]api.GitRepository
+	byPath         map[string]api.GitRepository
+	bindings       map[string]api.GitRepository
+	objects        map[api.GitRepository]map[string]bool // true = required
+	scripts        map[string]map[string]bool
+	unmapped       map[string]bool
+	unmappedReport bool
 }
 
 func invalidInventory() error {
@@ -120,7 +186,7 @@ func invalidInventory() error {
 
 // RetainedGit must run even for a project with no current bindings. Every
 // historical owner must still resolve to the same resource and physical path.
-func (a *RetentionStore) RetainedGit(ctx context.Context, scope installation.RetentionScope, repos []api.GitRepository, now time.Time) (map[api.GitRepository]GitPins, error) {
+func (a *RetentionStore) RetainedGit(ctx context.Context, scope installation.RetentionScope, repos []api.GitRepository, now time.Time) (*GitProject, error) {
 	if ctx == nil || now.IsZero() {
 		return nil, fault.New(fault.InvalidInput, "invalid retained Git query")
 	}
@@ -133,6 +199,8 @@ func (a *RetentionStore) RetainedGit(ctx context.Context, scope installation.Ret
 		byPath:     make(map[string]api.GitRepository),
 		bindings:   make(map[string]api.GitRepository),
 		objects:    make(map[api.GitRepository]map[string]bool),
+		scripts:    make(map[string]map[string]bool),
+		unmapped:   make(map[string]bool),
 	}
 	for _, r := range repos {
 		if !r.Valid() || r.TenantID != scope.TenantID || r.ProjectID != scope.ProjectID || i.byPath[r.Repository].BindingID != "" || i.byResource[r.ResourceID].BindingID != "" {
@@ -176,7 +244,7 @@ func (a *RetentionStore) RetainedGit(ctx context.Context, scope installation.Ret
 	if len(i.bindings) != 0 {
 		return nil, invalidInventory()
 	}
-	result := make(map[api.GitRepository]GitPins, len(repos))
+	result := &GitProject{Scope: scope, Repositories: make(map[api.GitRepository]GitPins, len(repos)), Scripts: make(map[string][]string), UnmappedReport: i.unmappedReport}
 	for r, objects := range i.objects {
 		pins := GitPins{Required: []string{}}
 		for oid, required := range objects {
@@ -188,8 +256,18 @@ func (a *RetentionStore) RetainedGit(ctx context.Context, scope installation.Ret
 		}
 		slices.Sort(pins.Required)
 		slices.Sort(pins.Attempts)
-		result[r] = pins
+		result.Repositories[r] = pins
 	}
+	for path, objects := range i.scripts {
+		for oid := range objects {
+			result.Scripts[path] = append(result.Scripts[path], oid)
+		}
+		slices.Sort(result.Scripts[path])
+	}
+	for oid := range i.unmapped {
+		result.Unmapped = append(result.Unmapped, oid)
+	}
+	slices.Sort(result.Unmapped)
 	return result, nil
 }
 
@@ -210,7 +288,7 @@ func (i gitInventory) keep(r api.GitRepository, required bool, oids ...string) b
 	return len(set) <= api.MaxGitKeepRefs
 }
 
-func (i gitInventory) add(kind, key, body, extra string) bool {
+func (i *gitInventory) add(kind, key, body, extra string) bool {
 	r := i.byResource[key]
 	switch kind {
 	case "binding":
@@ -225,21 +303,51 @@ func (i gitInventory) add(kind, key, body, extra string) bool {
 	case "thread":
 		return r.Repository == body && i.keep(r, true, extra)
 	case "attempt":
-		if r.ServiceID != body || !coding.ValidOID(extra) {
+		if !coding.ValidOID(extra) {
 			return true
 		}
+		// The legacy verification schema lacks a binding version. Unless
+		// this is the original untouched row, the path may have changed.
+		if body == "" || r.BindingID != body {
+			i.unmapped[extra] = true
+			return len(i.unmapped) <= api.MaxGitKeepRefs
+		}
 		return i.keep(r, false, extra)
+	case "report":
+		// e.data may be explicit untrusted bytes. Only the causally linked,
+		// approved verification can name the applied pair.
+		var subject api.Subject
+		if extra == "" || json.Unmarshal([]byte(extra), &subject) != nil {
+			return false
+		}
+		for _, field := range subject.Fields {
+			if field.Kind != "string" || field.Name != "candidate" && field.Name != "expected_base" || !coding.ValidOID(field.Value) {
+				continue
+			}
+			if body == "" || r.BindingID != body {
+				i.unmapped[field.Value] = true
+				i.unmappedReport = true
+				if len(i.unmapped) > api.MaxGitKeepRefs {
+					return false
+				}
+			} else if !i.keep(r, true, field.Value) {
+				return false
+			}
+		}
+		return true
 	case "approval":
 		var subject definition.Subject
 		if json.Unmarshal([]byte(body), &subject) != nil {
 			return false
 		}
 		fields := subject.Fields()
-		candidate, base := fields["candidate"], fields["expected_base"]
-		if candidate.Kind != definition.SubjectLiteral || !coding.ValidOID(candidate.Literal) || base.Kind != definition.SubjectLiteral {
-			return false
+		for _, name := range []string{"candidate", "expected_base"} {
+			value := fields[name]
+			if value.Kind == definition.SubjectLiteral && coding.ValidOID(value.Literal) && !i.keep(r, true, value.Literal) {
+				return false
+			}
 		}
-		return i.keep(r, true, candidate.Literal, nonNullOID(base.Literal))
+		return true
 	case "revision":
 		var change api.RevisionChange
 		if json.Unmarshal([]byte(body), &change) != nil || change.Validate() != nil || change.ThreadID != key || extra != "thread.revision."+change.Kind {
@@ -319,7 +427,20 @@ func (i gitInventory) execution(threadID, body, successes string) bool {
 	for _, a := range doc.Actions {
 		if a.Container != nil {
 			for _, mount := range a.Container.Scripts {
-				if !coding.ValidOID(mount.Commit) || !i.keep(i.byPath[mount.Repository], true, mount.Commit) {
+				if !coding.ValidOID(mount.Commit) || !coding.ValidRepository(mount.Repository) {
+					return false
+				}
+				if r, local := i.byPath[mount.Repository]; local {
+					if !i.keep(r, true, mount.Commit) {
+						return false
+					}
+					continue
+				}
+				if i.scripts[mount.Repository] == nil {
+					i.scripts[mount.Repository] = make(map[string]bool)
+				}
+				i.scripts[mount.Repository][mount.Commit] = true
+				if len(i.scripts[mount.Repository]) > api.MaxGitKeepRefs {
 					return false
 				}
 			}
@@ -355,8 +476,8 @@ func (a *RetentionStore) RetainedRepositoryCommits(ctx context.Context, repo api
 	if err != nil {
 		return nil, err
 	}
-	pins, ok := sets[repo]
-	if !ok {
+	pins, ok := sets.Repositories[repo]
+	if !ok || len(sets.Unmapped) != 0 {
 		return nil, invalidInventory()
 	}
 	return pins.Required, nil

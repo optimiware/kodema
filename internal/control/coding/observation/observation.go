@@ -16,7 +16,18 @@ type FirstBinding struct {
 	TargetRef string
 }
 
+// Source distinguishes a live authenticated caller from a Control-owned
+// reauthorization of a stored principal. Never populate it from wire input.
+type Source uint8
+
+const (
+	Authenticated     Source = iota
+	BoundContinuation        // stored human or project-service initiator
+	ParentSettlement         // internal running parent execution, not a bearer
+)
+
 type Request struct {
+	Source            Source `json:"-"`
 	Scope             tenancy.Scope
 	ThreadID          id.ThreadID
 	Actor             identity.Principal

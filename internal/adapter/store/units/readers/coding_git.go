@@ -74,9 +74,17 @@ func (g *CodingGit) WithObservation(ctx context.Context, req observation.Request
 	if svc.ID != id.PrincipalID(b.EnforcingService) || !svc.Enabled || svc.Kind != identity.KindService || !svc.Scope.Contains(req.Scope) {
 		return fault.New(fault.Forbidden, "Git service unavailable")
 	}
-	locks, err := g.authority(ctx, req.Scope, actor, svc)
+	locks, err := g.authority(ctx, req.Scope, actor, svc, req.Source)
 	if err != nil {
 		return err
+	}
+	if req.Source == observation.ParentSettlement {
+		// Only the still-current parent of this bound writer is eligible
+		// for token-free controller settlement, never a sibling execution.
+		locks = append(locks, store.Lock{Table: "threads", IDs: []string{string(req.ThreadID)},
+			Expect: map[string]any{"writer_execution_id": string(actor.ExecutionID)}},
+			store.Lock{Table: "executions", IDs: []string{string(actor.ExecutionID)},
+				Expect: map[string]any{"thread_id": string(req.ThreadID)}})
 	}
 	confirm := func() error {
 		if expiry := req.Actor.VerifiedExpiry(); !expiry.IsZero() && !expiry.After(g.Now()) {
@@ -95,6 +103,10 @@ func (g *CodingGit) WithObservation(ctx context.Context, req observation.Request
 			unit.Locks = append(unit.Locks, lock)
 		}
 		_, err := g.DB.Execute(ctx, req.Scope, unit)
+		// The unit may have blocked on any of the grant or binding rows.
+		if expiry := req.Actor.VerifiedExpiry(); !expiry.IsZero() && !expiry.After(g.Now()) {
+			return fault.New(fault.Forbidden, "Git read authority expired")
+		}
 		return err
 	}
 	if err := confirm(); err != nil {
@@ -136,13 +148,9 @@ func (g *CodingGit) WithObservation(ctx context.Context, req observation.Request
 			g.CleanupFailure(err)
 		}
 	}()
-	result, err := g.Live.ObserveGit(ctx, q)
-	if err != nil {
-		return err
-	}
-	if !result.Matches(q) {
-		return fault.New(fault.DependencyUnavailable, "unconfirmed Git observation")
-	}
+	result, observationErr := g.Live.ObserveGit(ctx, q)
+	// Even a refusal (missing target, ancestry conflict) can disclose Git
+	// facts. Confirm the original locks before exposing any worker outcome.
 	rechecked, err := g.fence(ctx, req)
 	if err != nil {
 		return err
@@ -152,6 +160,12 @@ func (g *CodingGit) WithObservation(ctx context.Context, req observation.Request
 	}
 	if err := confirm(); err != nil {
 		return err
+	}
+	if observationErr != nil {
+		return observationErr
+	}
+	if !result.Matches(q) {
+		return fault.New(fault.DependencyUnavailable, "unconfirmed Git observation")
 	}
 	if req.First != nil {
 		f.Pin.BaseCommit = result.TargetCommit
@@ -194,14 +208,34 @@ func (g *CodingGit) currentActor(ctx context.Context, req observation.Request) (
 		current.ID != a.ID || current.ExecutionID != a.ExecutionID {
 		return identity.Principal{}, denied
 	}
+	switch req.Source {
+	case observation.Authenticated:
+		if a.Kind != identity.KindHuman && (a.Version == 0 || a.Version != current.Version) {
+			return identity.Principal{}, denied
+		}
+	case observation.BoundContinuation:
+		if req.First != nil || a.Kind == identity.KindExecution || !a.VerifiedExpiry().IsZero() {
+			return identity.Principal{}, denied
+		}
+	case observation.ParentSettlement:
+		if req.First != nil || a.Kind != identity.KindExecution {
+			return identity.Principal{}, denied
+		}
+	default:
+		return identity.Principal{}, denied
+	}
 	return current, nil
 }
 
 // Both presence and absence contribute to the role union. Rebuild it from
 // raw, lockable rows; never forward roles torn across two committed states.
-func (g *CodingGit) authority(ctx context.Context, scope tenancy.Scope, actor, worker identity.Principal) ([]store.Lock, error) {
+func (g *CodingGit) authority(ctx context.Context, scope tenancy.Scope, actor, worker identity.Principal, source observation.Source) ([]store.Lock, error) {
 	denied := fault.New(fault.Forbidden, "Git read refused")
 	var locks []store.Lock
+	var tokenDeadline *store.DeadlineGuard
+	if source == observation.Authenticated && actor.Kind != identity.KindHuman {
+		tokenDeadline = &store.DeadlineGuard{Column: "token_expires_at"}
+	}
 	service := func(p identity.Principal, enforcing bool) error {
 		row, err := g.DB.Read(ctx, scope, "services", string(p.ID))
 		wide := false
@@ -225,8 +259,12 @@ func (g *CodingGit) authority(ctx context.Context, scope tenancy.Scope, actor, w
 		}
 		// The final decision can also guard project-wide binding cardinality.
 		// Do not block registration's service FK while waiting on that fence.
-		locks = append(locks, store.Lock{Table: "services", IDs: []string{string(p.ID)}, TenantWide: wide, ReferenceOnly: true,
-			ExpectVersion: p.Version, Expect: map[string]any{"state": "enabled", "roles": v["roles"], "created_at": v["created_at"]}})
+		lock := store.Lock{Table: "services", IDs: []string{string(p.ID)}, TenantWide: wide, ReferenceOnly: true,
+			ExpectVersion: p.Version, Expect: map[string]any{"state": "enabled", "roles": v["roles"], "created_at": v["created_at"]}}
+		if !enforcing {
+			lock.Deadline = tokenDeadline
+		}
+		locks = append(locks, lock)
 		return nil
 	}
 	if err := service(worker, true); err != nil {
@@ -294,7 +332,7 @@ func (g *CodingGit) authority(ctx context.Context, scope tenancy.Scope, actor, w
 		if err != nil {
 			return nil, err
 		}
-		locks = append(locks, store.Lock{Table: "executions", IDs: []string{string(actor.ExecutionID)}, ExpectVersion: actor.Version,
+		locks = append(locks, store.Lock{Table: "executions", IDs: []string{string(actor.ExecutionID)}, ExpectVersion: actor.Version, Deadline: tokenDeadline,
 			Expect: map[string]any{"state": "running", "principal_id": string(actor.ID)}},
 			store.Lock{Table: "actions", IDs: []string{action}, ExpectVersion: version, Deadline: &store.DeadlineGuard{Column: "deadline"},
 				Expect: map[string]any{"kind": "container", "state": "running", "execution_id": string(actor.ExecutionID)}})

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/optimiware/kodema/internal/apps/git"
@@ -185,6 +186,9 @@ func (backend *HTTPBackend) Serve(ctx context.Context, request git.GitBackendReq
 	defer cmdCancel()
 
 	child := backend.command(cmdCtx, backend.path, "http-backend")
+	if request.NativeRunning != nil {
+		child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
 	// A descendant can keep CGI pipes open after the worker kills the
 	// immediate child. Do not wait forever or treat cancellation as a stop.
 	child.WaitDelay = time.Second
@@ -213,7 +217,11 @@ func (backend *HTTPBackend) Serve(ctx context.Context, request git.GitBackendReq
 	defer stopRead()
 	wait := func() error {
 		err := child.Wait()
-		if err == nil && request.NativeRunning != nil {
+		// A malformed pack can produce a perfectly ordinary nonzero exit.
+		// Confirm the process group is empty as well as reaping its leader;
+		// cancellation, a signal or a surviving descendant is ambiguous.
+		if request.NativeRunning != nil && cmdCtx.Err() == nil && child.ProcessState != nil &&
+			child.ProcessState.Exited() && errors.Is(syscall.Kill(-child.Process.Pid, 0), syscall.ESRCH) {
 			request.NativeRunning(false)
 		}
 		return err

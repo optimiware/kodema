@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,33 @@ import (
 )
 
 type projectBindings struct{ repo api.GitRepository }
+
+// Let the worker lose contact after starting a real compare-and-delete.
+// stdin is held until a second worker attempts to reacquire the same pin.
+type orphanDelete struct {
+	git.CommandExecutor
+	bare, oid string
+	child     *exec.Cmd
+	input     io.WriteCloser
+}
+
+func (d *orphanDelete) Run(ctx context.Context, c git.Command) (git.CommandResult, error) {
+	n := len(c.Args)
+	if n < 3 || c.Args[n-3] != "-d" || c.Args[n-1] != d.oid {
+		return d.CommandExecutor.Run(ctx, c)
+	}
+	d.child = exec.CommandContext(ctx, "git", "--git-dir", d.bare, "update-ref", "--no-deref", "--stdin")
+	d.child.Env = MinimalEnvironment()
+	var err error
+	d.input, err = d.child.StdinPipe()
+	if err != nil {
+		return git.CommandResult{}, err
+	}
+	if err := d.child.Start(); err != nil {
+		return git.CommandResult{}, err
+	}
+	return git.CommandResult{}, io.ErrUnexpectedEOF
+}
 
 type blockedKeepExecutor struct {
 	git.CommandExecutor
@@ -170,6 +198,17 @@ func testCodingGit(t *testing.T, format string) {
 		local("pack-refs", "--all")
 		post(git.RefHeadHTTPPath, q, 409)
 		local("update-ref", "-d", collision)
+	}
+	local("symbolic-ref", q.Ref+"/dangling", "refs/heads/missing")
+	post(git.RefHeadHTTPPath, q, 503)
+	if local("symbolic-ref", q.Ref+"/dangling") != "refs/heads/missing" {
+		t.Fatal("probe changed symbolic child")
+	}
+	local("symbolic-ref", "--delete", q.Ref+"/dangling")
+	observe()
+	finish()
+	if _, err := runHTTPGit(t, bare, "", "show-ref", "--verify", q.Ref); err == nil {
+		t.Fatal("prepare published an unborn branch")
 	}
 	q.FenceReceives = false
 	old := begin()
@@ -325,6 +364,48 @@ func testCodingGit(t *testing.T, format string) {
 	mustHTTPGit(t, cold, "exec-1-token", "fetch", "--no-tags", url, c1)
 	if got := mustHTTPGit(t, cold, "", "rev-parse", "FETCH_HEAD"); got != c1 {
 		t.Fatalf("restored %s, want %s", got, c1)
+	}
+	httpServer.Close()
+	crashed := &orphanDelete{CommandExecutor: s.executor, bare: bare, oid: c1}
+	s.executor = crashed
+	scan = begin()
+	scan.Commits = &[]string{b0}
+	if err := s.KeepGit(t.Context(), scan); !errors.Is(err, git.ErrUncertain) || crashed.child == nil {
+		t.Fatalf("lost delete: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.FenceReceives = false
+	post(git.RefHeadHTTPPath, q, 503)
+	q.FenceReceives = true
+	post(git.RefHeadHTTPPath, q, 503)
+	post(git.KeepRefsHTTPPath, api.GitKeepRequest{GitRepository: repo, Operation: api.GitBeginScan, GuardID: nonce()}, 503)
+	post(git.KeepRefsHTTPPath, scan, 503)
+	if s.beginReceivePack(q.Repository) != nil {
+		t.Fatal("receive entered during orphaned delete")
+	}
+	if _, err := fmt.Fprintf(crashed.input, "delete %s%s %s\n", git.KeepRefPrefix, c1, c1); err != nil {
+		t.Fatal(err)
+	}
+	_ = crashed.input.Close()
+	if err := crashed.child.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runHTTPGit(t, bare, "", "show-ref", "--verify", git.KeepRefPrefix+c1); err == nil {
+		t.Fatal("late delete did not run")
+	}
+	if err := os.Remove(filepath.Join(s.guardDir(q.Repository), "prune")); err != nil {
+		t.Fatal(err)
+	}
+	observe()
+	finish()
+	if local("rev-parse", git.KeepRefPrefix+c1) != c1 {
+		t.Fatal("failed to reacquire after confirmed stop")
 	}
 	scan = begin()
 	scan.Commits = &[]string{}

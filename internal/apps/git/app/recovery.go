@@ -271,7 +271,7 @@ func (server *Server) currentTime() time.Time {
 func (server *Server) beginReceivePack(repository string) func(bool) {
 	server.receiveMutex.Lock()
 	defer server.receiveMutex.Unlock()
-	if fenced, err := server.hasGuard(repository, true); err != nil || fenced || server.applying[repository] {
+	if fenced, err := server.hasGuard(repository, true); err != nil || fenced {
 		return nil
 	}
 	dir := server.guardDir(repository)
