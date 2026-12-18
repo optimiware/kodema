@@ -263,21 +263,62 @@ func (p *schemaProjector) projectStruct(typ reflect.Type) map[string]any {
 		properties["stale_reason"].(map[string]any)["description"] = "Coding reviews: " + strings.Join(staleReasons, ", ") + ". Legacy reviews may carry free-form text."
 	case reflect.TypeFor[ExecutionWorkOrder]():
 		return workOrderSchema(properties, p.projectStruct(reflect.TypeFor[CodingPin]()))
+	case reflect.TypeFor[CodingPin](), reflect.TypeFor[RevisionRepairResult]():
+		applyPinRules(schema)
 	case reflect.TypeFor[ThreadReadResult](), reflect.TypeFor[TurnPinnedContext]():
+		// A legacy partial row can contain a work ref or plan. Any new
+		// coding-only field requires the entire pin, even without base_commit.
+		markers := threadPinFields
+		if typ == reflect.TypeFor[TurnPinnedContext]() {
+			markers = turnPinFields
+		}
+		present := make([]any, 0, len(markers))
+		for _, name := range markers {
+			present = append(present, map[string]any{"required": []string{name}})
+		}
 		pin := p.projectStruct(reflect.TypeFor[CodingPin]())
-		schema["if"] = map[string]any{"required": []string{"base_commit"}}
-		schema["then"] = map[string]any{"required": pin["required"], "properties": pin["properties"]}
+		delete(pin, "additionalProperties") // the enclosing DTO owns its other members
+		schema["if"] = map[string]any{"anyOf": present}
+		schema["then"] = pin
 	}
 	return schema
 }
 
 const runRolloutDescription = "Continuity fields are reserved during rollout. Servers without governed admission return unsupported_capability; never retry by dropping intent or guards."
 
+// applyPinRules describes the discriminators shared by every flat pin.
+// An unborn ref is required at zero and also possible after a rotation at
+// positive revision. JSON Schema cannot compare SHA values; CodingPin.Validate
+// additionally checks the derived checkout and repository object format.
+func applyPinRules(schema map[string]any) {
+	actorKinds := func(kinds ...string) map[string]any {
+		return map[string]any{"properties": map[string]any{"kind": map[string]any{"enum": kinds}}}
+	}
+	schema["if"] = map[string]any{"properties": map[string]any{"work_revision": map[string]any{"const": 0}}}
+	schema["then"] = map[string]any{"properties": map[string]any{
+		"work_ref_unborn": map[string]any{"const": true},
+		"work_commit":     false, "work_origin": false, "work_actor": false, "work_at": false,
+		"work_execution_id": false, "work_action_name": false, "summary_ref": false,
+	}}
+	schema["else"] = map[string]any{
+		"required": []string{"work_commit", "work_origin", "work_actor", "work_at"},
+		"if":       map[string]any{"properties": map[string]any{"work_origin": map[string]any{"const": "producer"}}},
+		"then": map[string]any{
+			"required":   []string{"work_execution_id", "work_action_name"},
+			"properties": map[string]any{"work_actor": actorKinds("service", "execution")},
+		},
+		"else": map[string]any{"properties": map[string]any{
+			"work_actor":        actorKinds("human"),
+			"work_execution_id": false, "work_action_name": false, "summary_ref": false,
+		}},
+	}
+}
+
 // Work orders are a discriminated union. A v2 order cannot silently match
 // the legacy branch if its binding, revision or other required fields vanish.
 func workOrderSchema(properties, pin map[string]any) map[string]any {
 	legacy := maps.Clone(properties)
-	for _, key := range []string{"repository_binding_version", "target_ref", "base_commit", "work_revision", "checkout_commit", "work_ref_unborn", "work_origin", "work_actor", "work_at", "work_execution_id", "work_action_name", "intent", "repository", "summary_ref", "expected_base", "feedback"} {
+	for _, key := range workOrderV2Fields {
 		delete(legacy, key)
 	}
 	legacy["version"] = map[string]any{"type": "integer", "const": 1}
@@ -293,10 +334,13 @@ func workOrderSchema(properties, pin map[string]any) map[string]any {
 	properties["metadata"] = metadata
 	required := append(slices.Clone(pin["required"].([]string)), "version", "thread_id", "title", "description", "metadata", "intent")
 	sort.Strings(required)
+	pin["properties"] = properties
+	pin["required"] = required
+	pin["x-maxBytes"] = MaxWorkOrderBytes
 	return map[string]any{"oneOf": []any{
 		map[string]any{"type": "object", "additionalProperties": false, "properties": legacy,
 			"dependentRequired": map[string]any{"version": []string{"thread_id"}, "thread_id": []string{"version"}, "parent_id": []string{"version"}}},
-		map[string]any{"type": "object", "additionalProperties": false, "properties": properties, "required": required, "x-maxBytes": MaxWorkOrderBytes},
+		pin,
 	}}
 }
 
@@ -336,9 +380,11 @@ func applyFieldSchemaTag(schema map[string]any, tag string) {
 		schema["pattern"] = "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
 	case "target_ref", "work_ref":
 		schema["maxLength"] = len("refs/heads/") + maxIDLength
-		schema["pattern"] = "^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$"
+		// Mirror ValidBranchName, including every segment's .lock suffix.
+		const branch = `(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$`
+		schema["pattern"] = `^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))` + branch
 		if tag == "work_ref" {
-			schema["pattern"] = "^refs/heads/work/[A-Za-z0-9_./-]+$"
+			schema["pattern"] = `^refs/heads/(?=work/)` + branch
 		}
 	case "repository":
 		schema["maxLength"] = maxIDLength

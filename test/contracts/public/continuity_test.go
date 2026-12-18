@@ -252,6 +252,139 @@ func TestContinuityWorkOrder(t *testing.T) {
 	}
 }
 
+func TestContinuityLegacyCannotDiscardCodingFields(t *testing.T) {
+	for _, legacy := range []string{`{"title":"legacy"}`, `{"version":1,"thread_id":"t"}`} {
+		fields := decodeObject(t, []byte(legacy))
+		for _, marker := range []string{
+			"repository_binding_version", "target_ref", "base_commit", "work_revision", "checkout_commit",
+			"work_ref_unborn", "work_origin", "work_actor", "work_at", "work_execution_id", "work_action_name",
+			"intent", "repository", "summary_ref", "expected_base", "feedback",
+		} {
+			for _, empty := range []string{"null", `""`, "false", "0", "[]"} {
+				fields[marker] = json.RawMessage(empty)
+				if err := json.Unmarshal(encodeObject(t, fields), new(api.ExecutionWorkOrder)); err == nil {
+					t.Errorf("accepted %s:%s in %s", marker, empty, legacy)
+				}
+			}
+			delete(fields, marker)
+		}
+	}
+}
+
+func TestContinuityHandoffReferenceBoundary(t *testing.T) {
+	fields := decodeObject(t, continuityFixture(t, "work-order.json"))
+	for _, ref := range []string{
+		"Authorization: Bearer kodsvc.agent.faketoken", "Basic ZmFrZTpmYWtl", "token=kodex.ex1.faketoken",
+		"opaque:kodturn.claim.faketoken", "artifact/kodsvc.agent.faketoken", "urn:test:kodex.ex1.faketoken",
+		"Bearer fake", "authorization: custom fake", "api_key=hidden", "C:/Users/alice/dev/repo",
+		`D:\repo\checkout`, "../checkout", "file:///tmp/w", "repo=/home/alice/repo", "worktree:/tmp/checkout",
+		"session:123", "https://a:b@example.org/a", "https://a@example.org", "https://example.org/?token=x",
+	} {
+		fields["references"], _ = json.Marshal([]string{ref})
+		var wo api.ExecutionWorkOrder
+		if err := json.Unmarshal(encodeObject(t, fields), &wo); err == nil {
+			t.Errorf("accepted non-durable handoff reference %q", ref)
+		} else if strings.Contains(err.Error(), ref) {
+			t.Error("invalid handoff reference echoed back in error")
+		}
+	}
+	fields["references"], _ = json.Marshal([]string{
+		"issue:42", "sha256:" + strings.Repeat("c", 64), "https://example.org/builds/42",
+		"opaque durable pointer", "issue:42", "urn:release:日本語",
+	})
+	roundTripContinuity(t, encodeObject(t, fields), new(api.ExecutionWorkOrder))
+}
+
+func TestContinuityStrictRevisionDeclarations(t *testing.T) {
+	const action = `{"action_id":"a","index":0,"name":"verify","kind":"container","state":"pending","version":1`
+	for _, decl := range []string{
+		`"publishes_revision":null`, `"checks_revision":null`,
+		`"publishes_revision":{"commit":"a","commit":"b"}`,
+		`"publishes_revision":{"commit":"a","summary":null}`,
+		`"publishes_revision":{"commit":"a","summary":""}`,
+		`"publishes_revision":{"commit":"a"},"publishes_revision":{"commit":"b"}`,
+		`"checks_revision":{"from":"inputs.c"},"checks_revision":{"from":"inputs.d"}`,
+		`"checks_revision":{"from":"inputs.c","from":"inputs.d"}`,
+		`"checks_revision":{"from":null}`,
+	} {
+		if err := json.Unmarshal([]byte(action+`,`+decl+`}`), new(api.ExecutionAction)); err == nil {
+			t.Errorf("accepted ambiguous declaration: %s", decl)
+		}
+	}
+	roundTripContinuity(t, []byte(action+`}`), new(api.ExecutionAction))
+	for _, decl := range []string{
+		`"input_bindings":null`,
+		`"input_bindings":{"x":"thread.repository","x":"thread.work_commit"}`,
+		`"input_bindings":{},"input_bindings":{}`,
+		`"actions":[],"actions":[]`,
+	} {
+		if err := json.Unmarshal([]byte(`{`+decl+`}`), new(api.ExecutionInspectResult)); err == nil {
+			t.Errorf("accepted ambiguous inspection: %s", decl)
+		}
+	}
+}
+
+func TestContinuityAllResolvedBindingValues(t *testing.T) {
+	var wo api.ExecutionWorkOrder
+	roundTripContinuity(t, continuityFixture(t, "work-order.json"), &wo)
+	inspect := api.ExecutionInspectResult{
+		ExecutionID: "e3", ThreadID: wo.ThreadID, State: "queued", Version: 1, WorkOrder: &wo,
+		Cleanup: api.ExecutionCleanup{State: "pending"}, CompletesThread: new(false),
+		Actions: []api.ExecutionAction{{ActionID: "a", Name: "produce", Kind: "container", State: "pending", Version: 1, PublishesRevision: &api.RevisionMapping{Commit: "result"}}},
+		Inputs:  map[string]string{"ordinary": ""}, InputBindings: map[string]string{},
+	}
+	expected := map[string]string{
+		"repository": "shop/cart", "repository_resource_id": "git-cart", "target_ref": "refs/heads/main",
+		"work_ref": "refs/heads/work/t1", "base_commit": strings.Repeat("a", 40),
+		"checkout_commit": strings.Repeat("1", 40), "work_commit": strings.Repeat("1", 40),
+		"expected_base": strings.Repeat("b", 40), "work_revision": "1", "plan_revision": "1",
+		"work_ref_unborn": "false", "instruction": wo.Instruction, "plan_ref": wo.PlanRef, "summary_ref": wo.SummaryRef,
+	}
+	for field, value := range expected {
+		key := "alias_" + field
+		inspect.InputBindings[key] = "thread." + field
+		inspect.Inputs[key] = value
+	}
+	codec := codecFor(t, "execution.inspect")
+	if _, err := codec.EncodeResult(inspect); err != nil {
+		t.Fatal(err)
+	}
+	for field, value := range expected {
+		key := "alias_" + field
+		delete(inspect.Inputs, key)
+		if inspect.Validate() == nil {
+			t.Errorf("accepted missing binding for %s", field)
+		}
+		inspect.Inputs[key] = value + " "
+		wire, err := json.Marshal(inspect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireResultRefusal(t, codec, wire, "mismatched "+field)
+		inspect.Inputs[key] = value
+	}
+	wo.WorkRevision, wo.WorkCommit, wo.WorkRefUnborn, wo.CheckoutCommit = 0, "", true, wo.BaseCommit
+	wo.WorkOrigin, wo.WorkActor, wo.WorkAt, wo.WorkExecutionID, wo.WorkActionName = "", nil, nil, "", ""
+	wo.PlanRevision, wo.PlanRef, wo.SummaryRef, wo.Instruction, wo.ExpectedBase, wo.Feedback = 0, "", "", "", "", nil
+	inspect.Inputs["alias_checkout_commit"] = wo.BaseCommit
+	inspect.Inputs["alias_work_ref_unborn"] = "true"
+	inspect.Inputs["alias_work_revision"], inspect.Inputs["alias_plan_revision"] = "0", "0"
+	optional := []string{"work_commit", "plan_ref", "summary_ref", "instruction", "expected_base"}
+	for _, field := range optional {
+		delete(inspect.Inputs, "alias_"+field)
+	}
+	if _, err := codec.EncodeResult(inspect); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range optional {
+		inspect.Inputs["alias_"+field] = ""
+		if inspect.Validate() == nil {
+			t.Errorf("accepted explicit empty binding for absent %s", field)
+		}
+		delete(inspect.Inputs, "alias_"+field)
+	}
+}
+
 // Only transport the declarations here. Compiler and activation tests own
 // resolution against the definition; public projections never parse commands.
 func TestContinuityMappings(t *testing.T) {

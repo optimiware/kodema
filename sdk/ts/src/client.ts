@@ -164,8 +164,13 @@ export class KodemaApiError extends Error {
     this.name = "KodemaApiError";
     this.status = init.status;
     this.code = init.code;
-    if (init.details !== undefined) {
-      this.details = init.details;
+    // Keep untrusted/forward-compatible diagnostics in rawBody. A fallback
+    // code inferred from the HTTP status cannot authenticate typed details.
+    const details = init.details ?? (isPlainRecord(init.rawBody) && init.rawBody.code === init.code
+      ? init.rawBody.details
+      : undefined);
+    if (isContinuityDetails(details, init.status, init.code)) {
+      this.details = { ...details };
     }
     if (init.operation !== undefined) {
       this.operation = init.operation;
@@ -215,12 +220,6 @@ export class KodemaApiError extends Error {
       return new KodemaApiError({
         status: response.status,
         code,
-        details:
-          [400, 409, 412].includes(response.status) &&
-          isPlainRecord(rawBody.details) &&
-          typeof rawBody.details.reason === "string"
-            ? (rawBody.details as components["schemas"]["ContinuityErrorDetails"])
-            : undefined,
         message,
         operation,
         requestId,
@@ -256,6 +255,87 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
     value !== null &&
     !Array.isArray(value)
   );
+}
+
+type ContinuityDetails = components["schemas"]["ContinuityErrorDetails"];
+
+// Keep this exhaustive against the generated reason union. In particular,
+// a stale caller (409) and a mismatched live work ref (412) are distinct.
+const reasonStatuses = new Map<string, number>(Object.entries({
+  invalid_field: 400,
+  missing_input: 400,
+  ambiguous_repository: 400,
+  missing_defaults: 400,
+  ineligible_pipeline: 400,
+  stale_candidate: 409,
+  lifecycle_changed: 409,
+  writer_active: 409,
+  selection_changed: 409,
+  binding_changed: 409,
+  target_moved: 409,
+  stale_observation: 409,
+  superseded: 409,
+  work_ref_mismatch: 412,
+} satisfies Record<ContinuityDetails["reason"], 400 | 409 | 412>));
+
+function isCommit(value: unknown): value is string {
+  return typeof value === "string" &&
+    /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value) && !/^0+$/.test(value);
+}
+
+function isContinuityDetails(
+  value: unknown, status: number, code: string,
+): value is ContinuityDetails {
+  if (!isPlainRecord(value) || !Object.hasOwn(value, "reason") ||
+      typeof value.reason !== "string" || reasonStatuses.get(value.reason) !== status ||
+      code !== defaultErrorCodeForStatus(status)) {
+    return false;
+  }
+  for (const [key, member] of Object.entries(value)) {
+    switch (key) {
+      case "reason":
+        break;
+      case "field":
+        if (typeof member !== "string" || /[\0\uD800-\uDFFF]/u.test(member) ||
+            new TextEncoder().encode(member).length > 128) return false;
+        break;
+      case "writer_execution_id":
+        if (typeof member !== "string" || !KODEMA_ID_PATTERN.test(member)) return false;
+        break;
+      case "work_ref":
+        if (typeof member !== "string" || member.length > "refs/heads/".length + 128 ||
+            !/^refs\/heads\/work\/[A-Za-z0-9_./-]+$/.test(member) ||
+            /\.\.|\/\/|\/\.|\.lock(?:\/|$)|[/.]$/.test(member)) return false;
+        break;
+      case "work_revision":
+        if (typeof member !== "number" || !Number.isSafeInteger(member) || member < 0) return false;
+        break;
+      case "recorded_work_commit":
+      case "observed_work_commit":
+        if (member !== "" && !isCommit(member)) return false;
+        break;
+      case "current_ref_commit":
+        if (!isCommit(member)) return false;
+        break;
+      default:
+        return false;
+    }
+  }
+  const recorded = Object.hasOwn(value, "recorded_work_commit");
+  if (recorded !== Object.hasOwn(value, "work_revision") ||
+      (recorded && (value.work_revision === 0) !== (value.recorded_work_commit === ""))) {
+    return false;
+  }
+  switch (value.reason) {
+    case "writer_active":
+      return Object.hasOwn(value, "writer_execution_id");
+    case "stale_candidate":
+      return recorded;
+    case "work_ref_mismatch":
+      return recorded && Object.hasOwn(value, "work_ref") && Object.hasOwn(value, "observed_work_commit");
+    default:
+      return true;
+  }
 }
 
 function isKodemaEnvelopeResponse(

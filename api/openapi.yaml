@@ -7557,7 +7557,7 @@ components:
           $ref: '#/components/schemas/WorkAttempt'
         work_ref:
           maxLength: 139
-          pattern: ^refs/heads/work/[A-Za-z0-9_./-]+$
+          pattern: ^refs/heads/(?=work/)(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
           type: string
         work_revision:
           maximum: 9007199254740991
@@ -7631,7 +7631,7 @@ components:
           type: string
         target_ref:
           maxLength: 139
-          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
           type: string
         work_commit:
           pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
@@ -7796,7 +7796,7 @@ components:
           type: string
         default_target_ref:
           maxLength: 139
-          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
           type: string
       required:
         - default_coding_pipeline_id
@@ -7840,6 +7840,41 @@ components:
       type: object
     CodingPin:
       additionalProperties: false
+      else:
+        else:
+          properties:
+            summary_ref: false
+            work_action_name: false
+            work_actor:
+              properties:
+                kind:
+                  enum:
+                    - human
+            work_execution_id: false
+        if:
+          properties:
+            work_origin:
+              const: producer
+        required:
+          - work_commit
+          - work_origin
+          - work_actor
+          - work_at
+        then:
+          properties:
+            work_actor:
+              properties:
+                kind:
+                  enum:
+                    - service
+                    - execution
+          required:
+            - work_execution_id
+            - work_action_name
+      if:
+        properties:
+          work_revision:
+            const: 0
       properties:
         base_commit:
           pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
@@ -7875,7 +7910,7 @@ components:
           type: string
         target_ref:
           maxLength: 139
-          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
           type: string
         work_action_name:
           maxLength: 64
@@ -7900,7 +7935,7 @@ components:
           type: string
         work_ref:
           maxLength: 139
-          pattern: ^refs/heads/work/[A-Za-z0-9_./-]+$
+          pattern: ^refs/heads/(?=work/)(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
           type: string
         work_ref_unborn:
           type: boolean
@@ -7919,6 +7954,17 @@ components:
         - work_ref
         - work_ref_unborn
         - work_revision
+      then:
+        properties:
+          summary_ref: false
+          work_action_name: false
+          work_actor: false
+          work_at: false
+          work_commit: false
+          work_execution_id: false
+          work_origin: false
+          work_ref_unborn:
+            const: true
       type: object
     ContinuityErrorDetails:
       additionalProperties: false
@@ -7954,7 +8000,7 @@ components:
           type: string
         work_ref:
           maxLength: 139
-          pattern: ^refs/heads/work/[A-Za-z0-9_./-]+$
+          pattern: ^refs/heads/(?=work/)(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
           type: string
         work_revision:
           maximum: 9007199254740991
@@ -8675,6 +8721,41 @@ components:
               type: string
           type: object
         - additionalProperties: false
+          else:
+            else:
+              properties:
+                summary_ref: false
+                work_action_name: false
+                work_actor:
+                  properties:
+                    kind:
+                      enum:
+                        - human
+                work_execution_id: false
+            if:
+              properties:
+                work_origin:
+                  const: producer
+            required:
+              - work_commit
+              - work_origin
+              - work_actor
+              - work_at
+            then:
+              properties:
+                work_actor:
+                  properties:
+                    kind:
+                      enum:
+                        - service
+                        - execution
+              required:
+                - work_execution_id
+                - work_action_name
+          if:
+            properties:
+              work_revision:
+                const: 0
           properties:
             base_commit:
               pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
@@ -8749,7 +8830,7 @@ components:
               type: string
             target_ref:
               maxLength: 139
-              pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+              pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
               type: string
             thread_id:
               maxLength: 128
@@ -8785,7 +8866,7 @@ components:
               type: string
             work_ref:
               maxLength: 139
-              pattern: ^refs/heads/work/[A-Za-z0-9_./-]+$
+              pattern: ^refs/heads/(?=work/)(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
               type: string
             work_ref_unborn:
               type: boolean
@@ -8810,6 +8891,17 @@ components:
             - work_ref
             - work_ref_unborn
             - work_revision
+          then:
+            properties:
+              summary_ref: false
+              work_action_name: false
+              work_actor: false
+              work_at: false
+              work_commit: false
+              work_execution_id: false
+              work_origin: false
+              work_ref_unborn:
+                const: true
           type: object
           x-maxBytes: 262144
     GitUpdateEvidence:
@@ -10060,7 +10152,7 @@ components:
           type: string
         previous_work_ref:
           maxLength: 139
-          pattern: ^refs/heads/work/[A-Za-z0-9_./-]+$
+          pattern: ^refs/heads/(?=work/)(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
           type: string
         previous_work_revision:
           maximum: 9007199254740991
@@ -10185,7 +10277,7 @@ components:
           type: string
         work_ref:
           maxLength: 139
-          pattern: ^refs/heads/work/[A-Za-z0-9_./-]+$
+          pattern: ^refs/heads/(?=work/)(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
           type: string
       required:
         - expected_work_commit
@@ -10198,6 +10290,41 @@ components:
       type: object
     RevisionRepairResult:
       additionalProperties: false
+      else:
+        else:
+          properties:
+            summary_ref: false
+            work_action_name: false
+            work_actor:
+              properties:
+                kind:
+                  enum:
+                    - human
+            work_execution_id: false
+        if:
+          properties:
+            work_origin:
+              const: producer
+        required:
+          - work_commit
+          - work_origin
+          - work_actor
+          - work_at
+        then:
+          properties:
+            work_actor:
+              properties:
+                kind:
+                  enum:
+                    - service
+                    - execution
+          required:
+            - work_execution_id
+            - work_action_name
+      if:
+        properties:
+          work_revision:
+            const: 0
       properties:
         base_commit:
           pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
@@ -10237,7 +10364,7 @@ components:
           type: string
         target_ref:
           maxLength: 139
-          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
           type: string
         thread_id:
           maxLength: 128
@@ -10266,7 +10393,7 @@ components:
           type: string
         work_ref:
           maxLength: 139
-          pattern: ^refs/heads/work/[A-Za-z0-9_./-]+$
+          pattern: ^refs/heads/(?=work/)(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
           type: string
         work_ref_unborn:
           type: boolean
@@ -10287,6 +10414,17 @@ components:
         - work_ref
         - work_ref_unborn
         - work_revision
+      then:
+        properties:
+          summary_ref: false
+          work_action_name: false
+          work_actor: false
+          work_at: false
+          work_commit: false
+          work_execution_id: false
+          work_origin: false
+          work_ref_unborn:
+            const: true
       type: object
     SecretDeleteRequest:
       additionalProperties: false
@@ -10931,7 +11069,7 @@ components:
           type: string
         target_ref:
           maxLength: 139
-          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
           type: string
         title:
           type: string
@@ -11319,8 +11457,37 @@ components:
     ThreadReadResult:
       additionalProperties: false
       if:
-        required:
-          - base_commit
+        anyOf:
+          - required:
+              - repository_binding_version
+          - required:
+              - target_ref
+          - required:
+              - base_commit
+          - required:
+              - work_revision
+          - required:
+              - checkout_commit
+          - required:
+              - work_ref_unborn
+          - required:
+              - work_origin
+          - required:
+              - work_actor
+          - required:
+              - work_at
+          - required:
+              - work_execution_id
+          - required:
+              - work_action_name
+          - required:
+              - repository
+          - required:
+              - work_commit
+          - required:
+              - checks
+          - required:
+              - revisions
       properties:
         base_commit:
           pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
@@ -11408,7 +11575,7 @@ components:
           type: string
         target_ref:
           maxLength: 139
-          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
           type: string
         thread_id:
           type: string
@@ -11459,6 +11626,41 @@ components:
         - thread_id
         - title
       then:
+        else:
+          else:
+            properties:
+              summary_ref: false
+              work_action_name: false
+              work_actor:
+                properties:
+                  kind:
+                    enum:
+                      - human
+              work_execution_id: false
+          if:
+            properties:
+              work_origin:
+                const: producer
+          required:
+            - work_commit
+            - work_origin
+            - work_actor
+            - work_at
+          then:
+            properties:
+              work_actor:
+                properties:
+                  kind:
+                    enum:
+                      - service
+                      - execution
+            required:
+              - work_execution_id
+              - work_action_name
+        if:
+          properties:
+            work_revision:
+              const: 0
         properties:
           base_commit:
             pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
@@ -11494,7 +11696,7 @@ components:
             type: string
           target_ref:
             maxLength: 139
-            pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+            pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
             type: string
           work_action_name:
             maxLength: 64
@@ -11519,7 +11721,7 @@ components:
             type: string
           work_ref:
             maxLength: 139
-            pattern: ^refs/heads/work/[A-Za-z0-9_./-]+$
+            pattern: ^refs/heads/(?=work/)(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
             type: string
           work_ref_unborn:
             type: boolean
@@ -11538,6 +11740,18 @@ components:
           - work_ref
           - work_ref_unborn
           - work_revision
+        then:
+          properties:
+            summary_ref: false
+            work_action_name: false
+            work_actor: false
+            work_at: false
+            work_commit: false
+            work_execution_id: false
+            work_origin: false
+            work_ref_unborn:
+              const: true
+        type: object
       type: object
     ThreadReplyRequest:
       additionalProperties: false
@@ -11635,7 +11849,7 @@ components:
           type: string
         target_ref:
           maxLength: 139
-          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
           type: string
         thread_id:
           maxLength: 128
@@ -11754,7 +11968,7 @@ components:
           type: string
         target_ref:
           maxLength: 139
-          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
           type: string
         thread_id:
           maxLength: 128
@@ -12095,8 +12309,31 @@ components:
     TurnPinnedContext:
       additionalProperties: false
       if:
-        required:
-          - base_commit
+        anyOf:
+          - required:
+              - repository_binding_version
+          - required:
+              - target_ref
+          - required:
+              - base_commit
+          - required:
+              - work_revision
+          - required:
+              - checkout_commit
+          - required:
+              - work_ref_unborn
+          - required:
+              - work_origin
+          - required:
+              - work_actor
+          - required:
+              - work_at
+          - required:
+              - work_execution_id
+          - required:
+              - work_action_name
+          - required:
+              - summary_ref
       properties:
         base_commit:
           pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
@@ -12123,7 +12360,7 @@ components:
           type: string
         target_ref:
           maxLength: 139
-          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
           type: string
         work_action_name:
           maxLength: 64
@@ -12154,6 +12391,41 @@ components:
           minimum: 0
           type: integer
       then:
+        else:
+          else:
+            properties:
+              summary_ref: false
+              work_action_name: false
+              work_actor:
+                properties:
+                  kind:
+                    enum:
+                      - human
+              work_execution_id: false
+          if:
+            properties:
+              work_origin:
+                const: producer
+          required:
+            - work_commit
+            - work_origin
+            - work_actor
+            - work_at
+          then:
+            properties:
+              work_actor:
+                properties:
+                  kind:
+                    enum:
+                      - service
+                      - execution
+            required:
+              - work_execution_id
+              - work_action_name
+        if:
+          properties:
+            work_revision:
+              const: 0
         properties:
           base_commit:
             pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
@@ -12189,7 +12461,7 @@ components:
             type: string
           target_ref:
             maxLength: 139
-            pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+            pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
             type: string
           work_action_name:
             maxLength: 64
@@ -12214,7 +12486,7 @@ components:
             type: string
           work_ref:
             maxLength: 139
-            pattern: ^refs/heads/work/[A-Za-z0-9_./-]+$
+            pattern: ^refs/heads/(?=work/)(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
             type: string
           work_ref_unborn:
             type: boolean
@@ -12233,6 +12505,18 @@ components:
           - work_ref
           - work_ref_unborn
           - work_revision
+        then:
+          properties:
+            summary_ref: false
+            work_action_name: false
+            work_actor: false
+            work_at: false
+            work_commit: false
+            work_execution_id: false
+            work_origin: false
+            work_ref_unborn:
+              const: true
+        type: object
       type: object
     TurnReadRequest:
       additionalProperties: false

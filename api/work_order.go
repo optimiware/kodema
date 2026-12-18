@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
+	"regexp"
 	"strings"
 )
 
@@ -12,15 +13,13 @@ const MaxWorkOrderBytes = 256 << 10
 // A missing discriminator must never downgrade a coding order to legacy.
 func (w *ExecutionWorkOrder) UnmarshalJSON(data []byte) error {
 	type wire ExecutionWorkOrder
-	var probe struct {
-		Version json.RawMessage `json:"version"`
-	}
-	if err := jsonv2.Unmarshal(data, &probe); err != nil {
+	var fields map[string]json.RawMessage
+	if err := jsonv2.Unmarshal(data, &fields); err != nil || fields == nil {
 		return invalid("invalid work order")
 	}
 	var version int
-	if probe.Version != nil {
-		if err := json.Unmarshal(probe.Version, &version); err != nil || version != 1 && version != 2 {
+	if raw, present := fields["version"]; present {
+		if err := json.Unmarshal(raw, &version); err != nil || version != 1 && version != 2 {
 			return invalid("unsupported work order version")
 		}
 	}
@@ -29,8 +28,15 @@ func (w *ExecutionWorkOrder) UnmarshalJSON(data []byte) error {
 		if err := decodeContinuity(data, &order, "description", "metadata", "plan_revision", "work_revision", "work_ref_unborn"); err != nil {
 			return err
 		}
-	} else if err := jsonv2.Unmarshal(data, &order, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return invalid("invalid legacy work order")
+	} else {
+		for _, field := range workOrderV2Fields {
+			if _, present := fields[field]; present {
+				return invalid("legacy work order contains coding fields")
+			}
+		}
+		if err := jsonv2.Unmarshal(data, &order, jsonv2.RejectUnknownMembers(true)); err != nil {
+			return invalid("invalid legacy work order")
+		}
 	}
 	*w = ExecutionWorkOrder(order)
 	return w.Validate()
@@ -131,21 +137,22 @@ func (w ExecutionWorkOrder) validateV2() error {
 	return nil
 }
 
+// Credential markers can occur inside a header, URL path or opaque pointer.
+// Do not echo a rejected reference in a public error.
+var handoffCredential = regexp.MustCompile(`(?:kodex|kodsvc|kodturn)\.|\b(?:bearer|basic)\s+|\b(?:authorization|(?:access[_-]?|refresh[_-]?|claim[_-]?)?token|api[_-]?key|password|secret)\s*[:=]`)
+var localHandoffPath = regexp.MustCompile(`(?:^|[\s=])(?:[a-z]:/|/|(?:~|\.\.?)(?:/|$)|(?:file|session|worktree):)`)
+
 // Only a bound question can contribute an opaque restoration reference.
 // It is inert data, never an instruction to fetch a URL or restore a session.
 func validHandoffRef(ref string) bool {
 	s := strings.ToLower(strings.TrimSpace(ref))
-	if s == "" || strings.ContainsAny(ref, "\\\r\n") {
+	if s == "" || strings.HasPrefix(s, "kv:") || strings.ContainsAny(ref, "\\\r\n") ||
+		handoffCredential.MatchString(s) || localHandoffPath.MatchString(s) {
 		return false
-	}
-	for _, prefix := range []string{"kv:", "file:", "session:", "worktree:", "/", "./", "../", "~/", "kodex.", "kodsvc.", "kodturn.", "bearer "} {
-		if strings.HasPrefix(s, prefix) {
-			return false
-		}
 	}
 	if _, rest, url := strings.Cut(s, "://"); url {
 		authority, _, _ := strings.Cut(rest, "/")
-		return authority != "" && !strings.Contains(authority, "@") && !strings.ContainsAny(rest, "?#")
+		return authority != "" && !strings.ContainsAny(authority, "@ \t") && !strings.ContainsAny(rest, "?#")
 	}
 	return true
 }

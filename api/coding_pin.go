@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
+	"slices"
 	"strings"
 	"time"
 )
@@ -41,6 +42,19 @@ type CodingRevision struct {
 	WorkExecutionID          string     `json:"work_execution_id,omitempty" schema:"id"`
 	WorkActionName           string     `json:"work_action_name,omitempty" schema:"action"`
 }
+
+// Presence, not the Go zero value, distinguishes a coding projection from
+// legacy data. Share these markers with the schema generator and file codec.
+var revisionFields = []string{
+	"repository_binding_version", "target_ref", "base_commit", "work_revision", "checkout_commit",
+	"work_ref_unborn", "work_origin", "work_actor", "work_at", "work_execution_id", "work_action_name",
+}
+
+var (
+	threadPinFields   = slices.Concat(revisionFields, []string{"repository", "work_commit", "checks", "revisions"})
+	turnPinFields     = slices.Concat(revisionFields, []string{"summary_ref"})
+	workOrderV2Fields = slices.Concat(revisionFields, []string{"intent", "repository", "summary_ref", "expected_base", "feedback"})
+)
 
 // CodingPin is the full flat binding. RepositoryResourceID identifies the
 // policy resource; Repository is the resolved, tenant-relative clone path.
@@ -125,7 +139,7 @@ func (r ThreadReadResult) MarshalJSON() ([]byte, error) {
 
 func (r *ThreadReadResult) UnmarshalJSON(data []byte) error {
 	type wire ThreadReadResult
-	return decodePinView(data, (*wire)(r))
+	return decodePinView(data, (*wire)(r), threadPinFields)
 }
 
 func (p TurnPinnedContext) MarshalJSON() ([]byte, error) {
@@ -141,10 +155,10 @@ func (p TurnPinnedContext) MarshalJSON() ([]byte, error) {
 
 func (p *TurnPinnedContext) UnmarshalJSON(data []byte) error {
 	type wire TurnPinnedContext
-	return decodePinView(data, (*wire)(p))
+	return decodePinView(data, (*wire)(p), turnPinFields)
 }
 
-func decodePinView[T any](data []byte, dst *T) error {
+func decodePinView[T any](data []byte, dst *T, markers []string) error {
 	var probe map[string]json.RawMessage
 	if err := jsonv2.Unmarshal(data, &probe); err != nil || probe == nil {
 		return invalid("invalid pin")
@@ -152,7 +166,7 @@ func decodePinView[T any](data []byte, dst *T) error {
 	if _, bound := probe["base_commit"]; bound {
 		return decodeContinuity(data, dst, "work_revision", "work_ref_unborn", "plan_revision")
 	}
-	for _, field := range []string{"repository_binding_version", "target_ref", "work_revision", "checkout_commit", "work_ref_unborn", "work_origin", "work_actor", "work_at", "work_execution_id", "work_action_name"} {
+	for _, field := range markers {
 		if _, present := probe[field]; present {
 			return invalid("coding pin requires base_commit")
 		}

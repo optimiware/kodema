@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"time"
 	"unicode/utf8"
 )
@@ -87,19 +88,36 @@ type ExecutionAction struct {
 func (action *ExecutionAction) UnmarshalJSON(data []byte) error {
 	type alias ExecutionAction
 	var wire struct {
-		*alias
-		Subject json.RawMessage `json:"subject"`
+		alias
+		Subject           json.RawMessage `json:"subject"`
+		PublishesRevision json.RawMessage `json:"publishes_revision"`
+		ChecksRevision    json.RawMessage `json:"checks_revision"`
 	}
-	wire.alias = (*alias)(action)
-	if err := decodeStrict(data, &wire); err != nil {
-		return err
+	// A repeated declaration must not overwrite the original, and null is
+	// not an omitted mapping. Preserve historical optional subject handling.
+	if err := jsonv2.Unmarshal(data, &wire, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return invalid("invalid execution action")
 	}
-	action.Subject = nil
 	subject, err := decodeStrictSubject(wire.Subject)
 	if err != nil {
 		return err
 	}
-	action.Subject = subject
+	wire.alias.Subject = subject
+	if wire.PublishesRevision != nil {
+		var mapping RevisionMapping
+		if err := decodeContinuity(wire.PublishesRevision, &mapping, "commit"); err != nil {
+			return err
+		}
+		wire.alias.PublishesRevision = &mapping
+	}
+	if wire.ChecksRevision != nil {
+		var check RevisionCheck
+		if err := decodeContinuity(wire.ChecksRevision, &check, "from"); err != nil {
+			return err
+		}
+		wire.alias.ChecksRevision = &check
+	}
+	*action = ExecutionAction(wire.alias)
 	return nil
 }
 
@@ -462,20 +480,25 @@ type ExecutionInspectResult struct {
 func (result *ExecutionInspectResult) UnmarshalJSON(data []byte) error {
 	type alias ExecutionInspectResult
 	var wire struct {
-		*alias
-		PipelineID *string `json:"pipeline_id"`
+		alias
+		PipelineID    *string         `json:"pipeline_id"`
+		InputBindings json.RawMessage `json:"input_bindings"`
 	}
-	wire.alias = (*alias)(result)
-	if err := decodeStrict(data, &wire); err != nil {
-		return err
+	if err := jsonv2.Unmarshal(data, &wire, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return invalid("invalid execution inspection")
 	}
-	result.PipelineID = ""
+	if wire.InputBindings != nil {
+		if err := decodeContinuity(wire.InputBindings, &wire.alias.InputBindings); err != nil {
+			return err
+		}
+	}
 	if wire.PipelineID != nil {
 		if *wire.PipelineID == "" {
 			return invalid("pipeline_id must not be empty when present")
 		}
-		result.PipelineID = *wire.PipelineID
+		wire.alias.PipelineID = *wire.PipelineID
 	}
+	*result = ExecutionInspectResult(wire.alias)
 	return nil
 }
 

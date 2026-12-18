@@ -81,7 +81,7 @@ func decodeContinuity[T any](data []byte, dst *T, required ...string) error {
 					// Optional identifiers and selectors cannot be collapsed
 					// to omission. A Tip, by contrast, can be explicitly empty.
 					switch name {
-					case "intent", "instruction", "target_ref", "work_commit", "plan_ref", "summary_ref", "expected_base",
+					case "intent", "instruction", "target_ref", "work_commit", "plan_ref", "summary", "summary_ref", "expected_base",
 						"work_origin", "work_action_name", "default_target_ref", "stale_reason", "previous_work_ref",
 						"reviewed_candidate", "applied_candidate", "current_ref_commit":
 						return invalid("%s must not be empty", name)

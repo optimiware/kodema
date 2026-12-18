@@ -2,6 +2,7 @@ package api
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -50,24 +51,45 @@ func (a ExecutionAction) validateContinuity() error {
 	return nil
 }
 
-var threadSources = []string{
-	"thread.repository", "thread.repository_resource_id", "thread.target_ref", "thread.work_ref",
-	"thread.base_commit", "thread.checkout_commit", "thread.work_commit", "thread.expected_base",
-	"thread.work_revision", "thread.plan_revision", "thread.work_ref_unborn",
-	"thread.instruction", "thread.plan_ref", "thread.summary_ref",
+// The projection is checked against the admitted order only. Never resolve
+// missing sources from a live thread, input names or an earlier execution.
+func (w ExecutionWorkOrder) bindingValues() map[string]string {
+	return map[string]string{
+		"thread.repository":             w.Repository,
+		"thread.repository_resource_id": w.RepositoryResourceID,
+		"thread.target_ref":             w.TargetRef,
+		"thread.work_ref":               w.WorkRef,
+		"thread.base_commit":            w.BaseCommit,
+		"thread.checkout_commit":        w.CheckoutCommit,
+		"thread.work_commit":            w.WorkCommit,
+		"thread.expected_base":          w.ExpectedBase,
+		"thread.work_revision":          strconv.FormatUint(w.WorkRevision, 10),
+		"thread.plan_revision":          strconv.FormatUint(w.PlanRevision, 10),
+		"thread.work_ref_unborn":        strconv.FormatBool(w.WorkRefUnborn),
+		"thread.instruction":            w.Instruction,
+		"thread.plan_ref":               w.PlanRef,
+		"thread.summary_ref":            w.SummaryRef,
+	}
 }
 
 func (r ExecutionInspectResult) validateBindings() error {
+	var values map[string]string
+	if r.WorkOrder != nil && r.WorkOrder.Version == 2 {
+		values = r.WorkOrder.bindingValues()
+	}
 	candidateBound := false
 	for key, source := range r.InputBindings {
-		if !validKey(key) || !slices.Contains(threadSources, source) {
+		expected, known := values[source]
+		if !validKey(key) || !known {
 			return invalid("invalid bound input")
 		}
+		// Optional empty sources omit the input altogether. Numeric zero
+		// and false have nonempty canonical string representations.
+		value, present := r.Inputs[key]
+		if present != (expected != "") || value != expected {
+			return invalid("bound input differs from the admitted work order")
+		}
 		if source == "thread.work_commit" {
-			commit, present := r.Inputs[key]
-			if r.WorkOrder == nil || present != (r.WorkOrder.WorkCommit != "") || commit != r.WorkOrder.WorkCommit {
-				return invalid("bound candidate differs from the admitted work order")
-			}
 			candidateBound = true
 		}
 	}

@@ -105,3 +105,58 @@ it("keeps typed drift, version conflicts and deletion distinct", async () => {
     assert.equal(order.work_ref_unborn, false);
   }
 });
+
+it("exposes only validated continuity diagnostics for the exact code and status", async () => {
+  const sha = "a".repeat(40);
+  const stale = { reason: "stale_candidate", work_revision: 1, recorded_work_commit: sha };
+  const drift = {
+    ...stale, reason: "work_ref_mismatch", work_ref: "refs/heads/work/t1",
+    observed_work_commit: "",
+  };
+  const conflict = "version_conflict";
+  const invalid: [number, string | undefined, unknown][] = [
+    [409, undefined, stale],
+    [409, conflict, { reason: "unknown" }],
+    [409, conflict, { reason: "constructor" }],
+    [409, conflict, { reason: "missing_input" }],
+    [409, conflict, { ...stale, internal: "private" }],
+    [409, conflict, { ...stale, work_revision: -1 }],
+    [409, conflict, { ...stale, work_revision: 1.5 }],
+    [409, conflict, { ...stale, work_revision: Number.MAX_SAFE_INTEGER + 1 }],
+    [409, conflict, { ...stale, work_revision: "1" }],
+    [409, conflict, { ...stale, work_revision: 0 }],
+    [409, conflict, { ...stale, recorded_work_commit: "" }],
+    [409, conflict, { ...stale, recorded_work_commit: "A".repeat(40) }],
+    [409, conflict, { ...stale, recorded_work_commit: "0".repeat(64) }],
+    [409, conflict, { ...stale, current_ref_commit: "bad" }],
+    [409, conflict, { reason: "stale_candidate", work_revision: 0 }],
+    [409, conflict, { reason: "writer_active" }],
+    [409, conflict, { reason: "writer_active", writer_execution_id: "bad/id" }],
+    [409, conflict, drift],
+    [412, conflict, drift],
+    [409, "revision_drift", drift],
+    [412, "revision_drift", { ...drift, work_ref: "refs/heads/main" }],
+    [412, "revision_drift", { ...drift, work_ref: "refs/heads/work/a.lock/x" }],
+    [412, "revision_drift", { ...drift, observed_work_commit: null }],
+    [412, "revision_drift", { ...drift, observed_work_commit: undefined }],
+    [412, "revision_drift", { ...drift, observed_work_commit: "1234" }],
+    [400, "invalid_input", { reason: "missing_input", field: "界".repeat(43) }],
+    [400, "invalid_input", { reason: "missing_input", field: 42 }],
+    [403, "forbidden", stale],
+  ];
+  for (const [status, code, details] of invalid) {
+    const response = Response.json({ code, details, message: "refused" }, { status });
+    const body = await response.clone().json();
+    const refusal = await KodemaApiError.fromResponse(response);
+    assert.equal(refusal.details, undefined, JSON.stringify(body));
+    assert.deepEqual(refusal.rawBody, body);
+  }
+  for (const details of [
+    stale, { ...stale, work_revision: 0, recorded_work_commit: "" },
+    { ...stale, work_revision: Number.MAX_SAFE_INTEGER, recorded_work_commit: "a".repeat(64) },
+    { reason: "writer_active", writer_execution_id: "e1" },
+  ]) {
+    const response = Response.json({ code: conflict, details }, { status: 409 });
+    assert.deepEqual((await KodemaApiError.fromResponse(response)).details, details);
+  }
+});
