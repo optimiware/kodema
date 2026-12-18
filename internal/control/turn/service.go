@@ -159,6 +159,9 @@ func (s *Service) AdmitFrame(ctx context.Context, cmd AdmitFrameCommand) (AdmitR
 	if err := cmd.Actor.Validate(); err != nil {
 		return AdmitResult{}, err
 	}
+	if !cmd.Actor.Enabled || !cmd.Actor.Scope.Contains(cmd.Scope) {
+		return AdmitResult{}, fault.New(fault.Forbidden, "frame actor does not have access to this scope")
+	}
 	if err := cmd.Frame.ValidateForPublish(); err != nil {
 		return AdmitResult{}, err
 	}
@@ -223,7 +226,7 @@ func (s *Service) AdmitFrame(ctx context.Context, cmd AdmitFrameCommand) (AdmitR
 		if err != nil {
 			return AdmitResult{}, err
 		}
-		if meta.Scope != cmd.Scope {
+		if meta.Scope != cmd.Scope || meta.ID != cmd.ThreadID {
 			return AdmitResult{}, fault.New(fault.NotFound, "thread is not present in this scope")
 		}
 		if meta.State == thread.StateDone || meta.State == thread.StateCancelled || meta.State == thread.State("settled") || meta.SettledAt != nil {
@@ -239,6 +242,7 @@ func (s *Service) AdmitFrame(ctx context.Context, cmd AdmitFrameCommand) (AdmitR
 			turns     []Turn
 			authority []authorize.AuthorityRead
 		)
+		serviceVersions := make(map[service.ServiceID]uint64)
 
 		if eligibleForInvoke && meta.State == thread.StateOpen {
 			invokeAllowed, invokeAuthority, err := s.checkInvokeAuthority(ctx, cmd.Actor, cmd.Scope)
@@ -257,6 +261,10 @@ func (s *Service) AdmitFrame(ctx context.Context, cmd AdmitFrameCommand) (AdmitR
 					}
 				}
 			} else {
+				pinned, err := submissionPin(meta, cmd.Frame.Meta)
+				if err != nil {
+					return AdmitResult{}, err
+				}
 				// Load all current active/queued turns in this thread to evaluate per-lane queue bounds.
 				activeTurns, err := s.store.ListTurns(ctx, cmd.Scope, ListFilter{
 					ThreadID:   cmd.ThreadID,
@@ -271,17 +279,6 @@ func (s *Service) AdmitFrame(ctx context.Context, cmd AdmitFrameCommand) (AdmitR
 					if t.State == StateQueued {
 						queuedByService[t.ServiceID]++
 					}
-				}
-
-				pinned := PinnedContext{
-					RepositoryResourceID: meta.RepositoryResourceID,
-					Repository:           strings.TrimSpace(cmd.Frame.Meta["repository"]),
-					WorkRef:              meta.WorkRef,
-					PlanRef:              meta.PlanRef,
-					PlanRevision:         meta.PlanRevision,
-				}
-				if pinned.WorkRef == "" {
-					pinned.WorkRef = strings.TrimSpace(cmd.Frame.Meta["base_ref"])
 				}
 
 				// Evaluate services in sorted order for deterministic locking,
@@ -327,8 +324,12 @@ func (s *Service) AdmitFrame(ctx context.Context, cmd AdmitFrameCommand) (AdmitR
 					if idErr != nil {
 						return AdmitResult{}, idErr
 					}
-					turnID := TurnID("turn-" + string(evID))
+					turnID, err := newTurnID(evID, pinned)
+					if err != nil {
+						return AdmitResult{}, err
+					}
 					queuedByService[target]++
+					serviceVersions[target] = svc.Version
 					turnByService[target] = Turn{
 						ID:             turnID,
 						Scope:          cmd.Scope,
@@ -410,6 +411,8 @@ func (s *Service) AdmitFrame(ctx context.Context, cmd AdmitFrameCommand) (AdmitR
 			ThreadID:               cmd.ThreadID,
 			ExpectedContentVersion: meta.ContentVersion,
 			ExpectedNextSeq:        meta.NextAdmissionSeq,
+			ExpectedPin:            meta.PinnedContext,
+			ServiceVersions:        serviceVersions,
 			NextAdmissionSeq:       nextSeq,
 			Delivery:               delivery,
 			Turns:                  turns,
@@ -751,7 +754,7 @@ func (s *Service) Claim(ctx context.Context, cmd ClaimCommand) (ClaimResult, err
 	if err := validateProjectScope(cmd.Scope); err != nil {
 		return ClaimResult{}, err
 	}
-	if cmd.Actor.Kind != identity.KindService || !cmd.Actor.Enabled {
+	if cmd.Actor.Kind != identity.KindService || !cmd.Actor.Enabled || cmd.Actor.Scope != cmd.Scope {
 		return ClaimResult{}, fault.New(fault.Forbidden, "only an enabled assigned service may claim a turn")
 	}
 	if _, err := ParseTurnID(string(cmd.TurnID)); err != nil {
@@ -764,7 +767,7 @@ func (s *Service) Claim(ctx context.Context, cmd ClaimCommand) (ClaimResult, err
 	if err != nil {
 		return ClaimResult{}, err
 	}
-	if !svc.Active() || !svc.HasCapability(service.CapabilityAgent) {
+	if svc.Scope != cmd.Scope || !svc.Active() || !svc.HasCapability(service.CapabilityAgent) {
 		return ClaimResult{}, fault.New(fault.Forbidden, "service is disabled or lacks agent capability")
 	}
 
@@ -774,6 +777,11 @@ func (s *Service) Claim(ctx context.Context, cmd ClaimCommand) (ClaimResult, err
 	}
 	if current.ServiceID != service.ServiceID(cmd.Actor.ID) {
 		return ClaimResult{}, fault.New(fault.Forbidden, "turn is assigned to a different service")
+	}
+	// Check before returning even a lost-response retry. A coding pin is
+	// complete at submission, including the absence of a first publication.
+	if cmd.PinnedContext != nil && current.PinnedContext.BaseCommit != "" {
+		return ClaimResult{}, fault.New(fault.InvalidInput, "a coding turn cannot accept a claim pin")
 	}
 	now := s.clock.Now().UTC()
 	if !now.Before(current.Deadline) {
@@ -861,8 +869,7 @@ func (s *Service) Claim(ctx context.Context, cmd ClaimCommand) (ClaimResult, err
 		leaseUntil = current.Deadline
 	}
 
-	// Only pin context on first claim (attempt 1); reclaims preserve the exact
-	// pinned context from first use.
+	// Only a legacy turn can supplement missing values on its first claim.
 	var pinnedToSave *PinnedContext
 	if current.Attempt == 0 && cmd.PinnedContext != nil {
 		merged := current.PinnedContext
@@ -897,9 +904,13 @@ func (s *Service) Claim(ctx context.Context, cmd ClaimCommand) (ClaimResult, err
 
 	if err := s.store.CommitClaim(ctx, ClaimUnit{
 		Scope:           cmd.Scope,
+		ThreadID:        current.ThreadID,
+		ServiceID:       current.ServiceID,
+		ServiceVersion:  svc.Version,
 		TurnID:          current.ID,
 		ExpectedVersion: current.Version,
 		ExpectedState:   current.State,
+		ExpectedPin:     current.PinnedContext,
 		ExpectedAttempt: current.Attempt,
 		NextAttempt:     nextAttempt,
 		ClaimTokenHash:  claimHash,
@@ -931,7 +942,7 @@ type HeartbeatCommand struct {
 
 // Heartbeat validates the active claim fence and extends lease_expires_at.
 func (s *Service) Heartbeat(ctx context.Context, cmd HeartbeatCommand) (Turn, error) {
-	current, claimHash, now, err := s.verifyRunningClaim(ctx, cmd.Actor, cmd.Scope, cmd.TurnID, cmd.Attempt, cmd.ClaimToken)
+	current, proof, now, err := s.verifyRunningClaim(ctx, cmd.Actor, cmd.Scope, cmd.TurnID, cmd.Attempt, cmd.ClaimToken)
 	if err != nil {
 		return Turn{}, err
 	}
@@ -943,7 +954,7 @@ func (s *Service) Heartbeat(ctx context.Context, cmd HeartbeatCommand) (Turn, er
 		Scope:              cmd.Scope,
 		TurnID:             current.ID,
 		ExpectedAttempt:    current.Attempt,
-		ExpectedClaimHash:  claimHash,
+		ExpectedClaimHash:  proof.hash,
 		NextLeaseExpiresAt: nextLease,
 		At:                 now,
 	}); err != nil {
@@ -976,7 +987,7 @@ type CompleteCommand struct {
 // Complete atomically marks the turn done and stages its immutable reply
 // delivery intent. Only the server materializes the final reply frame.
 func (s *Service) Complete(ctx context.Context, cmd CompleteCommand) (Turn, error) {
-	current, claimHash, now, err := s.verifyRunningClaim(ctx, cmd.Actor, cmd.Scope, cmd.TurnID, cmd.Attempt, cmd.ClaimToken)
+	current, proof, now, err := s.verifyRunningClaim(ctx, cmd.Actor, cmd.Scope, cmd.TurnID, cmd.Attempt, cmd.ClaimToken)
 	if err != nil {
 		return Turn{}, err
 	}
@@ -985,6 +996,13 @@ func (s *Service) Complete(ctx context.Context, cmd CompleteCommand) (Turn, erro
 	}
 	if err := ValidateToolSummaries(cmd.ToolSummaries); err != nil {
 		return Turn{}, err
+	}
+	if cmd.ExpectedPlanRevision != nil {
+		key, _, ok := api.ParseKVRef(cmd.PlanRef)
+		if !ok || strings.TrimSpace(cmd.PlanRef) != cmd.PlanRef || *cmd.ExpectedPlanRevision >= api.MaxSafeRevision {
+			return Turn{}, fault.New(fault.InvalidInput, "invalid plan selection")
+		}
+		cmd.PlanRef = key
 	}
 
 	replyFrameID := ReplyFrameIDFor(current.ID)
@@ -1062,9 +1080,6 @@ func (s *Service) Complete(ctx context.Context, cmd CompleteCommand) (Turn, erro
 		CommandCount:  cmd.CommandCount,
 		ToolSummaries: append([]api.ThreadToolSummary(nil), cmd.ToolSummaries...),
 	}
-	if cmd.PlanRef != "" && cmd.ExpectedPlanRevision != nil {
-		result.PlanRevision = *cmd.ExpectedPlanRevision + 1
-	}
 
 	auditID, err := s.ids.NewEventID()
 	if err != nil {
@@ -1086,12 +1101,12 @@ func (s *Service) Complete(ctx context.Context, cmd CompleteCommand) (Turn, erro
 		ThreadID:             current.ThreadID,
 		TurnID:               current.ID,
 		ExpectedAttempt:      current.Attempt,
-		ExpectedClaimHash:    claimHash,
+		ExpectedClaimHash:    proof.hash,
+		ServiceVersion:       proof.serviceVersion,
 		ExpectedVersion:      current.Version,
 		ReplyFrameID:         replyFrameID,
 		Result:               result,
 		Delivery:             delivery,
-		UpdatePlanRef:        cmd.PlanRef,
 		ExpectedPlanRevision: cmd.ExpectedPlanRevision,
 		At:                   now,
 		Audit: []event.Audit{{
@@ -1133,7 +1148,7 @@ type FailCommand struct {
 // Fail atomically fails or re-queues an active turn. Budget refusals
 // ("budget_exceeded") are NEVER retried as transient errors.
 func (s *Service) Fail(ctx context.Context, cmd FailCommand) (Turn, error) {
-	current, claimHash, now, err := s.verifyRunningClaim(ctx, cmd.Actor, cmd.Scope, cmd.TurnID, cmd.Attempt, cmd.ClaimToken)
+	current, proof, now, err := s.verifyRunningClaim(ctx, cmd.Actor, cmd.Scope, cmd.TurnID, cmd.Attempt, cmd.ClaimToken)
 	if err != nil {
 		return Turn{}, err
 	}
@@ -1165,7 +1180,7 @@ func (s *Service) Fail(ctx context.Context, cmd FailCommand) (Turn, error) {
 		Scope:             cmd.Scope,
 		TurnID:            current.ID,
 		ExpectedAttempt:   current.Attempt,
-		ExpectedClaimHash: claimHash,
+		ExpectedClaimHash: proof.hash,
 		ExpectedVersion:   current.Version,
 		NextState:         nextState,
 		FailureCode:       code,
@@ -1522,7 +1537,7 @@ func (s *Service) VerifyActiveClaim(
 	if err := validateProjectScope(scope); err != nil {
 		return Turn{}, err
 	}
-	if actor.Kind != identity.KindService || !actor.Enabled {
+	if actor.Kind != identity.KindService || !actor.Enabled || actor.Scope != scope {
 		return Turn{}, fault.New(fault.Forbidden, "service credential is disabled or invalid")
 	}
 	svc, err := s.services.ReadService(ctx, service.ServiceReadRequest{
@@ -1617,6 +1632,11 @@ func (s *Service) expireTurn(ctx context.Context, current Turn, code, reason str
 	})
 }
 
+type claimProof struct {
+	hash           [32]byte
+	serviceVersion uint64
+}
+
 func (s *Service) verifyRunningClaim(
 	ctx context.Context,
 	actor identity.Principal,
@@ -1624,50 +1644,50 @@ func (s *Service) verifyRunningClaim(
 	turnID TurnID,
 	attempt int,
 	claimToken string,
-) (Turn, [32]byte, time.Time, error) {
+) (Turn, claimProof, time.Time, error) {
 	if err := validateProjectScope(scope); err != nil {
-		return Turn{}, [32]byte{}, time.Time{}, err
+		return Turn{}, claimProof{}, time.Time{}, err
 	}
 	if _, err := ParseTurnID(string(turnID)); err != nil {
-		return Turn{}, [32]byte{}, time.Time{}, err
+		return Turn{}, claimProof{}, time.Time{}, err
 	}
-	if actor.Kind != identity.KindService || !actor.Enabled {
-		return Turn{}, [32]byte{}, time.Time{}, fault.New(fault.Forbidden, "only an enabled assigned service may mutate an active turn")
+	if actor.Kind != identity.KindService || !actor.Enabled || actor.Scope != scope {
+		return Turn{}, claimProof{}, time.Time{}, fault.New(fault.Forbidden, "only an enabled assigned service may mutate an active turn")
 	}
 	svc, err := s.services.ReadService(ctx, service.ServiceReadRequest{
 		Scope:     scope,
 		ServiceID: service.ServiceID(actor.ID),
 	})
 	if err != nil {
-		return Turn{}, [32]byte{}, time.Time{}, err
+		return Turn{}, claimProof{}, time.Time{}, err
 	}
 	if svc.Scope != scope || !svc.Active() || !svc.HasCapability(service.CapabilityAgent) {
-		return Turn{}, [32]byte{}, time.Time{}, fault.New(fault.Forbidden, "service is disabled or lacks agent capability")
+		return Turn{}, claimProof{}, time.Time{}, fault.New(fault.Forbidden, "service is disabled or lacks agent capability")
 	}
 	current, err := s.store.GetTurn(ctx, scope, turnID)
 	if err != nil {
-		return Turn{}, [32]byte{}, time.Time{}, err
+		return Turn{}, claimProof{}, time.Time{}, err
 	}
 	if current.ServiceID != service.ServiceID(actor.ID) {
-		return Turn{}, [32]byte{}, time.Time{}, fault.New(fault.Forbidden, "turn is assigned to a different service")
+		return Turn{}, claimProof{}, time.Time{}, fault.New(fault.Forbidden, "turn is assigned to a different service")
 	}
 	if current.State != StateRunning {
-		return Turn{}, [32]byte{}, time.Time{}, fault.New(fault.VersionConflict, fmt.Sprintf("turn is no longer running (state=%s)", current.State))
+		return Turn{}, claimProof{}, time.Time{}, fault.New(fault.VersionConflict, fmt.Sprintf("turn is no longer running (state=%s)", current.State))
 	}
 	if attempt <= 0 || current.Attempt != attempt {
-		return Turn{}, [32]byte{}, time.Time{}, fault.New(fault.VersionConflict, "turn attempt has been superseded")
+		return Turn{}, claimProof{}, time.Time{}, fault.New(fault.VersionConflict, "turn attempt has been superseded")
 	}
 	now := s.clock.Now().UTC()
 	if !now.Before(current.Deadline) {
-		return Turn{}, [32]byte{}, time.Time{}, fault.New(fault.DeadlineExpired, "turn deadline has expired")
+		return Turn{}, claimProof{}, time.Time{}, fault.New(fault.DeadlineExpired, "turn deadline has expired")
 	}
 	if current.LeaseExpiresAt == nil || !now.Before(*current.LeaseExpiresAt) {
-		return Turn{}, [32]byte{}, time.Time{}, fault.New(fault.VersionConflict, "turn claim lease has expired")
+		return Turn{}, claimProof{}, time.Time{}, fault.New(fault.VersionConflict, "turn claim lease has expired")
 	}
 	if !VerifyClaimToken(claimToken, current.ClaimTokenHash) {
-		return Turn{}, [32]byte{}, time.Time{}, fault.New(fault.Forbidden, "turn claim proof is invalid")
+		return Turn{}, claimProof{}, time.Time{}, fault.New(fault.Forbidden, "turn claim proof is invalid")
 	}
-	return current, HashClaimToken(claimToken), now, nil
+	return current, claimProof{hash: HashClaimToken(claimToken), serviceVersion: svc.Version}, now, nil
 }
 
 func (s *Service) newTurnEvent(

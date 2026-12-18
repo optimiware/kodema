@@ -54,6 +54,8 @@ type AdmitUnit struct {
 	ThreadID               id.ThreadID
 	ExpectedContentVersion uint64
 	ExpectedNextSeq        uint64
+	ExpectedPin            PinnedContext // relational observation, including private binding identity
+	ServiceVersions        map[service.ServiceID]uint64
 	NextAdmissionSeq       uint64
 	Delivery               Delivery
 	Turns                  []Turn
@@ -80,9 +82,13 @@ type MarkDeliveredUnit struct {
 // ClaimUnit atomically claims a FIFO head or reclaims an expired lease.
 type ClaimUnit struct {
 	Scope           tenancy.Scope
+	ThreadID        id.ThreadID
+	ServiceID       service.ServiceID
+	ServiceVersion  uint64
 	TurnID          TurnID
 	ExpectedVersion uint64
 	ExpectedState   State
+	ExpectedPin     PinnedContext
 	ExpectedAttempt int
 	NextAttempt     int
 	ClaimTokenHash  [32]byte
@@ -110,13 +116,13 @@ type CompleteUnit struct {
 	Scope                tenancy.Scope
 	ThreadID             id.ThreadID
 	TurnID               TurnID
+	ServiceVersion       uint64
 	ExpectedAttempt      int
 	ExpectedClaimHash    [32]byte
 	ExpectedVersion      uint64
 	ReplyFrameID         string
 	Result               Result
 	Delivery             Delivery
-	UpdatePlanRef        string
 	ExpectedPlanRevision *uint64
 	At                   time.Time
 	Audit                []event.Audit

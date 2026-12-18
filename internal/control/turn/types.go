@@ -122,8 +122,8 @@ func (s State) Terminal() bool {
 	}
 }
 
-// PinnedContext captures immutable repository/ref/plan pointers resolved when
-// a turn is admitted or first claimed so reclaims observe identical inputs.
+// PinnedContext is fixed at submission on coding threads. Only legacy turns
+// may supplement missing fields at first claim.
 type PinnedContext = coding.Pin
 
 // ControlDirective is the latest server-authorized steer directive recorded on
@@ -141,6 +141,7 @@ type ControlDirective struct {
 type Result struct {
 	ReplyFrameID  string                  `json:"reply_frame_id,omitempty"`
 	PlanRef       string                  `json:"plan_ref,omitempty"`
+	PlanSelected  *bool                   `json:"plan_selected,omitempty"`
 	PlanRevision  uint64                  `json:"plan_revision,omitempty"`
 	SessionID     string                  `json:"session_id,omitempty"`
 	DurationMS    int64                   `json:"duration_ms,omitempty"`
