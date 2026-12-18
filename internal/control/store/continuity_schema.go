@@ -16,10 +16,12 @@ const (
  AND (default_agent_service_id IS NULL OR default_agent_service_id` + codingID + `)
  AND (default_target_ref IS NULL OR (default_target_ref` + branch + ` AND default_target_ref` + notReserved + `))))) IS TRUE`
 
-	codingBindingCheck = `((base_commit IS NULL AND repository_binding_version IS NULL AND repository IS NULL
+	codingBindingCheck = `((base_commit IS NULL AND repository_binding_id IS NULL AND repository_binding_sha256 IS NULL
+ AND repository_binding_version IS NULL AND repository IS NULL
  AND target_ref IS NULL AND work_ref_unborn IS NULL AND work_revision = 0)
  OR (base_commit IS NOT NULL AND topic_kind IS NULL AND repository_resource_id` + codingID + `
  AND repository_resource_id NOT IN ('admin','git-admin') AND repository_binding_version BETWEEN 1 AND 9007199254740991
+ AND repository_binding_id` + codingID + ` AND octet_length(repository_binding_sha256) = 32
  AND repository ~ '^[a-z0-9._-]{1,128}(/[a-z0-9._-]+)*$' AND length(repository) <= 128
  AND repository !~ '(^admin(/|$)|\.\.|(^|/)\.(/|$)|\.git(/|$))'
  AND target_ref` + branch + ` AND target_ref` + notReserved + `

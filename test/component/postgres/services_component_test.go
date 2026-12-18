@@ -1793,6 +1793,8 @@ func withThreadRowDefaults(row map[string]any) map[string]any {
 		"topic_key":                  pgtest.NullValue,
 		"repository_resource_id":     pgtest.NullValue,
 		"repository_binding_version": pgtest.NullValue,
+		"repository_binding_id":      pgtest.NullValue,
+		"repository_binding_sha256":  pgtest.NullValue,
 		"repository":                 pgtest.NullValue,
 		"target_ref":                 pgtest.NullValue,
 		"base_commit":                pgtest.NullValue,

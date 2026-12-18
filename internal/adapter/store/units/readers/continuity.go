@@ -1,6 +1,8 @@
 package readers
 
 import (
+	"context"
+
 	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -48,7 +50,7 @@ func CodingPin(row store.Row) (coding.Pin, error) {
 		return coding.Pin{}, c.err
 	}
 	if row.Values["base_commit"] == nil && p.WorkRevision == 0 {
-		for _, column := range []string{"repository_binding_version", "repository", "target_ref", "work_ref_unborn",
+		for _, column := range []string{"repository_binding_id", "repository_binding_sha256", "repository_binding_version", "repository", "target_ref", "work_ref_unborn",
 			"work_commit", "work_actor_kind", "work_actor_id", "work_at", "work_origin", "work_execution_id", "work_action_name"} {
 			if row.Values[column] != nil {
 				return coding.Pin{}, fault.New(fault.InternalFailure, "partial stored coding pin")
@@ -56,6 +58,12 @@ func CodingPin(row store.Row) (coding.Pin, error) {
 		}
 		return p, nil
 	}
+	p.RepositoryBindingID = c.text("repository_binding_id")
+	digest, _ := row.Values["repository_binding_sha256"].([]byte)
+	if !id.Valid(p.RepositoryBindingID) || len(digest) != len(p.RepositoryBindingSHA256) {
+		return coding.Pin{}, fault.New(fault.InternalFailure, "invalid stored coding binding identity")
+	}
+	copy(p.RepositoryBindingSHA256[:], digest)
 	p.RepositoryBindingVersion = c.number("repository_binding_version", 0)
 	p.Repository = c.text("repository")
 	p.TargetRef = c.text("target_ref")
@@ -81,6 +89,33 @@ func CodingPin(row store.Row) (coding.Pin, error) {
 		return coding.Pin{}, fault.New(fault.InternalFailure, "invalid stored coding pin")
 	}
 	return p, nil
+}
+
+// ReadCodingFence loads the original binding by ID for an authorized caller
+// before external observation. Never resolve by resource or fall back to a
+// different service. Use the returned fence in the eventual commit unit too.
+// Ordinary thread reads intentionally do not require this binding to exist.
+func ReadCodingFence(ctx context.Context, db store.Executor, scope tenancy.Scope, threadID id.ThreadID) (store.CodingFence, error) {
+	row, err := db.Read(ctx, scope, "threads", string(threadID))
+	if err != nil {
+		return store.CodingFence{}, err
+	}
+	pin, err := CodingPin(row)
+	if err != nil {
+		return store.CodingFence{}, err
+	}
+	if pin.RepositoryBindingID == "" {
+		return store.CodingFence{}, fault.New(fault.VersionConflict, "thread has no coding binding")
+	}
+	binding, err := db.Read(ctx, scope, "resource_bindings", pin.RepositoryBindingID)
+	if err != nil {
+		return store.CodingFence{}, err
+	}
+	f := store.CodingFence{ThreadID: threadID, Pin: pin, Binding: binding}
+	if err := f.ValidateBinding(); err != nil {
+		return store.CodingFence{}, err
+	}
+	return f, nil
 }
 
 // Older memory fixtures may omit nullable columns and SQL defaults.

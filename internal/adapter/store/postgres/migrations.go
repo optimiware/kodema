@@ -80,7 +80,8 @@ func continuityColumn(table, name string) bool {
 		}
 	case "threads":
 		switch name {
-		case "repository_binding_version", "repository", "target_ref", "base_commit", "work_ref_unborn",
+		case "repository_binding_id", "repository_binding_sha256", "repository_binding_version",
+			"repository", "target_ref", "base_commit", "work_ref_unborn",
 			"work_revision", "work_commit", "work_origin", "work_actor_kind", "work_actor_id", "work_at",
 			"work_execution_id", "work_action_name":
 			return true
@@ -113,9 +114,11 @@ ALTER TABLE threads ADD CONSTRAINT threads_work_action FOREIGN KEY (work_executi
 CREATE UNIQUE INDEX threads_managed_ref ON threads (tenant_id, project_id, repository_resource_id, work_ref) WHERE base_commit IS NOT NULL;
 CREATE FUNCTION kodema_preserve_thread_binding() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
   IF OLD.base_commit IS NOT NULL AND
-     (OLD.repository_resource_id, OLD.repository_binding_version, OLD.repository, OLD.target_ref, OLD.base_commit)
+     (OLD.repository_resource_id, OLD.repository_binding_id, OLD.repository_binding_sha256,
+      OLD.repository_binding_version, OLD.repository, OLD.target_ref, OLD.base_commit)
      IS DISTINCT FROM
-     (NEW.repository_resource_id, NEW.repository_binding_version, NEW.repository, NEW.target_ref, NEW.base_commit) THEN
+     (NEW.repository_resource_id, NEW.repository_binding_id, NEW.repository_binding_sha256,
+      NEW.repository_binding_version, NEW.repository, NEW.target_ref, NEW.base_commit) THEN
     RAISE EXCEPTION 'immutable coding binding' USING ERRCODE = '23514';
   END IF;
   IF OLD.base_commit IS NULL AND NEW.base_commit IS NOT NULL AND
@@ -124,7 +127,8 @@ CREATE FUNCTION kodema_preserve_thread_binding() RETURNS trigger LANGUAGE plpgsq
   END IF;
   RETURN NEW;
 END $$;
-CREATE TRIGGER threads_preserve_binding BEFORE UPDATE OF repository_resource_id, repository_binding_version, repository, target_ref, base_commit
+CREATE TRIGGER threads_preserve_binding BEFORE UPDATE OF repository_resource_id, repository_binding_id, repository_binding_sha256,
+repository_binding_version, repository, target_ref, base_commit
 ON threads FOR EACH ROW EXECUTE FUNCTION kodema_preserve_thread_binding();
 `)
 	return b.String()

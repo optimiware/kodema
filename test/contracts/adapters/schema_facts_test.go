@@ -51,6 +51,8 @@ func TestSchemaPersistsDomainFacts(t *testing.T) {
 		"thread.Thread.Pin":                                  {{"threads", "base_commit"}},
 		"coding.Pin.RepositoryResourceID":                    {{"threads", "repository_resource_id"}},
 		"coding.Pin.RepositoryBindingVersion":                {{"threads", "repository_binding_version"}},
+		"coding.Pin.RepositoryBindingID":                     {{"threads", "repository_binding_id"}},
+		"coding.Pin.RepositoryBindingSHA256":                 {{"threads", "repository_binding_sha256"}},
 		"coding.Pin.Repository":                              {{"threads", "repository"}},
 		"coding.Pin.TargetRef":                               {{"threads", "target_ref"}},
 		"coding.Pin.BaseCommit":                              {{"threads", "base_commit"}},

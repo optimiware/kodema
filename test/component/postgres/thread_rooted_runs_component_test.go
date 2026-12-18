@@ -329,6 +329,14 @@ func TestCodingContinuityPostgreSQL(t *testing.T) {
 	continuity.Run(t, storepg.New(runtime))
 }
 
+func TestCodingBindingIdentityPostgreSQL(t *testing.T) {
+	shard := migratedShard(t)
+	runtime := shard.Runtime(4)
+	defer runtime.Close()
+	pgtest.RequireNonOwnerSession(t, t.Context(), runtime, "kodema_runtime")
+	continuity.RunBindingIdentity(t, storepg.New(runtime))
+}
+
 func TestMigration0021ThreadContinuityUpgrade(t *testing.T) {
 	ctx := t.Context()
 	shard := pgtest.Start(t)
@@ -460,10 +468,29 @@ func TestMigration0021CodingConstraints(t *testing.T) {
 	refuse(`UPDATE threads SET work_commit=repeat('1',40)`, "23514")
 	refuse(`UPDATE threads SET base_commit=repeat('a',40)`, "23514")
 	bind := `UPDATE threads SET repository_resource_id='git-shop', repository='shop/cart', repository_binding_version=1, target_ref='refs/heads/main',
+		repository_binding_id='binding-shop', repository_binding_sha256=decode(repeat('ab',32),'hex'),
 		base_commit=repeat('a',64), work_ref='refs/heads/work/t1', work_ref_unborn=true WHERE id='t1'`
 	for _, reserved := range []string{"admin", "git-admin"} {
 		refuse(`UPDATE projects SET default_coding_pipeline_id='p', default_repository_resource_id='`+reserved+`'`, "23514")
 		refuse(strings.Replace(bind, "git-shop", reserved, 1), "23514")
+	}
+	// Try each invalid value on a genuinely unbound row. Assert the named
+	// CHECK, not just the SQLSTATE also emitted by the immutability trigger.
+	for _, bad := range [][2]string{
+		{"'shop/cart'", "'shop/.git/cart'"}, {"'shop/cart'", "'https://repo'"}, {"'shop/cart'", "'admin/x'"},
+		{"'refs/heads/main'", "'main'"}, {"'refs/heads/main'", "'refs/heads/x.lock/y'"},
+		{"'refs/heads/main'", "'refs/heads/main..bad'"}, {"'refs/heads/main'", "'refs/heads/work/t1'"},
+		{"'refs/heads/work/t1'", "'refs/heads/work/t2'"}, {"'refs/heads/work/t1'", "'refs/tags/t1'"},
+		{"repeat('a',64)", "repeat('0',64)"}, {"repeat('a',64)", "repeat('0',40)"},
+		{"repeat('a',64)", "repeat('A',40)"}, {"repeat('a',64)", "repeat('a',41)"},
+		{"'binding-shop'", "NULL"}, {"'binding-shop'", "'not/an/id'"}, {"repeat('ab',32)", "repeat('ab',31)"},
+		{"decode(repeat('ab',32),'hex')", "NULL"}, {"repository_binding_version=1", "repository_binding_version=NULL"},
+	} {
+		query := strings.Replace(bind, bad[0], bad[1], 1)
+		_, err := pgtest.ExecSQL(ctx, shard.Admin(), query)
+		if pgErr := pgtest.RequireSQLState(t, err, "23514", query); pgErr.ConstraintName != "threads_coding_binding" {
+			t.Fatalf("%s violated %q, want threads_coding_binding", query, pgErr.ConstraintName)
+		}
 	}
 	if _, err := pgtest.ExecSQL(ctx, shard.Admin(), bind); err != nil {
 		t.Fatal(err)
@@ -471,9 +498,8 @@ func TestMigration0021CodingConstraints(t *testing.T) {
 	for _, delta := range []string{
 		`work_revision=-1`, `work_revision=1`, `plan_revision=-1`, `work_ref_unborn=false`, `repository_binding_version=NULL`,
 		`base_commit=repeat('b',64)`, `target_ref='refs/heads/other'`, `repository='another/path'`, `repository_binding_version=2`,
-		`repository='shop/.git/cart'`, `repository='https://repo'`, `target_ref='main'`, `target_ref='refs/heads/x.lock/y'`,
-		`target_ref='refs/heads/main..bad'`, `work_ref='refs/heads/work/t2'`, `base_commit=repeat('0',64)`,
-		`base_commit=repeat('A',40)`, `summary_ref='old'`, `work_actor_id='forged'`, `work_execution_id='other'`,
+		`repository_binding_id='another'`, `repository_binding_sha256=decode(repeat('cd',32),'hex')`,
+		`summary_ref='old'`, `work_actor_id='forged'`, `work_execution_id='other'`,
 	} {
 		refuse(`UPDATE threads SET `+delta+` WHERE id='t1'`, "23514")
 	}

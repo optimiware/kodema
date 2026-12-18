@@ -950,6 +950,8 @@ func SchemaDesign() Schema {
 					column("summary_ref", "text", true),
 					column("writer_execution_id", "text", true),
 					column("created_at", "timestamptz", false),
+					column("repository_binding_id", "text", true),
+					column("repository_binding_sha256", "bytea", true),
 					column("repository_binding_version", "bigint", true),
 					column("repository", "text", true),
 					column("target_ref", "text", true),

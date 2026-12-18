@@ -571,6 +571,11 @@ func TestTaskEditAndCurrentProgressPreserveCodingPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	commit(bind)
+	bound, err := f.thread.Get(ctx, scope, testTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fence.Pin = bound.Pin
 	if err := fence.Adopt(&adopt, 1, "alice", strings.Repeat("1", 40), testNow); err != nil {
 		t.Fatal(err)
 	}

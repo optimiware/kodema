@@ -50,7 +50,7 @@ func insert(table, key string, values map[string]any) store.Write {
 	return store.Write{Table: table, ID: key, Insert: true, Values: values}
 }
 
-func seed(t *testing.T, db backend) {
+func seed(t *testing.T, db backend, bindingVersion int64) {
 	t.Helper()
 	for _, s := range []tenancy.Scope{scope, sibling, foreign} {
 		var writes []store.Write
@@ -66,14 +66,16 @@ func seed(t *testing.T, db backend) {
 			insert("services", "agent-"+key, map[string]any{"name": "agent", "state": "enabled", "roles": []byte(`[]`), "capabilities": []byte(`["agent"]`), "version": 1}),
 			insert("resources", "git-"+key, map[string]any{"kind": "git", "metadata": []byte(`{}`), "version": 1}),
 			insert("resource_bindings", "binding-"+key, map[string]any{
-				"resource_id": "git-" + key, "service_id": "agent-" + key, "version": 3,
+				"resource_id": "git-" + key, "service_id": "agent-" + key, "version": bindingVersion,
 				"origins": []byte(`[]`), "operations": []byte(`["git.read"]`), "reportable_events": []byte(`[]`),
 				"metadata": []byte(`{"repository":"shop/cart"}`),
 			}))
 		_, err := db.Execute(t.Context(), s, store.Unit{Writes: writes})
 		must(t, err)
 	}
-	var writes []store.Write
+	writes := []store.Write{insert("services", "unassigned", map[string]any{
+		"name": "unassigned", "state": "enabled", "roles": []byte(`[]`), "capabilities": []byte(`["agent"]`), "version": 1,
+	})}
 	for _, key := range []string{"t1", "partial", "topic", "other-thread"} {
 		values := map[string]any{"title": key, "initiator_id": "alice", "content_version": 1, "lifecycle_version": 1, "state": "open",
 			"metadata": []byte(`{"work_commit":"spoof"}`), "inputs": []byte(`{"work_ref":"untrusted"}`)}
@@ -109,7 +111,7 @@ func seed(t *testing.T, db backend) {
 // one observation, never refreshing the losing expectation.
 func Run(t *testing.T, db backend) {
 	t.Helper()
-	seed(t, db)
+	seed(t, db, 3)
 	ctx := t.Context()
 	execute := func(u store.Unit) error {
 		_, err := db.Execute(ctx, scope, u)
@@ -206,10 +208,13 @@ func Run(t *testing.T, db backend) {
 	var bind store.Unit
 	must(t, f.Bind(&bind))
 	race(bind)
-	if v := get(); v.Pin != f.Pin || v.CheckoutCommit() != b0 {
+	f, err = readers.ReadCodingFence(ctx, db, scope, "t1")
+	must(t, err)
+	if v := get(); v.Pin != f.Pin || v.CheckoutCommit() != b0 || v.RepositoryBindingID != "binding-shop" ||
+		v.RepositoryBindingSHA256 == ([32]byte{}) {
 		t.Fatalf("first binding: %+v", v)
 	}
-	for _, column := range []string{"base_commit", "work_ref", "summary_ref", "work_commit", "work_execution_id"} {
+	for _, column := range []string{"base_commit", "work_ref", "summary_ref", "work_commit", "work_execution_id", "repository_binding_id", "repository_binding_sha256"} {
 		requireClass(t, execute(store.Unit{Writes: []store.Write{{Table: "threads", ID: "t1",
 			Expect: map[string]any{"content_version": 1}, Values: map[string]any{column: c1}}}}), fault.InvalidInput)
 	}
@@ -248,6 +253,15 @@ func Run(t *testing.T, db backend) {
 	bad = producer
 	bad.Actor.ID = "agent-other"
 	requireClass(t, execute(publish(bad)), fault.VersionConflict)
+	// The service lock succeeds in this project. Only the exact assignment
+	// on the producer action distinguishes the enabled but unassigned agent.
+	bad.Actor.ID = "unassigned"
+	unassigned := publish(bad)
+	t.Run("enabled-unassigned-service", func(t *testing.T) {
+		must(t, execute(store.Unit{Locks: []store.Lock{{Table: "services", IDs: []string{bad.Actor.ID},
+			Expect: map[string]any{"state": "enabled"}}}}))
+		requireClass(t, execute(unassigned), fault.VersionConflict)
+	})
 	writer("e1", "unrelated")
 	wrongThread := store.RevisionProducer{ExecutionID: "unrelated", ActionID: "action-unrelated", ActionName: "implement",
 		Actor: coding.Actor{Kind: "execution", ID: "unrelated"}, At: at, Commit: c1}
@@ -323,6 +337,8 @@ func Run(t *testing.T, db backend) {
 		"initiator_id": "alice", "lifecycle_version": 1, "content_version": 1})}}
 	must(t, zero.Bind(&create))
 	must(t, execute(create))
+	zero, err = readers.ReadCodingFence(ctx, db, scope, "first")
+	must(t, err)
 	var rotate store.Unit
 	newRef := "refs/heads/work/recovery." + strings.Repeat("d", 32)
 	must(t, zero.Reset(&rotate, 1, newRef))

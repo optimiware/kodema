@@ -1,6 +1,8 @@
 package store
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -45,7 +47,8 @@ func validateCodingWrite(w Write) error {
 				if w.Insert { // legacy data and trigger topics
 					continue
 				}
-			case "repository_binding_version", "repository", "target_ref", "base_commit", "work_ref_unborn",
+			case "repository_binding_id", "repository_binding_sha256", "repository_binding_version",
+				"repository", "target_ref", "base_commit", "work_ref_unborn",
 				"work_commit", "work_origin", "work_actor_kind", "work_actor_id", "work_at", "work_execution_id", "work_action_name":
 				if w.Insert && v == nil {
 					continue
@@ -117,6 +120,7 @@ func (u *Unit) ReplaceCodingDefaults(project id.ProjectID, expected uint64, next
 // consumers pinning a plan must additionally compare plan_revision.
 func WorkExpectation(p coding.Pin) map[string]any {
 	return map[string]any{
+		"repository_binding_id": p.RepositoryBindingID, "repository_binding_sha256": p.RepositoryBindingSHA256[:],
 		"repository_resource_id": p.RepositoryResourceID, "repository_binding_version": int64(p.RepositoryBindingVersion),
 		"repository": p.Repository, "target_ref": p.TargetRef, "base_commit": p.BaseCommit,
 		"work_ref": p.WorkRef, "work_ref_unborn": p.WorkRefUnborn,
@@ -125,27 +129,69 @@ func WorkExpectation(p coding.Pin) map[string]any {
 }
 
 // CodingFence ties a pin to the exact resource_bindings row observed by the
-// caller. Compare its original metadata too: replacement at the same version
-// must not redirect an already resolved clone path.
+// caller. Binding IDs and versions can both be reused after deletion.
 type CodingFence struct {
 	ThreadID id.ThreadID
 	Pin      coding.Pin
-	Binding  Row
+	Binding  Row `json:"-"`
 }
 
-func (f CodingFence) bindingLock() (Lock, error) {
+// observedBinding hashes the typed, scoped row, not a caller-selected path
+// or the storage-specific JSONB byte encoding. Preserve list order; JSON
+// sorts metadata keys. Keep this v1 representation stable across releases.
+func (f CodingFence) observedBinding() (Lock, [32]byte, error) {
 	p := f.Pin
 	v := f.Binding.Values
 	identity, _ := v["id"].(string)
+	tenant, _ := v["tenant_id"].(string)
+	project, _ := v["project_id"].(string)
+	service, _ := v["service_id"].(string)
+	created, _ := v["created_at"].(time.Time)
 	metadata, _ := v["metadata"].([]byte)
+	origins, _ := v["origins"].([]byte)
+	operations, _ := v["operations"].([]byte)
+	events, _ := v["reportable_events"].([]byte)
 	var m map[string]string
+	var routes, ops, reports []string
 	if !p.ValidFor(string(f.ThreadID)) || f.Binding.Table != "resource_bindings" || !id.Valid(identity) ||
+		!id.Valid(tenant) || !id.Valid(project) || !id.Valid(service) || created.IsZero() ||
 		v["resource_id"] != p.RepositoryResourceID || v["version"] != int64(p.RepositoryBindingVersion) ||
+		json.Unmarshal(origins, &routes) != nil || json.Unmarshal(operations, &ops) != nil || json.Unmarshal(events, &reports) != nil ||
 		json.Unmarshal(metadata, &m) != nil || m["repository"] != p.Repository {
-		return Lock{}, fault.New(fault.VersionConflict, "coding binding does not match the pin")
+		return Lock{}, [32]byte{}, fault.New(fault.VersionConflict, "coding binding does not match the pin")
 	}
-	return Lock{Table: "resource_bindings", IDs: []string{identity}, ExpectVersion: p.RepositoryBindingVersion,
-		Expect: map[string]any{"resource_id": p.RepositoryResourceID, "metadata": metadata}}, nil
+	data, err := json.Marshal([]any{"kodema-coding-binding-v1", tenant, project, identity, p.RepositoryResourceID,
+		p.RepositoryBindingVersion, service, created.UTC(), routes, ops, reports, m})
+	if err != nil {
+		return Lock{}, [32]byte{}, fault.Wrap(fault.InternalFailure, "cannot fingerprint repository binding", err)
+	}
+	// Scope and ID are part of the executor's lock predicate. Compare the
+	// rest of the observed facts too, even if version has returned to one.
+	lock := Lock{Table: "resource_bindings", IDs: []string{identity}, ExpectVersion: p.RepositoryBindingVersion,
+		Expect: map[string]any{
+			"resource_id": p.RepositoryResourceID, "service_id": service, "created_at": created,
+			"origins": bytes.Clone(origins), "operations": bytes.Clone(operations),
+			"reportable_events": bytes.Clone(events), "metadata": bytes.Clone(metadata),
+		}}
+	return lock, sha256.Sum256(data), nil
+}
+
+func (f CodingFence) bindingLock() (Lock, error) {
+	lock, digest, err := f.observedBinding()
+	if err != nil {
+		return Lock{}, err
+	}
+	if lock.IDs[0] != f.Pin.RepositoryBindingID || digest != f.Pin.RepositoryBindingSHA256 {
+		return Lock{}, fault.New(fault.VersionConflict, "coding repository binding changed")
+	}
+	return lock, nil
+}
+
+// ValidateBinding checks an observed row against a relational pin before
+// Git access. It confers no authority and never replaces a commit-time guard.
+func (f CodingFence) ValidateBinding() error {
+	_, err := f.bindingLock()
+	return err
 }
 
 // Guard pins an existing binding, revision and selected plan for a read-only
@@ -161,14 +207,7 @@ func (f CodingFence) change(u *Unit, expect, values map[string]any, locks ...Loc
 	if err != nil {
 		return err
 	}
-	u.Locks = append(u.Locks, binding)
-	// Take the thread before execution/action locks in the shared lock order.
-	// A create-and-start can only compare its own new row at write time.
-	if values == nil || expect["base_commit"] != nil || !slices.ContainsFunc(u.Writes, func(w Write) bool {
-		return w.Table == "threads" && w.ID == string(f.ThreadID) && w.Insert
-	}) {
-		u.Locks = append(u.Locks, Lock{Table: "threads", IDs: []string{string(f.ThreadID)}, Expect: expect})
-	}
+	u.Locks = append(u.Locks, binding, Lock{Table: "threads", IDs: []string{string(f.ThreadID)}, Expect: expect})
 	u.Locks = append(u.Locks, locks...)
 	if values != nil {
 		u.Writes = append(u.Writes, Write{coding: true, Table: "threads", ID: string(f.ThreadID), Expect: expect, Values: values})
@@ -183,11 +222,26 @@ func (f CodingFence) Bind(u *Unit) error {
 	if p.WorkRevision != 0 || p.WorkRef != "refs/heads/work/"+string(f.ThreadID) {
 		return fault.New(fault.InvalidInput, "invalid first coding binding")
 	}
-	return f.change(u, map[string]any{
+	binding, digest, err := f.observedBinding()
+	if err != nil {
+		return err
+	}
+	p.RepositoryBindingID, p.RepositoryBindingSHA256 = binding.IDs[0], digest
+	expect := map[string]any{
 		"topic_kind": nil, "topic_key": nil, "repository_resource_id": nil, "work_ref": nil, "summary_ref": nil,
+		"repository_binding_id": nil, "repository_binding_sha256": nil,
 		"base_commit": nil, "work_revision": int64(0), "work_commit": nil, "work_ref_unborn": nil,
 		"plan_revision": int64(p.PlanRevision), "plan_ref": nullableCodingText(p.PlanRef),
-	}, WorkExpectation(p))
+	}
+	u.Locks = append(u.Locks, binding)
+	// A create-and-start can only compare its own new row at write time.
+	if !slices.ContainsFunc(u.Writes, func(w Write) bool {
+		return w.Table == "threads" && w.ID == string(f.ThreadID) && w.Insert
+	}) {
+		u.Locks = append(u.Locks, Lock{Table: "threads", IDs: []string{string(f.ThreadID)}, Expect: expect})
+	}
+	u.Writes = append(u.Writes, Write{coding: true, Table: "threads", ID: string(f.ThreadID), Expect: expect, Values: WorkExpectation(p)})
+	return nil
 }
 
 type RevisionProducer struct {

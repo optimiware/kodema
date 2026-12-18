@@ -18,6 +18,10 @@ func TestCodingContinuityMemory(t *testing.T) {
 	continuity.Run(t, memory.New())
 }
 
+func TestCodingBindingIdentityMemory(t *testing.T) {
+	continuity.RunBindingIdentity(t, memory.New())
+}
+
 func TestCodingPinContract(t *testing.T) {
 	fixture := func(name string, dst any) {
 		t.Helper()

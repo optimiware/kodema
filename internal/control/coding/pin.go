@@ -26,6 +26,11 @@ type Actor struct {
 // Pin is shared by thread and turn reads. Legacy repository, topic, plan and
 // summary columns survive upgrades but do not imply a binding or a candidate.
 type Pin struct {
+	// Only a relational thread read can supply these. A wire pin or a
+	// historical WorkOrder alone must never select the enforcing service.
+	RepositoryBindingID     string   `json:"-"`
+	RepositoryBindingSHA256 [32]byte `json:"-"`
+
 	RepositoryResourceID     string     `json:"repository_resource_id,omitempty"`
 	RepositoryBindingVersion uint64     `json:"repository_binding_version,omitempty"`
 	Repository               string     `json:"repository,omitempty"`
