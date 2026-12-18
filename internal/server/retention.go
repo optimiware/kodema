@@ -7,20 +7,22 @@ package server
 // adapter.
 //
 // Reconstructing the scope set from durable rows each pass means a restarted
-// controller resumes sweeping without any in-memory state. A scope with no
-// execution is simply not seen; it has no execution-derived evidence or audit
-// row to expire, and a later execution makes it visible. A scan or sweep
-// failure is logged by fault class and retried on the next interval, never
-// turned into a partial guess.
+// controller resumes sweeping without any in-memory state. The scoped project
+// inventory includes projects without executions. A scan or sweep failure
+// never becomes a partial deletion decision.
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"time"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/fault"
@@ -53,13 +55,13 @@ type retentionScopeReader interface {
 // evidence rows in one project scope. The retention store implements it; the
 // loop never invents a window of its own.
 type retainedCommitReader interface {
-	RetainedCommits(context.Context, installation.RetentionScope, time.Time) ([]string, error)
+	GitRepositories(context.Context, installation.RetentionScope) ([]api.GitRepository, error)
+	RetainedRepositoryCommits(context.Context, api.GitRepository, time.Time) ([]string, error)
 }
 
-// retainedCommitKeeper reconciles one tenant's managed keep refs with the
-// authoritative tenant-wide retained set.
+// retainedCommitKeeper reconciles only a complete, scoped scan.
 type retainedCommitKeeper interface {
-	KeepRefs(context.Context, string, []string) error
+	KeepGit(context.Context, api.GitKeepRequest) error
 }
 
 // controllerRetentionScopes derives the sweep scope set from the cross-scope
@@ -67,6 +69,7 @@ type retainedCommitKeeper interface {
 // tenant without widening the runtime role.
 type controllerRetentionScopes struct {
 	controller store.Controller
+	scanner    store.Scanner
 	// tenants are the explicitly configured production tenants. They let the
 	// sweep reach tenant-wide audit rows even before a tenant's first execution
 	// makes it discoverable through the controller read.
@@ -108,31 +111,70 @@ func (source controllerRetentionScopes) scopes(ctx context.Context) ([]installat
 			add(string(project.TenantID), string(project.ProjectID))
 		}
 	}
-	cursor := ""
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	tables := []string{"executions"}
+	if source.scanner != nil {
+		// Discover tenants outside a static installation list via the
+		// controller's existing event grant; events never supply Git truth.
+		tables = append(tables, "events")
+	}
+	for _, table := range tables {
+		query := store.ControllerScan{Table: table, OrderBy: []store.Order{{Column: "id"}}, Limit: retentionScopePage}
+		if table == "events" {
+			query.Equals = map[string]any{"type": "thread.created"}
 		}
-		page, err := source.controller.Scan(ctx, store.ControllerScan{
-			Table:   "executions",
-			OrderBy: []store.Order{{Column: "id"}},
-			After:   cursor,
-			Limit:   retentionScopePage})
-		if err != nil {
-			return nil, err
+		for {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			page, err := source.controller.Scan(ctx, query)
+			if err != nil {
+				return nil, err
+			}
+			for _, row := range page.Rows {
+				tenant, _ := row.Values["tenant_id"].(string)
+				project, _ := row.Values["project_id"].(string)
+				if source.scanner != nil && (!id.Valid(tenant) || !id.Valid(project)) {
+					return nil, fault.New(fault.InternalFailure, "invalid retention owner")
+				}
+				add(tenant, project)
+			}
+			if !page.HasMore {
+				break
+			}
+			if page.Next == "" || page.Next == query.After || len(page.Rows) == 0 {
+				return nil, fault.New(fault.InternalFailure, "retention scope scan returned a non-advancing cursor")
+			}
+			query.After = page.Next
 		}
-		for _, row := range page.Rows {
-			tenant, _ := row.Values["tenant_id"].(string)
-			project, _ := row.Values["project_id"].(string)
-			add(tenant, project)
+	}
+	if source.scanner != nil {
+		for _, owner := range scopes {
+			if owner.ProjectID != "" {
+				continue
+			}
+			scope := tenancy.Scope{TenantID: id.TenantID(owner.TenantID)}
+			query := store.ScanQuery{Table: "projects", OrderBy: []store.Order{{Column: "id"}}, Limit: retentionScopePage}
+			for {
+				page, err := source.scanner.Query(ctx, scope, query)
+				if err != nil {
+					return nil, err
+				}
+				for _, row := range page.Rows {
+					project, _ := row.Values["id"].(string)
+					if row.Values["tenant_id"] != owner.TenantID || !id.Valid(project) {
+						return nil, fault.New(fault.InternalFailure, "invalid retention project")
+					}
+					add(owner.TenantID, project)
+				}
+				if !page.HasMore {
+					break
+				}
+				if page.Next == "" || page.Next == query.After || len(page.Rows) == 0 {
+					return nil, fault.New(fault.InternalFailure, "incomplete retention project scan")
+				}
+				query.After = page.Next
+			}
 		}
-		if !page.HasMore {
-			break
-		}
-		if page.Next == "" || page.Next == cursor {
-			return nil, fault.New(fault.InternalFailure, "retention scope scan returned a non-advancing cursor")
-		}
-		cursor = page.Next
 	}
 	sort.Slice(scopes, func(left, right int) bool {
 		if scopes[left].TenantID != scopes[right].TenantID {
@@ -223,23 +265,21 @@ func (loop *retentionLoop) sweep(ctx context.Context) error {
 	if len(scopes) == 0 {
 		return nil
 	}
-	_, err = loop.sweeper.Sweep(ctx, scopes, now)
-	keepErr := loop.reconcileKeepRefs(ctx, scopes, now)
-	return errors.Join(err, keepErr)
+	if _, err := loop.sweeper.Sweep(ctx, scopes, now); err != nil {
+		return err
+	}
+	return loop.reconcileKeepRefs(ctx, scopes, now)
 }
 
-// reconcileKeepRefs keeps the commits named by retained executions before a
-// garbage collection can prune them. It reads the authoritative retained
-// commits from the same retention store the sweep deletes through and
-// aggregates a whole tenant before reconciling, so a commit retained by one
-// project is never released because another project's set omitted it. A failed
-// read skips that tenant's sweep entirely: uncertainty keeps refs, it never
-// releases them.
+// Stage every complete read before applying any deletion for its tenant. The
+// one-shot ticket is acquired before the SQL snapshot and rechecked by Git
+// after SQL closes. Two projects claiming one physical repo is not authority.
 func (loop *retentionLoop) reconcileKeepRefs(ctx context.Context, scopes []installation.RetentionScope, now time.Time) error {
 	if loop.commits == nil || loop.keepRefs == nil {
 		return nil
 	}
-	retained := make(map[string]map[string]bool)
+	var pending []api.GitKeepRequest
+	seen := make(map[[2]string]api.GitRepository)
 	failed := make(map[string]bool)
 	var failures []error
 	for _, scope := range scopes {
@@ -248,37 +288,59 @@ func (loop *retentionLoop) reconcileKeepRefs(ctx context.Context, scopes []insta
 			// audit rows and has no commit evidence of its own.
 			continue
 		}
-		commits, err := loop.commits.RetainedCommits(ctx, scope, now)
+		repos, err := loop.commits.GitRepositories(ctx, scope)
 		if err != nil {
 			failed[scope.TenantID] = true
 			failures = append(failures, fmt.Errorf("retained commits in %s/%s: %w", scope.TenantID, scope.ProjectID, err))
 			continue
 		}
-		set := retained[scope.TenantID]
-		if set == nil {
-			set = make(map[string]bool)
-			retained[scope.TenantID] = set
-		}
-		for _, commit := range commits {
-			set[commit] = true
+		for _, repo := range repos {
+			key := [2]string{repo.TenantID, repo.Repository}
+			prev, exists := seen[key]
+			if !repo.Valid() || repo.TenantID != scope.TenantID || repo.ProjectID != scope.ProjectID || exists && prev != repo {
+				failed[scope.TenantID] = true
+				failures = append(failures, fault.New(fault.VersionConflict, "ambiguous retention binding"))
+				break
+			}
+			if exists {
+				continue
+			}
+			seen[key] = repo
+			var nonce [16]byte
+			rand.Read(nonce[:])
+			q := api.GitKeepRequest{GitRepository: repo, GuardID: hex.EncodeToString(nonce[:]), Operation: api.GitBeginScan}
+			if err := loop.keepRefs.KeepGit(ctx, q); err != nil {
+				failures = append(failures, err)
+				continue // no ticket: this repository cannot be swept
+			}
+			commits, err := loop.commits.RetainedRepositoryCommits(ctx, repo, now)
+			if err != nil {
+				failed[scope.TenantID] = true
+				failures = append(failures, err)
+				break
+			}
+			if commits == nil {
+				failed[scope.TenantID] = true
+				failures = append(failures, fault.New(fault.DependencyUnavailable, "missing retention set"))
+				break
+			}
+			slices.Sort(commits)
+			commits = slices.Compact(commits)
+			q.Operation, q.Commits = api.GitApplyScan, &commits
+			if !q.Valid() {
+				failed[scope.TenantID] = true
+				failures = append(failures, fault.New(fault.DependencyUnavailable, "invalid retention set"))
+				break
+			}
+			pending = append(pending, q)
 		}
 	}
-	tenants := make([]string, 0, len(retained))
-	for tenant := range retained {
-		tenants = append(tenants, tenant)
-	}
-	sort.Strings(tenants)
-	for _, tenant := range tenants {
-		if failed[tenant] {
+	for _, q := range pending {
+		if failed[q.TenantID] {
 			continue
 		}
-		commits := make([]string, 0, len(retained[tenant]))
-		for commit := range retained[tenant] {
-			commits = append(commits, commit)
-		}
-		sort.Strings(commits)
-		if err := loop.keepRefs.KeepRefs(ctx, tenant, commits); err != nil {
-			failures = append(failures, fmt.Errorf("keep refs in %s: %w", tenant, err))
+		if err := loop.keepRefs.KeepGit(ctx, q); err != nil {
+			failures = append(failures, fmt.Errorf("keep refs in %s: %w", q.TenantID, err))
 		}
 	}
 	return errors.Join(failures...)
@@ -287,7 +349,7 @@ func (loop *retentionLoop) reconcileKeepRefs(ctx context.Context, scopes []insta
 // configuredRetentionTenants returns the production tenant identities the
 // composition already knows, so a tenant with audit rows but no execution yet
 // is still reachable by the sweep. The durable test profile has no fixed tenant
-// list (humans arrive through OIDC), so it relies on execution discovery alone.
+// list (humans arrive through OIDC), so it relies on durable scope discovery.
 func configuredRetentionTenants(config Config) []id.TenantID {
 	if config.Production == nil {
 		return nil

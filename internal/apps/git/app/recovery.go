@@ -272,6 +272,11 @@ func (server *Server) currentTime() time.Time {
 // and returns the callback that releases the active repository count.
 func (server *Server) beginReceivePack(repository string) func() {
 	server.receiveMutex.Lock()
+	if fenced, err := server.hasGuard(repository, true); err != nil || fenced {
+		server.receiveMutex.Unlock()
+		return nil
+	}
+	delete(server.scans, repository)
 	if server.activeReceives == nil {
 		server.activeReceives = make(map[string]int)
 	}

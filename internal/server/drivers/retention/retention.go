@@ -243,11 +243,9 @@ func (adapter *RetentionStore) Delete(ctx context.Context, scope installation.Re
 	return result.RowsAffected > 0, nil
 }
 
-// RetainedCommits returns the distinct Git candidate commits named by
-// git.ref.update verification rows that the evidence rule still retains in
-// one project scope. It applies the same installation.RetentionPolicy the
-// sweeper deletes through; it never carries a second window and never deletes a
-// row. A tenant-wide scope has no project-scoped evidence and returns nothing.
+// RetainedCommits is the legacy project-wide evidence inventory, including
+// verifications which predate registered repository metadata. It cannot
+// authorize deletion: the keeper uses RetainedRepositoryCommits instead.
 func (adapter *RetentionStore) RetainedCommits(ctx context.Context, scope installation.RetentionScope, now time.Time) ([]string, error) {
 	if ctx == nil {
 		return nil, fault.New(fault.InvalidInput, "retained commit scan requires a context")
@@ -261,6 +259,24 @@ func (adapter *RetentionStore) RetainedCommits(ctx context.Context, scope instal
 	}
 	if typed.TenantScoped() {
 		return nil, nil
+	}
+	repos, err := adapter.GitRepositories(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool)
+	commits := make([]string, 0)
+	for _, repo := range repos {
+		pins, err := adapter.RetainedRepositoryCommits(ctx, repo, now)
+		if err != nil {
+			return nil, err
+		}
+		for _, oid := range pins {
+			if !seen[oid] {
+				seen[oid] = true
+				commits = append(commits, oid)
+			}
+		}
 	}
 	policy := installation.RetentionPolicy{}
 	window, err := policy.Window(installation.RetentionEvidence)
@@ -303,8 +319,6 @@ func (adapter *RetentionStore) RetainedCommits(ctx context.Context, scope instal
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	seen := make(map[string]bool)
-	commits := make([]string, 0)
 	for rows.Next() {
 		var candidate string
 		var createdAt time.Time

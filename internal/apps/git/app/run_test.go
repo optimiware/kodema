@@ -850,8 +850,10 @@ func TestGitServeIsolatesExecutorAndBackendEnvironment(t *testing.T) {
 	requireIsolatedEnvironment(t, "backend", backendInvocation.env, hostileHome, hostileGlobal, hostileSystem, true)
 	// The backend's pinned configuration is the keep-ref advertisement hiding,
 	// never the hostile inherited GIT_CONFIG_COUNT=1.
-	if backendInvocation.env["GIT_CONFIG_COUNT"] != "2" {
-		t.Fatalf("backend GIT_CONFIG_COUNT = %q; want 2", backendInvocation.env["GIT_CONFIG_COUNT"])
+	if backendInvocation.env["GIT_CONFIG_COUNT"] != "3" ||
+		backendInvocation.env["GIT_CONFIG_KEY_2"] != "uploadpack.allowTipSHA1InWant" ||
+		backendInvocation.env["GIT_CONFIG_VALUE_2"] != "true" {
+		t.Fatal("backend did not enable exact tip fetch")
 	}
 	if backendInvocation.env["GIT_CONFIG_KEY_0"] != "uploadpack.hideRefs" ||
 		backendInvocation.env["GIT_CONFIG_VALUE_0"] != git.KeepRefNamespace ||

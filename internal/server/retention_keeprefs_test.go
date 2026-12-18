@@ -1,7 +1,7 @@
 package server
 
 // Keep-ref composition tests. They prove the retention loop reads the retained
-// commit names from the retention store, aggregates a whole tenant before
+// commit names from the retention store, stages a whole tenant before
 // reconciling, keeps refs on any read uncertainty and releases only the commits
 // no retained execution names.
 
@@ -14,6 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/id"
 	"github.com/optimiware/kodema/internal/installation"
 )
 
@@ -23,6 +27,29 @@ func (keepRefsTestSweeper) Sweep(context.Context, []installation.RetentionScope,
 	return installation.RetentionSweepResult{}, nil
 }
 
+type idleProjectReader struct{ incomplete bool }
+
+func (r idleProjectReader) Query(_ context.Context, scope tenancy.Scope, q store.ScanQuery) (store.QueryPage, error) {
+	if q.Table != "projects" || scope.ProjectID != "" || q.Limit > store.MaxQueryLimit {
+		return store.QueryPage{}, errors.New("unexpected project query")
+	}
+	return store.QueryPage{Rows: []store.Row{{Table: "projects", Values: map[string]any{
+		"tenant_id": string(scope.TenantID), "id": "idle",
+	}}}, HasMore: r.incomplete}, nil
+}
+
+func TestRetentionDiscoversIdleProjectAndRejectsTruncatedScan(t *testing.T) {
+	scopes := controllerRetentionScopes{controller: &retentionPageController{}, scanner: idleProjectReader{}, tenants: []id.TenantID{"north"}}
+	got, err := scopes.scopes(t.Context())
+	if err != nil || len(got) != 2 || got[1].ProjectID != "idle" {
+		t.Fatalf("idle project inventory = %v, %v", got, err)
+	}
+	scopes.scanner = idleProjectReader{incomplete: true}
+	if partial, err := scopes.scopes(t.Context()); err == nil || partial != nil {
+		t.Fatalf("partial scan accepted: %v, %v", partial, err)
+	}
+}
+
 type keepRefsTestCommits struct {
 	mu      sync.Mutex
 	byScope map[string][]string
@@ -30,7 +57,14 @@ type keepRefsTestCommits struct {
 	calls   []string
 }
 
-func (reader *keepRefsTestCommits) RetainedCommits(_ context.Context, scope installation.RetentionScope, _ time.Time) ([]string, error) {
+func (reader *keepRefsTestCommits) GitRepositories(_ context.Context, scope installation.RetentionScope) ([]api.GitRepository, error) {
+	return []api.GitRepository{{
+		TenantID: scope.TenantID, ProjectID: scope.ProjectID, Repository: scope.ProjectID,
+		ServiceID: "git", ResourceID: "repo", BindingID: "binding", RepositoryBindingVersion: 1,
+	}}, nil
+}
+
+func (reader *keepRefsTestCommits) RetainedRepositoryCommits(_ context.Context, scope api.GitRepository, _ time.Time) ([]string, error) {
 	reader.mu.Lock()
 	defer reader.mu.Unlock()
 	key := scope.TenantID + "/" + scope.ProjectID
@@ -38,7 +72,7 @@ func (reader *keepRefsTestCommits) RetainedCommits(_ context.Context, scope inst
 	if err := reader.errs[key]; err != nil {
 		return nil, err
 	}
-	return append([]string(nil), reader.byScope[key]...), nil
+	return append([]string{}, reader.byScope[key]...), nil
 }
 
 type keepRefsTestKeeper struct {
@@ -47,14 +81,17 @@ type keepRefsTestKeeper struct {
 	calls   int
 }
 
-func (keeper *keepRefsTestKeeper) KeepRefs(_ context.Context, tenant string, retained []string) error {
+func (keeper *keepRefsTestKeeper) KeepGit(_ context.Context, q api.GitKeepRequest) error {
+	if q.Operation == api.GitBeginScan {
+		return nil
+	}
 	keeper.mu.Lock()
 	defer keeper.mu.Unlock()
 	keeper.calls++
 	if keeper.byScope == nil {
 		keeper.byScope = make(map[string][]string)
 	}
-	keeper.byScope[tenant] = append([]string(nil), retained...)
+	keeper.byScope[q.TenantID+"/"+q.Repository] = append([]string(nil), (*q.Commits)...)
 	return nil
 }
 
@@ -93,11 +130,11 @@ func TestConfigKeepRefsWiring(t *testing.T) {
 	}
 }
 
-func TestRetentionLoopKeepsTenantWideRetainedCommits(t *testing.T) {
+func TestRetentionLoopKeepsScopedRetainedCommits(t *testing.T) {
 	clock := &retentionImmediateClock{now: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)}
 	commits := &keepRefsTestCommits{byScope: map[string][]string{
 		"tenant-1/project-1": {strings.Repeat("a", 40)},
-		"tenant-1/project-2": {strings.Repeat("b", 40), strings.Repeat("a", 40)},
+		"tenant-1/project-2": {strings.Repeat("b", 40), strings.Repeat("a", 40), strings.Repeat("a", 40)},
 		"tenant-2/project-1": {strings.Repeat("c", 40)},
 	}}
 	keeper := &keepRefsTestKeeper{}
@@ -122,14 +159,15 @@ func TestRetentionLoopKeepsTenantWideRetainedCommits(t *testing.T) {
 		t.Fatalf("sweep: %v", err)
 	}
 	want := map[string][]string{
-		"tenant-1": {strings.Repeat("a", 40), strings.Repeat("b", 40)},
-		"tenant-2": {strings.Repeat("c", 40)},
+		"tenant-1/project-1": {strings.Repeat("a", 40)},
+		"tenant-1/project-2": {strings.Repeat("a", 40), strings.Repeat("b", 40)},
+		"tenant-2/project-1": {strings.Repeat("c", 40)},
 	}
 	if !reflect.DeepEqual(keeper.byScope, want) {
-		t.Fatalf("kept = %v; want the tenant-wide aggregate %v", keeper.byScope, want)
+		t.Fatalf("kept = %v; want scoped sets %v", keeper.byScope, want)
 	}
-	if keeper.calls != 2 {
-		t.Fatalf("keeper calls = %d; want one per tenant", keeper.calls)
+	if keeper.calls != 3 {
+		t.Fatalf("keeper calls = %d; want one per repository", keeper.calls)
 	}
 
 	// The tenant-wide scope is not evidence-bearing and is never queried.
@@ -147,8 +185,9 @@ func TestRetentionLoopKeepsTenantWideRetainedCommits(t *testing.T) {
 		t.Fatalf("release sweep: %v", err)
 	}
 	if !reflect.DeepEqual(keeper.byScope, map[string][]string{
-		"tenant-1": nil,
-		"tenant-2": nil,
+		"tenant-1/project-1": nil,
+		"tenant-1/project-2": nil,
+		"tenant-2/project-1": nil,
 	}) {
 		t.Fatalf("released = %v; want empty tenant sets", keeper.byScope)
 	}
@@ -185,10 +224,10 @@ func TestRetentionLoopKeepsRefsWhenTheSourceIsUncertain(t *testing.T) {
 	if err == nil {
 		t.Fatal("sweep ignored an unavailable retention source")
 	}
-	if _, ok := keeper.byScope["tenant-1"]; ok {
+	if len(keeper.byScope) != 1 {
 		t.Fatal("an incomplete tenant read released or replaced tenant-1 keep refs")
 	}
-	if got := keeper.byScope["tenant-2"]; !reflect.DeepEqual(got, []string{strings.Repeat("c", 40)}) {
+	if got := keeper.byScope["tenant-2/project-1"]; !reflect.DeepEqual(got, []string{strings.Repeat("c", 40)}) {
 		t.Fatalf("tenant-2 kept = %v; want the unaffected tenant still reconciled", got)
 	}
 }

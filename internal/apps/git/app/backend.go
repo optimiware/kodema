@@ -143,6 +143,10 @@ func (backend *HTTPBackend) Serve(ctx context.Context, request git.GitBackendReq
 	environment = append(environment, request.Environment...)
 	if request.Service == "git-receive-pack" {
 		environment = appendGitConfigEnv(environment, "receive.advertisePushOptions", "true")
+	} else if request.Service == "git-upload-pack" {
+		// Keep refs stay hidden. After smart HTTP verifies repository R, an
+		// exact want may name their tip, never an arbitrary dangling object.
+		environment = appendGitConfigEnv(environment, "uploadpack.allowTipSHA1InWant", "true")
 	}
 	environment = append(environment,
 		"GIT_PROJECT_ROOT="+filepath.Dir(request.Path),

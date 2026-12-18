@@ -8,15 +8,58 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/apps/git"
 )
 
 const testTenant = "tenant-a"
+
+func TestKeepGitTargetsOnlyNamedRepositoryAndRejectsIncompleteSet(t *testing.T) {
+	root := t.TempDir()
+	run := func(path string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = path
+		cmd.Env = isolatedEnvironment()
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	path := filepath.Join(root, testTenant, "shop", "cart")
+	run(root, "init", "--bare", path)
+	tree := run(path, "mktree")
+	commit := run(path, "-c", "user.name=test", "-c", "user.email=test@example.test", "commit-tree", tree, "-m", "test")
+	run(path, "update-ref", "refs/heads/main", commit)
+	other := filepath.Join(root, testTenant, "shop", "other")
+	run(root, "clone", "--bare", path, other)
+	keeper, err := New(Config{StorageRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := api.GitKeepRequest{GitRepository: api.GitRepository{TenantID: testTenant, ProjectID: "shop", ServiceID: "git",
+		BindingID: "binding", RepositoryBindingVersion: 1, ResourceID: "git-cart", Repository: "shop/cart"},
+		GuardID: strings.Repeat("f", 32), Operation: api.GitApplyScan, Commits: &[]string{commit}}
+	if err := keeper.KeepGit(t.Context(), q); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []*[]string{nil, {tree}, {strings.Repeat("d", 40)}, {strings.Repeat("0", 40)}} {
+		q.Commits = invalid
+		if err := keeper.KeepGit(t.Context(), q); err == nil {
+			t.Fatal("invalid retention set accepted")
+		}
+	}
+	if run(path, "rev-parse", git.KeepRefPrefix+commit) != commit || run(other, "for-each-ref", git.KeepRefPrefix) != "" {
+		t.Fatal("lost protection or crossed repository")
+	}
+}
 
 // fakeExecutor is a scripted native Git boundary keyed by repository directory.
 type fakeExecutor struct {

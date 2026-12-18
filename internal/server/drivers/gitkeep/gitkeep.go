@@ -13,7 +13,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/apps/git"
 	gitapp "github.com/optimiware/kodema/internal/apps/git/app"
 	"github.com/optimiware/kodema/internal/id"
@@ -37,6 +39,25 @@ type Config struct {
 	// Executor is an optional injected native boundary. A nil value builds the
 	// isolated production executor.
 	Executor git.CommandExecutor
+}
+
+// KeepGit is the mounted-volume fallback for an installation with no live
+// companion (and therefore no continuity pin creators). Never run this
+// alongside a worker's guarded sweep of the same volume.
+func (keeper *Keeper) KeepGit(ctx context.Context, q api.GitKeepRequest) error {
+	if !q.Valid() {
+		return fmt.Errorf("invalid Git retention binding")
+	}
+	if len(keeper.repositories) > 0 && !slices.Contains(keeper.repositories, q.Repository) {
+		return nil
+	}
+	if q.Operation == api.GitBeginScan {
+		return ctx.Err()
+	}
+	if q.Operation != api.GitApplyScan || q.Commits == nil {
+		return fmt.Errorf("incomplete Git retention scan")
+	}
+	return keeper.store.KeepScoped(ctx, id.TenantID(q.TenantID), q.Repository, *q.Commits)
 }
 
 // Keeper reconciles managed keep refs for one tenant and its served

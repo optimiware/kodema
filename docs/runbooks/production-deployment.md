@@ -294,27 +294,68 @@ needed. The repository PVC is mounted by the Git workload and, when
 execution workload. The control plane mounts only `repos/<tenant>`, never the
 receive journal, and sets `KODEMA_GIT_STORAGE_ROOT`.
 
-Retained-commit keep refs. The control plane's retention loop writes one ref
-per commit named by a retained execution under `refs/kodema/keep/<sha>`, so a
-rewinding `RW+` push cannot let a later `git gc` prune a commit that execution
-evidence still names. The keeper enumerates each tenant's bare repositories
-from the mounted storage root on every sweep: a new repository needs no
-control-plane restart and no static list. `uploadpack.hideRefs` and
-`transfer.hideRefs` pin `refs/kodema` out of every smart-HTTP advertisement, so
-clients never see or fetch the bookkeeping. A sweep runs once at startup and
-then once per day (`DefaultRetentionInterval`), so the window between a
-rewinding push and the keep ref appearing is up to one interval. Do not run
-`git gc` on a repository PVC inside that window after a rewinding push; keep a
-repository-wide `git gc` maintenance job disabled or scheduled well after the
-sweep. A repository with no retained evidence is a clean no-op, and one damaged
-repository never stops the other tenants' sweeps.
+**Git retention and continuity fixtures.** Use one serving worker per tenant
+volume. With `gitService.tenants[].provisionToken` configured, the durable
+control plane uses the companion for retention even if the chart also mounts
+the volume. Without a companion, the mounted-root driver can sweep registered
+repositories but cannot provide live continuity. Do not run both keepers or
+another writer against the same volume. A Git-free project needs neither.
+
+For an isolated installed fixture, configure:
+
+- Control: `KODEMA_GIT_ADMIN_URL`, `KODEMA_GIT_PROVISION_TOKEN_FILE` (both
+  support `{tenant}`), `KODEMA_GIT_CA_FILE` for private TLS, and
+  `KODEMA_GIT_SERVICE_ID` (default `git`). Set `KODEMA_GIT_PUBLIC_URL`,
+  `KODEMA_GIT_TRUSTED_ORIGINS` and `KODEMA_WORKLOAD_GIT_URL` to the registered
+  HTTPS clone endpoints as appropriate. Keep the admin channel private.
+- `kodema git serve`: `--tenant`, `--storage-root`, `--journal-dir`,
+  `--base-url`, `--credential-file` (the matching enabled service's mounted
+  token), and `--provision-token-file` (the shared infrastructure token).
+  Allow the worker to call `resource.binding.list` for the owning project.
+  Provision the bare repository and committed `conf/git.conf` resource mapping.
+  Register the exact tenant-relative path and `git.read` on that service's
+  binding. Each actor also needs current repository `R` under Git policy.
+  Observation sends Control's refreshed identity and roles, never a user token.
+
+Live `POST /_kodema/ref-head` writes `refs/kodema/keep/<sha>` before returning
+the observed commits. A missing work branch on an existing repository is a
+confirmed absence. A missing target, repository or required commit stops the
+operation; restore missing objects from backup rather than substituting HEAD
+or event history. With fresh credentials, `git fetch --no-tags origin <sha>`
+can request an exact retained tip. `uploadpack.hideRefs` and `transfer.hideRefs`
+hide bookkeeping, including from receive-pack. Git still verifies the caller
+and checks `R` on every fetch.
+
+The existing startup and daily sweep sends `begin` **before** the scoped SQL
+snapshot and `apply` after it closes to `POST /_kodema/keep-refs`. A concurrent
+pin or receive invalidates the scan. An incomplete scan, an active guard, a
+missing object, or more than 4096 distinct commits in a repository prevents
+release. Investigate sweep failures before scheduling GC, especially for
+legacy evidence whose first keep ref appears only at sweep time. The base and
+published SHA survive through thread purge. Execution WorkOrders, surviving
+turns, revision and recovery history (including divergent tips), approval
+decisions, and unexpired or active verification evidence independently extend
+protection. Only the next complete scan after the last source disappears
+releases the ref; ordinary Git reachability still applies. Retire bindings
+only after draining references: a deleted binding cannot authorize cleanup.
+
+The worker journals pending observations as `guards-<repository digest>/`
+directories alongside receive entries. `pin-` guards block pruning; `decision-`
+guards also block receives from before verification through the guarded
+transaction. Control releases its exact guard with `finish` after the decision,
+including on rollback. A worker restart preserves guards and discards scan
+tickets. If cleanup is ambiguous, fence the old Control and Git processes,
+confirm all outstanding transactions and receives have ended, reconcile
+receipts and the receive journal, and back up the guards with the repository.
+Only then remove orphan guard directories while offline. Restart and verify a
+complete sweep before GC. Never clear a guard on age or retry a committed
+decision to release one.
 
 On the single-worker stage the control plane and the tenant's Git StatefulSet
 share the `ReadWriteOnce` claim directly. A multi-node cluster needs an `RWX`
 storage class or both pods pinned to one node; an `RWO` claim that cannot attach
-on both nodes leaves the control plane Pod unscheduled. The keeper refuses to
-start if `KODEMA_GIT_STORAGE_ROOT` is missing or not a mounted directory, so an
-unmounted claim is a loud configuration error, never an empty sweep.
+on both nodes leaves the control plane Pod unscheduled. The mounted-root
+fallback refuses a configured root that is not an existing directory.
 
 Workload secret-name rules and the LLM proxy / model gateway are configured
 directly in the chart through `config.secretRules` (`KODEMA_SECRET_RULES_FILE`)

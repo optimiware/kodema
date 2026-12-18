@@ -18,9 +18,12 @@ package git
 import (
 	"context"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
+	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
 
@@ -34,7 +37,7 @@ const KeepRefPrefix = KeepRefNamespace + "/keep/"
 
 // MaxKeepRefs bounds one sweep so a corrupt retention source cannot force an
 // unbounded number of native commands.
-const MaxKeepRefs = 4096
+const MaxKeepRefs = api.MaxGitKeepRefs
 
 // KeepRefsResult is the evidence of one keep-ref sweep.
 type KeepRefsResult struct {
@@ -69,6 +72,26 @@ func NewKeepRefStore(storage Storage, executor CommandExecutor) (*KeepRefStore, 
 // managed ref. Running it with the same set is idempotent: an already-correct
 // ref is not written again.
 func (store *KeepRefStore) KeepRefs(ctx context.Context, tenant id.TenantID, repository string, retained []string) (KeepRefsResult, error) {
+	return store.reconcile(ctx, tenant, repository, retained, false)
+}
+
+// KeepScoped reconciles only a complete per-repository scan. Unlike the
+// legacy tenant-wide set, a missing object here is not an expected miss in
+// another repository. Never discard old protection on an incomplete read.
+func (store *KeepRefStore) KeepScoped(ctx context.Context, tenant id.TenantID, repository string, retained []string) error {
+	if retained == nil || len(retained) > MaxKeepRefs {
+		return fmt.Errorf("incomplete retained set")
+	}
+	for _, oid := range retained {
+		if !validCommitID(oid) {
+			return fmt.Errorf("invalid retained commit")
+		}
+	}
+	_, err := store.reconcile(ctx, tenant, repository, retained, true)
+	return err
+}
+
+func (store *KeepRefStore) reconcile(ctx context.Context, tenant id.TenantID, repository string, retained []string, scoped bool) (KeepRefsResult, error) {
 	if ctx == nil {
 		return KeepRefsResult{}, fmt.Errorf("keep ref sweep requires a context")
 	}
@@ -89,9 +112,20 @@ func (store *KeepRefStore) KeepRefs(ctx context.Context, tenant id.TenantID, rep
 		return KeepRefsResult{}, err
 	}
 	result.Invalid = invalid
-
 	wanted := make(map[string]bool, len(candidates))
 	for _, commit := range candidates {
+		if scoped {
+			// A tag which peels to a commit is not itself a commit. Require
+			// both exact object identity and type, including the hash width.
+			r, err := store.executor.Run(ctx, Command{Name: "git", Args: []string{
+				"--no-replace-objects", "--git-dir", path, "rev-parse", "--verify", commit + "^{commit}",
+			}})
+			if err != nil || r.ExitCode != 0 || strings.TrimSuffix(string(r.Stdout), "\n") != commit {
+				return KeepRefsResult{}, fault.New(fault.DependencyUnavailable, "retained Git commit unavailable")
+			}
+			wanted[commit] = true
+			continue
+		}
 		exists, err := store.commitExists(ctx, path, commit)
 		if err != nil {
 			return KeepRefsResult{}, err
@@ -103,7 +137,7 @@ func (store *KeepRefStore) KeepRefs(ctx context.Context, tenant id.TenantID, rep
 		wanted[commit] = true
 	}
 
-	existing, err := store.existingKeepRefs(ctx, path)
+	existing, err := store.existingKeepRefs(ctx, path, scoped)
 	if err != nil {
 		return KeepRefsResult{}, err
 	}
@@ -122,7 +156,7 @@ func (store *KeepRefStore) KeepRefs(ctx context.Context, tenant id.TenantID, rep
 			result.Kept = append(result.Kept, commit)
 			continue
 		}
-		if _, err := store.run(ctx, path, "update-ref", ref, commit); err != nil {
+		if err := store.updateRef(ctx, path, scoped, ref, commit); err != nil {
 			return KeepRefsResult{}, err
 		}
 		result.Kept = append(result.Kept, commit)
@@ -135,7 +169,7 @@ func (store *KeepRefStore) KeepRefs(ctx context.Context, tenant id.TenantID, rep
 		// Release with a compare-and-swap on the observed object. A concurrent
 		// writer that moved the ref is not silently overwritten; the next
 		// sweep re-observes it.
-		if _, err := store.run(ctx, path, "update-ref", "-d", ref, commit); err != nil {
+		if err := store.updateRef(ctx, path, scoped, "-d", ref, commit); err != nil {
 			return KeepRefsResult{}, err
 		}
 		result.Released = append(result.Released, suffix)
@@ -171,15 +205,19 @@ func (store *KeepRefStore) commitExists(ctx context.Context, path, commit string
 
 // existingKeepRefs reads the managed refs. The format keeps the ref and its
 // object separate so a concurrent move is detected by the delete CAS.
-func (store *KeepRefStore) existingKeepRefs(ctx context.Context, path string) (map[string]string, error) {
+func (store *KeepRefStore) existingKeepRefs(ctx context.Context, path string, scoped bool) (map[string]string, error) {
+	args := []string{"-C", path, "for-each-ref", "--format=%(refname) %(objectname)", KeepRefPrefix}
+	if scoped {
+		args = []string{"--git-dir", path, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", KeepRefPrefix}
+	}
 	execution, err := store.executor.Run(ctx, Command{
 		Name: "git",
-		Args: []string{"-C", path, "for-each-ref", "--format=%(refname) %(objectname)", KeepRefPrefix},
+		Args: args,
 	})
 	if err != nil {
 		return nil, err
 	}
-	if execution.ExitCode != 0 {
+	if execution.ExitCode != 0 || len(execution.Stderr) != 0 {
 		return nil, fmt.Errorf("for-each-ref keep refs exited %d", execution.ExitCode)
 	}
 	refs := make(map[string]string)
@@ -189,7 +227,7 @@ func (store *KeepRefStore) existingKeepRefs(ctx context.Context, path string) (m
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) != 2 {
+		if len(fields) != 2 || !validCommitID(fields[1]) {
 			return nil, fmt.Errorf("keep-ref line %q is malformed", line)
 		}
 		if !strings.HasPrefix(fields[0], KeepRefPrefix) || !validCommitID(strings.TrimPrefix(fields[0], KeepRefPrefix)) {
@@ -200,21 +238,22 @@ func (store *KeepRefStore) existingKeepRefs(ctx context.Context, path string) (m
 	return refs, nil
 }
 
-// run executes one native command and returns whether it exited zero. An
-// executor error is returned unchanged; a non-zero exit is an error here
-// because every keep-ref command is expected to succeed.
-func (store *KeepRefStore) run(ctx context.Context, path string, args ...string) (bool, error) {
+func (store *KeepRefStore) updateRef(ctx context.Context, path string, scoped bool, args ...string) error {
+	prefix := []string{"-C", path, "update-ref"}
+	if scoped {
+		prefix = []string{"--git-dir", path, "-c", "core.fsync=reference", "update-ref", "--no-deref"}
+	}
 	result, err := store.executor.Run(ctx, Command{
 		Name: "git",
-		Args: append([]string{"-C", path}, args...),
+		Args: append(prefix, args...),
 	})
 	if err != nil {
-		return false, err
+		return err
 	}
 	if result.ExitCode != 0 {
-		return false, fmt.Errorf("git %s exited %d: %s", args[0], result.ExitCode, strings.TrimSpace(string(result.Stderr)))
+		return fmt.Errorf("git update-ref exited %d", result.ExitCode)
 	}
-	return true, nil
+	return nil
 }
 
 // retainedCommits normalizes, validates and deduplicates one authoritative
@@ -257,5 +296,100 @@ func validCommitID(value string) bool {
 			return false
 		}
 	}
-	return true
+	return strings.Trim(value, "0") != ""
+}
+
+// observe creates direct keep refs synchronously, independently of periodic
+// discovery. Git must accept each object as an actual commit of this repo's
+// storage format, not a tag it can peel, an abbreviation or a replacement.
+func (store *KeepRefStore) observe(ctx context.Context, tenant id.TenantID, q api.GitObservationRequest) (api.GitObservationResult, error) {
+	var zero api.GitObservationResult
+	path, err := store.storage.RepositoryPath(tenant, q.Repository)
+	if err != nil {
+		return zero, err
+	}
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return zero, fault.New(fault.NotFound, "repository missing")
+	} else if err != nil {
+		return zero, err
+	}
+	run := func(args ...string) (CommandResult, error) {
+		return store.executor.Run(ctx, Command{Name: "git", Args: append([]string{"--no-replace-objects", "--git-dir", path}, args...)})
+	}
+	checked := func(args ...string) (string, error) {
+		r, err := run(args...)
+		if err != nil || r.ExitCode != 0 {
+			return "", fault.New(fault.DependencyUnavailable, "Git object observation failed")
+		}
+		return strings.TrimSuffix(string(r.Stdout), "\n"), nil
+	}
+	format, err := checked("rev-parse", "--show-object-format=storage")
+	if err != nil || format != "sha1" && format != "sha256" {
+		return zero, fault.New(fault.DependencyUnavailable, "repository format unavailable")
+	}
+	if bare, err := checked("rev-parse", "--is-bare-repository"); err != nil || bare != "true" {
+		return zero, fault.New(fault.DependencyUnavailable, "bare repository unavailable")
+	}
+	tip := func(ref string) (string, error) {
+		// show-ref --exists distinguishes missing (2) from lookup errors (1).
+		// Even a dangling symref must never be interpreted as an unborn branch.
+		if r, err := run("symbolic-ref", "-q", ref); err != nil || r.ExitCode != 1 {
+			return "", fault.New(fault.DependencyUnavailable, "not a direct Git ref")
+		}
+		r, err := run("show-ref", "--exists", ref)
+		if err != nil || r.ExitCode != 0 && r.ExitCode != 2 {
+			return "", fault.New(fault.DependencyUnavailable, "Git ref unavailable")
+		}
+		if r.ExitCode == 2 {
+			return "", nil
+		}
+		return checked("show-ref", "--verify", "--hash", ref)
+	}
+	result := api.GitObservationResult{GitObservationRequest: q, ObjectFormat: format}
+	if q.TargetRef != "" {
+		result.TargetCommit, err = tip(q.TargetRef)
+		if err != nil {
+			return zero, err
+		}
+		if result.TargetCommit == "" {
+			return zero, fault.New(fault.NotFound, "target ref missing")
+		}
+	}
+	result.Commit, err = tip(q.Ref)
+	if err != nil {
+		return zero, err
+	}
+	result.Found = result.Commit != ""
+	seen := make(map[string]bool)
+	for _, oid := range []string{q.BaseCommit, q.CheckoutCommit, result.TargetCommit, result.Commit} {
+		if oid == "" || seen[oid] {
+			continue
+		}
+		seen[oid] = true
+		if !validCommitID(oid) || (format == "sha1") != (len(oid) == 40) {
+			return zero, fault.New(fault.DependencyUnavailable, "wrong Git object format")
+		}
+		kind, err := checked("cat-file", "-t", oid)
+		if err != nil || kind != "commit" {
+			return zero, fault.New(fault.DependencyUnavailable, "retained commit unavailable")
+		}
+		if err := store.updateRef(ctx, path, true, KeepRefPrefix+oid, oid); err != nil {
+			return zero, err
+		}
+	}
+	if q.RequireDescendant {
+		if !result.Found || result.Commit == q.CheckoutCommit {
+			return zero, fault.New(fault.VersionConflict, "not a strict descendant")
+		}
+		r, err := run("merge-base", "--is-ancestor", q.CheckoutCommit, result.Commit)
+		if err != nil || r.ExitCode > 1 || r.ExitCode < 0 {
+			return zero, fault.New(fault.DependencyUnavailable, "Git ancestry unavailable")
+		}
+		if r.ExitCode != 0 {
+			return zero, fault.New(fault.VersionConflict, "unrelated Git history")
+		}
+		result.Descendant = true
+	}
+	result.Retained = true
+	return result, nil
 }

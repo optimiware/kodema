@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
 	"net"
@@ -41,6 +42,7 @@ const (
 	gitCompanionExportScriptsPath     = "/_kodema/repositories/export-scripts"
 	gitCompanionExportTemplatePath    = "/_kodema/repositories/export-template"
 	gitCompanionRefHeadPath           = "/_kodema/ref-head"
+	gitCompanionKeepPath              = "/_kodema/keep-refs"
 	gitCompanionTenantPlaceholder     = "{tenant}"
 	gitCompanionTenantCheckValue      = "tenant-check"
 	gitCompanionMaxResponseBytes      = 64 << 10
@@ -173,6 +175,7 @@ var (
 	_ pipeline.GitTemplateFetcher  = (*httpRepositoryProvisioner)(nil)
 	_ ScriptExporter               = (*httpRepositoryProvisioner)(nil)
 	_ readers.LiveRefHeadQuery     = (*httpRepositoryProvisioner)(nil)
+	_ readers.CodingCompanion      = (*httpRepositoryProvisioner)(nil)
 )
 
 func newGitCompanionTransport() *http.Transport {
@@ -447,7 +450,26 @@ func (p *httpRepositoryProvisioner) doGitCompanionJSON(ctx context.Context, tena
 			"git companion returned an unreadable response")
 	}
 	if resp.StatusCode != http.StatusOK {
+		if path == gitCompanionRefHeadPath || path == gitCompanionKeepPath {
+			// No forwarded body, credentials, or observed values in errors.
+			switch resp.StatusCode {
+			case http.StatusForbidden:
+				return "", fault.New(fault.Forbidden, "Git access refused")
+			case http.StatusNotFound:
+				var e api.Error
+				if jsonv2.Unmarshal(body, &e) == nil && e.Code == api.CodeNotFound {
+					return "", fault.New(fault.NotFound, "Git repository, target or object missing")
+				}
+			case http.StatusConflict:
+				return "", fault.New(fault.VersionConflict, "Git observation conflict")
+			}
+			return "", fault.New(fault.DependencyUnavailable, "Git companion unavailable")
+		}
 		return "", mapGitCompanionError(resp.StatusCode, body)
+	}
+	if raw, ok := respTarget.(*json.RawMessage); ok {
+		*raw = body // strict live-only codec below consumes the entire body
+		return tenant, nil
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
@@ -456,6 +478,39 @@ func (p *httpRepositoryProvisioner) doGitCompanionJSON(ctx context.Context, tena
 			"git companion returned a malformed response", err)
 	}
 	return tenant, nil
+}
+
+func (p *httpRepositoryProvisioner) ObserveGit(ctx context.Context, q api.GitObservationRequest) (api.GitObservationResult, error) {
+	tenant := id.TenantID(q.TenantID)
+	if !q.Valid() || q.ServiceID != p.DefaultServiceID(tenant) {
+		return api.GitObservationResult{}, fault.New(fault.Forbidden, "Git binding refused")
+	}
+	var raw json.RawMessage
+	if _, err := p.doGitCompanionJSON(ctx, tenant, gitCompanionRefHeadPath, q, &raw); err != nil {
+		return api.GitObservationResult{}, err
+	}
+	result, err := api.DecodeGitObservationResult(raw, q)
+	if err != nil {
+		return api.GitObservationResult{}, fault.New(fault.DependencyUnavailable, "unconfirmed Git observation")
+	}
+	return result, nil
+}
+
+func (p *httpRepositoryProvisioner) KeepGit(ctx context.Context, q api.GitKeepRequest) error {
+	tenant := id.TenantID(q.TenantID)
+	if !q.Valid() || q.ServiceID != p.DefaultServiceID(tenant) {
+		return fault.New(fault.Forbidden, "Git binding refused")
+	}
+	var raw json.RawMessage
+	if _, err := p.doGitCompanionJSON(ctx, tenant, gitCompanionKeepPath, q, &raw); err != nil {
+		return err
+	}
+	var result api.GitKeepResult
+	if jsonv2.Unmarshal(raw, &result, jsonv2.RejectUnknownMembers(true)) != nil ||
+		result.GitRepository != q.GitRepository || result.Operation != q.Operation || result.GuardID != q.GuardID {
+		return fault.New(fault.DependencyUnavailable, "unconfirmed Git retention")
+	}
+	return nil
 }
 
 func (p *httpRepositoryProvisioner) ProvisionRepository(ctx context.Context, req opsapp.RepositoryProvisionRequest) (opsapp.RepositoryProvisionResult, error) {

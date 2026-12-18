@@ -372,6 +372,44 @@ func (service *Service) ResolveRefHead(ctx context.Context, repository, resource
 	return RefState{Ref: ref, Commit: state.Commit}, nil
 }
 
+// ObserveCoding reads one policy snapshot for both mapping and R. The worker
+// has already verified its binding and, when requested, excluded receives.
+// No work-tip equality is assumed: readers still restore the recorded checkout
+// during drift, and only the operation owner can interpret a missing work ref.
+func (service *Service) ObserveCoding(ctx context.Context, q api.GitObservationRequest) (api.GitObservationResult, error) {
+	var zero api.GitObservationResult
+	denied := fault.New(fault.Forbidden, "Git access refused")
+	if !q.Valid() || q.TenantID != string(service.tenant) || !validExactRef(q.Ref) || q.TargetRef != "" && !validExactRef(q.TargetRef) {
+		return zero, denied
+	}
+	var actor Identity
+	switch q.Actor.Kind {
+	case "human":
+		actor.Roles = q.Roles
+	case "service":
+		actor.ServiceID, actor.ProjectScoped = q.Actor.ID, true
+	case "execution":
+		actor.Execution = true
+	}
+	policy, err := service.currentPolicy(ctx, q.Repository)
+	if errors.Is(err, ErrRepositoryUnknown) {
+		return zero, denied
+	}
+	if err != nil {
+		return zero, err
+	}
+	if actor.Validate() != nil || service.VerifyResourceBinding(q.Repository, q.ResourceID, policy) != nil {
+		return zero, denied
+	}
+	if d, err := policy.AuthorizeRead(ReadRequest{Identity: actor}); err != nil || d != DecisionAllow {
+		return zero, denied
+	}
+	if _, protected := policy.ApprovalFor(q.Ref); protected {
+		return zero, denied
+	}
+	return service.keepRefs.observe(ctx, service.tenant, q)
+}
+
 // validExactRef reports whether value is an exact anchored ref safe to pass to
 // Git ref inspection commands (no wildcards, traversal, control characters,
 // trailing slash/dot, lock suffix, or internal kodema keep-ref namespace).

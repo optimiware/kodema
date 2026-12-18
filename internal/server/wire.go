@@ -308,6 +308,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		gitTemplateFetcher    pipeline.GitTemplateFetcher
 		scriptExporter        ScriptExporter
 		liveRefHeadQuery      readers.LiveRefHeadQuery
+		companion             readers.CodingCompanion
 	)
 	if cfg.GitCompanion != nil {
 		provisioner, err := newHTTPRepositoryProvisioner(cfg)
@@ -320,6 +321,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		gitTemplateFetcher = provisioner
 		scriptExporter = provisioner
 		liveRefHeadQuery = provisioner
+		companion = provisioner
 	}
 	pipelineManagement, err := pipeline.NewManagement(pipeline.ManagementConfig{
 		Clock:        clock,
@@ -337,6 +339,12 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	admissionRefHeads, err := readers.NewAdmissionRefHeadResolverWithLive(environment.scanner, refHeadReader, liveRefHeadQuery)
 	if err != nil {
 		return nil, err
+	}
+	admissionRefHeads.Coding = &readers.CodingGit{
+		DB: notifyingStore, Scanner: environment.scanner, Principals: identityAdapter, Now: clock.Now, Live: companion,
+		CleanupFailure: func(err error) {
+			logger.Warn("Git observation guard requires reconciliation", "class", loopFailureDetail(err))
+		},
 	}
 	admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
 		Resolver:     environment.registry,
@@ -483,7 +491,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		}
 		var commits retainedCommitReader
 		var keepRefs retainedCommitKeeper
-		if cfg.GitStorageRoot != "" {
+		if companion != nil || cfg.GitStorageRoot != "" {
 			reader, ok := environment.retention.(retainedCommitReader)
 			if !ok {
 				// A retention store that cannot enumerate retained commits would
@@ -494,19 +502,25 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 					ErrKeepRefsWithoutRetainedCommits)
 			}
 			commits = reader
-			keeper, err := gitkeep.New(gitkeep.Config{
-				StorageRoot:  cfg.GitStorageRoot,
-				Repositories: cfg.GitRepositories,
-			})
-			if err != nil {
-				return nil, err
+			// The serving worker owns pin/receive serialization. A second
+			// mounted-root sweeper would bypass that fence.
+			if companion != nil {
+				keepRefs = companion
+			} else {
+				keepRefs, err = gitkeep.New(gitkeep.Config{
+					StorageRoot:  cfg.GitStorageRoot,
+					Repositories: cfg.GitRepositories,
+				})
+				if err != nil {
+					return nil, err
+				}
 			}
-			keepRefs = keeper
 		}
 		retention, err = newRetentionLoop(retentionLoopConfig{
 			Sweeper: retentionSweeper,
 			Scopes: controllerRetentionScopes{
 				controller: environment.controller,
+				scanner:    environment.scanner,
 				tenants:    configuredRetentionTenants(cfg),
 				projects:   configuredRetentionProjects(cfg),
 			},
