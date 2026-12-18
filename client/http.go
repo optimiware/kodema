@@ -286,7 +286,9 @@ func (transport *HTTPTransport) readResponse(response *http.Response, limit int,
 	if !ok {
 		return nil, fault.New(fault.InternalFailure, "the response code is not a public code"), false
 	}
-	failure := fault.New(class, public.Message)
+	// Keep fault classification and expose the validated wire body (including
+	// presence-sensitive conflict details) to callers via errors.As(*api.Error).
+	failure := fault.Wrap(class, public.Message, &public)
 	return nil, failure, RetryAllowed(fault.Code(public.Code), mutation, hasKey)
 }
 

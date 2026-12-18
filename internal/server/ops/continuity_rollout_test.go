@@ -1,0 +1,73 @@
+package opsapp_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/fault"
+)
+
+// Exercise the composed router against a real selected pipeline. Dropping an
+// option would silently start work, supersede a writer or poison the key.
+func TestContinuityRolloutRejectsBeforeAdmission(t *testing.T) {
+	h := newHarness(t)
+	pipelineID := applyPipeline(t, h)
+	project := map[string]string{"project": testProject}
+	created, err := h.invoke(t, testToken, "thread.create", jsonBody(t, map[string]any{"title": "legacy", "pipeline_id": pipelineID}), project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var task api.ThreadCreateResult
+	decodeResult(t, created, &task)
+	thread := map[string]string{"thread": task.ThreadID}
+	for _, input := range []string{`{"intent":"build"}`, `{"instruction":"one"}`, `{"references":[]}`, `{"expected_work_commit":""}`, `{"expected_work_revision":0}`} {
+		_, err = h.invokeVersion(t, testToken, "thread.start", input, task.LifecycleVersion, thread)
+		requireRolloutRefusal(t, err)
+	}
+	_, err = h.invoke(t, testToken, "thread.create_and_start", jsonBody(t, map[string]any{"title": "new", "intent": "build", "instruction": "one", "pipeline_id": pipelineID}), project)
+	requireRolloutRefusal(t, err)
+	run, err := h.invokeVersion(t, testToken, "thread.start", `{}`, task.LifecycleVersion, thread)
+	if err != nil {
+		t.Fatalf("legacy start after refusal: %v", err)
+	}
+	var start api.ThreadStartResult
+	decodeResult(t, run, &start)
+	_, err = h.invokeVersion(t, testToken, "thread.restart", `{"expected_work_commit":"","reason":"audit"}`, start.LifecycleVersion, thread)
+	requireRolloutRefusal(t, err)
+	read, err := h.invoke(t, testToken, "thread.read", `{}`, thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result api.ThreadReadResult
+	decodeResult(t, read, &result)
+	if result.CurrentExecution != start.ExecutionID || result.LifecycleVersion != start.LifecycleVersion || len(result.ExecutionHistory) != 1 || result.Pin() != nil {
+		t.Fatalf("legacy writer changed: %+v", result)
+	}
+}
+
+func TestContinuityRolloutRejectsAttemptBeforeSandboxOrVerification(t *testing.T) {
+	h := newHarness(t)
+	setUpVerifyBinding(t, h)
+	attempt := &api.WorkAttempt{ExecutionID: "e", ActionID: "a", ExpectedActionVersion: 2}
+	_, err := h.invoke(t, "token-service", "pipeline.start", jsonBody(t, api.PipelineStartRequest{
+		WorkAttempt: attempt, YAML: []byte("actions:\n  - name: run\n    image: " + pinnedImage + "\n    commands: [echo]\n"),
+	}), map[string]string{"project": testProject})
+	requireRolloutRefusal(t, err)
+	_, err = h.invoke(t, "token-service", "actor.verify", jsonBody(t, api.VerifyRequest{
+		WorkAttempt: attempt, ActorCredential: "actor-execution", ResourceID: "resource-1", Operation: "git.ref.update",
+		Subject: api.Subject{Fields: []api.SubjectField{
+			{Name: "operation", Kind: "string", Value: "git.ref.update"}, {Name: "resource", Kind: "string", Value: "resource-1"},
+			{Name: "ref", Kind: "string", Value: "refs/heads/work/t"}, {Name: "expected_base", Kind: "string", Value: ""},
+			{Name: "candidate", Kind: "string", Value: strings.Repeat("a", 40)},
+		}},
+	}), nil)
+	requireRolloutRefusal(t, err)
+}
+
+func requireRolloutRefusal(t *testing.T, err error) {
+	t.Helper()
+	if class, _ := fault.ClassOf(err); class != fault.UnsupportedCapability {
+		t.Fatalf("want unsupported_capability before legacy handler, got %v", err)
+	}
+}

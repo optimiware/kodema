@@ -3,12 +3,13 @@ package api
 // VerifyRequest is the service-plus-actor verification input. The forwarded
 // actor credential is the only credential field.
 type VerifyRequest struct {
-	ActorCredential string  `json:"actor_credential"`
-	ResourceID      string  `json:"resource_id"`
-	Operation       string  `json:"operation"`
-	Subject         Subject `json:"subject"`
-	Approval        string  `json:"approval,omitempty"`
-	DecisionID      string  `json:"decision_id,omitempty"`
+	WorkAttempt     *WorkAttempt `json:"work_attempt,omitempty"`
+	ActorCredential string       `json:"actor_credential"`
+	ResourceID      string       `json:"resource_id"`
+	Operation       string       `json:"operation"`
+	Subject         Subject      `json:"subject"`
+	Approval        string       `json:"approval,omitempty"`
+	DecisionID      string       `json:"decision_id,omitempty"`
 }
 
 // Validate checks the bounded credential, resource, resource operation, typed
@@ -41,6 +42,11 @@ func (request VerifyRequest) Validate() error {
 	}
 	if err := request.Subject.Validate(); err != nil {
 		return err
+	}
+	if request.WorkAttempt != nil {
+		if err := request.validateWorkAttempt(); err != nil {
+			return err
+		}
 	}
 	if !validApproval(request.Approval) {
 		return invalid("approval %q must be role/<role>", request.Approval)
@@ -98,6 +104,7 @@ func validPrincipalKind(kind string) bool {
 // VerifyResponse is the verification fact response. It never echoes the
 // forwarded credential.
 type VerifyResponse struct {
+	WorkPush         *VerifiedWorkPush `json:"work_push,omitempty"`
 	MatchedRequestID string            `json:"matched_request_id,omitempty"`
 	Principal        VerifiedPrincipal `json:"principal"`
 	Roles            []string          `json:"roles,omitempty"`
@@ -126,6 +133,12 @@ func (response VerifyResponse) Validate() error {
 	}
 	if !validID(response.VerificationID) {
 		return invalid("verification_id is invalid")
+	}
+	if response.WorkPush != nil {
+		if response.Principal.Kind == "human" || response.Principal.Kind == "service" && !response.Principal.ProjectScoped {
+			return invalid("invalid managed push principal")
+		}
+		return response.WorkPush.Validate()
 	}
 	return nil
 }

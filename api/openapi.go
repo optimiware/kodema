@@ -45,6 +45,11 @@ func OpenAPIJSON() ([]byte, error) {
 func buildOpenAPIDocument() (map[string]any, error) {
 	projector := newComponentSchemaProjector()
 	registerErrorSchemas(projector)
+	// Standalone payloads for events, managed updates and pending operations.
+	// Routes are derived only from the implemented operation registry.
+	for _, value := range []any{CodingDefaultsRequest{}, CodingDefaultsSetRequest{}, CodingDefaultsResult{}, RevisionRepairRequest{}, RevisionRepairResult{}, AppliedWorkUpdate{}} {
+		projector.projectType(reflect.TypeOf(value))
+	}
 
 	paths := make(map[string]map[string]any)
 	seenOperationIDs := make(map[string]bool)
@@ -276,7 +281,7 @@ func buildRegistryRequestBody(route Route, codec OperationCodec, inputType refle
 		"additionalProperties": false,
 		"properties": map[string]any{
 			"input":            inputRef,
-			"expected_version": map[string]any{"type": "integer", "minimum": 1},
+			"expected_version": expectedVersionSchema(route.Operation),
 			"idempotency_key":  idempotencySchema,
 		},
 	}
@@ -387,6 +392,9 @@ func buildExclusiveOneOfObjectSchema(base map[string]any, branches []string) map
 		for propName, propSchema := range baseProps {
 			if exclusive[propName] && propName != selected {
 				continue
+			}
+			if selected == "pipeline_id" && propName == "work_attempt" {
+				continue // Only inline sandbox executions can name a parent.
 			}
 			branchProps[propName] = propSchema
 		}

@@ -318,7 +318,7 @@ func jsonFieldName(field reflect.StructField) (name string, omitempty bool, ok b
 		name = field.Name
 	}
 	for _, option := range parts[1:] {
-		if option == "omitempty" {
+		if option == "omitempty" || option == "omitzero" {
 			omitempty = true
 		}
 	}
@@ -332,9 +332,8 @@ func structFields(typ reflect.Type) []reflect.StructField {
 		return nil
 	}
 	fields := make([]reflect.StructField, 0, typ.NumField())
-	for index := 0; index < typ.NumField(); index++ {
-		field := typ.Field(index)
-		if !field.IsExported() {
+	for _, field := range reflect.VisibleFields(typ) {
+		if !field.IsExported() || field.Anonymous {
 			continue
 		}
 		if _, _, ok := jsonFieldName(field); !ok {
