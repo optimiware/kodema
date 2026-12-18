@@ -54,6 +54,12 @@ func (evidence ExecutionStopEvidence) Validate() error {
 // the exact role/<role> or service/<id> Assignment, so a responder can decide
 // without a second read.
 type ExecutionAction struct {
+	PublishesRevision *RevisionMapping `json:"publishes_revision,omitempty"`
+	ChecksRevision    *RevisionCheck   `json:"checks_revision,omitempty"`
+	Stale             *bool            `json:"stale,omitempty"`
+	StaleReason       string           `json:"stale_reason,omitempty" schema:"stale_reason"`
+	CurrentRefCommit  string           `json:"current_ref_commit,omitempty" schema:"oid"`
+
 	ActionID       string                 `json:"action_id"`
 	Index          int                    `json:"index"`
 	Name           string                 `json:"name"`
@@ -100,6 +106,9 @@ func (action *ExecutionAction) UnmarshalJSON(data []byte) error {
 // Validate checks the action identity, index, kind, state, version, outputs,
 // timeout/deadline, stop summary and recorded decision facts.
 func (action ExecutionAction) Validate() error {
+	if err := action.validateContinuity(); err != nil {
+		return err
+	}
 	if !validID(action.ActionID) {
 		return invalid("action_id is invalid")
 	}
@@ -341,6 +350,16 @@ func (usage ExecutionModelUsage) Validate() error {
 // onto a thread-rooted execution at admission so containers and service
 // workloads consume explicit instructions without consulting live chat.
 type ExecutionWorkOrder struct {
+	*CodingRevision
+	Version      int                `json:"version,omitempty"`
+	ThreadID     string             `json:"thread_id,omitempty" schema:"id"`
+	ParentID     string             `json:"parent_id,omitempty" schema:"id"`
+	Intent       string             `json:"intent,omitempty" schema:"intent"`
+	Repository   string             `json:"repository,omitempty" schema:"repository"`
+	SummaryRef   string             `json:"summary_ref,omitempty" schema:"kv_key"`
+	ExpectedBase string             `json:"expected_base,omitempty" schema:"oid"`
+	Feedback     []RevisionFeedback `json:"feedback,omitempty" schema:"feedback"`
+
 	Title                string            `json:"title,omitempty"`
 	Description          string            `json:"description,omitempty"`
 	Metadata             map[string]string `json:"metadata,omitempty"`
@@ -351,11 +370,25 @@ type ExecutionWorkOrder struct {
 	PlanRevision         uint64            `json:"plan_revision,omitempty"`
 	Instruction          string            `json:"instruction,omitempty"`
 	HandoffAnswer        string            `json:"handoff_answer,omitempty"`
-	References           []string          `json:"references,omitempty"`
+	References           []string          `json:"references,omitzero"`
 }
 
 // Validate checks bounded UTF-8 fields on an admitted execution work order.
 func (wo ExecutionWorkOrder) Validate() error {
+	switch wo.Version {
+	case 0, 1:
+		if wo.CodingRevision != nil || wo.Intent != "" || wo.Repository != "" || wo.SummaryRef != "" || wo.ExpectedBase != "" || wo.Feedback != nil {
+			return invalid("legacy work order contains coding fields")
+		}
+		if wo.Version == 0 && (wo.ThreadID != "" || wo.ParentID != "") || wo.Version == 1 && (!validID(wo.ThreadID) || wo.ParentID != "" && !validID(wo.ParentID)) {
+			return invalid("invalid legacy work order identity")
+		}
+	case 2:
+		_, err := wo.encodeV2()
+		return err
+	default:
+		return invalid("unsupported work order version")
+	}
 	if wo.RepositoryResourceID != "" && !validID(wo.RepositoryResourceID) {
 		return invalid("work_order repository_resource_id is invalid")
 	}
@@ -401,6 +434,9 @@ func (wo ExecutionWorkOrder) Validate() error {
 // only after a terminal failure; Cleanup is always present and is independent
 // of the outcome.
 type ExecutionInspectResult struct {
+	InputBindings   map[string]string `json:"input_bindings,omitempty"`
+	CompletesThread *bool             `json:"completes_thread,omitempty"`
+
 	ExecutionID   string               `json:"execution_id"`
 	ThreadID      string               `json:"thread_id,omitempty" schema:"id"`
 	PipelineID    string               `json:"pipeline_id,omitempty"`
@@ -473,6 +509,12 @@ func (result ExecutionInspectResult) Validate() error {
 		if err := result.WorkOrder.Validate(); err != nil {
 			return err
 		}
+		if result.WorkOrder.Version == 2 && result.ThreadID != result.WorkOrder.ThreadID {
+			return invalid("work order belongs to another thread")
+		}
+	}
+	if err := result.validateBindings(); err != nil {
+		return err
 	}
 	if !validExecutionState(result.State) {
 		return invalid("unknown execution state %q", result.State)

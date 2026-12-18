@@ -579,7 +579,7 @@ func DecodeMCPOperationArguments(operation string, data []byte) (Request, error)
 		return Request{}, invalid("tools/call arguments must be a JSON object")
 	}
 	var fields map[string]json.RawMessage
-	if err := decodeStrict(trimmed, &fields); err != nil {
+	if err := decodeOperationObject(operation, trimmed, &fields); err != nil {
 		return Request{}, err
 	}
 	if _, wrapped := fields["input"]; wrapped {
@@ -623,6 +623,9 @@ func DecodeMCPOperationArguments(operation string, data []byte) (Request, error)
 	if err := request.Validate(); err != nil {
 		return Request{}, err
 	}
+	if err := validateContinuityEnvelope(operation, request); err != nil {
+		return Request{}, err
+	}
 	return request, nil
 }
 
@@ -638,9 +641,8 @@ func operationInputFieldNames(operation string) map[string]bool {
 		return nil
 	}
 	names := make(map[string]bool, typ.NumField())
-	for index := 0; index < typ.NumField(); index++ {
-		field := typ.Field(index)
-		if !field.IsExported() {
+	for _, field := range reflect.VisibleFields(typ) {
+		if !field.IsExported() || field.Anonymous {
 			continue
 		}
 		if name, _, ok := schemaJSONName(field); ok {
@@ -854,6 +856,7 @@ var mcpErrorCodes = []struct {
 	{CodeForbidden, -32003},
 	{CodeNotFound, -32004},
 	{CodeVersionConflict, -32009},
+	{CodeRevisionDrift, -32016},
 	{CodeChangedIdempotencyContent, -32010},
 	{CodeDeadlineExpired, -32008},
 	{CodeUnsupportedCapability, -32012},
@@ -884,6 +887,7 @@ func IsMCPToolErrorCode(code string) bool {
 		CodeForbidden,
 		CodeNotFound,
 		CodeVersionConflict,
+		CodeRevisionDrift,
 		CodeChangedIdempotencyContent,
 		CodeDeadlineExpired,
 		CodeBudgetExceeded,

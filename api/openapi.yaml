@@ -136,6 +136,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -211,6 +213,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -292,6 +296,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -368,6 +374,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -458,6 +466,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -547,6 +557,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -629,6 +641,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -707,6 +721,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -774,6 +790,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -857,6 +875,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -938,6 +958,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -1036,6 +1058,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -1108,6 +1132,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -1191,6 +1217,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -1267,6 +1295,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -1347,6 +1377,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -1423,6 +1455,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -1503,6 +1537,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -1582,6 +1618,12 @@ paths:
                 - turn.cancelled
                 - turn.expired
                 - turn.steered
+                - project.coding_defaults.set
+                - project.coding_defaults.cleared
+                - thread.workspace.bound
+                - thread.revision.published
+                - thread.revision.adopted
+                - thread.revision.reset
               type: string
             type: array
           style: form
@@ -1684,6 +1726,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -1760,6 +1804,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -1840,6 +1886,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -1917,6 +1965,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -1995,6 +2045,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -2080,6 +2132,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -2156,6 +2210,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -2246,6 +2302,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -2334,6 +2392,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -2419,6 +2479,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -2495,6 +2557,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -2552,6 +2616,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -2640,6 +2706,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -2723,6 +2791,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -2812,6 +2882,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -2900,6 +2972,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -2989,6 +3063,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -3065,6 +3141,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -3145,6 +3223,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -3223,6 +3303,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -3301,6 +3383,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -3377,6 +3461,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -3467,6 +3553,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -3550,6 +3638,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -3638,6 +3728,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -3714,6 +3806,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -3794,6 +3888,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -3870,6 +3966,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -3950,6 +4048,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -3986,8 +4086,7 @@ paths:
               additionalProperties: false
               properties:
                 expected_version:
-                  minimum: 1
-                  type: integer
+                  type: "null"
                 idempotency_key:
                   maxLength: 128
                   minLength: 1
@@ -4031,6 +4130,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -4245,6 +4346,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -4317,6 +4420,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -4384,6 +4489,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -4467,6 +4574,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -4543,6 +4652,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -4624,6 +4735,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -4692,6 +4805,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -4764,6 +4879,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -4847,6 +4964,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -4929,6 +5048,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -5010,6 +5131,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -5092,6 +5215,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -5174,6 +5299,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -5256,6 +5383,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -5328,6 +5457,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -5404,6 +5535,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -5484,6 +5617,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -5566,6 +5701,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -5642,6 +5779,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -5723,6 +5862,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -5759,6 +5900,7 @@ paths:
               additionalProperties: false
               properties:
                 expected_version:
+                  maximum: 9007199254740991
                   minimum: 1
                   type: integer
                 idempotency_key:
@@ -5805,6 +5947,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -5887,6 +6031,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -5969,6 +6115,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -6051,6 +6199,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -6127,6 +6277,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -6209,6 +6361,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -6245,6 +6399,7 @@ paths:
               additionalProperties: false
               properties:
                 expected_version:
+                  maximum: 9007199254740991
                   minimum: 1
                   type: integer
                 idempotency_key:
@@ -6291,6 +6446,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -6327,6 +6484,7 @@ paths:
               additionalProperties: false
               properties:
                 expected_version:
+                  maximum: 9007199254740991
                   minimum: 1
                   type: integer
                 idempotency_key:
@@ -6373,6 +6531,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -6409,6 +6569,7 @@ paths:
               additionalProperties: false
               properties:
                 expected_version:
+                  maximum: 9007199254740991
                   minimum: 1
                   type: integer
                 idempotency_key:
@@ -6455,6 +6616,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -6531,6 +6694,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -6607,6 +6772,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -6685,6 +6852,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -6763,6 +6932,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -6841,6 +7012,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -6919,6 +7092,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -6997,6 +7172,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -7075,6 +7252,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -7144,6 +7323,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -7211,6 +7392,8 @@ paths:
           $ref: '#/components/responses/DeadlineExpiredError'
         "409":
           $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
         "422":
           $ref: '#/components/responses/ChangedIdempotencyContentError'
         "429":
@@ -7286,6 +7469,13 @@ components:
             $ref: '#/components/schemas/Error'
       description: Error response (not_found).
       x-kodema-error-code: not_found
+    RevisionDriftError:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+      description: Error response (revision_drift).
+      x-kodema-error-code: revision_drift
     UnauthenticatedError:
       content:
         application/json:
@@ -7315,6 +7505,152 @@ components:
       description: Error response (version_conflict).
       x-kodema-error-code: version_conflict
   schemas:
+    Actor:
+      additionalProperties: false
+      properties:
+        id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        kind:
+          enum:
+            - human
+            - service
+            - execution
+          type: string
+      required:
+        - id
+        - kind
+      type: object
+    AppliedWorkUpdate:
+      additionalProperties: false
+      properties:
+        actor:
+          $ref: '#/components/schemas/Actor'
+        candidate:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
+        event_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        old_tip:
+          pattern: ^(?:(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64}))?$
+          type: string
+        repository_binding_version:
+          maximum: 9007199254740991
+          minimum: 1
+          type: integer
+        repository_resource_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        source_event_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        verification_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        work_attempt:
+          $ref: '#/components/schemas/WorkAttempt'
+        work_ref:
+          maxLength: 139
+          pattern: ^refs/heads/work/[A-Za-z0-9_./-]+$
+          type: string
+        work_revision:
+          maximum: 9007199254740991
+          minimum: 0
+          type: integer
+      required:
+        - actor
+        - candidate
+        - event_id
+        - old_tip
+        - repository_binding_version
+        - repository_resource_id
+        - source_event_id
+        - verification_id
+        - work_attempt
+        - work_ref
+        - work_revision
+      type: object
+    CandidateCheck:
+      additionalProperties: false
+      properties:
+        action_name:
+          maxLength: 64
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+          type: string
+        applied_candidate:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
+        at:
+          format: date-time
+          type: string
+        current:
+          type: boolean
+        decision_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        execution_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        expected_base:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
+        kind:
+          enum:
+            - check
+            - review
+            - delivery
+          type: string
+        repository_resource_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        reviewed_candidate:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
+        stale_reason:
+          enum:
+            - stale_candidate
+            - target_moved
+            - superseded
+            - unavailable
+          type: string
+        status:
+          enum:
+            - pending
+            - passed
+            - failed
+            - missing
+          type: string
+        target_ref:
+          maxLength: 139
+          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+          type: string
+        work_commit:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
+        work_revision:
+          maximum: 9007199254740991
+          minimum: 1
+          type: integer
+      required:
+        - action_name
+        - at
+        - current
+        - execution_id
+        - kind
+        - repository_resource_id
+        - status
+        - work_commit
+        - work_revision
+      type: object
     ChatChoice:
       additionalProperties: false
       properties:
@@ -7443,6 +7779,194 @@ components:
         - prompt_tokens
         - total_tokens
       type: object
+    CodingDefaults:
+      additionalProperties: false
+      properties:
+        default_agent_service_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        default_coding_pipeline_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        default_repository_resource_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        default_target_ref:
+          maxLength: 139
+          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+          type: string
+      required:
+        - default_coding_pipeline_id
+      type: object
+    CodingDefaultsRequest:
+      additionalProperties: false
+      properties:
+        project_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+      type: object
+    CodingDefaultsResult:
+      additionalProperties: false
+      properties:
+        coding_defaults:
+          $ref: '#/components/schemas/CodingDefaults'
+        coding_defaults_version:
+          maximum: 9007199254740991
+          minimum: 1
+          type: integer
+        project_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+      required:
+        - coding_defaults_version
+        - project_id
+      type: object
+    CodingDefaultsSetRequest:
+      additionalProperties: false
+      properties:
+        coding_defaults:
+          $ref: '#/components/schemas/CodingDefaults'
+        project_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+      required:
+        - coding_defaults
+      type: object
+    CodingPin:
+      additionalProperties: false
+      properties:
+        base_commit:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
+        checkout_commit:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
+        plan_ref:
+          maxLength: 74
+          minLength: 74
+          pattern: ^kv:sha256:[0-9a-f]{64}$
+          type: string
+        plan_revision:
+          maximum: 9007199254740991
+          minimum: 0
+          type: integer
+        repository:
+          maxLength: 128
+          pattern: ^(?!admin(?:/|$))[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*$
+          type: string
+        repository_binding_version:
+          maximum: 9007199254740991
+          minimum: 1
+          type: integer
+        repository_resource_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        summary_ref:
+          maxLength: 74
+          minLength: 74
+          pattern: ^kv:sha256:[0-9a-f]{64}$
+          type: string
+        target_ref:
+          maxLength: 139
+          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+          type: string
+        work_action_name:
+          maxLength: 64
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+          type: string
+        work_actor:
+          $ref: '#/components/schemas/Actor'
+        work_at:
+          format: date-time
+          type: string
+        work_commit:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
+        work_execution_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        work_origin:
+          enum:
+            - producer
+            - adoption
+          type: string
+        work_ref:
+          maxLength: 139
+          pattern: ^refs/heads/work/[A-Za-z0-9_./-]+$
+          type: string
+        work_ref_unborn:
+          type: boolean
+        work_revision:
+          maximum: 9007199254740991
+          minimum: 0
+          type: integer
+      required:
+        - base_commit
+        - checkout_commit
+        - plan_revision
+        - repository
+        - repository_binding_version
+        - repository_resource_id
+        - target_ref
+        - work_ref
+        - work_ref_unborn
+        - work_revision
+      type: object
+    ContinuityErrorDetails:
+      additionalProperties: false
+      properties:
+        current_ref_commit:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
+        field:
+          type: string
+          x-maxBytes: 128
+        observed_work_commit:
+          pattern: ^(?:(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64}))?$
+          type: string
+        reason:
+          enum:
+            - ambiguous_repository
+            - binding_changed
+            - ineligible_pipeline
+            - invalid_field
+            - lifecycle_changed
+            - missing_defaults
+            - missing_input
+            - selection_changed
+            - stale_candidate
+            - stale_observation
+            - superseded
+            - target_moved
+            - work_ref_mismatch
+            - writer_active
+          type: string
+        recorded_work_commit:
+          pattern: ^(?:(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64}))?$
+          type: string
+        work_ref:
+          maxLength: 139
+          pattern: ^refs/heads/work/[A-Za-z0-9_./-]+$
+          type: string
+        work_revision:
+          maximum: 9007199254740991
+          minimum: 0
+          type: integer
+        writer_execution_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+      required:
+        - reason
+      type: object
     DiscoveryDocument:
       additionalProperties: false
       properties:
@@ -7482,6 +8006,8 @@ components:
       properties:
         code:
           $ref: '#/components/schemas/ErrorCode'
+        details:
+          $ref: '#/components/schemas/ContinuityErrorDetails'
         message:
           type: string
         request_id:
@@ -7498,6 +8024,7 @@ components:
         - forbidden
         - not_found
         - version_conflict
+        - revision_drift
         - changed_idempotency_content
         - deadline_expired
         - budget_exceeded
@@ -7681,6 +8208,11 @@ components:
           type: string
         assignment:
           type: string
+        checks_revision:
+          $ref: '#/components/schemas/RevisionCheck'
+        current_ref_commit:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
         deadline:
           format: date-time
           type: string
@@ -7702,6 +8234,17 @@ components:
           additionalProperties:
             type: string
           type: object
+        publishes_revision:
+          $ref: '#/components/schemas/RevisionMapping'
+        stale:
+          type: boolean
+        stale_reason:
+          enum:
+            - stale_candidate
+            - target_moved
+            - superseded
+            - unavailable
+          type: string
         state:
           type: string
         stop:
@@ -7818,6 +8361,8 @@ components:
           type: array
         cleanup:
           $ref: '#/components/schemas/ExecutionCleanup'
+        completes_thread:
+          type: boolean
         created_at:
           format: date-time
           type: string
@@ -7827,6 +8372,10 @@ components:
           type: string
         failure:
           $ref: '#/components/schemas/ExecutionFailure'
+        input_bindings:
+          additionalProperties:
+            type: string
+          type: object
         inputs:
           additionalProperties:
             type: string
@@ -8075,37 +8624,194 @@ components:
         - event_id
       type: object
     ExecutionWorkOrder:
-      additionalProperties: false
-      properties:
-        description:
-          type: string
-        handoff_answer:
-          type: string
-        instruction:
-          type: string
-        metadata:
-          additionalProperties:
-            type: string
+      oneOf:
+        - additionalProperties: false
+          dependentRequired:
+            parent_id:
+              - version
+            thread_id:
+              - version
+            version:
+              - thread_id
+          properties:
+            description:
+              type: string
+            handoff_answer:
+              type: string
+            instruction:
+              type: string
+            metadata:
+              additionalProperties:
+                type: string
+              type: object
+            parent_id:
+              maxLength: 128
+              minLength: 1
+              type: string
+            plan_ref:
+              type: string
+            plan_revision:
+              type: integer
+            references:
+              items:
+                type: string
+              type: array
+            repository_resource_id:
+              maxLength: 128
+              minLength: 1
+              type: string
+            thread_id:
+              maxLength: 128
+              minLength: 1
+              type: string
+            title:
+              type: string
+            version:
+              const: 1
+              type: integer
+            work_commit:
+              type: string
+            work_ref:
+              type: string
           type: object
-        plan_ref:
-          type: string
-        plan_revision:
-          type: integer
-        references:
-          items:
-            type: string
-          type: array
-        repository_resource_id:
-          maxLength: 128
-          minLength: 1
-          type: string
-        title:
-          type: string
-        work_commit:
-          type: string
-        work_ref:
-          type: string
-      type: object
+        - additionalProperties: false
+          properties:
+            base_commit:
+              pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+              type: string
+            checkout_commit:
+              pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+              type: string
+            description:
+              type: string
+              x-maxBytes: 49152
+            expected_base:
+              pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+              type: string
+            feedback:
+              items:
+                $ref: '#/components/schemas/RevisionFeedback'
+              maxItems: 8
+              type: array
+            handoff_answer:
+              type: string
+              x-maxBytes: 49152
+            instruction:
+              type: string
+              x-maxBytes: 49152
+            intent:
+              enum:
+                - build
+                - stage
+                - delivery
+              type: string
+            metadata:
+              additionalProperties:
+                type: string
+              type: object
+              x-maxBytes: 16384
+            parent_id:
+              maxLength: 128
+              minLength: 1
+              type: string
+            plan_ref:
+              maxLength: 74
+              minLength: 74
+              pattern: ^kv:sha256:[0-9a-f]{64}$
+              type: string
+            plan_revision:
+              maximum: 9007199254740991
+              minimum: 0
+              type: integer
+            references:
+              items:
+                minLength: 1
+                type: string
+                x-maxBytes: 512
+              maxItems: 16
+              type: array
+            repository:
+              maxLength: 128
+              pattern: ^(?!admin(?:/|$))[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*$
+              type: string
+            repository_binding_version:
+              maximum: 9007199254740991
+              minimum: 1
+              type: integer
+            repository_resource_id:
+              maxLength: 128
+              minLength: 1
+              type: string
+            summary_ref:
+              maxLength: 74
+              minLength: 74
+              pattern: ^kv:sha256:[0-9a-f]{64}$
+              type: string
+            target_ref:
+              maxLength: 139
+              pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+              type: string
+            thread_id:
+              maxLength: 128
+              minLength: 1
+              type: string
+            title:
+              minLength: 1
+              type: string
+              x-maxBytes: 4096
+            version:
+              const: 2
+              type: integer
+            work_action_name:
+              maxLength: 64
+              pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+              type: string
+            work_actor:
+              $ref: '#/components/schemas/Actor'
+            work_at:
+              format: date-time
+              type: string
+            work_commit:
+              pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+              type: string
+            work_execution_id:
+              maxLength: 128
+              minLength: 1
+              type: string
+            work_origin:
+              enum:
+                - producer
+                - adoption
+              type: string
+            work_ref:
+              maxLength: 139
+              pattern: ^refs/heads/work/[A-Za-z0-9_./-]+$
+              type: string
+            work_ref_unborn:
+              type: boolean
+            work_revision:
+              maximum: 9007199254740991
+              minimum: 0
+              type: integer
+          required:
+            - base_commit
+            - checkout_commit
+            - description
+            - intent
+            - metadata
+            - plan_revision
+            - repository
+            - repository_binding_version
+            - repository_resource_id
+            - target_ref
+            - thread_id
+            - title
+            - version
+            - work_ref
+            - work_ref_unborn
+            - work_revision
+          type: object
+          x-maxBytes: 262144
     GitUpdateEvidence:
       additionalProperties: false
       properties:
@@ -8183,6 +8889,7 @@ components:
         stale:
           type: boolean
         stale_reason:
+          description: 'Coding reviews: stale_candidate, target_moved, superseded, unavailable. Legacy reviews may carry free-form text.'
           type: string
         subject:
           $ref: '#/components/schemas/Subject'
@@ -8629,6 +9336,9 @@ components:
               maxLength: 128
               minLength: 1
               type: string
+            work_attempt:
+              $ref: '#/components/schemas/WorkAttempt'
+              description: Reserved during rollout; requires managed work verification and sandbox linkage.
             yaml:
               format: byte
               maxLength: 1398104
@@ -8820,6 +9530,12 @@ components:
     ProjectView:
       additionalProperties: false
       properties:
+        coding_defaults:
+          $ref: '#/components/schemas/CodingDefaults'
+        coding_defaults_version:
+          maximum: 9007199254740991
+          minimum: 1
+          type: integer
         name:
           type: string
         project_id:
@@ -9314,6 +10030,263 @@ components:
         - resource_id
         - trusted_origins
         - version
+      type: object
+    RevisionChange:
+      additionalProperties: false
+      properties:
+        actor:
+          $ref: '#/components/schemas/Actor'
+        at:
+          format: date-time
+          type: string
+        kind:
+          enum:
+            - bound
+            - published
+            - adopted
+            - reset
+          type: string
+        lifecycle_version:
+          maximum: 9007199254740991
+          minimum: 1
+          type: integer
+        observed_work_commit:
+          pattern: ^(?:(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64}))?$
+          type: string
+        pin:
+          $ref: '#/components/schemas/CodingPin'
+        previous_work_commit:
+          pattern: ^(?:(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64}))?$
+          type: string
+        previous_work_ref:
+          maxLength: 139
+          pattern: ^refs/heads/work/[A-Za-z0-9_./-]+$
+          type: string
+        previous_work_revision:
+          maximum: 9007199254740991
+          minimum: 0
+          type: integer
+        source_event_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        thread_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        verification_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+      required:
+        - actor
+        - at
+        - kind
+        - lifecycle_version
+        - pin
+        - previous_work_commit
+        - previous_work_revision
+        - thread_id
+      type: object
+    RevisionCheck:
+      additionalProperties: false
+      properties:
+        from:
+          type: string
+      required:
+        - from
+      type: object
+    RevisionFeedback:
+      additionalProperties: false
+      properties:
+        action_name:
+          maxLength: 64
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+          type: string
+        at:
+          format: date-time
+          type: string
+        author:
+          $ref: '#/components/schemas/Actor'
+        decision:
+          const: revise
+          type: string
+        execution_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        note:
+          type: string
+          x-maxBytes: 4096
+        references:
+          items:
+            maxLength: 74
+            minLength: 74
+            pattern: ^kv:sha256:[0-9a-f]{64}$
+            type: string
+          maxItems: 1
+          type: array
+        work_commit:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
+        work_revision:
+          maximum: 9007199254740991
+          minimum: 1
+          type: integer
+      required:
+        - action_name
+        - at
+        - author
+        - decision
+        - execution_id
+        - work_commit
+        - work_revision
+      type: object
+    RevisionMapping:
+      additionalProperties: false
+      properties:
+        commit:
+          pattern: ^[a-z][a-z0-9_-]{0,63}$
+          type: string
+        summary:
+          pattern: ^[a-z][a-z0-9_-]{0,63}$
+          type: string
+      required:
+        - commit
+      type: object
+    RevisionRepairRequest:
+      additionalProperties: false
+      properties:
+        expected_work_commit:
+          pattern: ^(?:(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64}))?$
+          type: string
+        expected_work_revision:
+          maximum: 9007199254740991
+          minimum: 0
+          type: integer
+        observed_work_commit:
+          pattern: ^(?:(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64}))?$
+          type: string
+        reason:
+          pattern: \S
+          type: string
+          x-maxBytes: 4096
+        repository_binding_version:
+          maximum: 9007199254740991
+          minimum: 1
+          type: integer
+        repository_resource_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        thread_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        work_ref:
+          maxLength: 139
+          pattern: ^refs/heads/work/[A-Za-z0-9_./-]+$
+          type: string
+      required:
+        - expected_work_commit
+        - expected_work_revision
+        - observed_work_commit
+        - reason
+        - repository_binding_version
+        - repository_resource_id
+        - work_ref
+      type: object
+    RevisionRepairResult:
+      additionalProperties: false
+      properties:
+        base_commit:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
+        checkout_commit:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
+        lifecycle_version:
+          maximum: 9007199254740991
+          minimum: 1
+          type: integer
+        plan_ref:
+          maxLength: 74
+          minLength: 74
+          pattern: ^kv:sha256:[0-9a-f]{64}$
+          type: string
+        plan_revision:
+          maximum: 9007199254740991
+          minimum: 0
+          type: integer
+        repository:
+          maxLength: 128
+          pattern: ^(?!admin(?:/|$))[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*$
+          type: string
+        repository_binding_version:
+          maximum: 9007199254740991
+          minimum: 1
+          type: integer
+        repository_resource_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        summary_ref:
+          maxLength: 74
+          minLength: 74
+          pattern: ^kv:sha256:[0-9a-f]{64}$
+          type: string
+        target_ref:
+          maxLength: 139
+          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+          type: string
+        thread_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        work_action_name:
+          maxLength: 64
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+          type: string
+        work_actor:
+          $ref: '#/components/schemas/Actor'
+        work_at:
+          format: date-time
+          type: string
+        work_commit:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
+        work_execution_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        work_origin:
+          enum:
+            - producer
+            - adoption
+          type: string
+        work_ref:
+          maxLength: 139
+          pattern: ^refs/heads/work/[A-Za-z0-9_./-]+$
+          type: string
+        work_ref_unborn:
+          type: boolean
+        work_revision:
+          maximum: 9007199254740991
+          minimum: 0
+          type: integer
+      required:
+        - base_commit
+        - checkout_commit
+        - lifecycle_version
+        - plan_revision
+        - repository
+        - repository_binding_version
+        - repository_resource_id
+        - target_ref
+        - thread_id
+        - work_ref
+        - work_ref_unborn
+        - work_revision
       type: object
     SecretDeleteRequest:
       additionalProperties: false
@@ -9897,15 +10870,38 @@ components:
       type: object
     ThreadCreateAndStartRequest:
       additionalProperties: false
+      description: Continuity fields are reserved during rollout. Servers without governed admission return unsupported_capability; never retry by dropping intent or guards.
+      if:
+        not:
+          required:
+            - intent
       properties:
+        agent_service_id:
+          maxLength: 128
+          minLength: 1
+          type: string
         completes_thread:
           type: boolean
         description:
           type: string
+        expected_work_commit:
+          pattern: ^(?:(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64}))?$
+          type: string
+        expected_work_revision:
+          maximum: 9007199254740991
+          minimum: 0
+          type: integer
         inputs:
           additionalProperties:
             type: string
           type: object
+        instruction:
+          pattern: \S
+          type: string
+          x-maxBytes: 49152
+        intent:
+          const: build
+          type: string
         metadata:
           additionalProperties:
             type: string
@@ -9922,11 +10918,28 @@ components:
           maxLength: 128
           minLength: 1
           type: string
+        references:
+          items:
+            maxLength: 512
+            pattern: ^kv:(?://(?:kv:)?)?sha256:[0-9a-f]{64}$
+            type: string
+          maxItems: 16
+          type: array
+        repository_resource_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        target_ref:
+          maxLength: 139
+          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+          type: string
         title:
           type: string
       required:
-        - pipeline_id
         - title
+      then:
+        required:
+          - pipeline_id
       type: object
     ThreadCreateAndStartResult:
       additionalProperties: false
@@ -10305,7 +11318,21 @@ components:
       type: object
     ThreadReadResult:
       additionalProperties: false
+      if:
+        required:
+          - base_commit
       properties:
+        base_commit:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
+        checkout_commit:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
+        checks:
+          items:
+            $ref: '#/components/schemas/CandidateCheck'
+          maxItems: 32
+          type: array
         content_version:
           minimum: 1
           type: integer
@@ -10351,8 +11378,21 @@ components:
           type: integer
         question:
           $ref: '#/components/schemas/ThreadQuestion'
+        repository:
+          maxLength: 128
+          pattern: ^(?!admin(?:/|$))[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*$
+          type: string
+        repository_binding_version:
+          maximum: 9007199254740991
+          minimum: 1
+          type: integer
         repository_resource_id:
           type: string
+        revisions:
+          items:
+            $ref: '#/components/schemas/RevisionChange'
+          maxItems: 32
+          type: array
         selected_pipeline:
           maxLength: 128
           minLength: 1
@@ -10366,6 +11406,10 @@ components:
           type: string
         summary_ref:
           type: string
+        target_ref:
+          maxLength: 139
+          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+          type: string
         thread_id:
           type: string
         title:
@@ -10374,8 +11418,35 @@ components:
           type: string
         topic_kind:
           type: string
+        work_action_name:
+          maxLength: 64
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+          type: string
+        work_actor:
+          $ref: '#/components/schemas/Actor'
+        work_at:
+          format: date-time
+          type: string
+        work_commit:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
+        work_execution_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        work_origin:
+          enum:
+            - producer
+            - adoption
+          type: string
         work_ref:
           type: string
+        work_ref_unborn:
+          type: boolean
+        work_revision:
+          maximum: 9007199254740991
+          minimum: 0
+          type: integer
         writer_execution_id:
           maxLength: 128
           minLength: 1
@@ -10387,6 +11458,86 @@ components:
         - state
         - thread_id
         - title
+      then:
+        properties:
+          base_commit:
+            pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+            type: string
+          checkout_commit:
+            pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+            type: string
+          plan_ref:
+            maxLength: 74
+            minLength: 74
+            pattern: ^kv:sha256:[0-9a-f]{64}$
+            type: string
+          plan_revision:
+            maximum: 9007199254740991
+            minimum: 0
+            type: integer
+          repository:
+            maxLength: 128
+            pattern: ^(?!admin(?:/|$))[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*$
+            type: string
+          repository_binding_version:
+            maximum: 9007199254740991
+            minimum: 1
+            type: integer
+          repository_resource_id:
+            maxLength: 128
+            minLength: 1
+            type: string
+          summary_ref:
+            maxLength: 74
+            minLength: 74
+            pattern: ^kv:sha256:[0-9a-f]{64}$
+            type: string
+          target_ref:
+            maxLength: 139
+            pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+            type: string
+          work_action_name:
+            maxLength: 64
+            pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+            type: string
+          work_actor:
+            $ref: '#/components/schemas/Actor'
+          work_at:
+            format: date-time
+            type: string
+          work_commit:
+            pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+            type: string
+          work_execution_id:
+            maxLength: 128
+            minLength: 1
+            type: string
+          work_origin:
+            enum:
+              - producer
+              - adoption
+            type: string
+          work_ref:
+            maxLength: 139
+            pattern: ^refs/heads/work/[A-Za-z0-9_./-]+$
+            type: string
+          work_ref_unborn:
+            type: boolean
+          work_revision:
+            maximum: 9007199254740991
+            minimum: 0
+            type: integer
+        required:
+          - base_commit
+          - checkout_commit
+          - plan_revision
+          - repository
+          - repository_binding_version
+          - repository_resource_id
+          - target_ref
+          - work_ref
+          - work_ref_unborn
+          - work_revision
       type: object
     ThreadReplyRequest:
       additionalProperties: false
@@ -10428,23 +11579,71 @@ components:
       type: object
     ThreadRestartRequest:
       additionalProperties: false
+      description: Continuity fields are reserved during rollout. Servers without governed admission return unsupported_capability; never retry by dropping intent or guards.
+      if:
+        properties:
+          intent:
+            enum:
+              - stage
+              - delivery
+        required:
+          - intent
       properties:
+        agent_service_id:
+          maxLength: 128
+          minLength: 1
+          type: string
         completes_thread:
           type: boolean
+        expected_work_commit:
+          pattern: ^(?:(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64}))?$
+          type: string
+        expected_work_revision:
+          maximum: 9007199254740991
+          minimum: 0
+          type: integer
         inputs:
           additionalProperties:
             type: string
           type: object
+        instruction:
+          pattern: \S
+          type: string
+          x-maxBytes: 49152
+        intent:
+          enum:
+            - build
+            - stage
+            - delivery
+          type: string
         pipeline_id:
           maxLength: 128
           minLength: 1
           type: string
         reason:
           type: string
+        references:
+          items:
+            maxLength: 512
+            pattern: ^kv:(?://(?:kv:)?)?sha256:[0-9a-f]{64}$
+            type: string
+          maxItems: 16
+          type: array
+        repository_resource_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        target_ref:
+          maxLength: 139
+          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+          type: string
         thread_id:
           maxLength: 128
           minLength: 1
           type: string
+      then:
+        required:
+          - pipeline_id
       type: object
     ThreadRestartResult:
       additionalProperties: false
@@ -10501,21 +11700,69 @@ components:
       type: object
     ThreadStartRequest:
       additionalProperties: false
+      description: Continuity fields are reserved during rollout. Servers without governed admission return unsupported_capability; never retry by dropping intent or guards.
+      if:
+        properties:
+          intent:
+            enum:
+              - stage
+              - delivery
+        required:
+          - intent
       properties:
+        agent_service_id:
+          maxLength: 128
+          minLength: 1
+          type: string
         completes_thread:
           type: boolean
+        expected_work_commit:
+          pattern: ^(?:(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64}))?$
+          type: string
+        expected_work_revision:
+          maximum: 9007199254740991
+          minimum: 0
+          type: integer
         inputs:
           additionalProperties:
             type: string
           type: object
+        instruction:
+          pattern: \S
+          type: string
+          x-maxBytes: 49152
+        intent:
+          enum:
+            - build
+            - stage
+            - delivery
+          type: string
         pipeline_id:
           maxLength: 128
           minLength: 1
+          type: string
+        references:
+          items:
+            maxLength: 512
+            pattern: ^kv:(?://(?:kv:)?)?sha256:[0-9a-f]{64}$
+            type: string
+          maxItems: 16
+          type: array
+        repository_resource_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        target_ref:
+          maxLength: 139
+          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
           type: string
         thread_id:
           maxLength: 128
           minLength: 1
           type: string
+      then:
+        required:
+          - pipeline_id
       type: object
     ThreadStartResult:
       additionalProperties: false
@@ -10638,13 +11885,29 @@ components:
       required:
         - turn
       type: object
+    TurnClaimContext:
+      additionalProperties: false
+      properties:
+        plan_ref:
+          type: string
+        plan_revision:
+          type: integer
+        repository:
+          type: string
+        repository_resource_id:
+          type: string
+        work_commit:
+          type: string
+        work_ref:
+          type: string
+      type: object
     TurnClaimRequest:
       additionalProperties: false
       properties:
         claim_nonce:
           type: string
         pinned_context:
-          $ref: '#/components/schemas/TurnPinnedContext'
+          $ref: '#/components/schemas/TurnClaimContext'
         turn_id:
           maxLength: 128
           minLength: 1
@@ -10663,6 +11926,9 @@ components:
       type: object
     TurnCompleteRequest:
       additionalProperties: false
+      dependentRequired:
+        expected_plan_revision:
+          - plan_ref
       properties:
         attempt:
           type: integer
@@ -10675,6 +11941,8 @@ components:
         duration_ms:
           type: integer
         expected_plan_revision:
+          maximum: 9007199254740991
+          minimum: 0
           type: integer
         plan_ref:
           type: string
@@ -10826,19 +12094,145 @@ components:
       type: object
     TurnPinnedContext:
       additionalProperties: false
+      if:
+        required:
+          - base_commit
       properties:
+        base_commit:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
+        checkout_commit:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
         plan_ref:
           type: string
         plan_revision:
           type: integer
         repository:
           type: string
+        repository_binding_version:
+          maximum: 9007199254740991
+          minimum: 1
+          type: integer
         repository_resource_id:
+          type: string
+        summary_ref:
+          maxLength: 74
+          minLength: 74
+          pattern: ^kv:sha256:[0-9a-f]{64}$
+          type: string
+        target_ref:
+          maxLength: 139
+          pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+          type: string
+        work_action_name:
+          maxLength: 64
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+          type: string
+        work_actor:
+          $ref: '#/components/schemas/Actor'
+        work_at:
+          format: date-time
           type: string
         work_commit:
           type: string
+        work_execution_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        work_origin:
+          enum:
+            - producer
+            - adoption
+          type: string
         work_ref:
           type: string
+        work_ref_unborn:
+          type: boolean
+        work_revision:
+          maximum: 9007199254740991
+          minimum: 0
+          type: integer
+      then:
+        properties:
+          base_commit:
+            pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+            type: string
+          checkout_commit:
+            pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+            type: string
+          plan_ref:
+            maxLength: 74
+            minLength: 74
+            pattern: ^kv:sha256:[0-9a-f]{64}$
+            type: string
+          plan_revision:
+            maximum: 9007199254740991
+            minimum: 0
+            type: integer
+          repository:
+            maxLength: 128
+            pattern: ^(?!admin(?:/|$))[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*$
+            type: string
+          repository_binding_version:
+            maximum: 9007199254740991
+            minimum: 1
+            type: integer
+          repository_resource_id:
+            maxLength: 128
+            minLength: 1
+            type: string
+          summary_ref:
+            maxLength: 74
+            minLength: 74
+            pattern: ^kv:sha256:[0-9a-f]{64}$
+            type: string
+          target_ref:
+            maxLength: 139
+            pattern: ^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))[A-Za-z0-9_][A-Za-z0-9_./-]*$
+            type: string
+          work_action_name:
+            maxLength: 64
+            pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+            type: string
+          work_actor:
+            $ref: '#/components/schemas/Actor'
+          work_at:
+            format: date-time
+            type: string
+          work_commit:
+            pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+            type: string
+          work_execution_id:
+            maxLength: 128
+            minLength: 1
+            type: string
+          work_origin:
+            enum:
+              - producer
+              - adoption
+            type: string
+          work_ref:
+            maxLength: 139
+            pattern: ^refs/heads/work/[A-Za-z0-9_./-]+$
+            type: string
+          work_ref_unborn:
+            type: boolean
+          work_revision:
+            maximum: 9007199254740991
+            minimum: 0
+            type: integer
+        required:
+          - base_commit
+          - checkout_commit
+          - plan_revision
+          - repository
+          - repository_binding_version
+          - repository_resource_id
+          - target_ref
+          - work_ref
+          - work_ref_unborn
+          - work_revision
       type: object
     TurnReadRequest:
       additionalProperties: false
@@ -10867,6 +12261,8 @@ components:
           type: string
         plan_revision:
           type: integer
+        plan_selected:
+          type: boolean
         reply_frame_id:
           type: string
         session_id:
@@ -10968,6 +12364,32 @@ components:
         - id
         - kind
       type: object
+    VerifiedWorkPush:
+      additionalProperties: false
+      properties:
+        checkout_commit:
+          pattern: ^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$
+          type: string
+        old_tip:
+          pattern: ^(?:(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64}))?$
+          type: string
+        repository_binding_version:
+          maximum: 9007199254740991
+          minimum: 1
+          type: integer
+        work_attempt:
+          $ref: '#/components/schemas/WorkAttempt'
+        work_revision:
+          maximum: 9007199254740991
+          minimum: 0
+          type: integer
+      required:
+        - checkout_commit
+        - old_tip
+        - repository_binding_version
+        - work_attempt
+        - work_revision
+      type: object
     VerifyRequest:
       additionalProperties: false
       properties:
@@ -10983,6 +12405,9 @@ components:
           type: string
         subject:
           $ref: '#/components/schemas/Subject'
+        work_attempt:
+          $ref: '#/components/schemas/WorkAttempt'
+          description: Reserved during rollout; requires managed work verification and sandbox linkage.
       required:
         - actor_credential
         - operation
@@ -11004,9 +12429,31 @@ components:
           type: array
         verification_id:
           type: string
+        work_push:
+          $ref: '#/components/schemas/VerifiedWorkPush'
       required:
         - principal
         - verification_id
+      type: object
+    WorkAttempt:
+      additionalProperties: false
+      properties:
+        action_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        execution_id:
+          maxLength: 128
+          minLength: 1
+          type: string
+        expected_action_version:
+          maximum: 9007199254740991
+          minimum: 1
+          type: integer
+      required:
+        - action_id
+        - execution_id
+        - expected_action_version
       type: object
   securitySchemes:
     bearerAuth:

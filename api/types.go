@@ -102,6 +102,8 @@ const (
 	CodeNotFound = "not_found"
 	// CodeVersionConflict reports a stale expected version.
 	CodeVersionConflict = "version_conflict"
+	// CodeRevisionDrift reports a confirmed live work-ref mismatch.
+	CodeRevisionDrift = "revision_drift"
 	// CodeChangedIdempotencyContent reports a retry whose content changed.
 	CodeChangedIdempotencyContent = "changed_idempotency_content"
 	// CodeDeadlineExpired reports work refused at or past its deadline.
@@ -125,6 +127,7 @@ var errorCodes = []string{
 	CodeForbidden,
 	CodeNotFound,
 	CodeVersionConflict,
+	CodeRevisionDrift,
 	CodeChangedIdempotencyContent,
 	CodeDeadlineExpired,
 	CodeBudgetExceeded,
@@ -151,9 +154,10 @@ func IsErrorCode(code string) bool {
 
 // Error is the stable public error body. It never carries a private cause.
 type Error struct {
-	Code      string `json:"code"`
-	Message   string `json:"message"`
-	RequestID string `json:"request_id,omitempty"`
+	Code      string                  `json:"code"`
+	Message   string                  `json:"message"`
+	RequestID string                  `json:"request_id,omitempty"`
+	Details   *ContinuityErrorDetails `json:"details,omitempty"`
 }
 
 // Error renders the public code and message.
@@ -175,6 +179,9 @@ func (e Error) Validate() error {
 	}
 	if e.Message == "" {
 		return invalid("public error message is empty")
+	}
+	if e.Details != nil {
+		return e.Details.validate(e.Code)
 	}
 	return nil
 }

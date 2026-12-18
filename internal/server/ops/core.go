@@ -236,11 +236,30 @@ func decodeRequest[T any](call ops.AuthorizedCall) (T, error) {
 	if err != nil {
 		return zero, ops.WireRefusal(err)
 	}
+	// TC03 rollout fence. Keep after authorization and strict route binding,
+	// before receipt lookup or any legacy handler can discard new assertions.
+	// #176/#180 replace the run fence with governed admission; #181 replaces
+	// the attempt fences with sandbox linkage and managed verification.
+	if continuityUnavailable(value) {
+		return zero, fault.New(fault.UnsupportedCapability, "thread continuity is not enabled")
+	}
 	typed, ok := value.(T)
 	if !ok {
 		return zero, fault.New(fault.InternalFailure, "operation request decoded into an unexpected type")
 	}
 	return typed, nil
+}
+
+func continuityUnavailable(request any) bool {
+	switch r := request.(type) {
+	case interface{ HasRunOptions() bool }:
+		return r.HasRunOptions()
+	case api.PipelineStartRequest:
+		return r.WorkAttempt != nil
+	case api.VerifyRequest:
+		return r.WorkAttempt != nil
+	}
+	return false
 }
 
 // respond encodes one typed result DTO as the transport result.

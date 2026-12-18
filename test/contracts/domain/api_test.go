@@ -112,8 +112,8 @@ import (
 func TestFaultClassification(t *testing.T) {
 	classes := fault.Classes()
 	codes := fault.Codes()
-	if len(classes) != 12 || len(codes) != 12 {
-		t.Fatalf("fault table has %d classes and %d codes; want 12 and 12", len(classes), len(codes))
+	if len(classes) != 13 || len(codes) != 13 {
+		t.Fatalf("fault table has %d classes and %d codes; want 13 and 13", len(classes), len(codes))
 	}
 	want := []fault.Class{
 		fault.InvalidInput,
@@ -121,6 +121,7 @@ func TestFaultClassification(t *testing.T) {
 		fault.Forbidden,
 		fault.NotFound,
 		fault.VersionConflict,
+		fault.RevisionDrift,
 		fault.ChangedIdempotencyContent,
 		fault.DeadlineExpired,
 		fault.BudgetExceeded,

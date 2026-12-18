@@ -157,6 +157,11 @@ func (question ThreadQuestion) Validate() error {
 // content: messages, inputs, metadata, initiator, current execution, execution
 // history and the outstanding question, so thread.reply needs no second read.
 type ThreadReadResult struct {
+	*CodingRevision
+	Repository           string            `json:"repository,omitempty" schema:"repository"`
+	WorkCommit           string            `json:"work_commit,omitempty" schema:"oid"`
+	Checks               []CandidateCheck  `json:"checks,omitempty" schema:"history"`
+	Revisions            []RevisionChange  `json:"revisions,omitempty" schema:"history"`
 	ThreadID             string            `json:"thread_id"`
 	ParentID             string            `json:"parent_id,omitempty" schema:"id"`
 	Title                string            `json:"title"`
@@ -225,6 +230,9 @@ func (result ThreadReadResult) Validate() error {
 	}
 	if result.CurrentExecution != "" && !validID(result.CurrentExecution) {
 		return invalid("current_execution is invalid")
+	}
+	if err := result.validateContinuity(); err != nil {
+		return err
 	}
 	if result.Question != nil {
 		return result.Question.Validate()
@@ -342,6 +350,7 @@ func (result ThreadSelectPipelineResult) Validate() error {
 // transaction. Optional completes_thread overrides whether execution success
 // marks the task done (defaulting to the pipeline definition or true).
 type ThreadStartRequest struct {
+	ThreadRunOptions
 	ThreadID        string            `json:"thread_id,omitempty" schema:"id"`
 	PipelineID      string            `json:"pipeline_id,omitempty" schema:"id"`
 	Inputs          map[string]string `json:"inputs,omitempty"`
@@ -357,7 +366,7 @@ func (request ThreadStartRequest) Validate() error {
 	if request.PipelineID != "" && !validID(request.PipelineID) {
 		return invalid("pipeline_id is invalid")
 	}
-	return validateInputs(request.Inputs)
+	return request.ThreadRunOptions.validate(request.PipelineID, request.Inputs, request.CompletesThread)
 }
 
 // ThreadStartResult is the thread.start result.
@@ -384,6 +393,7 @@ func (result ThreadStartResult) Validate() error {
 // execution. Optional completes_thread overrides whether execution success marks
 // the task done.
 type ThreadRestartRequest struct {
+	ThreadRunOptions
 	ThreadID        string            `json:"thread_id,omitempty" schema:"id"`
 	Reason          string            `json:"reason,omitempty"`
 	PipelineID      string            `json:"pipeline_id,omitempty" schema:"id"`
@@ -406,7 +416,7 @@ func (request ThreadRestartRequest) Validate() error {
 	if request.PipelineID != "" && !validID(request.PipelineID) {
 		return invalid("pipeline_id is invalid")
 	}
-	return validateInputs(request.Inputs)
+	return request.ThreadRunOptions.validate(request.PipelineID, request.Inputs, request.CompletesThread)
 }
 
 // ThreadRestartResult is the thread.restart result. SupersededExecution is set
@@ -436,11 +446,12 @@ func (result ThreadRestartResult) Validate() error {
 // carried explicitly for MCP callers and is optional for REST callers whose
 // route supplies it.
 type ThreadCreateAndStartRequest struct {
+	ThreadRunOptions
 	ProjectID       string            `json:"project_id,omitempty" schema:"id"`
 	ParentID        string            `json:"parent_id,omitempty" schema:"id"`
 	Title           string            `json:"title"`
 	Description     string            `json:"description,omitempty"`
-	PipelineID      string            `json:"pipeline_id" schema:"id"`
+	PipelineID      string            `json:"pipeline_id,omitempty" schema:"id"`
 	Inputs          map[string]string `json:"inputs,omitempty"`
 	Metadata        map[string]string `json:"metadata,omitempty"`
 	CompletesThread *bool             `json:"completes_thread,omitempty"`
@@ -458,10 +469,23 @@ func (request ThreadCreateAndStartRequest) Validate() error {
 	if request.Title == "" {
 		return invalid("thread title is empty")
 	}
-	if !validID(request.PipelineID) {
+	if request.Intent != "" && request.Intent != IntentBuild {
+		return invalid("create_and_start accepts only build intent")
+	}
+	if request.Intent == IntentBuild {
+		if request.Instruction == "" && strings.TrimSpace(request.Description) == "" {
+			return invalid("build requires an instruction or description")
+		}
+		if len(request.Title) > MaxSubjectValueBytes || !validThreadText(request.Title) || validateThreadBody(request.Description) != nil {
+			return invalid("invalid build title or description")
+		}
+	} else if request.ExpectedWorkCommit != nil || request.ExpectedWorkRevision != nil {
+		return invalid("candidate guards require a coding thread")
+	}
+	if (request.Intent == "" || request.PipelineID != "") && !validID(request.PipelineID) {
 		return invalid("pipeline_id is invalid")
 	}
-	if err := validateInputs(request.Inputs); err != nil {
+	if err := request.ThreadRunOptions.validate(request.PipelineID, request.Inputs, request.CompletesThread); err != nil {
 		return err
 	}
 	return validateThreadMetadata(request.Metadata)

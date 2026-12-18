@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -237,6 +238,12 @@ func (item InboxItem) validateNoRequestProjection() error {
 // CurrentRefCommit and StaleReason are only allowed when Stale is true, and
 // both must be bounded UTF-8 strings.
 func (item InboxItem) validateStaleness() error {
+	// Legacy inbox explanations are free-form. Coding reasons are stable
+	// discriminators; only target movement may disclose the current tip.
+	if slices.Contains(staleReasons, item.StaleReason) && item.CurrentRefCommit != "" &&
+		(item.StaleReason != "target_moved" || !validOID(item.CurrentRefCommit)) {
+		return invalid("invalid current tip on a coding review")
+	}
 	if !item.Stale && (item.CurrentRefCommit != "" || item.StaleReason != "") {
 		return invalid("inbox request carries staleness details without stale=true")
 	}

@@ -314,6 +314,9 @@ func writeError(writer http.ResponseWriter, err error) {
 
 // WritePublicError writes a sanitized public error using the shared HTTP status table.
 func WritePublicError(writer http.ResponseWriter, publicError api.Error) {
+	if publicError.Validate() != nil {
+		publicError.Details = nil
+	}
 	status, ok := api.HTTPStatus(publicError.Code)
 	if !ok {
 		publicError = api.Error{Code: api.CodeInternalFailure, Message: "internal failure"}
@@ -339,12 +342,12 @@ func causeChain(err error) []string {
 // failure.
 func publicErrorOf(err error) api.Error {
 	// Never search a fault's private cause for a schema error.
-	if typed, ok := errors.AsType[*fault.Error](err); ok {
-		return ops.PublicFault(typed)
+	if _, ok := errors.AsType[*fault.Error](err); ok {
+		return ops.PublicFault(err)
 	}
 	if publicError, ok := errors.AsType[*api.Error](err); ok && publicError != nil &&
 		api.IsErrorCode(publicError.Code) && publicError.Message != "" {
-		return api.Error{Code: publicError.Code, Message: publicError.Message}
+		return api.Error{Code: publicError.Code, Message: publicError.Message, Details: publicError.Details}
 	}
 	return api.Error{Code: api.CodeInternalFailure, Message: "internal failure"}
 }

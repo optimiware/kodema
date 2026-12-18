@@ -1,0 +1,151 @@
+package api
+
+import (
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"strings"
+)
+
+const MaxWorkOrderBytes = 256 << 10
+
+// Decode file v1, historic unversioned inspection and the complete v2 pin.
+// A missing discriminator must never downgrade a coding order to legacy.
+func (w *ExecutionWorkOrder) UnmarshalJSON(data []byte) error {
+	type wire ExecutionWorkOrder
+	var probe struct {
+		Version json.RawMessage `json:"version"`
+	}
+	if err := jsonv2.Unmarshal(data, &probe); err != nil {
+		return invalid("invalid work order")
+	}
+	var version int
+	if probe.Version != nil {
+		if err := json.Unmarshal(probe.Version, &version); err != nil || version != 1 && version != 2 {
+			return invalid("unsupported work order version")
+		}
+	}
+	var order wire
+	if version == 2 {
+		if err := decodeContinuity(data, &order, "description", "metadata", "plan_revision", "work_revision", "work_ref_unborn"); err != nil {
+			return err
+		}
+	} else if err := jsonv2.Unmarshal(data, &order, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return invalid("invalid legacy work order")
+	}
+	*w = ExecutionWorkOrder(order)
+	return w.Validate()
+}
+
+// MarshalJSON also provides the compact v2 workload-file representation.
+// Required empty values are explicit even when the legacy encoder would
+// omit them. Refuse invalid or oversized v2 files before returning bytes.
+func (w ExecutionWorkOrder) MarshalJSON() ([]byte, error) {
+	type wire ExecutionWorkOrder
+	if w.Version == 2 {
+		return w.encodeV2()
+	}
+	if err := w.Validate(); err != nil {
+		return nil, err
+	}
+	return compactJSON(wire(w))
+}
+
+func (w ExecutionWorkOrder) encodeV2() ([]byte, error) {
+	if err := w.validateV2(); err != nil {
+		return nil, err
+	}
+	type wire ExecutionWorkOrder
+	raw, err := compactJSON(struct {
+		wire
+		Description  string            `json:"description"`
+		Metadata     map[string]string `json:"metadata"`
+		PlanRevision uint64            `json:"plan_revision"`
+	}{wire(w), w.Description, w.Metadata, w.PlanRevision})
+	if err != nil || len(raw) > MaxWorkOrderBytes {
+		return nil, invalid("work order cannot be encoded within 256 KiB")
+	}
+	return raw, nil
+}
+
+func (w ExecutionWorkOrder) validateV2() error {
+	pin := w.Pin()
+	if pin == nil || !validID(w.ThreadID) || w.ParentID != "" && !validID(w.ParentID) {
+		return invalid("missing binding or invalid work order identity")
+	}
+	if err := pin.Validate(); err != nil {
+		return err
+	}
+	switch w.Intent {
+	case IntentBuild:
+		if strings.TrimSpace(w.Instruction) == "" && strings.TrimSpace(w.Description) == "" {
+			return invalid("missing build instruction")
+		}
+	case IntentStage, IntentDelivery:
+		if w.WorkCommit == "" {
+			return invalid("missing admitted candidate")
+		}
+	default:
+		return invalid("missing or unknown work order intent")
+	}
+	if w.ExpectedBase != "" && (!validOID(w.ExpectedBase) || len(w.ExpectedBase) != len(w.BaseCommit)) {
+		return invalid("invalid target observation")
+	}
+	if w.Title == "" || len(w.Title) > MaxSubjectValueBytes || !validThreadText(w.Title) ||
+		validateThreadBody(w.Description) != nil || validateThreadBody(w.Instruction) != nil ||
+		validateThreadBody(w.HandoffAnswer) != nil || w.Instruction != "" && strings.TrimSpace(w.Instruction) == "" {
+		return invalid("invalid work order text")
+	}
+	for key, value := range w.Metadata {
+		if !validThreadText(key) || !validThreadText(value) {
+			return invalid("invalid work order metadata")
+		}
+	}
+	if raw, err := compactJSON(w.Metadata); err != nil || w.Metadata == nil || len(raw) > MaxThreadMetadataBytes {
+		return invalid("work order metadata missing or too large")
+	}
+	if err := validateThreadRefs(w.References); err != nil {
+		return err
+	}
+	for _, ref := range w.References {
+		if !ValidKVKey(ref) && (w.HandoffAnswer == "" || !validHandoffRef(ref)) {
+			return invalid("invalid work order reference")
+		}
+	}
+	if len(w.Feedback) > 8 {
+		return invalid("too many feedback entries")
+	}
+	for i, feedback := range w.Feedback {
+		if err := feedback.Validate(); err != nil {
+			return err
+		}
+		if feedback.WorkCommit != w.WorkCommit || feedback.WorkRevision != w.WorkRevision ||
+			i > 0 && !w.Feedback[i-1].before(feedback) {
+			return invalid("feedback does not match the admitted revision or order")
+		}
+		for _, previous := range w.Feedback[:i] {
+			if feedback.ExecutionID == previous.ExecutionID && feedback.ActionName == previous.ActionName {
+				return invalid("duplicate feedback action")
+			}
+		}
+	}
+	return nil
+}
+
+// Only a bound question can contribute an opaque restoration reference.
+// It is inert data, never an instruction to fetch a URL or restore a session.
+func validHandoffRef(ref string) bool {
+	s := strings.ToLower(strings.TrimSpace(ref))
+	if s == "" || strings.ContainsAny(ref, "\\\r\n") {
+		return false
+	}
+	for _, prefix := range []string{"kv:", "file:", "session:", "worktree:", "/", "./", "../", "~/", "kodex.", "kodsvc.", "kodturn.", "bearer "} {
+		if strings.HasPrefix(s, prefix) {
+			return false
+		}
+	}
+	if _, rest, url := strings.Cut(s, "://"); url {
+		authority, _, _ := strings.Cut(rest, "/")
+		return authority != "" && !strings.Contains(authority, "@") && !strings.ContainsAny(rest, "?#")
+	}
+	return true
+}

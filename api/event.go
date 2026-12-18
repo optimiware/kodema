@@ -8,6 +8,17 @@ import (
 	"time"
 )
 
+// Coding-default events carry CodingDefaultsResult. Workspace and revision
+// events carry RevisionChange. Only the control plane publishes these facts.
+const (
+	EventCodingDefaultsSet       = "project.coding_defaults.set"
+	EventCodingDefaultsCleared   = "project.coding_defaults.cleared"
+	EventThreadWorkspaceBound    = "thread.workspace.bound"
+	EventThreadRevisionPublished = "thread.revision.published"
+	EventThreadRevisionAdopted   = "thread.revision.adopted"
+	EventThreadRevisionReset     = "thread.revision.reset"
+)
+
 // EventTypes returns every canonical public lifecycle event type in the Shell
 // declaration order. The Shell retains `request.activated` as an internal
 // alias; the public name is `action.requested`, which CanonicalEventType maps
@@ -41,6 +52,12 @@ func EventTypes() []string {
 		"turn.cancelled",
 		"turn.expired",
 		"turn.steered",
+		EventCodingDefaultsSet,
+		EventCodingDefaultsCleared,
+		EventThreadWorkspaceBound,
+		EventThreadRevisionPublished,
+		EventThreadRevisionAdopted,
+		EventThreadRevisionReset,
 	}
 }
 

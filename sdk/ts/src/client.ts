@@ -141,6 +141,7 @@ export interface KodemaClientOptions {
 }
 
 export interface KodemaApiErrorInit {
+  details?: components["schemas"]["ContinuityErrorDetails"];
   status: number;
   code: string;
   message: string;
@@ -151,6 +152,7 @@ export interface KodemaApiErrorInit {
 
 /** Typed error thrown when the Kodema control plane returns a non-2xx HTTP response. */
 export class KodemaApiError extends Error {
+  readonly details?: components["schemas"]["ContinuityErrorDetails"];
   readonly status: number;
   readonly code: string;
   readonly operation?: string;
@@ -162,6 +164,9 @@ export class KodemaApiError extends Error {
     this.name = "KodemaApiError";
     this.status = init.status;
     this.code = init.code;
+    if (init.details !== undefined) {
+      this.details = init.details;
+    }
     if (init.operation !== undefined) {
       this.operation = init.operation;
     }
@@ -210,6 +215,12 @@ export class KodemaApiError extends Error {
       return new KodemaApiError({
         status: response.status,
         code,
+        details:
+          [400, 409, 412].includes(response.status) &&
+          isPlainRecord(rawBody.details) &&
+          typeof rawBody.details.reason === "string"
+            ? (rawBody.details as components["schemas"]["ContinuityErrorDetails"])
+            : undefined,
         message,
         operation,
         requestId,
@@ -272,6 +283,8 @@ function defaultErrorCodeForStatus(status: number): string {
       return "deadline_expired";
     case 409:
       return "version_conflict";
+    case 412:
+      return "revision_drift";
     case 422:
       return "changed_idempotency_content";
     case 429:

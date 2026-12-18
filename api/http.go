@@ -19,6 +19,7 @@ var httpStatuses = []struct {
 	{CodeNotFound, 404},
 	{CodeDeadlineExpired, 408},
 	{CodeVersionConflict, 409},
+	{CodeRevisionDrift, 412},
 	{CodeChangedIdempotencyContent, 422},
 	{CodeBudgetExceeded, 429},
 	{CodeInternalFailure, 500},

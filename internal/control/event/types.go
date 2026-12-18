@@ -83,7 +83,13 @@ const (
 	// TypeTurnExpired reports a turn whose deadline or attempt limit expired.
 	TypeTurnExpired Type = "turn.expired"
 	// TypeTurnSteered reports an authorized steer directive on a running turn.
-	TypeTurnSteered Type = "turn.steered"
+	TypeTurnSteered             Type = "turn.steered"
+	TypeCodingDefaultsSet       Type = "project.coding_defaults.set"
+	TypeCodingDefaultsCleared   Type = "project.coding_defaults.cleared"
+	TypeThreadWorkspaceBound    Type = "thread.workspace.bound"
+	TypeThreadRevisionPublished Type = "thread.revision.published"
+	TypeThreadRevisionAdopted   Type = "thread.revision.adopted"
+	TypeThreadRevisionReset     Type = "thread.revision.reset"
 )
 
 var types = [...]Type{
@@ -115,6 +121,12 @@ var types = [...]Type{
 	TypeTurnCancelled,
 	TypeTurnExpired,
 	TypeTurnSteered,
+	TypeCodingDefaultsSet,
+	TypeCodingDefaultsCleared,
+	TypeThreadWorkspaceBound,
+	TypeThreadRevisionPublished,
+	TypeThreadRevisionAdopted,
+	TypeThreadRevisionReset,
 }
 
 // Types returns every event type in declaration order.

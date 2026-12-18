@@ -1,5 +1,5 @@
 import { assertValidKodemaId, type KodemaClient } from "./client.js";
-import type { components } from "./generated/openapi.js";
+import type { components, operations } from "./generated/openapi.js";
 import { streamSSE, type SSEEvent, type SSEStreamOptions } from "./sse.js";
 
 /** Durable `#140` task thread frame stored on the server (generated from OpenAPI). */
@@ -75,6 +75,90 @@ export type ThreadToolSummary = components["schemas"]["ThreadToolSummary"];
 
 /** Immutable bounded work specification snapshotted on execution start. */
 export type ExecutionWorkOrder = components["schemas"]["ExecutionWorkOrder"];
+export type CodingPin = components["schemas"]["CodingPin"];
+export type CandidateCheck = components["schemas"]["CandidateCheck"];
+export type RevisionFeedback = components["schemas"]["RevisionFeedback"];
+export type RevisionChange = components["schemas"]["RevisionChange"];
+export type ContinuityErrorDetails = components["schemas"]["ContinuityErrorDetails"];
+
+type RunBody<Op extends "thread.start" | "thread.restart" | "thread.create_and_start"> =
+  operations[Op]["requestBody"]["content"]["application/json"];
+
+export type StartThreadCommand = RunBody<"thread.start"> & {
+  input: { thread_id: string };
+};
+export type RestartThreadCommand = RunBody<"thread.restart"> & {
+  input: { thread_id: string };
+};
+export type CreateAndStartThreadCommand = RunBody<"thread.create_and_start"> & {
+  input: { project_id: string } & (
+    | { intent: "build" }
+    | { intent?: never; pipeline_id: string }
+  );
+};
+
+// Refuse lossy JSON (e.g. JS NaN -> null) and accidental key regeneration.
+// Authority, defaults and comparison with a live pin belong to Control.
+function validateRun(command: StartThreadCommand | RestartThreadCommand | CreateAndStartThreadCommand) {
+  if (typeof command.idempotency_key !== "string" ||
+      !/^[A-Za-z0-9._:-]{1,128}$/.test(command.idempotency_key)) {
+    throw new TypeError("A stable idempotency_key is required");
+  }
+  if ("thread_id" in command.input &&
+      (!Number.isSafeInteger(command.expected_version) || (command.expected_version ?? 0) < 1)) {
+    throw new TypeError("Invalid lifecycle version");
+  }
+  const { expected_work_revision: revision, expected_work_commit: commit } = command.input;
+  if (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 0)) {
+    throw new TypeError("Invalid expected_work_revision");
+  }
+  if (commit !== undefined && (typeof commit !== "string" ||
+      (commit !== "" && (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit) || /^0+$/.test(commit))))) {
+    throw new TypeError("Invalid expected_work_commit");
+  }
+  const { instruction, references } = command.input;
+  if (instruction !== undefined &&
+      (typeof instruction !== "string" || !instruction.trim() ||
+       /[\0\uD800-\uDFFF]/u.test(instruction) ||
+       new TextEncoder().encode(instruction).length > 48 * 1024)) {
+    throw new TypeError("Invalid instruction");
+  }
+  if (references !== undefined &&
+      (!Array.isArray(references) || references.length > 16 ||
+       references.some((ref) => typeof ref !== "string" ||
+         !/^kv:(?:\/\/(?:kv:)?)?sha256:[0-9a-f]{64}$/.test(ref)))) {
+    throw new TypeError("Invalid references");
+  }
+}
+
+/** Send the exact caller envelope. Omission preserves legacy selection;
+ * an ordinary coding Build always needs `intent: "build"`. */
+export async function startThread(client: KodemaClient, command: StartThreadCommand, options: TurnActionOptions = {}) {
+  validateRun(command);
+  return client.invokeEnvelope("post", "/api/v1/threads/{thread}/start", {
+    ...options,
+    params: { path: { thread: assertValidKodemaId(command.input.thread_id, "thread_id") } },
+    body: command,
+  });
+}
+
+export async function restartThread(client: KodemaClient, command: RestartThreadCommand, options: TurnActionOptions = {}) {
+  validateRun(command);
+  return client.invokeEnvelope("post", "/api/v1/threads/{thread}/restart", {
+    ...options,
+    params: { path: { thread: assertValidKodemaId(command.input.thread_id, "thread_id") } },
+    body: command,
+  });
+}
+
+export async function createAndStartThread(client: KodemaClient, command: CreateAndStartThreadCommand, options: TurnActionOptions = {}) {
+  validateRun(command);
+  return client.invokeEnvelope("post", "/api/v1/projects/{project}/threads/create-and-start", {
+    ...options,
+    params: { path: { project: assertValidKodemaId(command.input.project_id, "project_id") } },
+    body: command,
+  });
+}
 
 /** Public credential-free observation of one disposable agent turn. */
 export type TurnView = components["schemas"]["TurnView"];

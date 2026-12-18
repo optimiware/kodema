@@ -473,8 +473,8 @@ func TestRouteMatch(t *testing.T) {
 func TestPublicErrorCodesMatchDomain(t *testing.T) {
 	domainCodes := fault.Codes()
 	publicCodes := api.ErrorCodes()
-	if len(publicCodes) != len(domainCodes) || len(publicCodes) != 12 {
-		t.Fatalf("public codes = %v (%d); want the 12 domain fault codes %v", publicCodes, len(publicCodes), domainCodes)
+	if len(publicCodes) != len(domainCodes) || len(publicCodes) != 13 {
+		t.Fatalf("public codes = %v (%d); want the 13 domain fault codes %v", publicCodes, len(publicCodes), domainCodes)
 	}
 	domain := make(map[string]bool, len(domainCodes))
 	for _, code := range domainCodes {
