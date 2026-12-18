@@ -251,15 +251,7 @@ func turnViewOf(item turn.Turn) api.TurnView {
 		CompletedAt:    item.CompletedAt,
 	}
 	if item.PinnedContext != (turn.PinnedContext{}) {
-		p := item.PinnedContext
-		view.PinnedContext = &api.TurnPinnedContext{
-			RepositoryResourceID: p.RepositoryResourceID,
-			Repository:           p.Repository,
-			WorkRef:              p.WorkRef,
-			WorkCommit:           p.WorkCommit,
-			PlanRef:              p.PlanRef,
-			PlanRevision:         p.PlanRevision,
-		}
+		view.PinnedContext = new(turn.PinView(item.PinnedContext))
 	}
 	if item.ControlDirective != nil {
 		d := item.ControlDirective
@@ -276,6 +268,7 @@ func turnViewOf(item turn.Turn) api.TurnView {
 		view.Result = &api.TurnResultView{
 			ReplyFrameID:  r.ReplyFrameID,
 			PlanRef:       r.PlanRef,
+			PlanSelected:  r.PlanSelected,
 			PlanRevision:  r.PlanRevision,
 			SessionID:     r.SessionID,
 			DurationMS:    r.DurationMS,
