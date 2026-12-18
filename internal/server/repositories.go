@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -66,6 +67,9 @@ const (
 // over HTTP to provision repositories and derives default binding origins and
 // clone URLs from this configuration.
 type GitCompanionConfig struct {
+	// Tenants explicitly selects companion-backed tenants in mixed
+	// installations. Empty means all tenants; errors never change routing.
+	Tenants []string
 	// AdminURL is the base URL of the Git companion HTTP server (for example
 	// "http://kodema-default-git:8081" or "https://git-{tenant}.svc:8081").
 	// A "{tenant}" placeholder is replaced by the owning tenant ID per request.
@@ -104,6 +108,11 @@ type GitCompanionConfig struct {
 func (cfg *GitCompanionConfig) validate() error {
 	if cfg == nil {
 		return nil
+	}
+	for _, tenant := range cfg.Tenants {
+		if _, err := id.ParseTenantID(tenant); err != nil {
+			return fault.New(fault.InvalidInput, "invalid Git companion tenant")
+		}
 	}
 	adminURL := strings.TrimSpace(cfg.AdminURL)
 	if adminURL == "" {
@@ -159,6 +168,7 @@ func validateGitCompanionHTTPURL(raw, label string) error {
 }
 
 type httpRepositoryProvisioner struct {
+	tenants        []string
 	adminURL       string
 	publicGitURL   string
 	serviceID      string
@@ -231,6 +241,7 @@ func newHTTPRepositoryProvisioner(cfg Config) (*httpRepositoryProvisioner, error
 	}
 	origins := deriveDefaultGitTrustedOrigins(cfg.GitCompanion.TrustedOrigins, cfg.Installation.PublicURL, cfg.WorkloadURL)
 	return &httpRepositoryProvisioner{
+		tenants:        slices.Clone(cfg.GitCompanion.Tenants),
 		adminURL:       strings.TrimRight(strings.TrimSpace(cfg.GitCompanion.AdminURL), "/"),
 		publicGitURL:   publicGitURL,
 		serviceID:      serviceID,
@@ -481,6 +492,9 @@ func (p *httpRepositoryProvisioner) doGitCompanionJSON(ctx context.Context, tena
 }
 
 func (p *httpRepositoryProvisioner) ObserveGit(ctx context.Context, q api.GitObservationRequest) (api.GitObservationResult, error) {
+	if len(p.tenants) > 0 && !slices.Contains(p.tenants, q.TenantID) {
+		return api.GitObservationResult{}, fault.New(fault.DependencyUnavailable, "no live Git companion for this tenant")
+	}
 	tenant := id.TenantID(q.TenantID)
 	if !q.Valid() || q.ServiceID != p.DefaultServiceID(tenant) {
 		return api.GitObservationResult{}, fault.New(fault.Forbidden, "Git binding refused")
@@ -497,6 +511,9 @@ func (p *httpRepositoryProvisioner) ObserveGit(ctx context.Context, q api.GitObs
 }
 
 func (p *httpRepositoryProvisioner) KeepGit(ctx context.Context, q api.GitKeepRequest) error {
+	if len(p.tenants) > 0 && !slices.Contains(p.tenants, q.TenantID) {
+		return fault.New(fault.DependencyUnavailable, "no live Git companion for this tenant")
+	}
 	tenant := id.TenantID(q.TenantID)
 	if !q.Valid() || q.ServiceID != p.DefaultServiceID(tenant) {
 		return fault.New(fault.Forbidden, "Git binding refused")

@@ -19,6 +19,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/id"
 	"github.com/optimiware/kodema/internal/installation"
+	"github.com/optimiware/kodema/internal/server/drivers/retention"
 )
 
 type keepRefsTestSweeper struct{}
@@ -57,6 +58,34 @@ type keepRefsTestCommits struct {
 	calls   []string
 }
 
+type reassignedRepository struct{ keepRefsTestCommits }
+
+func (r *reassignedRepository) GitRepositories(_ context.Context, scope installation.RetentionScope) ([]api.GitRepository, error) {
+	if scope.ProjectID == "old" {
+		return nil, nil
+	}
+	return []api.GitRepository{{TenantID: scope.TenantID, ProjectID: scope.ProjectID, Repository: "shop/cart",
+		ServiceID: "git", BindingID: "replacement", ResourceID: "git-new", RepositoryBindingVersion: 1}}, nil
+}
+
+func (r *reassignedRepository) RetainedGit(ctx context.Context, scope installation.RetentionScope, repos []api.GitRepository, now time.Time) (map[api.GitRepository]retention.GitPins, error) {
+	if scope.ProjectID == "old" && len(repos) == 0 {
+		return nil, errors.New("historical pins without binding")
+	}
+	return r.keepRefsTestCommits.RetainedGit(ctx, scope, repos, now)
+}
+
+func TestRetentionDoesNotPruneReassignedPath(t *testing.T) {
+	keeper := &keepRefsTestKeeper{}
+	loop := retentionLoop{commits: &reassignedRepository{}, keepRefs: keeper}
+	err := loop.reconcileKeepRefs(t.Context(), []installation.RetentionScope{
+		{TenantID: "north", ProjectID: "new"}, {TenantID: "north", ProjectID: "old"},
+	}, time.Now())
+	if err == nil || keeper.calls != 0 {
+		t.Fatalf("destructive reassignment: %v, applies=%d", err, keeper.calls)
+	}
+}
+
 func (reader *keepRefsTestCommits) GitRepositories(_ context.Context, scope installation.RetentionScope) ([]api.GitRepository, error) {
 	return []api.GitRepository{{
 		TenantID: scope.TenantID, ProjectID: scope.ProjectID, Repository: scope.ProjectID,
@@ -64,7 +93,7 @@ func (reader *keepRefsTestCommits) GitRepositories(_ context.Context, scope inst
 	}}, nil
 }
 
-func (reader *keepRefsTestCommits) RetainedRepositoryCommits(_ context.Context, scope api.GitRepository, _ time.Time) ([]string, error) {
+func (reader *keepRefsTestCommits) RetainedGit(_ context.Context, scope installation.RetentionScope, repos []api.GitRepository, _ time.Time) (map[api.GitRepository]retention.GitPins, error) {
 	reader.mu.Lock()
 	defer reader.mu.Unlock()
 	key := scope.TenantID + "/" + scope.ProjectID
@@ -72,13 +101,44 @@ func (reader *keepRefsTestCommits) RetainedRepositoryCommits(_ context.Context, 
 	if err := reader.errs[key]; err != nil {
 		return nil, err
 	}
-	return append([]string{}, reader.byScope[key]...), nil
+	return map[api.GitRepository]retention.GitPins{repos[0]: {Required: append([]string{}, reader.byScope[key]...)}}, nil
 }
 
 type keepRefsTestKeeper struct {
 	mu      sync.Mutex
 	byScope map[string][]string
 	calls   int
+}
+
+type retentionRoute func(context.Context, api.GitKeepRequest) error
+
+func (r retentionRoute) KeepGit(ctx context.Context, q api.GitKeepRequest) error { return r(ctx, q) }
+
+func TestMixedGitRetentionNeverFallsBackOnOutage(t *testing.T) {
+	var viaWorker, viaMount []string
+	outage := errors.New("offline")
+	routes := tenantKeepers{
+		tenants: []string{"north"},
+		companion: retentionRoute(func(_ context.Context, q api.GitKeepRequest) error {
+			viaWorker = append(viaWorker, q.TenantID)
+			return outage
+		}),
+		mounted: retentionRoute(func(_ context.Context, q api.GitKeepRequest) error {
+			viaMount = append(viaMount, q.TenantID)
+			return nil
+		}),
+	}
+	q := api.GitKeepRequest{GitRepository: api.GitRepository{TenantID: "north"}, Operation: api.GitBeginScan}
+	if err := routes.KeepGit(t.Context(), q); !errors.Is(err, outage) {
+		t.Fatal(err)
+	}
+	q.TenantID = "south"
+	if err := routes.KeepGit(t.Context(), q); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(viaWorker, []string{"north"}) || !reflect.DeepEqual(viaMount, []string{"south"}) {
+		t.Fatalf("worker=%v mount=%v", viaWorker, viaMount)
+	}
 }
 
 func (keeper *keepRefsTestKeeper) KeepGit(_ context.Context, q api.GitKeepRequest) error {

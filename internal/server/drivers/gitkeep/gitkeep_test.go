@@ -59,6 +59,14 @@ func TestKeepGitTargetsOnlyNamedRepositoryAndRejectsIncompleteSet(t *testing.T) 
 	if run(path, "rev-parse", git.KeepRefPrefix+commit) != commit || run(other, "for-each-ref", git.KeepRefPrefix) != "" {
 		t.Fatal("lost protection or crossed repository")
 	}
+	newPin := run(path, "-c", "user.name=test", "-c", "user.email=test@example.test", "commit-tree", tree, "-m", "surviving pin")
+	q.Commits = &[]string{strings.Repeat("1", 40), newPin}
+	if err := keeper.KeepGit(t.Context(), q); err == nil {
+		t.Fatal("missing required commit did not block pruning")
+	}
+	if run(path, "rev-parse", git.KeepRefPrefix+commit) != commit || run(path, "rev-parse", git.KeepRefPrefix+newPin) != newPin {
+		t.Fatal("missing object suppressed new protection or released an old keep")
+	}
 }
 
 // fakeExecutor is a scripted native Git boundary keyed by repository directory.

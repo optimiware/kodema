@@ -57,7 +57,7 @@ func (keeper *Keeper) KeepGit(ctx context.Context, q api.GitKeepRequest) error {
 	if q.Operation != api.GitApplyScan || q.Commits == nil {
 		return fmt.Errorf("incomplete Git retention scan")
 	}
-	return keeper.store.KeepScoped(ctx, id.TenantID(q.TenantID), q.Repository, *q.Commits)
+	return keeper.store.KeepEvidence(ctx, id.TenantID(q.TenantID), q.Repository, *q.Commits, q.Attempts)
 }
 
 // Keeper reconciles managed keep refs for one tenant and its served

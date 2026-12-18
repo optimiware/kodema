@@ -245,7 +245,7 @@ func (adapter *RetentionStore) Delete(ctx context.Context, scope installation.Re
 
 // RetainedCommits is the legacy project-wide evidence inventory, including
 // verifications which predate registered repository metadata. It cannot
-// authorize deletion: the keeper uses RetainedRepositoryCommits instead.
+// authorize deletion: the keeper uses RetainedGit instead.
 func (adapter *RetentionStore) RetainedCommits(ctx context.Context, scope installation.RetentionScope, now time.Time) ([]string, error) {
 	if ctx == nil {
 		return nil, fault.New(fault.InvalidInput, "retained commit scan requires a context")
@@ -266,12 +266,12 @@ func (adapter *RetentionStore) RetainedCommits(ctx context.Context, scope instal
 	}
 	seen := make(map[string]bool)
 	commits := make([]string, 0)
-	for _, repo := range repos {
-		pins, err := adapter.RetainedRepositoryCommits(ctx, repo, now)
-		if err != nil {
-			return nil, err
-		}
-		for _, oid := range pins {
+	sets, err := adapter.RetainedGit(ctx, scope, repos, now)
+	if err != nil {
+		return nil, err
+	}
+	for _, pins := range sets {
+		for _, oid := range pins.Required {
 			if !seen[oid] {
 				seen[oid] = true
 				commits = append(commits, oid)

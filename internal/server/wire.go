@@ -504,15 +504,17 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 			commits = reader
 			// The serving worker owns pin/receive serialization. A second
 			// mounted-root sweeper would bypass that fence.
-			if companion != nil {
-				keepRefs = companion
-			} else {
+			keepRefs = companion
+			if companion == nil || cfg.GitStorageRoot != "" && len(cfg.GitCompanion.Tenants) > 0 {
 				keepRefs, err = gitkeep.New(gitkeep.Config{
 					StorageRoot:  cfg.GitStorageRoot,
 					Repositories: cfg.GitRepositories,
 				})
 				if err != nil {
 					return nil, err
+				}
+				if companion != nil {
+					keepRefs = tenantKeepers{companion: companion, mounted: keepRefs, tenants: cfg.GitCompanion.Tenants}
 				}
 			}
 		}

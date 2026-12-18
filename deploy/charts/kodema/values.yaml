@@ -247,7 +247,8 @@ probes:
 # directory (repos/<tenant>, never the journal) read-write and sets
 # KODEMA_GIT_STORAGE_ROOT. With provisionToken configured, the companion owns
 # refs/kodema/keep/<sha> and synchronous coding pins; the mounted-root driver
-# runs only without a companion. Smart HTTP hides these refs and verifies R
+# runs only for tenants outside KODEMA_GIT_COMPANION_TENANTS (derived from
+# provisionToken entries). Smart HTTP hides these refs and verifies R
 # before exact-tip fetch. The daily sweep discovers scoped repository bindings.
 # On a single worker the RWO claim is shared directly; a
 # multi-node cluster needs an RWX class or both pods on one node. Keep refs are

@@ -183,11 +183,14 @@ type RefHeadQueryFunc func(ctx context.Context, request RefHeadHTTPRequest) (Ref
 // allow-listed request headers. It never carries the Authorization header or a
 // raw actor credential.
 type GitBackendRequest struct {
-	Service     string      `json:"service"`
-	Repository  string      `json:"repository"`
-	Path        string      `json:"path"`
-	Environment []string    `json:"environment,omitempty"`
-	Headers     http.Header `json:"-"`
+	// NativeRunning is synchronous: a receive may outlive the HTTP
+	// worker from successful process start until confirmed normal wait.
+	NativeRunning func(bool)  `json:"-"`
+	Service       string      `json:"service"`
+	Repository    string      `json:"repository"`
+	Path          string      `json:"path"`
+	Environment   []string    `json:"environment,omitempty"`
+	Headers       http.Header `json:"-"`
 }
 
 // GitResponseWriter is the backend response sink. It exposes status, headers
@@ -262,9 +265,10 @@ type SmartHTTPConfig struct {
 	// RefHeadHTTPPath refuse with 404.
 	RefHead    RefHeadQueryFunc
 	Continuity Continuity
-	// BeginReceive enters before actor verification and holds through the
-	// backend and hooks. A nil release means a pending decision owns the repo.
-	BeginReceive func(repository string) func()
+	// BeginReceive enters after repository authorization, before effect
+	// verification in pre-receive, and holds through the native exchange.
+	// The release argument is true only with affirmative stop evidence.
+	BeginReceive func(repository string) func(bool)
 	// ProvisionToken optionally supplies the current shared bearer token that
 	// authorizes the control plane to call POST /_kodema/repositories* and
 	// POST /_kodema/ref-head. Direct human admin credentials verified against
@@ -293,7 +297,7 @@ type SmartHTTP struct {
 	templateExporter  TemplateExportFunc
 	refHead           RefHeadQueryFunc
 	continuity        Continuity
-	beginReceive      func(string) func()
+	beginReceive      func(string) func(bool)
 	provisionToken    func() (string, error)
 	maxBody           int64
 	timeout           time.Duration
@@ -410,14 +414,6 @@ func (handler *SmartHTTP) ServeHTTP(writer http.ResponseWriter, request *http.Re
 		writeUnauthorized(writer)
 		return
 	}
-	if route.service == "git-receive-pack" && handler.beginReceive != nil {
-		release := handler.beginReceive(route.repository)
-		if release == nil {
-			writeRefusal(writer, http.StatusServiceUnavailable)
-			return
-		}
-		defer release()
-	}
 	identity, err := handler.actors.VerifyReadActor(ctx, route.repository, credential)
 	if err != nil {
 		status, retry := verificationStatus(err)
@@ -462,6 +458,28 @@ func (handler *SmartHTTP) ServeHTTP(writer http.ResponseWriter, request *http.Re
 			return
 		}
 		body = &boundedReader{reader: request.Body, remaining: handler.maxBody}
+		// An authorized slow sender must not hold the receive fence
+		// indefinitely. Context cancellation alone doesn't unblock Body.Read.
+		if _, ok := ctx.Deadline(); !ok {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, 5*time.Minute)
+			defer cancel()
+		}
+		rc := http.NewResponseController(writer)
+		deadline, _ := ctx.Deadline()
+		_ = rc.SetReadDeadline(deadline)
+		closed := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() {
+			defer close(closed)
+			_ = rc.SetReadDeadline(time.Now())
+			_ = request.Body.Close()
+		})
+		defer func() {
+			if !stop() {
+				<-closed
+			}
+			_ = rc.SetReadDeadline(time.Time{})
+		}()
 	}
 	environment := []string{
 		EnvActorRef + "=" + handle,
@@ -482,6 +500,16 @@ func (handler *SmartHTTP) ServeHTTP(writer http.ResponseWriter, request *http.Re
 		Path:        path,
 		Environment: environment,
 		Headers:     allowRequestHeaders(request.Header),
+	}
+	if route.service == "git-receive-pack" && body != nil && handler.beginReceive != nil {
+		release := handler.beginReceive(route.repository)
+		if release == nil {
+			writeRefusal(writer, http.StatusServiceUnavailable)
+			return
+		}
+		running := false
+		backendRequest.NativeRunning = func(active bool) { running = active }
+		defer func() { release(!running) }()
 	}
 	response := newBackendResponse(writer)
 	if err := handler.backend.Serve(ctx, backendRequest, body, response); err != nil {

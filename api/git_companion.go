@@ -68,10 +68,16 @@ func (r GitObservationRequest) Valid() bool {
 
 func DecodeGitObservationRequest(raw []byte) (GitObservationRequest, error) {
 	var r GitObservationRequest
-	if err := decodeContinuity(raw, &r, "roles"); err != nil || !r.Valid() {
+	if err := decodeContinuity(raw, &r, "roles"); err != nil || !r.Valid() || !validObservedPins(raw, r) {
 		return GitObservationRequest{}, invalid("invalid Git observation request")
 	}
 	return r, nil
+}
+
+func validObservedPins(raw []byte, q GitObservationRequest) bool {
+	var members map[string]json.RawMessage
+	return json.Unmarshal(raw, &members) == nil && (members["base_commit"] != nil) == (q.BaseCommit != "") &&
+		(members["checkout_commit"] != nil) == (q.CheckoutCommit != "")
 }
 
 // GitObservationResult acknowledges durable protection of every requested
@@ -106,7 +112,7 @@ func (r GitObservationResult) Matches(q GitObservationRequest) bool {
 
 func DecodeGitObservationResult(raw []byte, q GitObservationRequest) (GitObservationResult, error) {
 	var r GitObservationResult
-	if err := decodeContinuity(raw, &r, "found", "retained", "roles"); err != nil || !r.Matches(q) {
+	if err := decodeContinuity(raw, &r, "found", "retained", "roles"); err != nil || !r.Matches(q) || !validObservedPins(raw, q) {
 		return GitObservationResult{}, invalid("invalid Git observation")
 	}
 	var members map[string]json.RawMessage
@@ -131,6 +137,9 @@ type GitKeepRequest struct {
 	Operation string    `json:"operation"`
 	GuardID   string    `json:"guard_id"`
 	Commits   *[]string `json:"commits,omitempty"`
+	// Attempts can name a proposed object that never left quarantine.
+	// They are never proof of publication or required checkout objects.
+	Attempts []string `json:"attempts,omitempty"`
 }
 
 func (r GitKeepRequest) Valid() bool {
@@ -139,10 +148,10 @@ func (r GitKeepRequest) Valid() bool {
 	}
 	switch r.Operation {
 	case GitFinishObservation, GitBeginScan:
-		return r.Commits == nil
+		return r.Commits == nil && len(r.Attempts) == 0
 	case GitApplyScan:
-		if r.Commits != nil && *r.Commits != nil && len(*r.Commits) <= MaxGitKeepRefs {
-			for _, oid := range *r.Commits {
+		if r.Commits != nil && *r.Commits != nil && len(*r.Commits)+len(r.Attempts) <= MaxGitKeepRefs {
+			for _, oid := range slices.Concat(*r.Commits, r.Attempts) {
 				if !validOID(oid) {
 					return false
 				}

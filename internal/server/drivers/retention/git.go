@@ -2,12 +2,21 @@ package retention
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/json/jsontext"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/fault"
+	"github.com/optimiware/kodema/internal/id"
 	"github.com/optimiware/kodema/internal/installation"
 )
 
@@ -54,70 +63,83 @@ func (a *RetentionStore) GitRepositories(ctx context.Context, scope installation
 	return repos, rows.Close()
 }
 
-// One PostgreSQL statement gives every source the same snapshot, including
-// the transfer of a thread pin into a turn, admission, or historical revision.
-// The execution document wraps snapshot.work_order; turns persist a flat pin.
-// A resource's surviving historical references are independent of the current
-// binding version. Never resolve a commit by looking at a branch or metadata.
+// Read every retention family and the binding inventory in one statement.
+// Historical sources are deliberately not inner-joined to current bindings:
+// an orphan must block deletion after a physical path changes ownership.
 const retainedGitSQL = `
-WITH revisions AS (
-	SELECT convert_from(data, 'UTF8')::jsonb AS change
-	FROM events WHERE tenant_id = $1 AND project_id = $2 AND source_kind = 'shell'
-	  AND type IN ('thread.revision.published','thread.revision.adopted','thread.revision.reset')
-), pins AS (
-	SELECT snapshot #> '{snapshot,work_order}' AS pin
-	FROM executions WHERE tenant_id = $1 AND project_id = $2
-	  AND (snapshot #>> '{snapshot,work_order,version}' = '2'
-	       OR (snapshot #> '{snapshot,work_order}') ? 'base_commit')
-	UNION ALL
-	SELECT pinned_context FROM turns WHERE tenant_id = $1 AND project_id = $2
-	  AND pinned_context ? 'base_commit'
-	UNION ALL
-	SELECT change->'pin' FROM revisions
-), subjects AS (
-	SELECT subject FROM verifications v
-	WHERE v.tenant_id = $1 AND v.project_id = $2 AND v.resource_id = $3
-	  AND v.service_id = $5 AND v.operation = 'git.ref.update'
-	  AND (v.created_at >= $6 OR EXISTS (
-		SELECT 1 FROM executions e WHERE e.tenant_id = $1 AND e.project_id = $2
-		  AND e.id = v.execution_id AND e.state IN ('queued','running')))
-	UNION ALL
-	SELECT subject FROM approval_decisions
-	WHERE tenant_id = $1 AND project_id = $2 AND resource_id = $3 AND operation = 'git.ref.update'
-), objects AS (
-	SELECT unnest(ARRAY[base_commit,work_commit]) AS oid
-	FROM threads WHERE tenant_id = $1 AND project_id = $2 AND repository_resource_id = $3
-	  AND repository = $4 AND base_commit IS NOT NULL AND purged_at IS NULL
-	UNION ALL
-	SELECT unnest(ARRAY[COALESCE(pin->>'base_commit','invalid'),pin->>'work_commit',
-	                    pin->>'checkout_commit',pin->>'expected_base'])
-	FROM pins WHERE pin->>'repository_resource_id' = $3 AND pin->>'repository' = $4
-	UNION ALL
-	SELECT unnest(ARRAY[change->>'observed_work_commit', change->>'previous_work_commit'])
-	FROM revisions WHERE change #>> '{pin,repository_resource_id}' = $3 AND change #>> '{pin,repository}' = $4
-	UNION ALL
-	SELECT f->>'value' FROM subjects, jsonb_array_elements(subject->'fields') f
-	WHERE f->>'name' IN ('candidate','expected_base') AND f->>'value' !~ '^(0{40}|0{64})$'
-)
-SELECT DISTINCT oid FROM objects WHERE oid IS NOT NULL AND oid <> ''
+SELECT 'binding',id,metadata->>'repository',jsonb_build_array(service_id,resource_id,version)::text
+FROM resource_bindings WHERE tenant_id=$1 AND project_id=$2 AND operations ? 'git.read'
+  AND metadata ? 'repository' AND resource_id NOT IN ('admin','git-admin') AND metadata->>'repository'<>'admin'
 UNION ALL
-	SELECT 'invalid' WHERE NOT EXISTS (
-	SELECT 1 FROM resource_bindings WHERE tenant_id = $1 AND project_id = $2 AND resource_id = $3
-	  AND metadata->>'repository' = $4 AND service_id = $5 AND id = $7 AND version = $8 AND operations ? 'git.read')
-	OR EXISTS (SELECT 1 FROM pins WHERE NULLIF(pin->>'repository_resource_id','') IS NULL
-	           OR NULLIF(pin->>'repository','') IS NULL OR NULLIF(pin->>'base_commit','') IS NULL
-	           OR (COALESCE((pin->>'work_revision')::bigint,0) > 0 AND NULLIF(pin->>'work_commit','') IS NULL))
-ORDER BY 1 LIMIT $9`
+SELECT 'thread',repository_resource_id,repository,unnest(ARRAY[base_commit,coalesce(work_commit,'')])
+FROM threads WHERE tenant_id=$1 AND project_id=$2 AND base_commit IS NOT NULL AND purged_at IS NULL
+UNION ALL
+SELECT 'execution',coalesce(e.thread_id,''),e.snapshot::text,coalesce((
+  SELECT jsonb_agg(jsonb_build_object('index',a.index,'name',a.name,'kind',a.kind,'outputs',a.outputs))
+  FROM actions a WHERE a.tenant_id=$1 AND a.project_id=$2 AND a.execution_id=e.id AND a.state='succeeded'
+    AND (a.kind='container' OR a.request_decision='pass')
+),'[]'::jsonb)::text
+FROM executions e WHERE e.tenant_id=$1 AND e.project_id=$2 AND (
+  e.snapshot->>'version'='2' OR e.snapshot #>> '{snapshot,work_order,version}'='2'
+  OR e.snapshot ? 'trigger' OR jsonb_path_exists(e.snapshot,'$.actions[*].container.scripts')
+  OR jsonb_path_exists(e.snapshot,'$.actions[*].publishes_revision'))
+UNION ALL
+SELECT 'turn',id,pinned_context::text,thread_id FROM turns
+WHERE tenant_id=$1 AND project_id=$2 AND (id LIKE 'ct1-%' OR pinned_context ? 'base_commit')
+UNION ALL
+SELECT 'revision',subject_id,convert_from(data,'UTF8'),type FROM events
+WHERE tenant_id=$1 AND project_id=$2 AND source_kind='shell'
+  AND type IN ('thread.revision.published','thread.revision.adopted','thread.revision.reset')
+UNION ALL
+SELECT 'approval',resource_id,subject::text,'' FROM approval_decisions
+WHERE tenant_id=$1 AND project_id=$2 AND operation='git.ref.update'
+UNION ALL
+SELECT DISTINCT 'attempt',v.resource_id,v.service_id,f->>'value'
+FROM verifications v, jsonb_array_elements(v.subject->'fields') f
+WHERE v.tenant_id=$1 AND v.project_id=$2 AND v.operation='git.ref.update'
+  AND f->>'name' IN ('candidate','expected_base')
+  AND (v.created_at >= $3 OR EXISTS (
+    SELECT 1 FROM executions e WHERE e.tenant_id=$1 AND e.project_id=$2
+      AND e.id=v.execution_id AND e.state IN ('queued','running')))
+LIMIT $4`
 
-// RetainedRepositoryCommits fails closed on overflow instead of presenting
-// the first page of a larger set as authority to delete.
-func (a *RetentionStore) RetainedRepositoryCommits(ctx context.Context, repo api.GitRepository, now time.Time) ([]string, error) {
-	if ctx == nil || !repo.Valid() || now.IsZero() {
+type GitPins struct {
+	Required, Attempts []string
+}
+
+type gitInventory struct {
+	byResource map[string]api.GitRepository
+	byPath     map[string]api.GitRepository
+	bindings   map[string]api.GitRepository
+	objects    map[api.GitRepository]map[string]bool // true = required
+}
+
+func invalidInventory() error {
+	return fault.New(fault.DependencyUnavailable, "incomplete or ambiguous Git retention inventory")
+}
+
+// RetainedGit must run even for a project with no current bindings. Every
+// historical owner must still resolve to the same resource and physical path.
+func (a *RetentionStore) RetainedGit(ctx context.Context, scope installation.RetentionScope, repos []api.GitRepository, now time.Time) (map[api.GitRepository]GitPins, error) {
+	if ctx == nil || now.IsZero() {
 		return nil, fault.New(fault.InvalidInput, "invalid retained Git query")
 	}
-	typed, err := retentionScope(installation.RetentionScope{TenantID: repo.TenantID, ProjectID: repo.ProjectID})
-	if err != nil {
-		return nil, err
+	typed, err := retentionScope(scope)
+	if err != nil || !typed.ProjectScoped() {
+		return nil, invalidInventory()
+	}
+	i := gitInventory{
+		byResource: make(map[string]api.GitRepository),
+		byPath:     make(map[string]api.GitRepository),
+		bindings:   make(map[string]api.GitRepository),
+		objects:    make(map[api.GitRepository]map[string]bool),
+	}
+	for _, r := range repos {
+		if !r.Valid() || r.TenantID != scope.TenantID || r.ProjectID != scope.ProjectID || i.byPath[r.Repository].BindingID != "" || i.byResource[r.ResourceID].BindingID != "" {
+			return nil, invalidInventory()
+		}
+		i.byResource[r.ResourceID], i.byPath[r.Repository], i.bindings[r.BindingID] = r, r, r
+		i.objects[r] = map[string]bool{}
 	}
 	window, err := (installation.RetentionPolicy{}).Window(installation.RetentionEvidence)
 	if err != nil {
@@ -128,27 +150,214 @@ func (a *RetentionStore) RetainedRepositoryCommits(ctx context.Context, repo api
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	const maxSources = 65536
 	rows, err := tx.Query(ctx, store.Query{SQL: retainedGitSQL, Args: []any{
-		repo.TenantID, repo.ProjectID, repo.ResourceID, repo.Repository, repo.ServiceID, now.Add(-window.Duration),
-		repo.BindingID, int64(repo.RepositoryBindingVersion), api.MaxGitKeepRefs + 1,
+		scope.TenantID, scope.ProjectID, now.Add(-window.Duration), maxSources + 1,
 	}})
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	commits := []string{}
-	for rows.Next() {
-		var oid string
-		if err := rows.Scan(&oid); err != nil {
+	for count := 0; rows.Next(); count++ {
+		var kind, key, body, extra string
+		if err := rows.Scan(&kind, &key, &body, &extra); err != nil {
 			return nil, err
 		}
-		if !coding.ValidOID(oid) || len(commits) == api.MaxGitKeepRefs {
-			return nil, fault.New(fault.DependencyUnavailable, "invalid or over-limit retained Git scan")
+		if count == maxSources || !i.add(kind, key, body, extra) {
+			return nil, invalidInventory()
 		}
-		commits = append(commits, oid)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return commits, rows.Close()
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if len(i.bindings) != 0 {
+		return nil, invalidInventory()
+	}
+	result := make(map[api.GitRepository]GitPins, len(repos))
+	for r, objects := range i.objects {
+		pins := GitPins{Required: []string{}}
+		for oid, required := range objects {
+			if required {
+				pins.Required = append(pins.Required, oid)
+			} else {
+				pins.Attempts = append(pins.Attempts, oid)
+			}
+		}
+		slices.Sort(pins.Required)
+		slices.Sort(pins.Attempts)
+		result[r] = pins
+	}
+	return result, nil
+}
+
+func (i gitInventory) keep(r api.GitRepository, required bool, oids ...string) bool {
+	set := i.objects[r]
+	if set == nil {
+		return false
+	}
+	for _, oid := range oids {
+		if oid == "" {
+			continue
+		}
+		if !coding.ValidOID(oid) {
+			return false
+		}
+		set[oid] = required || set[oid]
+	}
+	return len(set) <= api.MaxGitKeepRefs
+}
+
+func (i gitInventory) add(kind, key, body, extra string) bool {
+	r := i.byResource[key]
+	switch kind {
+	case "binding":
+		r = i.bindings[key]
+		var values []any
+		if json.Unmarshal([]byte(extra), &values) != nil || len(values) != 3 || r.Repository != body ||
+			values[0] != r.ServiceID || values[1] != r.ResourceID || values[2] != float64(r.RepositoryBindingVersion) {
+			return false
+		}
+		delete(i.bindings, key)
+		return true
+	case "thread":
+		return r.Repository == body && i.keep(r, true, extra)
+	case "attempt":
+		if r.ServiceID != body || !coding.ValidOID(extra) {
+			return true
+		}
+		return i.keep(r, false, extra)
+	case "approval":
+		var subject definition.Subject
+		if json.Unmarshal([]byte(body), &subject) != nil {
+			return false
+		}
+		fields := subject.Fields()
+		candidate, base := fields["candidate"], fields["expected_base"]
+		if candidate.Kind != definition.SubjectLiteral || !coding.ValidOID(candidate.Literal) || base.Kind != definition.SubjectLiteral {
+			return false
+		}
+		return i.keep(r, true, candidate.Literal, nonNullOID(base.Literal))
+	case "revision":
+		var change api.RevisionChange
+		if json.Unmarshal([]byte(body), &change) != nil || change.Validate() != nil || change.ThreadID != key || extra != "thread.revision."+change.Kind {
+			return false
+		}
+		var observed string
+		if change.ObservedWorkCommit != nil {
+			observed = *change.ObservedWorkCommit
+		}
+		return i.pin(&change.Pin, change.PreviousWorkCommit, observed)
+	case "turn":
+		var p api.TurnPinnedContext
+		raw := jsontext.Value(body)
+		if json.Unmarshal(raw, &p) != nil || p.Pin() == nil {
+			return false
+		}
+		if strings.HasPrefix(key, "ct1-") {
+			if raw.Canonicalize() != nil {
+				return false
+			}
+			digest := sha256.Sum256(raw)
+			event, ok := strings.CutSuffix(strings.TrimPrefix(key, "ct1-"), "-"+hex.EncodeToString(digest[:16]))
+			if !ok || !id.Valid(event) {
+				return false
+			}
+		}
+		var internal coding.Pin
+		if json.Unmarshal(raw, &internal) != nil || !internal.ValidFor(extra) {
+			return false
+		}
+		return i.pin(p.Pin())
+	case "execution":
+		return i.execution(key, body, extra)
+	}
+	return false
+}
+
+func nonNullOID(oid string) string {
+	if (len(oid) == 40 || len(oid) == 64) && strings.Trim(oid, "0") == "" {
+		return ""
+	}
+	return oid
+}
+
+func (i gitInventory) pin(p *api.CodingPin, extra ...string) bool {
+	if p == nil || p.Validate() != nil {
+		return false
+	}
+	r := i.byResource[p.RepositoryResourceID]
+	return r.Repository == p.Repository && i.keep(r, true, p.BaseCommit, p.CheckoutCommit, p.WorkCommit) && i.keep(r, true, extra...)
+}
+
+func (i gitInventory) execution(threadID, body, successes string) bool {
+	doc, err := snapshotdoc.Decode([]byte(body))
+	if err != nil {
+		return false
+	}
+	if tr := doc.Trigger; tr != nil {
+		if !coding.ValidOID(tr.Commit) || !i.keep(i.byResource[tr.Repository], true, tr.Commit, nonNullOID(tr.PreviousCommit)) {
+			return false
+		}
+	}
+	var succeeded []struct {
+		Index      int
+		Name, Kind string
+		Outputs    map[string]string
+	}
+	if json.Unmarshal([]byte(successes), &succeeded) != nil {
+		return false
+	}
+	order := doc.Snapshot.WorkOrder
+	if order != nil && order.Version == 2 {
+		if order.ThreadID != threadID || !i.pin(order.Pin(), order.ExpectedBase) {
+			return false
+		}
+	}
+	for _, a := range doc.Actions {
+		if a.Container != nil {
+			for _, mount := range a.Container.Scripts {
+				if !coding.ValidOID(mount.Commit) || !i.keep(i.byPath[mount.Repository], true, mount.Commit) {
+					return false
+				}
+			}
+		}
+		if a.PublishesRevision == nil {
+			continue
+		}
+		for _, done := range succeeded {
+			if done.Index != a.Index {
+				continue
+			}
+			oid := done.Outputs[a.PublishesRevision.Commit]
+			if done.Name != string(a.Name) || done.Kind != string(a.Kind) || !coding.ValidOID(oid) || order == nil || order.CodingRevision == nil || len(oid) != len(order.BaseCommit) || !i.pin(order.Pin(), oid) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// RetainedRepositoryCommits is a read-only projection. The destructive
+// sweep consumes the full inventory and keeps attempts separate.
+func (a *RetentionStore) RetainedRepositoryCommits(ctx context.Context, repo api.GitRepository, now time.Time) ([]string, error) {
+	if !repo.Valid() {
+		return nil, invalidInventory()
+	}
+	scope := installation.RetentionScope{TenantID: repo.TenantID, ProjectID: repo.ProjectID}
+	repos, err := a.GitRepositories(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	sets, err := a.RetainedGit(ctx, scope, repos, now)
+	if err != nil {
+		return nil, err
+	}
+	pins, ok := sets[repo]
+	if !ok {
+		return nil, invalidInventory()
+	}
+	return pins.Required, nil
 }

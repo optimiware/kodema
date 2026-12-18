@@ -109,6 +109,11 @@ func (s *Server) hasGuard(repository string, decisionsOnly bool) (bool, error) {
 	for {
 		names, err := d.Readdirnames(64)
 		for _, name := range names {
+			// Parallel ordinary pushes remain native Git's CAS race.
+			// After restart no in-flight marker is owned by this worker.
+			if decisionsOnly && s.activeReceives[repository][name] {
+				continue
+			}
 			if !decisionsOnly || !strings.HasPrefix(name, "pin-") {
 				return true, nil
 			}
@@ -128,7 +133,7 @@ func (s *Server) hold(q api.GitObservationRequest) error {
 	prefix := "pin-"
 	if q.FenceReceives {
 		busy, err := s.hasGuard(q.Repository, true)
-		if err != nil || busy || s.activeReceives[q.Repository] != 0 {
+		if err != nil || busy || len(s.activeReceives[q.Repository]) != 0 {
 			return fault.New(fault.DependencyUnavailable, "receive in progress")
 		}
 		prefix = "decision-"
@@ -204,6 +209,12 @@ func (s *Server) ObserveGit(ctx context.Context, q api.GitObservationRequest) (r
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
+	if err = s.checkBinding(ctx, q.GitRepository); err != nil {
+		return result, err
+	}
+	if err = s.service.AuthorizeCoding(ctx, q); err != nil {
+		return result, err
+	}
 	// Serialize installation of a hold with a destructive sweep, not with
 	// Control's HTTP callback or SQL. Busy callers retry before deciding.
 	lock := s.repositoryProvisionLock(q.Repository)
@@ -255,7 +266,7 @@ func (s *Server) KeepGit(ctx context.Context, q api.GitKeepRequest) error {
 	defer lock.Unlock()
 	s.receiveMutex.Lock()
 	busy, err := s.hasGuard(q.Repository, false)
-	if err != nil || busy || s.activeReceives[q.Repository] != 0 {
+	if err != nil || busy || len(s.activeReceives[q.Repository]) != 0 {
 		s.receiveMutex.Unlock()
 		return fault.New(fault.DependencyUnavailable, "retention guarded")
 	}
@@ -266,7 +277,15 @@ func (s *Server) KeepGit(ctx context.Context, q api.GitKeepRequest) error {
 		return nil
 	}
 	valid := q.Operation == api.GitApplyScan && q.Commits != nil && s.scans[q.Repository] == ticket
-	delete(s.scans, q.Repository)
+	if valid {
+		delete(s.scans, q.Repository)
+		s.applying[q.Repository] = true
+		defer func() {
+			s.receiveMutex.Lock()
+			delete(s.applying, q.Repository)
+			s.receiveMutex.Unlock()
+		}()
+	}
 	s.receiveMutex.Unlock()
 	if !valid {
 		return fault.New(fault.VersionConflict, "stale retention scan")
@@ -275,5 +294,5 @@ func (s *Server) KeepGit(ctx context.Context, q api.GitKeepRequest) error {
 	if err != nil {
 		return err
 	}
-	return keeper.KeepScoped(ctx, s.tenant, q.Repository, *q.Commits)
+	return keeper.KeepEvidence(ctx, s.tenant, q.Repository, *q.Commits, q.Attempts)
 }

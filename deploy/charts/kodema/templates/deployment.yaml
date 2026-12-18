@@ -343,6 +343,12 @@ spec:
               value: "/var/lib/kodema/git-repos"
             {{- end }}
             {{- if $hasGitProvision }}
+            {{- $companionTenants := list }}
+            {{- range $entry := $gitProvisionTenants }}
+            {{- $companionTenants = append $companionTenants (toString $entry.tenant) }}
+            {{- end }}
+            - name: KODEMA_GIT_COMPANION_TENANTS
+              value: {{ join "," $companionTenants | quote }}
             {{- $gitPublicURL := $git.publicURL | default .Values.config.workloadGitURL | default $gitDefaultURL }}
             {{- $gitTrustedOrigins := list }}
             {{- if $git.trustedOrigins }}

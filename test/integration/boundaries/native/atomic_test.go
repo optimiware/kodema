@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/optimiware/kodema/internal/apps/git"
+	gitapp "github.com/optimiware/kodema/internal/apps/git/app"
 	nativefix "github.com/optimiware/kodema/test/support/boundaries/native"
 )
 
@@ -49,6 +50,29 @@ func TestNonFastForwardPushIsRefusedAndDoesNotMoveTheRef(t *testing.T) {
 	}
 	if rejected.State != git.JournalRefused {
 		t.Fatalf("rejected journal state = %q; want refused", rejected.State)
+	}
+	// The verifier saw the rejected commit, but receive-pack discarded
+	// quarantine. This attempt must not strand the successful commit's pin.
+	if rejected.VerificationID == "" || catFile(t, harness, harness.RepositoryPath(nativefix.Repository), loserCommit) == 0 {
+		t.Fatal("expected a verified, discarded quarantine object")
+	}
+	storage, err := git.NewLocalStorage(harness.StorageRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor, err := gitapp.NewExecutor(gitapp.ExecutorConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keeper, err := git.NewKeepRefStore(storage, executor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := keeper.KeepEvidence(t.Context(), harness.Tenant, nativefix.Repository, []string{winnerCommit}, []string{loserCommit}); err != nil {
+		t.Fatal(err)
+	}
+	if got := harness.RemoteRef(t, nativefix.Repository, git.KeepRefPrefix+winnerCommit); got != winnerCommit {
+		t.Fatalf("winner lost protection: %s", got)
 	}
 }
 

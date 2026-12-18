@@ -7,6 +7,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
 
@@ -27,14 +28,35 @@ type Request struct {
 
 type GitObservation struct {
 	Fence     store.CodingFence
-	WorkTip   string // "" only on confirmed absence, including deletion
-	TargetTip string // only for First or ObserveTarget
+	WorkTip   string       // "" only on confirmed absence, including deletion
+	TargetTip string       // only for First or ObserveTarget
+	Authority []store.Lock `json:"-"` // same current grants checked before disclosure
 }
+
+// GuardAuthority also belongs in the final scoped unit, alongside Fence.Bind,
+// Guard, Publish or repair and the operation's own authority requirements.
+func (o GitObservation) GuardAuthority(unit *store.Unit) error {
+	if unit == nil || len(o.Authority) == 0 {
+		return fault.New(fault.Forbidden, "missing Git read authority")
+	}
+	unit.Locks = append(unit.Locks, o.Authority...)
+	return nil
+}
+
+// Outcome is positive knowledge about the SQL decision, never inferred from
+// a canceled context or a driver error. A lost commit reply is Uncertain.
+type Outcome uint8
+
+const (
+	Uncertain Outcome = iota
+	Committed
+	RolledBack // also a definite refusal before attempting SQL
+)
 
 // Reader verifies the current principal and binding, then protects the objects
 // before entering decide at most once. Execute the complete guarded unit there;
 // compare WorkTip to the expected old tip for writers, not for readers. Never
 // call from inside a transaction. Replays belong to the operation receipt.
 type Reader interface {
-	WithObservation(ctx context.Context, req Request, decide func(GitObservation) error) error
+	WithObservation(ctx context.Context, req Request, decide func(GitObservation) (Outcome, error)) error
 }

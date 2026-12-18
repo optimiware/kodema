@@ -500,6 +500,11 @@ func resolveGitStorageRoot(options serverOptions, getenv productionEnv) (string,
 func resolveGitCompanionConfig(getenv productionEnv) (*shellapp.GitCompanionConfig, error) {
 	adminURL := strings.TrimSpace(getenv("KODEMA_GIT_ADMIN_URL"))
 	tokenFile := strings.TrimSpace(getenv("KODEMA_GIT_PROVISION_TOKEN_FILE"))
+	selected := strings.TrimSpace(getenv("KODEMA_GIT_COMPANION_TENANTS"))
+	tenants := splitComma(selected)
+	if selected != "" && (adminURL == "" || tokenFile == "" || len(tenants) != strings.Count(selected, ",")+1) {
+		return nil, fmt.Errorf("KODEMA_GIT_COMPANION_TENANTS requires a complete Git companion configuration and nonempty tenant IDs")
+	}
 	if adminURL == "" && tokenFile == "" {
 		return nil, nil
 	}
@@ -511,6 +516,7 @@ func resolveGitCompanionConfig(getenv productionEnv) (*shellapp.GitCompanionConf
 	}
 	trustedOrigins := splitComma(getenv("KODEMA_GIT_TRUSTED_ORIGINS"))
 	return &shellapp.GitCompanionConfig{
+		Tenants:        tenants,
 		AdminURL:       adminURL,
 		PublicGitURL:   strings.TrimSpace(getenv("KODEMA_GIT_PUBLIC_URL")),
 		ServiceID:      strings.TrimSpace(getenv("KODEMA_GIT_SERVICE_ID")),

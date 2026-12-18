@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/apps/git"
@@ -18,6 +21,26 @@ import (
 )
 
 type projectBindings struct{ repo api.GitRepository }
+
+type blockedKeepExecutor struct {
+	git.CommandExecutor
+	entered, resume chan struct{}
+}
+
+func (e blockedKeepExecutor) Run(ctx context.Context, c git.Command) (git.CommandResult, error) {
+	select {
+	case e.entered <- struct{}{}:
+	case <-e.resume:
+	case <-ctx.Done():
+		return git.CommandResult{}, ctx.Err()
+	}
+	select {
+	case <-e.resume:
+	case <-ctx.Done():
+		return git.CommandResult{}, ctx.Err()
+	}
+	return e.CommandExecutor.Run(ctx, c)
+}
 
 func (p projectBindings) Invoke(_ context.Context, i api.Invocation) (api.Result, error) {
 	var q api.ResourceBindingListRequest
@@ -135,6 +158,20 @@ func testCodingGit(t *testing.T, format string) {
 	c1 := local("commit-tree", tree, "-p", b0, "-m", "C1")
 	divergent := local("commit-tree", tree, "-m", "unrelated")
 	local("update-ref", q.TargetRef, b0)
+	encoded, _ := json.Marshal(q)
+	for _, empty := range []string{"base_commit", "checkout_commit"} {
+		bad := json.RawMessage(strings.TrimSuffix(string(encoded), "}") + `,"` + empty + `":""}`)
+		post(git.RefHeadHTTPPath, bad, 400)
+	}
+	q.FenceReceives = true
+	for _, collision := range []string{"refs/heads/work", q.Ref + "/nested"} {
+		local("update-ref", collision, b0)
+		post(git.RefHeadHTTPPath, q, 409)
+		local("pack-refs", "--all")
+		post(git.RefHeadHTTPPath, q, 409)
+		local("update-ref", "-d", collision)
+	}
+	q.FenceReceives = false
 	old := begin()
 	if r := observe(); r.Found || r.TargetCommit != b0 {
 		t.Fatalf("first bind: %+v", r)
@@ -145,11 +182,13 @@ func testCodingGit(t *testing.T, format string) {
 	post(git.KeepRefsHTTPPath, old, 409) // scan predates a completed callback
 	local("update-ref", q.TargetRef, b1)
 	local("update-ref", q.Ref, c1)
+	q.FenceReceives = true
 	q.BaseCommit, q.CheckoutCommit, q.RequireDescendant = b0, b0, true
 	if r := observe(); r.Commit != c1 || r.TargetCommit != b1 || !r.Descendant {
 		t.Fatalf("descendant: %+v", r)
 	}
 	finish()
+	q.FenceReceives = false
 	q.CheckoutCommit = c1
 	post(git.RefHeadHTTPPath, q, 409) // equality is not strict descent
 	local("update-ref", q.Ref, divergent)
@@ -174,6 +213,10 @@ func testCodingGit(t *testing.T, format string) {
 	local("symbolic-ref", q.Ref, q.TargetRef)
 	post(git.RefHeadHTTPPath, q, 503)
 	local("symbolic-ref", "--delete", q.Ref)
+	stale := begin()
+	preserved := begin()
+	stale.Commits = &[]string{}
+	post(git.KeepRefsHTTPPath, stale, 409)
 	for _, change := range []func(*api.GitObservationRequest){
 		func(r *api.GitObservationRequest) { r.ServiceID = "foreign" },
 		func(r *api.GitObservationRequest) { r.BindingID = "foreign" },
@@ -190,12 +233,46 @@ func testCodingGit(t *testing.T, format string) {
 	updatePolicy("@execution")
 	post(git.RefHeadHTTPPath, q, 403) // same actor, freshly revoked policy
 	updatePolicy("@execution @engineer")
-	// Fence before receive authorization. The marker survives a worker
+	for _, credential := range []string{"invalid", "admin-token"} {
+		r := httptest.NewRequest(http.MethodPost, "/shop/cart/git-receive-pack", strings.NewReader("bad"))
+		r.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+		r.SetBasicAuth("kodema", credential)
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		if w.Code != 401 && w.Code != 403 && w.Code != 404 {
+			t.Fatalf("unauthorized receive: %d", w.Code)
+		}
+	}
+	// Neither a denied observation, an unauthorized POST nor stale ticket
+	// A may consume ticket B. Static mappings must also obey the apply lock.
+	preserved.Commits = &[]string{b0, c1}
+	preserved.Attempts = []string{strings.Repeat("f", len(c1))}
+	original := s.executor
+	blockedApply := blockedKeepExecutor{original, make(chan struct{}), make(chan struct{})}
+	s.executor = blockedApply
+	applied := make(chan error, 1)
+	go func() { applied <- s.KeepGit(t.Context(), preserved) }()
+	select {
+	case <-blockedApply.entered:
+	case err := <-applied:
+		t.Fatalf("sweep lost newer ticket: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("apply did not reach Git")
+	}
+	if s.beginReceivePack(repo.Repository) != nil {
+		t.Error("receive entered during apply")
+	}
+	close(blockedApply.resume)
+	if err := <-applied; err != nil {
+		t.Fatal(err)
+	}
+	s.executor = original
+	// Fence before native effect authorization. The marker survives a worker
 	// restart, cannot be released by another project, and never expires.
 	q.FenceReceives = true
 	end := s.beginReceivePack(repo.Repository)
 	post(git.RefHeadHTTPPath, q, 503)
-	end()
+	end(true)
 	observe()
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
@@ -210,18 +287,20 @@ func testCodingGit(t *testing.T, format string) {
 	if s.beginReceivePack(repo.Repository) != nil {
 		t.Fatal("restart lost pending decision")
 	}
-	receive := httptest.NewRequest(http.MethodGet, "/shop/cart/info/refs?service=git-receive-pack", nil)
+	before := len(verify.records)
+	receive := httptest.NewRequest(http.MethodPost, "/shop/cart/git-receive-pack", strings.NewReader("pack"))
+	receive.Header.Set("Content-Type", "application/x-git-receive-pack-request")
 	receive.SetBasicAuth("kodema", "exec-1-token")
 	blocked := httptest.NewRecorder()
 	s.Handler().ServeHTTP(blocked, receive)
-	if blocked.Code != http.StatusServiceUnavailable || len(verify.records) != 0 {
-		t.Fatal("a receive entered authorization under the pending fence")
+	if blocked.Code != http.StatusServiceUnavailable || len(verify.records) != before+1 {
+		t.Fatalf("receive should authenticate but not enter native Git: %d", blocked.Code)
 	}
 	finish()
 	if release := s.beginReceivePack(repo.Repository); release == nil {
 		t.Fatal("receive still fenced")
 	} else {
-		release()
+		release(true)
 	}
 	scan := begin()
 	post(git.KeepRefsHTTPPath, scan, 400) // omitted commits must never mean release all
@@ -255,9 +334,132 @@ func testCodingGit(t *testing.T, format string) {
 		t.Fatal("unreferenced object still retained")
 	}
 	post(git.RefHeadHTTPPath, q, 503)
+	// A real native child is alive at restart, paused on stdin before
+	// committing the validated write. It can still change the old tip.
+	q.CheckoutCommit = b0
+	inflight := recoveryEntry("orphaned-child")
+	inflight.Repository, inflight.Ref, inflight.State = repo.Repository, q.Ref, git.JournalIntended
+	inflight.ExpectedBase, inflight.Candidate = b0, b1
+	local("update-ref", q.Ref, b0)
+	end = s.beginReceivePack(repo.Repository)
+	if end == nil {
+		t.Fatal("receive refused")
+	}
+	seedJournalEntry(t, layout.journalDirectory, inflight)
+	child := exec.CommandContext(t.Context(), "git", "--git-dir", bare, "update-ref", "--stdin")
+	child.Env = MinimalEnvironment()
+	input, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = input.Close() }()
+	end(false)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Verify = &recoveryVerifier{}
+	s, err = New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecoverPending(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if state := loadJournalEntry(t, layout.journalDirectory, inflight.SourceEventID).State; state != git.JournalIntended {
+		t.Fatalf("old tip became %s before child stopped", state)
+	}
+	if _, err := s.Service().Recover(t.Context(), inflight.SourceEventID); err == nil {
+		t.Fatal("direct recovery refused a live receive")
+	}
+	post(git.RefHeadHTTPPath, q, 503)
+	post(git.KeepRefsHTTPPath, api.GitKeepRequest{GitRepository: repo, Operation: api.GitBeginScan, GuardID: nonce()}, 503)
+	if _, err := fmt.Fprintf(input, "update %s %s %s\n", q.Ref, b1, b0); err != nil {
+		t.Fatal(err)
+	}
+	_ = input.Close()
+	if err := child.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if local("rev-parse", q.Ref) != b1 {
+		t.Fatal("late child did not apply")
+	}
+	// Explicit reconciliation only after positive stop evidence.
+	markers, err := filepath.Glob(filepath.Join(s.guardDir(q.Repository), "receive-*"))
+	if err != nil || len(markers) != 1 {
+		t.Fatalf("markers %v %v", markers, err)
+	}
+	if err := os.Remove(markers[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecoverPending(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if state := loadJournalEntry(t, layout.journalDirectory, inflight.SourceEventID).State; state != git.JournalReported {
+		t.Fatalf("late receive became %s", state)
+	}
 	entry := recoveryEntry("pending")
 	entry.Repository, entry.Ref, entry.State = q.Repository, q.Ref, git.JournalUncertain
 	seedJournalEntry(t, layout.journalDirectory, entry)
 	q.CheckoutCommit = b0
 	post(git.RefHeadHTTPPath, q, 503)
+}
+
+type slowReceiveBody struct {
+	*io.PipeReader
+	entered chan struct{}
+}
+
+func (s *slowReceiveBody) Read(p []byte) (int, error) {
+	select {
+	case s.entered <- struct{}{}:
+	default:
+	}
+	return s.PipeReader.Read(p)
+}
+
+func TestAuthorizedReceiveBodyCancellationReleasesGate(t *testing.T) {
+	for _, mode := range []string{"cancel", "timeout"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := committedPolicyConfig(t, "commit-one", "repo repo\n    RW = @engineer\n")
+			cfg.Actors = &fakeActors{identity: git.Identity{Roles: []string{"engineer"}}}
+			cfg.Backend = nil
+			cfg.Timeout = 500 * time.Millisecond
+			s, err := New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = s.Close() }()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			pr, pw := io.Pipe()
+			defer func() { _ = pw.Close() }()
+			body := &slowReceiveBody{pr, make(chan struct{}, 1)}
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/repo/git-receive-pack", body)
+			r.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+			r.SetBasicAuth("kodema", "credential-1")
+			done := make(chan struct{})
+			go func() { defer close(done); s.Handler().ServeHTTP(httptest.NewRecorder(), r) }()
+			select {
+			case <-body.entered:
+			case <-done:
+				t.Fatal("never read body")
+			case <-time.After(3 * time.Second):
+				t.Fatal("body not entered")
+			}
+			if mode == "cancel" {
+				cancel()
+			}
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("stuck body held gate")
+			}
+			if s.hasActiveReceivePack("repo") {
+				t.Fatal("body failure left active or durable marker")
+			}
+		})
+	}
 }

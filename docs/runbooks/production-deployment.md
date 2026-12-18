@@ -295,10 +295,12 @@ execution workload. The control plane mounts only `repos/<tenant>`, never the
 receive journal, and sets `KODEMA_GIT_STORAGE_ROOT`.
 
 **Git retention and continuity fixtures.** Use one serving worker per tenant
-volume. With `gitService.tenants[].provisionToken` configured, the durable
-control plane uses the companion for retention even if the chart also mounts
-the volume. Without a companion, the mounted-root driver can sweep registered
-repositories but cannot provide live continuity. Do not run both keepers or
+volume. The chart sets `KODEMA_GIT_COMPANION_TENANTS` to the comma-separated
+tenant IDs with a `gitService.tenants[].provisionToken`. These tenants always
+use the companion, including when their volume is also mounted. Other tenants
+use the mounted-root keeper and cannot use live continuity. Outside Helm an
+unset list means a configured companion serves every tenant. An unavailable
+worker or token never selects the mounted keeper. Do not run both keepers or
 another writer against the same volume. A Git-free project needs neither.
 
 For an isolated installed fixture, configure:
@@ -328,28 +330,44 @@ and checks `R` on every fetch.
 
 The existing startup and daily sweep sends `begin` **before** the scoped SQL
 snapshot and `apply` after it closes to `POST /_kodema/keep-refs`. A concurrent
-pin or receive invalidates the scan. An incomplete scan, an active guard, a
-missing object, or more than 4096 distinct commits in a repository prevents
+authorized pin or receive invalidates the scan. An incomplete scan, an active
+guard, a missing required object, more than 65,536 source records per project,
+or more than 4096 distinct commits in a repository prevents
 release. Investigate sweep failures before scheduling GC, especially for
 legacy evidence whose first keep ref appears only at sweep time. The base and
-published SHA survive through thread purge. Execution WorkOrders, surviving
-turns, revision and recovery history (including divergent tips), approval
-decisions, and unexpired or active verification evidence independently extend
-protection. Only the next complete scan after the last source disappears
+published SHA survive through thread purge. Execution WorkOrders, typed push
+provenance, admitted scripts, successful declared producer outputs, surviving
+turns, revision and recovery history (including divergent tips), and approval
+decisions independently extend protection. Git protects available required
+objects first. Unexpired or active verification attempts retain available
+objects too; a denied push whose proposal never left quarantine does not
+prevent a sweep. An orphaned historical binding blocks pruning for its tenant,
+even if another project now registers the old path. Only the next complete
+scan after the last source disappears
 releases the ref; ordinary Git reachability still applies. Retire bindings
 only after draining references: a deleted binding cannot authorize cleanup.
 
 The worker journals pending observations as `guards-<repository digest>/`
 directories alongside receive entries. `pin-` guards block pruning; `decision-`
-guards also block receives from before verification through the guarded
-transaction. Control releases its exact guard with `finish` after the decision,
-including on rollback. A worker restart preserves guards and discards scan
-tickets. If cleanup is ambiguous, fence the old Control and Git processes,
-confirm all outstanding transactions and receives have ended, reconcile
-receipts and the receive journal, and back up the guards with the repository.
-Only then remove orphan guard directories while offline. Restart and verify a
-complete sweep before GC. Never clear a guard on age or retry a committed
-decision to release one.
+guards also block receives until the decision completes. After checking the
+worker binding and Git read policy, Git installs the guard, then checks both
+again before reading objects. Control rechecks the same grant rows before
+disclosure. Consumers add `GitObservation.GuardAuthority` alongside the work
+fence in their SQL unit. `WithObservation` sends `finish` on a confirmed
+`Committed` or `RolledBack` outcome. A panic or `Uncertain` outcome (including
+a lost commit acknowledgement) leaves the durable guard in place.
+
+Smart HTTP authenticates and authorizes the repository before `BeginReceive`.
+A `receive-` marker then covers the POST, including fresh effect verification
+in pre-receive and the native ref update. An unconfirmed native exit leaves
+the marker. Restart discards scan tickets but preserves guards; an orphan
+receive blocks pruning, new receives, fenced decisions and refusal based on
+the old tip. Fence the old Control and Git processes **and their descendants**,
+confirm outstanding transactions and native receives stopped, and back up the
+journal and repository. Reconcile SQL receipts and inspect journal entries
+and actual tips before removing confirmed orphan markers while offline. Restart,
+reconcile pending reports and verify a complete sweep before GC. Never clear a
+guard on age or retry a committed decision to release one.
 
 On the single-worker stage the control plane and the tenant's Git StatefulSet
 share the `ReadWriteOnce` claim directly. A multi-node cluster needs an `RWX`

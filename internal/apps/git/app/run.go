@@ -124,7 +124,8 @@ type Server struct {
 	// per repository, so the recovery sweep never settles a fresh intent while
 	// receive-pack may still apply it.
 	receiveMutex   sync.Mutex
-	activeReceives map[string]int
+	activeReceives map[string]map[string]bool
+	applying       map[string]bool
 	// A scan ticket is valid only on this worker and until the next pin or
 	// receive. Durable guards live alongside the journal, not in this map.
 	scans          map[string]api.GitKeepResult
@@ -273,17 +274,19 @@ func newServer(ctx context.Context, config Config) (*Server, error) {
 		clock = SystemClock{}
 	}
 
+	var server *Server
 	service, err := git.NewService(git.ServiceConfig{
-		TenantID:    config.TenantID,
-		Storage:     storage,
-		Policies:    policies,
-		Executor:    executor,
-		Observer:    observer,
-		Journal:     journal,
-		Verify:      verify,
-		Retention:   retention,
-		Clock:       clock,
-		ResourceIDs: config.ResourceIDs,
+		ReceivePending: func(repo string) bool { return server == nil || server.hasActiveReceivePack(repo) },
+		TenantID:       config.TenantID,
+		Storage:        storage,
+		Policies:       policies,
+		Executor:       executor,
+		Observer:       observer,
+		Journal:        journal,
+		Verify:         verify,
+		Retention:      retention,
+		Clock:          clock,
+		ResourceIDs:    config.ResourceIDs,
 	})
 	if err != nil {
 		return nil, err
@@ -345,7 +348,7 @@ func newServer(ctx context.Context, config Config) (*Server, error) {
 	}
 	sort.Strings(repositories)
 
-	server := &Server{
+	server = &Server{
 		service:            service,
 		logger:             logger,
 		storage:            storage,
@@ -361,7 +364,8 @@ func newServer(ctx context.Context, config Config) (*Server, error) {
 		staticResourceIDs:  staticResourceIDs,
 		provisionLocks:     make(map[string]*sync.Mutex),
 		dynamicReady:       make(map[string]bool),
-		activeReceives:     make(map[string]int),
+		activeReceives:     make(map[string]map[string]bool),
+		applying:           make(map[string]bool),
 		scans:              make(map[string]api.GitKeepResult),
 		transport:          config.Transport,
 		credentialFile:     config.CredentialFile,

@@ -17,6 +17,7 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -79,19 +80,26 @@ func (store *KeepRefStore) KeepRefs(ctx context.Context, tenant id.TenantID, rep
 // legacy tenant-wide set, a missing object here is not an expected miss in
 // another repository. Never discard old protection on an incomplete read.
 func (store *KeepRefStore) KeepScoped(ctx context.Context, tenant id.TenantID, repository string, retained []string) error {
-	if retained == nil || len(retained) > MaxKeepRefs {
+	return store.KeepEvidence(ctx, tenant, repository, retained, nil)
+}
+
+// KeepEvidence protects confirmed pins first. A verification alone is merely
+// an attempt: an object missing from storage after quarantine is expected.
+// Uncertain reads still veto deletion of any existing keep.
+func (store *KeepRefStore) KeepEvidence(ctx context.Context, tenant id.TenantID, repository string, required, attempts []string) error {
+	if required == nil || len(required)+len(attempts) > MaxKeepRefs {
 		return fmt.Errorf("incomplete retained set")
 	}
-	for _, oid := range retained {
+	for _, oid := range required {
 		if !validCommitID(oid) {
 			return fmt.Errorf("invalid retained commit")
 		}
 	}
-	_, err := store.reconcile(ctx, tenant, repository, retained, true)
+	_, err := store.reconcile(ctx, tenant, repository, required, true, attempts...)
 	return err
 }
 
-func (store *KeepRefStore) reconcile(ctx context.Context, tenant id.TenantID, repository string, retained []string, scoped bool) (KeepRefsResult, error) {
+func (store *KeepRefStore) reconcile(ctx context.Context, tenant id.TenantID, repository string, retained []string, scoped bool, attempts ...string) (KeepRefsResult, error) {
 	if ctx == nil {
 		return KeepRefsResult{}, fmt.Errorf("keep ref sweep requires a context")
 	}
@@ -113,6 +121,7 @@ func (store *KeepRefStore) reconcile(ctx context.Context, tenant id.TenantID, re
 	}
 	result.Invalid = invalid
 	wanted := make(map[string]bool, len(candidates))
+	var incomplete error
 	for _, commit := range candidates {
 		if scoped {
 			// A tag which peels to a commit is not itself a commit. Require
@@ -121,7 +130,8 @@ func (store *KeepRefStore) reconcile(ctx context.Context, tenant id.TenantID, re
 				"--no-replace-objects", "--git-dir", path, "rev-parse", "--verify", commit + "^{commit}",
 			}})
 			if err != nil || r.ExitCode != 0 || strings.TrimSuffix(string(r.Stdout), "\n") != commit {
-				return KeepRefsResult{}, fault.New(fault.DependencyUnavailable, "retained Git commit unavailable")
+				incomplete = fault.New(fault.DependencyUnavailable, "retained Git commit unavailable")
+				continue
 			}
 			wanted[commit] = true
 			continue
@@ -157,9 +167,41 @@ func (store *KeepRefStore) reconcile(ctx context.Context, tenant id.TenantID, re
 			continue
 		}
 		if err := store.updateRef(ctx, path, scoped, ref, commit); err != nil {
-			return KeepRefsResult{}, err
+			incomplete = err
+			continue
 		}
 		result.Kept = append(result.Kept, commit)
+	}
+	for _, oid := range attempts {
+		if wanted[oid] {
+			continue
+		}
+		if !validCommitID(oid) {
+			return result, fmt.Errorf("invalid verification candidate")
+		}
+		ref := KeepRefPrefix + oid
+		// Preserve existing protection even on an absent or corrupt attempt.
+		wanted[oid] = true
+		if existing[ref] == oid {
+			continue
+		}
+		r, err := store.executor.Run(ctx, Command{Name: "git", Args: []string{"--no-replace-objects", "--git-dir", path, "rev-parse", "--verify", "--quiet", oid + "^{commit}"}})
+		if err != nil {
+			return result, err
+		}
+		if r.ExitCode == 1 && len(r.Stderr) == 0 {
+			continue
+		}
+		if r.ExitCode != 0 || strings.TrimSuffix(string(r.Stdout), "\n") != oid {
+			incomplete = errors.New("verification object lookup failed")
+			continue
+		}
+		if err := store.updateRef(ctx, path, true, ref, oid); err != nil {
+			incomplete = err
+		}
+	}
+	if incomplete != nil {
+		return result, incomplete
 	}
 	for ref, commit := range existing {
 		suffix := strings.TrimPrefix(ref, KeepRefPrefix)
@@ -353,6 +395,26 @@ func (store *KeepRefStore) observe(ctx context.Context, tenant id.TenantID, q ap
 		}
 		if result.TargetCommit == "" {
 			return zero, fault.New(fault.NotFound, "target ref missing")
+		}
+	}
+	if q.FenceReceives {
+		// An absent exact ref can still be uncreatable: a packed or loose
+		// ancestor is a file, or the proposed name already has descendants.
+		for parent := q.Ref[:strings.LastIndexByte(q.Ref, '/')]; strings.HasPrefix(parent, "refs/heads/"); parent = parent[:strings.LastIndexByte(parent, '/')] {
+			r, err := run("show-ref", "--exists", parent)
+			if err != nil || r.ExitCode != 2 {
+				if err == nil && r.ExitCode == 0 {
+					return zero, fault.New(fault.VersionConflict, "work ref prefix occupied")
+				}
+				return zero, fault.New(fault.DependencyUnavailable, "Git ref namespace unavailable")
+			}
+		}
+		r, err := run("for-each-ref", "--count=1", "--format=%(refname)", "--", q.Ref+"/")
+		if err != nil || r.ExitCode != 0 || len(r.Stderr) != 0 {
+			return zero, fault.New(fault.DependencyUnavailable, "Git ref namespace unavailable")
+		}
+		if len(r.Stdout) != 0 {
+			return zero, fault.New(fault.VersionConflict, "work ref has descendants")
 		}
 	}
 	result.Commit, err = tip(q.Ref)

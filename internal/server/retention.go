@@ -28,6 +28,7 @@ import (
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 	"github.com/optimiware/kodema/internal/installation"
+	"github.com/optimiware/kodema/internal/server/drivers/retention"
 )
 
 const (
@@ -56,12 +57,26 @@ type retentionScopeReader interface {
 // loop never invents a window of its own.
 type retainedCommitReader interface {
 	GitRepositories(context.Context, installation.RetentionScope) ([]api.GitRepository, error)
-	RetainedRepositoryCommits(context.Context, api.GitRepository, time.Time) ([]string, error)
+	RetainedGit(context.Context, installation.RetentionScope, []api.GitRepository, time.Time) (map[api.GitRepository]retention.GitPins, error)
 }
 
 // retainedCommitKeeper reconciles only a complete, scoped scan.
 type retainedCommitKeeper interface {
 	KeepGit(context.Context, api.GitKeepRequest) error
+}
+
+// Routing is static for the lifetime of the process. A worker outage,
+// missing token or a refused scan must never switch to a volume write.
+type tenantKeepers struct {
+	companion, mounted retainedCommitKeeper
+	tenants            []string
+}
+
+func (k tenantKeepers) KeepGit(ctx context.Context, q api.GitKeepRequest) error {
+	if slices.Contains(k.tenants, q.TenantID) {
+		return k.companion.KeepGit(ctx, q)
+	}
+	return k.mounted.KeepGit(ctx, q)
 }
 
 // controllerRetentionScopes derives the sweep scope set from the cross-scope
@@ -294,6 +309,7 @@ func (loop *retentionLoop) reconcileKeepRefs(ctx context.Context, scopes []insta
 			failures = append(failures, fmt.Errorf("retained commits in %s/%s: %w", scope.TenantID, scope.ProjectID, err))
 			continue
 		}
+		var tickets []api.GitKeepRequest
 		for _, repo := range repos {
 			key := [2]string{repo.TenantID, repo.Repository}
 			prev, exists := seen[key]
@@ -313,12 +329,19 @@ func (loop *retentionLoop) reconcileKeepRefs(ctx context.Context, scopes []insta
 				failures = append(failures, err)
 				continue // no ticket: this repository cannot be swept
 			}
-			commits, err := loop.commits.RetainedRepositoryCommits(ctx, repo, now)
-			if err != nil {
-				failed[scope.TenantID] = true
-				failures = append(failures, err)
-				break
-			}
+			tickets = append(tickets, q)
+		}
+		// Even a project with zero current bindings can still own a
+		// historical path. Never prune that volume on behalf of its new owner.
+		sets, err := loop.commits.RetainedGit(ctx, scope, repos, now)
+		if err != nil || len(sets) != len(repos) {
+			failed[scope.TenantID] = true
+			failures = append(failures, fault.Wrap(fault.DependencyUnavailable, "incomplete retained Git inventory", err))
+			continue
+		}
+		for _, q := range tickets {
+			pins := sets[q.GitRepository]
+			commits := pins.Required
 			if commits == nil {
 				failed[scope.TenantID] = true
 				failures = append(failures, fault.New(fault.DependencyUnavailable, "missing retention set"))
@@ -326,7 +349,7 @@ func (loop *retentionLoop) reconcileKeepRefs(ctx context.Context, scopes []insta
 			}
 			slices.Sort(commits)
 			commits = slices.Compact(commits)
-			q.Operation, q.Commits = api.GitApplyScan, &commits
+			q.Operation, q.Commits, q.Attempts = api.GitApplyScan, &commits, pins.Attempts
 			if !q.Valid() {
 				failed[scope.TenantID] = true
 				failures = append(failures, fault.New(fault.DependencyUnavailable, "invalid retention set"))
