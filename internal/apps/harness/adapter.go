@@ -868,8 +868,12 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		a.clearFailedAttempts(key)
 		return nil
 	}
-	if action.Assignment != "" && action.Assignment != "service/"+string(a.serviceID) {
+	if action.Assignment != "service/"+string(a.serviceID) {
 		a.clearFailedAttempts(key)
+		return nil
+	}
+	coding := current.WorkOrder != nil && current.WorkOrder.Version == 2
+	if coding && (current.CurrentAction != action.Index || action.Version != scanned.Version || scanned.Assignment != action.Assignment || scanned.ThreadID != current.ThreadID) {
 		return nil
 	}
 	if action.Version < scanned.Version {
@@ -921,7 +925,14 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 	if rawSubject == nil {
 		rawSubject = action.Subject
 	}
-	subject, err := ParseSubject(rawSubject)
+	var subject Subject
+	if coding {
+		subject, err = codingSubject(current, action, scanned)
+	} else if current.WorkOrder != nil && current.WorkOrder.Version > 2 {
+		err = errors.New("unsupported work order")
+	} else {
+		subject, err = ParseSubject(rawSubject)
+	}
 	if err != nil {
 		a.logger.Error("harness turn rejected due to invalid subject; failing request",
 			"driver", a.driver.Name(),
@@ -947,6 +958,13 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		return a.failTurnTerminally(callCtx, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, "writes_work_ref_forbidden: ", refusedErr, refusedErr.Error())
 	}
 
+	failCoding := func(cause error) error {
+		return a.failTurnTerminally(callCtx, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, "coding_context: ", cause, cause.Error())
+	}
+	lease := producerLease(current, action)
+	if found && lease != nil && (existing.Stage != "" || existing.Pushed) && (existing.Lease == nil || *existing.Lease != *lease || existing.Branch != current.WorkOrder.WorkRef || !isValidCommitSHA(existing.Candidate)) {
+		return errors.New("managed checkpoint differs from admitted attempt")
+	}
 	if found {
 		stage := existing.Stage
 		if stage == "" {
@@ -957,6 +975,8 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			}
 		}
 		switch stage {
+		case ActionStagePushIntent:
+			return a.reportUncertainPush(callCtx, scanned, current, action, existing)
 		case ActionStageOutputsReady:
 			if err := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionPass, existing.Outputs, ""); err != nil {
 				return err
@@ -973,7 +993,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			return a.finishTurnAfterPush(
 				callCtx, scanned, current, action, subject,
 				threadID, commentThreadID, existing.SessionID, existing.Branch, existing.Candidate,
-				existing.Prompt, existing.ResponseText, existing.ToolSummary, turnMetricsSnapshot{}, existing.Pushed, "",
+				existing.Prompt, existing.ResponseText, existing.ToolSummary, turnMetricsSnapshot{}, existing.Pushed, "", existing.ChildID,
 			)
 		}
 	}
@@ -1010,16 +1030,22 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			threadMemory, _, _ = a.readThreadMemory(turnRunCtx, commentThreadID)
 		}
 	}
-	var planContent, feedbackContent string
-	if subject.PlanKey != "" {
-		if obj, kvErr := a.kvGet(turnRunCtx, subject.PlanKey); kvErr == nil {
-			planContent = truncateString(string(obj.Data), maxPromptBlobBytes)
+	var planContent, feedbackContent, restored string
+	var origins []string
+	if coding {
+		w := current.WorkOrder
+		origins, err = a.codingOrigins(turnRunCtx, w.Pin())
+		if err == nil {
+			restored, err = a.codingContext(turnRunCtx, w.Pin(), w.References, w.Feedback)
 		}
+	} else {
+		planContent, err = a.referenceText(turnRunCtx, subject.PlanKey)
 	}
-	if subject.FeedbackKey != "" {
-		if obj, kvErr := a.kvGet(turnRunCtx, subject.FeedbackKey); kvErr == nil {
-			feedbackContent = truncateString(string(obj.Data), maxPromptBlobBytes)
-		}
+	if err == nil {
+		feedbackContent, err = a.referenceText(turnRunCtx, subject.FeedbackKey)
+	}
+	if err != nil {
+		return failCoding(err)
 	}
 
 	var telemetry *turnTelemetry
@@ -1082,7 +1108,20 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		return sandboxDeathErr
 	}
 
-	if a.executionMode == ExecutionModeSandbox {
+	sandboxWriter := a.executionMode == ExecutionModeSandbox && (!coding || lease != nil)
+	var manager *GitWorktreeManager
+	if coding && !sandboxWriter {
+		manager, err = a.pinnedManager(origins, subject.Repository)
+		if err != nil {
+			return failCoding(err)
+		}
+		detached, prepErr := manager.prepareDetached(turnRunCtx, subject.Repository, subject.BaseRef)
+		if prepErr != nil {
+			return failCoding(prepErr)
+		}
+		defer func() { _ = detached.Cleanup() }()
+		checkout = WorktreeCheckout{Repository: subject.Repository, ThreadID: threadID, WorktreePath: detached.Dir, BaseCommit: detached.Commit, Branch: current.WorkOrder.WorkRef}
+	} else if sandboxWriter {
 		if subject.Repository != "" {
 			checkout = WorktreeCheckout{
 				Repository: subject.Repository,
@@ -1094,6 +1133,15 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			sandboxReq, reqErr := a.buildSandboxRequest(scanned, subject, threadID, remaining)
 			if reqErr != nil {
 				return a.failTurnTerminally(callCtx, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, "sandbox_config_error: ", reqErr, reqErr.Error())
+			}
+			if coding {
+				checkout.Branch = current.WorkOrder.WorkRef
+				checkout.BaseCommit = subject.BaseRef
+				sandboxReq.WorkBranch = checkout.Branch
+				sandboxReq.CheckoutCommit = checkout.BaseCommit
+				sandboxReq.WorkAttempt = &lease.WorkAttempt
+				sandboxReq.TrustedOrigins = origins
+				sandboxReq.Caches = nil
 			}
 			lease, acqErr := a.sandboxes.Acquire(turnRunCtx, sandboxReq)
 			if acqErr != nil {
@@ -1108,6 +1156,17 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			hasSandbox = true
 			turn.setSandboxLease(lease)
 			defer turn.releaseSandbox(a.sandboxes)
+			if coding && (lease.ExecutionID == "" || lease.ExecutionID == scanned.ExecutionID) {
+				return failCoding(errors.New("missing distinct sandbox child identity"))
+			}
+			if coding {
+				out, checkErr := sandboxGit(turnRunCtx, lease, a.sandboxRT, checkout.Repository, `dirty=$(git status --porcelain --ignored --untracked-files=all)
+test -z "$dirty"
+git rev-parse HEAD`)
+				if checkErr != nil || strings.TrimSpace(out) != checkout.BaseCommit {
+					return failCoding(errors.New("sandbox child checkout mismatch"))
+				}
+			}
 
 			if lease.Done != nil {
 				watchStop := make(chan struct{})
@@ -1187,7 +1246,11 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 	}
 
 	// 8. Determine session reuse vs fresh session from durable task state.
-	existingThreadState, hasThreadState, err := a.store.LoadTask(turnRunCtx, a.tenant, a.project, threadID)
+	var existingThreadState ThreadState
+	var hasThreadState bool
+	if !coding {
+		existingThreadState, hasThreadState, err = a.store.LoadTask(turnRunCtx, a.tenant, a.project, threadID)
+	}
 	if err != nil {
 		if callCtx.Err() != nil {
 			recordTimeoutIfDeadlineExceeded("", "", "", nil, fmt.Sprintf("turn timed out loading task state: %v", err))
@@ -1222,7 +1285,9 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		turn.setSessionID(sid)
 		unbindSession = a.proxy.BindSession(sid, scanned.ExecutionID, scanned.ActionID)
 		sessionBindMu.Unlock()
-		a.saveTaskSessionState(context.WithoutCancel(callCtx), threadID, sid, existingThreadState, hasThreadState, subject, checkout, false)
+		if !coding {
+			a.saveTaskSessionState(context.WithoutCancel(callCtx), threadID, sid, existingThreadState, hasThreadState, subject, checkout, false)
+		}
 	}
 	defer func() {
 		sessionBindMu.Lock()
@@ -1266,6 +1331,9 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 
 	// 9. Build turn prompt & TurnRequest.
 	prompt := buildPrompt(a.driver.Name(), subject, taskInfo, current, checkout, planContent, feedbackContent, threadMemory)
+	if coding {
+		prompt = RedactSecrets(prompt + "\nEffective detached checkout: " + checkout.BaseCommit + ". Do not push.\n" + restored)
+	}
 	titleForLabel := ""
 	if current.WorkOrder != nil && strings.TrimSpace(current.WorkOrder.Title) != "" {
 		titleForLabel = strings.TrimSpace(current.WorkOrder.Title)
@@ -1304,7 +1372,27 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		PerTurnProxyRouting: a.perTurnProxyRouting,
 		Proxy:               proxyBinding,
 	}
-	if a.executionMode == ExecutionModeSandbox {
+	if coding {
+		turnReq.CheckoutCommit = checkout.BaseCommit
+	}
+	if coding && lease == nil {
+		if DriverReadOnlyPolicy(a.driver.Name()) != ReadOnlyPolicyConfinedTools {
+			return failCoding(errors.New("repository inspection tools unavailable"))
+		}
+		ws, wsErr := NewReadOnlyWorkspace(checkout.WorktreePath, checkout.BaseCommit)
+		if wsErr != nil {
+			return failCoding(wsErr)
+		}
+		ro, roErr := StartReadOnlyMCPServer(turnRunCtx, ws)
+		if roErr != nil {
+			return failCoding(roErr)
+		}
+		defer func() { _ = ro.Close(context.Background()) }()
+		turnReq.ReadOnly = true
+		turnReq.ReadOnlyWorkspace = ws
+		turnReq.MCPServers = map[string]MCPServerConfig{ReadOnlyMCPServerName: ro.MCPConfig(ws.Dir())}
+	}
+	if sandboxWriter {
 		turnReq.Workdir = ""
 		if hasSandbox {
 			turnReq.MCPServers = mcpServers
@@ -1489,7 +1577,9 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			)
 			redactedErr := RedactSecrets(err.Error())
 			metrics := telemetry.snapshot()
-			a.markTaskNeedsFreshSession(context.WithoutCancel(callCtx), threadID, sessionID, subject, checkout)
+			if !coding {
+				a.markTaskNeedsFreshSession(context.WithoutCancel(callCtx), threadID, sessionID, subject, checkout)
+			}
 			a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, threadID, sessionID, string(subject.Mode), "budget_exceeded", redactedErr, 0)
 			transcriptKey := a.recordTurnTranscript(callCtx, transcriptInput{
 				ExecutionID:  scanned.ExecutionID,
@@ -1556,15 +1646,63 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		return nil
 	}
 
-	if sessionID != "" {
+	if !coding && sessionID != "" {
 		a.saveTaskSessionState(context.WithoutCancel(callCtx), threadID, sessionID, existingThreadState, hasThreadState, subject, checkout, false)
 	}
 
-	// 11. For mutating modes authorized to write the work ref, commit & push
-	// changes to refs/heads/work/<task-id>.
+	// 11. The managed path has an exact lease, including after ref rotation.
+	// Only legacy requests derive a work branch from the thread ID.
 	var branch, candidate string
 	var pushed bool
-	if subject.Mode.MutatesCode() && writesAllowed && a.executionMode == ExecutionModeSandbox && hasSandbox {
+	if lease != nil {
+		refreshed, inspectErr := servicekit.InspectExecution(turnRunCtx, a.handler, current.ExecutionID)
+		if inspectErr != nil {
+			return inspectErr
+		}
+		if !sameCodingRequest(current, refreshed, action) {
+			return servicekit.ErrStaleVersion
+		}
+		current = refreshed
+		branch = checkout.Branch
+		if hasSandbox {
+			candidate, err = sandboxCandidate(turnRunCtx, sandboxLease, a.sandboxRT, checkout)
+		} else {
+			candidate, err = manager.stageCandidate(turnRunCtx, checkout)
+		}
+		if err != nil {
+			return failCoding(err)
+		}
+		pushed = candidate != lease.CheckoutCommit
+		if !pushed && lease.OldTip == "" {
+			return failCoding(errors.New("unborn work ref requires a new candidate"))
+		}
+		record := ActionRecord{
+			TenantID: a.tenant, ProjectID: a.project, ExecutionID: scanned.ExecutionID,
+			ActionID: scanned.ActionID, ThreadID: threadID, SessionID: sessionID,
+			Stage: ActionStagePushIntent, Prompt: RedactSecrets(prompt),
+			ResponseText: RedactSecrets(resp.Text), ToolSummary: RedactSlice(resp.ToolSummary),
+			Branch: branch, Candidate: candidate, Lease: lease,
+			ChildID: sandboxLease.ExecutionID, UpdatedAt: a.clock.Now(),
+		}
+		if pushed {
+			if err = a.store.SaveAction(turnRunCtx, record); err != nil {
+				return fmt.Errorf("record push intent: %w", err)
+			}
+			if hasSandbox {
+				err = sandboxPush(turnRunCtx, sandboxLease, a.sandboxRT, checkout, record)
+			} else {
+				err = manager.pushCandidate(turnRunCtx, checkout, record)
+			}
+			if err != nil {
+				return a.reportUncertainPush(callCtx, scanned, current, action, record)
+			}
+		}
+		record.Stage = ActionStagePushed
+		record.Pushed = pushed
+		if err = a.store.SaveAction(context.WithoutCancel(callCtx), record); err != nil {
+			return fmt.Errorf("confirm managed push: %w", err)
+		}
+	} else if subject.Mode.MutatesCode() && writesAllowed && a.executionMode == ExecutionModeSandbox && hasSandbox {
 		commitMsg := fmt.Sprintf("%s(%s): %s", a.driver.Name(), subject.Mode, threadID)
 		if titleForLabel != "" {
 			commitMsg = fmt.Sprintf("%s(%s): %s (%s)", a.driver.Name(), subject.Mode, titleForLabel, threadID)
@@ -1692,7 +1830,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		branch = checkout.Branch
 	}
 
-	return a.finishTurnAfterPush(callCtx, scanned, current, action, subject, threadID, commentThreadID, sessionID, branch, candidate, prompt, resp.Text, resp.ToolSummary, telemetry.snapshot(), pushed, "")
+	return a.finishTurnAfterPush(callCtx, scanned, current, action, subject, threadID, commentThreadID, sessionID, branch, candidate, prompt, resp.Text, resp.ToolSummary, telemetry.snapshot(), pushed, "", sandboxLease.ExecutionID)
 }
 
 func resolveSessionChoice(existing ThreadState, found bool, subject Subject) (sessionID string, fresh bool, reason string) {
@@ -2080,11 +2218,16 @@ func (a *Adapter) finishTurnAfterPush(
 	toolSummary []string,
 	metrics turnMetricsSnapshot,
 	pushed bool,
-	resolveNote string,
+	resolveNote, childID string,
 ) error {
 	var kvKey string
-	if needsKVOutput(scanned.Outputs) {
-		markdown := RedactSecrets(formatMarkdown(a.driver.Name(), subject.Mode, threadID, sessionID, branch, candidate, responseText))
+	mapping := action.PublishesRevision
+	if (mapping == nil || pushed) && (needsKVOutput(scanned.Outputs) || mapping != nil && mapping.Summary != "") {
+		reportSession := sessionID
+		if current.WorkOrder != nil && current.WorkOrder.Version == 2 {
+			reportSession = ""
+		}
+		markdown := RedactSecrets(formatMarkdown(a.driver.Name(), subject.Mode, threadID, reportSession, branch, candidate, responseText))
 		kvRes, kvErr := a.kvPut(callCtx, []byte(markdown), "text/markdown; charset=utf-8")
 		if kvErr != nil {
 			if callCtx.Err() != nil {
@@ -2114,7 +2257,7 @@ func (a *Adapter) finishTurnAfterPush(
 	})
 
 	if a.thread != nil && commentThreadID != "" {
-		agentSummary := strings.TrimSpace(responseText)
+		agentSummary := RedactSecrets(strings.TrimSpace(responseText))
 		if agentSummary == "" {
 			agentSummary = fmt.Sprintf("[%s] Turn completed.", subject.Mode)
 		}
@@ -2131,7 +2274,20 @@ func (a *Adapter) finishTurnAfterPush(
 
 	outputs := buildOutputs(scanned.Outputs, subject, sessionID, branch, candidate, kvKey, transcriptKey)
 
+	if mapping != nil {
+		if outputs == nil {
+			outputs = map[string]string{}
+		}
+		outputs[mapping.Commit] = candidate
+		if mapping.Summary != "" {
+			delete(outputs, mapping.Summary)
+			if pushed {
+				outputs[mapping.Summary] = kvKey
+			}
+		}
+	}
 	actionRecord := ActionRecord{
+		Lease: producerLease(current, action), ChildID: childID,
 		TenantID:      a.tenant,
 		ProjectID:     a.project,
 		ExecutionID:   scanned.ExecutionID,
@@ -2308,6 +2464,9 @@ func (a *Adapter) kvPut(ctx context.Context, data []byte, contentType string) (a
 	if !ok {
 		return api.KVPutResult{}, fmt.Errorf("kv.put returned unexpected %T", decoded)
 	}
+	if out.ProjectID != string(a.project) || out.SizeBytes != int64(len(data)) || out.Key != fmt.Sprintf("%s%x", api.KVKeyPrefix, sha256.Sum256(data)) {
+		return api.KVPutResult{}, errors.New("kv.put returned mismatched object")
+	}
 	return out, nil
 }
 
@@ -2380,8 +2539,11 @@ func (a *Adapter) resolveRequest(
 	if !ok || refreshedAction.Kind != "request" || refreshedAction.State != "running" || refreshedAction.Decision != "" {
 		return nil
 	}
-	if refreshedAction.Assignment != "" && refreshedAction.Assignment != "service/"+string(a.serviceID) {
+	if refreshedAction.Assignment != "service/"+string(a.serviceID) {
 		return nil
+	}
+	if current.WorkOrder != nil && current.WorkOrder.Version == 2 && !sameCodingRequest(current, refreshed, action) {
+		return servicekit.ErrStaleVersion
 	}
 	return a.resolveRequestAttempt(ctx, scanned, refreshed, refreshedAction, decision, outputs, note)
 }
@@ -2439,7 +2601,7 @@ func turnKey(executionID, actionID string) string {
 func needsKVOutput(declared []string) bool {
 	for _, name := range declared {
 		switch name {
-		case OutputSummaryKey, OutputPlanKey, OutputReviewKey:
+		case OutputSummaryKey, OutputPlanKey, OutputReviewKey, OutputReportKey:
 			return true
 		}
 	}
@@ -2473,7 +2635,7 @@ func buildOutputs(declared []string, subject Subject, sessionID, branch, candida
 			} else if kvKey != "" {
 				outputs[name] = kvKey
 			}
-		case OutputReviewKey:
+		case OutputReviewKey, OutputReportKey:
 			if kvKey != "" {
 				outputs[name] = kvKey
 			}
@@ -2564,10 +2726,10 @@ func buildPrompt(
 			}
 		}
 		if strings.TrimSpace(wo.Instruction) != "" {
-			fmt.Fprintf(&b, "\n### Instruction\n\n%s\n", strings.TrimSpace(wo.Instruction))
+			fmt.Fprintf(&b, "\n### Instruction\n\n%s\n", wo.Instruction)
 		}
 		if strings.TrimSpace(wo.HandoffAnswer) != "" {
-			fmt.Fprintf(&b, "\n### Handoff Answer\n\n%s\n", strings.TrimSpace(wo.HandoffAnswer))
+			fmt.Fprintf(&b, "\n### Handoff Answer\n\n%s\n", wo.HandoffAnswer)
 		}
 		if len(wo.References) > 0 {
 			fmt.Fprintf(&b, "\n### References\n")
@@ -2736,7 +2898,9 @@ func buildSteerPrompt(directiveBody string) string {
 func formatMarkdown(driverName string, mode Mode, threadID, sessionID, branch, candidate, responseText string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Harness %s Report (%s, %s)\n\n", mode, driverName, threadID)
-	fmt.Fprintf(&b, "- Session: `%s`\n", sessionID)
+	if sessionID != "" {
+		fmt.Fprintf(&b, "- Session: `%s`\n", sessionID)
+	}
 	if branch != "" {
 		fmt.Fprintf(&b, "- Branch: `%s`\n", branch)
 	}

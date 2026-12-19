@@ -42,6 +42,7 @@ type Session struct {
 
 // MessageRequest is one prompt turn submitted to an OpenCode session.
 type MessageRequest struct {
+	PinnedSandbox        bool
 	Directory            string
 	Prompt               string
 	Mode                 harness.Mode
@@ -451,6 +452,8 @@ func (c *HTTPClient) SendMessage(ctx context.Context, sessionID string, msg Mess
 	var perms []permissionRule
 	if msg.ReadOnly {
 		perms = buildReadOnlyPermissions(msg.AllowedReadOnlyTools)
+	} else if msg.PinnedSandbox {
+		perms = buildReadOnlyPermissions([]string{"sandbox_read_file", "sandbox_write_file", "sandbox_edit_file", "sandbox_glob", "sandbox_grep", "sandbox_bash"})
 	} else {
 		perms = mapDisabledToolsToPermissions(msg.DisabledTools)
 	}

@@ -106,6 +106,11 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 		}
 	}
 
+	if req.CheckoutCommit != "" && len(mcpServers) > 0 {
+		if _, ok := d.client.(MCPClient); !ok {
+			return harness.TurnResult{}, fmt.Errorf("pinned MCP tools unavailable")
+		}
+	}
 	sessionID := strings.TrimSpace(req.SessionID)
 	if req.FreshSession || sessionID == "" {
 		created, err := d.client.CreateSession(ctx, workdir, req.SessionTitle)
@@ -170,6 +175,7 @@ func (d *Driver) RunTurn(ctx context.Context, req harness.TurnRequest, onEvent f
 	}
 
 	msgReq := MessageRequest{
+		PinnedSandbox:        req.CheckoutCommit != "" && !readOnly && mcpServers["sandbox"].Enabled,
 		Directory:            workdir,
 		Prompt:               req.Prompt,
 		Mode:                 req.Mode,

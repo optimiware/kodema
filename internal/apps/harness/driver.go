@@ -131,6 +131,7 @@ func (b TurnProxyBinding) LastNonTransientError() (string, bool) {
 
 // TurnRequest is the complete input passed to Driver.RunTurn for one turn.
 type TurnRequest struct {
+	CheckoutCommit      string // effective coding pin; never a branch or a provider result
 	ExecutionID         string
 	ActionID            string
 	ThreadID            string

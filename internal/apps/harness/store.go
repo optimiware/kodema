@@ -181,6 +181,15 @@ func (store *FileStateStore) SaveAction(ctx context.Context, record ActionRecord
 	}
 	path := store.actionPath(record.TenantID, record.ProjectID, record.ExecutionID, record.ActionID)
 	return store.withLock(path, func() error {
+		if record.Stage == ActionStagePushIntent {
+			current, found, err := store.LoadAction(ctx, record.TenantID, record.ProjectID, record.ExecutionID, record.ActionID)
+			if err != nil {
+				return err
+			}
+			if found && current.Stage != "" {
+				return errors.New("managed push already checkpointed")
+			}
+		}
 		return store.writeJSON(store.actionsDir, path, record)
 	})
 }

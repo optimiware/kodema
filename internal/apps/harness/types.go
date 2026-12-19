@@ -107,6 +107,7 @@ const (
 	OutputSummaryKey    = "summary_key"
 	OutputPlanKey       = "plan_key"
 	OutputReviewKey     = "review_key"
+	OutputReportKey     = "report_key"
 	OutputTranscriptKey = "transcript_key"
 	OutputSessionID     = "session_id"
 )
@@ -221,20 +222,22 @@ func ParseSubject(subject *api.Subject) (Subject, error) {
 				return Subject{}, fmt.Errorf("harness request subject plan_key must be a string")
 			}
 			if field.Value != "" {
-				if !api.ValidKVKey(field.Value) {
-					return Subject{}, fmt.Errorf("harness request subject plan_key %q is not a valid KV key", field.Value)
+				key, _, ok := api.ParseKVRef(field.Value)
+				if !ok || strings.TrimSpace(field.Value) != field.Value {
+					return Subject{}, fmt.Errorf("harness request subject plan_key is not a valid KV key")
 				}
-				parsed.PlanKey = field.Value
+				parsed.PlanKey = key
 			}
 		case FieldFeedbackKey:
 			if field.Kind != "string" {
 				return Subject{}, fmt.Errorf("harness request subject feedback_key must be a string")
 			}
 			if field.Value != "" {
-				if !api.ValidKVKey(field.Value) {
-					return Subject{}, fmt.Errorf("harness request subject feedback_key %q is not a valid KV key", field.Value)
+				key, _, ok := api.ParseKVRef(field.Value)
+				if !ok || strings.TrimSpace(field.Value) != field.Value {
+					return Subject{}, fmt.Errorf("harness request subject feedback_key is not a valid KV key")
 				}
-				parsed.FeedbackKey = field.Value
+				parsed.FeedbackKey = key
 			}
 		case FieldSandboxImage:
 			if field.Kind != "string" {
@@ -384,6 +387,7 @@ func (state ThreadState) Validate() error {
 // ActionRecord checkpoint stages persisted atomically on disk so restarts
 // resume cleanly without double-pushing or re-running the LLM.
 const (
+	ActionStagePushIntent   = "push_intent"
 	ActionStagePushed       = "pushed"
 	ActionStageOutputsReady = "outputs_ready"
 	ActionStageResolved     = "resolved"
@@ -391,26 +395,28 @@ const (
 
 // ActionRecord persists per-action completion and idempotency facts.
 type ActionRecord struct {
-	TenantID       id.TenantID       `json:"tenant_id"`
-	ProjectID      id.ProjectID      `json:"project_id"`
-	ExecutionID    string            `json:"execution_id"`
-	ActionID       string            `json:"action_id"`
-	ThreadID       string            `json:"thread_id,omitempty"`
-	SessionID      string            `json:"session_id,omitempty"`
-	Stage          string            `json:"stage,omitempty"`
-	Prompt         string            `json:"prompt,omitempty"`
-	ResponseText   string            `json:"response_text,omitempty"`
-	ToolSummary    []string          `json:"tool_summary,omitempty"`
-	Branch         string            `json:"branch,omitempty"`
-	Candidate      string            `json:"candidate,omitempty"`
-	SummaryKey     string            `json:"summary_key,omitempty"`
-	PlanKey        string            `json:"plan_key,omitempty"`
-	TranscriptKey  string            `json:"transcript_key,omitempty"`
-	Outputs        map[string]string `json:"outputs,omitempty"`
-	Pushed         bool              `json:"pushed,omitempty"`
-	Resolved       bool              `json:"resolved,omitempty"`
-	FailedAttempts int               `json:"failed_attempts,omitempty"`
-	UpdatedAt      time.Time         `json:"updated_at"`
+	Lease          *api.VerifiedWorkPush `json:"lease,omitempty"`
+	ChildID        string                `json:"child_id,omitempty"`
+	TenantID       id.TenantID           `json:"tenant_id"`
+	ProjectID      id.ProjectID          `json:"project_id"`
+	ExecutionID    string                `json:"execution_id"`
+	ActionID       string                `json:"action_id"`
+	ThreadID       string                `json:"thread_id,omitempty"`
+	SessionID      string                `json:"session_id,omitempty"`
+	Stage          string                `json:"stage,omitempty"`
+	Prompt         string                `json:"prompt,omitempty"`
+	ResponseText   string                `json:"response_text,omitempty"`
+	ToolSummary    []string              `json:"tool_summary,omitempty"`
+	Branch         string                `json:"branch,omitempty"`
+	Candidate      string                `json:"candidate,omitempty"`
+	SummaryKey     string                `json:"summary_key,omitempty"`
+	PlanKey        string                `json:"plan_key,omitempty"`
+	TranscriptKey  string                `json:"transcript_key,omitempty"`
+	Outputs        map[string]string     `json:"outputs,omitempty"`
+	Pushed         bool                  `json:"pushed,omitempty"`
+	Resolved       bool                  `json:"resolved,omitempty"`
+	FailedAttempts int                   `json:"failed_attempts,omitempty"`
+	UpdatedAt      time.Time             `json:"updated_at"`
 }
 
 // Validate checks scope, execution/action identities, and checkpoint stage.
@@ -428,6 +434,13 @@ func (record ActionRecord) Validate() error {
 		return fmt.Errorf("harness action record action %q is invalid: %w", record.ActionID, err)
 	}
 	switch record.Stage {
+	case ActionStagePushIntent:
+		if record.Lease == nil || record.Lease.Validate() != nil ||
+			record.Lease.WorkAttempt.ExecutionID != record.ExecutionID || record.Lease.WorkAttempt.ActionID != record.ActionID ||
+			!isValidCommitSHA(record.Candidate) || len(record.Candidate) != len(record.Lease.CheckoutCommit) ||
+			record.Candidate == record.Lease.CheckoutCommit || !strings.HasPrefix(record.Branch, "refs/heads/work/") || !ValidGitRef(record.Branch) {
+			return fmt.Errorf("incomplete managed push intent")
+		}
 	case "", ActionStagePushed, ActionStageOutputsReady, ActionStageResolved:
 	default:
 		return fmt.Errorf("harness action record stage %q is unknown", record.Stage)
@@ -546,21 +559,24 @@ func NormalizeSandboxConfig(cfg SandboxConfig) (SandboxConfig, error) {
 
 // SandboxRequest describes one ephemeral per-task toolchain sandbox.
 type SandboxRequest struct {
-	TenantID      id.TenantID
-	ProjectID     id.ProjectID
-	ThreadID      string
-	ExecutionID   string
-	ActionID      string
-	Image         string
-	Repository    string
-	BaseRef       string
-	WorkBranch    string
-	Caches        []string
-	Memory        string
-	CPU           string
-	Port          int
-	Timeout       time.Duration
-	AllowLoopback bool
+	CheckoutCommit string
+	WorkAttempt    *api.WorkAttempt
+	TrustedOrigins []string
+	TenantID       id.TenantID
+	ProjectID      id.ProjectID
+	ThreadID       string
+	ExecutionID    string
+	ActionID       string
+	Image          string
+	Repository     string
+	BaseRef        string
+	WorkBranch     string
+	Caches         []string
+	Memory         string
+	CPU            string
+	Port           int
+	Timeout        time.Duration
+	AllowLoopback  bool
 }
 
 // SandboxLease represents one live ephemeral sandbox attached to a turn.
