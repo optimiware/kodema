@@ -541,9 +541,20 @@ func TestRaceOldSuccessNewExecution(t *testing.T) {
 // completes the task.
 func testOldSuccessNewExecutionContested(t *testing.T, harness *factory.Harness) {
 	ctx := t.Context()
-	older := startRaceTask(t, harness, "race-old-success-new", "race-old-success-new")
+	// Only a writer may become current beside a running reader. The first
+	// admission stays completion-eligible but takes no writer slot. Change
+	// the stored pipeline, not its snapshot, for the competing writer.
+	const name = "race-old-success-new"
+	writer := raceBlockingPipeline(t, harness)
+	applied := applyPipeline(t, harness, name, append([]byte("writes_work_ref: false\nsettles_thread: true\n"), writer...))
+	older := startAppliedRaceTask(t, harness, name, name, applied)
 	waitWorkloadObservation(t, harness, older.executionID)
+	updatePipeline(t, harness, older.pipelineID, name, writer, applied.Version)
 	before := raceReadTask(t, harness, older.threadID)
+	original := currentWorkAction(t, harness, older.executionID)
+	if before.WriterExecutionID != "" || original.WritesWorkRef == nil || *original.WritesWorkRef || original.CompletesThread == nil || !*original.CompletesThread {
+		t.Fatal("older execution must remain a completion-eligible reader")
+	}
 	if before.CurrentExecution != older.executionID {
 		t.Fatalf("task current execution = %q; want the running older %q", before.CurrentExecution, older.executionID)
 	}
@@ -598,7 +609,7 @@ func testOldSuccessNewExecutionContested(t *testing.T, harness *factory.Harness)
 	if after.State != "open" {
 		t.Fatalf("older execution success settled the task: state = %q; want open", after.State)
 	}
-	if after.CurrentExecution != started.ExecutionID {
+	if after.CurrentExecution != started.ExecutionID || after.WriterExecutionID != started.ExecutionID {
 		t.Fatalf("task current execution = %q; want the new %q", after.CurrentExecution, started.ExecutionID)
 	}
 	if after.LifecycleVersion != started.LifecycleVersion {
@@ -619,8 +630,7 @@ func testOldSuccessNewExecutionContested(t *testing.T, harness *factory.Harness)
 	raceReceiptCount(t, harness, "race-old-success-new-start", 1, "replacement start winner")
 	requireSubjectEventCount(t, harness, "execution.succeeded", older.executionID, 1)
 
-	// The new current execution dispatches after the older one's confirmed
-	// stop/cleanup and its own success marks the task done.
+	// The new current writer's own success marks the task done.
 	container, _ := waitBlockingWorkload(t, harness, started.ExecutionID)
 	if err := harness.TouchContainerFile(ctx, container, raceWorkloadReleasePath); err != nil {
 		t.Fatalf("release newer workload: %v", err)

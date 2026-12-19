@@ -5,7 +5,7 @@ import "strings"
 // PortableE2ERunPattern selects the portable product proofs of test/e2e: every
 // acceptance-criterion test, the surface parity probe and the installation
 // preflight. It leaves out the package's hermetic helper tests and
-// TestReleaseSmoke, whose five scenarios the AC04, AC05, AC14, AC17 and AC18
+// TestReleaseSmoke, whose original five scenarios the AC04, AC05, AC14, AC17 and AC18
 // tests run with their acceptance evidence.
 const PortableE2ERunPattern = "^TestE2E_(AC|Parity$|InstallationAccess$)"
 
@@ -36,6 +36,7 @@ var PortableE2ETests = []string{
 	"TestE2E_AC19AuthorizationVerification",
 	"TestE2E_AC20UserlandGit",
 	"TestE2E_AC21V06Capabilities",
+	"TestE2E_AC22ThreadWorkspace",
 	"TestE2E_InstallationAccess",
 	"TestE2E_Parity",
 }
@@ -44,6 +45,8 @@ var PortableE2ETests = []string{
 // and therefore run alone, before the parallel proofs start. Every other
 // portable proof calls e2eParallel first.
 var SerialE2ETests = []string{
+	// Replaces project defaults during the journey.
+	"TestE2E_AC22ThreadWorkspace",
 	// Compares the page after the project's event tail across three edges.
 	"TestE2E_Parity",
 }

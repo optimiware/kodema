@@ -24,6 +24,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -32,6 +33,7 @@ import (
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/test/support/factory"
+	pgtest "github.com/optimiware/kodema/test/support/infrastructure/postgres"
 )
 
 const (
@@ -76,6 +78,10 @@ func TestGitPushCannotMutateAdmittedPipeline(t *testing.T) {
 		firstCommit+":"+admittedPipelineRef); code != 0 {
 		t.Fatalf("first admitted push: exit %d: %s", code, stderr)
 	}
+	firstReport := fixture.waitReportEvent(t, fixture.waitJournal(t, admittedPipelineRef, firstCommit).VerificationID)
+	fixture.git.WaitFor(t, "first admission durably deferred", admittedPipelineWait, func() bool {
+		return advancePushRetry(t, fixture, firstReport.ID)
+	})
 	resolver.waitHeld(t)
 	if executions := fixture.pipelineExecutions(t, applied.PipelineID); len(executions) != 0 {
 		t.Fatalf("pipeline admitted %d executions before the held replay", len(executions))
@@ -111,8 +117,9 @@ func TestGitPushCannotMutateAdmittedPipeline(t *testing.T) {
 	// Release the held admission. The first event replays the persisted first
 	// selection; only afterwards is the second push's separate selection made
 	// from the edited current definition.
+	secondReport := fixture.waitReportEvent(t, fixture.waitJournal(t, admittedPipelineRef, secondCommit).VerificationID)
 	resolver.releaseAll()
-	executions := waitAdmittedPipelineExecutions(t, fixture, applied.PipelineID, 2)
+	executions := waitAdmittedPipelineExecutions(t, fixture, applied.PipelineID, 2, firstReport.ID, secondReport.ID)
 	for _, execution := range executions {
 		t.Cleanup(func() { fixture.stopExecution(t, execution.ExecutionID) })
 	}
@@ -230,14 +237,35 @@ func readAdmittedPipeline(t *testing.T, fixture *gitHarness, pipelineID string) 
 	return read
 }
 
+// The factory clock is fixed. A transient resolver failure or a blocked
+// same-ref lane schedules a future retry. Advance only to the next persisted
+// deadline for these reports, never to the completed-event sentinel.
+func advancePushRetry(t *testing.T, fixture *gitHarness, reports ...string) bool {
+	t.Helper()
+	now := fixture.Clock.Now()
+	due, err := pgtest.ScalarInt(t.Context(), fixture.Postgres.Admin(), `
+		SELECT COALESCE(MIN(trigger_due), 0) FROM events
+		WHERE id = ANY($1) AND trigger_due > $2 AND trigger_due < $3`,
+		reports, now.UnixMilli(), int64(math.MaxInt64))
+	if err != nil {
+		t.Fatalf("read push retry deadline: %v", err)
+	}
+	if due == 0 {
+		return false
+	}
+	fixture.Clock.Advance(time.UnixMilli(due).Sub(now))
+	return true
+}
+
 // waitAdmittedPipelineExecutions waits for one pipeline to have exactly want
 // executions and returns them.
-func waitAdmittedPipelineExecutions(t *testing.T, fixture *gitHarness, pipelineID string, want int) []api.ExecutionSummary {
+func waitAdmittedPipelineExecutions(t *testing.T, fixture *gitHarness, pipelineID string, want int, reports ...string) []api.ExecutionSummary {
 	t.Helper()
 	var found []api.ExecutionSummary
 	fixture.git.WaitFor(t,
 		fmt.Sprintf("pipeline %s executions=%d", pipelineID, want),
 		admittedPipelineWait, func() bool {
+			advancePushRetry(t, fixture, reports...)
 			found = fixture.pipelineExecutions(t, pipelineID)
 			return len(found) == want
 		})

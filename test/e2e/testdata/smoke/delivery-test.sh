@@ -114,22 +114,20 @@ if first_status != 200:
         "AC08 first output submission status %d; body=%r"
         % (first_status, first_body[:400])
     )
-# The execution version advances with committed transitions; refresh it for
-# the identical retry while keeping the same idempotency key and input content.
-status, data = call(
-    "GET",
-    "/api/v1/executions/" + execution,
-    {"input": {"execution_id": execution}},
-)
-if status != 200:
-    raise SystemExit("execution.inspect before the retry returned status %d" % status)
-envelope["expected_version"] = json.loads(data.decode("utf-8"))["body"]["version"]
+# CMD-01 fingerprints the original guard too. Replay exactly the successful
+# PUT, even if the execution has advanced since then.
 second_status, second_body = call("PUT", path, envelope)
 if second_status != 200:
     raise SystemExit(
         "AC08 identical output retry status %d; body=%r"
         % (second_status, second_body[:400])
     )
+if json.loads(first_body)["body"] != json.loads(second_body)["body"]:
+    raise SystemExit("AC08 identical output retry changed the committed result")
+changed = dict(envelope, expected_version=envelope["expected_version"] + 1)
+status, data = call("PUT", path, changed)
+if status != 422 or json.loads(data).get("code") != "changed_idempotency_content":
+    raise SystemExit("AC08 changed output guard was not rejected as changed content")
 print("ac08-output-retry-converged")
 AC08_OUTPUTS
 

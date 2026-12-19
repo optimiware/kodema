@@ -179,7 +179,7 @@ func TestHarnessRunStageRefusesOutOfScopeInput(t *testing.T) {
 
 // TestHarnessRunStageGeneratesStageDescriptor proves the optional stage
 // descriptor is a private schema version 1 document the real loader accepts,
-// names the four canonical personas, carries no Git block, and points at the
+// names all five personas, carries no Git block, and points at the
 // picker file while the child runs; the picker and descriptor are removed on
 // exit.
 func TestHarnessRunStageGeneratesStageDescriptor(t *testing.T) {
@@ -222,7 +222,7 @@ func TestHarnessRunStageGeneratesStageDescriptor(t *testing.T) {
 		t.Fatal("the generated descriptor has no oauthsonas block")
 	}
 	personas, _ := oauth["personas"].(map[string]any)
-	for _, persona := range Personas {
+	for _, persona := range credentialPersonas {
 		if _, ok := personas[string(persona)]; !ok {
 			t.Fatalf("the generated descriptor has no %s persona", persona)
 		}
@@ -263,7 +263,7 @@ func TestHarnessRunStageGeneratesStageDescriptor(t *testing.T) {
 		installation.OAuth.Resolve == "" {
 		t.Fatalf("generated oauthsonas block is incomplete: %+v", installation.OAuth)
 	}
-	for _, persona := range Personas {
+	for _, persona := range credentialPersonas {
 		got, ok := installation.OAuth.Personas[string(persona)]
 		if !ok || got.ID != string(persona) || got.Subject != string(persona) || got.PrincipalID == "" {
 			t.Fatalf("generated %s persona = %+v (present %v)", persona, got, ok)
@@ -344,7 +344,7 @@ func assertRunStageCleansUp(t *testing.T, run fakeStageRun) {
 	if !strings.Contains(recorded, "admin-file nonempty") || !strings.Contains(recorded, "legacy-token empty") {
 		t.Fatalf("the final command did not receive the private admin token file only:\n%s", recorded)
 	}
-	for _, persona := range Personas {
+	for _, persona := range credentialPersonas {
 		if !strings.Contains(recorded, "persona-file "+string(persona)+" 600") {
 			t.Fatalf("the final command did not receive the private %s token file:\n%s", persona, recorded)
 		}
@@ -498,6 +498,7 @@ case "${1:-}" in
   engineer) printf '%s' "engineer-token" ;;
   reviewer) printf '%s' "reviewer-token" ;;
   operator) printf '%s' "operator-token" ;;
+  bob) printf '%s' "bob-token" ;;
   *) printf '%s' "unknown-token" ;;
 esac
 `)
@@ -517,7 +518,7 @@ esac
 printf 'legacy-token %s\n' "${Q01_TOKEN:-empty}" >> "$Q01_FAKE_MARKER"
 printf 'smoke-git %s\n' "${Q01_SMOKE_GIT:-unset}" >> "$Q01_FAKE_MARKER"
 if [ -s "$Q01_ADMIN_TOKEN_FILE" ] && [ "$Q01_REQUIRE_STAGE" = "1" ]; then printf 'require-stage yes\n' >> "$Q01_FAKE_MARKER"; fi
-for name in Q01_ADMIN_TOKEN_FILE Q01_ENGINEER_TOKEN_FILE Q01_REVIEWER_TOKEN_FILE Q01_OPERATOR_TOKEN_FILE; do
+for name in Q01_ADMIN_TOKEN_FILE Q01_ENGINEER_TOKEN_FILE Q01_REVIEWER_TOKEN_FILE Q01_OPERATOR_TOKEN_FILE Q01_BOB_TOKEN_FILE; do
   eval "path=\${$name:-}"
   persona=${name#Q01_}
   persona=${persona%_TOKEN_FILE}
@@ -651,10 +652,10 @@ func assertNoInheritedToken(t *testing.T, recorded string, requireTokenScript bo
 		}
 	}
 	if requireTokenScript {
-		if seen["token-script-token "] != len(Personas) {
-			t.Fatalf("token script observations = %d, want %d", seen["token-script-token "], len(Personas))
+		if seen["token-script-token "] != len(credentialPersonas) {
+			t.Fatalf("token script observations = %d, want %d", seen["token-script-token "], len(credentialPersonas))
 		}
-		for _, persona := range Personas {
+		for _, persona := range credentialPersonas {
 			if seenPersonas[string(persona)] != 1 {
 				t.Fatalf("token script observations for %s = %d, want 1", persona, seenPersonas[string(persona)])
 			}

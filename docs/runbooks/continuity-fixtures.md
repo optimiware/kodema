@@ -5,26 +5,36 @@ socket. Use a free, distinct port set per run (examples below); the wrapper
 generates the run, prefix, state and evidence names. Run from the checkout
 root. Use an isolated Podman store if a shared tag differs from the pinned
 `buildpack-deps:trixie-scm` in the messaging fixture Containerfile. The
-installed server and workload socket must use the same store.
+installed server and workload socket must use the same store. Build the
+desktop client SDK with Node 22 in this checkout before selecting AC22.
 
 ```sh
-scripts/infra-slot.sh stack -- env KODEMA_REQUIRE_INFRA=1 KODEMA_SMOKE_CONTINUITY=1 \
+npm --prefix sdk/ts ci
+npm --prefix sdk/ts run build
+scripts/infra-slot.sh stack -- env KODEMA_REQUIRE_INFRA=1 \
   KODEMA_LOCAL_HTTPS_PORT=29443 KODEMA_LOCAL_OIDC_PORT=29444 \
   KODEMA_LOCAL_GIT_PORT=29081 KODEMA_LOCAL_GIT_HTTPS_PORT=29445 \
   KODEMA_LOCAL_POSTGRES_PORT=29432 KODEMA_LOCAL_NATS_PORT=29222 \
   KODEMA_LOCAL_NATS_MONITOR_PORT=29322 KODEMA_LOCAL_OAUTH_UPSTREAM_PORT=29181 \
-  deploy/podman/smoke.sh --preflight
+  deploy/podman/smoke.sh
 
 scripts/infra-slot.sh stack -- env KODEMA_REQUIRE_INFRA=1 \
-  go test -race -count=1 -tags=integration -run '^TestFactory(LiveContinuity|CodingDefaults)$' ./test/integration/factory
+  go test -race -count=1 -tags=integration -run '^TestFactory(LiveContinuity|CodingDefaults|ThreadWorkspaceRace|ProducerPublication|ContainerPublication|RevisionRepair)$' ./test/integration/factory
 scripts/infra-slot.sh stack -- env KODEMA_REQUIRE_INFRA=1 \
   go test -race -count=1 -tags=component \
-  -run '^Test(CodingContinuityPostgreSQL|Migration0021ThreadContinuityUpgrade|CodingDefaults.*PostgreSQL)$' ./test/component/postgres
+  -run '^Test(CodingContinuityPostgreSQL|Migration002[12].*|TurnLegacyBeforeBindingPostgreSQL|CodingDefaults.*PostgreSQL)$' ./test/component/postgres
 ```
 
-**Installed (#190).** The opt-in probe runs before the verified selection.
-For a journey replace `--preflight` with the paired `KODEMA_SMOKE_TEST_RUN`
-and `KODEMA_SMOKE_EXPECT` environment settings described in the smoke runbook.
+**Installed (#190).** The disposable wrapper runs the probe before selection.
+`--preflight` alone does not exercise AC22. The full smoke runs service-first
+and then container-first. Both use real detached checkouts, public API calls,
+guarded receives and reviewer-protected delivery. Deterministic workloads
+require no model. After C1 cleanup the serial test signals the wrapper over
+a private FIFO. Only this disposable wrapper restarts Control and Git; an
+external descriptor alone does not demonstrate process restart. Compare
+`summary.txt` revision and server digest with the commit under test. Record
+both C1/C2 scenario files (expected parent, candidate, producer and action)
+and the delivery file (target, original base, verification and report).
 Use `Config.PersonaToken` with `PersonaEngineer` (Alice), `PersonaBob`
 (`Q01_BOB_TOKEN_FILE`), `PersonaReviewer` and `PersonaAdmin` (configure only).
 Read the descriptor for `smoke/<run>`, binding and resource `w49-repo-<run>`,
@@ -47,4 +57,9 @@ OIDC revocation, independent work and target movement via `SetRef`, Git
 with `implement.outputs.candidate`. These ordinary pushes exercise report
 linkage and restore, not managed publication. Use the existing Git transport
 and stop gates for crash windows. The Podman relay is host-local; it does not
-provide a kind endpoint. No provider or chat session is required.
+provide a kind endpoint. `TestFactoryThreadWorkspaceRace` contests first bind,
+counts SQL receipts across a Git outage and holds a superseded container's
+stop. A busy receive fence can return `dependency_unavailable`; retrying the
+loser's unchanged key after the winner commits must conflict. The publication
+and repair tests exercise out-of-order reports, stale decisions and controller
+restart after push, including both adoption and ref rotation.

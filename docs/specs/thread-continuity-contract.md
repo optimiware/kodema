@@ -1,6 +1,6 @@
 # Thread continuity — implementation contract
 
-**Target v2 WorkOrder · API v1 extension.** [Decision and invariants](thread-continuity.md) · [test owners](11-verification.md#thread-continuity). Names below are JSON/YAML spellings. `?` means omittable, not nullable. Reject unknown/duplicate fields, wrong types, invalid UTF-8, unpaired surrogates and NUL. Preserve exact text bytes, including newlines; reject overflow, never clip a value.
+**Implemented v2 WorkOrder · API v1 extension.** [Decision and invariants](thread-continuity.md) · [test owners](11-verification.md#thread-continuity). Names below are JSON/YAML spellings. `?` means omittable, not nullable. Reject unknown/duplicate fields, wrong types, invalid UTF-8, unpaired surrogates and NUL. Preserve exact text bytes, including newlines; reject overflow, never clip a value.
 
 | Type | Wire rule |
 |---|---|

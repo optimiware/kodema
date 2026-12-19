@@ -1,5 +1,14 @@
 # Changelog
 
+**Unreleased changes**
+
+- Coding threads (#170): opt into project defaults, pinned Explore and Build,
+  verified revision publication, agent switching and revision-specific review
+  across CLI and desktop. Apply migrations starting at 0021 and follow the
+  [Control/Git upgrade order](docs/runbooks/managed-receive.md#upgrade-order-and-ordinary-work-branches)
+  before enabling managed producers. Existing projects have no coding defaults;
+  generic pipelines and their explicit output handoffs remain supported.
+
 ## 0.10.0
 
 Breaking Changes / Upgrade Notes:

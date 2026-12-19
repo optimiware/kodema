@@ -147,6 +147,7 @@ export Q01_EVIDENCE_DIR="${Q01_EVIDENCE_DIR:-/tmp/oc/evidence/smoke-${run}}"
 # A narrowed selection is a diagnostic, never release evidence. Record it in
 # the summary and announce it loudly at the start and the end of the run.
 selection=full
+export KODEMA_SMOKE_CONTINUITY=1
 if [ "$preflight" -eq 1 ]; then
 	selection=preflight
 elif [ -n "${KODEMA_SMOKE_TEST_RUN:-}" ] || [ -n "${KODEMA_SMOKE_EXPECT:-}" ]; then
@@ -177,11 +178,13 @@ expected=(
 	TestE2E_AC12Outputs
 	TestE2E_AC13OrderedActions
 	TestE2E_AC16PlannedWait
+	TestE2E_AC22ThreadWorkspace
 	TestReleaseSmoke/RequestWait
 	TestReleaseSmoke/OperatorRetry
 	TestReleaseSmoke/ConversationHandoff
 	TestReleaseSmoke/ProtectedTask
 	TestReleaseSmoke/HumanPush
+	TestReleaseSmoke/ReverseWorkspace
 )
 if [ -n "${KODEMA_SMOKE_EXPECT:-}" ]; then
 	read -r -a expected <<<"$KODEMA_SMOKE_EXPECT"
@@ -212,11 +215,12 @@ selection_arguments() {
 	done
 	printf '%s\n' bash "$runner" -- env \
 		KODEMA_REQUIRE_INFRA=1 Q01_REQUIRE_INSTALLATION=1 \
+		Q01_NATS_URL="nats://127.0.0.1:${NATS_PORT}" \
 		Q01_INSTALLATION_FILE="$installation_file" \
 		Q01_EVIDENCE_DIR="$Q01_EVIDENCE_DIR" \
 		"$verifier" "${expect_args[@]}" -- \
 		go test -race -tags=e2e -count=1 -timeout=30m -json \
-		-run "${KODEMA_SMOKE_TEST_RUN:-^(TestE2E_AC(01|02|09|11|12|13|16)|TestReleaseSmoke)}" ./test/e2e/
+		-run "${KODEMA_SMOKE_TEST_RUN:-^(TestE2E_AC(01|02|09|11|12|13|16|22)|TestReleaseSmoke)}" ./test/e2e/
 }
 
 if [ "$print_selection" -eq 1 ]; then
@@ -246,11 +250,16 @@ token_dir="$(mktemp -d "${TMPDIR:-/tmp}/kodema-smoke-${run}.XXXXXX")"
 chmod 700 "$token_dir"
 
 install_attempted=0
+restart_pid=
 cleanup_done=0
 cleanup_status=0
 cleanup() {
 	local status=$?
 	trap - EXIT INT TERM
+	if [ -n "${restart_pid:-}" ]; then
+		kill "$restart_pid" 2>/dev/null || true
+		wait "$restart_pid" 2>/dev/null || true
+	fi
 	if [ "$cleanup_done" -eq 0 ]; then
 		cleanup_done=1
 		if [ "$install_attempted" -eq 1 ]; then
@@ -557,6 +566,10 @@ if [ "${KODEMA_SMOKE_CONTINUITY:-0}" = 1 ]; then
 	# shellcheck source=continuity.sh
 	. "${bundle_dir}/continuity.sh"
 	continuity_probe
+	mkfifo -m 600 "$token_dir/restart"
+	continuity_restarts &
+	restart_pid=$!
+	export KODEMA_SMOKE_CHECKPOINT="$token_dir/restart"
 fi
 
 {

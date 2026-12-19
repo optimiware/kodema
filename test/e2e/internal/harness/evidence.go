@@ -58,6 +58,9 @@ var evidenceFields = map[string]bool{
 	"workspace_id":            true,
 	"action_id":               true,
 	"request_id":              true,
+	"decision_id":             true,
+	"c1_check_execution_id":   true,
+	"c2_check_execution_id":   true,
 	"verification_id":         true,
 	"report_id":               true,
 	"target_ref":              true,
@@ -245,6 +248,7 @@ func normalizeEvidenceValue(key string, value any) (any, error) {
 				return nil, fmt.Errorf("value is not a document digest")
 			}
 		case "execution_id", "resource_id", "event_id", "installation_id", "thread_id",
+			"decision_id", "c1_check_execution_id", "c2_check_execution_id",
 			"workspace_id", "action_id", "request_id", "verification_id", "report_id", "actor":
 			if !evidenceIDPattern.MatchString(typed) {
 				return nil, fmt.Errorf("value is not a bounded identity")

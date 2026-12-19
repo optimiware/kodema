@@ -2,6 +2,24 @@
 # Sourced only inside smoke.sh's disposable installation. Keep infrastructure
 # requests here, outside the installed clients and their evidence directory.
 
+# Only the disposable wrapper owns process control. The serial clients signal
+# after confirmed C1 cleanup, then wait for a fresh controller and Git process.
+continuity_restarts() {
+	local phase
+	while IFS= read -r phase <"$token_dir/restart"; do
+		case "$phase" in
+		forward | reverse) ;;
+		*) die "unknown continuity checkpoint" ;;
+		esac
+		podman restart "$container_server" >/dev/null
+		wait_http "$PUBLIC_URL/readyz" 90 --fail --cacert "$tls_dir/ca.crt" || die "controller restart failed"
+		podman restart "$container_git" >/dev/null
+		wait_http "http://127.0.0.1:${GIT_PORT}/" 30 || die "Git restart failed"
+		log "continuity: restarted Control and Git after ${phase} C1"
+		touch "$token_dir/$phase.ready"
+	done
+}
+
 configure_companion() {
 	# Both processes use host networking. Never send the provision credential
 	# through the workload relay or put it in the installation descriptor.

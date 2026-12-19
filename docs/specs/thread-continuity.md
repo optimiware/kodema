@@ -1,6 +1,6 @@
 # ADR 2026-12-18 — Thread continuity
 
-**Proposed · [#172](https://github.com/optimiware/kodema/issues/172) for [#170](https://github.com/optimiware/kodema/issues/170).** This is the integration target, not a release claim. Use the [implementation contract and fixtures](thread-continuity-contract.md) for field names and the [acceptance matrix](11-verification.md#thread-continuity) for required proof.
+**Accepted · [#172](https://github.com/optimiware/kodema/issues/172) for [#170](https://github.com/optimiware/kodema/issues/170).** This describes the integrated contract; release qualification is separate. Use the [implementation contract and fixtures](thread-continuity-contract.md) for field names and the [acceptance matrix](11-verification.md#thread-continuity) for required proof.
 
 ## Decision
 

@@ -4,7 +4,7 @@ These specs refine [KODEMA.md](../../KODEMA.md) into implementation contracts. *
 
 Start with the [five work primitives](thread-rooted-primitives.md). Older references to Kernel, Shell, Userland and task mean Engine, Control Plane around the Engine, Apps & Workloads, and thread respectively.
 
-Proposed cross-operation contract: [Thread continuity ADR](thread-continuity.md) · [implementation tables and fixtures](thread-continuity-contract.md) · [verification and ticket owners](11-verification.md#thread-continuity).
+Cross-operation contract: [Thread continuity ADR](thread-continuity.md) · [implementation tables and fixtures](thread-continuity-contract.md) · [verification and ticket owners](11-verification.md#thread-continuity).
 
 | Spec | Scope | Main acceptance criteria |
 |---|---|---|

@@ -1030,7 +1030,7 @@ func (h *Harness) ExecutionCount(ctx context.Context, pipelineID string) (int64,
 // admitted no replacement task.
 func (h *Harness) TaskCount(ctx context.Context) (int64, error) {
 	h.T.Helper()
-	return h.scopedCount(ctx, "SELECT count(*) FROM tasks")
+	return h.scopedCount(ctx, "SELECT count(*) FROM threads")
 }
 
 // SeedTenantWideMembership writes one fixture tenant-wide membership row through
