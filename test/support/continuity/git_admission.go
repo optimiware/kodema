@@ -33,6 +33,9 @@ func (*admissionGit) DefaultServiceID(id.TenantID) string { return "agent-shop" 
 
 func (g *admissionGit) ObserveGit(ctx context.Context, q api.GitObservationRequest) (api.GitObservationResult, error) {
 	g.calls = append(g.calls, q)
+	if q.Actor.ID == "ruth" {
+		return api.GitObservationResult{}, fault.New(fault.Forbidden, "reviewer has no Git access")
+	}
 	if g.during != nil {
 		fn := g.during
 		g.during = nil
@@ -190,6 +193,22 @@ func checkGitAdmission(t *testing.T, db backend, cfg thread.ServiceConfig, alice
 	must(t, err)
 	reply := thread.ReplyCommand{Actor: ruth, Scope: scope, ThreadID: tid, ExpectedLifecycleVersion: asked.LifecycleVersion,
 		QuestionID: get().Question.ID, ExpectedQuestionVersion: asked.QuestionVersion, Answer: "Yes", CallerKey: "live-reply", Content: content("live-reply")}
+	g.tip = c1
+	_, err = s.Reply(ctx, reply)
+	requireClass(t, err, fault.Forbidden)
+	if cur := get(); cur.State != thread.StateWaiting || cur.Question == nil || cur.Question.ID != reply.QuestionID ||
+		len(cur.ExecutionHistory) != 2 || strings.Contains(err.Error(), c1) || strings.Contains(err.Error(), cur.WorkRef) {
+		t.Fatalf("reply exposed a private tip or changed the question: %v", err)
+	}
+	lookup, err := readers.NewReceiptLookup(db)
+	must(t, err)
+	_, found, err := lookup.Lookup(ctx, receipt.Key{TenantID: scope.TenantID, ProjectID: scope.ProjectID,
+		PrincipalID: ruth.ID, Operation: "thread.reply", CallerKey: reply.CallerKey})
+	must(t, err)
+	if found {
+		t.Fatal("refused reply consumed the receipt")
+	}
+	g.tip = ""
 	answered, err := s.Reply(ctx, reply)
 	must(t, err)
 	if get().WriterExecutionID != answered.ExecutionID || g.finished != len(g.calls) {

@@ -2,6 +2,7 @@ package thread
 
 import (
 	"context"
+	"errors"
 	"reflect"
 
 	"github.com/optimiware/kodema/api"
@@ -39,7 +40,9 @@ func (g GitWorkspace) WithWorkspace(ctx context.Context, req WorkspaceRequest, d
 		}
 		q.First = &observation.FirstBinding{Binding: req.Selected.Binding, TargetRef: req.Selected.TargetRef}
 	}
-	return g.Reader.WithObservation(ctx, q, func(o observation.GitObservation) (observation.Outcome, error) {
+	var decided bool
+	var decisionErr error
+	err := g.Reader.WithObservation(ctx, q, func(o observation.GitObservation) (observation.Outcome, error) {
 		p := o.Fence.Pin
 		if req.Bound != nil && !reflect.DeepEqual(*req.Bound, o.Fence) {
 			return observation.RolledBack, conflict("stale_observation", "workspace changed before Git observation")
@@ -76,7 +79,9 @@ func (g GitWorkspace) WithWorkspace(ctx context.Context, req WorkspaceRequest, d
 				RecordedWorkCommit: &p.WorkCommit, ObservedWorkCommit: &o.WorkTip,
 			}}
 		}
+		decided = true
 		outcome, err := decide(w)
+		decisionErr = err
 		switch outcome {
 		case WorkspaceCommitted:
 			return observation.Committed, err
@@ -86,4 +91,17 @@ func (g GitWorkspace) WithWorkspace(ctx context.Context, req WorkspaceRequest, d
 			return observation.Uncertain, err
 		}
 	})
+	if err == nil || q.Source != observation.BoundContinuation {
+		return err
+	}
+	// Assignment permits answering, not inspecting the initiator's Git
+	// observations. Hide even the distinction between a missing target,
+	// access refusal and divergent tip. Never forward a companion's message.
+	if !decided {
+		return fault.New(fault.Forbidden, "continuation denied")
+	}
+	if class, _ := fault.ClassOf(err); class != fault.UncertainExternalEffect && errors.Is(err, decisionErr) {
+		return decisionErr
+	}
+	return fault.New(fault.UncertainExternalEffect, "continuation outcome is uncertain")
 }

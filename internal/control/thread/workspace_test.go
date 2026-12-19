@@ -32,13 +32,13 @@ func TestGitWorkspaceRotatedLeaseAndObservationOutcome(t *testing.T) {
 		WorkRevision: 1, WorkCommit: c1, WorkOrigin: coding.Adoption,
 		WorkActor: &coding.Actor{Kind: "human", ID: "alice"}, WorkAt: &at,
 	}}
-	req := WorkspaceRequest{Operation: "thread.reply", Actor: identity.Principal{ID: "alice"},
-		Respondent: &identity.Principal{ID: "ruth"}, Thread: Thread{ID: "t1", Pin: f.Pin}, Bound: &f,
+	req := WorkspaceRequest{Operation: "thread.restart", Actor: identity.Principal{ID: "alice"},
+		Thread: Thread{ID: "t1", Pin: f.Pin}, Bound: &f,
 		Intent: api.IntentBuild, Policy: pipeline.CodingPolicy{WritesWorkRef: true}}
 	var tip string
 	var outcome observation.Outcome
 	resolver := GitWorkspace{Reader: gitReadFunc(func(q observation.Request, decide func(observation.GitObservation) (observation.Outcome, error)) error {
-		if !q.FenceReceives || q.ObserveTarget || q.Source != observation.BoundContinuation || q.Actor.ID != "alice" || q.First != nil {
+		if !q.FenceReceives || q.ObserveTarget || q.Source != observation.Authenticated || q.Actor.ID != "alice" || q.First != nil {
 			t.Fatalf("incorrect continuation authority or lease: %+v", q)
 		}
 		var err error
@@ -76,6 +76,23 @@ func TestGitWorkspaceRotatedLeaseAndObservationOutcome(t *testing.T) {
 		}
 	}()
 	_ = resolver.WithWorkspace(t.Context(), req, func(Workspace) (WorkspaceOutcome, error) { panic("lost commit") })
+}
+
+func TestReplyDoesNotForwardGitRefusals(t *testing.T) {
+	req := WorkspaceRequest{Operation: "thread.reply", Actor: identity.Principal{ID: "alice"},
+		Respondent: &identity.Principal{ID: "ruth"}, Bound: &store.CodingFence{}}
+	for _, class := range []fault.Class{fault.NotFound, fault.Forbidden, fault.VersionConflict, fault.DependencyUnavailable} {
+		resolver := GitWorkspace{Reader: gitReadFunc(func(q observation.Request, _ func(observation.GitObservation) (observation.Outcome, error)) error {
+			if q.Source != observation.BoundContinuation || q.Actor.ID != "alice" {
+				t.Fatal("reply did not observe as the initiator")
+			}
+			return fault.New(class, "private repository information")
+		})}
+		err := resolver.WithWorkspace(t.Context(), req, nil)
+		if got, _ := fault.ClassOf(err); got != fault.Forbidden || strings.Contains(err.Error(), "private") {
+			t.Fatalf("disclosed Git refusal: %v", err)
+		}
+	}
 }
 
 type observationFunc func(func(Workspace) (WorkspaceOutcome, error)) error

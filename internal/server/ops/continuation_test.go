@@ -350,6 +350,23 @@ func TestBuildRESTAndMCPAttributionHandoffAndReceipt(t *testing.T) {
 		t.Fatal("reply gained Bob's former grant")
 	}
 	membership(2, "engineer")
+	// The assigned reviewer has no independent Git observation. An
+	// unpublished push is visible only to the authorized starter.
+	ws.Tip = strings.Repeat("e", 40)
+	callsBefore := len(ws.Requests)
+	_, restErr := ruth.Invoke(ctx, reply)
+	_, mcpErr := invokeMCP(t, h, "ruth", reply)
+	for _, err := range []error{restErr, mcpErr} {
+		e, ok := errors.AsType[*api.Error](err)
+		if !ok || e.Code != api.CodeForbidden || e.Details != nil || e.Message != "continuation denied" {
+			t.Fatalf("reply disclosed initiator observation: %v", err)
+		}
+	}
+	if cur := get(); cur.State != thread.StateWaiting || cur.Question == nil || cur.LifecycleVersion != 4 ||
+		h.executionRowCount(t) != 2 || len(ws.Requests) != callsBefore+2 {
+		t.Fatal("refused reply changed the handoff or resolved Git twice")
+	}
+	ws.Tip = ""
 	ws.Target = strings.Repeat("d", 40)
 	answered, err := invokeMCP(t, h, "ruth", reply)
 	if err != nil {
