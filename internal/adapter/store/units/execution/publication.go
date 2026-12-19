@@ -11,6 +11,7 @@ import (
 	"github.com/optimiware/kodema/internal/adapter/store/units/workpush"
 	"github.com/optimiware/kodema/internal/control/coding/observation"
 	"github.com/optimiware/kodema/internal/control/identity"
+	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -45,81 +46,102 @@ func codingAction(row store.Row, c flow.Commit) (coding, producer bool, err erro
 	return true, false, fault.New(fault.VersionConflict, "action outside coding admission")
 }
 
-func (e *Engine) settle(ctx context.Context, c flow.Commit) (bool, error) {
+func (e *Engine) settle(ctx context.Context, c flow.Commit) (*engine.Execution, error) {
 	row, err := e.controller.Read(ctx, tableExecutions, string(c.ExecutionID))
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	coding, producer, err := codingAction(row, c)
 	if err != nil || !coding {
-		return false, err
+		return nil, err
 	}
 	s := e.settlement
 	if s == nil {
 		// Controller-only compositions can still stop or fail work. They
 		// cannot promote a producer without the scoped publication port.
 		if !producer || c.NextActionState != engine.ActionSucceeded {
-			return false, nil
+			return nil, nil
 		}
-		return true, fault.New(fault.DependencyUnavailable, "coding settlement unavailable")
+		return nil, fault.New(fault.DependencyUnavailable, "coding settlement unavailable")
 	}
 	tenant, _ := row.Values["tenant_id"].(string)
 	project, _ := row.Values["project_id"].(string)
 	scope := tenancy.Scope{TenantID: id.TenantID(tenant), ProjectID: id.ProjectID(project)}
 	if !scope.ProjectScoped() || scope.Validate() != nil {
-		return true, fault.New(fault.Forbidden, "invalid execution scope")
+		return nil, fault.New(fault.Forbidden, "invalid execution scope")
 	}
 	src := scopedSource{executor: s.executor, scanner: s.scanner, scope: scope}
+	principal, _ := row.Values["principal_id"].(string)
+	var record receipt.Record
+	if producer && c.NextActionState == engine.ActionSucceeded {
+		record, err = containerReceipt(scope, id.PrincipalID(principal), c)
+		if err != nil {
+			return nil, err
+		}
+		if prior, err := src.replayExit(ctx, record, row); err != nil || prior != nil {
+			return prior, err
+		}
+	}
 	current, doc, _, err := aggregateFromRowWithAdmitted(ctx, src, row)
 	if err != nil {
-		return true, err
+		return nil, err
 	}
 	i := current.ActionIndex(c.ActionID)
 	if i < 0 || current.ID != c.ExecutionID {
-		return true, fault.New(fault.VersionConflict, "foreign action")
+		return nil, fault.New(fault.VersionConflict, "foreign action")
 	}
 	action := current.Actions[i]
+	finish := func() (*engine.Execution, error) {
+		if _, err := s.finish(ctx, src, c, nil); err != nil {
+			return nil, err
+		}
+		got, err := e.Load(ctx, c.ExecutionID)
+		return &got, err
+	}
 	if c.NextActionState != engine.ActionSucceeded {
 		for _, update := range c.PendingCancellations {
 			if current.ActionIndex(update.ActionID) < 0 {
-				return true, fault.New(fault.Forbidden, "foreign cancellation")
+				return nil, fault.New(fault.Forbidden, "foreign cancellation")
 			}
 		}
-		return true, s.finish(ctx, src, c)
+		return finish()
 	}
 	if action.Container == nil || c.Observation == nil || !c.Observation.StopConfirmed() {
-		return true, fault.New(fault.InvalidInput, "container success requires a confirmed exit")
-	}
-	if producer && action.State == engine.ActionSucceeded && action.Version == c.ExpectedActionVersion+1 &&
-		action.Container.Observation.Equal(*c.Observation) && maps.Equal(action.Outputs, c.Output.Values) {
-		return true, nil
+		return nil, fault.New(fault.InvalidInput, "container success requires a confirmed exit")
 	}
 	if current.Version != c.ExpectedExecutionVersion || action.Version != c.ExpectedActionVersion {
-		return true, fault.New(fault.VersionConflict, "stale producer")
+		return nil, fault.New(fault.VersionConflict, "stale producer")
 	}
 	// Reproduce the reduction from durable staging. No caller-supplied
 	// promotion, other action or invented progression can cross this seam.
-	_, expected, err := flow.Reduce(current, flow.ObserveFact{ExecutionID: current.ID, ActionID: action.ID, Observation: *c.Observation, At: c.At})
+	next, expected, err := flow.Reduce(current, flow.ObserveFact{ExecutionID: current.ID, ActionID: action.ID, Observation: *c.Observation, At: c.At})
 	if err != nil || expected == nil || !reflect.DeepEqual(*expected, c) {
-		return true, fault.New(fault.InvalidInput, "invalid producer transition")
+		return nil, fault.New(fault.InvalidInput, "invalid producer transition")
 	}
 	if !producer {
 		if c.NextExecutionState.Terminal() {
-			return true, s.finish(ctx, src, c)
+			return finish()
 		}
-		return false, nil
+		return nil, nil
 	}
 	plan, err := planCommit(ctx, src, c, nil, &store.DeadlineGuard{Column: "deadline"}, true)
 	if err != nil {
-		return true, err
+		return nil, err
 	}
-	principal, _ := row.Values["principal_id"].(string)
+	record.Result, err = exitResult(next)
+	if err != nil {
+		return nil, err
+	}
 	actor := identity.Principal{ID: id.PrincipalID(principal), Kind: identity.KindExecution, ExecutionID: current.ID, Enabled: true, Scope: scope, Version: current.Version}
-	_, err = s.publish(ctx, scope, doc, c, action.Deadline, actor, store.Unit{Locks: plan.locks, Writes: plan.writes, Events: plan.events})
+	committed, err := s.publish(ctx, scope, doc, c, action.Deadline, actor, store.Unit{Locks: plan.locks, Writes: plan.writes, Events: plan.events, Receipt: &record})
 	switch class, _ := fault.ClassOf(err); class {
 	case fault.InvalidInput, fault.Forbidden, fault.NotFound:
-		failed := flow.FailExit(current, c, &engine.Failure{Kind: engine.FailureRuntime, Reason: "invalid_publication", Detail: "required producer result could not be verified"})
-		return true, s.finish(ctx, src, failed)
+		rejected, failed := flow.FailExit(current, c, &engine.Failure{Kind: engine.FailureRuntime, Reason: "invalid_publication", Detail: "required producer result could not be verified"})
+		record.Result, err = exitResult(rejected)
+		if err != nil {
+			return nil, err
+		}
+		committed, err = s.finish(ctx, src, failed, &record)
 	case fault.DependencyUnavailable:
 		// Leave the action running and recoverable under the original deadline.
 		// Persist the stop once; subsequent scans need neither workload nor push.
@@ -128,27 +150,29 @@ func (e *Engine) settle(ctx context.Context, c flow.Commit) (bool, error) {
 				ActionID: c.ActionID, ExpectedActionVersion: c.ExpectedActionVersion, NextExecutionState: engine.ExecutionRunning,
 				NextActionState: engine.ActionRunning, Output: flow.OutputChange{Action: flow.OutputNone},
 				Observation: c.Observation, StopEvidence: c.StopEvidence, At: c.At}
-			if saveErr := s.finish(ctx, src, pending); saveErr != nil {
-				return true, saveErr
+			if _, saveErr := s.finish(ctx, src, pending, nil); saveErr != nil {
+				return nil, saveErr
 			}
 		}
 		e.backoff(c.ExecutionID, c.At)
 	}
-	return true, err
+	if err != nil {
+		return nil, err
+	}
+	return restoreExit(committed.Receipt.Result, doc, c.ExecutionID)
 }
 
-func (s *Store) finish(ctx context.Context, src scopedSource, c flow.Commit) error {
+func (s *Store) finish(ctx context.Context, src scopedSource, c flow.Commit, record *receipt.Record) (store.UnitResult, error) {
 	plan, err := planCommit(ctx, src, c, nil, nil, true)
 	if err != nil {
-		return err
+		return store.UnitResult{}, err
 	}
 	if c.NextExecutionState.Terminal() {
 		if err := s.planClearWriterIfMatching(ctx, src.scope, c.ExecutionID, &plan); err != nil {
-			return err
+			return store.UnitResult{}, err
 		}
 	}
-	_, err = s.executor.Execute(ctx, src.scope, store.Unit{Locks: plan.locks, Writes: plan.writes, Events: plan.events})
-	return err
+	return s.executor.Execute(ctx, src.scope, store.Unit{Locks: plan.locks, Writes: plan.writes, Events: plan.events, Receipt: record})
 }
 
 // The stop observation is durable. Only the retry delay is process-local:

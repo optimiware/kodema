@@ -5,6 +5,7 @@ package postgrescomponent
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	identitystore "github.com/optimiware/kodema/internal/adapter/store/units/identity"
 	"github.com/optimiware/kodema/internal/adapter/store/units/platform"
 	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
+	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/kv"
 	"github.com/optimiware/kodema/internal/control/request"
@@ -23,12 +25,13 @@ import (
 	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/flow"
+	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 	pgtest "github.com/optimiware/kodema/test/support/infrastructure/postgres"
 )
 
 func TestProducerPublicationPostgreSQL(t *testing.T) {
-	for _, mode := range []string{"container", "service", "sandbox", "published", "rotated"} {
+	for _, mode := range []string{"container", "container-restored", "service", "sandbox", "published", "rotated"} {
 		t.Run(mode, func(t *testing.T) { managedReceive(t, mode, true) })
 	}
 }
@@ -39,10 +42,25 @@ type publicationGit struct {
 }
 
 func (g *publicationGit) ObserveGit(_ context.Context, q api.GitObservationRequest) (api.GitObservationResult, error) {
-	if !q.RequireDescendant || !q.FenceReceives || g.tip == "" {
+	if q.RequireDescendant != (q.CheckoutCommit != g.tip) || !q.FenceReceives || g.tip == "" {
 		return api.GitObservationResult{}, errors.New("unexpected observation")
 	}
-	return api.GitObservationResult{GitObservationRequest: q, ObjectFormat: "sha1", Retained: true, Found: true, Descendant: true, Commit: g.tip}, nil
+	return api.GitObservationResult{GitObservationRequest: q, ObjectFormat: "sha1", Retained: true, Found: true, Descendant: q.RequireDescendant, Commit: g.tip}, nil
+}
+
+// Interleave a winning call after the loser's aggregate read, immediately
+// before the production identity adapter checks the execution version.
+type publicationAuthority struct {
+	*identitystore.Adapter
+	beforeRead func()
+}
+
+func (a *publicationAuthority) Read(ctx context.Context, reads []authorize.AuthorityRead) ([]authorize.AuthorityFact, error) {
+	if run := a.beforeRead; run != nil {
+		a.beforeRead = nil
+		run()
+	}
+	return a.Adapter.Read(ctx, reads)
 }
 
 type publicationDB struct {
@@ -75,7 +93,9 @@ func publishApplied(t *testing.T, shard *pgtest.Shard, db *storepg.Store, mode s
 	}
 	sql := func(q string) { t.Helper(); _, err := pgtest.ExecSQL(ctx, shard.Admin(), q); must(err) }
 	shard.SeedActionNamed(ctx, scope, string(snapshotdoc.DeriveActionID("e1", 1)), "e1", "test", 1, "pending", 1)
-	if mode == "container" {
+	if mode == "container-restored" {
+		sql(`UPDATE actions SET staged_outputs=jsonb_build_object('result',repeat('b',40)),staged_outputs_set=true,version=5 WHERE execution_id='e1' AND index=0`)
+	} else if mode == "container" {
 		sql(`UPDATE actions SET staged_outputs=jsonb_build_object('result',repeat('1',40)),staged_outputs_set=true,version=5 WHERE execution_id='e1' AND index=0`)
 	} else {
 		sql(`UPDATE actions SET request_subject='{"mode":{"kind":"literal","literal":"implement"}}' WHERE execution_id='e1' AND index=0`)
@@ -103,17 +123,26 @@ func publishApplied(t *testing.T, shard *pgtest.Shard, db *storepg.Store, mode s
 	must(err)
 	a := current.Actions[0]
 	var submit func() error
+	var submitExit func() (engine.Execution, error)
+	var resolve func(string) (request.ResolveResult, error)
+	authority := &publicationAuthority{Adapter: principals}
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	if mode == "container" {
+	if mode == "container" || mode == "container-restored" {
 		_, commit, err := flow.Reduce(current, flow.ObserveFact{ExecutionID: "e1", ActionID: a.ID, Observation: engine.ExitedObservation(0, engine.ConfirmedStop("stopped")), At: now})
 		must(err)
-		submit = func() error { _, err := state.Commit(ctx, *commit); return err }
+		submitExit = func() (engine.Execution, error) { return state.Commit(ctx, *commit) }
+		submit = func() error { _, err := submitExit(); return err }
 	} else {
-		service, err := request.NewService(request.Config{Clock: integrationClock{now: now}, IDs: &integrationIDs{receipt: 100, event: 100}, Authorizer: allowAuthorizer{}, Authority: confirmAuthority{}, State: s, Activations: s, Resolutions: s})
+		service, err := request.NewService(request.Config{Clock: integrationClock{now: now}, IDs: &integrationIDs{receipt: 100, event: 100}, Authorizer: authorize.NewMatrix(), Authority: authority, State: s, Activations: s, Resolutions: s})
 		must(err)
 		cmd := request.ResolveCommand{Scope: scope, Actor: identity.Principal{ID: "agent-a", Kind: identity.KindService, Scope: scope, Enabled: true, Version: 1},
 			ExecutionID: "e1", ActionID: a.ID, ExpectedActionVersion: a.Version, Decision: request.DecisionPass, Response: engine.Outputs{id.OutputKey("candidate"): proof.Candidate}}
-		submit = func() error { _, err := service.Resolve(ctx, cmd); return err }
+		resolve = func(candidate string) (request.ResolveResult, error) {
+			input := cmd
+			input.Response = engine.Outputs{"candidate": candidate}
+			return service.Resolve(ctx, input)
+		}
+		submit = func() error { _, err := resolve(proof.Candidate); return err }
 	}
 	check := func(count int) {
 		t.Helper()
@@ -131,6 +160,30 @@ func publishApplied(t *testing.T, shard *pgtest.Shard, db *storepg.Store, mode s
 			f.Pin.WorkActionName != "implement" || mode != "container" && f.Pin.WorkActor.ID != "agent-a") {
 			t.Fatalf("incomplete revision %+v", f.Pin)
 		}
+	}
+	if mode == "container-restored" {
+		g.tip = proof.OldTip
+		hook.lose = true
+		if err := submit(); err == nil {
+			t.Fatal("lost invalid-publication response not surfaced")
+		}
+		hook.lose = false
+		check(0)
+		original, err := s.Load(ctx, scope, "e1")
+		must(err)
+		if original.Failure == nil || original.Failure.Reason != "invalid_publication" || original.Actions[1].State != engine.ActionCancelled {
+			t.Fatal("restored tip accepted as no-op")
+		}
+		sql(`UPDATE cleanup SET state='complete',next_retry_at=NULL WHERE execution_id='e1'`)
+		g.tip = ""
+		retry, err := submitExit()
+		must(err)
+		original.Actions[0].Deadline = original.Actions[0].Deadline.UTC()
+		if !reflect.DeepEqual(original, retry) {
+			t.Fatalf("changed failure receipt: %+v / %+v", original, retry)
+		}
+		check(0)
+		return
 	}
 	race := func(change, restore string) {
 		t.Helper()
@@ -156,6 +209,26 @@ func publishApplied(t *testing.T, shard *pgtest.Shard, db *storepg.Store, mode s
 			`UPDATE actions SET request_assignment='{"kind":"service","service_id":"agent-a"}' WHERE execution_id='e1' AND index=0`)
 	}
 	if mode == "published" {
+		g.tip = proof.OldTip
+		if _, err := resolve(proof.OldTip); err == nil {
+			t.Fatal("restored service tip accepted as no-op")
+		} else if class, _ := fault.ClassOf(err); class != fault.InvalidInput {
+			t.Fatal(err)
+		}
+		check(0)
+		g.tip = proof.Candidate
+		var winner request.ResolveResult
+		authority.beforeRead = func() {
+			winner, err = resolve(proof.Candidate)
+			must(err)
+			g.tip = "" // no Git for the loser's authorized receipt
+		}
+		loser, err := resolve(proof.Candidate)
+		must(err)
+		if !loser.Replayed || winner.Replayed || winner.ExecutionVersion != loser.ExecutionVersion || winner.ActionVersion != loser.ActionVersion {
+			t.Fatalf("authority race winner=%+v loser=%+v", winner, loser)
+		}
+	} else if mode == "rotated" {
 		done := make(chan error, 2)
 		for range 2 {
 			go func() { done <- submit() }()
@@ -172,6 +245,27 @@ func publishApplied(t *testing.T, shard *pgtest.Shard, db *storepg.Store, mode s
 	}
 	check(1)
 	g.tip = ""
+	if mode == "container" {
+		after, err := s.Load(ctx, scope, "e1")
+		must(err)
+		_, activate, err := flow.Reduce(after, flow.ActivateFact{ExecutionID: "e1", ActionID: after.Actions[1].ID, At: now})
+		must(err)
+		running, err := state.Commit(ctx, *activate)
+		must(err)
+		_, fail, err := flow.Reduce(running, flow.ObserveFact{ExecutionID: "e1", ActionID: running.Actions[1].ID, Observation: engine.ExitedObservation(1, engine.ConfirmedStop("failed")), At: now})
+		must(err)
+		failed, err := state.Commit(ctx, *fail)
+		must(err)
+		if failed.State != engine.ExecutionFailed {
+			t.Fatal("successor did not fail")
+		}
+		replayed, err := submitExit()
+		must(err)
+		after.Actions[0].Deadline = after.Actions[0].Deadline.UTC()
+		if !reflect.DeepEqual(replayed, after) {
+			t.Fatalf("changed producer receipt: %+v / %+v", replayed, after)
+		}
+	}
 	must(submit())
 	check(1)
 	if mode == "service" {

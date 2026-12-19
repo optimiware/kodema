@@ -72,11 +72,10 @@ func (e *Engine) Commit(ctx context.Context, commit flow.Commit) (engine.Executi
 		return engine.Execution{}, fault.Wrap(fault.InvalidInput, "commit execution id is invalid", err)
 	}
 	if commit.NextActionState == engine.ActionSucceeded || commit.NextExecutionState.Terminal() && commit.ActionID != "" {
-		if handled, err := e.settle(ctx, commit); handled || err != nil {
-			if err != nil {
-				return engine.Execution{}, err
-			}
-			return e.Load(ctx, commit.ExecutionID)
+		if result, err := e.settle(ctx, commit); err != nil {
+			return engine.Execution{}, err
+		} else if result != nil {
+			return *result, nil
 		}
 	}
 	plan, err := planCommit(ctx, controllerSource{controller: e.controller}, commit, nil, nil, true)

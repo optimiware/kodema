@@ -96,10 +96,22 @@ func (p Publisher) Publish(ctx context.Context, db store.Executor, r Publication
 			if err := r.advance(&unit, o.Fence, proof, summary); err != nil {
 				return observation.RolledBack, err
 			}
-		} else if r.Terminal {
-			unit.Writes = append(unit.Writes, store.Write{Table: "threads", ID: string(q.ThreadID),
-				Expect: map[string]any{"writer_execution_id": r.Lease.WorkAttempt.ExecutionID},
-				Values: map[string]any{"writer_execution_id": nil}})
+		} else {
+			// A push followed by external restoration is not a no-op. Look
+			// across all candidates while the live receive fence is held.
+			query, staged := r.proofQuery("")
+			found, err := p.Proofs.HasAppliedWorkUpdate(ctx, query, staged)
+			if err != nil {
+				return observation.RolledBack, err
+			}
+			if found {
+				return observation.RolledBack, fault.New(fault.InvalidInput, "unchanged result after an applied work push")
+			}
+			if r.Terminal {
+				unit.Writes = append(unit.Writes, store.Write{Table: "threads", ID: string(q.ThreadID),
+					Expect: map[string]any{"writer_execution_id": r.Lease.WorkAttempt.ExecutionID},
+					Values: map[string]any{"writer_execution_id": nil}})
+			}
 		}
 		var err error
 		result, err = db.Execute(ctx, q.Scope, unit)
@@ -122,16 +134,24 @@ func (p Publisher) Publish(ctx context.Context, db store.Executor, r Publication
 	return result, err
 }
 
-func (p Publisher) applied(ctx context.Context, r Publication, candidate string) (api.AppliedWorkUpdate, error) {
+func (r Publication) proofQuery(candidate string) (verify.AppliedWorkQuery, uint64) {
 	q := verify.AppliedWorkQuery{Scope: r.Observation.Scope, Lease: r.Lease,
 		ResourceID: r.Pin.RepositoryResourceID, WorkRef: r.Pin.WorkRef, Candidate: candidate}
+	if r.Observation.Actor.Kind == identity.KindExecution {
+		q.Lease.WorkAttempt.ExpectedActionVersion = 0
+		return q, r.Lease.WorkAttempt.ExpectedActionVersion
+	}
+	return q, 0
+}
+
+func (p Publisher) applied(ctx context.Context, r Publication, candidate string) (api.AppliedWorkUpdate, error) {
+	q, staged := r.proofQuery(candidate)
 	var proof api.AppliedWorkUpdate
 	var ok bool
 	var err error
 	attempt := r.Lease.WorkAttempt
-	if r.Observation.Actor.Kind == identity.KindExecution {
-		q.Lease.WorkAttempt.ExpectedActionVersion = 0
-		proof, ok, err = p.Proofs.RecoverStagedWorkUpdate(ctx, q, attempt.ExpectedActionVersion)
+	if staged != 0 {
+		proof, ok, err = p.Proofs.RecoverStagedWorkUpdate(ctx, q, staged)
 		if err == nil && ok && proof.WorkAttempt.ExpectedActionVersion >= attempt.ExpectedActionVersion {
 			return proof, fault.New(fault.InvalidInput, "invalid pre-staging proof version")
 		}

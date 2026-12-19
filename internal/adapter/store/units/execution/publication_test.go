@@ -3,6 +3,7 @@ package executionstore
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,17 @@ type publicationFixture struct {
 	tip           string
 	lag, forged   bool
 	reads, proofs int
+	restored      bool
+}
+
+func (p *publicationFixture) HasAppliedWorkUpdate(_ context.Context, q verify.AppliedWorkQuery, staged uint64) (bool, error) {
+	if staged < 5 || q.Lease.WorkAttempt.ExpectedActionVersion != 0 || q.Candidate != "" {
+		p.t.Fatal("invalid no-op proof query")
+	}
+	if p.lag {
+		return false, fault.New(fault.DependencyUnavailable, "proof unavailable")
+	}
+	return p.restored, nil
 }
 
 func (p *publicationFixture) WithObservation(_ context.Context, q observation.Request, decide func(observation.GitObservation) (observation.Outcome, error)) error {
@@ -60,7 +72,7 @@ func (p *publicationFixture) RecoverStagedWorkUpdate(_ context.Context, q verify
 }
 
 func TestContainerPublication(t *testing.T) {
-	for _, tc := range []string{"ok", "lag", "missing", "invalid", "base", "wrong-tip", "forged", "failed", "unchanged", "unchanged-summary", "replacement", "deadline"} {
+	for _, tc := range []string{"ok", "lag", "missing", "invalid", "base", "wrong-tip", "forged", "failed", "unchanged", "unchanged-lag", "unchanged-summary", "unchanged-restored", "replacement", "deadline"} {
 		t.Run(tc, func(t *testing.T) {
 			ctx, scope := t.Context(), projectScope()
 			now := testNow
@@ -139,7 +151,7 @@ actions:
 				{Table: "actions", ID: rows[0].ID, Insert: true, Values: values},
 				{Table: "threads", ID: "t1", Values: map[string]any{"writer_execution_id": writer, "current_execution_id": writer}, Expect: map[string]any{"state": "open"}},
 			}})
-			p := &publicationFixture{t: t, f: f, tip: candidate, lag: tc == "lag", forged: tc == "forged"}
+			p := &publicationFixture{t: t, f: f, tip: candidate, lag: tc == "lag" || tc == "unchanged-lag", forged: tc == "forged", restored: tc == "unchanged-restored"}
 			if tc == "wrong-tip" {
 				p.tip = strings.Repeat("c", 40)
 			}
@@ -197,7 +209,7 @@ actions:
 				current, err = e.Load(ctx, "e1")
 				must(err)
 				exit = current.Actions[0].Container.Observation
-				if !exit.StopConfirmed() || !current.Actions[0].StagedOutputsSet || read().Values["work_revision"] != int64(0) {
+				if !exit.StopConfirmed() || !current.Actions[0].StagedOutputsSet || read().Values["work_revision"] != int64(f.Pin.WorkRevision) {
 					t.Fatal("lost pending evidence")
 				}
 				c = reduce()
@@ -212,11 +224,11 @@ actions:
 				t.Fatal("writer or staging retained")
 			}
 			switch tc {
-			case "ok", "lag", "unchanged":
+			case "ok", "lag", "unchanged", "unchanged-lag":
 				if got.State != engine.ExecutionSucceeded || read().Values["work_revision"] != int64(1) || got.Actions[0].Outputs["commit"] != candidate {
 					t.Fatal("missing success")
 				}
-				if tc == "unchanged" && (p.proofs != 0 || read().Values["work_origin"] != "adoption") {
+				if strings.HasPrefix(tc, "unchanged") && (p.proofs != 0 || read().Values["work_origin"] != "adoption") {
 					t.Fatal("no-op rewrote provenance")
 				}
 				before := p.reads
@@ -228,6 +240,40 @@ actions:
 			default:
 				if got.State != engine.ExecutionFailed || got.Failure == nil || tc != "failed" && got.Failure.Reason != "invalid_publication" || read().Values["work_revision"] != int64(f.Pin.WorkRevision) {
 					t.Fatalf("invalid success %+v", got.Failure)
+				}
+			}
+			if tc == "ok" || tc == "invalid" || tc == "missing" {
+				e = restart()
+				before := p.reads
+				retry := c
+				retry.At = c.At.In(time.FixedZone("other", 3600))
+				original, err := e.Commit(ctx, retry)
+				must(err)
+				if !reflect.DeepEqual(original, got) {
+					t.Fatal("receipt lost original result")
+				}
+				for _, change := range []func(*flow.Commit){
+					func(c *flow.Commit) { c.ExpectedExecutionVersion++ },
+					func(c *flow.Commit) { c.ExpectedActionVersion++ },
+					func(c *flow.Commit) { c.NextExecutionState = engine.ExecutionRunning },
+					func(c *flow.Commit) { c.InvalidateCredential = false },
+					func(c *flow.Commit) { c.Output.Values = engine.Outputs{} },
+					func(c *flow.Commit) {
+						o := *c.Observation
+						o.Proof = "omitted by exited observation wire encoding"
+						c.Observation = &o
+					},
+					func(c *flow.Commit) { c.At = c.At.Add(time.Nanosecond) },
+					func(c *flow.Commit) { c.Cleanup = nil },
+					func(c *flow.Commit) { c.PendingCancellations = []flow.ActionUpdate{} },
+				} {
+					changed := c
+					change(&changed)
+					_, err := e.Commit(ctx, changed)
+					requireClass(t, err, fault.ChangedIdempotencyContent)
+				}
+				if p.reads != before {
+					t.Fatal("receipt retry contacted Git")
 				}
 			}
 			publications := 0
@@ -250,5 +296,24 @@ actions:
 				t.Fatalf("publications %d audit %d want %d", publications, len(db.Audit(scope)), want)
 			}
 		})
+	}
+}
+
+func TestContainerReceiptIdentity(t *testing.T) {
+	c := flow.Commit{ExecutionID: "e", ActionID: "a", At: testNow,
+		Output: flow.OutputChange{Action: flow.OutputPromote, Values: engine.Outputs{"ref": "work", "commit": "value"}}}
+	first, err := containerReceipt(projectScope(), "producer", c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Output.Values = engine.Outputs{"commit": "value", "ref": "work"}
+	c.At = c.At.In(time.FixedZone("offset", -7*3600))
+	again, err := containerReceipt(projectScope(), "producer", c)
+	if err != nil || first.ContentHash != again.ContentHash || first.ID != again.ID {
+		t.Fatal("unstable container identity", err)
+	}
+	other, err := containerReceipt(otherScope(), "producer", c)
+	if err != nil || other.ID == first.ID || other.Key == first.Key {
+		t.Fatal("unscoped container identity", err)
 	}
 }

@@ -55,7 +55,7 @@ func managedReceive(t *testing.T, mode string, publish bool) {
 	pin := api.CodingPin{RepositoryResourceID: "resource-1", Repository: "shop/cart", WorkRef: ref,
 		CodingRevision: api.CodingRevision{RepositoryBindingVersion: 1, TargetRef: "refs/heads/main", BaseCommit: base, CheckoutCommit: base, WorkRefUnborn: true}}
 	old := ""
-	if mode == "published" || mode == "rotated" {
+	if mode == "published" || mode == "rotated" || mode == "container-restored" {
 		pin.WorkRevision, pin.WorkOrigin, pin.WorkCommit = 1, "adoption", strings.Repeat("b", 40)
 		pin.CheckoutCommit = pin.WorkCommit
 		pin.WorkAt, pin.WorkActor = &pgtest.FixtureTime, &api.Actor{Kind: "human", ID: "alice"}
@@ -69,7 +69,7 @@ func managedReceive(t *testing.T, mode string, publish bool) {
 	}
 	name := "service"
 	resolved := &pipeline.ResolvedCodingContext{Intent: api.IntentBuild, Pin: pin}
-	if mode == "container" {
+	if mode == "container" || mode == "container-restored" {
 		name = "container"
 		resolved.ExpectedBase = base
 	}
@@ -116,7 +116,7 @@ func managedReceive(t *testing.T, mode string, publish bool) {
 	sql(`UPDATE threads SET current_execution_id='e1',writer_execution_id='e1'`)
 	actor := identity.Principal{ID: "agent-a", Kind: identity.KindService, Enabled: true, Scope: scope, Version: 1}
 	action := id.ActionID("")
-	if mode == "container" {
+	if mode == "container" || mode == "container-restored" {
 		actor.ID, actor.Kind, actor.ExecutionID, action = "producer", identity.KindExecution, "e1", id.ActionID(a.ActionID)
 		sql(`UPDATE executions SET token_nonce=decode(repeat('aa',32),'hex'),token_expires_at=now()+interval '10 minutes' WHERE id='e1'`)
 	} else {

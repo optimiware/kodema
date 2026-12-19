@@ -333,7 +333,8 @@ func reduceObserve(execution engine.Execution, fact ObserveFact) (engine.Executi
 					commit.CleanupUpdate = &CleanupUpdate{State: engine.CleanupPending, WorkloadID: workload, WorkspaceID: execution.WorkspaceID}
 				}
 			} else {
-				*commit = FailExit(execution, *commit, workloadExitFailure(code, observation.OOMKilled, observation.MemoryLimit))
+				next, failed := FailExit(execution, *commit, workloadExitFailure(code, observation.OOMKilled, observation.MemoryLimit))
+				return next, &failed, nil
 			}
 		}
 	}
@@ -344,7 +345,7 @@ func reduceObserve(execution engine.Execution, fact ObserveFact) (engine.Executi
 
 // FailExit rejects a confirmed exit (nonzero status or invalid required
 // results) without changing the runtime's observation or stop evidence.
-func FailExit(execution engine.Execution, commit Commit, failure *engine.Failure) Commit {
+func FailExit(execution engine.Execution, commit Commit, failure *engine.Failure) (engine.Execution, Commit) {
 	commit.NextActionState = engine.ActionFailed
 	commit.NextExecutionState = engine.ExecutionFailed
 	commit.Output = OutputChange{Action: OutputDiscard}
@@ -354,7 +355,7 @@ func FailExit(execution engine.Execution, commit Commit, failure *engine.Failure
 	workload := firstEffectWorkload(execution)
 	commit.Cleanup = &CleanupIntent{WorkloadID: workload, WorkspaceID: execution.WorkspaceID, Reason: failure.Reason}
 	commit.CleanupUpdate = &CleanupUpdate{State: engine.CleanupPending, WorkloadID: workload, WorkspaceID: execution.WorkspaceID}
-	return commit
+	return project(execution, commit), commit
 }
 
 // promotedOutput promotes immutable staging after a runtime-confirmed success.

@@ -21,4 +21,7 @@ type AppliedWorkReader interface {
 	// RecoverStagedWorkUpdate recovers the version from an applied report
 	// after output staging advanced the same, single-activation action.
 	RecoverStagedWorkUpdate(context.Context, AppliedWorkQuery, uint64) (api.AppliedWorkUpdate, bool, error)
+	// HasAppliedWorkUpdate checks the reservation irrespective of candidate.
+	// A nonzero staged version uses the same pre-staging rules as recovery.
+	HasAppliedWorkUpdate(context.Context, AppliedWorkQuery, uint64) (bool, error)
 }
