@@ -370,6 +370,21 @@ func TestOpenCodeDriverEnforcesReadOnlyBoundary(t *testing.T) {
 		}
 	})
 
+	t.Run("coding_sandbox_denies_ambient_tools", func(t *testing.T) {
+		caps := runCase(t, harness.TurnRequest{
+			Mode: harness.ModeImplement, CheckoutCommit: strings.Repeat("a", 40), ExecutionID: "parent", ActionID: "action", FreshSession: true, Prompt: "edit",
+			MCPServers: map[string]harness.MCPServerConfig{"sandbox": {Name: "sandbox", Type: "remote", URL: "http://127.0.0.1:9999/mcp", Enabled: true}},
+		})
+		if caps.execHeader != "parent" || len(caps.permissions) != 7 || caps.permissions[0].Action != "*" || caps.permissions[0].Effect != "deny" {
+			t.Fatal(caps)
+		}
+		for _, rule := range caps.permissions[1:] {
+			if rule.Effect != "allow" || !strings.HasPrefix(rule.Action, "sandbox_") {
+				t.Fatal(rule)
+			}
+		}
+	})
+
 	t.Run("repo_free_text_only_denies_all_tools_and_uses_isolated_dir", func(t *testing.T) {
 		caps := runCase(t, harness.TurnRequest{
 			Mode:         harness.ModePlan,

@@ -42,10 +42,6 @@ const (
 	ReadOnlyToolGrep     = "grep"
 	ReadOnlyToolGitLog   = "git_log"
 	ReadOnlyToolGitDiff  = "git_diff"
-
-	// gitEmptyTreeHash is Git's well-known empty tree object hash used to diff
-	// root commits that have no parent (target~1).
-	gitEmptyTreeHash = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 )
 
 // ReadOnlyAllowedToolNames returns the exact allowlisted read-only tool names
@@ -430,7 +426,8 @@ func (w *ReadOnlyWorkspace) GitDiff(ctx context.Context, baseRev, targetRev stri
 		if parentSHA, err := w.resolveGitCommitSHA(ctx, targetSHA+"~1"); err == nil {
 			baseSHA = parentSHA
 		} else {
-			baseSHA = gitEmptyTreeHash
+			// Let the repository choose the empty tree's object format.
+			return w.runSafeReadOnlyGit(ctx, "", "diff-tree", "--root", "--no-commit-id", "-p", "--no-ext-diff", "--no-textconv", targetSHA, "--")
 		}
 	}
 	return w.runSafeReadOnlyGit(ctx, "", "diff", "--no-ext-diff", "--no-textconv", baseSHA, targetSHA, "--")
