@@ -70,6 +70,95 @@ func TestBuiltinTemplatesCatalogMetadata(t *testing.T) {
 	}
 }
 
+func TestCodingBuiltinRenderAndApply(t *testing.T) {
+	const build = `writes_work_ref: true
+settles_thread: false
+actions:
+  - name: implement
+    uses: kodema/opencode@v1
+    with: {image: "` + testOpenCodeImage + `", coding: true}
+    publishes_revision: {commit: commit}
+  - name: verify
+    uses: kodema/verify-go@v1
+    with: {image: "` + testGoImage + `", coding: true, from: implement}
+    checks_revision: {from: implement.outputs.commit}
+`
+	const stage = `writes_work_ref: false
+settles_thread: false
+inputs:
+  - {key: candidate, from: thread.work_commit, required: true}
+actions:
+  - name: verify
+    uses: kodema/verify-node@v1
+    with: {image: "` + testNodeImage + `", coding: true}
+    checks_revision: {from: inputs.candidate}
+`
+	const delivery = `writes_work_ref: true
+settles_thread: true
+inputs:
+  - {key: candidate, from: thread.work_commit, required: true}
+  - {key: target_tip, from: thread.expected_base, required: true}
+actions:
+  - name: integrate
+    uses: kodema/merge-main@v1
+    with: {image: "` + testGitImage + `", coding: true}
+`
+	for name, src := range map[string]string{"build": build, "stage": stage, "delivery": delivery} {
+		t.Run(name, func(t *testing.T) {
+			flat, err := pipeline.RenderPipelineYAML([]byte(src), pipeline.RenderOptions{})
+			requireNoError(t, err, "render coding template")
+			if bytes.Contains(flat, []byte("uses:")) || bytes.Contains(flat, []byte("{{")) {
+				t.Fatalf("unexpanded coding template: %s", flat)
+			}
+			policy, err := pipeline.InspectCoding(flat)
+			requireNoError(t, err, "inspect coding template")
+			if !policy.Coding || policy.BuildEligible != (name == "build") || policy.CompletesThread != (name == "delivery") {
+				t.Fatalf("incorrect policy: %+v", policy)
+			}
+			reader := &fakeReader{byNameFn: func(context.Context, tenancy.Scope, string) (pipeline.Definition, error) {
+				return pipeline.Definition{}, fault.New(fault.NotFound, "not found")
+			}}
+			changes := &fakeChangePort{change: func(context.Context, pipeline.ChangeUnit) (pipeline.ChangeResult, error) {
+				return pipeline.ChangeResult{PipelineID: "pipeline-tpl-1", Version: 1}, nil
+			}}
+			management, _, _ := newManagement(t, changes, reader)
+			actor := humanActor("tenant-a", "project-a", "principal-engineer", tenancy.RoleEngineer)
+			_, err = management.Apply(t.Context(), applyCommand(actor, name, []byte(src)))
+			requireNoError(t, err, "apply coding template")
+			if !bytes.Equal(capturedUnit(t, changes).YAML, flat) {
+				t.Fatal("applied YAML differs from render")
+			}
+			doc, err := pipeline.Decode(flat, pipeline.DefaultLimits)
+			requireNoError(t, err, "decode applied template")
+			for _, action := range doc.Actions {
+				cmds := action.Container.Commands
+				const enabled = `if [ "true" = true ]; then set -- "$@" --coding`
+				if !strings.Contains(cmds[0], enabled) {
+					t.Fatalf("missing coding checkout: %s", cmds[0])
+				}
+				switch action.Name {
+				case "implement":
+					if !strings.Contains(cmds[1], "harness exec --coding --") || !strings.Contains(cmds[1], "KODEMA_CODING_CONTEXT") || !strings.Contains(cmds[2], enabled) {
+						t.Fatalf("wrong producer: %s", cmds)
+					}
+				case "verify":
+					from := ""
+					if name == "build" {
+						from = "implement"
+					}
+					if !envHasValue(action.Container.Env, "STEP_FROM", from) {
+						t.Fatalf("wrong verify source, want %q", from)
+					}
+				case "integrate":
+					if !envHasValue(action.Container.Env, "STEP_TARGET_REF", "@default") || !strings.Contains(cmds[1], `set -- "$@" --coding`) {
+						t.Fatalf("unexpected delivery: %s", cmds)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestAllBuiltinTemplatesRenderAndValidate(t *testing.T) {
 	src := []byte(`inputs:
   - repository
