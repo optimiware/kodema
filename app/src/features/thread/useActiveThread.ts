@@ -4,7 +4,7 @@ import {
   type StreamEvent,
   type components,
 } from "@kodema/sdk";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { shouldRefreshInspectorForProjectEvent } from "@/features/inspector/inspectorHelpers";
 
 export type ThreadReadResult = components["schemas"]["ThreadReadResult"];
@@ -16,7 +16,6 @@ export interface UseActiveThreadOptions {
   projectId: string | null;
   threadId: string | null;
   refreshNonce?: number;
-  lastProjectEvent?: StreamEvent | null;
 }
 
 export interface ActiveThreadState {
@@ -25,6 +24,7 @@ export interface ActiveThreadState {
   loading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
+  invalidate: (event: StreamEvent) => void;
 }
 
 function formatError(err: unknown): string {
@@ -64,7 +64,6 @@ export function useActiveThread({
   projectId,
   threadId,
   refreshNonce = 0,
-  lastProjectEvent = null,
 }: UseActiveThreadOptions): ActiveThreadState {
   const [threadDetail, setThreadDetail] = useState<ThreadReadResult | null>(
     null,
@@ -74,10 +73,16 @@ export function useActiveThread({
   const [error, setError] = useState<string | null>(null);
 
   const reqIdRef = useRef(0);
+  const scope = useMemo(
+    () => ({ client, connected, projectId, threadId }),
+    [client, connected, projectId, threadId],
+  );
+  const activeScope = useRef(scope);
+  activeScope.current = scope;
+  const loadedScope = useRef<typeof scope | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const threadDetailRef = useRef<ThreadReadResult | null>(null);
   threadDetailRef.current = threadDetail;
-  const lastHandledEventRef = useRef<StreamEvent | null>(lastProjectEvent);
   const sseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearSseTimer = useCallback(() => {
@@ -95,6 +100,7 @@ export function useActiveThread({
   }, [clearSseTimer]);
 
   const fetchActiveThread = useCallback(async () => {
+    if (scope !== activeScope.current) return;
     abortRef.current?.abort();
     const requestId = ++reqIdRef.current;
 
@@ -130,6 +136,9 @@ export function useActiveThread({
         return;
       }
 
+      if (detail.thread_id !== threadId)
+        throw new Error("Thread scope changed");
+      loadedScope.current = scope;
       setThreadDetail(detail);
       setInboxItems(
         filterInboxItemsForThread(allInbox, threadId, detail.current_execution),
@@ -144,7 +153,7 @@ export function useActiveThread({
         setLoading(false);
       }
     }
-  }, [client, connected, projectId, threadId]);
+  }, [client, connected, projectId, threadId, scope]);
 
   // Clear stale thread state immediately when switching threads or projects
   useEffect(() => {
@@ -164,44 +173,35 @@ export function useActiveThread({
     void fetchActiveThread();
   }, [refreshNonce, fetchActiveThread]);
 
-  // Coalesced refresh when relevant project SSE events arrive
-  useEffect(() => {
-    if (
-      !lastProjectEvent ||
-      lastProjectEvent === lastHandledEventRef.current
-    ) {
-      return;
-    }
-    lastHandledEventRef.current = lastProjectEvent;
-    if (!connected || !projectId || !threadId) {
-      return;
-    }
-    const plan = shouldRefreshInspectorForProjectEvent(lastProjectEvent, {
-      threadId,
-      currentExecutionId: threadDetailRef.current?.current_execution ?? null,
-    });
-    if (!plan.refreshTask) {
-      return;
-    }
-    clearSseTimer();
-    sseTimerRef.current = setTimeout(() => {
-      sseTimerRef.current = null;
-      void fetchActiveThread();
-    }, 150);
-  }, [
-    lastProjectEvent,
-    connected,
-    projectId,
-    threadId,
-    fetchActiveThread,
-    clearSseTimer,
-  ]);
+  // Process every notification before React can batch unrelated events together.
+  const invalidate = useCallback(
+    (event: StreamEvent) => {
+      if (!connected || !projectId || !threadId) {
+        return;
+      }
+      const plan = shouldRefreshInspectorForProjectEvent(event, {
+        threadId,
+        currentExecutionId: threadDetailRef.current?.current_execution ?? null,
+        knownExecutionIds: threadDetailRef.current?.execution_history,
+      });
+      if (!plan.refreshTask) {
+        return;
+      }
+      if (sseTimerRef.current !== null) return;
+      sseTimerRef.current = setTimeout(() => {
+        sseTimerRef.current = null;
+        void fetchActiveThread();
+      }, 150);
+    },
+    [connected, projectId, threadId, fetchActiveThread],
+  );
 
   return {
-    threadDetail,
-    inboxItems,
+    threadDetail: loadedScope.current === scope ? threadDetail : null,
+    inboxItems: loadedScope.current === scope ? inboxItems : [],
     loading,
     error,
+    invalidate,
     refresh: fetchActiveThread,
   };
 }

@@ -1,9 +1,104 @@
 import type { StreamEvent, components } from "@kodema/sdk";
 import {
+  hasRoleForAssignment,
   getThreadRoleCapabilities,
   type WhoamiLike,
 } from "../../lib/rbac.js";
 import { isSettledThreadState } from "../sidebar/sidebarState.js";
+import { currentCheck } from "../thread/threadState.js";
+
+export type ReviewRequest = Pick<
+  components["schemas"]["InboxItem"],
+  | "thread_id"
+  | "execution_id"
+  | "action_id"
+  | "assignment"
+  | "version"
+  | "subject"
+  | "stale"
+  | "stale_reason"
+  | "current_ref_commit"
+>;
+
+export function reviewEligibility(
+  thread: ThreadReadResult | null,
+  request: ReviewRequest,
+  whoami: WhoamiLike | null | undefined,
+  project: string | null,
+) {
+  const fields = Object.fromEntries(
+    (request.subject?.fields ?? []).map((f) => [f.name, f.value]),
+  );
+  const authorized = Boolean(
+    project &&
+    thread &&
+    thread.state === "open" &&
+    (!request.thread_id || request.thread_id === thread.thread_id) &&
+    request.execution_id &&
+    request.action_id &&
+    request.version > 0 &&
+    hasRoleForAssignment(whoami, project, request.assignment),
+  );
+  let reason = request.stale_reason || (request.stale ? "unavailable" : "");
+  if (!request.subject?.fields?.length) reason = "unavailable";
+  const coding =
+    thread?.base_commit &&
+    (fields.operation === "git.ref.update" || fields.candidate);
+  if (coding && thread) {
+    const evidence = thread.checks?.some(
+      (c) =>
+        currentCheck(thread, c) &&
+        c.kind === "review" &&
+        c.status === "pending" &&
+        c.execution_id === request.execution_id &&
+        c.expected_base === fields.expected_base &&
+        c.reviewed_candidate === fields.candidate &&
+        c.target_ref === fields.ref,
+    );
+    if (!fields.candidate || fields.candidate !== thread.work_commit)
+      reason = "stale_candidate";
+    else if (
+      reason !== "superseded" &&
+      reason !== "stale_candidate" &&
+      (!evidence ||
+        !fields.expected_base ||
+        fields.resource !== thread.repository_resource_id ||
+        fields.ref !== thread.target_ref)
+    )
+      reason = "unavailable";
+  }
+  const acknowledge = Boolean(
+    authorized &&
+    coding &&
+    request.stale &&
+    reason === "target_moved" &&
+    request.current_ref_commit &&
+    fields.expected_base &&
+    fields.candidate &&
+    request.current_ref_commit !== fields.expected_base,
+  );
+  return {
+    authorized,
+    reason,
+    acknowledge,
+    canPass: authorized && !reason,
+    key: JSON.stringify([
+      project,
+      thread?.thread_id,
+      thread?.work_revision,
+      thread?.work_commit,
+      thread?.work_ref,
+      request.execution_id,
+      request.action_id,
+      request.version,
+      request.current_ref_commit,
+      request.subject,
+      reason,
+      authorized,
+      whoami?.principal_id,
+    ]),
+  };
+}
 
 export type ThreadReadResult = components["schemas"]["ThreadReadResult"];
 export type PipelineSummaryView = components["schemas"]["PipelineSummaryView"];
@@ -218,6 +313,18 @@ export function shouldRefreshInspectorForProjectEvent(
   }
 
   const eventType = event.type.trim().toLowerCase();
+  if (
+    eventType === "git.ref.updated" ||
+    event.report_type === "git.ref.updated" ||
+    eventType.startsWith("turn.") ||
+    eventType.startsWith("project.coding_defaults.")
+  ) {
+    return {
+      refreshTask: true,
+      refreshExecutions: true,
+      refreshExecutionDetail: Boolean(ctx.selectedExecutionId),
+    };
+  }
   const isThreadEvent = eventType.startsWith("thread.");
   const isExecutionEvent =
     eventType.startsWith("execution.") ||
@@ -297,6 +404,9 @@ export function shouldRefreshInspectorForProjectEvent(
   if (
     eventType === "execution.queued" ||
     eventType === "execution.started" ||
+    eventType === "action.succeeded" ||
+    eventType === "action.failed" ||
+    eventType === "action.cancelled" ||
     eventType === "action.requested" ||
     eventType === "request.resolved"
   ) {
@@ -316,8 +426,6 @@ export interface InspectorTransientState {
   pipelineInputsText: string;
   showPipelineInputs: boolean;
   actionFeedback: string | null;
-  resolveNote: string;
-  resolveFeedback: string | null;
   manualKvInput: string;
 }
 
@@ -327,8 +435,6 @@ export const INITIAL_INSPECTOR_TRANSIENT_STATE: InspectorTransientState = {
   pipelineInputsText: "",
   showPipelineInputs: false,
   actionFeedback: null,
-  resolveNote: "",
-  resolveFeedback: null,
   manualKvInput: "",
 };
 
@@ -338,18 +444,9 @@ export type InspectorTransientAction =
   | { type: "SET_PIPELINE_INPUTS_TEXT"; value: string }
   | { type: "TOGGLE_PIPELINE_INPUTS" }
   | { type: "SET_ACTION_FEEDBACK"; value: string | null }
-  | { type: "SET_RESOLVE_NOTE"; value: string }
-  | { type: "SET_RESOLVE_FEEDBACK"; value: string | null }
   | { type: "SET_MANUAL_KV_INPUT"; value: string }
-  | { type: "RESET_FOR_THREAD" }
-  | { type: "RESET_FOR_EXECUTION" }
-  | { type: "RESET_FOR_ACTION" };
+  | { type: "RESET_FOR_THREAD" };
 
-/**
- * Pure reducer managing transient Inspector form inputs and action feedback so
- * switching `threadId`, `selectedExecutionId`, or `selectedActionId` always
- * clears stale drafts and stale status/error banners.
- */
 export function inspectorTransientReducer(
   state: InspectorTransientState,
   action: InspectorTransientAction,
@@ -365,24 +462,10 @@ export function inspectorTransientReducer(
       return { ...state, showPipelineInputs: !state.showPipelineInputs };
     case "SET_ACTION_FEEDBACK":
       return { ...state, actionFeedback: action.value };
-    case "SET_RESOLVE_NOTE":
-      return { ...state, resolveNote: action.value };
-    case "SET_RESOLVE_FEEDBACK":
-      return { ...state, resolveFeedback: action.value };
     case "SET_MANUAL_KV_INPUT":
       return { ...state, manualKvInput: action.value };
     case "RESET_FOR_THREAD":
       return INITIAL_INSPECTOR_TRANSIENT_STATE;
-    case "RESET_FOR_EXECUTION":
-    case "RESET_FOR_ACTION":
-      if (state.resolveNote === "" && state.resolveFeedback === null) {
-        return state;
-      }
-      return {
-        ...state,
-        resolveNote: "",
-        resolveFeedback: null,
-      };
   }
 }
 

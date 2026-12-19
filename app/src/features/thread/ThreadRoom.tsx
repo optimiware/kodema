@@ -1,3 +1,5 @@
+import { Changes, TurnPin } from "./Changes";
+import { ReviewGate } from "./ReviewGate";
 import {
   DeltaBatcher,
   KodemaApiError,
@@ -26,12 +28,10 @@ import {
   ChevronDown,
   ChevronRight,
   FileCode2,
-  Gavel,
   GitBranchPlus,
   Hash,
   HelpCircle,
   Loader2,
-  Lock,
   LogIn,
   MessageSquareText,
   RefreshCw,
@@ -51,7 +51,6 @@ import {
 } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   STANDARD_ROLE_MENTIONS,
@@ -60,7 +59,6 @@ import {
   deriveComposerStrip,
   filterAgentServiceHandles,
   isAgentCapableService,
-  parseComposerInput,
   type MentionOption,
   type ParsedComposerSubmission,
 } from "@/features/composer/composerHelpers";
@@ -83,8 +81,6 @@ import { MarkdownBody } from "./MarkdownBody";
 import {
   askThreadQuestion,
   replyToThreadQuestion,
-  resolveRequestAction,
-  type RequestDecision,
 } from "./threadActions";
 import { ThreadFrameRow, colorClassForAuthor } from "./ThreadFrameRow";
 import {
@@ -120,6 +116,7 @@ export interface ThreadRoomProps {
   onTaskMutated: () => void;
   onNavigateToThread?: (threadId: string) => void;
   onCreateSubthread?: (parentId: string, parentTitle: string) => void;
+  onInspect: (id: string) => void;
   onOpenPipelineRun?: () => void;
 }
 
@@ -152,11 +149,6 @@ function normalizeMemberHandle(principalId: string): string {
   return `human/${trimmed}`;
 }
 
-function shortActionId(id: string): string {
-  if (id.length <= 16) return id;
-  return `${id.slice(0, 12)}…`;
-}
-
 export function ThreadRoom({
   client,
   projectId,
@@ -172,6 +164,7 @@ export function ThreadRoom({
   onTaskMutated,
   onNavigateToThread,
   onCreateSubthread,
+  onInspect,
   onOpenPipelineRun,
 }: ThreadRoomProps) {
   const [state, dispatch] = useReducer(
@@ -190,12 +183,6 @@ export function ThreadRoom({
   const [collapsedActivityKeys, setCollapsedActivityKeys] = useState<
     Record<string, boolean>
   >({});
-  const [inlineResolveNote, setInlineResolveNote] = useState("");
-  const [allowStale, setAllowStale] = useState(false);
-  const [inlineResolveBusy, setInlineResolveBusy] = useState(false);
-  const [inlineResolveError, setInlineResolveError] = useState<string | null>(
-    null,
-  );
   const [composerReplyMode, setComposerReplyMode] = useState<"reply" | "chat">(
     "reply",
   );
@@ -317,9 +304,6 @@ export function ThreadRoom({
   useEffect(() => {
     setBriefExpanded(true);
     setCollapsedActivityKeys({});
-    setInlineResolveNote("");
-    setAllowStale(false);
-    setInlineResolveError(null);
     setComposerReplyMode("reply");
     setComposerNotice(null);
     setQuickRunBusy(false);
@@ -490,6 +474,8 @@ export function ThreadRoom({
           live: true,
           signal: controller.signal,
           onOpen: () => {
+            if (controller.signal.aborted) return;
+            onTaskMutatedRef.current();
             dispatch({ type: "STREAM_STATUS", status: "replaying" });
           },
           onReconnect: (info) => {
@@ -767,44 +753,8 @@ export function ThreadRoom({
   }, [isArchived, effectiveState, threadDetail, waitingQuestionInboxItem]);
 
   useEffect(() => {
-    setInlineResolveNote("");
-    setAllowStale(false);
-    setInlineResolveError(null);
-  }, [pendingRequestItem?.action_id, pendingRequestItem?.execution_id]);
-
-  useEffect(() => {
     setComposerReplyMode("reply");
   }, [activeQuestion?.questionId]);
-
-  const handleInlineResolveRequest = async (decision: RequestDecision) => {
-    if (
-      !pendingRequestItem ||
-      !pendingRequestItem.execution_id ||
-      !pendingRequestItem.action_id
-    ) {
-      return;
-    }
-    setInlineResolveBusy(true);
-    setInlineResolveError(null);
-    try {
-      await resolveRequestAction(client, {
-        executionId: pendingRequestItem.execution_id,
-        actionId: pendingRequestItem.action_id,
-        expectedActionVersion: pendingRequestItem.version,
-        decision,
-        note: inlineResolveNote,
-        allowStale: Boolean(pendingRequestItem.stale && allowStale),
-      });
-      setInlineResolveNote("");
-      setAllowStale(false);
-      onTaskMutated();
-      await activeThread.refresh();
-    } catch (err) {
-      setInlineResolveError(formatApiError(err, "Failed to resolve request"));
-    } finally {
-      setInlineResolveBusy(false);
-    }
-  };
 
   const [threadTurns, setThreadTurns] = useState<TurnView[]>([]);
   const [refusedTurns, setRefusedTurns] = useState<
@@ -813,8 +763,9 @@ export function ThreadRoom({
   const [turnControlBusyId, setTurnControlBusyId] = useState<string | null>(
     null,
   );
-  const [waitingRequestAction, setWaitingRequestAction] =
-    useState<ExecutionAction | null>(null);
+  const [inspectedRequest, setWaitingRequestAction] = useState<
+    (ExecutionAction & { execution_id: string }) | null
+  >(null);
 
   const { active: activeTurns, terminal: terminalTurns } = useMemo(
     () => partitionThreadTurns(threadTurns),
@@ -827,6 +778,10 @@ export function ThreadRoom({
   // state & inbox failure markers before treating it active.
   const activeExecutionId =
     threadDetail?.current_execution ?? task?.current_execution ?? null;
+  const waitingRequestAction =
+    inspectedRequest?.execution_id === activeExecutionId
+      ? inspectedRequest
+      : null;
   const currentExecutionEntry = useMemo(() => {
     if (!activeExecutionId) return null;
     for (let i = timelineItems.length - 1; i >= 0; i -= 1) {
@@ -858,9 +813,9 @@ export function ThreadRoom({
   // once to surface who it's waiting on and what subject/artifacts are under review.
   const shouldInspectWaitingGate = Boolean(
     !isArchived &&
-      !pendingRequestItem &&
-      activeExecutionId &&
-      currentExecutionEntry?.status === "waiting",
+    !pendingRequestItem &&
+    activeExecutionId &&
+    (threadDetail?.base_commit || currentExecutionEntry?.status === "waiting"),
   );
 
   useEffect(() => {
@@ -870,6 +825,7 @@ export function ThreadRoom({
     }
     const controller = new AbortController();
 
+    setWaitingRequestAction(null);
     const inspectWaiting = async () => {
       try {
         const res = await client.get("/api/v1/executions/{execution}", {
@@ -887,7 +843,9 @@ export function ThreadRoom({
             const st = action.state.trim().toLowerCase();
             return kind === "request" && (st === "running" || st === "waiting");
           }) ?? null;
-        setWaitingRequestAction(activeReq);
+        setWaitingRequestAction(
+          activeReq ? { ...activeReq, execution_id: res.execution_id } : null,
+        );
       } catch {
         if (!controller.signal.aborted) {
           setWaitingRequestAction(null);
@@ -901,6 +859,7 @@ export function ThreadRoom({
     client,
     shouldInspectWaitingGate,
     activeExecutionId,
+    threadDetail,
     currentExecutionEntry?.eventCount,
   ]);
 
@@ -1074,6 +1033,7 @@ export function ThreadRoom({
   }, [
     refreshThreadTurns,
     state.streamStatus,
+    threadDetail,
     state.frames.length,
     turnRefreshNonce,
   ]);
@@ -1201,6 +1161,7 @@ export function ThreadRoom({
           id: optFrame.id,
           errorMessage: msg,
         });
+        return false;
       }
     },
     [client, projectId, threadId, refreshThreadTurns],
@@ -1357,8 +1318,7 @@ export function ThreadRoom({
       });
       dispatch({ type: "OPTIMISTIC_ADD", frame: optimistic });
       scrollToBottom("smooth");
-      void publishOptimisticFrame(optimistic, parsed);
-      return true;
+      return (await publishOptimisticFrame(optimistic, parsed)) !== false;
     },
     [
       projectId,
@@ -1535,7 +1495,7 @@ export function ThreadRoom({
   }
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col bg-background">
+    <main className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-background">
       {/* Thread Header (h-10 aligned with Sidebar & Inspector) */}
       <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
         <div className="flex min-w-0 items-center gap-2">
@@ -1726,6 +1686,13 @@ export function ThreadRoom({
         </div>
       )}
 
+      {threadDetail && (
+        <Changes
+          thread={threadDetail}
+          inspect={onInspect}
+          summary={onSelectKvRef}
+        />
+      )}
       {/* Message Stream */}
       <div className="relative flex min-h-0 flex-1 flex-col">
         <ScrollArea
@@ -1835,6 +1802,11 @@ export function ThreadRoom({
                   <ThreadFrameRow
                     key={item.frame.id}
                     frame={item.frame}
+                    turns={threadTurns.filter(
+                      (t) =>
+                        t.frame_id === item.frame.id ||
+                        t.reply_frame_id === item.frame.id,
+                    )}
                     client={client}
                     projectId={projectId}
                     currentPrincipalId={currentPrincipalId}
@@ -1994,224 +1966,15 @@ export function ThreadRoom({
         </div>
       )}
 
-      {/* Inline Human-in-the-Loop Strip: Pending Request Gate */}
-      {pendingRequestItem && (
-        <div className="space-y-2 border-t border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-amber-200">
-              <Gavel className="size-3.5 shrink-0 text-amber-400" />
-              <span className="font-semibold">Approval Required</span>
-              {pendingRequestItem.assignment && (
-                <Badge variant="warning" className="font-mono text-[10px]">
-                  {pendingRequestItem.assignment}
-                </Badge>
-              )}
-            </div>
-            {pendingRequestItem.action_id && (
-              <span
-                className="shrink-0 font-mono text-[10px] text-muted-foreground"
-                title={pendingRequestItem.action_id}
-              >
-                {shortActionId(pendingRequestItem.action_id)}
-              </span>
-            )}
-          </div>
-
-          {pendingRequestItem.subject?.fields &&
-            pendingRequestItem.subject.fields.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {pendingRequestItem.subject.fields.map((field) => {
-                  const parsedKv = parseKvUri(field.value);
-                  return (
-                    <span
-                      key={field.name}
-                      className="inline-flex items-center gap-1 rounded-[2px] border border-amber-500/25 bg-background/60 px-2 py-0.5 font-mono text-[11px]"
-                    >
-                      <span className="text-muted-foreground">
-                        {field.name}:
-                      </span>
-                      {parsedKv ? (
-                        <button
-                          type="button"
-                          onClick={() => onSelectKvRef(parsedKv.uri)}
-                          className="inline-flex items-center gap-1 text-sky-300 hover:underline cursor-pointer"
-                        >
-                          <FileCode2 className="size-3" />
-                          {parsedKv.shortLabel}
-                        </button>
-                      ) : (
-                        <span className="max-w-52 truncate text-foreground">
-                          {field.value}
-                        </span>
-                      )}
-                    </span>
-                  );
-                })}
-              </div>
-            )}
-
-          {pendingRequestItem.stale && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-[11px] text-rose-200">
-              <div className="flex items-center gap-1.5">
-                <AlertTriangle className="size-3.5 shrink-0 text-rose-300" />
-                <span>
-                  Stale:{" "}
-                  {pendingRequestItem.stale_reason ||
-                    "Target ref changed after this approval was staged."}
-                  {pendingRequestItem.current_ref_commit && (
-                    <>
-                      {" "}
-                      (current ref{" "}
-                      <code className="font-mono">
-                        {pendingRequestItem.current_ref_commit.slice(0, 12)}
-                      </code>
-                      )
-                    </>
-                  )}
-                </span>
-              </div>
-              <label className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[10px] text-rose-100 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={allowStale}
-                  onChange={(e) => setAllowStale(e.target.checked)}
-                  disabled={inlineResolveBusy}
-                  className="accent-rose-400"
-                />
-                Allow stale
-              </label>
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Input
-              value={inlineResolveNote}
-              onChange={(e) => setInlineResolveNote(e.target.value)}
-              placeholder="Optional approval / revision note…"
-              className="h-7 min-w-44 flex-1 bg-background/80 text-xs"
-              disabled={inlineResolveBusy}
-            />
-            <Button
-              type="button"
-              size="sm"
-              variant="default"
-              className="h-7 px-2.5 text-[11px]"
-              disabled={
-                inlineResolveBusy ||
-                (Boolean(pendingRequestItem.stale) && !allowStale)
-              }
-              title={
-                pendingRequestItem.stale && !allowStale
-                  ? "Check 'Allow stale' to approve a stale request"
-                  : undefined
-              }
-              onClick={() => void handleInlineResolveRequest("pass")}
-            >
-              <CheckCircle2 className="size-3" />
-              Approve
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              className="h-7 px-2.5 text-[11px]"
-              disabled={inlineResolveBusy}
-              onClick={() => void handleInlineResolveRequest("revise")}
-            >
-              <RotateCcw className="size-3" />
-              Revise
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="destructive"
-              className="h-7 px-2.5 text-[11px]"
-              disabled={inlineResolveBusy}
-              onClick={() => void handleInlineResolveRequest("fail")}
-            >
-              <XCircle className="size-3" />
-              Reject
-            </Button>
-          </div>
-
-          {inlineResolveError && (
-            <div className="font-mono text-[11px] text-rose-300">
-              {inlineResolveError}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Read-only Approval Context Strip for Non-Approvers */}
-      {!pendingRequestItem && waitingRequestAction && (
-        <div
-          data-testid="waiting-approval-readonly-banner"
-          className="space-y-2 border-t border-amber-500/25 bg-amber-500/5 px-4 py-2.5 text-xs"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2 text-amber-200/90">
-              <Lock className="size-3.5 shrink-0 text-amber-400" />
-              <span className="font-semibold">
-                {waitingRequestAction.assignment
-                  ? `Waiting on ${waitingRequestAction.assignment} approval`
-                  : "Waiting on approval"}
-              </span>
-              {waitingRequestAction.assignment && (
-                <Badge variant="warning" className="font-mono text-[10px]">
-                  {waitingRequestAction.assignment}
-                </Badge>
-              )}
-            </div>
-            {(waitingRequestAction.name || waitingRequestAction.action_id) && (
-              <span
-                className="shrink-0 font-mono text-[10px] text-muted-foreground"
-                title={waitingRequestAction.action_id}
-              >
-                {waitingRequestAction.name ||
-                  shortActionId(waitingRequestAction.action_id)}
-              </span>
-            )}
-          </div>
-
-          {waitingRequestAction.subject?.fields &&
-            waitingRequestAction.subject.fields.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {waitingRequestAction.subject.fields.map((field) => {
-                  const parsedKv = parseKvUri(field.value);
-                  return (
-                    <span
-                      key={field.name}
-                      className="inline-flex items-center gap-1 rounded-[2px] border border-amber-500/20 bg-background/60 px-2 py-0.5 font-mono text-[11px]"
-                    >
-                      <span className="text-muted-foreground">
-                        {field.name}:
-                      </span>
-                      {parsedKv ? (
-                        <button
-                          type="button"
-                          onClick={() => onSelectKvRef(parsedKv.uri)}
-                          className="inline-flex items-center gap-1 text-sky-300 hover:underline cursor-pointer"
-                        >
-                          <FileCode2 className="size-3" />
-                          {parsedKv.shortLabel}
-                        </button>
-                      ) : (
-                        <span className="max-w-52 truncate text-foreground">
-                          {field.value}
-                        </span>
-                      )}
-                    </span>
-                  );
-                })}
-              </div>
-            )}
-
-          <p className="text-[11px] text-muted-foreground">
-            {waitingRequestAction.assignment
-              ? `Only members holding ${waitingRequestAction.assignment} can approve, revise, or reject this step.`
-              : "Only authorized approvers can approve, revise, or reject this step."}
-          </p>
-        </div>
+      {(pendingRequestItem || waitingRequestAction) && (
+        <ReviewGate
+          active={activeThread}
+          client={client}
+          project={projectId}
+          whoami={whoami}
+          request={pendingRequestItem ?? waitingRequestAction!}
+          refresh={onTaskMutated}
+        />
       )}
 
       {/* Inline Human-in-the-Loop Strip: Waiting Question */}
@@ -2284,7 +2047,7 @@ export function ThreadRoom({
       {/* Active, Refused, and Reconciled Terminal Disposable Turns Bar (per-turn Pause/Stop, never locks composer) */}
       {(!isArchived && (activeTurns.length > 0 || refusedTurns.length > 0)) ||
       terminalTurns.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-2 border-t border-border/60 bg-muted/20 px-4 py-1.5 text-[11px]">
+        <div className="flex max-h-[18vh] shrink-0 flex-wrap items-center gap-2 overflow-auto border-t border-border/60 bg-muted/20 px-4 py-1.5 text-[11px]">
           {!isArchived &&
             activeTurns.map((turn) => {
               const isBusy = turnControlBusyId === turn.turn_id;
@@ -2301,6 +2064,7 @@ export function ThreadRoom({
                   <span className="font-medium text-foreground">
                     @{turn.service_id}
                   </span>
+                  <TurnPin turn={turn} />
                   {sameServiceCount > 1 && (
                     <span className="text-[10px] text-muted-foreground">
                       #{turn.turn_id.slice(-6)}
@@ -2409,6 +2173,7 @@ export function ThreadRoom({
                 >
                   {turn.state}
                 </Badge>
+                <TurnPin turn={turn} />
                 {isFailed && turn.failure_reason && (
                   <span className="max-w-48 truncate text-[10px] text-rose-200/85">
                     {turn.failure_reason}
@@ -2448,7 +2213,24 @@ export function ThreadRoom({
 
       {/* Composer */}
       <ThreadComposer
-        key={task.thread_id}
+        key={`${task.thread_id}:${isReplyingToQuestion}`}
+        canExplore={roleCaps?.canExplore}
+        build={
+          roleCaps?.canBuild && projectId && threadDetail
+            ? {
+                client,
+                project: projectId,
+                pipelines: pipelineNameById,
+                target: { thread: threadDetail },
+                disabled:
+                  activeThread.loading ||
+                  Boolean(activeThread.error) ||
+                  effectiveState === "waiting",
+                refresh: activeThread.refresh,
+                onSuccess: onTaskMutated,
+              }
+            : undefined
+        }
         disabled={!projectId || !threadId || isArchived}
         archivedReason={archivedReason}
         participants={mentionParticipants}
@@ -2466,7 +2248,11 @@ export function ThreadRoom({
         onQuickPause={
           composerStrip.activeRun?.canPause ? handleQuickPause : undefined
         }
-        onQuickRun={canQuickRun ? () => void handleQuickRun() : undefined}
+        onQuickRun={
+          canQuickRun && !threadDetail?.base_commit
+            ? () => void handleQuickRun()
+            : undefined
+        }
         placeholder={
           isReplyingToQuestion
             ? "Write your reply to answer and reopen this thread…"

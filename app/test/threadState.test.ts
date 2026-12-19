@@ -12,6 +12,7 @@ import {
   MAX_ACTIVITY_STEPS_PER_KEY,
   activityBucketKey,
   correlateTranscriptSteps,
+  currentCheck,
   foldThreadTimeline,
   formatAgentWorkSummary,
   isCommandToolName,
@@ -27,6 +28,43 @@ import {
   summarizeActivitySteps,
   threadRoomReducer,
 } from "../src/features/thread/threadState.js";
+
+test("scope checks to the exact published pair and binding, independent of selected execution", () => {
+  const thread = {
+    thread_id: "t",
+    title: "Cart",
+    state: "open",
+    content_version: 1,
+    lifecycle_version: 2,
+    initiator: "a",
+    repository_resource_id: "repo",
+    work_revision: 1,
+    work_commit: "1".repeat(40),
+    writer_execution_id: "writer",
+  };
+  const check = {
+    kind: "check" as const,
+    status: "passed" as const,
+    execution_id: "reader",
+    action_name: "verify",
+    at: "",
+    current: true,
+    repository_resource_id: "repo",
+    work_revision: 1,
+    work_commit: thread.work_commit,
+  };
+  assert.ok(currentCheck(thread, check));
+  for (const change of [
+    { work_commit: "2".repeat(40) },
+    { work_revision: 3 },
+    { repository_resource_id: "other" },
+    { work_commit: undefined },
+  ]) {
+    assert.ok(!currentCheck({ ...thread, ...change }, check));
+  }
+  assert.ok(!currentCheck(thread, { ...check, current: false }));
+  assert.ok(!currentCheck(thread, { ...check, stale_reason: "superseded" }));
+});
 
 function sampleFrame(overrides: Partial<ThreadFrame> = {}): ThreadFrame {
   return {
