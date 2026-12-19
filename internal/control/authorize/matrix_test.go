@@ -21,8 +21,8 @@ func TestHumanGrantMatrixAllowsExactlyTheDeclaredRoles(t *testing.T) {
 	ctx := context.Background()
 
 	operations := authorize.Operations()
-	if len(operations) != 77 {
-		t.Fatalf("registry has %d operations; want the declared 77", len(operations))
+	if len(operations) != 79 {
+		t.Fatalf("registry has %d operations; want the declared 79", len(operations))
 	}
 
 	for _, operation := range operations {

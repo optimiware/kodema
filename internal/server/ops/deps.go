@@ -200,6 +200,7 @@ type CredentialAdministration interface {
 
 // ThreadOperations is the task command and read surface.
 type ThreadOperations interface {
+	Repair(context.Context, thread.RepairCommand) (api.RevisionRepairResult, error)
 	Create(context.Context, thread.CreateCommand) (thread.CreateResult, error)
 	Edit(context.Context, thread.EditCommand) (thread.EditResult, error)
 	Start(context.Context, thread.StartCommand) (thread.StartResult, error)

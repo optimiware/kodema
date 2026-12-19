@@ -299,6 +299,35 @@ func testCodingGit(t *testing.T, format string) {
 		t.Fatal("divergent branch redirected checkout")
 	}
 	finish()
+	ordinary := q
+	q.Repair, q.FenceReceives, q.TargetRef = true, true, ""
+	q.RecoveryRef = "refs/heads/work/recovery." + strings.Repeat("f", 32)
+	post(git.RefHeadHTTPPath, q, 403) // read alone cannot repair
+	updatePolicy("@execution @engineer @service\n    RW refs/heads/work/t1 = @engineer")
+	post(git.RefHeadHTTPPath, q, 403) // the fresh ref needs its own grant
+	updatePolicy("@execution @engineer @service\n    RW refs/heads/work/ = @engineer")
+	for _, bad := range []string{q.Ref, "refs/heads/work/t2", q.RecoveryRef + "f", "refs/heads/work/recovery." + strings.Repeat("A", 32)} {
+		wrong := q
+		wrong.RecoveryRef = bad
+		post(git.RefHeadHTTPPath, wrong, 400)
+	}
+	for _, collision := range []string{q.RecoveryRef, q.RecoveryRef + "/nested"} {
+		local("update-ref", collision, c1)
+		post(git.RefHeadHTTPPath, q, 409)
+		local("update-ref", "-d", collision)
+	}
+	if r := observe(); r.Commit != divergent || !r.Repair || r.RecoveryRef != q.RecoveryRef || s.beginReceivePack(repo.Repository) != nil {
+		t.Fatal("repair did not fence both refs")
+	}
+	finish()
+	local("update-ref", q.RecoveryRef, c1)
+	q.FenceReceives = false
+	observe() // receipt replay remains possible after the new ref is populated
+	finish()
+	local("update-ref", "-d", q.RecoveryRef)
+	updatePolicy("@execution @engineer @service")
+	post(git.RefHeadHTTPPath, q, 403) // revoked write blocks replay
+	q = ordinary
 	local("update-ref", "-d", q.Ref)
 	if r := observe(); r.Found || r.CheckoutCommit != c1 {
 		t.Fatal("deleted work ref replaced a published pin")

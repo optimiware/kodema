@@ -63,6 +63,9 @@ func (g *CodingGit) WithObservation(ctx context.Context, req observation.Request
 		return err
 	}
 	if b.Scope != req.Scope || b.Validate() != nil || isReservedAdminGitBinding(b) ||
+		req.Repair && (actor.Kind != identity.KindHuman || req.Source != observation.Authenticated ||
+			req.First != nil || !slices.Contains(b.Operations, resource.OperationGitRefUpdate) ||
+			!slices.Contains(actor.Roles, tenancy.RoleAdmin) && !slices.Contains(actor.Roles, tenancy.RoleEngineer)) ||
 		!slices.Contains(b.Operations, resource.OperationGitRead) ||
 		string(b.EnforcingService) != g.Live.DefaultServiceID(req.Scope.TenantID) {
 		return fault.New(fault.Forbidden, "Git binding refused")
@@ -122,6 +125,10 @@ func (g *CodingGit) WithObservation(ctx context.Context, req observation.Request
 		Actor: api.Actor{Kind: string(actor.Kind), ID: string(actor.ID)}, Roles: make([]string, len(actor.Roles)),
 		GuardID: hex.EncodeToString(nonce[:]), Ref: f.Pin.WorkRef, BaseCommit: f.Pin.BaseCommit, CheckoutCommit: f.Pin.CheckoutCommit(),
 		RequireDescendant: req.RequireDescendant, FenceReceives: req.First != nil || req.FenceReceives,
+		Repair: req.Repair, RecoveryRef: req.RecoveryRef,
+	}
+	if req.Repair && !req.FenceReceives {
+		q.Ref = req.ReplayRef
 	}
 	for i, role := range actor.Roles {
 		q.Roles[i] = string(role)

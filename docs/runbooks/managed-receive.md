@@ -99,6 +99,98 @@ the ref or change SQL. Restart the worker. A fresh fenced observation can
 now support an authorized human adopt/reset decision. The interrupted
 producer still has no applied proof.
 
+## Recovering drift after an interrupted push
+
+Use [TC-04](../specs/thread-continuity.md#tc-04) only on an **open,
+bound** coding thread. A human project Engineer or Admin needs current
+repository read and work-ref write grants. Stop the writer, confirm all
+predecessor stops and reconcile pending receives first. A reader can still
+use the recorded checkout. Neither a restart nor a repair turns the
+interrupted action into a success, check, approval or delivery.
+
+Example `thread.start` or `thread.restart` refusal (HTTP 412):
+
+```json
+{
+  "code": "revision_drift",
+  "message": "Work ref changed; reconcile the unpublished change before retrying.",
+  "details": {
+    "reason": "work_ref_mismatch",
+    "work_ref": "refs/heads/work/t1",
+    "work_revision": 1,
+    "recorded_work_commit": "1111111111111111111111111111111111111111",
+    "observed_work_commit": "2222222222222222222222222222222222222222"
+  }
+}
+```
+
+CLI/UI example: `Build stopped: refs/heads/work/t1 differs from revision 1
+(1111111 → 2222222). Inspect the change before choosing Adopt or Reset.`
+Show full OIDs for confirmation. Keep the draft. Read `thread.read` for
+the lifecycle version, binding and recorded candidate. Inspect the exact
+observed SHA in that repository. Never refresh an observation or submit
+either choice automatically.
+
+Choose **one** POST. For `thread.adopt_revision` use
+`/api/v1/threads/t1/adopt-revision` with this envelope:
+
+```json
+{
+  "expected_version": 8,
+  "idempotency_key": "cart-t1-adopt-8",
+  "input": {
+    "repository_resource_id": "git-cart",
+    "repository_binding_version": 3,
+    "work_ref": "refs/heads/work/t1",
+    "expected_work_revision": 1,
+    "expected_work_commit": "1111111111111111111111111111111111111111",
+    "observed_work_commit": "2222222222222222222222222222222222222222",
+    "reason": "Inspected and kept the interrupted patch."
+  }
+}
+```
+
+Adoption accepts that exact commit, even a divergent history. It yields
+lifecycle 9, revision 2 and human provenance, clearing producer and summary.
+Alternatively POST `/api/v1/threads/t1/reset-revision` (`thread.reset_revision`)
+with the original guards, key `cart-t1-reset-8` and reason
+`Preserve the patch separately; restart at revision 1.` Reset yields lifecycle
+9, revision 1, the original checkout, summary and attribution, and a new
+`refs/heads/work/recovery.<32 lowercase hex>` with `work_ref_unborn=true`.
+The companion checks write access to both names and confirms the new name
+is absent and creatable. Reset never pushes, moves or deletes a branch.
+Keep the retired branch for inspection; its observed commit is also retained
+through the revision event. The next Build uses the returned ref and an
+empty Git lease even at revision 1. For MCP tools `thread_adopt_revision`
+and `thread_reset_revision`, add `"thread_id":"t1"` inside `input`. Go callers
+use `client.ThreadAdoptRevision` or `client.ThreadResetRevision`.
+
+- Before first publication send `expected_work_revision: 0` and
+  `expected_work_commit: ""`. Reset resumes at the original base. For a
+  deleted published ref send `observed_work_commit: ""` and choose reset.
+  Omission, `null`, a zero OID or a failed lookup never mean absence.
+- `409 version_conflict` / `stale_observation`: `Work ref moved or matches the
+  recorded lease; inspect again.` Refresh the thread and review again before
+  submitting a new decision with a new key. An occupied first binding,
+  legacy partial binding or topic branch requires a new thread with explicit
+  durable context. Preserve the old branch.
+- For `403 forbidden` show `Repair unavailable. Ask a repository or project
+  administrator to check your access.` Hide protected details. Restore the
+  original binding and required policy before retrying. Do not redirect the
+  repair to another resource.
+- Lost response or `502 uncertain_external_effect`: retry the **identical**
+  request and key. A committed receipt returns the original result after
+  current project and Git grants are checked, even after another Build.
+  `422 changed_idempotency_content` means the key was reused with different
+  content. `503 dependency_unavailable` may require restoring the companion
+  or reconciling a receive. Upgrade the worker before enabling repairs.
+  Only the SQL transaction changes ownership; retention and decision guards
+  are installed first. For an uncertain SQL commit preserve the durable
+  guard until the transaction is known to have ended and its receipt,
+  revision event and binding have been reconciled. Never expire guards by
+  age or infer success from Git. A subsequent complete retention scan can
+  reclaim unused provisional protections after guard release.
+
 ## Settlement adapter
 
 Construct `verify.AppliedWorkQuery` from the persisted execution's project

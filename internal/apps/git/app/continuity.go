@@ -247,6 +247,11 @@ func (s *Server) ObserveGit(ctx context.Context, q api.GitObservationRequest) (r
 		if err = s.settled(ctx, q.Repository, q.Ref); err != nil {
 			return result, err
 		}
+		if q.RecoveryRef != "" {
+			if err = s.settled(ctx, q.Repository, q.RecoveryRef); err != nil {
+				return result, err
+			}
+		}
 	}
 	return s.service.ObserveCoding(ctx, q)
 }

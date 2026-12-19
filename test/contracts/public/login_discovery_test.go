@@ -242,8 +242,8 @@ func TestDiscoveryRouteIsOutsideOperationRegistry(t *testing.T) {
 	}
 
 	codecs := api.OperationCodecs()
-	if len(codecs) != 77 {
-		t.Fatalf("OperationCodecs() has %d entries; want exactly the 77 registry operations", len(codecs))
+	if len(codecs) != 79 {
+		t.Fatalf("OperationCodecs() has %d entries; want exactly the 79 registry operations", len(codecs))
 	}
 	for _, route := range api.Routes() {
 		if route.Path == api.DiscoveryPath {

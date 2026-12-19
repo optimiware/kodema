@@ -523,6 +523,64 @@
       }
     },
     {
+      "operation": "thread.adopt_revision",
+      "request": {
+        "thread_id": "tsk-1",
+        "repository_resource_id": "repo",
+        "repository_binding_version": 1,
+        "work_ref": "refs/heads/work/tsk-1",
+        "expected_work_revision": 0,
+        "expected_work_commit": "",
+        "observed_work_commit": "1111111111111111111111111111111111111111",
+        "reason": "Reviewed interrupted push"
+      },
+      "result": {
+        "thread_id": "tsk-1",
+        "lifecycle_version": 3,
+        "repository_resource_id": "repo",
+        "repository_binding_version": 1,
+        "repository": "shop/cart",
+        "target_ref": "refs/heads/main",
+        "base_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "work_ref": "refs/heads/work/tsk-1",
+        "work_ref_unborn": false,
+        "work_revision": 1,
+        "work_commit": "1111111111111111111111111111111111111111",
+        "checkout_commit": "1111111111111111111111111111111111111111",
+        "work_origin": "adoption",
+        "work_actor": {"kind": "human", "id": "bob"},
+        "work_at": "2026-01-01T12:00:00Z",
+        "plan_revision": 0
+      }
+    },
+    {
+      "operation": "thread.reset_revision",
+      "request": {
+        "thread_id": "tsk-1",
+        "repository_resource_id": "repo",
+        "repository_binding_version": 1,
+        "work_ref": "refs/heads/work/tsk-1",
+        "expected_work_revision": 0,
+        "expected_work_commit": "",
+        "observed_work_commit": "1111111111111111111111111111111111111111",
+        "reason": "Retry from base"
+      },
+      "result": {
+        "thread_id": "tsk-1",
+        "lifecycle_version": 3,
+        "repository_resource_id": "repo",
+        "repository_binding_version": 1,
+        "repository": "shop/cart",
+        "target_ref": "refs/heads/main",
+        "base_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "work_ref": "refs/heads/work/recovery.0123456789abcdef0123456789abcdef",
+        "work_ref_unborn": true,
+        "work_revision": 0,
+        "checkout_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "plan_revision": 0
+      }
+    },
+    {
       "operation": "thread.create_and_start",
       "request": {
         "title": "Ship it",

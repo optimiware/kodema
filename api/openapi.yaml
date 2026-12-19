@@ -6127,6 +6127,91 @@ paths:
         - thread
       x-kodema-mcp-tool: thread_edit
       x-kodema-operation: thread.edit
+  /api/v1/threads/{thread}/adopt-revision:
+    post:
+      operationId: thread.adopt_revision
+      parameters:
+        - description: Route parameter bound to input field "thread_id".
+          in: path
+          name: thread
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                expected_version:
+                  maximum: 9007199254740991
+                  minimum: 1
+                  type: integer
+                idempotency_key:
+                  maxLength: 128
+                  minLength: 1
+                  pattern: ^[A-Za-z0-9._:-]+$
+                  type: string
+                input:
+                  $ref: '#/components/schemas/RevisionRepairRequest'
+              required:
+                - expected_version
+                - idempotency_key
+                - input
+              type: object
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  body:
+                    $ref: '#/components/schemas/RevisionRepairResult'
+                  operation:
+                    const: thread.adopt_revision
+                    type: string
+                  replayed:
+                    type: boolean
+                required:
+                  - body
+                  - operation
+                type: object
+          description: Successful thread.adopt_revision operation result envelope.
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "401":
+          $ref: '#/components/responses/UnauthenticatedError'
+        "403":
+          $ref: '#/components/responses/ForbiddenError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "408":
+          $ref: '#/components/responses/DeadlineExpiredError'
+        "409":
+          $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
+        "422":
+          $ref: '#/components/responses/ChangedIdempotencyContentError'
+        "429":
+          $ref: '#/components/responses/BudgetExceededError'
+        "500":
+          $ref: '#/components/responses/InternalFailureError'
+        "501":
+          $ref: '#/components/responses/UnsupportedCapabilityError'
+        "502":
+          $ref: '#/components/responses/UncertainExternalEffectError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      summary: thread.adopt_revision
+      tags:
+        - thread
+      x-kodema-mcp-tool: thread_adopt_revision
+      x-kodema-operation: thread.adopt_revision
   /api/v1/threads/{thread}/ask:
     post:
       operationId: thread.ask
@@ -6711,6 +6796,91 @@ paths:
         - thread
       x-kodema-mcp-tool: thread_reply
       x-kodema-operation: thread.reply
+  /api/v1/threads/{thread}/reset-revision:
+    post:
+      operationId: thread.reset_revision
+      parameters:
+        - description: Route parameter bound to input field "thread_id".
+          in: path
+          name: thread
+          required: true
+          schema:
+            maxLength: 128
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                expected_version:
+                  maximum: 9007199254740991
+                  minimum: 1
+                  type: integer
+                idempotency_key:
+                  maxLength: 128
+                  minLength: 1
+                  pattern: ^[A-Za-z0-9._:-]+$
+                  type: string
+                input:
+                  $ref: '#/components/schemas/RevisionRepairRequest'
+              required:
+                - expected_version
+                - idempotency_key
+                - input
+              type: object
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  body:
+                    $ref: '#/components/schemas/RevisionRepairResult'
+                  operation:
+                    const: thread.reset_revision
+                    type: string
+                  replayed:
+                    type: boolean
+                required:
+                  - body
+                  - operation
+                type: object
+          description: Successful thread.reset_revision operation result envelope.
+        "400":
+          $ref: '#/components/responses/InvalidInputError'
+        "401":
+          $ref: '#/components/responses/UnauthenticatedError'
+        "403":
+          $ref: '#/components/responses/ForbiddenError'
+        "404":
+          $ref: '#/components/responses/NotFoundError'
+        "408":
+          $ref: '#/components/responses/DeadlineExpiredError'
+        "409":
+          $ref: '#/components/responses/VersionConflictError'
+        "412":
+          $ref: '#/components/responses/RevisionDriftError'
+        "422":
+          $ref: '#/components/responses/ChangedIdempotencyContentError'
+        "429":
+          $ref: '#/components/responses/BudgetExceededError'
+        "500":
+          $ref: '#/components/responses/InternalFailureError'
+        "501":
+          $ref: '#/components/responses/UnsupportedCapabilityError'
+        "502":
+          $ref: '#/components/responses/UncertainExternalEffectError'
+        "503":
+          $ref: '#/components/responses/DependencyUnavailableError'
+      summary: thread.reset_revision
+      tags:
+        - thread
+      x-kodema-mcp-tool: thread_reset_revision
+      x-kodema-operation: thread.reset_revision
   /api/v1/threads/{thread}/restart:
     post:
       operationId: thread.restart

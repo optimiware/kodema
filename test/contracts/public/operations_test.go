@@ -135,6 +135,8 @@ var operationCases = []operationCase{
 	{operation: "thread.select_pipeline", request: api.ThreadSelectPipelineRequest{}, result: api.ThreadSelectPipelineResult{}, identifiers: []string{"pipeline_id"}},
 	{operation: "thread.start", request: api.ThreadStartRequest{}, result: api.ThreadStartResult{}, identifiers: []string{"pipeline_id"}},
 	{operation: "thread.restart", request: api.ThreadRestartRequest{}, result: api.ThreadRestartResult{}, identifiers: []string{"pipeline_id"}},
+	{operation: "thread.adopt_revision", request: api.RevisionRepairRequest{}, result: api.RevisionRepairResult{}, identifiers: []string{"repository_resource_id"}},
+	{operation: "thread.reset_revision", request: api.RevisionRepairRequest{}, result: api.RevisionRepairResult{}, identifiers: []string{"repository_resource_id"}},
 	{operation: "thread.create_and_start", request: api.ThreadCreateAndStartRequest{}, result: api.ThreadCreateAndStartResult{}, identifiers: []string{"pipeline_id"}},
 	{operation: "thread.ask", request: api.ThreadAskRequest{}, result: api.ThreadAskResult{}, enums: []enumProbe{{"assignment", `"role/owner"`}}},
 	{operation: "thread.reply", request: api.ThreadReplyRequest{}, result: api.ThreadReplyResult{}, identifiers: []string{"question_id"}},

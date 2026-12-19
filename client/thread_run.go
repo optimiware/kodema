@@ -17,6 +17,17 @@ func ThreadRestart(ctx context.Context, transport Transport, req api.ThreadResta
 	return threadRun[api.ThreadRestartRequest, api.ThreadRestartResult](ctx, transport, "thread.restart", req, &version, key)
 }
 
+func ThreadAdoptRevision(ctx context.Context, transport Transport, req api.RevisionRepairRequest, version uint64, key string) (api.RevisionRepairResult, error) {
+	if err := req.ValidateFor(api.OperationAdoptRevision); err != nil {
+		return api.RevisionRepairResult{}, err
+	}
+	return threadRun[api.RevisionRepairRequest, api.RevisionRepairResult](ctx, transport, api.OperationAdoptRevision, req, &version, key)
+}
+
+func ThreadResetRevision(ctx context.Context, transport Transport, req api.RevisionRepairRequest, version uint64, key string) (api.RevisionRepairResult, error) {
+	return threadRun[api.RevisionRepairRequest, api.RevisionRepairResult](ctx, transport, api.OperationResetRevision, req, &version, key)
+}
+
 func ThreadCreateAndStart(ctx context.Context, transport Transport, req api.ThreadCreateAndStartRequest, key string) (api.ThreadCreateAndStartResult, error) {
 	return threadRun[api.ThreadCreateAndStartRequest, api.ThreadCreateAndStartResult](ctx, transport, "thread.create_and_start", req, nil, key)
 }

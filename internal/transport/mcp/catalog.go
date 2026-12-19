@@ -80,6 +80,8 @@ var toolDescriptions = map[string]string{
 	"thread.select_pipeline":  "Select or update the pipeline and inputs bound to an open thread.",
 	"thread.start":            "Admit a thread execution using the expected lifecycle version. Omitting intent uses legacy selection. Never drop an unsupported intent or candidate guard to retry.",
 	"thread.restart":          "Atomically supersede the observed execution and queue a replacement. The reason is audit text, not an instruction.",
+	"thread.adopt_revision":   "Human only. Record an explicitly reviewed live work commit without granting approval or producer success.",
+	"thread.reset_revision":   "Human only. Preserve divergent work and rotate to an absent work ref at the recorded checkout.",
 	"thread.create_and_start": "Atomically create a thread and start its initial pipeline execution. Legacy selection requires pipeline_id. No expected lifecycle version.",
 	"thread.ask":              "Ask an assigned role or service question on a thread and pause execution.",
 	"thread.reply":            "Answer a waiting thread's outstanding question and queue a replacement execution.",

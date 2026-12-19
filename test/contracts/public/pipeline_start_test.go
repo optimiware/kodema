@@ -179,8 +179,8 @@ func TestPipelineStartVersionOnlyAppliesToStoredSelection(t *testing.T) {
 // schema names.
 func TestPipelineStartAlternateRouteInventory(t *testing.T) {
 	canonical := api.Routes()
-	if len(canonical) != 77 {
-		t.Fatalf("api.Routes() has %d rows; want the 77 canonical operations", len(canonical))
+	if len(canonical) != 79 {
+		t.Fatalf("api.Routes() has %d rows; want the 79 canonical operations", len(canonical))
 	}
 	route, ok := api.LookupRoute("pipeline.start")
 	if !ok {

@@ -616,6 +616,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	var coding *thread.CodingAdmission
 	if companion != nil {
 		coding = &thread.CodingAdmission{Reader: identityAdapter, Fences: taskAdapter,
+			RepairGit: admissionRefHeads.Coding, Repairs: taskAdapter,
 			Workspace: thread.GitWorkspace{Reader: admissionRefHeads.Coding}}
 	}
 	taskService, err := thread.NewService(thread.ServiceConfig{

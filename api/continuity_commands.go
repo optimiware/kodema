@@ -2,8 +2,7 @@ package api
 
 import "strings"
 
-// All mutations require an idempotency key. Repair names remain reserved
-// until their authorization and handlers are registered.
+// All mutations require an idempotency key.
 const (
 	OperationCodingDefaultsRead  = "project.coding_defaults.read"
 	OperationCodingDefaultsSet   = "project.coding_defaults.set"

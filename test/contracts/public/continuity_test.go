@@ -668,11 +668,11 @@ func TestContinuityPinDiscriminator(t *testing.T) {
 
 func TestContinuityClosedProjections(t *testing.T) {
 	for _, op := range []string{api.OperationAdoptRevision, api.OperationResetRevision} {
-		if _, ok := api.LookupRoute(op); ok {
-			t.Fatalf("unexpected route for %s", op)
+		if _, ok := api.LookupRoute(op); !ok {
+			t.Fatalf("missing route for %s", op)
 		}
-		if _, err := api.OperationInputSchema(op); err == nil {
-			t.Fatalf("unexpected MCP schema for %s", op)
+		if _, err := api.OperationInputSchema(op); err != nil {
+			t.Fatalf("missing MCP schema for %s", op)
 		}
 	}
 	for _, typ := range []string{api.EventCodingDefaultsSet, api.EventCodingDefaultsCleared, api.EventThreadWorkspaceBound, api.EventThreadRevisionPublished, api.EventThreadRevisionAdopted, api.EventThreadRevisionReset} {

@@ -40,6 +40,10 @@ type GitObservationRequest struct {
 	CheckoutCommit    string   `json:"checkout_commit,omitempty"`
 	RequireDescendant bool     `json:"require_descendant,omitempty"`
 	FenceReceives     bool     `json:"fence_receives,omitempty"`
+	// Repair requires human write access on both refs. With FenceReceives
+	// the worker must also confirm RecoveryRef is absent and creatable.
+	Repair      bool   `json:"repair,omitempty"`
+	RecoveryRef string `json:"recovery_ref,omitempty"`
 }
 
 func validGuardID(s string) bool {
@@ -48,6 +52,11 @@ func validGuardID(s string) bool {
 }
 
 func (r GitObservationRequest) Valid() bool {
+	if r.Repair && (r.Actor.Kind != "human" || r.BaseCommit == "" || r.RequireDescendant || r.TargetRef != "") ||
+		r.RecoveryRef != "" && (!r.Repair || r.RecoveryRef == r.Ref ||
+			!validGuardID(strings.TrimPrefix(r.RecoveryRef, "refs/heads/work/recovery.")) || !validWorkRef(r.RecoveryRef)) {
+		return false
+	}
 	if !r.GitRepository.Valid() || !validGuardID(r.GuardID) || !r.Actor.valid() || r.Roles == nil ||
 		!validWorkRef(r.Ref) || r.TargetRef != "" && !validTargetRef(r.TargetRef) {
 		return false
@@ -97,6 +106,7 @@ func (r GitObservationResult) Matches(q GitObservationRequest) bool {
 		r.Actor != q.Actor || r.Roles == nil || !slices.Equal(r.Roles, q.Roles) ||
 		r.Ref != q.Ref || r.TargetRef != q.TargetRef || r.CheckoutCommit != q.CheckoutCommit ||
 		r.BaseCommit != q.BaseCommit || r.FenceReceives != q.FenceReceives ||
+		r.Repair != q.Repair || r.RecoveryRef != q.RecoveryRef ||
 		r.RequireDescendant != q.RequireDescendant || !r.Retained ||
 		r.Descendant != q.RequireDescendant || r.Descendant && (!r.Found || r.Commit == q.CheckoutCommit) ||
 		r.Found != (r.Commit != "") || (q.TargetRef != "") != (r.TargetCommit != "") {

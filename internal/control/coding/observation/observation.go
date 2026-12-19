@@ -33,8 +33,11 @@ type Request struct {
 	Actor             identity.Principal
 	First             *FirstBinding // only before the first binding is persisted
 	ObserveTarget     bool
-	RequireDescendant bool // strict descent from the recorded checkout
-	FenceReceives     bool // hold through the decision; implicit for First
+	RequireDescendant bool   // strict descent from the recorded checkout
+	FenceReceives     bool   // hold through the decision; implicit for First
+	Repair            bool   // require live human write access
+	RecoveryRef       string // fresh on mutation; original result on replay
+	ReplayRef         string // previous ref from an authenticated repair receipt
 }
 
 type GitObservation struct {
