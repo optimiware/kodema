@@ -79,6 +79,9 @@ func runThreadPost(ctx context.Context, config Config, args []string, ports Port
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
+	if meta["mode"] == "implement" || meta["mode"] == "fix" {
+		return usage(ports.Err, "turns are read-only; use thread build <id> <instruction>")
+	}
 	req := api.ThreadPublishRequest{
 		ID:       strings.TrimSpace(idFlag),
 		Kind:     kind,
@@ -402,5 +405,22 @@ func renderThreadFrame(out io.Writer, frame api.ThreadFrame, expander *kvRefExpa
 			}
 			renderExpandedKVObject(out, obj)
 		}
+	}
+}
+
+func renderExplorePin(out io.Writer, t api.TurnView) {
+	if p := t.PinnedContext; p != nil && p.CodingRevision != nil {
+		fmt.Fprintf(out, "Explore\t%s checkout_commit=%s revision=%d\n", t.TurnID, p.CheckoutCommit, p.WorkRevision)
+	}
+}
+
+// Read-only turn pins come from the submitted Turn, never the current thread.
+func renderExploreTurns(ctx context.Context, ports Ports, out io.Writer, threadID string) {
+	turns, err := client.TurnList(ctx, ports.Client, api.TurnListRequest{ThreadID: threadID, Limit: 10})
+	if err != nil {
+		return
+	}
+	for _, turn := range turns.Turns {
+		renderExplorePin(out, turn)
 	}
 }

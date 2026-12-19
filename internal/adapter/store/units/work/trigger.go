@@ -11,6 +11,7 @@ import (
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
+	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/store"
@@ -371,6 +372,9 @@ func (adapter *Triggers) startSelected(ctx context.Context, unit trigger.StartUn
 		snapshot:        unit.Admission.Snapshot,
 		actions:         unit.Admission.Actions,
 		at:              unit.At,
+	}
+	if plan.threadID != "" {
+		plan.startedByKind = identity.KindService
 	}
 	writes, err := plan.writes()
 	if err != nil {
@@ -841,6 +845,7 @@ func (adapter *Triggers) FindOrOpenTopicThread(
 				"state":                  string(thread.StateOpen),
 				"next_admission_seq":     int64(0),
 				"plan_revision":          int64(0),
+				"work_revision":          int64(0),
 				"last_activity_at":       now,
 				"initiator_id":           string(initiator),
 				"title":                  title,

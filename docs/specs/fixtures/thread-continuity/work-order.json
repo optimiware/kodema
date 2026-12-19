@@ -1,0 +1,47 @@
+{
+  "version": 2,
+  "thread_id": "t1",
+  "parent_id": "parent",
+  "intent": "build",
+  "title": "Empty cart",
+  "description": "Handle empty carts.",
+  "metadata": {"priority": "normal"},
+  "repository_resource_id": "git-cart",
+  "repository_binding_version": 3,
+  "repository": "shop/cart",
+  "target_ref": "refs/heads/main",
+  "base_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "work_ref": "refs/heads/work/t1",
+  "work_revision": 1,
+  "work_commit": "1111111111111111111111111111111111111111",
+  "checkout_commit": "1111111111111111111111111111111111111111",
+  "work_ref_unborn": false,
+  "work_origin": "producer",
+  "work_actor": {"kind": "service", "id": "agent-a"},
+  "work_at": "2026-12-18T09:00:00Z",
+  "work_execution_id": "e1",
+  "work_action_name": "implement",
+  "plan_revision": 1,
+  "plan_ref": "kv:sha256:64879f7d6b960a01909762d911a32d4582c20010c5641ee90278b644a9e3b525",
+  "summary_ref": "kv:sha256:761b7ad8ad439b2855fcbb611331c646ef0870b0631247bba3f3025cb6df5a53",
+  "instruction": "Add the regression test — keep UTF-8.\n",
+  "handoff_answer": "Use the public API.",
+  "references": [
+    "kv:sha256:282bcbc3f0a34a8a4ac6f00c276fcf66cf3757a3332e83d92208e5079af46922",
+    "kv:sha256:1f5087db919ced5c123c7f507d3fcce818cb0cf6e77c2f95a8a35e951e03fdb9"
+  ],
+  "expected_base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "feedback": [
+    {
+      "work_commit": "1111111111111111111111111111111111111111",
+      "work_revision": 1,
+      "author": {"kind": "human", "id": "ruth"},
+      "execution_id": "review1",
+      "action_name": "review",
+      "at": "2026-12-18T09:15:00Z",
+      "decision": "revise",
+      "note": "Cover the empty cart.",
+      "references": ["kv:sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917"]
+    }
+  ]
+}

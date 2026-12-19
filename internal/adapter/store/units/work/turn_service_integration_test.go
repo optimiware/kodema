@@ -67,10 +67,10 @@ type turnTestEnv struct {
 func newTurnTestEnv(t *testing.T) *turnTestEnv {
 	t.Helper()
 	ctx := context.Background()
-	mem := memory.New()
 	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	clk := &fakeClock{now: now}
+	mem := memory.NewWithClock(clk.Now)
 	ids := &seqIDSource{}
 
 	// Seed tenant, project, memberships, services, and an open thread.
@@ -645,9 +645,9 @@ func TestTurnFollowupGatingInboxClaimAndTerminalRelease(t *testing.T) {
 
 func TestTurnPaginationReapAndPurgeBeyondFirstPage(t *testing.T) {
 	ctx := context.Background()
-	mem := memory.New()
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	clk := &fakeClock{now: now}
+	mem := memory.NewWithClock(clk.Now)
 	ids := &seqIDSource{}
 
 	scope1 := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}

@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
@@ -121,16 +122,9 @@ func (s State) Terminal() bool {
 	}
 }
 
-// PinnedContext captures immutable repository/ref/plan pointers resolved when
-// a turn is admitted or first claimed so reclaims observe identical inputs.
-type PinnedContext struct {
-	RepositoryResourceID string `json:"repository_resource_id,omitempty"`
-	Repository           string `json:"repository,omitempty"`
-	WorkRef              string `json:"work_ref,omitempty"`
-	WorkCommit           string `json:"work_commit,omitempty"`
-	PlanRef              string `json:"plan_ref,omitempty"`
-	PlanRevision         uint64 `json:"plan_revision,omitempty"`
-}
+// PinnedContext is fixed at submission on coding threads. Only legacy turns
+// may supplement missing fields at first claim.
+type PinnedContext = coding.Pin
 
 // ControlDirective is the latest server-authorized steer directive recorded on
 // an active turn.
@@ -147,6 +141,7 @@ type ControlDirective struct {
 type Result struct {
 	ReplyFrameID  string                  `json:"reply_frame_id,omitempty"`
 	PlanRef       string                  `json:"plan_ref,omitempty"`
+	PlanSelected  *bool                   `json:"plan_selected,omitempty"`
 	PlanRevision  uint64                  `json:"plan_revision,omitempty"`
 	SessionID     string                  `json:"session_id,omitempty"`
 	DurationMS    int64                   `json:"duration_ms,omitempty"`

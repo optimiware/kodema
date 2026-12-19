@@ -104,7 +104,8 @@ func (h *Harness) ExecutionCredential(ctx context.Context, executionID, actionNa
 	if row.WorkloadID == "" {
 		return "", fmt.Errorf("action %s/%s has no workload identity yet", executionID, actionName)
 	}
-	path := filepath.Join(h.runtimeRoot, row.WorkloadID, "kodema", "secrets", id.SecretTokenName)
+	// The Podman host mount source is separate from its /kodema/secrets destination.
+	path := filepath.Join(h.runtimeRoot, row.WorkloadID, "secrets", "data", id.SecretTokenName)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", fmt.Errorf("read materialized execution credential: %w", err)

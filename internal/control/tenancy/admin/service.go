@@ -38,7 +38,7 @@ type Config struct {
 	TenantCreate      TenantCreatePort
 	TenantKeyRotation TenantKeyRotationPort
 	ProjectCreate     ProjectCreatePort
-	ProjectUpdate     ProjectUpdatePort
+	ProjectUpdate     ProjectStore
 	MembershipGrant   MembershipGrantPort
 	MembershipRevoke  MembershipRevokePort
 	MembershipQuery   MembershipQueryPort
@@ -54,7 +54,7 @@ type Service struct {
 	tenantCreate      TenantCreatePort
 	tenantKeyRotation TenantKeyRotationPort
 	projectCreate     ProjectCreatePort
-	projectUpdate     ProjectUpdatePort
+	projectUpdate     ProjectStore
 	membershipGrant   MembershipGrantPort
 	membershipRevoke  MembershipRevokePort
 	membershipQuery   MembershipQueryPort

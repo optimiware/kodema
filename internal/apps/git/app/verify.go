@@ -30,6 +30,30 @@ type VerificationClient struct {
 }
 
 var _ git.VerificationClient = (*VerificationClient)(nil)
+var _ git.WorkRepositoryReader = (*VerificationClient)(nil)
+
+// WorkRepository only uses the Git service's own authorized read. A policy
+// edit moving an existing resource ID to another path cannot redirect a lease.
+func (verification *VerificationClient) WorkRepository(ctx context.Context, executionID string) (api.CodingPin, error) {
+	const op = "execution.inspect"
+	input, err := json.Marshal(api.ExecutionInspectRequest{ExecutionID: executionID})
+	if err != nil {
+		return api.CodingPin{}, err
+	}
+	result, err := verification.transport.Invoke(ctx, api.Invocation{Operation: op, Request: api.Request{Input: input}})
+	if err != nil {
+		return api.CodingPin{}, err
+	}
+	view, err := decodePublicResult[api.ExecutionInspectResult](result, op)
+	if err != nil {
+		return api.CodingPin{}, err
+	}
+	if view.ExecutionID != executionID || view.WorkOrder == nil || view.WorkOrder.Version != 2 ||
+		view.WorkOrder.Intent != api.IntentBuild || view.WorkOrder.Pin() == nil {
+		return api.CodingPin{}, git.ErrResourceMismatch
+	}
+	return *view.WorkOrder.Pin(), nil
+}
 
 // NewVerificationClient validates the boundary and returns the client.
 func NewVerificationClient(transport client.Transport) (*VerificationClient, error) {
@@ -37,6 +61,13 @@ func NewVerificationClient(transport client.Transport) (*VerificationClient, err
 		return nil, fmt.Errorf("verification client transport is missing")
 	}
 	return &VerificationClient{transport: transport}, nil
+}
+
+// VerifyWorkPath attaches service-only transport context, never a caller's
+// push option. The effect subject in the journal and report remains unchanged.
+func (verification *VerificationClient) VerifyWorkPath(ctx context.Context, request api.VerifyRequest, path string) (api.VerifyResponse, error) {
+	request.Subject.Fields = append(request.Subject.Fields, api.SubjectField{Name: "work_repository", Kind: "string", Value: path})
+	return verification.Verify(ctx, request)
 }
 
 // Verify performs one public actor verification.

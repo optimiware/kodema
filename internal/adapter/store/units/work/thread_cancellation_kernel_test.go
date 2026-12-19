@@ -970,8 +970,8 @@ func TestTaskCancellationReplayReturnsOriginal(t *testing.T) {
 		if !second.Replayed || second.LifecycleVersion != first.LifecycleVersion {
 			t.Fatalf("replayed result = %+v; want the original with Replayed", second)
 		}
-		if unit := env.ports.lastAsk(); unit.Commit != nil {
-			t.Fatalf("the replay unit carries a commit: %+v", unit.Commit)
+		if len(env.ports.asks) != 1 {
+			t.Fatalf("receipt replay rebuilt a cancellation: %d ask units", len(env.ports.asks))
 		}
 		afterEvents := env.fixture.commitCounts(t, env.scope)
 		if afterEvents != beforeEvents {

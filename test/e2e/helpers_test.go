@@ -75,7 +75,7 @@ func startLive(t *testing.T) *live {
 	}
 	writer.Secrets = append(config.PersonaSecrets(), config.Token)
 	tokens := map[harness.Persona]harness.Secret{harness.PersonaAdmin: config.Token}
-	for _, persona := range harness.Personas {
+	for persona := range config.PersonaTokenFiles {
 		if secret, ok := config.PersonaToken(persona); ok {
 			tokens[persona] = secret
 		}

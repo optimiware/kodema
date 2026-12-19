@@ -5,6 +5,7 @@ package postgrescomponent
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,10 +13,16 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	storepg "github.com/optimiware/kodema/internal/adapter/store/postgres"
+	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
+	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
+	"github.com/optimiware/kodema/internal/adapter/store/units/work"
 	"github.com/optimiware/kodema/internal/control/gateway"
+	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
+	"github.com/optimiware/kodema/test/support/continuity"
 	pgtest "github.com/optimiware/kodema/test/support/infrastructure/postgres"
 )
 
@@ -102,7 +109,7 @@ func TestMigrations0013And0014UpgradePartialUniquesAndRLSOnPostgreSQL(t *testing
 	// 2. Incrementally upgrade through the entire append-only suffix.
 	upgraded, err := runner.Apply(ctx, 0)
 	if err != nil {
-		t.Fatalf("apply incremental 0013..0015: %v", err)
+		t.Fatalf("apply incremental migrations after 0012: %v", err)
 	}
 	suffix := storepg.Migrations()[12:]
 	if len(upgraded) != len(suffix) ||
@@ -118,7 +125,7 @@ func TestMigrations0013And0014UpgradePartialUniquesAndRLSOnPostgreSQL(t *testing
 	}
 	again, err := runner.Apply(ctx, 0)
 	if err != nil || len(again) != 0 {
-		t.Fatalf("re-run after 0015 = %d (err=%v); want 0", len(again), err)
+		t.Fatalf("re-run after upgrade = %d (err=%v); want 0", len(again), err)
 	}
 
 	// Verify migration 0015 backfills writer_execution_id for active writers (not writes_work_ref:false readers)
@@ -312,6 +319,406 @@ func TestMigrations0013And0014UpgradePartialUniquesAndRLSOnPostgreSQL(t *testing
 		"budget_basis": pgtest.NullValue,
 		"created_at":   now, "updated_at": now,
 	})
+}
+
+func TestCodingContinuityPostgreSQL(t *testing.T) {
+	shard := migratedShard(t)
+	runtime := shard.Runtime(4)
+	defer runtime.Close()
+	pgtest.RequireNonOwnerSession(t, t.Context(), runtime, "kodema_runtime")
+	continuity.Run(t, storepg.New(runtime))
+}
+
+func TestCodingDefaultsPostgreSQL(t *testing.T) {
+	shard := migratedShard(t)
+	runtime := shard.Runtime(4)
+	defer runtime.Close()
+	pgtest.RequireNonOwnerSession(t, t.Context(), runtime, "kodema_runtime")
+	continuity.RunDefaults(t, storepg.New(runtime))
+}
+
+func TestThreadRunIntentPostgreSQL(t *testing.T) {
+	shard := migratedShard(t)
+	runtime := shard.Runtime(4)
+	defer runtime.Close()
+	pgtest.RequireNonOwnerSession(t, t.Context(), runtime, "kodema_runtime")
+	continuity.RunIntent(t, storepg.New(runtime))
+}
+
+// An ordinary writer holds membership before its receipt FK asks for KEY
+// SHARE on the project. A defaults write or a first Build must be able to
+// wait for membership without blocking that FK and forming a deadlock.
+func TestCodingDefaultsMembershipRacePostgreSQL(t *testing.T) {
+	shard := migratedShard(t)
+	runtime := shard.Runtime(4)
+	defer runtime.Close()
+	ctx := t.Context()
+	pgtest.RequireNonOwnerSession(t, ctx, runtime, "kodema_runtime")
+	db := storepg.New(runtime)
+	for _, name := range []string{"defaults", "sole", "named"} {
+		t.Run(name, func(t *testing.T) {
+			scope := pgtest.Scope("tenant-"+name, "shop-"+name)
+			shard.SeedScope(ctx, string(scope.TenantID), string(scope.ProjectID))
+			shard.SeedMembership(ctx, scope, "member-"+name, "alice", 1, "admin")
+			shard.SeedService(ctx, scope, "git-"+name, "git", "viewer")
+			shard.SeedResource(ctx, scope, "repo-"+name)
+			shard.SeedBinding(ctx, scope, "binding-"+name, "repo-"+name, "git-"+name)
+			member := store.Lock{Table: "memberships", IDs: []string{"member-" + name}, ExpectVersion: 1}
+			ordinary, err := db.Begin(ctx, scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ordinary.Rollback(ctx)
+			if err := storepg.LockRows(ctx, ordinary, scope, []store.Lock{member}); err != nil {
+				t.Fatal(err)
+			}
+			u := store.Unit{Locks: []store.Lock{member}}
+			if err := u.ReplaceCodingDefaults(scope.ProjectID, 1, nil); err != nil {
+				t.Fatal(err)
+			}
+			if name != "defaults" {
+				parent := store.Lock{Table: "projects", IDs: []string{string(scope.ProjectID)}, ExpectBindingCount: 1}
+				if name == "named" {
+					parent.Table, parent.IDs = "resources", []string{"repo-" + name}
+				}
+				u.Locks = append(u.Locks, parent)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := db.Execute(ctx, scope, u)
+				done <- err
+			}()
+			waitForBlockedMembershipWriter(t, shard)
+			_, err = ordinary.Exec(ctx, store.Statement{
+				SQL: `INSERT INTO receipts (id,tenant_id,project_id,principal_id,operation,caller_key,content_sha256,result,completed_at,created_at)
+					VALUES ($1,$2,$3,'alice','thread.comment','key',$4,$5,now(),now())`,
+				Args: []any{"receipt-" + name, string(scope.TenantID), string(scope.ProjectID), make([]byte, 32), []byte(`{}`)},
+			})
+			if err != nil {
+				t.Fatalf("ordinary writer could not acquire project FK: %v", err)
+			}
+			if err := ordinary.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("concurrent defaults unit: %v", err)
+			}
+		})
+	}
+}
+
+// TestCodingDefaultsBindingRacePostgreSQL proves that the FK parent guard
+// serializes selection against a registration that was not in the scan. Use
+// separate runtime sessions and observe the lock wait before choosing a winner.
+func TestCodingDefaultsBindingRacePostgreSQL(t *testing.T) {
+	shard := migratedShard(t)
+	runtime := shard.Runtime(4)
+	defer runtime.Close()
+	ctx := t.Context()
+	pgtest.RequireNonOwnerSession(t, ctx, runtime, "kodema_runtime")
+	db := storepg.New(runtime)
+	for _, parent := range []string{"projects", "resources"} {
+		for _, selectionFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/selection-first=%t", parent, selectionFirst), func(t *testing.T) {
+				key := fmt.Sprintf("%s-%t", parent, selectionFirst)
+				scope := pgtest.Scope("tenant-"+key, "shop-"+key)
+				shard.SeedScope(ctx, string(scope.TenantID), string(scope.ProjectID))
+				shard.SeedResource(ctx, scope, "git-"+key)
+				shard.SeedService(ctx, scope, "first-"+key, "first", "viewer")
+				shard.SeedService(ctx, scope, "second-"+key, "second", "viewer")
+				shard.SeedBinding(ctx, scope, "old-"+key, "git-"+key, "first-"+key)
+				parentID := string(scope.ProjectID)
+				if parent == "resources" {
+					parentID = "git-" + key
+				}
+				locks := []store.Lock{
+					{Table: parent, IDs: []string{parentID}, ExpectBindingCount: 1},
+					{Table: "resource_bindings", IDs: []string{"old-" + key}, ExpectVersion: 1},
+				}
+				insert := store.Statement{
+					SQL: `INSERT INTO resource_bindings (id,tenant_id,project_id,resource_id,service_id,origins,operations,reportable_events,metadata,version,created_at)
+						VALUES ($1,$2,$3,$4,$5,'[]','["git.read","git.ref.update"]','["git.ref.updated"]','{"repository":"shop/web"}',1,now())`,
+					Args: []any{"new-" + key, string(scope.TenantID), string(scope.ProjectID), "git-" + key, "second-" + key},
+				}
+				first, err := db.BeginReadCommitted(ctx, scope)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer first.Rollback(ctx)
+				if selectionFirst {
+					err = storepg.LockRows(ctx, first, scope, locks)
+				} else {
+					_, err = first.Exec(ctx, insert)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				done := make(chan error, 1)
+				go func() {
+					if !selectionFirst {
+						_, err := db.Execute(ctx, scope, store.Unit{Locks: locks})
+						done <- err
+						return
+					}
+					tx, err := db.Begin(ctx, scope)
+					if err == nil {
+						defer tx.Rollback(ctx)
+						if _, err = tx.Exec(ctx, insert); err == nil {
+							err = tx.Commit(ctx)
+						}
+					}
+					done <- err
+				}()
+				barrier, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				for {
+					waiting, err := pgtest.ScalarInt(barrier, shard.Admin(), `SELECT count(*) FROM pg_stat_activity
+						WHERE datname = current_database() AND wait_event_type = 'Lock' AND state = 'active'
+						AND (query LIKE 'INSERT INTO resource_bindings %' OR query LIKE 'SELECT id FROM % FOR UPDATE')`)
+					if err != nil {
+						t.Fatalf("registration did not serialize on %s: %v", parent, err)
+					}
+					if waiting == 1 {
+						break
+					}
+					select {
+					case early := <-done:
+						t.Fatalf("second transaction completed without waiting: %v", early)
+					default:
+					}
+				}
+				if err := first.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				err = <-done
+				if selectionFirst {
+					if err != nil {
+						t.Fatal(err)
+					}
+				} else if class, _ := fault.ClassOf(err); class != fault.VersionConflict {
+					t.Fatalf("guard did not observe the new binding after waiting: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestCodingBindingIdentityPostgreSQL(t *testing.T) {
+	shard := migratedShard(t)
+	runtime := shard.Runtime(4)
+	defer runtime.Close()
+	pgtest.RequireNonOwnerSession(t, t.Context(), runtime, "kodema_runtime")
+	continuity.RunBindingIdentity(t, storepg.New(runtime))
+}
+
+func TestMigration0021ThreadContinuityUpgrade(t *testing.T) {
+	ctx := t.Context()
+	shard := pgtest.Start(t)
+	runner := pgtest.NewMigrationRunner(shard)
+	if applied, err := runner.Apply(ctx, 20); err != nil || len(applied) != 20 || applied[19].Name != "0020_verified_request.sql" {
+		t.Fatalf("apply through 0020: %v %v", applied, err)
+	}
+	shard.SeedScope(ctx, "north", "shop")
+	scope := pgtest.Scope("north", "shop")
+	sql := func(query string, args ...any) {
+		t.Helper()
+		if _, err := pgtest.ExecSQL(ctx, shard.Admin(), query, args...); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	states := map[string]string{"unbound": "open", "partial": "open", "topic": "open", "waiting": "waiting", "writer": "open", "closed": "settled"}
+	for key, state := range states {
+		shard.SeedTask(ctx, scope, key, state, 7, "old")
+	}
+	sql(`UPDATE threads SET metadata = jsonb_build_object('work_commit', repeat('1',40)), inputs = '{"repository":"shop/legacy"}'`)
+	sql(`UPDATE threads SET repository_resource_id='repo', plan_revision=2, plan_ref='opaque-plan', summary_ref='old-summary' WHERE id='partial'`)
+	sql(`UPDATE threads SET repository_resource_id='repo', work_ref='refs/heads/feature', topic_kind='git.change', topic_key='feature' WHERE id='topic'`)
+	sql(`UPDATE threads SET question_id='q', question_body='why?', question_version=1, question_asked_by='alice', question_at=$1,
+		question_assignment='{"kind":"role","role":"reviewer"}', question_selection='{"pipeline_id":"old","initiator":"alice","inputs":{"suite":"unit"},"completes_thread":false}' WHERE id='waiting'`, pgtest.FixtureTime)
+	sql(`UPDATE threads SET settled_at=$1, settled_reason='idle' WHERE id='closed'`, pgtest.FixtureTime)
+	shard.SeedExecution(ctx, scope, "active", "running", 2, "writer", "old")
+	sql(`UPDATE threads SET writer_execution_id='active', current_execution_id='active', execution_history='["active"]' WHERE id='writer'`)
+	shard.SeedExecution(ctx, scope, "latest", "succeeded", 4, "unbound", "old")
+	shard.SeedActionNamed(ctx, scope, "legacy-action", "latest", "run", 0, "succeeded", 2)
+	sql(`UPDATE threads SET current_execution_id='latest', execution_history='["latest"]' WHERE id='unbound'`)
+	action, _ := runningContainerSeed(t)
+	snap, err := pipeline.NewSnapshot(pipeline.SnapshotInput{YAML: []byte("actions: []\n"), ThreadID: "unbound",
+		WorkOrder: &pipeline.WorkOrder{WorkCommit: strings.Repeat("2", 40), WorkRef: "refs/heads/legacy"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	document, err := snapshotdoc.Encode(snapshotdoc.Admitted{Snapshot: snap, Actions: []pipeline.AdmittedAction{action}, PipelineID: "old", PipelineVersion: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql(`UPDATE executions SET snapshot=$1, yaml_sha256=$2 WHERE id='latest'`, document, snap.YAMLSHA256[:])
+	before := fullRow(ctx, t, shard, "executions", "latest")
+	if applied, err := runner.Apply(ctx, 0); err != nil || len(applied) != len(storepg.Migrations())-20 || applied[0].Name != "0021_thread_continuity.sql" {
+		t.Fatalf("upgrade 0020: %v %v", applied, err)
+	}
+	if again, err := runner.Apply(ctx, 0); err != nil || len(again) != 0 {
+		t.Fatalf("upgrade replay: %v %v", again, err)
+	}
+	if failures := schemaFailures(ctx, t, shard, loadSchemaVector(t)); len(failures) != 0 {
+		t.Fatalf("upgraded schema differs from fresh contract: %v", failures)
+	}
+	runtime := shard.Runtime(3)
+	defer runtime.Close()
+	db := storepg.New(runtime)
+	tasks, err := work.NewTask(db, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := db.Read(ctx, scope, "projects", "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := readers.ProjectFromRow(project); err != nil || p.CodingDefaults != nil || p.CodingDefaultsVersion != 1 {
+		t.Fatalf("legacy project: %+v %v", p, err)
+	}
+	for key, state := range states {
+		v, err := tasks.Get(ctx, scope, id.ThreadID(key))
+		if err != nil || string(v.State) != state || v.LifecycleVersion != 7 || v.SelectedPipeline != "old" ||
+			v.WorkRevision != 0 || v.WorkCommit != "" || v.CheckoutCommit() != "" || v.BaseCommit != "" || v.WorkActor != nil ||
+			v.Metadata["work_commit"] != strings.Repeat("1", 40) || v.Inputs["repository"] != "shop/legacy" {
+			t.Fatalf("legacy %s: %+v %v", key, v, err)
+		}
+		switch key {
+		case "partial":
+			if v.RepositoryResourceID != "repo" || v.PlanRevision != 2 || v.PlanRef != "opaque-plan" || v.SummaryRef != "old-summary" {
+				t.Fatalf("lost partial data: %+v", v)
+			}
+		case "topic":
+			if v.WorkRef != "refs/heads/feature" || v.TopicKey != "feature" {
+				t.Fatalf("lost topic: %+v", v)
+			}
+		case "waiting":
+			if v.Question == nil || v.Question.ID != "q" || v.Question.Selection == nil || v.Question.Selection.PipelineID != "old" ||
+				v.Question.Selection.Inputs["suite"] != "unit" || v.Question.Selection.CompletesThread == nil || *v.Question.Selection.CompletesThread {
+				t.Fatalf("lost handoff: %+v", v.Question)
+			}
+		case "writer":
+			if v.WriterExecutionID != "active" || v.CurrentExecution != "active" || len(v.ExecutionHistory) != 1 || v.ExecutionHistory[0] != "active" {
+				t.Fatalf("lost writer: %+v", v)
+			}
+		case "closed":
+			if v.SettledAt == nil || !v.SettledAt.Equal(pgtest.FixtureTime) || v.SettledReason != "idle" {
+				t.Fatalf("lost settlement: %+v", v)
+			}
+		}
+	}
+	history, err := tasks.History(ctx, scope, "unbound", thread.HistoryQuery{})
+	after, readErr := pgtest.ScalarString(ctx, shard.Admin(), `SELECT (to_jsonb(r)-'work_child_id')::text FROM executions r WHERE id='latest' AND work_child_id IS NULL`)
+	if err != nil || len(history.Entries) != 1 || history.Entries[0].ExecutionID != "latest" || readErr != nil || after != before {
+		t.Fatalf("legacy execution history: %+v %v", history, err)
+	}
+	row, err := db.Read(ctx, scope, "executions", "latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted, err := snapshotdoc.Decode(row.Values["snapshot"].([]byte))
+	if err != nil || admitted.Snapshot.WorkOrder == nil || admitted.Snapshot.WorkOrder.WorkCommit != strings.Repeat("2", 40) {
+		t.Fatalf("legacy snapshot no longer readable: %+v %v", admitted, err)
+	}
+}
+
+// Pre-upgrade approved verifications must never become managed receive proof.
+func TestMigration0022ManagedReceiveUpgrade(t *testing.T) {
+	ctx := t.Context()
+	shard := pgtest.Start(t)
+	runner := pgtest.NewMigrationRunner(shard)
+	if applied, err := runner.Apply(ctx, 21); err != nil || len(applied) != 21 {
+		t.Fatalf("apply through 0021: %v %v", applied, err)
+	}
+	scope := seedVerifiedBinding(ctx, t, shard)
+	shard.SeedReceipt(ctx, scope, "receipt", "principal-1", "thread.start", "start", "legacy", `{"execution_id":"legacy"}`)
+	before := fullRow(ctx, t, shard, "verifications", "verification-1")
+	receipt := fullRow(ctx, t, shard, "receipts", "receipt")
+	if applied, err := runner.Apply(ctx, 22); err != nil || len(applied) != 1 || applied[0].Name != "0022_managed_receive.sql" {
+		t.Fatalf("upgrade from 0021: %v %v", applied, err)
+	}
+	if again, err := runner.Apply(ctx, 22); err != nil || len(again) != 0 {
+		t.Fatalf("0022 replay: %v %v", again, err)
+	}
+	after, err := pgtest.ScalarString(ctx, shard.Admin(), `SELECT
+		(to_jsonb(v)-'actor_kind'-'work_parent_id'-'work_push'-'work_source_id'-'work_event_id')::text
+		FROM verifications v WHERE id='verification-1' AND actor_kind IS NULL AND work_parent_id IS NULL
+		AND work_push IS NULL AND work_source_id IS NULL AND work_event_id IS NULL`)
+	if err != nil || before != after || receipt != fullRow(ctx, t, shard, "receipts", "receipt") {
+		t.Fatalf("0022 changed historical verification or receipt: %v", err)
+	}
+	_, err = pgtest.ExecSQL(ctx, shard.Admin(), `UPDATE verifications SET work_source_id='source', work_event_id='event' WHERE id='verification-1'`)
+	if pgErr := pgtest.RequireSQLState(t, err, "23514", "report without verified attempt"); pgErr.ConstraintName != "verifications_work_pair" {
+		t.Fatalf("unexpected managed report constraint %q", pgErr.ConstraintName)
+	}
+}
+
+// Exercise the SQL constraints directly, bypassing the Go builders.
+func TestMigration0021CodingConstraints(t *testing.T) {
+	ctx := t.Context()
+	shard := migratedShard(t)
+	shard.SeedScope(ctx, "north", "shop")
+	scope := pgtest.Scope("north", "shop")
+	shard.SeedTask(ctx, scope, "t1", "open", 1, "")
+	shard.SeedTask(ctx, scope, "t2", "open", 1, "")
+	shard.SeedExecution(ctx, scope, "other", "succeeded", 1, "t2", "")
+	shard.SeedAction(ctx, scope, "a", "other", 0, "succeeded", 1)
+	refuse := func(sql, code string) {
+		t.Helper()
+		_, err := pgtest.ExecSQL(ctx, shard.Admin(), sql)
+		pgtest.RequireSQLState(t, err, code, sql)
+	}
+	refuse(`UPDATE projects SET default_target_ref='refs/heads/main'`, "23514")
+	refuse(`UPDATE projects SET default_coding_pipeline_id='p', default_target_ref='refs/heads/work/x'`, "23514")
+	refuse(`UPDATE projects SET coding_defaults_version=0`, "23514")
+	refuse(`UPDATE threads SET work_commit=repeat('1',40)`, "23514")
+	refuse(`UPDATE threads SET base_commit=repeat('a',40)`, "23514")
+	bind := `UPDATE threads SET repository_resource_id='git-shop', repository='shop/cart', repository_binding_version=1, target_ref='refs/heads/main',
+		repository_binding_id='binding-shop', repository_binding_sha256=decode(repeat('ab',32),'hex'),
+		base_commit=repeat('a',64), work_ref='refs/heads/work/t1', work_ref_unborn=true WHERE id='t1'`
+	for _, reserved := range []string{"admin", "git-admin"} {
+		refuse(`UPDATE projects SET default_coding_pipeline_id='p', default_repository_resource_id='`+reserved+`'`, "23514")
+		refuse(strings.Replace(bind, "git-shop", reserved, 1), "23514")
+	}
+	// Try each invalid value on a genuinely unbound row. Assert the named
+	// CHECK, not just the SQLSTATE also emitted by the immutability trigger.
+	for _, bad := range [][2]string{
+		{"'shop/cart'", "'shop/.git/cart'"}, {"'shop/cart'", "'https://repo'"}, {"'shop/cart'", "'admin/x'"},
+		{"'refs/heads/main'", "'main'"}, {"'refs/heads/main'", "'refs/heads/x.lock/y'"},
+		{"'refs/heads/main'", "'refs/heads/main..bad'"}, {"'refs/heads/main'", "'refs/heads/work/t1'"},
+		{"'refs/heads/work/t1'", "'refs/heads/work/t2'"}, {"'refs/heads/work/t1'", "'refs/tags/t1'"},
+		{"repeat('a',64)", "repeat('0',64)"}, {"repeat('a',64)", "repeat('0',40)"},
+		{"repeat('a',64)", "repeat('A',40)"}, {"repeat('a',64)", "repeat('a',41)"},
+		{"'binding-shop'", "NULL"}, {"'binding-shop'", "'not/an/id'"}, {"repeat('ab',32)", "repeat('ab',31)"},
+		{"decode(repeat('ab',32),'hex')", "NULL"}, {"repository_binding_version=1", "repository_binding_version=NULL"},
+	} {
+		query := strings.Replace(bind, bad[0], bad[1], 1)
+		_, err := pgtest.ExecSQL(ctx, shard.Admin(), query)
+		if pgErr := pgtest.RequireSQLState(t, err, "23514", query); pgErr.ConstraintName != "threads_coding_binding" {
+			t.Fatalf("%s violated %q, want threads_coding_binding", query, pgErr.ConstraintName)
+		}
+	}
+	if _, err := pgtest.ExecSQL(ctx, shard.Admin(), bind); err != nil {
+		t.Fatal(err)
+	}
+	for _, delta := range []string{
+		`work_revision=-1`, `work_revision=1`, `plan_revision=-1`, `work_ref_unborn=false`, `repository_binding_version=NULL`,
+		`base_commit=repeat('b',64)`, `target_ref='refs/heads/other'`, `repository='another/path'`, `repository_binding_version=2`,
+		`repository_binding_id='another'`, `repository_binding_sha256=decode(repeat('cd',32),'hex')`,
+		`summary_ref='old'`, `work_actor_id='forged'`, `work_execution_id='other'`,
+	} {
+		refuse(`UPDATE threads SET `+delta+` WHERE id='t1'`, "23514")
+	}
+	pub := `UPDATE threads SET work_revision=1, work_commit=repeat('1',64), work_ref_unborn=false, work_at=now(), `
+	refuse(pub+`work_origin='producer', work_actor_kind='execution', work_actor_id='other', work_execution_id='other', work_action_name='build' WHERE id='t1'`, "23503")
+	refuse(pub+`work_origin='adoption', work_actor_kind='service', work_actor_id='bot' WHERE id='t1'`, "23514")
+	refuse(pub+`work_origin='adoption', work_actor_kind='human', work_actor_id='bob', summary_ref='kv:sha256:'||repeat('a',64) WHERE id='t1'`, "23514")
+	if _, err := pgtest.ExecSQL(ctx, shard.Admin(), pub+`work_origin='adoption', work_actor_kind='human', work_actor_id='bob' WHERE id='t1'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, delta := range []string{`work_commit=NULL`, `work_commit=repeat('a',40)`, `work_commit=repeat('0',64)`, `work_revision=9007199254740992`, `work_origin=NULL`, `work_actor_id=NULL`} {
+		refuse(`UPDATE threads SET `+delta+` WHERE id='t1'`, "23514")
+	}
 }
 
 // TestAtomicBudgetReservationConcurrencyOnPostgreSQL proves two independent

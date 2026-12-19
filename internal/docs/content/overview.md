@@ -24,7 +24,7 @@ You do not need Kubernetes or local app builds to deliver software with Kodema:
    ```
    Workload containers and agentic services call Kodema's LLM proxy (`/llm/<provider>/*`) and never hold raw provider API keys.
 4. **Drive delivery via the CLI agent/pipeline loop or a connected MCP harness:**
-   - **Local agent CLI & pipelines:** Start a local worktree agent with `kodema agent up --kind opencode --model <provider/model>` (or `--kind claude|codex|pi`), create a task (`kodema thread create`), iterate with `kodema thread prompt <task-id> "..." --mode implement` or `kodema thread chat <task-id>`, and review/merge branches with built-in templates (`kodema pipeline templates`, `kodema/review-gate@v1`, `kodema/merge-main@v1`, `kodema inbox`, `kodema approve`).
+   - **Local agent CLI & pipelines:** Start a local worktree agent with `kodema agent up --kind opencode --model <provider/model>` (or `--kind claude|codex|pi`), create a task (`kodema thread create`), iterate with `kodema thread build <task-id> "..."` (configure a coding pipeline first) or `kodema thread chat <task-id>`, and review/merge branches with built-in templates (`kodema pipeline templates`, `kodema/review-gate@v1`, `kodema/merge-main@v1`, `kodema inbox`, `kodema approve`).
    - **Connected user harness (MCP PM & Orchestrator mode):** Install MCP and embedded docs/skills:
      ```sh
      kodema mcp install claude              # or codex, opencode, cursor (--print to preview)

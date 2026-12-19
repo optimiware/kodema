@@ -78,6 +78,7 @@ const (
 	InputEngineerTokenFile Input = "Q01_ENGINEER_TOKEN_FILE"
 	InputReviewerTokenFile Input = "Q01_REVIEWER_TOKEN_FILE"
 	InputOperatorTokenFile Input = "Q01_OPERATOR_TOKEN_FILE"
+	InputBobTokenFile      Input = "Q01_BOB_TOKEN_FILE"
 )
 
 // Persona is one configured installation human identity.
@@ -88,10 +89,15 @@ const (
 	PersonaEngineer Persona = "engineer"
 	PersonaReviewer Persona = "reviewer"
 	PersonaOperator Persona = "operator"
+	PersonaBob      Persona = "bob"
 )
 
 // Personas lists the four smoke personas in declaration order.
 var Personas = []Persona{PersonaAdmin, PersonaEngineer, PersonaReviewer, PersonaOperator}
+
+// Bob is optional. Include him in credential loading and evidence redaction,
+// without making a fifth identity mandatory for portable installations.
+var credentialPersonas = append(slices.Clone(Personas), PersonaBob)
 
 // TokenFileInput returns the environment input that names one persona's
 // private credential file.
@@ -105,6 +111,8 @@ func (persona Persona) TokenFileInput() Input {
 		return InputReviewerTokenFile
 	case PersonaOperator:
 		return InputOperatorTokenFile
+	case PersonaBob:
+		return InputBobTokenFile
 	default:
 		return ""
 	}
@@ -136,6 +144,7 @@ var Inputs = []Input{
 	InputEngineerTokenFile,
 	InputReviewerTokenFile,
 	InputOperatorTokenFile,
+	InputBobTokenFile,
 }
 
 // RequireStageEnv makes an unconfigured live test fail instead of skip. It is
@@ -318,8 +327,8 @@ func (config Config) brokerTokenFile() string {
 
 // PersonaSecrets returns every loaded persona credential in declaration order.
 func (config Config) PersonaSecrets() []Secret {
-	secrets := make([]Secret, 0, len(Personas))
-	for _, persona := range Personas {
+	secrets := make([]Secret, 0, len(credentialPersonas))
+	for _, persona := range credentialPersonas {
 		if secret, ok := config.PersonaToken(persona); ok {
 			secrets = append(secrets, secret)
 		}
@@ -476,7 +485,7 @@ func LoadConfig(read func(string) string) (Config, error) {
 		config.NATSTokenFile = normalized
 	}
 
-	for _, persona := range Personas {
+	for _, persona := range credentialPersonas {
 		input := persona.TokenFileInput()
 		if raw := strings.TrimSpace(read(string(input))); raw != "" {
 			config.PersonaTokenFiles[persona] = filepath.Clean(raw)
@@ -494,7 +503,7 @@ func LoadConfig(read func(string) string) (Config, error) {
 		config.Token = Secret(tokenValue)
 	}
 
-	for _, persona := range Personas {
+	for _, persona := range credentialPersonas {
 		path := config.PersonaTokenFiles[persona]
 		if path == "" {
 			continue
@@ -613,6 +622,8 @@ func (config Config) input(input Input) string {
 		return config.PersonaTokenFiles[PersonaReviewer]
 	case InputOperatorTokenFile:
 		return config.PersonaTokenFiles[PersonaOperator]
+	case InputBobTokenFile:
+		return config.PersonaTokenFiles[PersonaBob]
 	default:
 		return ""
 	}
@@ -644,6 +655,9 @@ func (config Config) installationMissing(includeGit bool) MissingInputs {
 		InputWorkloadCAFile,
 		InputExternalHarnessImage,
 	)
+	if _, declared := config.Installation.OAuth.Personas[string(PersonaBob)]; declared && config.PersonaTokenFiles[PersonaBob] == "" {
+		missing = append(missing, InputBobTokenFile)
+	}
 	if config.Image == "" || config.ImageDigest() == "" {
 		missing = append(missing, Input("image digest (Q01_IMAGE or images.tools)"))
 	}

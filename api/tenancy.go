@@ -420,9 +420,11 @@ func (request ProjectListRequest) Validate() error {
 
 // ProjectView is one project observation in project.list.
 type ProjectView struct {
-	ProjectID string `json:"project_id"`
-	Name      string `json:"name"`
-	Version   uint64 `json:"version" schema:"version"`
+	CodingDefaultsVersion uint64          `json:"coding_defaults_version,omitempty" schema:"coding_version"`
+	CodingDefaults        *CodingDefaults `json:"coding_defaults,omitempty"`
+	ProjectID             string          `json:"project_id"`
+	Name                  string          `json:"name"`
+	Version               uint64          `json:"version" schema:"version"`
 }
 
 // Validate checks the project identity, non-empty name and version.
@@ -435,6 +437,9 @@ func (view ProjectView) Validate() error {
 	}
 	if view.Version == 0 {
 		return invalid("project version must be positive")
+	}
+	if view.CodingDefaults != nil || view.CodingDefaultsVersion != 0 {
+		return (CodingDefaultsResult{ProjectID: view.ProjectID, CodingDefaultsVersion: view.CodingDefaultsVersion, CodingDefaults: view.CodingDefaults}).Validate()
 	}
 	return nil
 }

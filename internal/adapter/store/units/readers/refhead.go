@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/optimiware/kodema/internal/control/coding/observation"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/request"
@@ -209,6 +210,9 @@ type LiveRefHeadQuery interface {
 // strict tenant + project scoping and never falls back to potentially stale
 // events when a live Git companion reports a ref is unborn or deleted.
 type AdmissionRefHeadResolver struct {
+	// Coding has no event-backed implementation. Never use ResolveRefHead
+	// for continuity, even if the companion is unavailable.
+	Coding   observation.Reader
 	scanner  store.Scanner
 	refHeads *RefHeadReader
 	live     LiveRefHeadQuery

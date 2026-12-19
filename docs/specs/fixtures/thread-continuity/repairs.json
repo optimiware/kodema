@@ -1,0 +1,69 @@
+{
+  "given": {
+    "schedule": "From journey e3: Git applied C2, but container failed before SQL promotion. All writers stopped, no pending receive. Bob still has project and repository grants.",
+    "thread_id": "t1", "state": "open", "lifecycle_version": 8,
+    "work_ref": "refs/heads/work/t1", "work_ref_unborn": false,
+    "work_commit": "1111111111111111111111111111111111111111", "work_revision": 1,
+    "live": "2222222222222222222222222222222222222222"
+  },
+  "cases": [
+    {
+      "operation": "thread.start",
+      "request": {"idempotency_key": "inspect", "expected_version": 8, "input": {"thread_id": "t1", "intent": "stage", "pipeline_id": "verify"}},
+      "expect": {"checkout_commit": "1111111111111111111111111111111111111111", "work_revision": 1}
+    },
+    {
+      "operation": "thread.start",
+      "request": {"idempotency_key": "resume", "expected_version": 8, "input": {"thread_id": "t1", "intent": "build", "instruction": "Continue."}},
+      "error": {"code": "revision_drift", "message": "Work ref differs from the recorded tip.", "details": {
+        "reason": "work_ref_mismatch", "work_ref": "refs/heads/work/t1", "work_revision": 1,
+        "recorded_work_commit": "1111111111111111111111111111111111111111", "observed_work_commit": "2222222222222222222222222222222222222222"
+      }}
+    },
+    {
+      "operation": "thread.adopt_revision",
+      "request": {"idempotency_key": "adopt", "expected_version": 8, "input": {
+        "thread_id": "t1", "repository_resource_id": "git-cart", "repository_binding_version": 3, "work_ref": "refs/heads/work/t1",
+        "expected_work_commit": "1111111111111111111111111111111111111111", "expected_work_revision": 1,
+        "observed_work_commit": "2222222222222222222222222222222222222222", "reason": "Inspected and kept the interrupted patch."
+      }},
+      "expect": {"lifecycle_version": 9, "work_revision": 2, "work_origin": "adoption", "work_actor": {"kind": "human", "id": "bob"},
+        "work_commit": "2222222222222222222222222222222222222222", "work_ref_unborn": false,
+        "absent": ["work_execution_id", "work_action_name", "summary_ref"], "successful_producers_added": 0, "approvals_added": 0}
+    },
+    {
+      "operation": "thread.reset_revision",
+      "request": {"idempotency_key": "rotate", "expected_version": 8, "input": {
+        "thread_id": "t1", "repository_resource_id": "git-cart", "repository_binding_version": 3, "work_ref": "refs/heads/work/t1",
+        "expected_work_commit": "1111111111111111111111111111111111111111", "expected_work_revision": 1,
+        "observed_work_commit": "2222222222222222222222222222222222222222", "reason": "Preserve C2 separately; retry from C1."
+      }},
+      "expect": {"lifecycle_version": 9, "work_revision": 1, "work_execution_id": "e1",
+        "work_ref": "refs/heads/work/recovery.0123456789abcdef0123456789abcdef", "work_ref_unborn": true,
+        "checkout_commit": "1111111111111111111111111111111111111111", "old_ref_tip": "2222222222222222222222222222222222222222",
+        "next_lease": "--force-with-lease=refs/heads/work/recovery.0123456789abcdef0123456789abcdef:", "same_key_retry_rotations": 0}
+    },
+    {
+      "schedule": "Ref was deleted instead of advanced.",
+      "live": "",
+      "operation": "thread.reset_revision",
+      "request": {"idempotency_key": "deleted", "expected_version": 8, "input": {
+        "thread_id": "t1", "repository_resource_id": "git-cart", "repository_binding_version": 3, "work_ref": "refs/heads/work/t1",
+        "expected_work_commit": "1111111111111111111111111111111111111111", "expected_work_revision": 1,
+        "observed_work_commit": "", "reason": "Restore from retained C1."
+      }},
+      "expect": {"lifecycle_version": 9, "work_revision": 1, "work_ref_unborn": true, "checkout_commit": "1111111111111111111111111111111111111111"}
+    },
+    {
+      "schedule": "An initial writer failed after pushing C1 at revision zero.",
+      "given": {"lifecycle_version": 2, "work_revision": 0, "work_ref_unborn": true, "live": "1111111111111111111111111111111111111111"},
+      "operation": "thread.adopt_revision",
+      "request": {"idempotency_key": "adopt-first", "expected_version": 2, "input": {
+        "thread_id": "t1", "repository_resource_id": "git-cart", "repository_binding_version": 3, "work_ref": "refs/heads/work/t1",
+        "expected_work_commit": "", "expected_work_revision": 0, "observed_work_commit": "1111111111111111111111111111111111111111",
+        "reason": "Reviewed the first interrupted push."
+      }},
+      "expect": {"work_revision": 1, "work_origin": "adoption", "work_ref_unborn": false}
+    }
+  ]
+}

@@ -168,6 +168,7 @@ persona_file_variable() {
 	case "$1" in
 	admin) printf '%s' "Q01_ADMIN_TOKEN_FILE" ;;
 	engineer) printf '%s' "Q01_ENGINEER_TOKEN_FILE" ;;
+	bob) printf '%s' "Q01_BOB_TOKEN_FILE" ;;
 	reviewer) printf '%s' "Q01_REVIEWER_TOKEN_FILE" ;;
 	operator) printf '%s' "Q01_OPERATOR_TOKEN_FILE" ;;
 	*) return 1 ;;
@@ -178,6 +179,7 @@ persona_descriptor_file() {
 	case "$1" in
 	admin) printf '%s' "$desc_cred_admin" ;;
 	engineer) printf '%s' "$desc_cred_engineer" ;;
+	bob) printf '%s' "" ;;
 	reviewer) printf '%s' "$desc_cred_reviewer" ;;
 	operator) printf '%s' "$desc_cred_operator" ;;
 	*) return 1 ;;
@@ -309,7 +311,7 @@ for persona in $acquire_personas; do
 	fi
 	# The acquisition child never inherits the caller's legacy token.
 	if ! (
-		unset Q01_TOKEN Q01_ADMIN_TOKEN_FILE Q01_ENGINEER_TOKEN_FILE Q01_REVIEWER_TOKEN_FILE Q01_OPERATOR_TOKEN_FILE
+		unset Q01_TOKEN Q01_ADMIN_TOKEN_FILE Q01_ENGINEER_TOKEN_FILE Q01_REVIEWER_TOKEN_FILE Q01_OPERATOR_TOKEN_FILE Q01_BOB_TOKEN_FILE
 		env "${oauth_environment[@]}" "$token_script" "$persona"
 	) >"$token_file" 2>"$work/${persona}.log"; then
 		die "token acquisition failed for persona ${persona}"

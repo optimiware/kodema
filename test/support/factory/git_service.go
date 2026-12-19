@@ -105,6 +105,14 @@ func WithGitService() Option {
 	return func(options *Options) { options.GitService = true }
 }
 
+// WithLiveGit enables authenticated companion queries as well as smart HTTP.
+func WithLiveGit() Option {
+	return func(options *Options) {
+		options.GitService = true
+		options.liveGit = true
+	}
+}
+
 // tlsSelected reports whether the harness serves HTTPS. The Git service requires
 // it; WithTLS keeps selecting it on its own.
 func tlsSelected(options Options) bool {
@@ -176,9 +184,10 @@ type GitFixture struct {
 	// reuses. They are the same objects the first Run received, so a restarted
 	// service keeps the test's labelled transport seam and the exact strict
 	// repository-to-resource mapping.
-	transport   http.RoundTripper
-	resourceIDs map[string]string
-	logger      *slog.Logger
+	transport     http.RoundTripper
+	resourceIDs   map[string]string
+	logger        *slog.Logger
+	provisionFile string
 
 	workloadMu sync.Mutex
 }
@@ -772,13 +781,26 @@ func composeGitFixture(ctx context.Context, h *Harness) (*GitFixture, error) {
 		}
 		return nil
 	}
+	policy := GitPolicy
+	if h.infra.opts.liveGit {
+		plan.config.ProvisionTokenFile = filepath.Join(credentials, "provision")
+		if err := writeGitCredentialFile(plan.config.ProvisionTokenFile, randomToken(h.T)); err != nil {
+			_ = plan.registry.Close()
+			_ = os.RemoveAll(socketBase)
+			_ = listener.Close()
+			return nil, err
+		}
+		stanza := "repo " + GitProjectRepository + "\n"
+		policy = strings.Replace(policy, stanza, stanza+"    option resource = "+gitProjectResourceID+"\n", 1)
+		policy = strings.Replace(policy, "@engineer @execution", "@engineer @execution @service", 1)
+	}
 	service, err := launchGitService(ctx, plan, h.serveDone, gitapp.Run, ready, gitServiceJoinTimeout)
 	if err != nil {
 		_ = os.RemoveAll(socketBase)
 		return nil, err
 	}
 
-	policyCommit, err := pushAdminPolicy(ctx, client, scratch, h.AdminToken, GitPolicy)
+	policyCommit, err := pushAdminPolicy(ctx, client, scratch, h.AdminToken, policy)
 	if err != nil {
 		_ = service.close()
 		return nil, err
@@ -824,6 +846,7 @@ func composeGitFixture(ctx context.Context, h *Harness) (*GitFixture, error) {
 		WorkloadURL:           workloadURL,
 		GitVersion:            version,
 		PolicyCommit:          policyCommit,
+		provisionFile:         plan.config.ProvisionTokenFile,
 		h:                     h,
 		client:                client,
 		service:               service,

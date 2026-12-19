@@ -349,13 +349,9 @@ type Config struct {
 	// (such as https://host.containers.internal:8443 in the Podman test profile).
 	WorkloadURL string
 
-	// GitStorageRoot enables retained-commit keep refs. The retention loop
-	// keeps one ref per commit named by a retained execution under
-	// refs/kodema/keep/<sha> in every bare repository under this root's tenant
-	// directories. GitRepositories optionally narrows that set to explicit
-	// tenant-relative names; an empty list enumerates storage. Leaving the root
-	// empty keeps the sweep disabled, and a repository list without a root is a
-	// configuration refusal.
+	// GitStorageRoot enables the mounted-volume keeper for registered
+	// repositories only when GitCompanion is absent. GitRepositories
+	// optionally narrows the mounted sweep to explicit tenant-relative names.
 	GitStorageRoot  string
 	GitRepositories []string
 

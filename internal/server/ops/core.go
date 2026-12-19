@@ -264,17 +264,35 @@ func respond[T any](call ops.AuthorizedCall, value T) (api.Result, error) {
 // replay the first result for a different target.
 func receiptContent[T any](call ops.AuthorizedCall, request T) receipt.Content {
 	payload := struct {
-		Request         T       `json:"request"`
+		Request         any     `json:"request"`
 		ExpectedVersion *uint64 `json:"expected_version,omitempty"`
 		ClearInputs     bool    `json:"clear_inputs,omitempty"`
 	}{Request: request, ExpectedVersion: call.Request.ExpectedVersion}
-	// These commands distinguish inheriting inputs from explicitly clearing
-	// them. The public DTO has omitempty for compatibility with old clients.
+	// On the wire {} explicitly clears inputs. Historical receipts encoded
+	// that fact only in clear_inputs, with the empty map omitted from request.
+	// Preserve this representation without mutating the submitted command.
 	switch r := any(request).(type) {
 	case api.ThreadStartRequest:
-		payload.ClearInputs = r.Inputs != nil && len(r.Inputs) == 0
+		if r.Inputs != nil && len(r.Inputs) == 0 {
+			r.Inputs = nil
+			payload.Request, payload.ClearInputs = r, true
+		}
 	case api.ThreadRestartRequest:
-		payload.ClearInputs = r.Inputs != nil && len(r.Inputs) == 0
+		if r.Inputs != nil && len(r.Inputs) == 0 {
+			r.Inputs = nil
+			payload.Request, payload.ClearInputs = r, true
+		}
+	case api.ThreadCreateAndStartRequest:
+		// Pre-continuity creates omitted empty maps from the fingerprint.
+		if !r.HasRunOptions() {
+			if len(r.Inputs) == 0 {
+				r.Inputs = nil
+			}
+			if len(r.Metadata) == 0 {
+				r.Metadata = nil
+			}
+			payload.Request = r
+		}
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -297,6 +315,14 @@ func recordedCommand[C, R any](ctx context.Context, deps Dependencies, call ops.
 		}
 		authority := call
 		authority.Operation.Authority = nil
+		if call.Operation.Family == authorize.FamilyThread {
+			authority.Operation.Requires = thread.ReplayGrant(authority.Operation.Requires, call.Principal.Kind)
+		}
+		if start, ok := any(cmd).(thread.StartCommand); ok && !start.AllowsOperatorRetry() {
+			// Only a guards-only command could have been an operator retry.
+			// A demotion cannot recover a prior unconditional Build grant.
+			authority.Operation.Requires = thread.UnconditionalStartRequires(authority.Operation.Requires)
+		}
 		for _, check := range call.Operation.Authority {
 			switch check {
 			case authorize.CheckMembership, authorize.CheckPrincipalEnabled:
@@ -352,12 +378,39 @@ func recordedCommand[C, R any](ctx context.Context, deps Dependencies, call ops.
 		return result, err
 	}
 	result, err := run(ctx, cmd)
-	if err != nil {
+	if err != nil || concurrentThreadReplay(result) {
 		if winner, ok, lookupErr := lookup(); ok || lookupErr != nil {
 			return winner, lookupErr
 		}
+		if err == nil {
+			return zero, fault.New(fault.InternalFailure, "committed thread receipt missing")
+		}
+	}
+	if err != nil {
+		switch any(cmd).(type) {
+		case thread.CreateCommand, thread.StartCommand, thread.RestartCommand, thread.AskCommand, thread.ReplyCommand:
+			return zero, ops.WireRefusal(err)
+		}
 	}
 	return result, err
+}
+
+// The executor matches a competing receipt before touching any grant locks.
+// Recover it through the same current-visibility check as a lost response.
+func concurrentThreadReplay(result any) bool {
+	switch r := result.(type) {
+	case thread.CreateResult:
+		return r.Replayed
+	case thread.StartResult:
+		return r.Replayed
+	case thread.RestartResult:
+		return r.Replayed
+	case thread.AskResult:
+		return r.Replayed
+	case thread.ReplyResult:
+		return r.Replayed
+	}
+	return false
 }
 
 // expectedVersion returns the envelope's expected version, or zero when the

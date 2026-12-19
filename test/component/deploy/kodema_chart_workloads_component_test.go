@@ -1373,6 +1373,7 @@ func TestKodemaChartGitServiceDynamicRepositoriesAndProvisionToken(t *testing.T)
 	dep := renderedObjectNamed(t, rendered, "Deployment", "kodema")
 	wantDefaultURL := "https://kodema-git-{tenant}.kodema-system.svc.cluster.local:8443"
 	for name, want := range map[string]string{
+		"KODEMA_GIT_COMPANION_TENANTS":    "tenant-a",
 		"KODEMA_GIT_ADMIN_URL":            wantDefaultURL,
 		"KODEMA_GIT_PROVISION_TOKEN_FILE": "/etc/kodema/git-provision/{tenant}/token",
 		"KODEMA_GIT_CA_FILE":              "/etc/kodema/tls/ca.crt",

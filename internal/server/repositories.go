@@ -4,16 +4,21 @@ import (
 	"bytes"
 	"container/list"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -41,6 +46,7 @@ const (
 	gitCompanionExportScriptsPath     = "/_kodema/repositories/export-scripts"
 	gitCompanionExportTemplatePath    = "/_kodema/repositories/export-template"
 	gitCompanionRefHeadPath           = "/_kodema/ref-head"
+	gitCompanionKeepPath              = "/_kodema/keep-refs"
 	gitCompanionTenantPlaceholder     = "{tenant}"
 	gitCompanionTenantCheckValue      = "tenant-check"
 	gitCompanionMaxResponseBytes      = 64 << 10
@@ -64,6 +70,9 @@ const (
 // over HTTP to provision repositories and derives default binding origins and
 // clone URLs from this configuration.
 type GitCompanionConfig struct {
+	// Tenants explicitly selects companion-backed tenants in mixed
+	// installations. Empty means all tenants; errors never change routing.
+	Tenants []string
 	// AdminURL is the base URL of the Git companion HTTP server (for example
 	// "http://kodema-default-git:8081" or "https://git-{tenant}.svc:8081").
 	// A "{tenant}" placeholder is replaced by the owning tenant ID per request.
@@ -102,6 +111,11 @@ type GitCompanionConfig struct {
 func (cfg *GitCompanionConfig) validate() error {
 	if cfg == nil {
 		return nil
+	}
+	for _, tenant := range cfg.Tenants {
+		if _, err := id.ParseTenantID(tenant); err != nil {
+			return fault.New(fault.InvalidInput, "invalid Git companion tenant")
+		}
 	}
 	adminURL := strings.TrimSpace(cfg.AdminURL)
 	if adminURL == "" {
@@ -157,6 +171,7 @@ func validateGitCompanionHTTPURL(raw, label string) error {
 }
 
 type httpRepositoryProvisioner struct {
+	tenants        []string
 	adminURL       string
 	publicGitURL   string
 	serviceID      string
@@ -173,6 +188,7 @@ var (
 	_ pipeline.GitTemplateFetcher  = (*httpRepositoryProvisioner)(nil)
 	_ ScriptExporter               = (*httpRepositoryProvisioner)(nil)
 	_ readers.LiveRefHeadQuery     = (*httpRepositoryProvisioner)(nil)
+	_ readers.CodingCompanion      = (*httpRepositoryProvisioner)(nil)
 )
 
 func newGitCompanionTransport() *http.Transport {
@@ -228,6 +244,7 @@ func newHTTPRepositoryProvisioner(cfg Config) (*httpRepositoryProvisioner, error
 	}
 	origins := deriveDefaultGitTrustedOrigins(cfg.GitCompanion.TrustedOrigins, cfg.Installation.PublicURL, cfg.WorkloadURL)
 	return &httpRepositoryProvisioner{
+		tenants:        slices.Clone(cfg.GitCompanion.Tenants),
 		adminURL:       strings.TrimRight(strings.TrimSpace(cfg.GitCompanion.AdminURL), "/"),
 		publicGitURL:   publicGitURL,
 		serviceID:      serviceID,
@@ -447,7 +464,26 @@ func (p *httpRepositoryProvisioner) doGitCompanionJSON(ctx context.Context, tena
 			"git companion returned an unreadable response")
 	}
 	if resp.StatusCode != http.StatusOK {
+		if path == gitCompanionRefHeadPath || path == gitCompanionKeepPath {
+			// No forwarded body, credentials, or observed values in errors.
+			switch resp.StatusCode {
+			case http.StatusForbidden:
+				return "", fault.New(fault.Forbidden, "Git access refused")
+			case http.StatusNotFound:
+				var e api.Error
+				if jsonv2.Unmarshal(body, &e) == nil && e.Code == api.CodeNotFound {
+					return "", fault.New(fault.NotFound, "Git repository, target or object missing")
+				}
+			case http.StatusConflict:
+				return "", fault.New(fault.VersionConflict, "Git observation conflict")
+			}
+			return "", fault.New(fault.DependencyUnavailable, "Git companion unavailable")
+		}
 		return "", mapGitCompanionError(resp.StatusCode, body)
+	}
+	if raw, ok := respTarget.(*json.RawMessage); ok {
+		*raw = body // strict live-only codec below consumes the entire body
+		return tenant, nil
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
@@ -456,6 +492,72 @@ func (p *httpRepositoryProvisioner) doGitCompanionJSON(ctx context.Context, tena
 			"git companion returned a malformed response", err)
 	}
 	return tenant, nil
+}
+
+func (p *httpRepositoryProvisioner) AuthorizeGitRepair(ctx context.Context, q api.GitObservationRequest) error {
+	tenant := id.TenantID(q.TenantID)
+	if !q.Valid() || !q.AuthorizeOnly || q.ServiceID != p.DefaultServiceID(tenant) || len(p.tenants) > 0 && !slices.Contains(p.tenants, q.TenantID) {
+		return fault.New(fault.Forbidden, "Git binding refused")
+	}
+	var raw json.RawMessage
+	if _, err := p.doGitCompanionJSON(ctx, tenant, gitCompanionRefHeadPath, q, &raw); err != nil {
+		return err
+	}
+	var result api.GitRepairAccessResult
+	if jsonv2.Unmarshal(raw, &result, jsonv2.RejectUnknownMembers(true)) != nil || !result.Authorized || !reflect.DeepEqual(result.GitObservationRequest, q) {
+		return fault.New(fault.DependencyUnavailable, "unconfirmed Git authorization")
+	}
+	return nil
+}
+
+func (p *httpRepositoryProvisioner) ObserveGit(ctx context.Context, q api.GitObservationRequest) (api.GitObservationResult, error) {
+	if len(p.tenants) > 0 && !slices.Contains(p.tenants, q.TenantID) {
+		return api.GitObservationResult{}, fault.New(fault.DependencyUnavailable, "no live Git companion for this tenant")
+	}
+	tenant := id.TenantID(q.TenantID)
+	if !q.Valid() || q.ServiceID != p.DefaultServiceID(tenant) {
+		return api.GitObservationResult{}, fault.New(fault.Forbidden, "Git binding refused")
+	}
+	var raw json.RawMessage
+	if _, err := p.doGitCompanionJSON(ctx, tenant, gitCompanionRefHeadPath, q, &raw); err != nil {
+		return api.GitObservationResult{}, err
+	}
+	result, err := api.DecodeGitObservationResult(raw, q)
+	if err != nil {
+		return api.GitObservationResult{}, fault.New(fault.DependencyUnavailable, "unconfirmed Git observation")
+	}
+	return result, nil
+}
+
+func (p *httpRepositoryProvisioner) KeepGit(ctx context.Context, q api.GitKeepRequest) error {
+	if len(p.tenants) > 0 && !slices.Contains(p.tenants, q.TenantID) {
+		return fault.New(fault.DependencyUnavailable, "no live Git companion for this tenant")
+	}
+	tenant := id.TenantID(q.TenantID)
+	if !q.Valid() || q.ServiceID != p.DefaultServiceID(tenant) {
+		return fault.New(fault.Forbidden, "Git binding refused")
+	}
+	var raw json.RawMessage
+	if _, err := p.doGitCompanionJSON(ctx, tenant, gitCompanionKeepPath, q, &raw); err != nil {
+		return err
+	}
+	var result api.GitKeepResult
+	if jsonv2.Unmarshal(raw, &result, jsonv2.RejectUnknownMembers(true)) != nil ||
+		result.GitRepository != q.GitRepository || result.Operation != q.Operation || result.GuardID != q.GuardID {
+		return fault.New(fault.DependencyUnavailable, "unconfirmed Git retention")
+	}
+	return nil
+}
+
+// ProtectLegacy covers historical paths absent from the live binding inventory.
+// KeepGit supplies the same pinned tenant endpoint, token and response checks.
+func (p *httpRepositoryProvisioner) ProtectLegacy(ctx context.Context, tenant string, oids []string) error {
+	var nonce [16]byte
+	rand.Read(nonce[:])
+	return p.KeepGit(ctx, api.GitKeepRequest{
+		GitRepository: api.GitRepository{TenantID: tenant, ServiceID: p.DefaultServiceID(id.TenantID(tenant))},
+		Operation:     api.GitProtectLegacy, GuardID: hex.EncodeToString(nonce[:]), AddOnly: true, Attempts: oids,
+	})
 }
 
 func (p *httpRepositoryProvisioner) ProvisionRepository(ctx context.Context, req opsapp.RepositoryProvisionRequest) (opsapp.RepositoryProvisionResult, error) {

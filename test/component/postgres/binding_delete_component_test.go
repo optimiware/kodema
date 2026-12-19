@@ -16,6 +16,7 @@ import (
 	storepg "github.com/optimiware/kodema/internal/adapter/store/postgres"
 	identityunits "github.com/optimiware/kodema/internal/adapter/store/units/identity"
 	"github.com/optimiware/kodema/internal/control/resource"
+	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	pgtest "github.com/optimiware/kodema/test/support/infrastructure/postgres"
 )
@@ -116,16 +117,19 @@ func TestDeletingAVerifiedBindingKeepsTheVerification(t *testing.T) {
 		t.Fatalf("apply migrations: %v", err)
 	}
 	catalog := foreignKeyCatalog(ctx, t, shard)
-	// 49 baseline FKs (0001..0006) + 21 incremental FKs:
-	//   0007: model_usage_action (1)
-	//   0008: threads_parent (1)
-	//   0009: approval_decisions_{tenant,project,task,execution,action} (5)
-	//   0010: kv_objects_{tenant,project} (2)
-	//   0013: turns_{tenant,project,thread,service} (4) + thread_deliveries_{tenant,project,thread} (3)
-	//   0014: budget_reservations_{tenant,project,thread} (3) + thread_handoffs_{tenant,project,thread} (3)
-	//         (wait: check exact count: 58 + 12 = 70)
-	if len(catalog) != 70 {
-		t.Fatalf("foreign keys = %d; want 70", len(catalog))
+	// Compare the live catalog to the inventory pinned by the adapter
+	// contract, including 0021's execution and action provenance keys.
+	want := 0
+	for _, table := range store.SchemaDesign().Tables {
+		for _, key := range table.ForeignKeys {
+			want++
+			if catalog[key.Name] != table.Name {
+				t.Fatalf("foreign key %s on %q, want %q", key.Name, catalog[key.Name], table.Name)
+			}
+		}
+	}
+	if len(catalog) != want {
+		t.Fatalf("foreign keys = %d; want %d", len(catalog), want)
 	}
 	if _, ok := catalog["verifications_binding"]; ok {
 		t.Fatal("the schema has a verifications_binding reference")

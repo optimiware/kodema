@@ -2,8 +2,11 @@ package readers
 
 import (
 	"context"
+	"maps"
+	"slices"
 
 	executionstore "github.com/optimiware/kodema/internal/adapter/store/units/execution"
+	"github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
@@ -49,20 +52,39 @@ func (reader *ExecutionReader) Get(ctx context.Context, scope tenancy.Scope, exe
 	if err != nil {
 		return thread.ExecutionView{}, err
 	}
-	return thread.ExecutionView{
-		Selection: &thread.Continuation{
-			PipelineID: admitted.PipelineID, Hash: admitted.Snapshot.YAMLSHA256,
-			Inputs: admitted.Snapshot.Inputs, Initiator: admitted.StartedBy,
-			CompletesThread: admitted.Snapshot.CompletesThread,
-		},
-		ReadOnly: !admitted.Snapshot.WritesWorkRefEnabled(),
-		ID:       execution.ID,
-		Version:  execution.Version,
-		State:    execution.State,
+	selection := &thread.Continuation{
+		PipelineID: admitted.PipelineID, Hash: admitted.Snapshot.YAMLSHA256,
+		Inputs: admitted.Snapshot.OrdinaryInputs(), Initiator: admitted.StartedBy,
+		InitiatorKind:   admitted.StartedByKind,
+		CompletesThread: admitted.Snapshot.CompletesThread,
+		Instruction:     admitted.Snapshot.ExplicitInstruction,
+		InputBindings:   maps.Clone(admitted.Snapshot.InputBindings),
+		References:      slices.Clone(admitted.Snapshot.References),
+	}
+	view := thread.ExecutionView{
+		Selection: selection,
+		ReadOnly:  !admitted.Snapshot.WritesWorkRefEnabled(),
+		ID:        execution.ID,
+		Version:   execution.Version,
+		State:     execution.State,
 		// The execution store owns the one persisted stop-evidence derivation,
 		// so the task service's dispatch decision and the Shell predecessor
 		// barrier used by queued discovery and activation cannot drift.
 		StopEvidence:    executionstore.StopEvidence(execution),
 		CompletesThread: admitted.Snapshot.CompletesThread,
-	}, nil
+	}
+	if order := admitted.Snapshot.WorkOrder; order != nil {
+		view.Instruction, view.HandoffAnswer = order.Instruction, order.HandoffAnswer
+		selection.Intent, selection.Pin = order.Intent, order.Pin()
+		for _, action := range admitted.Actions {
+			if action.PublishesRevision != nil && action.Request != nil {
+				assignment, err := request.ParseAssignment(action.Request.Assignment)
+				if err != nil || assignment.Kind != request.AssignmentService {
+					return thread.ExecutionView{}, fault.New(fault.InternalFailure, "invalid stored producer assignment")
+				}
+				selection.AgentServiceID = string(assignment.ServiceID)
+			}
+		}
+	}
+	return view, nil
 }

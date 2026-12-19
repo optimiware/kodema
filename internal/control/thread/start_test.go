@@ -1,6 +1,7 @@
 package thread_test
 
 import (
+	"crypto/sha256"
 	"sync"
 	"testing"
 
@@ -107,7 +108,10 @@ func TestStartAdmitsOneQueuedExecution(t *testing.T) {
 	requirePublish(t, unit.PostCommit)
 	requireDispatch(t, unit.PostCommit)
 
-	requireAuthority(t, unit.Authority, "thread.start", authorize.CheckMembership)
+	grant := requireStartAuthority(t, unit.Authority, actor.ID)
+	if grant.Required.AllowsRoles(false, []tenancy.Role{tenancy.RoleOperator}) || !grant.Required.Allows(actor) {
+		t.Fatalf("fresh admission must retain unconditional authority: %+v", grant.Required)
+	}
 	taskVersion := requireAuthority(t, unit.Authority, "thread.start", authorize.CheckThreadVersion)
 	if taskVersion.ExpectedVersion != 4 {
 		t.Fatalf("thread_version read = %d; want 4", taskVersion.ExpectedVersion)
@@ -227,6 +231,19 @@ func TestStartPropagatesPortVersionConflict(t *testing.T) {
 	}
 }
 
+func TestGenericStartRefusesFutureLifecycleBeforePreparation(t *testing.T) {
+	env := newTestEnv(t)
+	value := openTaskWithoutExecution()
+	env.reader.put(value)
+	actor := humanActor(engineerPrincipal, tenancy.RoleEngineer)
+	_, err := env.service.Start(t.Context(), startCommand(actor, value.LifecycleVersion+1))
+	requireFaultClass(t, err, fault.VersionConflict)
+	if env.admission.callCount() != 0 {
+		t.Fatal("prepared a generic admission for a future lifecycle")
+	}
+	requireNoPortCalls(t, env.ports)
+}
+
 // TestStartRetryConvergesOnOriginalExecution models a lost response after the
 // start committed: the identical retry must return the original execution id
 // and a single applied admission.
@@ -305,6 +322,7 @@ func failedOpenTask(t *testing.T, env *testEnv, version uint64) thread.Thread {
 	value := baseTask()
 	env.executions.put(thread.ExecutionView{
 		ID: executionOne, Version: version, State: engine.ExecutionFailed, StopEvidence: confirmedStop(),
+		Selection: &thread.Continuation{PipelineID: pipelineID, Hash: sha256.Sum256(testPipelineYAML), Initiator: engineerPrincipal, Inputs: value.Inputs},
 	})
 	return value
 }
@@ -333,7 +351,10 @@ func TestOperatorStartCarriesFailedTaskConditionalRead(t *testing.T) {
 		t.Fatalf("failed_thread_operator_start principal = %q; want %q", conditional.PrincipalID, actor.ID)
 	}
 	// The ordinary version/membership reads are still carried.
-	requireAuthority(t, unit.Authority, "thread.start", authorize.CheckMembership)
+	grant := requireStartAuthority(t, unit.Authority, actor.ID)
+	if !grant.Required.Allows(actor) || len(grant.Required.ServiceRoles) != 0 {
+		t.Fatalf("operator retry used another principal kind: %+v", grant.Required)
+	}
 	requireAuthority(t, unit.Authority, "thread.start", authorize.CheckThreadVersion)
 	requireAuthority(t, unit.Authority, "thread.start", authorize.CheckPipelineVersion)
 	if result.LifecycleVersion != 5 || result.Replayed {
@@ -369,20 +390,17 @@ func TestEngineerAndOperatorStartOmitsOperatorConditionalRead(t *testing.T) {
 	requireNoAuthority(t, env.ports.lastStart(t).Authority, authorize.CheckFailedThreadOperatorStart)
 }
 
-// TestOperatorStartWithoutExecutionCarriesEmptyTarget proves a task with no
-// current execution still carries the conditional read, with the contract's
-// empty target and zero version, so the commit boundary fails closed.
-func TestOperatorStartWithoutExecutionCarriesEmptyTarget(t *testing.T) {
+func TestOperatorWithoutFailedSelectionCannotPrepareWork(t *testing.T) {
 	env := newTestEnv(t)
 	env.reader.put(openTaskWithoutExecution())
 	actor := humanActor(operatorPrincipal, tenancy.RoleOperator)
 
 	_, err := env.service.Start(t.Context(), startCommand(actor, 4))
-	requireNoError(t, err, "operator Start without execution")
-	conditional := requireAuthority(t, env.ports.lastStart(t).Authority, "thread.start", authorize.CheckFailedThreadOperatorStart)
-	if conditional.TargetID != "" || conditional.ExpectedVersion != 0 {
-		t.Fatalf("no-execution conditional read = %+v; want an empty target and zero version", conditional)
+	requireFaultClass(t, err, fault.Forbidden)
+	if env.admission.callCount() != 0 {
+		t.Fatal("operator without a failed execution reached admission")
 	}
+	requireNoPortCalls(t, env.ports)
 }
 
 // TestOperatorStartRefusesNonOpenTask proves the existing task-state rule still

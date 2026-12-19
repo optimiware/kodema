@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -90,6 +91,418 @@ func newStepKVTransport(t *testing.T, rec *stepKVRecorder) *scriptedTransport {
 
 func stepEnvMap(m map[string]string) func(string) string {
 	return func(k string) string { return m[k] }
+}
+
+func TestCodingStepRealGit(t *testing.T) {
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) { testCodingStep(t, format) })
+	}
+}
+
+func testCodingStep(t *testing.T, format string) {
+	base, root, dir, seed := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	bare := filepath.Join(base, "shop/cart")
+	runGitMust(t, "", "init", "--object-format="+format, "--bare", "-b", "main", bare)
+	runGitMust(t, bare, "config", "receive.advertisePushOptions", "true")
+	hook := filepath.Join(bare, "hooks/pre-receive")
+	writeHook := func(script string) {
+		t.Helper()
+		if err := os.WriteFile(hook, []byte("#!/bin/sh\necho \"$GIT_PUSH_OPTION_0\" >> attempts\n"+script+"\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeHook("exit 0")
+	runGitMust(t, seed, "init", "--object-format="+format, "-b", "main")
+	mustWriteStepFile(t, filepath.Join(seed, "tool"), "#!/bin/sh\nexit 0\n")
+	runGitMust(t, seed, "add", "--chmod=+x", "tool")
+	commit := func(path, msg string) string {
+		t.Helper()
+		mustWriteStepFile(t, filepath.Join(path, "code"), msg)
+		runGitMust(t, path, "add", "code")
+		runGitMust(t, path, "-c", "user.name=Test", "-c", "user.email=t@example.org", "commit", "-m", msg)
+		return strings.TrimSpace(runGitMust(t, path, "rev-parse", "HEAD"))
+	}
+	b0 := commit(seed, "base")
+	runGitMust(t, seed, "push", bare, "HEAD:main")
+	w := api.ExecutionWorkOrder{Version: 2, ThreadID: "t1", Intent: "build", Title: "cart", Description: "edit", Metadata: map[string]string{}, Repository: "shop/cart", RepositoryResourceID: "git-cart", WorkRef: "refs/heads/work/t1", CodingRevision: &api.CodingRevision{RepositoryBindingVersion: 3, TargetRef: "refs/heads/main", BaseCommit: b0, CheckoutCommit: b0, WorkRefUnborn: true}}
+	producer := api.ExecutionAction{ActionID: "a1", Kind: "container", Name: "implement", State: "running", Version: 7, PublishesRevision: &api.RevisionMapping{Commit: "result"}}
+	ex := api.ExecutionInspectResult{ExecutionID: "e1", ThreadID: "t1", Version: 2, State: "running", Cleanup: api.ExecutionCleanup{State: "none"}, WorkOrder: &w, Actions: []api.ExecutionAction{producer}}
+	staged := 0
+	kv := &stepKVRecorder{}
+	store := newStepKVTransport(t, kv)
+	tr := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+		switch inv.Operation {
+		case "principal.whoami":
+			return api.Result{Body: json.RawMessage(`{"kind":"workload","project_id":"proj"}`)}, nil
+		case "execution.inspect":
+			body, err := json.Marshal(ex)
+			return api.Result{Body: body}, err
+		case "execution.action.outputs":
+			staged++
+			return api.Result{}, &api.Error{Code: api.CodeInvalidInput, Message: "staging refused"}
+		case "kv.get":
+			return codingKV(t, inv, "summary", "proj")
+		case "kv.put":
+			return store.Invoke(t.Context(), inv)
+		default:
+			t.Fatalf("unexpected operation %s", inv.Operation)
+			return api.Result{}, nil
+		}
+	}}
+	var deps cli.CommandDeps
+	run := func(success bool, op string, flags ...string) {
+		t.Helper()
+		data, err := json.Marshal(w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustWriteStepFile(t, filepath.Join(root, "thread/work_order.json"), string(data))
+		deps.Env = stepEnvMap(map[string]string{"KODEMA_GIT_URL": "file://" + base, "KODEMA_ACTION": ex.Actions[ex.CurrentAction].Name, "KODEMA_EXECUTION": ex.ExecutionID, "KODEMA_THREAD": w.ThreadID})
+		var stderr bytes.Buffer
+		args := append([]string{"step", op, dir, "--root", root, "--coding"}, flags...)
+		code := cli.RunWithDeps(t.Context(), cli.Config{}, args, cli.Ports{Files: userlandfs.FileSystem{}, Client: tr, Out: io.Discard, Err: &stderr}, deps)
+		if (code == 0) != success || !success && stderr.Len() == 0 {
+			t.Fatalf("%v exit %d: %s", args, code, &stderr)
+		}
+	}
+	tip := func() string {
+		return strings.TrimSpace(runGitMust(t, bare, "for-each-ref", "--format=%(objectname)", w.WorkRef))
+	}
+	run(true, "checkout")
+	if tip() != "" || strings.TrimSpace(runGitMust(t, dir, "rev-parse", "HEAD")) != b0 {
+		t.Fatal("wrong initial checkout")
+	}
+	run(false, "push-work")
+	run(false, "checkout", "--commit", b0)
+	run(false, "checkout", "--repo", "other")
+	c1 := commit(dir, "one")
+	runGitMust(t, bare, "update-ref", w.WorkRef, b0)
+	run(false, "push-work")
+	if tip() != b0 {
+		t.Fatal("concurrent creator overwritten")
+	}
+	runGitMust(t, bare, "update-ref", "-d", w.WorkRef)
+	kv.failPut = errors.New("checkpoint unavailable")
+	run(false, "push-work")
+	if tip() != "" {
+		t.Fatal("pushed without a durable checkpoint")
+	}
+	kv.failPut = nil
+	run(true, "push-work")
+	result := filepath.Join(root, "outputs/implement/result")
+	if tip() != c1 || mustReadStepFile(t, result) != c1 || !strings.HasSuffix(mustReadStepFile(t, filepath.Join(bare, "attempts")), "kodema.work=e1:a1:7\n") {
+		t.Fatal("missing candidate or attempt")
+	}
+	if len(kv.stored) != 1 {
+		t.Fatal("missing immutable attempt")
+	}
+	for _, data := range kv.stored {
+		var proposal struct {
+			Attempt   api.WorkAttempt `json:"work_attempt"`
+			Old       *string         `json:"old_tip"`
+			Candidate string          `json:"candidate"`
+			Checkout  string          `json:"checkout_commit"`
+			Ref       string          `json:"work_ref"`
+		}
+		if json.Unmarshal(data, &proposal) != nil || proposal.Attempt.ExpectedActionVersion != 7 || proposal.Old == nil || *proposal.Old != "" || proposal.Candidate != c1 || proposal.Ref != w.WorkRef || proposal.Checkout != b0 {
+			t.Fatalf("incorrect checkpoint: %s", data)
+		}
+	}
+	run(false, "push-work") // already up to date is not evidence
+	if w.WorkRevision != 0 {
+		t.Fatal("output is not settlement")
+	}
+	// Fixture settlement: only the next execution has the new admission.
+	now := time.Now().UTC()
+	w.WorkRevision, w.WorkCommit, w.CheckoutCommit, w.WorkRefUnborn = 1, c1, c1, false
+	w.WorkOrigin, w.WorkAt, w.WorkActor, w.WorkExecutionID, w.WorkActionName = "producer", &now, &api.Actor{Kind: "execution", ID: "e1"}, "e1", "implement"
+	ex.ExecutionID = "e2"
+	ex.Actions[0].ActionID = "a2"
+	commit(seed, "moved")
+	runGitMust(t, seed, "push", bare, "HEAD:main")
+	dir, root = t.TempDir(), t.TempDir()
+	run(true, "checkout")
+	run(true, "push-work") // unchanged populated ref
+	if mustReadStepFile(t, filepath.Join(dir, "code")) != "one" {
+		t.Fatal("followed moved target")
+	}
+	runGitMust(t, dir, "remote", "set-url", "origin", bare)
+	run(false, "checkout")
+	runGitMust(t, dir, "remote", "set-url", "origin", "file://"+bare)
+	runGitMust(t, dir, "config", "core.fileMode", "false")
+	if err := os.Chmod(filepath.Join(dir, "tool"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := runGitMust(t, dir, "status", "--porcelain"); got != "" {
+		t.Fatalf("expected ordinary status to hide mode change, got %q", got)
+	}
+	run(false, "checkout")
+	if err := os.Chmod(filepath.Join(dir, "tool"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(true, "checkout")
+	mustWriteStepFile(t, filepath.Join(dir, "code"), "dirty")
+	run(false, "checkout")
+	runGitMust(t, dir, "update-index", "--assume-unchanged", "code")
+	run(false, "checkout")
+	runGitMust(t, dir, "update-index", "--no-assume-unchanged", "code")
+	runGitMust(t, dir, "checkout", "-f", "--detach", b0)
+	run(false, "checkout")
+	run(false, "push-work")
+	runGitMust(t, dir, "checkout", "--detach", c1)
+	mid := commit(dir, "intervening")
+	runGitMust(t, dir, "push", "origin", "HEAD:refs/heads/other")
+	c2 := commit(dir, "two")
+	for _, other := range []string{mid, b0, ""} {
+		if other == "" {
+			runGitMust(t, bare, "update-ref", "-d", w.WorkRef)
+		} else {
+			runGitMust(t, bare, "update-ref", w.WorkRef, other)
+		}
+		run(false, "push-work")
+		if tip() != other {
+			t.Fatal("refreshed lease")
+		}
+	}
+	runGitMust(t, bare, "update-ref", w.WorkRef, c1)
+	writeHook("exit 1")
+	run(false, "push-work")
+	if tip() != c1 {
+		t.Fatal("denied push moved ref")
+	}
+	writeHook("exit 0")
+	// Simulate the transport losing the response after native CAS. Count
+	// actual invocations, not hook calls (a second push may be up to date).
+	pushCalls := 0
+	deps.GitRun = func(ctx context.Context, path string, args []string) (string, error) {
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = path
+		out, err := cmd.Output()
+		for _, arg := range args {
+			if arg == "push" {
+				pushCalls++
+				return "", io.ErrUnexpectedEOF
+			}
+		}
+		return string(out), err
+	}
+	root = t.TempDir()
+	run(false, "push-work")
+	deps.GitRun = nil
+	if pushCalls != 1 || tip() != c2 || w.WorkCommit != c1 {
+		t.Fatal("lost response must leave divergent Git state with no retry")
+	}
+	if _, err := os.Stat(filepath.Join(root, "outputs/implement/result")); !os.IsNotExist(err) {
+		t.Fatal("ambiguous push emitted a result")
+	}
+	// Independent fixture: successful receive, refused output staging.
+	runGitMust(t, bare, "update-ref", w.WorkRef, c1)
+	ex.Actions[0].PublishesRevision.Summary = "summary_key"
+	summary := fmt.Sprintf("%s%x", api.KVKeyPrefix, sha256.Sum256([]byte("summary")))
+	run(true, "push-work", "--summary-ref", summary)
+	if tip() != c2 {
+		t.Fatal("wrong candidate")
+	}
+	outputDir := filepath.Join(root, "outputs/implement")
+	if mustReadStepFile(t, filepath.Join(outputDir, "summary_key")) != summary {
+		t.Fatal("summary not mapped")
+	}
+	code := cli.RunWithDeps(t.Context(), cli.Config{ServerURL: "https://kodema.test"}, []string{"output", "push", "--dir", outputDir}, cli.Ports{Files: userlandfs.FileSystem{}, Client: tr}, deps)
+	if code != cli.ExitFailure || staged != 1 || tip() != c2 || w.WorkCommit != c1 {
+		t.Fatal("failed staging did not preserve drift")
+	}
+	// Independent successful settlement supplies the mounted output across a wait.
+	ex.Actions[0].State = "succeeded"
+	ex.Actions[0].Outputs = map[string]string{"result": c2, "summary_key": summary}
+	ex.Actions = append(ex.Actions, api.ExecutionAction{ActionID: "wait", Index: 1, Kind: "request", Name: "wait", State: "succeeded", Version: 2, Assignment: "role/reviewer"}, api.ExecutionAction{ActionID: "a3", Index: 2, Kind: "container", Name: "test", State: "running", Version: 1, ChecksRevision: &api.RevisionCheck{From: "implement.outputs.result"}})
+	ex.CurrentAction = 2
+	run(false, "checkout")
+	run(false, "checkout", "--from", "test")
+	run(true, "checkout", "--from", "implement")
+	dir = t.TempDir()
+	run(true, "checkout", "--from", "implement")
+	if mustReadStepFile(t, filepath.Join(dir, "code")) != "two" {
+		t.Fatal("tested original revision")
+	}
+	for _, bad := range []string{"", c2[:12], strings.Repeat("0", len(c2))} {
+		ex.Actions[0].Outputs = map[string]string{"branch": w.WorkRef, "result": bad}
+		mustWriteStepFile(t, filepath.Join(root, "outputs/implement/result"), bad)
+		run(false, "checkout", "--from", "implement")
+	}
+	ex.Actions[0].Outputs = map[string]string{"result": c2}
+	mustWriteStepFile(t, filepath.Join(root, "outputs/implement/result"), c2)
+	runGitMust(t, bare, "update-ref", w.WorkRef, c1)
+	runGitMust(t, bare, "reflog", "expire", "--expire=now", "--all")
+	runGitMust(t, bare, "gc", "--prune=now")
+	run(false, "checkout", "--from", "implement")
+	// A human reset rotates the ref but does not replace the published pin.
+	ex.Actions, ex.CurrentAction = []api.ExecutionAction{producer}, 0
+	ex.ExecutionID = "e3"
+	w.WorkRef, w.WorkRefUnborn = "refs/heads/work/recovery."+strings.Repeat("a", 32), true
+	dir, root = t.TempDir(), t.TempDir()
+	run(true, "checkout")
+	run(false, "push-work")
+	next := commit(dir, "rotated")
+	run(true, "push-work")
+	if tip() != next {
+		t.Fatal("rotated ref must be created with an absence lease")
+	}
+	w.WorkRefUnborn = false
+	w.WorkCommit, w.CheckoutCommit, w.WorkRevision = next, next, 2
+	w.Intent, w.ExpectedBase = api.IntentDelivery, b0
+	ex.InputBindings = map[string]string{"candidate": "thread.work_commit", "target_tip": "thread.expected_base"}
+	ex.Inputs = map[string]string{"candidate": next, "target_tip": b0}
+	ex.Actions[0].PublishesRevision = nil
+	run(false, "merge", "--target-ref", "other")
+	run(false, "merge") // moved target
+	mustWriteStepFile(t, filepath.Join(root, "inputs/decision_id"), "dec-untrusted")
+	for _, tc := range []struct {
+		name, input, option string
+		flags               []string
+		refuse              bool
+	}{
+		{name: "absent"},
+		{name: "admitted", input: "dec-cross-1", option: "kodema.decision_id=dec-cross-1"},
+		{name: "explicit", input: "dec-cross-1", flags: []string{"--decision-id", "dec-flag"}, option: "kodema.decision_id=dec-flag"},
+		{name: "invalid input", input: "bad=id", refuse: true},
+		{name: "empty input", refuse: true},
+		{name: "invalid flag", input: "dec-cross-1", flags: []string{"--decision-id", "bad=id"}, refuse: true},
+		{name: "empty flag", input: "dec-cross-1", flags: []string{"--decision-id", ""}, refuse: true},
+	} {
+		t.Run("delivery "+tc.name, func(t *testing.T) {
+			runGitMust(t, bare, "update-ref", w.TargetRef, b0)
+			delete(ex.Inputs, "decision_id")
+			if tc.name != "absent" {
+				ex.Inputs["decision_id"] = tc.input
+			}
+			log := filepath.Join(bare, "attempts")
+			before := mustReadStepFile(t, log)
+			run(!tc.refuse, "merge", tc.flags...)
+			wantTip, wantLog := b0, before
+			if !tc.refuse {
+				wantTip, wantLog = next, before+tc.option+"\n"
+			}
+			if got := strings.TrimSpace(runGitMust(t, bare, "rev-parse", w.TargetRef)); got != wantTip {
+				t.Fatalf("target %s, want %s", got, wantTip)
+			}
+			if got := mustReadStepFile(t, log); got != wantLog {
+				t.Fatalf("receive log %q, want %q", got, wantLog)
+			}
+		})
+	}
+}
+
+func codingKV(t *testing.T, inv api.Invocation, text, project string) (api.Result, error) {
+	t.Helper()
+	var req api.KVGetRequest
+	if err := json.Unmarshal(inv.Request.Input, &req); err != nil || req.ProjectID != "proj" {
+		t.Fatalf("unexpected KV scope %v: %v", req, err)
+	}
+	body, err := json.Marshal(api.KVGetResult{Key: req.Key, ProjectID: project, CreatedBy: "bob", CreatedAt: time.Now().UTC(), ContentType: "text/plain", SizeBytes: int64(len(text)), DataBase64: base64.StdEncoding.EncodeToString([]byte(text))})
+	return api.Result{Body: body}, err
+}
+
+type codingMount struct {
+	userlandfs.FileSystem
+	order []byte
+}
+
+func (m codingMount) ReadRegularFile(name string, limit int64) ([]byte, error) {
+	if name != "/kodema/thread/work_order.json" || int64(len(m.order)) > limit {
+		return nil, errors.New("unexpected mount read")
+	}
+	return m.order, nil
+}
+
+func TestCodingHarnessContext(t *testing.T) {
+	var w api.ExecutionWorkOrder
+	if err := json.Unmarshal([]byte(mustReadStepFile(t, "../../../docs/specs/fixtures/thread-continuity/work-order.json")), &w); err != nil {
+		t.Fatal(err)
+	}
+	dir, base := t.TempDir(), t.TempDir()
+	runGitMust(t, dir, "init")
+	runGitMust(t, dir, "remote", "add", "origin", base+"/"+w.Repository)
+	runGitMust(t, dir, "-c", "user.name=Test", "-c", "user.email=t@example.org", "commit", "--allow-empty", "-m", "fixture")
+	runGitMust(t, dir, "checkout", "--detach")
+	t.Chdir(dir)
+	oid := strings.TrimSpace(runGitMust(t, dir, "rev-parse", "HEAD"))
+	w.WorkCommit, w.CheckoutCommit, w.Feedback[0].WorkCommit = oid, oid, oid
+	w.Metadata["secret"] = "not-for-context"
+	w.References = append(w.References, "https://example.org/inert", w.References[0])
+	ex := api.ExecutionInspectResult{ExecutionID: "e2", ThreadID: w.ThreadID, State: "running", Version: 3, Cleanup: api.ExecutionCleanup{State: "none"}, WorkOrder: &w, Actions: []api.ExecutionAction{
+		{ActionID: "a2", Name: "implement", Kind: "container", State: "running", Version: 1, PublishesRevision: &api.RevisionMapping{Commit: "result"}},
+	}}
+	deps := cli.CommandDeps{Env: stepEnvMap(map[string]string{"KODEMA_THREAD": w.ThreadID, "KODEMA_ACTION": "implement", "KODEMA_EXECUTION": "e2", "KODEMA_PROJECT": "wrong", "KODEMA_GIT_URL": base})}
+	payloads := map[string]string{w.PlanRef: "plan", w.SummaryRef: "summary", w.References[0]: "intent", w.References[1]: "question"}
+	mode := ""
+	tr := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+		switch inv.Operation {
+		case "principal.whoami":
+			return api.Result{Body: json.RawMessage(`{"kind":"workload","project_id":"proj"}`)}, nil
+		case "execution.inspect":
+			body, err := json.Marshal(ex)
+			return api.Result{Body: body}, err
+		case "kv.get":
+			var req api.KVGetRequest
+			if err := json.Unmarshal(inv.Request.Input, &req); err != nil {
+				t.Fatal(err)
+			}
+			text, ok := payloads[req.Key]
+			if !ok {
+				t.Fatalf("unexpected fetch: %s", req.Key)
+			}
+			project := "proj"
+			if req.Key == w.SummaryRef {
+				switch mode {
+				case "missing":
+					return api.Result{}, errors.New("missing summary")
+				case "digest":
+					text = "wrong object"
+				case "scope":
+					project = "other"
+				}
+			}
+			return codingKV(t, inv, text, project)
+		default:
+			t.Fatalf("unexpected operation %s", inv.Operation)
+			return api.Result{}, nil
+		}
+	}}
+	run := func() string {
+		t.Helper()
+		raw, err := json.Marshal(w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode == "mismatch" {
+			raw = bytes.ReplaceAll(raw, []byte("shop/cart"), []byte("shop/other"))
+		}
+		var out, stderr bytes.Buffer
+		ports := cli.Ports{Files: codingMount{order: raw}, Client: tr, Out: &out, Err: &stderr}
+		args := []string{"harness", "exec", "--coding", "--", "sh", "-ec", `echo "$KODEMA_CODING_CONTEXT"; cat "$KODEMA_CODING_CONTEXT"`}
+		code := cli.RunWithDeps(t.Context(), cli.Config{ServerURL: "https://kodema.test"}, args, ports, deps)
+		if mode != "" {
+			if code == 0 || out.Len() > 0 {
+				t.Fatalf("harness ran with %s", mode)
+			}
+			return ""
+		}
+		if code != 0 {
+			t.Fatalf("harness failed: %s", &stderr)
+		}
+		path, data, ok := strings.Cut(out.String(), "\n")
+		if _, err := os.Stat(path); !ok || !os.IsNotExist(err) {
+			t.Fatal("context file leaked")
+		}
+		return data
+	}
+	first := run()
+	if first != run() || strings.Contains(first, "not-for-context") || !strings.Contains(first, `"feedback_data"`) || !strings.Contains(first, `"handoff_answer":"Use the public API."`) || !strings.Contains(first, `"instruction":"Add the regression test`) || strings.Count(first, `"text":"intent"`) != 2 || !strings.Contains(first, `"text":"plan"`) || !strings.Contains(first, `"text":"summary"`) || !strings.Contains(first, "https://example.org/inert") {
+		t.Fatalf("wrong coding context: %s", first)
+	}
+	for _, mode = range []string{"missing", "digest", "scope", "mismatch"} {
+		run()
+	}
 }
 
 func TestStepHelpTopics(t *testing.T) {

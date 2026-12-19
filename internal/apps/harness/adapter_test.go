@@ -93,6 +93,8 @@ func (h *mockHandler) Invoke(_ context.Context, inv api.Invocation) (api.Result,
 			return api.Result{}, &api.Error{Code: api.CodeNotFound, Message: "kv not found"}
 		}
 		return encode(api.KVGetResult{
+			CreatedBy:   "author",
+			CreatedAt:   time.Now().UTC(),
 			Key:         req.Key,
 			ProjectID:   req.ProjectID,
 			SizeBytes:   int64(len(raw)),
@@ -226,6 +228,84 @@ func makeSubject(pairs ...string) *api.Subject {
 		fields = append(fields, api.SubjectField{Name: pairs[i], Kind: "string", Value: pairs[i+1]})
 	}
 	return &api.Subject{Fields: fields}
+}
+
+func TestCodingReviewUsesSucceededMappedCandidate(t *testing.T) {
+	f := newCodingFixture(t)
+	e := f.executions["e1"]
+	sha := gitTest(t, f.seed, "rev-parse", "HEAD")
+	e.Actions[0].State = "succeeded"
+	e.Actions[0].Outputs = map[string]string{"sha": sha}
+	e.Actions[0].Decision = "pass"
+	e.Actions[0].Actor = "coder"
+	e.Actions[0].AnsweredAt = new(time.Now().UTC())
+	e.CurrentAction = 1
+	a := api.ExecutionAction{ActionID: "a2", Name: "review", Index: 1, Kind: "request", State: "running", Assignment: "service/reviewer", Version: 3, Subject: makeSubject("mode", "ai_review", "candidate", sha), Deadline: e.Actions[0].Deadline, ChecksRevision: &api.RevisionCheck{From: "implement.outputs.sha"}}
+	e.Actions = append(e.Actions, a)
+	f.executions["e1"] = e
+	item := &f.inboxItems[0]
+	item.ActionID, item.Assignment, item.Subject, item.Outputs = a.ActionID, a.Assignment, a.Subject, []string{"review_key", "transcript_key", "candidate"}
+	drv := &fakeDriver{name: "claude", fn: func(ctx context.Context, r TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
+		if !r.ReadOnly || !r.FreshSession || r.CheckoutCommit != sha || r.ReadOnlyWorkspace.PinnedCommit() != sha || gitTest(t, r.Workdir, "rev-parse", "HEAD") != sha {
+			t.Fatal("wrong review input")
+		}
+		return TurnResult{Text: "looks good"}, nil
+	}}
+	adapter := f.adapter(t, drv)
+	adapter.serviceID = "reviewer"
+	if err := adapter.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.resolves) != 1 || f.resolves[0].Decision != "pass" || !api.ValidKVKey(f.resolves[0].Outputs["review_key"]) {
+		t.Fatalf("resolution %+v", f.resolves)
+	}
+	outputs := f.resolves[0].Outputs
+	if outputs["candidate"] != "" || !strings.Contains(string(f.kvStore[outputs["review_key"]]), sha) {
+		t.Fatal("report must identify reviewed SHA without publishing it")
+	}
+	var transcript TurnTranscript
+	if err := json.Unmarshal(f.kvStore[outputs["transcript_key"]], &transcript); err != nil || transcript.Candidate != sha {
+		t.Fatalf("transcript reviewed %q: %v", transcript.Candidate, err)
+	}
+	e.Actions[0].State = "failed"
+	if _, err := codingSubject(e, a, *item); err == nil {
+		t.Fatal("accepted failed producer")
+	}
+}
+
+func TestCodingRestorePublishedFeedbackAndNoOp(t *testing.T) {
+	f := newCodingFixture(t)
+	w := f.w
+	now := time.Now().UTC()
+	sha := gitTest(t, f.seed, "rev-parse", "HEAD")
+	gitTest(t, f.seed, "push", "origin", sha+":"+w.WorkRef)
+	w.WorkCommit, w.CheckoutCommit, w.WorkRefUnborn, w.WorkRevision = sha, sha, false, 1
+	w.WorkActor = &api.Actor{ID: "previous-service", Kind: "service"}
+	w.WorkOrigin, w.WorkAt, w.WorkExecutionID, w.WorkActionName = "producer", &now, "previous", "build"
+	w.SummaryRef = f.kv("earlier summary")
+	w.Feedback = []api.RevisionFeedback{{WorkCommit: sha, WorkRevision: 1, Author: api.Actor{ID: "ruth", Kind: "human"}, At: now, Decision: "revise", Note: "Cover empty cart", ActionName: "review", ExecutionID: "feedback", References: []string{f.kv("review report")}}}
+	w.PlanRef = f.kv("plan body")
+	w.PlanRevision = 1
+	s := makeSubject("mode", "fix", "plan_key", api.NormalizeKVURI(w.PlanRef), "session", "reuse")
+	f.inboxItems[0].Subject = s
+	f.executions["e1"].Actions[0].Subject = s
+	drv := &fakeDriver{name: "codex", fn: func(ctx context.Context, r TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
+		if !r.FreshSession || r.SessionID != "" || r.CheckoutCommit != sha {
+			t.Fatal("bad restore")
+		}
+		for _, text := range []string{"earlier summary", "human/ruth", "Cover empty cart", "review report", "plan body"} {
+			if !strings.Contains(r.Prompt, text) {
+				t.Fatal("missing " + text)
+			}
+		}
+		return TurnResult{Text: "no change"}, nil
+	}}
+	if err := f.adapter(t, drv).RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.resolves) != 1 || f.resolves[0].Decision != "pass" || f.resolves[0].Outputs["sha"] != sha || len(f.resolves[0].Outputs) != 1 {
+		t.Fatalf("no-op resolution %+v", f.resolves)
+	}
 }
 
 func TestAdapterChatLiveEventsRedactionAndCommentRetry(t *testing.T) {

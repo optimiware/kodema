@@ -72,6 +72,8 @@ An explicit ID must identify a decision in the same tenant and project, unrevoke
 
 For `git.ref.update`, refuse a reader execution as actor or as the source of an explicit decision (`writes_work_ref: false`). Approval does not grant Git write access. The Git service checks [disjoint rebases](09-userland.md#git-01) locally; verification never treats different commit IDs as equal.
 
+For coding continuity, [work writes](thread-continuity-contract.md#managed-push) also require the exact active producer, including parent binding for sandbox children. [Review freshness](thread-continuity.md#tc-05) and [handoff authority](thread-continuity.md#tc-01) are separate checks; an answer to a question is never a decision.
+
 Extra request subject fields are immutable display context, not verified facts, and are ignored by matching. C01 fixes typed equality; do not stringify unequal JSON types or compare only a caller-supplied digest of selected fields.
 
 The verification record captures service, actor, execution/action, resource, operation/subject, requested approval, result, and time. It excludes the forwarded credential. Every new attempt/retry rechecks current state. A previous verification ID can link a report to an accepted effect but cannot authorize a new effect.

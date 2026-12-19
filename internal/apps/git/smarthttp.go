@@ -73,6 +73,15 @@ const ProtectHTTPPath = "/_kodema/repositories/protect"
 // verifying its resource_id against the tenant's trusted policy.
 const RefHeadHTTPPath = "/_kodema/ref-head"
 
+const KeepRefsHTTPPath = "/_kodema/keep-refs"
+
+// Continuity is the optional live-only, authenticated worker boundary.
+type Continuity interface {
+	AuthorizeGitRepair(context.Context, api.GitObservationRequest) error
+	ObserveGit(context.Context, api.GitObservationRequest) (api.GitObservationResult, error)
+	KeepGit(context.Context, api.GitKeepRequest) error
+}
+
 // maxProvisionHTTPBodyBytes bounds one JSON repository provisioning, policy
 // mutation, or ref-head query request.
 const maxProvisionHTTPBodyBytes int64 = 16 << 10
@@ -175,11 +184,14 @@ type RefHeadQueryFunc func(ctx context.Context, request RefHeadHTTPRequest) (Ref
 // allow-listed request headers. It never carries the Authorization header or a
 // raw actor credential.
 type GitBackendRequest struct {
-	Service     string      `json:"service"`
-	Repository  string      `json:"repository"`
-	Path        string      `json:"path"`
-	Environment []string    `json:"environment,omitempty"`
-	Headers     http.Header `json:"-"`
+	// NativeRunning is synchronous: a receive may outlive the HTTP
+	// worker from successful process start until confirmed normal wait.
+	NativeRunning func(bool)  `json:"-"`
+	Service       string      `json:"service"`
+	Repository    string      `json:"repository"`
+	Path          string      `json:"path"`
+	Environment   []string    `json:"environment,omitempty"`
+	Headers       http.Header `json:"-"`
 }
 
 // GitResponseWriter is the backend response sink. It exposes status, headers
@@ -252,7 +264,12 @@ type SmartHTTPConfig struct {
 	// RefHead optionally enables POST /_kodema/ref-head for authenticated
 	// control-plane live ref-HEAD queries. When nil, requests to
 	// RefHeadHTTPPath refuse with 404.
-	RefHead RefHeadQueryFunc
+	RefHead    RefHeadQueryFunc
+	Continuity Continuity
+	// BeginReceive enters after repository authorization, before effect
+	// verification in pre-receive, and holds through the native exchange.
+	// The release argument is true only with affirmative stop evidence.
+	BeginReceive func(repository string) func(bool)
 	// ProvisionToken optionally supplies the current shared bearer token that
 	// authorizes the control plane to call POST /_kodema/repositories* and
 	// POST /_kodema/ref-head. Direct human admin credentials verified against
@@ -280,6 +297,8 @@ type SmartHTTP struct {
 	scriptExporter    ScriptExportFunc
 	templateExporter  TemplateExportFunc
 	refHead           RefHeadQueryFunc
+	continuity        Continuity
+	beginReceive      func(string) func(bool)
 	provisionToken    func() (string, error)
 	maxBody           int64
 	timeout           time.Duration
@@ -321,6 +340,8 @@ func NewSmartHTTP(config SmartHTTPConfig) (*SmartHTTP, error) {
 		scriptExporter:    config.ScriptExporter,
 		templateExporter:  config.TemplateExporter,
 		refHead:           config.RefHead,
+		continuity:        config.Continuity,
+		beginReceive:      config.BeginReceive,
 		provisionToken:    config.ProvisionToken,
 		maxBody:           maxBody,
 		timeout:           config.Timeout,
@@ -378,7 +399,7 @@ func (handler *SmartHTTP) ServeHTTP(writer http.ResponseWriter, request *http.Re
 		case ExportTemplateHTTPPath:
 			handler.serveExportTemplateHTTP(ctx, writer, request)
 			return
-		case RefHeadHTTPPath:
+		case RefHeadHTTPPath, KeepRefsHTTPPath:
 			handler.serveRefHeadHTTP(ctx, writer, request)
 			return
 		}
@@ -438,6 +459,28 @@ func (handler *SmartHTTP) ServeHTTP(writer http.ResponseWriter, request *http.Re
 			return
 		}
 		body = &boundedReader{reader: request.Body, remaining: handler.maxBody}
+		// An authorized slow sender must not hold the receive fence
+		// indefinitely. Context cancellation alone doesn't unblock Body.Read.
+		if _, ok := ctx.Deadline(); !ok {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, 5*time.Minute)
+			defer cancel()
+		}
+		rc := http.NewResponseController(writer)
+		deadline, _ := ctx.Deadline()
+		_ = rc.SetReadDeadline(deadline)
+		closed := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() {
+			defer close(closed)
+			_ = rc.SetReadDeadline(time.Now())
+			_ = request.Body.Close()
+		})
+		defer func() {
+			if !stop() {
+				<-closed
+			}
+			_ = rc.SetReadDeadline(time.Time{})
+		}()
 	}
 	environment := []string{
 		EnvActorRef + "=" + handle,
@@ -458,6 +501,16 @@ func (handler *SmartHTTP) ServeHTTP(writer http.ResponseWriter, request *http.Re
 		Path:        path,
 		Environment: environment,
 		Headers:     allowRequestHeaders(request.Header),
+	}
+	if route.service == "git-receive-pack" && body != nil && handler.beginReceive != nil {
+		release := handler.beginReceive(route.repository)
+		if release == nil {
+			writeRefusal(writer, http.StatusServiceUnavailable)
+			return
+		}
+		running := false
+		backendRequest.NativeRunning = func(active bool) { running = active }
+		defer func() { release(!running) }()
 	}
 	response := newBackendResponse(writer)
 	if err := handler.backend.Serve(ctx, backendRequest, body, response); err != nil {
@@ -1495,7 +1548,7 @@ func (handler *SmartHTTP) serveExportTemplateHTTP(ctx context.Context, writer ht
 // resource_id matches the repository's authoritative policy binding before
 // inspecting the repository ref.
 func (handler *SmartHTTP) serveRefHeadHTTP(ctx context.Context, writer http.ResponseWriter, request *http.Request) {
-	if handler.refHead == nil {
+	if handler.refHead == nil && handler.continuity == nil {
 		writeJSONError(writer, http.StatusNotFound, api.CodeNotFound, "ref-head query is not enabled")
 		return
 	}
@@ -1534,13 +1587,26 @@ func (handler *SmartHTTP) serveRefHeadHTTP(ctx context.Context, writer http.Resp
 		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "request body is empty")
 		return
 	}
-	raw, err := io.ReadAll(io.LimitReader(request.Body, maxProvisionHTTPBodyBytes+1))
+	limit := int64(maxProvisionHTTPBodyBytes)
+	if request.URL.Path == KeepRefsHTTPPath {
+		limit = 512 << 10 // 4096 full SHA-256 object names plus envelope
+	}
+	raw, err := io.ReadAll(io.LimitReader(request.Body, limit+1))
 	if err != nil {
 		writeJSONError(writer, http.StatusBadRequest, api.CodeInvalidInput, "request body is unreadable")
 		return
 	}
-	if int64(len(raw)) > maxProvisionHTTPBodyBytes {
+	if int64(len(raw)) > limit {
 		writeJSONError(writer, http.StatusRequestEntityTooLarge, api.CodeInvalidInput, "request body is too large")
+		return
+	}
+	var members map[string]json.RawMessage
+	if request.URL.Path == KeepRefsHTTPPath || json.Unmarshal(raw, &members) == nil && members["tenant_id"] != nil {
+		handler.serveContinuity(ctx, writer, request.URL.Path, raw)
+		return
+	}
+	if handler.refHead == nil {
+		writeJSONError(writer, http.StatusNotFound, api.CodeNotFound, "ref-head query is not enabled")
 		return
 	}
 	var payload RefHeadHTTPRequest
@@ -1625,4 +1691,50 @@ func (handler *SmartHTTP) serveRefHeadHTTP(ctx context.Context, writer http.Resp
 	writer.Header().Set("Cache-Control", "no-store")
 	writer.WriteHeader(status)
 	_, _ = writer.Write(encoded)
+}
+
+func (handler *SmartHTTP) serveContinuity(ctx context.Context, w http.ResponseWriter, path string, raw []byte) {
+	if handler.continuity == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, api.CodeDependencyUnavailable, "live Git unavailable")
+		return
+	}
+	var result any
+	var err error
+	if path == KeepRefsHTTPPath {
+		q, invalid := api.DecodeGitKeepRequest(raw)
+		if invalid != nil {
+			writeJSONError(w, http.StatusBadRequest, api.CodeInvalidInput, "invalid retention request")
+			return
+		}
+		err = handler.continuity.KeepGit(ctx, q)
+		result = api.GitKeepResult{GitRepository: q.GitRepository, Operation: q.Operation, GuardID: q.GuardID}
+	} else {
+		q, invalid := api.DecodeGitObservationRequest(raw)
+		if invalid != nil {
+			writeJSONError(w, http.StatusBadRequest, api.CodeInvalidInput, "invalid live observation")
+			return
+		}
+		if q.AuthorizeOnly {
+			err = handler.continuity.AuthorizeGitRepair(ctx, q)
+			result = api.GitRepairAccessResult{GitObservationRequest: q, Authorized: err == nil}
+		} else {
+			result, err = handler.continuity.ObserveGit(ctx, q)
+		}
+	}
+	if err != nil {
+		switch class, _ := fault.ClassOf(err); class {
+		case fault.Forbidden:
+			writeJSONError(w, http.StatusForbidden, api.CodeForbidden, "Git access refused")
+		case fault.NotFound:
+			writeJSONError(w, http.StatusNotFound, api.CodeNotFound, "Git dependency missing")
+		case fault.VersionConflict:
+			writeJSONError(w, http.StatusConflict, api.CodeVersionConflict, "Git observation conflict")
+		default:
+			writeJSONError(w, http.StatusServiceUnavailable, api.CodeDependencyUnavailable, "live Git unavailable")
+		}
+		return
+	}
+	w.Header().Set("Content-Type", api.MediaType)
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(result)
 }

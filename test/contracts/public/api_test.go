@@ -187,6 +187,9 @@ var wantRoutes = []wantRoute{
 	{"project.create", api.MethodPost, "/api/v1/tenants/{tenant}/projects"},
 	{"project.update", api.MethodPatch, "/api/v1/projects/{project}"},
 	{"project.list", api.MethodGet, "/api/v1/tenants/{tenant}/projects"},
+	{"project.coding_defaults.read", api.MethodGet, "/api/v1/projects/{project}/coding-defaults"},
+	{"project.coding_defaults.set", api.MethodPut, "/api/v1/projects/{project}/coding-defaults"},
+	{"project.coding_defaults.clear", api.MethodDelete, "/api/v1/projects/{project}/coding-defaults"},
 	{"membership.grant", api.MethodPut, "/api/v1/projects/{project}/memberships/{principal}"},
 	{"membership.revoke", api.MethodDelete, "/api/v1/projects/{project}/memberships/{principal}"},
 	{"membership.list", api.MethodGet, "/api/v1/projects/{project}/memberships"},
@@ -231,6 +234,8 @@ var wantRoutes = []wantRoute{
 	{"thread.select_pipeline", api.MethodPut, "/api/v1/threads/{thread}/pipeline"},
 	{"thread.start", api.MethodPost, "/api/v1/threads/{thread}/start"},
 	{"thread.restart", api.MethodPost, "/api/v1/threads/{thread}/restart"},
+	{"thread.adopt_revision", api.MethodPost, "/api/v1/threads/{thread}/adopt-revision"},
+	{"thread.reset_revision", api.MethodPost, "/api/v1/threads/{thread}/reset-revision"},
 	{"thread.create_and_start", api.MethodPost, "/api/v1/projects/{project}/threads/create-and-start"},
 	{"thread.ask", api.MethodPost, "/api/v1/threads/{thread}/ask"},
 	{"thread.reply", api.MethodPost, "/api/v1/threads/{thread}/reply"},
@@ -291,8 +296,8 @@ var fixedRoutes = []fixedRoute{
 // invented operation, and the registry schema names.
 func TestRouteInventoryAndOperationParity(t *testing.T) {
 	operations := authorize.Operations()
-	if len(operations) != 74 {
-		t.Fatalf("the operation registry has %d operations; the public contract pins 74", len(operations))
+	if len(operations) != 79 {
+		t.Fatalf("the operation registry has %d operations; the public contract pins 79", len(operations))
 	}
 	if len(wantRoutes) != len(operations) {
 		t.Fatalf("pinned route table has %d rows; the registry has %d operations", len(wantRoutes), len(operations))
@@ -473,8 +478,8 @@ func TestRouteMatch(t *testing.T) {
 func TestPublicErrorCodesMatchDomain(t *testing.T) {
 	domainCodes := fault.Codes()
 	publicCodes := api.ErrorCodes()
-	if len(publicCodes) != len(domainCodes) || len(publicCodes) != 12 {
-		t.Fatalf("public codes = %v (%d); want the 12 domain fault codes %v", publicCodes, len(publicCodes), domainCodes)
+	if len(publicCodes) != len(domainCodes) || len(publicCodes) != 13 {
+		t.Fatalf("public codes = %v (%d); want the 13 domain fault codes %v", publicCodes, len(publicCodes), domainCodes)
 	}
 	domain := make(map[string]bool, len(domainCodes))
 	for _, code := range domainCodes {

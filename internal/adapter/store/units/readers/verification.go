@@ -2,7 +2,9 @@ package readers
 
 import (
 	"context"
+	"encoding/json"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/resource"
@@ -171,15 +173,20 @@ func verificationFromRow(row store.Row, scope tenancy.Scope) (verify.Record, err
 	if err := record.Actor.Validate(); err != nil {
 		return verify.Record{}, fault.Wrap(fault.InternalFailure, "stored verification actor is invalid", err)
 	}
+	if row.Values["work_parent_id"] != nil || row.Values["work_push"] != nil {
+		var p api.VerifiedWorkPush
+		raw, _ := row.Values["work_push"].([]byte)
+		if json.Unmarshal(raw, &p) != nil || p.Validate() != nil || row.Values["work_parent_id"] != p.WorkAttempt.ExecutionID ||
+			row.Values["actor_kind"] == nil || actor.Kind == identity.KindHuman || record.Operation != string(resource.OperationGitRefUpdate) {
+			return verify.Record{}, fault.New(fault.InternalFailure, "invalid stored work verification")
+		}
+		record.WorkPush = &p
+	}
 	return record, nil
 }
 
-// verificationActor reconstructs the actor identity the row records. Only the
-// actor id, scope and nullable execution id are durable; a present execution id
-// identifies an execution principal, otherwise the actor is a human membership
-// holder. Roles, enablement and version are deliberately not re-read: the
-// verification record is a fact about an accepted effect, not current
-// authority.
+// Only legacy rows infer the historic human/execution distinction. They
+// cannot supply managed proof. Never re-resolve the actor for late reports.
 func verificationActor(row store.Row, scope tenancy.Scope, executionID id.ExecutionID) (identity.Principal, error) {
 	actorID, err := rowString(row, "actor_id")
 	if err != nil {
@@ -194,6 +201,13 @@ func verificationActor(row store.Row, scope tenancy.Scope, executionID id.Execut
 	if executionID != "" {
 		actor.Kind = identity.KindExecution
 		actor.ExecutionID = executionID
+	}
+	if row.Values["actor_kind"] != nil {
+		kind, err := rowString(row, "actor_kind")
+		if err != nil {
+			return identity.Principal{}, err
+		}
+		actor.Kind = identity.PrincipalKind(kind)
 	}
 	return actor, nil
 }

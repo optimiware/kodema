@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -70,6 +71,17 @@ func (storage *LocalStorage) RepositoryPath(tenant id.TenantID, repository strin
 // sweep treats it as a no-op. Hidden provisioning leftovers and anything that
 // is not a bare repository are skipped.
 func (storage *LocalStorage) Repositories(tenant id.TenantID) ([]string, error) {
+	return storage.repositories(context.Background(), tenant, false)
+}
+
+// RetentionRepositories is the bounded inventory for additive protection.
+// Include legal dot names even if they resemble pre-upgrade temporary names.
+// This inventory never authorizes deletion or serving a repository.
+func (storage *LocalStorage) RetentionRepositories(ctx context.Context, tenant id.TenantID) ([]string, error) {
+	return storage.repositories(ctx, tenant, true)
+}
+
+func (storage *LocalStorage) repositories(ctx context.Context, tenant id.TenantID, additive bool) ([]string, error) {
 	if _, err := id.ParseTenantID(string(tenant)); err != nil {
 		return nil, fmt.Errorf("%w: tenant %q", ErrInvalidRepository, tenant)
 	}
@@ -84,14 +96,24 @@ func (storage *LocalStorage) Repositories(tenant id.TenantID) ([]string, error) 
 		return nil, fmt.Errorf("%w: tenant %q is not a directory", ErrInvalidRepository, tenant)
 	}
 	repositories := make([]string, 0)
+	entries := 0
 	err = filepath.WalkDir(base, func(path string, entry os.DirEntry, walkErr error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		entries++
+		if additive && entries > 65536 {
+			return fmt.Errorf("Git repository inventory exceeds limit")
+		}
 		if walkErr != nil {
 			return walkErr
 		}
 		if !entry.IsDir() || path == base {
 			return nil
 		}
-		if strings.HasPrefix(entry.Name(), ".") {
+		// Native staging names contain '@' and cannot be served. No
+		// grammatical name prefix (including a leading dot) is reserved.
+		if !validRepositoryName(entry.Name()) || !additive && strings.HasPrefix(entry.Name(), ".") {
 			return filepath.SkipDir
 		}
 		if !bareRepositoryDirectory(path) {

@@ -483,35 +483,48 @@ func resolveAuthority(
 }
 
 // requireCurrentAssignmentAuthority verifies the respondent kind and re-reads
-// the exact current assignment fact at the commit boundary.
+// the exact current assignment fact at the commit boundary. The bool marks a
+// raced execution version, distinct from a refusal of assignment authority.
 func (s *Service) requireCurrentAssignmentAuthority(
 	ctx context.Context,
 	command ResolveCommand,
 	assignment Assignment,
 	op authorize.Operation,
 	replay bool,
-) error {
+) (bool, error) {
 	switch assignment.Kind {
 	case AssignmentRole:
 		if command.Actor.Kind != identity.KindHuman {
-			return fault.New(fault.Forbidden, "a role assignment requires a human respondent")
+			return false, fault.New(fault.Forbidden, "a role assignment requires a human respondent")
 		}
 	case AssignmentService:
 		if command.Actor.Kind != identity.KindService {
-			return fault.New(fault.Forbidden, "a service assignment requires a service respondent")
+			return false, fault.New(fault.Forbidden, "a service assignment requires a service respondent")
 		}
 		if string(command.Actor.ID) != string(assignment.ServiceID) {
-			return fault.New(fault.Forbidden, "the respondent is not the assigned service")
+			return false, fault.New(fault.Forbidden, "the respondent is not the assigned service")
 		}
 	default:
-		return fault.New(fault.InvalidInput, "request assignment is invalid")
+		return false, fault.New(fault.InvalidInput, "request assignment is invalid")
 	}
 	reads := resolveAuthority(op, command, assignment, replay)
 	facts, err := s.authority.Read(ctx, reads)
 	if err != nil {
-		return err
+		class, _ := fault.ClassOf(err)
+		return class == fault.VersionConflict, err
 	}
-	return authorize.Confirm(reads, facts)
+	err = authorize.Confirm(reads, facts)
+	// The production reader sets Allowed=false for a mismatched version,
+	// so Confirm can report Forbidden rather than VersionConflict.
+	class, _ := fault.ClassOf(err)
+	if (class == fault.Forbidden || class == fault.VersionConflict) && len(facts) == len(reads) {
+		for i, read := range reads {
+			if read.Check == authorize.CheckExecutionVersion && facts[i].Version != read.ExpectedVersion && authorize.Confirm(reads[:i], facts[:i]) == nil {
+				return true, err
+			}
+		}
+	}
+	return false, err
 }
 
 // Resolve builds one authorized request-resolution commit unit. Decision,
@@ -543,6 +556,10 @@ func (s *Service) Resolve(ctx context.Context, command ResolveCommand) (ResolveR
 	if err != nil {
 		return ResolveResult{}, err
 	}
+	return s.resolveLoaded(ctx, command, op, current)
+}
+
+func (s *Service) resolveLoaded(ctx context.Context, command ResolveCommand, op authorize.Operation, current engine.Execution) (ResolveResult, error) {
 	index, action, err := requireRequest(current, command.ActionID)
 	if err != nil {
 		return ResolveResult{}, err
@@ -598,20 +615,26 @@ func (s *Service) Resolve(ctx context.Context, command ResolveCommand) (ResolveR
 	if !answered && !at.Before(action.Deadline) {
 		return ResolveResult{}, fault.New(fault.DeadlineExpired, fmt.Sprintf("action %q is at or past its deadline", command.ActionID))
 	}
-	if err := s.requireCurrentAssignmentAuthority(ctx, command, assignment, op, answered); err != nil {
+	if raced, err := s.requireCurrentAssignmentAuthority(ctx, command, assignment, op, answered); err != nil {
+		// A concurrent answer can advance the execution between Load and the
+		// version authority read. Only an answered action may enter the replay
+		// path; never refresh a guard for a new decision. This second pass
+		// checks the current assignment again and cannot retry the reload.
+		if !answered && raced {
+			winner, loadErr := s.state.Load(ctx, command.Scope, command.ExecutionID)
+			if loadErr == nil {
+				_, settled, readErr := requireRequest(winner, command.ActionID)
+				if readErr == nil && settled.Request.Answer != nil {
+					return s.resolveLoaded(ctx, command, op, winner)
+				}
+			}
+		}
 		return ResolveResult{}, err
 	}
 	if !answered && command.Decision == DecisionPass && !command.AllowStale && s.refHeads != nil {
 		if target, ok := ExtractGitRefUpdateSubject(action.Request.Subject); ok {
-			head, err := s.refHeads.LatestRefHead(ctx, command.Scope, target.Resource, target.Ref)
-			if err != nil {
+			if err := s.checkLegacyTarget(ctx, command, target); err != nil {
 				return ResolveResult{}, err
-			}
-			if stale, _, reason := EvaluateGitRefStaleness(target, head); stale {
-				return ResolveResult{}, fault.New(
-					fault.VersionConflict,
-					fmt.Sprintf("cannot approve stale git.ref.update request: %s; pass allow_stale=true (or --allow-stale) to override", reason),
-				)
 			}
 		}
 	}
@@ -735,6 +758,8 @@ func (s *Service) Resolve(ctx context.Context, command ResolveCommand) (ResolveR
 		}
 	}
 	unit := ResolveUnit{
+		Respondent:               command.Actor,
+		AllowStale:               command.AllowStale,
 		Owner:                    command.Scope,
 		ExecutionID:              command.ExecutionID,
 		ActionID:                 command.ActionID,
@@ -766,6 +791,27 @@ func (s *Service) Resolve(ctx context.Context, command ResolveCommand) (ResolveR
 		return ResolveResult{}, err
 	}
 	return s.resolutions.Resolve(ctx, unit)
+}
+
+// Coding settlement checks the candidate first and holds a live Git
+// observation through the commit. Report arrival order is legacy-only.
+func (s *Service) checkLegacyTarget(ctx context.Context, command ResolveCommand, target GitRefUpdateSubject) error {
+	if resolver, ok := s.resolutions.(interface {
+		CodingReview(context.Context, tenancy.Scope, id.ExecutionID) (bool, error)
+	}); ok {
+		coding, err := resolver.CodingReview(ctx, command.Scope, command.ExecutionID)
+		if err != nil || coding {
+			return err
+		}
+	}
+	head, err := s.refHeads.LatestRefHead(ctx, command.Scope, target.Resource, target.Ref)
+	if err != nil {
+		return err
+	}
+	if stale, _, reason := EvaluateGitRefStaleness(target, head); stale {
+		return fault.New(fault.VersionConflict, fmt.Sprintf("cannot approve stale git.ref.update request: %s; pass allow_stale=true (or --allow-stale) to override", reason))
+	}
+	return nil
 }
 
 // requestResolvedEventData is the bounded JSON payload emitted on

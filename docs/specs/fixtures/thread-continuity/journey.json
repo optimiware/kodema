@@ -1,0 +1,218 @@
+{
+  "scope": {"tenant_id": "north", "project_id": "shop"},
+  "actors": {"admin": "admin", "alice": "engineer", "bob": "engineer", "ruth": "reviewer", "agent-a": "service with agent capability"},
+  "binding": {"repository_resource_id": "git-cart", "repository_binding_version": 3, "repository": "shop/cart", "target_ref": "refs/heads/main"},
+  "commits": {
+    "B0": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "B1": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "C1": "1111111111111111111111111111111111111111",
+    "C2": "2222222222222222222222222222222222222222"
+  },
+  "parents": {"B1": ["B0"], "C1": ["B0"], "C2": ["C1", "B1"]},
+  "kv_payloads_utf8": ["plan", "summary", "report", "intent", "question"],
+  "steps": [
+    {
+      "actor": "admin",
+      "operation": "project.coding_defaults.set",
+      "request": {
+        "expected_version": 1, "idempotency_key": "defaults-1",
+        "input": {"project_id": "shop", "coding_defaults": {
+          "default_coding_pipeline_id": "service",
+          "default_repository_resource_id": "git-cart",
+          "default_target_ref": "refs/heads/main",
+          "default_agent_service_id": "agent-a"
+        }}
+      },
+      "expect": {"coding_defaults_version": 2, "executions_created": 0}
+    },
+    {
+      "actor": "alice",
+      "operation": "thread.create",
+      "request": {"idempotency_key": "create", "input": {
+        "project_id": "shop", "parent_id": "parent", "title": "Empty cart",
+        "description": "Handle empty carts.", "metadata": {"priority": "normal"}
+      }},
+      "expect": {"thread_id": "t1", "state": "open", "lifecycle_version": 1, "bound": false}
+    },
+    {
+      "actor": "alice",
+      "operation": "thread.start",
+      "request": {"idempotency_key": "build-1", "expected_version": 1, "input": {
+        "thread_id": "t1", "intent": "build", "instruction": "Handle an empty cart."
+      }},
+      "live": {"target": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "work": ""},
+      "expect": {
+        "execution_id": "e1", "lifecycle_version": 2, "writer_execution_id": "e1", "started_by": "alice",
+        "pipeline_id": "service", "work_revision": 0, "work_ref_unborn": true,
+        "base_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "inputs": {"repo": "shop/cart", "resource_id": "git-cart", "checkout": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "branch": "refs/heads/work/t1", "revision": "0", "unborn": "true"},
+        "absent": ["work_commit", "inputs.previous", "implement.subject.work_commit"]
+      }
+    },
+    {
+      "schedule": "Explore queued at B0. The assigned service checks out B0, reserves and pushes C1.",
+      "lease": "--force-with-lease=refs/heads/work/t1:",
+      "push_option": "kodema.work=e1:a1:2",
+      "applied": {
+        "work_attempt": {"execution_id": "e1", "action_id": "a1", "expected_action_version": 2},
+        "actor": {"kind": "service", "id": "agent-a"},
+        "repository_resource_id": "git-cart", "repository_binding_version": 3,
+        "work_ref": "refs/heads/work/t1", "work_revision": 0, "old_tip": "",
+        "candidate": "1111111111111111111111111111111111111111",
+        "verification_id": "v1", "source_event_id": "receive1", "event_id": "applied1"
+      },
+      "expect": {"work_revision": 0}
+    },
+    {
+      "actor": "agent-a",
+      "operation": "execution.request.resolve",
+      "request": {"idempotency_key": "service-pass", "input": {
+        "execution_id": "e1", "action_id": "a1", "expected_action_version": 2, "decision": "pass",
+        "outputs": {
+          "candidate": "1111111111111111111111111111111111111111",
+          "summary_key": "kv:sha256:761b7ad8ad439b2855fcbb611331c646ef0870b0631247bba3f3025cb6df5a53"
+        }
+      }},
+      "expect": {"work_revision": 1, "work_commit": "1111111111111111111111111111111111111111", "work_execution_id": "e1", "work_action_name": "implement", "work_ref_unborn": false, "work_at": "2026-12-18T09:00:00Z", "next_action": "test", "decision_id_absent": true}
+    },
+    {
+      "schedule": "Lose the response; restart Control and repeat service-pass unchanged with Git offline. Restore Git. Claim the B0 turn; reject its stale plan CAS. Two new Explore lanes pin C1; cancel one and select the other's C1 plan.",
+      "expect": {"publications": 1, "old_turn_checkout": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "new_turn_checkout": "1111111111111111111111111111111111111111", "plan_revision": 1}
+    },
+    {
+      "actor": "bob",
+      "operation": "thread.start",
+      "request": {"idempotency_key": "verify-1", "expected_version": 2, "input": {
+        "thread_id": "t1", "intent": "stage", "pipeline_id": "verify",
+        "expected_work_commit": "1111111111111111111111111111111111111111", "expected_work_revision": 1
+      }},
+      "expect": {"execution_id": "reader1", "lifecycle_version": 3, "current_execution": "e1", "inputs": {"repo": "shop/cart", "candidate": "1111111111111111111111111111111111111111"}}
+    },
+    {
+      "actor": "bob",
+      "operation": "thread.start",
+      "request": {"idempotency_key": "verify-2", "expected_version": 3, "input": {
+        "thread_id": "t1", "intent": "stage", "pipeline_id": "verify"
+      }},
+      "expect": {"execution_id": "reader2", "lifecycle_version": 4, "current_execution": "e1", "initiator": "alice", "work_revision": 1}
+    },
+    {
+      "schedule": "e1 finishes, Alice disconnects. Delete workspace/session. reader1 succeeds, reader2 stays running. Target still B0.",
+      "actor": "bob",
+      "operation": "thread.start",
+      "request": {"idempotency_key": "review-1", "expected_version": 4, "input": {
+        "thread_id": "t1", "intent": "delivery", "pipeline_id": "delivery", "expected_work_revision": 1
+      }},
+      "expect": {"execution_id": "review1", "lifecycle_version": 5, "subject": {"fields": [
+        {"name": "operation", "kind": "string", "value": "git.ref.update"},
+        {"name": "resource", "kind": "string", "value": "git-cart"},
+        {"name": "ref", "kind": "string", "value": "refs/heads/main"},
+        {"name": "expected_base", "kind": "string", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"name": "candidate", "kind": "string", "value": "1111111111111111111111111111111111111111"}
+      ]}}
+    },
+    {
+      "actor": "ruth",
+      "operation": "execution.request.resolve",
+      "request": {"idempotency_key": "revise-1", "input": {
+        "execution_id": "review1", "action_id": "r1", "expected_action_version": 2,
+        "decision": "revise", "note": "Cover the empty cart.",
+        "outputs": {"report_key": "kv:sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917"}
+      }},
+      "expect": {"state": "open", "work_revision": 1, "feedback_count": 1, "answered_at": "2026-12-18T09:15:00Z", "operator_escalation": false}
+    },
+    {
+      "actor": "bob",
+      "operation": "thread.start",
+      "request": {"idempotency_key": "build-2", "expected_version": 5, "input": {
+        "thread_id": "t1", "intent": "build", "pipeline_id": "container",
+        "instruction": "Add the regression test — keep UTF-8.\n",
+        "references": ["kv://sha256:282bcbc3f0a34a8a4ac6f00c276fcf66cf3757a3332e83d92208e5079af46922"],
+        "expected_work_commit": "1111111111111111111111111111111111111111", "expected_work_revision": 1
+      }},
+      "expect": {"execution_id": "e2", "lifecycle_version": 6, "started_by": "bob", "expected_base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "checkout_commit": "1111111111111111111111111111111111111111"}
+    },
+    {
+      "actor": "bob",
+      "operation": "thread.ask",
+      "request": {"idempotency_key": "ask", "expected_version": 6, "input": {
+        "thread_id": "t1", "question": "Which API?", "assignment": "role/reviewer",
+        "references": ["kv:sha256:1f5087db919ced5c123c7f507d3fcce818cb0cf6e77c2f95a8a35e951e03fdb9"]
+      }},
+      "expect": {"lifecycle_version": 7, "question_id": "q1", "question_version": 1, "state": "waiting", "cancelled": "e2", "bound_ordinary_inputs": {"suite": "unit"}}
+    },
+    {
+      "schedule": "Move target to B1. Change project defaults without changing the container definition. Reply before e2 stop confirmation.",
+      "actor": "ruth",
+      "operation": "thread.reply",
+      "request": {"idempotency_key": "reply", "expected_version": 7, "input": {
+        "thread_id": "t1", "question_id": "q1", "expected_question_version": 1, "answer": "Use the public API."
+      }},
+      "expect": {"lifecycle_version": 8, "execution_id": "e3", "started_by": "bob", "pipeline_id": "container", "state": "open", "dispatch_before_stop": false, "work_order_fixture": "work-order.json", "inputs": {
+        "repository": "shop/cart", "initial": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "checkout": "1111111111111111111111111111111111111111", "previous": "1111111111111111111111111111111111111111",
+        "target": "refs/heads/main", "target_tip": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "task": "Add the regression test — keep UTF-8.\n", "suite": "unit",
+        "plan": "kv:sha256:64879f7d6b960a01909762d911a32d4582c20010c5641ee90278b644a9e3b525",
+        "summary": "kv:sha256:761b7ad8ad439b2855fcbb611331c646ef0870b0631247bba3f3025cb6df5a53"
+      }}
+    },
+    {
+      "schedule": "Confirm e2 stopped. e3 restores C1, incorporates B1, pushes C2. Git confirms and reports.",
+      "lease": "--force-with-lease=refs/heads/work/t1:1111111111111111111111111111111111111111",
+      "push_option": "kodema.work=e3:a3:2",
+      "applied": {
+        "work_attempt": {"execution_id": "e3", "action_id": "a3", "expected_action_version": 2},
+        "actor": {"kind": "execution", "id": "e3"},
+        "repository_resource_id": "git-cart", "repository_binding_version": 3,
+        "work_ref": "refs/heads/work/t1", "work_revision": 1, "old_tip": "1111111111111111111111111111111111111111",
+        "candidate": "2222222222222222222222222222222222222222",
+        "verification_id": "v2", "source_event_id": "receive2", "event_id": "applied2"
+      },
+      "actor": "e3",
+      "operation": "execution.action.outputs",
+      "request": {"idempotency_key": "stage-2", "expected_version": 2, "input": {
+        "execution_id": "e3", "action_id": "a3", "outputs": {"result": "2222222222222222222222222222222222222222"}
+      }},
+      "expect": {"work_revision": 1, "work_execution_id": "e1"}
+    },
+    {
+      "schedule": "Runtime confirms exit zero. Replay the transition after commit. e3 tests C2; reader2 finishes C1 later.",
+      "expect": {
+        "state": "open", "work_commit": "2222222222222222222222222222222222222222", "work_revision": 2,
+        "work_execution_id": "e3", "work_action_name": "implement", "work_origin": "producer", "summary_absent": true,
+        "reader2_check": {"kind": "check", "status": "passed", "current": false, "repository_resource_id": "git-cart", "work_commit": "1111111111111111111111111111111111111111", "work_revision": 1, "execution_id": "reader2", "action_name": "verify", "at": "2026-12-18T10:00:00Z", "stale_reason": "stale_candidate"}
+      }
+    },
+    {
+      "actor": "bob",
+      "operation": "thread.start",
+      "request": {"idempotency_key": "review-2", "expected_version": 8, "input": {
+        "thread_id": "t1", "intent": "delivery", "pipeline_id": "delivery",
+        "expected_work_commit": "2222222222222222222222222222222222222222", "expected_work_revision": 2
+      }},
+      "expect": {"execution_id": "review2", "lifecycle_version": 9, "expected_base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "candidate": "2222222222222222222222222222222222222222"}
+    },
+    {
+      "actor": "ruth",
+      "operation": "execution.request.resolve",
+      "request": {"idempotency_key": "pass-2", "input": {
+        "execution_id": "review2", "action_id": "r2", "expected_action_version": 2, "decision": "pass"
+      }},
+      "expect": {"decision_id": "d2", "next_action": "integrate", "state": "open"}
+    },
+    {
+      "schedule": "Git verifies exact protected update B1 to C2. Integration succeeds; completion barrier clears.",
+      "expect": {"state": "done", "lifecycle_version": 10, "work_revision": 2}
+    },
+    {
+      "schedule": "Admin has restored initial defaults. Reopen with a different pipeline from delivery.",
+      "actor": "bob",
+      "operation": "thread.start",
+      "request": {"idempotency_key": "reopen", "expected_version": 10, "input": {
+        "thread_id": "t1", "intent": "build", "instruction": "Handle expired carts."
+      }},
+      "expect": {"state": "open", "lifecycle_version": 11, "pipeline_id": "service", "started_by": "bob", "work_revision": 2, "checkout_commit": "2222222222222222222222222222222222222222", "feedback_absent": true}
+    }
+  ]
+}

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/request"
@@ -51,6 +52,8 @@ type Config struct {
 // identity: it is the action-deadline authority-read target and the recorded
 // verification action, never an approval-matching key.
 type Attempt struct {
+	WorkRepository        string
+	WorkAttempt           *api.WorkAttempt
 	Scope                 tenancy.Scope
 	Service               identity.Principal
 	Credential            string
@@ -237,6 +240,8 @@ func (verifier *Verifier) Verify(ctx context.Context, input Attempt) (Record, er
 		At:                now,
 	}
 	unit := RecordUnit{
+		WorkRepository:  input.WorkRepository,
+		WorkAttempt:     input.WorkAttempt,
 		Owner:           input.Scope,
 		Record:          record,
 		DecisionVersion: decisionVersion,
@@ -250,8 +255,13 @@ func (verifier *Verifier) Verify(ctx context.Context, input Attempt) (Record, er
 		return Record{}, fault.New(fault.InternalFailure, "verification record port returned no valid committed id")
 	}
 	record.ID = committed.ID
+	record.WorkPush = committed.WorkPush
 	if refusal != nil {
 		return record, refusal
+	}
+	if input.WorkAttempt != nil && (record.WorkPush == nil || record.WorkPush.Validate() != nil ||
+		record.WorkPush.WorkAttempt != *input.WorkAttempt || record.WorkPush.RepositoryBindingVersion != binding.Version) {
+		return Record{}, fault.New(fault.Forbidden, "managed work authorization unavailable")
 	}
 	return record, nil
 }
@@ -275,6 +285,16 @@ func validateAttempt(input Attempt) error {
 	}
 	if _, err := resource.ParseOperation(string(input.Operation)); err != nil {
 		return err
+	}
+	if input.WorkAttempt != nil {
+		req := api.VerifyRequest{ActorCredential: input.Credential, ResourceID: string(input.ResourceID),
+			Operation: string(input.Operation), WorkAttempt: input.WorkAttempt}
+		for _, field := range input.Subject.Fields {
+			req.Subject.Fields = append(req.Subject.Fields, api.SubjectField{Name: field.Name, Kind: string(field.Kind), Value: field.Value})
+		}
+		if req.Validate() != nil || input.Approval != (request.Assignment{}) || input.DecisionID != "" {
+			return fault.New(fault.InvalidInput, "invalid managed update")
+		}
 	}
 	if input.Operation == resource.OperationGitRead {
 		// A repository read is repository-level verification only: it carries

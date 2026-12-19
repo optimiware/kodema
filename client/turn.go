@@ -14,6 +14,12 @@ func invokeTurnOp[TReq interface{ Validate() error }, TRes interface{ Validate()
 	operation string,
 	req TReq,
 ) (TRes, error) {
+	return invokeTyped[TReq, TRes](ctx, transport, operation, req, api.Request{})
+}
+
+func invokeTyped[TReq interface{ Validate() error }, TRes interface{ Validate() error }](
+	ctx context.Context, transport Transport, operation string, req TReq, envelope api.Request,
+) (TRes, error) {
 	var zero TRes
 	if transport == nil {
 		return zero, fault.New(fault.InvalidInput, operation+" requires a client transport")
@@ -25,10 +31,11 @@ func invokeTurnOp[TReq interface{ Validate() error }, TRes interface{ Validate()
 	if err != nil {
 		return zero, fault.New(fault.InvalidInput, operation+" request is not encodable")
 	}
-	res, err := transport.Invoke(ctx, api.Invocation{
-		Operation: operation,
-		Request:   api.Request{Input: rawInput},
-	})
+	envelope.Input = rawInput
+	if err := envelope.Validate(); err != nil {
+		return zero, fault.New(fault.InvalidInput, publicMessage(err))
+	}
+	res, err := transport.Invoke(ctx, api.Invocation{Operation: operation, Request: envelope})
 	if err != nil {
 		return zero, err
 	}

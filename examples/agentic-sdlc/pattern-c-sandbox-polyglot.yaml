@@ -1,3 +1,5 @@
+# Legacy generic example only. For managed, pinned checkouts use the pair
+# pattern-c-backend.yaml and pattern-c-frontend.yaml (see README).
 # Pattern C: Option 2 Sandbox Mode (`--mode sandbox` + `kodema sandbox serve`)
 #
 # Runs a lightweight OpenCode service pod (`kodema services --kind opencode --mode sandbox`)
@@ -23,7 +25,7 @@ inputs:
   - resource_id
   - target_ref
   - expected_base
-completes_thread: false
+settles_thread: false
 budget:
   max_tokens: 500000
   max_cost_usd: 10.0
@@ -70,7 +72,8 @@ actions:
       repository:
         from: inputs.repository
       base_ref:
-        from: implement-backend.outputs.branch
+        from: implement-backend.outputs.candidate
+      candidate: {from: implement-backend.outputs.candidate}
       plan_key:
         from: plan.outputs.plan_key
       sandbox_image: docker.io/library/node:22
@@ -90,8 +93,8 @@ actions:
       mode: ai_review
       repository:
         from: inputs.repository
-      base_ref:
-        from: inputs.target_ref
+      base_ref: {from: implement-frontend.outputs.candidate}
+      candidate: {from: implement-frontend.outputs.candidate}
       plan_key:
         from: plan.outputs.plan_key
     outputs:

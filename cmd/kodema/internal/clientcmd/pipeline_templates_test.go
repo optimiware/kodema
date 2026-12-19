@@ -286,13 +286,13 @@ func TestClientcmdPipelineInitOfflineAndRenderRoundTrip(t *testing.T) {
 		t.Fatalf("decode init json: %v\n%s", err, out.String())
 	}
 	if initRes.Project != "shop" || initRes.Repository != "shop" || initRes.ResourceID != "git-shop" ||
-		initRes.TargetRef != "refs/heads/main" || len(initRes.Files) != 4 {
+		initRes.TargetRef != "refs/heads/main" || len(initRes.Files) != 7 {
 		t.Fatalf("unexpected init json: %+v", initRes)
 	}
 
 	// 2. Render every generated YAML file offline with `kodema pipeline render`
 	// and verify each decodes cleanly with zero remaining `uses:`.
-	for _, name := range []string{"implement.yaml", "verify-and-merge.yaml", "build-and-publish.yaml"} {
+	for _, name := range []string{"coding-build.yaml", "coding-verify.yaml", "coding-delivery.yaml", "implement.yaml", "verify-and-merge.yaml", "build-and-publish.yaml"} {
 		out.Reset()
 		errOut.Reset()
 		code = run(context.Background(), []string{"pipeline", "render", filepath.Join(destDir, name)}, &out, &errOut, defaultCLIDeps())

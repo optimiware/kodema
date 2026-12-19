@@ -36,7 +36,7 @@ const (
 	serviceBPrincipal = id.PrincipalID("principal-service-b")
 )
 
-var testPipelineYAML = []byte("actions:\n  - name: run\n    image: registry.example.com/run:latest\n")
+var testPipelineYAML = []byte("actions:\n  - name: run\n    image: registry.example.com/run:latest\n    commands: [run]\n")
 
 func projectScope() tenancy.Scope {
 	return tenancy.Scope{TenantID: id.TenantID("tenant-a"), ProjectID: id.ProjectID("project-a")}

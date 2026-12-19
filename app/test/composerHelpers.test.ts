@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { KodemaClient } from "@kodema/sdk";
+import {
+  BuildAttempt,
+  resolveRequestAction,
+} from "../src/features/thread/threadActions.js";
 import {
   SLASH_COMMANDS,
   STANDARD_ROLE_MENTIONS,
   buildThreadPublishInput,
   classifyMentionHandle,
+  conversationSubmission,
   deriveComposerStrip,
   detectMentionTrigger,
   detectSlashTrigger,
@@ -14,6 +20,132 @@ import {
   isAgentCapableService,
   parseComposerInput,
 } from "../src/features/composer/composerHelpers.js";
+
+test("only deliberate Explore includes structured agent invocations", () => {
+  const prompt = "@service/a @service/b implement Build";
+  assert.deepEqual(
+    buildThreadPublishInput("id", conversationSubmission(prompt, false)!),
+    {
+      id: "id",
+      kind: "chat",
+      body: prompt,
+    },
+  );
+  assert.deepEqual(conversationSubmission(`/plan ${prompt}`, true), {
+    kind: "prompt",
+    body: prompt,
+    mentions: ["service/a", "service/b"],
+    meta: { mode: "plan", session: "fresh" },
+  });
+  for (const text of [
+    "Build",
+    `/fix ${prompt}`,
+    `/ask ${prompt}`,
+    `/implement ${prompt}`,
+  ]) {
+    assert.equal(conversationSubmission(text, true), null);
+  }
+});
+
+test("SDK admission preserves exact intent, retry identity, guards and ordered references", async () => {
+  const calls: {
+    path: string;
+    body: {
+      idempotency_key: string;
+      expected_version?: number;
+      input: Record<string, unknown>;
+    };
+  }[] = [];
+  const client = new KodemaClient({
+    baseUrl: "https://example.test",
+    fetch: async (input, init) => {
+      const req = new Request(input, init);
+      calls.push({ path: new URL(req.url).pathname, body: await req.json() });
+      if (calls.length === 1 || calls.length === 3)
+        throw new Error("response lost");
+      return Response.json({
+        operation: "thread.start",
+        body: { execution_id: "e", thread_id: "t" },
+      });
+    },
+  });
+  const attempt = new BuildAttempt();
+  const draft = {
+    instruction: "  Continue ✓\n",
+    references: ["a", "b", "a"].map((c) => `kv:sha256:${c.repeat(64)}`),
+  };
+  const create = {
+    project_id: "p",
+    title: "Cart",
+    description: "",
+    parent_id: "parent",
+  };
+  await assert.rejects(attempt.submit(client, { create }, draft));
+  await attempt.submit(client, { create }, draft);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.equal(calls[0]!.path, "/api/v1/projects/p/threads/create-and-start");
+  assert.equal(calls[0]!.body.expected_version, undefined);
+  assert.deepEqual(calls[0]!.body.input, {
+    ...create,
+    ...draft,
+    intent: "build",
+    expected_work_revision: 0,
+    expected_work_commit: "",
+  });
+  const thread = {
+    thread_id: "t",
+    title: "Cart",
+    state: "open",
+    content_version: 1,
+    lifecycle_version: 5,
+    initiator: "a",
+    selected_pipeline: "generic",
+    work_commit: "1".repeat(40),
+    work_revision: 1,
+  };
+  await assert.rejects(attempt.submit(client, { thread }, draft));
+  await attempt.submit(
+    client,
+    { thread: { ...thread, lifecycle_version: 6, work_revision: 3 } },
+    draft,
+  );
+  assert.notEqual(
+    calls[2]!.body.idempotency_key,
+    calls[3]!.body.idempotency_key,
+  );
+  assert.equal(calls[3]!.path, "/api/v1/threads/t/start");
+  assert.equal(calls[3]!.body.expected_version, 6);
+  assert.equal(calls[3]!.body.input.expected_work_revision, 3);
+  assert.equal(calls[3]!.body.input.pipeline_id, undefined);
+  await attempt.submit(
+    client,
+    { thread, supersede: true },
+    { ...draft, pipeline_id: "other" },
+  );
+  assert.equal(calls[4]!.path, "/api/v1/threads/t/restart");
+  assert.deepEqual(calls[4]!.body.input, {
+    ...draft,
+    thread_id: "t",
+    intent: "build",
+    pipeline_id: "other",
+    expected_work_revision: 1,
+    expected_work_commit: thread.work_commit,
+  });
+  for (const decision of ["pass", "revise", "fail"] as const) {
+    await resolveRequestAction(client, {
+      executionId: "e",
+      actionId: "a",
+      expectedActionVersion: 7,
+      decision,
+      allowStale: true,
+    });
+    assert.deepEqual(calls.at(-1)!.body.input, {
+      decision,
+      expected_action_version: 7,
+      ...(decision === "pass" && { allow_stale: true }),
+    });
+  }
+});
 
 test("parseComposerInput parses chat, /chat, /steer, /pause and extracts unique @mentions", () => {
   assert.equal(parseComposerInput("   "), null);

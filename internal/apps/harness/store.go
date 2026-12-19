@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -170,6 +171,25 @@ func (store *FileStateStore) LoadAction(ctx context.Context, tenant id.TenantID,
 	return record, true, nil
 }
 
+// LockPush uses a separate per-action flock so a holder can still SaveAction.
+// Process death releases the lock. A timeout is never evidence of a crash.
+func (store *FileStateStore) LockPush(ctx context.Context, tenant id.TenantID, project id.ProjectID, executionID, actionID string) (ActionRecord, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return ActionRecord{}, nil, err
+	}
+	path := store.actionPath(tenant, project, executionID, actionID)
+	release, err := servicekit.AcquireFileLock(path+".push.lock", store.syncDir)
+	if err != nil {
+		return ActionRecord{}, nil, fmt.Errorf("lock managed push: %w", err)
+	}
+	record, _, err := store.LoadAction(ctx, tenant, project, executionID, actionID)
+	if err != nil {
+		release()
+		return ActionRecord{}, nil, err
+	}
+	return record, release, nil
+}
+
 // SaveAction atomically persists one per-action completion/idempotency record.
 func (store *FileStateStore) SaveAction(ctx context.Context, record ActionRecord) error {
 	if err := ctx.Err(); err != nil {
@@ -181,8 +201,63 @@ func (store *FileStateStore) SaveAction(ctx context.Context, record ActionRecord
 	}
 	path := store.actionPath(record.TenantID, record.ProjectID, record.ExecutionID, record.ActionID)
 	return store.withLock(path, func() error {
+		current, _, err := store.LoadAction(ctx, record.TenantID, record.ProjectID, record.ExecutionID, record.ActionID)
+		if err != nil {
+			return err
+		}
+		if !canAdvanceAction(current, record) {
+			return fmt.Errorf("%w: cannot replace harness checkpoint %q with %q", servicekit.ErrStaleVersion, current.Stage, record.Stage)
+		}
 		return store.writeJSON(store.actionsDir, path, record)
 	})
+}
+
+// The read and comparison must share the write lock, including for failure
+// counters and terminal errors produced by an adapter with an older snapshot.
+// Even identical duplicate intents must lose: a successful save permits Git.
+func canAdvanceAction(current, next ActionRecord) bool {
+	if current.Resolved || current.Stage == ActionStageResolved {
+		return false
+	}
+	if current.Stage == ActionStageFailureReady {
+		return next.Stage == ActionStageResolved && next.Resolved && !next.Pushed && len(next.Outputs) == 0 &&
+			next.Failure != nil && *current.Failure == *next.Failure && sameActionEffect(current, next)
+	}
+	if current.Lease == nil {
+		if next.Stage == ActionStageFailureReady {
+			return current.Stage == "" && !current.Pushed && next.Lease == nil
+		}
+		if next.Lease == nil {
+			return next.Stage != "" || (current.Stage == "" && !current.Pushed && next.FailedAttempts >= current.FailedAttempts)
+		}
+		if current.Stage != "" || current.Pushed || next.Resolved || next.Pushed {
+			return false
+		}
+		// A no-op has no external mutation and skips the intent.
+		return next.Stage == ActionStagePushIntent ||
+			next.Stage == ActionStagePushed && next.Candidate == next.Lease.OldTip && next.Candidate != ""
+	}
+	if !sameActionEffect(current, next) || next.Resolved != (next.Stage == ActionStageResolved) {
+		return false
+	}
+	switch current.Stage {
+	case ActionStagePushIntent:
+		// An unconfirmed effect can only settle as an explicit failure.
+		return next.Stage == ActionStagePushed && next.Pushed ||
+			next.Stage == ActionStageFailureReady
+	case ActionStagePushed:
+		return next.Stage == ActionStageOutputsReady && current.Pushed == next.Pushed
+	case ActionStageOutputsReady:
+		return next.Stage == ActionStageResolved && current.Pushed == next.Pushed && maps.Equal(current.Outputs, next.Outputs)
+	default:
+		return false
+	}
+}
+
+func sameActionEffect(current, next ActionRecord) bool {
+	return current.ThreadID == next.ThreadID && current.ChildID == next.ChildID && current.Branch == next.Branch &&
+		current.Candidate == next.Candidate && (current.Lease == next.Lease ||
+		current.Lease != nil && next.Lease != nil && *current.Lease == *next.Lease)
 }
 
 func (store *FileStateStore) taskPath(tenant id.TenantID, project id.ProjectID, threadID string) string {

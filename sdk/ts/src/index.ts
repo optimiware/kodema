@@ -42,6 +42,17 @@ export {
 } from "./sse.js";
 
 export {
+  startThread,
+  restartThread,
+  createAndStartThread,
+  type StartThreadCommand,
+  type RestartThreadCommand,
+  type CreateAndStartThreadCommand,
+  type CodingPin,
+  type CandidateCheck,
+  type RevisionFeedback,
+  type RevisionChange,
+  type ContinuityErrorDetails,
   cancelTurn,
   controlTurn,
   createOptimisticFrame,

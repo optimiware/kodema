@@ -13,6 +13,31 @@ type commandHelp struct {
 	description string
 }
 
+const admissionHelp = `
+Admission options:
+  --instruction <text> | --stdin     Preserve exact bytes, including newlines
+  --reference <KV>                   Ordered, repeatable; --clear-references replaces with []
+  --pipeline <id>                    One-shot stored pipeline ID; Build defaults to project selection
+  --agent-service-id <id>            Assert the Build pipeline's fixed service (--service); switch via pipeline
+  --repository-resource-id <id>      First Build only; optional --target-ref refs/heads/<branch>
+  --expected-work-commit <sha|none>  Candidate guard (alias --expected-candidate)
+  --expected-work-revision <n>       Revision guard, including 0 (alias --expected-revision)
+  --idempotency-key <key>            Replay only identical input, lifecycle and guards after uncertain delivery
+  --watch                            Print receipt, then watch until terminal or a request (JSON: NDJSON)
+Use both guards to detect a return to the same SHA. Existing-thread coding commands
+read lifecycle and candidate once if --expected-version is omitted. To replay without a
+read supply that version and the original guards. No automatic restart or guard retry.
+Legacy forwarding on bound threads requires an explicit generic reader pipeline.
+After admission, resume a disconnected watch with kodema watch <execution-id>.`
+
+const repairHelp = `After revision_drift inspect thread show and the exact observed commit in Git.
+Human Engineer/Admin only; stop writers and reconcile receives first. Supply all guards:
+  --expected-version <lifecycle> --repository-resource-id <id> --repository-binding-version <v>
+  --work-ref <full-ref> --expected-work-commit <sha|none> --expected-work-revision <n>
+  --observed-work-commit <sha|none> --reason <text> [--idempotency-key <key>] [--output json]
+Use none for confirmed absence only; a deleted ref requires reset. Retry uncertain delivery
+with identical guards and key. A changed observation requires inspection and a new decision.`
+
 var helpTopics = map[string]commandHelp{
 	"login": {
 		usage:   "kodema login [--device | --no-browser]",
@@ -104,7 +129,7 @@ Flags:
   --action <id>            Waiting request action ID (auto-detected when omitted)
   --comment, --note <text> Optional approval comment (persisted as decision note)
   --candidate <sha>        Verify the request subject.candidate matches <sha> before approving
-  --allow-stale            Override the stale git.ref.update expected_base guard
+  --allow-stale            Acknowledge target movement only; never overrides a stale candidate or Git policy
   --output <k=v>           Declared request response output pair (repeatable)`,
 	},
 	"reject": {
@@ -134,19 +159,21 @@ Flags:
 	},
 	"thread": {
 		usage:   "kodema thread <subcommand> [arguments]",
-		summary: "Create, run, list, inspect, comment on, start, restart, prompt, chat, ask, reply to, complete, and cancel threads",
+		summary: "Create, build, run, list, inspect, comment on, start, restart, prompt, chat, ask, reply to, complete, and cancel threads",
 		description: `Subcommands:
   create    kodema thread create --project <id> --title <t> [--parent <thread-id>] [--description <d>] [--pipeline <name|id>] [--input <k=v>] [--expected-base-from-ref <ref>] [--meta|--metadata <k=v>]
-  run       kodema thread run --project <id> --title <t> --pipeline <name|id> [--parent <thread-id>] [--description <d>] [--input <k=v>] [--expected-base-from-ref <ref>] [--meta|--metadata <k=v>] [--completes-thread=false|--no-complete]
+  run       kodema thread run --project <id> --title <t> [--intent build] [--pipeline <id>] [--parent <thread-id>] [--description <d>] [--input <k=v>] [--expected-base-from-ref <ref>] [--meta|--metadata <k=v>] [--completes-thread=false|--no-complete]
   list      kodema thread list --project <id> [--state <state>] [--parent <thread-id>]
   show      kodema thread show <thread-id> [--expand-refs] [--project <id>] [--output <text|table|json>]
   post      kodema thread post <thread-id> [--kind chat|prompt|agent|diff|ci|decision] [<body> | --stdin] [--ref <uri>...] [--mention <target>...] [--project <id>]
   watch     kodema thread watch <thread-id> [--project <id>] [--after-seq <n>] [--no-live] [--expand-refs] [--output <text|json>]
   comment   kodema thread comment <thread-id> [<body> | --stdin] [--ref <uri>...] [--project <id>] [--output <text|json>]
-  start     kodema thread start <thread-id> [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--completes-thread=false|--no-complete] [--expected-version <v>]
-  restart   kodema thread restart <thread-id> [--reason <text>] [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--completes-thread=false|--no-complete] [--expected-version <v>]
-  prompt    kodema thread prompt <thread-id> [message] [--stdin] [--service <svc>] [--mode chat|plan|implement|fix] [--pipeline <name>] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--no-watch]
-  chat      kodema thread chat <thread-id> [--service <svc>] [--mode chat|plan|implement|fix] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--watch]
+  build     kodema thread build <thread-id> <instruction> [--pipeline <id>] [--watch]
+  repair    kodema thread <adopt-revision|reset-revision> <thread-id> <guards> --reason <text>
+  start     kodema thread start <thread-id> [--intent build|stage|delivery] [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--completes-thread=false|--no-complete] [--expected-version <v>]
+  restart   kodema thread restart <thread-id> [--intent build|stage|delivery] [--reason <text>] [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--completes-thread=false|--no-complete] [--expected-version <v>]
+  prompt    kodema thread prompt <thread-id> [message] [--stdin] [--service <svc>] [--mode chat|plan] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--no-watch]
+  chat      kodema thread chat <thread-id> [--service <svc>] [--mode chat|plan] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--watch]
   ask       kodema thread ask [<thread-id>] --question <text> --to <assignment> [--ref <ref>...]
   reply     kodema thread reply <thread-id> --answer <text>
   complete  kodema thread complete <thread-id> [--version <v>] [--reason <text>]
@@ -167,23 +194,47 @@ Flags:
   --expected-base-from-ref <ref>  Resolve expected_base from <ref> HEAD at admission (e.g. main or refs/heads/main)
   --meta, --metadata <k=v>        Thread metadata string key=value pair (repeatable)`,
 	},
+	"thread build": {
+		usage:       "kodema thread build <thread-id> (<instruction> | --stdin) [--pipeline <id>] [--input k=v] [--expected-version <v>] [--output table|json]",
+		summary:     "Start one coding Build from the recorded revision",
+		description: "One thread.start with --intent build; no preliminary message or cancellation." + admissionHelp,
+	},
+	"thread adopt-revision": {
+		usage:       "kodema thread adopt-revision <thread-id> <guards> --reason <text>",
+		summary:     "Accept an inspected live commit as a new human revision, even if divergent",
+		description: repairHelp,
+	},
+	"thread reset-revision": {
+		usage:       "kodema thread reset-revision <thread-id> <guards> --reason <text>",
+		summary:     "Rotate to an unborn work ref, preserving the recorded checkout and retired branch",
+		description: repairHelp,
+	},
+	"project coding-defaults": {
+		usage:   "kodema project coding-defaults [read|set|clear] [--project <id>] [--output json]",
+		summary: "Read or replace project Build defaults",
+		description: `Read first. Admin set and clear require --expected-version <coding_defaults_version>
+and accept --idempotency-key <key>. Set replaces all fields: --pipeline <id> (required),
+--repository-resource-id <id>, --target-ref <full-ref>, --agent-service-id <id> (fixed service).
+Defaults apply to fresh Builds; they do not redirect a bound repository.`,
+	},
 	"thread run": {
-		usage:   "kodema thread run [--project <id>] --title <t> --pipeline <name|id> [--parent <thread-id>] [--description <d>] [--input <k=v>] [--expected-base-from-ref <ref>] [--meta <k=v>] [--completes-thread=false|--no-complete]",
+		usage:   "kodema thread run [--project <id>] --title <t> [--intent build] [--pipeline <id>] [--parent <thread-id>] [--description <d>] [--input <k=v>] [--expected-base-from-ref <ref>] [--meta <k=v>] [--completes-thread=false|--no-complete]",
 		summary: "Create and immediately start a thread on a pipeline",
 		description: `Invokes thread.create_and_start with an auto-generated idempotency key.
-Accepts either a stored pipeline ID (pipeline-...) or a pipeline name (resolved via pipeline.list).
+Use stored IDs for coding runs. Generic pipelines also support names (resolved via pipeline.list).
 
 Flags:
   --project <id>                  Project ID (defaults to global --project, KODEMA_PROJECT, or 'kodema use')
   --parent <thread-id>            Optional parent thread ID in the same project
   --title <text>                  Thread title (required)
-  --pipeline <name|id>            Pipeline name or ID to run (required)
+  --pipeline <name|id>            Required except with --intent build
   --description <text>            Optional thread description
   --input <k=v>                   Pipeline input key=value pair (repeatable)
   --expected-base-from-ref <ref>  Resolve expected_base from <ref> HEAD at admission (e.g. main or refs/heads/main)
   --meta, --metadata <k=v>        Thread metadata string key=value pair (repeatable)
   --completes-thread <bool>       Override whether execution success marks the thread done
-  --no-complete                   Keep the thread open after execution success (alias for --completes-thread=false)`,
+  --no-complete                   Keep the thread open after execution success (alias for --completes-thread=false)
+Only --intent build opts in at creation. No lifecycle guard on create.` + admissionHelp,
 	},
 	"thread list": {
 		usage:       "kodema thread list [--project <id>] [--state <state>] [--parent <thread-id>]",
@@ -252,7 +303,7 @@ Flags:
   --output <text|json>      Output format`,
 	},
 	"thread start": {
-		usage:   "kodema thread start <thread-id> [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--expected-version <v>]",
+		usage:   "kodema thread start <thread-id> [--intent build|stage|delivery] [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--expected-version <v>]",
 		summary: "Start a new execution for an existing thread, optionally switching pipeline stage and inputs",
 		description: `Reads the current lifecycle version when --expected-version is omitted and invokes thread.start.
 Passing --pipeline switches the thread's selected pipeline atomically (including transitioning a
@@ -267,10 +318,11 @@ Flags:
   --expected-base-from-ref <ref>          Resolve expected_base from <ref> HEAD at admission (e.g. main or refs/heads/main)
   --expected-version <v>                  Thread lifecycle version (auto-fetched when omitted)
   --idempotency-key <key>                 Explicit idempotency key
-  --output <table|json>                   Output format`,
+  --output <table|json>                   Output format
+Use --intent build, or --intent stage|delivery with a pipeline ID. Operator retry: omit selection and intent.` + admissionHelp,
 	},
 	"thread restart": {
-		usage:   "kodema thread restart <thread-id> [--reason <text>] [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--expected-version <v>]",
+		usage:   "kodema thread restart <thread-id> [--intent build|stage|delivery] [--reason <text>] [--pipeline <name|id>] [--input <k=v>...] [--input-from-output <k=action.output>...] [--expected-base-from-ref <ref>] [--expected-version <v>]",
 		summary: "Supersede any active execution on an open thread and queue a fresh attempt",
 		description: `Atomically cancels any active nonterminal execution on <thread-id> as superseded
 (recording --reason without fabricating a review rejection), optionally switches
@@ -286,7 +338,8 @@ Flags:
   --expected-base-from-ref <ref>          Resolve expected_base from <ref> HEAD at admission (e.g. main or refs/heads/main)
   --expected-version <v>                  Thread lifecycle version (auto-fetched when omitted)
   --idempotency-key <key>                 Explicit idempotency key
-  --output <table|json>                   Output format`,
+  --output <table|json>                   Output format
+No intent repeats interrupted coding selection. Supply --intent build|stage|delivery to select afresh.` + admissionHelp,
 	},
 	"thread ask": {
 		usage:   "kodema thread ask [<thread-id>] --question <text> --to <role/<role>|service/<id>> [--ref <ref>...]",
@@ -325,19 +378,16 @@ Flags:
   --output <table|json>              Output format`,
 	},
 	"thread prompt": {
-		usage:   "kodema thread prompt <thread-id> [message] [--stdin] [--service <svc>] [--mode chat|plan|implement|fix] [--pipeline <name>] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--no-watch] [-p|--project <id>] [--output json|text]",
-		summary: "Post a prompt message to a thread, run one agent or pipeline turn, and tail live progress",
-		description: `Posts [message] (or stdin with --stdin) to <thread-id> via thread.comment with
-optimistic-concurrency retry, ensures a single-turn harness pipeline for --service
-(auto-selecting when a single enabled project service exists) or starts --pipeline,
-and tails live project SSE events until the turn reaches a terminal state unless
---no-watch is set.
+		usage:   "kodema thread prompt <thread-id> [message] [--stdin] [--service <svc>] [--mode chat|plan] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--no-watch] [-p|--project <id>] [--output json|text]",
+		summary: "Explore with a disposable read-only agent Turn",
+		description: `Sends a single room prompt. A bound thread pins the recorded checkout at submission.
+Migrate thread prompt --pipeline and implement/fix modes to thread build <id> <instruction>;
+use thread start for generic pipelines.
 
 Flags:
   --stdin                     Read prompt message from standard input
   --service <svc>             Target harness service ID (auto-selected when 1 enabled service exists)
-  --mode <mode>               Turn mode: chat (default), plan, implement, or fix
-  --pipeline <name|id>        Run a specific stored pipeline instead of the single-turn harness pipeline
+  --mode <mode>               Turn mode: chat (default) or plan
   --repo <repo>               Optional repository input for the turn
   --base-ref <ref>            Optional base Git ref input for the turn
   --session <fresh|reuse>     Optional harness session policy
@@ -346,7 +396,7 @@ Flags:
   --output <text|json>        Output format (default: text)`,
 	},
 	"thread chat": {
-		usage:   "kodema thread chat <thread-id> [--service <svc>] [--mode chat|plan|implement|fix] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--watch] [-p|--project <id>]",
+		usage:   "kodema thread chat <thread-id> [--service <svc>] [--mode chat|plan] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--watch] [-p|--project <id>]",
 		summary: "Open an interactive or watch-only live conversation loop on a thread",
 		description: `Displays the thread header and existing conversation messages, subscribes to the
 thread's live room (streaming chat, prompt, agent, diff, CI, decision,
@@ -362,7 +412,9 @@ Interactive commands:
   /pause [msg]                Send an authorized targeted turn.control pause directive to end the active agent turn
   /cancel <turn_id|@svc> [r]  Cancel one exact queued or running turn via turn.cancel without touching sibling turns
   /note <msg>                 Post a durable thread comment only (no agent turn)
-  /mode <chat|plan>           Update active conversational turn mode (use /run <pipeline> for implement/fix)
+  /mode <chat|plan>           Update active conversational turn mode
+  /build <instruction>        Build against the displayed revision; /status refreshes it
+  /draft                      Recover a refused Build instruction
   /run <pipeline> [k=v...]    Run a stored pipeline on the thread and tail progress
   /status                     Refresh and print thread, execution, and branch status
   /quit                       Exit cleanly and close the live streams
@@ -461,9 +513,10 @@ Flags:
   --output <table|json>  Output format`,
 	},
 	"project": {
-		usage:   "kodema project <create|list> [arguments]",
-		summary: "Create and list projects in the caller's tenant",
+		usage:   "kodema project <create|list|coding-defaults> [arguments]",
+		summary: "Create and list projects or manage coding defaults",
 		description: `Subcommands:
+  coding-defaults  kodema project coding-defaults [read|set|clear]
   create   kodema project create <id> [--name <name>] [--copy-members-from <project>] [--output <table|json>]
   list     kodema project list [--output <table|json>]`,
 	},
@@ -718,7 +771,7 @@ Flags:
 
 Note:
   'kodema pipeline init' works 100% offline and scaffolds a commented 3-pipeline
-  Reference SDLC starter (implement.yaml, verify-and-merge.yaml, build-and-publish.yaml,
+  Reference SDLC starter (coding-build.yaml, coding-verify.yaml, coding-delivery.yaml, implement.yaml, verify-and-merge.yaml, build-and-publish.yaml,
   and README.md). 'kodema pipeline apply' derives each pipeline's name from its
   filename without the .yaml/.yml extension (for example, implement.yaml applies as
   pipeline "implement") and pre-renders local ./ and built-in kodema/*@v1 compile-time
@@ -727,11 +780,14 @@ Note:
 	},
 	"pipeline init": {
 		usage:   "kodema pipeline init [--dir <path>] [--project <id>] [--repo <name>] [--resource-id <id>] [--image <ref>] [--branch <name>] [--force] [--output <table|json>]",
-		summary: "Scaffold the 3-pipeline Reference SDLC starter bundle offline",
-		description: `Generates a working, richly commented 3-pipeline Kodema SDLC starter bundle offline
+		summary: "Scaffold the Reference SDLC starter bundle offline",
+		description: `Generates a working, richly commented Kodema SDLC starter bundle offline
 (with zero server dependency):
 
-  implement.yaml          Stage 1: checkout work branch, run implementation/agent, push & emit outputs
+  coding-build.yaml       Managed Build (supply an OpenCode + Git image)
+  coding-verify.yaml      Pinned reader stage
+  coding-delivery.yaml    Protected review and delivery
+  implement.yaml          Generic stage 1: checkout work branch, run implementation/agent, push & emit outputs
   verify-and-merge.yaml   Stage 2: verify -> 3-way review gate -> same-execution rebase & merge
   build-and-publish.yaml  Stage 3: build once -> [optional operator gate] -> publish immutable artifact
   README.md               Reference SDLC methodology, dry-run walkthrough, and customization guide
@@ -1062,7 +1118,8 @@ Server / installation subcommands:
   serve                 Run the independent Git smart-HTTP service
   hook                  Run one native Git hook callback
   provision-tenant      Create the tenant's trusted admin repository
-  provision-repository  Initialize a repository and commit its default access rules`,
+  provision-repository  Initialize a repository and commit its default access rules
+  reconcile-managed-receive  Close a stopped, ambiguous managed receive offline without proof`,
 	},
 	"git configure": {
 		usage:   "kodema git configure [--origin <https://...>] [--ca-file <path>] [--credential-file <path> | --session <path>] [--local | --global] [--print]",
@@ -1130,10 +1187,10 @@ Flags:
 		description: `Subcommands:
   in         kodema step in <key|action.key> [--default <val>] [--root <dir>]
   out        kodema step out <key> [value] [--from-file <path>] [--stdin] [--kv] [--content-type <type>] [--root <dir>]
-  checkout   kodema step checkout <dir> [--repo <name>] [--from <action>] [--branch <ref>] [--commit <sha>] [--ref <ref>] [--depth <n>] [--root <dir>]
+  checkout   kodema step checkout <dir> [--coding] [--repo <name>] [--from <action>] [--branch <ref>] [--commit <sha>] [--ref <ref>] [--depth <n>] [--root <dir>]
   capture    kodema step capture <output-key> [--workdir <dir>] [--content-type <type>] [--max-bytes <n>] [--root <dir>] -- <cmd...>
-  push-work  kodema step push-work [dir] [--repo <name>] [--branch <ref>] [--no-outputs] [--root <dir>]
-  merge      kodema step merge [dir] [--repo <name>] [--target-ref <ref>] [--from <action>] [--branch <ref>] [--commit <sha>] [--decision-id <id>] [--rebase] [--no-outputs] [--root <dir>]`,
+  push-work  kodema step push-work [dir] [--coding [--summary-ref <key>]] [--repo <name>] [--branch <ref>] [--no-outputs] [--root <dir>]
+  merge      kodema step merge [dir] [--coding] [--repo <name>] [--target-ref <ref>] [--from <action>] [--branch <ref>] [--commit <sha>] [--decision-id <id>] [--rebase] [--no-outputs] [--root <dir>]`,
 	},
 	"step in": {
 		usage:   "kodema step in <key|action.key> [--default <val>] [--root <dir>]",
@@ -1161,11 +1218,16 @@ Flags:
   --root <dir>            Materialized runtime root directory (default: /kodema)`,
 	},
 	"step checkout": {
-		usage:   "kodema step checkout <dir> [--repo <name>] [--from <action>] [--branch <ref>] [--commit <sha>] [--ref <ref>] [--depth <n>] [--root <dir>]",
+		usage:   "kodema step checkout <dir> [--coding] [--repo <name>] [--from <action>] [--branch <ref>] [--commit <sha>] [--ref <ref>] [--depth <n>] [--root <dir>]",
 		summary: "Clone, fetch, and check out a repository from $KODEMA_GIT_URL into <dir>",
 		description: `Resolves the repository from --repo or <root>/inputs/repository against $KODEMA_GIT_URL,
 resolves target branch/commit/ref from explicit flags, --from <action> outputs (branch,
 commit/candidate), or <root>/inputs/{ref,target_ref}, and checks out into <dir>.
+
+With --coding, require /kodema/thread/work_order.json v2 matching execution.inspect.
+Check out its exact detached commit in an empty or matching clean directory.
+After a producer, --from <producer> is required and selects its declared commit
+output. No repository, branch, commit, ref or depth overrides.
 
 Flags:
   --repo <name>       Repository path under $KODEMA_GIT_URL (default: <root>/inputs/repository)
@@ -1192,11 +1254,18 @@ Flags:
   --root <dir>            Materialized runtime root directory (default: /kodema)`,
 	},
 	"step push-work": {
-		usage:   "kodema step push-work [dir] [--repo <name>] [--branch <ref>] [--no-outputs] [--root <dir>]",
+		usage:   "kodema step push-work [dir] [--coding [--summary-ref <key>]] [--repo <name>] [--branch <ref>] [--no-outputs] [--root <dir>]",
 		summary: "Push HEAD to a work branch and emit branch and commit outputs",
 		description: `Validates HEAD in [dir] (default: .), pushes HEAD:<branch-ref> to $KODEMA_GIT_URL/<repo>
 (defaulting branch to refs/heads/work/$KODEMA_THREAD), and writes branch and commit to
 <root>/outputs/$KODEMA_ACTION/{branch,commit} unless --no-outputs is set.
+
+With --coding, only the running WorkOrder v2 producer can push. Saves the
+proposal in project KV before pushing with the admitted exact lease and
+action version, then writes the publishes_revision
+commit output and optional --summary-ref (project KV key) to their mapped keys.
+No repository, branch or output overrides. Settlement publishes the revision.
+Never retry an uncertain push.
 
 Flags:
   --repo <name>     Repository path under $KODEMA_GIT_URL (default: <root>/inputs/repository)
@@ -1205,13 +1274,18 @@ Flags:
   --root <dir>      Materialized runtime root directory (default: /kodema)`,
 	},
 	"step merge": {
-		usage:   "kodema step merge [dir] [--repo <name>] [--target-ref <ref>] [--from <action>] [--branch <ref>] [--commit <sha>] [--decision-id <id>] [--rebase] [--no-outputs] [--root <dir>]",
+		usage:   "kodema step merge [dir] [--coding] [--repo <name>] [--target-ref <ref>] [--from <action>] [--branch <ref>] [--commit <sha>] [--decision-id <id>] [--rebase] [--no-outputs] [--root <dir>]",
 		summary: "Fast-forward merge or rebase a candidate onto target_ref and push with decision_id",
 		description: `Fetches target_ref (default: <root>/inputs/target_ref or refs/heads/main) and the
 candidate from --branch/--commit/--from <action>, performs a fast-forward merge (or
 rebases candidate onto target_ref with --rebase), pushes to target_ref with
 -o kodema.decision_id=<id> when a decision ID is resolved, and writes the resulting
 commit SHA to <root>/outputs/$KODEMA_ACTION/commit unless --no-outputs is set.
+
+With --coding, fast-forward only the WorkOrder v2 delivery target at its
+expected_base to the published commit. Only --decision-id and --root may accompany it.
+An explicit --decision-id takes precedence over the admitted decision_id input.
+A malformed or empty supplied ID fails instead of using implicit approval.
 
 Flags:
   --repo <name>         Repository path under $KODEMA_GIT_URL (default: <root>/inputs/repository)
@@ -1231,11 +1305,15 @@ Flags:
   exec   kodema harness exec [--server <url>] [--ca-file <path>] [--token-file <path>] -- <cmd...>`,
 	},
 	"harness exec": {
-		usage:   "kodema harness exec [--server <url>] [--ca-file <path>] [--token-file <path>] -- <cmd...>",
+		usage:   "kodema harness exec [--coding] [--server <url>] [--ca-file <path>] [--token-file <path>] -- <cmd...>",
 		summary: "Run a child command with a loopback LLM reverse proxy that handles TLS CA trust and live token rotation",
 		description: `Starts an ephemeral loopback-only HTTP reverse proxy on 127.0.0.1:0 for the
 lifetime of <cmd...>, forwarding /llm/<provider>/* to $KODEMA_URL/llm/<provider>/*
 over TLS trusting --ca-file ($KODEMA_CA_FILE).
+
+Use --coding from the producer's clean detached checkout. The child receives
+KODEMA_CODING_CONTEXT, a temporary JSON file with instruction, separate handoff
+answer, feedback data and verified project KV text (256 KiB total reference limit).
 
 On every upstream request, the proxy reads the current execution token fresh from
 --token-file (default $KODEMA_TOKEN_FILE or /kodema/secrets/KODEMA_TOKEN) so live
@@ -1433,7 +1511,7 @@ Getting Started:
   whoami      Show current principal identity, scope, and roles
 
 Daily Workflow:
-  thread      Create, run, list, show, post, watch, start, ask, reply to, and cancel threads
+  thread      Create, build, run, list, show, post, watch, start, ask, reply to, and cancel threads
   inbox       List pending approvals, waiting threads, and failed threads
   approve     Approve a waiting execution request action
   reject      Reject a waiting execution request action
@@ -1447,7 +1525,7 @@ Daily Workflow:
   events      Read or live-stream decoded project events
 
 Projects, Repos & Pipelines:
-  project     Create and list projects in the caller's tenant
+  project     Create and list projects or manage coding defaults
   repo        Provision, list, and configure policy for managed Git repositories
   pipeline    Apply, render, list templates, inspect, and delete pipelines
   kv          Store and retrieve project-scoped content-addressed KV objects

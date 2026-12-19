@@ -45,10 +45,12 @@ var (
 	deliveryTestScript string
 )
 
-// TestReleaseSmoke is the installation-neutral release smoke. Its five
+// TestReleaseSmoke is the installation-neutral release smoke. Its six
 // subtests use only the public API and the served Git service against an
 // installed stack:
 //
+//   - ReverseWorkspace (S6): repeat AC22 with a container first and a
+//     service second, including fresh protected review and explicit repair.
 //   - RequestWait (S1): a planned role/operator request answered through the
 //     operator inbox and execution.request.resolve; the same execution and
 //     workspace continue, exactly one continuation marker appears, and an
@@ -87,7 +89,10 @@ func TestReleaseSmoke(t *testing.T) {
 		preflight.smokeToken(t, persona)
 	}
 
-	// The parent only groups the scenarios; each one takes its own slot.
+	// Run before parallel siblings: this changes the project coding defaults.
+	t.Run("ReverseWorkspace", func(t *testing.T) {
+		testThreadWorkspace(t, true)
+	})
 	e2eGate.Parallel(t)
 
 	t.Run("RequestWait", func(t *testing.T) {

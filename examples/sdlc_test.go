@@ -22,13 +22,14 @@ import (
 )
 
 var requiredSDLCStarterPipelines = []string{
+	"coding-build.yaml", "coding-verify.yaml", "coding-delivery.yaml",
 	"implement.yaml",
 	"verify-and-merge.yaml",
 	"build-and-publish.yaml",
 }
 
 // TestSDLCStarterExamplesMatchScaffoldAndValidate proves that:
-//  1. examples/sdlc/ contains the exact 3-pipeline starter inventory + README.md,
+//  1. examples/sdlc/ contains the exact starter inventory + README.md,
 //  2. every file in examples/sdlc/ matches the embedded scaffold.Render(DefaultOptions())
 //     byte-for-byte so `kodema pipeline init` and the reference examples never drift,
 //  3. every pipeline renders cleanly via pipeline.RenderPipelineYAML with zero
@@ -72,6 +73,19 @@ func TestSDLCStarterExamplesMatchScaffoldAndValidate(t *testing.T) {
 			}
 			if bytes.Contains(rendered, []byte("uses:")) {
 				t.Fatalf("%s rendered YAML still contains uses:\n%s", rel, string(rendered))
+			}
+			if strings.HasPrefix(f.Name, "coding-") {
+				policy, err := pipeline.InspectCoding(rendered)
+				if err != nil {
+					t.Fatal(err)
+				}
+				intent := map[string]string{"coding-build.yaml": "build", "coding-verify.yaml": "stage", "coding-delivery.yaml": "delivery"}[f.Name]
+				if err := policy.ValidateIntent(intent, policy.CompletesThread); err != nil {
+					t.Fatalf("%s %v", rel, err)
+				}
+				if intent == "build" && (!bytes.Contains(rendered, []byte("push-work")) || !bytes.Contains(rendered, []byte("--coding --from implement")) || !bytes.Contains(rendered, []byte("KODEMA_CODING_CONTEXT"))) {
+					t.Fatalf("%s missing managed producer or exact check", rel)
+				}
 			}
 			decoded, err := pipeline.Decode(rendered, pipeline.DefaultLimits)
 			if err != nil {
@@ -443,7 +457,7 @@ func TestSDLCStarterHermeticLifecycleEndToEnd(t *testing.T) {
 		}, nil, "bind-git-shop",
 	)
 
-	// Apply all 3 starter pipelines (server expands built-in kodema/*@v1 uses:).
+	// Apply starter pipelines (server expands built-in kodema/*@v1 uses:).
 	applyPipeline := func(name, rel string) string {
 		res := invokeSDLC[api.PipelineApplyRequest, api.PipelineApplyResult](
 			t, ctx, adminTr, "pipeline.apply", api.PipelineApplyRequest{
@@ -453,6 +467,15 @@ func TestSDLCStarterHermeticLifecycleEndToEnd(t *testing.T) {
 			}, nil, "apply-"+name,
 		)
 		return res.PipelineID
+	}
+	for _, name := range []string{"coding-build", "coding-verify", "coding-delivery", "coding-service", "pattern-c-backend", "pattern-c-frontend"} {
+		dir := "sdlc/"
+		if name == "coding-service" || strings.HasPrefix(name, "pattern-c-") {
+			dir = "agentic-sdlc/"
+		}
+		if applyPipeline(name, dir+name+".yaml") == "" {
+			t.Fatalf("missing applied ID: %s", name)
+		}
 	}
 	implID := applyPipeline("implement", "sdlc/implement.yaml")
 	verifyMergeID := applyPipeline("verify-and-merge", "sdlc/verify-and-merge.yaml")

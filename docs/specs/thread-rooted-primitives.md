@@ -19,6 +19,7 @@ Design addendum to the thread-rooted runs specification.
 3. A turn never changes the thread's selected pipeline, inputs, initiator, current execution, execution history, or lifecycle state.
 4. **Run** is a UI label for a turn or an execution. Each retains its own identity, status, and controls.
 5. A parallel reader is a governed execution with its own snapshot. It contributes evidence without redirecting the current execution's [handoff or settlement](06-shell-lifecycles.md#thr-01).
+6. Under the [thread continuity contract](thread-continuity.md), an opted-in coding thread owns the published revision. A turn pins it at submission; a later Build starts from that revision under the new starter's authority.
 
 ## Acceptance scenario
 

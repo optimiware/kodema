@@ -9,9 +9,11 @@ import (
 
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	"github.com/optimiware/kodema/internal/control/event"
+	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/engine"
+	"github.com/optimiware/kodema/internal/engine/flow"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
@@ -184,6 +186,9 @@ func (s *Store) Resolve(ctx context.Context, unit request.ResolveUnit) (request.
 		if !committed.Replayed {
 			return request.ResolveResult{}, fault.New(fault.InternalFailure, "resolve replay did not find the settled receipt")
 		}
+		if err := s.confirmRespondent(ctx, unit); err != nil {
+			return request.ResolveResult{}, err
+		}
 		replayed, err := decodeResult[request.ResolveResult](committed.Receipt, result)
 		if err != nil {
 			return request.ResolveResult{}, err
@@ -303,23 +308,68 @@ func (s *Store) Resolve(ctx context.Context, unit request.ResolveUnit) (request.
 		}
 	}
 
-	if unit.Commit.NextExecutionState.Terminal() {
+	var producer bool
+	var review *snapshotdoc.ReviewGuard
+	var row store.Row
+	if unit.Decision == request.DecisionPass {
+		row, err = s.executor.Read(ctx, scope, tableExecutions, string(unit.ExecutionID))
+		if err != nil {
+			return request.ResolveResult{}, err
+		}
+		_, producer, err = codingAction(row, unit.Commit)
+		if err != nil {
+			return request.ResolveResult{}, err
+		}
+		if !producer {
+			review, err = snapshotdoc.ReviewLock(ctx, s.executor, s.scanner, scope, row, unit.ActionID, false)
+			if err != nil {
+				return request.ResolveResult{}, s.reviewConflict(ctx, scope, row, nil, err)
+			}
+			if review != nil {
+				plan.locks = append(plan.locks, review.Lock)
+			}
+		}
+	}
+	if !producer && unit.Commit.NextExecutionState.Terminal() {
 		if err := s.planClearWriterIfMatching(ctx, scope, unit.ExecutionID, &plan); err != nil {
 			return request.ResolveResult{}, err
 		}
 	}
 
-	committed, err := s.executor.Execute(ctx, scope, store.Unit{
+	tx := store.Unit{
 		Locks:   plan.locks,
 		Writes:  plan.writes,
 		Receipt: record,
 		Audit:   append([]event.Audit(nil), unit.Audit...),
 		Events:  append([]event.Envelope(nil), unit.Events...),
-	})
+	}
+	var committed store.UnitResult
+	if producer || review != nil {
+		if producer {
+			committed, err = s.resolveProducer(ctx, row, unit, tx)
+		} else {
+			committed, err = s.resolveReview(ctx, row, unit, tx, *review)
+		}
+		if err != nil && ctx.Err() == nil {
+			// A competing resolution can win before or during observation.
+			// Only a durable answer permits falling back to receipt-only mode.
+			action, readErr := s.executor.Read(ctx, scope, tableActions, string(unit.ActionID))
+			if readErr == nil && action.Values["request_decision"] != nil {
+				unit.Commit = flow.Commit{}
+				unit.ApprovalDecision = nil
+				return s.Resolve(ctx, unit)
+			}
+		}
+	} else {
+		committed, err = s.executor.Execute(ctx, scope, tx)
+	}
 	if err != nil {
 		return request.ResolveResult{}, err
 	}
 	if committed.Replayed {
+		if err := s.confirmRespondent(ctx, unit); err != nil {
+			return request.ResolveResult{}, err
+		}
 		replayed, err := decodeResult[request.ResolveResult](committed.Receipt, result)
 		if err != nil {
 			return request.ResolveResult{}, err
@@ -328,6 +378,22 @@ func (s *Store) Resolve(ctx context.Context, unit request.ResolveUnit) (request.
 		return replayed, nil
 	}
 	return result, nil
+}
+
+// Receipt lookup precedes business locks. Revalidate the authenticated
+// service before returning protected results, even on a concurrent hit.
+func (s *Store) confirmRespondent(ctx context.Context, r request.ResolveUnit) error {
+	if r.Respondent.Kind != identity.KindService {
+		return nil
+	}
+	if r.Respondent.ID != r.Actor || r.Respondent.Version == 0 || !r.Respondent.Enabled ||
+		r.Assignment.Kind != request.AssignmentService || string(r.Assignment.ServiceID) != string(r.Actor) {
+		return fault.New(fault.Forbidden, "service respondent required")
+	}
+	_, err := s.executor.Execute(ctx, r.Owner, store.Unit{Locks: []store.Lock{{Table: "services", IDs: []string{string(r.Actor)},
+		TenantWide: r.Respondent.Scope.TenantScoped(), ExpectVersion: r.Respondent.Version, Expect: map[string]any{"state": "enabled"},
+		Deadline: &store.DeadlineGuard{Column: "token_expires_at"}}}})
+	return err
 }
 
 // reviseMessageID derives a deterministic, bounded thread_messages row identity

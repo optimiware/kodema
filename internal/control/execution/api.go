@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/pipeline"
@@ -77,6 +78,9 @@ type View struct {
 	Actions       []ActionView
 	Cleanup       engine.Cleanup
 	Failure       *engine.Failure
+
+	InputBindings   map[id.InputKey]string
+	CompletesThread *bool
 }
 
 // ActionView is the credential-free inspection projection of one action.
@@ -86,6 +90,9 @@ type View struct {
 // activation and the exact role/<role> or service/<id> assignee. They are empty
 // for a container action and for a request action that is not answerable yet.
 type ActionView struct {
+	ReviewStaleness *string
+	ReviewPin       *api.CodingPin
+	pipeline.RevisionDeclarations
 	ID               id.ActionID
 	Index            int
 	Name             id.ActionName
@@ -117,6 +124,8 @@ type Reader interface {
 
 // StartUnit is the complete atomic thread-free execution-start commit unit.
 type StartUnit struct {
+	WorkAttempt             *api.WorkAttempt
+	SandboxActor            authorize.Principal
 	Owner                   tenancy.Scope
 	PipelineID              pipeline.PipelineID
 	ExpectedPipelineVersion uint64
@@ -150,9 +159,10 @@ type StartPort interface {
 
 // StartCommand is one authorized thread-free pipeline start.
 type StartCommand struct {
-	Actor     authorize.Principal
-	Scope     tenancy.Scope
-	Admission pipeline.AdmissionResult
+	WorkAttempt *api.WorkAttempt
+	Actor       authorize.Principal
+	Scope       tenancy.Scope
+	Admission   pipeline.AdmissionResult
 	// ExpectedPipelineVersion is the caller's envelope expectation for a
 	// stored selection. It is nil for an inline admission and for callers that
 	// admitted the definition themselves. When present it must equal the

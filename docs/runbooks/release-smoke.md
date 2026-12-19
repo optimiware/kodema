@@ -5,23 +5,32 @@ This runbook describes the installation-neutral release smoke harness in
 `deploy/podman/smoke.sh` and the Scaleway stage, and it can connect to any
 installation whose operator supplies an installation descriptor.
 
-It documents the **connector** and the five release scenarios
+It documents the **connector** and the six release scenarios
 (`TestReleaseSmoke/...`): the request wait, the operator retry, the
-conversation handoff, the protected task and the human push. The scenarios run
+conversation handoff, the protected task, the human push and the reverse producer journey. The scenarios run
 through the public API and the served Git service only. The local bundle
-installs the four OAuthSonas personas and the workload-reachable Git HTTPS
+installs five OAuthSonas personas and the workload-reachable Git HTTPS
 front end they need.
 
 - Product behavior: [KODEMA.md](../../KODEMA.md)
 - Local Podman install: [podman-quickstart.md](podman-quickstart.md)
-- All suites and the full 24-test portable selection:
+- All suites and the full 26-test portable selection:
   [unified-test-suite.md](unified-test-suite.md)
 
 ## What runs
 
+Build `sdk/ts` with Node 22 (`npm --prefix sdk/ts ci` then
+`npm --prefix sdk/ts run build`). The two coding scenarios compare
+`thread show` with fresh reads through the same `KodemaClient` used by
+desktop. Supply a second engineer (`bob`), a live Git companion and a
+dedicated test project. The tests replace and restore project defaults,
+advance the test repository's protected main and retain work refs.
+`scripts/release-smoke` checks the image separately.
+
 | Test | Kind | Needs |
 |---|---|---|
 | `TestE2E_AC01InstalledPipeline`, `AC02`, `AC09`, `AC11`, `AC12`, `AC13`, `AC16` | the seven Git-free live acceptance tests of the smoke selection | API URL, CA, project, one basic-test credential |
+| `TestE2E_AC22ThreadWorkspace`, `TestReleaseSmoke/ReverseWorkspace` | Alice → Bob via service → container, then container → service | [continuity fixture](continuity-fixtures.md), Bob as second engineer, protected seeded main, Node 22 and built desktop SDK |
 | `TestE2E_InstallationAccess` | explicit preflight, selected by name | the full descriptor: four personas, Git endpoint and repository, both image pins |
 | `TestReleaseSmoke/RequestWait` | S1: planned request, same execution/workspace | |
 | `TestReleaseSmoke/OperatorRetry` | S4: operator-only retry of a failed task | |
@@ -29,11 +38,11 @@ front end they need.
 | `TestReleaseSmoke/ProtectedTask` | S2: external harness, test, human review and protected integration in one execution | the served Git endpoints, the run repository, both image pins |
 | `TestReleaseSmoke/HumanPush` | S5: a human push starts a subscribed pipeline | the served Git endpoints, the run repository, the Admin+engineer persona |
 
-The default selection of `deploy/podman/smoke.sh` is these seven tests plus
-the five scenarios: 12 selected tests. `TestE2E_InstallationAccess` is not part
-of that selection; name it explicitly. The full portable selection is the 24
+The default selection of `deploy/podman/smoke.sh` is eight ACs plus
+six scenarios: 14 selected tests. `TestE2E_InstallationAccess` is not part
+of that selection; name it explicitly. The full portable selection is the 26
 tests of `suite.PortableE2ETests`, which includes the preflight
-([unified-test-suite.md](unified-test-suite.md)). The five smoke scenarios are
+([unified-test-suite.md](unified-test-suite.md)). AC22 and ReverseWorkspace run serially before the five original
 parallel subtests of `TestReleaseSmoke` (`KODEMA_E2E_CONCURRENCY=1` runs them
 one at a time); each has its own bounded context and public cleanup. In
 required installation mode (`Q01_REQUIRE_INSTALLATION=1`) every missing
@@ -78,6 +87,7 @@ private file (0600) that carries no secret value.
     "personas": {
       "admin": {"id": "admin", "subject": "admin"},
       "engineer": {"id": "engineer", "subject": "engineer"},
+      "bob": {"id": "bob", "subject": "bob"},
       "reviewer": {"id": "reviewer", "subject": "reviewer"},
       "operator": {"id": "operator", "subject": "operator"}
     }
@@ -164,6 +174,7 @@ ambiguous and refused.
 | `Q01_REQUIRE_INSTALLATION` | `1`: a live invocation fails instead of skipping; the installation preflight also fails on any missing persona credential, image pin, Git endpoint or repository |
 | `Q01_KUBE_CONTEXT` | stage adapter only; never a prerequisite of the generic runner |
 | `KODEMA_SMOKE_TEST_RUN`, `KODEMA_SMOKE_EXPECT` | `deploy/podman/smoke.sh` diagnostics only: a narrowed `-run` selection and its matching space-separated expected-name list; both must be narrowed together |
+| `KODEMA_SMOKE_CONTINUITY` | the wrapper sets `1` for the disposable [live companion fixture](continuity-fixtures.md) and a second engineer before the selected tests |
 
 `Q01_KUBE_CONTEXT` and the port-forward/Secret logic belong to
 `test/e2e/internal/harness/run-stage.sh` (the Scaleway adapter). The generic
@@ -266,8 +277,7 @@ make test-e2e-hermetic
 bash -n test/e2e/internal/harness/*.sh
 ```
 
-The seven Git-free live tests alone (use `verify-go-test.sh` so a zero-test
-selection cannot pass):
+The eight ACs alone, including Git-backed AC22, with zero-test protection:
 
 ```sh
 scripts/infra-slot.sh stack -- \
@@ -282,12 +292,13 @@ scripts/infra-slot.sh stack -- \
     --expect TestE2E_AC11Materialization \
     --expect TestE2E_AC12Outputs \
     --expect TestE2E_AC13OrderedActions \
+    --expect TestE2E_AC22ThreadWorkspace \
     --expect TestE2E_AC16PlannedWait \
     -- go test -race -tags=e2e -count=1 -timeout=30m -json \
-      -run '^TestE2E_AC(01|02|09|11|12|13|16)' ./test/e2e/
+      -run '^TestE2E_AC(01|02|09|11|12|13|16|22)' ./test/e2e/
 ```
 
-The complete release selection (seven live tests and all five smoke scenarios)
+The complete release selection (eight live tests and all six smoke scenarios)
 against a prepared descriptor. This is the exact default selection
 `deploy/podman/smoke.sh` runs; the verifying wrapper fails on zero executed
 tests, on a missing expected name (top-level test or subtest), on a skipped
@@ -306,17 +317,19 @@ scripts/infra-slot.sh stack -- \
     --expect TestE2E_AC11Materialization \
     --expect TestE2E_AC12Outputs \
     --expect TestE2E_AC13OrderedActions \
+    --expect TestE2E_AC22ThreadWorkspace \
     --expect TestE2E_AC16PlannedWait \
     --expect TestReleaseSmoke/RequestWait \
     --expect TestReleaseSmoke/OperatorRetry \
     --expect TestReleaseSmoke/ConversationHandoff \
     --expect TestReleaseSmoke/ProtectedTask \
+    --expect TestReleaseSmoke/ReverseWorkspace \
     --expect TestReleaseSmoke/HumanPush \
     -- go test -race -tags=e2e -count=1 -timeout=30m -json \
-      -run '^(TestE2E_AC(01|02|09|11|12|13|16)|TestReleaseSmoke)' ./test/e2e/
+      -run '^(TestE2E_AC(01|02|09|11|12|13|16|22)|TestReleaseSmoke)' ./test/e2e/
 ```
 
-Expected duration: on a local Podman installation the 12 selected tests finish
+Expected duration: on a local Podman installation the 14 selected tests finish
 well inside the ~899 s token lifetime, so the persona tokens are acquired
 once. Allow 10–20 minutes for install,
 selected tests and teardown; the wrapper's outer bound is 30 minutes and the
@@ -360,7 +373,7 @@ scripts/infra-slot.sh stack -- \
 
 Do not set `TMPDIR`; the slot launcher supplies its own. The `-run` pattern is
 unanchored at the end on purpose: the test names carry suffixes
-(`TestE2E_AC01InstalledPipeline`, …), so an anchored `…16)$` would select
+(`TestE2E_AC01InstalledPipeline`, …), so an anchored `…22)$` would select
 nothing and `go test` would still exit 0 with `PASS`. `verify-go-test.sh` reads
 the `-json` stream and fails on zero executed tests, on a missing expected test,
 on any skipped selected test and on any failed selected test. `go test` exit
@@ -502,7 +515,7 @@ workloads read the mounted token for each Git call via `--config-env`.
 The measured local OAuthSonas persona token lifetime is about **899 seconds**.
 The runner acquires the tokens immediately before the Go command and refuses a
 token that expires inside `Q01_TOKEN_MIN_LIFETIME` (default `Q01_RUN_SECONDS`,
-600 s). The full selection (seven live tests plus five scenarios) is expected to
+600 s). The full selection (eight live tests plus six scenarios) is expected to
 finish well inside the lifetime on the local host. A 401 is a loud
 credential-lifetime failure naming the ~899 s lifetime, never a scenario
 assertion. `run-installation.sh` does not re-acquire tokens during a run; the
@@ -530,5 +543,5 @@ though it passed.
   workspace instead of a declared secret (even though the Podman and Kubernetes
   runtimes project `KODEMA_CA_FILE` when configured). The certificate is public
   data, never a private key.
-- The default selection of `deploy/podman/smoke.sh` is 12 selected tests: the
-  seven live tests plus the five scenarios.
+- The default selection of `deploy/podman/smoke.sh` is 14 selected tests: the
+  eight live tests plus the six scenarios.

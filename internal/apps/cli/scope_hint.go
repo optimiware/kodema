@@ -37,7 +37,7 @@ func errorHint(err error) string {
 	if hinted, ok := errors.AsType[*hintedError](err); ok {
 		return hinted.hint
 	}
-	return ""
+	return continuityHint(err)
 }
 
 // projectScopeHintTransport wraps a client.Transport to attach an actionable

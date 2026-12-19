@@ -1,0 +1,30 @@
+# Managed Pattern C: one producer per Build. Review the exact new output.
+writes_work_ref: true
+settles_thread: false
+inputs:
+  - {key: repo, from: thread.repository, required: true}
+  - {key: checkout, from: thread.checkout_commit, required: true}
+  - {key: backend, from: thread.work_commit, required: true}
+actions:
+  - name: implement-frontend
+    request: service/opencode-shop
+    timeout: 30m
+    subject:
+      mode: implement
+      repository: {from: inputs.repo}
+      checkout_commit: {from: inputs.checkout}
+      work_commit: {from: inputs.backend}
+      sandbox_image: docker.io/library/node:22
+      sandbox_memory: 2Gi
+      sandbox_cpu: "2"
+    outputs: [candidate, summary_key]
+    publishes_revision: {commit: candidate, summary: summary_key}
+  - name: ai-review
+    request: service/opencode-shop
+    timeout: 15m
+    checks_revision: {from: implement-frontend.outputs.candidate}
+    subject:
+      mode: ai_review
+      repository: {from: inputs.repo}
+      candidate: {from: implement-frontend.outputs.candidate}
+    outputs: [review_key]

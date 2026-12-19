@@ -5,6 +5,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/store"
@@ -153,6 +154,17 @@ func (s *Store) executeLocked(scope tenancy.Scope, unit store.Unit, controller b
 		if err := applyWrite(staged, scope, write, now, controller); err != nil {
 			return store.UnitResult{}, err
 		}
+		if write.table == "threads" && !write.delete {
+			// Plan writes also arrive through the existing turn CAS. Retain
+			// opaque legacy refs, but require canonical keys on a bound row.
+			values, _ := staged.row(write.table, write.identity)
+			revision, ok := asUint64(values["plan_revision"])
+			ref, _ := values["plan_ref"].(string)
+			if !ok || revision > coding.MaxRevision || (values["base_commit"] != nil &&
+				(values["topic_kind"] != nil || values["plan_ref"] == "" || !coding.ValidPlan(ref, revision))) {
+				return store.UnitResult{}, faultInvalid("invalid stored thread plan or coding topic")
+			}
+		}
 	}
 	if unit.Receipt != nil {
 		stored.Record = copyReceipt(stored.Record)
@@ -213,6 +225,18 @@ func applyLocks(staged *state, scope tenancy.Scope, locks []plannedLock, now tim
 			}
 			return faultConflict("a locked row is missing or out of scope")
 		}
+		if lock.bindingCount > 0 {
+			count := 0
+			for _, row := range staged.rows["resource_bindings"] {
+				if row["tenant_id"] == string(scope.TenantID) && row["project_id"] == string(scope.ProjectID) &&
+					(lock.table == "projects" || row["resource_id"] == lock.identity) {
+					count++
+				}
+			}
+			if count != lock.bindingCount {
+				return faultConflict("the observed binding set changed")
+			}
+		}
 		if lock.guarded {
 			if lock.expectVersion != 0 {
 				current, ok := asUint64(values["version"])
@@ -259,11 +283,8 @@ func absenceMatch(staged *state, lock plannedLock) (string, bool) {
 // strictly after the transaction clock. A NULL value or a value at or before
 // the clock is deadline_expired.
 func checkDeadline(values map[string]any, guard store.DeadlineGuard, now time.Time) error {
-	stamp, ok := values[guard.Column].(time.Time)
-	if !ok || !stamp.After(now) {
-		return fault.New(fault.DeadlineExpired, "the guarded timestamp is not strictly after the transaction clock")
-	}
-	return nil
+	stamp, _ := values[guard.Column].(time.Time)
+	return guard.CheckTime(now, stamp)
 }
 
 // applyWrite applies one validated write to the staged state. A duplicate insert
@@ -282,6 +303,18 @@ func applyWrite(staged *state, scope tenancy.Scope, write plannedWrite, now time
 			return faultConflict("an inserted row already exists")
 		}
 		values := copyValues(write.values)
+		switch write.table {
+		case "projects":
+			if _, present := values["coding_defaults_version"]; !present {
+				values["coding_defaults_version"] = int64(1)
+			}
+		case "threads":
+			for _, name := range []string{"work_revision", "plan_revision"} {
+				if _, present := values[name]; !present {
+					values[name] = int64(0)
+				}
+			}
+		}
 		values["id"] = write.identity
 		if write.meta.hasTenant {
 			values["tenant_id"] = string(scope.TenantID)
@@ -335,7 +368,7 @@ func applyWrite(staged *state, scope tenancy.Scope, write plannedWrite, now time
 		for name, value := range write.values {
 			values[name] = copyValue(value)
 		}
-		if write.meta.hasVersion {
+		if write.meta.hasVersion && write.expectVersion != 0 {
 			current, ok := asUint64(values["version"])
 			if !ok {
 				return faultInternal("the stored row has no usable version")

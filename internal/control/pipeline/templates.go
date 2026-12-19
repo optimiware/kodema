@@ -616,6 +616,7 @@ type actionOverrides struct {
 	budget    *yaml.Node
 	outputs   *yaml.Node
 	subject   *yaml.Node
+	revisions []mappingEntry
 }
 
 func (c *templateCompiler) expandUsesAction(node *yaml.Node, label string, origin templateOrigin, depth int, stack []string) ([]*yaml.Node, error) {
@@ -664,6 +665,8 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label string, origi
 			overrides.outputs = entry.value
 		case "subject":
 			overrides.subject = entry.value
+		case "publishes_revision", "checks_revision":
+			overrides.revisions = append(overrides.revisions, entry)
 		case "image", "commands", "request":
 			return nil, invalidInputf("%s cannot combine uses with %q", label, entry.key)
 		default:
@@ -940,7 +943,7 @@ func prefixAndRewireActions(actions []*yaml.Node, prefix, label string, originDe
 }
 
 // rewriteSiblingReferences rewrites `{from: <sibling>.outputs.<key>}` mappings
-// inside `subject` or `with` when a multi-action template's steps are prefixed.
+// inside `subject`, `checks_revision` or `with` when template steps are prefixed.
 // Any node whose recorded origin depth is < currentDepth was supplied by an
 // enclosing caller via `with:` and is skipped so caller references are never
 // hijacked by an internal step of the same name.
@@ -1862,6 +1865,9 @@ func (c *templateCompiler) substituteStringNode(node *yaml.Node, tpl *parsedTemp
 }
 
 func (c *templateCompiler) applyMultiActionOverrides(actions []*yaml.Node, overrides actionOverrides, label string) error {
+	if len(overrides.revisions) > 0 {
+		return invalidInputf("%s cannot declare revisions on a multi-action template", label)
+	}
 	if overrides.outputs != nil {
 		return invalidInputf("%s cannot override outputs on a multi-action template", label)
 	}
@@ -1912,6 +1918,16 @@ func (c *templateCompiler) applyActionOverrides(actionNode *yaml.Node, overrides
 	deferredUses, err := isDeferredUsesAction(actionNode)
 	if err != nil {
 		return err
+	}
+	for _, entry := range overrides.revisions {
+		if findMappingValue(actionNode, entry.key) != nil {
+			return invalidInputf("%s cannot replace the template's %s declaration", label, entry.key)
+		}
+		value, err := c.cloneNode(entry.value)
+		if err != nil {
+			return err
+		}
+		setMappingNode(actionNode, entry.key, value)
 	}
 	if overrides.timeout != nil {
 		clonedTimeout, err := c.cloneNode(overrides.timeout)

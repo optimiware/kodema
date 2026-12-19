@@ -14,8 +14,7 @@
 #     image, uncomment `budget:` / `caches:`, and replace the placeholder step
 #     with `kodema harness exec -- opencode run ...` (or `claude -p ...`).
 #   - Persistent local agent (`kodema agent up`): replace this container action
-#     with `request: service/opencode-myapp` (or drive turns
-#     interactively with `kodema thread prompt --mode implement`).
+#     with `request: service/opencode-myapp`.
 #
 # Flow: implement (container) -> outputs.{branch,candidate,summary_key}
 inputs:
@@ -82,8 +81,7 @@ actions:
         # Option B — Persistent local agent (`kodema agent up --kind opencode|claude|codex|pi`):
         #   Replace this container action with a request action assigned to
         #   `request: service/opencode-myapp` (see `examples/agentic-sdlc/pattern-b-worktree-sdlc.yaml`),
-        #   or drive turns interactively with:
-        #     kodema thread prompt <task-id> "Implement the spec" --mode implement --repo myapp
+        #   For coding threads use coding-build.yaml and thread build instead.
         echo "implement dry-run: checked out work/${KODEMA_THREAD:-$KODEMA_EXECUTION} at $(git -C /workspace/repo rev-parse --short HEAD)"
       - |
         # Push the work branch and emit outputs for Stage 2 (`verify-and-merge`).

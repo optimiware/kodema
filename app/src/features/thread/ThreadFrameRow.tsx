@@ -1,4 +1,5 @@
-import type { KodemaClient } from "@kodema/sdk";
+import { TurnPin } from "./Changes";
+import type { KodemaClient, TurnView } from "@kodema/sdk";
 import {
   AlertCircle,
   Bot,
@@ -41,6 +42,7 @@ import {
 export { isUnifiedDiff, parseDiffFrameMeta };
 
 export interface ThreadFrameRowProps {
+  turns?: TurnView[];
   frame: ThreadDisplayFrame;
   client?: KodemaClient;
   projectId?: string | null;
@@ -451,6 +453,7 @@ function DecisionBanner({
 }
 
 export function ThreadFrameRow({
+  turns,
   frame,
   client,
   projectId,
@@ -796,6 +799,11 @@ export function ThreadFrameRow({
           </div>
         )}
 
+        {turns?.map((turn) => (
+          <div key={turn.turn_id} className="text-xs">
+            @{turn.service_id} · {turn.state} · <TurnPin turn={turn} />
+          </div>
+        ))}
         {frame.body && (
           <div className="mt-1">
             <MarkdownBody text={frame.body} onSelectKvRef={onSelectKvRef} />

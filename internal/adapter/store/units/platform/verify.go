@@ -7,7 +7,12 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 
+	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
+	"github.com/optimiware/kodema/internal/adapter/store/units/workpush"
+	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/receipt"
@@ -59,6 +64,56 @@ func (adapter *RecordAdapter) Record(ctx context.Context, unit verify.RecordUnit
 	if _, err := verify.ParseVerificationID(string(unit.Record.ID)); err != nil {
 		return verify.RecordResult{}, err
 	}
+	workLocks, err := adapter.guardWork(ctx, &unit)
+	if err != nil {
+		return verify.RecordResult{}, err
+	}
+	if r := unit.Record; r.Approved && r.Operation == "git.ref.update" && (r.DecisionID != "" || r.MatchedRequestID != "") {
+		exec, action := r.ExecutionID, r.MatchedRequestID
+		if r.DecisionID != "" {
+			row, err := adapter.executor.Read(ctx, unit.Owner, approvalDecisionsTable, string(r.DecisionID))
+			if err != nil {
+				return verify.RecordResult{}, err
+			}
+			decision, err := decodeApprovalDecisionRow(row, unit.Owner)
+			if err != nil {
+				return verify.RecordResult{}, err
+			}
+			exec, action = decision.ExecutionID, decision.ActionID
+		}
+		source, err := adapter.executor.Read(ctx, unit.Owner, executionsTable, string(exec))
+		if err != nil {
+			return verify.RecordResult{}, err
+		}
+		review, err := snapshotdoc.ReviewLock(ctx, adapter.executor, adapter.scanner, unit.Owner, source, action, true)
+		if err != nil {
+			return verify.RecordResult{}, err
+		}
+		if review != nil {
+			// A partial subject may be useful to other services but can never
+			// describe the Git effect authorized by a coding review.
+			for _, name := range []string{"ref", "expected_base", "candidate"} {
+				field, ok := r.Subject.Field(name)
+				if !ok || field.Kind != verify.KindString || field.Value == "" {
+					return verify.RecordResult{}, fault.New(fault.Forbidden, "incomplete coding approval subject")
+				}
+			}
+			f, err := workpush.BindingFence(ctx, adapter.executor, unit.Owner, review.ThreadID, review.Pin)
+			if err != nil {
+				return verify.RecordResult{}, err
+			}
+			if f.Pin.RepositoryBindingID != string(r.BindingID) || f.Pin.RepositoryResourceID != string(r.ResourceID) || f.Binding.Values["service_id"] != string(r.CallingService) {
+				return verify.RecordResult{}, fault.New(fault.Forbidden, "review belongs to another Git binding")
+			}
+			binding, err := store.CodingBindingLock(f.Binding)
+			if err != nil {
+				return verify.RecordResult{}, err
+			}
+			review.Lock.Expect["repository_binding_id"] = f.Pin.RepositoryBindingID
+			review.Lock.Expect["repository_binding_sha256"] = f.Pin.RepositoryBindingSHA256[:]
+			workLocks = append(workLocks, binding, review.Lock)
+		}
+	}
 	values, err := verificationRowValues(unit.Record)
 	if err != nil {
 		return verify.RecordResult{}, err
@@ -79,7 +134,7 @@ func (adapter *RecordAdapter) Record(ctx context.Context, unit verify.RecordUnit
 		})
 	}
 	result, err := adapter.executor.Execute(ctx, unit.Owner, store.Unit{
-		Locks: locks,
+		Locks: append(locks, workLocks...),
 		Writes: []store.Write{{
 			Table:  verificationsTable,
 			ID:     string(unit.Record.ID),
@@ -101,7 +156,128 @@ func (adapter *RecordAdapter) Record(ctx context.Context, unit verify.RecordUnit
 		replayed.Replayed = true
 		return replayed, nil
 	}
-	return verify.RecordResult{ID: unit.Record.ID, Replayed: false}, nil
+	return verify.RecordResult{ID: unit.Record.ID, WorkPush: unit.Record.WorkPush}, nil
+}
+
+func (adapter *RecordAdapter) guardWork(ctx context.Context, unit *verify.RecordUnit) ([]store.Lock, error) {
+	r := &unit.Record
+	if r.WorkPush != nil || (unit.WorkAttempt != nil && r.Operation != string(resource.OperationGitRefUpdate)) {
+		return nil, fault.New(fault.Forbidden, "unexpected work authorization")
+	}
+	if r.Operation != string(resource.OperationGitRefUpdate) || r.Result != verify.ResultApproved {
+		return nil, nil
+	}
+	fields := make(map[string]string)
+	for _, field := range r.Subject.Fields {
+		fields[field.Name] = field.Value
+	}
+	ref := fields["ref"]
+	if unit.WorkAttempt == nil {
+		// Noncoding threads keep their legacy workflow. The initial ref stays
+		// reserved even after rotation, and recovery refs never become generic.
+		thread, work := strings.CutPrefix(ref, "refs/heads/work/")
+		if !work {
+			return nil, nil
+		}
+		if suffix, ok := strings.CutPrefix(thread, "recovery."); ok && len(suffix) == 32 && strings.Trim(suffix, "0123456789abcdef") == "" {
+			return nil, fault.New(fault.Forbidden, "reserved recovery ref")
+		}
+		if !id.Valid(thread) {
+			return nil, nil
+		}
+		row, err := adapter.threadOwner(ctx, unit.Owner, thread)
+		if err == nil && row.Values == nil {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if row.Values["base_commit"] != nil {
+			// Resource IDs can be remapped by policy. Only an authoritative
+			// distinct physical repository permits the legacy path.
+			path := unit.WorkRepository
+			owner, _ := row.Values["repository"].(string)
+			if !api.ValidRepositoryName(path) || !coding.ValidRepository(owner) || owner == path ||
+				row.Values["tenant_id"] != string(unit.Owner.TenantID) {
+				return nil, fault.New(fault.Forbidden, "managed ref requires work attempt")
+			}
+			binding, err := adapter.executor.Read(ctx, unit.Owner, "resource_bindings", string(r.BindingID))
+			if err != nil {
+				return nil, err
+			}
+			data, _ := binding.Values["metadata"].([]byte)
+			var meta map[string]string
+			if binding.Values["tenant_id"] != string(unit.Owner.TenantID) || binding.Values["project_id"] != string(unit.Owner.ProjectID) ||
+				binding.Values["resource_id"] != string(r.ResourceID) || binding.Values["service_id"] != string(r.CallingService) ||
+				json.Unmarshal(data, &meta) != nil || meta["repository"] != path {
+				return nil, fault.New(fault.Forbidden, "repository path not confirmed")
+			}
+			// This is an ordinary (possibly admin) binding, not a new coding
+			// selection. Pin its identity and path even across ID reuse.
+			version, err := intValue(binding, "version")
+			created, createdErr := timeValue(binding, "created_at")
+			if err != nil || version <= 0 || createdErr != nil || created.IsZero() {
+				return nil, fault.New(fault.Forbidden, "invalid repository binding")
+			}
+			return []store.Lock{{Table: "resource_bindings", IDs: []string{string(r.BindingID)}, ExpectVersion: uint64(version),
+				Expect: map[string]any{"resource_id": string(r.ResourceID), "service_id": string(r.CallingService), "metadata": data, "created_at": created}}}, nil
+		}
+		if row.Values["project_id"] != string(unit.Owner.ProjectID) {
+			return nil, nil
+		}
+		return []store.Lock{{Table: "threads", IDs: []string{thread}, Expect: map[string]any{"base_commit": nil}}}, nil
+	}
+	res, err := workpush.Guard(ctx, adapter.executor, unit.Owner, *unit.WorkAttempt, r.Actor, r.ActionID)
+	if err != nil {
+		return nil, err
+	}
+	old, present := fields["expected_base"]
+	if !present || old != res.Lease.OldTip || ref != res.WorkRef || fields["candidate"] == res.Lease.CheckoutCommit ||
+		res.ResourceID != string(r.ResourceID) || res.BindingID != string(r.BindingID) ||
+		r.DecisionID != "" || r.RequestedApproval != (request.Assignment{}) {
+		return nil, fault.New(fault.Forbidden, "work effect outside reservation")
+	}
+	r.WorkPush = &res.Lease
+	return res.Locks, nil
+}
+
+// Thread IDs are primary keys. A policy change can route the same tenant
+// repository to another project, so a scoped miss isn't proof of absence.
+// Only read that one ID, never return another project's data to the caller.
+func (adapter *RecordAdapter) threadOwner(ctx context.Context, scope tenancy.Scope, thread string) (store.Row, error) {
+	row, err := adapter.executor.Read(ctx, scope, "threads", thread)
+	if class, _ := fault.ClassOf(err); class != fault.NotFound {
+		return row, err
+	}
+	if adapter.scanner == nil {
+		return store.Row{}, fault.New(fault.DependencyUnavailable, "work ownership unavailable")
+	}
+	tenant := tenancy.Scope{TenantID: scope.TenantID}
+	query := store.ScanQuery{Table: "projects", OrderBy: []store.Order{{Column: "id"}}, Limit: store.MaxQueryLimit}
+	for {
+		page, err := adapter.scanner.Query(ctx, tenant, query)
+		if err != nil {
+			return store.Row{}, err
+		}
+		for _, project := range page.Rows {
+			key, err := textValue(project, "id")
+			if err != nil {
+				return store.Row{}, err
+			}
+			if key == string(scope.ProjectID) {
+				continue
+			}
+			other := tenancy.Scope{TenantID: scope.TenantID, ProjectID: id.ProjectID(key)}
+			row, err := adapter.executor.Read(ctx, other, "threads", thread)
+			if class, _ := fault.ClassOf(err); class != fault.NotFound {
+				return row, err
+			}
+		}
+		if !page.HasMore {
+			return store.Row{}, nil
+		}
+		query.After = page.Next
+	}
 }
 
 // verificationRowValues maps every Record field onto its declared column. A
@@ -116,7 +292,8 @@ func verificationRowValues(record verify.Record) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	values := map[string]any{
+		"actor_kind":         string(record.Actor.Kind),
 		serviceIDColumn:      string(record.CallingService),
 		actorIDColumn:        string(record.Actor.ID),
 		executionIDColumn:    nullableIdentity(string(record.ExecutionID)),
@@ -131,7 +308,15 @@ func verificationRowValues(record verify.Record) (map[string]any, error) {
 		resultColumn:         string(record.Result),
 		approvedColumn:       record.Approved,
 		createdAtColumn:      record.At,
-	}, nil
+	}
+	if p := record.WorkPush; p != nil {
+		data, err := jsonValue(p)
+		if err != nil {
+			return nil, err
+		}
+		values["work_parent_id"], values["work_push"] = p.WorkAttempt.ExecutionID, data
+	}
+	return values, nil
 }
 
 // ReportAdapter is the store-backed verify.ReportPort.
@@ -191,12 +376,31 @@ func (adapter *ReportAdapter) Report(ctx context.Context, unit verify.ReportUnit
 		locks = append(locks, store.Lock{Table: verificationsTable, IDs: []string{string(unit.ApprovalVerificationID)}})
 	}
 	receiptRecord := unit.Receipt
-	result, err := adapter.executor.Execute(ctx, unit.Owner, store.Unit{
+	var writes []store.Write
+	if unit.WorkParentID != "" {
+		if accepted.CorrelationID != unit.WorkParentID || unit.EventType != "git.ref.updated" {
+			return verify.ReportResult{}, fault.New(fault.Forbidden, "invalid managed event")
+		}
+		// The source receipt replays before CAS. A different source cannot
+		// reuse a verification to mint a second applied effect.
+		writes = []store.Write{{Table: verificationsTable, ID: string(unit.VerificationID),
+			Expect: map[string]any{"work_parent_id": unit.WorkParentID, "work_event_id": nil, "work_source_id": nil},
+			Values: map[string]any{"work_event_id": string(accepted.ID), "work_source_id": unit.SourceEventID}}}
+	}
+	commit := store.Unit{
 		Locks:   locks,
+		Writes:  writes,
 		Receipt: &receiptRecord,
 		Audit:   append([]event.Audit(nil), unit.Audit...),
 		Events:  append([]event.Envelope(nil), unit.Events...),
-	})
+	}
+	result, err := adapter.executor.Execute(ctx, unit.Owner, commit)
+	if class, _ := fault.ClassOf(err); class == fault.VersionConflict && unit.WorkParentID != "" {
+		// Concurrent identical reports can both miss the receipt before the
+		// loser waits on the verification CAS. Re-enter receipt-first once,
+		// without refreshing any authority, linkage or write expectation.
+		result, err = adapter.executor.Execute(ctx, unit.Owner, commit)
+	}
 	if err != nil {
 		return verify.ReportResult{}, err
 	}

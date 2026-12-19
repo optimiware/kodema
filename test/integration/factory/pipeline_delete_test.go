@@ -6,7 +6,7 @@ package factorytest
 //
 // The schema carries no foreign keys from executions or tasks to pipelines, so
 // pipeline.delete is not refused once an execution or task names the pipeline,
-// and executions.pipeline_id and tasks.pipeline_id stay as durable evidence.
+// and executions.pipeline_id and threads.pipeline_id stay as durable evidence.
 // This test proves the public deletion succeeds, the executions and tasks stay
 // readable and still name the deleted pipeline, and every new admission from
 // it is refused not_found without writing an execution or a task.
@@ -77,7 +77,7 @@ func TestFactoryDeletesPipelineWithHistory(t *testing.T) {
 		`SELECT count(*)::text FROM executions WHERE pipeline_id = $1 AND id = ANY($2)`, 2,
 		"executions still naming the deleted pipeline", applied.PipelineID, executionIDs)
 	pgtest.RequireRowCount(t, ctx, harness.Postgres.Admin(),
-		`SELECT count(*)::text FROM tasks WHERE pipeline_id = $1 AND id = ANY($2)`, 2,
+		`SELECT count(*)::text FROM threads WHERE pipeline_id = $1 AND id = ANY($2)`, 2,
 		"tasks still naming the deleted pipeline", applied.PipelineID, []string{ran.ThreadID, selected.ThreadID})
 
 	// The executions are still inspectable and listable by the deleted pipeline.

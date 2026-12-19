@@ -20,6 +20,7 @@ package token
 
 import (
 	"context"
+	"crypto/hmac"
 	"fmt"
 	"io"
 	"strings"
@@ -564,6 +565,9 @@ func (manager *Manager) Authenticate(ctx context.Context, request AuthenticateRe
 		if err := identity.CheckCurrent(verified, current); err != nil {
 			return Authenticated{}, fault.Wrap(fault.Unauthenticated, "current principal does not match the credential", err)
 		}
+		if err := manager.confirmVersion(ctx, credentialRequest, fact, current.Version); err != nil {
+			return Authenticated{}, err
+		}
 		return Authenticated{
 			PrincipalID: current.ID,
 			Kind:        current.Kind,
@@ -604,6 +608,9 @@ func (manager *Manager) Authenticate(ctx context.Context, request AuthenticateRe
 	if err := identity.CheckCurrent(verified, current); err != nil {
 		return Authenticated{}, fault.Wrap(fault.Unauthenticated, "current service does not match the credential", err)
 	}
+	if err := manager.confirmVersion(ctx, credentialRequest, fact, current.Version); err != nil {
+		return Authenticated{}, err
+	}
 	return Authenticated{
 		PrincipalID: current.ID,
 		Kind:        current.Kind,
@@ -613,6 +620,25 @@ func (manager *Manager) Authenticate(ctx context.Context, request AuthenticateRe
 		Version:     current.Version,
 		ServiceID:   request.ServiceID,
 	}, nil
+}
+
+// A principal read after MAC verification may observe a rotation, or just
+// ordinary execution progress. Return the newer version only if a single
+// reread proves that exact row still carries the MAC-verified credential.
+func (manager *Manager) confirmVersion(ctx context.Context, req CredentialRequest, verified CredentialFact, version uint64) error {
+	if verified.Version == version {
+		return nil
+	}
+	current, err := manager.credentials.ReadCredential(ctx, req)
+	if err != nil {
+		return authReadFault("credential state is unavailable", err)
+	}
+	if current.Version != version || checkFactIdentity(current, req) != nil ||
+		!hmac.Equal(current.Credential.Nonce, verified.Credential.Nonce) ||
+		!current.Credential.Expiry.Equal(verified.Credential.Expiry) {
+		return fault.New(fault.Unauthenticated, "credential changed during authentication")
+	}
+	return nil
 }
 
 func (manager *Manager) mutate(ctx context.Context, request IssueRequest, kind MutationKind, requireCurrent bool) (IssueResult, error) {

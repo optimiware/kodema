@@ -69,9 +69,7 @@ func runPipeline(ctx context.Context, config Config, args []string, ports Ports,
 	}
 }
 
-// runPipelineInit scaffolds the canonical 3-pipeline Reference SDLC starter
-// bundle (`implement.yaml`, `verify-and-merge.yaml`, `build-and-publish.yaml`,
-// and `README.md`) offline into a local directory.
+// runPipelineInit scaffolds coding and generic SDLC recipes offline.
 func runPipelineInit(config Config, args []string, ports Ports, deps CommandDeps) int {
 	if hasHelpFlag(args) {
 		return runHelp(ports.Out, ports.Err, []string{"pipeline", "init"})
@@ -229,19 +227,18 @@ func runPipelineInit(config Config, args []string, ports Ports, deps CommandDeps
 		return ExitSuccess
 	}
 
-	fmt.Fprintf(ports.Out, "Initialized 3-pipeline Kodema SDLC starter in %s:\n", destDir)
+	fmt.Fprintf(ports.Out, "Initialized Kodema SDLC starter in %s:\n", destDir)
 	for _, path := range written {
 		fmt.Fprintf(ports.Out, "  %s\n", path)
 	}
 	fmt.Fprintln(ports.Out)
 	fmt.Fprintln(ports.Out, "Next steps:")
-	fmt.Fprintf(ports.Out, "  1. Preview expanded canonical YAML offline:\n       kodema pipeline render %s\n", filepath.Join(destDir, "verify-and-merge.yaml"))
-	fmt.Fprintf(ports.Out, "  2. Apply all 3 pipelines to your project:\n       kodema pipeline apply %s\n", destDir)
+	fmt.Fprintf(ports.Out, "  1. Configure coding-build.yaml with an OpenCode + Git image and preview offline:\n       kodema pipeline render %s\n", filepath.Join(destDir, "coding-build.yaml"))
+	fmt.Fprintf(ports.Out, "  2. Apply the pipelines to your project:\n       kodema pipeline apply %s\n", destDir)
+	fmt.Fprintln(ports.Out, "  3. Configure project coding-defaults (see README.md) or start a generic dry run:")
 	if resolvedOpts.Repository != "" {
-		fmt.Fprintln(ports.Out, "  3. Start a dry-run task on Stage 1 (implement):")
 		fmt.Fprintln(ports.Out, "       kodema thread run --title \"SDLC dry-run\" --pipeline implement")
 	} else {
-		fmt.Fprintln(ports.Out, "  3. Start a dry-run task on Stage 1 (implement):")
 		fmt.Fprintln(ports.Out, "       kodema thread run --title \"SDLC dry-run\" --pipeline implement --input repository=<repo>")
 	}
 	fmt.Fprintf(ports.Out, "  4. Read %s for the full workflow and customization guide.\n", filepath.Join(destDir, "README.md"))

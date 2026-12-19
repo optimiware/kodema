@@ -10,12 +10,49 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/optimiware/kodema/api"
 )
+
+func TestDesktopForwardedTLS(t *testing.T) {
+	ca, cert := testPKIWithIPs(t) // DNS SAN only, no loopback IP
+	other, _ := testPKIWithIPs(t)
+	var calls atomic.Int32
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.TLS.ServerName != "kodema.test" || r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Error("wrong SNI or missing SDK header")
+		}
+		_, _ = io.WriteString(w, "ok")
+	}))
+	s.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	s.StartTLS()
+	defer s.Close()
+	for _, tc := range []struct {
+		ca, name string
+		valid    bool
+	}{
+		{ca, "kodema.test", true}, {ca, "wrong.test", false}, {other, "kodema.test", false},
+	} {
+		cmd := exec.CommandContext(t.Context(), "node", "--input-type=module", "-e", `
+			import {verifiedGet} from "../../testdata/smoke/verified-fetch.mjs";
+			const [,url,ca,name] = process.argv;
+			const response = await verifiedGet(ca,name)(url,{headers:{Authorization:"Bearer fixture"}});
+			if (await response.text() !== "ok") throw Error("unexpected response");
+		`, s.URL, tc.ca, tc.name)
+		output, err := cmd.CombinedOutput()
+		if (err == nil) != tc.valid {
+			t.Fatalf("TLS name %s valid=%v: %v %s", tc.name, tc.valid, err, output)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected only the verified request to reach the handler, got %d", calls.Load())
+	}
+}
 
 // TestHarnessAPIEnvelope proves the helper sends the public envelope to
 // the declared route, authenticates with the supplied token, and verifies the
