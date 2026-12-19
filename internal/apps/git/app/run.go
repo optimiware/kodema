@@ -277,6 +277,7 @@ func newServer(ctx context.Context, config Config) (*Server, error) {
 	var server *Server
 	service, err := git.NewService(git.ServiceConfig{
 		ReceivePending: func(repo string) bool { return server == nil || server.hasActiveReceivePack(repo) },
+		ManagedSettled: func(ctx context.Context, repo, ref string) error { return server.settled(ctx, repo, ref) },
 		TenantID:       config.TenantID,
 		Storage:        storage,
 		Policies:       policies,

@@ -119,8 +119,9 @@ func assertTriggerStartedRows(t *testing.T, ctx context.Context, shard *pgtest.S
 		"principal_id": "execution-principal-1", "state": "queued", "version": int64(1),
 		"yaml_sha256": pgtest.SHA256(admittedYAML), "snapshot": string(document),
 		"token_nonce": pgtest.NullValue, "token_expires_at": pgtest.NullValue,
-		"workspace_id": string(snapshotdoc.DeriveWorkspaceID("execution-trigger-1")),
-		"failure":      pgtest.NullValue, "created_at": pgtest.FixtureTime,
+		"workspace_id":  string(snapshotdoc.DeriveWorkspaceID("execution-trigger-1")),
+		"work_child_id": pgtest.NullValue,
+		"failure":       pgtest.NullValue, "created_at": pgtest.FixtureTime,
 	})
 	shard.RequireGoldenRow(t, ctx, scopedDB(t, shard), scope, "actions", map[string]any{"id": string(actionID)}, map[string]any{
 		"id": string(actionID), "execution_id": "execution-trigger-1", "tenant_id": "tenant-1", "project_id": "project-1",

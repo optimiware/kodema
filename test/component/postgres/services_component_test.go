@@ -311,8 +311,9 @@ func serviceExecutionRow(pipelineID pipeline.PipelineID, threadID id.ThreadID, e
 			Actions: []admittedActionWant{{Name: "build", Kind: definition.ActionKindContainer, Timeout: 5 * time.Minute}},
 		}),
 		"token_nonce": pgtest.NullValue, "token_expires_at": pgtest.NullValue,
-		"workspace_id": string(snapshotdoc.DeriveWorkspaceID(executionID)),
-		"failure":      pgtest.NullValue, "created_at": pgtest.FixtureTime,
+		"workspace_id":  string(snapshotdoc.DeriveWorkspaceID(executionID)),
+		"work_child_id": pgtest.NullValue,
+		"failure":       pgtest.NullValue, "created_at": pgtest.FixtureTime,
 	}
 }
 

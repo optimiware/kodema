@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 
+	"github.com/optimiware/kodema/internal/adapter/store/units/workpush"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/receipt"
@@ -59,6 +61,10 @@ func (adapter *RecordAdapter) Record(ctx context.Context, unit verify.RecordUnit
 	if _, err := verify.ParseVerificationID(string(unit.Record.ID)); err != nil {
 		return verify.RecordResult{}, err
 	}
+	workLocks, err := adapter.guardWork(ctx, &unit)
+	if err != nil {
+		return verify.RecordResult{}, err
+	}
 	values, err := verificationRowValues(unit.Record)
 	if err != nil {
 		return verify.RecordResult{}, err
@@ -79,7 +85,7 @@ func (adapter *RecordAdapter) Record(ctx context.Context, unit verify.RecordUnit
 		})
 	}
 	result, err := adapter.executor.Execute(ctx, unit.Owner, store.Unit{
-		Locks: locks,
+		Locks: append(locks, workLocks...),
 		Writes: []store.Write{{
 			Table:  verificationsTable,
 			ID:     string(unit.Record.ID),
@@ -101,7 +107,64 @@ func (adapter *RecordAdapter) Record(ctx context.Context, unit verify.RecordUnit
 		replayed.Replayed = true
 		return replayed, nil
 	}
-	return verify.RecordResult{ID: unit.Record.ID, Replayed: false}, nil
+	return verify.RecordResult{ID: unit.Record.ID, WorkPush: unit.Record.WorkPush}, nil
+}
+
+func (adapter *RecordAdapter) guardWork(ctx context.Context, unit *verify.RecordUnit) ([]store.Lock, error) {
+	r := &unit.Record
+	if r.WorkPush != nil || (unit.WorkAttempt != nil && r.Operation != string(resource.OperationGitRefUpdate)) {
+		return nil, fault.New(fault.Forbidden, "unexpected work authorization")
+	}
+	if r.Operation != string(resource.OperationGitRefUpdate) || r.Result != verify.ResultApproved {
+		return nil, nil
+	}
+	fields := make(map[string]string)
+	for _, field := range r.Subject.Fields {
+		fields[field.Name] = field.Value
+	}
+	ref := fields["ref"]
+	if unit.WorkAttempt == nil {
+		// Noncoding threads keep their legacy workflow. The initial ref stays
+		// reserved even after rotation, and recovery refs never become generic.
+		thread, work := strings.CutPrefix(ref, "refs/heads/work/")
+		if !work {
+			return nil, nil
+		}
+		if suffix, ok := strings.CutPrefix(thread, "recovery."); ok && len(suffix) == 32 && strings.Trim(suffix, "0123456789abcdef") == "" {
+			return nil, fault.New(fault.Forbidden, "reserved recovery ref")
+		}
+		if !id.Valid(thread) {
+			return nil, nil
+		}
+		row, err := adapter.executor.Read(ctx, unit.Owner, "threads", thread)
+		if class, _ := fault.ClassOf(err); class == fault.NotFound {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if row.Values["base_commit"] != nil {
+			if row.Values["repository_resource_id"] != string(r.ResourceID) {
+				// The binding is immutable; the same branch name in a
+				// different repository is not owned by this thread.
+				return nil, nil
+			}
+			return nil, fault.New(fault.Forbidden, "managed ref requires work attempt")
+		}
+		return []store.Lock{{Table: "threads", IDs: []string{thread}, Expect: map[string]any{"base_commit": nil}}}, nil
+	}
+	res, err := workpush.Guard(ctx, adapter.executor, unit.Owner, *unit.WorkAttempt, r.Actor, r.ActionID)
+	if err != nil {
+		return nil, err
+	}
+	old, present := fields["expected_base"]
+	if !present || old != res.Lease.OldTip || ref != res.WorkRef || fields["candidate"] == res.Lease.CheckoutCommit ||
+		res.ResourceID != string(r.ResourceID) || res.BindingID != string(r.BindingID) ||
+		r.DecisionID != "" || r.RequestedApproval != (request.Assignment{}) {
+		return nil, fault.New(fault.Forbidden, "work effect outside reservation")
+	}
+	r.WorkPush = &res.Lease
+	return res.Locks, nil
 }
 
 // verificationRowValues maps every Record field onto its declared column. A
@@ -116,7 +179,8 @@ func verificationRowValues(record verify.Record) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	values := map[string]any{
+		"actor_kind":         string(record.Actor.Kind),
 		serviceIDColumn:      string(record.CallingService),
 		actorIDColumn:        string(record.Actor.ID),
 		executionIDColumn:    nullableIdentity(string(record.ExecutionID)),
@@ -131,7 +195,15 @@ func verificationRowValues(record verify.Record) (map[string]any, error) {
 		resultColumn:         string(record.Result),
 		approvedColumn:       record.Approved,
 		createdAtColumn:      record.At,
-	}, nil
+	}
+	if p := record.WorkPush; p != nil {
+		data, err := jsonValue(p)
+		if err != nil {
+			return nil, err
+		}
+		values["work_parent_id"], values["work_push"] = p.WorkAttempt.ExecutionID, data
+	}
+	return values, nil
 }
 
 // ReportAdapter is the store-backed verify.ReportPort.
@@ -191,12 +263,31 @@ func (adapter *ReportAdapter) Report(ctx context.Context, unit verify.ReportUnit
 		locks = append(locks, store.Lock{Table: verificationsTable, IDs: []string{string(unit.ApprovalVerificationID)}})
 	}
 	receiptRecord := unit.Receipt
-	result, err := adapter.executor.Execute(ctx, unit.Owner, store.Unit{
+	var writes []store.Write
+	if unit.WorkParentID != "" {
+		if accepted.CorrelationID != unit.WorkParentID || unit.EventType != "git.ref.updated" {
+			return verify.ReportResult{}, fault.New(fault.Forbidden, "invalid managed event")
+		}
+		// The source receipt replays before CAS. A different source cannot
+		// reuse a verification to mint a second applied effect.
+		writes = []store.Write{{Table: verificationsTable, ID: string(unit.VerificationID),
+			Expect: map[string]any{"work_parent_id": unit.WorkParentID, "work_event_id": nil, "work_source_id": nil},
+			Values: map[string]any{"work_event_id": string(accepted.ID), "work_source_id": unit.SourceEventID}}}
+	}
+	commit := store.Unit{
 		Locks:   locks,
+		Writes:  writes,
 		Receipt: &receiptRecord,
 		Audit:   append([]event.Audit(nil), unit.Audit...),
 		Events:  append([]event.Envelope(nil), unit.Events...),
-	})
+	}
+	result, err := adapter.executor.Execute(ctx, unit.Owner, commit)
+	if class, _ := fault.ClassOf(err); class == fault.VersionConflict && unit.WorkParentID != "" {
+		// Concurrent identical reports can both miss the receipt before the
+		// loser waits on the verification CAS. Re-enter receipt-first once,
+		// without refreshing any authority, linkage or write expectation.
+		result, err = adapter.executor.Execute(ctx, unit.Owner, commit)
+	}
 	if err != nil {
 		return verify.ReportResult{}, err
 	}

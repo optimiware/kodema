@@ -276,6 +276,7 @@ func sameJournalIdentity(first, second JournalEntry) bool {
 	return first.ResourceID == second.ResourceID &&
 		first.Repository == second.Repository &&
 		first.Ref == second.Ref &&
+		first.Managed == second.Managed &&
 		first.ExpectedBase == second.ExpectedBase &&
 		first.Candidate == second.Candidate &&
 		first.SourceEventID == second.SourceEventID &&

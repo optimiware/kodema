@@ -238,8 +238,7 @@ func decodeRequest[T any](call ops.AuthorizedCall) (T, error) {
 	}
 	// TC03 rollout fence. Keep after authorization and strict route binding,
 	// before receipt lookup or any legacy handler can discard new assertions.
-	// #176/#180 replace the run fence with governed admission; #181 replaces
-	// the attempt fences with sandbox linkage and managed verification.
+	// #176/#180 replace the run fence with governed admission.
 	if continuityUnavailable(value) {
 		return zero, fault.New(fault.UnsupportedCapability, "thread continuity is not enabled")
 	}
@@ -254,10 +253,6 @@ func continuityUnavailable(request any) bool {
 	switch r := request.(type) {
 	case interface{ HasRunOptions() bool }:
 		return r.HasRunOptions()
-	case api.PipelineStartRequest:
-		return r.WorkAttempt != nil
-	case api.VerifyRequest:
-		return r.WorkAttempt != nil
 	}
 	return false
 }

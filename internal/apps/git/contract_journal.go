@@ -61,6 +61,7 @@ const (
 // JournalEntry is one durable receive-journal row. It never carries a
 // credential, token or forwarded actor material.
 type JournalEntry struct {
+	Managed        bool                   `json:"managed,omitempty"`
 	ActorID        string                 `json:"actor_id,omitempty"`
 	Evidence       *api.GitUpdateEvidence `json:"git_evidence,omitempty"`
 	Version        int                    `json:"version"`
@@ -152,6 +153,10 @@ func (entry JournalEntry) Reconcile(observed RefState) (RecoveryOutcome, error) 
 	}
 	switch observed.Commit {
 	case entry.Candidate:
+		if entry.Managed {
+			// Matching OIDs do not identify the winning receive transaction.
+			return RecoveryUnknown, nil
+		}
 		return RecoveryApplied, nil
 	case entry.ExpectedBase:
 		return RecoveryNotApplied, nil

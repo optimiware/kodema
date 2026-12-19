@@ -205,6 +205,17 @@ func (reporter *Reporter) Report(ctx context.Context, command ReportCommand) (Re
 	if err := validateVerificationLinkage(command, binding, record); err != nil {
 		return ReportResult{}, err
 	}
+	correlation, parent := string(record.ExecutionID), ""
+	if p := record.WorkPush; p != nil {
+		if p.Validate() != nil || command.EventType != reportGitRefUpdated || command.Operation != resource.OperationGitRefUpdate ||
+			p.RepositoryBindingVersion != binding.Version || command.GitEvidence != nil || len(command.Data) != 0 ||
+			!id.Valid(command.SourceEventID) ||
+			(record.Actor.Kind != identity.KindExecution && record.Actor.Kind != identity.KindService) {
+			return ReportResult{}, fault.New(fault.Forbidden, "invalid managed report linkage")
+		}
+		parent = p.WorkAttempt.ExecutionID
+		correlation = parent
+	}
 	var approvalID VerificationID
 	if evidence := command.GitEvidence; evidence != nil {
 		if command.EventType != reportGitRefUpdated || command.Operation != resource.OperationGitRefUpdate || evidence.Validate() != nil || len(command.Data) != 0 {
@@ -273,7 +284,7 @@ func (reporter *Reporter) Report(ctx context.Context, command ReportCommand) (Re
 		ReportType:     command.EventType,
 		SubjectID:      string(command.ResourceID),
 		SubjectVersion: binding.Version,
-		CorrelationID:  string(record.ExecutionID),
+		CorrelationID:  correlation,
 		CausationID:    string(record.ID),
 		Data:           data,
 	})
@@ -304,6 +315,7 @@ func (reporter *Reporter) Report(ctx context.Context, command ReportCommand) (Re
 	}
 
 	unit := ReportUnit{
+		WorkParentID:           parent,
 		ApprovalVerificationID: approvalID,
 		Owner:                  command.Scope,
 		ReportingService:       service.ServiceID(command.Service.ID),

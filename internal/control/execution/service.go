@@ -429,7 +429,12 @@ func (s *Service) Start(ctx context.Context, command StartCommand) (StartResult,
 		// operation, principal and scope checks stay in force.
 		authority = withoutAuthorityCheck(authority, authorize.CheckPipelineVersion)
 	}
+	if command.WorkAttempt != nil && (command.Admission.PipelineID != "" || command.Actor.Kind != "service" ||
+		command.Actor.Scope != command.Scope || command.Actor.ID != command.Initiator || !command.Actor.Enabled) {
+		return StartResult{}, fault.New(fault.Forbidden, "sandbox requires an assigned project service")
+	}
 	unit := StartUnit{
+		WorkAttempt:             command.WorkAttempt,
 		Owner:                   command.Scope,
 		PipelineID:              command.Admission.PipelineID,
 		ExpectedPipelineVersion: pipelineVersion,

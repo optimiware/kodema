@@ -83,8 +83,9 @@ func ParseReport(envelope event.Envelope) (Report, error) {
 // execution-originated reports are never accepted.
 //
 // The verified-report ingress always sets CausationID to the cited verification
-// and sets CorrelationID to the execution of the verified actor, read from the
-// verification record and never from the report body. A non-empty correlation
+// and sets CorrelationID to the managed producer (including assigned services
+// and their sandboxes) or the execution of the verified actor. Both facts
+// come from the verification, never the report body. A non-empty correlation
 // therefore marks an execution-originated push, including one reported after
 // the execution ended; a human push carries a causation but no correlation.
 func acceptedReport(envelope event.Envelope) (Report, bool) {

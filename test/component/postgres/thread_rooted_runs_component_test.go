@@ -600,7 +600,8 @@ func TestMigration0021ThreadContinuityUpgrade(t *testing.T) {
 		}
 	}
 	history, err := tasks.History(ctx, scope, "unbound", thread.HistoryQuery{})
-	if err != nil || len(history.Entries) != 1 || history.Entries[0].ExecutionID != "latest" || fullRow(ctx, t, shard, "executions", "latest") != before {
+	after, readErr := pgtest.ScalarString(ctx, shard.Admin(), `SELECT (to_jsonb(r)-'work_child_id')::text FROM executions r WHERE id='latest' AND work_child_id IS NULL`)
+	if err != nil || len(history.Entries) != 1 || history.Entries[0].ExecutionID != "latest" || readErr != nil || after != before {
 		t.Fatalf("legacy execution history: %+v %v", history, err)
 	}
 	row, err := db.Read(ctx, scope, "executions", "latest")

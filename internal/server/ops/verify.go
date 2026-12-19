@@ -59,6 +59,7 @@ func verifyHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				}
 			}
 			record, err := deps.Verifier.Verify(verifyCtx, verify.Attempt{
+				WorkAttempt:           request.WorkAttempt,
 				Scope:                 call.Scope,
 				Service:               call.Principal,
 				Credential:            request.ActorCredential,
@@ -79,6 +80,7 @@ func verifyHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				record.Actor.Scope.ProjectScoped() &&
 				record.Actor.Scope == record.Scope
 			return respond(call, api.VerifyResponse{
+				WorkPush: record.WorkPush,
 				Principal: api.VerifiedPrincipal{
 					ID:            string(record.Actor.ID),
 					Kind:          string(record.Actor.Kind),

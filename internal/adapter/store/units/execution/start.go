@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
+	"github.com/optimiware/kodema/internal/adapter/store/units/workpush"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/execution"
+	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/fault"
@@ -91,6 +93,19 @@ func (s *Store) Start(ctx context.Context, unit execution.StartUnit) (execution.
 		})
 	}
 
+	if a := unit.WorkAttempt; a != nil {
+		if unit.PipelineID != "" || unit.Snapshot.ThreadID != "" || !unit.Snapshot.WritesWorkRefEnabled() {
+			return execution.StartResult{}, fault.New(fault.Forbidden, "invalid sandbox admission")
+		}
+		actor := identity.Principal{ID: unit.Initiator, Kind: identity.KindService, Scope: scope, Enabled: true}
+		reservation, err := workpush.Guard(ctx, s.executor, scope, *a, actor, "")
+		if err != nil {
+			return execution.StartResult{}, err
+		}
+		locks = append(locks, reservation.Locks...)
+		writes = append(writes, store.Write{Table: tableExecutions, ID: a.ExecutionID, ExpectVersion: reservation.ParentVersion,
+			Values: map[string]any{"work_child_id": string(unit.NewExecutionID)}})
+	}
 	committed, err := s.executor.Execute(ctx, scope, store.Unit{
 		Locks:   locks,
 		Writes:  writes,
