@@ -22,6 +22,10 @@ func TestCodingDefaultsMemory(t *testing.T) {
 	continuity.RunDefaults(t, memory.New())
 }
 
+func TestThreadRunIntentMemory(t *testing.T) {
+	continuity.RunIntent(t, memory.New())
+}
+
 func TestCodingBindingIdentityMemory(t *testing.T) {
 	continuity.RunBindingIdentity(t, memory.New())
 }

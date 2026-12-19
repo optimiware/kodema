@@ -79,7 +79,7 @@ func managedReceive(t *testing.T, mode string) {
 		Definition: pipeline.Definition{ID: "build", Version: 1, YAML: yaml},
 		Thread:     pipeline.ThreadContext{ThreadID: "t1", Title: "title", Description: "implement", Metadata: []byte(`{}`), Coding: resolved}})
 	must(err)
-	doc, err := snapshotdoc.Encode(snapshotdoc.Admitted{PipelineID: "build", PipelineVersion: 1, StartedBy: "alice", Snapshot: plan.Snapshot, Actions: plan.Actions})
+	doc, err := snapshotdoc.Encode(snapshotdoc.Admitted{PipelineID: "build", PipelineVersion: 1, StartedBy: "alice", StartedByKind: identity.KindHuman, Snapshot: plan.Snapshot, Actions: plan.Actions})
 	must(err)
 	shard.SeedPipeline(ctx, scope, "build", "build", yaml, 1, "")
 	shard.SeedTask(ctx, scope, "t1", "open", 1, "build")

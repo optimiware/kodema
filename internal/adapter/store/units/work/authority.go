@@ -911,7 +911,7 @@ func (resolver authorityResolver) requireOperatorStartCondition(ctx context.Cont
 	if err != nil {
 		return err
 	}
-	if hasAuthorityRole(roles, tenancy.RoleOperator) && !hasAuthorityRole(roles, tenancy.RoleEngineer) {
+	if hasAuthorityRole(roles, tenancy.RoleOperator) && !hasAuthorityRole(roles, tenancy.RoleEngineer) && !hasAuthorityRole(roles, tenancy.RoleAdmin) {
 		return fault.New(fault.Forbidden, "an operator-only thread.start requires the failed_thread_operator_start check")
 	}
 	return nil

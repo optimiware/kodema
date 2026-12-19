@@ -12,7 +12,9 @@ import (
 	executionstore "github.com/optimiware/kodema/internal/adapter/store/units/execution"
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
+	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/coding"
+	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/request"
@@ -37,6 +39,7 @@ type executionPlan struct {
 	threadID        id.ThreadID
 	principal       id.PrincipalID
 	startedBy       id.PrincipalID
+	startedByKind   identity.PrincipalKind
 	trigger         *snapshotdoc.TriggerMetadata
 	snapshot        pipeline.Snapshot
 	actions         []pipeline.AdmittedAction
@@ -62,6 +65,7 @@ func (plan executionPlan) writes() ([]store.Write, error) {
 		Snapshot:        plan.snapshot,
 		Actions:         plan.actions,
 		StartedBy:       plan.startedBy,
+		StartedByKind:   plan.startedByKind,
 		Trigger:         plan.trigger,
 	})
 	if err != nil {
@@ -186,6 +190,59 @@ func (adapter *Task) readTaskRow(ctx context.Context, scope tenancy.Scope, ident
 		return store.Row{}, err
 	}
 	return readRow(ctx, adapter.executor, scope, "threads", string(identity))
+}
+
+func (adapter *Task) ReadCodingFence(ctx context.Context, scope tenancy.Scope, identity id.ThreadID) (store.CodingFence, error) {
+	return readers.ReadCodingFence(ctx, adapter.executor, scope, identity)
+}
+
+func (adapter *Task) ReadThreadReceipt(ctx context.Context, key receipt.Key, content receipt.Content, kind identity.PrincipalKind) ([]byte, error) {
+	lookup, err := readers.NewReceiptLookup(adapter.scanner)
+	if err != nil {
+		return nil, err
+	}
+	record, found, err := lookup.Lookup(ctx, key)
+	if err != nil || !found {
+		return nil, err
+	}
+	op, ok := authorize.LookupOperation(authorize.OperationName(key.Operation))
+	if !ok {
+		return nil, fault.New(fault.InternalFailure, "unknown thread receipt operation")
+	}
+	read := authorize.AuthorityRead{Operation: op.Name, Required: thread.ReplayGrant(op.Requires, kind), Check: authorize.CheckMembership,
+		PrincipalID: key.PrincipalID, Scope: tenancy.Scope{TenantID: key.TenantID, ProjectID: key.ProjectID}}
+	if _, err := authorityLocks(ctx, adapter.executor, adapter.scanner, []authorize.AuthorityRead{read}, authorityContext{}); err != nil {
+		return nil, err
+	}
+	hash, err := receipt.Fingerprint(content)
+	if err != nil {
+		return nil, err
+	}
+	if outcome, err := receipt.Match(&record, receipt.Record{Key: key, ContentHash: hash}); err != nil || outcome != receipt.OutcomeReplay {
+		return nil, err
+	}
+	if len(record.Result) == 0 {
+		return nil, fault.New(fault.InternalFailure, "missing thread receipt result")
+	}
+	return record.Result, nil
+}
+
+// Guard the complete mutation, including a create's own insert, before the
+// executor begins its receipt-first transaction. Guards perform no I/O.
+func (adapter *Task) admit(ctx context.Context, scope tenancy.Scope, guard thread.AdmissionGuard, unit store.Unit) (store.UnitResult, error) {
+	if guard != nil {
+		if err := guard(&unit); err != nil {
+			return store.UnitResult{}, err
+		}
+		// The starter or respondent can also be the enforcing service.
+		// Membership locks must not upgrade #175's shared FK-safe locks.
+		for i, lock := range unit.Locks {
+			if (lock.Table == "services" || lock.Table == "resources") && lock.ExpectBindingCount == 0 {
+				unit.Locks[i].ReferenceOnly = true
+			}
+		}
+	}
+	return execute(ctx, adapter.executor, scope, unit)
 }
 
 // decodeTaskColumns decodes the durable columns of one tasks row.
@@ -536,7 +593,11 @@ func (adapter *Task) Create(ctx context.Context, unit thread.CreateUnit) (thread
 		return thread.CreateResult{}, err
 	}
 	locks = append(locks, authority...)
-	committed, err := execute(ctx, adapter.executor, unit.Owner, store.Unit{
+	var guard thread.AdmissionGuard
+	if unit.Start != nil {
+		guard = unit.Start.Guard
+	}
+	committed, err := adapter.admit(ctx, unit.Owner, guard, store.Unit{
 		Locks:   locks,
 		Writes:  writes,
 		Receipt: &record,
@@ -619,6 +680,7 @@ func creationWrites(unit thread.CreateUnit) ([]store.Write, []store.Lock, error)
 		threadID:        unit.ThreadID,
 		principal:       start.ExecutionPrincipal,
 		startedBy:       start.Initiator,
+		startedByKind:   start.InitiatorKind,
 		snapshot:        start.Snapshot,
 		actions:         start.Actions,
 		at:              start.At,
@@ -714,6 +776,7 @@ func (adapter *Task) Start(ctx context.Context, unit thread.StartUnit) (thread.S
 		threadID:        unit.ThreadID,
 		principal:       unit.ExecutionPrincipal,
 		startedBy:       unit.Initiator,
+		startedByKind:   unit.InitiatorKind,
 		snapshot:        unit.Snapshot,
 		actions:         unit.Actions,
 		at:              unit.At,
@@ -730,6 +793,11 @@ func (adapter *Task) Start(ctx context.Context, unit thread.StartUnit) (thread.S
 		"state":             string(expectedState),
 		"lifecycle_version": int64(unit.ExpectedLifecycleVersion),
 		"purged_at":         nil,
+	}
+	if unit.Guard == nil {
+		// Generic admission did not observe a bound workspace. Never
+		// commit it over a concurrent first binding, even after writer exit.
+		taskExpect["base_commit"] = nil
 	}
 	taskValues := map[string]any{
 		"state":                string(thread.StateOpen),
@@ -864,7 +932,7 @@ func (adapter *Task) Start(ctx context.Context, unit thread.StartUnit) (thread.S
 	writes = append(writes, taskWrite(unit.ThreadID, taskExpect, taskValues))
 	locks = append(locks, taskLock(unit.ThreadID, taskExpect))
 	locks = append(locks, authority...)
-	committed, err := execute(ctx, adapter.executor, unit.Owner, store.Unit{
+	committed, err := adapter.admit(ctx, unit.Owner, unit.Guard, store.Unit{
 		Locks:   locks,
 		Writes:  writes,
 		Receipt: &record,
@@ -1088,7 +1156,7 @@ func (adapter *Task) Ask(ctx context.Context, unit thread.AskUnit) (thread.AskRe
 		return thread.AskResult{}, err
 	}
 	locks = append(locks, authority...)
-	committed, err := execute(ctx, adapter.executor, unit.Owner, store.Unit{
+	committed, err := adapter.admit(ctx, unit.Owner, unit.Guard, store.Unit{
 		Locks:   locks,
 		Writes:  writes,
 		Receipt: &record,
@@ -1251,6 +1319,9 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 		"question_version":  int64(unit.ExpectedQuestionVersion),
 		"question_id":       string(unit.QuestionID),
 	}
+	if admitsExecution && unit.Guard == nil {
+		taskExpect["base_commit"] = nil
+	}
 	var locks []store.Lock
 	replaying, err := adapter.committedReceipt(ctx, unit.Owner, unit.Receipt.Key)
 	if err != nil {
@@ -1261,6 +1332,34 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 			if err := requireOperatorStartCondition(ctx, adapter.executor, adapter.scanner, unit.Owner, unit.Authority); err != nil {
 				return thread.ReplyResult{}, err
 			}
+		}
+	}
+	if !replaying && unit.Assignment.Valid() {
+		if columns.question == nil || columns.question.Assignment != unit.Assignment {
+			return thread.ReplyResult{}, fault.New(fault.VersionConflict, "question assignment changed")
+		}
+		taskExpect["question_assignment"] = bytesValue(row, "question_assignment")
+		bound := columns.question.Selection
+		if admitsExecution && columns.pin.BaseCommit != "" && (bound == nil || bound.InitiatorKind == "") {
+			return thread.ReplyResult{}, fault.New(fault.VersionConflict, "missing coding starter provenance")
+		}
+		if bound != nil && bound.InitiatorKind != "" {
+			if bound.InitiatorKind != unit.InitiatorKind || bound.Initiator != unit.Initiator {
+				return thread.ReplyResult{}, fault.New(fault.VersionConflict, "question starter changed")
+			}
+			taskExpect["question_selection"] = bytesValue(row, "question_selection")
+		}
+		if unit.Assignment.Kind == request.AssignmentService {
+			// The principal reader projects service roles into the project.
+			// Only authentication supplies the credential's actual owner
+			// scope and version. Never replace these with a newer service row.
+			if unit.RespondentVersion == 0 || !unit.RespondentScope.Contains(unit.Owner) ||
+				string(unit.Assignment.ServiceID) != string(unit.Receipt.Key.PrincipalID) {
+				return thread.ReplyResult{}, fault.New(fault.Forbidden, "invalid service respondent")
+			}
+			locks = append(locks, store.Lock{Table: "services", IDs: []string{string(unit.Assignment.ServiceID)},
+				ReferenceOnly: true, TenantWide: unit.RespondentScope.TenantScoped(), ExpectVersion: unit.RespondentVersion,
+				Expect: map[string]any{"state": serviceStateEnabled}, Deadline: &store.DeadlineGuard{Column: "token_expires_at"}})
 		}
 	}
 	authority, err := authorityLocks(ctx, adapter.executor, adapter.scanner, unit.Authority, authorityContext{ThreadID: unit.ThreadID})
@@ -1282,6 +1381,7 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 			threadID:        unit.ThreadID,
 			principal:       unit.ExecutionPrincipal,
 			startedBy:       unit.Initiator,
+			startedByKind:   unit.InitiatorKind,
 			snapshot:        unit.Snapshot,
 			actions:         unit.Actions,
 			at:              unit.At,
@@ -1293,8 +1393,8 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 		taskValues["pipeline_id"] = string(unit.PipelineID)
 		taskValues["initiator_id"] = string(unit.Initiator)
 		taskValues["inputs"] = nil
-		if len(unit.Snapshot.Inputs) > 0 {
-			taskValues["inputs"], err = jsonColumn(unit.Snapshot.Inputs)
+		if ordinary := unit.Snapshot.OrdinaryInputs(); len(ordinary) > 0 {
+			taskValues["inputs"], err = jsonColumn(ordinary)
 			if err != nil {
 				return thread.ReplyResult{}, err
 			}
@@ -1399,7 +1499,7 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 	})
 	locks = append(locks, taskLock(unit.ThreadID, taskExpect))
 	locks = append(locks, authority...)
-	committed, err := execute(ctx, adapter.executor, unit.Owner, store.Unit{
+	committed, err := adapter.admit(ctx, unit.Owner, unit.Guard, store.Unit{
 		Locks:   locks,
 		Writes:  writes,
 		Receipt: &record,

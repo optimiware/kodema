@@ -101,7 +101,10 @@ type ThreadContext struct {
 	PlanRef              string
 	PlanRevision         uint64
 	Instruction          string
-	HandoffAnswer        string
+	// LegacyExplicit distinguishes caller intent from a v1 derived brief.
+	// Coding orders always take only explicit text in Instruction.
+	LegacyExplicit bool
+	HandoffAnswer  string
 }
 
 // AdmitRequest is one admission request. Definition carries either inline YAML
@@ -228,7 +231,7 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 			selected.Push != nil || len(selected.PushTriggers) != 0 {
 			return AdmissionResult{}, invalidInputf("coding admission requires a stored non-trigger pipeline and resolved thread context")
 		}
-		if err := parsed.policy.validateIntent(coding.Intent, completesThread); err != nil {
+		if err := parsed.policy.ValidateIntent(coding.Intent, completesThread); err != nil {
 			return AdmissionResult{}, err
 		}
 		workOrder, err = request.Thread.codingOrder(metadata)
@@ -255,6 +258,9 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 		}
 	}
 	if request.Thread.ThreadID != "" && workOrder == nil {
+		if request.Thread.LegacyExplicit {
+			explicitInstruction = request.Thread.Instruction
+		}
 		workOrder = &WorkOrder{
 			Title:                title,
 			Description:          description,

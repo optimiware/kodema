@@ -64,7 +64,10 @@ func TestStartAtomicPipelineAndInputSwitch(t *testing.T) {
 		if unit.Initiator != actor.ID {
 			t.Fatalf("initiator = %q; want selecting actor %q", unit.Initiator, actor.ID)
 		}
-		requireAuthority(t, unit.Authority, "thread.start", authorize.CheckMembership)
+		grant := requireStartAuthority(t, unit.Authority, actor.ID)
+		if grant.Required.AllowsRoles(false, []tenancy.Role{tenancy.RoleOperator}) || !grant.Required.Allows(actor) {
+			t.Fatalf("pipeline switch accepted a conditional start grant: %+v", grant.Required)
+		}
 		requireAuthority(t, unit.Authority, "thread.select_pipeline", authorize.CheckMembership)
 	})
 
@@ -155,6 +158,7 @@ func TestRestartSupersedesWaitingRequestWithoutFailVerdict(t *testing.T) {
 	actor := humanActor(engineerPrincipal, tenancy.RoleEngineer)
 
 	cmd := restartCommand(actor, 4, "rebase onto latest main")
+	cmd.Run.Instruction = "Keep the compatibility API.\n"
 	cmd.PipelineID = stageTwoPipeline
 	cmd.Inputs = map[id.InputKey]string{"branch": "work/rebased"}
 
@@ -195,6 +199,10 @@ func TestRestartSupersedesWaitingRequestWithoutFailVerdict(t *testing.T) {
 	}
 	if len(unit.Audit) != 1 || unit.Audit[0].Operation != "thread.restart" || unit.Audit[0].Detail != "rebase onto latest main" {
 		t.Fatalf("audit = %+v; want thread.restart with detail", unit.Audit)
+	}
+	admitted := env.admission.requestsSnapshot()[0]
+	if admitted.Thread.Instruction != cmd.Run.Instruction || admitted.Inputs["instruction"] != "" {
+		t.Fatalf("restart mixed audit and intent: %+v", admitted)
 	}
 
 	// Replacement execution must NOT dispatch immediately while predecessor is being superseded.

@@ -374,6 +374,16 @@ func newHarness(t *testing.T) *harness {
 
 func newHarnessWithRegistry(t *testing.T, registry pipeline.Resolver) *harness {
 	t.Helper()
+	return newHarnessWithWorkspace(t, registry, nil)
+}
+
+func newHarnessWithWorkspace(t *testing.T, registry pipeline.Resolver, coding *thread.CodingAdmission) *harness {
+	t.Helper()
+	return newHarnessWithTaskStore(t, registry, coding, nil)
+}
+
+func newHarnessWithTaskStore(t *testing.T, registry pipeline.Resolver, coding *thread.CodingAdmission, wrap func(store.Executor) store.Executor) *harness {
+	t.Helper()
 	instance := memory.NewWithClock(func() time.Time { return fixedNow })
 	clock := fixedClock{}
 	ids := &sequenceIDs{}
@@ -387,7 +397,11 @@ func newHarnessWithRegistry(t *testing.T, registry pipeline.Resolver) *harness {
 	if err != nil {
 		t.Fatalf("identity.New: %v", err)
 	}
-	taskAdapter, err := work.NewTask(instance, instance)
+	var executor store.Executor = instance
+	if wrap != nil {
+		executor = wrap(instance)
+	}
+	taskAdapter, err := work.NewTask(executor, instance)
 	if err != nil {
 		t.Fatalf("work.NewTask: %v", err)
 	}
@@ -535,7 +549,11 @@ func newHarnessWithRegistry(t *testing.T, registry pipeline.Resolver) *harness {
 	if err != nil {
 		t.Fatalf("token.NewCredentialAdmin: %v", err)
 	}
+	if coding != nil {
+		coding.Reader, coding.Fences = adapter, taskAdapter
+	}
 	taskService, err := thread.NewService(thread.ServiceConfig{
+		Coding:         coding,
 		Clock:          clock,
 		IDs:            ids,
 		Authorizer:     authorize.NewMatrix(),

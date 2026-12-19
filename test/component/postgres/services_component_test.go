@@ -465,7 +465,7 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 			// An ask without references stores the JSON value null (not SQL NULL):
 			// jsonColumn(nil) in internal/shell/store/units/work/task.go encodes it.
 			questionReferences = "null"
-			selection = pgtest.GoldenJSONOf(map[string]any{"initiator": "principal-1", "pipeline_id": string(applied.PipelineID), "inputs": nil, "completes_thread": true, "yaml_sha256": sha256.Sum256(pipelineYAML)})
+			selection = pgtest.GoldenJSONOf(map[string]any{"initiator": "principal-1", "initiator_kind": "human", "pipeline_id": string(applied.PipelineID), "inputs": nil, "completes_thread": true, "yaml_sha256": sha256.Sum256(pipelineYAML)})
 		}
 		var writerExec any = pgtest.NullValue
 		var settledAt any = pgtest.NullValue

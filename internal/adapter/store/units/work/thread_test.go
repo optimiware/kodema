@@ -591,7 +591,16 @@ func TestTaskEditAndCurrentProgressPreserveCodingPin(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	f.startTask(t, scope, testTask, 2, testExecution)
+	start := f.startUnit(scope, testTask, testExecution, 2, 1, f.receipt("thread.start", "start", contentHashA))
+	// Generic preparation cannot cross a first binding, even at a matching
+	// lifecycle version with no active writer. A guarded retry may proceed.
+	_, err = f.thread.Start(ctx, start)
+	mustClass(t, err, fault.VersionConflict)
+	fence.Pin = before.Pin
+	start.Guard = fence.Guard
+	if _, err := f.thread.Start(ctx, start); err != nil {
+		t.Fatal(err)
+	}
 	f.succeed(t, scope, testExecution)
 	if _, err := f.thread.Apply(ctx, thread.ProgressUnit{Owner: scope, ThreadID: testTask, ExecutionID: testExecution,
 		ExpectedLifecycleVersion: 3, At: testNow}); err != nil {

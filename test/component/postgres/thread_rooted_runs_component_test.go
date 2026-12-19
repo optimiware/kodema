@@ -337,6 +337,14 @@ func TestCodingDefaultsPostgreSQL(t *testing.T) {
 	continuity.RunDefaults(t, storepg.New(runtime))
 }
 
+func TestThreadRunIntentPostgreSQL(t *testing.T) {
+	shard := migratedShard(t)
+	runtime := shard.Runtime(4)
+	defer runtime.Close()
+	pgtest.RequireNonOwnerSession(t, t.Context(), runtime, "kodema_runtime")
+	continuity.RunIntent(t, storepg.New(runtime))
+}
+
 // An ordinary writer holds membership before its receipt FK asks for KEY
 // SHARE on the project. A defaults write or a first Build must be able to
 // wait for membership without blocking that FK and forming a deadlock.
