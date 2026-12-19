@@ -40,6 +40,7 @@ func TestCodingSnapshotCodecPreservesBindingProvenance(t *testing.T) {
 	action := containerAction()
 	action.PublishesRevision = &api.RevisionMapping{Commit: "artifact"}
 	doc, err := snapshotdoc.Encode(snapshotdoc.Admitted{
+		StartedBy: "alice", StartedByKind: "human",
 		Snapshot: snap, PipelineID: "pipeline", PipelineVersion: 1, Actions: []pipeline.AdmittedAction{action},
 	})
 	if err != nil {

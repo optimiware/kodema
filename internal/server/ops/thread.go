@@ -228,6 +228,7 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				return api.Result{}, err
 			}
 			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Start, thread.StartCommand{
+				Run:                      request.ThreadRunOptions,
 				Actor:                    call.Principal,
 				Scope:                    call.Scope,
 				ThreadID:                 id.ThreadID(request.ThreadID),
@@ -256,6 +257,7 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				return api.Result{}, err
 			}
 			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Restart, thread.RestartCommand{
+				Run:                      request.ThreadRunOptions,
 				Actor:                    call.Principal,
 				Scope:                    call.Scope,
 				ThreadID:                 id.ThreadID(request.ThreadID),
@@ -554,6 +556,7 @@ func createTask(ctx context.Context, deps Dependencies, call ops.AuthorizedCall,
 			return api.Result{}, err
 		}
 		committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Create, thread.CreateCommand{
+			Run:             request.ThreadRunOptions,
 			Actor:           call.Principal,
 			Scope:           call.Scope,
 			ParentID:        id.ThreadID(request.ParentID),
@@ -648,6 +651,10 @@ func taskReadResult(current thread.Thread) api.ThreadReadResult {
 		PlanRef:              current.PlanRef,
 		PlanRevision:         current.PlanRevision,
 		SummaryRef:           current.SummaryRef,
+	}
+	if pin := current.CodingPin(); pin != nil {
+		result.CodingRevision = &pin.CodingRevision
+		result.Repository, result.WorkCommit = pin.Repository, pin.WorkCommit
 	}
 	for _, message := range current.Messages {
 		result.Messages = append(result.Messages, api.ThreadMessage{

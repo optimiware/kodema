@@ -207,7 +207,10 @@ func TestCodingGitPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc, err := snapshotdoc.Encode(snapshotdoc.Admitted{Snapshot: admitted.Snapshot, Actions: admitted.Actions, PipelineID: admitted.PipelineID, PipelineVersion: admitted.PipelineVersion})
+	doc, err := snapshotdoc.Encode(snapshotdoc.Admitted{
+		Snapshot: admitted.Snapshot, Actions: admitted.Actions, PipelineID: admitted.PipelineID,
+		PipelineVersion: admitted.PipelineVersion, StartedBy: "alice", StartedByKind: identity.KindHuman,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

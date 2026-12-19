@@ -2000,6 +2000,10 @@ func (guard DeadlineGuard) Validate() error {
 	return nil
 }
 
+// ErrDeadlineGuardExpired distinguishes a refused row guard, before writes,
+// from a database timeout with the same public class and unknown commit status.
+var ErrDeadlineGuardExpired = fault.New(fault.DeadlineExpired, "the guarded timestamp is not strictly after the transaction clock")
+
 // CheckTime applies the same half-open window in memory and PostgreSQL
 // after acquiring the row locks. The persisted deadline is always required.
 func (guard DeadlineGuard) CheckTime(now, deadline time.Time) error {
@@ -2010,7 +2014,7 @@ func (guard DeadlineGuard) CheckTime(now, deadline time.Time) error {
 		return nil
 	}
 	if !deadline.After(now) || !guard.Before.IsZero() && !now.Before(guard.Before) {
-		return fault.New(fault.DeadlineExpired, "the guarded timestamp is not strictly after the transaction clock")
+		return ErrDeadlineGuardExpired
 	}
 	if !guard.NotBefore.IsZero() && now.Before(guard.NotBefore) {
 		return fault.New(fault.VersionConflict, "the guarded lease is still active")
