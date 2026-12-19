@@ -65,6 +65,20 @@ func buildMigrations() []Migration {
 		{Name: "0019_budget_attribution.sql", SQL: "ALTER TABLE model_usage ADD COLUMN budget_charge JSONB;\nALTER TABLE budget_reservations ADD COLUMN budget_basis JSONB;\n"},
 		{Name: "0020_verified_request.sql", SQL: "ALTER TABLE verifications ADD COLUMN matched_request_id TEXT;\n"},
 		{Name: "0021_thread_continuity.sql", SQL: renderThreadContinuityMigration()},
+		{Name: "0022_managed_receive.sql", SQL: `ALTER TABLE executions ADD COLUMN work_child_id TEXT;
+ALTER TABLE verifications ADD COLUMN actor_kind TEXT;
+ALTER TABLE verifications ADD COLUMN work_parent_id TEXT;
+ALTER TABLE verifications ADD COLUMN work_push JSONB;
+ALTER TABLE verifications ADD COLUMN work_source_id TEXT;
+ALTER TABLE verifications ADD COLUMN work_event_id TEXT;
+ALTER TABLE verifications ADD CONSTRAINT verifications_work_pair CHECK (
+ (work_source_id IS NULL) = (work_event_id IS NULL)
+ AND (work_parent_id IS NULL) = (work_push IS NULL)
+ AND (work_source_id IS NULL OR work_parent_id IS NOT NULL)
+ AND (work_push IS NULL OR (actor_kind IS NOT NULL AND actor_kind IN ('execution','service')
+ AND work_parent_id IS NOT DISTINCT FROM (work_push #>> '{work_attempt,execution_id}'))));
+CREATE INDEX verifications_work_parent ON verifications (tenant_id, project_id, work_parent_id) WHERE work_parent_id IS NOT NULL;
+`},
 	}
 }
 
@@ -225,15 +239,17 @@ func baselineSchemaDesign() store.Schema {
 			tables[index].Checks = checks
 			tables[index].Indexes = idxs
 		case "verifications":
+			table.Indexes = nil
 			cols := make([]store.Column, 0, len(tables[index].Columns))
 			for _, col := range tables[index].Columns {
-				if col.Name == "decision_id" || col.Name == "matched_request_id" {
+				if col.Name == "decision_id" || col.Name == "matched_request_id" || col.Name == "actor_kind" || strings.HasPrefix(col.Name, "work_") {
 					continue
 				}
 				cols = append(cols, col)
 			}
 			tables[index].Columns = cols
 		case "executions":
+			table.Columns = slices.DeleteFunc(table.Columns, func(c store.Column) bool { return c.Name == "work_child_id" })
 			table.Unique = slices.DeleteFunc(table.Unique, func(u store.UniqueConstraint) bool { return u.Name == "executions_scope_thread_id" })
 			cols := make([]store.Column, len(tables[index].Columns))
 			copy(cols, tables[index].Columns)

@@ -185,7 +185,7 @@ func (hook *Hook) RunPostReceive(ctx context.Context, stdin io.Reader) (HookResu
 	}
 	var recoverErr error
 	for _, sourceEventID := range sourceEventIDs {
-		if _, err := hook.service.Recover(ctx, sourceEventID); err != nil {
+		if _, err := hook.service.confirmReceive(ctx, sourceEventID); err != nil {
 			recoverErr = errors.Join(recoverErr, err)
 		}
 	}
@@ -243,7 +243,7 @@ func (hook *Hook) runBatch(ctx context.Context, updates []hookUpdate) (HookResul
 			hook.service.refuseBatchEntries(ctx, fresh)
 			return rejectHook(ErrStaleBase)
 		}
-		if observed.Commit != entry.ExpectedBase && observed.Commit != entry.Candidate {
+		if observed.Commit != entry.ExpectedBase && (entry.Managed || observed.Commit != entry.Candidate) {
 			hook.service.refuseBatchEntries(ctx, fresh)
 			return rejectHook(ErrStaleBase)
 		}
@@ -380,13 +380,18 @@ func (hook *Hook) buildRequests(ctx context.Context, updates []hookUpdate) ([]Up
 	if err != nil || credential == "" || len(credential) > api.MaxCredentialBytes {
 		return nil, errMalformedHook
 	}
-	approvedBase, approvedCandidate, decisionID, err := hook.parsePushOptions()
+	var attempt *api.WorkAttempt
+	approvedBase, approvedCandidate, decisionID, err := hook.parsePushOptions(&attempt)
 	if err != nil {
 		return nil, err
+	}
+	if attempt != nil && (len(updates) != 1 || approvedBase != "" || decisionID != "") {
+		return nil, invalidPushOptionError("managed receive requires one unprotected work update")
 	}
 	requests := make([]UpdateRequest, 0, len(updates))
 	for _, update := range updates {
 		requests = append(requests, UpdateRequest{
+			WorkAttempt:       attempt,
 			ResourceID:        resourceID,
 			Repository:        repository,
 			Ref:               update.ref,
@@ -407,7 +412,7 @@ func (hook *Hook) buildRequests(ctx context.Context, updates []hookUpdate) ([]Up
 // kodema.approved_candidate and kodema.decision_id push options. Non-kodema
 // push options are ignored. Duplicate/conflicting, unknown, half-specified, or
 // malformed kodema push options fail closed with a sanitized RefusalError.
-func (hook *Hook) parsePushOptions() (string, string, string, error) {
+func (hook *Hook) parsePushOptions(attempt **api.WorkAttempt) (string, string, string, error) {
 	rawCount, ok := hook.lookup(EnvPushOptionCount)
 	if !ok || rawCount == "" {
 		return "", "", "", nil
@@ -437,6 +442,15 @@ func (hook *Hook) parsePushOptions() (string, string, string, error) {
 			return "", "", "", invalidPushOptionError("malformed kodema push option")
 		}
 		switch key {
+		case "kodema.work":
+			exec, rest, _ := strings.Cut(value, ":")
+			action, raw, _ := strings.Cut(rest, ":")
+			version, err := strconv.ParseUint(raw, 10, 64)
+			a := api.WorkAttempt{ExecutionID: exec, ActionID: action, ExpectedActionVersion: version}
+			if *attempt != nil || err != nil || strconv.FormatUint(version, 10) != raw || a.Validate() != nil {
+				return "", "", "", invalidPushOptionError("invalid kodema.work")
+			}
+			*attempt = &a
 		case PushOptionApprovedBase:
 			if seenBase {
 				return "", "", "", invalidPushOptionError("duplicate push option kodema.approved_base")

@@ -76,6 +76,9 @@ func TestManagerAuthenticateExecutionUsesCurrentState(t *testing.T) {
 	env := newTestEnv(t)
 	presented := executionToken(t, env)
 	env.principals.principal.Version = 4
+	next := env.creds.fact
+	next.Version = 4
+	env.creds.next = &next
 
 	authenticated, err := env.manager.Authenticate(context.Background(), executionAuthenticateRequest(env, presented))
 	if err != nil {
@@ -93,8 +96,8 @@ func TestManagerAuthenticateExecutionUsesCurrentState(t *testing.T) {
 	if len(authenticated.Roles) != 0 {
 		t.Fatalf("execution roles = %v; want empty", authenticated.Roles)
 	}
-	if env.creds.calls != 1 || env.keys.calls != 1 || len(env.resolver.keys) != 1 || env.principals.calls != 1 {
-		t.Fatalf("reads = creds:%d keys:%d resolver:%d principals:%d; want 1 each",
+	if env.creds.calls != 2 || env.keys.calls != 1 || len(env.resolver.keys) != 1 || env.principals.calls != 1 {
+		t.Fatalf("reads = creds:%d keys:%d resolver:%d principals:%d; want one credential recheck",
 			env.creds.calls, env.keys.calls, len(env.resolver.keys), env.principals.calls)
 	}
 }
@@ -106,6 +109,9 @@ func TestManagerAuthenticateServiceUsesCurrentRoles(t *testing.T) {
 	env.setServiceCredentialAbsent()
 	env.creds.fact.Credential = token.Credential{Nonce: testNonce(), Expiry: env.now.Add(time.Hour)}
 	env.services.service.Version = 5
+	next := env.creds.fact
+	next.Version = 5
+	env.creds.next = &next
 	env.services.service.Roles = []tenancy.Role{tenancy.RoleViewer, tenancy.RoleOperator}
 	presented := serviceToken(t, env)
 
@@ -127,6 +133,41 @@ func TestManagerAuthenticateServiceUsesCurrentRoles(t *testing.T) {
 	}
 	if env.services.calls != 1 {
 		t.Fatalf("service reads = %d; want 1", env.services.calls)
+	}
+}
+
+func TestAuthenticateDoesNotTransferMACAcrossRotation(t *testing.T) {
+	for _, kind := range []string{"service", "execution"} {
+		for _, change := range []string{"rotate", "revoke", "expiry", "progress-again"} {
+			t.Run(kind+"/"+change, func(t *testing.T) {
+				env := newTestEnv(t)
+				req := executionAuthenticateRequest(env, executionToken(t, env))
+				if kind == "service" {
+					env.setServiceCredentialAbsent()
+					env.creds.fact.Credential = token.Credential{Nonce: testNonce(), Expiry: env.now.Add(time.Hour)}
+					req = serviceAuthenticateRequest(env, serviceToken(t, env))
+				}
+				env.services.service.Version, env.principals.principal.Version = 4, 4
+				next := env.creds.fact
+				next.Version = 4
+				switch change {
+				case "rotate":
+					next.Credential.Nonce = otherKey()
+				case "revoke":
+					next.Credential = token.Credential{}
+				case "expiry":
+					next.Credential.Expiry = env.now.Add(2 * time.Hour)
+				case "progress-again":
+					next.Version++
+				}
+				env.creds.next = &next
+				_, err := env.manager.Authenticate(t.Context(), req)
+				requireRefusal(t, err)
+				if env.creds.calls != 2 {
+					t.Fatalf("credential reads: %d", env.creds.calls)
+				}
+			})
+		}
 	}
 }
 

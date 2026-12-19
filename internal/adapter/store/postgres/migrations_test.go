@@ -699,6 +699,8 @@ func TestFrozenBaselineMigrationChecksums(t *testing.T) {
 		{name: "0018_trigger_pending.sql", checksum: "sha256:58a0bb9ffa31c3fc5edae82d21607f186b9c6f3709da90953fb67de0af322747"},
 		{name: "0019_budget_attribution.sql", checksum: "sha256:947dcf76684aca8835cb6282b7f75b8fb2fe23002ce1249dfcc863da4ca9c0e1"},
 		{name: "0020_verified_request.sql", checksum: "sha256:5b7fcdf2ffecfad5619194bb39f921df35eb74b0d3946ddcbddb5508a69db622"},
+		{name: "0021_thread_continuity.sql", checksum: "sha256:1f713de8d234501a63b8cebefb4ec8466f76969e17d2599d537dde189aa67a05"},
+		{name: "0022_managed_receive.sql", checksum: "sha256:737b2c96ae09dc86108d80d034a2e54f306dc0a39d0a8bf6f34c093e2f79b93b"},
 	}
 	migrations := Migrations()
 	if len(migrations) < len(pinned) {

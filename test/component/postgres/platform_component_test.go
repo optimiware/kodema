@@ -230,6 +230,8 @@ func TestRealVerifierAndReporterOnPostgreSQL(t *testing.T) {
 		"requested_approval": pgtest.NullValue, "result": "approved", "approved": false,
 		"decision_id": pgtest.NullValue, "created_at": pgtest.FixtureTime,
 		"matched_request_id": pgtest.NullValue,
+		"actor_kind":         "human", "work_parent_id": pgtest.NullValue, "work_push": pgtest.NullValue,
+		"work_source_id": pgtest.NullValue, "work_event_id": pgtest.NullValue,
 	})
 	verifyObserver.Finish(map[string]int{"verifications": 1})
 
@@ -282,6 +284,8 @@ func TestRealVerifierAndReporterOnPostgreSQL(t *testing.T) {
 		"requested_approval": pgtest.NullValue, "result": "approved", "approved": false,
 		"decision_id": pgtest.NullValue, "created_at": pgtest.FixtureTime,
 		"matched_request_id": pgtest.NullValue,
+		"actor_kind":         "human", "work_parent_id": pgtest.NullValue, "work_push": pgtest.NullValue,
+		"work_source_id": pgtest.NullValue, "work_event_id": pgtest.NullValue,
 	})
 	shard.RequireGoldenRow(t, ctx, scopedDB(t, shard), platformScope(), "receipts", map[string]any{"id": "receipt-with-intent"}, map[string]any{
 		"id": "receipt-with-intent", "tenant_id": "tenant-1", "project_id": "project-1",

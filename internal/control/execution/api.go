@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/pipeline"
@@ -121,6 +122,8 @@ type Reader interface {
 
 // StartUnit is the complete atomic thread-free execution-start commit unit.
 type StartUnit struct {
+	WorkAttempt             *api.WorkAttempt
+	SandboxActor            authorize.Principal
 	Owner                   tenancy.Scope
 	PipelineID              pipeline.PipelineID
 	ExpectedPipelineVersion uint64
@@ -154,9 +157,10 @@ type StartPort interface {
 
 // StartCommand is one authorized thread-free pipeline start.
 type StartCommand struct {
-	Actor     authorize.Principal
-	Scope     tenancy.Scope
-	Admission pipeline.AdmissionResult
+	WorkAttempt *api.WorkAttempt
+	Actor       authorize.Principal
+	Scope       tenancy.Scope
+	Admission   pipeline.AdmissionResult
 	// ExpectedPipelineVersion is the caller's envelope expectation for a
 	// stored selection. It is nil for an inline admission and for callers that
 	// admitted the definition themselves. When present it must equal the

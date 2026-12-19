@@ -6,6 +6,7 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/fault"
+	"github.com/optimiware/kodema/internal/id"
 )
 
 // Exercise the composed router against a real selected pipeline. Dropping an
@@ -48,23 +49,40 @@ func TestContinuityRolloutRejectsBeforeAdmission(t *testing.T) {
 	}
 }
 
-func TestContinuityRolloutRejectsAttemptBeforeSandboxOrVerification(t *testing.T) {
+func TestUnknownAttemptCannotStartSandboxOrVerify(t *testing.T) {
 	h := newHarness(t)
 	setUpVerifyBinding(t, h)
 	attempt := &api.WorkAttempt{ExecutionID: "e", ActionID: "a", ExpectedActionVersion: 2}
 	_, err := h.invoke(t, "token-service", "pipeline.start", jsonBody(t, api.PipelineStartRequest{
 		WorkAttempt: attempt, YAML: []byte("actions:\n  - name: run\n    image: " + pinnedImage + "\n    commands: [echo]\n"),
 	}), map[string]string{"project": testProject})
-	requireRolloutRefusal(t, err)
-	_, err = h.invoke(t, "token-service", "actor.verify", jsonBody(t, api.VerifyRequest{
+	if class, _ := fault.ClassOf(err); class != fault.NotFound {
+		t.Fatalf("unknown sandbox parent: %v", err)
+	}
+	body := jsonBody(t, api.VerifyRequest{
 		WorkAttempt: attempt, ActorCredential: "actor-execution", ResourceID: "resource-1", Operation: "git.ref.update",
 		Subject: api.Subject{Fields: []api.SubjectField{
 			{Name: "operation", Kind: "string", Value: "git.ref.update"}, {Name: "resource", Kind: "string", Value: "resource-1"},
 			{Name: "ref", Kind: "string", Value: "refs/heads/work/t"}, {Name: "expected_base", Kind: "string", Value: ""},
 			{Name: "candidate", Kind: "string", Value: strings.Repeat("a", 40)},
 		}},
-	}), nil)
-	requireRolloutRefusal(t, err)
+	})
+	_, err = h.invoke(t, "token-service", "actor.verify", body, nil)
+	if class, _ := fault.ClassOf(err); class != fault.Unauthenticated {
+		t.Fatalf("unknown credential: %v", err)
+	}
+	// The claimed parent locator never replaces the server-resolved child.
+	verifier := &capturingVerifier{}
+	h.actorActions = &recordingActorActions{actions: map[string]id.ActionID{"actor-execution": "child-action"}}
+	h.verifierSeam = verifier
+	h.buildRouter(t)
+	if _, err := h.invoke(t, "token-service", "actor.verify", body, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(verifier.attempts) != 1 || verifier.attempts[0].ActionID != "child-action" ||
+		verifier.attempts[0].WorkAttempt == nil || *verifier.attempts[0].WorkAttempt != *attempt {
+		t.Fatal("parent locator confused with authenticated action")
+	}
 }
 
 func requireRolloutRefusal(t *testing.T, err error) {
