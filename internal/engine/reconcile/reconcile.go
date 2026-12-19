@@ -194,6 +194,13 @@ func (e *Engine) advanceRunning(ctx context.Context, execution engine.Execution)
 		if action.Container == nil {
 			return false, true, nil
 		}
+		// A confirmed exit can be durable before output validation finishes.
+		// Retry that observation, even if the runtime no longer has the workload.
+		if o := action.Container.Observation; o.Kind == engine.ObservationExited && o.StopConfirmed() {
+			return e.applyFact(ctx, execution, flow.ObserveFact{
+				ExecutionID: execution.ID, ActionID: action.ID, Observation: o, At: now,
+			})
+		}
 		switch action.Container.Launch.State {
 		case engine.LaunchNotIssued:
 			return e.performStart(ctx, execution, index)

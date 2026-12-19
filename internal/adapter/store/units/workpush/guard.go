@@ -47,6 +47,21 @@ func credentialLock(row store.Row, actor identity.Principal) (store.Lock, error)
 // Guard resolves the locator only in authenticated scope. The execution
 // version also fences cancellation and replacement of the assigned child.
 func Guard(ctx context.Context, db store.Executor, scope tenancy.Scope, a api.WorkAttempt, actor identity.Principal, action id.ActionID) (Reservation, error) {
+	return guard(ctx, db, scope, a, actor, action, false)
+}
+
+// Settlement guards the current action version, not the original push
+// version. A stopped container no longer needs a bearer; its staged output
+// and original applied attempt are independently checked by the caller.
+func Settlement(ctx context.Context, db store.Executor, scope tenancy.Scope, a api.WorkAttempt, actor identity.Principal) (Reservation, error) {
+	var action id.ActionID
+	if actor.Kind == identity.KindExecution {
+		action = id.ActionID(a.ActionID)
+	}
+	return guard(ctx, db, scope, a, actor, action, true)
+}
+
+func guard(ctx context.Context, db store.Executor, scope tenancy.Scope, a api.WorkAttempt, actor identity.Principal, action id.ActionID, settlement bool) (Reservation, error) {
 	var zero Reservation
 	if a.Validate() != nil || !scope.ProjectScoped() || actor.Scope != scope || !actor.Enabled || actor.Version == 0 {
 		return zero, denied()
@@ -118,12 +133,19 @@ func Guard(ctx context.Context, db store.Executor, scope tenancy.Scope, a api.Wo
 			continue
 		}
 		expect := map[string]any{"execution_id": a.ExecutionID, "state": "running", "kind": string(d.Kind), "name": string(d.Name), "staged_outputs_set": false}
+		if settlement {
+			expect["index"] = int64(d.Index)
+		}
 		r.Locks = append(r.Locks, store.Lock{Table: "actions", IDs: []string{a.ActionID}, ExpectVersion: a.ExpectedActionVersion,
 			Expect: expect, Deadline: &store.DeadlineGuard{Column: "deadline"}})
 		if d.Container != nil {
 			if actor.Kind != identity.KindExecution || string(actor.ExecutionID) != a.ExecutionID || string(action) != a.ActionID ||
 				parent.Values["principal_id"] != string(actor.ID) {
 				return zero, denied()
+			}
+			if settlement {
+				expect["staged_outputs_set"] = true
+				return r, nil
 			}
 			lock, err := credentialLock(parent, actor)
 			if err != nil {
@@ -132,7 +154,7 @@ func Guard(ctx context.Context, db store.Executor, scope tenancy.Scope, a api.Wo
 			r.Locks = append(r.Locks, lock)
 			return r, nil
 		}
-		if d.Request == nil {
+		if d.Request == nil || settlement && actor.Kind != identity.KindService {
 			return zero, denied()
 		}
 		assignment, err := request.ParseAssignment(d.Request.Assignment)

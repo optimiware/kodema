@@ -14,7 +14,7 @@ import (
 var _ verify.AppliedWorkReader = (*EvidenceReader)(nil)
 
 func (r *EvidenceReader) ReadAppliedWorkUpdate(ctx context.Context, q verify.AppliedWorkQuery) (api.AppliedWorkUpdate, bool, error) {
-	return r.applied(ctx, q, 0)
+	return r.applied(ctx, q, 0, false)
 }
 
 func (r *EvidenceReader) RecoverStagedWorkUpdate(ctx context.Context, q verify.AppliedWorkQuery, stagedVersion uint64) (api.AppliedWorkUpdate, bool, error) {
@@ -22,14 +22,25 @@ func (r *EvidenceReader) RecoverStagedWorkUpdate(ctx context.Context, q verify.A
 		return api.AppliedWorkUpdate{}, false, fault.New(fault.InvalidInput, "expected a staged action and unknown original version")
 	}
 	q.Lease.WorkAttempt.ExpectedActionVersion = stagedVersion
-	return r.applied(ctx, q, stagedVersion)
+	return r.applied(ctx, q, stagedVersion, false)
 }
 
-func (r *EvidenceReader) applied(ctx context.Context, q verify.AppliedWorkQuery, staged uint64) (api.AppliedWorkUpdate, bool, error) {
+func (r *EvidenceReader) HasAppliedWorkUpdate(ctx context.Context, q verify.AppliedWorkQuery, staged uint64) (bool, error) {
+	if q.Candidate != "" || staged != 0 && (staged < 2 || q.Lease.WorkAttempt.ExpectedActionVersion != 0) {
+		return false, fault.New(fault.InvalidInput, "invalid reservation proof query")
+	}
+	if staged != 0 {
+		q.Lease.WorkAttempt.ExpectedActionVersion = staged
+	}
+	_, found, err := r.applied(ctx, q, staged, true)
+	return found, err
+}
+
+func (r *EvidenceReader) applied(ctx context.Context, q verify.AppliedWorkQuery, staged uint64, anyCandidate bool) (api.AppliedWorkUpdate, bool, error) {
 	var zero, found api.AppliedWorkUpdate
 	if !q.Scope.ProjectScoped() || q.Scope.Validate() != nil || q.Lease.Validate() != nil ||
-		!coding.ValidResourceID(q.ResourceID) || !coding.ValidOID(q.Candidate) || q.Candidate == q.Lease.CheckoutCommit ||
-		len(q.Candidate) != len(q.Lease.CheckoutCommit) || q.WorkRef == "" {
+		!coding.ValidResourceID(q.ResourceID) || q.WorkRef == "" || !anyCandidate && (!coding.ValidOID(q.Candidate) ||
+		q.Candidate == q.Lease.CheckoutCommit || len(q.Candidate) != len(q.Lease.CheckoutCommit)) {
 		return zero, false, fault.New(fault.InvalidInput, "invalid work proof query")
 	}
 	query := store.ScanQuery{Table: verificationsTable, Equals: map[string]any{
@@ -69,8 +80,11 @@ func (r *EvidenceReader) applied(ctx context.Context, q verify.AppliedWorkQuery,
 			}
 			old, ok := fields["expected_base"]
 			if len(fields) != 5 || !ok || old != p.OldTip || fields["operation"] != "git.ref.update" ||
-				fields["resource"] != q.ResourceID || fields["candidate"] != q.Candidate || fields["ref"] != q.WorkRef {
+				fields["resource"] != q.ResourceID || fields["ref"] != q.WorkRef || !anyCandidate && fields["candidate"] != q.Candidate {
 				continue
+			}
+			if anyCandidate {
+				return zero, true, nil
 			}
 			source, _ := row.Values["work_source_id"].(string)
 			event, _ := row.Values["work_event_id"].(string)

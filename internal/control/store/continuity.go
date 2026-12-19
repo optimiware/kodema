@@ -275,6 +275,7 @@ type RevisionProducer struct {
 	Actor              coding.Actor
 	Commit, SummaryRef string
 	At                 time.Time
+	ReleaseWriter      bool
 }
 
 // Publish contributes only the producer projection. The caller must settle
@@ -289,6 +290,9 @@ func (f CodingFence) Publish(u *Unit, producer RevisionProducer) error {
 	values, err := f.revision(producer, coding.Producer)
 	if err != nil {
 		return err
+	}
+	if producer.ReleaseWriter {
+		values["writer_execution_id"] = nil
 	}
 	action := map[string]any{"name": string(producer.ActionName), "execution_id": execution, "kind": "container"}
 	locks := []Lock{{Table: "executions", IDs: []string{execution}, Expect: map[string]any{"thread_id": string(f.ThreadID)}},
