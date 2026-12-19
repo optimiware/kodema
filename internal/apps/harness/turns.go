@@ -815,7 +815,7 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 		CommandCount:  metrics.CommandCount,
 	}
 	if pin != nil && turnView.Mode == "plan" && strings.TrimSpace(resp.Text) != "" {
-		proposal, err := a.kvPut(runCtx, []byte(replyBody), "text/markdown; charset=utf-8")
+		proposal, err := a.kvPut(runCtx, []byte(boundedCodingText(replyBody, maxCodingDocumentBytes)), "text/markdown; charset=utf-8")
 		if err != nil {
 			if runCtx.Err() != nil {
 				return nil

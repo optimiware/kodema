@@ -244,7 +244,7 @@ func TestCodingReviewUsesSucceededMappedCandidate(t *testing.T) {
 	e.Actions = append(e.Actions, a)
 	f.executions["e1"] = e
 	item := &f.inboxItems[0]
-	item.ActionID, item.Assignment, item.Subject, item.Outputs = a.ActionID, a.Assignment, a.Subject, []string{"review_key"}
+	item.ActionID, item.Assignment, item.Subject, item.Outputs = a.ActionID, a.Assignment, a.Subject, []string{"review_key", "transcript_key", "candidate"}
 	drv := &fakeDriver{name: "claude", fn: func(ctx context.Context, r TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
 		if !r.ReadOnly || !r.FreshSession || r.CheckoutCommit != sha || r.ReadOnlyWorkspace.PinnedCommit() != sha || gitTest(t, r.Workdir, "rev-parse", "HEAD") != sha {
 			t.Fatal("wrong review input")
@@ -258,6 +258,14 @@ func TestCodingReviewUsesSucceededMappedCandidate(t *testing.T) {
 	}
 	if len(f.resolves) != 1 || f.resolves[0].Decision != "pass" || !api.ValidKVKey(f.resolves[0].Outputs["review_key"]) {
 		t.Fatalf("resolution %+v", f.resolves)
+	}
+	outputs := f.resolves[0].Outputs
+	if outputs["candidate"] != "" || !strings.Contains(string(f.kvStore[outputs["review_key"]]), sha) {
+		t.Fatal("report must identify reviewed SHA without publishing it")
+	}
+	var transcript TurnTranscript
+	if err := json.Unmarshal(f.kvStore[outputs["transcript_key"]], &transcript); err != nil || transcript.Candidate != sha {
+		t.Fatalf("transcript reviewed %q: %v", transcript.Candidate, err)
 	}
 	e.Actions[0].State = "failed"
 	if _, err := codingSubject(e, a, *item); err == nil {

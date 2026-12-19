@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -181,17 +182,52 @@ func (store *FileStateStore) SaveAction(ctx context.Context, record ActionRecord
 	}
 	path := store.actionPath(record.TenantID, record.ProjectID, record.ExecutionID, record.ActionID)
 	return store.withLock(path, func() error {
-		if record.Stage == ActionStagePushIntent {
-			current, found, err := store.LoadAction(ctx, record.TenantID, record.ProjectID, record.ExecutionID, record.ActionID)
-			if err != nil {
-				return err
-			}
-			if found && current.Stage != "" {
-				return errors.New("managed push already checkpointed")
-			}
+		current, _, err := store.LoadAction(ctx, record.TenantID, record.ProjectID, record.ExecutionID, record.ActionID)
+		if err != nil {
+			return err
+		}
+		if !canAdvanceAction(current, record) {
+			return fmt.Errorf("%w: cannot replace harness checkpoint %q with %q", servicekit.ErrStaleVersion, current.Stage, record.Stage)
 		}
 		return store.writeJSON(store.actionsDir, path, record)
 	})
+}
+
+// The read and comparison must share the write lock, including for failure
+// counters and terminal errors produced by an adapter with an older snapshot.
+// Even identical duplicate intents must lose: a successful save permits Git.
+func canAdvanceAction(current, next ActionRecord) bool {
+	if current.Resolved || current.Stage == ActionStageResolved {
+		return false
+	}
+	if current.Lease == nil {
+		if next.Lease == nil {
+			return next.Stage != "" || (current.Stage == "" && !current.Pushed && next.FailedAttempts >= current.FailedAttempts)
+		}
+		if current.Stage != "" || current.Pushed || next.Resolved || next.Pushed {
+			return false
+		}
+		// A no-op has no external mutation and skips the intent.
+		return next.Stage == ActionStagePushIntent ||
+			next.Stage == ActionStagePushed && next.Candidate == next.Lease.OldTip && next.Candidate != ""
+	}
+	if next.Lease == nil || *current.Lease != *next.Lease || current.ThreadID != next.ThreadID ||
+		current.ChildID != next.ChildID || current.Branch != next.Branch || current.Candidate != next.Candidate ||
+		next.Resolved != (next.Stage == ActionStageResolved) {
+		return false
+	}
+	switch current.Stage {
+	case ActionStagePushIntent:
+		// An unconfirmed effect can only settle as an explicit failure.
+		return next.Stage == ActionStagePushed && next.Pushed ||
+			next.Stage == ActionStageResolved && !next.Pushed && len(next.Outputs) == 0
+	case ActionStagePushed:
+		return next.Stage == ActionStageOutputsReady && current.Pushed == next.Pushed
+	case ActionStageOutputsReady:
+		return next.Stage == ActionStageResolved && current.Pushed == next.Pushed && maps.Equal(current.Outputs, next.Outputs)
+	default:
+		return false
+	}
 }
 
 func (store *FileStateStore) taskPath(tenant id.TenantID, project id.ProjectID, threadID string) string {

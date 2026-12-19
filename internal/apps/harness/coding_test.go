@@ -9,9 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/apps/kit/servicekit"
@@ -155,6 +157,143 @@ func TestCodingRestoreAndPublish(t *testing.T) {
 type crashStore struct {
 	StateStore
 	stage string
+}
+
+type pushCounter struct {
+	servicekit.GitCommandExecutor
+	count int
+}
+
+func (c *pushCounter) Run(ctx context.Context, cmd servicekit.GitCommand) (servicekit.GitCommandResult, error) {
+	if slices.Contains(cmd.Args, "push") {
+		c.count++
+	}
+	return c.GitCommandExecutor.Run(ctx, cmd)
+}
+
+func TestManagedCheckpointInterleavedAdapters(t *testing.T) {
+	for _, crashAt := range []string{ActionStagePushed, ActionStageOutputsReady, ActionStageResolved} {
+		t.Run(crashAt, func(t *testing.T) {
+			f := newCodingFixture(t)
+			counter := &pushCounter{GitCommandExecutor: f.manager.executor}
+			f.manager.executor = counter
+			reopen := func() *FileStateStore {
+				s, err := NewFileStateStore(filepath.Dir(f.store.actionsDir))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return s
+			}
+			winner := &fakeDriver{name: "codex", fn: func(_ context.Context, r TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
+				return TurnResult{Text: "done"}, os.WriteFile(filepath.Join(r.Workdir, "fix"), []byte("ok"), 0600)
+			}}
+			// Both workers have loaded an empty checkpoint. Let the winner
+			// push and crash before the loser's provider returns its error.
+			loser := f.adapter(t, &fakeDriver{name: "claude", fn: func(ctx context.Context, _ TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
+				a := f.adapter(t, winner)
+				a.store = crashStore{reopen(), crashAt}
+				if err := a.RunOnce(ctx); err == nil || !strings.Contains(err.Error(), "crash") {
+					t.Fatalf("expected crash: %v", err)
+				}
+				return TurnResult{}, errors.New("temporary transport failure")
+			}})
+			loser.maxTurnAttempts = 1
+			if err := loser.RunOnce(t.Context()); !errors.Is(err, servicekit.ErrStaleVersion) {
+				t.Fatalf("stale counter write: %v", err)
+			}
+			s := reopen()
+			current, found, err := s.LoadAction(t.Context(), "tenant", "project", "e1", "a1")
+			if err != nil || !found || current.Lease == nil || current.Candidate != gitTest(t, f.remote, "rev-parse", f.w.WorkRef) {
+				t.Fatal("checkpoint lost")
+			}
+			if err = s.SaveAction(t.Context(), current); !errors.Is(err, servicekit.ErrStaleVersion) {
+				t.Fatal("duplicate checkpoint accepted")
+			}
+			stale := current
+			stale.Stage, stale.Resolved, stale.Lease = ActionStageResolved, true, nil
+			if err = s.SaveAction(t.Context(), stale); !errors.Is(err, servicekit.ErrStaleVersion) {
+				t.Fatal("terminal overwrite accepted")
+			}
+			if current.Stage == ActionStagePushIntent {
+				changed := current
+				changed.Stage, changed.Pushed = ActionStagePushed, true
+				changed.Candidate = strings.Repeat("b", 40)
+				if err = s.SaveAction(t.Context(), changed); !errors.Is(err, servicekit.ErrStaleVersion) {
+					t.Fatal("candidate replacement accepted")
+				}
+				changed.Candidate = current.Candidate
+				lease := *current.Lease
+				lease.WorkAttempt.ExpectedActionVersion++
+				changed.Lease = &lease
+				if err = s.SaveAction(t.Context(), changed); !errors.Is(err, servicekit.ErrStaleVersion) {
+					t.Fatal("lease replacement accepted")
+				}
+			}
+			restarted := f.adapter(t, winner)
+			restarted.store = reopen()
+			if err = restarted.RunOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if counter.count != 1 || len(winner.reqs) != 1 {
+				t.Fatal("restart repeated provider or push")
+			}
+			if crashAt == ActionStagePushed {
+				if len(f.resolves) != 1 || f.resolves[0].Decision != "fail" || !strings.Contains(f.resolves[0].Note, "revision_drift") {
+					t.Fatalf("lost ambiguity: %+v", f.resolves)
+				}
+			} else if f.resolves[0].Outputs["sha"] != current.Candidate {
+				t.Fatal("wrong resumed candidate")
+			}
+		})
+	}
+}
+
+func TestCodingDocumentBudgetsRoundTrip(t *testing.T) {
+	f := newCodingFixture(t)
+	text := strings.Repeat("界", 110000)
+	f.turns = newTurnTestHandler()
+	h := f.turns
+	now := time.Now().UTC()
+	w := f.w
+	h.turns["plan"] = api.TurnView{
+		TurnID: "plan", ThreadID: w.ThreadID, ServiceID: "coder", InvokedBy: "alice", FrameID: "frame1", Mode: "plan", SessionPolicy: "fresh", Prompt: "replace plan", State: api.TurnStateQueued, Version: 1, CreatedAt: now, UpdatedAt: now, Deadline: now.Add(time.Minute),
+		PinnedContext: &api.TurnPinnedContext{CodingRevision: w.CodingRevision, Repository: w.Repository, RepositoryResourceID: w.RepositoryResourceID, WorkRef: w.WorkRef, PlanRef: f.kv("old " + text), PlanRevision: 1},
+	}
+	h.inbox = []api.InboxItem{{Kind: TurnInboxKind, TurnID: "plan", ThreadID: w.ThreadID, Assignment: "service/coder", Version: 1, At: now.Add(time.Minute)}}
+	drv := &fakeDriver{name: "claude", fn: func(_ context.Context, r TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
+		if r.ReadOnly {
+			if !strings.Contains(r.Prompt, "old 界") {
+				t.Fatal("lost oversized existing plan")
+			}
+			return TurnResult{Text: "new " + text}, nil
+		}
+		if !strings.Contains(r.Prompt, "new 界") {
+			t.Fatal("missing replacement plan")
+		}
+		return TurnResult{Text: "summary " + text}, os.WriteFile(filepath.Join(r.Workdir, "fix"), []byte("ok"), 0600)
+	}}
+	a := f.adapter(t, drv)
+	if err := a.RunOnce(t.Context()); err != nil || len(h.completeCalls) != 1 {
+		t.Fatalf("plan: %v %+v", err, h.failCalls)
+	}
+	w.PlanRef = h.completeCalls[0].PlanRef
+	w.PlanRevision = 2
+	f.turns = nil
+	if err := a.RunOnce(t.Context()); err != nil || len(f.resolves) != 1 {
+		t.Fatalf("build: %v %+v", err, f.resolves)
+	}
+	pin := w.Pin()
+	pin.SummaryRef = f.resolves[0].Outputs["report"]
+	restored, err := a.codingContext(t.Context(), pin, []string{f.kv("ref " + text)}, nil)
+	if err != nil || !utf8.ValidString(restored) || len(restored) > maxPromptBlobBytes || !strings.Contains(restored, "ref 界") {
+		t.Fatalf("restore: %v, %d bytes", err, len(restored))
+	}
+	for _, key := range []string{pin.PlanRef, pin.SummaryRef} {
+		data := f.kvStore[key]
+		if !utf8.Valid(data) || len(data) > maxCodingDocumentBytes || !strings.HasSuffix(string(data), "[truncated]\n") || !strings.Contains(restored, string(data)) {
+			t.Fatalf("unrestorable document %s (%d bytes)", key, len(data))
+		}
+	}
 }
 
 func (s crashStore) SaveAction(ctx context.Context, r ActionRecord) error {

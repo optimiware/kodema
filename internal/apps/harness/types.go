@@ -433,12 +433,17 @@ func (record ActionRecord) Validate() error {
 	if _, err := id.ParseActionID(record.ActionID); err != nil {
 		return fmt.Errorf("harness action record action %q is invalid: %w", record.ActionID, err)
 	}
-	switch record.Stage {
-	case ActionStagePushIntent:
-		if record.Lease == nil || record.Lease.Validate() != nil ||
+	if record.Lease != nil {
+		if record.Lease.Validate() != nil ||
 			record.Lease.WorkAttempt.ExecutionID != record.ExecutionID || record.Lease.WorkAttempt.ActionID != record.ActionID ||
 			!isValidCommitSHA(record.Candidate) || len(record.Candidate) != len(record.Lease.CheckoutCommit) ||
-			record.Candidate == record.Lease.CheckoutCommit || !strings.HasPrefix(record.Branch, "refs/heads/work/") || !ValidGitRef(record.Branch) {
+			!strings.HasPrefix(record.Branch, "refs/heads/work/") || !ValidGitRef(record.Branch) {
+			return fmt.Errorf("invalid managed checkpoint")
+		}
+	}
+	switch record.Stage {
+	case ActionStagePushIntent:
+		if record.Lease == nil || record.Candidate == record.Lease.CheckoutCommit || record.Pushed || record.Resolved {
 			return fmt.Errorf("incomplete managed push intent")
 		}
 	case "", ActionStagePushed, ActionStageOutputsReady, ActionStageResolved:

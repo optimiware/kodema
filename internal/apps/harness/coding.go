@@ -156,6 +156,14 @@ func (a *Adapter) pinnedManager(origins []string, repo string) (*GitWorktreeMana
 	return nil, fmt.Errorf("%w: trusted pinned Git checkout unavailable", ErrNonTransientTurn)
 }
 
+// Reserve separate slots for a selected plan and a published summary, even
+// when produced concurrently. The remainder covers attribution and references.
+const maxCodingDocumentBytes = maxPromptBlobBytes / 4
+
+func boundedCodingText(text string, limit int) string {
+	return truncateUTF8WithEllipsis(strings.ToValidUTF8(text, "�"), limit, "\n… [truncated]\n")
+}
+
 func (a *Adapter) referenceText(ctx context.Context, ref string) (string, error) {
 	if ref == "" {
 		return "", nil
@@ -169,15 +177,17 @@ func (a *Adapter) referenceText(ctx context.Context, ref string) (string, error)
 		return "", fmt.Errorf("required context %s unavailable: %w", key, err)
 	}
 	if obj.ProjectID != string(a.project) || obj.Key != key || obj.SizeBytes != int64(len(obj.Data)) ||
-		fmt.Sprintf("%s%x", api.KVKeyPrefix, sha256.Sum256(obj.Data)) != key || !utf8.Valid(obj.Data) || len(obj.Data) > maxPromptBlobBytes {
-		return "", errors.New("invalid, mismatched or oversized required context")
+		fmt.Sprintf("%s%x", api.KVKeyPrefix, sha256.Sum256(obj.Data)) != key || !utf8.Valid(obj.Data) {
+		return "", errors.New("invalid or mismatched required context")
 	}
-	return RedactSecrets(string(obj.Data)), nil
+	return boundedCodingText(RedactSecrets(string(obj.Data)), maxPromptBlobBytes), nil
 }
 
 func (a *Adapter) codingContext(ctx context.Context, p *api.CodingPin, refs []string, feedback []api.RevisionFeedback) (string, error) {
 	var b strings.Builder
-	add := func(label, ref string) error {
+	// Verify the full object before excerpting. Older or externally written
+	// documents can exceed our generation budget and must remain replaceable.
+	add := func(label, ref string, limit int) error {
 		if ref == "" {
 			return nil
 		}
@@ -185,29 +195,49 @@ func (a *Adapter) codingContext(ctx context.Context, p *api.CodingPin, refs []st
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(&b, "\n### %s (%s)\n%s\n", label, ref, text)
+		fmt.Fprintf(&b, "\n### %s (%s)\n%s\n", label, ref, boundedCodingText(text, limit))
 		if b.Len() > maxPromptBlobBytes {
 			return errors.New("combined coding context too large")
 		}
 		return nil
 	}
-	if err := add("Selected plan", p.PlanRef); err != nil {
+	if err := add("Selected plan", p.PlanRef, maxCodingDocumentBytes); err != nil {
 		return "", err
 	}
-	if err := add("Published summary", p.SummaryRef); err != nil {
+	if err := add("Published summary", p.SummaryRef, maxCodingDocumentBytes); err != nil {
 		return "", err
+	}
+	// Budget the remaining bytes after all labels and feedback notes, so a
+	// large early attachment cannot hide a later report or its attribution.
+	count := 0
+	for _, ref := range refs {
+		if strings.HasPrefix(ref, "kv:") {
+			count++
+		}
+	}
+	feedbackHeaders := make([]string, len(feedback))
+	remaining := maxPromptBlobBytes - b.Len()
+	for i, f := range feedback {
+		feedbackHeaders[i] = fmt.Sprintf("\n### %s by %s/%s on %s revision %d (%s/%s at %s)\n%s\n", f.Decision, f.Author.Kind, f.Author.ID, f.WorkCommit, f.WorkRevision, f.ExecutionID, f.ActionName, f.At, f.Note)
+		remaining -= len(feedbackHeaders[i])
+		count += len(f.References)
+	}
+	// Admitted references are canonical keys; reserve the longer label.
+	limit := remaining/max(1, count) - len("\n### Review report ()\n\n") - api.KVKeyLength
+	if limit <= 0 {
+		return "", errors.New("combined coding context too large")
 	}
 	for _, ref := range refs {
 		if strings.HasPrefix(ref, "kv:") {
-			if err := add("Reference", ref); err != nil {
+			if err := add("Reference", ref, limit); err != nil {
 				return "", err
 			}
 		}
 	}
-	for _, f := range feedback {
-		fmt.Fprintf(&b, "\n### %s by %s/%s on %s revision %d (%s/%s at %s)\n%s\n", f.Decision, f.Author.Kind, f.Author.ID, f.WorkCommit, f.WorkRevision, f.ExecutionID, f.ActionName, f.At, f.Note)
+	for i, f := range feedback {
+		b.WriteString(feedbackHeaders[i])
 		for _, ref := range f.References {
-			if err := add("Review report", ref); err != nil {
+			if err := add("Review report", ref, limit); err != nil {
 				return "", err
 			}
 		}

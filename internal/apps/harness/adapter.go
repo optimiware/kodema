@@ -2071,7 +2071,10 @@ func (a *Adapter) handleTurnFailure(
 		)
 	}
 
-	attempts := a.recordTransientFailureAttempt(callCtx, existing, scanned, threadID, sessionID)
+	attempts, err := a.recordTransientFailureAttempt(callCtx, existing, scanned, threadID, sessionID)
+	if err != nil {
+		return fmt.Errorf("persist harness failure attempt: %w", err)
+	}
 	if attempts >= a.maxTurnAttempts {
 		exhaustedDetail := fmt.Sprintf("%s (after %d attempts)", detail, attempts)
 		a.logger.Error("harness turn exhausted retry limit; failing request",
@@ -2177,7 +2180,7 @@ func (a *Adapter) recordTransientFailureAttempt(
 	existing ActionRecord,
 	scanned api.InboxItem,
 	threadID, sessionID string,
-) int {
+) (int, error) {
 	key := turnKey(scanned.ExecutionID, scanned.ActionID)
 	a.mu.Lock()
 	prior := max(a.failedAttempts[key], existing.FailedAttempts)
@@ -2198,8 +2201,7 @@ func (a *Adapter) recordTransientFailureAttempt(
 	}
 	updated.FailedAttempts = attempts
 	updated.UpdatedAt = a.clock.Now()
-	_ = a.store.SaveAction(context.WithoutCancel(ctx), updated)
-	return attempts
+	return attempts, a.store.SaveAction(context.WithoutCancel(ctx), updated)
 }
 
 func (a *Adapter) clearFailedAttempts(key string) {
@@ -2222,12 +2224,22 @@ func (a *Adapter) finishTurnAfterPush(
 ) error {
 	var kvKey string
 	mapping := action.PublishesRevision
+	coding := current.WorkOrder != nil && current.WorkOrder.Version == 2
+	reportCandidate := candidate
+	if coding && mapping == nil {
+		// The reviewed input may be a succeeded predecessor's output. It
+		// belongs in evidence, never in this reader's publication outputs.
+		reportCandidate = subject.BaseRef
+	}
 	if (mapping == nil || pushed) && (needsKVOutput(scanned.Outputs) || mapping != nil && mapping.Summary != "") {
 		reportSession := sessionID
-		if current.WorkOrder != nil && current.WorkOrder.Version == 2 {
+		if coding {
 			reportSession = ""
 		}
-		markdown := RedactSecrets(formatMarkdown(a.driver.Name(), subject.Mode, threadID, reportSession, branch, candidate, responseText))
+		markdown := RedactSecrets(formatMarkdown(a.driver.Name(), subject.Mode, threadID, reportSession, branch, reportCandidate, responseText))
+		if coding {
+			markdown = boundedCodingText(markdown, maxCodingDocumentBytes)
+		}
 		kvRes, kvErr := a.kvPut(callCtx, []byte(markdown), "text/markdown; charset=utf-8")
 		if kvErr != nil {
 			if callCtx.Err() != nil {
@@ -2248,7 +2260,7 @@ func (a *Adapter) finishTurnAfterPush(
 		Response:     responseText,
 		ToolSummary:  toolSummary,
 		Branch:       branch,
-		Candidate:    candidate,
+		Candidate:    reportCandidate,
 		Status:       TurnStatusCompleted,
 		DurationMs:   metrics.DurationMs,
 		ToolCount:    metrics.ToolCount,
