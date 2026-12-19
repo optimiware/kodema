@@ -49,6 +49,56 @@ the identical verification and source IDs. The default transport bounds
 each delivery to three tries (100 ms base, 1 s cap); later journal sweeps
 are bounded batches. No NATS delivery or ordering is required.
 
+### Upgrade order and ordinary work branches
+
+Apply migration 0022 and upgrade Control before enabling the new Git worker.
+The worker appends `work_repository` (the served tenant-relative path) to
+the typed verification subject **only** for ordinary `work/<id>` pushes.
+Control consumes this authenticated service context separately; approvals,
+the recorded effect and the report still use the canonical five fields.
+The receive source ID and journal identity include the repository. A legacy
+worker without path context cannot push a colliding name on another repo
+when Control finds a reserved ID in the tenant. A new worker against older
+Control risks report mismatches. Drain receives and upgrade the pair before
+enabling Builds. Rotated recovery names are reserved; the initial name stays
+reserved in its physical repository even after policy or project remapping.
+
+### Closing an unproven native receive
+
+Use this only for a stopped, **managed** `intended` or `uncertain` entry
+whose exact candidate is live but whose native post-receive acknowledgment
+was lost. Never use it for an `accepted` entry: restore report delivery.
+
+1. Quiesce writes and stop every worker on this volume. Prevent restarts.
+   Verify all `receive-pack`, hook and other native writers have actually
+   exited, including orphaned children. A dead worker or elapsed timeout
+   alone is insufficient. Take a consistent backup of the journal and repo.
+2. Inspect the specific source-event JSON and the actual direct ref in
+   the bare repository. Preserve the entry and stop evidence for audit.
+   A surviving `guards-*/receive-*` marker blocks reconciliation: only
+   after independently confirming termination, remove the identified stale
+   empty receive marker with `rmdir` and sync its parent directory. Never
+   clear other guards or use a wildcard. If ownership, stop evidence or
+   the observed commit is ambiguous, keep the fence and investigate.
+3. On the single owner host, with exclusive access to the same durable
+   filesystem and absolute paths, run:
+
+```sh
+kodema git reconcile-managed-receive --confirmed-stopped \
+  --tenant "$tenant" --storage-root "$root" --journal-dir "$journal" \
+  --repository "$repository" --ref "$work_ref" \
+  --source-event-id "$source" --verification-id "$verification" \
+  --observed-commit "$candidate"
+```
+
+The command requires an exclusive journal lock and no active repository
+guards. It verifies the exact identity and direct commit before atomically
+closing the entry as `unproven`. An identical retry is idempotent. This
+terminal record remains in the journal, cannot report, and does not move
+the ref or change SQL. Restart the worker. A fresh fenced observation can
+now support an authorized human adopt/reset decision. The interrupted
+producer still has no applied proof.
+
 ## Settlement adapter
 
 Construct `verify.AppliedWorkQuery` from the persisted execution's project

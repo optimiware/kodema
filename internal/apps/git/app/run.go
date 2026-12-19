@@ -108,6 +108,7 @@ type Server struct {
 	// journalDirectory is the canonical receive-journal directory the recovery
 	// sweep scans. It is outside every served repository path by construction.
 	journalDirectory  string
+	releaseJournal    func()
 	hookBinary        string
 	socketPath        string
 	hooks             *native.SocketServer
@@ -460,6 +461,10 @@ func newServer(ctx context.Context, config Config) (*Server, error) {
 	server.handler = smartHTTP
 	server.hook = hook
 	server.hooks = hookServer
+	server.releaseJournal, err = lockJournal(journalDirectory, false)
+	if err != nil {
+		return nil, err
+	}
 	return server, nil
 }
 
@@ -870,6 +875,9 @@ func (server *Server) InstallAllHooks() error {
 func (server *Server) Close() error {
 	recoveryErr := server.CloseRecovery()
 	hookErr := server.CloseHooks()
+	if server.releaseJournal != nil && recoveryErr == nil && hookErr == nil {
+		server.releaseJournal()
+	}
 	if recoveryErr != nil {
 		return recoveryErr
 	}

@@ -63,6 +63,13 @@ func NewVerificationClient(transport client.Transport) (*VerificationClient, err
 	return &VerificationClient{transport: transport}, nil
 }
 
+// VerifyWorkPath attaches service-only transport context, never a caller's
+// push option. The effect subject in the journal and report remains unchanged.
+func (verification *VerificationClient) VerifyWorkPath(ctx context.Context, request api.VerifyRequest, path string) (api.VerifyResponse, error) {
+	request.Subject.Fields = append(request.Subject.Fields, api.SubjectField{Name: "work_repository", Kind: "string", Value: path})
+	return verification.Verify(ctx, request)
+}
+
 // Verify performs one public actor verification.
 func (verification *VerificationClient) Verify(ctx context.Context, request api.VerifyRequest) (api.VerifyResponse, error) {
 	if verification == nil || verification.transport == nil {

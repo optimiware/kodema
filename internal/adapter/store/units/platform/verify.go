@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/optimiware/kodema/internal/adapter/store/units/workpush"
+	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/receipt"
@@ -136,20 +137,41 @@ func (adapter *RecordAdapter) guardWork(ctx context.Context, unit *verify.Record
 		if !id.Valid(thread) {
 			return nil, nil
 		}
-		row, err := adapter.executor.Read(ctx, unit.Owner, "threads", thread)
-		if class, _ := fault.ClassOf(err); class == fault.NotFound {
+		row, err := adapter.threadOwner(ctx, unit.Owner, thread)
+		if err == nil && row.Values == nil {
 			return nil, nil
 		}
 		if err != nil {
 			return nil, err
 		}
 		if row.Values["base_commit"] != nil {
-			if row.Values["repository_resource_id"] != string(r.ResourceID) {
-				// The binding is immutable; the same branch name in a
-				// different repository is not owned by this thread.
-				return nil, nil
+			// Resource IDs can be remapped by policy. Only an authoritative
+			// distinct physical repository permits the legacy path.
+			path := unit.WorkRepository
+			owner, _ := row.Values["repository"].(string)
+			if !coding.ValidRepository(path) || !coding.ValidRepository(owner) || owner == path ||
+				row.Values["tenant_id"] != string(unit.Owner.TenantID) || row.Values["repository_resource_id"] == string(r.ResourceID) {
+				return nil, fault.New(fault.Forbidden, "managed ref requires work attempt")
 			}
-			return nil, fault.New(fault.Forbidden, "managed ref requires work attempt")
+			binding, err := adapter.executor.Read(ctx, unit.Owner, "resource_bindings", string(r.BindingID))
+			if err != nil {
+				return nil, err
+			}
+			data, _ := binding.Values["metadata"].([]byte)
+			var meta map[string]string
+			if binding.Values["tenant_id"] != string(unit.Owner.TenantID) || binding.Values["project_id"] != string(unit.Owner.ProjectID) ||
+				binding.Values["resource_id"] != string(r.ResourceID) || binding.Values["service_id"] != string(r.CallingService) ||
+				json.Unmarshal(data, &meta) != nil || meta["repository"] != path {
+				return nil, fault.New(fault.Forbidden, "repository path not confirmed")
+			}
+			lock, err := store.CodingBindingLock(binding)
+			if err != nil {
+				return nil, err
+			}
+			return []store.Lock{lock}, nil
+		}
+		if row.Values["project_id"] != string(unit.Owner.ProjectID) {
+			return nil, nil
 		}
 		return []store.Lock{{Table: "threads", IDs: []string{thread}, Expect: map[string]any{"base_commit": nil}}}, nil
 	}
@@ -165,6 +187,45 @@ func (adapter *RecordAdapter) guardWork(ctx context.Context, unit *verify.Record
 	}
 	r.WorkPush = &res.Lease
 	return res.Locks, nil
+}
+
+// Thread IDs are primary keys. A policy change can route the same tenant
+// repository to another project, so a scoped miss isn't proof of absence.
+// Only read that one ID, never return another project's data to the caller.
+func (adapter *RecordAdapter) threadOwner(ctx context.Context, scope tenancy.Scope, thread string) (store.Row, error) {
+	row, err := adapter.executor.Read(ctx, scope, "threads", thread)
+	if class, _ := fault.ClassOf(err); class != fault.NotFound {
+		return row, err
+	}
+	if adapter.scanner == nil {
+		return store.Row{}, fault.New(fault.DependencyUnavailable, "work ownership unavailable")
+	}
+	tenant := tenancy.Scope{TenantID: scope.TenantID}
+	query := store.ScanQuery{Table: "projects", OrderBy: []store.Order{{Column: "id"}}, Limit: store.MaxQueryLimit}
+	for {
+		page, err := adapter.scanner.Query(ctx, tenant, query)
+		if err != nil {
+			return store.Row{}, err
+		}
+		for _, project := range page.Rows {
+			key, err := textValue(project, "id")
+			if err != nil {
+				return store.Row{}, err
+			}
+			if key == string(scope.ProjectID) {
+				continue
+			}
+			other := tenancy.Scope{TenantID: scope.TenantID, ProjectID: id.ProjectID(key)}
+			row, err := adapter.executor.Read(ctx, other, "threads", thread)
+			if class, _ := fault.ClassOf(err); class != fault.NotFound {
+				return row, err
+			}
+		}
+		if !page.HasMore {
+			return store.Row{}, nil
+		}
+		query.After = page.Next
+	}
 }
 
 // verificationRowValues maps every Record field onto its declared column. A

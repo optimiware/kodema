@@ -257,9 +257,9 @@ func journalTransitionAllowed(from, to JournalState) bool {
 	}
 	switch from {
 	case JournalIntended:
-		return to == JournalAccepted || to == JournalRefused || to == JournalUncertain
+		return to == JournalAccepted || to == JournalRefused || to == JournalUncertain || to == JournalUnproven
 	case JournalUncertain:
-		return to == JournalAccepted || to == JournalRefused
+		return to == JournalAccepted || to == JournalRefused || to == JournalUnproven
 	case JournalAccepted:
 		return to == JournalReported
 	default:
@@ -277,6 +277,7 @@ func sameJournalIdentity(first, second JournalEntry) bool {
 		first.Repository == second.Repository &&
 		first.Ref == second.Ref &&
 		first.Managed == second.Managed &&
+		first.ManagedTenant == second.ManagedTenant &&
 		first.ExpectedBase == second.ExpectedBase &&
 		first.Candidate == second.Candidate &&
 		first.SourceEventID == second.SourceEventID &&

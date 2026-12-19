@@ -371,6 +371,7 @@ type DecisionContext struct {
 // The verifier creates a durable verification fact through this unit instead of
 // a private substitute. The forwarded actor credential is never part of it.
 type RecordUnit struct {
+	WorkRepository  string                    `json:"work_repository,omitempty"`
 	WorkAttempt     *api.WorkAttempt          `json:"work_attempt,omitempty"`
 	Owner           tenancy.Scope             `json:"owner"`
 	Record          Record                    `json:"record"`

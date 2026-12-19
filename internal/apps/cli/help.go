@@ -1062,7 +1062,8 @@ Server / installation subcommands:
   serve                 Run the independent Git smart-HTTP service
   hook                  Run one native Git hook callback
   provision-tenant      Create the tenant's trusted admin repository
-  provision-repository  Initialize a repository and commit its default access rules`,
+  provision-repository  Initialize a repository and commit its default access rules
+  reconcile-managed-receive  Close a stopped, ambiguous managed receive offline without proof`,
 	},
 	"git configure": {
 		usage:   "kodema git configure [--origin <https://...>] [--ca-file <path>] [--credential-file <path> | --session <path>] [--local | --global] [--print]",

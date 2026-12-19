@@ -1168,6 +1168,8 @@ func (service *Service) recoverLocked(ctx context.Context, sourceEventID string,
 	switch entry.State {
 	case JournalReported:
 		return RecoveryResult{Entry: entry, Reported: true}, nil
+	case JournalUnproven:
+		return RecoveryResult{Entry: entry, Outcome: RecoveryUnknown}, nil
 	case JournalRefused:
 		return RecoveryResult{Entry: entry}, nil
 	case JournalAccepted:
@@ -1268,7 +1270,18 @@ func (service *Service) verifyActorSubject(
 			return Identity{}, "", "", false, "", ErrResourceMismatch
 		}
 	}
-	response, err := service.verify.Verify(ctx, verify)
+	// The authenticated Git client supplies the actual served path for
+	// ordinary pushes that might collide with a reserved thread name.
+	var response api.VerifyResponse
+	var err error
+	pathClient, hasPath := service.verify.(interface {
+		VerifyWorkPath(context.Context, api.VerifyRequest, string) (api.VerifyResponse, error)
+	})
+	if suffix, work := strings.CutPrefix(request.Ref, "refs/heads/work/"); work && id.Valid(suffix) && request.WorkAttempt == nil && hasPath {
+		response, err = pathClient.VerifyWorkPath(ctx, verify, request.Repository)
+	} else {
+		response, err = service.verify.Verify(ctx, verify)
+	}
 	if err != nil {
 		if requireApproval {
 			if classified := classifyApprovalVerifyError(request.Ref, approvalRole, err); classified != nil {
@@ -1443,7 +1456,12 @@ func (service *Service) repositoryPath(repository string) (string, error) {
 
 // entryFor builds one journal entry for the request.
 func (service *Service) entryFor(request UpdateRequest, verificationID string, state JournalState) JournalEntry {
+	tenant := ""
+	if request.WorkAttempt != nil {
+		tenant = string(service.tenant)
+	}
 	return JournalEntry{
+		ManagedTenant:  tenant,
 		Managed:        request.WorkAttempt != nil,
 		Version:        JournalVersion,
 		ResourceID:     request.ResourceID,

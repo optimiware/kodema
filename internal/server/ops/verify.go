@@ -3,9 +3,11 @@ package opsapp
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
+	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/identity"
 	shellrequest "github.com/optimiware/kodema/internal/control/request"
@@ -30,10 +32,14 @@ func verifyHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
+			path, err := splitWorkRepository(&request)
+			if err != nil {
+				return api.Result{}, err
+			}
 			// The action identity is the actor's CURRENT running container
 			// action, resolved server-side from the forwarded credential. It is
-			// the deadline authority-read target: the public request never names
-			// an action and a client-supplied value is not representable. A
+			// the deadline authority-read target. The optional work_attempt
+			// names the parent, never the authenticated actor's action. A
 			// human or service actor resolves to no action, while an execution
 			// actor with no running container action is refused here, before any
 			// verification record.
@@ -59,6 +65,7 @@ func verifyHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				}
 			}
 			record, err := deps.Verifier.Verify(verifyCtx, verify.Attempt{
+				WorkRepository:        path,
 				WorkAttempt:           request.WorkAttempt,
 				Scope:                 call.Scope,
 				Service:               call.Principal,
@@ -118,6 +125,38 @@ func verifyHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			})
 		}),
 	}
+}
+
+// splitWorkRepository is called only on authenticated service verification.
+// Binding authority is checked by the verifier before this fact is consumed.
+// Never add transport context to a decision, canonical effect or report.
+func splitWorkRepository(req *api.VerifyRequest) (string, error) {
+	index := -1
+	values := map[string]string{}
+	for i, f := range req.Subject.Fields {
+		if f.Name == "work_repository" {
+			if index >= 0 {
+				return "", fault.New(fault.InvalidInput, "duplicate work repository")
+			}
+			index = i
+		}
+		if f.Kind == "string" {
+			values[f.Name] = f.Value
+		}
+	}
+	if index < 0 {
+		return "", nil
+	}
+	path := values["work_repository"]
+	thread, ok := strings.CutPrefix(values["ref"], "refs/heads/work/")
+	_, old := values["expected_base"]
+	if !ok || !id.Valid(thread) || !coding.ValidRepository(path) || req.WorkAttempt != nil ||
+		req.Operation != "git.ref.update" || values["operation"] != req.Operation || values["resource"] != req.ResourceID ||
+		!old || values["candidate"] == "" || len(values) != 6 || len(req.Subject.Fields) != 6 {
+		return "", fault.New(fault.InvalidInput, "invalid work repository context")
+	}
+	req.Subject.Fields = append(req.Subject.Fields[:index], req.Subject.Fields[index+1:]...)
+	return path, nil
 }
 
 // verifySubject maps the public typed subject onto the verification subject.

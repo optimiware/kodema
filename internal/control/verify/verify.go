@@ -52,6 +52,7 @@ type Config struct {
 // identity: it is the action-deadline authority-read target and the recorded
 // verification action, never an approval-matching key.
 type Attempt struct {
+	WorkRepository        string
 	WorkAttempt           *api.WorkAttempt
 	Scope                 tenancy.Scope
 	Service               identity.Principal
@@ -239,6 +240,7 @@ func (verifier *Verifier) Verify(ctx context.Context, input Attempt) (Record, er
 		At:                now,
 	}
 	unit := RecordUnit{
+		WorkRepository:  input.WorkRepository,
 		WorkAttempt:     input.WorkAttempt,
 		Owner:           input.Scope,
 		Record:          record,
