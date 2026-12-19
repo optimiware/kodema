@@ -535,7 +535,25 @@ func (s *Store) Inspect(ctx context.Context, scope tenancy.Scope, executionID id
 	if err != nil {
 		return execution.View{}, err
 	}
-	return view(scope, row, aggregate, admitted, assignments, decisionIDs)
+	result, err := view(scope, row, aggregate, admitted, assignments, decisionIDs)
+	if err != nil || result.WorkOrder == nil || result.WorkOrder.Version != 2 {
+		return result, err
+	}
+	facts, err := s.projectFacts(ctx, scope, aggregate, admitted, decisionIDs, result.CreatedAt)
+	if err != nil {
+		return execution.View{}, err
+	}
+	reasons, err := s.staleness(ctx, scope, row, facts)
+	if err != nil {
+		return execution.View{}, err
+	}
+	for i, a := range result.Actions {
+		if fact, ok := reasons[a.ID]; ok {
+			result.Actions[i].ReviewStaleness = &fact.Check.StaleReason
+			result.Actions[i].ReviewPin = &fact.Pin
+		}
+	}
+	return result, nil
 }
 
 // approvalDecisionIDs reads any persisted immutable approval decision IDs for

@@ -91,6 +91,43 @@ func TestVerifyCrossExecutionDecisionIDSecurityMatrix(t *testing.T) {
 		return a
 	}
 
+	for _, mode := range []string{"same", "cross", "assigned-service"} {
+		for _, field := range []string{"candidate", "ref", "expected_base", "project", "service"} {
+			t.Run(mode+" substitutes "+field, func(t *testing.T) {
+				d := baseApprovalDecision(now)
+				actor := execActor
+				if mode == "same" {
+					d.ExecutionID = actor.ExecutionID
+				}
+				if mode == "assigned-service" {
+					actor = mergeService
+				}
+				a := makeAttempt(d.ID)
+				if mode == "assigned-service" {
+					a.ActionID = ""
+				}
+				switch field {
+				case "project":
+					d.Scope = otherScope()
+				case "service":
+					a.Service.ID = "foreign-enforcer"
+				default:
+					for i, f := range a.Subject.Fields {
+						if f.Name == field {
+							a.Subject.Fields[i].Value += "other"
+						}
+					}
+				}
+				verifier, _ := newVerifier(t, actor, &fakeDecisionReader{ctx: verify.DecisionContext{
+					Found: true, Decision: d, ThreadState: "open", ActorThreadID: d.ThreadID, ServiceAssigned: true,
+				}})
+				if rec, err := verifier.Verify(t.Context(), a); err == nil || rec.Approved {
+					t.Fatalf("substitution accepted: %+v %v", rec, err)
+				}
+			})
+		}
+	}
+
 	t.Run("same task cross-execution approval succeeds and pins decision version", func(t *testing.T) {
 		decision := baseApprovalDecision(now)
 		reader := &fakeDecisionReader{ctx: verify.DecisionContext{

@@ -596,6 +596,9 @@ func TestReviseDecisionAppendsFeedbackAndSkipsOperatorFailureInbox(t *testing.T)
 	}
 	var readA api.ThreadReadResult
 	decodeResult(t, readARaw, &readA)
+	if len(readA.Checks) != 0 || len(readA.Revisions) != 0 || insp.Actions[0].Stale != nil || insp.Actions[0].DecisionID != "" {
+		t.Fatal("generic revise acquired coding evidence or approval")
+	}
 	if readA.State != "open" {
 		t.Fatalf("task A state = %q; want open", readA.State)
 	}

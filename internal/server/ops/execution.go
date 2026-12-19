@@ -42,6 +42,17 @@ func executionHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
+			targets := reviewTargets{}
+			for i, a := range view.Actions {
+				if a.ReviewStaleness == nil || *a.ReviewStaleness != "" {
+					continue
+				}
+				target, _ := shellrequest.ExtractGitRefUpdateSubject(a.Subject)
+				reason, tip := targets.status(ctx, deps.ReviewGit, call, view.ThreadID, a.ReviewPin, target.ExpectedBase)
+				result.Actions[i].Stale = new(reason != "")
+				result.Actions[i].StaleReason = reason
+				result.Actions[i].CurrentRefCommit = tip
+			}
 			if deps.Scanner != nil && view.ExecutionID != "" {
 				usageScope := view.Owner
 				if !usageScope.ProjectScoped() {
@@ -167,6 +178,9 @@ func executionHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				AllowStale:               request.AllowStale,
 			})
 			if err != nil {
+				if refusal, ok := err.(*api.Error); ok && refusal.Details != nil && refusal.Code == api.CodeVersionConflict {
+					return api.Result{}, ops.WireRefusal(refusal)
+				}
 				return api.Result{}, err
 			}
 			return respond(call, api.ExecutionRequestResolveResult{
@@ -326,6 +340,11 @@ func inspectAction(action execution.ActionView) (api.ExecutionAction, error) {
 		Note:           action.Note,
 	}
 	if action.Kind == definition.ActionKindRequest {
+		if action.ReviewStaleness != nil {
+			stale := *action.ReviewStaleness != ""
+			converted.Stale = &stale
+			converted.StaleReason = *action.ReviewStaleness
+		}
 		if action.State == engine.ActionRunning && action.Subject == nil {
 			return api.ExecutionAction{}, fault.New(fault.InternalFailure, "a running request action has no stored subject")
 		}

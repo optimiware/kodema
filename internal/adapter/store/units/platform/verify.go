@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	"github.com/optimiware/kodema/internal/adapter/store/units/workpush"
 	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/event"
@@ -66,6 +67,52 @@ func (adapter *RecordAdapter) Record(ctx context.Context, unit verify.RecordUnit
 	workLocks, err := adapter.guardWork(ctx, &unit)
 	if err != nil {
 		return verify.RecordResult{}, err
+	}
+	if r := unit.Record; r.Approved && r.Operation == "git.ref.update" && (r.DecisionID != "" || r.MatchedRequestID != "") {
+		exec, action := r.ExecutionID, r.MatchedRequestID
+		if r.DecisionID != "" {
+			row, err := adapter.executor.Read(ctx, unit.Owner, approvalDecisionsTable, string(r.DecisionID))
+			if err != nil {
+				return verify.RecordResult{}, err
+			}
+			decision, err := decodeApprovalDecisionRow(row, unit.Owner)
+			if err != nil {
+				return verify.RecordResult{}, err
+			}
+			exec, action = decision.ExecutionID, decision.ActionID
+		}
+		source, err := adapter.executor.Read(ctx, unit.Owner, executionsTable, string(exec))
+		if err != nil {
+			return verify.RecordResult{}, err
+		}
+		review, err := snapshotdoc.ReviewLock(ctx, adapter.executor, adapter.scanner, unit.Owner, source, action, true)
+		if err != nil {
+			return verify.RecordResult{}, err
+		}
+		if review != nil {
+			// A partial subject may be useful to other services but can never
+			// describe the Git effect authorized by a coding review.
+			for _, name := range []string{"ref", "expected_base", "candidate"} {
+				field, ok := r.Subject.Field(name)
+				if !ok || field.Kind != verify.KindString || field.Value == "" {
+					return verify.RecordResult{}, fault.New(fault.Forbidden, "incomplete coding approval subject")
+				}
+			}
+			f, err := workpush.BindingFence(ctx, adapter.executor, unit.Owner, review.ThreadID, review.Pin)
+			if err != nil {
+				return verify.RecordResult{}, err
+			}
+			if f.Pin.RepositoryBindingID != string(r.BindingID) || f.Pin.RepositoryResourceID != string(r.ResourceID) || f.Binding.Values["service_id"] != string(r.CallingService) {
+				return verify.RecordResult{}, fault.New(fault.Forbidden, "review belongs to another Git binding")
+			}
+			binding, err := store.CodingBindingLock(f.Binding)
+			if err != nil {
+				return verify.RecordResult{}, err
+			}
+			review.Lock.Expect["repository_binding_id"] = f.Pin.RepositoryBindingID
+			review.Lock.Expect["repository_binding_sha256"] = f.Pin.RepositoryBindingSHA256[:]
+			workLocks = append(workLocks, binding, review.Lock)
+		}
 	}
 	values, err := verificationRowValues(unit.Record)
 	if err != nil {

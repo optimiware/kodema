@@ -189,6 +189,22 @@ func settlementExecutionRow(scope tenancy.Scope, executionID, threadID string, s
 	}}
 }
 
+func TestSettlementBoundWorkRequiresDeliverySnapshot(t *testing.T) {
+	scope := tenancy.Scope{TenantID: "tenant", ProjectID: "project"}
+	current := settlementTaskRow(scope, "work", thread.StateOpen, "prior")
+	current.Values["base_commit"] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	terminal := settlementExecutionRow(scope, "prior", "work", engine.ExecutionSucceeded)
+	scanner := &pagedSettlementScanner{rows: []store.Row{terminal}, page: 1}
+	progress := &recordingProgress{}
+	s := newTaskSettlement(scanner, scanner, newPagedTaskScanner(1), progress)
+	if err := s.observeTask(t.Context(), scope, current); err != nil {
+		t.Fatal(err)
+	}
+	if len(progress.commands) != 0 {
+		t.Fatal("legacy success treated as coding delivery")
+	}
+}
+
 // TestSettlementReachesTaskBeyondPageCap proves discovery is bounded by
 // unsettled work and carries its task cursor across passes. A target task whose
 // current execution succeeded is ordered after more than 64 pages of open

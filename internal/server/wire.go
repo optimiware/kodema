@@ -816,6 +816,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		associated: tenantDerivationAssociated(cfg.InstallationID, environment.keyVersion),
 	}
 	bindings, err := opsapp.Bindings(opsapp.Dependencies{
+		ReviewGit:       codingGit,
 		Tenancy:         tenancyAdmin,
 		Bindings:        bindingService,
 		Pipelines:       pipelineManagement,

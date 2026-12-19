@@ -7,6 +7,7 @@ import (
 	"sort"
 	"time"
 
+	executionstore "github.com/optimiware/kodema/internal/adapter/store/units/execution"
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/inbox"
@@ -228,6 +229,7 @@ func (adapter *Inbox) requestItems(ctx context.Context, scope tenancy.Scope, pri
 		return nil, err
 	}
 	type cachedExecution struct {
+		row      store.Row
 		snapshot snapshotdoc.Admitted
 		threadID id.ThreadID
 	}
@@ -272,6 +274,7 @@ func (adapter *Inbox) requestItems(ctx context.Context, scope tenancy.Scope, pri
 				return nil, err
 			}
 			exec = cachedExecution{
+				row:      executionRow,
 				snapshot: snapshot,
 				threadID: id.ThreadID(textValue(executionRow, "thread_id")),
 			}
@@ -301,9 +304,24 @@ func (adapter *Inbox) requestItems(ctx context.Context, scope tenancy.Scope, pri
 			// timestamp and is set at activation.
 			At: timeValue(row, "deadline"),
 		}
+		order := exec.snapshot.Snapshot.WorkOrder
+		coding := order != nil && order.Version == 2
+		if coding && subject.Fields()["operation"].Literal == "git.ref.update" {
+			reasons, err := executionstore.New(adapter.executor, adapter.scanner).ReviewStaleness(ctx, scope, exec.row)
+			if err != nil {
+				return nil, err
+			}
+			fact, present := reasons[item.ActionID]
+			reason := fact.Check.StaleReason
+			if !present {
+				reason = "unavailable"
+			}
+			item.ReviewPin = &fact.Pin
+			item.Stale, item.StaleReason = reason != "", reason
+		}
 		entryIndex := len(entries)
 		entries = append(entries, inboxEntry{item: item, identity: string(item.ActionID)})
-		if adapter.refHeads != nil {
+		if adapter.refHeads != nil && !coding {
 			if target, ok := request.ExtractGitRefUpdateSubject(subject); ok {
 				pending = append(pending, pendingTarget{entryIndex: entryIndex, target: target})
 				refSet, seenResource := refsByResource[target.Resource]

@@ -547,6 +547,18 @@ func TestTaskProgressCurrentOnly(t *testing.T) {
 }
 
 func TestTaskEditAndCurrentProgressPreserveCodingPin(t *testing.T) {
+	for _, mode := range []string{"delivery", "generic", "rotated", "adopted"} {
+		t.Run(mode, func(t *testing.T) { testCodingProgress(t, mode) })
+	}
+}
+
+type deliveryResolver struct{}
+
+func (deliveryResolver) Resolve(_ context.Context, req pipeline.ResolveRequest) (pipeline.ResolvedImage, error) {
+	return pipeline.ResolvedImage{Reference: req.Reference, Digest: "sha256:" + strings.Repeat("a", 64)}, nil
+}
+
+func testCodingProgress(t *testing.T, mode string) {
 	ctx, scope := t.Context(), testScope()
 	f := newFixture(t)
 	f.createTask(t, scope, testTask)
@@ -598,12 +610,49 @@ func TestTaskEditAndCurrentProgressPreserveCodingPin(t *testing.T) {
 	mustClass(t, err, fault.VersionConflict)
 	fence.Pin = before.Pin
 	start.Guard = fence.Guard
+	if mode != "generic" {
+		admitter, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{Resolver: deliveryResolver{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pin := before.CodingPin()
+		if mode == "rotated" {
+			pin.WorkRef = "refs/heads/work/recovery." + strings.Repeat("a", 32)
+			pin.WorkRefUnborn = true
+		}
+		if mode == "adopted" {
+			pin.WorkRevision++
+			pin.WorkCommit = strings.Repeat("2", 40)
+			pin.CheckoutCommit = pin.WorkCommit
+		}
+		got, err := admitter.Admit(ctx, pipeline.AdmitRequest{Scope: scope, DefaultTimeout: time.Minute,
+			Definition: pipeline.Definition{ID: testPipeline, Version: 1, YAML: []byte(`settles_thread: true
+writes_work_ref: true
+inputs: [{key: candidate, from: thread.work_commit, required: true}]
+actions: [{name: deliver, image: tool, commands: [deliver]}]
+`)},
+			Thread: pipeline.ThreadContext{ThreadID: testTask, Title: "Edited", Coding: &pipeline.ResolvedCodingContext{Intent: "delivery", Pin: *pin}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start.Snapshot, start.Actions, start.InitiatorKind = got.Snapshot, got.Actions, "human"
+	}
 	if _, err := f.thread.Start(ctx, start); err != nil {
 		t.Fatal(err)
 	}
 	f.succeed(t, scope, testExecution)
-	if _, err := f.thread.Apply(ctx, thread.ProgressUnit{Owner: scope, ThreadID: testTask, ExecutionID: testExecution,
-		ExpectedLifecycleVersion: 3, At: testNow}); err != nil {
+	_, err = f.thread.Apply(ctx, thread.ProgressUnit{Owner: scope, ThreadID: testTask, ExecutionID: testExecution,
+		ExpectedLifecycleVersion: 3, At: testNow})
+	if mode != "delivery" {
+		mustClass(t, err, fault.VersionConflict)
+		after, err := f.thread.Get(ctx, scope, testTask)
+		if err != nil || after.State != thread.StateOpen || !reflect.DeepEqual(before.Pin, after.Pin) {
+			t.Fatalf("ineligible completion: %+v %v", after, err)
+		}
+		return
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	after, err := f.thread.Get(ctx, scope, testTask)

@@ -119,6 +119,7 @@ type ThreadArchiveStage struct {
 
 // Thread is one conversation and its lifecycle state.
 type Thread struct {
+	evidence          Evidence               // populated only on authorized reads; never persisted
 	ID                id.ThreadID            `json:"id"`
 	ParentID          id.ThreadID            `json:"parent_id,omitempty"`
 	Scope             tenancy.Scope          `json:"scope"`
@@ -145,6 +146,9 @@ type Thread struct {
 	coding.Pin
 	Question *Question `json:"question,omitempty"`
 }
+
+// ReadEvidence returns the derived projection, separate from thread state.
+func (t Thread) ReadEvidence() Evidence { return t.evidence }
 
 // StartUnit is the complete atomic start/admission commit unit. It carries the
 // task and pipeline versions, the admitted snapshot, the resolved pipeline and
