@@ -23,12 +23,19 @@ type ReconcileManagedConfig struct {
 // ReconcileManagedReceive is deliberately offline. This closes the journal
 // barrier only: an observed candidate is not proof of the producing receive.
 func ReconcileManagedReceive(ctx context.Context, q ReconcileManagedConfig) error {
+	return reconcileManagedReceive(ctx, q, syncGuardDir)
+}
+
+func reconcileManagedReceive(ctx context.Context, q ReconcileManagedConfig, syncDir func(string) error) error {
 	if !q.ConfirmedStopped || !id.Valid(string(q.TenantID)) || !id.Valid(q.SourceEventID) || !id.Valid(q.VerificationID) ||
 		!filepath.IsAbs(q.StorageRoot) || !filepath.IsAbs(q.JournalDirectory) || !api.ValidRepositoryName(q.Repository) ||
 		!strings.HasPrefix(q.Ref, "refs/heads/work/") || !api.ValidBranchName(strings.TrimPrefix(q.Ref, "refs/heads/")) ||
 		(len(q.ObservedCommit) != 40 && len(q.ObservedCommit) != 64) || strings.Trim(q.ObservedCommit, "0123456789abcdef") != "" {
 		return fmt.Errorf("require stopped worker, absolute storage and journal paths, and exact managed receive identity")
 	}
+	// Match newServer and FileJournal before opening anything. In particular,
+	// letting the OS follow "symlink/.." first can lock a different inode.
+	q.JournalDirectory = filepath.Clean(q.JournalDirectory)
 	release, err := lockJournal(q.JournalDirectory, true)
 	if err != nil {
 		return err
@@ -53,7 +60,9 @@ func ReconcileManagedReceive(ctx context.Context, q ReconcileManagedConfig) erro
 	}
 	switch entry.State {
 	case git.JournalUnproven:
-		return nil
+		// A previous Record may have renamed the entry successfully but
+		// failed its directory sync. Visibility alone isn't durable success.
+		return syncDir(q.JournalDirectory)
 	case git.JournalUncertain, git.JournalIntended:
 	default:
 		return fmt.Errorf("cannot discard a settled receive")
