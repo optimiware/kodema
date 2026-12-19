@@ -337,8 +337,8 @@ func TestReplyQueuesOneFreshExecutionWithUpdatedConversation(t *testing.T) {
 	if !reflect.DeepEqual(startAuthority.Required.HumanRoles, []tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}) {
 		t.Fatalf("reply initiator start read human roles = %v; want [admin engineer]", startAuthority.Required.HumanRoles)
 	}
-	if !reflect.DeepEqual(startAuthority.Required.ServiceRoles, []tenancy.Role{tenancy.RoleEngineer}) {
-		t.Fatalf("reply initiator start read service roles = %v; want the registry engineer grant unchanged", startAuthority.Required.ServiceRoles)
+	if len(startAuthority.Required.ServiceRoles) != 0 {
+		t.Fatalf("reply could reauthorize a human starter as a service: %+v", startAuthority.Required)
 	}
 	if result.ExecutionID != unit.NewExecutionID || result.LifecycleVersion != 5 || result.QuestionVersion != 2 || result.Replayed {
 		t.Fatalf("reply result = %+v", result)

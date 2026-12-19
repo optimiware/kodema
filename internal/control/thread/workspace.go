@@ -190,7 +190,7 @@ func (r *runPlan) resolveWorkspace(ctx context.Context, s *Service) (WorkspaceRe
 		return req, nil, fault.New(fault.InvalidInput, "a bound coding workspace is required")
 	}
 	if r.binding != nil && r.binding.Intent != "" {
-		if r.binding.Pin == nil || r.binding.Pin.Validate() != nil || r.binding.CompletesThread == nil ||
+		if !r.binding.hasStarter() || r.binding.Pin == nil || r.binding.Pin.Validate() != nil || r.binding.CompletesThread == nil ||
 			(r.operation == "thread.reply" && !sameWork(r.binding.Pin, t.CodingPin())) {
 			return req, nil, conflict("binding_changed", "interrupted work changed")
 		}

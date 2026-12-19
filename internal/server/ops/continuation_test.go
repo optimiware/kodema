@@ -743,6 +743,98 @@ func TestCodingRestartAndConditionalRetry(t *testing.T) {
 	}
 }
 
+func TestInterruptedFallbackSurvivesEdit(t *testing.T) {
+	ctx := t.Context()
+	ws := &storetest.SeededWorkspace{Target: strings.Repeat("a", 40)}
+	h := newHarnessWithWorkspace(t, imageResolver{}, &thread.CodingAdmission{Workspace: ws})
+	seedBuild(t, h)
+	scope := tenancy.Scope{TenantID: testTenant, ProjectID: testProject}
+	create := func(key string, input map[string]any) api.ThreadCreateAndStartResult {
+		t.Helper()
+		input["project_id"], input["title"] = testProject, "Original"
+		raw, err := invokeMCP(t, h, testToken, runInvocation(t, "thread.create_and_start", key, 0, input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result api.ThreadCreateAndStartResult
+		decodeResult(t, raw, &result)
+		return result
+	}
+	edit := func(key, threadID string) {
+		t.Helper()
+		if _, err := invokeMCP(t, h, testToken, runInvocation(t, "thread.edit", key, 1, map[string]any{
+			"thread_id": threadID, "title": "Edited", "description": "This is a different task.",
+		})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy := applyNamedPipeline(t, h, "legacy", stageOneYAML)
+	empty := create("empty", map[string]any{"pipeline_id": legacy, "inputs": map[string]string{"repository": "shop/cart"}})
+	completeSingleContainerExecution(t, h, scope, id.ExecutionID(empty.ExecutionID), 1)
+	edit("empty", empty.ThreadID)
+	raw, err := invokeMCP(t, h, "operator", runInvocation(t, "thread.start", "empty", empty.LifecycleVersion, map[string]any{"thread_id": empty.ThreadID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var retry api.ThreadStartResult
+	decodeResult(t, raw, &retry)
+	_, retried, err := h.execs.LoadWithAdmitted(ctx, scope, id.ExecutionID(retry.ExecutionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retried.StartedBy != "operator" || retried.StartedByKind != identity.KindHuman || retried.Snapshot.WorkOrder.Instruction != "" ||
+		retried.Snapshot.ExplicitInstruction != "" || retried.Snapshot.Inputs["repository"] != "shop/cart" {
+		t.Fatalf("operator received a new instruction: %+v", retried)
+	}
+	const brief = "Original brief.\n"
+	build := create("fallback", map[string]any{"intent": "build", "description": brief, "inputs": map[string]string{"suite": "extended"}})
+	edit("fallback", build.ThreadID)
+	ws.Target = strings.Repeat("b", 40)
+	raw, err = invokeMCP(t, h, "bob", runInvocation(t, "thread.restart", "fallback", build.LifecycleVersion, map[string]any{
+		"thread_id": build.ThreadID, "reason": "Lost connection",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replacement api.ThreadRestartResult
+	decodeResult(t, raw, &replacement)
+	_, restarted, err := h.execs.LoadWithAdmitted(ctx, scope, id.ExecutionID(replacement.ExecutionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := restarted.Snapshot
+	if restarted.StartedBy != "bob" || restarted.StartedByKind != identity.KindHuman || snap.WorkOrder.Instruction != brief ||
+		snap.ExplicitInstruction != "" || snap.Inputs["task"] != brief || snap.Inputs["target_tip"] != ws.Target ||
+		snap.OrdinaryInputs()["suite"] != "extended" || len(snap.OrdinaryInputs()) != 1 {
+		t.Fatalf("restart changed fallback or resubmitted trusted inputs: %+v", restarted)
+	}
+	raw, err = invokeMCP(t, h, testToken, runInvocation(t, "thread.ask", "fallback", replacement.LifecycleVersion, map[string]any{
+		"thread_id": build.ThreadID, "question": "Which API?", "assignment": "role/reviewer",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked api.ThreadAskResult
+	decodeResult(t, raw, &asked)
+	const answer = "Use public API."
+	raw, err = invokeMCP(t, h, "ruth", runInvocation(t, "thread.reply", "fallback", asked.LifecycleVersion, map[string]any{
+		"thread_id": build.ThreadID, "question_id": asked.QuestionID, "expected_question_version": 1, "answer": answer,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result api.ThreadReplyResult
+	decodeResult(t, raw, &result)
+	_, continued, err := h.execs.LoadWithAdmitted(ctx, scope, id.ExecutionID(result.ExecutionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if continued.StartedBy != "bob" || continued.Snapshot.ExplicitInstruction != "" || continued.Snapshot.WorkOrder.HandoffAnswer != answer ||
+		continued.Snapshot.WorkOrder.Instruction != answer || continued.Snapshot.Inputs["task"] != answer {
+		t.Fatalf("restart promoted fallback to explicit text: %+v", continued)
+	}
+}
+
 func TestServiceBuildHandoffPreservesFallbackAndRefusesChangedSelection(t *testing.T) {
 	ws := &storetest.SeededWorkspace{Target: strings.Repeat("a", 40)}
 	h := newHarnessWithWorkspace(t, imageResolver{}, &thread.CodingAdmission{Workspace: ws})

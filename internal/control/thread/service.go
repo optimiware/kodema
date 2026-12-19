@@ -157,7 +157,7 @@ func (service *Service) Create(ctx context.Context, command CreateCommand) (Crea
 			if err != nil {
 				return CreateResult{}, err
 			}
-			extra = append(extra, newAuthorityRead(op, UnconditionalStartRequires(required), authorize.CheckMembership, command.Scope, actor.ID, "", 0))
+			extra = append(extra, newAuthorityRead(op, starterGrant(UnconditionalStartRequires(required), actor.Kind), authorize.CheckMembership, command.Scope, actor.ID, "", 0))
 		}
 		if err := service.confirm(ctx, extra); err != nil {
 			return CreateResult{}, err
@@ -264,6 +264,7 @@ func (service *Service) Create(ctx context.Context, command CreateCommand) (Crea
 			Snapshot:                 admitted.Snapshot,
 			Actions:                  cloneActions(admitted.Actions),
 			Initiator:                command.Actor.ID,
+			InitiatorKind:            actor.Kind,
 			ExecutionPrincipal:       executionPrincipal,
 			NewExecutionID:           newExecutionID,
 			At:                       now,
@@ -470,6 +471,7 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 		// conditional retry without the failed-current execution guard.
 		membership.Required = UnconditionalStartRequires(requires)
 	}
+	membership.Required = starterGrant(membership.Required, actor.Kind)
 	preConfirm := []authorize.AuthorityRead{membership}
 	var selectMembership *authorize.AuthorityRead
 	if changingSelection {
@@ -561,6 +563,7 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 			Snapshot:                 admitted.Snapshot,
 			Actions:                  cloneActions(admitted.Actions),
 			Initiator:                actor.ID,
+			InitiatorKind:            actor.Kind,
 			ExecutionPrincipal:       executionPrincipal,
 			NewExecutionID:           newExecutionID,
 			At:                       now,
@@ -680,7 +683,7 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 	}
 	membershipReads := []authorize.AuthorityRead{
 		newAuthorityRead(operation, requires, authorize.CheckMembership, command.Scope, command.Actor.ID, "", 0),
-		newAuthorityRead(startOperation, UnconditionalStartRequires(startRequires), authorize.CheckMembership, command.Scope, command.Actor.ID, "", 0),
+		newAuthorityRead(startOperation, starterGrant(UnconditionalStartRequires(startRequires), actor.Kind), authorize.CheckMembership, command.Scope, command.Actor.ID, "", 0),
 	}
 	cancelRequires, err := registryRequires(cancelOperation)
 	if err != nil {
@@ -773,6 +776,7 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 			Snapshot:                 admitted.Snapshot,
 			Actions:                  cloneActions(admitted.Actions),
 			Initiator:                actor.ID,
+			InitiatorKind:            actor.Kind,
 			ExecutionPrincipal:       executionPrincipal,
 			NewExecutionID:           newExecutionID,
 			At:                       now,
@@ -900,7 +904,7 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 	if known && view.Selection != nil && view.Selection.PipelineID != "" {
 		interrupted := *view.Selection
 		unit.Selection = &interrupted
-		if unit.Selection.Initiator == "" {
+		if unit.Selection.Initiator == "" && unit.Selection.InitiatorKind == "" && current.BaseCommit == "" {
 			unit.Selection.Initiator = current.Initiator
 		}
 	} else if current.SelectedPipeline != "" && !known && current.BaseCommit == "" {
@@ -915,6 +919,19 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 		}
 	}
 	coding := current.BaseCommit != "" || unit.Selection.Intent != "" || unit.Selection.Pin != nil
+	if unit.Selection.PipelineID != "" {
+		if coding && !unit.Selection.hasStarter() {
+			return AskResult{}, fault.New(fault.VersionConflict, "missing coding starter provenance")
+		}
+		// An unstarted legacy selection has no historical kind. Capture the
+		// current one when binding it; never substitute for a recorded kind.
+		start, starter, err := service.initiatorStartRead(ctx, current.Scope, unit.Selection.Initiator, unit.Selection.InitiatorKind)
+		if err != nil {
+			return AskResult{}, err
+		}
+		unit.Selection.InitiatorKind = starter.Kind
+		authority = append(authority, start)
+	}
 	if coding {
 		if actor.Kind == identity.KindExecution && view.ReadOnly {
 			return AskResult{}, fault.New(fault.Forbidden, "a reader may not interrupt a coding thread")
@@ -924,13 +941,6 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 		}
 		if current.BaseCommit == "" || targetExec != "" && (!known || view.Selection == nil || view.Selection.PipelineID == "") {
 			return AskResult{}, fault.New(fault.VersionConflict, "missing interrupted workspace")
-		}
-		if unit.Selection.PipelineID != "" {
-			start, _, err := service.initiatorStartRead(ctx, current.Scope, unit.Selection.Initiator)
-			if err != nil {
-				return AskResult{}, err
-			}
-			authority = append(authority, start)
 		}
 		unit.References = normalizedRefs(command.References)
 		if err := api.ValidateHandoffReferences(slices.Concat(unit.Selection.References, unit.References)); err != nil {
@@ -997,6 +1007,9 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 	if err != nil {
 		return ReplyResult{}, err
 	}
+	if actor.Kind == identity.KindService && (command.Actor.Version == 0 || command.Actor.Version != actor.Version) {
+		return ReplyResult{}, fault.New(fault.Forbidden, "respondent credential changed")
+	}
 	if result, hit, err := recoverCommand[ReplyResult](ctx, service, command.Scope, actor.ID, operation, command.CallerKey, command.Content); hit || err != nil {
 		result.Replayed = hit
 		return result, err
@@ -1047,7 +1060,12 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 		}
 		binding = view.Selection
 	}
+	var starterKind identity.PrincipalKind
 	if binding != nil {
+		starterKind = binding.InitiatorKind
+		if starterKind != "" && !binding.hasStarter() {
+			return ReplyResult{}, fault.New(fault.VersionConflict, "invalid handoff starter provenance")
+		}
 		current.SelectedPipeline, current.Inputs = binding.PipelineID, binding.Inputs
 		if binding.Initiator != "" {
 			current.Initiator = binding.Initiator
@@ -1056,6 +1074,9 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 	if current.BaseCommit != "" || binding != nil && (binding.Intent != "" || binding.Pin != nil) {
 		if binding == nil || binding.PipelineID == "" && (binding.Intent != "" || binding.Pin != nil || current.CurrentExecution != "") {
 			return ReplyResult{}, fault.New(fault.VersionConflict, "missing coding handoff selection")
+		}
+		if binding.PipelineID != "" && !binding.hasStarter() {
+			return ReplyResult{}, fault.New(fault.VersionConflict, "missing coding starter provenance")
 		}
 		if !validHandoffText(command.Answer) {
 			return ReplyResult{}, fault.New(fault.InvalidInput, "invalid coding handoff answer")
@@ -1098,6 +1119,8 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 			newAuthorityRead(operation, requires, authorize.CheckThreadVersion, command.Scope, command.Actor.ID, "", command.ExpectedLifecycleVersion),
 		}
 		unit := ReplyUnit{
+			RespondentVersion:        command.Actor.Version,
+			RespondentScope:          command.Actor.Scope,
 			Owner:                    command.Scope,
 			ThreadID:                 command.ThreadID,
 			ExpectedLifecycleVersion: command.ExpectedLifecycleVersion,
@@ -1115,7 +1138,7 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 		}
 		return service.replies.Reply(ctx, unit)
 	}
-	startRead, initiatorPrincipal, err := service.initiatorStartRead(ctx, command.Scope, current.Initiator)
+	startRead, initiatorPrincipal, err := service.initiatorStartRead(ctx, command.Scope, current.Initiator, starterKind)
 	if err != nil {
 		return ReplyResult{}, err
 	}
@@ -1146,6 +1169,10 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 		}
 		if hasPredecessor {
 			completesThread = cloneOptionalBool(predecessor.CompletesThread)
+		}
+		if current.BaseCommit != "" && (predecessor.Selection == nil || predecessor.Selection.Initiator != current.Initiator ||
+			predecessor.Selection.InitiatorKind != starterKind) {
+			return ReplyResult{}, fault.New(fault.VersionConflict, "interrupted execution starter changed")
 		}
 	}
 	run := runPlan{
@@ -1204,6 +1231,8 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 			effects = append(effects, event.PostCommitEffect{Kind: event.PostDispatch, Target: string(newExecutionID)})
 		}
 		unit := ReplyUnit{
+			RespondentVersion:        command.Actor.Version,
+			RespondentScope:          command.Actor.Scope,
 			Guard:                    guard,
 			Owner:                    command.Scope,
 			ThreadID:                 command.ThreadID,
@@ -1214,6 +1243,7 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 			Assignment:               assignment,
 			Answer:                   command.Answer,
 			Initiator:                current.Initiator,
+			InitiatorKind:            initiatorPrincipal.Kind,
 			ExpectedPipelineVersion:  admitted.PipelineVersion,
 			Snapshot:                 admitted.Snapshot,
 			Actions:                  cloneActions(admitted.Actions),
@@ -1880,9 +1910,9 @@ func buildThreadContext(
 // required human roles. A reply creates a fresh execution, so the failed-task
 // condition can never apply to the initiator; keeping the operator role in the
 // read would let an initiator demoted from engineer to operator-only between
-// this check and the commit pass the in-transaction re-evaluation. Service roles
-// and the execution permission are unchanged.
-func (service *Service) initiatorStartRead(ctx context.Context, scope tenancy.Scope, initiator id.PrincipalID) (authorize.AuthorityRead, identity.Principal, error) {
+// this check and the commit pass the in-transaction re-evaluation. The
+// remaining grants are restricted to the observed principal kind.
+func (service *Service) initiatorStartRead(ctx context.Context, scope tenancy.Scope, initiator id.PrincipalID, kind identity.PrincipalKind) (authorize.AuthorityRead, identity.Principal, error) {
 	registered, ok := authorize.LookupOperation("thread.start")
 	if !ok {
 		return authorize.AuthorityRead{}, identity.Principal{}, fault.New(fault.InternalFailure, "operation \"thread.start\" is not registered")
@@ -1896,13 +1926,27 @@ func (service *Service) initiatorStartRead(ctx context.Context, scope tenancy.Sc
 		}
 		return authorize.AuthorityRead{}, identity.Principal{}, err
 	}
-	if principal.ID != initiator || principal.Scope != scope || !principal.Enabled || !requires.Allows(principal) {
+	if principal.ID != initiator || kind != "" && kind != principal.Kind || principal.Scope != scope || !principal.Enabled || !requires.Allows(principal) {
 		return authorize.AuthorityRead{}, identity.Principal{}, fault.New(fault.Forbidden, "task initiator no longer holds start authority")
 	}
 	if len(authorize.ConditionalGrantChecks(registered, principal)) > 0 {
 		return authorize.AuthorityRead{}, identity.Principal{}, fault.New(fault.Forbidden, "task initiator holds only a conditional start grant")
 	}
+	read.Required = starterGrant(read.Required, principal.Kind)
 	return read, principal, nil
+}
+
+// A start membership check must not re-evaluate the same ID through the
+// other principal kind if a grant disappears during admission.
+func starterGrant(requires authorize.Requires, kind identity.PrincipalKind) authorize.Requires {
+	if kind != identity.KindService {
+		requires.ServiceRoles = nil
+		requires.AnyEnabledService = false
+	}
+	if kind != identity.KindHuman {
+		requires.HumanRoles = nil
+	}
+	return requires
 }
 
 // UnconditionalStartRequires returns the thread.start grant set without the

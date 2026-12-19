@@ -123,14 +123,17 @@ func (r runPlan) admit(ctx context.Context, s *Service, def pipeline.Definition,
 		task.RepositoryResourceID, task.WorkRef, task.WorkCommit = "", "", ""
 		task.PlanRef, task.PlanRevision = "", 0
 	}
-	if r.operator && r.prior.Instruction != "" && r.options.Instruction == "" && r.answer == "" {
-		// A description edit is not an operator override. Preserve the exact
-		// original fallback without declaring it to be explicit intent.
-		if coding != nil {
-			task.Description = r.prior.Instruction
-		} else {
-			task.Instruction = r.prior.Instruction
-		}
+	if coding == nil && r.operator {
+		// Even an empty prior brief is part of the exact retry. A content
+		// edit cannot supply a new instruction under the operator grant.
+		task.Instruction = r.prior.Instruction
+	}
+	if coding != nil && coding.Intent == api.IntentBuild && r.binding != nil && r.operation != "thread.reply" &&
+		r.options.Instruction == "" && r.answer == "" {
+		// For an interrupted Build using description fallback, freeze the
+		// original brief without promoting it to explicit intent. A later
+		// assigned answer still takes priority over the description.
+		task.Description = r.prior.Instruction
 	}
 	req := pipeline.AdmitRequest{
 		Scope: r.current.Scope, Actor: r.actor, Definition: def, Inputs: cloneInputs(r.inputs),

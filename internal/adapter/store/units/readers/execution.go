@@ -55,6 +55,7 @@ func (reader *ExecutionReader) Get(ctx context.Context, scope tenancy.Scope, exe
 	selection := &thread.Continuation{
 		PipelineID: admitted.PipelineID, Hash: admitted.Snapshot.YAMLSHA256,
 		Inputs: admitted.Snapshot.OrdinaryInputs(), Initiator: admitted.StartedBy,
+		InitiatorKind:   admitted.StartedByKind,
 		CompletesThread: admitted.Snapshot.CompletesThread,
 		Instruction:     admitted.Snapshot.ExplicitInstruction,
 		InputBindings:   maps.Clone(admitted.Snapshot.InputBindings),

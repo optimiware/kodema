@@ -145,14 +145,23 @@ func RunIntent(t *testing.T, db backend) {
 	must(t, err)
 	pending, err := tasks.Get(ctx, scope, retry.ThreadID)
 	must(t, err)
+	// Rotation/revocation of the old starter token is independent of the
+	// still-enabled service's current grant. Only Ruth is answering.
+	apply(store.Unit{Writes: []store.Write{{Table: "services", ID: "starter", ExpectVersion: 2,
+		Values: map[string]any{"token_nonce": nil, "token_expires_at": nil}}}})
 	resumed, err := s.Reply(ctx, thread.ReplyCommand{Actor: ruth, Scope: scope, ThreadID: retry.ThreadID,
 		QuestionID: pending.Question.ID, ExpectedQuestionVersion: question.QuestionVersion, ExpectedLifecycleVersion: question.LifecycleVersion,
 		Answer: "Yes", CallerKey: "service-reply", Content: content("service-reply")})
 	must(t, err)
 	_, continued, err := aggregates.LoadWithAdmitted(ctx, scope, resumed.ExecutionID)
 	must(t, err)
-	if continued.StartedBy != serviceCmd.Actor.ID || continued.Snapshot.WorkOrder.HandoffAnswer != "Yes" {
+	if continued.StartedBy != serviceCmd.Actor.ID || continued.StartedByKind != identity.KindService ||
+		pending.Question.Selection.InitiatorKind != identity.KindService || continued.Snapshot.WorkOrder.HandoffAnswer != "Yes" {
 		t.Fatalf("lost project service on continuation: %s", continued.StartedBy)
+	}
+	t.Run("starter-kind", func(t *testing.T) { checkStarterKind(t, db, config, alice, ruth) })
+	for _, path := range []string{"coding", "legacy", "no-pipeline"} {
+		t.Run("respondent-"+path, func(t *testing.T) { checkRespondentCredential(t, db, config, alice, path) })
 	}
 	first, err := s.Create(ctx, cmd)
 	must(t, err)
@@ -205,6 +214,12 @@ func RunIntent(t *testing.T, db backend) {
 	requireClass(t, err, fault.Forbidden)
 	if len(live.Requests) != observations || get().LifecycleVersion != 3 {
 		t.Fatal("tenant-wide starter reached workspace admission")
+	}
+	_, err = s.Restart(ctx, thread.RestartCommand{Actor: wideActor, Scope: scope, ThreadID: first.ThreadID, ExpectedLifecycleVersion: 3,
+		CallerKey: "wide-restart", Content: content("wide-restart"), Reason: "try again"})
+	requireClass(t, err, fault.Forbidden)
+	if cur := get(); len(live.Requests) != observations || cur.LifecycleVersion != 3 || cur.WriterExecutionID != second.ExecutionID {
+		t.Fatal("tenant-wide restart reached observation or cancelled the writer")
 	}
 	reader, err := s.Start(ctx, thread.StartCommand{Actor: alice, Scope: scope, ThreadID: first.ThreadID, ExpectedLifecycleVersion: 3, CallerKey: "verify",
 		Content: content("verify"), PipelineID: "verify", Run: api.ThreadRunOptions{Intent: "stage"}})

@@ -14,6 +14,7 @@ import (
 	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/coding"
+	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/request"
@@ -38,6 +39,7 @@ type executionPlan struct {
 	threadID        id.ThreadID
 	principal       id.PrincipalID
 	startedBy       id.PrincipalID
+	startedByKind   identity.PrincipalKind
 	trigger         *snapshotdoc.TriggerMetadata
 	snapshot        pipeline.Snapshot
 	actions         []pipeline.AdmittedAction
@@ -63,6 +65,7 @@ func (plan executionPlan) writes() ([]store.Write, error) {
 		Snapshot:        plan.snapshot,
 		Actions:         plan.actions,
 		StartedBy:       plan.startedBy,
+		StartedByKind:   plan.startedByKind,
 		Trigger:         plan.trigger,
 	})
 	if err != nil {
@@ -677,6 +680,7 @@ func creationWrites(unit thread.CreateUnit) ([]store.Write, []store.Lock, error)
 		threadID:        unit.ThreadID,
 		principal:       start.ExecutionPrincipal,
 		startedBy:       start.Initiator,
+		startedByKind:   start.InitiatorKind,
 		snapshot:        start.Snapshot,
 		actions:         start.Actions,
 		at:              start.At,
@@ -772,6 +776,7 @@ func (adapter *Task) Start(ctx context.Context, unit thread.StartUnit) (thread.S
 		threadID:        unit.ThreadID,
 		principal:       unit.ExecutionPrincipal,
 		startedBy:       unit.Initiator,
+		startedByKind:   unit.InitiatorKind,
 		snapshot:        unit.Snapshot,
 		actions:         unit.Actions,
 		at:              unit.At,
@@ -1334,6 +1339,28 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 			return thread.ReplyResult{}, fault.New(fault.VersionConflict, "question assignment changed")
 		}
 		taskExpect["question_assignment"] = bytesValue(row, "question_assignment")
+		bound := columns.question.Selection
+		if admitsExecution && columns.pin.BaseCommit != "" && (bound == nil || bound.InitiatorKind == "") {
+			return thread.ReplyResult{}, fault.New(fault.VersionConflict, "missing coding starter provenance")
+		}
+		if bound != nil && bound.InitiatorKind != "" {
+			if bound.InitiatorKind != unit.InitiatorKind || bound.Initiator != unit.Initiator {
+				return thread.ReplyResult{}, fault.New(fault.VersionConflict, "question starter changed")
+			}
+			taskExpect["question_selection"] = bytesValue(row, "question_selection")
+		}
+		if unit.Assignment.Kind == request.AssignmentService {
+			// The principal reader projects service roles into the project.
+			// Only authentication supplies the credential's actual owner
+			// scope and version. Never replace these with a newer service row.
+			if unit.RespondentVersion == 0 || !unit.RespondentScope.Contains(unit.Owner) ||
+				string(unit.Assignment.ServiceID) != string(unit.Receipt.Key.PrincipalID) {
+				return thread.ReplyResult{}, fault.New(fault.Forbidden, "invalid service respondent")
+			}
+			locks = append(locks, store.Lock{Table: "services", IDs: []string{string(unit.Assignment.ServiceID)},
+				ReferenceOnly: true, TenantWide: unit.RespondentScope.TenantScoped(), ExpectVersion: unit.RespondentVersion,
+				Expect: map[string]any{"state": serviceStateEnabled}, Deadline: &store.DeadlineGuard{Column: "token_expires_at"}})
+		}
 	}
 	authority, err := authorityLocks(ctx, adapter.executor, adapter.scanner, unit.Authority, authorityContext{ThreadID: unit.ThreadID})
 	if err != nil {
@@ -1354,6 +1381,7 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 			threadID:        unit.ThreadID,
 			principal:       unit.ExecutionPrincipal,
 			startedBy:       unit.Initiator,
+			startedByKind:   unit.InitiatorKind,
 			snapshot:        unit.Snapshot,
 			actions:         unit.Actions,
 			at:              unit.At,

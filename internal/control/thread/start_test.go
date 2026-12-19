@@ -351,7 +351,10 @@ func TestOperatorStartCarriesFailedTaskConditionalRead(t *testing.T) {
 		t.Fatalf("failed_thread_operator_start principal = %q; want %q", conditional.PrincipalID, actor.ID)
 	}
 	// The ordinary version/membership reads are still carried.
-	requireAuthority(t, unit.Authority, "thread.start", authorize.CheckMembership)
+	grant := requireStartAuthority(t, unit.Authority, actor.ID)
+	if !grant.Required.Allows(actor) || len(grant.Required.ServiceRoles) != 0 {
+		t.Fatalf("operator retry used another principal kind: %+v", grant.Required)
+	}
 	requireAuthority(t, unit.Authority, "thread.start", authorize.CheckThreadVersion)
 	requireAuthority(t, unit.Authority, "thread.start", authorize.CheckPipelineVersion)
 	if result.LifecycleVersion != 5 || result.Replayed {
